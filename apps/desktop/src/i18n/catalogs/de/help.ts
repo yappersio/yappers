@@ -250,23 +250,19 @@ export const helpMessages = {
       },
     },
     apps: {
-      title: "Mini-Apps",
+      title: "Yapps",
       entries: {
         sealed: {
-          q: "Worauf eine Mini-App zugreifen kann",
-          a: "Mini-Apps laufen in einer abgeschotteten Ansicht ohne Internetzugriff. Gib niemals deine Wiederherstellungswörter in eine ein.",
+          q: "Worauf eine Yapp zugreifen kann",
+          a: "Yapps laufen in einer abgeschotteten Ansicht ohne Internetzugriff. Gib niemals deine Wiederherstellungswörter in eine ein.",
         },
         appRoom: {
           q: "Was ein App-Raum ist",
-          a: "Ein Space-Kanal, der eine Mini-App für alle darin ausführt. Jemand, der Apps installieren darf, wählt sie aus.",
+          a: "Ein Space-Kanal, der eine Yapp für alle darin ausführt. Jemand, der Apps installieren darf, wählt sie aus.",
         },
         appChange: {
           q: "Wenn sich die App des Raums ändert",
           a: "Aktualisieren behält die Daten aller. Ersetzen startet die App neu, sodass nicht mehr angezeigt wird, was alle zuvor getan haben.",
-        },
-        ledger: {
-          q: "Wenn ein Raum ein Ledger ist",
-          a: "Jede Aktualisierung wird mit Absender und Zeitpunkt aufbewahrt. Niemand kann frühere Aktualisierungen entfernen oder die App neu starten.",
         },
         appArriving: {
           q: "Wenn die App eines Raums noch unterwegs ist",
@@ -289,12 +285,12 @@ export const helpMessages = {
           a: "Eine Umfrage hat 2 bis 10 Optionen, eine Frage mit 300 Zeichen und Optionen mit 80 Zeichen. Stimmen können geändert oder zurückgezogen werden, und jede Person hat eine aktuelle Stimme.",
         },
         appSize: {
-          q: "Wenn eine Mini-App zu groß ist",
-          a: "Eine Mini-App-Datei kann bis zu 10 MiB groß sein. Größere werden abgelehnt, bevor sie hinzugefügt werden.",
+          q: "Wenn eine Yapp zu groß ist",
+          a: "Eine Yapp-Datei kann bis zu 10 MiB groß sein. Größere werden abgelehnt, bevor sie hinzugefügt werden.",
         },
         asksForWords: {
-          q: "Wenn eine Mini-App nach deinen Wiederherstellungswörtern fragt",
-          a: "Das ist ein Betrugsversuch. Eine Mini-App braucht niemals deine Wiederherstellungswörter, dein Passwort oder Kartendaten. Schließe sie und melde es der Person, die sie gesendet hat.",
+          q: "Wenn eine Yapp nach deinen Wiederherstellungswörtern fragt",
+          a: "Das ist ein Betrugsversuch. Eine Yapp braucht niemals deine Wiederherstellungswörter, dein Passwort oder Kartendaten. Schließe sie und melde es der Person, die sie gesendet hat.",
         },
       },
     },

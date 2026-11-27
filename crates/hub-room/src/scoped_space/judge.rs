@@ -1,39 +1,29 @@
 //! The content judge (ADR 0055 plan slice S46b): how a writer-lane position
 //! stands against final governance, read through a [`GovernanceView`] so the
-//! same judgment runs over today's fold and, later, over the subject model.
+//! same judgment runs over the evaluator's view and the deterministic fold.
 //!
 //! A position is a lane chain -- channel, account, membership incarnation,
 //! device and generation -- and an `author_seq` ([`LanePosition`]). Its
-//! standing depends on the sequence only through `author_seq <= cutoff` in
-//! the statements of the losses that reach the lane, so it is constant
-//! between two statement cutoffs, which is what a lane profile rests on (see
-//! the `profile` module).
+//! standing depends on the sequence only through its chain's latest signed
+//! time and the anchor in force there (ADR 0066, [`ChainAnchors`]), so it is
+//! constant between two such changes, which is what a lane profile rests on
+//! (see the `profile` module).
 //!
-//! [`lane_standing_at`] judges a position in one of two readings. `Kept` is
-//! the fold's own judgment: a loss whose channel holds no statement for the
-//! lane's account leaves what it may take waiting (`Pending`). `Reach` reads
-//! every missing statement as keeping, which is what a content row stores;
-//! where the two differ the position is held until the statement arrives. A
-//! cut wins over a missing statement, since a statement can only lower what
-//! another keeps, so a position `Reach` admits is admitted or waiting in
-//! `Kept`, never without effect.
+//! **Losses (ADR 0066).** A loss takes what it took from a position signed
+//! past its window ([`loss_refuses`]) or whose anchor holds it, and from no
+//! other: what a subject wrote before a loss keeps the permission it had. A
+//! grant reaches only positions signed no more than the window before it
+//! ([`grant_reaches_position`]).
 //!
-//! **Anchors (P-SPACE-AUTHZ sections 1, 2 and 6).** A lane's `ANCHORED`
+//! **Anchors (P-SPACE-AUTHZ sections 1 and 2).** A lane's `ANCHORED`
 //! operations, and an `OPENED` naming an anchor, name the governance its
-//! positions from there on are written under ([`ChainAnchors`]). Every
-//! position needs one: a position no anchor covers -- below its chain's
-//! first anchor -- has no effect, whatever it holds (`Unanchored`). An honest
-//! author opens every chain with an anchored `OPENED`, so only a client that
-//! skips anchoring writes such a position, and skipping gains it nothing.
-//! Where the channel holds no statement of a loss for the lane's account, a
-//! position whose anchor holds the loss is cut by it at once, whatever the
-//! loss. A statement-free loss -- a role or Admin loss, an access
-//! revocation, an ownership transfer or a leave that states nothing in
-//! channels -- takes from no other position: one whose anchor does not hold
-//! it was written concurrently with it, and it never waits. A statement, an
-//! on-demand cut included, still decides where it exists.
+//! positions from there on are written under. Every position needs one: a
+//! position no anchor covers -- below its chain's first anchor -- has no
+//! effect, whatever it holds (`Unanchored`). An honest author opens every
+//! chain with an anchored `OPENED`, so only a client that skips anchoring
+//! writes such a position, and skipping gains it nothing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
     channel_publication::{ChannelPublicationKind, decode_scoped_channel_publication},
@@ -47,12 +37,36 @@ use hub_core::{
     room_scoped_writer::{RoomScopedWriterActionKind, room_scoped_writer_action_kind},
 };
 
-use super::{CutoffChain, ScopedAuthorization, ScopedChainCutoffs, ScopedRejectReason};
+use hub_core::limits::ALLOWED_CLOCK_SKEW_MS;
+
+use super::{ScopedAuthorization, ScopedRejectReason};
+
+/// The latest-state loss rule (ADR 0066), the one comparison every path
+/// shares -- the deterministic fold, the governance evaluator and the
+/// content index: a record signed more than [`ALLOWED_CLOCK_SKEW_MS`] after
+/// the loss's own signed time is refused; a record at or inside that window
+/// is judged as if the loss had not happened. A subject may backdate by at
+/// most the window; that is the accepted cost.
+#[must_use]
+pub fn loss_refuses(loss_created_at_ms: u64, record_created_at_ms: u64) -> bool {
+    record_created_at_ms > loss_after_ms(loss_created_at_ms)
+}
+
+/// The time after which a loss signed at `loss_created_at_ms` refuses.
+const fn loss_after_ms(loss_created_at_ms: u64) -> u64 {
+    loss_created_at_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS)
+}
+
+/// The time at or before which a grant signed at `grant_created_at_ms` does
+/// not reach, `None` when it reaches back to the start of time.
+pub(crate) const fn grant_before_ms(grant_created_at_ms: u64) -> Option<u64> {
+    grant_created_at_ms.checked_sub(ALLOWED_CLOCK_SKEW_MS + 1)
+}
 
 /// The governance a content judgment reads (ADR 0055 plan slice S46b): the
 /// owner, the default mask, channel types, membership incarnations and their
 /// effect, the losses that reach an incarnation with the sources they take
-/// from, device losses, and each channel's statements of those losses. Every
+/// from, and each record's signed time. Every
 /// read is a point read of final governance; nothing here walks history.
 pub trait GovernanceView {
     /// The Space's owner now and the membership incarnation it owns the
@@ -138,31 +152,37 @@ pub trait GovernanceView {
         membership: RoomOperationId,
     ) -> bool;
 
-    /// `channel_id`'s statement of the loss `loss_id` for `account_id`, its
-    /// concurrent records intersected; `None` while the channel holds none.
-    fn statement(
-        &self,
-        loss_id: RoomOperationId,
-        channel_id: RoomChannelId,
-        account_id: AccountId,
-    ) -> Option<&ScopedChainCutoffs>;
-
-    /// Whether the loss `loss_id` states nothing in channels (P-SPACE-AUTHZ
-    /// section 6): it takes from a lane position only by its anchor.
-    fn statement_free(&self, loss_id: RoomOperationId) -> bool;
+    /// The signed time of the governance record `operation_id` -- a loss or
+    /// a grant -- when this view holds it: the one input the latest-state
+    /// rules ([`loss_refuses`], [`grant_reaches_position`]) read besides the judged
+    /// record's own time.
+    fn record_created_at(&self, operation_id: RoomOperationId) -> Option<u64>;
 }
 
-/// What a writer lane chain's anchors hold (P-SPACE-AUTHZ sections 1 and 2):
-/// the first position an anchor of it covers -- an `OPENED` or `ANCHORED`
-/// naming one, at its own position -- and for each
+/// What a writer lane chain's anchors and signed times hold (P-SPACE-AUTHZ
+/// sections 1 and 2, ADR 0066): the first position an anchor of it covers
+/// -- an `OPENED` or `ANCHORED` naming one, at its own position -- for each
 /// loss reaching the lane an anchor of it holds, the first position whose
-/// anchor does. Anchors only move forward along a chain, so every later
-/// position's anchor holds the loss too. Empty for a chain never anchored,
+/// anchor does, and for each latest-state time the lane's losses and grants
+/// name ([`lane_time_thresholds`]), the first position signed after it.
+///
+/// A position's latest-state time is the latest signed time on its chain up
+/// to and including it: an honest chain signs non-decreasing times, and a
+/// chain that signs an earlier time after a later one cannot move a later
+/// position back across a loss. So `signed_after` is monotone along the
+/// chain, which is what a lane profile's segments rest on, and the fold,
+/// the evaluator and the content index all compare positions alike.
+/// Anchors only move forward along a chain, so every later position's anchor
+/// holds a loss an earlier one holds. Empty for a chain never anchored,
 /// none of whose positions has effect.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ChainAnchors {
     pub anchored_from: Option<u64>,
     pub holds_from: BTreeMap<RoomOperationId, u64>,
+    /// For each threshold of [`lane_time_thresholds`], the lowest stored
+    /// position of the chain signed after it; a threshold no stored
+    /// position passes is absent.
+    pub signed_after: BTreeMap<u64, u64>,
 }
 
 impl ChainAnchors {
@@ -174,10 +194,37 @@ impl ChainAnchors {
     }
 
     /// Whether the anchor in force at `author_seq` holds the loss `loss_id`.
-    pub(super) fn holds(&self, author_seq: u64, loss_id: RoomOperationId) -> bool {
+    #[must_use]
+    pub fn holds(&self, author_seq: u64, loss_id: RoomOperationId) -> bool {
         self.holds_from
             .get(&loss_id)
             .is_some_and(|from| author_seq >= *from)
+    }
+
+    /// Whether `position` lies after `threshold_ms` in latest-state time: it
+    /// is signed after it itself, or an earlier position of its chain is.
+    #[must_use]
+    pub fn after(&self, position: &LanePosition, threshold_ms: u64) -> bool {
+        position
+            .created_at_ms
+            .is_some_and(|created_at_ms| created_at_ms > threshold_ms)
+            || self
+                .signed_after
+                .get(&threshold_ms)
+                .is_some_and(|from| position.author_seq >= *from)
+    }
+
+    /// These anchors with one more position of the chain, `author_seq`
+    /// signed at `created_at_ms`, counted among the stored ones: what a
+    /// position about to be stored is judged under.
+    #[must_use]
+    pub fn with_position(mut self, author_seq: u64, created_at_ms: u64) -> Self {
+        for (threshold, from) in &mut self.signed_after {
+            if created_at_ms > *threshold {
+                *from = (*from).min(author_seq);
+            }
+        }
+        self
     }
 
     /// Every position from which what the anchors hold changes.
@@ -185,18 +232,39 @@ impl ChainAnchors {
         self.anchored_from
             .into_iter()
             .chain(self.holds_from.values().copied())
+            .chain(self.signed_after.values().copied())
     }
 }
 
-/// Which way a judgment reads a loss whose channel holds no statement for
-/// the lane's account yet (ADR 0055 plan slice S46b).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum StatementReading {
-    /// As keeping: what the statement may still keep, which a content row
-    /// stores.
-    Reach,
-    /// As the fold reads it: what the loss may take waits.
-    Kept,
+/// Every latest-state time a position of `chain` is compared against (ADR
+/// 0066): for each loss reaching the lane ([`super::lane_losses`]) the time
+/// after which it refuses, and for each grant giving the lane permission or
+/// access, and each write that gave a reduction's bits back
+/// ([`super::lane_restores`]), the time at or before which it does not
+/// reach. The fold and the content index derive
+/// [`ChainAnchors::signed_after`] for exactly these.
+pub fn lane_time_thresholds<G: GovernanceView>(view: &G, chain: &LaneChainId) -> BTreeSet<u64> {
+    let mut thresholds = BTreeSet::new();
+    for loss_id in super::lane_losses(view, chain) {
+        if let Some(created_at_ms) = view.record_created_at(loss_id) {
+            thresholds.insert(loss_after_ms(created_at_ms));
+        }
+    }
+    let grants = view
+        .incarnation_grants(chain.account_id, chain.membership)
+        .map(|grant| grant.grant_operation_id)
+        .chain(super::lane_restores(view, chain))
+        .collect::<Vec<_>>();
+    let sources = view.access_sources(chain.channel_id, chain.account_id, chain.membership);
+    for grant_id in grants
+        .into_iter()
+        .chain(sources.into_iter().flat_map(|source| source.granted_by))
+    {
+        if let Some(before) = view.record_created_at(grant_id).and_then(grant_before_ms) {
+            thresholds.insert(before);
+        }
+    }
+    thresholds
 }
 
 /// One writer lane chain (ADR 0055 plan slices S34b and S46b): the lane of
@@ -249,25 +317,21 @@ impl LaneChainId {
         LanePosition {
             chain: self,
             author_seq,
+            created_at_ms: None,
         }
-    }
-
-    /// Where a statement of a loss of the chain's account lists this chain.
-    pub(super) fn cutoff_chain(&self) -> CutoffChain {
-        (
-            Some(self.membership),
-            self.device_id,
-            self.device_generation,
-        )
     }
 }
 
-/// One position of a writer lane chain: what a statement's lane cutoff
+/// One position of a writer lane chain: what a loss's window
 /// judges (ADR 0055 owner decisions 28 and 33, plan slice S46b).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct LanePosition {
     pub chain: LaneChainId,
     pub author_seq: u64,
+    /// The signed time of the operation at this position, when the caller
+    /// judges one; a profile judges positions without one, and
+    /// [`ChainAnchors::signed_after`] carries the chain's times instead.
+    pub created_at_ms: Option<u64>,
 }
 
 impl LanePosition {
@@ -275,7 +339,11 @@ impl LanePosition {
     #[must_use]
     pub fn of(operation: &SignedRoomScopedOperation) -> Option<Self> {
         let chain = LaneChainId::of(operation)?;
-        Some(chain.at(operation.unsigned.id_body.author_seq))
+        Some(Self {
+            chain,
+            author_seq: operation.unsigned.id_body.author_seq,
+            created_at_ms: Some(operation.unsigned.id_body.created_at_ms),
+        })
     }
 }
 
@@ -434,7 +502,7 @@ impl LaneStanding {
 }
 
 /// How `position` stands for each [`ContentNeed`] against `view`, in
-/// `reading` (ADR 0055 plan slice S46b): today's lane standing at that
+/// (ADR 0055 plan slice S46b): today's lane standing at that
 /// position ([`lane_permission_at`]), mapped to each need; content a voice
 /// channel carries none of is refused whatever the lane's standing
 /// (`VoiceChannelContent`, plan milestone M12). A removed device's past is
@@ -444,9 +512,8 @@ pub fn lane_standing_at<G: GovernanceView>(
     view: &G,
     anchors: &ChainAnchors,
     position: &LanePosition,
-    reading: StatementReading,
 ) -> LaneStanding {
-    LaneStanding(need_verdicts(view, anchors, position, reading))
+    LaneStanding(need_verdicts(view, anchors, position))
 }
 
 /// [`lane_standing_at`]'s verdicts: each need's verdict from the lane's
@@ -455,11 +522,10 @@ pub(super) fn need_verdicts<G: GovernanceView>(
     view: &G,
     anchors: &ChainAnchors,
     position: &LanePosition,
-    reading: StatementReading,
 ) -> [ScopedAuthorization; ContentNeed::COUNT] {
     let voice = view.channel_kind(position.chain.channel_id) == Some(RoomChannelType::VOICE);
     let expressions = view.channel_expressions(position.chain.channel_id);
-    let standing = lane_permission_at(view, anchors, position, reading);
+    let standing = lane_permission_at(view, anchors, position);
     ContentNeed::ALL.map(|need| {
         let voiceless = matches!(
             need,
@@ -500,36 +566,55 @@ fn expression_write_verdict(standing: &Standing) -> ScopedAuthorization {
     }
 }
 
-/// How a statement of the loss `loss_id` judges `position`: at or below its
-/// lane cutoff it keeps it, above it it cuts it. Without a statement, an
-/// anchor holding the loss cuts it, a statement-free loss it does not hold
-/// keeps it, and otherwise `reading` decides (see "Anchors" in the module
-/// documentation).
+/// How the loss `loss_id` judges `position` (ADR 0066), the one judgment of
+/// a loss every content path shares: it takes what it takes from a position
+/// after its window ([`loss_refuses`], read through the chain's latest-state
+/// time, [`ChainAnchors::after`]) and from one whose anchor holds it -- its
+/// subject had seen it -- and from no other. Content written before the loss
+/// keeps what it had; nothing is taken for a value this view does not hold.
 fn record_verdict<G: GovernanceView>(
     view: &G,
     anchors: &ChainAnchors,
     position: &LanePosition,
     loss_id: RoomOperationId,
-    reading: StatementReading,
 ) -> RecordVerdict {
-    let chain = &position.chain;
-    let Some(statement) = view.statement(loss_id, chain.channel_id, chain.account_id) else {
-        if anchors.holds(position.author_seq, loss_id) {
-            return RecordVerdict::Cuts;
-        }
-        if view.statement_free(loss_id) {
-            return RecordVerdict::Keeps;
-        }
-        return match reading {
-            StatementReading::Reach => RecordVerdict::Keeps,
-            StatementReading::Kept => RecordVerdict::Missing,
-        };
-    };
-    let (membership, device_id, device_generation) = chain.cutoff_chain();
-    if position.author_seq <= statement.cutoff(membership, device_id, device_generation) {
-        RecordVerdict::Keeps
-    } else {
+    if loss_takes(view, anchors, position, loss_id) {
         RecordVerdict::Cuts
+    } else {
+        RecordVerdict::Keeps
+    }
+}
+
+/// Whether the loss `loss_id` takes from `position` (see [`record_verdict`]).
+#[must_use]
+pub fn loss_takes<G: GovernanceView>(
+    view: &G,
+    anchors: &ChainAnchors,
+    position: &LanePosition,
+    loss_id: RoomOperationId,
+) -> bool {
+    anchors.holds(position.author_seq, loss_id)
+        || view
+            .record_created_at(loss_id)
+            .is_some_and(|created_at_ms| anchors.after(position, loss_after_ms(created_at_ms)))
+}
+
+/// Whether the grant `grant_id` -- a role assignment, an Admin appointment,
+/// a channel access grant -- reaches `position` (ADR 0066), the mirror of
+/// [`loss_refuses`]: the position is no more than the clock skew older than
+/// the grant in latest-state time. A re-grant is a new grant, so it starts a
+/// new interval and never reaches back over the gap a loss opened. A grant
+/// this view holds no time for reaches every position.
+#[must_use]
+pub fn grant_reaches_position<G: GovernanceView>(
+    view: &G,
+    anchors: &ChainAnchors,
+    position: &LanePosition,
+    grant_id: RoomOperationId,
+) -> bool {
+    match view.record_created_at(grant_id).map(grant_before_ms) {
+        Some(Some(before)) => anchors.after(position, before),
+        Some(None) | None => true,
     }
 }
 
@@ -543,15 +628,13 @@ fn record_verdict<G: GovernanceView>(
 /// transfer took gives them, as an Admin appointment would (plan slice S38).
 /// A lane belongs to its author's membership incarnation, which every denial
 /// that took it cuts -- each one that ended it or, while none did, each ban
-/// of its author in force: above any of their statements' cutoffs for its
-/// lane the operation has no effect. Below them it needs access to the
-/// channel ([`lane_access`]) and an anchor in force at its position: one no
-/// anchor covers has no effect (`Unanchored`, see "Anchors" in the module
-/// documentation), the owner's included, though without any source of
-/// access it waits for one first. It then waits (`Pending`, never shown or
-/// relayed) until each such denial's
-/// statement in this channel is admitted -- in the `Kept` reading; `Reach`
-/// reads a missing statement as keeping. Otherwise its author holds there
+/// of its author in force: one it takes from ([`loss_takes`]) has no effect.
+/// Otherwise it needs access to the channel ([`lane_access`]) and an anchor
+/// in force at its position: one no anchor covers has no effect
+/// (`Unanchored`, see "Anchors" in the module documentation), the owner's
+/// included, though without any source of access it waits for one first. A
+/// denial this view cannot resolve leaves it waiting (`Pending`, never shown
+/// or relayed). Otherwise its author holds there
 /// the Space's default member mask and what its incarnation's role and Admin
 /// grants give it at that position (see "Losses in channels" in the module
 /// documentation of `scoped_space`), and the access its incarnation's
@@ -561,7 +644,6 @@ pub(super) fn lane_permission_at<G: GovernanceView>(
     view: &G,
     anchors: &ChainAnchors,
     position: &LanePosition,
-    reading: StatementReading,
 ) -> Result<Standing, ScopedAuthorization> {
     let chain = &position.chain;
     if !view.incarnation_effective(chain.account_id, chain.membership) {
@@ -580,41 +662,38 @@ pub(super) fn lane_permission_at<G: GovernanceView>(
             unanchored
         };
     }
-    let verdict =
-        |loss_id: RoomOperationId| record_verdict(view, anchors, position, loss_id, reading);
-    let mut missing = false;
+    // The lane judge reads every loss it holds: a denial keeps or cuts.
+    let verdict = |loss_id: RoomOperationId| record_verdict(view, anchors, position, loss_id);
     for denial_id in view.incarnation_denials(chain.account_id, chain.membership) {
-        match verdict(denial_id) {
-            RecordVerdict::Keeps => {}
-            RecordVerdict::Missing => missing = true,
-            RecordVerdict::Cuts => {
-                return Err(ScopedAuthorization::NoEffect(
-                    ScopedRejectReason::AfterDenialCutoff,
-                ));
-            }
+        if verdict(denial_id) == RecordVerdict::Cuts {
+            return Err(ScopedAuthorization::NoEffect(
+                ScopedRejectReason::AfterDenialCutoff,
+            ));
         }
     }
     let sources = view.access_sources(chain.channel_id, chain.account_id, chain.membership);
-    let access = channel_access(&sources, &verdict);
+    let reaches =
+        |grant_id: RoomOperationId| grant_reaches_position(view, anchors, position, grant_id);
+    let access = channel_access(&sources, &verdict, &reaches);
     lane_access(view, chain, &access)?;
     if !anchored {
         return unanchored;
     }
-    if missing {
-        return Err(ScopedAuthorization::Pending {
-            missing: Vec::new(),
-        });
-    }
     let everyone = view.everyone_permissions();
-    let bits = everyone.bits(&verdict);
+    let bits = everyone.bits(&verdict, &reaches);
     let (mut kept, mut reach, mut had) = (bits.kept, bits.reach, everyone.had);
     let mut kept_admin = false;
     let mut reach_admin = false;
     for grant in view.incarnation_grants(chain.account_id, chain.membership) {
-        let bits = grant.bits(&verdict);
+        had = had.union(grant.had);
+        // ADR 0066: a grant gives nothing to a position before it, so a
+        // re-grant never reaches back over the gap a loss opened.
+        if !reaches(grant.grant_operation_id) {
+            continue;
+        }
+        let bits = grant.bits(&verdict, &reaches);
         kept = kept.union(bits.kept);
         reach = reach.union(bits.reach);
-        had = had.union(grant.had);
         if grant.role_id.is_none() {
             kept_admin |= bits.kept.contains(RoomPermissions::ALL_ASSIGNABLE);
             reach_admin |= bits.reach.contains(RoomPermissions::ALL_ASSIGNABLE);
@@ -624,6 +703,7 @@ pub(super) fn lane_permission_at<G: GovernanceView>(
         view,
         chain,
         &verdict,
+        &reaches,
         &mut kept,
         &mut reach,
         &mut had,
@@ -644,9 +724,8 @@ pub(super) fn lane_permission_at<G: GovernanceView>(
 /// position rests rather than by the author's standing now, so neither a
 /// later demotion nor a later promotion changes the verdict:
 ///
-/// - a loss takes the bits at the position as it takes any other: by its
-///   statement's cutoff in the channel, or by the anchor in force there
-///   (`StatementReading::Reach`, what content rows store);
+/// - a loss takes the bits at the position as it takes any other
+///   ([`loss_takes`]);
 /// - a source counts only when `source_held` says the position rests on it
 ///   -- the lane's anchor holds it -- so a grant made after the position
 ///   gives it nothing: the ownership the owner holds the Space by (as
@@ -690,7 +769,6 @@ fn lane_holds<G: GovernanceView>(
     every_source: bool,
 ) -> bool {
     let chain = &position.chain;
-    let reading = StatementReading::Reach;
     if !view.incarnation_effective(chain.account_id, chain.membership)
         || !anchors.covers(position.author_seq)
     {
@@ -700,29 +778,32 @@ fn lane_holds<G: GovernanceView>(
     if every_source && view.owner() == Some((chain.account_id, chain.membership)) {
         return view.owner_record().is_none_or(&source_held);
     }
-    let verdict =
-        |loss_id: RoomOperationId| record_verdict(view, anchors, position, loss_id, reading);
+    let verdict = |loss_id: RoomOperationId| record_verdict(view, anchors, position, loss_id);
+    let reaches =
+        |grant_id: RoomOperationId| grant_reaches_position(view, anchors, position, grant_id);
     for denial_id in view.incarnation_denials(chain.account_id, chain.membership) {
         if verdict(denial_id) == RecordVerdict::Cuts {
             return false;
         }
     }
-    if every_source && any(view.everyone_permissions().bits(&verdict).reach) {
+    if every_source && any(view.everyone_permissions().bits(&verdict, &reaches).reach) {
         return true;
     }
     view.incarnation_grants(chain.account_id, chain.membership)
         .filter(|grant| every_source || grant.role_id.is_some())
-        .any(|grant| source_held(grant.grant_operation_id) && any(grant.bits(&verdict).reach))
+        .any(|grant| {
+            source_held(grant.grant_operation_id) && any(grant.bits(&verdict, &reaches).reach)
+        })
 }
 
 /// Whether a content operation in `chain` holds access to the channel at its
 /// own position (ADR 0055 plan slices S34b and S34c, owner decisions 31 and
 /// 32), where its incarnation's sources give it `access` (see
 /// [`channel_access`]). Access is not part of the lane's identity: a source
-/// gives it from its admission on, as every grant gives what it gives, and a
-/// loss of that source ends it only above the loss's statement cutoff for
-/// the lane. With access only within reach the operation waits for the
-/// statements that decide it, and with access a loss took it has no effect.
+/// gives it from the grant's time on (ADR 0066), and a loss of that source
+/// ends it after the loss's window. With access only within reach -- a loss
+/// this view cannot resolve -- the operation waits, and with access a loss
+/// took it has no effect.
 /// Without any source, a member grant without effect naming the incarnation
 /// leaves the operation without effect as well, and with none at all it
 /// waits, since one may still arrive.
@@ -747,19 +828,26 @@ fn lane_access<G: GovernanceView>(
     })
 }
 
-/// The access `sources` give one position, whose losses' statements
-/// `verdict` reads (ADR 0055 plan slice S34c, owner decision 32): the
-/// strongest source no loss cut, for sure where no statement it waits for is
-/// missing.
+/// The access `sources` give one position, whose losses `verdict` judges
+/// (ADR 0055 plan slice S34c, owner decision 32): the strongest source no
+/// loss took, for sure where every loss it waits on resolves.
 pub(super) fn channel_access(
     sources: &[AccessSource],
     verdict: &impl Fn(RoomOperationId) -> RecordVerdict,
+    reaches: &impl Fn(RoomOperationId) -> bool,
 ) -> ChannelAccess {
     let mut access = ChannelAccess::NONE;
     for source in sources {
+        // ADR 0066: a source whose grant came after the position gives it
+        // nothing, as a loss that took it would.
+        let before_grant = !source.granted_by.iter().all(|grant_id| reaches(*grant_id));
         access.source(
             source.level,
-            source.losses.iter().map(|loss_id| verdict(*loss_id)),
+            source
+                .losses
+                .iter()
+                .map(|loss_id| verdict(*loss_id))
+                .chain(before_grant.then_some(RecordVerdict::Cuts)),
         );
     }
     access
@@ -774,6 +862,11 @@ pub(super) fn channel_access(
 pub struct AccessSource {
     pub level: AccessLevel,
     pub losses: Vec<RoomOperationId>,
+    /// The grants the source rests on -- the channel access grant, and for
+    /// a role's access the role assignment, for an Admin's the appointment
+    /// -- each of which must reach a position (ADR 0066) for the source to
+    /// give it access.
+    pub granted_by: Vec<RoomOperationId>,
 }
 
 /// Two requirements' verdicts at once (ADR 0055 plan slice S34c): rejected
@@ -973,11 +1066,18 @@ pub struct GrantLosses {
 /// -- every bit for an unassignment, an Admin removal or a role deletion --
 /// and whether it is a mask reduction, whose record keeping an operation
 /// gives what it dropped back to that operation.
+///
+/// ADR 0066: a mask reduction whose bits a later write gives back is listed
+/// once per write that gave them back, as `restored_by`: the restore is a new
+/// grant of those bits, so it reaches only positions it would reach as a
+/// grant ([`grant_reaches_position`]), and a position signed in the gap
+/// between the reduction and the restore stays without them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GrantLoss {
     pub revocation_id: RoomOperationId,
     pub bits: RoomPermissions,
     pub reduction: bool,
+    pub restored_by: Option<RoomOperationId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -989,16 +1089,70 @@ pub struct PermissionOverrideLayer {
     pub had_allow: RoomPermissions,
     pub losses: Vec<PermissionOverrideLoss>,
 }
+/// One override write that dropped allow bits or added deny bits, with the
+/// later write that undid them, if any (`restored_by`, as on [`GrantLoss`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PermissionOverrideLoss {
     pub revocation_id: RoomOperationId,
     pub dropped_allow: RoomPermissions,
     pub added_deny: RoomPermissions,
+    pub restored_by: Option<RoomOperationId>,
+}
+
+/// How a loss judges a position once its restore is read (ADR 0066): a
+/// loss that cuts the position keeps it after all when a later write gave
+/// its bits back and that restore reaches the position.
+fn restored_verdict(
+    verdict: RecordVerdict,
+    restored_by: Option<RoomOperationId>,
+    reaches: &impl Fn(RoomOperationId) -> bool,
+) -> RecordVerdict {
+    match verdict {
+        RecordVerdict::Cuts if restored_by.is_some_and(reaches) => RecordVerdict::Keeps,
+        verdict => verdict,
+    }
+}
+
+/// ADR 0066: the bits of `removed` split by the write that gave each back,
+/// `None` for those no write gave back. `later` lists the writes that had
+/// seen the reduction, each as (key, signed time, operation id, the bits it
+/// gives); `saw(a, b)` says whether `a` had seen `b`. A bit's restore is the
+/// earliest giver: one no other giver had seen before it, the least signed
+/// time and operation id among several. Sorted by key, `None` first.
+pub(crate) fn split_restored<K: Copy + Ord>(
+    removed: RoomPermissions,
+    later: &[(K, u64, RoomOperationId, RoomPermissions)],
+    saw: impl Fn(K, K) -> bool,
+) -> Vec<(Option<K>, RoomPermissions)> {
+    let mut split: BTreeMap<Option<K>, RoomPermissions> = BTreeMap::new();
+    for bit in 0..u64::BITS {
+        let flag = 1_u64 << bit;
+        if removed.bits() & flag == 0 {
+            continue;
+        }
+        let givers: Vec<_> = later
+            .iter()
+            .filter(|(_, _, _, gives)| gives.bits() & flag != 0)
+            .collect();
+        let restorer = givers
+            .iter()
+            .filter(|(key, ..)| {
+                !givers
+                    .iter()
+                    .any(|(other, ..)| other != key && saw(*key, *other))
+            })
+            .min_by_key(|(_, at, id, _)| (*at, *id))
+            .map(|(key, ..)| *key);
+        let entry = split.entry(restorer).or_insert(RoomPermissions::NONE);
+        *entry = entry.union(RoomPermissions::from_bits(flag));
+    }
+    split.into_iter().collect()
 }
 impl PermissionOverrideLayer {
     pub(crate) fn at(
         &self,
         verdict: &impl Fn(RoomOperationId) -> RecordVerdict,
+        reaches: &impl Fn(RoomOperationId) -> bool,
     ) -> (
         RoomPermissions,
         RoomPermissions,
@@ -1018,7 +1172,7 @@ impl PermissionOverrideLayer {
             RoomPermissions::NONE,
         );
         for loss in &self.losses {
-            match verdict(loss.revocation_id) {
+            match restored_verdict(verdict(loss.revocation_id), loss.restored_by, reaches) {
                 RecordVerdict::Keeps => {
                     restore_allow = restore_allow.union(loss.dropped_allow);
                     suspended_deny = suspended_deny.union(loss.added_deny);
@@ -1063,6 +1217,7 @@ fn apply_channel_overrides<G: GovernanceView>(
     view: &G,
     chain: &LaneChainId,
     verdict: &impl Fn(RoomOperationId) -> RecordVerdict,
+    reaches: &impl Fn(RoomOperationId) -> bool,
     kept: &mut RoomPermissions,
     reach: &mut RoomPermissions,
     had: &mut RoomPermissions,
@@ -1072,7 +1227,7 @@ fn apply_channel_overrides<G: GovernanceView>(
     if let Some(layer) =
         view.channel_permission_override(chain.channel_id, RoomPermissionOverrideTarget::Everyone)
     {
-        let (allow_kept, allow_reach, deny_kept, deny_reach) = layer.at(verdict);
+        let (allow_kept, allow_reach, deny_kept, deny_reach) = layer.at(verdict, reaches);
         if !kept_admin {
             *kept = kept.difference(deny_kept).union(allow_kept);
         }
@@ -1091,6 +1246,9 @@ fn apply_channel_overrides<G: GovernanceView>(
         let Some(role_id) = grant.role_id else {
             continue;
         };
+        if !reaches(grant.grant_operation_id) {
+            continue;
+        }
         let mut role_kept = true;
         let mut role_reach = true;
         for loss in grant.losses.iter().filter(|loss| !loss.reduction) {
@@ -1107,7 +1265,7 @@ fn apply_channel_overrides<G: GovernanceView>(
             chain.channel_id,
             RoomPermissionOverrideTarget::Role { role_id },
         ) {
-            let (ak, ar, dk, dr) = layer.at(verdict);
+            let (ak, ar, dk, dr) = layer.at(verdict, reaches);
             if role_kept {
                 allow_kept = allow_kept.union(ak);
                 deny_reach = deny_reach.union(dr);
@@ -1153,8 +1311,12 @@ impl GrantLosses {
         }
     }
 
-    pub(super) fn bits(&self, verdict: &impl Fn(RoomOperationId) -> RecordVerdict) -> GrantBits {
-        self.permission_layer().bits(verdict)
+    pub(super) fn bits(
+        &self,
+        verdict: &impl Fn(RoomOperationId) -> RecordVerdict,
+        reaches: &impl Fn(RoomOperationId) -> bool,
+    ) -> GrantBits {
+        self.permission_layer().bits(verdict, reaches)
     }
 }
 
@@ -1164,13 +1326,19 @@ impl PermissionLayer<'_> {
     /// operation takes its bits, one without a record in its channel leaves
     /// them only within reach, and a mask reduction whose record keeps the
     /// operation gives back what it dropped, where no other loss takes it.
-    pub(super) fn bits(&self, verdict: &impl Fn(RoomOperationId) -> RecordVerdict) -> GrantBits {
+    /// A reduction a later write undid cuts nothing from a position that
+    /// restore reaches (`reaches`, ADR 0066).
+    pub(super) fn bits(
+        &self,
+        verdict: &impl Fn(RoomOperationId) -> RecordVerdict,
+        reaches: &impl Fn(RoomOperationId) -> bool,
+    ) -> GrantBits {
         let mut cut = RoomPermissions::NONE;
         let mut missing = RoomPermissions::NONE;
         let mut restored = RoomPermissions::NONE;
         let mut restorable = RoomPermissions::NONE;
         for loss in self.losses {
-            match verdict(loss.revocation_id) {
+            match restored_verdict(verdict(loss.revocation_id), loss.restored_by, reaches) {
                 RecordVerdict::Keeps if loss.reduction => restored = restored.union(loss.bits),
                 RecordVerdict::Keeps => {}
                 RecordVerdict::Missing => {
@@ -1190,15 +1358,15 @@ impl PermissionLayer<'_> {
     }
 }
 
-/// How a loss's records in one channel judge one operation of its subject
-/// there (ADR 0055 owner decision 33).
+/// How one loss judges one operation of its subject (ADR 0066).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RecordVerdict {
-    /// A record keeps the operation: it is at or below its chain's cutoff.
+    /// The loss takes nothing from the operation.
     Keeps,
-    /// The channel holds no record of the loss for the subject yet, which
-    /// cuts nothing until it does.
+    /// The governance judging the operation does not hold the loss yet (the
+    /// evaluator's and the fold's channel-scope readings), which leaves it
+    /// within reach until it does.
     Missing,
-    /// A record cuts the operation: it is above its chain's cutoff.
+    /// The loss takes what it took from the operation.
     Cuts,
 }

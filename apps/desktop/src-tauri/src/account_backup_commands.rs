@@ -98,16 +98,6 @@ pub async fn persist_backup_preferences(
     state.persist_backup_preferences(input).await
 }
 
-/// HUNT-recovery-1: the person's explicit choice (the webview confirms it first) that this
-/// restored device's backups replace the earlier backup their friends still hold.
-#[tauri::command]
-pub async fn replace_old_backups(
-    state: Active,
-) -> Result<AccountBackupStatusResponse, AccountExportCommandError> {
-    state.replace_old_backups()?;
-    state.account_backup_status(now_ms()?)
-}
-
 /// Turns "Protect my trusted friends: keep and send backups" on or off. Turning it off does
 /// not change trust; the webview revokes the trusted friends first, after asking.
 #[tauri::command]

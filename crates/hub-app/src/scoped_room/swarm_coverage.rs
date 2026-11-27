@@ -3,6 +3,17 @@ use super::{ScopedRoomError, ScopedRoomUseCases, governance, index};
 use hub_core::ids::{RoomId, RoomOperationId};
 use hub_crypto::DeviceKeyBundle;
 
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn unhex(hex: &str) -> Vec<u8> {
+    (0..hex.len())
+        .step_by(2)
+        .filter_map(|at| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok())
+        .collect()
+}
+
 impl ScopedRoomUseCases {
     /// ADR 0062 round 3: the canonical bytes, hex, of `room`'s Space-scope operation
     /// `operation_id`, for a real-network run to hand it to other devices as a relaying member
@@ -19,31 +30,92 @@ impl ScopedRoomUseCases {
         let mut out = Vec::new();
         for operation in operations {
             if operation.unsigned.operation_id == operation_id {
-                let bytes = hub_core::codec::encode_canonical_body(&operation)?;
-                out.push(bytes.iter().map(|byte| format!("{byte:02x}")).collect());
+                out.push(hex(&hub_core::codec::encode_canonical_body(&operation)?));
             }
         }
         Ok(out)
     }
 
+    /// ADR 0066 coverage (rank 57): the canonical bytes, hex, of every record this device holds
+    /// in `channel`'s channel scope and in its own writer lane there -- `operation_ids` and all
+    /// they name, which a relaying member may lack (a private channel's scope) -- with the
+    /// channel object of each message among them as `commitment:ciphertext` hex: what a removed
+    /// member's stale device hands an accomplice to relay. Refused unless every one of
+    /// `operation_ids` is among them.
+    pub fn swarm_export_channel_records(
+        &self,
+        room: RoomId,
+        channel: hub_core::ids::RoomChannelId,
+        operation_ids: &[RoomOperationId],
+    ) -> Result<(Vec<String>, Vec<String>), ScopedRoomError> {
+        let local = self.local_account_id()?;
+        let mut scopes = vec![super::authoring::channel_scope(room, channel)];
+        if let Some(membership) =
+            governance::state(&self.app, room)?.channel_lane_basis(channel, local)
+        {
+            scopes.push(super::authoring::writer_scope(
+                room, channel, local, membership,
+            ));
+        }
+        let (mut operations, mut objects) = (Vec::new(), Vec::new());
+        let mut found = 0;
+        for scope in scopes {
+            for operation in super::authoring::fetch_scope_operations(self.app.store(), scope)? {
+                found += usize::from(operation_ids.contains(&operation.unsigned.operation_id));
+                if operation.unsigned.id_body.operation_kind
+                    == hub_core::room_operation::RoomOperationKind::MESSAGE
+                {
+                    let publication =
+                        hub_core::channel_publication::decode_scoped_channel_publication(
+                            &operation,
+                        )?;
+                    let object_id =
+                        hub_core::channel_object::derive_channel_object_commitment_digest(
+                            &publication.commitment,
+                        )?;
+                    if let Some(object) = self.app.store().room_scoped_object(object_id)? {
+                        let commitment =
+                            hub_core::codec::encode_canonical_body(&object.commitment)?;
+                        objects.push(format!("{}:{}", hex(&commitment), hex(&object.ciphertext)));
+                    }
+                }
+                operations.push(hex(&hub_core::codec::encode_canonical_body(&operation)?));
+            }
+        }
+        if found < operation_ids.len() {
+            return Err(ScopedRoomError::Pending {
+                missing: operation_ids.len() - found,
+            });
+        }
+        Ok((operations, objects))
+    }
+
     /// ADR 0062 round 3: admits `operations` (hex canonical bytes) into `room` as if a session
-    /// peer had relayed them, and tells what admission made of each.
+    /// peer had relayed them, with `objects` (`commitment:ciphertext` hex, from
+    /// [`Self::swarm_export_channel_records`]), and tells what admission made of each.
     pub fn swarm_relay_operations(
         &self,
         room: RoomId,
         operations: &[String],
+        objects: &[String],
     ) -> Result<serde_json::Value, ScopedRoomError> {
         let mut decoded = Vec::new();
         for hex in operations {
-            let bytes: Vec<u8> = (0..hex.len())
-                .step_by(2)
-                .filter_map(|at| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok())
-                .collect();
             decoded.push(hub_core::codec::decode_canonical_body::<
                 hub_core::room_scoped_operation::SignedRoomScopedOperation,
-            >(&bytes)?);
+            >(&unhex(hex))?);
         }
-        let report = self.import_operations(room, decoded, Vec::new())?;
+        let mut carried = Vec::new();
+        for object in objects {
+            let Some((commitment, ciphertext)) = object.split_once(':') else {
+                continue;
+            };
+            carried.push(hub_store::RoomScopedAdmissionObject {
+                commitment: hub_core::codec::decode_canonical_body(&unhex(commitment))?,
+                ciphertext: unhex(ciphertext),
+            });
+        }
+        let report = self.import_operations(room, decoded, carried)?;
         Ok(serde_json::json!({
             "admitted": report.admitted.len(),
             "pending": report.pending.iter().map(|p| format!("{:?}", p.reason)).collect::<Vec<_>>(),

@@ -170,7 +170,18 @@ pub(crate) fn removed(
     acceptance: &TestEvent,
     marker: u8,
 ) -> TestEvent {
-    removed_after(author, peer, acceptance, &[], marker)
+    removed_at(author, peer, acceptance, marker, u64::from(marker))
+}
+
+/// [`removed`], signed as made at `created_at_ms`.
+pub(crate) fn removed_at(
+    author: AccountId,
+    peer: AccountId,
+    acceptance: &TestEvent,
+    marker: u8,
+    created_at_ms: u64,
+) -> TestEvent {
+    removed_after_at(author, peer, acceptance, &[], marker, created_at_ms)
 }
 
 /// A removal of `acceptance` that also names `seen` as causal parents.
@@ -181,13 +192,25 @@ pub(crate) fn removed_after(
     seen: &[&TestEvent],
     marker: u8,
 ) -> TestEvent {
-    removal_with(
+    removed_after_at(author, peer, acceptance, seen, marker, u64::from(marker))
+}
+
+fn removed_after_at(
+    author: AccountId,
+    peer: AccountId,
+    acceptance: &TestEvent,
+    seen: &[&TestEvent],
+    marker: u8,
+    created_at_ms: u64,
+) -> TestEvent {
+    removal_with_at(
         author,
         peer,
         acceptance,
         request_id(acceptance),
         seen,
         marker,
+        created_at_ms,
     )
 }
 
@@ -210,6 +233,27 @@ fn removal_with(
     seen: &[&TestEvent],
     marker: u8,
 ) -> TestEvent {
+    removal_with_at(
+        author,
+        peer,
+        target,
+        request,
+        seen,
+        marker,
+        u64::from(marker),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn removal_with_at(
+    author: AccountId,
+    peer: AccountId,
+    target: &TestEvent,
+    request: FriendRequestId,
+    seen: &[&TestEvent],
+    marker: u8,
+    created_at_ms: u64,
+) -> TestEvent {
     let mut parents: Vec<_> = seen.iter().map(|event| event_id(event)).collect();
     parents.push(event_id(target));
     parents.sort_unstable();
@@ -221,10 +265,11 @@ fn removal_with(
         peer_account: peer,
         accepted_event_id: event_id(target),
     };
-    event(
+    event_at(
         author,
         peer,
         marker,
+        created_at_ms,
         RelationshipEventKind::CONTACT_REMOVED,
         encode_canonical_body(&selected).unwrap(),
         parents,
@@ -256,6 +301,19 @@ fn event(
     body: Vec<u8>,
     parents: Vec<RelationshipEventId>,
 ) -> TestEvent {
+    event_at(author, peer, marker, u64::from(marker), kind, body, parents)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn event_at(
+    author: AccountId,
+    peer: AccountId,
+    marker: u8,
+    created_at_ms: u64,
+    kind: RelationshipEventKind,
+    body: Vec<u8>,
+    parents: Vec<RelationshipEventId>,
+) -> TestEvent {
     let id_body = RelationshipEventIdBody {
         ext: Default::default(),
         version: WireVersion::new(),
@@ -267,7 +325,7 @@ fn event(
         lane_seq: 1,
         previous_event_id: None,
         causal_parents: RelationshipCausalParents::new(parents).unwrap(),
-        created_at_ms: u64::from(marker),
+        created_at_ms,
         event_kind: kind,
         event_body: BoundedBytes::new(body).unwrap(),
     };

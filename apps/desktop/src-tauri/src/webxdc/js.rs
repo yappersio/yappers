@@ -23,9 +23,6 @@ pub(crate) struct InitialData {
     pub(crate) self_name: String,
     pub(crate) context: String,
     pub(crate) can_write: bool,
-    /// Webxdc S6r2: the app room is a ledger (`webxdc.yappers.ledger`), so the
-    /// app knows at startup that every update carries `yappers.ledger.time`.
-    pub(crate) ledger: bool,
     /// The one host API number, `window.webxdc.yappers.api` and the manifest's gate.
     pub(crate) api: u16,
     pub(crate) local: BTreeMap<String, String>,
@@ -38,7 +35,6 @@ impl InitialData {
         self_name: String,
         context: String,
         can_write: bool,
-        ledger: bool,
         local: BTreeMap<String, String>,
     ) -> Self {
         Self {
@@ -46,7 +42,6 @@ impl InitialData {
             self_name,
             context,
             can_write,
-            ledger,
             api: hub_core::webxdc::MINIAPP_HOST_API,
             local,
             storage_quota_bytes: WEBXDC_STORAGE_QUOTA_BYTES,
@@ -147,7 +142,6 @@ mod tests {
             "Probe </script><script>alert(1)</script>".to_owned(),
             "dm".to_owned(),
             true,
-            false,
             BTreeMap::from([("seed".to_owned(), "</script>".to_owned())]),
         )
     }
@@ -176,11 +170,6 @@ mod tests {
             assert!(prelude.contains(name), "the prelude must deny {name}");
         }
         assert!(prelude.contains("window.__WEBXDC_INITIAL__ ="));
-        // Webxdc S6r2: the app knows its room's ledger mode before its first line runs.
-        assert!(prelude.contains("\"ledger\":false"));
-        let mut ledger = initial();
-        ledger.ledger = true;
-        assert!(super::prelude(&ledger).contains("\"ledger\":true"));
         assert!(
             prelude.contains("holders.push(proto)"),
             "a deny must cover the prototype as well"
@@ -234,7 +223,6 @@ mod tests {
             "api: initial.api",
             "context: initial.context",
             "canWrite: Boolean(initial.canWrite)",
-            "ledger: Boolean(initial.ledger)",
             "Object.freeze(api)",
             "storageQuotaBytes",
             "MAX_QUEUED_UPDATES",
@@ -243,6 +231,14 @@ mod tests {
             "webxdc sendUpdate queue is full",
             // Note 33, S7: realtime, bytes only, through the same bridge.
             "joinRealtimeChannel: joinRealtimeChannel",
+            // Standard webxdc additions: a chat draft and the system picker.
+            "sendToChat: sendToChat",
+            "importFiles: importFiles",
+            "type: \"send-to-chat\"",
+            "type: \"import-files\"",
+            "__webxdcSendToChatResult",
+            "__webxdcImportFilesResult",
+            "MAX_CHAT_FILE_BYTES = 32 * 1024 * 1024",
             "REALTIME_MAX_BYTES = 128000",
             "type: \"realtime-send\"",
             "type: \"realtime-join\"",

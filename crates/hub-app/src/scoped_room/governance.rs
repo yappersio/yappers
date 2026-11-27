@@ -133,8 +133,54 @@ pub(super) struct RoomGovernance {
     // Only checked ciphertext-derived absence/reach proofs; never an unknown.
     bundle_device_exposure:
         BTreeMap<hub_core::ids::ChannelKeyEpochId, super::key_bundle::DeviceExposureMemo>,
+    /// ADR 0066 key custody: the stored records this device first stored
+    /// after it already held a loss of their author's standing signed later
+    /// than they claim -- the "arrived after removal" note. Local only,
+    /// never synced: kept in each one's records row ([`ARRIVED_AFTER_REMOVAL`])
+    /// and empty for a governance built from records alone. Shared, so a
+    /// key-serving loop reads it once ([`marks`]).
+    arrived_after_removal: Arc<BTreeSet<RoomOperationId>>,
+    /// ADR 0066 key custody: when this device began holding the Space's
+    /// governance ([`held_since_key`]). A loss signed before it is history
+    /// this device caught up on, never one it held before a record arrived.
+    held_since: Option<u64>,
+    /// Whether [`Self::held_since`] was set by this run and its row is not
+    /// committed yet.
+    held_since_unwritten: bool,
     #[cfg(test)]
     line_walks: usize,
+}
+
+/// The bit of a records row's standing byte that keeps the record's "arrived
+/// after removal" note ([`RoomGovernance::arrived_after_removal`]).
+const ARRIVED_AFTER_REMOVAL: u8 = 0x80;
+/// A records row's standing byte's offset: after its scope, chain and
+/// sequence.
+const STANDING_AT: usize = 72;
+/// The `IndexMeta` tag of the row keeping when this device began holding a
+/// Space's governance ([`held_since_key`]).
+const HELD_SINCE_TAG: u8 = 0x7b;
+
+/// ADR 0066 key custody: the `IndexMeta` row keeping when this device began
+/// holding `room_id`'s governance, its local clock then, big-endian. A loss
+/// signed before it reached this device as catch-up, with the history it
+/// came with, so nothing is marked against it (`arrives_after_removal`, the
+/// content index's message note). Local only; written once.
+pub(super) fn held_since_key(room_id: RoomId) -> Vec<u8> {
+    let mut key = room_id.as_bytes().to_vec();
+    key.push(HELD_SINCE_TAG);
+    key
+}
+
+/// When this device began holding `room_id`'s governance, if it recorded it.
+pub(super) fn held_since(
+    store: &hub_store::Store,
+    room_id: RoomId,
+) -> Result<Option<u64>, ScopedRoomError> {
+    Ok(store
+        .room_scoped_index_get(Table::IndexMeta, &held_since_key(room_id))?
+        .and_then(|raw| <[u8; 8]>::try_from(raw.as_slice()).ok())
+        .map(u64::from_be_bytes))
 }
 
 /// A writer's changes to a room's evaluator before its commit lands (see
@@ -232,11 +278,10 @@ impl RoomGovernance {
         });
         self.authored.clear();
         self.authored_changed.clear();
+        self.held_since_unwritten = false;
         (relay_changed, before)
     }
 
-    /// Moves the evaluator's clock to `now_ms` if that is later, returning
-    /// every record whose verdict that changed.
     fn advance(&mut self, now_ms: u64) -> BTreeSet<RoomOperationId> {
         if now_ms <= self.now_ms {
             return BTreeSet::new();
@@ -624,6 +669,26 @@ fn admission_now_ms(app: &HubApp) -> Result<u64, ScopedRoomError> {
     Ok(clock.unwrap_or(u64::MAX))
 }
 
+/// ADR 0066 key custody: the time a device that holds nothing of a Space yet
+/// records as when it began holding it ([`held_since_key`]): its clock.
+#[cfg(not(test))]
+fn held_since_now(app: &HubApp) -> Result<u64, ScopedRoomError> {
+    admission_now_ms(app)
+}
+
+/// Test-only: the clock a test set ([`set_admission_clock`]), else the start
+/// of time, so a test's fixtures hold every Space from before any loss.
+#[cfg(test)]
+fn held_since_now(app: &HubApp) -> Result<u64, ScopedRoomError> {
+    let clock = app
+        .scoped_room_runtime
+        .governances()
+        .clock
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    Ok(clock.unwrap_or(0))
+}
+
 /// OR-3: the clock the content index holds content dated ahead against --
 /// the one admissions judge future-dated governance records against, so a
 /// test's clock ([`set_admission_clock`]) sets both -- or, when our servers
@@ -898,6 +963,7 @@ fn load_in_store(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, Scoped
     let mut frontiers = BTreeMap::new();
     let mut scopes = BTreeSet::new();
     let mut checkpoint_records = BTreeSet::new();
+    let mut arrived_after_removal = BTreeSet::new();
     // One read transaction per scope, not one per record.
     let mut readers: BTreeMap<RoomScopeId, hub_store::RoomScopedDurableScopeReader> =
         BTreeMap::new();
@@ -947,7 +1013,15 @@ fn load_in_store(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, Scoped
         #[cfg(test)]
         LOAD_RECORD_DECODES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let action = record.decode_action();
-        if value.get(72) == Some(&0)
+        if value
+            .get(STANDING_AT)
+            .is_some_and(|standing| *standing & ARRIVED_AFTER_REMOVAL != 0)
+        {
+            arrived_after_removal.insert(operation_id);
+        }
+        if value
+            .get(STANDING_AT)
+            .is_some_and(|standing| *standing & !ARRIVED_AFTER_REMOVAL == 0)
             && matches!(
                 action,
                 Ok(DecodedRoomScopedControlAction::GovernanceCheckpoint(_))
@@ -1003,6 +1077,9 @@ fn load_in_store(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, Scoped
         line_cache: BTreeMap::new(),
         bundle_cache: BTreeMap::new(),
         bundle_device_exposure: BTreeMap::new(),
+        arrived_after_removal: Arc::new(arrived_after_removal),
+        held_since: held_since(store, room_id)?,
+        held_since_unwritten: false,
         #[cfg(test)]
         line_walks: 0,
     })
@@ -1342,9 +1419,6 @@ fn own_membership(action: &DecodedRoomScopedControlAction, author: AccountId) ->
         DecodedRoomScopedControlAction::Denial(denial) => {
             denial.kind == RoomScopedDenialKind::MEMBER_LEFT && denial.subject_account_id == author
         }
-        DecodedRoomScopedControlAction::RevocationCutoff(record) => {
-            record.subject_account_id == author
-        }
         _ => false,
     }
 }
@@ -1525,6 +1599,25 @@ fn sign_with_pending(
     };
     // ADR 0062 H4: never dated before what it names, whatever this clock says.
     let stamp = authoring::chain_stamp(app.store(), scope, &causal_parents, batch, now_ms)?;
+    let stamp = authoring::previous_stamp(app.store(), scope, previous, batch, stamp)?;
+    // Review G2: a loss is never dated before what it names, beyond the
+    // slack, which every member refuses.
+    let stamp = if has_frontier(&action) {
+        let anchor: Vec<RoomOperationId> = control
+            .ext
+            .anchor
+            .as_ref()
+            .map(|anchor| anchor.space.as_slice().to_vec())
+            .unwrap_or_default();
+        governance
+            .evaluator
+            .named_signed_at(&header, &action, &anchor)
+            .map_or(stamp, |named| {
+                stamp.max(named.saturating_sub(FUTURE_DATED_MS))
+            })
+    } else {
+        stamp
+    };
     let mut id_body = RoomScopedOperationIdBody {
         ext: Default::default(),
         version: WireVersion::new(),
@@ -1598,6 +1691,7 @@ fn sign_with_pending(
     let input = GovernanceInput::from_operation(Arc::new(signed.clone()))
         .map_err(|_| ScopedRoomError::Rejected(ScopedRejectReason::InvalidPayload))?;
     let report = governance.insert(vec![input.clone()]);
+
     let verdict = governance.evaluator.verdict(operation_id);
     let pending_allowed = allow_pending
         && matches!(
@@ -2014,6 +2108,13 @@ pub(super) fn admit(
     }
     let governance = current(app, room_id, &mut guard)?;
     governance.begin();
+    // ADR 0066 key custody: which candidates this device holds already, so
+    // only a record first stored now may be marked as arrived after removal.
+    let held_before: BTreeSet<RoomOperationId> = candidates
+        .iter()
+        .map(|operation| operation.unsigned.operation_id)
+        .filter(|operation_id| governance.evaluator.verdict(*operation_id).is_some())
+        .collect();
     let mut changed = governance.advance(admission_now_ms(app)?);
     let mut outcomes: Vec<(SignedRoomScopedOperation, Option<GovernanceOutcome>)> = Vec::new();
     let mut inputs: BTreeMap<RoomOperationId, GovernanceInput> = BTreeMap::new();
@@ -2177,6 +2278,27 @@ pub(super) fn admit(
         }
         resolved.push((operation, outcome));
     }
+    // ADR 0066 key custody: the first batch this device holds the Space by
+    // starts its catch-up; only a loss signed after that start marks.
+    let held_since = match governance.held_since {
+        Some(since) => since,
+        None => {
+            let since = held_since_now(app)?;
+            governance.held_since = Some(since);
+            governance.held_since_unwritten = true;
+            since
+        }
+    };
+    let after = governance.state();
+    for (operation, _) in &resolved {
+        let operation_id = operation.unsigned.operation_id;
+        if !held_before.contains(&operation_id)
+            && governance.evaluator.verdict(operation_id).is_some()
+            && arrives_after_removal(&after, operation, held_since)
+        {
+            Arc::make_mut(&mut governance.arrived_after_removal).insert(operation_id);
+        }
+    }
     for (origin, dropped) in dropped {
         tracing::debug!(
             room = ?room_id,
@@ -2209,6 +2331,94 @@ pub(super) fn admit(
         changed_epochs,
         charges,
     })
+}
+
+/// ADR 0066 key custody: whether `operation`, a record this device stores for
+/// the first time, gives access or power -- a channel access grant, a role
+/// assignment, an Admin appointment, a role write or a permission write that
+/// allows a bit -- while `state` already holds a loss of its author's
+/// standing signed later than the record claims and later than `held_since`,
+/// when this device began holding the Space: a loss it caught up on with the
+/// history it came with marks nothing. Such a record keeps its effect; the
+/// device only marks it, and serves no epoch key on it alone
+/// ([`served_reader`]).
+fn arrives_after_removal(
+    state: &GovernanceState,
+    operation: &SignedRoomScopedOperation,
+    held_since: u64,
+) -> bool {
+    let body = &operation.unsigned.id_body;
+    if state
+        .latest_standing_loss_at(body.author_account_id)
+        .is_none_or(|loss_at| loss_at <= body.created_at_ms.max(held_since))
+    {
+        return false;
+    }
+    match decode_room_scoped_control_action(operation) {
+        Ok(
+            DecodedRoomScopedControlAction::ChannelAccessGranted(_)
+            | DecodedRoomScopedControlAction::RoleAssigned(_)
+            | DecodedRoomScopedControlAction::AdminAppointed(_)
+            | DecodedRoomScopedControlAction::RoleDefined(_)
+            | DecodedRoomScopedControlAction::RoleUpdated(_)
+            | DecodedRoomScopedControlAction::SpaceEveryonePermissionsSet(_),
+        ) => true,
+        Ok(DecodedRoomScopedControlAction::ChannelPermissionOverrideSet(value)) => {
+            value.allow != hub_core::room_permissions::RoomPermissions::NONE
+        }
+        Ok(DecodedRoomScopedControlAction::CategoryPermissionOverrideSet(value)) => {
+            value.allow != hub_core::room_permissions::RoomPermissions::NONE
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only: how many times this thread read a room's marks ([`marks`]).
+    static MARK_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Test-only: how many times this thread read a room's marks since the last
+/// call.
+#[cfg(test)]
+pub(super) fn take_mark_reads_for_test() -> usize {
+    MARK_READS.with(|reads| reads.replace(0))
+}
+
+/// ADR 0066 key custody: the governance records this device marked as
+/// arrived after removal in `room_id` ([`arrives_after_removal`]), from
+/// memory and shared: a key-serving loop reads it once, then judges every
+/// reader with [`served_reader`] without another read.
+pub(super) fn marks(
+    app: &HubApp,
+    room_id: RoomId,
+) -> Result<Arc<BTreeSet<RoomOperationId>>, ScopedRoomError> {
+    #[cfg(test)]
+    MARK_READS.with(|reads| reads.set(reads.get() + 1));
+    with(app, room_id, |governance| {
+        Ok(Arc::clone(&governance.arrived_after_removal))
+    })
+}
+
+/// ADR 0066 key custody: whether this device serves `channel_id`'s epoch
+/// keys to `account_id` -- seals or reseals one to it -- in `state`: while
+/// its access there stands, unless every source of it rests on a record in
+/// `marks` ([`marks`]). Reads no store and allocates nothing. Local serving
+/// policy only: governance, and so every verdict, is unchanged. A grant a
+/// removed manager signs afterwards and backdates reaches every holder that
+/// already held the loss marked, so none of them serves its grantee a key;
+/// an honest grant signed just before the loss but reaching a holder only
+/// after it waits, there, for the owner to grant again.
+pub(super) fn served_reader(
+    marks: &BTreeSet<RoomOperationId>,
+    state: &GovernanceState,
+    channel_id: RoomChannelId,
+    account_id: AccountId,
+) -> bool {
+    state.channel_access(account_id, channel_id).is_some()
+        && (marks.is_empty()
+            || !state.access_only_through(account_id, channel_id, |record| marks.contains(&record)))
 }
 
 /// The order admission's stage 2 inserts one batch's candidates in: each
@@ -2390,6 +2600,16 @@ fn table_rows(
 ) -> Result<RoomScopedIndexDelta, ScopedRoomError> {
     let evaluator = &governance.evaluator;
     let mut delta = RoomScopedIndexDelta::for_room(room_id);
+    if governance.held_since_unwritten
+        && !stored.is_empty()
+        && let Some(since) = governance.held_since
+    {
+        delta.put(
+            Table::IndexMeta,
+            &held_since_key(room_id),
+            &since.to_be_bytes(),
+        );
+    }
     let mut touched: Vec<RoomOperationId> = stored.to_vec();
     touched.extend(changed.iter().filter(|id| !stored.contains(id)));
     for operation_id in touched {
@@ -2411,7 +2631,9 @@ fn table_rows(
         record.extend_from_slice(scope_id.as_bytes());
         record.extend_from_slice(chain.as_bytes());
         record.extend_from_slice(&body.author_seq.to_be_bytes());
-        record.push(standing_code(verdict));
+        let arrived = governance.arrived_after_removal.contains(&operation_id);
+
+        record.push(standing_code(verdict) | if arrived { ARRIVED_AFTER_REMOVAL } else { 0 });
         let written: Vec<Vec<u8>> = input
             .header
             .writes

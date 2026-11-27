@@ -180,6 +180,16 @@ describe("ScopedMessageRow actions (design-system 10.2)", () => {
     expect(html).toContain("(edited)");
   });
 
+  it("shows the arrived-after-removal note on the row that carries it, after the edit mark", () => {
+    const noted = textContent(parseMarkup(render({ message: message({ edited: true, arrivedAfterRemoval: true }) })));
+    expect(noted).toContain(`(edited) · ${enCatalog.scopedSpaces.arrivedAfterRemoval}`);
+    const alone = textContent(parseMarkup(render({ message: message({ arrivedAfterRemoval: true }) })));
+    expect(alone).toContain(enCatalog.scopedSpaces.arrivedAfterRemoval);
+    expect(alone).not.toContain("(edited)");
+    const plain = textContent(parseMarkup(render()));
+    expect(plain).not.toContain(enCatalog.scopedSpaces.arrivedAfterRemoval);
+  });
+
   it("keeps attachment actions on a message nobody may change", () => {
     const html = render({
       message: message({

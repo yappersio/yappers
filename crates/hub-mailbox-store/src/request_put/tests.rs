@@ -3,7 +3,7 @@
 
 use crate::{
     StoreError, counters,
-    put::tests::ack,
+    put::{Placement, tests::ack},
     records::fixtures::{publication, publish},
     schema, tables,
     test_support::Fixture,
@@ -14,9 +14,11 @@ use hub_core::{
     mailbox::{
         copy::{Copy, CopyHeader, SizeClass, Wake},
         ids::{CopyId, GrantId},
+        inbox::{Ack, AckDisposition, AckEntry},
         records::{RecordKind, RecoveryEnabled, RequestPolicy},
         request::{RequestBootstrap, RequestEntry},
         requests::RequestPut,
+        storage_types::data_rows::PoolKind,
         work::{Admission, AdmissionKind, WorkOffer, WorkProof},
     },
     wire::Ed25519Signature,
@@ -201,6 +203,97 @@ fn public_from(
     }
 }
 
+/// A deterministic 32-byte identity for a seeded test sender or copy.
+fn seeded(seed: u32) -> [u8; 32] {
+    let mut bytes = [0_u8; 32];
+    bytes[..4].copy_from_slice(&seed.to_be_bytes());
+    bytes[4..12].copy_from_slice(
+        &u64::from(seed)
+            .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+            .to_be_bytes(),
+    );
+    bytes[31] = 0x5a;
+    bytes
+}
+
+/// Admits one fixed-class pool copy directly, as a Sybil that precomputed
+/// its work would. The pool fairness, not the work gate, is under test.
+fn admit_pool(fixture: &Fixture, seed: u32, sender: [u8; 32], pool: PoolKind) -> crate::Result<()> {
+    let copy = Copy {
+        header: CanonicalBytes::from_value(&CopyHeader {
+            copy_id: CopyId::from_bytes(seeded(seed)),
+            grant_id: GrantId::from_bytes([9; 16]),
+            epoch: 1,
+            not_after: fixture.clock.wall_ms + 3_600_000,
+            wake: Wake::NONE,
+            size_class: SizeClass::KIB_4,
+            ext: Default::default(),
+        })
+        .unwrap(),
+        enc: [3; 32],
+        ciphertext: BoundedBytes::new(vec![u8::try_from(seed % 251).unwrap(); 4096]).unwrap(),
+        ext: Default::default(),
+    };
+    let frozen = CanonicalBytes::<Copy, 278_762>::from_value(&copy).unwrap();
+    fixture
+        .store
+        .write(fixture.clock, true, |tx, now| {
+            let plan = fixture.roster.plan.decode().unwrap();
+            fixture
+                .store
+                .admit_copy_tx(
+                    tx,
+                    &frozen,
+                    Placement {
+                        allocation: fixture.allocation,
+                        plan: &plan,
+                        epoch: 1,
+                        author_slot: None,
+                        grant: None,
+                        pool,
+                        sender: Some(sender),
+                    },
+                    now,
+                )
+                .map(|_| ())
+        })
+        .map(|_| ())
+}
+
+fn resident_copy(fixture: &Fixture, id: [u8; 32]) -> bool {
+    fixture
+        .store
+        .read(|tx| Ok(tables::raw_get(tx, schema::COPY_META, &id)?.is_some()))
+        .unwrap()
+}
+
+/// Marks one resident pool copy as stored on slot zero, leaving it resident
+/// for the other slot. Delivered requests are the only displacement victims.
+fn deliver(fixture: &Fixture, copy: [u8; 32], request: u8) {
+    let ack = Ack {
+        entries: BoundedVec::new(vec![
+            CanonicalBytes::from_value(&AckEntry {
+                copy_id: CopyId::from_bytes(copy),
+                disposition: AckDisposition::STORED,
+                ext: Default::default(),
+            })
+            .unwrap(),
+        ])
+        .unwrap(),
+        ext: Default::default(),
+    };
+    fixture
+        .store
+        .ack(
+            fixture.clock,
+            &fixture.actors[0],
+            &fixture.context(0, request),
+            &ack,
+        )
+        .unwrap()
+        .into_outcome();
+}
+
 /// Records `items` public requests from `requester` to the fixture's
 /// allocation in this hour, as if they had come (the requester's own pair
 /// budget and its store-wide volume); real requests past the first few
@@ -374,7 +467,15 @@ fn public_budget_exhaustion_is_per_requester_and_spares_invitations() {
         Err(StoreError::Denied)
     ));
     let pool = u8::try_from(crate::policy::INVITATION_POOL_ITEMS).unwrap();
+    let today = fixture.clock.wall_ms / crate::work_floor::DAY_MS;
     for id in 20..20 + pool {
+        set_sender_row(
+            &fixture,
+            crate::work_floor::SENDER_AGE,
+            [id; 32],
+            today - 5,
+            u32::try_from(today).unwrap(),
+        );
         let reply = fixture
             .store
             .request_put(
@@ -678,8 +779,9 @@ fn young_senders_pay_a_targets_load_and_established_ones_do_not() {
     assert_eq!(floor(old), 0);
 }
 
-/// When a target's public pool is full, an older sender's request displaces
-/// the youngest sender's delivered request, never one of equal or greater age.
+/// A full pool displaces a delivered request so a newcomer can land. With
+/// every sender holding one request, the delivered one is the only eligible
+/// victim; an undelivered body is never dropped.
 #[test]
 fn a_full_public_pool_displaces_the_youngest_delivered_senders_request() {
     let fixture = Fixture::new(2);
@@ -731,9 +833,9 @@ fn a_full_public_pool_displaces_the_youngest_delivered_senders_request() {
             .read(|tx| Ok(tables::raw_get(tx, schema::COPY_META, &[id; 32])?.is_some()))
             .unwrap()
     };
-    assert!(!resident(1), "the youngest sender's request made room");
+    assert!(!resident(1), "the delivered request made room");
     assert!(resident(2) && resident(pool + 1));
-    // Every remaining request is from an equally old sender: no displacement.
+    // Every remaining request is undelivered, so no further displacement is safe.
     let late = pool + 2;
     set_sender_row(
         &fixture,
@@ -758,6 +860,130 @@ fn a_full_public_pool_displaces_the_youngest_delivered_senders_request() {
         u32::from(usage.request_public_items),
         crate::policy::PUBLIC_POOL_ITEMS
     );
+}
+
+/// A full public pool with no delivered request refuses a newcomer instead of
+/// dropping unread mail.
+#[test]
+fn a_full_public_pool_refuses_instead_of_displacing_a_resident_request() {
+    let fixture = Fixture::new(1);
+    install(&fixture, &policy(&fixture, 9, true), 1);
+    let today = fixture.clock.wall_ms / crate::work_floor::DAY_MS;
+    let pool = u8::try_from(crate::policy::PUBLIC_POOL_ITEMS).unwrap();
+    for id in 1..=pool {
+        set_sender_row(
+            &fixture,
+            crate::work_floor::SENDER_AGE,
+            [id; 32],
+            today - 5,
+            u32::try_from(today).unwrap(),
+        );
+        let reply = fixture
+            .store
+            .request_put(
+                fixture.clock,
+                &requester(&fixture, id, id),
+                &public_from(&fixture, id, 9, id, [id; 32], 0),
+            )
+            .unwrap();
+        assert_eq!(
+            reply.outcome().state,
+            hub_core::mailbox::replies::PutState::COMMITTED
+        );
+    }
+    let resident = |id: u8| {
+        fixture
+            .store
+            .read(|tx| Ok(tables::raw_get(tx, schema::COPY_META, &[id; 32])?.is_some()))
+            .unwrap()
+    };
+    let late = pool + 1;
+    set_sender_row(
+        &fixture,
+        crate::work_floor::SENDER_AGE,
+        [late; 32],
+        today - 5,
+        u32::try_from(today).unwrap(),
+    );
+    assert!(matches!(
+        fixture.store.request_put(
+            fixture.clock,
+            &requester(&fixture, late, late),
+            &public_from(&fixture, late, 9, late, [late; 32], 0)
+        ),
+        Err(StoreError::Quota)
+    ));
+    assert!(resident(1) && resident(pool), "no resident request moved");
+    assert!(!resident(late));
+    let usage = fixture
+        .store
+        .read(|tx| counters::allocation_usage(tx, fixture.allocation))
+        .unwrap();
+    assert_eq!(
+        u32::from(usage.request_public_items),
+        crate::policy::PUBLIC_POOL_ITEMS
+    );
+}
+
+/// F7: a public request the target's only slot REJECTED (it could not stage it) frees its pool
+/// item at once when no dormant slot could replay it, so rejected requests cannot close a full
+/// pool to new ones.
+#[test]
+fn a_rejected_public_request_frees_its_pool_item() {
+    let fixture = Fixture::new(1);
+    install(&fixture, &policy(&fixture, 9, true), 1);
+    let today = fixture.clock.wall_ms / crate::work_floor::DAY_MS;
+    let last = u32::try_from(today).unwrap();
+    let pool = u8::try_from(crate::policy::PUBLIC_POOL_ITEMS).unwrap();
+    for id in 1..=pool {
+        set_sender_row(
+            &fixture,
+            crate::work_floor::SENDER_AGE,
+            [id; 32],
+            today - 5,
+            last,
+        );
+        fixture
+            .store
+            .request_put(
+                fixture.clock,
+                &requester(&fixture, id, id),
+                &public_from(&fixture, id, 9, id, [id; 32], 0),
+            )
+            .unwrap()
+            .into_outcome();
+    }
+    ack(
+        &fixture,
+        0,
+        1,
+        hub_core::mailbox::inbox::AckDisposition::REJECTED,
+    );
+    assert!(
+        !resident_copy(&fixture, [1; 32]),
+        "the rejected request left"
+    );
+    let late = pool + 1;
+    set_sender_row(
+        &fixture,
+        crate::work_floor::SENDER_AGE,
+        [late; 32],
+        today - 5,
+        last,
+    );
+    let reply = fixture
+        .store
+        .request_put(
+            fixture.clock,
+            &requester(&fixture, late, late),
+            &public_from(&fixture, late, 9, late, [late; 32], 0),
+        )
+        .unwrap();
+    assert_eq!(
+        reply.outcome().state,
+        hub_core::mailbox::replies::PutState::COMMITTED
+    );
+    assert!(resident_copy(&fixture, [late; 32]));
 }
 
 /// A full public pool must not displace a request no device has stored: its
@@ -828,6 +1054,231 @@ fn a_full_public_pool_never_displaces_an_un_acknowledged_request() {
             Ok(())
         })
         .unwrap();
+}
+
+/// An aged sender cannot silently delete a fresh resident request and tell its
+/// sender the request was committed.
+#[test]
+fn an_aged_sender_cannot_displace_an_unread_request() {
+    let fixture = Fixture::new(1);
+    install(&fixture, &policy(&fixture, 9, true), 1);
+    let pool = u8::try_from(crate::policy::PUBLIC_POOL_ITEMS).unwrap();
+    let today = fixture.clock.wall_ms / crate::work_floor::DAY_MS;
+    for id in 1..=pool {
+        set_sender_row(
+            &fixture,
+            crate::work_floor::SENDER_AGE,
+            [id; 32],
+            today - 5,
+            u32::try_from(today).unwrap(),
+        );
+        let _ = fixture
+            .store
+            .request_put(
+                fixture.clock,
+                &requester(&fixture, id, id),
+                &public_from(&fixture, id, 9, id, [id; 32], 0),
+            )
+            .unwrap();
+    }
+    set_sender_row(
+        &fixture,
+        crate::work_floor::SENDER_AGE,
+        [70; 32],
+        today - 5,
+        u32::try_from(today).unwrap(),
+    );
+    assert!(matches!(
+        fixture.store.request_put(
+            fixture.clock,
+            &requester(&fixture, 70, 70),
+            &public_from(&fixture, 70, 9, 70, [70; 32], 0)
+        ),
+        Err(StoreError::Quota)
+    ));
+    let resident = |id: u8| {
+        fixture
+            .store
+            .read(|tx| Ok(tables::raw_get(tx, schema::COPY_META, &[id; 32])?.is_some()))
+            .unwrap()
+    };
+    assert!(resident(1), "the fresh sender's request was not deleted");
+    assert!(!resident(70));
+}
+
+/// One sender holds a fair share of a pool, not the whole pool.
+#[test]
+fn a_sender_holds_only_its_share_of_a_pool() {
+    let fixture = Fixture::new(1);
+    install(&fixture, &policy(&fixture, 9, true), 1);
+    let sender = [7; 32];
+    let today = fixture.clock.wall_ms / crate::work_floor::DAY_MS;
+    set_sender_row(
+        &fixture,
+        crate::work_floor::SENDER_AGE,
+        sender,
+        today - 5,
+        u32::try_from(today).unwrap(),
+    );
+    let share = u8::try_from(crate::policy::INVITATION_POOL_ITEMS / 4).unwrap();
+    for id in 1..=share {
+        let reply = fixture
+            .store
+            .request_put(
+                fixture.clock,
+                &requester(&fixture, 7, id),
+                &invitation(&fixture, id, 9, 4),
+            )
+            .unwrap();
+        assert_eq!(
+            reply.outcome().state,
+            hub_core::mailbox::replies::PutState::COMMITTED
+        );
+    }
+    assert!(matches!(
+        fixture.store.request_put(
+            fixture.clock,
+            &requester(&fixture, 7, share + 1),
+            &invitation(&fixture, share + 1, 9, 4)
+        ),
+        Err(StoreError::Quota)
+    ));
+    let usage = fixture
+        .store
+        .read(|tx| counters::allocation_usage(tx, fixture.allocation))
+        .unwrap();
+    assert_eq!(u32::from(usage.request_invitation_items), u32::from(share));
+}
+
+/// A burst of 1,000 fresh Sybil requests fills only the public pool's new
+/// sender share; the reserved quarter still admits one real request.
+#[test]
+fn one_thousand_sybil_requests_leave_a_real_request_resident() {
+    let fixture = Fixture::new(1);
+    install(&fixture, &policy(&fixture, 9, true), 1);
+    let mut admitted = 0_u32;
+    let mut refused = 0_u32;
+    for seed in 0..1_000_u32 {
+        match admit_pool(&fixture, seed, seeded(seed ^ 0x4000_0000), PoolKind::PUBLIC) {
+            Ok(()) => admitted += 1,
+            Err(error) => {
+                assert!(
+                    matches!(error, StoreError::Quota),
+                    "unexpected sybil refusal: {error:?}"
+                );
+                refused += 1;
+            }
+        }
+    }
+    let reserved = crate::policy::PUBLIC_POOL_ITEMS / 4;
+    assert_eq!(admitted, crate::policy::PUBLIC_POOL_ITEMS - reserved);
+    assert_eq!(admitted + refused, 1_000);
+    let real = seeded(0x9000_0000);
+    let today = fixture.clock.wall_ms / crate::work_floor::DAY_MS;
+    set_sender_row(
+        &fixture,
+        crate::work_floor::SENDER_AGE,
+        real,
+        today - 5,
+        u32::try_from(today).unwrap(),
+    );
+    let mut context = fixture.context(0, 200);
+    context.remote_endpoint = real;
+    let reply = fixture
+        .store
+        .request_put(
+            fixture.clock,
+            &context,
+            &public_from(&fixture, 200, 9, 200, real, 0),
+        )
+        .unwrap();
+    assert_eq!(
+        reply.outcome().state,
+        hub_core::mailbox::replies::PutState::COMMITTED
+    );
+    assert!(resident_copy(&fixture, [200; 32]));
+    let usage = fixture
+        .store
+        .read(|tx| counters::allocation_usage(tx, fixture.allocation))
+        .unwrap();
+    assert_eq!(
+        u32::from(usage.request_public_items),
+        admitted + 1,
+        "the real request is resident beside the new-sender share"
+    );
+}
+
+/// A full pool makes room from the heaviest senders' newest delivered
+/// request (`request_fairness::flood_victim`). Undelivered requests are never
+/// displaced, and the sender's earlier delivered request stays.
+#[test]
+fn a_full_pool_evicts_the_heaviest_senders_newest_delivered_request() {
+    let fixture = Fixture::new(2);
+    install(&fixture, &policy(&fixture, 9, true), 1);
+    let per_sender = crate::policy::PUBLIC_POOL_ITEMS / 8;
+    for sender in 1..=6_u8 {
+        for item in 0..per_sender {
+            let seed = u32::from(sender) * 1_000 + item;
+            admit_pool(&fixture, seed, [sender; 32], PoolKind::PUBLIC).unwrap();
+        }
+    }
+    let today = fixture.clock.wall_ms / crate::work_floor::DAY_MS;
+    for sender in 100..116_u8 {
+        set_sender_row(
+            &fixture,
+            crate::work_floor::SENDER_AGE,
+            [sender; 32],
+            today - 5,
+            u32::try_from(today).unwrap(),
+        );
+        admit_pool(
+            &fixture,
+            10_000 + u32::from(sender),
+            [sender; 32],
+            PoolKind::PUBLIC,
+        )
+        .unwrap();
+    }
+    let oldest = seeded(1_000);
+    let newer = seeded(1_002);
+    assert!(resident_copy(&fixture, oldest) && resident_copy(&fixture, newer));
+    deliver(&fixture, oldest, 60);
+    deliver(&fixture, newer, 61);
+    let late = [120; 32];
+    set_sender_row(
+        &fixture,
+        crate::work_floor::SENDER_AGE,
+        late,
+        today - 5,
+        u32::try_from(today).unwrap(),
+    );
+    let mut context = fixture.context(0, 120);
+    context.remote_endpoint = late;
+    let reply = fixture
+        .store
+        .request_put(
+            fixture.clock,
+            &context,
+            &public_from(&fixture, 120, 9, 120, late, 0),
+        )
+        .unwrap();
+    assert_eq!(
+        reply.outcome().state,
+        hub_core::mailbox::replies::PutState::COMMITTED
+    );
+    assert!(
+        !resident_copy(&fixture, newer),
+        "the heaviest sender's newest delivered request made room"
+    );
+    assert!(
+        resident_copy(&fixture, oldest),
+        "the earlier delivered request stays"
+    );
+    assert!(
+        resident_copy(&fixture, seeded(1_001)),
+        "an undelivered request is never displaced"
+    );
+    assert!(resident_copy(&fixture, [120; 32]));
 }
 
 /// Request pools are charged to one store-wide reserve that refuses with

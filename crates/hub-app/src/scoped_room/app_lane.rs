@@ -24,9 +24,13 @@
 //! [`ScopedRoomUseCases::sync_channel_app`] materializes an instance's updates
 //! into the local mini app store from the instance's queue
 //! (`index::queued_app_updates`): what this device stored, or saw gain effect,
-//! since the last pass, oldest signed first, so a pass costs the new updates.
-//! Only updates with effect apply; one of an account the local account blocks
-//! stays queued and applies after an unblock; each judged one leaves the queue.
+//! since the last pass, oldest signed first, a page of `index::APP_QUEUE_PAGE` at
+//! a time, so a pass costs the new updates. Only updates with effect apply; one of
+//! an account the local account blocks moves to the instance's held-by-block list
+//! and comes back after an unblock; one past the instance's byte quota stays queued
+//! (`full`); one a newer build wrote stays queued (`needs_newer_app`); every other
+//! judged one leaves the queue. An update past its author's pace (contract 4.5) is
+//! never queued. A carried state is delivered before anything else (`app_carry`).
 //! A deleted instance message ends the instance. The author and device are the lane's signed ones, the sequence
 //! the author's; the store's per-author ledger bounds each remote author and
 //! exempts the local account, as in a DM. No work happens per member.
@@ -34,7 +38,7 @@
 use hub_core::{
     bounded::BoundedBytes,
     channel_message_payload::ChannelMessagePayload,
-    channel_object::{ChannelObjectIdentity, ChannelObjectKind},
+    channel_object::ChannelObjectIdentity,
     channel_publication::{
         ChannelObjectPublication, ChannelPublicationKind, decode_scoped_channel_publication,
     },
@@ -76,8 +80,15 @@ pub struct ChannelAppSync {
     pub applied: usize,
     /// Updates judged and refused by the store (bound, conflict, not JSON).
     pub refused: usize,
-    /// Updates of blocked authors left waiting in the queue.
+    /// Updates of blocked authors moved to the held-by-block list.
     pub held: usize,
+    /// The instance holds its whole byte quota: updates past it stay queued until a
+    /// compaction makes room (the host says "this Yapp is full").
+    pub full: bool,
+    /// The instance starts from a carried state that is not here yet; nothing is delivered.
+    pub waiting_for_state: bool,
+    /// An update (or the instance's mode) needs a newer Yappers; it stays queued.
+    pub needs_newer_app: bool,
 }
 
 impl ScopedRoomUseCases {
@@ -122,15 +133,16 @@ impl ScopedRoomUseCases {
                 _ => None,
             });
         }
+        let created = &message.create.unsigned.id_body;
         let Some(record) = channel_instance_record(
             account,
             room_id,
             channel_id,
             create_operation_id,
-            message.create.unsigned.id_body.author_account_id,
+            (created.author_account_id, created.author_device_id),
             &body.payload,
             app,
-            message.create.unsigned.id_body.created_at_ms,
+            created.created_at_ms,
         ) else {
             return Ok(None);
         };
@@ -141,6 +153,9 @@ impl ScopedRoomUseCases {
                 .instance(account, &app.instance)?
                 .filter(|held| held.place == record.place));
         }
+        // Review 5.8: a fresh row (a first resolve, or one rebuilt after a quarantine) gets
+        // every update this device stores for it back; dedupe keeps it idempotent.
+        index::requeue_app_updates(self.app.store(), room_id, create_operation_id)?;
         Ok(Some(record))
     }
 
@@ -178,75 +193,133 @@ impl ScopedRoomUseCases {
         let webxdc = store.webxdc_state();
         let key = WebxdcStorageKey::for_device(device);
         let mut sync = ChannelAppSync::default();
-        let queued = index::queued_app_updates(store, create_operation_id)?;
-        sync.read = queued.len();
-        let mut done = Vec::with_capacity(queued.len());
-        let mut opened = Vec::with_capacity(queued.len());
-        for (signed_at_ms, operation_id) in queued {
-            let operation = match index::indexed_app_update(store, channel_id, operation_id)? {
-                index::AppUpdateRead::Shown(operation) => operation,
-                index::AppUpdateRead::Gone => {
-                    done.push((signed_at_ms, operation_id));
-                    continue;
-                }
-                index::AppUpdateRead::Later => continue,
+        // The row as held now: the caller's copy may predate its carry or its flags.
+        let held = webxdc
+            .instance(record.account, &record.instance)?
+            .ok_or(ScopedRoomError::AppInstanceNotFound)?;
+        sync.needs_newer_app = held.mode.needs_newer_app;
+        // Compaction: nothing is delivered before the carried state.
+        if held.mode.waiting_for_state() {
+            sync.waiting_for_state = true;
+            return Ok(sync);
+        }
+        // Review 5.13: an author whose block was lifted gets its held updates back.
+        index::release_unblocked_app_updates(store, room_id, create_operation_id, |author| {
+            blocks::is_blocked(&self.app, author)
+        })?;
+        let mut unknown = false;
+        let mut after = None;
+        loop {
+            // Review 5.7: one page at a time, one store write and one notice per page.
+            let queued = index::queued_app_updates(
+                store,
+                create_operation_id,
+                after,
+                index::APP_QUEUE_PAGE,
+            )?;
+            let Some(last) = queued.last().copied() else {
+                break;
             };
-            let body = &operation.unsigned.id_body;
-            if blocks::is_blocked(&self.app, body.author_account_id) {
-                sync.held += 1;
-                continue;
+            after = Some(last);
+            let full_page = queued.len() == index::APP_QUEUE_PAGE;
+            sync.read += queued.len();
+            let mut done = Vec::with_capacity(queued.len());
+            let mut held_for_block = Vec::new();
+            let mut opened = Vec::with_capacity(queued.len());
+            let mut opened_keys = Vec::with_capacity(queued.len());
+            for (signed_at_ms, operation_id) in queued {
+                let operation = match index::indexed_app_update(store, channel_id, operation_id)? {
+                    index::AppUpdateRead::Shown(operation) => operation,
+                    index::AppUpdateRead::Gone => {
+                        done.push((signed_at_ms, operation_id));
+                        continue;
+                    }
+                    index::AppUpdateRead::Later => continue,
+                };
+                let body = &operation.unsigned.id_body;
+                if blocks::is_blocked(&self.app, body.author_account_id) {
+                    sync.held += 1;
+                    held_for_block.push((body.author_account_id, signed_at_ms, operation_id));
+                    continue;
+                }
+                let update = match self.open_app_update(device, room_id, channel_id, &operation)? {
+                    LaneUpdate::Opened(update) => update,
+                    LaneUpdate::Later => continue,
+                    // Y7 (review 5.10): a newer build's update stays queued for the build
+                    // that reads it, and is never counted as refused.
+                    LaneUpdate::Unknown => {
+                        unknown = true;
+                        continue;
+                    }
+                    LaneUpdate::Malformed => {
+                        done.push((signed_at_ms, operation_id));
+                        sync.refused += 1;
+                        continue;
+                    }
+                };
+                opened.push(WebxdcLaneUpdate {
+                    author_account: body.author_account_id,
+                    author_device: body.author_device_id,
+                    update,
+                    signed_at_ms,
+                });
+                opened_keys.push((signed_at_ms, operation_id));
             }
-            let update = match self.open_app_update(device, room_id, channel_id, &operation)? {
-                // Ledger mode: the `yappers` field is the host's; an update claiming one is
-                // refused on every reader, whatever its author's client let through.
-                LaneUpdate::Opened(update)
-                    if record.is_ledger() && forges_host_metadata(update.payload.as_slice()) =>
-                {
-                    done.push((signed_at_ms, operation_id));
-                    sync.refused += 1;
-                    continue;
+            // Cost item (hunt 2026-11-21): every update of a page in one store write.
+            let outcomes =
+                webxdc.apply_lane_updates(&key, record.account, &record.instance, &opened)?;
+            let mut applied = 0;
+            for (outcome, queued) in outcomes.into_iter().zip(opened_keys) {
+                match outcome {
+                    WebxdcUpdateOutcome::Inserted { .. } => {
+                        applied += 1;
+                        done.push(queued);
+                    }
+                    WebxdcUpdateOutcome::Duplicate => done.push(queued),
+                    // The quota is a stop, never a loss: the update stays queued and applies
+                    // after a compaction makes room. It is not refused.
+                    WebxdcUpdateOutcome::Full => sync.full = true,
+                    _ => {
+                        sync.refused += 1;
+                        done.push(queued);
+                    }
                 }
-                // Ledger mode: an update signed before its own lane predecessor would rewrite
-                // its author's past in the ledger's order; every reader refuses it the same way,
-                // as the predecessor is always here before it (unproven item, hunt 2026-11-21).
-                LaneUpdate::Opened(_)
-                    if record.is_ledger()
-                        && self.signed_before_its_predecessor(room_id, &operation)? =>
-                {
-                    done.push((signed_at_ms, operation_id));
-                    sync.refused += 1;
-                    continue;
-                }
-                LaneUpdate::Opened(update) => update,
-                LaneUpdate::Later => continue,
-                LaneUpdate::Malformed => {
-                    done.push((signed_at_ms, operation_id));
-                    sync.refused += 1;
-                    continue;
-                }
-            };
-            opened.push(WebxdcLaneUpdate {
-                author_account: body.author_account_id,
-                author_device: body.author_device_id,
-                update,
-                signed_at_ms,
-            });
-            done.push((signed_at_ms, operation_id));
-        }
-        // Cost item (hunt 2026-11-21): every update of a pass in one store write.
-        for outcome in webxdc.apply_lane_updates(&key, record.account, &record.instance, &opened)? {
-            match outcome {
-                WebxdcUpdateOutcome::Inserted { .. } => sync.applied += 1,
-                WebxdcUpdateOutcome::Duplicate => {}
-                _ => sync.refused += 1,
+            }
+            index::dequeue_app_updates(store, room_id, create_operation_id, &done)?;
+            index::hold_app_updates_for_block(
+                store,
+                room_id,
+                create_operation_id,
+                &held_for_block,
+            )?;
+            if applied > 0 {
+                sync.applied += applied;
+                self.app
+                    .publish_webxdc_update(record.account, &record.instance);
+            }
+            if !full_page {
+                break;
             }
         }
-        index::dequeue_app_updates(store, room_id, create_operation_id, &done)?;
-        if sync.applied > 0 {
-            self.app
-                .publish_webxdc_update(record.account, &record.instance);
+        if unknown && !held.mode.needs_newer_app {
+            webxdc.mark_needs_newer_app(record.account, &record.instance)?;
         }
+        sync.needs_newer_app |= unknown;
         Ok(sync)
+    }
+
+    /// Yapps rescan (review 5.8): queues every update this device stores for `record` again
+    /// and runs a pass, so an instance whose row was rebuilt judges its whole log anew. The
+    /// store's dedupe makes it idempotent.
+    pub fn rebuild_channel_app(
+        &self,
+        device: &DeviceKeyBundle,
+        record: &WebxdcInstance,
+    ) -> Result<ChannelAppSync, ScopedRoomError> {
+        let (room_id, _, create_operation_id) =
+            lane_of(record).ok_or(ScopedRoomError::AppInstanceNotFound)?;
+        index::requeue_app_updates(self.app.store(), room_id, create_operation_id)?;
+        self.sync_channel_app(device, record)
     }
 
     /// Authors one state update of `record`, a channel instance: the next
@@ -254,7 +327,9 @@ impl ScopedRoomUseCases {
     /// as an `APP_UPDATE` object in this device's writer lane, naming the
     /// instance message's create, and commits it; then materializes it. The
     /// payload must be JSON text. Refused before anything is signed like a
-    /// message: no channel access, read-only access, no `send_message`.
+    /// message: no channel access, read-only access, no `send_message`; past the
+    /// author's pace ([`ScopedRoomError::AppUpdatePaced`]); while the instance waits for its
+    /// carried state; into an instance this build does not run.
     pub fn send_channel_app_update(
         &self,
         device: &DeviceKeyBundle,
@@ -269,18 +344,36 @@ impl ScopedRoomUseCases {
             || summary.len() > WEBXDC_MAX_SUMMARY_BYTES
             || serde_json::from_str::<serde_json::Value>(payload).is_err()
             || summary.chars().any(char::is_control)
-            || (record.is_ledger() && forges_host_metadata(payload.as_bytes()))
         {
             return Err(ScopedRoomError::InvalidAppUpdate);
         }
+        // The row as held now (the caller's copy may predate its carry): nothing is written
+        // before the carried state, nor into an instance this build does not run.
+        let held = self
+            .app
+            .store()
+            .webxdc_state()
+            .instance(record.account, &record.instance)?
+            .ok_or(ScopedRoomError::AppInstanceNotFound)?;
+        if held.mode.waiting_for_state() || !held.runs_in_this_build() {
+            return Err(ScopedRoomError::InvalidAppUpdate);
+        }
+        // Past the instance's quota no row is admitted on any device: refuse before signing.
+        if self.app.store().webxdc_state().update_quota_reached(
+            record.account,
+            &record.instance,
+            payload.len(),
+        )? {
+            return Err(ScopedRoomError::AppStorageFull);
+        }
         self.ensure_writer_lane(device, room_id, channel_id, now_ms)?;
-        // What this device already wrote (its earlier updates, also from before this row was
-        // written) is materialized first, so the sequence below never repeats one.
-        self.sync_channel_app(device, record)?;
+        self.refuse_paced_app_update(device, room_id, channel_id, now_ms)?;
         let webxdc = self.app.store().webxdc_state();
         let mut seen = webxdc.cursors(record.account, &record.instance)?;
         seen.sort_by_key(|entry| (entry.account, entry.device));
         seen.truncate(WEBXDC_MAX_SEEN);
+        // The device's own cursor survives a rebuilt row (review 5.8), so the sequence below
+        // never repeats one this device signed.
         let serial =
             webxdc.take_lane_sequence(record.account, &record.instance, device.device_id())?;
         let body = DirectMessageAppUpdate::encode(
@@ -291,7 +384,7 @@ impl ScopedRoomUseCases {
             seen,
         )
         .map_err(|_| ScopedRoomError::InvalidAppUpdate)?;
-        self.author_app_update(
+        let (operation_id, signed_at_ms) = self.author_app_update(
             device,
             room_id,
             channel_id,
@@ -299,7 +392,33 @@ impl ScopedRoomUseCases {
             &body,
             now_ms,
         )?;
-        self.sync_channel_app(device, record)?;
+        // Review 5.13: one pass, not two: the device's own update is materialized directly.
+        let update = hub_core::codec::decode_canonical_body::<DirectMessageAppUpdate>(&body)
+            .map_err(|_| ScopedRoomError::InvalidAppUpdate)?;
+        let outcomes = webxdc.apply_lane_updates(
+            &WebxdcStorageKey::for_device(device),
+            record.account,
+            &record.instance,
+            &[WebxdcLaneUpdate {
+                author_account: self.local_account_authority(room_id)?.account_id(),
+                author_device: device.device_id(),
+                update,
+                signed_at_ms,
+            }],
+        )?;
+        if matches!(
+            outcomes.as_slice(),
+            [WebxdcUpdateOutcome::Inserted { .. } | WebxdcUpdateOutcome::Duplicate]
+        ) {
+            index::dequeue_app_updates(
+                self.app.store(),
+                room_id,
+                create_operation_id,
+                &[(signed_at_ms, operation_id)],
+            )?;
+            self.app
+                .publish_webxdc_update(record.account, &record.instance);
+        }
         Ok(serial)
     }
 
@@ -376,11 +495,12 @@ impl ScopedRoomUseCases {
         Ok(bundle)
     }
 
-    /// Signs and commits one `APP_UPDATE` carrying `body` (see
-    /// [`Self::send_channel_app_update`]), as [`Self::send_text`] authors a
-    /// message, without what only a message has: text checks, pacing,
-    /// replies, a timeline row.
-    pub(super) fn author_app_update(
+    /// Signs and commits one `APP_UPDATE` carrying `body`, naming the instance
+    /// `create_operation_id` (an instance message's create or an app room's epoch lane id),
+    /// as [`Self::send_text`] authors a message, without what only a message has: text
+    /// checks, replies, a timeline row. Returns its operation id and its signed time. The
+    /// caller checks the body and the pace.
+    pub(crate) fn author_app_update(
         &self,
         device: &DeviceKeyBundle,
         room_id: RoomId,
@@ -388,7 +508,7 @@ impl ScopedRoomUseCases {
         create_operation_id: RoomOperationId,
         body: &[u8],
         now_ms: u64,
-    ) -> Result<RoomOperationId, ScopedRoomError> {
+    ) -> Result<(RoomOperationId, u64), ScopedRoomError> {
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
         self.settle_permissions_held(room_id, PermissionTarget::Channel(channel_id))?;
@@ -439,8 +559,7 @@ impl ScopedRoomUseCases {
             device.generation(),
         )?;
         let causal_parents = authoring::causal_parents_excluding(store, writer, previous)?;
-        // Never before its own predecessor, which a ledger reader refuses, whatever pacing
-        // exempts this author from.
+        // Never signed before its own predecessor, so every reader orders the lane as signed.
         let now_ms = match previous {
             Some(previous) => index::content_created_at(&self.app, room_id, previous)?
                 .map_or(now_ms, |at| now_ms.max(at)),
@@ -453,7 +572,7 @@ impl ScopedRoomUseCases {
         let identity = ChannelObjectIdentity {
             version: WireVersion::new(),
             scope: writer,
-            kind: ChannelObjectKind::APP_UPDATE,
+            kind: hub_core::channel_object::ChannelObjectKind::APP_UPDATE,
             author_account_id: account_id,
             author_device_id: device.device_id(),
             author_device_generation: device.generation(),
@@ -516,13 +635,14 @@ impl ScopedRoomUseCases {
             None,
             None,
         )?;
-        Ok(operation_id)
+        Ok((operation_id, now_ms))
     }
 
     /// The update body `operation` carries, an `APP_UPDATE` this device
     /// stores with effect: [`LaneUpdate::Later`] while its object or epoch key
-    /// is not here, [`LaneUpdate::Malformed`] when it does not decode (a member
-    /// may publish any bytes; a bad one never stops the others).
+    /// is not here, [`LaneUpdate::Unknown`] for a newer build's body,
+    /// [`LaneUpdate::Malformed`] when it does not decode (a member may publish
+    /// any bytes; a bad one never stops the others).
     fn open_app_update(
         &self,
         device: &DeviceKeyBundle,
@@ -553,6 +673,8 @@ impl ScopedRoomUseCases {
         Ok(
             match hub_core::codec::decode_canonical_body::<DirectMessageAppUpdate>(&plaintext) {
                 Ok(update) => LaneUpdate::Opened(update),
+                // "Unknown is never malformed" (codec.rs): a newer build's field waits.
+                Err(hub_core::codec::CanonicalWireError::Unknown(_)) => LaneUpdate::Unknown,
                 Err(_) => LaneUpdate::Malformed,
             },
         )
@@ -579,33 +701,45 @@ fn lane_of(record: &WebxdcInstance) -> Option<(RoomId, RoomChannelId, RoomOperat
     }
 }
 
-/// Ledger mode (owner addition): whether an update payload claims the host's
-/// own `yappers` metadata field at its top level, where a ledger app reads
-/// the verified sender and order.
-pub(crate) fn forges_host_metadata(payload: &[u8]) -> bool {
-    serde_json::from_slice::<serde_json::Value>(payload)
-        .ok()
-        .and_then(|value| {
-            value
-                .as_object()
-                .map(|object| object.contains_key("yappers"))
-        })
-        .unwrap_or(false)
-}
-
 impl ScopedRoomUseCases {
-    /// Whether `operation`, an `APP_UPDATE`, is signed before its own lane predecessor.
-    fn signed_before_its_predecessor(
+    /// Contract 4.5, the honest side: refuses an app update that every reader would judge past
+    /// this device's pace ([`index::app_pace_free_at`]) before anything is signed, as
+    /// [`ScopedRoomError::SendPaced`] with the time it has effect again. Like a message's rate
+    /// limit, but nobody is exempt.
+    pub(crate) fn refuse_paced_app_update(
         &self,
+        device: &DeviceKeyBundle,
         room_id: RoomId,
-        operation: &hub_core::room_scoped_operation::SignedRoomScopedOperation,
-    ) -> Result<bool, ScopedRoomError> {
-        let body = &operation.unsigned.id_body;
-        let Some(previous) = body.previous_operation_id else {
-            return Ok(false);
+        channel_id: RoomChannelId,
+        now_ms: u64,
+    ) -> Result<(), ScopedRoomError> {
+        #[cfg(test)]
+        if super::pacing::MODIFIED_CLIENT.with(std::cell::Cell::get) {
+            return Ok(());
+        }
+        #[cfg(feature = "swarm-hooks")]
+        if crate::swarm_hooks::skips(crate::swarm_hooks::SKIP_PACING) {
+            return Ok(());
+        }
+        let account_id = self.local_account_authority(room_id)?.account_id();
+        let state = governance::state(&self.app, room_id)?;
+        let membership = authoring::writing_membership(&state, room_id, channel_id, account_id)?;
+        let lane = LaneChainId {
+            channel_id,
+            account_id,
+            membership,
+            device_id: device.device_id(),
+            device_generation: device.generation(),
         };
-        Ok(index::content_created_at(&self.app, room_id, previous)?
-            .is_some_and(|previous_at| body.created_at_ms < previous_at))
+        match index::app_pace_free_at(self.app.store(), room_id, lane)? {
+            Some(retry_at_ms) if now_ms < retry_at_ms => Err(ScopedRoomError::SendPaced {
+                room_id,
+                channel_id,
+                pace: super::ScopedSendPace::TooFast,
+                retry_at_ms,
+            }),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -614,6 +748,9 @@ enum LaneUpdate {
     Opened(DirectMessageAppUpdate),
     /// Its object or epoch key is not here yet: it stays queued.
     Later,
+    /// It names a critical field this build does not know (Y7): it stays queued and the
+    /// instance needs a newer Yappers.
+    Unknown,
     /// It does not decode: judged, never applied.
     Malformed,
 }
@@ -628,11 +765,22 @@ fn channel_instance_record(
     room_id: RoomId,
     channel_id: RoomChannelId,
     create_operation_id: RoomOperationId,
-    created_by: AccountId,
+    (created_by, created_by_device): (AccountId, hub_core::ids::DeviceId),
     payload: &ChannelMessagePayload,
     app: &WebxdcAppMeta,
     created_at_ms: u64,
 ) -> Option<WebxdcInstance> {
+    let mode = hub_store::WebxdcMode::of(payload.app_mode());
+    let carry = payload.app_carry().map(|carry| hub_store::WebxdcCarry {
+        source: hub_store::WebxdcCarrySource::Attachment {
+            content_id: carry.content_id,
+        },
+        hash: carry.hash,
+        size: carry.size,
+        author_account: created_by,
+        author_device: created_by_device,
+        applied: false,
+    });
     let bundle = payload
         .attachments
         .as_slice()
@@ -665,5 +813,6 @@ fn channel_instance_record(
         dropped_updates: 0,
         last_seen_serial: 0,
         created_at_ms,
+        mode: hub_store::WebxdcMode { carry, ..mode },
     })
 }

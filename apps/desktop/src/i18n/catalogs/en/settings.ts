@@ -82,13 +82,6 @@ export const settingsMessages = {
   accountBackupNone: "No backup for your friends yet.",
   accountBackupJustNow: "just now",
   accountBackupUnverified: "No trusted friend has checked your backup in 14 days.",
-  accountBackupOldKept:
-    "This device was restored without all of your earlier backup. Your friends keep that backup and won't take this device's backups until you replace it.",
-  accountBackupReplaceOld: "Replace earlier backup",
-  accountBackupReplaceOldTitle: "Replace your earlier backup?",
-  accountBackupReplaceOldDescription:
-    "Your friends delete the earlier backup and keep this device's backups instead. Friends, Spaces and settings only in the earlier backup can't be restored after that.",
-  accountBackupReplaceOldConfirm: "Replace",
   accountBackupTitle: "Account backup",
   accountBackupWarning: "Not a guarantee. To be safe, export a copy or pair another device.",
   accountBackupPassword: "App password",
@@ -211,6 +204,13 @@ export const settingsMessages = {
   resetAppearanceConfirmAction: "Reset",
   appearanceSaveError: "Appearance couldn't be saved on this device.",
   privacyTitle: "Identity & privacy",
+  receiptsTitle: "Receipts",
+  receiptsDescription: "How your contacts know what you've received and read.",
+  readReceipts: "Read receipts",
+  readReceiptsDescription:
+    "Show when you've read messages. When off, you neither send nor see read receipts.",
+  receiptsLoadFailed: "This setting couldn't be loaded.",
+  receiptsSaveFailed: "That change wasn't saved. Try again.",
 
   contributionTitle: "File sharing",
   contributionDescription: "How much of others' files this device keeps and shares.",

@@ -131,8 +131,11 @@ async fn a_words_only_restore_gets_its_spaces_back_from_the_recovery_record() {
     let mut expected = vec![first.room_id, second.room_id];
     expected.sort();
     assert_eq!(back, expected, "both Spaces come back as syncing");
-    // Idempotent, and deduplicated against another source.
-    assert_eq!(merge(&restored, &carried, SpacesSource::Dht, None), 0);
+    // Idempotent.
+    assert_eq!(
+        merge(&restored, &carried, SpacesSource::MailboxRecord, None),
+        0
+    );
 
     // The history arrives (as the session runtime fetches it from a hinted member).
     for room in [first.room_id, second.room_id] {
@@ -301,51 +304,6 @@ async fn a_friend_gives_back_only_the_spaces_it_shares_with_the_restored_account
     bounded(stranger_server.shutdown()).await;
     bounded(restored_server.shutdown()).await;
     bounded(friend_server.shutdown()).await;
-    bounded(owner_server.shutdown()).await;
-}
-
-/// Path 3 alone: with no mailbox and no friend, the DHT copy a device of the account kept
-/// brings a words-only restore its Spaces back as syncing.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_words_only_restore_gets_its_spaces_back_from_the_dht_alone() {
-    use crate::account_restore::space_dht::{self, tests::FakeDht};
-    let (owner, _owner_dir) = account();
-    let owner_server = bounded(BuddyServer::start(owner.clone())).await;
-    let device = owner_server.node.signing_device();
-    let space = owner
-        .scoped_rooms()
-        .create_space(device, "Kept", now_ms())
-        .unwrap();
-    owner
-        .scoped_rooms()
-        .reconcile_space_directory_for_test(device, now_ms());
-    let words = root(&owner).backup_words();
-    let keys = || {
-        hub_crypto::AccountMnemonic::import(&words)
-            .unwrap()
-            .derive_restore_rendezvous()
-            .unwrap()
-            .space_directory_dht_keys()
-    };
-    let dht = Arc::new(FakeDht::at(now_ms()));
-    let content = space_dht::content(&own_directory(&owner).unwrap(), 1).unwrap();
-    space_dht::publish(
-        dht.as_ref(),
-        &keys(),
-        &content,
-        now_ms(),
-        &mut OsEntropy,
-        &mut std::collections::HashMap::new(),
-        true,
-    )
-    .await
-    .unwrap();
-
-    let (restored, _restored_dir) = fresh_sibling(&owner);
-    let restored_server = bounded(BuddyServer::start(restored.clone())).await;
-    space_dht::restore(&restored, &dht, &keys()).await;
-    assert_eq!(syncing(&restored), vec![space.room_id]);
-    bounded(restored_server.shutdown()).await;
     bounded(owner_server.shutdown()).await;
 }
 

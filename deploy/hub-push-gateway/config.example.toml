@@ -31,9 +31,9 @@ project_id = "yappers-12345"
 # handed back for a retry, never dropped.
 [limits]
 message_spacing_ms = 3000
-messages_per_hour = 1200
+messages_per_hour = 120
 call_spacing_ms = 2000
-calls_per_hour = 120
+calls_per_hour = 30
 
 # Optional overrides by endpoint id (64 hex, the mailbox's mailbox_endpoint_id=
 # startup line). Every other mailbox store is served once it introduces itself

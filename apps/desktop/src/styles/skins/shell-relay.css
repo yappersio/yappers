@@ -726,15 +726,10 @@
   text-transform: var(--hub-type-badge-case);
 }
 
-/* Trailing terminal actions share a Space cell (dock-actions.css), with separate
- * glyphs and words. The glyph is the cell's one flow child, on its centre (the rail's guide
- * line runs through it, 0.0.1 test #121); the word hangs under it, out of the flow, so the
- * glyph never moves when the folded pair hides the word. Their shared cut-corner painter
- * handles neutral and focus edges; pressing fills the cell in lime. */
-.hub-exp-relay [data-layout="relay"] .hub-scope-switcher.hub-part-entry[data-kind="join"] {
-  margin-block-start: 6px;
-}
-
+/* The add tile is one cut-corner Space cell (dock-actions.css). With Spaces it is the "+" alone
+ * (the word is hidden there); without, the word hangs under it, out of the flow, so the glyph
+ * never moves (the rail's guide line runs through it, 0.0.1 test #121). The shared cut-corner
+ * painter handles neutral and focus edges; pressing fills the cell in lime. */
 .hub-exp-relay [data-layout="relay"] .hub-scope-switcher.hub-part-item[data-door="action"] {
   display: grid;
   place-items: center;

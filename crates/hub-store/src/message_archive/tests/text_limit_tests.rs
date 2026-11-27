@@ -18,6 +18,8 @@ fn modified_peer_text_reply_caption_and_edit_admission_shows_four_thousand_and_o
                     DIRECT_MESSAGE_CONTENT_TYPE,
                     unchecked_plaintext(&DirectMessage {
                         version: WireVersion::new(),
+                        id_salt: hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy)
+                            .unwrap(),
                         reply_to: None,
                         text: DirectMessageText::new(text.clone()).unwrap(),
                         ext: Default::default(),
@@ -53,7 +55,7 @@ fn modified_peer_text_reply_caption_and_edit_admission_shows_four_thousand_and_o
                     account,
                     LocalMessageDirection::Incoming,
                     &packet,
-                    &bytes,
+                    &salted_for(&packet, &bytes),
                     1_000,
                     &mut TestEntropy(50),
                 );

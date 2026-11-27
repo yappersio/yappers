@@ -153,6 +153,7 @@ export const scopedSpacesMessages = {
   loadingNewer: "Neuere Nachrichten werden geladen…",
 
   editedMarker: "(bearbeitet)",
+  arrivedAfterRemoval: "nach dem Entfernen eingegangen",
   // The Space double tick (plan slice M07e2, owner decision 57): never a
   // claim that the message was read.
   messageSent: "Gesendet",
@@ -352,10 +353,6 @@ export const scopedSpacesMessages = {
   removeAdminDetail:
     "Die Person behält nur die Berechtigungen, die ihre Rollen und die Standardwerte dieses Space vergeben.",
   // P-SPACE-AUTHZ section 4: a role manager cuts what a member still does with what a change took.
-  cutUse: "Letzte Rollenänderung durchsetzen",
-  cutUseTitle: (name: string) => `Die letzte Rollenänderung von ${name} durchsetzen?`,
-  cutUseDetail: "Was diese Änderung entfernt hat, funktioniert jetzt nicht mehr, in jedem Kanal.",
-  cutUseConfirm: "Durchsetzen",
   // A member's person actions, for every reader.
   memberMessage: "Nachricht",
   memberAddFriend: "Freund hinzufügen",

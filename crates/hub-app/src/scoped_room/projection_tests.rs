@@ -2760,6 +2760,54 @@ fn message_with_malformed_payload_is_shown_as_malformed() {
     assert_eq!(page.messages[0].content, ScopedMessageContent::Malformed);
 }
 
+/// Forward behaviour (item 5): a message whose payload holds a critical field this build does
+/// not know is a newer Yappers' message, not a broken one: it is kept as admitted and shows as
+/// "needs a newer version", never as malformed and never as an error for the page.
+#[test]
+fn message_with_an_unknown_critical_field_needs_a_newer_version() {
+    let owner = TestAccount::create("forward-owner-1");
+    let (room_id, channel_id) = setup_owned_channel(&owner, 1_000);
+    let payload = hub_core::channel_message_payload::ChannelMessagePayload {
+        version: WireVersion::new(),
+        text: Some(
+            hub_core::channel_message_payload::ChannelMessageText::new("hi".to_owned()).unwrap(),
+        ),
+        attachments: Default::default(),
+        ext: Default::default(),
+    };
+    let mut plaintext = hub_core::codec::encode_canonical_body(&payload).unwrap();
+    // A region holding field 25 (odd: critical), which no 0.0.2 build knows.
+    plaintext.extend_from_slice(&[3, 25, 1, 0]);
+    let (signed, object) =
+        build_message_with_raw_plaintext(&owner, room_id, channel_id, &plaintext, 1_100);
+    let operation_id = signed.unsigned.operation_id;
+    let report = owner
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, vec![signed], vec![object])
+        .unwrap();
+    assert!(report.admitted.contains(&operation_id), "{report:?}");
+    let page = owner
+        .app
+        .scoped_rooms()
+        .messages(
+            owner.device(),
+            room_id,
+            channel_id,
+            ScopedMessagePageRequest {
+                before: None,
+                limit: 10,
+            },
+        )
+        .unwrap();
+    assert_eq!(page.messages.len(), 1, "{page:?}");
+    assert_eq!(page.messages[0].create_operation_id, operation_id);
+    assert_eq!(
+        page.messages[0].content,
+        ScopedMessageContent::NeedsNewerVersion
+    );
+}
+
 /// Builds (but does not admit) one `ATTACHMENT` publication in `owner`'s
 /// own writer lane for `channel_id`: an attachment's own immutable origin
 /// publication (ADR 0055 plan slice S23, owner decision 21), admitted on

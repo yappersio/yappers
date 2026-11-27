@@ -1,35 +1,52 @@
-//! Stranger request pools stay bounded store-wide and favor established
-//! senders (owner decision 2026-11-22).
+//! Fair, bounded stranger and invitation request pools.
 //!
 //! - **Store-wide reserve.** Every resident public or invitation request is
 //!   charged to one store-wide total, refused with `Full` past
 //!   `StoreConfig::request_pool_bytes` or once records plus pools would pass
 //!   the record budget, so the larger per-allocation pools cannot outgrow
 //!   the disk.
-//! - **Youngest delivered first.** A resident public request remembers its
-//!   sender's age (`CopyMetaRow` ext). When a target's public pool is full, a
-//!   request from an older sender displaces the youngest sender's *delivered*
-//!   request, never one of equal or greater age and never one no device has
-//!   stored, so a flood of fresh endpoints cannot keep established senders
-//!   out at the cost of an un-ACKed body.
+//! - **Per-sender fairness.** A bounded sender index groups each pool's
+//!   residents by transport sender. One established sender may hold a quarter
+//!   of a pool; one sender younger than `work_floor::YOUNG_SENDER_DAYS` may
+//!   hold an eighth. Each pool keeps a quarter of its slots for senders that
+//!   are not new, so a burst of fresh accounts cannot take the whole pool and
+//!   lock out a real request.
+//! - **Delivered-only, heaviest-first displacement.** A full pool makes room
+//!   through `hub_core::request_fairness::flood_victim`, the rule the client's
+//!   friend-request window and Space join book share. Only a request some
+//!   device has stored (`holder_evidence`) may go: an un-ACKed body is the only
+//!   copy and is never dropped. Among the senders that hold the most requests,
+//!   the newest delivered request is displaced. A sender at its own share, or a
+//!   pool with no delivered request from the heaviest senders, refuses the
+//!   newcomer.
 //!
-//! Both live in `RATES` under tags no other key uses: the total at
-//! `[POOL_TOTAL]`, the age index at `REQUEST_AGE || allocation || age (u16
-//! BE) || sequence (u64 BE)` with the copy ID as value. Terminalizing a copy
-//! removes its index entry, so the index never outgrows the resident pool.
+//! The store-wide total lives in `RATES` at `[POOL_TOTAL]`; the sender index
+//! at `[REQUEST_SHARE] || allocation || pool || sender || day || sequence ||
+//! copy`. Terminalizing a copy removes its index entry, so the index never
+//! outgrows the resident pool. Compaction verifies both directions.
 
 use crate::transaction::WriteTransaction;
 use crate::{
-    Result, StoreConfig, StoreError, counters, data, schema,
+    Result, StoreConfig, StoreError, counters, data, quota, schema,
     tables::{self, ReadTables},
 };
 use hub_core::mailbox::{
     ids::{AllocationId, CopyId},
     storage_types::data_rows::{CopyMetaRow, PoolKind},
 };
+use hub_core::request_fairness::{self, Custody};
+use std::collections::BTreeMap;
 
 const POOL_TOTAL: &[u8] = &[0xb9];
-const REQUEST_AGE: u8 = 0xb8;
+const REQUEST_SHARE: u8 = 0xba;
+/// One established sender's share divisor of a pool.
+const SENDER_SHARE_DIVISOR: u32 = 4;
+/// One new sender's share divisor of a pool.
+const NEW_SENDER_SHARE_DIVISOR: u32 = 8;
+/// The share of the public pool reserved for senders that are not new.
+const RESERVED_DIVISOR: u32 = 4;
+/// The most sender-index rows one fairness decision reads.
+const SHARE_SCAN_BYTES: usize = 128 * 1024;
 
 /// The resident request bytes of the whole store.
 pub(crate) fn total(tx: &impl ReadTables) -> Result<u64> {
@@ -106,89 +123,271 @@ pub(crate) fn check_reserve(tx: &impl ReadTables, config: &StoreConfig, charge: 
     Ok(())
 }
 
-fn age_prefix(allocation: AllocationId) -> Vec<u8> {
-    [&[REQUEST_AGE][..], allocation.as_bytes()].concat()
-}
-
-fn age_key(row: &CopyMetaRow, age: u16) -> Vec<u8> {
+fn share_prefix(allocation: AllocationId, pool: PoolKind) -> Vec<u8> {
     [
-        age_prefix(row.allocation).as_slice(),
-        &age.to_be_bytes(),
-        &row.sequence.to_be_bytes(),
+        &[REQUEST_SHARE][..],
+        allocation.as_bytes(),
+        &[u8::try_from(pool.code()).unwrap_or(u8::MAX)],
     ]
     .concat()
 }
 
-/// Indexes a new resident public request by its sender's age.
-pub(crate) fn index(tx: &WriteTransaction, row: &CopyMetaRow) -> Result<()> {
-    if row.pool == PoolKind::PUBLIC
-        && let Some(age) = row.ext.sender_age
-    {
-        tables::raw_put(
-            tx,
-            schema::RATES,
-            &age_key(row, age),
-            row.header.decode()?.copy_id.as_bytes(),
-        )?;
-    }
-    Ok(())
+/// The exact fairness index key of one resident pool row.
+pub(crate) fn share_key(row: &CopyMetaRow, sender: &[u8; 32]) -> Result<Vec<u8>> {
+    Ok([
+        share_prefix(row.allocation, row.pool).as_slice(),
+        sender,
+        &row.received_day.to_be_bytes(),
+        &row.sequence.to_be_bytes(),
+        row.header.decode()?.copy_id.as_bytes(),
+    ]
+    .concat())
 }
 
-/// Removes a terminal copy's age index entry.
-pub(crate) fn unindex(tx: &WriteTransaction, row: &CopyMetaRow) -> Result<()> {
-    if row.pool == PoolKind::PUBLIC
-        && let Some(age) = row.ext.sender_age
-    {
-        tables::delete(tx, schema::RATES, &age_key(row, age))?;
-    }
-    Ok(())
+/// One resident request as the sender index orders it.
+struct Share {
+    sender: [u8; 32],
+    day: u32,
+    sequence: u64,
+    copy: CopyId,
+    fresh: bool,
 }
 
-/// Terminalizes the youngest sender's *delivered* resident public request to
-/// `allocation` when that sender is younger than `age`. A request without holder
-/// evidence is never displaced: no device stored it, so its body is the only copy.
-/// False when no younger delivered request is resident.
-pub(crate) fn displace_younger(
-    tx: &WriteTransaction,
+fn shares(
+    tx: &impl ReadTables,
     allocation: AllocationId,
-    age: u16,
-) -> Result<bool> {
-    let prefix = age_prefix(allocation);
-    // The age index holds at most the resident pool; a stale entry is dropped as we pass it.
+    pool: PoolKind,
+    items: u32,
+    now: u64,
+) -> Result<Vec<Share>> {
+    let limit = usize::try_from(items)
+        .map_err(|_| StoreError::Integrity)?
+        .checked_add(16)
+        .ok_or(StoreError::Integrity)?;
     let rows = tables::scan_prefix(
         tx,
         schema::RATES,
-        &prefix,
+        &share_prefix(allocation, pool),
         None,
-        usize::try_from(crate::policy::PUBLIC_POOL_ITEMS).unwrap_or(usize::MAX),
-        data::TURN_BYTES,
+        limit,
+        SHARE_SCAN_BYTES,
     )?;
+    let mut out = Vec::with_capacity(rows.len());
+    let mut ages = BTreeMap::<[u8; 32], bool>::new();
     for (key, value) in rows {
-        let youngest = key
-            .get(33..35)
-            .and_then(|bytes| bytes.try_into().ok())
-            .map(u16::from_be_bytes)
-            .ok_or(StoreError::Integrity)?;
-        if youngest >= age {
-            return Ok(false);
+        if !value.is_empty() || key.len() != 110 {
+            return Err(StoreError::Integrity);
         }
-        let id = CopyId::from_bytes(value.try_into().map_err(|_| StoreError::Integrity)?);
-        match data::metadata(tx, id)? {
-            Some(row)
-                if row.pool == PoolKind::PUBLIC
-                    && row.allocation == allocation
-                    && row.holder_evidence =>
-            {
-                data::terminalize_copy_tx(tx, &row, false)?;
-                return Ok(true);
+        let sender: [u8; 32] = key
+            .get(34..66)
+            .ok_or(StoreError::Integrity)?
+            .try_into()
+            .map_err(|_| StoreError::Integrity)?;
+        let day = u32::from_be_bytes(
+            key.get(66..70)
+                .ok_or(StoreError::Integrity)?
+                .try_into()
+                .map_err(|_| StoreError::Integrity)?,
+        );
+        let sequence = tables::u64_value(key.get(70..78).ok_or(StoreError::Integrity)?)?;
+        let copy = CopyId::from_bytes(
+            key.get(78..110)
+                .ok_or(StoreError::Integrity)?
+                .try_into()
+                .map_err(|_| StoreError::Integrity)?,
+        );
+        let fresh = match ages.get(&sender) {
+            Some(fresh) => *fresh,
+            None => {
+                let fresh = crate::work_floor::sender_age(tx, &sender, now)?
+                    < crate::work_floor::YOUNG_SENDER_DAYS;
+                ages.insert(sender, fresh);
+                fresh
             }
-            // Not delivered: it may not make room. Keep looking for a delivered copy.
-            Some(row) if row.pool == PoolKind::PUBLIC && row.allocation == allocation => {}
-            // An entry without its copy cannot hold space; drop it.
-            _ => {
-                tables::delete(tx, schema::RATES, &key)?;
-            }
-        }
+        };
+        out.push(Share {
+            sender,
+            day,
+            sequence,
+            copy,
+            fresh,
+        });
     }
-    Ok(false)
+    Ok(out)
+}
+
+fn share_items(items: u32, divisor: u32) -> usize {
+    usize::try_from((items / divisor.max(1)).max(1)).unwrap_or(usize::MAX)
+}
+
+fn reserved_end(items: u32) -> usize {
+    usize::try_from(items.saturating_sub(items / RESERVED_DIVISOR.max(1))).unwrap_or(usize::MAX)
+}
+
+/// Admits one request of `charge` bytes into `pool`, enforcing the per-sender
+/// shares and, when the pool is full, displacing the newest delivered request
+/// of the senders that hold the most (`request_fairness::flood_victim`). A
+/// sender younger than `work_floor::YOUNG_SENDER_DAYS` gets the new sender
+/// share.
+pub(crate) fn ensure_room(
+    tx: &WriteTransaction,
+    allocation: AllocationId,
+    pool: PoolKind,
+    sender: &[u8; 32],
+    charge: u64,
+    items: u32,
+    now: u64,
+) -> Result<()> {
+    let bytes = crate::policy::pool_bytes(items);
+    let fresh =
+        crate::work_floor::sender_age(tx, sender, now)? < crate::work_floor::YOUNG_SENDER_DAYS;
+    let scope = match pool {
+        PoolKind::PUBLIC => quota::Scope::Public(allocation),
+        PoolKind::INVITATION => quota::Scope::Invitation(allocation),
+        _ => return Err(StoreError::Unsupported),
+    };
+    let resident = shares(tx, allocation, pool, items, now)?;
+    let own = resident
+        .iter()
+        .filter(|share| share.sender == *sender)
+        .count();
+    let share = if fresh {
+        share_items(items, NEW_SENDER_SHARE_DIVISOR)
+    } else {
+        share_items(items, SENDER_SHARE_DIVISOR)
+    };
+    if own >= share {
+        return Err(StoreError::Quota);
+    }
+    if fresh && resident.iter().filter(|share| share.fresh).count() >= reserved_end(items) {
+        return Err(StoreError::Quota);
+    }
+    if quota::fits(&data::scope_usage(tx, scope)?, items, bytes, charge) {
+        return Ok(());
+    }
+    // The shared request-window rule: only the senders holding the most may
+    // make room, newest first. A delivered request is `Held` (a device stored
+    // it); an un-ACKed one is the only copy and its sender was told
+    // COMMITTED, so it is never dropped.
+    // The newcomer is not resident yet; its own sender's group competes like
+    // any other, so a flooding sender pays for its own room first.
+    let victim = request_fairness::flood_victim(
+        &resident,
+        |share| (share.sender, (share.day, share.sequence)),
+        |share| {
+            let row = data::metadata(tx, share.copy)?.ok_or(StoreError::Integrity)?;
+            if row.pool != pool || row.allocation != allocation {
+                return Err(StoreError::Integrity);
+            }
+            Ok(if row.holder_evidence {
+                Custody::Held
+            } else {
+                Custody::Committed
+            })
+        },
+    )?;
+    let copy = victim
+        .and_then(|index| resident.get(index))
+        .map(|share| share.copy)
+        .ok_or(StoreError::Quota)?;
+    let mut row = data::metadata(tx, copy)?.ok_or(StoreError::Integrity)?;
+    if row.pool != pool || row.allocation != allocation {
+        return Err(StoreError::Integrity);
+    }
+    // A delivered request already has a holder; its retry stays COMMITTED
+    // through the retained tombstone instead of being delivered twice.
+    if !data::release_copy_tx(tx, &mut row, data::Release::Displace)? {
+        return Err(StoreError::Integrity);
+    }
+    if quota::fits(&data::scope_usage(tx, scope)?, items, bytes, charge) {
+        Ok(())
+    } else {
+        Err(StoreError::Quota)
+    }
+}
+
+/// Indexes a new resident pool request by its transport sender.
+pub(crate) fn index(tx: &WriteTransaction, row: &CopyMetaRow) -> Result<()> {
+    if matches!(row.pool, PoolKind::PUBLIC | PoolKind::INVITATION) {
+        let sender = row.ext.sender.ok_or(StoreError::Integrity)?;
+        tables::raw_put(tx, schema::RATES, &share_key(row, &sender)?, &[])?;
+    }
+    Ok(())
+}
+
+/// Removes a terminal copy's sender index entry.
+pub(crate) fn unindex(tx: &WriteTransaction, row: &CopyMetaRow) -> Result<()> {
+    if matches!(row.pool, PoolKind::PUBLIC | PoolKind::INVITATION)
+        && let Some(sender) = row.ext.sender
+    {
+        tables::delete(tx, schema::RATES, &share_key(row, &sender)?)?;
+    }
+    Ok(())
+}
+
+/// Verifies that every fairness index entry names its exact resident row.
+/// The forward direction (each pool row is indexed) is checked while
+/// reconciliation walks the allocation order.
+pub(crate) fn verify_index(tx: &impl ReadTables) -> Result<()> {
+    let mut after: Option<Vec<u8>> = None;
+    loop {
+        let rows = tables::scan_prefix(
+            tx,
+            schema::RATES,
+            &[REQUEST_SHARE],
+            after.as_deref(),
+            128,
+            1024 * 1024,
+        )?;
+        let Some((last, _)) = rows.last() else {
+            return Ok(());
+        };
+        let last = last.clone();
+        for (key, value) in &rows {
+            if !value.is_empty() || key.len() != 110 {
+                return Err(StoreError::Integrity);
+            }
+            let allocation = AllocationId::from_bytes(
+                key.get(1..33)
+                    .ok_or(StoreError::Integrity)?
+                    .try_into()
+                    .map_err(|_| StoreError::Integrity)?,
+            );
+            let pool = PoolKind::from_code(u16::from(*key.get(33).ok_or(StoreError::Integrity)?))
+                .ok_or(StoreError::Integrity)?;
+            if !matches!(pool, PoolKind::PUBLIC | PoolKind::INVITATION) {
+                return Err(StoreError::Integrity);
+            }
+            let sender: [u8; 32] = key
+                .get(34..66)
+                .ok_or(StoreError::Integrity)?
+                .try_into()
+                .map_err(|_| StoreError::Integrity)?;
+            let day = u32::from_be_bytes(
+                key.get(66..70)
+                    .ok_or(StoreError::Integrity)?
+                    .try_into()
+                    .map_err(|_| StoreError::Integrity)?,
+            );
+            let sequence = tables::u64_value(key.get(70..78).ok_or(StoreError::Integrity)?)?;
+            let copy = CopyId::from_bytes(
+                key.get(78..110)
+                    .ok_or(StoreError::Integrity)?
+                    .try_into()
+                    .map_err(|_| StoreError::Integrity)?,
+            );
+            let row: CopyMetaRow = tables::get(tx, schema::COPY_META, copy.as_bytes())?
+                .ok_or(StoreError::Integrity)?;
+            if row.allocation != allocation
+                || row.pool != pool
+                || row.received_day != day
+                || row.sequence != sequence
+                || row.ext.sender != Some(sender)
+                || row.header.decode()?.copy_id != copy
+            {
+                return Err(StoreError::Integrity);
+            }
+        }
+        after = Some(last);
+    }
 }

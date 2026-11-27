@@ -199,7 +199,7 @@ async fn a_peer_s_pin_dated_ahead_is_clamped_to_the_allowed_skew() {
 #[tokio::test]
 async fn a_pin_that_arrives_before_its_message_shows_once_the_message_does() {
     let fixture = Fixture::new().await;
-    let target = DeliveryId::from_bytes([120; 16]);
+    let target = hub_store::dm_id_fixtures::bound_id(fixture.peer_account_id(), 120);
     peer_pin(&fixture, target, true, 110, 2_000).await;
     let held = fixture
         .app

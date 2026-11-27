@@ -451,6 +451,7 @@ impl<'app> FriendPacketAuthoring<'app> {
                     peer: peer_account,
                     expected_frontier: local.manifest.id_body.governance_heads.as_slice(),
                     local_device: device,
+                    content_type: content_type.as_str(),
                     plaintext: payload,
                     admitted_at_ms: created_at_ms,
                     completes,

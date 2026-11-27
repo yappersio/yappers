@@ -58,6 +58,12 @@ pub(crate) const POSTING_MESSAGE_IDS: u8 = 0x12;
 /// `RoomScopedIndexTable::AppUpdateQueue`'s tag in [`POSTINGS`], owned by the
 /// mini app instance message's create.
 pub(crate) const POSTING_APP_UPDATE_QUEUE: u8 = 0x13;
+/// `RoomScopedIndexTable::AppUpdateLog`'s tag in [`POSTINGS`], owned by the instance.
+pub(crate) const POSTING_APP_UPDATE_LOG: u8 = 0x14;
+/// `RoomScopedIndexTable::AppBlockHeld`'s tag in [`POSTINGS`], owned by the instance.
+pub(crate) const POSTING_APP_BLOCK_HELD: u8 = 0x15;
+/// `RoomScopedIndexTable::AppPace`'s tag in [`POSTINGS`], owned by the lane scope.
+pub(crate) const POSTING_APP_PACE: u8 = 0x16;
 /// `RoomScopedIndexTable::EpochContent`'s tag in [`POSTINGS`].
 pub(crate) const POSTING_EPOCH_CONTENT: u8 = 0x20;
 
@@ -72,6 +78,9 @@ pub(crate) const CHAIN_ROWS: TableDefinition<&[u8], &[u8]> =
 /// `RoomScopedIndexTable::ChainPositions`'s tag in [`CHAIN_ROWS`]:
 /// `device ++ generation ++ seq ++ op` after the lane scope.
 pub(crate) const CHAIN_POSITION: u8 = 0x10;
+/// `RoomScopedIndexTable::ChainTimes`'s tag in [`CHAIN_ROWS`]: `device ++
+/// generation ++ created_at ++ seq` after the lane scope.
+pub(crate) const CHAIN_TIME: u8 = 0x11;
 /// `RoomScopedIndexTable::Chains`'s tag in [`CHAIN_ROWS`]: `device ++
 /// generation` after the lane scope.
 pub(crate) const CHAIN_STATE: u8 = 0x20;

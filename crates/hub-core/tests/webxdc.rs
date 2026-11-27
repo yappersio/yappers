@@ -8,7 +8,8 @@ use hub_core::{
         DirectMessageAttachmentsExt, DirectMessageAttachmentsText, DirectMessageContentKey,
     },
     dm_history::{
-        DM_HISTORY_ENTRY_PAYLOAD_BYTES, DecodedDmHistoryEntry, DmHistoryEntry, DmHistoryEntryKind,
+        DM_HISTORY_ENTRY_PAYLOAD_BYTES, DecodedDmHistoryEntry, DmHistoryAppUpdate, DmHistoryEntry,
+        DmHistoryEntryKind,
     },
     ids::{AccountId, CiphertextBlobHash, ContentId, DeviceId},
     webxdc::{
@@ -127,6 +128,7 @@ fn an_app_instance_is_a_plain_attachment_to_a_build_that_ignores_its_extension()
     };
     let body = DirectMessageAttachments {
         version: WireVersion::new(),
+        id_salt: [12; 16],
         reply_to: None,
         text: DirectMessageAttachmentsText::new(String::new()).unwrap(),
         attachments: BoundedVec::new(vec![attachment.clone()]).unwrap(),
@@ -190,7 +192,13 @@ fn the_history_log_carries_an_update_as_kind_20_even() {
     assert_eq!(DmHistoryEntryKind::APP_UPDATE.code(), 20);
     assert_eq!(DmHistoryEntryKind::APP_UPDATE.code() % 2, 0);
     assert!(DmHistoryEntryKind::APP_UPDATE.is_known());
-    let body = update();
+    let body = DmHistoryAppUpdate::new(
+        AccountId::from_bytes([21; 32]),
+        DeviceId::from_bytes([22; 32]),
+        1_000,
+        &update(),
+    )
+    .unwrap();
     let entry = DmHistoryEntry::encode(
         4,
         AccountId::from_bytes([21; 32]),
@@ -200,15 +208,37 @@ fn the_history_log_carries_an_update_as_kind_20_even() {
     assert_eq!(entry.kind, DmHistoryEntryKind::APP_UPDATE);
     assert_eq!(
         entry.decode().unwrap(),
-        DecodedDmHistoryEntry::AppUpdate(body)
+        DecodedDmHistoryEntry::AppUpdate(body.clone())
     );
+    assert_eq!(body.update().unwrap(), update());
     // An older sibling keeps the payload and moves past it: kind 20 is even.
     let unknown = postcard::from_bytes::<DmHistoryEntryKind>(&[20]).unwrap();
     assert_eq!(unknown, DmHistoryEntryKind::APP_UPDATE);
+    // The worst-case update -- the largest payload and summary and every seen entry --
+    // still fits one entry with its author fields, and one sibling copy.
     let largest = DirectMessageAppUpdate {
         payload: hub_core::bounded::BoundedBytes::new(vec![b'x'; WEBXDC_MAX_UPDATE_BYTES]).unwrap(),
+        summary: hub_core::bounded::BoundedString::new("s".repeat(WEBXDC_MAX_SUMMARY_BYTES))
+            .unwrap(),
+        seen: hub_core::bounded::BoundedVec::new(
+            (0..WEBXDC_MAX_SEEN as u8)
+                .map(|index| WebxdcSeen {
+                    account: AccountId::from_bytes([index + 1; 32]),
+                    device: DeviceId::from_bytes([index + 1; 32]),
+                    serial: u64::MAX,
+                })
+                .collect(),
+        )
+        .unwrap(),
         ..update()
     };
+    let largest = DmHistoryAppUpdate::new(
+        AccountId::from_bytes([21; 32]),
+        DeviceId::from_bytes([22; 32]),
+        u64::MAX,
+        &largest,
+    )
+    .unwrap();
     assert!(
         DmHistoryEntry::encode(
             5,
@@ -216,5 +246,39 @@ fn the_history_log_carries_an_update_as_kind_20_even() {
             &DecodedDmHistoryEntry::AppUpdate(largest),
         )
         .is_ok()
+    );
+}
+
+/// Golden bytes of a DM history app-update entry body (contract 4.4): author
+/// account, author device, signed time, the update's canonical body, then
+/// an empty extension region.
+#[test]
+fn a_history_app_update_entry_matches_its_golden_bytes() {
+    let inner = hub_core::codec::encode_canonical_body(&update()).unwrap();
+    let body = DmHistoryAppUpdate::new(
+        AccountId::from_bytes([0x21; 32]),
+        DeviceId::from_bytes([0x22; 32]),
+        1_000,
+        &update(),
+    )
+    .unwrap();
+    let mut golden = vec![0x21; 32];
+    golden.extend([0x22; 32]);
+    golden.extend([0xe8, 0x07]);
+    // The update's length as a varint, then its bytes; an empty extension region adds none.
+    let mut length = inner.len();
+    while length >= 0x80 {
+        golden.push(u8::try_from(length & 0x7f).unwrap() | 0x80);
+        length >>= 7;
+    }
+    golden.push(u8::try_from(length).unwrap());
+    golden.extend(&inner);
+    assert_eq!(
+        hub_core::codec::encode_canonical_body(&body).unwrap(),
+        golden
+    );
+    assert_eq!(
+        hub_core::codec::decode_canonical_body::<DmHistoryAppUpdate>(&golden).unwrap(),
+        body
     );
 }

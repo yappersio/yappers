@@ -30,6 +30,16 @@ pub const fn is_invisible_or_direction(character: char) -> bool {
     )
 }
 
+/// Whether `character` is a bidirectional control: a mark, embedding, override or isolate
+/// that can make a name render as different text from its code points.
+#[must_use]
+pub const fn is_bidi_control(character: char) -> bool {
+    matches!(
+        character,
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
 /// `text` as host chrome shows it: control characters become spaces and
 /// invisible or direction characters are dropped. Never longer than `text`.
 #[must_use]
@@ -56,5 +66,19 @@ mod tests {
         assert_eq!(display_safe("a\u{2066}b\u{2069}c\u{200F}"), "abc");
         assert_eq!(display_safe("line\nbreak\t"), "line break ");
         assert_eq!(display_safe("Şahmat ♟"), "Şahmat ♟");
+    }
+
+    #[test]
+    fn bidi_controls_are_named_without_calling_ordinary_joiners_unsafe() {
+        for control in [
+            '\u{061C}', '\u{200E}', '\u{200F}', '\u{202A}', '\u{202E}', '\u{2066}',
+        ] {
+            assert!(is_bidi_control(control), "{control:?}");
+        }
+        assert!(
+            !is_bidi_control('\u{200D}'),
+            "an emoji joiner is not a bidi control"
+        );
+        assert!(!is_bidi_control('A'));
     }
 }

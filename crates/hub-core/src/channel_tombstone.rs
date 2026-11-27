@@ -89,6 +89,14 @@ pub fn validate_channel_tombstone_context(
     {
         return Err(ChannelTombstoneError::InvalidCreateReference);
     }
+    // ADR 0066 section 7: a tombstone is never dated before the message it
+    // deletes, beyond the clock skew.
+    if crate::channel_publication::dated_before_target(
+        operation.unsigned.id_body.created_at_ms,
+        original,
+    ) {
+        return Err(ChannelTombstoneError::DatedBeforeTarget);
+    }
     Ok(())
 }
 
@@ -100,6 +108,8 @@ pub enum ChannelTombstoneError {
     InvalidEnvelope,
     #[error("channel tombstone does not bind the exact original create")]
     InvalidCreateReference,
+    #[error("channel tombstone is dated before the message it deletes")]
+    DatedBeforeTarget,
     #[error(transparent)]
     Canonical(#[from] CanonicalWireError),
 }

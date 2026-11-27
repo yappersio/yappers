@@ -34,6 +34,10 @@ export const spaceAdminMessages = {
       awaiting_evidence: "Retenido hasta que lleguen los detalles que faltan.",
       invalid_target: "El destino no cumple las reglas de esta acción."
     },
+    void: "Deshacer",
+    voidTitle: "¿Deshacer este cambio?",
+    voidDetail: "Todo lo que quitó este cambio vuelve para todos los miembros, como si nunca hubiera ocurrido.",
+    voidConfirm: "Deshacer cambio",
     actions: {
       message_deleted: "Eliminación de mensaje",
       member_kicked: "Expulsión de miembro",
@@ -63,7 +67,9 @@ export const spaceAdminMessages = {
       new_member_wait_set: "Cambio de la espera de miembros nuevos",
       sound_added: "Sonido añadido",
       sound_updated: "Cambio de sonido",
-      sound_removed: "Sonido quitado"
+      sound_removed: "Sonido quitado",
+      permissions_changed: "Cambio de permisos",
+      loss_voided: "Cambio deshecho por el propietario"
     },
     count: (count: number) => {
       const rules = new Intl.PluralRules("es-ES");

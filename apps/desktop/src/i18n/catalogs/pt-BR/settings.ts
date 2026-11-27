@@ -99,13 +99,6 @@ export const settingsMessages = {
   accountBackupNone: "Nenhum backup para seus amigos ainda.",
   accountBackupJustNow: "agora mesmo",
   accountBackupUnverified: "Nenhum amigo de confiança verificou seu backup em 14 dias.",
-  accountBackupOldKept:
-    "Este dispositivo foi restaurado sem todo o seu backup anterior. Seus amigos mantêm aquele backup e não aceitam os backups deste dispositivo até você substituí-lo.",
-  accountBackupReplaceOld: "Substituir backup anterior",
-  accountBackupReplaceOldTitle: "Substituir seu backup anterior?",
-  accountBackupReplaceOldDescription:
-    "Seus amigos excluem o backup anterior e passam a guardar os backups deste dispositivo. Amigos, Spaces e configurações que só existem no backup anterior não poderão ser restaurados depois disso.",
-  accountBackupReplaceOldConfirm: "Substituir",
   accountBackupTitle: "Backup da conta",
   accountBackupWarning: "Não é uma garantia. Para segurança, exporte uma cópia ou pareie outro dispositivo.",
   accountBackupPassword: "Senha do app",
@@ -228,6 +221,13 @@ export const settingsMessages = {
   resetAppearanceConfirmAction: "Redefinir",
   appearanceSaveError: "Não foi possível salvar a aparência neste dispositivo.",
   privacyTitle: "Identidade e privacidade",
+  receiptsTitle: "Confirmações",
+  receiptsDescription: "Como seus contatos sabem o que você recebeu e leu.",
+  readReceipts: "Confirmações de leitura",
+  readReceiptsDescription:
+    "Mostra quando você leu mensagens. Desativado, você não envia nem vê confirmações de leitura.",
+  receiptsLoadFailed: "Não foi possível carregar esta configuração.",
+  receiptsSaveFailed: "Essa alteração não foi salva. Tente de novo.",
 
   contributionTitle: "Compartilhamento de arquivos",
   contributionDescription: "Quanto dos arquivos dos outros este dispositivo guarda e compartilha.",

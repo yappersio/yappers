@@ -227,28 +227,11 @@ fn a_self_role_escalation_cannot_add_unheld_bits() {
 
 fn kick_control(w: &World, target: usize) -> RoomScopedControlAction {
     let account = &w.accounts[target];
-    let tip = w
-        .operations(ACTOR)
-        .into_iter()
-        .filter(|op| {
-            op.unsigned.id_body.scope == authoring::space_scope(w.room)
-                && op.unsigned.id_body.author_account_id == account.id()
-        })
-        .max_by_key(|op| op.unsigned.id_body.author_seq)
-        .unwrap();
     RoomScopedControlAction::denial(&RoomScopedDenialAction {
         version: WireVersion::new(),
         kind: RoomScopedDenialKind::GRANT_REVOKED,
         subject_account_id: account.id(),
         grant_operation_id: Some(w.state(ACTOR).membership(account.id()).unwrap()),
-        cutoffs: BoundedVec::new(vec![RoomScopedChainCutoff {
-            writer_membership_operation_id: None,
-            device_id: account.device().device_id(),
-            device_generation: account.device().generation(),
-            author_seq: tip.unsigned.id_body.author_seq,
-            last_operation_id: tip.unsigned.operation_id,
-        }])
-        .unwrap(),
         ext: Default::default(),
     })
     .unwrap()
@@ -284,13 +267,23 @@ fn a_kick_holder_cannot_kick_an_admin_even_with_valid_kick_authority() {
     }
 }
 
+/// ADR 0066 section 2: a message the kicked member's stale device signs
+/// past the kick's window is refused. A message it dates before the kick is
+/// not refused by the signed-time rule (see the ADR's "Open": a lane has no
+/// witness yet); this test proves the window, not a backdate bound.
 #[test]
-fn a_backdated_message_cannot_cross_an_observed_kick_cutoff() {
+fn a_message_signed_past_the_kick_window_is_refused() {
     let w = World::new();
     let kept = w.send(ACTOR, "g1 observed before kick", 2000);
     w.copy_to_all(ACTOR);
+    for receiver in READERS {
+        assert!(
+            w.has_text(receiver, "g1 observed before kick"),
+            "not readable before demotion for {receiver}"
+        );
+    }
     let owner = &w.accounts[OWNER];
-    owner
+    let _kick = owner
         .app
         .scoped_rooms()
         .kick_member(owner.device(), w.room, w.accounts[ACTOR].id(), 4000)
@@ -298,7 +291,20 @@ fn a_backdated_message_cannot_cross_an_observed_kick_cutoff() {
     for receiver in READERS {
         w.copy(OWNER, receiver);
         assert!(!w.state(receiver).is_member(w.accounts[ACTOR].id()));
-        assert!(w.has_text(receiver, "g1 observed before kick"));
+        assert!(
+            w.has_text(receiver, "g1 observed before kick"),
+            "receiver {receiver}: standing {:?}, page {:?}",
+            super::super::index::current_standing(&w.accounts[receiver].app, w.room, kept),
+            w.accounts[receiver].app.scoped_rooms().messages(
+                w.accounts[receiver].device(),
+                w.room,
+                w.channel,
+                ScopedMessagePageRequest {
+                    before: None,
+                    limit: 50
+                }
+            )
+        );
     }
     assert!(
         w.state(ACTOR).is_member(w.accounts[ACTOR].id()),
@@ -307,9 +313,8 @@ fn a_backdated_message_cannot_cross_an_observed_kick_cutoff() {
     let original = w.send(ACTOR, "g1 backdated hostile continuation", 4100);
     let mut body = w.operation(ACTOR, original).unsigned.id_body;
     assert_eq!(body.previous_operation_id, Some(kept));
-    body.created_at_ms = 3500;
+    body.created_at_ms = 4000 + hub_core::limits::ALLOWED_CLOCK_SKEW_MS + 1;
     let raw = raw_sign(w.accounts[ACTOR].device(), body);
-    assert!(raw.unsigned.id_body.created_at_ms < 4000);
     // The EXACT raw envelope and encrypted object still decrypt on an
     // honest Admin that has not learned the kick. The negative receivers
     // therefore cannot pass just because backdating damaged the payload.
@@ -337,7 +342,20 @@ fn a_backdated_message_cannot_cross_an_observed_kick_cutoff() {
             ))
         );
         assert!(!w.has_text(receiver, "g1 backdated hostile continuation"));
-        assert!(w.has_text(receiver, "g1 observed before kick"));
+        assert!(
+            w.has_text(receiver, "g1 observed before kick"),
+            "receiver {receiver}: standing {:?}, page {:?}",
+            super::super::index::current_standing(&w.accounts[receiver].app, w.room, kept),
+            w.accounts[receiver].app.scoped_rooms().messages(
+                w.accounts[receiver].device(),
+                w.room,
+                w.channel,
+                ScopedMessagePageRequest {
+                    before: None,
+                    limit: 50
+                }
+            )
+        );
         assert_eq!(w.unread(receiver), unread);
         let account = &w.accounts[receiver];
         assert!(

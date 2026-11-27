@@ -55,6 +55,36 @@ fn unique_local_v6(address: Ipv6Addr) -> bool {
     (address.segments()[0] & 0xfe00) == 0xfc00
 }
 
+/// Whether an IPv4 interface prefix stays inside the private block its address belongs to:
+/// `10/8`, `172.16/12`, `192.168/16` or `169.254/16`. A shorter prefix such as `/0` would
+/// contain public destinations and let a privacy-mode socket route beyond the LAN.
+fn private_v4_prefix_holds_only_private(address: Ipv4Addr, prefix_len: u8) -> bool {
+    let minimum = if address.is_link_local() {
+        16
+    } else if address.octets()[0] == 10 {
+        8
+    } else if address.octets()[0] == 172 && (16..=31).contains(&address.octets()[1]) {
+        12
+    } else if address.octets()[0] == 192 && address.octets()[1] == 168 {
+        16
+    } else {
+        return false;
+    };
+    prefix_len >= minimum && prefix_len <= 32
+}
+
+/// Whether an IPv6 interface prefix stays inside `fc00::/7` or `fe80::/10`.
+fn private_v6_prefix_holds_only_private(address: Ipv6Addr, prefix_len: u8) -> bool {
+    let minimum = if unique_local_v6(address) {
+        7
+    } else if address.is_unicast_link_local() {
+        10
+    } else {
+        return false;
+    };
+    prefix_len >= minimum && prefix_len <= 128
+}
+
 /// Of `addresses`, interface addresses with their prefix lengths and scope ids, the ones
 /// privacy mode binds: private and link-local, an IPv6 link-local one only on its scope.
 pub(crate) fn lan_bindings(
@@ -64,9 +94,10 @@ pub(crate) fn lan_bindings(
         .into_iter()
         .filter(|(address, prefix_len, scope_id)| {
             let bindable = match address {
-                IpAddr::V4(_) => *prefix_len <= 32,
+                IpAddr::V4(v4) => private_v4_prefix_holds_only_private(*v4, *prefix_len),
                 IpAddr::V6(v6) => {
-                    *prefix_len <= 128 && (!v6.is_unicast_link_local() || *scope_id != 0)
+                    private_v6_prefix_holds_only_private(*v6, *prefix_len)
+                        && (!v6.is_unicast_link_local() || *scope_id != 0)
                 }
             };
             bindable && is_private_lan_address(*address)
@@ -196,6 +227,10 @@ mod tests {
             (ip("203.0.113.9"), 24, 0),
             (ip("127.0.0.1"), 8, 0),
             (ip("192.168.2.1"), 33, 0),
+            (ip("10.0.0.2"), 0, 0),
+            (ip("192.168.2.1"), 1, 0),
+            (ip("fd00::20"), 0, 0),
+            (ip("fe80::20"), 1, 7),
         ]);
         let addresses: Vec<IpAddr> = bound.iter().map(|binding| binding.address).collect();
         assert_eq!(

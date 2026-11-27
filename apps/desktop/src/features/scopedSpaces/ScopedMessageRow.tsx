@@ -13,7 +13,9 @@ import {
 } from "react";
 
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
+import { messageMarkers } from "./messageMarkers";
 import { useI18n } from "../../i18n/I18nProvider";
+import { UpdateYappersButton } from "../updates/UpdateYappersButton";
 import { HubDeliveryTick } from "../../shared/ui/composite/HubDeliveryTick";
 import { HubMessageRow, type MessageRowContent } from "../../shared/ui/composite/HubMessageRow";
 import { toast } from "../../shared/ui/overlay/toast";
@@ -615,7 +617,7 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
       <HubMessageRow
         messageKey={message.messageId}
         content={content}
-        edited={message.edited && message.content.kind === "available" ? text.editedMarker : undefined}
+        edited={messageMarkers(message, text)}
         own={own}
         time={time}
         editing={editing}
@@ -758,6 +760,11 @@ export function pendingMessageRow(
 }
 
 type SpacesText = ReturnType<typeof useI18n>["messages"]["scopedSpaces"];
+
+/** Forward behaviour: the same line a DM from a newer Yappers shows. */
+function NeedsNewerVersionLabel() {
+  return <>{useI18n().messages.messages.needsNewerVersion}</>;
+}
 type ScopedAvailableAttachment = Extract<ScopedMessage["content"], { kind: "available" }>["attachments"][number];
 
 /**
@@ -810,6 +817,12 @@ export function rowContent(
       return { kind: "deleted", label: text.deletedMessage };
     case "malformed":
       return { kind: "malformed", label: text.malformedMessage };
+    case "needsNewerVersion":
+      return {
+        kind: "needsNewerVersion",
+        label: <NeedsNewerVersionLabel />,
+        action: <UpdateYappersButton />,
+      };
     case "locked":
       return { kind: "contentPending", label: text.contentPendingMessage };
   }

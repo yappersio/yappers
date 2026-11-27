@@ -23,9 +23,7 @@ use hub_core::{
     limits::GOVERNANCE_NAMED_IDS,
     room_category::derive_room_category_id,
     room_scope::RoomScopeIdBody,
-    room_scoped_control::{
-        DecodedRoomScopedControlAction as Action, RoomChannelAccessGrantee, RoomScopedDenialKind,
-    },
+    room_scoped_control::{DecodedRoomScopedControlAction as Action, RoomChannelAccessGrantee},
     room_scoped_governance::{
         ChannelField, GovernanceHeader, SpaceField, SubjectKey, SubjectRead, SubjectWrite,
     },
@@ -193,11 +191,6 @@ fn draft_writes(
         },
         Action::Denial(denial) => vec![SubjectKey::Member(denial.subject_account_id)],
         Action::ObservedUnban(unban) => vec![SubjectKey::Member(unban.subject_account_id)],
-        Action::RevocationCutoff(cutoff) => vec![SubjectKey::Record {
-            loss_operation_id: cutoff.revocation_id,
-            channel_id: in_channel()?,
-            subject_account_id: cutoff.subject_account_id,
-        }],
         Action::DevicePastFixed(fix) => vec![SubjectKey::DevicePast {
             account_id: fix.subject_account_id,
             device_id: fix.device_id,
@@ -252,7 +245,7 @@ fn draft_writes(
             field: ChannelField::PermissionSync,
         }],
         Action::GovernanceCheckpoint(_) => vec![super::subject::checkpoint_subject(channel)],
-        Action::MemberPurged(_) | Action::ContentPruned(_) => Vec::new(),
+        Action::MemberPurged(_) | Action::ContentPruned(_) | Action::LossVoided(_) => Vec::new(),
         Action::ChannelSlowModeSet(_) => vec![SubjectKey::ChannelField {
             channel_id: in_channel()?,
             field: ChannelField::SlowMode,
@@ -411,6 +404,37 @@ fn ids_of(ctx: &Ctx<'_>, nodes: &[NodeId]) -> BoundedVec<RoomOperationId, GOVERN
 }
 
 impl GovernanceEvaluator {
+    /// ADR 0066 section 7 (review G2): the latest signed time among the
+    /// records a loss with `header` and `action` names -- the versions it
+    /// supersedes, what it read, its named authority, the records its action
+    /// references -- and the `anchor` heads, as this device holds them. An
+    /// honest author dates the loss no earlier than that, less the slack,
+    /// which every member refuses otherwise.
+    #[must_use]
+    pub fn named_signed_at(
+        &self,
+        header: &GovernanceHeader,
+        action: &Action,
+        anchor: &[RoomOperationId],
+    ) -> Option<u64> {
+        let mut named = super::subject::action_references(action);
+        for write in header.writes.as_slice() {
+            named.extend(write.supersedes.as_slice().iter().copied());
+        }
+        for read in header.reads.as_slice() {
+            named.extend(read.seen.as_slice().iter().copied());
+        }
+        named.extend(header.authority.as_slice().iter().copied());
+        named.extend(anchor.iter().copied());
+        named
+            .into_iter()
+            .filter_map(|id| match self.graph.get(id) {
+                Some(node) => Some(self.graph.nodes[node].body().created_at_ms),
+                None => self.graph.stubs.get(&id).map(|stub| stub.created_at_ms),
+            })
+            .max()
+    }
+
     /// The header an honest author signs `draft` with (see the module
     /// documentation): the subjects its kind writes, each superseding the
     /// heads of it this device holds; the subjects it reads, each naming those
@@ -614,23 +638,13 @@ pub fn acceptance_header(
 }
 
 /// Whether `draft` needs no standing of its author at all: a sibling's fix
-/// of a removed device's past (ADR 0062 R3), a close of an ownership offer
-/// (ADR 0063), and a subject's own record of its leave or of the
-/// acceptance that took its ownership.
-fn needs_no_standing(ctx: &Ctx<'_>, draft: &GovernanceDraft<'_>) -> bool {
-    match draft.action {
-        Action::DevicePastFixed(_) | Action::OwnershipOfferClosed(_) => true,
-        Action::RevocationCutoff(record) => {
-            let own_chains = ctx.lookup(record.revocation_id).is_some_and(|loss| {
-                matches!(
-                    &ctx.record(loss).action,
-                    Action::Denial(denial) if denial.kind == RoomScopedDenialKind::MEMBER_LEFT
-                ) || matches!(ctx.record(loss).action, Action::OwnershipAccepted(_))
-            });
-            record.subject_account_id == draft.author_account_id && own_chains
-        }
-        _ => false,
-    }
+/// of a removed device's past (ADR 0062 R3) and a close of an ownership
+/// offer (ADR 0063).
+fn needs_no_standing(draft: &GovernanceDraft<'_>) -> bool {
+    matches!(
+        draft.action,
+        Action::DevicePastFixed(_) | Action::OwnershipOfferClosed(_)
+    )
 }
 
 /// The authority `draft` names: none for the genesis, which names itself
@@ -652,7 +666,7 @@ fn draft_authority(ctx: &Ctx<'_>, draft: &GovernanceDraft<'_>) -> Vec<RoomOperat
         .map(|genesis| graph.nodes[*genesis].id())
         .into_iter()
         .collect();
-    if needs_no_standing(ctx, draft) {
+    if needs_no_standing(draft) {
         return genesis;
     }
     // ADR 0063: an acceptance names the incarnation its offer names, then

@@ -19,13 +19,12 @@ use hub_core::{
     room_scoped_control::{
         DecodedRoomScopedControlAction as Action, RoomChannelAccessGrantee, RoomChannelAccessMode,
         RoomChannelAppSetAction, RoomChannelType, RoomGovernanceCheckpointAction,
-        RoomScopedChainCutoffs, RoomScopedDenialKind, validate_admin_removal_context,
-        validate_category_created_context, validate_channel_access_revocation_context,
-        validate_channel_created_context, validate_channel_key_epoch_context,
-        validate_channel_key_epoch_context_after_stub, validate_device_past_fixed_context,
-        validate_message_unpin_context, validate_ownership_acceptance_context,
-        validate_ownership_offer_closed_context, validate_ownership_offer_context,
-        validate_revocation_cutoff_context, validate_role_reference_context,
+        RoomScopedDenialKind, validate_admin_removal_context, validate_category_created_context,
+        validate_channel_access_revocation_context, validate_channel_created_context,
+        validate_channel_key_epoch_context, validate_channel_key_epoch_context_after_stub,
+        validate_device_past_fixed_context, validate_message_unpin_context,
+        validate_ownership_acceptance_context, validate_ownership_offer_closed_context,
+        validate_ownership_offer_context, validate_role_reference_context,
         validate_role_unassignment_context, validate_scoped_denial_context,
         validate_space_created_context, validate_target_invite_cancellation_context,
     },
@@ -1170,6 +1169,41 @@ pub(super) fn maxima_for_test(
     maxima_of(graph, subject, versions)
 }
 
+/// One reduction a reader is judged against: the update, the bits it took,
+/// and the write that gave them back, if any (ADR 0066).
+type ReductionLoss = (NodeId, RoomPermissions, Option<NodeId>);
+
+/// ADR 0066: for versions in chain order, as (version, removed bits, bits it
+/// gives), the bits each version removed that a later one gives back, by the
+/// first later version to give each, as (version, restorer, bits), sorted.
+fn chain_regiven(
+    items: &[(NodeId, RoomPermissions, RoomPermissions)],
+) -> Vec<(NodeId, NodeId, RoomPermissions)> {
+    let mut first: [Option<NodeId>; 64] = [None; 64];
+    let mut regiven = Vec::new();
+    for (node, removed, gives) in items.iter().rev() {
+        let mut by: BTreeMap<NodeId, u64> = BTreeMap::new();
+        for (bit, giver) in first.iter().enumerate() {
+            if removed.bits() & (1 << bit) != 0
+                && let Some(giver) = giver
+            {
+                *by.entry(*giver).or_default() |= 1 << bit;
+            }
+        }
+        regiven.extend(
+            by.into_iter()
+                .map(|(giver, bits)| (*node, giver, RoomPermissions::from_bits(bits))),
+        );
+        for (bit, giver) in first.iter_mut().enumerate() {
+            if gives.bits() & (1 << bit) != 0 {
+                *giver = Some(*node);
+            }
+        }
+    }
+    regiven.sort_unstable();
+    regiven
+}
+
 /// The Everyone subject's effective versions and what a reader derives from
 /// them: the mask now, every bit ever given, each update's dropped bits and
 /// the losses they make, in bucket order.
@@ -1179,6 +1213,9 @@ struct EveryoneSnapshot {
     mask: RoomPermissions,
     had: RoomPermissions,
     dropped: BTreeMap<NodeId, RoomPermissions>,
+    /// ADR 0066: the bits a version dropped that a later one gave back, as
+    /// (version, restorer, bits).
+    regiven: Vec<(NodeId, NodeId, RoomPermissions)>,
     losses: Vec<crate::GrantLoss>,
     chain: Option<BTreeMap<NodeId, usize>>,
 }
@@ -1197,6 +1234,9 @@ struct RoleSnapshot {
     #[cfg(test)]
     dropped: BTreeMap<NodeId, RoomPermissions>,
     reductions: Vec<(NodeId, RoomPermissions)>,
+    /// ADR 0066: the bits an update dropped that a later write gave back,
+    /// as (update, restorer, bits), sorted.
+    regiven: Vec<(NodeId, NodeId, RoomPermissions)>,
     chain: Option<BTreeMap<NodeId, usize>>,
     /// The last effective version, in bucket order (round 12).
     last: Option<NodeId>,
@@ -1210,6 +1250,9 @@ struct OverrideSnapshot {
     deny: RoomPermissions,
     had_allow: RoomPermissions,
     dropped: BTreeMap<NodeId, (RoomPermissions, RoomPermissions)>,
+    /// ADR 0066: the allow bits a version dropped and the deny bits it added
+    /// that a later version undid, as (version, restorer, allow, deny).
+    regiven: Vec<(NodeId, NodeId, RoomPermissions, RoomPermissions)>,
     losses: Vec<crate::PermissionOverrideLoss>,
     chain: Option<BTreeMap<NodeId, usize>>,
     /// The one device chain every version was written on, when they share
@@ -1493,21 +1536,56 @@ impl<'a> Ctx<'a> {
                 }
             }
         }
-        let losses = versions
+        let regiven = match &chain {
+            Some(_) => chain_regiven(
+                &versions
+                    .iter()
+                    .map(|node| {
+                        (
+                            *node,
+                            self.everyone_removed_bits(*node),
+                            self.everyone_mask_of(*node),
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+            None => versions
+                .iter()
+                .flat_map(|node| {
+                    self.concurrent_regiven(
+                        SubjectId::Everyone,
+                        *node,
+                        self.everyone_removed_bits(*node),
+                        &versions,
+                        |other| self.everyone_mask_of(other),
+                    )
+                })
+                .collect(),
+        };
+        let regiven = self.canonical_regiven(regiven);
+        let mut losses = versions
             .iter()
             .filter_map(|node| {
                 dropped.get(node).map(|bits| crate::GrantLoss {
                     revocation_id: self.record(*node).id(),
                     bits: *bits,
                     reduction: true,
+                    restored_by: None,
                 })
             })
             .collect::<Vec<_>>();
+        losses.extend(regiven.iter().map(|(node, giver, bits)| crate::GrantLoss {
+            revocation_id: self.record(*node).id(),
+            bits: *bits,
+            reduction: true,
+            restored_by: Some(self.record(*giver).id()),
+        }));
         let snapshot = Arc::new(EveryoneSnapshot {
             versions,
             mask,
             had,
             dropped,
+            regiven,
             losses,
             chain,
         });
@@ -1658,6 +1736,148 @@ impl<'a> Ctx<'a> {
         self.everyone_snapshot().losses.clone()
     }
 
+    /// ADR 0066: the bits `node` removed that a later version of `subject`
+    /// among `versions` -- one that had seen it -- gives back, by the
+    /// earliest giver ([`crate::scoped_space::judge::split_restored`]), as
+    /// (version, restorer, bits). For a history that is no one chain.
+    fn concurrent_regiven(
+        &self,
+        subject: SubjectId,
+        node: NodeId,
+        removed: RoomPermissions,
+        versions: &[NodeId],
+        gives: impl Fn(NodeId) -> RoomPermissions,
+    ) -> Vec<(NodeId, NodeId, RoomPermissions)> {
+        if removed == RoomPermissions::NONE {
+            return Vec::new();
+        }
+        let later: Vec<(NodeId, u64, RoomOperationId, RoomPermissions)> = versions
+            .iter()
+            .copied()
+            .filter(|other| *other != node && self.dominates(*other, subject, node))
+            .map(|other| {
+                let record = self.record(other);
+                (
+                    other,
+                    record.body().created_at_ms,
+                    record.id(),
+                    gives(other),
+                )
+            })
+            .collect();
+        crate::scoped_space::judge::split_restored(removed, &later, |a, b| {
+            self.dominates(a, subject, b)
+        })
+        .into_iter()
+        .filter_map(|(giver, bits)| Some((node, giver?, bits)))
+        .collect()
+    }
+
+    /// ADR 0066: the allow bits each override version dropped and the deny
+    /// bits it added that a later version undid, by the earliest such
+    /// version, as (version, restorer, allow, deny), sorted. `removed` lists
+    /// each version's (version, dropped allow, added deny), in `versions`'
+    /// order, which is chain order when `chained`.
+    fn override_regiven(
+        &self,
+        subject: SubjectId,
+        versions: &[NodeId],
+        removed: &[(NodeId, RoomPermissions, RoomPermissions)],
+        chained: bool,
+    ) -> Vec<(NodeId, NodeId, RoomPermissions, RoomPermissions)> {
+        let gives_allow = |node: NodeId| {
+            override_pair(&self.record(node).action)
+                .map_or(RoomPermissions::NONE, |(_, allow, _)| allow)
+        };
+        let lifts_deny = |node: NodeId| {
+            override_pair(&self.record(node).action)
+                .map_or(RoomPermissions::NONE, |(_, _, deny)| {
+                    RoomPermissions::ALL_ASSIGNABLE.difference(deny)
+                })
+        };
+        let (allow, deny) = if chained {
+            (
+                chain_regiven(
+                    &removed
+                        .iter()
+                        .map(|(node, allow, _)| (*node, *allow, gives_allow(*node)))
+                        .collect::<Vec<_>>(),
+                ),
+                chain_regiven(
+                    &removed
+                        .iter()
+                        .map(|(node, _, deny)| (*node, *deny, lifts_deny(*node)))
+                        .collect::<Vec<_>>(),
+                ),
+            )
+        } else {
+            (
+                removed
+                    .iter()
+                    .flat_map(|(node, allow, _)| {
+                        self.concurrent_regiven(subject, *node, *allow, versions, gives_allow)
+                    })
+                    .collect(),
+                removed
+                    .iter()
+                    .flat_map(|(node, _, deny)| {
+                        self.concurrent_regiven(subject, *node, *deny, versions, lifts_deny)
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let mut merged: BTreeMap<(NodeId, NodeId), (RoomPermissions, RoomPermissions)> =
+            BTreeMap::new();
+        for (node, giver, bits) in allow {
+            let entry = merged
+                .entry((node, giver))
+                .or_insert((RoomPermissions::NONE, RoomPermissions::NONE));
+            entry.0 = entry.0.union(bits);
+        }
+        for (node, giver, bits) in deny {
+            let entry = merged
+                .entry((node, giver))
+                .or_insert((RoomPermissions::NONE, RoomPermissions::NONE));
+            entry.1 = entry.1.union(bits);
+        }
+        let mut regiven: Vec<_> = merged
+            .into_iter()
+            .map(|((node, giver), (allow, deny))| (node, giver, allow, deny))
+            .collect();
+        regiven
+            .sort_by_key(|(node, giver, ..)| (self.record(*node).id(), self.record(*giver).id()));
+        regiven
+    }
+
+    /// `regiven` in an order every arrival order shares: by the version's
+    /// operation id, then the restorer's (node ids follow arrival).
+    fn canonical_regiven(
+        &self,
+        mut regiven: Vec<(NodeId, NodeId, RoomPermissions)>,
+    ) -> Vec<(NodeId, NodeId, RoomPermissions)> {
+        regiven.sort_by_key(|(node, giver, _)| (self.record(*node).id(), self.record(*giver).id()));
+        regiven
+    }
+
+    /// The losses `regiven` makes of the versions `keep` admits, each with
+    /// the version that undid it.
+    fn regiven_override_losses(
+        &self,
+        regiven: &[(NodeId, NodeId, RoomPermissions, RoomPermissions)],
+        keep: impl Fn(NodeId) -> bool,
+    ) -> Vec<crate::PermissionOverrideLoss> {
+        regiven
+            .iter()
+            .filter(|(node, ..)| keep(*node))
+            .map(|(node, giver, allow, deny)| crate::PermissionOverrideLoss {
+                revocation_id: self.record(*node).id(),
+                dropped_allow: *allow,
+                added_deny: *deny,
+                restored_by: Some(self.record(*giver).id()),
+            })
+            .collect()
+    }
+
     /// ADR 0061: the effective override records of one override subject, a
     /// channel's or a category's.
     pub(super) fn override_versions_of(&self, subject: SubjectId) -> Vec<NodeId> {
@@ -1746,7 +1966,8 @@ impl<'a> Ctx<'a> {
                 }
             }
         }
-        let losses = versions
+        let regiven = self.override_regiven(subject, &versions, &removed, chain.is_some());
+        let mut losses: Vec<crate::PermissionOverrideLoss> = versions
             .iter()
             .filter_map(|node| {
                 dropped.get(node).map(
@@ -1754,10 +1975,12 @@ impl<'a> Ctx<'a> {
                         revocation_id: self.record(*node).id(),
                         dropped_allow: *dropped_allow,
                         added_deny: *added_deny,
+                        restored_by: None,
                     },
                 )
             })
             .collect();
+        losses.extend(self.regiven_override_losses(&regiven, |_| true));
         let chain_ref = |node: NodeId| self.graph.chains[self.graph.nodes[node].chain].chain_ref;
         let single_chain = versions
             .first()
@@ -1779,6 +2002,7 @@ impl<'a> Ctx<'a> {
             deny,
             had_allow,
             dropped,
+            regiven,
             losses,
             chain,
             single_chain,
@@ -2138,6 +2362,7 @@ impl<'a> Ctx<'a> {
                             revocation_id: self.record(version).id(),
                             dropped_allow: *dropped_allow,
                             added_deny: *added_deny,
+                            restored_by: None,
                         },
                     )
             })
@@ -2149,11 +2374,10 @@ impl<'a> Ctx<'a> {
             had_allow,
             losses,
         };
-        let author = self.record(node).author();
         let verdict = |id: RoomOperationId| {
             let kept = match self.lookup(id) {
                 Some(loss) if self.cuts.same_component(node, loss) => Kept::Keeps,
-                Some(loss) => self.record_kept(loss, channel, author, node),
+                Some(loss) => self.record_kept(loss, channel, node),
                 None => Kept::Missing,
             };
             match kept {
@@ -2162,7 +2386,8 @@ impl<'a> Ctx<'a> {
                 Kept::Cuts => crate::scoped_space::judge::RecordVerdict::Cuts,
             }
         };
-        let (allow_kept, _, deny_kept, _) = layer.at(&verdict);
+        // The as-of reading the suffix answer mirrors: dropped bits alone.
+        let (allow_kept, _, deny_kept, _) = layer.at(&verdict, &|_| false);
         (allow_kept, deny_kept)
     }
 
@@ -2811,14 +3036,13 @@ impl<'a> Ctx<'a> {
         if contenders.contains(&at) {
             return Ok(Held::Holds);
         }
-        let author = self.record(at).author();
         let mut held = Held::Holds;
         for taker in self.contender_frontiers(ownership) {
             let kept = match channel {
                 None if self.takes_at(node, at, taker) => Held::Lost,
                 None => Held::Holds,
                 Some(_) if self.cuts.same_component(at, taker) => Held::Holds,
-                Some(channel) => match self.record_kept(taker, channel, author, at) {
+                Some(channel) => match self.record_kept(taker, channel, at) {
                     Kept::Keeps => Held::Holds,
                     Kept::Missing => Held::Awaiting,
                     Kept::Cuts => Held::Lost,
@@ -3255,6 +3479,7 @@ impl<'a> Ctx<'a> {
             assert_eq!(snapshot.maxima, folded.maxima, "role maxima");
             assert_eq!(snapshot.chain, folded.chain, "role chain");
             assert_eq!(snapshot.last, folded.last, "role last version");
+            assert_eq!(snapshot.regiven, folded.regiven, "role regiven");
         }
         self.cuts.memo.keep_role(self.graph, role, kept);
         self.cuts.memo.put(
@@ -3344,6 +3569,41 @@ impl<'a> Ctx<'a> {
             .filter(|node| matches!(self.record(**node).action, Action::RoleUpdated(_)))
             .filter_map(|node| dropped.get(node).map(|bits| (*node, *bits)))
             .collect();
+        let gives = |node: NodeId| {
+            if matches!(
+                self.record(node).action,
+                Action::RoleDefined(_) | Action::RoleUpdated(_)
+            ) {
+                self.mask_of(node)
+            } else {
+                RoomPermissions::NONE
+            }
+        };
+        let regiven = match &chain {
+            Some(_) => chain_regiven(
+                &versions
+                    .iter()
+                    .map(|node| (*node, self.removed_bits(*node), gives(*node)))
+                    .collect::<Vec<_>>(),
+            ),
+            None => {
+                let mut regiven: Vec<_> = writes
+                    .iter()
+                    .flat_map(|node| {
+                        self.concurrent_regiven(
+                            subject,
+                            *node,
+                            self.removed_bits(*node),
+                            &writes,
+                            gives,
+                        )
+                    })
+                    .collect();
+                regiven.sort_unstable();
+                regiven
+            }
+        };
+        let regiven = self.canonical_regiven(regiven);
         let last = versions.last().copied();
         let snapshot = Arc::new(RoleSnapshot {
             #[cfg(test)]
@@ -3356,6 +3616,7 @@ impl<'a> Ctx<'a> {
             #[cfg(test)]
             dropped,
             reductions,
+            regiven,
             chain,
             last,
         });
@@ -3489,6 +3750,24 @@ impl<'a> Ctx<'a> {
             .unwrap_or(RoomPermissions::NONE);
         snapshot.maxima = maxima;
         snapshot.had = snapshot.had.union(given_again);
+        // ADR 0066: a kept reduction's bits a new write gives back, and a
+        // new update's a later new write does, are given back by the first
+        // new write to give each; bits given back before keep their giver.
+        let mut items: Vec<(NodeId, RoomPermissions, RoomPermissions)> = snapshot
+            .reductions
+            .iter()
+            .map(|(update, bits)| (*update, *bits, RoomPermissions::NONE))
+            .collect();
+        items.extend(fresh.iter().map(|node| {
+            let gives = if is_write(*node) {
+                self.mask_of(*node)
+            } else {
+                RoomPermissions::NONE
+            };
+            (*node, self.removed_bits(*node), gives)
+        }));
+        snapshot.regiven.extend(chain_regiven(&items));
+        snapshot.regiven = self.canonical_regiven(std::mem::take(&mut snapshot.regiven));
         if snapshot
             .reductions
             .iter()
@@ -3726,9 +4005,22 @@ impl<'a> Ctx<'a> {
         seen.difference(action.permissions)
     }
 
-    /// Every reduction of `role` with bits to take, as (update, bits).
-    pub(super) fn reductions(&self, role: RoomOperationId) -> Vec<(NodeId, RoomPermissions)> {
-        self.role_snapshot(role).reductions.clone()
+    /// Every reduction of `role` with bits to take, as (update, bits,
+    /// restorer): `None` for bits no later write gave back, else the write
+    /// that did (ADR 0066).
+    pub(super) fn reductions(&self, role: RoomOperationId) -> Vec<ReductionLoss> {
+        let snapshot = self.role_snapshot(role);
+        snapshot
+            .reductions
+            .iter()
+            .map(|(update, bits)| (*update, *bits, None))
+            .chain(
+                snapshot
+                    .regiven
+                    .iter()
+                    .map(|(update, giver, bits)| (*update, *bits, Some(*giver))),
+            )
+            .collect()
     }
 
     /// The named versions' masks: intersected, and united.
@@ -3749,32 +4041,28 @@ impl<'a> Ctx<'a> {
         (mask, ever)
     }
 
-    /// The reductions of `role` none of `versions` had seen.
-    fn unseen_reductions(
-        &self,
-        role: RoomOperationId,
-        versions: &[NodeId],
-    ) -> Vec<(NodeId, RoomPermissions)> {
+    /// The reductions of `role` none of `versions` had seen, as
+    /// [`Self::reductions`] lists them.
+    fn unseen_reductions(&self, role: RoomOperationId, versions: &[NodeId]) -> Vec<ReductionLoss> {
         let snapshot = self.role_snapshot(role);
-        let unseen: Vec<(NodeId, RoomPermissions)> = snapshot
+        let reductions = self.reductions(role);
+        let unseen: Vec<ReductionLoss> = snapshot
             .chain
             .as_ref()
             .and_then(|positions| {
                 let start = chain_suffix_start(positions, versions)?;
                 Some(
-                    snapshot
-                        .reductions
+                    reductions
                         .iter()
-                        .filter(|(update, _)| positions.get(update).is_some_and(|at| *at >= start))
+                        .filter(|(update, ..)| positions.get(update).is_some_and(|at| *at >= start))
                         .copied()
                         .collect::<Vec<_>>(),
                 )
             })
             .unwrap_or_else(|| {
-                snapshot
-                    .reductions
+                reductions
                     .iter()
-                    .filter(|(update, _)| {
+                    .filter(|(update, ..)| {
                         !versions.iter().any(|version| {
                             version == update
                                 || self.dominates(*version, SubjectId::Role(role), *update)
@@ -3785,10 +4073,9 @@ impl<'a> Ctx<'a> {
             });
         #[cfg(test)]
         if rule_memo_cross_check() {
-            let oracle: Vec<(NodeId, RoomPermissions)> = snapshot
-                .reductions
+            let oracle: Vec<ReductionLoss> = reductions
                 .iter()
-                .filter(|(update, _)| {
+                .filter(|(update, ..)| {
                     !versions.iter().any(|version| {
                         version == update
                             || self.dominates(*version, SubjectId::Role(role), *update)
@@ -3812,8 +4099,10 @@ impl<'a> Ctx<'a> {
     ) -> RoomPermissions {
         self.unseen_reductions(role, versions)
             .into_iter()
-            .filter(|(update, _)| self.takes_at(node, at, *update))
-            .fold(RoomPermissions::NONE, |bits, (_, taken)| bits.union(taken))
+            .filter(|(update, _, giver)| giver.is_none() && self.takes_at(node, at, *update))
+            .fold(RoomPermissions::NONE, |bits, (_, taken, _)| {
+                bits.union(taken)
+            })
     }
 
     /// The subject a role assignment or Admin appointment writes.
@@ -3865,35 +4154,36 @@ impl<'a> Ctx<'a> {
     }
 
     /// Every loss of a role assignment or Admin appointment that stands at
-    /// it, as (loss, bits, reduction): its removals, its role's deletions,
-    /// and `reductions`, each unless the grant had seen it or it had seen a
-    /// denial ending the grant's incarnation (today's `ScopedLossIndex`).
+    /// it, as (loss, bits, reduction, restorer): its removals, its role's
+    /// deletions, and `reductions` (with the write that gave their bits back,
+    /// ADR 0066), each unless the grant had seen it or it had seen a denial
+    /// ending the grant's incarnation (today's `ScopedLossIndex`).
     pub(super) fn grant_losses(
         &self,
         grant: NodeId,
         role: Option<RoomOperationId>,
         account: AccountId,
         incarnation: NodeId,
-        reductions: Vec<(NodeId, RoomPermissions)>,
-    ) -> Vec<(NodeId, RoomPermissions, bool)> {
-        let mut losses: Vec<(NodeId, RoomPermissions, bool)> = self
+        reductions: Vec<ReductionLoss>,
+    ) -> Vec<(NodeId, RoomPermissions, bool, Option<NodeId>)> {
+        let mut losses: Vec<(NodeId, RoomPermissions, bool, Option<NodeId>)> = self
             .removals(grant)
             .into_iter()
-            .map(|removal| (removal, RoomPermissions::ALL_ASSIGNABLE, false))
+            .map(|removal| (removal, RoomPermissions::ALL_ASSIGNABLE, false, None))
             .collect();
         if let Some(role) = role {
             losses.extend(
                 self.deletions(role)
                     .into_iter()
-                    .map(|deletion| (deletion, RoomPermissions::ALL_ASSIGNABLE, false)),
+                    .map(|deletion| (deletion, RoomPermissions::ALL_ASSIGNABLE, false, None)),
             );
             losses.extend(
                 reductions
                     .into_iter()
-                    .map(|(update, bits)| (update, bits, true)),
+                    .map(|(update, bits, giver)| (update, bits, true, giver)),
             );
         }
-        losses.retain(|(loss, _, _)| {
+        losses.retain(|(loss, ..)| {
             !self.grant_saw(grant, *loss, role) && !self.saw_ending(*loss, account, incarnation)
         });
         losses
@@ -4002,11 +4292,7 @@ impl<'a> Ctx<'a> {
         &self,
         named: &Named,
         genesis: RoomPermissions,
-    ) -> (
-        RoomPermissions,
-        RoomPermissions,
-        Vec<(NodeId, RoomPermissions)>,
-    ) {
+    ) -> (RoomPermissions, RoomPermissions, Vec<ReductionLoss>) {
         let masks = named
             .everyone
             .iter()
@@ -4028,7 +4314,7 @@ impl<'a> Ctx<'a> {
     /// The Everyone losses `named` had not seen, with their bits, in bucket
     /// order. A chain's unseen versions are its suffix after the newest named
     /// one, so a reader past that cut costs one lookup (rules lane R1).
-    fn everyone_unseen(&self, named: &Named) -> Vec<(NodeId, RoomPermissions)> {
+    fn everyone_unseen(&self, named: &Named) -> Vec<ReductionLoss> {
         let snapshot = self.everyone_snapshot();
         let unseen: Vec<NodeId> = snapshot
             .chain
@@ -4056,13 +4342,24 @@ impl<'a> Ctx<'a> {
                     })
                     .collect()
             });
-        let losses: Vec<(NodeId, RoomPermissions)> = unseen
-            .into_iter()
-            .filter_map(|loss| snapshot.dropped.get(&loss).map(|dropped| (loss, *dropped)))
-            .collect();
+        let entries = |loss: NodeId| {
+            snapshot
+                .dropped
+                .get(&loss)
+                .map(|dropped| (loss, *dropped, None))
+                .into_iter()
+                .chain(
+                    snapshot
+                        .regiven
+                        .iter()
+                        .filter(move |(version, ..)| *version == loss)
+                        .map(|(version, giver, bits)| (*version, *bits, Some(*giver))),
+                )
+        };
+        let losses: Vec<ReductionLoss> = unseen.into_iter().flat_map(entries).collect();
         #[cfg(test)]
         if rule_memo_cross_check() {
-            let oracle: Vec<(NodeId, RoomPermissions)> = snapshot
+            let oracle: Vec<ReductionLoss> = snapshot
                 .versions
                 .iter()
                 .copied()
@@ -4071,7 +4368,7 @@ impl<'a> Ctx<'a> {
                         version == loss || self.dominates(*version, SubjectId::Everyone, *loss)
                     })
                 })
-                .filter_map(|loss| snapshot.dropped.get(&loss).map(|dropped| (loss, *dropped)))
+                .flat_map(entries)
                 .collect();
             assert_eq!(losses, oracle, "Everyone unseen losses");
         }
@@ -4083,8 +4380,8 @@ impl<'a> Ctx<'a> {
     fn everyone_taken_bits(&self, node: NodeId, at: NodeId, named: &Named) -> RoomPermissions {
         self.everyone_unseen(named)
             .into_iter()
-            .filter(|(loss, _)| self.takes_at(node, at, *loss))
-            .fold(RoomPermissions::NONE, |bits, (_, dropped)| {
+            .filter(|(loss, _, restorer)| restorer.is_none() && self.takes_at(node, at, *loss))
+            .fold(RoomPermissions::NONE, |bits, (_, dropped, _)| {
                 bits.union(dropped)
             })
     }
@@ -4148,21 +4445,25 @@ impl<'a> Ctx<'a> {
                     })
                     .collect()
             });
-        let losses = unseen
-            .into_iter()
+        let mut losses: Vec<crate::PermissionOverrideLoss> = unseen
+            .iter()
             .filter_map(|loss| {
                 snapshot
                     .dropped
-                    .get(&loss)
+                    .get(loss)
                     .map(
                         |(dropped_allow, added_deny)| crate::PermissionOverrideLoss {
-                            revocation_id: self.record(loss).id(),
+                            revocation_id: self.record(*loss).id(),
                             dropped_allow: *dropped_allow,
                             added_deny: *added_deny,
+                            restored_by: None,
                         },
                     )
             })
             .collect();
+        losses.extend(
+            self.regiven_override_losses(&snapshot.regiven, |version| unseen.contains(&version)),
+        );
         crate::PermissionOverrideLayer {
             active: true,
             allow: allow.unwrap_or(RoomPermissions::NONE),
@@ -4347,13 +4648,7 @@ impl<'a> Ctx<'a> {
     /// none, it waits. A record of the loss authored by its own subject is
     /// judged against the loss's other records, or only itself where there
     /// is none (erratum E4); no record judges itself (E9).
-    pub(super) fn record_kept(
-        &self,
-        loss: NodeId,
-        channel: RoomChannelId,
-        account: AccountId,
-        node: NodeId,
-    ) -> Kept {
+    pub(super) fn record_kept(&self, loss: NodeId, channel: RoomChannelId, node: NodeId) -> Kept {
         // A loss in the channel's own scope -- an access revocation -- keeps
         // what its own causal past there holds, as today's fold keeps what an
         // access revocation had seen (plan slice S46m): a record the loss
@@ -4372,62 +4667,23 @@ impl<'a> Ctx<'a> {
         if creation && matches!(self.record(loss).action, Action::OwnershipAccepted(_)) {
             return Kept::Keeps;
         }
-        let loss_id = self.record(loss).id();
-        let mut records: Vec<NodeId> = self
-            .effective_of(SubjectId::Record(loss_id, channel, account))
-            .filter(|record| *record != node && !self.cuts.same_component(node, *record))
-            .collect();
-        let own = judged.author() == account
-            && judged.channel() == Some(channel)
-            && matches!(
-                &judged.action,
-                Action::RevocationCutoff(cutoff)
-                    if cutoff.revocation_id == loss_id && cutoff.subject_account_id == account
-            );
-        if own {
-            records.retain(|record| self.record(*record).author() != account);
-            if records.is_empty() {
-                return Kept::Cuts;
-            }
+        // ADR 0066 section 5 for channel records (review G1(d)): a record
+        // whose anchor already holds the loss had seen it, whatever time it
+        // claims.
+        if judged.channel() == Some(channel) && self.anchor_head_holds(node, loss) {
+            return Kept::Cuts;
         }
-        if records.is_empty() {
-            // P-SPACE-AUTHZ: with no record, an anchor holding the loss cuts
-            // the record at once, and a statement-free loss takes nothing
-            // else; any other waits for its record.
-            if self.anchor_holds(node, loss) {
-                Kept::Cuts
-            } else if self.record(loss).statement_free {
-                Kept::Keeps
-            } else {
-                Kept::Missing
-            }
-        } else if records
-            .iter()
-            .all(|record| self.frontier_contains(*record, node))
-        {
-            Kept::Keeps
-        } else {
+        // Latest-state (owner decision 2026-11-25): a record signed more
+        // than the shared clock skew past the loss is refused; a record at or
+        // inside the window keeps what the loss does not take by normal
+        // permission arithmetic.
+        let loss_at = self.record(loss).body().created_at_ms;
+        let record_at = self.record(node).body().created_at_ms;
+        if crate::scoped_space::judge::loss_refuses(loss_at, record_at) {
             Kept::Cuts
+        } else {
+            Kept::Keeps
         }
-    }
-
-    /// Whether the loss `loss` lies in the governance the channel-scope
-    /// record `node` was written under (P-SPACE-AUTHZ section 2): a loss of
-    /// its own scope in its causal past, a Space loss one of its anchor's
-    /// heads is or rests on.
-    fn anchor_holds(&self, node: NodeId, loss: NodeId) -> bool {
-        let record = self.record(node);
-        if self.record(loss).body().scope == record.body().scope {
-            return self.graph.reaches(node, loss);
-        }
-        record.anchor_heads().any(|head| match self.lookup(head) {
-            Some(head) => head == loss || self.graph.reaches(head, loss),
-            None => self
-                .graph
-                .stubs
-                .get(&head)
-                .is_some_and(|stub| self.graph.stub_holds(stub, loss)),
-        })
     }
 
     /// Every valid revocation of the access grant `grant`.
@@ -4465,9 +4721,21 @@ impl<'a> Ctx<'a> {
             if self.cuts.same_component(node, loss) {
                 Kept::Keeps
             } else {
-                self.record_kept(loss, channel, author, node)
+                self.record_kept(loss, channel, node)
             }
         };
+        // ADR 0066: a write that gave back what a reduction took is a new
+        // grant of those bits, reaching the record as a grant would.
+        let record_at = self.record(node).body().created_at_ms;
+        let restore_reaches = |giver: NodeId| {
+            crate::scoped_space::judge::grant_before_ms(self.record(giver).body().created_at_ms)
+                .is_none_or(|before| record_at > before)
+        };
+        let restored = |kept: Kept, giver: Option<NodeId>| match kept {
+            Kept::Cuts if giver.is_some_and(restore_reaches) => Kept::Keeps,
+            kept => kept,
+        };
+        let reaches = |id: RoomOperationId| self.lookup(id).is_some_and(restore_reaches);
         let (default, everyone_had, everyone_losses) = self.named_everyone(named, default);
         let mut had = everyone_had;
         for grant in &named.grants {
@@ -4500,8 +4768,8 @@ impl<'a> Ctx<'a> {
         let mut kept_admin = false;
         let mut reach_admin = false;
         let (mut kept, mut reach) = (default, default);
-        for (loss, bits) in everyone_losses {
-            match kept_by(loss) {
+        for (loss, bits, giver) in everyone_losses {
+            match restored(kept_by(loss), giver) {
                 Kept::Keeps => {}
                 Kept::Missing => kept = kept.difference(bits),
                 Kept::Cuts => {
@@ -4522,10 +4790,10 @@ impl<'a> Ctx<'a> {
                 ),
             };
             let (mut cut, mut missing) = (RoomPermissions::NONE, RoomPermissions::NONE);
-            for (loss, bits, _) in
+            for (loss, bits, _, giver) in
                 self.grant_losses(grant.node, grant.role, author, incarnation, reductions)
             {
-                match kept_by(loss) {
+                match restored(kept_by(loss), giver) {
                     Kept::Keeps => {}
                     Kept::Missing => missing = missing.union(bits),
                     Kept::Cuts => cut = cut.union(bits),
@@ -4550,7 +4818,7 @@ impl<'a> Ctx<'a> {
         // ADR 0061: as of the record, once per standing.
         let source = super::state::inherited_category_at(self, node, channel);
         let everyone = self.named_override_layer(channel, Target::Everyone, named, source);
-        let (ak, ar, dk, dr) = everyone.at(&verdict);
+        let (ak, ar, dk, dr) = everyone.at(&verdict, &reaches);
         if !kept_admin {
             kept = kept.difference(dk).union(ak);
         }
@@ -4567,17 +4835,17 @@ impl<'a> Ctx<'a> {
         for grant in &named.grants {
             let Some(role_id) = grant.role else { continue };
             let layer = self.named_override_layer(channel, Target::Role { role_id }, named, source);
-            let (ak, ar, dk, dr) = layer.at(&verdict);
+            let (ak, ar, dk, dr) = layer.at(&verdict, &reaches);
             had = had.union(layer.had_allow);
             let losses = self.grant_losses(grant.node, grant.role, author, incarnation, Vec::new());
             let role_kept = losses
                 .iter()
-                .filter(|(_, _, reduction)| !*reduction)
-                .all(|(loss, _, _)| matches!(kept_by(*loss), Kept::Keeps));
+                .filter(|(_, _, reduction, _)| !*reduction)
+                .all(|(loss, ..)| matches!(kept_by(*loss), Kept::Keeps));
             let role_reach = losses
                 .iter()
-                .filter(|(_, _, reduction)| !*reduction)
-                .all(|(loss, _, _)| !matches!(kept_by(*loss), Kept::Cuts));
+                .filter(|(_, _, reduction, _)| !*reduction)
+                .all(|(loss, ..)| !matches!(kept_by(*loss), Kept::Cuts));
             if role_kept {
                 role_ak = role_ak.union(ak);
                 role_dr = role_dr.union(dr);
@@ -4628,7 +4896,7 @@ impl<'a> Ctx<'a> {
         let losses_of = |grant: &NamedGrant| -> Vec<NodeId> {
             self.grant_losses(grant.node, grant.role, author, incarnation, Vec::new())
                 .into_iter()
-                .map(|(loss, _, _)| loss)
+                .map(|(loss, ..)| loss)
                 .collect()
         };
         for grant in &named.grants {
@@ -4826,6 +5094,44 @@ impl<'a> Ctx<'a> {
         {
             return Some(reject(ScopedRejectReason::ClockBeforeParent));
         }
+        // ADR 0066 section 7: a loss is never dated before its author's own
+        // previous record on its chain, so it cannot reach back past what
+        // that chain already signed. Honest authoring never does
+        // (`chain_stamp`).
+        if subject::is_loss(&record.action)
+            && let Some(previous) = record.body().previous_operation_id
+            && let Some(signed_at) = match self.lookup(previous) {
+                Some(previous) => Some(self.record(previous).body().created_at_ms),
+                None => self
+                    .graph
+                    .stubs
+                    .get(&previous)
+                    .map(|stub| stub.created_at_ms),
+            }
+            && signed_at > record.body().created_at_ms
+        {
+            return Some(reject(ScopedRejectReason::ClockBeforeParent));
+        }
+        // ADR 0066 section 7 (review G2): nor before, beyond the slack, any
+        // record it names -- the authority it relies on, the versions it
+        // supersedes, what it read -- or the grant it removes, so a loss
+        // reaches back at most to its author's appointment and to its
+        // subject's grant.
+        if subject::is_loss(&record.action)
+            && record
+                .named()
+                .into_iter()
+                .chain(subject::action_references(&record.action))
+                .any(|named| {
+                    let signed_at = match self.lookup(named) {
+                        Some(named) => Some(self.record(named).body().created_at_ms),
+                        None => self.graph.stubs.get(&named).map(|stub| stub.created_at_ms),
+                    };
+                    signed_at.is_some_and(|signed_at| signed_at > floor)
+                })
+        {
+            return Some(reject(ScopedRejectReason::ClockBeforeParent));
+        }
         // A held parent is stored, and its record in a channel may itself
         // be the one keeping it (erratum E4), so only a parent never admitted
         // makes a record wait.
@@ -4885,6 +5191,15 @@ impl<'a> Ctx<'a> {
         } else {
             verdict
         };
+        // ADR 0066 section 7: a loss the owner voided takes nothing.
+        let verdict = if verdict.is_effective()
+            && subject::is_loss(&self.record(node).action)
+            && self.voided(node)
+        {
+            no_effect(ScopedRejectReason::LossVoided)
+        } else {
+            verdict
+        };
         match self.cuts.suppressed(node) {
             Some(reason) if verdict.is_effective() => no_effect(reason),
             // P-FORWARD-COMPAT slice 4: a rule this build cannot read may give
@@ -4901,6 +5216,27 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    /// Whether an effective void names the loss `node` (ADR 0066 section 7).
+    fn voided(&self, node: NodeId) -> bool {
+        self.bucket(Watch::LossVoids(self.record(node).id()))
+            .iter()
+            .any(|void| self.verdict(*void).is_effective())
+    }
+
+    /// ADR 0066 section 7: the owner's void of `loss`, a loss it may void.
+    fn loss_voided(&self, node: NodeId, loss: RoomOperationId) -> Judged<GovernanceVerdict> {
+        let Some(target) = self.lookup(loss) else {
+            return Err(unresolved());
+        };
+        if !subject::is_voidable(&self.record(target).action) {
+            return Ok(reject(ScopedRejectReason::LossNotVoidable));
+        }
+        if !self.standing(node)?.owner {
+            return Ok(self.not_owner(node, ScopedRejectReason::LossVoidNotOwner));
+        }
+        Ok(GovernanceVerdict::Effective)
+    }
+
     /// Whether an admitted record this build cannot apply is critical
     /// (P-FORWARD-COMPAT slice 4).
     fn critical_unknown_held(&self) -> bool {
@@ -4911,11 +5247,35 @@ impl<'a> Ctx<'a> {
 
     /// ADR 0062 R3: a sibling's fix of a removed device's past. It needs no
     /// standing; one by the removed device itself is invalid.
-    fn device_past_fixed(&self, node: NodeId) -> GovernanceVerdict {
+    fn device_past_fixed(&self, node: NodeId) -> Judged<GovernanceVerdict> {
         if validate_device_past_fixed_context(&self.record(node).operation).is_err() {
-            return reject(ScopedRejectReason::InvalidDevicePastFix);
+            return Ok(reject(ScopedRejectReason::InvalidDevicePastFix));
         }
-        GovernanceVerdict::Effective
+        // Space red team #2: a fix that already has `ROOM_DEVICE_PAST_FIXES_PER_DEVICE` fixes of
+        // the same device in its causal past has no effect. An author device's own records are
+        // causally ordered, so each author device adds at most that many, and a removed device
+        // never authors: no member grows the state without bound. The fold applies the same
+        // rule; the causal past of a present record never changes, so no arrival re-judges it.
+        let Action::DevicePastFixed(fix) = &self.record(node).action else {
+            return Ok(reject(ScopedRejectReason::InvalidDevicePastFix));
+        };
+        let subject =
+            SubjectId::DevicePast(fix.subject_account_id, fix.device_id, fix.device_generation);
+        let earlier = self
+            .graph
+            .bucket(Watch::Subject(subject))
+            .iter()
+            .filter(|other| {
+                **other != node
+                    && matches!(self.record(**other).action, Action::DevicePastFixed(_))
+                    && validate_device_past_fixed_context(&self.record(**other).operation).is_ok()
+                    && self.graph.reaches(node, **other)
+            })
+            .count();
+        if earlier >= hub_core::limits::ROOM_DEVICE_PAST_FIXES_PER_DEVICE {
+            return Ok(no_effect(ScopedRejectReason::DevicePastFixesFull));
+        }
+        Ok(GovernanceVerdict::Effective)
     }
 
     /// How the fixes of a removed author device's past judge a record that
@@ -5229,23 +5589,17 @@ impl<'a> Ctx<'a> {
             }
             Action::MessagePinned(pin) => self.pinned(node, pin.message_create_operation_id),
             Action::MessageUnpinned(unpin) => self.unpinned(node, unpin.pin_operation_id),
+            Action::LossVoided(void) => self.loss_voided(node, void.loss_operation_id),
             Action::Denial(denial) => self.denial(
                 node,
                 denial.kind,
                 denial.subject_account_id,
                 denial.grant_operation_id,
-                &denial.cutoffs,
             ),
             Action::ObservedUnban(unban) => self.unban(
                 node,
                 unban.subject_account_id,
                 unban.observed_ban_ids.as_slice(),
-            ),
-            Action::RevocationCutoff(cutoff) => self.revocation_record(
-                node,
-                cutoff.revocation_id,
-                cutoff.subject_account_id,
-                &cutoff.cutoffs,
             ),
             Action::SpaceEveryonePermissionsSet(action) => {
                 self.require_grant(node, action.permissions)
@@ -5420,7 +5774,7 @@ impl<'a> Ctx<'a> {
             ),
             Action::MessageApproved(_) => self.message_approved(node),
             Action::MemberPurged(purge) => self.purged(node, purge.subject_account_id),
-            Action::DevicePastFixed(_) => Ok(self.device_past_fixed(node)),
+            Action::DevicePastFixed(_) => self.device_past_fixed(node),
             Action::ContentPruned(_) => self.pruned(node),
             Action::ChannelSlowModeSet(_) => {
                 self.channel_setting(node, Reason::SlowModePermissionDenied)
@@ -5538,6 +5892,30 @@ impl<'a> Ctx<'a> {
             RoomPermissions::MANAGE_CHANNELS,
             ScopedRejectReason::ChannelCreatePermissionDenied,
         )?;
+        // Space red team #3: an author device's channel creations have effect up to
+        // `ROOM_CHANNEL_CREATIONS_PER_DEVICE`, the lowest operation ids among every present
+        // creation of the device, whatever their own verdicts. The rank reads at most the bound's
+        // worth of the device's ordered ids, and only a creation at the bound's edge is woken
+        // when another arrives or leaves (`Watch::CreationRank`): O(1) per arrival. The fold
+        // counts the same set.
+        if created == GovernanceVerdict::Effective {
+            let chain = &self.graph.chains[record.chain];
+            let own_id = record.id();
+            self.read(Watch::CreationRank(own_id));
+            let lower = self
+                .graph
+                .channel_creations
+                .get(&(chain.account, chain.device, chain.generation))
+                .map_or(0, |creations| {
+                    creations
+                        .range(..own_id)
+                        .take(hub_core::limits::ROOM_CHANNEL_CREATIONS_PER_DEVICE)
+                        .count()
+                });
+            if lower >= hub_core::limits::ROOM_CHANNEL_CREATIONS_PER_DEVICE {
+                return Ok(no_effect(ScopedRejectReason::ChannelCreationsFull));
+            }
+        }
         let marks_expressions = matches!(
             &record.action,
             Action::ChannelCreated(action) if crate::scoped_space::marks_expressions_channel(action)
@@ -6903,14 +7281,16 @@ impl<'a> Ctx<'a> {
         self.may_rotate_epoch(node, channel)
     }
 
-    /// GOV-D01 PLUG-IN POINT: the single place that decides whether the
-    /// author of the epoch announcement `node` may rotate (announce a new
-    /// key epoch for) its line: `MANAGE_CHANNELS` in the channel for a
-    /// channel-scope record, in the Space for the Space line. Every other
-    /// check of the rule (context, repeat, second INITIAL) is about the
-    /// record, not its author's authority. When GOV-D01's demotion judge
-    /// lands, it replaces the body of this function only; the app's mirror is
-    /// `hub_app::scoped_room::epoch_rotation::may_rotate`.
+    /// The single place that decides whether the author of the epoch
+    /// announcement `node` may rotate (announce a new key epoch for) its
+    /// line: `MANAGE_CHANNELS` in the channel for a channel-scope record, in
+    /// the Space for the Space line. A channel record's standing is ADR
+    /// 0066's latest-state judge (`require_channel` -> `channel_standing` ->
+    /// `record_kept`), so a demoted manager's stale device cannot rotate once
+    /// its signed time is past the window or its anchor holds the loss; the
+    /// Space line keeps the causal Space rule. Every other check of the rule
+    /// (context, repeat, dating, second INITIAL) is about the record. The
+    /// app's mirror is `hub_app::scoped_room::epoch_rotation::may_rotate`.
     fn may_rotate_epoch(
         &self,
         node: NodeId,
@@ -7011,10 +7391,9 @@ impl<'a> Ctx<'a> {
     }
 
     /// [`Ctx::channel_action`] for an app pin, whose permission
-    /// `manage_space` also gives, plus the ledger-mode rule: a pin in a
-    /// ledger channel may not change its state epoch (plan slice S1, owner
-    /// addition 2026-11-17). Only a pin that keeps the epoch turns ledger
-    /// mode off.
+    /// `manage_space` also gives, plus the pin rules: the state epoch never
+    /// moves back, and a pin of the current epoch keeps its mode
+    /// (`scoped_space::app_pin_refusal`).
     fn channel_install_app(&self, node: NodeId) -> Judged<GovernanceVerdict> {
         let Some(channel) = self.record(node).channel() else {
             return Ok(reject(ScopedRejectReason::InvalidPayload));
@@ -7457,41 +7836,22 @@ impl<'a> Ctx<'a> {
         let Some(channel) = self.record(node).channel() else {
             return Ok(reject(ScopedRejectReason::InvalidPayload));
         };
+        // Space red team (data loss #2): a cutoff past the prune's own signed time and the
+        // allowed skew would cover the channel's future; every member refuses it alike.
+        if let Action::ContentPruned(action) = &self.record(node).action
+            && !crate::content_moderation::prune_cutoff_allowed(
+                action.before_ms,
+                self.record(node).body().created_at_ms,
+            )
+        {
+            return Ok(reject(ScopedRejectReason::PruneCutoffAfterSigning));
+        }
         self.channel_exists(channel)?;
         self.require_channel(
             node,
             RoomPermissions::MANAGE_CHANNELS.union(RoomPermissions::DELETE_OTHERS_MESSAGES),
             ScopedRejectReason::PrunePermissionDenied,
         )
-    }
-
-    /// Whether a loss's frontier covers every operation of `subject` in its
-    /// causal past at or below the
-    /// cutoffs it states: a cutoff states at least what its author had seen.
-    /// A chain of the loss's own scope it does not list is cut at its top in
-    /// the frontier (P-SPACE-AUTHZ slice AZ0), so it always covers.
-    fn covers(&self, node: NodeId, subject: AccountId, cutoffs: &RoomScopedChainCutoffs) -> bool {
-        let Some(frontier) = &self.record(node).frontier else {
-            return false;
-        };
-        self.graph
-            .frontier_tops(frontier)
-            .into_iter()
-            .all(|(chain, (top, _))| {
-                let chain = &self.graph.chains[chain];
-                if chain.account != subject {
-                    return true;
-                }
-                cutoffs
-                    .as_slice()
-                    .iter()
-                    .find(|cutoff| {
-                        cutoff.writer_membership_operation_id.is_none()
-                            && cutoff.device_id == chain.device
-                            && cutoff.device_generation == chain.generation
-                    })
-                    .is_none_or(|cutoff| top <= cutoff.author_seq)
-            })
     }
 
     /// Whether `account` is an Admin to `node`, a denial or purge acting on
@@ -7563,7 +7923,6 @@ impl<'a> Ctx<'a> {
         kind: RoomScopedDenialKind,
         subject: AccountId,
         membership: Option<RoomOperationId>,
-        cutoffs: &RoomScopedChainCutoffs,
     ) -> Judged<GovernanceVerdict> {
         use ScopedRejectReason as Reason;
         let record = self.record(node);
@@ -7575,9 +7934,6 @@ impl<'a> Ctx<'a> {
             if !self.founds_incarnation(founding, subject) {
                 return Ok(reject(Reason::DenialMembershipMismatch));
             }
-        }
-        if !self.covers(node, subject, cutoffs) {
-            return Ok(reject(Reason::DenialCutoffBelowCausalPast));
         }
         let (needed, denied) = if kind == RoomScopedDenialKind::GRANT_REVOKED {
             (RoomPermissions::KICK, Reason::KickPermissionDenied)
@@ -7647,149 +8003,6 @@ impl<'a> Ctx<'a> {
             return Ok(reject(Reason::UnbanDoesNotCoverBan));
         }
         self.require(node, RoomPermissions::UNBAN, Reason::UnbanPermissionDenied)
-    }
-
-    /// Whether `account` holds an effective assignment of `role`.
-    fn assigned(&self, role: RoomOperationId, account: AccountId) -> bool {
-        self.effective_in(Watch::RoleHolders(role))
-            .any(|assignment| {
-                matches!(
-                    &self.record(assignment).action,
-                    Action::RoleAssigned(action) if action.subject_account_id == account
-                )
-            })
-    }
-
-    /// Whether `account` ever held an effective incarnation.
-    pub(super) fn ever_member(&self, account: AccountId) -> bool {
-        !self.incarnations(account).is_empty()
-    }
-
-    /// Whether the valid loss `loss` takes something from `account` (today's
-    /// `is_loss_of`); an ownership acceptance takes the ownership of its
-    /// offer's author (ADR 0063).
-    pub(super) fn is_loss_of(&self, loss: NodeId, account: AccountId) -> bool {
-        let record = self.record(loss);
-        if let Action::OwnershipAccepted(_) = &record.action {
-            return self
-                .offer_named(loss)
-                .is_some_and(|offer| self.record(offer).author() == account);
-        }
-        if self.owner() == Some(account) {
-            return false;
-        }
-        let grant_account = |grant_id: RoomOperationId| {
-            self.lookup(grant_id)
-                .and_then(|grant| match &self.record(grant).action {
-                    Action::RoleAssigned(action) => Some(action.subject_account_id),
-                    Action::AdminAppointed(action) => Some(action.subject_account_id),
-                    _ => None,
-                })
-        };
-        match &record.action {
-            Action::Denial(denial) => denial.subject_account_id == account,
-            Action::RoleUnassigned(action) => {
-                grant_account(action.assignment_operation_id) == Some(account)
-            }
-            Action::AdminRemoved(action) => {
-                grant_account(action.appointment_operation_id) == Some(account)
-            }
-            Action::RoleDeleted(action) => self.assigned(action.role_id, account),
-            Action::SpaceEveryonePermissionsSet(_) => {
-                self.everyone_removed_bits(loss) != RoomPermissions::NONE
-                    && self.ever_member(account)
-            }
-            Action::ChannelPermissionOverrideSet(action) => {
-                let (allow, deny) = self.override_removed(loss);
-                (allow != RoomPermissions::NONE || deny != RoomPermissions::NONE)
-                    && match action.target {
-                        hub_core::room_permission_controls::RoomPermissionOverrideTarget::Everyone => self.ever_member(account),
-                        hub_core::room_permission_controls::RoomPermissionOverrideTarget::Role { role_id } => self.assigned(role_id, account),
-                        _ => false,
-                    }
-            }
-            Action::CategoryPermissionOverrideSet(action) => {
-                let (allow, deny) = self.override_removed(loss);
-                (allow != RoomPermissions::NONE || deny != RoomPermissions::NONE)
-                    && match action.target {
-                        hub_core::room_permission_controls::RoomPermissionOverrideTarget::Everyone => self.ever_member(account),
-                        hub_core::room_permission_controls::RoomPermissionOverrideTarget::Role { role_id } => self.assigned(role_id, account),
-                        _ => false,
-                    }
-            }
-            Action::RoleUpdated(action) => {
-                self.removed_bits(loss) != RoomPermissions::NONE
-                    && self.assigned(action.role_id, account)
-            }
-            Action::ChannelAccessRevoked(action) => {
-                let grantee = self
-                    .lookup(action.grant_operation_id)
-                    .and_then(|grant| match &self.record(grant).action {
-                        Action::ChannelAccessGranted(granted) => Some(granted.grantee),
-                        _ => None,
-                    });
-                match grantee {
-                    Some(RoomChannelAccessGrantee::Member { account_id, .. }) => {
-                        account_id == account
-                    }
-                    Some(RoomChannelAccessGrantee::Role { role_id }) => {
-                        self.assigned(role_id, account)
-                    }
-                    Some(RoomChannelAccessGrantee::Everyone) => self.ever_member(account),
-                    None => false,
-                }
-            }
-            _ => false,
-        }
-    }
-
-    /// A channel's record of a loss (today's `authorize_revocation_cutoff`).
-    fn revocation_record(
-        &self,
-        node: NodeId,
-        revocation_id: RoomOperationId,
-        subject: AccountId,
-        cutoffs: &RoomScopedChainCutoffs,
-    ) -> Judged<GovernanceVerdict> {
-        use ScopedRejectReason as Reason;
-        let record = self.record(node);
-        let Some(channel) = record.channel() else {
-            return Ok(reject(Reason::InvalidPayload));
-        };
-        self.channel_exists(channel)?;
-        let revocation = self
-            .lookup(revocation_id)
-            .ok_or_else(|| missing(revocation_id))?;
-        let revocation_record = self.record(revocation);
-        if validate_revocation_cutoff_context(&revocation_record.operation, &record.operation)
-            .is_err()
-        {
-            return Ok(reject(Reason::InvalidRevocationCutoffContext));
-        }
-        self.rests_on(revocation)?;
-        if !self.is_loss_of(revocation, subject) {
-            return Ok(no_effect(Reason::InvalidRevocationCutoffContext));
-        }
-        if !self.covers(node, subject, cutoffs) {
-            return Ok(reject(Reason::DenialCutoffBelowCausalPast));
-        }
-        // A loss of its own subject -- a leave, or an acceptance of the
-        // subject's own offer (ADR 0063) -- is recorded by that account with
-        // no standing, stating its own chains.
-        let own_loss = match &revocation_record.action {
-            Action::Denial(denial) => denial.kind == RoomScopedDenialKind::MEMBER_LEFT,
-            Action::OwnershipAccepted(_) => true,
-            _ => false,
-        };
-        if own_loss && record.author() == subject {
-            return Ok(GovernanceVerdict::Effective);
-        }
-        let needed = if record.author() == revocation_record.author() {
-            RoomPermissions::NONE
-        } else {
-            RoomPermissions::MANAGE_CHANNELS
-        };
-        self.require_channel(node, needed, Reason::RevocationCutoffPermissionDenied)
     }
 
     /// The role's mask as a record reads it (today's `RoleView::role_mask`):

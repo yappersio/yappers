@@ -4,7 +4,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   parseWebxdcAppRoom,
   parseWebxdcChannelInstance,
+  parseWebxdcDraft,
   parseWebxdcInstance,
+  parseWebxdcManifest,
   parseWebxdcRealtimeChange,
   parseWebxdcStatus,
   webxdcAppRoom,
@@ -36,6 +38,7 @@ const instance = {
   lastSerial: 3,
   lastSeenSerial: 2,
   summary: "3 of 5 done",
+  needsNewer: false,
 };
 
 describe("mini app bridge", () => {
@@ -44,6 +47,56 @@ describe("mini app bridge", () => {
     expect(() => parseWebxdcInstance({ ...instance, url: "https://example.com" })).toThrow();
     expect(() => parseWebxdcInstance({ ...instance, context: "web" })).toThrow();
     expect(() => parseWebxdcInstance({ ...instance, instance: "../x" })).toThrow();
+  });
+
+  it("reads a Yapp's manifest self-description and its language fallback", () => {
+    const manifest = parseWebxdcManifest({
+      description: "Play chess.",
+      author: "Yappers",
+      homepage: "https://yappers.io/yapps/chess",
+      categories: ["games"],
+      l10n: { tr: { name: "Satranç", description: null } },
+    });
+    expect(manifest.categories).toEqual(["games"]);
+    expect(manifest.homepage).toBe("https://yappers.io/yapps/chess");
+    expect(parseWebxdcManifest({
+      description: null, author: null, homepage: "javascript:alert(1)", categories: [], l10n: {},
+    }).homepage).toBeNull();
+    expect(manifest.l10n.tr).toEqual({ name: "Satranç", description: null });
+    expect(() => parseWebxdcManifest({
+      description: null, author: null, homepage: null, categories: ["other"], l10n: {},
+    })).toThrow();
+    expect(() => parseWebxdcManifest({
+      description: null, author: null, homepage: null, categories: [], l10n: {},
+      icon: "assets/icon.svg",
+    })).toThrow();
+  });
+
+  it("reads a sendToChat draft for a DM or a Space channel", () => {
+    const selection = {
+      selectionToken: "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+      files: [{ fileName: "hello.txt", sizeBytes: "5" }],
+      expiresAtMs: "1700000000000",
+      generation: 0,
+    };
+    expect(parseWebxdcDraft({
+      instance: "a".repeat(32),
+      target: { kind: "dm", peerAccountId: "b".repeat(64) },
+      text: "hello",
+      selection,
+    }).target).toEqual({ kind: "dm", peerAccountId: "b".repeat(64) });
+    expect(parseWebxdcDraft({
+      instance: "a".repeat(32),
+      target: { kind: "space", spaceId: "c".repeat(64), channelId: "d".repeat(64) },
+      text: "",
+      selection: null,
+    }).target).toEqual({ kind: "space", spaceId: "c".repeat(64), channelId: "d".repeat(64) });
+    expect(() => parseWebxdcDraft({
+      instance: "a".repeat(32),
+      target: { kind: "group", peerAccountId: "b".repeat(64) },
+      text: "hello",
+      selection: null,
+    })).toThrow();
   });
 
   it("reads a realtime change and refuses any other shape", () => {
@@ -91,6 +144,7 @@ const channelApp = {
   lastSerial: 3,
   lastSeenSerial: 2,
   summary: null,
+  needsNewer: false,
 };
 
 describe("mini app bridge in channels (S5)", () => {
@@ -130,7 +184,7 @@ describe("mini app bridge in app rooms (S6)", () => {
     bundleHash: "a".repeat(64),
     bundleBytes: 48_211,
     stateEpoch: 1,
-    ledger: false,
+    needsNewer: false,
     pinnedBy: "1".repeat(64),
     pinnedAtMs: 1_700_000_000_000,
     instance: "b".repeat(32),
@@ -167,11 +221,10 @@ describe("mini app bridge in app rooms (S6)", () => {
     vi.mocked(invoke).mockResolvedValueOnce("4".repeat(64));
     await expect(webxdcSetChannelApp("1".repeat(64), "2".repeat(64), "chess.xdc", new Uint8Array([7]), {
       resetState: true,
-      ledger: false,
     })).resolves.toBe("4".repeat(64));
     expect(invoke).toHaveBeenCalledWith("webxdc_set_channel_app", {
       request: {
-        roomId: "1".repeat(64), channelId: "2".repeat(64), fileName: "chess.xdc", bundle: [7], resetState: true, ledger: false,
+        roomId: "1".repeat(64), channelId: "2".repeat(64), fileName: "chess.xdc", bundle: [7], resetState: true,
       },
     });
     vi.mocked(invoke).mockResolvedValueOnce({ canInstall: true, pin: null });

@@ -1,8 +1,10 @@
 //! Rank 35: a device restored from the recovery words alone gets its Spaces back.
 //!
 //! The account's Space list lives in its account core's Space directory, which only a backup
-//! or a sibling brings to a new device. Three sources each hand a restored device the Spaces
-//! the account is a member of, and each works when the others do not:
+//! or a sibling brings to a new device; a live sibling, found through the sibling locator
+//! (`super::sibling_locator`), hands it over with the ordinary sibling sync. Two more sources
+//! each hand a restored device the Spaces the account is a member of, and each works when the
+//! other does not:
 //!
 //! 1. **The mailbox recovery record** (`crate::mailbox::restore::current`) carries the
 //!    account's directory in its metadata's extension region, encrypted like the rest of the
@@ -13,8 +15,6 @@
 //!    (`crate::account_backup_buddies`, from `super::relink`) with the Spaces both accounts are
 //!    members of: no project server takes part. A friend never names a Space the restored
 //!    account is not a member of, and names itself first.
-//! 3. **The mainline DHT** (`super::space_dht`) keeps the directory encrypted under keys only
-//!    the account root derives.
 //!
 //! # Candidates, not records
 //!
@@ -28,7 +28,7 @@
 //! when it named one), and the candidate goes ([`settle`]). A candidate that never verifies
 //! expires after [`CANDIDATE_LIFETIME`].
 //!
-//! Quotas keep every source to its share: the account's own sources (record, DHT) hold up to
+//! Quotas keep every source to its share: the account's own record holds up to
 //! [`SPACE_DIRECTORY_ROOMS`] candidates, each friend up to [`FRIEND_CANDIDATES`] and all
 //! friends together up to [`SPACE_DIRECTORY_ROOMS`]; the hint addresses likewise
 //! ([`SpaceRecoveryState::address`]). A friend's entries must name the friend first, carry no
@@ -80,14 +80,12 @@ pub(crate) enum SpacesSource {
     MailboxRecord,
     /// Path 2: a friend sharing them.
     Friend(AccountId),
-    /// Path 3: the mainline DHT.
-    Dht,
 }
 
 /// Whose share a candidate or an address counts against.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 enum Owner {
-    /// The account's own sources: its recovery record and its DHT copy.
+    /// The account's own source: its recovery record.
     Account,
     Friend(AccountId),
 }
@@ -96,7 +94,7 @@ impl From<SpacesSource> for Owner {
     fn from(source: SpacesSource) -> Self {
         match source {
             SpacesSource::Friend(friend) => Self::Friend(friend),
-            SpacesSource::MailboxRecord | SpacesSource::Dht => Self::Account,
+            SpacesSource::MailboxRecord => Self::Account,
         }
     }
 }
@@ -130,8 +128,6 @@ pub(crate) struct SpaceRecoveryState {
     asked: Mutex<BTreeSet<AccountId>>,
     /// A recovery republish is waiting out [`REPUBLISH_DEBOUNCE`].
     republish_pending: AtomicBool,
-    /// Path 3's publisher waits on this for a directory change.
-    pub(crate) dht_changed: tokio::sync::Notify,
     /// How many recovery republishes the debounce asked for.
     #[cfg(test)]
     pub(crate) republishes: std::sync::atomic::AtomicU64,
@@ -247,11 +243,9 @@ fn save(data_dir: &Path, candidates: &[Candidate]) {
 }
 
 /// The account's directory changed on this device: the recovery record is republished once
-/// [`REPUBLISH_DEBOUNCE`] has passed, however many changes come meanwhile, and path 3's
-/// publisher is told.
+/// [`REPUBLISH_DEBOUNCE`] has passed, however many changes come meanwhile.
 pub(crate) fn directory_changed(app: &Arc<HubApp>) {
     let state = &app.account_restore.spaces;
-    state.dht_changed.notify_one();
     if state.republish_pending.swap(true, Ordering::AcqRel) {
         return;
     }
@@ -506,6 +500,14 @@ pub(crate) fn merge(
         let mut hints = Vec::with_capacity(entry.hints.len());
         for hint in entry.hints.as_slice() {
             if Some(hint.account_id) == local {
+                continue;
+            }
+            // Until a candidate's governance verifies, a friend's answer may
+            // name only the friend itself: later hints must not make the
+            // restored device dial strangers chosen by that friend.
+            if let SpacesSource::Friend(friend) = source
+                && hint.account_id != friend
+            {
                 continue;
             }
             let address = match (source, reached) {

@@ -36,8 +36,19 @@ pub struct RecoveryCandidate {
     job: [u8; 16],
     start: RecoveryStart,
     authority: ValidatedMailboxAuthority,
+    /// The source store, and the record's id and revision from its signed head (C4b).
+    source: StoreId,
+    record_id: [u8; 32],
+    revision: u64,
 }
 impl RecoveryCandidate {
+    /// C4b: whether `locator` names a newer recovery record of this candidate's store: the
+    /// mailbox served an old one.
+    pub(crate) fn older_than(&self, locator: &hub_core::sibling_locator::SiblingLocator) -> bool {
+        locator
+            .recovery_head(self.source)
+            .is_some_and(|head| head.refuses(self.source, self.record_id, self.revision))
+    }
     /// Complete accepted governance contributed by this source, including retained revocations.
     pub fn authority(&self) -> &ValidatedMailboxAuthority {
         &self.authority
@@ -205,6 +216,9 @@ pub fn read_recovery_staged_with_root(
             job,
             start,
             authority,
+            source,
+            record_id: head.record_id,
+            revision: head.revision,
         })
     })();
     let result = reader.finish(result);

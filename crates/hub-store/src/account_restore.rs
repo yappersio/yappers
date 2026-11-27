@@ -565,8 +565,24 @@ impl Store {
         authenticated_claimant: IrohEndpointId,
         service_endpoint: IrohEndpointId,
     ) -> StoreResult<Option<VerifiedAccountRestoreHistory>> {
-        hub_crypto::verify_friend_recovery_read(request, authenticated_claimant, service_endpoint)
-            .map_err(|_| StoreError::IdentityInitCorrupt("friend recovery root proof"))?;
+        let now = hub_core::time::unix_now_ms_saturating();
+        hub_crypto::verify_friend_recovery_read(
+            request,
+            authenticated_claimant,
+            service_endpoint,
+            now,
+        )
+        .map_err(|_| StoreError::IdentityInitCorrupt("friend recovery root proof"))?;
+        let keep = hub_core::friend_recovery::RECOVERY_REQUEST_WINDOW_MS
+            + hub_core::limits::ALLOWED_CLOCK_SKEW_MS * 2;
+        if !hub_crypto::replay::consume_signed_request(
+            request.unsigned.account_id,
+            *request.root_signature.as_bytes(),
+            now,
+            keep,
+        ) {
+            return Err(StoreError::IdentityInitConflict);
+        }
         let account = request.unsigned.account_id;
         if account == local_account || request.unsigned.after.is_some() {
             return Err(StoreError::IdentityInitConflict);

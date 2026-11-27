@@ -34,6 +34,10 @@ export const spaceAdminMessages = {
       awaiting_evidence: "Held until missing details arrive.",
       invalid_target: "The target does not satisfy this action’s rules."
     },
+    void: "Undo",
+    voidTitle: "Undo this change?",
+    voidDetail: "Everything this change took comes back for every member, as if it never happened.",
+    voidConfirm: "Undo change",
     actions: {
       message_deleted: "Message deletion",
       member_kicked: "Member kick",
@@ -63,7 +67,9 @@ export const spaceAdminMessages = {
       new_member_wait_set: "New member wait change",
       sound_added: "Sound added",
       sound_updated: "Sound change",
-      sound_removed: "Sound removal"
+      sound_removed: "Sound removal",
+      permissions_changed: "Permission change",
+      loss_voided: "Change undone by the owner"
     },
     count: (count: number) => `${count} records on this page`,
   },

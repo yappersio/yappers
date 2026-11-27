@@ -395,25 +395,6 @@ impl DesktopState {
             .map(scoped_operations_response)
     }
 
-    /// P-SPACE-AUTHZ section 4: cuts the member's use of the latest role or
-    /// permission change that took something of it, with one record in
-    /// every channel where it writes; no operation when there is nothing to
-    /// cut. Shown to `manage_roles` holders.
-    pub async fn scoped_cut_member_use(
-        &self,
-        space_id: String,
-        account_id: String,
-    ) -> Result<ScopedOperationsResponse, DesktopStateError> {
-        let room_id = parse_scoped_room_id(&space_id)?;
-        let account_id = parse_scoped_account_id(&account_id)?;
-        let scoped = self.app.scoped_rooms();
-        self.scoped_role_write(|device, now| {
-            scoped.cut_member_use(device, room_id, account_id, now)
-        })
-        .await
-        .map(scoped_operations_response)
-    }
-
     /// Owner-only; offers the Space to another current member (ADR 0063),
     /// signed by the account root, which `root_password` unlocks (or the
     /// platform user, without one). Nothing moves until the heir accepts.

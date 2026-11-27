@@ -9,22 +9,29 @@ use hub_core::{
 };
 
 fn copied(account: AccountId, peer: AccountId, body: &[u8]) -> CopiedArchiveMessage<'_> {
-    let _ = account;
+    let delivery_id = bound_id(account, 31);
     CopiedArchiveMessage {
         sibling_device_id: DeviceId::from_bytes([99; 32]),
         sibling_device_generation: 1,
         peer_account_id: peer,
         direction: LocalMessageDirection::Outgoing,
-        delivery_id: DeliveryId::from_bytes([31; 16]),
+        delivery_id,
         packet_id: PacketId::from_bytes([31; 32]),
         created_at_ms: 1000,
         content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-        body,
+        body: Box::leak(
+            salted(
+                delivery_id,
+                hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                body,
+            )
+            .into_boxed_slice(),
+        ),
     }
 }
-fn edit() -> DmHistoryEdit {
+fn edit(account: AccountId) -> DmHistoryEdit {
     DmHistoryEdit {
-        target: DeliveryId::from_bytes([31; 16]),
+        target: bound_id(account, 31),
         edit_delivery_id: DeliveryId::from_bytes([32; 16]),
         edit_packet_id: PacketId::from_bytes([32; 32]),
         edited_at_ms: 2000,
@@ -104,11 +111,15 @@ fn a_same_text_delivery_replacing_a_friend_copy_keeps_the_record_openable() {
         sibling_device_generation: 1,
         peer_account_id: peer,
         direction: LocalMessageDirection::Outgoing,
-        delivery_id: DeliveryId::from_bytes([41; 16]),
+        delivery_id: bound_id(account, 41),
         packet_id: PacketId::from_bytes([41; 32]),
         created_at_ms: 1000,
         content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-        body: &body,
+        body: &salted(
+            bound_id(account, 41),
+            hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+            &body,
+        ),
     };
     store
         .message_archive()
@@ -152,11 +163,15 @@ fn an_authoritative_copy_replaces_a_friend_copy_with_another_creation_time() {
         sibling_device_generation: 1,
         peer_account_id: peer,
         direction: LocalMessageDirection::Outgoing,
-        delivery_id: DeliveryId::from_bytes([45; 16]),
+        delivery_id: bound_id(account, 45),
         packet_id: PacketId::from_bytes([45; 32]),
         created_at_ms: 1000,
         content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-        body: &body,
+        body: &salted(
+            bound_id(account, 45),
+            hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+            &body,
+        ),
     };
     store
         .message_archive()
@@ -198,17 +213,25 @@ fn a_replacement_that_moves_admission_forward_passes_the_archive_audit() {
     let account = test_account(63);
     let peer = test_account(64);
     let friend_body = text_body("friend copy");
-    let true_body = text_body("the true text");
+    let true_body = salted(
+        bound_id(account, 43),
+        hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+        &text_body("the true text"),
+    );
     let friend = CopiedArchiveMessage {
         sibling_device_id: DeviceId::from_bytes([99; 32]),
         sibling_device_generation: 1,
         peer_account_id: peer,
         direction: LocalMessageDirection::Outgoing,
-        delivery_id: DeliveryId::from_bytes([43; 16]),
+        delivery_id: bound_id(account, 43),
         packet_id: PacketId::from_bytes([43; 32]),
         created_at_ms: 1000,
         content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-        body: &friend_body,
+        body: &salted(
+            bound_id(account, 43),
+            hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+            &friend_body,
+        ),
     };
     store
         .message_archive()
@@ -243,7 +266,7 @@ fn copied_edit_compares_replay_rows_before_shared_writer_effect() {
             &mut TestEntropy(41),
         )
         .unwrap();
-    let edit = edit();
+    let edit = edit(account);
     let prepared = sibling_changes::prepare_copied_edit(
         &store,
         &device,
@@ -283,7 +306,8 @@ fn copied_edit_of_deleted_original_keeps_the_existing_idempotent_result() {
     let account = test_account(51);
     let peer = test_account(52);
     let delete = DmHistoryDelete {
-        target: DeliveryId::from_bytes([31; 16]),
+        target: bound_id(account, 31),
+        direction: hub_core::wire::ActivityDirection::SENT,
         deleted_at_ms: 3000,
         ext: Default::default(),
     };
@@ -293,7 +317,7 @@ fn copied_edit_of_deleted_original_keeps_the_existing_idempotent_result() {
             .admit_copied_delete(account, peer, &delete, 4000)
             .unwrap()
     );
-    let mut edit = edit();
+    let mut edit = edit(account);
     edit.ext.direction = None;
     assert!(
         !store

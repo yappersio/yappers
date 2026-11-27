@@ -9,11 +9,15 @@ use fixture::{fixture, setup};
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 mod account_switch;
+mod app_durability;
+mod app_live;
+mod app_mirror;
 mod app_room;
 mod ban_invites;
 mod calls;
 mod catch_up;
 mod clock_skew;
+mod demotion;
 mod device_remove;
 mod dm_history;
 mod download_lifecycle;
@@ -41,6 +45,7 @@ mod push;
 mod recover;
 mod relationships;
 mod relay;
+mod relay_route;
 mod restore;
 mod safety_words;
 mod seeder;
@@ -171,7 +176,7 @@ async fn poll(
         + Duration::from_secs(
             if matches!(
                 exec.plan.coverage.as_slice(),
-                [9 | 20 | 22 | 31 | 32 | 34 | 35 | 36 | 37 | 38 | 41 | 44..=48 | 50..=55]
+                [9 | 20 | 22 | 31 | 32 | 34 | 35 | 36 | 37 | 38 | 41 | 44..=48 | 50..=57 | 61]
             ) {
                 180
             } else {
@@ -467,6 +472,12 @@ coverage_ranks! {
     53 => clock_skew::run(exec).await,
     54 => mailbox_cross::run(exec, stores).await,
     55 => download_lifecycle::run(exec).await,
+    56 => relay_route::run(exec).await,
+    57 => demotion::run(exec).await,
+    58 => app_live::run(exec).await,
+    59 => app_mirror::run(exec).await,
+    60 => app_mirror::windowed_room(exec).await,
+    61 => app_durability::run(exec).await,
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@ import { holdsReportModeration } from "../reporting/reportPermissions";
 import { canReportSpace, openReport, personReport } from "../reporting/reportStore";
 import { createElement } from "react";
 import {
-  Ban, Crown, Eraser, Flag, LogOut, MessageCircle, Scissors, ShieldMinus, ShieldPlus, Tags, Undo2,
+  Ban, Crown, Eraser, Flag, LogOut, MessageCircle, ShieldMinus, ShieldPlus, Tags, Undo2,
   UserMinus, UserPlus,
 } from "lucide-react";
 import type { MessageCatalog } from "../../i18n/types";
@@ -198,15 +198,6 @@ export function memberMenuItems(
           tone: "danger",
           icon: createElement(Eraser, { "aria-hidden": true, size: 15 }),
           onSelect: () => onModerate({ kind: "purge", accountId }, view.name),
-        });
-        break;
-      case "cutUse":
-        items.push({
-          id: action,
-          label: text.cutUse,
-          tone: "danger",
-          icon: createElement(Scissors, { "aria-hidden": true, size: 15 }),
-          onSelect: () => onModerate({ kind: "cutUse", accountId }, view.name),
         });
         break;
       case "appointAdmin":

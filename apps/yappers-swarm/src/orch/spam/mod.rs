@@ -39,7 +39,8 @@ use super::{
 };
 use crate::{config::Config, now_ms};
 
-/// Every modified-client switch (`hub_app::swarm_hooks::ALL`).
+/// The spam vectors' modified-client switches: bits 0 to 2 of `hub_app::swarm_hooks::ALL`
+/// (bit 3, the Yapp realtime bucket, is `--coverage app-live`'s own).
 const MODIFIED_CLIENT_ALL: u64 = 0b111;
 
 /// One account of the spam population (one device, `<id>-d1`).
@@ -411,6 +412,7 @@ impl Spam {
         let slot = self.fleet.slot(&self.device(account));
         let before = slot
             .as_ref()
+            .filter(|slot| !slot.is_remote())
             .map(|slot| slot.pid())
             .and_then(|pid| sample_process(pid).map(|sample| (pid, sample.cpu_ms)));
         let result = self.call(account, cmd, args, timeout).await;
@@ -1110,6 +1112,9 @@ impl Spam {
                 let Some(slot) = self.fleet.slot(device) else {
                     continue;
                 };
+                if slot.is_remote() {
+                    continue;
+                }
                 let pid = slot.pid();
                 if let Some(sample) = sample_process(pid) {
                     samples.push(record::ProcSample {

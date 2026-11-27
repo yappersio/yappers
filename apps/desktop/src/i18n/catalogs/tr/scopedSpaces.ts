@@ -112,6 +112,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   loadingNewer: "Daha yeni mesajlar yükleniyor…",
 
   editedMarker: "(düzenlendi)",
+  arrivedAfterRemoval: "çıkarıldıktan sonra geldi",
   // Space'in çift tiki (plan dilimi M07e2, sahip kararı 57): mesajın
   // okunduğu anlamına asla gelmez.
   messageSent: "Gönderildi",
@@ -308,10 +309,6 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   removeAdminTitle: (name: string) => `${name} yöneticilikten çıkarılsın mı?`,
   removeAdminDetail:
     "Yalnızca rollerinden ve Space'in varsayılan izinlerinden gelenler kalır.",
-  cutUse: "Son rol değişikliğini uygula",
-  cutUseTitle: (name: string) => `${name} için son rol değişikliği uygulansın mı?`,
-  cutUseDetail: "O değişiklikle kaldırılanlar artık hiçbir kanalda geçmez.",
-  cutUseConfirm: "Uygula",
   memberMessage: "Mesaj",
   memberAddFriend: "Arkadaş ekle",
   memberAddFriendSending: "İstek gönderiliyor…",

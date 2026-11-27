@@ -3785,11 +3785,11 @@ async fn a_fork_below_a_title_record_of_a_removed_device_is_refused() {
     assert!(space_state(&later, room_id).is_effective(offer));
 }
 
-/// F6: an honest double accept from two heir devices, then the old owner's
-/// cut records every sibling in every channel, so none of the old owner's
-/// channel standing is left awaiting a record.
+/// F6: an honest double accept from two heir devices: both siblings take
+/// effect, and the old owner's channel content from before them stands
+/// without any record of its own (ADR 0066: a loss states nothing).
 #[tokio::test(start_paused = true)]
-async fn f6_the_old_owner_cuts_every_sibling_acceptance_in_every_channel() {
+async fn f6_a_double_acceptance_leaves_the_old_owners_earlier_content_standing() {
     let owner = Device::create("f6-owner").await;
     let heir_seed = fresh_seed();
     let heir_a = Device::import("f6-heir-a", &heir_seed).await;
@@ -3859,43 +3859,15 @@ async fn f6_the_old_owner_cuts_every_sibling_acceptance_in_every_channel() {
 
     import_scope(&heir_a, &owner, room_id, space);
     assert!(space_state(&owner, room_id).is_effective(a));
-    let first_cuts = owner
-        .app
-        .scoped_rooms()
-        .cut_member_use(&owner.device, room_id, owner.account_id(), base + 500)
-        .expect("the old owner cuts the first sibling");
-    assert!(!first_cuts.is_empty());
-
     import_scope(&heir_b, &owner, room_id, space);
     let state = space_state(&owner, room_id);
     assert!(state.is_effective(a) && state.is_effective(b));
     assert_eq!(state.owner_account_id(), Some(heir_a.account_id()));
-    let losses = state.statement_free_losses_of(owner.account_id());
-    assert!(losses.contains(&a), "{losses:?}");
-    assert!(losses.contains(&b), "{losses:?}");
-    let second_cuts = owner
-        .app
-        .scoped_rooms()
-        .cut_member_use(&owner.device, room_id, owner.account_id(), base + 510)
-        .expect("the old owner cuts the second sibling");
-    assert!(!second_cuts.is_empty());
-
-    let state = space_state(&owner, room_id);
-    for channel in [general, quiet] {
-        for sibling in [a, b] {
-            assert!(
-                state
-                    .revocation_record(sibling, channel, owner.account_id())
-                    .is_some(),
-                "the old owner has no cutoff of {sibling:?} in {channel:?}"
-            );
-        }
-    }
     for before in [general_before, quiet_before] {
         assert_eq!(
             index::stored_standing(owner.app.store(), before).expect("read the content index"),
             Some(index::ContentStanding::Effective),
-            "the old owner's channel standing still awaits a record: {before:?}"
+            "the old owner's earlier content stands: {before:?}"
         );
     }
 }

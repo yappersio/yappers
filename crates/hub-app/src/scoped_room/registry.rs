@@ -725,6 +725,9 @@ pub(crate) struct ScopedRoomRuntime {
     /// P-PRESENCE-SCALE D2: what this device has on screen and what each
     /// session peer views; see [`Self::viewing`].
     viewing: super::viewing::ScopedViewing,
+    /// Yapps realtime in text channels: the live sessions this device
+    /// joined and what each session peer is live in; see [`Self::app_live`].
+    app_live: super::app_live::ScopedAppLive,
     /// The scale lab: why each operation last waited in a pending buffer;
     /// see [`Self::lab_note_pending`].
     #[cfg(feature = "scale-lab")]
@@ -779,12 +782,6 @@ pub(crate) struct ScopedRoomRuntime {
     /// SPC-02: the rooms whose session opening exchange with any peer completed since this
     /// process started; see [`Self::note_room_exchanged`].
     exchanged_rooms: Mutex<BTreeSet<RoomId>>,
-    /// Bounded source receipts for deferred shared permission losses.
-    #[expect(
-        clippy::type_complexity,
-        reason = "Queued room/operation receipts retain immutable sets of authorized scopes."
-    )]
-    permission_receipts: Mutex<VecDeque<(RoomId, RoomOperationId, Arc<BTreeSet<RoomScopeId>>)>>,
     /// P-SPACE-SCALE SS6: per room and topic, how many equal digest exchanges with a peer of
     /// another account this device has had; see [`Self::equal_exchanges`].
     equal_exchanges: Mutex<BTreeMap<(RoomId, RoomScopeId), u64>>,
@@ -940,10 +937,6 @@ impl ScopedRoomRuntime {
                 len(&self.stale_expired, |map| {
                     map.values().map(|queue| queue.len()).sum()
                 }),
-            ),
-            (
-                "permission_receipts",
-                len(&self.permission_receipts, |queue| queue.len()),
             ),
             (
                 "equal_exchanges",
@@ -2062,44 +2055,6 @@ impl ScopedRoomRuntime {
             .is_some_and(|topics| topics.contains(&topic))
     }
 
-    pub(super) fn capture_permission_receipt(&self, room: RoomId, loss: RoomOperationId) {
-        let snapshot = self
-            .caught_up
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&room)
-            .cloned()
-            .unwrap_or_default();
-        let mut receipts = self
-            .permission_receipts
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if receipts
-            .iter()
-            .any(|(stored_room, id, _)| *stored_room == room && *id == loss)
-        {
-            return;
-        }
-        receipts.push_back((room, loss, snapshot));
-        while receipts.len() > 128 {
-            receipts.pop_front();
-        }
-    }
-
-    pub(super) fn permission_receipt_caught_up(
-        &self,
-        room: RoomId,
-        loss: RoomOperationId,
-        topic: RoomScopeId,
-    ) -> bool {
-        self.permission_receipts
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .find(|(stored_room, id, _)| *stored_room == room && *id == loss)
-            .is_some_and(|(_, _, topics)| topics.contains(&topic))
-    }
-
     /// Replaces the room's pending buffer wholesale with the outcome of one
     /// completed `import_operations` round. An empty list removes the entry
     /// rather than storing an empty `Vec`. If the combined companion-object
@@ -2444,6 +2399,11 @@ impl ScopedRoomRuntime {
 
     pub(super) const fn viewing(&self) -> &super::viewing::ScopedViewing {
         &self.viewing
+    }
+
+    /// Yapps realtime in text channels (`super::app_live`).
+    pub(super) const fn app_live(&self) -> &super::app_live::ScopedAppLive {
+        &self.app_live
     }
 
     /// The scale lab: notes why each operation `report` left pending waits.

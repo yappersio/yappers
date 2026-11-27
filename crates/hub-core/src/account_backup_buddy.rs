@@ -107,8 +107,18 @@ pub struct BackupRetrieveUnsigned {
     pub holder_endpoint_id: IrohEndpointId,
     pub claimant_endpoint_id: IrohEndpointId,
     pub nonce: [u8; 32],
-    pub ext: OpaqueExtensions,
+    pub ext: BackupRetrieveExt,
 }
+
+crate::codec::extensions! {
+    /// Freshness window of a root-signed backup retrieve request.
+    pub struct BackupRetrieveExt {
+        2 => expires_at_ms: u64,
+    }
+}
+
+/// How long a root-signed backup retrieve request stays fresh.
+pub const BACKUP_RETRIEVE_WINDOW_MS: u64 = 5 * 60 * 1_000;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignedBackupRetrieve {
@@ -172,10 +182,15 @@ pub struct BackupBuddyResponse {
     pub outcome: BackupBuddyOutcome,
     /// The responder's standing statement about the requester.
     pub trust: Option<SignedBackupTrust>,
-    /// The copy the responder holds of the requester's (or, for RETRIEVE, the owner's) backup.
+    /// A5: the responder keeps two copies of the requester's (or, for RETRIEVE, the owner's)
+    /// backup. `held` is the newest copy that chains to what it held, with its proof.
     pub held: Option<BackupHeldCopy>,
-    /// The length of the held file, which follows in chunks (RETRIEVE only).
+    /// The length of `held`'s file, which follows in chunks (RETRIEVE only).
     pub file_len: u32,
+    /// The newest copy that does not chain to `held`, with its proof; only beside `held`.
+    pub other: Option<BackupHeldCopy>,
+    /// The length of `other`'s file, which follows `held`'s file in chunks (RETRIEVE only).
+    pub other_file_len: u32,
     pub ext: BackupBuddyResponseExt,
 }
 
@@ -339,6 +354,14 @@ impl CanonicalBody for BackupBuddyResponse {
         if !self.outcome.is_known() {
             return Err(CanonicalShapeError::unknown(self.outcome.code()));
         }
+        if self.other.is_some() && self.held.is_none()
+            || self.other_file_len != 0 && (self.other.is_none() || self.file_len == 0)
+            || self.other_file_len as usize > MAX_ACCOUNT_BACKUP_BYTES
+        {
+            return Err(CanonicalShapeError::new(
+                "second backup copy without the first",
+            ));
+        }
         if self.outcome == BackupBuddyOutcome::INVITE {
             // RELINK: only the invite follows; no backup copy is named.
             if self.held.is_some()
@@ -440,6 +463,8 @@ mod tests {
             trust: None,
             held: None,
             file_len: 0,
+            other: None,
+            other_file_len: 0,
             ext: BackupBuddyResponseExt {
                 held_sequence: Some(42),
                 ..Default::default()
@@ -496,6 +521,8 @@ mod tests {
                 proof: [7; 32],
             }),
             file_len: 0,
+            other: None,
+            other_file_len: 0,
             ext: Default::default(),
         };
         assert!(encode_canonical_body(&refused_with_copy).is_err());
@@ -578,6 +605,8 @@ mod tests {
             trust: None,
             held: None,
             file_len: 0,
+            other: None,
+            other_file_len: 0,
             ext: Default::default(),
         };
         assert!(matches!(
@@ -611,6 +640,8 @@ mod tests {
             trust: None,
             held,
             file_len,
+            other: None,
+            other_file_len: 0,
             ext: Default::default(),
         };
         let good = invite(MAX_RELINK_INVITE_BYTES as u32, None);
@@ -631,6 +662,70 @@ mod tests {
             invite(0, None),
             invite(MAX_RELINK_INVITE_BYTES as u32 + 1, None),
             invite(10, Some(held)),
+        ] {
+            assert!(matches!(
+                decode_canonical_body::<BackupBuddyResponse>(&unvalidated(&bad)),
+                Err(CanonicalWireError::InvalidShape { .. })
+            ));
+        }
+    }
+
+    /// A5: a RETRIEVE answer names both held copies, and their files follow in that order. A
+    /// second copy never stands without the first, nor a second file without the first.
+    #[test]
+    fn a_response_carries_two_copies_and_never_a_second_alone() {
+        use crate::codec::CanonicalWireError;
+
+        let copy = |counter| BackupHeldCopy {
+            backup_version: AccountBackupVersion {
+                counter,
+                author_device_id: DeviceId::from_bytes([1; 32]),
+            },
+            ciphertext_hash: [2; 32],
+            proof: [3; 32],
+        };
+        let both = BackupBuddyResponse {
+            version: WireVersion::new(),
+            outcome: BackupBuddyOutcome::OK,
+            trust: None,
+            held: Some(copy(9)),
+            file_len: 100,
+            other: Some(copy(3)),
+            other_file_len: 50,
+            ext: Default::default(),
+        };
+        assert_eq!(
+            decode_canonical_body::<BackupBuddyResponse>(&encode_canonical_body(&both).unwrap())
+                .unwrap(),
+            both
+        );
+        let meet = BackupBuddyResponse {
+            file_len: 0,
+            other_file_len: 0,
+            ..both.clone()
+        };
+        assert!(encode_canonical_body(&meet).is_ok());
+        for bad in [
+            BackupBuddyResponse {
+                held: None,
+                file_len: 0,
+                ..both.clone()
+            },
+            BackupBuddyResponse {
+                file_len: 0,
+                ..both.clone()
+            },
+            BackupBuddyResponse {
+                other: None,
+                ..both.clone()
+            },
+            BackupBuddyResponse {
+                outcome: BackupBuddyOutcome::NOT_HELD,
+                held: None,
+                file_len: 0,
+                other_file_len: 0,
+                ..both
+            },
         ] {
             assert!(matches!(
                 decode_canonical_body::<BackupBuddyResponse>(&unvalidated(&bad)),

@@ -121,6 +121,28 @@ pub fn chain_positions_key(
     ])
 }
 
+/// One [`RoomScopedIndexTable::ChainTimes`] key's length: lane chain(68) ++
+/// signed time(8) ++ seq(8).
+pub const CHAIN_TIMES_KEY_BYTES: usize = LANE_CHAIN_KEY_BYTES + 8 + 8;
+/// ADR 0066: `lane chain(68) ++ created_at_ms(8, big-endian) ++ seq(8,
+/// big-endian)`, one row for each stored position of the chain signed later
+/// than every stored position below it. Ordered by time, the rows ascend by
+/// position too, so the first row after a time names the lowest stored
+/// position signed after it.
+pub fn chain_times_key(
+    lane_scope: RoomScopeId,
+    device: DeviceId,
+    generation: u32,
+    created_at_ms: u64,
+    seq: u64,
+) -> [u8; CHAIN_TIMES_KEY_BYTES] {
+    concat_key(&[
+        &lane_chain_key(lane_scope, device, generation),
+        &created_at_ms.to_be_bytes(),
+        &seq.to_be_bytes(),
+    ])
+}
+
 /// P-SPACE-AUTHZ (schema 84): each writer lane chain's `ANCHORED`
 /// operations, keyed as [`chain_positions_key`] keys a position: lane
 /// chain(68) ++ seq(8) ++ op(32), its anchor the value. Written when one is
@@ -173,26 +195,6 @@ pub const CONTENT_KEY_BYTES: usize = 32;
 /// `op(32)`.
 pub fn content_key(op: RoomOperationId) -> [u8; CONTENT_KEY_BYTES] {
     *op.as_bytes()
-}
-
-pub(crate) const HELD_CHAINS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_scoped_held_chains");
-/// One [`HELD_CHAINS`] key's length: room(32) ++ topic(32) ++ chain(68).
-pub const HELD_CHAINS_KEY_BYTES: usize = 32 + 32 + LANE_CHAIN_KEY_BYTES;
-/// `room(32) ++ topic(32) ++ lane chain(68)`. Written on profile changes;
-/// read when loading the held-range overlay at open.
-pub fn held_chains_key(
-    room: RoomId,
-    topic: RoomScopeId,
-    lane_scope: RoomScopeId,
-    device: DeviceId,
-    generation: u32,
-) -> [u8; HELD_CHAINS_KEY_BYTES] {
-    concat_key(&[
-        room.as_bytes(),
-        topic.as_bytes(),
-        &lane_chain_key(lane_scope, device, generation),
-    ])
 }
 
 pub(crate) const LANES: TableDefinition<&[u8], &[u8]> = TableDefinition::new("room_scoped_lanes");
@@ -332,6 +334,38 @@ pub fn app_update_queue_key(
     ])
 }
 
+/// One [`RoomScopedIndexTable::AppBlockHeld`] key's length: instance(32) ++ author(32) ++
+/// created(8) ++ op(32).
+pub const APP_BLOCK_HELD_KEY_BYTES: usize = 32 + 32 + 8 + 32;
+/// `instance op(32) ++ author account(32) ++ created_at_ms(8, big-endian) ++ op(32)`.
+pub fn app_block_held_key(
+    instance: RoomOperationId,
+    author: AccountId,
+    created_at_ms: u64,
+    op: RoomOperationId,
+) -> [u8; APP_BLOCK_HELD_KEY_BYTES] {
+    concat_key(&[
+        instance.as_bytes(),
+        author.as_bytes(),
+        &created_at_ms.to_be_bytes(),
+        op.as_bytes(),
+    ])
+}
+
+/// One [`RoomScopedIndexTable::AppPace`] key's length: lane chain(68) ++ paced(1) ++ seq(8).
+pub const APP_PACE_KEY_BYTES: usize = LANE_CHAIN_KEY_BYTES + 1 + 8;
+/// `lane chain(68) ++ paced(1) ++ author seq(8, big-endian)`: one app update of a writer
+/// lane. An effective one (`paced` 0) holds its signed time, so the next update's verdict
+/// reads at most a burst of rows; a paced one (`paced` 1) only remembers its verdict, so an
+/// update judged again is judged the same.
+pub fn app_pace_key(
+    chain: &[u8; LANE_CHAIN_KEY_BYTES],
+    paced: bool,
+    seq: u64,
+) -> [u8; APP_PACE_KEY_BYTES] {
+    concat_key(&[chain, &[u8::from(paced)], &seq.to_be_bytes()])
+}
+
 pub(crate) const KEY_GRANTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_key_grants");
 /// One [`KEY_GRANTS`] key's length: epoch(32) ++ device(32) ++ seal
@@ -429,32 +463,6 @@ pub fn index_meta_key(room: RoomId) -> [u8; INDEX_META_KEY_BYTES] {
 // Per-device tables (design doc section 3.3): what this device alone
 // concluded, never derived from another device's rows.
 // ---------------------------------------------------------------------
-
-pub(crate) const LOSS_SNAPSHOTS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_scoped_loss_snapshots");
-/// One [`LOSS_SNAPSHOTS`] key's length: room(32) ++ loss(32) ++ topic(32) ++
-/// subject(32) ++ lane chain(68).
-pub const LOSS_SNAPSHOTS_KEY_BYTES: usize = 32 + 32 + 32 + 32 + LANE_CHAIN_KEY_BYTES;
-/// `room(32) ++ loss(32, the losing operation's id) ++ topic(32) ++
-/// subject(32) ++ lane chain(68)`. Written when a loss is applied; read, by
-/// its room ++ loss prefix, when the loss is revisited.
-pub fn loss_snapshots_key(
-    room: RoomId,
-    loss: RoomOperationId,
-    topic: RoomScopeId,
-    subject: AccountId,
-    lane_scope: RoomScopeId,
-    device: DeviceId,
-    generation: u32,
-) -> [u8; LOSS_SNAPSHOTS_KEY_BYTES] {
-    concat_key(&[
-        room.as_bytes(),
-        loss.as_bytes(),
-        topic.as_bytes(),
-        subject.as_bytes(),
-        &lane_chain_key(lane_scope, device, generation),
-    ])
-}
 
 pub(crate) const REFUSALS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_refusals");
@@ -872,13 +880,14 @@ pub(crate) const GOV_CHAINS: TableDefinition<&[u8], &[u8]> =
 pub enum RoomScopedIndexTable {
     /// Admission-time text policy marker; retained across content-index rebuilds.
     ChainPositions,
+    /// ADR 0066: [`chain_times_key`], each chain's record-time positions.
+    ChainTimes,
     /// P-SPACE-AUTHZ (schema 84): [`LANE_ANCHORS`].
     LaneAnchors,
     /// P-RANGED-HISTORY (2026-11-16): [`ANCHOR_TIMES`].
     AnchorTimes,
     Content,
     Chains,
-    HeldChains,
     Lanes,
     Timeline,
     Messages,
@@ -889,6 +898,16 @@ pub enum RoomScopedIndexTable {
     /// Webxdc S5: [`app_update_queue_key`], tagged in the postings table.
     /// Device-local, like [`Self::DecryptQueue`].
     AppUpdateQueue,
+    /// Yapps rescan (review 5.8): every stored `APP_UPDATE` of an instance by
+    /// [`app_update_queue_key`], never consumed, so a rebuilt instance row queues them again.
+    AppUpdateLog,
+    /// Review 5.13: queued app updates of an account the local account blocks, by
+    /// [`app_block_held_key`], moved out of the queue so a pass never reads them again
+    /// until the block is lifted.
+    AppBlockHeld,
+    /// Contract 4.5: each writer lane's app updates, by [`app_pace_key`]: the
+    /// effective ones with their signed time, and the verdict of each one judged paced.
+    AppPace,
     /// ADR 0055 plan slice S46a: [`KEY_GRANTS`] and [`SEAL_RECIPIENTS`].
     KeyGrants,
     SealRecipients,
@@ -899,7 +918,6 @@ pub enum RoomScopedIndexTable {
     Fingerprints,
     Fallout,
     IndexMeta,
-    LossSnapshots,
     Refusals,
     /// ADR 0055 plan slice S46e (design section 3.7, M8): [`LATE_UNREAD`].
     LateUnread,
@@ -942,7 +960,8 @@ impl RoomScopedIndexTable {
     /// and write of its rows goes through the returned [`PhysicalTable`].
     pub(crate) fn physical(self) -> PhysicalTable {
         use physical::{
-            CHAIN_POSITION, CHAIN_ROWS, CHAIN_STATE, OP_CONTENT, OP_MESSAGES, OP_ROWS,
+            CHAIN_POSITION, CHAIN_ROWS, CHAIN_STATE, CHAIN_TIME, OP_CONTENT, OP_MESSAGES, OP_ROWS,
+            POSTING_APP_BLOCK_HELD, POSTING_APP_PACE, POSTING_APP_UPDATE_LOG,
             POSTING_APP_UPDATE_QUEUE, POSTING_EPOCH_CONTENT, POSTING_MESSAGE_IDS, POSTING_TIMELINE,
             POSTING_UNREAD_COUNTERS, POSTINGS,
         };
@@ -954,11 +973,14 @@ impl RoomScopedIndexTable {
             Self::MessageIds => PhysicalTable::tagged(POSTINGS, POSTING_MESSAGE_IDS),
             Self::EpochContent => PhysicalTable::tagged(POSTINGS, POSTING_EPOCH_CONTENT),
             Self::AppUpdateQueue => PhysicalTable::tagged(POSTINGS, POSTING_APP_UPDATE_QUEUE),
+            Self::AppUpdateLog => PhysicalTable::tagged(POSTINGS, POSTING_APP_UPDATE_LOG),
+            Self::AppBlockHeld => PhysicalTable::tagged(POSTINGS, POSTING_APP_BLOCK_HELD),
+            Self::AppPace => PhysicalTable::tagged(POSTINGS, POSTING_APP_PACE),
             Self::ChainPositions => PhysicalTable::tagged(CHAIN_ROWS, CHAIN_POSITION),
+            Self::ChainTimes => PhysicalTable::tagged(CHAIN_ROWS, CHAIN_TIME),
             Self::Chains => PhysicalTable::tagged(CHAIN_ROWS, CHAIN_STATE),
             Self::LaneAnchors => PhysicalTable::alone(LANE_ANCHORS),
             Self::AnchorTimes => PhysicalTable::alone(ANCHOR_TIMES),
-            Self::HeldChains => PhysicalTable::alone(HELD_CHAINS),
             Self::Lanes => PhysicalTable::alone(LANES),
             Self::Touches => PhysicalTable::alone(TOUCHES),
             Self::ChainTouches => PhysicalTable::alone(CHAIN_TOUCHES),
@@ -969,7 +991,6 @@ impl RoomScopedIndexTable {
             Self::Fingerprints => PhysicalTable::alone(FINGERPRINTS),
             Self::Fallout => PhysicalTable::alone(FALLOUT),
             Self::IndexMeta => PhysicalTable::alone(INDEX_META),
-            Self::LossSnapshots => PhysicalTable::alone(LOSS_SNAPSHOTS),
             Self::Refusals => PhysicalTable::alone(REFUSALS),
             Self::LateUnread => PhysicalTable::alone(LATE_UNREAD),
             Self::DecryptQueue => PhysicalTable::alone(DECRYPT_QUEUE),
@@ -1527,10 +1548,6 @@ mod tests {
             108
         );
         assert_eq!(content_key(OP).len(), 32);
-        assert_eq!(
-            held_chains_key(ROOM, TOPIC, LANE, DEVICE, GENERATION).len(),
-            132
-        );
         assert_eq!(lanes_key(TOPIC, ACCOUNT, OP).len(), 96);
         assert_eq!(timeline_key(TOPIC, 1, OP).len(), 72);
         assert_eq!(messages_key(OP).len(), 32);
@@ -1546,10 +1563,6 @@ mod tests {
         assert_eq!(fingerprints_key(ROOM, TOPIC, ACCOUNT).len(), 96);
         assert_eq!(fallout_key(ROOM, TOPIC, 1).len(), 72);
         assert_eq!(index_meta_key(ROOM).len(), 32);
-        assert_eq!(
-            loss_snapshots_key(ROOM, OP, TOPIC, ACCOUNT, LANE, DEVICE, GENERATION).len(),
-            196
-        );
         assert_eq!(refusals_key(LANE, DEVICE, GENERATION).len(), 68);
         assert_eq!(late_unread_key(ACCOUNT, ROOM, CHANNEL, 1).len(), 104);
         assert_eq!(decrypt_queue_key(ROOM, 1, EPOCH, OP).len(), 97);
@@ -1617,16 +1630,6 @@ mod tests {
             reactor[..64],
             reaction_reactors_key(TOPIC, ACCOUNT, OP2)[..64]
         );
-    }
-
-    /// A held chain's key ends with the lane chain it holds, after its room
-    /// and topic.
-    #[test]
-    fn held_chains_key_ends_with_its_lane_chain() {
-        let key = held_chains_key(ROOM, TOPIC, LANE, DEVICE, GENERATION);
-        assert_eq!(&key[..32], ROOM.as_bytes());
-        assert_eq!(&key[32..64], TOPIC.as_bytes());
-        assert_eq!(&key[64..], lane_chain_key(LANE, DEVICE, GENERATION));
     }
 
     /// Chain position keys are read back in `author_seq` order by a
@@ -1787,33 +1790,6 @@ mod tests {
         assert!(first < second);
     }
 
-    /// [`LOSS_SNAPSHOTS`] rows of one loss share its room ++ loss prefix and
-    /// order by topic, then subject, then lane chain within it; another
-    /// loss's rows fall outside that prefix.
-    #[test]
-    fn loss_snapshots_key_orders_within_its_room_and_loss_prefix() {
-        let mut prefix = Vec::new();
-        prefix.extend_from_slice(ROOM.as_bytes());
-        prefix.extend_from_slice(OP.as_bytes());
-        let other_topic = RoomScopeId::from_bytes([3; 32]);
-        let other_account = AccountId::from_bytes([5; 32]);
-        let first = loss_snapshots_key(ROOM, OP, TOPIC, ACCOUNT, LANE, DEVICE, GENERATION);
-        let later_chain =
-            loss_snapshots_key(ROOM, OP, TOPIC, ACCOUNT, LANE, DEVICE, GENERATION + 1);
-        let later_subject =
-            loss_snapshots_key(ROOM, OP, TOPIC, other_account, LANE, DEVICE, GENERATION);
-        let later_topic =
-            loss_snapshots_key(ROOM, OP, other_topic, ACCOUNT, LANE, DEVICE, GENERATION);
-        assert!(first < later_chain);
-        assert!(later_chain < later_subject);
-        assert!(later_subject < later_topic);
-        for key in [first, later_chain, later_subject, later_topic] {
-            assert!(key.starts_with(prefix.as_slice()));
-        }
-        let other_loss = loss_snapshots_key(ROOM, OP2, TOPIC, ACCOUNT, LANE, DEVICE, GENERATION);
-        assert!(!other_loss.starts_with(prefix.as_slice()));
-    }
-
     /// Every table constant's own name round-trips through redb's table
     /// naming (guards against a copy-paste duplicate among the tables
     /// this module declares).
@@ -1822,7 +1798,6 @@ mod tests {
         let names: Vec<String> = vec![
             LANE_ANCHORS.name().to_owned(),
             ANCHOR_TIMES.name().to_owned(),
-            HELD_CHAINS.name().to_owned(),
             LANES.name().to_owned(),
             TOUCHES.name().to_owned(),
             CHAIN_TOUCHES.name().to_owned(),
@@ -1833,7 +1808,6 @@ mod tests {
             FINGERPRINTS.name().to_owned(),
             FALLOUT.name().to_owned(),
             INDEX_META.name().to_owned(),
-            LOSS_SNAPSHOTS.name().to_owned(),
             REFUSALS.name().to_owned(),
             LATE_UNREAD.name().to_owned(),
             DECRYPT_QUEUE.name().to_owned(),
@@ -1945,7 +1919,7 @@ mod tests {
         let mut delta = RoomScopedIndexDelta::default();
         delta.put(RoomScopedIndexTable::Content, &content_key(OP), b"first");
         delta.put(RoomScopedIndexTable::Content, &content_key(OP2), b"second");
-        delta.put(RoomScopedIndexTable::LossSnapshots, b"loss", b"snapshot");
+        delta.put(RoomScopedIndexTable::Refusals, b"refusal", b"floor");
         store.commit_room_scoped_index(&delta).unwrap();
 
         assert_eq!(
@@ -1986,9 +1960,9 @@ mod tests {
         );
         assert_eq!(
             store
-                .room_scoped_index_get(RoomScopedIndexTable::LossSnapshots, b"loss")
+                .room_scoped_index_get(RoomScopedIndexTable::Refusals, b"refusal")
                 .unwrap(),
-            Some(b"snapshot".to_vec())
+            Some(b"floor".to_vec())
         );
     }
 

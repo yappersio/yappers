@@ -15,6 +15,7 @@ use std::{
 use hub_desktop_lib::swarm_hooks::{
     self, DmAttachmentSelectionRef, ReceivedAttachmentExpectedMetadata,
     ReceivedAttachmentFetchPurpose, ScopedAttachmentSelectionRef, ScopedChannelAccessChoice,
+    ScopedChannelGranteeInput,
 };
 use serde_json::{Value, json};
 
@@ -117,6 +118,22 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
         "relay_plan" => Ok(
             json!({"relays": swarm_hooks::effective_space_relays(&bot.state).map_err(|e| CmdError::new("relay_plan", e))?}),
         ),
+        "relay_settings" => {
+            if let Some(setting) = args.get("settings") {
+                let setting = serde_json::from_value(setting.clone())
+                    .map_err(|e| CmdError::bad_args(e.to_string()))?;
+                Ok(to_json(&bot.state.set_relay_settings(setting).await?)?)
+            } else {
+                Ok(to_json(&bot.state.relay_settings().await?)?)
+            }
+        }
+        "relay_route" => Ok(to_json(&bot.state.relay_route(a.opt_str("peer")).await?)?),
+        "space_relay_status" => Ok(to_json(
+            &bot.state
+                .scoped_space_relay_status(a.str("spaceId")?)
+                .await?,
+        )?),
+        "connected_peers" => Ok(to_json(&bot.state.connected_peers().await?)?),
         "space_relays" => Ok(to_json(
             &bot.state.scoped_space_relays(a.str("spaceId")?).await?,
         )?),
@@ -428,6 +445,15 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
                 None => json!({"epoch": null, "payloads": null}),
             },
         ),
+        "webxdc_room_compact" => Ok(json!({
+            "pin": swarm_hooks::webxdc_room_compact(
+                &bot.state,
+                &a.str("spaceId")?,
+                &a.str("channelId")?,
+                &a.str("state")?,
+            )
+            .await?
+        })),
         "webxdc_room_update" => {
             swarm_hooks::webxdc_room_update(
                 &bot.state,
@@ -466,6 +492,35 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
                 &a.str("channelId")?,
             )
             .await?;
+            Ok(json!({}))
+        }
+        // Yapps realtime in a text channel (`--coverage app-live`).
+        "webxdc_live_join" => {
+            swarm_hooks::app_live::join(
+                &bot.state,
+                &a.str("spaceId")?,
+                &a.str("channelId")?,
+                &a.str("operationId")?,
+            )
+            .await?;
+            Ok(json!({}))
+        }
+        "webxdc_live_burst" => Ok(json!({
+            "sent": swarm_hooks::app_live::burst(
+                &bot.state,
+                &a.str("tag")?,
+                u32::try_from(a.u64_or("count", 1)).unwrap_or(u32::MAX),
+                a.u64_or("intervalMs", 0),
+                usize::try_from(a.u64_or("bytes", 0)).unwrap_or(usize::MAX),
+            )
+            .await?
+        })),
+        "webxdc_live_received" => Ok(json!({
+            "frames": swarm_hooks::app_live::received(&bot.state),
+            "seen": swarm_hooks::app_live::frames_seen(),
+        })),
+        "webxdc_live_leave" => {
+            swarm_hooks::app_live::leave(&bot.state);
             Ok(json!({}))
         }
         "poll_create" => poll_create(bot, &a).await,
@@ -684,10 +739,20 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
         )
         .await
         .map_err(|e| CmdError::new("backdated", e)),
-        "relay_ops" => {
-            swarm_hooks::relay_operations(&bot.state, a.str("spaceId")?, a.strings("operations"))
-                .map_err(|e| CmdError::new("relay_ops", e))
-        }
+        "relay_ops" => swarm_hooks::relay_operations(
+            &bot.state,
+            a.str("spaceId")?,
+            a.strings("operations"),
+            a.strings("objects"),
+        )
+        .map_err(|e| CmdError::new("relay_ops", e)),
+        "export_channel_records" => swarm_hooks::export_channel_records(
+            &bot.state,
+            a.str("spaceId")?,
+            a.str("channelId")?,
+            a.strings("operations"),
+        )
+        .map_err(|e| CmdError::new("export_channel_records", e)),
         "enable_admin" => {
             bot.state.enable_device_admin(a.str("words")?, None).await?;
             Ok(json!({}))
@@ -859,6 +924,32 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
             );
             Ok(json!({"offsetMs": a.0.get("offsetMs").and_then(Value::as_i64).unwrap_or(0)}))
         }
+        // ADR 0066 coverage (rank 57): the stale device's backdated records.
+        "sign_at" => {
+            let at_ms = a.0.get("atMs").and_then(Value::as_u64);
+            swarm_hooks::coverage::sign_at(at_ms);
+            Ok(json!({ "atMs": at_ms }))
+        }
+        "create_private_channel" => create_private_channel(bot, &a).await,
+        "grant_channel_access" => Ok(to_json(
+            &bot.state
+                .scoped_grant_channel_access(
+                    a.str("spaceId")?,
+                    a.str("channelId")?,
+                    ScopedChannelGranteeInput::Member {
+                        account_id: a.str("accountId")?,
+                        membership_operation_id: a.str("membershipOperationId")?,
+                    },
+                    "read_write".to_owned(),
+                    None,
+                )
+                .await?,
+        )?),
+        "moderation_log" => Ok(to_json(
+            &bot.state
+                .scoped_moderation_log(a.str("spaceId")?, None)
+                .await?,
+        )?),
         "attachment_throttle" => {
             let step = a.u64_or("stepBytes", 0);
             let delay = a.u64_or("delayMs", 0);
@@ -1037,6 +1128,9 @@ async fn dispatch_module(bot: &Arc<Bot>, cmd: &str, args: &Value) -> CmdResult {
         return result;
     }
     if let Some(result) = super::soundboard::dispatch(bot, cmd, args).await {
+        return result;
+    }
+    if let Some(result) = super::speed::dispatch(bot, cmd, args).await {
         return result;
     }
     Err(CmdError::new("unknown_command", cmd))
@@ -1344,7 +1438,9 @@ fn dm_with_unknown_field(text: &str, field: u16) -> Result<Vec<u8>, CmdError> {
     if field == 0 || field > 0x7f {
         return Err(CmdError::bad_args("field must be 1..=127"));
     }
-    let mut bytes = hub_core::direct_message::DirectMessage::encode_text(text, None)
+    let id_salt = hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy)
+        .map_err(|_| CmdError::bad_args("no entropy for the DM id"))?;
+    let mut bytes = hub_core::direct_message::DirectMessage::encode_text(text, None, id_salt)
         .map_err(|error| CmdError::bad_args(format!("DM text: {error:?}")))?;
     // One region entry: the field's varint, the value's length, the value.
     let value = [0x42_u8];
@@ -1757,6 +1853,40 @@ async fn redeem_join_link(bot: &Bot, a: &Args<'_>) -> CmdResult {
                 a.str("linkText")?,
                 a.opt_str("displayName"),
                 a.opt_str("note"),
+            )
+            .await?,
+    )
+}
+
+/// A private text channel whose access list is the creator plus each member
+/// `{accountId, membershipOperationId}` of `members`, as the channel dialog
+/// creates one (rank 57).
+async fn create_private_channel(bot: &Bot, a: &Args<'_>) -> CmdResult {
+    let grantees =
+        a.0.get("members")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(|member| {
+                let text = |key: &str| {
+                    member[key]
+                        .as_str()
+                        .map(str::to_owned)
+                        .ok_or_else(|| CmdError::bad_args(format!("member missing `{key}`")))
+                };
+                Ok(ScopedChannelGranteeInput::Member {
+                    account_id: text("accountId")?,
+                    membership_operation_id: text("membershipOperationId")?,
+                })
+            })
+            .collect::<Result<Vec<_>, CmdError>>()?;
+    to_json(
+        &bot.state
+            .scoped_create_channel(
+                a.str("spaceId")?,
+                a.str("name")?,
+                ScopedChannelAccessChoice::Private { grantees },
+                None,
             )
             .await?,
     )
@@ -2668,7 +2798,8 @@ mod catalog_reader_tests {
         let directory = tempfile::tempdir().unwrap();
         let raw = directory.path().join("raw.json");
         std::fs::write(&raw, "[]").unwrap();
-        assert_eq!(read_mailbox_sources(&raw).unwrap(), serde_json::json!([]));
+        // The product reads only the version 1 envelope; a bare list is refused.
+        assert!(read_mailbox_sources(&raw).is_err());
         let versioned = directory.path().join("versioned.json");
         std::fs::write(&versioned, r#"{"version":1,"value":[]}"#).unwrap();
         assert_eq!(

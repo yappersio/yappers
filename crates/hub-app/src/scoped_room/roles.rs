@@ -19,17 +19,11 @@
 //! the removal standing whichever of them loses its effect.
 //!
 //! An unassignment, an Admin removal, a role deletion and an update that
-//! drops a bit of the role's mask each take something from their subjects,
-//! and a channel learns of that loss only through a record there (ADR 0055
-//! plan slice S34a, owner decision 33): each is committed as a loss batch
-//! (`super::denial`'s "Loss batches") carrying, in every channel this device
-//! can see, a record of it for each subject holding a chain there, so what a
-//! demoted moderator did in the channel before stays and what it did after,
-//! not having seen the revocation, loses the bits it took. A role loss that
-//! takes only bits no channel judges -- kick, ban, unban, invite, role and
-//! Space management, voice -- from a role no access grant names reaches no
-//! channel, so its batch is the revocation alone (P-SPACE-AUTHZ slice AZ1,
-//! `hub_room::GovernanceState::unrecorded_losses_among`). A batch past
+//! drops a bit of the role's mask each take something from their subjects.
+//! Each is committed as a loss batch (`super::denial`'s "Loss batches") that
+//! states nothing in any channel (ADR 0066): what a demoted moderator signed
+//! in a channel before the loss stays, and what it signed after, not having
+//! seen the revocation, loses the bits it took. A batch past
 //! `super::denial::MAX_LOSS_BATCH_OPERATIONS` is refused before anything is
 //! committed ([`ScopedRoomError::LossBatchTooLarge`]). A loss batch by a
 //! `manage_channels` holder rotates, in the same batch, every channel it
@@ -152,8 +146,8 @@ pub struct ScopedRoleLook {
 }
 
 impl ScopedRoomUseCases {
-    /// Replaces the Space's Everyone mask. Reductions use the existing bounded
-    /// lane statement batch; grants author exactly one governance record.
+    /// Replaces the Space's Everyone mask, one governance record either way;
+    /// a reduction takes effect by its signed time (ADR 0066).
     pub fn set_everyone_permissions(
         &self,
         device: &DeviceKeyBundle,
@@ -165,16 +159,17 @@ impl ScopedRoomUseCases {
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
         let (author, state) = self.role_author_state(room_id)?;
         require_grantable(&state, author.account_id(), permissions)?;
+        let reduces = !permissions.contains(state.everyone_permissions().standing);
         let action = hub_core::room_permission_controls::RoomSpaceEveryonePermissionsSetAction {
             version: WireVersion::new(),
             permissions,
             ext: Default::default(),
         };
         let control = RoomScopedControlAction::space_everyone_permissions_set(&action)?;
-        if permissions.contains(state.everyone_permissions().standing) {
-            self.author_role_operation(device, author, &control, now_ms)
-        } else {
+        if reduces {
             self.author_role_revocation(device, author, &state, &control, now_ms)
+        } else {
+            self.author_role_operation(device, author, &control, now_ms)
         }
     }
 
@@ -375,7 +370,7 @@ impl ScopedRoomUseCases {
     /// every channel synced with the category follows at once (one
     /// Space-scope record, never one per channel). Needs `manage_roles` and
     /// every permission named, Space-wide. One that takes a bit away is a
-    /// statement-free loss, as a role update is.
+    /// loss, as a role update is (ADR 0066).
     #[allow(clippy::too_many_arguments)]
     pub fn set_category_permission_override(
         &self,
@@ -423,7 +418,7 @@ impl ScopedRoomUseCases {
         };
         let control = RoomScopedControlAction::category_permission_override_set(&action)?;
         if reduces {
-            self.author_role_revocation(device, author, &state, &control.statement_free(), now_ms)
+            self.author_role_revocation(device, author, &state, &control, now_ms)
         } else {
             self.author_role_operation(device, author, &control, now_ms)
         }
@@ -539,10 +534,10 @@ impl ScopedRoomUseCases {
 
     /// Replaces role `role_id`'s name, mask and look with `name`,
     /// `permissions` and `look` (`ROLE_UPDATED`); one dropping a bit of the
-    /// mask is committed with its channel records (see the module doc).
-    /// Needs `manage_roles` and every bit of `permissions`, including when
-    /// the local account holds the role itself -- see the module doc's
-    /// refusals. Returns the update's own operation id.
+    /// mask takes effect by its signed time (see the module doc). Needs
+    /// `manage_roles` and every bit of `permissions`, including when the local account holds
+    /// the role itself -- see the module doc's refusals. Returns the update's
+    /// own operation id.
     #[allow(clippy::too_many_arguments)]
     pub fn update_role(
         &self,
@@ -571,7 +566,7 @@ impl ScopedRoomUseCases {
             hoist: look.hoist,
             ext: Default::default(),
         };
-        let control = RoomScopedControlAction::role_updated(&action)?.statement_free();
+        let control = RoomScopedControlAction::role_updated(&action)?;
         if permissions.contains(role.permissions) {
             self.author_role_operation(device, author, &control, now_ms)
         } else {
@@ -601,7 +596,7 @@ impl ScopedRoomUseCases {
             role_id,
             ext: Default::default(),
         };
-        let control = RoomScopedControlAction::role_deleted(&action)?.statement_free();
+        let control = RoomScopedControlAction::role_deleted(&action)?;
         self.author_role_revocation(device, author, &state, &control, now_ms)
     }
 
@@ -701,7 +696,7 @@ impl ScopedRoomUseCases {
                 assignment_operation_id,
                 ext: Default::default(),
             };
-            controls.push(RoomScopedControlAction::role_unassigned(&action)?.statement_free());
+            controls.push(RoomScopedControlAction::role_unassigned(&action)?);
         }
         let rotate = manages_channels(&state, author_account_id);
         let removed = self.author_role_removals(device, author, &controls, rotate, now_ms)?;
@@ -804,7 +799,7 @@ impl ScopedRoomUseCases {
                 appointment_operation_id,
                 ext: Default::default(),
             };
-            controls.push(RoomScopedControlAction::admin_removed(&action)?.statement_free());
+            controls.push(RoomScopedControlAction::admin_removed(&action)?);
         }
         let rotate = manages_channels(&state, author.account_id());
         self.author_role_removals(device, author, &controls, rotate, now_ms)
@@ -952,7 +947,7 @@ impl ScopedRoomUseCases {
             account_signature: Ed25519Signature::from_bytes([0; 64]),
             ext: Default::default(),
         };
-        let control = RoomScopedControlAction::ownership_accepted(&action)?.statement_free();
+        let control = RoomScopedControlAction::ownership_accepted(&action)?;
         let acceptance =
             governance::sign_title_record(&self.app, device, root, &author, &control, &[], now_ms)?;
         let operation_id = acceptance.unsigned.operation_id;

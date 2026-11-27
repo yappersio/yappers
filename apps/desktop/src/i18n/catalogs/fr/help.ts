@@ -250,23 +250,19 @@ export const helpMessages = {
       },
     },
     apps: {
-      title: "Mini-applis",
+      title: "Yapps",
       entries: {
         sealed: {
-          q: "À quoi une mini-appli peut accéder",
-          a: "Les mini-applis tournent dans une vue scellée sans accès à Internet. Ne saisis jamais tes mots de récupération dedans.",
+          q: "À quoi une Yapp peut accéder",
+          a: "Les Yapps tournent dans une vue scellée sans accès à Internet. Ne saisis jamais tes mots de récupération dedans.",
         },
         appRoom: {
           q: "Ce qu'est une salle d'appli",
-          a: "Un salon de Space qui fait tourner une mini-appli pour tout le monde. Une personne qui peut installer des applis la choisit.",
+          a: "Un salon de Space qui fait tourner une Yapp pour tout le monde. Une personne qui peut installer des applis la choisit.",
         },
         appChange: {
           q: "Si l'appli de la salle change",
           a: "Mettre à jour conserve les données de tout le monde. Remplacer repart de zéro, donc ce que chacun a fait avant n'apparaît plus.",
-        },
-        ledger: {
-          q: "Si une salle est un registre",
-          a: "Chaque mise à jour est conservée avec son auteur et son heure. Personne ne peut retirer les mises à jour passées ni relancer l'appli.",
         },
         appArriving: {
           q: "Si l'appli d'une salle est encore en route",
@@ -289,12 +285,12 @@ export const helpMessages = {
           a: "Un sondage a 2 à 10 options, une question de 300 caractères et des options de 80 caractères. Les votes peuvent être changés ou retirés, et chaque personne a un vote actuel.",
         },
         appSize: {
-          q: "Si une mini-appli est trop grande",
-          a: "Un fichier de mini-appli peut faire jusqu'à 10 Mio. Les plus gros sont refusés avant d'être ajoutés.",
+          q: "Si une Yapp est trop grande",
+          a: "Un fichier de Yapp peut faire jusqu'à 10 Mio. Les plus gros sont refusés avant d'être ajoutés.",
         },
         asksForWords: {
-          q: "Si une mini-appli te demande tes mots de récupération",
-          a: "C'est une arnaque. Une mini-appli n'a jamais besoin de tes mots de récupération, de ton mot de passe ou de tes données bancaires. Ferme-la et signale-la à la personne qui l'a envoyée.",
+          q: "Si une Yapp te demande tes mots de récupération",
+          a: "C'est une arnaque. Une Yapp n'a jamais besoin de tes mots de récupération, de ton mot de passe ou de tes données bancaires. Ferme-la et signale-la à la personne qui l'a envoyée.",
         },
       },
     },

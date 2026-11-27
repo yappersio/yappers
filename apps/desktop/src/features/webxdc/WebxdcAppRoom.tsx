@@ -2,18 +2,21 @@
 // shows the app the room's pin names -- its version (the bundle hash) and who set it when -- with
 // Start, which opens the runner pane as any app does (nothing starts on its own). An install_app
 // holder sets the room's app, updates it keeping its data, or replaces it starting fresh (asked
-// first); in a ledger room nothing starts over, so Replace is not offered.
+// first).
+
+import { UpdateYappersButton } from "../updates/UpdateYappersButton";
+import { useEffect, type ReactNode } from "react";
 
 import type { ScopedMessageAttachment } from "../../bridge/scopedMessageDto";
 import { formatDateTime } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
-import { HubBadge } from "../../shared/ui/primitive/HubBadge";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { HubInfoTip } from "../../shared/ui/primitive/HubInfoTip";
 import { HubLoading } from "../../shared/ui/primitive/HubLoading";
 import { WebxdcAppIcon } from "./WebxdcCard";
+import { chatLayoutKey, setAppRoomHasChat } from "./webxdcLayout";
 import { closeWebxdcRunner } from "./webxdcRunner";
 import {
   appRoomInstance,
@@ -44,6 +47,7 @@ export function WebxdcAppRoom({
   selfName,
   nameOf,
   version,
+  chat: chatView,
 }: {
   roomId: string;
   channelId: string;
@@ -53,6 +57,8 @@ export function WebxdcAppRoom({
   nameOf(accountId: string): string;
   /** Moves whenever the channel's state does, so the room reads its pin again. */
   version: unknown;
+  /** The room's own chat (#214), shown beside the running Yapp; `null` while it is off. */
+  chat: ReactNode | null;
 }) {
   const { messages, localeTag } = useI18n();
   const text = messages.webxdc;
@@ -61,13 +67,18 @@ export function WebxdcAppRoom({
   const available = useWebxdcStore((state) => state.available);
   const runner = useWebxdcStore((state) => state.runner);
   const chat: WebxdcChat = { kind: "room", roomId, channelId, name: channelName };
+  // The pane offers the chat strip only while the room has a chat.
+  const hasChat = chatView !== null;
+  useEffect(() => {
+    setAppRoomHasChat(chatLayoutKey(chat), hasChat);
+  }, [chat.roomId, chat.channelId, hasChat]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (room === undefined) {
     return <section {...scope("root")}><HubLoading size="panel" label={messages.common.loading} /></section>;
   }
 
   const pin = room.pin;
-  const install = (ledger: boolean, resetState: boolean) => openWebxdcAdd(chat, { resetState, ledger });
+  const install = (resetState: boolean) => openWebxdcAdd(chat, { resetState });
 
   if (pin === null) {
     return (
@@ -78,14 +89,9 @@ export function WebxdcAppRoom({
           title={text.roomEmptyTitle}
           description={room.canInstall ? text.roomEmptyInstallerLine : text.roomEmptyLine}
           actions={room.canInstall ? (
-            <>
-              <HubButton variant="primary" disabled={available !== true} onClick={() => install(false, false)}>
-                {text.roomSet}
-              </HubButton>
-              <HubButton variant="secondary" disabled={available !== true} onClick={() => install(true, false)}>
-                {text.roomSetLedger}
-              </HubButton>
-            </>
+            <HubButton variant="primary" disabled={available !== true} onClick={() => install(false)}>
+              {text.roomSet}
+            </HubButton>
           ) : undefined}
         />
       </section>
@@ -113,7 +119,21 @@ export function WebxdcAppRoom({
       confirmLabel: text.roomReplaceConfirm,
       tone: "danger",
     });
-    if (result.status === "confirmed") install(false, true);
+    if (result.status === "confirmed") install(true);
+  }
+
+  // While the Yapp runs, the room's page is its chat: beside the pane, or as the strip of a
+  // focused Yapp. With the chat off there is only the Yapp, and the page says so.
+  if (running) {
+    return (
+      <section {...scope("root")} data-state="running">
+        {chatView ?? (
+          <HubEmptyState art={<WebxdcAppIcon />} size="panel" title={pin.name} description={text.roomChatOff}
+            actions={<HubButton variant="secondary" onClick={() => void closeWebxdcRunner()}>{text.cardClose}</HubButton>}
+          />
+        )}
+      </section>
+    );
   }
 
   return (
@@ -127,14 +147,15 @@ export function WebxdcAppRoom({
             {text.roomSetBy(pinnedBy, formatDateTime(pin.pinnedAtMs, localeTag))}
           </span>
         </div>
-        {pin.ledger && (
-          <span {...scope("ledger")}>
-            <HubBadge kind="label" tone="neutral" value={text.roomLedger} />
-            <HubInfoTip label={text.roomLedgerTipLabel}>{text.roomLedgerTip}</HubInfoTip>
-          </span>
-        )}
       </div>
-      {instance === null || bundle === null ? (
+      {pin.needsNewer ? (
+        // Forward behaviour: a mode this build does not run
+        // never opens here; the room waits for the app update.
+        <div {...scope("start")}>
+          <p {...scope("unavailable")} data-type="body">{text.catalogNeedsNewer}</p>
+          <UpdateYappersButton size="md" />
+        </div>
+      ) : instance === null || bundle === null ? (
         <HubEmptyState size="panel" title={text.roomWaitingTitle} description={text.roomWaitingLine} />
       ) : available === false ? (
         <p {...scope("unavailable")} data-type="body">
@@ -154,16 +175,14 @@ export function WebxdcAppRoom({
           <p {...scope("warning")} data-type="caption">{text.paneWarning}</p>
         </div>
       )}
-      {room.canInstall && (
+      {room.canInstall && !pin.needsNewer && (
         <div {...scope("manage")}>
-          <HubButton variant="secondary" size="sm" disabled={available !== true} onClick={() => install(pin.ledger, false)}>
+          <HubButton variant="secondary" size="sm" disabled={available !== true} onClick={() => install(false)}>
             {text.roomUpdate}
           </HubButton>
-          {!pin.ledger && (
-            <HubButton variant="secondary" size="sm" disabled={available !== true} onClick={() => void replace()}>
-              {text.roomReplace}
-            </HubButton>
-          )}
+          <HubButton variant="secondary" size="sm" disabled={available !== true} onClick={() => void replace()}>
+            {text.roomReplace}
+          </HubButton>
         </div>
       )}
     </section>

@@ -2,7 +2,6 @@
 use super::scripted::Host;
 use super::*;
 use hub_core::{
-    ids::DeliveryId,
     mailbox::{copy::Wake, ids::GrantId, ticket::StoreTicket},
     wire::{ContentType, PacketKind, PayloadClass},
 };
@@ -23,7 +22,7 @@ pub(super) fn freeze_packet(
         own.manifest(),
         peer.manifest(),
         hub_crypto::PacketMetadata {
-            delivery_id: DeliveryId::from_bytes([marker; 16]),
+            delivery_id: hub_core::direct_message::dm_delivery_id(account, &[marker; 16]),
             delivery_revision: 0,
             packet_seq: 1,
             created_at_ms: now,
@@ -36,8 +35,12 @@ pub(super) fn freeze_packet(
             schema_version: 1,
             payload_class: PayloadClass::INLINE,
         },
-        &hub_core::direct_message::DirectMessage::encode_text("unchanged frozen Inner", None)
-            .unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "unchanged frozen Inner",
+            None,
+            [marker; 16],
+        )
+        .unwrap(),
         &mut OsEntropy,
     )
     .unwrap();

@@ -178,14 +178,19 @@ fn decode_reaction_row(key: &[u8], value: &[u8]) -> Option<(AccountId, crate::Ar
     Some((reaction.account_id(), reaction))
 }
 
-type SalvageTombstone = (AccountId, hub_core::ids::DeliveryId, u64);
+type SalvageTombstone = (AccountId, hub_core::ids::DeliveryId, u64, AccountId);
 
 fn decode_tombstone_row(key: &[u8], value: &[u8]) -> Option<(AccountId, SalvageTombstone)> {
     let (account, target) = changes::decode_change_key(key).ok()?;
     let tombstone = changes::decode_tombstone(value).ok()?;
     Some((
         account,
-        (tombstone.peer_account_id, target, tombstone.deleted_at_ms),
+        (
+            tombstone.peer_account_id,
+            target,
+            tombstone.deleted_at_ms,
+            tombstone.author_account_id,
+        ),
     ))
 }
 
@@ -425,7 +430,7 @@ pub fn import_dm_history(
         )?;
         remaining -= take;
         after = page.next;
-        tombstoned.extend(page.rows.into_iter().map(|(_, (_, target, _))| target));
+        tombstoned.extend(page.rows.into_iter().map(|(_, (_, target, _, _))| target));
         if after.is_none() {
             break;
         }
@@ -663,12 +668,17 @@ pub fn import_dm_history(
         )?;
         remaining -= take;
         after = page.next;
-        for (_, (peer, target, deleted_at_ms)) in page.rows {
+        for (_, (peer, target, deleted_at_ms, author)) in page.rows {
             if cancelled() {
                 return Ok(report);
             }
             let entry = DecodedDmHistoryEntry::Delete(DmHistoryDelete {
                 target,
+                direction: if author == peer {
+                    hub_core::wire::ActivityDirection::RECEIVED
+                } else {
+                    hub_core::wire::ActivityDirection::SENT
+                },
                 deleted_at_ms,
                 ext: Default::default(),
             });

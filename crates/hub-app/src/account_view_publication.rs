@@ -1846,6 +1846,8 @@ pub enum AccountViewPublicationError {
     #[error(transparent)]
     PeerGovernance(#[from] hub_core::peer_governance::PeerGovernanceError),
     #[error(transparent)]
+    Relationship(#[from] hub_store::RelationshipStoreError),
+    #[error(transparent)]
     RelationshipStoreShape(#[from] hub_core::relationship_store::RelationshipStoreShapeError),
     #[error(transparent)]
     RelationshipStoreBuild(#[from] hub_core::relationship_store::RelationshipStoreBuildError),

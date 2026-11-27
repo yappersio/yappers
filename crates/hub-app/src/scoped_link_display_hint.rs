@@ -13,8 +13,8 @@
 //! reads from a member.
 //!
 //! Layout inside a link, after the endpoint hint: one presence byte (0 for
-//! none, 2 for a hint with an extension region; 1 and every other value are
-//! refused, and version 1 of this layout is not kept); for a hint, one byte
+//! none, 1 for a hint with an extension region; every other value is
+//! refused); for a hint, one byte
 //! of name length (1 to [`ROOM_NAME_BYTES`]), the name's UTF-8 bytes, the
 //! length-prefixed extension region ([`SCOPED_LINK_HINT_EXTENSION_BYTES`])
 //! and the 64-byte Ed25519 signature over all of it.
@@ -32,8 +32,8 @@ use hub_core::{
 use serde::Serialize;
 
 const SIGNATURE_BYTES: usize = 64;
-/// Presence `2`: a hint with a signed, length-prefixed extension region.
-const PRESENCE_HINT_WITH_EXTENSION: u8 = 2;
+/// Presence `1`: a hint with a signed, length-prefixed extension region.
+const PRESENCE_HINT_WITH_EXTENSION: u8 = 1;
 
 /// A link's signed Space-name display hint (see the module doc).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -321,12 +321,13 @@ mod tests {
         for bytes in [
             Vec::new(),
             vec![1],
-            vec![3],
-            with(2, b"", &[0], &signature),
-            with(2, &[0xFF, 0xFE], &[0], &signature),
-            with(2, &[b'n'; ROOM_NAME_BYTES + 1], &[0], &signature),
-            with(2, b"Space", &[2, 6], &signature),
-            with(2, b"Space", &[0], &signature[..SIGNATURE_BYTES - 1]),
+            vec![2],
+            with(2, b"Space", &[0], &signature),
+            with(1, b"", &[0], &signature),
+            with(1, &[0xFF, 0xFE], &[0], &signature),
+            with(1, &[b'n'; ROOM_NAME_BYTES + 1], &[0], &signature),
+            with(1, b"Space", &[2, 6], &signature),
+            with(1, b"Space", &[0], &signature[..SIGNATURE_BYTES - 1]),
         ] {
             assert_eq!(
                 ScopedLinkDisplayHint::decode_optional(&bytes),
@@ -335,7 +336,7 @@ mod tests {
             );
         }
         assert_eq!(
-            ScopedLinkDisplayHint::decode_optional(&with(2, b"Space", &[3, 5, 1, 0], &signature)),
+            ScopedLinkDisplayHint::decode_optional(&with(1, b"Space", &[3, 5, 1, 0], &signature)),
             Err(ScopedLinkDisplayHintError::UnknownCritical(5))
         );
     }

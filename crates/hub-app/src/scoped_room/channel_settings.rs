@@ -113,29 +113,34 @@ impl ScopedRoomUseCases {
     }
 
     /// #214: sets (`Some`) or clears (`None`) the ordinary text channel that
-    /// is `voice_channel_id`'s own chat. Refuses when the first is no live
-    /// voice channel or the second no live text channel of this Space, then
+    /// is `channel_id`'s own chat: a voice channel's call chat, or the chat
+    /// beside an app channel's Yapp (cleared, the app channel has none: its
+    /// members see the Yapp only). Refuses when the first is no live voice or
+    /// app channel or the second no live text channel of this Space, then
     /// authors a `CHANNEL_UPDATED` carrying only `ext.chat`. Needs
-    /// `manage_channels` and access to the voice channel. Returns the
-    /// update's own operation id.
-    pub fn set_voice_channel_chat(
+    /// `manage_channels` and access to the channel. Returns the update's own
+    /// operation id.
+    pub fn set_channel_chat(
         &self,
         device: &DeviceKeyBundle,
         room_id: RoomId,
-        voice_channel_id: RoomChannelId,
+        channel_id: RoomChannelId,
         chat: Option<RoomChannelId>,
         now_ms: u64,
     ) -> Result<RoomOperationId, ScopedRoomError> {
         let state = governance::state(&self.app, room_id)?;
         require_live_space(&state)?;
-        require_live_channel(&state, voice_channel_id)?;
-        if state.channel_type(voice_channel_id) != Some(RoomChannelType::VOICE) {
-            return Err(ScopedRoomError::InvalidVoiceChatTarget);
+        require_live_channel(&state, channel_id)?;
+        if !matches!(
+            state.channel_type(channel_id),
+            Some(RoomChannelType::VOICE | RoomChannelType::APP)
+        ) {
+            return Err(ScopedRoomError::InvalidChannelChatTarget);
         }
         if let Some(chat) = chat {
             require_live_channel(&state, chat)?;
             if state.channel_type(chat) != Some(RoomChannelType::TEXT) {
-                return Err(ScopedRoomError::InvalidVoiceChatTarget);
+                return Err(ScopedRoomError::InvalidChannelChatTarget);
             }
         }
         let action = RoomChannelUpdatedAction {
@@ -154,7 +159,7 @@ impl ScopedRoomUseCases {
             StateInvalidationScope::Space { room_id },
             StateInvalidationScope::SpaceChannel {
                 room_id,
-                channel_id: voice_channel_id,
+                channel_id,
             },
         ];
         if let Some(chat) = chat {
@@ -166,7 +171,7 @@ impl ScopedRoomUseCases {
         self.author_channel_setting(
             device,
             room_id,
-            voice_channel_id,
+            channel_id,
             &control,
             ScopedRejectReason::ChannelUpdatePermissionDenied,
             invalidations,
@@ -317,6 +322,56 @@ impl ScopedRoomUseCases {
             ext: Default::default(),
         };
         let control = RoomScopedControlAction::space_archived(&action)?;
+        let mut invalidations = vec![
+            StateInvalidationScope::SpaceList,
+            StateInvalidationScope::Space { room_id },
+        ];
+        for channel_id in projection::known_channel_ids(&self.app, room_id)? {
+            invalidations.push(StateInvalidationScope::SpaceChannel {
+                room_id,
+                channel_id,
+            });
+        }
+        self.author_space_setting(device, room_id, &control, invalidations, now_ms)
+    }
+
+    /// ADR 0066 section 7: the Space owner voids the loss
+    /// `loss_operation_id` -- a kick, a ban, a role or Admin removal, a role
+    /// or mask reduction, an access revocation -- which then takes nothing
+    /// on any member, as if never signed. Refused for anyone but the owner,
+    /// and for a member's own leave or an ownership acceptance.
+    pub fn void_loss(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        loss_operation_id: RoomOperationId,
+        now_ms: u64,
+    ) -> Result<RoomOperationId, ScopedRoomError> {
+        let state = governance::state(&self.app, room_id)?;
+        if state.owner_account_id() != Some(self.local_account_id()?) {
+            return Err(ScopedRoomError::Rejected(
+                ScopedRejectReason::LossVoidNotOwner,
+            ));
+        }
+        let loss = authoring::find_scope_operation(
+            self.app.store(),
+            authoring::space_scope(room_id),
+            loss_operation_id,
+        )?
+        .and_then(|operation| {
+            hub_core::room_scoped_control::decode_room_scoped_control_action(&operation).ok()
+        });
+        if !loss.is_some_and(|action| hub_room::is_voidable(&action)) {
+            return Err(ScopedRoomError::Rejected(
+                ScopedRejectReason::LossNotVoidable,
+            ));
+        }
+        let action = hub_core::room_scoped_control::RoomLossVoidedAction {
+            version: WireVersion::new(),
+            loss_operation_id,
+            ext: Default::default(),
+        };
+        let control = RoomScopedControlAction::loss_voided(&action)?;
         let mut invalidations = vec![
             StateInvalidationScope::SpaceList,
             StateInvalidationScope::Space { room_id },

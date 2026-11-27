@@ -296,27 +296,11 @@ fn leave(
     author: usize,
     acceptance: RoomOperationId,
 ) -> RoomOperationId {
-    let body = &story
-        .story
-        .history()
-        .iter()
-        .find(|operation| operation.unsigned.operation_id == acceptance)
-        .expect("the acceptance")
-        .unsigned
-        .id_body;
-    let cutoff = RoomScopedChainCutoff {
-        writer_membership_operation_id: None,
-        device_id: body.author_device_id,
-        device_generation: body.author_device_generation,
-        author_seq: body.author_seq,
-        last_operation_id: acceptance,
-    };
     let action = RoomScopedControlAction::denial(&RoomScopedDenialAction {
         version: WireVersion::new(),
         kind: RoomScopedDenialKind::MEMBER_LEFT,
         subject_account_id: story.story.builder.cast[author].account,
         grant_operation_id: Some(acceptance),
-        cutoffs: BoundedVec::new(vec![cutoff]).unwrap(),
         ext: Default::default(),
     })
     .unwrap();

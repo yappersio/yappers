@@ -1,12 +1,16 @@
 //! Webxdc S6: Space app rooms (`super::super::app_room`), on this file's
 //! members fixture: the pin's authority, the bundle published in the room and
 //! checked against the pin, shared state, an upgrade keeping it and a new
-//! epoch resetting it, a late member, a kick, and ledger mode.
+//! epoch resetting it, a late member and a kick.
 
 use hub_core::content::ContentFileName;
 
 use super::*;
 use crate::scoped_room::{ChannelAppPinRequest, ScopedOutgoingAttachment, app_bundle_hash};
+
+/// Yapps lane 2: catch-up of app rooms by windowed members and mirrors.
+#[path = "app_mirror_tests.rs"]
+mod app_mirror_tests;
 
 /// The bundle stand-in of version `version`: different bytes per version.
 fn bundle_bytes(version: u8) -> Vec<u8> {
@@ -68,12 +72,7 @@ async fn publish_bundle(
     }
 }
 
-fn pin_request(
-    bytes: &[u8],
-    published: &Published,
-    reset_state: bool,
-    ledger: bool,
-) -> ChannelAppPinRequest {
+fn pin_request(bytes: &[u8], published: &Published, reset_state: bool) -> ChannelAppPinRequest {
     ChannelAppPinRequest {
         bundle_hash: app_bundle_hash(bytes),
         bundle_message: published.message,
@@ -81,7 +80,7 @@ fn pin_request(
         name: "Game".to_owned(),
         icon_hash: None,
         reset_state,
-        ledger,
+        carry: None,
     }
 }
 
@@ -178,7 +177,7 @@ async fn a_pin_needs_install_app_and_an_app_room() {
             &bob,
             room_id,
             channel_id,
-            &pin_request(&bytes, &published, false, false),
+            &pin_request(&bytes, &published, false),
             2_100
         ),
         Err(ScopedRoomError::Rejected(
@@ -190,7 +189,7 @@ async fn a_pin_needs_install_app_and_an_app_room() {
         &owner,
         room_id,
         channel_id,
-        &pin_request(&bytes, &published, false, false),
+        &pin_request(&bytes, &published, false),
         2_200,
     )
     .expect("the owner pins");
@@ -210,7 +209,7 @@ async fn a_pin_needs_install_app_and_an_app_room() {
             &owner,
             text_room,
             text_channel,
-            &pin_request(&bytes, &published, false, false),
+            &pin_request(&bytes, &published, false),
             6_000
         ),
         Err(ScopedRoomError::Rejected(
@@ -243,7 +242,7 @@ async fn members_run_the_pinned_app_and_share_its_state() {
         &owner,
         room_id,
         channel_id,
-        &pin_request(&bytes, &published, false, false),
+        &pin_request(&bytes, &published, false),
         2_100,
     )
     .unwrap();
@@ -283,7 +282,7 @@ async fn a_bundle_that_does_not_match_its_pin_never_runs() {
     let bytes = bundle_bytes(1);
     let published = publish_bundle(&owner, room_id, channel_id, &bytes, 2_000).await;
     // The pin names the published message but the hash of other bytes: the hash refuses it.
-    let mut forged = pin_request(&bytes, &published, false, false);
+    let mut forged = pin_request(&bytes, &published, false);
     forged.bundle_hash = app_bundle_hash(&bundle_bytes(2));
     pin(&owner, room_id, channel_id, &forged, 2_100).unwrap();
     let record = room_app(&owner, room_id, channel_id);
@@ -311,7 +310,7 @@ async fn an_upgrade_keeps_state_and_a_new_epoch_resets_it() {
         &owner,
         room_id,
         channel_id,
-        &pin_request(&first, &v1_bundle, false, false),
+        &pin_request(&first, &v1_bundle, false),
         2_100,
     )
     .unwrap();
@@ -325,7 +324,7 @@ async fn an_upgrade_keeps_state_and_a_new_epoch_resets_it() {
         &owner,
         room_id,
         channel_id,
-        &pin_request(&second, &v2_bundle, false, false),
+        &pin_request(&second, &v2_bundle, false),
         3_100,
     )
     .unwrap();
@@ -357,7 +356,7 @@ async fn an_upgrade_keeps_state_and_a_new_epoch_resets_it() {
         &owner,
         room_id,
         channel_id,
-        &pin_request(&second, &v2_bundle, true, false),
+        &pin_request(&second, &v2_bundle, true),
         4_000,
     )
     .unwrap();
@@ -404,7 +403,7 @@ async fn a_late_member_gets_the_bundle_and_the_state() {
         &owner,
         room_id,
         channel_id,
-        &pin_request(&bytes, &published, false, false),
+        &pin_request(&bytes, &published, false),
         2_100,
     )
     .unwrap();
@@ -434,7 +433,7 @@ async fn a_kicked_members_later_writes_stop() {
         &owner,
         room_id,
         channel_id,
-        &pin_request(&bytes, &published, false, false),
+        &pin_request(&bytes, &published, false),
         2_100,
     )
     .unwrap();
@@ -448,20 +447,18 @@ async fn a_kicked_members_later_writes_stop() {
         .scoped_rooms()
         .kick_member(&owner.device, room_id, bob.account_id(), 3_000)
         .expect("kick bob");
-    write(&bob, &bob_app, r#"{"vote":2}"#, 3_100);
+    write(&bob, &bob_app, r#"{"vote":2}"#, 400_000);
     import_scope(&bob, &owner, room_id, bob_lane);
     let owner_app = room_app(&owner, room_id, channel_id);
     assert_eq!(payloads(&owner, &owner_app), [r#"{"vote":1}"#]);
 }
 
-/// Ledger mode: a new epoch is refused; the host refuses an update that
-/// claims its own `yappers` field, on the author's device and on every
-/// reader even when a modified client signs one; and each update a reader
-/// delivers carries the verified sender and the signed time that orders it.
+/// Each update a reader delivers carries its author's verified address, never one the
+/// update claims.
 #[tokio::test]
-async fn ledger_order_and_sender_cannot_be_forged() {
-    let owner = TestAccount::create("s6-ledger-owner").await;
-    let bob = TestAccount::create("s6-ledger-bob").await;
+async fn a_reader_delivers_the_verified_sender() {
+    let owner = TestAccount::create("s6-sender-owner").await;
+    let bob = TestAccount::create("s6-sender-bob").await;
     let (room_id, channel_id) = room_with_members_in(&owner, &[&bob], 1_000, RoomChannelType::APP);
     let bytes = bundle_bytes(1);
     let published = publish_bundle(&owner, room_id, channel_id, &bytes, 2_000).await;
@@ -469,65 +466,20 @@ async fn ledger_order_and_sender_cannot_be_forged() {
         &owner,
         room_id,
         channel_id,
-        &pin_request(&bytes, &published, false, true),
+        &pin_request(&bytes, &published, false),
         2_100,
     )
     .unwrap();
-    assert!(matches!(
-        pin(
-            &owner,
-            room_id,
-            channel_id,
-            &pin_request(&bytes, &published, true, true),
-            2_150
-        ),
-        Err(ScopedRoomError::Rejected(
-            ScopedRejectReason::LedgerModeEpochDenied
-        ))
-    ));
     share_room(&owner, &bob, room_id, channel_id);
     let bob_app = room_app(&bob, room_id, channel_id);
-    assert!(bob_app.is_ledger());
-    write(&bob, &bob_app, r#"{"points":5}"#, 2_200);
-    assert!(matches!(
-        bob.app.scoped_rooms().send_channel_app_update(
-            &bob.device,
-            &bob_app,
-            r#"{"points":99,"yappers":{"sender":"owner"}}"#,
-            "",
-            2_300,
-        ),
-        Err(ScopedRoomError::InvalidAppUpdate)
-    ));
-    // A modified client signs the forged update anyway.
-    let hub_store::WebxdcPlace::AppRoom { lane_id, .. } = bob_app.place else {
-        panic!("an app room row");
-    };
-    let forged = hub_core::webxdc::DirectMessageAppUpdate::encode(
-        bob_app.instance,
-        99,
-        br#"{"yappers":{"sender":"owner"}}"#,
-        "",
-        Vec::new(),
-    )
-    .unwrap();
-    bob.app
-        .scoped_rooms()
-        .author_app_update(&bob.device, room_id, channel_id, lane_id, &forged, 2_400)
-        .expect("the modified client signs");
+    write(
+        &bob,
+        &bob_app,
+        r#"{"points":5,"yappers":{"sender":"owner"}}"#,
+        2_200,
+    );
     import_scope(&bob, &owner, room_id, lane(&bob, room_id, channel_id));
-    let owner_app = owner
-        .app
-        .scoped_rooms()
-        .app_room_instance(&owner.device, room_id, channel_id, 9_000)
-        .unwrap()
-        .unwrap();
-    let sync = owner
-        .app
-        .scoped_rooms()
-        .sync_channel_app(&owner.device, &owner_app)
-        .unwrap();
-    assert_eq!((sync.applied, sync.refused), (1, 1));
+    let owner_app = room_app(&owner, room_id, channel_id);
     let key = hub_crypto::WebxdcStorageKey::for_device(&owner.device);
     let delivered = owner
         .app
@@ -535,11 +487,270 @@ async fn ledger_order_and_sender_cannot_be_forged() {
         .updates(&key, &owner_app, 0, 100)
         .unwrap();
     assert_eq!(delivered.len(), 1);
-    assert_eq!(delivered[0].payload, br#"{"points":5}"#);
-    assert_eq!(delivered[0].ledger_time_ms, Some(2_200));
+    assert!(!delivered[0].carry);
     let address = hub_crypto::WebxdcAddressKey::for_instance_salt(&owner_app.salt);
     assert_eq!(
         delivered[0].sender.addr,
         address.account_addr(bob.account_id())
     );
+}
+
+/// The room's held updates on `account`: (author, sequence, carry, payload), in serial order.
+fn held_updates(
+    account: &TestAccount,
+    record: &hub_store::WebxdcInstance,
+) -> Vec<(AccountId, u64, bool, Vec<u8>)> {
+    account
+        .app
+        .store()
+        .webxdc_state()
+        .updates(
+            &hub_crypto::WebxdcStorageKey::for_device(&account.device),
+            record.account,
+            &record.instance,
+            0,
+            1_000,
+        )
+        .unwrap()
+        .into_iter()
+        .map(|update| {
+            (
+                update.author_account,
+                update.author_serial,
+                update.carry,
+                update.payload,
+            )
+        })
+        .collect()
+}
+
+/// The owner publishes `state` in the room and pins the same bundle in the next epoch with a
+/// carry naming it (what the desktop's compaction does).
+async fn compact(
+    owner: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    (bytes, bundle): (&[u8], &Published),
+    state: &[u8],
+    now_ms: u64,
+) -> Published {
+    let carried = publish_bundle(owner, room_id, channel_id, state, now_ms).await;
+    let mut request = pin_request(bytes, bundle, false);
+    request.carry = Some(hub_core::webxdc_records::AppCarry {
+        message: carried.message,
+        hash: *blake3::hash(state).as_bytes(),
+        size: state.len() as u64,
+    });
+    pin(owner, room_id, channel_id, &request, now_ms + 10).expect("the compaction pin");
+    carried
+}
+
+/// `account`'s instance of the current pin, its carried state loaded and synced.
+async fn carried_app(
+    account: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    carried: &Published,
+) -> hub_store::WebxdcInstance {
+    let scoped = account.app.scoped_rooms();
+    let record = scoped
+        .app_room_instance(&account.device, room_id, channel_id, 9_000)
+        .unwrap()
+        .expect("the room runs an app");
+    assert!(record.mode.waiting_for_state(), "nothing before the carry");
+    assert!(
+        scoped
+            .sync_channel_app(&account.device, &record)
+            .unwrap()
+            .waiting_for_state
+    );
+    assert!(
+        scoped
+            .load_channel_app_carry(&account.device, &carried.blobs, &record, 9_100)
+            .await
+            .expect("the carried state loads")
+    );
+    scoped.sync_channel_app(&account.device, &record).unwrap();
+    record
+}
+
+/// Compaction (review 6.1 C): a carry pin starts every member's new epoch from the same bytes,
+/// authored as the pin's author with sequence 0, before anything else.
+#[tokio::test]
+async fn a_carry_pin_starts_every_member_from_the_same_state() {
+    let owner = TestAccount::create("yd-carry-owner").await;
+    let bob = TestAccount::create("yd-carry-bob").await;
+    let (room_id, channel_id) = room_with_members_in(&owner, &[&bob], 1_000, RoomChannelType::APP);
+    let bytes = bundle_bytes(1);
+    let bundle = publish_bundle(&owner, room_id, channel_id, &bytes, 2_000).await;
+    pin(
+        &owner,
+        room_id,
+        channel_id,
+        &pin_request(&bytes, &bundle, false),
+        2_100,
+    )
+    .unwrap();
+    let owner_app = room_app(&owner, room_id, channel_id);
+    write(&owner, &owner_app, r#"{"n":1}"#, 2_200);
+    let state = br#"{"board":[1,2,3]}"#;
+    let carried = compact(&owner, room_id, channel_id, (&bytes, &bundle), state, 2_300).await;
+    share_room(&owner, &bob, room_id, channel_id);
+    let mut held = Vec::new();
+    for account in [&owner, &bob] {
+        let record = carried_app(account, room_id, channel_id, &carried).await;
+        held.push(held_updates(account, &record));
+    }
+    assert_eq!(held[0], held[1]);
+    assert_eq!(held[0], vec![(owner.account_id(), 0, true, state.to_vec())]);
+}
+
+/// Compaction: an update signed in the old epoch, even after the state was exported, has no
+/// effect in the new one; a write in the new epoch reaches every member after the carry.
+#[tokio::test]
+async fn an_update_signed_in_the_old_epoch_has_no_effect_after_a_carry() {
+    let owner = TestAccount::create("yd-oldepoch-owner").await;
+    let bob = TestAccount::create("yd-oldepoch-bob").await;
+    let (room_id, channel_id) = room_with_members_in(&owner, &[&bob], 1_000, RoomChannelType::APP);
+    let bytes = bundle_bytes(1);
+    let bundle = publish_bundle(&owner, room_id, channel_id, &bytes, 2_000).await;
+    pin(
+        &owner,
+        room_id,
+        channel_id,
+        &pin_request(&bytes, &bundle, false),
+        2_100,
+    )
+    .unwrap();
+    share_room(&owner, &bob, room_id, channel_id);
+    let bob_old = room_app(&bob, room_id, channel_id);
+    let state = br#"{"board":[]}"#;
+    let carried = compact(&owner, room_id, channel_id, (&bytes, &bundle), state, 2_300).await;
+    // Bob, not yet holding the new pin, writes into the old epoch.
+    write(&bob, &bob_old, r#"{"late":true}"#, 2_400);
+    share_room(&bob, &owner, room_id, channel_id);
+    share_room(&owner, &bob, room_id, channel_id);
+    let owner_app = carried_app(&owner, room_id, channel_id, &carried).await;
+    let bob_app = carried_app(&bob, room_id, channel_id, &carried).await;
+    write(&bob, &bob_app, r#"{"after":true}"#, 2_500);
+    share_room(&bob, &owner, room_id, channel_id);
+    owner
+        .app
+        .scoped_rooms()
+        .sync_channel_app(&owner.device, &owner_app)
+        .unwrap();
+    let held = held_updates(&owner, &owner_app);
+    assert_eq!(
+        held.len(),
+        2,
+        "the carry and the new epoch's write: {held:?}"
+    );
+    assert!(held[0].2);
+    assert_eq!(held[1].3, br#"{"after":true}"#.to_vec());
+}
+
+/// Fills `record`'s materialized store on `account` to its byte quota with stand-in rows.
+fn fill_to_quota(account: &TestAccount, record: &hub_store::WebxdcInstance) {
+    let key = hub_crypto::WebxdcStorageKey::for_device(&account.device);
+    let mut serial = 0_u64;
+    // Large rows first, then small ones, until not even a small row fits.
+    for filler in [format!("\"{}\"", "x".repeat(15_000)), "1".to_owned()] {
+        fill_with(account, record, &key, &filler, &mut serial);
+    }
+}
+
+fn fill_with(
+    account: &TestAccount,
+    record: &hub_store::WebxdcInstance,
+    key: &hub_crypto::WebxdcStorageKey,
+    filler: &str,
+    serial: &mut u64,
+) {
+    loop {
+        let batch: Vec<_> = (0..256)
+            .map(|_| {
+                *serial += 1;
+                let body = hub_core::webxdc::DirectMessageAppUpdate::encode(
+                    record.instance,
+                    *serial,
+                    filler.as_bytes(),
+                    "",
+                    Vec::new(),
+                )
+                .unwrap();
+                hub_store::WebxdcLaneUpdate {
+                    author_account: account.account_id(),
+                    author_device: hub_core::ids::DeviceId::from_bytes([0x77; 32]),
+                    update: hub_core::codec::decode_canonical_body(&body).unwrap(),
+                    signed_at_ms: 2_150,
+                }
+            })
+            .collect();
+        let outcomes = account
+            .app
+            .store()
+            .webxdc_state()
+            .apply_lane_updates(key, record.account, &record.instance, &batch)
+            .unwrap();
+        if outcomes.contains(&hub_store::WebxdcUpdateOutcome::Full) {
+            return;
+        }
+    }
+}
+
+/// Review 5.1 / 6.1: a full instance leaves later updates queued (never refused, never lost);
+/// a compaction gives the room a new epoch, where writes apply again after the carry.
+#[tokio::test]
+async fn a_full_instance_keeps_later_updates_queued_and_applies_them_after_a_carry() {
+    let owner = TestAccount::create("yd-full-owner").await;
+    let bob = TestAccount::create("yd-full-bob").await;
+    let (room_id, channel_id) = room_with_members_in(&owner, &[&bob], 1_000, RoomChannelType::APP);
+    let bytes = bundle_bytes(1);
+    let bundle = publish_bundle(&owner, room_id, channel_id, &bytes, 2_000).await;
+    pin(
+        &owner,
+        room_id,
+        channel_id,
+        &pin_request(&bytes, &bundle, false),
+        2_100,
+    )
+    .unwrap();
+    share_room(&owner, &bob, room_id, channel_id);
+    let owner_app = room_app(&owner, room_id, channel_id);
+    let bob_app = room_app(&bob, room_id, channel_id);
+    fill_to_quota(&owner, &owner_app);
+    write(&bob, &bob_app, r#"{"queued":true}"#, 2_200);
+    share_room(&bob, &owner, room_id, channel_id);
+    let sync = owner
+        .app
+        .scoped_rooms()
+        .sync_channel_app(&owner.device, &owner_app)
+        .unwrap();
+    assert!(sync.full);
+    assert_eq!((sync.applied, sync.refused), (0, 0));
+    let hub_store::WebxdcPlace::AppRoom { lane_id, .. } = owner_app.place else {
+        unreachable!("an app room's instance");
+    };
+    assert_eq!(
+        crate::scoped_room::index::queued_app_updates(owner.app.store(), lane_id, None, usize::MAX)
+            .unwrap()
+            .len(),
+        1,
+        "the update past the quota stays queued"
+    );
+    let state = br#"{"compacted":true}"#;
+    let carried = compact(&owner, room_id, channel_id, (&bytes, &bundle), state, 2_300).await;
+    share_room(&owner, &bob, room_id, channel_id);
+    let owner_new = carried_app(&owner, room_id, channel_id, &carried).await;
+    let bob_new = carried_app(&bob, room_id, channel_id, &carried).await;
+    write(&bob, &bob_new, r#"{"after":true}"#, 2_400);
+    share_room(&bob, &owner, room_id, channel_id);
+    let sync = owner
+        .app
+        .scoped_rooms()
+        .sync_channel_app(&owner.device, &owner_new)
+        .unwrap();
+    assert_eq!(sync.applied, 1);
+    assert!(!sync.full);
+    assert_eq!(held_updates(&owner, &owner_new).len(), 2);
 }

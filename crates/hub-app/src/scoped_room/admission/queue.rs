@@ -554,6 +554,21 @@ async fn admit_off_workers(
 /// admission judged the whole buffer meanwhile, and ends once the buffer is
 /// empty, the sweep ran, or the app or the runtime is gone, holding the app
 /// only while it admits.
+/// Judges `room_id`'s whole pending buffer now, on the current runtime: the
+/// wake-up a settled permission fence owes held content.
+pub(in crate::scoped_room) fn arm_pending_sweep_now(app: &Arc<HubApp>, room_id: RoomId) {
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    app.scoped_room_runtime.request_pending_sweep(room_id);
+    let app = Arc::downgrade(app);
+    handle.spawn(async move {
+        if let Some(app) = app.upgrade() {
+            sweep_unclaimed(&app, room_id).await;
+        }
+    });
+}
+
 pub(in crate::scoped_room) fn arm_trailing_sweep(app: &Arc<HubApp>, room_id: RoomId) {
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
         return;
@@ -591,22 +606,41 @@ pub(in crate::scoped_room) fn arm_trailing_sweep(app: &Arc<HubApp>, room_id: Roo
 async fn sweep_unclaimed(app: &Arc<HubApp>, room_id: RoomId) {
     let runtime = &app.scoped_room_runtime;
     runtime.request_pending_sweep(room_id);
-    let submission = AdmissionSubmission {
-        operations: Vec::new(),
-        objects: Vec::new(),
-        arrival: ScopedArrival::Pulled { origin: None },
-    };
-    let group = match admit_queued(app, room_id, submission).await {
-        Ok(group) => group,
-        Err(error) => {
-            tracing::debug!(
-                room = ?room_id,
-                ?error,
-                "scoped admission: a trailing sweep of the pending buffer failed; the room's next \
-                 admission sweeps it"
-            );
-            return;
+    // One pass can admit an entry a later entry waited on, leaving the
+    // later one held on what just arrived; keep sweeping while it moves.
+    let mut group = None;
+    for _ in 0..8 {
+        let before = runtime.pending_ids(room_id);
+        let current = match admit_queued(
+            app,
+            room_id,
+            AdmissionSubmission {
+                operations: Vec::new(),
+                objects: Vec::new(),
+                arrival: ScopedArrival::Pulled { origin: None },
+            },
+        )
+        .await
+        {
+            Ok(group) => group,
+            Err(error) => {
+                tracing::debug!(
+                    room = ?room_id,
+                    ?error,
+                    "scoped admission: a trailing sweep of the pending buffer failed; the room's                      next admission sweeps it"
+                );
+                return;
+            }
+        };
+        let after = runtime.pending_ids(room_id);
+        let moved = !current.report.newly_admitted.is_empty();
+        group = Some(current);
+        if after.is_empty() || !moved || after == before {
+            break;
         }
+    }
+    let Some(group) = group else {
+        return;
     };
     let held = &group.pending_ids;
     let gaps: Vec<super::ScopedLaneGap> = group

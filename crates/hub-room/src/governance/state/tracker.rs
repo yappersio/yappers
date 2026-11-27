@@ -52,14 +52,13 @@ use hub_core::governance_checkpoint::{CheckpointList, CheckpointSet};
 
 use super::{
     GovernanceDenial, GovernanceJoinLink, GovernanceOwnershipOffer, GovernanceState,
-    GovernanceWordFilterPart, GovernanceWordFilterVersion, KeptRowsCommitment, LiveGrant,
-    LossRecords, Member, SpaceRowKey, conflict_key, current, current_app, effective_of,
+    GovernanceWordFilterPart, GovernanceWordFilterVersion, KeptRowsCommitment, LiveGrant, Member,
+    SpaceRowKey, conflict_key, current, current_app, effective_of,
 };
 use crate::{
     GrantLoss, GrantLosses, ModerationPrune, ModerationPurge, ModerationRecord, ModerationSetting,
-    ScopedChainCutoffs, ScopedChannelKeyEpoch, ScopedRejectReason, ScopedSpaceAvatarState,
-    ScopedSpaceChannel, ScopedSpaceGenesis, ScopedSpaceInvite, ScopedSpaceRole, ScopedSpaceSound,
-    SpaceModeration,
+    ScopedChannelKeyEpoch, ScopedRejectReason, ScopedSpaceAvatarState, ScopedSpaceChannel,
+    ScopedSpaceGenesis, ScopedSpaceInvite, ScopedSpaceRole, ScopedSpaceSound, SpaceModeration,
     governance::{
         GovernanceVerdict,
         cuts::{Cuts, ownership_of},
@@ -67,7 +66,7 @@ use crate::{
         rules::Ctx,
         sharded::{ShardKey, Sharded},
         subject::SubjectId,
-        view::{AccessGrant, Statements, access_level},
+        view::{AccessGrant, access_level},
     },
     scoped_space::{ScopedChannelPlacement, ScopedSpaceCategory},
 };
@@ -168,7 +167,6 @@ enum Contribution {
     GroupPending(Arc<hub_core::room_scoped_operation::SignedRoomScopedOperation>),
     Created(u64),
     ChannelAuthor(RoomChannelId, AccountId),
-    StatementFree,
     Admitted(Option<ScopedRejectReason>),
     Founder(AccountId),
     IneffectiveEpoch(ChannelKeyEpochId, RoomChannelId),
@@ -179,8 +177,6 @@ enum Contribution {
     Denial(GovernanceDenial),
     /// ADR 0062 R3: a fix of a removed device's past.
     DeviceFix(AccountId, DeviceId, u32, super::DeviceFixRecord),
-    LossRecord(RecordKey, ScopedChainCutoffs),
-    Statement(RecordKey, ScopedChainCutoffs),
     Role(ScopedSpaceRole),
     WordFilter(GovernanceWordFilterVersion),
     Moderation(ModerationRecord),
@@ -203,10 +199,6 @@ enum Contribution {
     Access(RoomChannelId, AccessGrant),
     IneffectiveGrant(RoomChannelId, AccountId, RoomOperationId),
 }
-
-/// A loss, a channel and a subject: what a channel's record of a loss is
-/// kept under.
-type RecordKey = (RoomOperationId, RoomChannelId, AccountId);
 
 /// The state, and what keeping it needs (see the module documentation).
 pub(crate) struct StateTracker {
@@ -950,7 +942,7 @@ impl Book {
             });
         let graph = ctx.graph();
         let mut losses = BTreeSet::new();
-        for (loss, bits) in ctx.reductions(role_id) {
+        for (loss, bits, _) in ctx.reductions(role_id) {
             if ctx.loss_reaches_channels(Some(role_id), bits, |_| access_named) {
                 losses.insert(graph.nodes[loss].id());
             }
@@ -1044,14 +1036,6 @@ impl Book {
                 },
                 BTreeMap::is_empty,
             ),
-            Contribution::StatementFree => {
-                set(
-                    &mut Arc::make_mut(&mut state.view).statement_free,
-                    id,
-                    (),
-                    add,
-                );
-            }
             Contribution::Admitted(reason) => set(&mut state.admitted, id, *reason, add),
             Contribution::Founder(account) => {
                 set(&mut state.founders, id, *account, add);
@@ -1152,24 +1136,6 @@ impl Book {
                     BTreeSet::is_empty,
                 );
                 self.dirty.insert(Part::Account(subject));
-            }
-            Contribution::LossRecord(key, stated) => state.records.update(
-                *key,
-                |records: &mut LossRecords| {
-                    keep(&mut records.stated, id, stated.clone(), add);
-                    records.merge();
-                },
-                |records| records.stated.is_empty(),
-            ),
-            Contribution::Statement(key, stated) => {
-                Arc::make_mut(&mut state.view).statements.update(
-                    *key,
-                    |statements: &mut Statements| {
-                        keep(&mut statements.stated, id, stated.clone(), add);
-                        statements.merged = super::intersected(statements.stated.values());
-                    },
-                    |statements| statements.stated.is_empty(),
-                );
             }
             Contribution::Role(role) => {
                 self.row_keys.insert(SpaceRowKey::Role(id));
@@ -1284,12 +1250,6 @@ impl Book {
                         &mut state.access_revocations,
                         *revocation,
                         (revoked.channel, revoked.grantee),
-                        add,
-                    );
-                    state.index_access_revocation(
-                        *revocation,
-                        revoked.channel,
-                        revoked.grantee,
                         add,
                     );
                 }
@@ -1885,7 +1845,7 @@ impl Book {
                     _ => continue,
                 };
                 let reductions = role.map(|role| ctx.reductions(role)).unwrap_or_default();
-                for (loss, bits, _) in
+                for (loss, bits, ..) in
                     ctx.grant_losses(grant, role, account, *incarnation, reductions)
                 {
                     let access_named = |role| self.access_roles.contains_key(&role);
@@ -2024,9 +1984,6 @@ fn contributions(ctx: &Ctx<'_>, node: NodeId) -> Vec<Contribution> {
         && record.is_present()
     {
         given.push(Contribution::ChannelAuthor(channel, record.author()));
-    }
-    if record.statement_free && record.verdict.is_admitted() {
-        given.push(Contribution::StatementFree);
     }
     let reason = match &record.verdict {
         GovernanceVerdict::Effective => None,
@@ -2207,24 +2164,9 @@ fn contributions(ctx: &Ctx<'_>, node: NodeId) -> Vec<Contribution> {
             given.push(Contribution::Denial(GovernanceDenial {
                 kind: denial.kind,
                 subject_account_id: denial.subject_account_id,
-                cutoffs: ScopedChainCutoffs::from_list(&denial.cutoffs)
-                    .with_scope_chains(frontier_held(ctx, node, denial.subject_account_id)),
                 ended,
                 issuer_account_id: graph.nodes[node].author(),
             }));
-        }
-        (Action::RevocationCutoff(cutoff), Some(channel)) if effective => {
-            let key = (cutoff.revocation_id, channel, cutoff.subject_account_id);
-            let stated = ScopedChainCutoffs::from_list(&cutoff.cutoffs);
-            given.push(Contribution::LossRecord(
-                key,
-                stated.clone().with_scope_chains(frontier_held(
-                    ctx,
-                    node,
-                    cutoff.subject_account_id,
-                )),
-            ));
-            given.push(Contribution::Statement(key, stated));
         }
         (Action::RoleDefined(_), _) if effective => {
             if let Some(role) = role_of(ctx, operation_id) {
@@ -2591,10 +2533,11 @@ fn grants_of(
         let losses = ctx
             .grant_losses(grant, role_id, account, incarnation, reductions)
             .into_iter()
-            .map(|(loss, bits, reduction)| GrantLoss {
+            .map(|(loss, bits, reduction, giver)| GrantLoss {
                 revocation_id: graph.nodes[loss].id(),
                 bits,
                 reduction,
+                restored_by: giver.map(|giver| graph.nodes[giver].id()),
             })
             .collect();
         grants.push(GrantLosses {
@@ -2636,6 +2579,7 @@ fn lost_ownerships(
                     revocation_id: graph.nodes[*taker].id(),
                     bits: RoomPermissions::ALL_ASSIGNABLE,
                     reduction: false,
+                    restored_by: None,
                 })
                 .collect(),
         });
@@ -2696,32 +2640,6 @@ fn lifted(ctx: &Ctx<'_>, account: AccountId, ban: RoomOperationId) -> bool {
                 Action::ObservedUnban(unban) if unban.observed_ban_ids.as_slice().contains(&ban)
             )
         })
-}
-
-/// `subject`'s chains in the loss or record `node`'s own scope -- only
-/// `device`'s, for a device loss -- at their tops in its frontier, each as
-/// (device, generation, `author_seq`, tip): the cut it states there
-/// (P-SPACE-AUTHZ slice AZ0).
-fn frontier_held(
-    ctx: &Ctx<'_>,
-    node: NodeId,
-    subject: AccountId,
-) -> Vec<(DeviceId, u32, u64, RoomOperationId)> {
-    let graph = ctx.graph();
-    let Some(frontier) = &graph.nodes[node].frontier else {
-        return Vec::new();
-    };
-    graph
-        .frontier_tops(frontier)
-        .into_iter()
-        .filter_map(|(chain, (seq, tip))| {
-            let chain = &graph.chains[chain];
-            if chain.account != subject {
-                return None;
-            }
-            Some((chain.device, chain.generation, seq, tip))
-        })
-        .collect()
 }
 
 /// The word-filter record `node` as a version: `None` for a record of

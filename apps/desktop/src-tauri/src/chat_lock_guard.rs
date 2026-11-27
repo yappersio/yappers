@@ -293,6 +293,14 @@ pub(crate) const TARGETS: &[(&str, TargetSpec)] = &[
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const METADATA_ONLY: &[(&str, &str)] = &[
     (
+        "friend_safety_words",
+        "the friendship's comparison words from both identity keys; no message content is read.",
+    ),
+    (
+        "set_friend_safety_verified",
+        "marks the friendship verified; no message content is read or changed.",
+    ),
+    (
         "block_contact",
         "relationship state only; no message content is read or changed.",
     ),
@@ -306,7 +314,7 @@ pub(crate) const METADATA_ONLY: &[(&str, &str)] = &[
     ),
     (
         "webxdc_instances",
-        "mini app names and counters only; no chat message is read.",
+        "Yapp names and counters only; no chat message is read.",
     ),
     (
         "discard_space_attachment_selection",
@@ -423,10 +431,6 @@ pub(crate) const METADATA_ONLY: &[(&str, &str)] = &[
     (
         "scoped_create_join_link",
         "link or code metadata only; no message content.",
-    ),
-    (
-        "scoped_cut_member_use",
-        "Space metadata only; no message content.",
     ),
     (
         "scoped_define_role",
@@ -593,7 +597,7 @@ pub(crate) const METADATA_ONLY: &[(&str, &str)] = &[
         "relay settings only; no message content.",
     ),
     (
-        "scoped_set_voice_chat",
+        "scoped_set_channel_chat",
         "Space and channel settings only; it names a text channel but reads no message content.",
     ),
     (
@@ -675,6 +679,10 @@ pub(crate) const METADATA_ONLY: &[(&str, &str)] = &[
     (
         "scoped_voice_participants",
         "presence, typing or voice metadata only; no message content.",
+    ),
+    (
+        "scoped_void_loss",
+        "membership and permission state only; no message content.",
     ),
     (
         "scoped_word_filter",
@@ -850,6 +858,7 @@ pub(crate) const FREE: &[&str] = &[
     "get_dm_history_sync_status",
     "get_network_diagnostic",
     "get_presence_settings",
+    "get_receipt_settings",
     "get_start_with_windows",
     "get_startup_phase",
     "get_startup_store_notice",
@@ -891,7 +900,6 @@ pub(crate) const FREE: &[&str] = &[
     "remove_friend",
     "remove_ignored_request",
     "remove_space_attachment_selection_file",
-    "replace_old_backups",
     "report_delivery_status",
     "request_friend",
     "request_friend_by_code",
@@ -945,7 +953,6 @@ pub(crate) const FREE: &[&str] = &[
     "scoped_create_invite_link",
     "scoped_create_join_link",
     "scoped_create_space",
-    "scoped_cut_member_use",
     "scoped_define_role",
     "scoped_delete_role",
     "scoped_deny_join_request",
@@ -998,7 +1005,7 @@ pub(crate) const FREE: &[&str] = &[
     "scoped_set_space_avatar",
     "scoped_set_space_relay_trust",
     "scoped_set_space_relays",
-    "scoped_set_voice_chat",
+    "scoped_set_channel_chat",
     "scoped_set_word_filter",
     "scoped_shared_spaces",
     "scoped_space_avatar_image",
@@ -1029,6 +1036,7 @@ pub(crate) const FREE: &[&str] = &[
     "scoped_voice_set_input_sensitivity",
     "scoped_voice_set_noise_suppression",
     "scoped_voice_state",
+    "scoped_void_loss",
     "scoped_word_filter",
     "screen_share_ack_frames",
     "screen_share_arm_capture",
@@ -1069,6 +1077,7 @@ pub(crate) const FREE: &[&str] = &[
     "set_mailbox_settings",
     "set_main_window_background",
     "set_presence_settings",
+    "set_receipt_settings",
     "set_relay_settings",
     "set_start_with_windows",
     "set_tray_locale",
@@ -1102,7 +1111,18 @@ pub(crate) const FREE: &[&str] = &[
     "voice_devices_changed",
     "web_storage_purge_ack",
     "web_storage_purge_pending",
-    "webxdc_catalog_download",
+    "my_yapps_add_catalog",
+    "my_yapps_add_file",
+    "my_yapps_bundle",
+    "my_yapps_link_add",
+    "my_yapps_link_preview",
+    "my_yapps_list",
+    "my_yapps_remove",
+    "my_yapps_update",
+    "friend_safety_words",
+    "set_friend_safety_verified",
+    "webxdc_manifest",
+    "webxdc_import_answer",
     "webxdc_catalog_fetch",
     "webxdc_close",
     "webxdc_e2e_deliver_update",
@@ -1112,6 +1132,7 @@ pub(crate) const FREE: &[&str] = &[
     "webxdc_e2e_probe_proxy",
     "webxdc_e2e_updates",
     "webxdc_e2e_write_report",
+    "webxdc_compact_room",
     "webxdc_forget_instance",
     "webxdc_open",
     "webxdc_platform_status",
@@ -1796,7 +1817,7 @@ mod tests {
                 "webxdc_set_channel_app",
                 serde_json::json!({
                     "roomId": room, "channelId": channel, "fileName": "app.xdc",
-                    "bundle": [1], "resetState": false, "ledger": false
+                    "bundle": [1], "resetState": false
                 }),
             ),
         ] {

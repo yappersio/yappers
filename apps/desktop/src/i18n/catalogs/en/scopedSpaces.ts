@@ -135,6 +135,7 @@ export const scopedSpacesMessages = {
   loadingNewer: "Loading newer messages…",
 
   editedMarker: "(edited)",
+  arrivedAfterRemoval: "arrived after removal",
   // The Space double tick (plan slice M07e2, owner decision 57): never a
   // claim that the message was read.
   messageSent: "Sent",
@@ -332,10 +333,6 @@ export const scopedSpacesMessages = {
   removeAdminDetail:
     "They keep only the permissions their roles and this Space's defaults give them.",
   // P-SPACE-AUTHZ section 4: a role manager cuts what a member still does with what a change took.
-  cutUse: "Enforce last role change",
-  cutUseTitle: (name: string) => `Enforce ${name}'s last role change?`,
-  cutUseDetail: "What that change removed stops working now, in every channel.",
-  cutUseConfirm: "Enforce",
   // A member's person actions, for every reader.
   memberMessage: "Message",
   memberAddFriend: "Add friend",

@@ -34,7 +34,7 @@ use hub_core::{
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
 use hub_net::{EndpointMode, MemoryNetwork, ScopedDialer, ScopedLink, ScopedListener};
-use hub_room::{GovernanceState, ScopedChainCutoffs, ScopedRejectReason, ScopedSpaceState};
+use hub_room::{GovernanceState, ScopedRejectReason};
 use hub_store::LocalIdentity;
 
 use crate::{HubApp, InitialVaultProtector};
@@ -272,15 +272,6 @@ fn space_state(account: &TestAccount, room_id: RoomId) -> Arc<GovernanceState> {
     governance::state(&account.app, room_id).expect("read the Space's governance")
 }
 
-fn content_state(
-    account: &TestAccount,
-    room_id: RoomId,
-    channel_id: RoomChannelId,
-) -> Arc<ScopedSpaceState> {
-    authoring::fetch_channel_content_state(&account.app, room_id, channel_id)
-        .expect("fold the channel's content")
-}
-
 /// The membership incarnation `subject` writes under in `channel_id` -- its
 /// current writer lane there (ADR 0055 plan slice S34b) -- as `account` sees
 /// it.
@@ -293,16 +284,6 @@ fn current_lane(
     space_state(account, room_id)
         .channel_lane_basis(channel_id, subject)
         .expect("the subject holds channel access")
-}
-
-/// `device`'s cutoff in `cutoffs`: its chain in the enclosing scope for a
-/// `None` lane, its writer lane under that membership incarnation otherwise.
-fn chain_cutoff(
-    cutoffs: &ScopedChainCutoffs,
-    lane: Option<RoomOperationId>,
-    device: &DeviceKeyBundle,
-) -> u64 {
-    cutoffs.cutoff(lane, device.device_id(), device.generation())
 }
 
 /// Every message `account` lists in `channel_id`, oldest first.
@@ -360,18 +341,6 @@ fn shows_text(
     page.messages
         .iter()
         .any(|view| view.author_account_id == author && text_of(view) == Some(text))
-}
-
-fn unread_count(account: &TestAccount, room_id: RoomId, channel_id: RoomChannelId) -> u32 {
-    account
-        .app
-        .scoped_rooms()
-        .channels(room_id)
-        .expect("list the Space's channels")
-        .into_iter()
-        .find(|summary| summary.channel_id == channel_id)
-        .expect("the channel is listed")
-        .unread_count
 }
 
 fn member_ids(account: &TestAccount, room_id: RoomId) -> Vec<AccountId> {
@@ -496,156 +465,6 @@ fn loopback_endpoint_hint(id: hub_core::ids::IrohEndpointId) -> super::ScopedEnd
         .expect("an account's endpoint id is a valid key")
         .with_ip_addr(loopback);
     super::ScopedEndpointHint::from_endpoint_addr(&address).expect("a loopback hint")
-}
-
-/// A kick authors the Space denial and, in the same batch, a cutoff record
-/// in the one channel where the kicked member holds a lane; a message the
-/// member wrote concurrently with the kick, above the record's cutoff, is
-/// admitted without effect and never shown, counted or found, while the
-/// one at the cutoff stays, with its author. A second member that already
-/// showed both admits the same result from the owner's operations: both
-/// wait, not yet available, until the channel's record arrives, and then
-/// the concurrent one disappears.
-#[tokio::test]
-async fn kick_keeps_messages_at_the_cutoff_and_drops_a_concurrent_one_above_it() {
-    let owner = TestAccount::create("s31b-kick-owner").await;
-    let bob = TestAccount::create("s31b-kick-bob").await;
-    let carol = TestAccount::create("s31b-kick-carol").await;
-    let bob_account = bob.account_id();
-    let (room_id, channel_id) = room_with_members(&owner, &[&bob, &carol], 1_000);
-    let staff_channel_id = owner
-        .app
-        .scoped_rooms()
-        .create_channel(&owner.device, room_id, "staff", 1_500)
-        .expect("create a channel bob holds no lane in");
-
-    bob.app
-        .scoped_rooms()
-        .ensure_writer_lane(&bob.device, room_id, channel_id, 2_000)
-        .expect("open bob's writer lane");
-    let kept = bob
-        .app
-        .scoped_rooms()
-        .send_text(&bob.device, room_id, channel_id, "kept message", 2_010)
-        .expect("bob sends a message");
-    let bob_membership = current_lane(&bob, room_id, channel_id, bob_account);
-    let bob_lane = authoring::writer_scope(room_id, channel_id, bob_account, bob_membership);
-    import_scope(&bob, &owner, room_id, bob_lane);
-    // Written before bob hears of the kick: carol receives it, the owner
-    // does not before kicking.
-    let concurrent = bob
-        .app
-        .scoped_rooms()
-        .send_text(
-            &bob.device,
-            room_id,
-            channel_id,
-            "concurrent message",
-            2_020,
-        )
-        .expect("bob sends a concurrent message");
-    import_scope(&bob, &carol, room_id, bob_lane);
-    let shown_before = channel_messages(&carol, room_id, channel_id);
-    let texts_before: Vec<Option<&str>> = shown_before.iter().map(text_of).collect();
-    assert_eq!(
-        texts_before,
-        vec![Some("kept message"), Some("concurrent message")]
-    );
-    assert_eq!(unread_count(&carol, room_id, channel_id), 2);
-
-    let bob_membership = space_state(&owner, room_id)
-        .membership(bob_account)
-        .expect("bob is a member");
-    let kick_id = owner
-        .app
-        .scoped_rooms()
-        .kick_member(&owner.device, room_id, bob_account, 3_000)
-        .expect("owner kicks bob");
-
-    let owner_space = space_state(&owner, room_id);
-    assert!(!owner_space.is_member(bob_account));
-    let kick = owner_space.denial(kick_id).expect("the kick has effect");
-    assert_eq!(kick.kind, RoomScopedDenialKind::GRANT_REVOKED);
-    assert!(kick.ended.contains(&bob_membership));
-    assert_eq!(
-        chain_cutoff(&kick.cutoffs, None, &bob.device),
-        1,
-        "the kick keeps bob's acceptance, the one Space operation of his the owner admitted"
-    );
-    let record = space_state(&owner, room_id)
-        .revocation_record(kick_id, channel_id, bob_account)
-        .cloned()
-        .expect("the kick's batch carries the channel's cutoff record");
-    assert_eq!(
-        chain_cutoff(&record.cutoffs, Some(bob_membership), &bob.device),
-        2,
-        "bob's lane is cut after his writer lane's OPENED and the kept message"
-    );
-    assert!(
-        space_state(&owner, room_id)
-            .revocation_record(kick_id, staff_channel_id, bob_account)
-            .is_none(),
-        "no record where bob holds no lane"
-    );
-    let mut remaining = vec![owner.account_id(), carol.account_id()];
-    remaining.sort();
-    assert_eq!(member_ids(&owner, room_id), remaining);
-
-    // Bob's concurrent message arrives after the kick: admitted as evidence
-    // without effect, never shown, counted or found.
-    let report = import_scope(&bob, &owner, room_id, bob_lane);
-    assert!(report.admitted.contains(&concurrent.operation_id));
-    let owner_content = content_state(&owner, room_id, channel_id);
-    assert!(owner_content.is_effective(kept.operation_id));
-    assert!(owner_content.is_admitted(concurrent.operation_id));
-    assert!(!owner_content.is_effective(concurrent.operation_id));
-    let shown = channel_messages(&owner, room_id, channel_id);
-    assert_eq!(shown.len(), 1, "{shown:?}");
-    assert_eq!(shown[0].create_operation_id, kept.operation_id);
-    assert_eq!(shown[0].author_account_id, bob_account);
-    assert_eq!(text_of(&shown[0]), Some("kept message"));
-    assert_eq!(unread_count(&owner, room_id, channel_id), 1);
-    let search = |query: &str| {
-        owner
-            .app
-            .scoped_rooms()
-            .search_messages(&owner.device, room_id, channel_id, query, None, 10)
-            .expect("search the channel")
-            .results
-            .len()
-    };
-    assert_eq!(search("kept"), 1);
-    assert_eq!(search("concurrent"), 0);
-
-    // Carol learns the kick before its channel record: both of bob's
-    // messages wait, shown as not yet available and not counted unread.
-    import_scope(&owner, &carol, room_id, authoring::space_scope(room_id));
-    assert!(!space_state(&carol, room_id).is_member(bob_account));
-    let waiting = channel_messages(&carol, room_id, channel_id);
-    assert_eq!(waiting.len(), 2, "{waiting:?}");
-    assert!(
-        waiting
-            .iter()
-            .all(|view| view.content == ScopedMessageContent::ContentPending),
-        "{waiting:?}"
-    );
-    assert_eq!(unread_count(&carol, room_id, channel_id), 0);
-
-    // The record decides it: the kept message shows again, with its
-    // author, and the concurrent one above the cutoff disappears.
-    import_scope(
-        &owner,
-        &carol,
-        room_id,
-        authoring::channel_scope(room_id, channel_id),
-    );
-    let settled = channel_messages(&carol, room_id, channel_id);
-    assert_eq!(settled.len(), 1, "{settled:?}");
-    assert_eq!(settled[0].create_operation_id, kept.operation_id);
-    assert_eq!(text_of(&settled[0]), Some("kept message"));
-    assert_eq!(settled[0].author_account_id, bob_account);
-    assert!(!content_state(&carol, room_id, channel_id).is_effective(concurrent.operation_id));
-    assert_eq!(unread_count(&carol, room_id, channel_id), 1);
 }
 
 /// A ban cuts bob's lane like a kick; an invite is refused while it holds;
@@ -892,15 +711,30 @@ async fn unban_and_a_fresh_invite_found_a_new_membership_the_old_cutoffs_leave_a
         room_id,
         authoring::writer_scope(room_id, channel_id, bob_account, new_membership),
     );
-    let owner_content = content_state(&owner, room_id, channel_id);
-    assert!(owner_content.is_effective(fresh.operation_id));
-    assert!(owner_content.is_admitted(lost.operation_id));
-    assert!(!owner_content.is_effective(lost.operation_id));
+    super::test_support::finish_deferred_index(&owner.app, room_id);
+    assert_eq!(
+        super::index::current_standing(&owner.app, room_id, fresh.operation_id).unwrap(),
+        Some(super::index::ContentStanding::Effective)
+    );
+    assert!(
+        authoring::find_scope_operation(owner.app.store(), old_lane, lost.operation_id)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        super::index::current_standing(&owner.app, room_id, lost.operation_id).unwrap(),
+        Some(super::index::ContentStanding::Effective),
+        "the signed time is before the ban, so the pre-loss post stays"
+    );
     let shown = channel_messages(&owner, room_id, channel_id);
     let texts: Vec<Option<&str>> = shown.iter().map(text_of).collect();
     assert_eq!(
         texts,
-        vec![Some("before the ban"), Some("after the rejoin")]
+        vec![
+            Some("before the ban"),
+            Some("during the ban"),
+            Some("after the rejoin")
+        ]
     );
 }
 
@@ -971,12 +805,6 @@ async fn leave_ends_the_membership_and_keeps_what_the_leaver_wrote() {
     assert_eq!(
         owner_space.denial(leave_id).map(|leave| leave.kind),
         Some(RoomScopedDenialKind::MEMBER_LEFT)
-    );
-    assert!(
-        space_state(&owner, room_id)
-            .revocation_record(leave_id, channel_id, bob_account)
-            .is_none(),
-        "a leave states nothing in channels"
     );
     assert_eq!(member_ids(&owner, room_id), vec![owner.account_id()]);
     let shown = channel_messages(&owner, room_id, channel_id);
@@ -1485,33 +1313,61 @@ async fn kicked_device_rejoins_through_a_fresh_invite_over_the_runtimes() {
     let _ = owner_runtime.shutdown().await;
 }
 
-/// P-SPACE-AUTHZ decision D6: a record of an account with more than
-/// `ROOM_SCOPED_CHAIN_CUTOFFS` lane chains keeps those with the highest tips,
-/// ascending by chain, and leaves the oldest out, cutting them at 0, rather
-/// than failing.
-#[test]
-fn lane_list_over_sixty_four_cuts_the_oldest_at_zero() {
-    let membership = RoomOperationId::from_bytes([1; 32]);
-    let heads: super::denial::ChainHeads = (1..=70_u8)
-        .map(|index| {
-            let chain = (Some(membership), DeviceId::from_bytes([index; 32]), 1);
-            (
-                chain,
-                (u64::from(index), RoomOperationId::from_bytes([index; 32])),
-            )
-        })
-        .collect();
-    let cutoffs = super::denial::lane_cutoffs(heads);
-    let kept: Vec<u64> = cutoffs
-        .as_slice()
-        .iter()
-        .map(|cutoff| cutoff.author_seq)
-        .collect();
-    assert_eq!(kept, (7..=70).collect::<Vec<u64>>());
+/// Space red team #2 (regression guard): a fix of a device's past is admitted only when its
+/// author account's accepted authority shows that device removed
+/// (`verify_device_past_fix_provenance`, already on master). A fix of a device the account
+/// never had only costs every member, so it is refused and never stored.
+#[tokio::test]
+async fn a_fix_of_a_device_its_author_never_removed_is_refused() {
+    let owner = TestAccount::create("rt2-fix-owner").await;
+    let member = TestAccount::create("rt2-fix-member").await;
+    let (room_id, _) = room_with_members(&owner, &[&member], 1_000);
+    let authority = member
+        .app
+        .scoped_rooms()
+        .local_account_authority(room_id)
+        .expect("the member's authority");
+    let device_id = DeviceId::from_bytes([0x77; 32]);
+    let action = hub_core::room_scoped_control::RoomDevicePastFixedAction {
+        version: hub_core::wire::WireVersion::new(),
+        subject_account_id: member.account_id(),
+        device_id,
+        device_generation: 1,
+        tops: hub_core::bounded::BoundedVec::new(Vec::new()).unwrap(),
+        ext: Default::default(),
+    };
+    let control =
+        hub_core::room_scoped_control::RoomScopedControlAction::device_past_fixed(&action).unwrap();
+    let fix = governance::sign_device_past_fix(
+        &member.app,
+        &member.device,
+        authoring::space_scope(room_id),
+        &authority,
+        &control,
+        authoring::RemovedDevice {
+            account_id: member.account_id(),
+            device_id,
+            generation: 1,
+            removed_at_ms: 1_500,
+        },
+        &[],
+        2_000,
+    )
+    .expect("sign a fix as a modified client would");
+    let report = owner
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, vec![fix.clone()], Vec::new())
+        .expect("judge the fix");
+    assert!(!report.admitted.contains(&fix.unsigned.operation_id));
     assert!(
-        cutoffs
-            .as_slice()
-            .windows(2)
-            .all(|pair| pair[0].chain() < pair[1].chain())
+        report.rejected.iter().any(|rejection| {
+            rejection.operation_id == fix.unsigned.operation_id
+                && rejection.reason
+                    == super::admission::ScopedAdmissionRejectReason::Signature(
+                        hub_room::ScopedSupportSignatureError::DevicePastFixOfActiveDevice,
+                    )
+        }),
+        "{report:?}"
     );
 }

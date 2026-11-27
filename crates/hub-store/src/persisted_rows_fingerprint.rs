@@ -137,8 +137,10 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "relationship_directory_usage",
     "relationship_event_publication",
     "relationship_events",
+    "relationship_evicted_inbound",
     "relationship_inbound_order",
     "relationship_inbound_order_peers",
+    "relationship_inbound_sources",
     "relationship_lane_index",
     "relationship_lane_reduction",
     "relationship_peer_reservations",
@@ -178,7 +180,6 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "room_scoped_gov_records",
     "room_scoped_gov_stubs",
     "room_scoped_gov_subjects",
-    "room_scoped_held_chains",
     "room_scoped_history_window",
     "room_scoped_index_meta",
     "room_scoped_join_denials",
@@ -193,7 +194,6 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "room_scoped_lanes",
     "room_scoped_last_seen",
     "room_scoped_late_unread",
-    "room_scoped_loss_snapshots",
     "room_scoped_member_names",
     "room_scoped_member_profiles",
     "room_scoped_mentions",
@@ -239,6 +239,7 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "webxdc_update_usage",
     "webxdc_update_authors",
     "webxdc_update_cursors",
+    "webxdc_dm_pace",
     "webxdc_recent_authors",
     "webxdc_pending_updates",
     "webxdc_removed_instances",
@@ -403,6 +404,7 @@ const OPERATIONAL_TABLES: &[&str] = &[
     "store_audit_state",
     // Mini apps: an update waiting for its instance message, the recent-author causal index, and
     // which app rooms this device pulls the lanes of.
+    "webxdc_dm_pace",
     "webxdc_opened_app_rooms",
     "webxdc_pending_updates",
     "webxdc_recent_authors",
@@ -491,8 +493,10 @@ const USER_DATA_TABLES: &[&str] = &[
     "relationship_directory_usage",
     "relationship_event_publication",
     "relationship_events",
+    "relationship_evicted_inbound",
     "relationship_inbound_order",
     "relationship_inbound_order_peers",
+    "relationship_inbound_sources",
     "relationship_lane_index",
     "relationship_lane_reduction",
     "relationship_peer_reservations",
@@ -524,7 +528,6 @@ const USER_DATA_TABLES: &[&str] = &[
     "room_scoped_gov_records",
     "room_scoped_gov_stubs",
     "room_scoped_gov_subjects",
-    "room_scoped_held_chains",
     "room_scoped_index_meta",
     "room_scoped_join_denials",
     "room_scoped_join_refusals",
@@ -536,7 +539,6 @@ const USER_DATA_TABLES: &[&str] = &[
     "room_scoped_lane_anchors",
     "room_scoped_lane_floors",
     "room_scoped_lanes",
-    "room_scoped_loss_snapshots",
     "room_scoped_member_names",
     "room_scoped_member_profiles",
     "room_scoped_mentions",
@@ -823,7 +825,7 @@ mod tests {
         let first = store.persisted_rows_fingerprint().unwrap();
         assert_eq!(
             first.table_count,
-            247 + crate::mailbox::schema::TABLES.len()
+            248 + crate::mailbox::schema::TABLES.len()
         );
         assert_eq!(store.persisted_rows_fingerprint().unwrap(), first);
         let write = store.database().begin_write().unwrap();

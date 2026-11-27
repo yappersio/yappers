@@ -233,7 +233,7 @@ async fn a_kick_stops_the_members_later_updates() {
         .expect("kick bob");
     bob.app
         .scoped_rooms()
-        .send_channel_app_update(&bob.device, &bob_app, r#"{"vote":2}"#, "", 3_100)
+        .send_channel_app_update(&bob.device, &bob_app, r#"{"vote":2}"#, "", 400_000)
         .unwrap();
     import_scope(&bob, &owner, room_id, bob_lane);
     let owner_app = instance(&owner, room_id, channel_id, create);
@@ -256,13 +256,21 @@ async fn a_members_burst_reaches_every_reader_as_its_author_holds_it() {
     let create = send_app(&owner, room_id, channel_id, 2_000).await;
     import_scope(&owner, &bob, room_id, lane(&owner, room_id, channel_id));
     let bob_app = instance(&bob, room_id, channel_id, create);
-    let burst = hub_core::webxdc::WEBXDC_UPDATE_BURST + 1;
+    let burst = hub_core::webxdc_records::APP_UPDATE_PACE.burst as u64;
     for n in 0..burst {
         bob.app
             .scoped_rooms()
             .send_channel_app_update(&bob.device, &bob_app, &format!("{n}"), "", 2_100)
             .unwrap();
     }
+    // Contract 4.5: the next one is past the pace every reader judges, so the author's own
+    // host refuses it before signing, with the time it has effect again.
+    assert!(matches!(
+        bob.app
+            .scoped_rooms()
+            .send_channel_app_update(&bob.device, &bob_app, "\"late\"", "", 2_100),
+        Err(ScopedRoomError::SendPaced { retry_at_ms, .. }) if retry_at_ms == 2_100 + 60_000
+    ));
     import_scope(&bob, &owner, room_id, lane(&bob, room_id, channel_id));
     let owner_app = owner
         .app
@@ -421,4 +429,181 @@ async fn a_moderator_deleting_the_app_message_stops_its_updates() {
             .unwrap()
             .is_none()
     );
+}
+
+/// Contract 4.5 (review 5.2): a modified client that floods past the pace reaches no reader
+/// with more than the pace's allowance, and every reader holds the same ones, in any arrival
+/// order: the verdict reads only the author's own lane, which arrives in order.
+#[tokio::test]
+async fn a_modified_clients_flood_reaches_no_reader_past_the_pace() {
+    let owner = TestAccount::create("yd-flood-owner").await;
+    let bob = TestAccount::create("yd-flood-bob").await;
+    let carol = TestAccount::create("yd-flood-carol").await;
+    let (room_id, channel_id) = room_with_members(&owner, &[&bob, &carol], 1_000);
+    let create = send_app(&owner, room_id, channel_id, 2_000).await;
+    import_scope(&owner, &bob, room_id, lane(&owner, room_id, channel_id));
+    import_scope(&owner, &carol, room_id, lane(&owner, room_id, channel_id));
+    let bob_app = instance(&bob, room_id, channel_id, create);
+    let burst = hub_core::webxdc_records::APP_UPDATE_PACE.burst;
+    crate::scoped_room::pacing::MODIFIED_CLIENT.with(|modified| modified.set(true));
+    for n in 0..burst + 40 {
+        bob.app
+            .scoped_rooms()
+            .send_channel_app_update(&bob.device, &bob_app, &format!("{n}"), "", 2_100)
+            .expect("the modified client signs past its pace");
+    }
+    crate::scoped_room::pacing::MODIFIED_CLIENT.with(|modified| modified.set(false));
+    // A minute later the window has room again: this one reaches every reader.
+    bob.app
+        .scoped_rooms()
+        .send_channel_app_update(&bob.device, &bob_app, "\"later\"", "", 62_100)
+        .expect("a write a window later has effect");
+    import_scope(&bob, &owner, room_id, lane(&bob, room_id, channel_id));
+    import_scope(&bob, &carol, room_id, lane(&bob, room_id, channel_id));
+    let mut held = Vec::new();
+    for reader in [&owner, &carol] {
+        let app = instance(reader, room_id, channel_id, create);
+        let mut payloads: Vec<String> = updates(reader, &app)
+            .into_iter()
+            .filter(|(author, _, _)| *author == bob.account_id())
+            .map(|(_, _, payload)| payload)
+            .collect();
+        payloads.sort();
+        assert_eq!(payloads.len(), burst + 1, "the burst and the later write");
+        held.push(payloads);
+    }
+    assert_eq!(held[0], held[1]);
+    assert!(held[0].contains(&"\"later\"".to_owned()));
+    assert!(!held[0].contains(&format!("{}", burst)));
+}
+
+/// Review 5.7: queued updates materialize a page at a time, every one of them.
+#[tokio::test]
+async fn queued_updates_materialize_in_pages() {
+    let owner = TestAccount::create("yd-pages-owner").await;
+    let bob = TestAccount::create("yd-pages-bob").await;
+    let (room_id, channel_id) = room_with_members(&owner, &[&bob], 1_000);
+    let create = send_app(&owner, room_id, channel_id, 2_000).await;
+    import_scope(&owner, &bob, room_id, lane(&owner, room_id, channel_id));
+    let bob_app = instance(&bob, room_id, channel_id, create);
+    let total = crate::scoped_room::index::APP_QUEUE_PAGE + 20;
+    for n in 0..total {
+        // One a second: exactly the pace.
+        bob.app
+            .scoped_rooms()
+            .send_channel_app_update(
+                &bob.device,
+                &bob_app,
+                &format!("{n}"),
+                "",
+                3_000 + n as u64 * 1_000,
+            )
+            .expect("an update within the pace");
+    }
+    import_scope(&bob, &owner, room_id, lane(&bob, room_id, channel_id));
+    let owner_app = owner
+        .app
+        .scoped_rooms()
+        .channel_app_instance(&owner.device, room_id, channel_id, create)
+        .unwrap()
+        .unwrap();
+    let sync = owner
+        .app
+        .scoped_rooms()
+        .sync_channel_app(&owner.device, &owner_app)
+        .unwrap();
+    assert_eq!(sync.applied, total);
+    assert_eq!(updates(&owner, &owner_app).len(), total);
+}
+
+/// Review 5.8: an instance row that is quarantined and built again gets every update back
+/// from the lane, and the device's own next sequence never repeats one it signed.
+#[tokio::test]
+async fn a_quarantined_instance_row_gets_every_update_back() {
+    let owner = TestAccount::create("yd-rescan-owner").await;
+    let bob = TestAccount::create("yd-rescan-bob").await;
+    let (room_id, channel_id) = room_with_members(&owner, &[&bob], 1_000);
+    let create = send_app(&owner, room_id, channel_id, 2_000).await;
+    import_scope(&owner, &bob, room_id, lane(&owner, room_id, channel_id));
+    let bob_app = instance(&bob, room_id, channel_id, create);
+    for n in 0..5 {
+        bob.app
+            .scoped_rooms()
+            .send_channel_app_update(&bob.device, &bob_app, &format!("{n}"), "", 2_100 + n)
+            .unwrap();
+    }
+    assert_eq!(updates(&bob, &bob_app).len(), 5);
+    // The row goes, as a quarantine of an unreadable row drops it.
+    bob.app
+        .store()
+        .webxdc_state()
+        .forget_instance(bob_app.account, &bob_app.instance)
+        .unwrap();
+    let rebuilt = instance(&bob, room_id, channel_id, create);
+    assert_eq!(
+        updates(&bob, &rebuilt).len(),
+        5,
+        "the rescan brought every update back"
+    );
+    let next = bob
+        .app
+        .scoped_rooms()
+        .send_channel_app_update(&bob.device, &rebuilt, "\"after\"", "", 2_200)
+        .unwrap();
+    assert!(next > 5, "the sequence {next} is never reused");
+}
+
+/// Y7 (review 5.10): an update with a critical field this build does not know stays
+/// queued, is never counted as refused, and flags its instance.
+#[tokio::test]
+async fn an_update_with_an_unknown_critical_field_stays_queued_and_flags_the_instance() {
+    let owner = TestAccount::create("yd-unknown-owner").await;
+    let bob = TestAccount::create("yd-unknown-bob").await;
+    let (room_id, channel_id) = room_with_members(&owner, &[&bob], 1_000);
+    let create = send_app(&owner, room_id, channel_id, 2_000).await;
+    import_scope(&owner, &bob, room_id, lane(&owner, room_id, channel_id));
+    let bob_app = instance(&bob, room_id, channel_id, create);
+    // A newer build's update: a known body with an odd (critical) ext field.
+    let mut body = hub_core::webxdc::DirectMessageAppUpdate::encode(
+        bob_app.instance,
+        1,
+        b"{\"n\":1}",
+        "",
+        Vec::new(),
+    )
+    .unwrap();
+    body.extend_from_slice(&[3, 3, 1, 0]);
+    bob.app
+        .scoped_rooms()
+        .author_app_update(&bob.device, room_id, channel_id, create, &body, 2_100)
+        .expect("the newer client signs");
+    import_scope(&bob, &owner, room_id, lane(&bob, room_id, channel_id));
+    let owner_app = owner
+        .app
+        .scoped_rooms()
+        .channel_app_instance(&owner.device, room_id, channel_id, create)
+        .unwrap()
+        .unwrap();
+    let sync = owner
+        .app
+        .scoped_rooms()
+        .sync_channel_app(&owner.device, &owner_app)
+        .unwrap();
+    assert_eq!((sync.applied, sync.refused), (0, 0));
+    assert!(sync.needs_newer_app);
+    assert_eq!(
+        crate::scoped_room::index::queued_app_updates(owner.app.store(), create, None, usize::MAX)
+            .unwrap()
+            .len(),
+        1,
+        "it stays queued for a build that reads it"
+    );
+    let held = owner
+        .app
+        .store()
+        .webxdc_state()
+        .instance(owner_app.account, &owner_app.instance)
+        .unwrap()
+        .unwrap();
+    assert!(held.mode.needs_newer_app);
 }

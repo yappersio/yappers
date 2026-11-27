@@ -3,7 +3,7 @@ import type { AccountBackupStatus } from "../settings/accountStateExport";
 const load = vi.hoisted(() => vi.fn<() => Promise<AccountBackupStatus>>());
 vi.mock("../settings/accountStateExport", () => ({ loadAccountBackupStatus: load }));
 import { activateBackupBuddies, applyBackupBuddyStatus, backupBuddyStore, refreshBackupBuddies } from "./backupBuddyStore";
-const empty: AccountBackupStatus = { importPending: false, ownBackup: null, buddies: [], enabled: true, waitingForUnlock: false, heldForOthers: 0, heldBytes: 0, unverified: false, oldBackupsKept: false };
+const empty: AccountBackupStatus = { importPending: false, ownBackup: null, buddies: [], enabled: true, waitingForUnlock: false, heldForOthers: 0, heldBytes: 0, unverified: false };
 const trusted = { ...empty, buddies: [{ accountId: "aiko", trusted: true, trustsBack: true, verifiedAtMs: 100, holdingBytes: 1000 }] };
 afterEach(() => { activateBackupBuddies(null); load.mockReset(); });
 it("a confirmed command answer wins over an older status request", async () => {

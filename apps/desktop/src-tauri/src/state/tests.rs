@@ -4939,8 +4939,12 @@ async fn desktop_friend_invite_request_and_accept_use_real_account_networks() {
             state_a.send_packet(
                 account_b_id.clone(),
                 hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE.to_owned(),
-                hub_core::direct_message::DirectMessage::encode_text("hello from desktop A", None)
-                    .unwrap(),
+                hub_core::direct_message::DirectMessage::encode_text(
+                    "hello from desktop A",
+                    None,
+                    hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+                )
+                .unwrap(),
             ),
         )
         .await

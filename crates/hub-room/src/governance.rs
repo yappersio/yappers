@@ -55,8 +55,8 @@
 //! # Frontiers
 //!
 //! When a loss -- a denial, an unassignment, a role update or deletion, an
-//! Admin removal, a channel access revocation, a device loss -- or a
-//! channel's `REVOCATION_CUTOFF` record becomes present, its causal past in
+//! Admin removal, a channel access revocation, a device loss -- becomes
+//! present, its causal past in
 //! its own scope is walked once and stored as every maximal operation of
 //! every chain found there ([`Frontier`], errata E2, E3 and E11). A record
 //! lies inside a frontier exactly when it is an ancestor-or-self of one of
@@ -333,7 +333,7 @@ mod sharded;
 mod state;
 mod store;
 mod stub;
-mod subject;
+pub(crate) mod subject;
 mod view;
 
 pub use author::{GovernanceDraft, GovernanceDraftError, acceptance_header};
@@ -343,9 +343,8 @@ pub(crate) use checkpoint::replaceable;
 pub use graph::Frontier;
 pub use input::governance_chain_ref;
 pub use state::{
-    BundleEpochStanding, GovernanceDenial, GovernanceJoinLink, GovernanceLossRecord,
-    GovernanceOwnershipOffer, GovernanceState, GovernanceWordFilterPart,
-    GovernanceWordFilterVersion,
+    BundleEpochStanding, GovernanceDenial, GovernanceJoinLink, GovernanceOwnershipOffer,
+    GovernanceState, GovernanceWordFilterPart, GovernanceWordFilterVersion,
 };
 pub use store::{GovernanceReference, SubjectHeads};
 pub use stub::GovernanceStub;
@@ -354,6 +353,7 @@ pub(crate) use subject::DerivedClock;
 /// Whether a record of this action gets a frontier when it becomes present:
 /// a loss, or a channel's record of one.
 pub use subject::is_loss as has_frontier;
+pub use subject::is_voidable;
 #[cfg(test)]
 pub(crate) use subject::{action_references, implied_subject_keys, limited_link};
 pub use view::GovernanceSnapshot;
@@ -671,7 +671,6 @@ pub(super) fn action_kind(
     match action {
         Action::Denial(_) => "Denial",
         Action::ObservedUnban(_) => "ObservedUnban",
-        Action::RevocationCutoff(_) => "RevocationCutoff",
         Action::ChannelAccessGranted(_) => "ChannelAccessGranted",
         Action::TargetInviteCreated(_) => "TargetInviteCreated",
         Action::TargetInviteAccepted(_) => "TargetInviteAccepted",
@@ -716,6 +715,7 @@ pub(super) fn action_kind(
         Action::MemberPurged(_) => "MemberPurged",
         Action::DevicePastFixed(_) => "DevicePastFixed",
         Action::ContentPruned(_) => "ContentPruned",
+        Action::LossVoided(_) => "LossVoided",
         Action::ChannelSlowModeSet(_) => "ChannelSlowModeSet",
         Action::NewMemberWaitSet(_) => "NewMemberWaitSet",
         Action::JoinLinkCreated(_) => "JoinLinkCreated",

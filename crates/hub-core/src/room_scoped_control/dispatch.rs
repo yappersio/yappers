@@ -4,12 +4,6 @@ extensions! {
     /// A governance action's extension region (P-SPACE-AUTHZ sections 1 and
     /// 6). It ends the governance record, so it is the record's own.
     pub struct RoomScopedControlExtensions {
-        /// Critical: a loss that states no records in channels, and takes
-        /// from an operation exactly when it lies in that operation's
-        /// anchor's causal past. Only a role update, deletion or
-        /// unassignment, an Admin removal, a channel access revocation, an
-        /// ownership transfer and a leave carry it.
-        1 => statement_free: (),
         /// Ignorable: the Space-scope heads a channel-scope record was
         /// written under.
         2 => anchor: RoomScopedAnchor,
@@ -28,7 +22,6 @@ pub struct RoomScopedControlAction {
 pub enum DecodedRoomScopedControlAction {
     Denial(RoomScopedDenialAction),
     ObservedUnban(RoomObservedUnbanAction),
-    RevocationCutoff(RoomRevocationCutoffAction),
     ChannelAccessGranted(RoomChannelAccessGrantedAction),
     TargetInviteCreated(RoomTargetInviteAction),
     TargetInviteAccepted(RoomTargetInviteAcceptanceAction),
@@ -59,6 +52,7 @@ pub enum DecodedRoomScopedControlAction {
     SpaceArchived(RoomSpaceArchivedAction),
     MessagePinned(RoomMessagePinnedAction),
     MessageUnpinned(RoomMessageUnpinnedAction),
+    LossVoided(RoomLossVoidedAction),
     OwnershipOffered(RoomOwnershipOfferedAction),
     OwnershipAccepted(RoomOwnershipAcceptedAction),
     OwnershipOfferClosed(RoomOwnershipOfferClosedAction),
@@ -128,10 +122,7 @@ impl RoomChannelAccessRevokedAction {
 }
 
 impl RoomScopedDenialAction {
-    /// A kick or a leave names a nonzero membership incarnation, a ban none;
-    /// the chain cutoffs are shape-valid and strictly ascending. Whether a
-    /// Space-scope denial names a writer lane is a partition question
-    /// [`decode_room_scoped_control_action`] answers, not a shape one.
+    /// A kick or a leave names a nonzero membership incarnation, a ban none.
     pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
         self.kind.known()?;
         if self.subject_account_id.as_bytes() == &[0; 32] {
@@ -143,7 +134,7 @@ impl RoomScopedDenialAction {
             (RoomScopedDenialKind::ACCOUNT_BANNED, None) => {}
             _ => return Err(RoomScopedControlShapeError::InvalidGrant),
         }
-        validate_chain_cutoffs(&self.cutoffs)
+        Ok(())
     }
 }
 
@@ -167,17 +158,6 @@ impl RoomObservedUnbanAction {
             return Err(RoomScopedControlShapeError::InvalidObservedBans);
         }
         Ok(())
-    }
-}
-
-impl RoomRevocationCutoffAction {
-    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
-        if self.revocation_id.as_bytes() == &[0; 32]
-            || self.subject_account_id.as_bytes() == &[0; 32]
-        {
-            return Err(RoomScopedControlShapeError::ZeroIdentifier);
-        }
-        validate_chain_cutoffs(&self.cutoffs)
     }
 }
 
@@ -255,11 +235,6 @@ impl RoomScopedControlAction {
     }
     pub fn observed_unban(body: &RoomObservedUnbanAction) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::OBSERVED_UNBAN, body)
-    }
-    pub fn revocation_cutoff(
-        body: &RoomRevocationCutoffAction,
-    ) -> Result<Self, CanonicalWireError> {
-        Self::encode(RoomScopedControlKind::REVOCATION_CUTOFF, body)
     }
     pub fn space_created(body: &RoomSpaceCreatedAction) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::SPACE_CREATED, body)
@@ -366,6 +341,9 @@ impl RoomScopedControlAction {
     pub fn message_unpinned(body: &RoomMessageUnpinnedAction) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::MESSAGE_UNPINNED, body)
     }
+    pub fn loss_voided(body: &RoomLossVoidedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::LOSS_VOIDED, body)
+    }
     pub fn ownership_offered(
         body: &RoomOwnershipOfferedAction,
     ) -> Result<Self, CanonicalWireError> {
@@ -416,25 +394,11 @@ impl RoomScopedControlAction {
         })
     }
 
-    /// This loss as one that states no records in channels (P-SPACE-AUTHZ
-    /// section 6); refused at encoding for an action that is no such loss.
-    #[must_use]
-    pub fn statement_free(mut self) -> Self {
-        self.ext.statement_free = Some(());
-        self
-    }
-
     /// This record as written under `anchor` (P-SPACE-AUTHZ section 1).
     #[must_use]
     pub fn anchored(mut self, anchor: RoomScopedAnchor) -> Self {
         self.ext.anchor = Some(anchor);
         self
-    }
-
-    /// Whether the action is a loss that states no records in channels.
-    #[must_use]
-    pub fn is_statement_free(&self) -> bool {
-        self.ext.statement_free.is_some()
     }
 
     /// The anchor the record was written under, if it names one.
@@ -449,8 +413,6 @@ impl RoomScopedControlAction {
                 .map(DecodedRoomScopedControlAction::Denial),
             RoomScopedControlKind::OBSERVED_UNBAN => decode_canonical_body(self.body.as_slice())
                 .map(DecodedRoomScopedControlAction::ObservedUnban),
-            RoomScopedControlKind::REVOCATION_CUTOFF => decode_canonical_body(self.body.as_slice())
-                .map(DecodedRoomScopedControlAction::RevocationCutoff),
             RoomScopedControlKind::CHANNEL_ACCESS_GRANTED => {
                 RoomChannelAccessGrantedAction::decode(self.body.as_slice())
                     .map(DecodedRoomScopedControlAction::ChannelAccessGranted)
@@ -530,6 +492,8 @@ impl RoomScopedControlAction {
                 .map(DecodedRoomScopedControlAction::MessagePinned),
             RoomScopedControlKind::MESSAGE_UNPINNED => decode_canonical_body(self.body.as_slice())
                 .map(DecodedRoomScopedControlAction::MessageUnpinned),
+            RoomScopedControlKind::LOSS_VOIDED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::LossVoided),
             RoomScopedControlKind::OWNERSHIP_OFFERED => decode_canonical_body(self.body.as_slice())
                 .map(DecodedRoomScopedControlAction::OwnershipOffered),
             RoomScopedControlKind::OWNERSHIP_ACCEPTED => {
@@ -602,7 +566,7 @@ impl RoomScopedControlAction {
 }
 
 /// Does not verify the device signature, issuer permission, referenced grant,
-/// observed-ban causality, chain cutoffs against history, current effective
+/// observed-ban causality, current effective
 /// denial, subject membership, referenced role, assignment or appointment,
 /// permission-source dependencies, or history eligibility.
 pub fn decode_room_scoped_control_action(
@@ -625,21 +589,11 @@ pub fn decode_room_scoped_control_action(
     let channel_scope = operation.scope.kind == RoomScopeKind::CHANNEL_AUTHORITY;
     let channel = channel_scope && operation.authority.channel_scope.is_some();
     let allowed = match &decoded {
-        // A denial ends a Space membership and lives in the Space scope only,
-        // naming no writer lane: its cutoffs cover only the subject's own
-        // Space-scope chains (ADR 0055 owner decision 28), and every channel's
-        // lanes travel in that channel's own record. A channel's own access
-        // ends through CHANNEL_ACCESS_REVOKED (plan slice S34c).
-        DecodedRoomScopedControlAction::Denial(body) => {
-            let space_chains_only = body
-                .cutoffs
-                .as_slice()
-                .iter()
-                .all(|cutoff| cutoff.writer_membership_operation_id.is_none());
-            public && space_chains_only
-        }
+        // A denial ends a Space membership and lives in the Space scope only
+        // (ADR 0055 owner decision 28). A channel's own access ends through
+        // CHANNEL_ACCESS_REVOKED (plan slice S34c).
+        DecodedRoomScopedControlAction::Denial(_) => public,
         DecodedRoomScopedControlAction::ObservedUnban(_) => public,
-        DecodedRoomScopedControlAction::RevocationCutoff(_) => channel,
         // ADR 0055 plan slice S34c, owner decision 32: a channel's access
         // list, its grants and their revocations, lives in the channel's own
         // scope; the Space scope never names a channel.
@@ -716,7 +670,8 @@ pub fn decode_room_scoped_control_action(
         | DecodedRoomScopedControlAction::MessagePinned(_)
         | DecodedRoomScopedControlAction::MessageUnpinned(_) => channel,
         DecodedRoomScopedControlAction::SpaceUpdated(_)
-        | DecodedRoomScopedControlAction::SpaceArchived(_) => public,
+        | DecodedRoomScopedControlAction::SpaceArchived(_)
+        | DecodedRoomScopedControlAction::LossVoided(_) => public,
         // ADR 0063: ownership is Space-wide, like the Admin class only the
         // owner appoints.
         DecodedRoomScopedControlAction::OwnershipOffered(_)

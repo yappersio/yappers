@@ -169,14 +169,14 @@ impl BackupBuddyHandler {
         let device = Arc::clone(&self.device);
         let work = self.admit_work().await?;
         // The possession hash runs off the networking task too.
-        let (response, file) = tokio::task::spawn_blocking(move || {
+        let (response, files) = tokio::task::spawn_blocking(move || {
             let _work = work;
             answer(&app, &device, local, admitted, request, file, now_ms())
         })
         .await
         .map_err(|_| BackupExchangeError::State)??;
         write_wire_body(stream.send_mut(), &response, CONTROL_TIMEOUT).await?;
-        if let Some(file) = file {
+        for file in files {
             write_file(&mut stream, &file).await?;
         }
         stream.finish_response(CONTROL_TIMEOUT).await?;
@@ -200,6 +200,9 @@ impl HubProtocolHandler for BackupBuddyHandler {
             .map_err(ProtocolAcceptError::from_err)
     }
 }
+
+/// A response and the files that follow it, in the order the response names them.
+type Answer = (BackupBuddyResponse, Vec<Vec<u8>>);
 
 /// Who a request comes from, as [`admit`] judged it before any file was read.
 enum Admitted {
@@ -246,8 +249,18 @@ fn admit(
             .retrieve
             .as_ref()
             .ok_or(BackupExchangeError::Invalid)?;
-        verify_backup_retrieve(retrieve, remote, local_endpoint)
+        verify_backup_retrieve(retrieve, remote, local_endpoint, now_ms)
             .map_err(|_| BackupExchangeError::Unauthorized)?;
+        let keep = hub_core::account_backup_buddy::BACKUP_RETRIEVE_WINDOW_MS
+            + hub_core::limits::ALLOWED_CLOCK_SKEW_MS * 2;
+        if !hub_crypto::replay::consume_signed_request(
+            retrieve.unsigned.owner,
+            *retrieve.root_signature.as_bytes(),
+            now_ms,
+            keep,
+        ) {
+            return Err(BackupExchangeError::Unauthorized);
+        }
         let owner = retrieve.unsigned.owner;
         return Ok(match request.kind {
             BackupBuddyRequestKind::RELINK => Admitted::Relink { owner },
@@ -300,7 +313,7 @@ fn answer(
     request: BackupBuddyRequest,
     file: Option<Vec<u8>>,
     now_ms: u64,
-) -> Result<(BackupBuddyResponse, Option<Vec<u8>>), BackupExchangeError> {
+) -> Result<Answer, BackupExchangeError> {
     let buddies = app.store().backup_buddies();
     let (requester, standing) = match admitted {
         Admitted::Retrieve { owner } => return serve_retrieve(app, local, owner, &request),
@@ -320,7 +333,7 @@ fn answer(
                 0,
                 held_sequence,
             );
-            return Ok((refused, None));
+            return Ok((refused, Vec::new()));
         }
         Admitted::Friend {
             requester,
@@ -329,7 +342,7 @@ fn answer(
     };
     if !standing.mutual() {
         let refused = response(BackupBuddyOutcome::NOT_TRUSTED, standing.own, None, 0);
-        return Ok((refused, None));
+        return Ok((refused, Vec::new()));
     }
     if let Some(file) = file {
         // A stale, conflicting, invalid or much emptier offer keeps the last valid copy.
@@ -346,58 +359,80 @@ fn answer(
                     BackupBuddyOutcome::REFUSED
                 };
                 let refused = response(outcome, standing.own, None, 0);
-                return Ok((refused, None));
+                return Ok((refused, Vec::new()));
             }
         }
     }
     let held = buddies
-        .held_file(requester)
-        .map_err(|_| BackupExchangeError::State)?
-        .map(|(held, file)| held_copy(&held, requester, local, &request.nonce, &file));
-    if held.is_some() {
+        .held_files(requester)
+        .map_err(|_| BackupExchangeError::State)?;
+    if held.chained.is_some() {
         buddies
             .mark_challenged(requester, now_ms)
             .map_err(|_| BackupExchangeError::State)?;
     }
-    Ok((
-        response(BackupBuddyOutcome::OK, standing.own, held, 0),
-        None,
-    ))
+    let (mut answer, _) = held_answer(&held, requester, local, &request.nonce);
+    // A MEET answers OK with what it holds, if anything; only RETRIEVE sends the files.
+    answer.outcome = BackupBuddyOutcome::OK;
+    answer.trust = standing.own;
+    Ok((answer, Vec::new()))
 }
 
-/// Hands `owner`'s held copy to the claimant a verified RETRIEVE names.
+/// Hands both copies held of `owner`'s backup to the claimant a verified RETRIEVE names (A5).
 fn serve_retrieve(
     app: &HubApp,
     local: AccountId,
     owner: AccountId,
     request: &BackupBuddyRequest,
-) -> Result<(BackupBuddyResponse, Option<Vec<u8>>), BackupExchangeError> {
+) -> Result<Answer, BackupExchangeError> {
     // A device never serves its own account's copy to a claimant of that account.
     let held = if owner == local {
-        None
+        hub_store::HeldBackupFiles::default()
     } else {
         app.store()
             .backup_buddies()
-            .held_file(owner)
+            .held_files(owner)
             .map_err(|_| BackupExchangeError::State)?
     };
     tracing::info!(
         ?owner,
-        held = held.is_some(),
+        held = held.chained.is_some(),
+        other = held.other.is_some(),
         "backup buddies: a restored device of a friend asked for its backup"
     );
-    Ok(match held {
-        Some((held, file)) => (
-            response(
-                BackupBuddyOutcome::OK,
-                None,
-                Some(held_copy(&held, owner, local, &request.nonce, &file)),
-                file.len(),
-            ),
-            Some(file),
-        ),
-        None => (response(BackupBuddyOutcome::NOT_HELD, None, None, 0), None),
-    })
+    let (mut answer, files) = held_answer(&held, owner, local, &request.nonce);
+    answer.file_len = files.first().map_or(0, |file| file.len() as u32);
+    answer.other_file_len = files.get(1).map_or(0, |file| file.len() as u32);
+    Ok((answer, files))
+}
+
+/// The OK answer naming both copies held of `owner`'s backup with their proofs, and their
+/// files in that order; NOT_HELD when there is none. The file lengths stay zero: only a
+/// RETRIEVE sends the files.
+fn held_answer(
+    held: &hub_store::HeldBackupFiles,
+    owner: AccountId,
+    holder: AccountId,
+    nonce: &[u8; 32],
+) -> Answer {
+    let Some((chained, chained_file)) = &held.chained else {
+        return (
+            response(BackupBuddyOutcome::NOT_HELD, None, None, 0),
+            Vec::new(),
+        );
+    };
+    let mut answer = response(
+        BackupBuddyOutcome::OK,
+        None,
+        Some(held_copy(chained, owner, holder, nonce, chained_file)),
+        0,
+    );
+    let mut files = vec![chained_file.clone()];
+    if let Some((other, other_file)) = &held.other {
+        answer.other = Some(held_copy(other, owner, holder, nonce, other_file));
+        files.push(other_file.clone());
+    }
+    (answer, files)
 }
 
 fn held_copy(
@@ -426,6 +461,8 @@ fn response(
         trust,
         held,
         file_len: file_len as u32,
+        other: None,
+        other_file_len: 0,
         ext: Default::default(),
     }
 }
@@ -583,7 +620,7 @@ async fn meet_device(
     let Some((held, file)) = own_copy.filter(|_| response.outcome == BackupBuddyOutcome::OK) else {
         return Ok(MeetOutcome::Exchanged);
     };
-    if proves(response.held, held, local, peer, &nonce, file) {
+    if proves(&response, held, local, peer, &nonce, file) {
         return Ok(MeetOutcome::Verified);
     }
     // The peer's OK is not local consent. Reload trust after its response,
@@ -617,7 +654,7 @@ async fn meet_device(
     // An installation is followed by a fresh challenge over the stored copy.
     Ok(
         if response.outcome == BackupBuddyOutcome::OK
-            && proves(response.held, held, local, peer, &nonce, file)
+            && proves(&response, held, local, peer, &nonce, file)
         {
             MeetOutcome::Verified
         } else if response.outcome == BackupBuddyOutcome::FULL {
@@ -632,20 +669,25 @@ async fn meet_device(
     )
 }
 
-/// The holder answered this exact challenge over this exact version of the file.
+/// The holder answered this exact challenge over this exact version of the file, in either of
+/// its two copies (A5).
 fn proves(
-    answer: Option<BackupHeldCopy>,
+    response: &BackupBuddyResponse,
     held: &HeldBackupMeta,
     owner: AccountId,
     holder: AccountId,
     nonce: &[u8; 32],
     file: &[u8],
 ) -> bool {
-    answer.is_some_and(|answer| {
-        answer.backup_version == held.backup_version
-            && answer.ciphertext_hash == held.ciphertext_hash
-            && answer.proof == backup_possession_proof(owner, holder, nonce, file)
-    })
+    let proof = backup_possession_proof(owner, holder, nonce, file);
+    [response.held, response.other]
+        .into_iter()
+        .flatten()
+        .any(|answer| {
+            answer.backup_version == held.backup_version
+                && answer.ciphertext_hash == held.ciphertext_hash
+                && answer.proof == proof
+        })
 }
 
 /// Asks the holder at `candidate` for the copy it holds of the root's account, with a request
@@ -666,32 +708,46 @@ fn root_signed_request(
             holder_endpoint_id: IrohEndpointId::from_bytes(*candidate.id.as_bytes()),
             claimant_endpoint_id: claimant,
             nonce,
-            ext: OpaqueExtensions::default(),
+            ext: hub_core::account_backup_buddy::BackupRetrieveExt {
+                expires_at_ms: Some(
+                    hub_core::time::unix_now_ms_saturating()
+                        + hub_core::account_backup_buddy::BACKUP_RETRIEVE_WINDOW_MS,
+                ),
+                ..Default::default()
+            },
         })
         .map_err(|_| BackupExchangeError::Invalid)?;
     Ok(request(kind, None, nonce, 0, Some(signed)))
 }
 
-pub(crate) async fn fetch_held_copy(
+/// RETRIEVE: both verified copies the holder keeps of the root's account (A5), the chained one
+/// first; empty when it holds none.
+pub(crate) async fn fetch_held_copies(
     endpoint: &IrohEndpoint,
     candidate: IrohEndpointAddr,
     root: &RootSigningKey,
     claimant: IrohEndpointId,
-) -> Result<Option<(BackupHeldCopy, Vec<u8>)>, BackupExchangeError> {
+) -> Result<Vec<(BackupHeldCopy, Vec<u8>)>, BackupExchangeError> {
     let owner = root.account_id();
     let retrieve =
         root_signed_request(BackupBuddyRequestKind::RETRIEVE, &candidate, root, claimant)?;
-    let (response, file) = exchange(endpoint, candidate, &retrieve, None).await?;
-    let (Some(held), Some(file)) = (response.held, file) else {
-        return Ok(None);
-    };
-    let verified = verify_account_backup(&file, owner).map_err(|_| BackupExchangeError::Invalid)?;
-    if verified.envelope().unsigned.metadata.backup_version != held.backup_version
-        || verified.envelope().unsigned.ciphertext_hash != held.ciphertext_hash
-    {
-        return Err(BackupExchangeError::Invalid);
+    let (response, files) = exchange(endpoint, candidate, &retrieve, None).await?;
+    if response.outcome != BackupBuddyOutcome::OK {
+        return Ok(Vec::new());
     }
-    Ok(Some((held, file)))
+    let named = [response.held, response.other].into_iter().flatten();
+    let mut copies = Vec::with_capacity(files.len());
+    for (held, file) in named.zip(files) {
+        let verified =
+            verify_account_backup(&file, owner).map_err(|_| BackupExchangeError::Invalid)?;
+        if verified.envelope().unsigned.metadata.backup_version != held.backup_version
+            || verified.envelope().unsigned.ciphertext_hash != held.ciphertext_hash
+        {
+            return Err(BackupExchangeError::Invalid);
+        }
+        copies.push((held, file));
+    }
+    Ok(copies)
 }
 
 /// RELINK: asks the friend `holder` at `candidate`, which proved it still holds this account's
@@ -706,8 +762,12 @@ pub(crate) async fn fetch_relink_invite(
     holder: AccountId,
 ) -> Result<Option<FriendInvite>, BackupExchangeError> {
     let relink = root_signed_request(BackupBuddyRequestKind::RELINK, &candidate, root, claimant)?;
-    let (response, bytes) = exchange(endpoint, candidate, &relink, None).await?;
-    let Some(bytes) = bytes.filter(|_| response.outcome == BackupBuddyOutcome::INVITE) else {
+    let (response, files) = exchange(endpoint, candidate, &relink, None).await?;
+    let Some(bytes) = files
+        .into_iter()
+        .next()
+        .filter(|_| response.outcome == BackupBuddyOutcome::INVITE)
+    else {
         return Ok(None);
     };
     let discovery = decode_canonical_body::<FriendDiscovery>(&bytes)
@@ -728,8 +788,13 @@ fn serve_relink(
     device: &hub_crypto::DeviceKeyBundle,
     local: AccountId,
     owner: AccountId,
-) -> (BackupBuddyResponse, Option<Vec<u8>>) {
-    let not_held = || (response(BackupBuddyOutcome::NOT_HELD, None, None, 0), None);
+) -> Answer {
+    let not_held = || {
+        (
+            response(BackupBuddyOutcome::NOT_HELD, None, None, 0),
+            Vec::new(),
+        )
+    };
     if owner == local || !app.is_backup_friend(local, owner).unwrap_or(false) {
         return not_held();
     }
@@ -751,7 +816,7 @@ fn serve_relink(
     );
     (
         response(BackupBuddyOutcome::INVITE, None, None, bytes.len()),
-        Some(bytes),
+        vec![bytes],
     )
 }
 
@@ -765,8 +830,12 @@ pub(crate) async fn fetch_shared_spaces(
     claimant: IrohEndpointId,
 ) -> Result<Option<SpaceRecoveryDirectory>, BackupExchangeError> {
     let ask = root_signed_request(BackupBuddyRequestKind::SPACES, &candidate, root, claimant)?;
-    let (response, bytes) = exchange(endpoint, candidate, &ask, None).await?;
-    let Some(bytes) = bytes.filter(|_| response.outcome == BackupBuddyOutcome::SPACES) else {
+    let (response, files) = exchange(endpoint, candidate, &ask, None).await?;
+    let Some(bytes) = files
+        .into_iter()
+        .next()
+        .filter(|_| response.outcome == BackupBuddyOutcome::SPACES)
+    else {
         return Ok(None);
     };
     decode_canonical_body::<SpaceRecoveryDirectory>(&bytes)
@@ -777,12 +846,13 @@ pub(crate) async fn fetch_shared_spaces(
 /// Answers a SPACES ask of `owner`: the Spaces this account and `owner` are both members of,
 /// while `owner` is this account's accepted, unblocked friend, else NOT_HELD. A Space `owner`
 /// is not a member of is never named (`crate::scoped_room`'s `spaces_shared_with`).
-fn serve_spaces(
-    app: &Arc<HubApp>,
-    local: AccountId,
-    owner: AccountId,
-) -> (BackupBuddyResponse, Option<Vec<u8>>) {
-    let not_held = || (response(BackupBuddyOutcome::NOT_HELD, None, None, 0), None);
+fn serve_spaces(app: &Arc<HubApp>, local: AccountId, owner: AccountId) -> Answer {
+    let not_held = || {
+        (
+            response(BackupBuddyOutcome::NOT_HELD, None, None, 0),
+            Vec::new(),
+        )
+    };
     if owner == local || !app.is_backup_friend(local, owner).unwrap_or(false) {
         return not_held();
     }
@@ -798,14 +868,14 @@ fn serve_spaces(
     );
     (
         response(BackupBuddyOutcome::SPACES, None, None, bytes.len()),
-        Some(bytes),
+        vec![bytes],
     )
 }
 
-/// What one ask of a friend's device for this account's copy found, outside a restore.
+/// What one ask of a friend's device for this account's copies found, outside a restore.
 pub(crate) enum FetchedBackup {
-    /// The verified copy the friend holds.
-    Copy(Vec<u8>),
+    /// The verified copies the friend holds (A5): the chained one first, at most two.
+    Copies(Vec<Vec<u8>>),
     /// The friend holds no copy.
     NotHeld,
     /// The device did not answer, or its answer did not verify.
@@ -820,9 +890,9 @@ pub(crate) async fn fetch_backup_copy(
     root: &RootSigningKey,
     claimant: IrohEndpointId,
 ) -> FetchedBackup {
-    match fetch_held_copy(endpoint, candidate, root, claimant).await {
-        Ok(Some((_, file))) => FetchedBackup::Copy(file),
-        Ok(None) => FetchedBackup::NotHeld,
+    match fetch_held_copies(endpoint, candidate, root, claimant).await {
+        Ok(copies) if copies.is_empty() => FetchedBackup::NotHeld,
+        Ok(copies) => FetchedBackup::Copies(copies.into_iter().map(|(_, file)| file).collect()),
         Err(error) => {
             tracing::info!(%error, "backup: asking a friend's device for the backup failed");
             FetchedBackup::Failed
@@ -830,10 +900,11 @@ pub(crate) async fn fetch_backup_copy(
     }
 }
 
-/// Asks the holder at `candidate` -- found while restoring from the recovery words -- for the
-/// copy it holds of `owner`'s backup, with a request the recovered root signs for this
-/// `claimant` endpoint. A verified copy goes to the adoption journal unless a copy at least
-/// as new is already there.
+/// Asks the holder at `candidate` -- found while restoring from the recovery words -- for both
+/// copies it holds of `owner`'s backup, with a request the recovered root signs for this
+/// `claimant` endpoint. A5: each verified copy goes to the adoption journal unless a copy at
+/// least as new is already there, and every one is kept for the merge after the install
+/// (`HubApp::merge_found_restore_copies`), so the copy the journal passes over is merged too.
 pub(crate) async fn retrieve_backup_for_restore(
     app: &HubApp,
     endpoint: &IrohEndpoint,
@@ -842,10 +913,11 @@ pub(crate) async fn retrieve_backup_for_restore(
     claimant: IrohEndpointId,
 ) -> RetrieveOutcome {
     let attempt = async {
-        let Some((held, file)) = fetch_held_copy(endpoint, candidate, root, claimant).await? else {
+        let copies = fetch_held_copies(endpoint, candidate, root, claimant).await?;
+        if copies.is_empty() {
             tracing::info!("restore: a friend's device holds no copy of this account's backup");
             return Ok::<_, BackupExchangeError>(RetrieveOutcome::NotHeld);
-        };
+        }
         // #64: a copy this very device sealed after its restore is no recovery.
         let own_device = app
             .store()
@@ -853,27 +925,31 @@ pub(crate) async fn retrieve_backup_for_restore(
             .ok()
             .flatten()
             .map(|identity| identity.device_id());
-        if own_device == Some(held.backup_version.author_device_id) {
+        let mut outcome = RetrieveOutcome::OwnCopy;
+        for (held, file) in copies {
+            if own_device == Some(held.backup_version.author_device_id) {
+                tracing::info!(
+                    version = held.backup_version.counter,
+                    "restore: a friend holds this device's own post-restore copy; not offered"
+                );
+                continue;
+            }
+            let kept = app
+                .offer_retrieved_backup_for_restore(&file)
+                .map_err(|_| BackupExchangeError::State)?;
+            app.keep_found_restore_copy(held.ciphertext_hash, file.clone());
             tracing::info!(
                 version = held.backup_version.counter,
-                "restore: a friend holds only this device's own post-restore copy; not offered"
+                bytes = file.len(),
+                kept,
+                "restore: a friend's device answered with a verified backup copy"
             );
-            return Ok(RetrieveOutcome::OwnCopy);
+            outcome = match (outcome, kept) {
+                (_, true) | (RetrieveOutcome::Kept, _) => RetrieveOutcome::Kept,
+                _ => RetrieveOutcome::AlreadyHeld,
+            };
         }
-        let kept = app
-            .offer_retrieved_backup_for_restore(&file)
-            .map_err(|_| BackupExchangeError::State)?;
-        tracing::info!(
-            version = held.backup_version.counter,
-            bytes = file.len(),
-            kept,
-            "restore: a friend's device answered with a verified backup copy"
-        );
-        Ok(if kept {
-            RetrieveOutcome::Kept
-        } else {
-            RetrieveOutcome::AlreadyHeld
-        })
+        Ok(outcome)
     };
     match attempt.await {
         Ok(outcome) => outcome,
@@ -893,7 +969,7 @@ pub(crate) enum RetrieveOutcome {
     AlreadyHeld,
     /// The friend holds no copy.
     NotHeld,
-    /// The friend holds only the copy this device sealed after its restore (#64).
+    /// The friend holds only copies this device sealed after its restore (#64).
     OwnCopy,
     /// The device did not answer, or its answer did not verify.
     Failed,
@@ -990,7 +1066,7 @@ async fn exchange(
     address: IrohEndpointAddr,
     request: &BackupBuddyRequest,
     file: Option<BackupOffer<'_>>,
-) -> Result<(BackupBuddyResponse, Option<Vec<u8>>), BackupExchangeError> {
+) -> Result<Answer, BackupExchangeError> {
     let connection = HubDialer::new(HubProtocol::AccountBackup)
         .connect(endpoint, address)
         .await?;
@@ -1018,12 +1094,14 @@ async fn exchange(
     }
     stream.finish_request()?;
     let response: BackupBuddyResponse = read_wire_body(stream.recv_mut(), CHUNK_TIMEOUT).await?;
-    let file = match response.file_len {
-        0 => None,
-        length => Some(read_file(&mut stream, length).await?),
-    };
+    let mut files = Vec::new();
+    for length in [response.file_len, response.other_file_len] {
+        if length != 0 {
+            files.push(read_file(&mut stream, length).await?);
+        }
+    }
     stream.require_response_end(CONTROL_TIMEOUT).await?;
-    Ok((response, file))
+    Ok((response, files))
 }
 
 async fn write_file(stream: &mut HubBiStream, file: &[u8]) -> Result<(), BackupExchangeError> {

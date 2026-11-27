@@ -59,15 +59,31 @@ pub(super) const NETWORK_BLOCK: &str = "wkwebview: a non-persistent data store, 
 /// stays off for the process.
 static WEBVIEW_OUTDATED: AtomicBool = AtomicBool::new(false);
 
+/// Whether the native side reported an Android older than 11 (no out-of-process Yapp view).
+static ANDROID_OUTDATED: AtomicBool = AtomicBool::new(false);
+
+/// How the native side starts a refusal for an Android too old for Yapps.
+const ANDROID_OUTDATED_PREFIX: &str = "android-outdated";
+
+const ANDROID_OUTDATED_REASON: &str =
+    "Yapps need Android 11 or newer: older versions cannot run a Yapp in its own process.";
+
 /// How the native side starts a refusal for a missing engine feature.
 const OUTDATED_PREFIX: &str = "webview-outdated:";
 
-const WEBVIEW_OUTDATED_REASON: &str = "Mini apps need a newer Android System WebView: this one cannot give the app \
+const WEBVIEW_OUTDATED_REASON: &str = "Yapps need a newer Android System WebView: this one cannot give the app \
      view its own profile or reach every frame before app code runs.";
 
 /// Open unless the system WebView lacks a required feature; otherwise the
 /// engine self-test on the first open decides.
 pub(super) fn availability() -> Availability {
+    if ANDROID_OUTDATED.load(Ordering::Relaxed) {
+        return Availability {
+            available: false,
+            reason: Some(ANDROID_OUTDATED_REASON),
+            code: Some(super::ANDROID_OUTDATED),
+        };
+    }
     if WEBVIEW_OUTDATED.load(Ordering::Relaxed) {
         Availability {
             available: false,
@@ -81,7 +97,9 @@ pub(super) fn availability() -> Availability {
 
 /// Record a native refusal that names a missing engine feature.
 fn note_refusal(error: &str) {
-    if is_outdated(error) {
+    if error.contains(ANDROID_OUTDATED_PREFIX) {
+        ANDROID_OUTDATED.store(true, Ordering::Relaxed);
+    } else if is_outdated(error) {
         WEBVIEW_OUTDATED.store(true, Ordering::Relaxed);
     }
 }

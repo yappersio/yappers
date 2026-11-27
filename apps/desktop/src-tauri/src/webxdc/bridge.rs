@@ -1,8 +1,9 @@
-//! The closed bridge between one mini app and its host (note 33, S2/S3): three
-//! message kinds, bounded bodies, a per-instance token bucket, an ordered
-//! outbound queue that authors real updates through the store, and a storage
-//! map that persists through the encrypted host row. Nothing here reaches
-//! Tauri's command table; wry calls this closure directly.
+//! The closed bridge between one Yapp and its host (note 33, S2/S3): a
+//! bounded message set, a per-instance token bucket, an ordered outbound
+//! queue that authors real updates through the store, a storage map that
+//! persists through the encrypted host row, and the local `sendToChat` and
+//! `importFiles` requests. Nothing here reaches Tauri's command table; wry
+//! calls this closure directly.
 
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -13,6 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use data_encoding::BASE64;
 use hub_app::webxdc::{WebxdcDeliveredUpdate, WebxdcSeenUpdate};
 use hub_core::ids::AccountId;
 use hub_crypto::WebxdcStorageKey;
@@ -27,7 +29,11 @@ use crate::webxdc::{
 };
 use crate::{
     account_host,
-    state::{DesktopState, webxdc::storage_bytes},
+    commands::CommandError,
+    state::{
+        DesktopState, PasteProgress, PastedPiece, PastedTarget,
+        webxdc::{WebxdcDraftTarget, WebxdcHostError, storage_bytes},
+    },
 };
 
 /// One bridge body may be 512 KiB: a 64 KiB storage value can grow sixfold
@@ -41,8 +47,48 @@ const MAX_DROPPED_LABEL_BYTES: usize = 64;
 /// The most sends one view queues while the one worker drains them, so a page
 /// that ignores its own pacing cannot grow host memory without bound.
 const MAX_QUEUED_SENDS: usize = 200;
+/// One `sendToChat` file may hold what a pasted attachment may hold.
+const MAX_CHAT_FILE_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_CHAT_TEXT_BYTES: usize = 16_000;
+const MAX_CHAT_FILE_NAME_BYTES: usize = 255;
+/// Only one app file may be arriving at a time; a newer one ends the oldest.
+const MAX_CHAT_DRAFTS: usize = 1;
+/// `importFiles` picks at most this many files.
+const MAX_IMPORT_FILES: usize = 8;
+/// A phone hands its picks to the view whole, from the main window: they stay small.
+const MAX_IMPORT_FILE_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_IMPORT_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
+/// A desktop streams its picks into the view in chunks (`stream_import`), never holding more
+/// than one chunk: a film of several gigabytes fits.
+#[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+const MAX_DESKTOP_IMPORT_FILE_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+#[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+const MAX_DESKTOP_IMPORT_TOTAL_BYTES: u64 = 32 * 1024 * 1024 * 1024;
+/// One streamed piece: the view turns each into a `Blob` part at once, so neither side holds
+/// the whole file.
+#[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+const IMPORT_CHUNK_BYTES: usize = 4 * 1024 * 1024;
+const MAX_IMPORT_FILTERS: usize = 32;
+const CHAT_DRAFT_EVENT: &str = "webxdc-draft";
+/// Mobile `importFiles`: the main window shows the request, the person picks there.
+pub(crate) const IMPORT_REQUEST_EVENT: &str = "webxdc-import-request";
 /// A burst large enough for normal batch sends, then one update a second.
 const RATE_BURST: f64 = 20.0;
+/// `sendToChat` and `importFiles` are a person's actions, never a stream: a few at once, then
+/// one every two seconds, so a looping Yapp cannot bury the composer or the screen in pickers.
+const CHAT_RATE_BURST: f64 = 4.0;
+const CHAT_RATE_PER_SECOND: f64 = 0.5;
+/// Every message a Yapp posts is read on the host's UI thread, so its intake is bounded before
+/// anything is parsed: a burst that carries a whole 32 MiB `sendToChat` file, then a steady pace.
+/// A flood past it is dropped for that Yapp alone; the host and every other view never wait on it.
+const INTAKE_BURST_MESSAGES: f64 = 1_024.0;
+const INTAKE_MESSAGES_PER_SECOND: f64 = 256.0;
+const INTAKE_BURST_BYTES: f64 = 48.0 * 1024.0 * 1024.0;
+const INTAKE_BYTES_PER_SECOND: f64 = 16.0 * 1024.0 * 1024.0;
+/// The stable refusal a Yapp's `sendToChat`/`importFiles` gets past its pace.
+const RATE_LIMITED_CODE: &str = "webxdc_rate_limited";
+/// The refusal while this Yapp's previous draft or picker is still open.
+const BUSY_CODE: &str = "webxdc_busy";
 
 /// HUNT-apps-2: the main window event an update the host refused to author sends, so the
 /// pane tells the user (a write past the app's pace, a conflict, a lock).
@@ -74,6 +120,15 @@ enum BridgeMessage {
         value: String,
     },
     Heartbeat,
+    /// Yapps compaction: one piece of the page's `exportState()` (`bridge_durability`).
+    ExportState {
+        seq: u32,
+        last: bool,
+        #[serde(default)]
+        data: String,
+        #[serde(default)]
+        missing: bool,
+    },
     /// Note 33, S7: `joinRealtimeChannel()`.
     RealtimeJoin,
     /// Note 33, S7: one channel `send`, its bytes as base64.
@@ -86,6 +141,29 @@ enum BridgeMessage {
     /// updates after `after` (cost item, hunt 2026-11-21).
     Replay {
         after: u64,
+    },
+    /// Standard webxdc `sendToChat`: text and/or one file, staged as this
+    /// conversation's draft. A file arrives in base64 pieces of one `size`.
+    SendToChat {
+        id: String,
+        #[serde(default)]
+        text: String,
+        #[serde(default)]
+        name: String,
+        #[serde(default)]
+        size: u64,
+        #[serde(default)]
+        data: String,
+    },
+    /// Standard webxdc `importFiles`: the system picker, filtered as asked.
+    ImportFiles {
+        id: String,
+        #[serde(default, rename = "mimeTypes")]
+        mime_types: Vec<String>,
+        #[serde(default)]
+        extensions: Vec<String>,
+        #[serde(default)]
+        multiple: bool,
     },
 }
 
@@ -116,26 +194,15 @@ pub(crate) struct SeenUpdate {
 
 /// Host-verified order metadata on every delivered update (note 33 owner
 /// addition). The app receives it as `update.yappers` and cannot forge it.
-///
-/// In an app room in ledger mode (webxdc S6) `ledger.time` is the update's
-/// signed time: every member orders the room's updates the same strict way
-/// by (`ledger.time`, `sender.addr`, `sender.device`, `sequence`). The host
-/// refuses an update whose payload claims a top-level `yappers` field there.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct OrderMetadata {
     pub(crate) sender: VerifiedSender,
     pub(crate) sequence: u64,
     pub(crate) seen: Vec<SeenUpdate>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) ledger: Option<LedgerOrder>,
-}
-
-/// Ledger mode's order key beyond the sender and sequence.
-#[derive(Clone, Copy, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct LedgerOrder {
-    pub(crate) time: u64,
+    /// The instance's first update, its carried state (compaction).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) carry: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -184,7 +251,7 @@ impl DeliveredUpdate {
                 },
                 sequence: update.sequence,
                 seen: update.seen.iter().map(seen_update).collect(),
-                ledger: update.ledger_time_ms.map(|time| LedgerOrder { time }),
+                carry: update.carry,
             },
         })
     }
@@ -204,6 +271,54 @@ struct PendingSend {
     summary: String,
 }
 
+/// One `sendToChat` file still arriving as base64 pieces. Its text is kept
+/// until the whole file is here, so the draft lands as one piece of work.
+struct PendingChatDraft {
+    text: String,
+    name: String,
+    size: u64,
+    bytes: Vec<u8>,
+}
+
+/// The draft event the frontend places in the conversation's composer.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WebxdcDraftEvent {
+    instance: String,
+    target: WebxdcDraftTargetDto,
+    text: String,
+    selection: Option<crate::state::PickSpaceAttachmentsResponse>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum WebxdcDraftTargetDto {
+    Dm {
+        peer_account_id: String,
+    },
+    Space {
+        space_id: String,
+        channel_id: String,
+    },
+}
+
+impl WebxdcDraftTargetDto {
+    fn of(target: &WebxdcDraftTarget) -> Self {
+        match target {
+            WebxdcDraftTarget::Dm(peer) => Self::Dm {
+                peer_account_id: peer.clone(),
+            },
+            WebxdcDraftTarget::Space {
+                space_id,
+                channel_id,
+            } => Self::Space {
+                space_id: space_id.clone(),
+                channel_id: channel_id.clone(),
+            },
+        }
+    }
+}
+
 /// The bridge's in-memory state. The storage map here is authoritative while
 /// the view is open; every change schedules the encrypted row.
 #[derive(Default)]
@@ -216,13 +331,58 @@ pub(crate) struct BridgeState {
     pub(crate) storage: BTreeMap<String, String>,
     pub(crate) heartbeats: u64,
     pub(crate) last_heartbeat: Option<Instant>,
+    /// Messages dropped unread because the Yapp posted past its intake bound.
+    pub(crate) flooded: u64,
+    /// The view's renderer process is gone (crashed or killed by the system).
+    pub(crate) renderer_gone: bool,
+    chat_drafts: BTreeMap<String, PendingChatDraft>,
     limiter: RateLimiter,
+    chat_limiter: RateLimiter,
+    intake_messages: RateLimiter,
+    intake_bytes: RateLimiter,
+    /// One `sendToChat` draft is being placed at a time.
+    drafting: bool,
+    /// The one open `importFiles` request (its id), if any.
+    importing: Option<String>,
 }
 
 impl BridgeState {
     /// The storage bytes the quota counts.
     pub(crate) fn storage_bytes(&self) -> usize {
         storage_bytes(&self.storage)
+    }
+
+    /// Whether one more message of `bytes` fits this Yapp's intake bound.
+    pub(crate) fn admit(&mut self, now: Instant, bytes: usize) -> bool {
+        let fits =
+            self.intake_messages
+                .take(now, INTAKE_BURST_MESSAGES, INTAKE_MESSAGES_PER_SECOND, 1.0)
+                && self.intake_bytes.take(
+                    now,
+                    INTAKE_BURST_BYTES,
+                    INTAKE_BYTES_PER_SECOND,
+                    bytes as f64,
+                );
+        if !fits {
+            self.flooded = self.flooded.saturating_add(1);
+        }
+        fits
+    }
+
+    /// Everything the Yapp was waiting on is let go: a hung or crashed view answers nothing.
+    pub(crate) fn abandon_pending(&mut self) {
+        self.chat_drafts.clear();
+        self.drafting = false;
+        self.importing = None;
+    }
+
+    /// The open import request `id`, taken once: a second answer finds nothing.
+    pub(crate) fn take_import(&mut self, id: &str) -> bool {
+        if self.importing.as_deref() == Some(id) {
+            self.importing = None;
+            return true;
+        }
+        false
     }
 
     pub(crate) fn drop_message(&mut self, reason: &str) {
@@ -248,19 +408,24 @@ struct RateLimiter {
 
 impl RateLimiter {
     fn allow(&mut self, now: Instant) -> bool {
+        self.take(now, RATE_BURST, RATE_PER_SECOND, 1.0)
+    }
+
+    /// Take `cost` tokens from a bucket of `burst` that refills at `per_second`.
+    fn take(&mut self, now: Instant, burst: f64, per_second: f64, cost: f64) -> bool {
         let tokens = match self.last {
             Some(last) => {
                 let elapsed = now.saturating_duration_since(last).as_secs_f64();
-                (self.tokens + elapsed * RATE_PER_SECOND).min(RATE_BURST)
+                (self.tokens + elapsed * per_second).min(burst)
             }
-            None => RATE_BURST,
+            None => burst,
         };
         self.last = Some(now);
-        if tokens < 1.0 {
+        if tokens < cost {
             self.tokens = tokens;
             return false;
         }
-        self.tokens = tokens - 1.0;
+        self.tokens = tokens - cost;
         true
     }
 }
@@ -280,9 +445,6 @@ pub(crate) struct BridgeScope {
     /// The chat whose lock covers the app's writes too.
     pub(crate) lock: hub_store::ChatLockTarget,
     pub(crate) can_write: bool,
-    /// Webxdc S6: the app room is in ledger mode, where the `yappers` payload
-    /// field is the host's.
-    pub(crate) ledger: bool,
     pub(crate) key: Arc<WebxdcStorageKey>,
     pub(crate) state: Arc<DesktopState>,
     /// `None` only in the bridge's pure unit tests, which never consult it.
@@ -363,8 +525,12 @@ fn lock_bridge(bridge: &Mutex<BridgeState>) -> MutexGuard<'_, BridgeState> {
 }
 
 /// One IPC message from the app view. The source must be the xdc document, the
-/// body is bounded, and only the three known kinds are parsed.
+/// body is bounded, and only the known kinds are parsed.
 pub(crate) fn handle(scope: &BridgeScope, request: Request<String>) {
+    // Bounded before anything else is read: a flood costs the host one counter per message.
+    if !lock_bridge(&scope.bridge).admit(Instant::now(), request.body().len()) {
+        return;
+    }
     if !crate::webxdc::is_xdc_url(&request.uri().to_string()) {
         lock_bridge(&scope.bridge).drop_message("foreign-source");
         return;
@@ -402,6 +568,8 @@ pub(crate) fn handle(scope: &BridgeScope, request: Request<String>) {
             | "realtime-send"
             | "realtime-leave"
             | "replay"
+            | "send-to-chat"
+            | "import-files"
     ) {
         let mut bridge = lock_bridge(&scope.bridge);
         bridge.drop_message(kind);
@@ -436,6 +604,8 @@ fn has_only_fields(value: &Value, kind: &str) -> bool {
         "heartbeat" | "realtime-join" | "realtime-leave" => &["type"],
         "realtime-send" => &["type", "data"],
         "replay" => &["type", "after"],
+        "send-to-chat" => &["type", "id", "text", "name", "size", "data"],
+        "import-files" => &["type", "id", "mimeTypes", "extensions", "multiple"],
         _ => return false,
     };
     object.keys().all(|key| allowed.contains(&key.as_str()))
@@ -467,14 +637,6 @@ fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
             };
             if encoded.len() > MAX_UPDATE_BYTES {
                 bridge.drop_message("update-too-large");
-                return Applied::Nothing;
-            }
-            if scope.ledger
-                && payload
-                    .as_object()
-                    .is_some_and(|object| object.contains_key("yappers"))
-            {
-                bridge.drop_message("forged-metadata");
                 return Applied::Nothing;
             }
             if !bridge.limiter.allow(now) {
@@ -531,6 +693,15 @@ fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
                 }
             }
             Applied::Storage
+        }
+        BridgeMessage::ExportState {
+            seq,
+            last,
+            data,
+            missing,
+        } => {
+            super::bridge_durability::piece(&scope.instance, seq, last, &data, missing);
+            Applied::Nothing
         }
         BridgeMessage::Heartbeat => {
             bridge.heartbeats = bridge.heartbeats.saturating_add(1);
@@ -595,6 +766,189 @@ fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
                     after,
                 );
             }
+            Applied::Nothing
+        }
+        BridgeMessage::SendToChat {
+            id,
+            text,
+            name,
+            size,
+            data,
+        } => {
+            if scope.state.chat_lock_blocks(scope.lock) {
+                drop(bridge);
+                answer_chat(scope, &id, Some("chat_locked"));
+                return Applied::Nothing;
+            }
+            if !valid_request_id(&id) {
+                bridge.drop_message("invalid-request-id");
+                return Applied::Nothing;
+            }
+            // A new draft (not the next piece of a file already arriving) is a person's action:
+            // paced, and one at a time.
+            if !bridge.chat_drafts.contains_key(&id) {
+                if bridge.drafting {
+                    drop(bridge);
+                    answer_chat(scope, &id, Some(BUSY_CODE));
+                    return Applied::Nothing;
+                }
+                if !bridge
+                    .chat_limiter
+                    .take(now, CHAT_RATE_BURST, CHAT_RATE_PER_SECOND, 1.0)
+                {
+                    bridge.rate_limited += 1;
+                    bridge.drop_message("chat-rate-limited");
+                    drop(bridge);
+                    answer_chat(scope, &id, Some(RATE_LIMITED_CODE));
+                    return Applied::Nothing;
+                }
+            }
+            if text.len() > MAX_CHAT_TEXT_BYTES || has_forbidden_control(&text) {
+                bridge.drop_message("invalid-chat-text");
+                drop(bridge);
+                answer_chat(scope, &id, Some("webxdc_send_to_chat_invalid"));
+                return Applied::Nothing;
+            }
+            if name.is_empty() {
+                if size != 0 || !data.is_empty() || text.is_empty() {
+                    bridge.drop_message("invalid-chat-draft");
+                    drop(bridge);
+                    answer_chat(scope, &id, Some("webxdc_send_to_chat_invalid"));
+                    return Applied::Nothing;
+                }
+                let target = match scope
+                    .state
+                    .webxdc_draft_target(scope.account, &scope.instance)
+                {
+                    Ok(target) => target,
+                    Err(error) => {
+                        drop(bridge);
+                        answer_chat(scope, &id, Some(host_error_code(error)));
+                        return Applied::Nothing;
+                    }
+                };
+                bridge.drafting = true;
+                drop(bridge);
+                deliver_chat_draft(scope, id, target, text, None);
+                return Applied::Nothing;
+            }
+            if name.len() > MAX_CHAT_FILE_NAME_BYTES
+                || name.chars().any(char::is_control)
+                || size > MAX_CHAT_FILE_BYTES
+            {
+                bridge.drop_message("invalid-chat-file");
+                drop(bridge);
+                answer_chat(scope, &id, Some("space_attachment_paste_too_large"));
+                return Applied::Nothing;
+            }
+            let chunk = match BASE64.decode(data.as_bytes()) {
+                Ok(chunk) => chunk,
+                Err(_) => {
+                    bridge.drop_message("invalid-chat-file-data");
+                    drop(bridge);
+                    answer_chat(scope, &id, Some("webxdc_send_to_chat_invalid"));
+                    return Applied::Nothing;
+                }
+            };
+            while bridge.chat_drafts.len() >= MAX_CHAT_DRAFTS
+                && !bridge.chat_drafts.contains_key(&id)
+            {
+                let Some(oldest) = bridge.chat_drafts.keys().next().cloned() else {
+                    break;
+                };
+                bridge.chat_drafts.remove(&oldest);
+            }
+            let completed = {
+                let draft =
+                    bridge
+                        .chat_drafts
+                        .entry(id.clone())
+                        .or_insert_with(|| PendingChatDraft {
+                            text: text.clone(),
+                            name: name.clone(),
+                            size,
+                            bytes: Vec::new(),
+                        });
+                if draft.name != name
+                    || draft.size != size
+                    || draft.bytes.len() as u64 + chunk.len() as u64 > size
+                {
+                    Some(false)
+                } else {
+                    draft.bytes.extend_from_slice(&chunk);
+                    (draft.bytes.len() as u64 >= size).then_some(true)
+                }
+            };
+            match completed {
+                Some(true) => {}
+                Some(false) => {
+                    bridge.chat_drafts.remove(&id);
+                    bridge.drop_message("invalid-chat-file");
+                    drop(bridge);
+                    answer_chat(scope, &id, Some("webxdc_send_to_chat_invalid"));
+                    return Applied::Nothing;
+                }
+                None => return Applied::Nothing,
+            }
+            let draft = bridge
+                .chat_drafts
+                .remove(&id)
+                .expect("the completing piece is in the map");
+            let target = match scope
+                .state
+                .webxdc_draft_target(scope.account, &scope.instance)
+            {
+                Ok(target) => target,
+                Err(error) => {
+                    drop(bridge);
+                    answer_chat(scope, &id, Some(host_error_code(error)));
+                    return Applied::Nothing;
+                }
+            };
+            bridge.drafting = true;
+            drop(bridge);
+            let text = draft.text.clone();
+            deliver_chat_draft(scope, id, target, text, Some(draft));
+            Applied::Nothing
+        }
+        BridgeMessage::ImportFiles {
+            id,
+            mime_types,
+            extensions,
+            multiple,
+        } => {
+            if !valid_request_id(&id) {
+                bridge.drop_message("invalid-request-id");
+                return Applied::Nothing;
+            }
+            if mime_types.len() > MAX_IMPORT_FILTERS
+                || extensions.len() > MAX_IMPORT_FILTERS
+                || !mime_types.iter().all(|value| valid_mime_type(value))
+                || !extensions.iter().all(|value| valid_extension(value))
+            {
+                bridge.drop_message("invalid-import-filter");
+                drop(bridge);
+                answer_import(scope, &id, Err("webxdc_import_invalid"));
+                return Applied::Nothing;
+            }
+            if bridge.importing.is_some() {
+                drop(bridge);
+                answer_import(scope, &id, Err(BUSY_CODE));
+                return Applied::Nothing;
+            }
+            if !bridge
+                .chat_limiter
+                .take(now, CHAT_RATE_BURST, CHAT_RATE_PER_SECOND, 1.0)
+            {
+                bridge.rate_limited += 1;
+                bridge.drop_message("import-rate-limited");
+                drop(bridge);
+                answer_import(scope, &id, Err(RATE_LIMITED_CODE));
+                return Applied::Nothing;
+            }
+            bridge.importing = Some(id.clone());
+            drop(bridge);
+            start_import(scope, id, extensions, mime_types, multiple);
             Applied::Nothing
         }
     }
@@ -762,6 +1116,502 @@ async fn save_worker(
     }
 }
 
+fn has_forbidden_control(text: &str) -> bool {
+    text.chars()
+        .any(|character| character.is_control() && !matches!(character, '\t' | '\n' | '\r'))
+}
+
+fn valid_request_id(id: &str) -> bool {
+    id.len() == 32
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn valid_extension(value: &str) -> bool {
+    let Some(extension) = value.strip_prefix('.') else {
+        return false;
+    };
+    !extension.is_empty()
+        && extension.len() <= 16
+        && extension.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
+fn valid_mime_type(value: &str) -> bool {
+    let Some((kind, subtype)) = value.split_once('/') else {
+        return false;
+    };
+    !kind.is_empty()
+        && !subtype.is_empty()
+        && value.len() <= 100
+        && value.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'+' | b'-' | b'*')
+        })
+}
+
+fn host_error_code(error: WebxdcHostError) -> &'static str {
+    match error {
+        WebxdcHostError::NoChat => "webxdc_draft_no_chat",
+        _ => "webxdc_unavailable",
+    }
+}
+
+fn chat_answer_script(id: &str, error: Option<&str>) -> String {
+    let id = js::json_for_script(&id.to_owned());
+    let error = error.map_or_else(
+        || "null".to_owned(),
+        |error| js::json_for_script(&error.to_owned()),
+    );
+    format!("window.__webxdcSendToChatResult && window.__webxdcSendToChatResult({id}, {error});")
+}
+
+/// The files a person picked for `importFiles` (an empty list when they cancelled), or the
+/// refusal the app's promise rejects with.
+pub(crate) type ImportAnswer<'a> = Result<&'a [(String, Vec<u8>)], &'a str>;
+
+pub(crate) fn import_answer_script(id: &str, answer: ImportAnswer<'_>) -> String {
+    let (files, error) = match answer {
+        Ok(files) => (
+            files
+                .iter()
+                .map(|(name, bytes)| {
+                    serde_json::json!({
+                        "name": name,
+                        "data": BASE64.encode(bytes),
+                    })
+                })
+                .collect::<Vec<Value>>(),
+            "null".to_owned(),
+        ),
+        Err(code) => (Vec::new(), js::json_for_script(&code.to_owned())),
+    };
+    format!(
+        "window.__webxdcImportFilesResult && window.__webxdcImportFilesResult({}, {}, {error});",
+        js::json_for_script(&id.to_owned()),
+        js::json_for_script(&files)
+    )
+}
+
+/// Tell the app view an answer, in a task of the account's runtime. With no
+/// view there is nobody to tell.
+fn answer_view(app: &AppHandle, instance: &str, script: String) {
+    let Some(runtime) = account_host::current_runtime(app) else {
+        return;
+    };
+    let app = app.clone();
+    let instance = instance.to_owned();
+    runtime.spawn("webxdc-bridge-answer", async move {
+        let _ = crate::webxdc::runner::evaluate_in_view(&app, instance, script).await;
+    });
+}
+
+fn answer_chat(scope: &BridgeScope, id: &str, error: Option<&str>) {
+    if let Some(app) = scope.app.as_ref() {
+        answer_view(app, &scope.instance, chat_answer_script(id, error));
+    }
+}
+
+fn answer_import(scope: &BridgeScope, id: &str, answer: ImportAnswer<'_>) {
+    if let Some(app) = scope.app.as_ref() {
+        answer_view(app, &scope.instance, import_answer_script(id, answer));
+    }
+}
+
+/// Emit the draft for the frontend composer, and stage a file first when the
+/// app attached one. The app's promise settles only after both the backend
+/// selection (for a file) and the draft event are placed.
+fn deliver_chat_draft(
+    scope: &BridgeScope,
+    id: String,
+    target: WebxdcDraftTarget,
+    text: String,
+    file: Option<PendingChatDraft>,
+) {
+    let bridge = Arc::clone(&scope.bridge);
+    let Some(app) = scope.app.clone() else {
+        lock_bridge(&bridge).drafting = false;
+        return;
+    };
+    let instance = scope.instance.clone();
+    let target_dto = WebxdcDraftTargetDto::of(&target);
+    let Some(runtime) = account_host::current_runtime(&app) else {
+        lock_bridge(&bridge).drafting = false;
+        return;
+    };
+    let state = Arc::clone(&scope.state);
+    runtime.spawn("webxdc-send-to-chat", async move {
+        // The next draft may start once this one is placed or refused, whichever way it ends.
+        let _done = DraftDone(Arc::clone(&bridge));
+        let selection = match file {
+            None => None,
+            Some(file) => {
+                let pasted_target = match &target {
+                    WebxdcDraftTarget::Dm(peer) => PastedTarget::Dm {
+                        peer_account_id: peer.clone(),
+                    },
+                    WebxdcDraftTarget::Space {
+                        space_id,
+                        channel_id,
+                    } => PastedTarget::Space {
+                        space_id: space_id.clone(),
+                        channel_id: channel_id.clone(),
+                    },
+                };
+                let piece = PastedPiece::webxdc(pasted_target, file.name, file.size, None);
+                match state.stage_pasted(piece, &file.bytes) {
+                    Ok(PasteProgress::Done { selection }) => Some(selection),
+                    Ok(PasteProgress::Partial { .. }) => {
+                        answer_view(
+                            &app,
+                            &instance,
+                            chat_answer_script(&id, Some("webxdc_send_to_chat_invalid")),
+                        );
+                        return;
+                    }
+                    Err(error) => {
+                        let code = CommandError::from(error).code().to_owned();
+                        answer_view(&app, &instance, chat_answer_script(&id, Some(&code)));
+                        return;
+                    }
+                }
+            }
+        };
+        crate::account_events::emit_account(
+            &app,
+            state.event_session_id(),
+            CHAT_DRAFT_EVENT,
+            WebxdcDraftEvent {
+                instance: instance.clone(),
+                target: target_dto,
+                text,
+                selection,
+            },
+        );
+        answer_view(&app, &instance, chat_answer_script(&id, None));
+    });
+}
+
+/// Clears the one-draft-at-a-time mark when a draft task ends.
+struct DraftDone(Arc<Mutex<BridgeState>>);
+
+impl Drop for DraftDone {
+    fn drop(&mut self) {
+        lock_bridge(&self.0).drafting = false;
+    }
+}
+
+/// The request the main window shows on a phone, where the person picks the files.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ImportRequestEvent {
+    pub(crate) instance: String,
+    pub(crate) id: String,
+    /// The `accept` value of the system file input: extensions and MIME types.
+    pub(crate) accept: Vec<String>,
+    pub(crate) multiple: bool,
+    pub(crate) max_files: usize,
+    pub(crate) max_file_bytes: u64,
+    pub(crate) max_total_bytes: u64,
+}
+
+fn start_import(
+    scope: &BridgeScope,
+    id: String,
+    extensions: Vec<String>,
+    mime_types: Vec<String>,
+    multiple: bool,
+) {
+    let bridge = Arc::clone(&scope.bridge);
+    let Some(app) = scope.app.clone() else {
+        lock_bridge(&bridge).importing = None;
+        return;
+    };
+    let instance = scope.instance.clone();
+    if cfg!(any(target_os = "android", target_os = "ios")) {
+        // A phone has no native picker the host can open from here: the main window shows the
+        // request and the system file input there, the one the composers use for attachments.
+        let mut accept = extensions;
+        accept.extend(mime_types);
+        crate::account_events::emit_account(
+            &app,
+            scope.state.event_session_id(),
+            IMPORT_REQUEST_EVENT,
+            ImportRequestEvent {
+                instance,
+                id,
+                accept,
+                multiple,
+                max_files: MAX_IMPORT_FILES,
+                max_file_bytes: MAX_IMPORT_FILE_BYTES,
+                max_total_bytes: MAX_IMPORT_TOTAL_BYTES,
+            },
+        );
+        return;
+    }
+    let Some(runtime) = account_host::current_runtime(&app) else {
+        lock_bridge(&bridge).importing = None;
+        return;
+    };
+    let extensions = import_extension_filter(&extensions, &mime_types);
+    runtime.spawn("webxdc-import-files", async move {
+        let picker_app = app.clone();
+        let picked = tokio::task::spawn_blocking(move || {
+            pick_import_files(&picker_app, &extensions, multiple)
+        })
+        .await
+        .unwrap_or(Err("webxdc_import_failed"));
+        // A view that was closed or replaced meanwhile no longer waits for this answer.
+        if !lock_bridge(&bridge).take_import(&id) {
+            return;
+        }
+        match picked {
+            Ok(files) if !files.is_empty() => stream_import(&app, &instance, &id, &files).await,
+            // A cancelled pick is an empty list; a refusal rejects the app's promise.
+            Ok(_) => answer_now(&app, instance, import_answer_script(&id, Ok(&[]))).await,
+            Err(code) => answer_now(&app, instance, import_answer_script(&id, Err(code))).await,
+        }
+    });
+}
+
+async fn answer_now(app: &AppHandle, instance: String, script: String) {
+    let _ = crate::webxdc::runner::evaluate_in_view(app, instance, script).await;
+}
+
+/// One desktop pick: its name, its file and the size it had when it was checked.
+#[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PickedFile {
+    pub(crate) name: String,
+    pub(crate) path: std::path::PathBuf,
+    pub(crate) size: u64,
+}
+
+/// The script that starts a streamed answer: the files' names and sizes.
+pub(crate) fn import_begin_script(id: &str, files: &[PickedFile]) -> String {
+    let files: Vec<Value> = files
+        .iter()
+        .map(|file| serde_json::json!({ "name": file.name, "size": file.size }))
+        .collect();
+    format!(
+        "window.__webxdcImportBegin && window.__webxdcImportBegin({}, {});",
+        js::json_for_script(&id.to_owned()),
+        js::json_for_script(&files)
+    )
+}
+
+/// The script that hands the view one piece of file `index`.
+pub(crate) fn import_chunk_script(id: &str, index: usize, bytes: &[u8]) -> String {
+    format!(
+        "window.__webxdcImportChunk && window.__webxdcImportChunk({}, {index}, \"{}\");",
+        js::json_for_script(&id.to_owned()),
+        BASE64.encode(bytes)
+    )
+}
+
+/// The script that ends a streamed answer: the files are complete, or `error` says why not.
+pub(crate) fn import_end_script(id: &str, error: Option<&str>) -> String {
+    let error = error.map_or_else(
+        || "null".to_owned(),
+        |error| js::json_for_script(&error.to_owned()),
+    );
+    format!(
+        "window.__webxdcImportEnd && window.__webxdcImportEnd({}, {error});",
+        js::json_for_script(&id.to_owned())
+    )
+}
+
+/// Streams `files` into the view, a chunk at a time, each written only after the view took the
+/// last: memory stays one chunk whatever the files weigh. A file that changed size since it was
+/// checked, or a read that fails, ends the answer with a refusal; a view that went away ends it
+/// quietly.
+#[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+async fn stream_import(app: &AppHandle, instance: &str, id: &str, files: &[PickedFile]) {
+    use tokio::io::AsyncReadExt;
+
+    let evaluate =
+        |script: String| crate::webxdc::runner::evaluate_in_view(app, instance.to_owned(), script);
+    if evaluate(import_begin_script(id, files)).await.is_err() {
+        return;
+    }
+    let mut buffer = vec![0_u8; IMPORT_CHUNK_BYTES];
+    for (index, file) in files.iter().enumerate() {
+        let Ok(mut reader) = tokio::fs::File::open(&file.path).await else {
+            let _ = evaluate(import_end_script(id, Some("webxdc_import_failed"))).await;
+            return;
+        };
+        let mut sent = 0_u64;
+        loop {
+            let read = match reader.read(&mut buffer).await {
+                Ok(0) => break,
+                Ok(read) => read,
+                Err(_) => {
+                    let _ = evaluate(import_end_script(id, Some("webxdc_import_failed"))).await;
+                    return;
+                }
+            };
+            sent += read as u64;
+            if sent > file.size {
+                let _ = evaluate(import_end_script(id, Some("webxdc_import_failed"))).await;
+                return;
+            }
+            if evaluate(import_chunk_script(id, index, &buffer[..read]))
+                .await
+                .is_err()
+            {
+                return;
+            }
+        }
+        if sent != file.size {
+            let _ = evaluate(import_end_script(id, Some("webxdc_import_failed"))).await;
+            return;
+        }
+    }
+    let _ = evaluate(import_end_script(id, None)).await;
+}
+
+/// The files a person picked on a phone, checked against the same bounds as the desktop picker.
+pub(crate) fn checked_import(
+    files: Vec<(String, Vec<u8>)>,
+) -> Result<Vec<(String, Vec<u8>)>, &'static str> {
+    if files.len() > MAX_IMPORT_FILES {
+        return Err("webxdc_import_too_many");
+    }
+    let mut total = 0_u64;
+    for (name, bytes) in &files {
+        if name.is_empty()
+            || name.len() > MAX_CHAT_FILE_NAME_BYTES
+            || name.chars().any(char::is_control)
+        {
+            return Err("webxdc_import_invalid");
+        }
+        let size = bytes.len() as u64;
+        if size > MAX_IMPORT_FILE_BYTES {
+            return Err("webxdc_import_too_large");
+        }
+        total = total.saturating_add(size);
+        if total > MAX_IMPORT_TOTAL_BYTES {
+            return Err("webxdc_import_too_large");
+        }
+    }
+    Ok(files)
+}
+
+/// The native pickers filter by extension. The app's explicit extensions come
+/// first; common MIME types add their usual extensions, so a Yapp that asks
+/// for `text/calendar` still sees `.ics` files. An unknown MIME type adds
+/// nothing rather than hiding the person's files.
+fn import_extension_filter(extensions: &[String], mime_types: &[String]) -> Vec<String> {
+    let mut filter: Vec<String> = extensions
+        .iter()
+        .filter_map(|extension| extension.strip_prefix('.'))
+        .map(str::to_owned)
+        .collect();
+    for mime in mime_types {
+        let mapped: &[&str] = match mime.as_str() {
+            "text/calendar" => &["ics"],
+            "text/plain" => &["txt", "md"],
+            "application/pdf" => &["pdf"],
+            "application/zip" => &["zip"],
+            "application/json" => &["json"],
+            "image/*" => &["png", "jpg", "jpeg", "gif", "webp", "svg"],
+            "audio/*" => &["mp3", "wav", "ogg", "m4a"],
+            "video/*" => &["mp4", "webm", "mov"],
+            _ => &[],
+        };
+        for extension in mapped {
+            if !filter.iter().any(|held| held == extension) {
+                filter.push((*extension).to_owned());
+            }
+        }
+    }
+    filter
+}
+
+/// The system file picker. A cancelled pick is an empty list; a pick past the bounds is a
+/// refusal the app can tell apart from a cancel.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn pick_import_files(
+    app: &AppHandle,
+    extensions: &[String],
+    multiple: bool,
+) -> Result<Vec<PickedFile>, &'static str> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let extensions: Vec<&str> = extensions.iter().map(String::as_str).collect();
+    let mut builder = app.dialog().file();
+    if !extensions.is_empty() {
+        builder = builder.add_filter("Files", &extensions);
+    }
+    let picked = if multiple {
+        builder.blocking_pick_files()
+    } else {
+        builder.blocking_pick_file().map(|path| vec![path])
+    };
+    let Some(picked) = picked else {
+        return Ok(Vec::new());
+    };
+    let paths = picked
+        .into_iter()
+        .map(|path| path.into_path().map_err(|_| "webxdc_import_failed"))
+        .collect::<Result<Vec<_>, _>>()?;
+    check_import_paths(
+        &paths,
+        MAX_DESKTOP_IMPORT_FILE_BYTES,
+        MAX_DESKTOP_IMPORT_TOTAL_BYTES,
+    )
+}
+
+/// Checks picked files against the bounds by their metadata, before a byte is read: each a
+/// regular file with a usable name, within `max_file` and, all together, `max_total`. The
+/// stream then reads no more than the size checked here.
+#[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+fn check_import_paths(
+    paths: &[std::path::PathBuf],
+    max_file: u64,
+    max_total: u64,
+) -> Result<Vec<PickedFile>, &'static str> {
+    if paths.len() > MAX_IMPORT_FILES {
+        return Err("webxdc_import_too_many");
+    }
+    let mut picked = Vec::with_capacity(paths.len());
+    let mut total = 0_u64;
+    for path in paths {
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.is_empty() && name.len() <= MAX_CHAT_FILE_NAME_BYTES)
+            .ok_or("webxdc_import_invalid")?
+            .to_owned();
+        let metadata = std::fs::metadata(path).map_err(|_| "webxdc_import_failed")?;
+        if !metadata.is_file() {
+            return Err("webxdc_import_invalid");
+        }
+        if metadata.len() > max_file {
+            return Err("webxdc_import_too_large");
+        }
+        total = total.saturating_add(metadata.len());
+        if total > max_total {
+            return Err("webxdc_import_too_large");
+        }
+        picked.push(PickedFile {
+            name,
+            path: path.clone(),
+            size: metadata.len(),
+        });
+    }
+    Ok(picked)
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn pick_import_files(
+    _app: &AppHandle,
+    _extensions: &[String],
+    _multiple: bool,
+) -> Result<Vec<PickedFile>, &'static str> {
+    // Never reached: a phone answers through the main window (`IMPORT_REQUEST_EVENT`).
+    Err("webxdc_import_failed")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -818,6 +1668,7 @@ mod tests {
                     dropped_updates: 0,
                     last_seen_serial: 0,
                     created_at_ms: 1,
+                    mode: Default::default(),
                 },
             )
             .unwrap();
@@ -826,7 +1677,6 @@ mod tests {
             instance: hub_app::webxdc::encode_instance_hex(&instance),
             lock: hub_store::ChatLockTarget::dm(peer),
             can_write,
-            ledger: false,
             key,
             state,
             app: None,
@@ -853,6 +1703,100 @@ mod tests {
             payload: serde_json::from_str(payload).unwrap(),
             summary: "note".to_owned(),
         }
+    }
+
+    #[test]
+    fn send_to_chat_accepts_text_and_a_complete_file_and_refuses_bad_shapes() {
+        let bridge = bridge();
+        let (scope, _directory) = scope(Arc::clone(&bridge), true);
+        let id = "a".repeat(32);
+        assert_eq!(
+            apply_at(
+                &scope,
+                BridgeMessage::SendToChat {
+                    id: id.clone(),
+                    text: "hello".to_owned(),
+                    name: String::new(),
+                    size: 0,
+                    data: String::new(),
+                },
+                Instant::now()
+            ),
+            Applied::Nothing
+        );
+        assert_eq!(
+            apply_at(
+                &scope,
+                BridgeMessage::SendToChat {
+                    id: id.clone(),
+                    text: String::new(),
+                    name: "hello.txt".to_owned(),
+                    size: 5,
+                    data: BASE64.encode(b"hello"),
+                },
+                Instant::now()
+            ),
+            Applied::Nothing
+        );
+        {
+            let bridge = lock_bridge(&bridge);
+            assert_eq!(bridge.dropped, 0);
+            assert!(bridge.chat_drafts.is_empty());
+        }
+        assert_eq!(
+            apply_at(
+                &scope,
+                BridgeMessage::SendToChat {
+                    id: "b".repeat(32),
+                    text: String::new(),
+                    name: "too-big.txt".to_owned(),
+                    size: MAX_CHAT_FILE_BYTES + 1,
+                    data: String::new(),
+                },
+                Instant::now()
+            ),
+            Applied::Nothing
+        );
+        assert_eq!(lock_bridge(&bridge).chat_drafts.len(), 0);
+        let message: Value = serde_json::from_str(
+            r#"{"type":"send-to-chat","id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","text":"hi"}"#,
+        )
+        .unwrap();
+        assert!(has_only_fields(&message, "send-to-chat"));
+        let message: Value = serde_json::from_str(
+            r#"{"type":"import-files","id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","extensions":[".ics"],"mimeTypes":["text/calendar"],"multiple":true}"#,
+        )
+        .unwrap();
+        assert!(has_only_fields(&message, "import-files"));
+        assert!(!has_only_fields(
+            &serde_json::json!({"type":"import-files","id":"x","path":"C:/secret"}),
+            "import-files"
+        ));
+    }
+
+    #[test]
+    fn import_filters_are_the_shape_the_system_picker_takes() {
+        for valid in [".ics", ".png", ".tar"] {
+            assert!(valid_extension(valid), "{valid}");
+        }
+        for refused in ["ics", ".", ".png/evil", "", ".pn g"] {
+            assert!(!valid_extension(refused), "{refused:?}");
+        }
+        for valid in ["text/calendar", "image/png", "application/vnd+json"] {
+            assert!(valid_mime_type(valid), "{valid}");
+        }
+        for refused in ["text", "text/", "/plain", "text/plain\n"] {
+            assert!(!valid_mime_type(refused), "{refused:?}");
+        }
+        assert!(!valid_request_id("not-a-request"));
+        assert!(valid_request_id(&"a".repeat(32)));
+        assert_eq!(
+            import_extension_filter(
+                &[".ics".to_owned()],
+                &["text/calendar".to_owned(), "image/*".to_owned()]
+            ),
+            ["ics", "png", "jpg", "jpeg", "gif", "webp", "svg"]
+        );
     }
 
     #[test]
@@ -892,23 +1836,6 @@ mod tests {
         let stale: Value =
             serde_json::from_str(r#"{"type":"storage","op":"set","area":"local"}"#).unwrap();
         assert!(!has_only_fields(&stale, "storage"));
-    }
-
-    /// Webxdc S6: in ledger mode an update claiming the host's `yappers` field
-    /// is dropped before it is queued; other payloads still go.
-    #[test]
-    fn a_ledger_room_drops_an_update_that_forges_host_metadata() {
-        let bridge = bridge();
-        let (mut scope, _directory) = scope(Arc::clone(&bridge), true);
-        scope.ledger = true;
-        apply_at(
-            &scope,
-            update(r#"{"points":9,"yappers":{"sender":"x"}}"#),
-            Instant::now(),
-        );
-        assert_eq!(lock_bridge(&bridge).last_dropped, "forged-metadata");
-        apply_at(&scope, update(r#"{"points":9}"#), Instant::now());
-        assert_eq!(lock_bridge(&bridge).dropped, 1);
     }
 
     #[test]
@@ -1125,7 +2052,7 @@ mod tests {
                 device: "d".repeat(64),
                 sequence: 3,
             }],
-            ledger_time_ms: None,
+            carry: false,
         };
         let delivered = DeliveredUpdate::from_stored(&update).unwrap();
         assert_eq!(delivered.serial, 7);
@@ -1138,15 +2065,15 @@ mod tests {
         assert!(script.contains("\"yappers\""));
         assert!(script.contains("\"sender\""));
         assert!(
-            !script.contains("\"ledger\""),
-            "no ledger order outside ledger mode"
+            !script.contains("\"carry\""),
+            "no carry mark on an ordinary update"
         );
-        let ledger = DeliveredUpdate::from_stored(&WebxdcDeliveredUpdate {
-            ledger_time_ms: Some(1_234),
+        let carry = DeliveredUpdate::from_stored(&WebxdcDeliveredUpdate {
+            carry: true,
             ..update
         })
         .unwrap();
-        assert!(BridgeState::delivery_script(&ledger).contains("\"ledger\":{\"time\":1234}"));
+        assert!(BridgeState::delivery_script(&carry).contains("\"carry\":true"));
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1328,5 +2255,161 @@ mod tests {
                 .iter()
                 .all(|entry| !raw.contains(&entry.addr))
         );
+    }
+
+    #[test]
+    fn import_file_over_limit_is_refused_before_read() {
+        let directory = tempfile::tempdir().unwrap();
+        let huge = directory.path().join("huge.mov");
+        // Its size is past the bound, and nothing of it is ever read.
+        std::fs::File::create(&huge)
+            .unwrap()
+            .set_len(1_001)
+            .unwrap();
+        assert_eq!(
+            check_import_paths(std::slice::from_ref(&huge), 1_000, 4_000),
+            Err("webxdc_import_too_large")
+        );
+        let small = directory.path().join("note.txt");
+        std::fs::write(&small, b"hello").unwrap();
+        assert_eq!(
+            check_import_paths(std::slice::from_ref(&small), 1_000, 4_000).unwrap(),
+            vec![PickedFile {
+                name: "note.txt".to_owned(),
+                path: small.clone(),
+                size: 5,
+            }]
+        );
+        // Three files under the per-file bound but past the total are refused by their sizes too.
+        let parts: Vec<_> = (0..3)
+            .map(|index| {
+                let path = directory.path().join(format!("part{index}.bin"));
+                std::fs::File::create(&path)
+                    .unwrap()
+                    .set_len(1_000)
+                    .unwrap();
+                path
+            })
+            .collect();
+        assert_eq!(
+            check_import_paths(&parts, 1_000, 2_500),
+            Err("webxdc_import_too_large")
+        );
+        // A folder is not a file.
+        assert_eq!(
+            check_import_paths(&[directory.path().to_path_buf()], 1_000, 4_000),
+            Err("webxdc_import_invalid")
+        );
+        // The desktop bounds take a film of several gigabytes; a phone's stay small.
+        const _: () = assert!(MAX_DESKTOP_IMPORT_FILE_BYTES >= 8 * 1024 * 1024 * 1024);
+        const _: () = assert!(MAX_IMPORT_FILE_BYTES <= 32 * 1024 * 1024);
+    }
+
+    /// Yapps round C: a desktop pick reaches the view in pieces, each a script of its own, so
+    /// neither side ever holds the whole file.
+    #[test]
+    fn a_streamed_import_is_a_begin_bounded_chunks_and_an_end() {
+        let file = PickedFile {
+            name: "film \"one\".mp4".to_owned(),
+            path: std::path::PathBuf::from("film.mp4"),
+            size: 3,
+        };
+        let begin = import_begin_script("abc", std::slice::from_ref(&file));
+        assert!(begin.starts_with("window.__webxdcImportBegin && window.__webxdcImportBegin("));
+        assert!(begin.contains("\"size\":3"));
+        assert!(
+            !begin.contains("film.mp4\""),
+            "the path never reaches the view"
+        );
+        let chunk = import_chunk_script("abc", 0, b"hey");
+        assert!(chunk.ends_with("(\"abc\", 0, \"aGV5\");"));
+        assert!(
+            import_chunk_script("abc", 0, &vec![7; IMPORT_CHUNK_BYTES]).len()
+                < IMPORT_CHUNK_BYTES * 4 / 3 + 200
+        );
+        assert!(import_end_script("abc", None).ends_with("(\"abc\", null);"));
+        assert!(
+            import_end_script("abc", Some("webxdc_import_failed"))
+                .ends_with("(\"abc\", \"webxdc_import_failed\");")
+        );
+    }
+
+    #[test]
+    fn a_bridge_flood_is_bounded_for_that_yapp_alone() {
+        let now = Instant::now();
+        let mut flooding = BridgeState::default();
+        let admitted = (0..100_000).filter(|_| flooding.admit(now, 64)).count();
+        assert_eq!(admitted, INTAKE_BURST_MESSAGES as usize);
+        assert_eq!(flooding.flooded, 100_000 - INTAKE_BURST_MESSAGES as u64);
+        // Bytes are bounded too: 1 MiB messages stop at the byte burst, long before the count.
+        let mut heavy = BridgeState::default();
+        let admitted = (0..1_000).filter(|_| heavy.admit(now, 1024 * 1024)).count();
+        assert_eq!(admitted, 48);
+        // The pace refills: a second later the flooding Yapp gets its steady share again.
+        let later = now + Duration::from_secs(1);
+        let refilled = (0..10_000).filter(|_| flooding.admit(later, 64)).count();
+        assert_eq!(refilled, INTAKE_MESSAGES_PER_SECOND as usize);
+        // Another Yapp's bridge is untouched by the first one's flood.
+        let mut other = BridgeState::default();
+        assert!(other.admit(later, 64));
+    }
+
+    #[test]
+    fn a_draft_flood_is_paced_and_answered_with_a_stable_refusal() {
+        let bridge = bridge();
+        let (scope, _directory) = scope(Arc::clone(&bridge), true);
+        let now = Instant::now();
+        for index in 0..50_u8 {
+            let id = format!("{:032x}", index);
+            apply_at(
+                &scope,
+                BridgeMessage::SendToChat {
+                    id,
+                    text: "spam".to_owned(),
+                    name: String::new(),
+                    size: 0,
+                    data: String::new(),
+                },
+                now,
+            );
+        }
+        // Four drafts in the burst; the other 46 are refused, not appended.
+        assert_eq!(lock_bridge(&bridge).rate_limited, 46);
+        // Pickers share the same pace and only one is open at a time.
+        lock_bridge(&bridge).importing = Some("c".repeat(32));
+        assert!(!lock_bridge(&bridge).take_import(&"d".repeat(32)));
+        assert!(lock_bridge(&bridge).take_import(&"c".repeat(32)));
+        assert!(
+            !lock_bridge(&bridge).take_import(&"c".repeat(32)),
+            "answered once"
+        );
+    }
+
+    #[test]
+    fn an_abandoned_view_lets_go_of_what_its_page_waited_on() {
+        let mut state = BridgeState {
+            importing: Some("e".repeat(32)),
+            drafting: true,
+            ..BridgeState::default()
+        };
+        state.abandon_pending();
+        assert!(state.importing.is_none());
+        assert!(!state.drafting);
+        assert!(state.chat_drafts.is_empty());
+    }
+
+    #[test]
+    fn a_phone_import_is_checked_against_the_desktop_bounds() {
+        assert!(checked_import(vec![("a.txt".to_owned(), b"a".to_vec())]).is_ok());
+        assert_eq!(
+            checked_import(vec![("a".to_owned(), Vec::new()); MAX_IMPORT_FILES + 1]),
+            Err("webxdc_import_too_many")
+        );
+        assert_eq!(
+            checked_import(vec![("bad\u{7}name".to_owned(), Vec::new())]),
+            Err("webxdc_import_invalid")
+        );
+        assert!(import_answer_script("x", Err("webxdc_busy")).contains("\"webxdc_busy\""));
+        assert!(import_answer_script("x", Ok(&[])).ends_with("[], null);"));
     }
 }

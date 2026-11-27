@@ -25,7 +25,7 @@ pub mod analysis;
 mod bots;
 mod main_faults;
 mod network_change;
-mod os;
+pub(super) mod os;
 pub mod plan;
 
 use std::{
@@ -72,6 +72,9 @@ pub struct FaultRecord {
     /// the HARD `fault_not_exercised` (see `analysis`).
     pub not_exercised: Vec<String>,
     pub notes: Vec<String>,
+    /// The fault cannot work on a remote host and was skipped by design.
+    #[serde(default)]
+    pub skipped: bool,
     pub data: BTreeMap<String, Value>,
 }
 

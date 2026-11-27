@@ -1,8 +1,8 @@
 //! The governance a content judgment reads, from the subject model (ADR 0055
-//! plan slices S46b and S46k): [`GovernanceSnapshot`] implements
-//! [`GovernanceView`] over the evaluator's verdicts. The view hands out
-//! references to fold-shaped aggregates (a grant's losses, a channel's
-//! intersected statement), so the snapshot holds them built. It is kept with
+//! plan slices S46b and S46k): [`GovernanceSnapshot`] holds what
+//! [`crate::GovernanceView`] reads of the evaluator's verdicts. The view hands out
+//! references to fold-shaped aggregates (a grant's losses), so the snapshot
+//! holds them built. It is kept with
 //! the [`super::GovernanceState`] that carries it, one change at a time
 //! (P-SPACE-CHECKPOINTS slice SC1, the state's `tracker`), its maps shared
 //! between versions as the state's are.
@@ -17,8 +17,7 @@ use hub_core::{
 
 use super::sharded::Sharded;
 use crate::{
-    AccessLevel, AccessSource, GovernanceView, GrantLoss, GrantLosses, PermissionLayer,
-    PermissionOverrideLayer, ScopedChainCutoffs,
+    AccessLevel, AccessSource, GrantLoss, GrantLosses, PermissionLayer, PermissionOverrideLayer,
 };
 use hub_core::room_permission_controls::RoomPermissionOverrideTarget;
 
@@ -29,15 +28,6 @@ pub(super) struct AccessGrant {
     pub(super) grantee: RoomChannelAccessGrantee,
     pub(super) level: AccessLevel,
     pub(super) revocations: Vec<RoomOperationId>,
-}
-
-/// One channel's effective records of one loss for one subject, as the
-/// content judge reads them: each one's stated cutoffs, and those
-/// intersected.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct Statements {
-    pub(super) stated: BTreeMap<RoomOperationId, ScopedChainCutoffs>,
-    pub(super) merged: ScopedChainCutoffs,
 }
 
 /// The evaluator's governance as the content judge reads it (see the module
@@ -68,10 +58,6 @@ pub struct GovernanceSnapshot {
     /// incarnation), with those grants.
     pub(super) ineffective_member_grants:
         Sharded<RoomChannelId, BTreeMap<(AccountId, RoomOperationId), BTreeSet<RoomOperationId>>>,
-    /// Each (loss, channel, account) to its valid records' cutoffs.
-    pub(super) statements: Sharded<(RoomOperationId, RoomChannelId, AccountId), Statements>,
-    /// Every admitted loss that states nothing in channels (P-SPACE-AUTHZ).
-    pub(super) statement_free: Sharded<RoomOperationId, ()>,
 }
 
 impl GovernanceSnapshot {
@@ -90,8 +76,6 @@ impl GovernanceSnapshot {
             lost_ownerships: BTreeMap::new(),
             access: Sharded::default(),
             ineffective_member_grants: Sharded::default(),
-            statements: Sharded::default(),
-            statement_free: Sharded::default(),
         }
     }
 
@@ -120,8 +104,6 @@ impl GovernanceSnapshot {
             lost_ownerships,
             access,
             ineffective_member_grants,
-            statements,
-            statement_free,
         );
         None
     }
@@ -138,20 +120,21 @@ pub(super) fn access_level(mode: RoomChannelAccessMode) -> AccessLevel {
 
 /// The subject model as the content judge reads it (ADR 0055 plan slice
 /// S46k): the same reads as today's fold's view, from the evaluator's
-/// verdicts.
-impl GovernanceView for GovernanceSnapshot {
-    fn owner(&self) -> Option<(AccountId, RoomOperationId)> {
+/// verdicts. [`super::GovernanceState`] is the [`GovernanceView`]: it adds
+/// the records' signed times every latest-state judgment needs (ADR 0066).
+impl GovernanceSnapshot {
+    pub fn owner(&self) -> Option<(AccountId, RoomOperationId)> {
         self.owner
     }
 
-    fn owner_record(&self) -> Option<RoomOperationId> {
+    pub fn owner_record(&self) -> Option<RoomOperationId> {
         self.owner_record
     }
 
-    fn default_mask(&self) -> RoomPermissions {
+    pub fn default_mask(&self) -> RoomPermissions {
         self.default_mask
     }
-    fn everyone_permissions(&self) -> PermissionLayer<'_> {
+    pub fn everyone_permissions(&self) -> PermissionLayer<'_> {
         PermissionLayer {
             standing: self.default_mask,
             had: self.everyone_had,
@@ -159,31 +142,38 @@ impl GovernanceView for GovernanceSnapshot {
         }
     }
 
-    fn channel_permission_override(
+    pub fn channel_permission_override(
         &self,
         channel: RoomChannelId,
         target: RoomPermissionOverrideTarget,
     ) -> Option<&PermissionOverrideLayer> {
         self.channel_overrides.get(&channel)?.get(&target)
     }
-    fn channel_kind(&self, channel_id: RoomChannelId) -> Option<RoomChannelType> {
+    pub fn channel_kind(&self, channel_id: RoomChannelId) -> Option<RoomChannelType> {
         self.channels.get(&channel_id)?.values().next().copied()
     }
 
-    fn account_incarnations(&self, account_id: AccountId) -> impl Iterator<Item = RoomOperationId> {
+    pub fn account_incarnations(
+        &self,
+        account_id: AccountId,
+    ) -> impl Iterator<Item = RoomOperationId> {
         self.incarnations
             .get(&account_id)
             .into_iter()
             .flat_map(|incarnations| incarnations.keys().copied())
     }
 
-    fn incarnation_effective(&self, account_id: AccountId, membership: RoomOperationId) -> bool {
+    pub fn incarnation_effective(
+        &self,
+        account_id: AccountId,
+        membership: RoomOperationId,
+    ) -> bool {
         self.incarnations
             .get(&account_id)
             .is_some_and(|incarnations| incarnations.contains_key(&membership))
     }
 
-    fn incarnation_denials(
+    pub fn incarnation_denials(
         &self,
         account_id: AccountId,
         membership: RoomOperationId,
@@ -196,7 +186,7 @@ impl GovernanceView for GovernanceSnapshot {
             .copied()
     }
 
-    fn incarnation_grants(
+    pub fn incarnation_grants(
         &self,
         account_id: AccountId,
         membership: RoomOperationId,
@@ -212,7 +202,7 @@ impl GovernanceView for GovernanceSnapshot {
     /// As today's fold's view: an Admin appointment, a member grant naming
     /// the incarnation, a role grant for each assignment of its role, and a
     /// grant to everyone, each with the losses that take it.
-    fn access_sources(
+    pub fn access_sources(
         &self,
         channel_id: RoomChannelId,
         account_id: AccountId,
@@ -230,17 +220,18 @@ impl GovernanceView for GovernanceSnapshot {
                     .iter()
                     .map(|loss| loss.revocation_id)
                     .collect(),
+                granted_by: vec![appointment.grant_operation_id],
             })
             .collect();
         let member = RoomChannelAccessGrantee::Member {
             account_id,
             membership_operation_id: membership,
         };
-        for grant in self
+        for (grant_id, grant) in self
             .access
             .get(&channel_id)
             .into_iter()
-            .flat_map(BTreeMap::values)
+            .flat_map(BTreeMap::iter)
         {
             match grant.grantee {
                 RoomChannelAccessGrantee::Role { role_id } => {
@@ -254,16 +245,19 @@ impl GovernanceView for GovernanceSnapshot {
                         sources.push(AccessSource {
                             level: grant.level,
                             losses,
+                            granted_by: vec![*grant_id, assignment.grant_operation_id],
                         });
                     }
                 }
                 RoomChannelAccessGrantee::Everyone => sources.push(AccessSource {
                     level: grant.level,
                     losses: grant.revocations.clone(),
+                    granted_by: vec![*grant_id],
                 }),
                 grantee if grantee == member => sources.push(AccessSource {
                     level: grant.level,
                     losses: grant.revocations.clone(),
+                    granted_by: vec![*grant_id],
                 }),
                 RoomChannelAccessGrantee::Member { .. } => {}
             }
@@ -271,7 +265,7 @@ impl GovernanceView for GovernanceSnapshot {
         sources
     }
 
-    fn ineffective_access_grant(
+    pub fn ineffective_access_grant(
         &self,
         channel_id: RoomChannelId,
         account_id: AccountId,
@@ -280,20 +274,5 @@ impl GovernanceView for GovernanceSnapshot {
         self.ineffective_member_grants
             .get(&channel_id)
             .is_some_and(|grants| grants.contains_key(&(account_id, membership)))
-    }
-
-    fn statement(
-        &self,
-        loss_id: RoomOperationId,
-        channel_id: RoomChannelId,
-        account_id: AccountId,
-    ) -> Option<&ScopedChainCutoffs> {
-        self.statements
-            .get(&(loss_id, channel_id, account_id))
-            .map(|statements| &statements.merged)
-    }
-
-    fn statement_free(&self, loss_id: RoomOperationId) -> bool {
-        self.statement_free.contains_key(&loss_id)
     }
 }

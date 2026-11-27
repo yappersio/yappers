@@ -2026,6 +2026,7 @@ mod tests {
             extra_findings: &bloat.findings,
             warnings: &[],
             voice: &VoiceReport::default(),
+            hosts: None,
         });
         attach_section(
             &bloat,

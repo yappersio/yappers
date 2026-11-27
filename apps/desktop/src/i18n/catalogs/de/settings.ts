@@ -92,13 +92,6 @@ export const settingsMessages = {
   accountBackupNone: "Noch kein Backup für deine Freunde.",
   accountBackupJustNow: "gerade eben",
   accountBackupUnverified: "Kein vertrauenswürdiger Freund hat dein Backup seit 14 Tagen geprüft.",
-  accountBackupOldKept:
-    "Dieses Gerät wurde ohne einen Teil deines früheren Backups wiederhergestellt. Deine Freunde bewahren dieses Backup auf und übernehmen die Backups dieses Geräts erst, wenn du es ersetzt.",
-  accountBackupReplaceOld: "Früheres Backup ersetzen",
-  accountBackupReplaceOldTitle: "Dein früheres Backup ersetzen?",
-  accountBackupReplaceOldDescription:
-    "Deine Freunde löschen das frühere Backup und bewahren stattdessen die Backups dieses Geräts auf. Freunde, Spaces und Einstellungen, die nur im früheren Backup sind, können danach nicht wiederhergestellt werden.",
-  accountBackupReplaceOldConfirm: "Ersetzen",
   accountBackupTitle: "Konto-Backup",
   accountBackupWarning: "Keine Garantie. Exportiere zur Sicherheit eine Kopie oder koppele ein anderes Gerät.",
   accountBackupPassword: "App-Passwort",
@@ -221,6 +214,13 @@ export const settingsMessages = {
   resetAppearanceConfirmAction: "Zurücksetzen",
   appearanceSaveError: "Die Darstellung konnte auf diesem Gerät nicht gespeichert werden.",
   privacyTitle: "Identität und Privatsphäre",
+  receiptsTitle: "Empfangsbestätigungen",
+  receiptsDescription: "Wie deine Kontakte erfahren, was du empfangen und gelesen hast.",
+  readReceipts: "Lesebestätigungen",
+  readReceiptsDescription:
+    "Zeige an, wenn du Nachrichten gelesen hast. Wenn aus, sendest und siehst du keine Lesebestätigungen.",
+  receiptsLoadFailed: "Diese Einstellung konnte nicht geladen werden.",
+  receiptsSaveFailed: "Die Änderung wurde nicht gespeichert. Versuch es erneut.",
 
   contributionTitle: "Dateifreigabe",
   contributionDescription: "Wie viel von den Dateien anderer dieses Gerät behält und teilt.",

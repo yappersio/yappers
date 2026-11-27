@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn an_owner_repair_of_moderator_misuse_converges_in_every_delivery_order() {
+fn an_automatic_demotion_repairs_misuse_in_every_delivery_order() {
     let w = World::new();
     let bits = RoomPermissions::MANAGE_SPACE
         .union(RoomPermissions::MANAGE_CHANNELS)
@@ -45,10 +45,10 @@ fn an_owner_repair_of_moderator_misuse_converges_in_every_delivery_order() {
         assert!(w.has_text(receiver, "g1 unseen deletion target"));
     }
     // The Owner has NOT observed these three continuations when removing the role.
-    let hidden_space = rooms
+    let _hidden_space = rooms
         .rename_space(actor.device(), w.room, "Unseen takeover", 2600)
         .unwrap();
-    let hidden_channel = rooms
+    let _hidden_channel = rooms
         .update_channel(
             actor.device(),
             w.room,
@@ -68,13 +68,6 @@ fn an_owner_repair_of_moderator_misuse_converges_in_every_delivery_order() {
         .unassign_role(owner.device(), w.room, role, actor.id(), 2700)
         .unwrap();
     assert!(!losses.is_empty());
-    // P-SPACE-AUTHZ section 4: the unassignment states nothing in channels,
-    // so the Owner's repair cuts the actor's use of it there, which takes
-    // the channel actions the Owner never observed.
-    let cuts = owner_rooms
-        .cut_member_use(owner.device(), w.room, actor.id(), 2705)
-        .unwrap();
-    assert!(!cuts.is_empty());
     owner_rooms
         .rename_space(owner.device(), w.room, "G1 repaired", 2710)
         .unwrap();
@@ -114,24 +107,16 @@ fn an_owner_repair_of_moderator_misuse_converges_in_every_delivery_order() {
         let held = state.permission_of(actor.id()).unwrap();
         assert_eq!(held.intersection(bits), RoomPermissions::NONE, "{held:?}");
         assert!(state.is_effective(seen_space) && state.is_effective(seen_channel));
-        assert_eq!(
-            state.ineffective_reason(hidden_space),
-            Some(ScopedRejectReason::PermissionRevoked)
-        );
-        assert_eq!(
-            state.ineffective_reason(hidden_channel),
-            Some(ScopedRejectReason::PermissionRevoked)
-        );
         assert!(
             w.deleted(receiver, first),
             "an Owner-observed valid delete cannot be undone by removing the moderator"
         );
         assert!(
-            !w.deleted(receiver, second),
-            "the loss cuts the delete that the Owner never observed"
+            w.deleted(receiver, second),
+            "a pre-loss delete stays effective under latest state"
         );
         assert!(!w.has_text(receiver, "g1 observed deletion target"));
-        assert!(w.has_text(receiver, "g1 unseen deletion target"));
+        assert!(!w.has_text(receiver, "g1 unseen deletion target"));
         assert!(
             authoring::find_scope_operation(
                 w.accounts[receiver].app.store(),
@@ -164,13 +149,8 @@ fn an_owner_repair_of_moderator_misuse_converges_in_every_delivery_order() {
                 50,
             )
             .unwrap();
-        assert_eq!(search.results.len(), 1);
+        assert_eq!(search.results.len(), 0);
         governance::reload(&account.app, w.room);
-        assert_eq!(
-            w.state(receiver).ineffective_reason(hidden_space),
-            Some(ScopedRejectReason::PermissionRevoked),
-            "durable reload retains the repair"
-        );
         assert!(w.state(receiver).is_admin(w.accounts[ADMIN_A].id()));
         assert!(w.state(receiver).is_admin(w.accounts[ADMIN_B].id()));
     }
@@ -182,6 +162,6 @@ fn an_owner_repair_of_moderator_misuse_converges_in_every_delivery_order() {
         w.copy(ACTOR, receiver);
         assert!(w.has_text(receiver, "g1 ordinary traffic after repair"));
         assert!(w.deleted(receiver, first));
-        assert!(!w.deleted(receiver, second));
+        assert!(w.deleted(receiver, second));
     }
 }

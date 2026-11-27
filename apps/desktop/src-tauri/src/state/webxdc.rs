@@ -52,6 +52,17 @@ pub(crate) struct AppRoomView {
     pub(crate) instance: Option<WebxdcInstance>,
 }
 
+/// The conversation an app's `sendToChat` draft lands in, as encoded ids the
+/// bridge can hand to the composer's staging path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum WebxdcDraftTarget {
+    Dm(String),
+    Space {
+        space_id: String,
+        channel_id: String,
+    },
+}
+
 /// Webxdc S6: one "Set app / Change app" of an app room.
 pub(crate) struct ChannelAppChange<'a> {
     pub(crate) room_id: &'a str,
@@ -61,7 +72,6 @@ pub(crate) struct ChannelAppChange<'a> {
     pub(crate) name: String,
     pub(crate) icon_hash: Option<[u8; 32]>,
     pub(crate) reset_state: bool,
-    pub(crate) ledger: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -87,14 +97,35 @@ pub(crate) enum WebxdcHostError {
     /// The mini app bundle changed since the UI trusted it; it never runs.
     #[error("the mini app bundle changed since it was trusted")]
     BundleChanged,
+    /// `sendToChat` in an app room whose channel names no linked chat.
+    #[error("the app's channel has no linked chat")]
+    NoChat,
     #[error("the mini app state is unavailable")]
     StateUnavailable,
+    /// Compaction: the instance starts from a carried state that is not on this device yet.
+    #[error("the mini app waits for its carried state")]
+    WaitingForState,
+    /// Y7: the instance's mode or one of its updates needs a newer Yappers.
+    #[error("the mini app needs a newer Yappers")]
+    NeedsNewerApp,
 }
 
-/// Note 33, S7r2: a joined realtime channel: whether it is an app room's
-/// live session, and the frames it receives.
+/// Which path a view's realtime channel rides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RealtimeCarrier {
+    /// A DM's live friend link.
+    Dm,
+    /// An app room's live session (a voice session with silent media).
+    AppRoom,
+    /// A group or Space text channel's live session over the room's sync
+    /// sessions (`ScopedRoomUseCases::join_app_live`).
+    Channel,
+}
+
+/// Note 33, S7r2: a joined realtime channel: the path it rides, and the
+/// frames it receives.
 pub(crate) struct RealtimeJoined {
-    pub(crate) room: bool,
+    pub(crate) carrier: RealtimeCarrier,
     pub(crate) frames: tokio::sync::mpsc::Receiver<Vec<u8>>,
 }
 
@@ -105,9 +136,6 @@ pub(crate) enum RealtimeRefusal {
     Busy,
     /// The live session is past its capacity.
     Full,
-    /// A group text channel's app: no live session in 0.0.2 (only DMs and
-    /// app rooms have one).
-    Unsupported,
     Unavailable,
 }
 
@@ -117,7 +145,6 @@ impl RealtimeRefusal {
         match self {
             Self::Busy => "busy",
             Self::Full => "full",
-            Self::Unsupported => "unsupported",
             Self::Unavailable => "unavailable",
         }
     }
@@ -125,9 +152,10 @@ impl RealtimeRefusal {
 
 impl DesktopState {
     /// Note 33, S7/S7r2: join `instance`'s realtime channel for `account`,
-    /// the account this window serves: a DM's live link, or an app room's live
-    /// session (a voice session with silent media). Refused under the app
-    /// lock and the chat lock; an app room's session is refused busy while
+    /// the account this window serves: a DM's live link, an app room's live
+    /// session (a voice session with silent media), or a group or Space text
+    /// channel's live session over the room's sync sessions. Refused under the
+    /// app lock and the chat lock; an app room's session is refused busy while
     /// this device is in a voice or DM call, and full past its capacity.
     pub(crate) async fn webxdc_realtime_join(
         &self,
@@ -154,7 +182,7 @@ impl DesktopState {
                 .app
                 .join_webxdc_realtime(account, instance)
                 .map(|channel| RealtimeJoined {
-                    room: false,
+                    carrier: RealtimeCarrier::Dm,
                     frames: channel.frames,
                 })
                 .map_err(|_| RealtimeRefusal::Unavailable),
@@ -184,7 +212,7 @@ impl DesktopState {
                     .map_err(|_| RealtimeRefusal::Busy)?;
                 match joined {
                     Ok(channel) => Ok(RealtimeJoined {
-                        room: true,
+                        carrier: RealtimeCarrier::AppRoom,
                         frames: channel.frames,
                     }),
                     Err(hub_app::ScopedAppRealtimeError::Busy) => Err(RealtimeRefusal::Busy),
@@ -192,7 +220,14 @@ impl DesktopState {
                     Err(_) => Err(RealtimeRefusal::Unavailable),
                 }
             }
-            hub_store::WebxdcPlace::Channel { .. } => Err(RealtimeRefusal::Unsupported),
+            hub_store::WebxdcPlace::Channel {
+                room_id,
+                channel_id,
+                ..
+            } => {
+                self.webxdc_channel_realtime_join(room_id, channel_id, instance)
+                    .await
+            }
         }
     }
 
@@ -202,12 +237,14 @@ impl DesktopState {
         &self,
         account: AccountId,
         instance: hub_core::webxdc::WebxdcInstanceId,
-        room: bool,
+        carrier: RealtimeCarrier,
     ) {
-        if room {
-            let _ = self.app.scoped_rooms().leave_app_realtime();
-        } else {
-            self.app.leave_webxdc_realtime(account, instance);
+        match carrier {
+            RealtimeCarrier::Dm => self.app.leave_webxdc_realtime(account, instance),
+            RealtimeCarrier::AppRoom => {
+                let _ = self.app.scoped_rooms().leave_app_realtime();
+            }
+            RealtimeCarrier::Channel => self.app.scoped_rooms().leave_app_live(instance),
         }
     }
 
@@ -274,6 +311,57 @@ impl DesktopState {
             .map_err(|_| DesktopStateError::Webxdc("webxdc_unavailable"))
     }
 
+    /// The conversation `sendToChat` drafts into: the DM's friend, or the text
+    /// channel a channel app shares. An app room uses its linked chat when it
+    /// has one; otherwise the app gets a clear refusal.
+    pub(crate) fn webxdc_draft_target(
+        &self,
+        account: AccountId,
+        instance_hex: &str,
+    ) -> Result<WebxdcDraftTarget, WebxdcHostError> {
+        let instance =
+            decode_instance_hex(instance_hex).ok_or(WebxdcHostError::InstanceUnavailable)?;
+        let record = self
+            .app
+            .webxdc()
+            .instance(account, &instance)
+            .map_err(|_| WebxdcHostError::StateUnavailable)?
+            .ok_or(WebxdcHostError::InstanceUnavailable)?;
+        match record.place {
+            hub_store::WebxdcPlace::Dm { peer, .. } => {
+                Ok(WebxdcDraftTarget::Dm(super::encode_id(peer.as_bytes())))
+            }
+            hub_store::WebxdcPlace::Channel {
+                room_id,
+                channel_id,
+                ..
+            } => Ok(WebxdcDraftTarget::Space {
+                space_id: super::encode_id(room_id.as_bytes()),
+                channel_id: super::encode_id(channel_id.as_bytes()),
+            }),
+            hub_store::WebxdcPlace::AppRoom {
+                room_id,
+                channel_id,
+                ..
+            } => {
+                let channels = self
+                    .app
+                    .scoped_rooms()
+                    .channels(room_id)
+                    .map_err(|_| WebxdcHostError::StateUnavailable)?;
+                let chat = channels
+                    .into_iter()
+                    .find(|channel| channel.channel_id == channel_id)
+                    .and_then(|channel| channel.chat_channel_id)
+                    .ok_or(WebxdcHostError::NoChat)?;
+                Ok(WebxdcDraftTarget::Space {
+                    space_id: super::encode_id(room_id.as_bytes()),
+                    channel_id: super::encode_id(chat.as_bytes()),
+                })
+            }
+        }
+    }
+
     /// Open the persisted storage for `instance`, its record and bundle, and
     /// every stored update. The device is unlocked
     /// outside every lock, then revalidated under the read lock that serves the
@@ -317,16 +405,33 @@ impl DesktopState {
             .as_ref()
             .cloned()
             .ok_or(WebxdcHostError::BundleUnavailable)?;
+        // Forward behaviour: a Yapp this build does not run (a newer mode, field or update)
+        // never opens, in any mode; the pane offers the app update instead.
+        if !record.runs_in_this_build() {
+            drop(operation);
+            device.lock();
+            return Err(WebxdcHostError::NeedsNewerApp);
+        }
+        let now_ms = hub_core::time::unix_now_ms_saturating();
         let (peer, can_write, bundle) = match record.place {
-            hub_store::WebxdcPlace::Dm { peer, .. } => (
-                Some(peer),
-                true,
-                self.app
+            hub_store::WebxdcPlace::Dm { peer, .. } => {
+                // Compaction: the carried state is the first thing the app reads.
+                let carry = self
+                    .app
                     .webxdc()
-                    .bundle_bytes(device.signing_device(), &blobs, account, &instance)
-                    .await
-                    .map_err(|_| WebxdcHostError::BundleUnavailable),
-            ),
+                    .load_dm_carry(device.signing_device(), &blobs, account, &instance, now_ms)
+                    .await;
+                let bundle = match carry {
+                    Ok(true) => self
+                        .app
+                        .webxdc()
+                        .bundle_bytes(device.signing_device(), &blobs, account, &instance)
+                        .await
+                        .map_err(|_| WebxdcHostError::BundleUnavailable),
+                    Ok(false) | Err(_) => Err(WebxdcHostError::WaitingForState),
+                };
+                (Some(peer), true, bundle)
+            }
             hub_store::WebxdcPlace::Channel {
                 room_id,
                 channel_id,
@@ -338,15 +443,36 @@ impl DesktopState {
                 ..
             } => {
                 let scoped = self.app.scoped_rooms();
+                // Compaction: the carried state is fetched and applied first; until it is
+                // here the app does not run.
+                let refused = match scoped
+                    .load_channel_app_carry(device.signing_device(), &blobs, &record, now_ms)
+                    .await
+                {
+                    Ok(true) => None,
+                    Err(hub_app::ScopedRoomError::AppBundleMismatch) => {
+                        Some(WebxdcHostError::BundleMismatch)
+                    }
+                    Ok(false) | Err(_) => Some(WebxdcHostError::WaitingForState),
+                };
                 // Whatever reached the channel since the app last ran is materialized
                 // before the snapshot, so the page starts from every update.
-                if scoped
-                    .sync_channel_app(device.signing_device(), &record)
-                    .is_err()
-                {
+                let refused = refused.or_else(|| {
+                    match scoped.sync_channel_app(device.signing_device(), &record) {
+                        Err(_) => Some(WebxdcHostError::InstanceUnavailable),
+                        Ok(sync) if sync.waiting_for_state => {
+                            Some(WebxdcHostError::WaitingForState)
+                        }
+                        // Y7: an update or mode this build cannot read; the app never runs
+                        // on a partial state.
+                        Ok(sync) if sync.needs_newer_app => Some(WebxdcHostError::NeedsNewerApp),
+                        Ok(_) => None,
+                    }
+                });
+                if let Some(refused) = refused {
                     drop(operation);
                     device.lock();
-                    return Err(WebxdcHostError::InstanceUnavailable);
+                    return Err(refused);
                 }
                 let can_write = scoped
                     .channel_app_can_write(room_id, channel_id)
@@ -773,7 +899,7 @@ impl DesktopState {
         let channel_id = super::scoped_spaces::parse_scoped_channel_id(change.channel_id)?;
         let bundle_hash = hub_core::webxdc::app_bundle_hash(&change.bundle);
         let size = change.bundle.len() as u64;
-        // Refused before the file is published: no `install_app`, or a reset in ledger mode.
+        // Refused before the file is published: no `install_app`, or a pin the fold refuses.
         let scoped = self.app.scoped_rooms();
         if !scoped
             .can_install_app(room_id)
@@ -790,24 +916,19 @@ impl DesktopState {
                 hub_app::ScopedRoomError::AppBundleTooLarge,
             ));
         }
-        // The fold's own pin rule (HUNT-apps-7/10/11): a ledger epoch never ends, and ledger
-        // mode changes only with a new epoch.
+        // The fold's own pin rule (HUNT-apps-10/11): the mode changes only with a new epoch,
+        // and this build pins only the shared-state mode.
         if let Some(pin) = scoped
             .channel_app_pin(room_id, channel_id)
             .map_err(super::scoped_spaces::map_scoped_room_error)?
+            && !change.reset_state
+            && !pin.mode.is_supported()
         {
-            let reason = if pin.ledger && change.reset_state {
-                Some(hub_app::ScopedRejectReason::LedgerModeEpochDenied)
-            } else if !change.reset_state && pin.ledger != change.ledger {
-                Some(hub_app::ScopedRejectReason::LedgerModeChangeDenied)
-            } else {
-                None
-            };
-            if let Some(reason) = reason {
-                return Err(super::scoped_spaces::map_scoped_room_error(
-                    hub_app::ScopedRoomError::Rejected(reason),
-                ));
-            }
+            return Err(super::scoped_spaces::map_scoped_room_error(
+                hub_app::ScopedRoomError::Rejected(
+                    hub_app::ScopedRejectReason::AppModeChangeDenied,
+                ),
+            ));
         }
         let published = self
             .scoped_send_app(
@@ -828,7 +949,7 @@ impl DesktopState {
             name: change.name,
             icon_hash: change.icon_hash,
             reset_state: change.reset_state,
-            ledger: change.ledger,
+            carry: None,
         };
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
@@ -923,24 +1044,43 @@ impl DesktopState {
             return Err(DesktopStateError::Webxdc("webxdc_unavailable"));
         }
         let key = WebxdcStorageKey::for_device(device.signing_device());
+        // Compaction: the carried state is loaded first, as an open does.
+        let blobs = self.content_blobs.lock().await.as_ref().cloned();
+        if let Some(blobs) = blobs {
+            let _ = self
+                .app
+                .scoped_rooms()
+                .load_channel_app_carry(
+                    device.signing_device(),
+                    &blobs,
+                    &record,
+                    hub_core::time::unix_now_ms_saturating(),
+                )
+                .await;
+        }
         let synced = self
             .app
             .scoped_rooms()
             .sync_channel_app(device.signing_device(), &record);
         device.lock();
         synced.map_err(super::scoped_spaces::map_scoped_room_error)?;
-        let updates = self
-            .app
-            .webxdc()
-            .updates(&key, &record, 0, hub_core::webxdc::WEBXDC_UPDATE_PAGE)
-            .map_err(super::map_webxdc_error)?;
-        Ok(Some((
-            state_epoch,
-            updates
-                .into_iter()
-                .map(|update| String::from_utf8_lossy(&update.payload).into_owned())
-                .collect(),
-        )))
+        let mut payloads = Vec::new();
+        let mut after = 0;
+        loop {
+            let updates = self
+                .app
+                .webxdc()
+                .updates(&key, &record, after, hub_core::webxdc::WEBXDC_UPDATE_PAGE)
+                .map_err(super::map_webxdc_error)?;
+            let Some(last) = updates.last() else { break };
+            after = last.serial;
+            payloads.extend(
+                updates
+                    .into_iter()
+                    .map(|update| String::from_utf8_lossy(&update.payload).into_owned()),
+            );
+        }
+        Ok(Some((state_epoch, payloads)))
     }
 
     /// Webxdc S6: author one update of the app room's app, for the swarm probe.
@@ -1160,6 +1300,25 @@ impl DesktopState {
     }
 }
 
+impl DesktopState {
+    /// Whether the instance holds its whole update quota: no new update (the largest an app may
+    /// send) is admitted on this device, from anyone, until a later build adds checkpoints.
+    pub(crate) fn webxdc_storage_full(&self, account: AccountId, instance: &str) -> bool {
+        let Some(instance) = decode_instance_hex(instance) else {
+            return false;
+        };
+        self.app
+            .store()
+            .webxdc_state()
+            .update_quota_reached(
+                account,
+                &instance,
+                hub_core::webxdc::WEBXDC_MAX_UPDATE_BYTES,
+            )
+            .unwrap_or(false)
+    }
+}
+
 /// The chat whose lock covers an instance: its DM, or its channel's Space or group.
 pub(crate) fn webxdc_lock_target(record: &WebxdcInstance) -> hub_store::ChatLockTarget {
     match record.place {
@@ -1207,6 +1366,7 @@ fn probe_record(
         dropped_updates: 0,
         last_seen_serial: 0,
         created_at_ms: 1,
+        mode: Default::default(),
     })
 }
 

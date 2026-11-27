@@ -83,8 +83,9 @@ pub(crate) enum ScopedErrorKind {
     /// A mini app bundle over the 10 MB the host reads: a pin naming one is refused, one
     /// already named never runs.
     WebxdcBundleTooLarge,
-    /// HUNT-apps-7/10/11: an app room pin that moves the state epoch back, or changes ledger
-    /// mode without a new epoch, or starts a new epoch after a ledger one.
+    WebxdcStorageFull,
+    /// HUNT-apps-7/10/11: an app room pin that moves the state epoch back, or changes the
+    /// room's mode without a new epoch.
     WebxdcPinRefused,
     AttachmentPreviewUnsupported,
     AttachmentContentUnavailable,
@@ -223,6 +224,7 @@ impl ScopedErrorKind {
             Self::AttachmentNotDownloaded => "scoped_attachment_not_downloaded",
             Self::AttachmentPreviewTooLarge => "scoped_attachment_preview_too_large",
             Self::WebxdcBundleTooLarge => "webxdc_bundle_too_large",
+            Self::WebxdcStorageFull => "webxdc_storage_full",
             Self::WebxdcPinRefused => "webxdc_pin_refused",
             Self::AttachmentPreviewUnsupported => "scoped_attachment_preview_unsupported",
             Self::AttachmentContentUnavailable => "scoped_attachment_content_unavailable",
@@ -705,6 +707,9 @@ pub(super) struct ScopedMessageDto {
     created_at_ms: u64,
     /// #37: when this device first stored it ("Received" in message info).
     received_at_ms: Option<u64>,
+    /// ADR 0066: the "arrived after removal" note; left out when false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    arrived_after_removal: bool,
     edited: bool,
     content: ScopedMessageContentDto,
     delivery: Option<ScopedMessageDeliveryDto>,
@@ -870,6 +875,8 @@ enum ScopedMessageContentDto {
     ContentPending,
     Deleted,
     Malformed,
+    /// Forward behaviour: a newer Yappers wrote it; shown with Update.
+    NeedsNewerVersion,
     /// #173: the group is locked and the Locked chats session is closed.
     Locked,
 }
@@ -1116,6 +1123,7 @@ pub(super) fn scoped_message_dto(view: ScopedMessageView) -> ScopedMessageDto {
         author_device_id: encode_id(view.author_device_id.as_bytes()),
         created_at_ms: view.created_at_ms,
         received_at_ms: view.received_at_ms,
+        arrived_after_removal: view.arrived_after_removal,
         edited: view.edited,
         content: scoped_message_content_dto(view.content),
         delivery: view.delivery.map(scoped_message_delivery_dto),
@@ -1161,6 +1169,7 @@ fn scoped_message_locked_dto(view: ScopedMessageView, plain_mention: bool) -> Sc
         author_device_id: encode_id(view.author_device_id.as_bytes()),
         created_at_ms: view.created_at_ms,
         received_at_ms: view.received_at_ms,
+        arrived_after_removal: view.arrived_after_removal,
         edited: view.edited,
         content: ScopedMessageContentDto::Locked,
         delivery: view.delivery.map(scoped_message_delivery_dto),
@@ -1290,6 +1299,7 @@ fn scoped_message_content_dto(content: ScopedMessageContent) -> ScopedMessageCon
         ScopedMessageContent::ContentPending => ScopedMessageContentDto::ContentPending,
         ScopedMessageContent::Deleted => ScopedMessageContentDto::Deleted,
         ScopedMessageContent::Malformed => ScopedMessageContentDto::Malformed,
+        ScopedMessageContent::NeedsNewerVersion => ScopedMessageContentDto::NeedsNewerVersion,
     }
 }
 
@@ -1511,13 +1521,13 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         E::Webxdc(_) => ScopedErrorKind::StorageUnavailable,
         E::AppInstanceNotFound => ScopedErrorKind::NotFound,
         E::InvalidAppUpdate => ScopedErrorKind::InvalidInput,
+        E::AppStorageFull => ScopedErrorKind::WebxdcStorageFull,
         E::AppBundleNotDownloaded => ScopedErrorKind::AttachmentNotDownloaded,
         // Webxdc S6: an app room's bundle that does not match its pin never runs.
         E::AppBundleMismatch => ScopedErrorKind::InvalidInput,
         E::AppBundleTooLarge => ScopedErrorKind::WebxdcBundleTooLarge,
         E::Rejected(
-            hub_app::ScopedRejectReason::LedgerModeEpochDenied
-            | hub_app::ScopedRejectReason::LedgerModeChangeDenied
+            hub_app::ScopedRejectReason::AppModeChangeDenied
             | hub_app::ScopedRejectReason::AppEpochMovesBack,
         ) => ScopedErrorKind::WebxdcPinRefused,
         // A serving-only app is an inactive account's, which no command reaches.
@@ -1586,7 +1596,7 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         E::PollMessageNotEditable { .. } => ScopedErrorKind::PollMessageNotEditable,
         E::Pending { .. } => ScopedErrorKind::Busy,
         E::Rejected(_)
-        | E::InvalidVoiceChatTarget
+        | E::InvalidChannelChatTarget
         | E::NotInVoiceChannel
         | E::AccountBanned { .. }
         | E::RoleAlreadyAssigned { .. }
@@ -4017,6 +4027,7 @@ mod tests {
                 author_device_id: DeviceId::from_bytes([4; 32]),
                 created_at_ms: 0,
                 received_at_ms: None,
+                arrived_after_removal: false,
                 content: ScopedMessageContent::Available {
                     text: Some("hi".to_owned()),
                     attachments: Vec::new(),
@@ -4067,6 +4078,7 @@ mod tests {
             author_device_id: DeviceId::from_bytes([4; 32]),
             created_at_ms: 0,
             received_at_ms: None,
+            arrived_after_removal: false,
             content: ScopedMessageContent::Deleted,
             edited: false,
             delivery: None,
@@ -4131,6 +4143,7 @@ mod tests {
             author_device_id: DeviceId::from_bytes([4; 32]),
             created_at_ms: 0,
             received_at_ms: Some(1),
+            arrived_after_removal: false,
             content: ScopedMessageContent::Available {
                 text: Some("MARKER message".to_owned()),
                 attachments: Vec::new(),
@@ -4187,6 +4200,7 @@ mod tests {
             author_device_id: DeviceId::from_bytes([4; 32]),
             created_at_ms: 0,
             received_at_ms: None,
+            arrived_after_removal: false,
             content: ScopedMessageContent::Available {
                 text: Some("more *** now".to_owned()),
                 attachments: Vec::new(),
@@ -4238,6 +4252,7 @@ mod tests {
             author_device_id: DeviceId::from_bytes([4; 32]),
             created_at_ms: 0,
             received_at_ms: None,
+            arrived_after_removal: false,
             content: ScopedMessageContent::Available {
                 text: Some("coming".to_owned()),
                 attachments: Vec::new(),

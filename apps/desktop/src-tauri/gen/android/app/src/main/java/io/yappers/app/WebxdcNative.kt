@@ -21,4 +21,6 @@ internal object WebxdcNative {
   const val EVENT_DOWNLOAD = 2
   const val EVENT_PAGE_STARTED = 3
   const val EVENT_PAGE_FINISHED = 4
+  /** The view's renderer crashed or the system took it: the host closes the view. */
+  const val EVENT_RENDERER_GONE = 5
 }

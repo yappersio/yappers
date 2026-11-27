@@ -68,6 +68,7 @@ mod attachment_safety;
 mod attachment_swarm;
 mod attachment_thumbnail;
 mod attachment_upload_progress;
+mod read_receipts;
 pub use attachment_upload_progress::AttachmentUploadProgress;
 mod audio_control_authoring;
 mod audio_runtime;
@@ -586,32 +587,33 @@ pub use scoped_join_link::{SCOPED_JOIN_LINK_PREFIX, ScopedJoinLink, ScopedJoinLi
 pub use scoped_link_display_hint::ScopedLinkDisplayHint;
 pub use scoped_room::ScopedMirrorStatus;
 pub use scoped_room::app_bundle_hash;
+pub use scoped_room::{APP_LIVE_INBOX_FRAMES, ScopedAppLiveChannel, ScopedAppLiveError};
 pub use scoped_room::{
     APP_REALTIME_INBOX_FRAMES, ScopedAppRealtimeChannel, ScopedAppRealtimeError,
 };
 pub use scoped_room::{
-    ChannelAppPin, ChannelAppPinRequest, ChannelAppSync, EstablishedScopedSession, JoinWorkError,
-    MAX_SCOPED_CHANNEL_UNREAD_COUNT, MAX_SCOPED_MESSAGE_PAGE_MESSAGES, MAX_SCOPED_MESSAGE_REACTORS,
-    MAX_SCOPED_MESSAGE_SEARCH_PAGE_RESULTS, MAX_SCOPED_PINNED_PAGE_MESSAGES,
-    MAX_SCOPED_POLL_VOTERS, MAX_SCOPED_REACTION_CHIPS, SCOPED_ATTACHMENT_MAX_FILE_BYTES,
-    SCOPED_JOIN_FRAME_READ_TIMEOUT, SCOPED_JOIN_FRAME_WRITE_TIMEOUT,
-    SCOPED_SESSION_AUTHORITY_PAGE_TIMEOUT, SCOPED_SESSION_HANDSHAKE_READ_TIMEOUT,
-    SCOPED_SESSION_HANDSHAKE_WRITE_TIMEOUT, SCOPED_SYNC_ANTI_ENTROPY_INTERVAL,
-    SCOPED_SYNC_BUSY_RETRY_AFTER_MS, SCOPED_SYNC_MAX_UNKNOWN_REFERENCE_ROUNDS,
-    ScopedAttachmentExportOutcome, ScopedAttachmentInspection, ScopedAttachmentPermitGrant,
-    ScopedAttachmentPermitRequestError, ScopedAttachmentPinRepair, ScopedAttachmentState,
-    ScopedAttachmentWait, ScopedCategorySummary, ScopedChannelNeighbors, ScopedChannelSummary,
-    ScopedConnectedPeerIdentities, ScopedConnectedPeerIdentity, ScopedDashboardChannel,
-    ScopedDashboardParticipant, ScopedEndpointHint, ScopedEndpointHintError,
-    ScopedGroupApprovalRequest, ScopedGroupCall, ScopedGroupCreated, ScopedGroupInfo,
-    ScopedGroupPreviewMember, ScopedInviteRedemptionError, ScopedInviteTicket, ScopedJoinError,
-    ScopedJoinGuardStatus, ScopedJoinLinkCreateError, ScopedJoinLinkOptions,
-    ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError, ScopedJoinLinkSummary,
-    ScopedJoinRequestError, ScopedJoinRequestRecorded, ScopedJoinRequestSummary,
-    ScopedLeaveOutcome, ScopedMemberPhoto, ScopedMemberPresence, ScopedMessageAfterCursor,
-    ScopedMessageAroundPage, ScopedMessageAttachmentReference, ScopedMessageContent,
-    ScopedMessageCursor, ScopedMessageDelivery, ScopedMessageExpression, ScopedMessagePage,
-    ScopedMessagePageRequest, ScopedMessageReply, ScopedMessageSearchCursor,
+    AppCarryRequest, ChannelAppPin, ChannelAppPinRequest, ChannelAppSync, EstablishedScopedSession,
+    JoinWorkError, MAX_SCOPED_CHANNEL_UNREAD_COUNT, MAX_SCOPED_MESSAGE_PAGE_MESSAGES,
+    MAX_SCOPED_MESSAGE_REACTORS, MAX_SCOPED_MESSAGE_SEARCH_PAGE_RESULTS,
+    MAX_SCOPED_PINNED_PAGE_MESSAGES, MAX_SCOPED_POLL_VOTERS, MAX_SCOPED_REACTION_CHIPS,
+    SCOPED_ATTACHMENT_MAX_FILE_BYTES, SCOPED_JOIN_FRAME_READ_TIMEOUT,
+    SCOPED_JOIN_FRAME_WRITE_TIMEOUT, SCOPED_SESSION_AUTHORITY_PAGE_TIMEOUT,
+    SCOPED_SESSION_HANDSHAKE_READ_TIMEOUT, SCOPED_SESSION_HANDSHAKE_WRITE_TIMEOUT,
+    SCOPED_SYNC_ANTI_ENTROPY_INTERVAL, SCOPED_SYNC_BUSY_RETRY_AFTER_MS,
+    SCOPED_SYNC_MAX_UNKNOWN_REFERENCE_ROUNDS, ScopedAttachmentExportOutcome,
+    ScopedAttachmentInspection, ScopedAttachmentPermitGrant, ScopedAttachmentPermitRequestError,
+    ScopedAttachmentPinRepair, ScopedAttachmentState, ScopedAttachmentWait, ScopedCategorySummary,
+    ScopedChannelNeighbors, ScopedChannelSummary, ScopedConnectedPeerIdentities,
+    ScopedConnectedPeerIdentity, ScopedDashboardChannel, ScopedDashboardParticipant,
+    ScopedEndpointHint, ScopedEndpointHintError, ScopedGroupApprovalRequest, ScopedGroupCall,
+    ScopedGroupCreated, ScopedGroupInfo, ScopedGroupPreviewMember, ScopedInviteRedemptionError,
+    ScopedInviteTicket, ScopedJoinError, ScopedJoinGuardStatus, ScopedJoinLinkCreateError,
+    ScopedJoinLinkOptions, ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError,
+    ScopedJoinLinkSummary, ScopedJoinRequestError, ScopedJoinRequestRecorded,
+    ScopedJoinRequestSummary, ScopedLeaveOutcome, ScopedMemberPhoto, ScopedMemberPresence,
+    ScopedMessageAfterCursor, ScopedMessageAroundPage, ScopedMessageAttachmentReference,
+    ScopedMessageContent, ScopedMessageCursor, ScopedMessageDelivery, ScopedMessageExpression,
+    ScopedMessagePage, ScopedMessagePageRequest, ScopedMessageReply, ScopedMessageSearchCursor,
     ScopedMessageSearchError, ScopedMessageSearchPage, ScopedMessageSent, ScopedMessageView,
     ScopedModerationLogCursor, ScopedModerationLogPage, ScopedModerationLogRow,
     ScopedNewcomerRestriction, ScopedOutgoingAttachment, ScopedOwnershipOfferSummary,

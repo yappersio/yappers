@@ -25,9 +25,8 @@
 //! - **A loss.** A loss batch authored by a `manage_channels` holder rotates
 //!   every channel it reads that the loss leaves exposed -- and any an
 //!   earlier, unrotated loss left exposed -- in the same atomic batch as the
-//!   revocation and its channel cutoff records, each channel's rotation
-//!   chained right after its record when it has one, but only when the
-//!   line's current epoch is older than ten minutes (`super::denial`). A
+//!   revocation, but only when the line's current epoch is older than ten
+//!   minutes (`super::denial`). A
 //!   later loss within that window stays lazy.
 //! - **The sweep.** A device that admits a loss -- including one it authored
 //!   itself -- sweeps the channels it touches a while later (`super::sweep`),
@@ -292,12 +291,14 @@ pub(super) enum EpochRefresh {
 /// ([`hub_room::GovernanceState::channel_lane_basis`]), else
 /// [`EpochRefresh::Reseal`] for every current member with effective access
 /// that no such key targets at all ([`unsealed_readers`]). Reads only stored
-/// state, so every device storing the same decides the same.
+/// state and, for whom it reseals, this device's own marks
+/// ([`governance::served_reader`]).
 pub(super) fn epoch_refresh(
-    store: &Store,
+    app: &crate::HubApp,
     state: &GovernanceState,
     channel_id: RoomChannelId,
 ) -> Result<EpochRefresh, ScopedRoomError> {
+    let store = app.store();
     let Some(current) = state.channel_key_epoch(channel_id) else {
         return Ok(EpochRefresh::Fresh);
     };
@@ -316,7 +317,7 @@ pub(super) fn epoch_refresh(
     if exposed {
         return Ok(EpochRefresh::Rotate);
     }
-    let unsealed = readers_without_key(state, channel_id, &holders);
+    let unsealed = readers_without_key(app, state, channel_id, &holders)?;
     Ok(if unsealed.is_empty() {
         EpochRefresh::Fresh
     } else {
@@ -342,15 +343,15 @@ pub(super) fn left_open_space_by_choice(state: &GovernanceState, account: Accoun
 /// slice S34d): whom a new access grant's batch, or a join's issuer, seals
 /// that epoch to. Empty for a channel with no epoch yet.
 pub(super) fn unsealed_readers(
-    store: &Store,
+    app: &crate::HubApp,
     state: &GovernanceState,
     channel_id: RoomChannelId,
 ) -> Result<Vec<(AccountId, RoomOperationId)>, ScopedRoomError> {
     let Some(current) = state.channel_key_epoch(channel_id) else {
         return Ok(Vec::new());
     };
-    let holders = epoch_holders(store, state, current.epoch_id)?;
-    Ok(readers_without_key(state, channel_id, &holders))
+    let holders = epoch_holders(app.store(), state, current.epoch_id)?;
+    readers_without_key(app, state, channel_id, &holders)
 }
 
 /// Every current member of `state` that reads `channel_id`'s whole retained
@@ -358,19 +359,23 @@ pub(super) fn unsealed_readers(
 /// incarnation it reads the channel under (ADR 0055 owner decision 32, plan
 /// slice S35; see [`reads_whole_history`]): the owner, every effective Admin
 /// and every member whose history there is `ALL_RETAINED`
-/// ([`ScopedRoomUseCases::seal_retained_epochs`]).
+/// ([`ScopedRoomUseCases::seal_retained_epochs`]), save one this device
+/// serves no key ([`governance::served_reader`]).
 pub(super) fn history_readers(
+    app: &crate::HubApp,
     state: &GovernanceState,
     channel_id: RoomChannelId,
-) -> Vec<(AccountId, RoomOperationId)> {
-    state
-        .members()
-        .filter(|(account_id, _)| reads_whole_history(state, *account_id, channel_id))
-        .filter_map(|(account_id, _)| {
-            let membership = state.channel_lane_basis(channel_id, account_id)?;
-            Some((account_id, membership))
-        })
-        .collect()
+) -> Result<Vec<(AccountId, RoomOperationId)>, ScopedRoomError> {
+    let marks = governance::marks(app, state.room_id())?;
+    Ok(served(
+        &marks,
+        state,
+        channel_id,
+        state
+            .members()
+            .map(|(account_id, _)| account_id)
+            .filter(|account_id| reads_whole_history(state, *account_id, channel_id)),
+    ))
 }
 
 /// Whether `account_id` reads `channel_id`'s whole retained history in
@@ -434,18 +439,43 @@ fn epoch_holders(
 }
 
 /// Every current member with effective access to `channel_id` outside
-/// `holders`, under the membership incarnation it writes under.
+/// `holders`, under the membership incarnation it writes under, save one
+/// this device serves no key ([`governance::served_reader`]).
 fn readers_without_key(
+    app: &crate::HubApp,
     state: &GovernanceState,
     channel_id: RoomChannelId,
     holders: &BTreeSet<AccountId>,
+) -> Result<Vec<(AccountId, RoomOperationId)>, ScopedRoomError> {
+    let marks = governance::marks(app, state.room_id())?;
+    Ok(served(
+        &marks,
+        state,
+        channel_id,
+        state
+            .members()
+            .map(|(account_id, _)| account_id)
+            .filter(|account_id| !holders.contains(account_id)),
+    ))
+}
+
+/// Of `accounts`, each with access to `channel_id` now, under the membership
+/// incarnation it writes under, save one this device serves no key by
+/// `marks` ([`governance::served_reader`]): no store read per reader.
+fn served(
+    marks: &BTreeSet<RoomOperationId>,
+    state: &GovernanceState,
+    channel_id: RoomChannelId,
+    accounts: impl IntoIterator<Item = AccountId>,
 ) -> Vec<(AccountId, RoomOperationId)> {
-    state
-        .members()
-        .filter(|(account_id, _)| !holders.contains(account_id))
-        .filter_map(|(account_id, _)| {
-            let membership = state.channel_lane_basis(channel_id, account_id)?;
-            Some((account_id, membership))
+    accounts
+        .into_iter()
+        .filter(|account_id| governance::served_reader(marks, state, channel_id, *account_id))
+        .filter_map(|account_id| {
+            Some((
+                account_id,
+                state.channel_lane_basis(channel_id, account_id)?,
+            ))
         })
         .collect()
 }
@@ -624,7 +654,7 @@ impl ScopedRoomUseCases {
     ///
     /// `context` holds every uncommitted operation of the same batch, the
     /// ones this epoch rests on among them, in dependency order -- a denial
-    /// and its cutoff records in this channel -- and `state` must be the
+    /// among them -- and `state` must be the
     /// room's governance with them (`super::governance::state` once they are
     /// signed). The announcement continues this device's chain in the
     /// channel scope after its last operation there
@@ -731,10 +761,14 @@ impl ScopedRoomUseCases {
 
         let mut grants = Vec::new();
         let mut missing_authority = None;
+        let marks = governance::marks(&self.app, room_id)?;
         for (member_account_id, _) in state.members() {
             let Some(membership) = state.channel_lane_basis(channel_id, member_account_id) else {
                 continue;
             };
+            if !governance::served_reader(&marks, state, channel_id, member_account_id) {
+                continue;
+            }
             let member = match self.resolve_authority(room_id, member_account_id) {
                 Ok(member) => member,
                 Err(ScopedRoomError::AuthorityUnavailable { .. }) => {
@@ -848,9 +882,7 @@ impl ScopedRoomUseCases {
     /// reads the channel's current epoch. Then every retained epoch a reader
     /// of the channel's whole history lacks is sealed to it
     /// ([`Self::reseal_channel_history`], ADR 0055 plan slice S35), in a
-    /// batch of its own. First, every loss whose author could not record it
-    /// in the channel gets its record there (ADR 0055 plan slices S33b and
-    /// S34a, [`Self::complete_loss_records`]), in a batch of its own.
+    /// batch of its own.
     ///
     /// A local account without `manage_channels` authors nothing and costs
     /// one state read: readers wait for a manager's send or sweep. A manager
@@ -894,23 +926,6 @@ impl ScopedRoomUseCases {
             self.rotate_channel_epoch(device, &state, channel_id, now_ms)?;
             state = governance::state(&self.app, room_id)?;
         }
-        // A record this device cannot write leaves the channel waiting for
-        // another device's, never the send it precedes (P-SPACE-AUTHZ slice
-        // AZ0).
-        let losses_complete =
-            match self.complete_loss_records(device, room_id, channel_id, None, now_ms) {
-                Ok(changed) => {
-                    if changed {
-                        state = governance::state(&self.app, room_id)?;
-                    }
-                    true
-                }
-                Err(error) => {
-                    tracing::warn!(room = ?room_id, channel = ?channel_id, %error,
-                    "scoped epoch refresh: the channel's loss records could not be written");
-                    false
-                }
-            };
         let seal_generation = runtime.seal_generation(room_id);
         let mut fresh = true;
         match epoch_refresh_with_bundles(&self.app, &state, channel_id)? {
@@ -934,7 +949,7 @@ impl ScopedRoomUseCases {
             }
         }
         let history_complete = self.reseal_channel_history(device, &state, channel_id, now_ms)?;
-        if losses_complete && fresh && history_complete {
+        if fresh && history_complete {
             runtime.note_channel_keys_complete(room_id, channel_id, &state, seal_generation);
         }
         Ok(())
@@ -956,7 +971,7 @@ impl ScopedRoomUseCases {
         channel_id: RoomChannelId,
         now_ms: u64,
     ) -> Result<bool, ScopedRoomError> {
-        let recipients = history_readers(state, channel_id);
+        let recipients = history_readers(&self.app, state, channel_id)?;
         if !history_lacking_with_bundles(&self.app, state, channel_id, &recipients)? {
             return Ok(true);
         }
@@ -1426,6 +1441,16 @@ impl ScopedRoomUseCases {
             return Ok(Vec::new());
         };
         let own = account_id == author.account_id();
+        if !own
+            && !governance::served_reader(
+                &*governance::marks(&self.app, room_id)?,
+                state,
+                channel_id,
+                account_id,
+            )
+        {
+            return Ok(Vec::new());
+        }
         let mut grants = Vec::new();
         for epoch_id in account_devices_lacking(state, channel_id, recipient, own, holders) {
             let Some(epoch_key) =
@@ -1463,7 +1488,7 @@ impl ScopedRoomUseCases {
 
     /// The rotation a loss carries for one channel (see the module doc):
     /// `channel_id`'s next epoch when, with `context` -- every record of the
-    /// batch, uncommitted, the loss and its cutoff records there among them,
+    /// batch, uncommitted, the loss among them,
     /// which the room's governance already holds -- the channel's current
     /// epoch reached an account without effective access, else `None` --
     /// always for a deleted channel or Space.
@@ -1594,7 +1619,7 @@ pub(super) fn epoch_refresh_with_bundles(
         return Ok(EpochRefresh::Fresh);
     };
     if super::key_bundle::epoch_sealing(app, state, epoch)? == EpochSealing::Inline {
-        return epoch_refresh(app.store(), state, channel);
+        return epoch_refresh(app, state, channel);
     }
     let Some(standing) = governance::bundle_epoch_standing(app, state.room_id(), epoch.epoch_id)?
     else {
@@ -1610,15 +1635,12 @@ pub(super) fn epoch_refresh_with_bundles(
     if super::key_bundle::current_device_exposure(app, state, channel)?.is_some() {
         return Ok(EpochRefresh::Rotate);
     }
-    let owed = standing
-        .owed
-        .into_iter()
-        .filter_map(|account| {
-            state
-                .channel_lane_basis(channel, account)
-                .map(|membership| (account, membership))
-        })
-        .collect::<Vec<_>>();
+    let owed = served(
+        &*governance::marks(app, state.room_id())?,
+        state,
+        channel,
+        standing.owed,
+    );
     Ok(if owed.is_empty() {
         EpochRefresh::Fresh
     } else {
@@ -1681,6 +1703,14 @@ pub(super) fn reader_needs_epoch_key(
     let Some(epoch) = state.channel_key_epoch_by_id(channel, epoch_id) else {
         return Ok(false);
     };
+    if !governance::served_reader(
+        &*governance::marks(app, state.room_id())?,
+        state,
+        channel,
+        account,
+    ) {
+        return Ok(false);
+    }
     if super::key_bundle::epoch_sealing(app, state, epoch)? == EpochSealing::Bundle {
         return governance::bundle_reader_owed(app, state.room_id(), epoch_id, account)?
             .ok_or(ScopedRoomError::Pending { missing: 1 });
@@ -1722,21 +1752,18 @@ pub(super) fn unsealed_readers_with_bundles(
         return Ok(Vec::new());
     };
     if super::key_bundle::epoch_sealing(app, state, epoch)? == EpochSealing::Inline {
-        return unsealed_readers(app.store(), state, channel);
+        return unsealed_readers(app, state, channel);
     }
     let Some(standing) = governance::bundle_epoch_standing(app, state.room_id(), epoch.epoch_id)?
     else {
         return Err(ScopedRoomError::Pending { missing: 1 });
     };
-    Ok(standing
-        .owed
-        .into_iter()
-        .filter_map(|account| {
-            state
-                .channel_lane_basis(channel, account)
-                .map(|membership| (account, membership))
-        })
-        .collect())
+    Ok(served(
+        &*governance::marks(app, state.room_id())?,
+        state,
+        channel,
+        standing.owed,
+    ))
 }
 
 pub(super) fn history_lacking_with_bundles(

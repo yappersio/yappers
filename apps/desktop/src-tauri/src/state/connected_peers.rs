@@ -45,6 +45,29 @@ struct ConnectedPeerDto {
     rtt_ms: Option<u32>,
 }
 
+impl ConnectedPeersResponse {
+    /// The observed endpoint id of `account_id`, when a live connection
+    /// carries that account's label.
+    #[cfg(feature = "swarm-hooks")]
+    pub(crate) fn endpoint_of_account(&self, account_id: &str) -> Option<IrohEndpointId> {
+        let endpoint_id = self
+            .peers
+            .iter()
+            .find(|peer| peer.account_id.as_deref() == Some(account_id))?
+            .endpoint_id
+            .as_str();
+        let bytes = endpoint_id.as_bytes();
+        if bytes.len() != 64 {
+            return None;
+        }
+        let mut id = [0_u8; 32];
+        for (index, slot) in id.iter_mut().enumerate() {
+            *slot = u8::from_str_radix(&endpoint_id[index * 2..index * 2 + 2], 16).ok()?;
+        }
+        Some(IrohEndpointId::from_bytes(id))
+    }
+}
+
 fn peer_dto(
     peer: ConnectedEndpointObservation,
     identity: Option<&ScopedConnectedPeerIdentity>,
@@ -416,6 +439,38 @@ mod tests {
         drop((outgoing, incoming));
         node.endpoint().close().await;
         remote.close().await;
+    }
+
+    #[cfg(feature = "swarm-hooks")]
+    #[test]
+    fn an_account_label_resolves_to_its_observed_endpoint() {
+        let endpoint = hub_net::IrohSecretKey::from_bytes(&[0x9a; 32]).public();
+        let account = "ab".repeat(32);
+        let response = ConnectedPeersResponse {
+            account_id: "aa".repeat(32),
+            local_device_id: "bb".repeat(32),
+            local_device_generation: 1,
+            captured_at_ms: 1,
+            available: true,
+            partial: false,
+            peers: vec![ConnectedPeerDto {
+                endpoint_id: encode_id(endpoint.as_bytes()),
+                account_id: Some(account.clone()),
+                device_id: None,
+                device_generation: None,
+                is_sibling: false,
+                display_name: None,
+                paths: vec!["relayed"],
+                connection_count: 1,
+                rtt_ms: None,
+            }],
+            device_connections: Vec::new(),
+        };
+        assert_eq!(
+            response.endpoint_of_account(&account),
+            Some(IrohEndpointId::from_bytes(*endpoint.as_bytes()))
+        );
+        assert_eq!(response.endpoint_of_account(&"cd".repeat(32)), None);
     }
 
     #[test]

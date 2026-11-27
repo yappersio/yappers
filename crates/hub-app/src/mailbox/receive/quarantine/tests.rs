@@ -5,7 +5,6 @@ use crate::mailbox::fetch::tests::production::{copies, install, message_copies_a
 use hub_core::{
     codec::{CanonicalBytes, encode_canonical_body},
     direct_message::{DIRECT_MESSAGE_EDIT_CONTENT_TYPE, DirectMessageEdit, DirectMessageText},
-    ids::DeliveryId,
     limits::ALLOWED_CLOCK_SKEW_MS,
     mailbox::copy::Copy,
     wire::WireVersion,
@@ -229,7 +228,7 @@ async fn cancelled_retry_keeps_account_fetch_lease_until_its_blocking_claim_fini
 fn edit_copies(f: &Fixture, edited_at_ms: u64) -> Vec<CanonicalBytes<Copy, 278762>> {
     let edit = DirectMessageEdit {
         version: WireVersion::new(),
-        target: DeliveryId::from_bytes([66; 16]),
+        target: hub_store::dm_id_fixtures::bound_id(f.peer.account(), 66),
         text: DirectMessageText::new("edited".to_owned()).unwrap(),
         ext: Default::default(),
     };
@@ -281,6 +280,7 @@ async fn receiver_with_dm(
 #[tokio::test]
 async fn a_mailbox_edit_dated_ahead_waits_until_due_then_applies() {
     let f = Fixture::new();
+    let target = hub_store::dm_id_fixtures::bound_id(f.peer.account(), 66);
     install(&f);
     let edit = edit_copies(&f, 2000 + 360_000);
     let account = f.local.account();
@@ -293,12 +293,7 @@ async fn a_mailbox_edit_dated_ahead_waits_until_due_then_applies() {
         .await
         .unwrap();
     drop(opportunity);
-    let edited = || {
-        app.store()
-            .message_archive()
-            .edit(account, DeliveryId::from_bytes([66; 16]))
-            .unwrap()
-    };
+    let edited = || app.store().message_archive().edit(account, target).unwrap();
     assert!(edited().is_none());
     let due_at = 2000 + 360_000 - ALLOWED_CLOCK_SKEW_MS;
     clock.store(due_at - 1, Ordering::SeqCst);
@@ -322,6 +317,7 @@ async fn a_mailbox_edit_dated_ahead_waits_until_due_then_applies() {
 #[tokio::test]
 async fn a_mailbox_edit_from_the_far_future_is_rejected_at_once() {
     let f = Fixture::new();
+    let target = hub_store::dm_id_fixtures::bound_id(f.peer.account(), 66);
     install(&f);
     let edit = edit_copies(&f, u64::MAX);
     let account = f.local.account();
@@ -364,7 +360,7 @@ async fn a_mailbox_edit_from_the_far_future_is_rejected_at_once() {
     assert!(
         app.store()
             .message_archive()
-            .edit(account, DeliveryId::from_bytes([66; 16]))
+            .edit(account, target)
             .unwrap()
             .is_none()
     );

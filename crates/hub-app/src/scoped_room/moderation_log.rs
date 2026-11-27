@@ -42,6 +42,13 @@ pub struct ScopedModerationLogRow {
     pub channel_id: Option<RoomChannelId>,
     pub target_operation_id: Option<RoomOperationId>,
     pub role_id: Option<RoomOperationId>,
+    /// ADR 0066 section 7: whether the local account, the Space's owner,
+    /// may void this loss.
+    pub voidable: bool,
+    /// ADR 0066 key custody: this device first stored the record after it
+    /// already held a later loss of its author's standing -- the "arrived
+    /// after removal" note, so the owner can revoke what it gave. Local only.
+    pub arrived_after_removal: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -98,6 +105,8 @@ fn row(operation: &SignedRoomScopedOperation) -> ScopedModerationLogRow {
         channel_id: body.scope.channel_id,
         target_operation_id: None,
         role_id: None,
+        voidable: false,
+        arrived_after_removal: false,
     }
 }
 
@@ -116,6 +125,7 @@ impl ScopedRoomUseCases {
         if !permitted(&state, local) {
             return Err(rejected());
         }
+        let marks = governance::marks(&self.app, room_id)?;
         let mut cursor = cursor.unwrap_or_default();
         if cursor.position_after.as_ref().is_some_and(|position| {
             position.len() != 108
@@ -178,7 +188,9 @@ impl ScopedRoomUseCases {
                     partial = true;
                     continue;
                 }
-                if let Some(entry) = self.moderation_governance_row(&state, local, &operation)? {
+                if let Some(entry) =
+                    self.moderation_governance_row(&state, &marks, local, &operation)?
+                {
                     rows.push(entry);
                 }
             }
@@ -356,6 +368,7 @@ impl ScopedRoomUseCases {
     fn moderation_governance_row(
         &self,
         state: &GovernanceState,
+        marks: &std::collections::BTreeSet<RoomOperationId>,
         local: AccountId,
         operation: &SignedRoomScopedOperation,
     ) -> Result<Option<ScopedModerationLogRow>, ScopedRoomError> {
@@ -363,6 +376,7 @@ impl ScopedRoomUseCases {
             return Ok(None);
         };
         let mut entry = row(operation);
+        let action_kind = action.clone();
         entry.action = match action {
             Action::Denial(value) if value.kind == RoomScopedDenialKind::GRANT_REVOKED => {
                 entry.target_account_id = Some(value.subject_account_id);
@@ -452,6 +466,15 @@ impl ScopedRoomUseCases {
                 "member_purged"
             }
             Action::ContentPruned(_) => "content_pruned",
+            // ADR 0066 section 7: a mask change can take bits from every
+            // member, and the owner's void names the loss it undoes.
+            Action::SpaceEveryonePermissionsSet(_)
+            | Action::ChannelPermissionOverrideSet(_)
+            | Action::CategoryPermissionOverrideSet(_) => "permissions_changed",
+            Action::LossVoided(value) => {
+                entry.target_operation_id = Some(value.loss_operation_id);
+                "loss_voided"
+            }
             Action::ChannelSlowModeSet(_) => "slow_mode_set",
             Action::NewMemberWaitSet(_) => "new_member_wait_set",
             // Soundboard: a sound pack record names its sound, the add's own
@@ -478,12 +501,16 @@ impl ScopedRoomUseCases {
         {
             return Ok(None);
         }
+        entry.arrived_after_removal = marks.contains(&entry.operation_id);
         if !state.is_admitted(entry.operation_id) {
             entry.status = "held";
             entry.reason = Some("awaiting_evidence");
         } else if !state.is_effective(entry.operation_id) {
             entry.status = "without_effect";
             entry.reason = Some("rules_without_effect");
+        } else {
+            entry.voidable =
+                state.owner_account_id() == Some(local) && hub_room::is_voidable(&action_kind);
         }
         Ok(Some(entry))
     }

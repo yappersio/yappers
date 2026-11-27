@@ -78,6 +78,7 @@ fn paired_peer_delete_copied_delete_and_local_clear_hide_placeholders_but_keep_f
                         f.peer.account(),
                         &DmHistoryDelete {
                             target: case.packet.delivery_id,
+                            direction: hub_core::wire::ActivityDirection::RECEIVED,
                             deleted_at_ms: 1500,
                             ext: Default::default(),
                         },
@@ -134,6 +135,7 @@ fn copied_delete_written_during_block_does_not_hide_a_preblock_placeholder() {
             f.peer.account(),
             &DmHistoryDelete {
                 target: case.packet.delivery_id,
+                direction: hub_core::wire::ActivityDirection::RECEIVED,
                 deleted_at_ms: 2000,
                 ext: Default::default(),
             },

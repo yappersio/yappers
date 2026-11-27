@@ -23,6 +23,21 @@ pub fn set_clock_offset(offset_ms: i64) {
     hub_core::time::set_swarm_clock_offset_ms(offset_ms);
 }
 
+/// ADR 0066 coverage: signs this bot's next records at `at_ms` -- the clock
+/// offset that makes its clock read `at_ms` now -- or, for `None`, on its
+/// own clock again. A stale device's backdated record is what a probe needs
+/// it for; the product never reaches it.
+pub fn sign_at(at_ms: Option<u64>) {
+    let offset = at_ms.map_or(0, |at_ms| {
+        // The system clock itself, not one the current offset moved.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_millis() as i128);
+        i64::try_from(i128::from(at_ms) - now).unwrap_or(0)
+    });
+    hub_core::time::set_swarm_clock_offset_ms(offset);
+}
+
 /// Slows every blob download by `delay_ms` per `step_bytes` received.
 pub fn set_attachment_throttle(step_bytes: u64, delay_ms: u64) {
     hub_net::swarm_hooks::set_attachment_throttle(step_bytes, delay_ms);
@@ -140,7 +155,6 @@ pub async fn webxdc_set_room_app_bundle(
             name: summary.0,
             icon_hash: summary.1,
             reset_state: reset,
-            ledger: false,
         })
         .await
         .map_err(|error| crate::commands::CommandError::from(error).code().to_owned())?;
@@ -182,12 +196,15 @@ fn webxdc_error(error: WebxdcHostError) -> String {
         WebxdcHostError::BundleUnavailable => "webxdc_bundle_missing",
         WebxdcHostError::BundleMismatch => "webxdc_bundle_mismatch",
         WebxdcHostError::BundleChanged => "webxdc_bundle_changed",
+        WebxdcHostError::NoChat => "webxdc_draft_no_chat",
         WebxdcHostError::BundleTooLarge => "webxdc_bundle_too_large",
         WebxdcHostError::InstanceUnavailable => "webxdc_instance_missing",
         WebxdcHostError::DeviceUnavailable => "device_unlock_required",
         WebxdcHostError::Stale => "state_unavailable",
         WebxdcHostError::Storage | WebxdcHostError::Corrupt => "webxdc_storage_unavailable",
         WebxdcHostError::StateUnavailable => "state_unavailable",
+        WebxdcHostError::WaitingForState => "webxdc_waiting_for_state",
+        WebxdcHostError::NeedsNewerApp => "webxdc_needs_newer_app",
     }
     .to_owned()
 }

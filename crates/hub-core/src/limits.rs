@@ -56,7 +56,7 @@ pub const DM_HISTORY_SHARE_FRAME_BYTES: usize = ABSOLUTE_FRAME_BODY_BYTES;
 /// #182: the HELLO payload: V1 (3) + the signed grant + the extension region.
 pub const DM_HISTORY_SHARE_HELLO_BYTES: usize =
     3 + DM_HISTORY_SHARE_GRANT_BYTES + SMALL_EXTENSION_BYTES;
-/// #182: the WANT payload: the optional cursor (1 + 20) + the entry count (3) + the extension
+/// #182: the WANT payload: the optional cursor (1 + [`DM_HISTORY_SHARE_CURSOR_BYTES`]) + the entry count (3) + the extension
 /// region.
 pub const DM_HISTORY_SHARE_WANT_BYTES: usize =
     1 + DM_HISTORY_SHARE_CURSOR_BYTES + 3 + SMALL_EXTENSION_BYTES;
@@ -65,8 +65,9 @@ pub const DM_HISTORY_SHARE_PAGE_BYTES: usize = DM_HISTORY_SHARE_PAYLOAD_BYTES;
 /// #182: the CLOSE payload: the close code (3) + the extension region.
 pub const DM_HISTORY_SHARE_CLOSE_BYTES: usize = 3 + SMALL_EXTENSION_BYTES;
 /// #182: one cursor: a creation time and an archive sequence, each a `u64` encoded as a varint
-/// of up to 10 bytes.
-pub const DM_HISTORY_SHARE_CURSOR_BYTES: usize = 20;
+/// of up to 10 bytes, then the optional app position (Yapps lane 2): its tag (1), the
+/// instance (16) and a serial varint (10).
+pub const DM_HISTORY_SHARE_CURSOR_BYTES: usize = 10 + 10 + 1 + 16 + 10;
 /// #182: a SHARE_DECISION entry payload: the request id (16) + the decision (3) + the time (10)
 /// + the extension region.
 pub const DM_HISTORY_SHARE_DECISION_BYTES: usize = 16 + 3 + 10 + SMALL_EXTENSION_BYTES;
@@ -267,16 +268,6 @@ pub const ROOM_SCOPED_OBSERVED_BANS: usize = 128;
 /// is the first count that needs a second varint byte) + that many 32-byte
 /// ban ids = 1 + 32 + 2 + 128 * 32 = 4,131.
 pub const ROOM_OBSERVED_UNBAN_ACTION_BYTES: usize = 1 + 32 + 2 + ROOM_SCOPED_OBSERVED_BANS * 32;
-/// ADR 0055 owner decision 28: bound on the chain cutoffs one denial or one
-/// channel's revocation cutoff record lists -- two chains for every active
-/// device of the subject: its chain in the enclosing scope and, in a channel,
-/// its writer lane under one membership incarnation (owner decision 31).
-pub const ROOM_SCOPED_CHAIN_CUTOFFS: usize = 2 * ACTIVE_DEVICES;
-/// Exact maximum canonical `RoomScopedChainCutoff` (ADR 0055 owner decision
-/// 28, plan slice S46b): Option tag byte + 32-byte writer lane membership
-/// incarnation id + 32-byte device id + maximum u32 varint (5) + maximum u64
-/// varint (10) + 32-byte tip operation id = 112.
-pub const ROOM_SCOPED_CHAIN_CUTOFF_BYTES: usize = 1 + 32 + 32 + 5 + 10 + 32;
 /// P-SPACE-AUTHZ: the most heads each part of an operation's anchor names,
 /// the newest when its author holds more.
 pub const ROOM_SCOPED_ANCHOR_HEADS: usize = 4;
@@ -285,8 +276,8 @@ pub const ROOM_SCOPED_ANCHOR_HEADS: usize = 4;
 /// `ROOM_SCOPED_ANCHOR_HEADS` 32-byte operation ids = 2 * (1 + 4 * 32) = 258.
 pub const ROOM_SCOPED_ANCHOR_BYTES: usize = 2 * (1 + ROOM_SCOPED_ANCHOR_HEADS * 32);
 /// The extension region of a governance action's wrapper (P-SPACE-AUTHZ):
-/// its anchor and its `statement_free` flag, each in its entry's framing,
-/// with room for the small fields a later build adds.
+/// its anchor in its entry's framing, with room for the small fields a later
+/// build adds.
 pub const ROOM_SCOPED_CONTROL_EXTENSION_BYTES: usize =
     ROOM_SCOPED_ANCHOR_BYTES + SMALL_EXTENSION_BYTES;
 /// The most a canonical `RoomScopedControlAction` encodes to: its own body, the one-byte tag
@@ -300,23 +291,21 @@ pub const ROOM_SCOPED_CONTROL_ACTION_BYTES: usize =
 pub const ROOM_SCOPED_WRITER_ANCHORED_ACTION_BYTES: usize = 1 + 1 + ROOM_SCOPED_ANCHOR_BYTES;
 /// Exact maximum canonical `DENIAL` body (ADR 0055 owner decision 28): V1
 /// byte + closed denial kind byte + 32-byte subject + Option tag byte and
-/// 32-byte membership incarnation + one-byte Postcard varint length prefix
-/// (`ROOM_SCOPED_CHAIN_CUTOFFS`, 64, stays inside the one-byte varint range),
-/// then that many maximal chain cutoffs = 1 + 1 + 32 + 33 + 1 + 64 * 112 =
-/// 7,236.
-pub const ROOM_SCOPED_DENIAL_ACTION_BYTES: usize =
-    1 + 1 + 32 + 33 + 1 + ROOM_SCOPED_CHAIN_CUTOFFS * ROOM_SCOPED_CHAIN_CUTOFF_BYTES;
-/// Exact maximum canonical `REVOCATION_CUTOFF` body, a channel's cutoff
-/// record of one Space revocation for one subject (ADR 0055 owner decisions
-/// 28 and 33): V1 byte + 32-byte revocation id + 32-byte subject + one-byte
-/// length prefix + that many maximal chain cutoffs = 1 + 32 + 32 + 1 + 64 *
-/// 112 = 7,234.
-pub const ROOM_REVOCATION_CUTOFF_ACTION_BYTES: usize =
-    1 + 32 + 32 + 1 + ROOM_SCOPED_CHAIN_CUTOFFS * ROOM_SCOPED_CHAIN_CUTOFF_BYTES;
+/// 32-byte membership incarnation = 1 + 1 + 32 + 33 = 67.
+pub const ROOM_SCOPED_DENIAL_ACTION_BYTES: usize = 1 + 1 + 32 + 33;
 /// ADR 0062 R3: the chain tops one `DEVICE_PAST_FIXED` names. A sibling authors one fix per
 /// removed device and Space, so a removed device's chains past this many in one Space keep
 /// nothing (an accepted residual of the ADR).
 pub const ROOM_DEVICE_PAST_TOPS: usize = 100;
+/// Space red team #2: the most fixes of one removed device's past that have effect, by lowest
+/// operation id: 64 records of [`ROOM_DEVICE_PAST_TOPS`] tops each name 6,400 chains, more than a
+/// device writes in. A further fix of the same device has no effect anywhere and adds no state.
+pub const ROOM_DEVICE_PAST_FIXES_PER_DEVICE: usize = 64;
+/// Space red team #3: the most channel creations of one author device that have effect, by
+/// lowest operation id. Generous for an admin setting up a large Space; another device of the
+/// same account adds its own. Each channel's first key epoch costs its readers, so an
+/// unbounded creator could flood every member.
+pub const ROOM_CHANNEL_CREATIONS_PER_DEVICE: usize = 1_024;
 /// Exact maximum canonical `DEVICE_PAST_FIXED` body: the V1 byte, a 32-byte account, a 32-byte
 /// device, a maximum u32 varint (5), a one-byte length prefix and that many tops of a 32-byte
 /// scope id, a maximum u64 varint (10) and a 32-byte operation id.
@@ -327,16 +316,8 @@ const _: () = assert!(
     "a device's past fix must fit the scoped control body budget"
 );
 const _: () = assert!(
-    ROOM_SCOPED_CHAIN_CUTOFFS < 128,
-    "a chain cutoff list's length prefix must stay one Postcard varint byte"
-);
-const _: () = assert!(
     ROOM_SCOPED_DENIAL_ACTION_BYTES + SMALL_EXTENSION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
     "denial action must fit the scoped control body budget"
-);
-const _: () = assert!(
-    ROOM_REVOCATION_CUTOFF_ACTION_BYTES + SMALL_EXTENSION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
-    "revocation cutoff record must fit the scoped control body budget"
 );
 const _: () = assert!(
     ROOM_OBSERVED_UNBAN_ACTION_BYTES + SMALL_EXTENSION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
@@ -625,6 +606,9 @@ pub const ROOM_MESSAGE_PINNED_ACTION_BYTES: usize = 1 + 32;
 /// Exact canonical `MESSAGE_UNPINNED` body (ADR 0055 plan slice S41a): V1
 /// byte + the 32-byte pin it ends = 33.
 pub const ROOM_MESSAGE_UNPINNED_ACTION_BYTES: usize = 1 + 32;
+/// Exact canonical `LOSS_VOIDED` body (ADR 0066 section 7): V1 byte + the
+/// 32-byte loss it voids = 33.
+pub const ROOM_LOSS_VOIDED_ACTION_BYTES: usize = 1 + 32;
 const _: () = assert!(
     ROOM_CHANNEL_TOPIC_BYTES >= 1 << 7
         && ROOM_CHANNEL_TOPIC_BYTES < 1 << 14
@@ -1297,6 +1281,34 @@ const _: () = assert!(
 /// topic + one-byte length prefix + 16 account ids = 547.
 pub const ROOM_SCOPED_SESSION_VIEWERS_FRAME_BYTES: usize =
     1 + 1 + 32 + 1 + ROOM_SCOPED_SESSION_VIEWERS * 32;
+/// Yapps realtime: an `AppLivePeers` answer names at most this many accounts.
+pub const ROOM_SCOPED_SESSION_APP_LIVE_PEERS: usize = 16;
+const _: () = assert!(
+    ROOM_SCOPED_SESSION_APP_LIVE_PEERS < 1 << 7,
+    "a full live peer list's length prefix must be exactly one Postcard varint byte"
+);
+/// Exact canonical `AppLive` frame: V1 byte + tag byte + 32-byte channel id +
+/// 16-byte instance + 16-byte live id + flag byte = 67.
+pub const ROOM_SCOPED_SESSION_APP_LIVE_FRAME_BYTES: usize = 1 + 1 + 32 + 16 + 16 + 1;
+/// Exact canonical `AppLiveQuery` frame: V1 byte + tag byte + 32-byte channel
+/// id + 16-byte instance = 50.
+pub const ROOM_SCOPED_SESSION_APP_LIVE_QUERY_FRAME_BYTES: usize = 1 + 1 + 32 + 16;
+/// Exact maximum canonical `AppLivePeers` frame: V1 byte + tag byte + 32-byte
+/// channel id + 16-byte instance + one-byte length prefix + 16 account ids =
+/// 563.
+pub const ROOM_SCOPED_SESSION_APP_LIVE_PEERS_FRAME_BYTES: usize =
+    1 + 1 + 32 + 16 + 1 + ROOM_SCOPED_SESSION_APP_LIVE_PEERS * 32;
+/// Maximum canonical `AppLiveData` frame: V1 byte + tag byte + one maximal
+/// app frame.
+pub const ROOM_SCOPED_SESSION_APP_LIVE_DATA_FRAME_BYTES: usize =
+    1 + 1 + crate::app_realtime::APP_REALTIME_FRAME_BYTES;
+const _: () = assert!(
+    ROOM_SCOPED_SESSION_APP_LIVE_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES
+        && ROOM_SCOPED_SESSION_APP_LIVE_QUERY_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES
+        && ROOM_SCOPED_SESSION_APP_LIVE_PEERS_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES
+        && ROOM_SCOPED_SESSION_APP_LIVE_DATA_FRAME_BYTES <= ROOM_SCOPED_SESSION_FRAME_BYTES,
+    "every app live frame must fit the scoped session frame budget"
+);
 /// P-PRESENCE-SCALE D4: exact canonical `MentionNotice` frame: V1 byte + tag
 /// byte + 32-byte channel topic + 32-byte operation id = 66.
 pub const ROOM_SCOPED_SESSION_MENTION_NOTICE_FRAME_BYTES: usize = 1 + 1 + 32 + 32;

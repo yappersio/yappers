@@ -13,12 +13,12 @@ import { packPalette } from "../../shared/theme/packRegistry";
 import { useAppearance } from "../../shared/theme/useAppearance";
 import { fnv1a32 } from "../../shared/ui/art/seed";
 import { HubMessageGroup } from "../../shared/ui/composite/HubMessageGroup";
-import { NotFriendMark } from "../../shared/ui/identity/AccountIdentity";
+import { NotFriendMark, SameNameMemberMark } from "../../shared/ui/identity/AccountIdentity";
 import { HubTimeline, type OlderStatus, type TimelineGroupInfo } from "../../shared/ui/composite/HubTimeline";
 import { localDayKey } from "../../shared/ui/composite/messageGrouping";
 import { shareStructure } from "../../state/structuralShare";
 import { MentionEnvironmentProvider, ChannelMentionProvider } from "../messageBody/mentionEnvironment";
-import { impersonatedFriendInLists } from "../people/nameMatch";
+import { impersonatedFriendInLists, memberNameIndex, sameNameElsewhere } from "../people/nameMatch";
 
 import { ScopedBlockedRun, createRevealedStore } from "./ScopedBlockedNotice";
 import { publishAuthorFacts, useAuthorFacts, type AuthorFacts } from "./scopedAuthorFacts";
@@ -184,6 +184,7 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
   const dayFormat = useMemo(() => scopedDayFormat(localeTag), [localeTag]);
   const dayDetailFormat = useMemo(() => scopedDayDetailFormat(localeTag), [localeTag]);
   const memberIndex = useMemo(() => scopedMemberIndex(members), [members]);
+  const memberNameLookup = useMemo(() => memberNameIndex(members ?? []), [members]);
   // The colour and badge of each author's top roles (test round 1, T10).
   const memberLooks = useMemo(() => memberLookIndex(members, roles), [members, roles]);
   // F1: a member list change with the same names keeps the map, so rows see the same `naming`.
@@ -229,11 +230,13 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
       const roleIsUserText = roleLabel !== null && roleLabel !== roleLabels.owner && roleLabel !== roleLabels.admin;
       const { color, badge } = nameLookFor(memberLooks.get(accountId), effective.look, backgrounds);
       const copied = author.kind === "member" ? impersonatedFriendInLists(contacts, accountId, author.name) : null;
+      const sameNameMember = author.kind === "member"
+        && sameNameElsewhere(memberNameLookup, accountId, author.name) !== null;
       entries.push([accountId, { name: author.name, roleLabel, roleIsUserText, color, badge,
-        copiedName: copied?.name ?? null }]);
+        copiedName: copied?.name ?? null, sameNameMember }]);
     }
     return entries;
-  }, [backgrounds, contacts, effective.look, memberIndex, memberLooks, naming, newestFirst, ownerAccountId, roleLabels, roles]);
+  }, [backgrounds, contacts, effective.look, memberIndex, memberLooks, memberNameLookup, naming, newestFirst, ownerAccountId, roleLabels, roles]);
   // The first paint needs the facts before the headers read them; later changes publish after it.
   const factsPublished = useRef(false);
   if (!factsPublished.current) {
@@ -450,9 +453,10 @@ const AuthorGroup = memo(function AuthorGroup({
   if (facts === undefined) return null;
   const own = group.author === localAccountId;
   const badge =
-    facts.badge === null && facts.copiedName === null ? undefined : (
+    facts.badge === null && facts.copiedName === null && !facts.sameNameMember ? undefined : (
       <>
         {facts.copiedName !== null && <NotFriendMark friendName={facts.copiedName} />}
+        {facts.copiedName === null && facts.sameNameMember && <SameNameMemberMark />}
         {facts.badge !== null && (
           <ScopedRoleBadge badge={facts.badge.icon} roleName={facts.badge.roleName} color={facts.color} />
         )}

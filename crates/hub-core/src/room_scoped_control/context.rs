@@ -367,62 +367,6 @@ pub fn validate_ownership_offer_closed_context(
     Ok(())
 }
 
-/// Binding only (ADR 0055 owner decisions 28, 32 and 33): `record` is a
-/// channel's cutoff record of exactly `revocation`, in the same room -- a
-/// Space-scope denial, whose own subject the record must name; a Space-scope
-/// role unassignment, role update, role deletion or Admin removal; an
-/// ownership acceptance (ADR 0063), whose subject -- the old owner, the
-/// offer's author -- only a reducer knows; or, in the record's own channel scope, a channel access
-/// revocation (plan slice S34c) -- whose subjects (the grant's subject, the
-/// role's holders, every member) only a reducer knows. Does not verify either
-/// signature, the record author's permission, that an update reduces its
-/// role's mask, that the subject lost anything, or the cutoffs against any
-/// history.
-pub fn validate_revocation_cutoff_context(
-    revocation: &SignedRoomScopedOperation,
-    record: &SignedRoomScopedOperation,
-) -> Result<(), RoomScopedDenialContextError> {
-    let DecodedRoomScopedControlAction::RevocationCutoff(cutoff) =
-        decode_room_scoped_control_action(record)?
-    else {
-        return Err(RoomScopedDenialContextError::WrongAction);
-    };
-    let revocation_body = &revocation.unsigned.id_body;
-    let record_body = &record.unsigned.id_body;
-    let in_space = revocation_body.scope.kind == RoomScopeKind::SPACE_GOVERNANCE;
-    // A channel's own access revocation is recorded in that channel only.
-    let in_record_channel = revocation_body.scope == record_body.scope;
-    let (subject_bound, scope_bound) = match decode_room_scoped_control_action(revocation)? {
-        DecodedRoomScopedControlAction::Denial(denied) => (
-            denied.subject_account_id == cutoff.subject_account_id,
-            in_space,
-        ),
-        DecodedRoomScopedControlAction::RoleUnassigned(_)
-        | DecodedRoomScopedControlAction::RoleUpdated(_)
-        | DecodedRoomScopedControlAction::RoleDeleted(_)
-        | DecodedRoomScopedControlAction::AdminRemoved(_)
-        | DecodedRoomScopedControlAction::SpaceEveryonePermissionsSet(_)
-        // ADR 0061: a category's reduction is a Space loss, recorded on
-        // demand in each channel that follows the category.
-        | DecodedRoomScopedControlAction::CategoryPermissionOverrideSet(_)
-        // ADR 0063: an acceptance takes the old owner's title.
-        | DecodedRoomScopedControlAction::OwnershipAccepted(_) => (true, in_space),
-        DecodedRoomScopedControlAction::ChannelPermissionOverrideSet(_) => {
-            (true, in_record_channel)
-        }
-        DecodedRoomScopedControlAction::ChannelAccessRevoked(_) => (true, in_record_channel),
-        _ => return Err(RoomScopedDenialContextError::WrongAction),
-    };
-    if !scope_bound
-        || revocation_body.scope.room_id != record_body.scope.room_id
-        || cutoff.revocation_id != revocation.unsigned.operation_id
-        || !subject_bound
-    {
-        return Err(RoomScopedDenialContextError::BindingMismatch);
-    }
-    Ok(())
-}
-
 /// Binding only (ADR 0055 plan slice S34c, owner decision 32): `revocation`
 /// names `grant`, a `CHANNEL_ACCESS_GRANTED` of its own channel -- both live
 /// in that one channel's `CHANNEL_AUTHORITY` scope. Does not verify either

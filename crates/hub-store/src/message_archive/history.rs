@@ -836,27 +836,31 @@ impl HistoryEntryTables {
                 let legacy = self
                     .tombstones
                     .get(delivery_index_key(account_id, target).as_slice())?;
-                let (stored_peer, deleted_at_ms, entry_bytes) = if let Some(value) = legacy {
-                    let tombstone = decode_tombstone(value.value())?;
-                    (
-                        tombstone.peer_account_id,
-                        tombstone.deleted_at_ms,
-                        value.value().len(),
-                    )
-                } else {
-                    let value = self
-                        .copied_tombstones
-                        .get(delivery_index_key(account_id, target).as_slice())?
-                        .ok_or(MessageArchiveStoreError::Corrupt(
-                            "history log names a delete the archive does not hold",
-                        ))?;
-                    let tombstone = super::sibling_changes::decode_copied_tombstone(value.value())?;
-                    (
-                        tombstone.peer_account_id,
-                        tombstone.deleted_at_ms,
-                        value.value().len(),
-                    )
-                };
+                let (stored_peer, author_account_id, deleted_at_ms, entry_bytes) =
+                    if let Some(value) = legacy {
+                        let tombstone = decode_tombstone(value.value())?;
+                        (
+                            tombstone.peer_account_id,
+                            tombstone.author_account_id,
+                            tombstone.deleted_at_ms,
+                            value.value().len(),
+                        )
+                    } else {
+                        let value = self
+                            .copied_tombstones
+                            .get(delivery_index_key(account_id, target).as_slice())?
+                            .ok_or(MessageArchiveStoreError::Corrupt(
+                                "history log names a delete the archive does not hold",
+                            ))?;
+                        let tombstone =
+                            super::sibling_changes::decode_copied_tombstone(value.value())?;
+                        (
+                            tombstone.peer_account_id,
+                            tombstone.author_account_id,
+                            tombstone.deleted_at_ms,
+                            value.value().len(),
+                        )
+                    };
                 if stored_peer != peer_account_id {
                     return Err(MessageArchiveStoreError::Corrupt(
                         "history log row does not match its tombstone",
@@ -866,6 +870,7 @@ impl HistoryEntryTables {
                     MessageArchiveHistoryEntry::Delete {
                         history_seq,
                         peer_account_id,
+                        author_account_id,
                         target,
                         deleted_at_ms,
                     },
@@ -1161,6 +1166,26 @@ pub(crate) fn remove_app_update_in_write(
     Ok(())
 }
 
+/// Yapps lane 2: appends the DM history row of one stored mini app update inside the
+/// update's own write (`crate::webxdc_state::append_update_in_write`).
+pub(crate) fn append_app_update_log_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+    peer_account_id: AccountId,
+    instance: hub_core::webxdc::WebxdcInstanceId,
+    local_serial: u64,
+) -> Result<u64, MessageArchiveStoreError> {
+    append_log_in_write(
+        write,
+        LogSubject::AppUpdate {
+            account_id,
+            peer_account_id,
+            instance,
+            local_serial,
+        },
+    )
+}
+
 /// #182: appends a share decision inside a caller's write, beside its incoming row.
 pub(crate) fn append_dm_history_share_decision_in_write(
     write: &redb::WriteTransaction,
@@ -1225,20 +1250,17 @@ impl MessageArchiveRepository<'_> {
             return Err(MessageArchiveStoreError::InvalidHistoryRequest);
         }
         let author_serial = record.next_sequence;
-        // HUNT-apps-2: the pace every friend's device judges this update by
-        // (`hub_core::webxdc::webxdc_update_paced`) holds here first, so the author never keeps
-        // an update its friend drops: a write past it is refused before anything is stored.
-        if !hub_core::webxdc::webxdc_update_paced(
-            author_serial,
+        // HUNT-apps-2, review 5.2: the sliding window every friend's device judges this
+        // device's updates by holds here first, so the author never keeps an update its friend
+        // drops: a write past it is refused before anything is stored.
+        if let Some(retry_at_ms) = crate::webxdc_state::dm_author_paced_until_in_write(
+            &write,
+            account,
+            instance,
+            author_device,
             created_at_ms,
-            record.created_at_ms,
-        ) {
-            return Ok(crate::WebxdcAuthorOutcome::TooFast {
-                retry_at_ms: hub_core::webxdc::webxdc_paced_at_ms(
-                    author_serial,
-                    record.created_at_ms,
-                ),
-            });
+        )? {
+            return Ok(crate::WebxdcAuthorOutcome::TooFast { retry_at_ms });
         }
         let outcome = crate::webxdc_state::append_update_in_write(
             &write,
@@ -1268,6 +1290,9 @@ impl MessageArchiveRepository<'_> {
             crate::WebxdcUpdateOutcome::InvalidPayload => {
                 return Ok(crate::WebxdcAuthorOutcome::InvalidUpdate);
             }
+            crate::WebxdcUpdateOutcome::Full => {
+                return Ok(crate::WebxdcAuthorOutcome::Full);
+            }
             // The instance was read above, so a local author can never be pending, and its
             // own updates are paced above, not by the friend rule.
             crate::WebxdcUpdateOutcome::Pending | crate::WebxdcUpdateOutcome::TooFast => {
@@ -1283,6 +1308,13 @@ impl MessageArchiveRepository<'_> {
                 .transpose()?
                 .ok_or(MessageArchiveStoreError::PreparedStateChanged)?
         };
+        crate::webxdc_state::note_dm_author_update_in_write(
+            &write,
+            account,
+            instance,
+            author_device,
+            created_at_ms,
+        )?;
         let mut fresh = fresh;
         fresh.next_sequence = author_serial
             .checked_add(1)
@@ -1291,13 +1323,14 @@ impl MessageArchiveRepository<'_> {
             crate::webxdc_state::instance_key(account, instance).as_slice(),
             crate::webxdc_state::encode_instance(&fresh)?.as_slice(),
         )?;
+        // The append above wrote the update's history row; this device authored it, so its
+        // siblings are owed a carrier copy.
         let subject = LogSubject::AppUpdate {
             account_id: account,
             peer_account_id: peer,
             instance: *instance,
             local_serial: serial,
         };
-        append_log_in_write(&write, subject)?;
         super::carrier::note_subject_in_write(&write, mark, subject, created_at_ms)?;
         let update = {
             let table = write.open_table(schema::WEBXDC_UPDATES)?;

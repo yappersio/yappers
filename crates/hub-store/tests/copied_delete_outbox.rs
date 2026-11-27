@@ -15,13 +15,44 @@ use support::outbox::{
     TwoFillEntropy, build_envelope, open_store_with_accepted_contact, recipient, sender,
 };
 
+/// Draws `marker`'s A1-bound delivery id first, then `nonce` for every later draw.
+struct BoundDelivery {
+    id: Option<[u8; 16]>,
+    nonce: u8,
+}
+
+impl hub_crypto::EntropySource for BoundDelivery {
+    fn fill(&mut self, destination: &mut [u8]) -> Result<(), hub_crypto::EntropyError> {
+        match self.id.take() {
+            Some(id) => destination.copy_from_slice(&id),
+            None => destination.fill(self.nonce),
+        }
+        Ok(())
+    }
+}
+
+/// The fixture salt of the message `marker` the sender wrote under `delivery_id`.
+fn salt_of(delivery_id: hub_core::ids::DeliveryId) -> [u8; 16] {
+    (0..=u8::MAX)
+        .map(|marker| [marker; 16])
+        .find(|salt| {
+            hub_core::direct_message::dm_delivery_id(sender().account_id, salt) == delivery_id
+        })
+        .expect("a fixture delivery id")
+}
+
+/// A pending own DM whose delivery id the sender's salt `marker` binds (A1).
 fn pending(store: &Store, marker: u8) -> OutboxDelivery {
+    let id = hub_core::direct_message::dm_delivery_id(sender().account_id, &[marker; 16]);
     store
         .outbox()
         .enqueue_new(
             sender(),
             recipient(),
-            &mut TwoFillEntropy::new(marker, marker + 10),
+            &mut BoundDelivery {
+                id: Some(*id.as_bytes()),
+                nonce: marker + 10,
+            },
             |allocation, entropy| {
                 let mut envelope = build_envelope(allocation, entropy)?;
                 envelope.content_type = ContentType::new(
@@ -45,39 +76,47 @@ fn archive_copy(
     peer: AccountId,
     direction: LocalMessageDirection,
 ) -> MessageArchiveInsertOutcome {
-    store
-        .message_archive()
-        .admit_copied(
-            &device(),
-            sender().account_id,
-            CopiedArchiveMessage {
-                sibling_device_id: DeviceId::from_bytes([91; 32]),
-                sibling_device_generation: 1,
-                peer_account_id: peer,
-                direction,
-                delivery_id: queued.envelope.delivery_id,
-                packet_id: if direction == LocalMessageDirection::Incoming {
-                    PacketId::from_bytes([93; 32])
-                } else {
-                    queued.envelope.packet_id
-                },
-                created_at_ms: queued.envelope.created_at_ms,
-                content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-                body: &hub_core::direct_message::DirectMessage::encode_text(
-                    "original message",
-                    None,
-                )
-                .unwrap(),
+    try_archive_copy(store, queued, peer, direction).unwrap()
+}
+
+fn try_archive_copy(
+    store: &Store,
+    queued: &OutboxDelivery,
+    peer: AccountId,
+    direction: LocalMessageDirection,
+) -> Result<MessageArchiveInsertOutcome, MessageArchiveStoreError> {
+    store.message_archive().admit_copied(
+        &device(),
+        sender().account_id,
+        CopiedArchiveMessage {
+            sibling_device_id: DeviceId::from_bytes([91; 32]),
+            sibling_device_generation: 1,
+            peer_account_id: peer,
+            direction,
+            delivery_id: queued.envelope.delivery_id,
+            packet_id: if direction == LocalMessageDirection::Incoming {
+                PacketId::from_bytes([93; 32])
+            } else {
+                queued.envelope.packet_id
             },
-            2_000,
-            &mut TwoFillEntropy::new(72, 82),
-        )
-        .unwrap()
+            created_at_ms: queued.envelope.created_at_ms,
+            content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+            body: &hub_core::direct_message::DirectMessage::encode_text(
+                "original message",
+                None,
+                salt_of(queued.envelope.delivery_id),
+            )
+            .unwrap(),
+        },
+        2_000,
+        &mut TwoFillEntropy::new(72, 82),
+    )
 }
 
 fn deletion(queued: &OutboxDelivery) -> DmHistoryDelete {
     DmHistoryDelete {
         target: queued.envelope.delivery_id,
+        direction: hub_core::wire::ActivityDirection::SENT,
         deleted_at_ms: 3_000,
         ext: Default::default(),
     }
@@ -204,13 +243,21 @@ fn incoming_delete_and_its_replay_do_not_cancel_a_colliding_own_pending_delivery
     let store =
         open_store_with_accepted_contact(directory.path(), sender().account_id, recipient());
     let queued = pending(&store, 33);
-    archive_copy(
-        &store,
-        &queued,
-        recipient(),
-        LocalMessageDirection::Incoming,
-    );
-    let body = deletion(&queued);
+    // A1: no incoming message can take the own pending delivery's id.
+    assert!(matches!(
+        try_archive_copy(
+            &store,
+            &queued,
+            recipient(),
+            LocalMessageDirection::Incoming,
+        ),
+        Err(MessageArchiveStoreError::DeliveryIdNotBound)
+    ));
+    // The peer's delete of that id never cancels the own pending delivery.
+    let body = DmHistoryDelete {
+        direction: hub_core::wire::ActivityDirection::RECEIVED,
+        ..deletion(&queued)
+    };
     assert_eq!(
         store
             .message_archive()

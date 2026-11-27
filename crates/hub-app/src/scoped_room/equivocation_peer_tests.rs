@@ -1,8 +1,8 @@
 //! AS-7 row 2, OR-8 (`docs/design/protocol-guarantees.md`): equivocation sent to
 //! different peers. One device signs two operations at one lane position and each
 //! honest peer first receives only one of them. After the peers merge, both show
-//! the same verdicts: from the fork on neither branch keeps effect until a
-//! statement picks one, and the retained hostile rows stay within their cap.
+//! the same verdicts: from the fork on neither branch keeps effect (ADR 0066),
+//! and the retained hostile rows stay within their cap.
 
 use super::*;
 use hub_core::{ids::RoomScopeId, room_scope::derive_room_scope_id};
@@ -58,22 +58,18 @@ fn equivocation_sent_to_different_peers_merges_to_the_same_verdicts() {
     assert_index_rebuilds(&owner, room_id, "owner after the merge");
     assert_index_rebuilds(&third, room_id, "third after the merge");
 
-    // A statement picks the genuine branch's tip; both peers follow it.
+    // ADR 0066: a later loss names no tip and keeps no branch; both peers
+    // keep the forked lane without effect alike.
     owner
         .app
         .scoped_rooms()
         .kick_member(owner.device(), room_id, member.account_id(), 2_000)
         .expect("the owner kicks the member");
     import_governance(&owner, &third, room_id, channel_id);
-    let picked = vec![
-        ContentStanding::Effective,
-        equivocation,
-        ContentStanding::Effective,
-    ];
-    assert_eq!(standings(&owner, &all), picked);
-    assert_eq!(standings(&third, &all), picked);
-    assert_index_rebuilds(&owner, room_id, "owner after the statement");
-    assert_index_rebuilds(&third, room_id, "third after the statement");
+    assert_eq!(standings(&owner, &all), vec![equivocation; 3]);
+    assert_eq!(standings(&third, &all), standings(&owner, &all));
+    assert_index_rebuilds(&owner, room_id, "owner after the kick");
+    assert_index_rebuilds(&third, room_id, "third after the kick");
 }
 
 #[test]
@@ -199,8 +195,8 @@ fn a_forked_lanes_anchor_rows_do_not_depend_on_arrival_order() {
         .scoped_rooms()
         .ensure_writer_lane(member.device(), room_id, channel_id, 1_100)
         .expect("open the member's lane");
-    // A greater genuine position makes the signed loss statement select
-    // this predecessor path, rather than an arbitrary same-sequence fork.
+    // A greater genuine position puts the fork on this predecessor path,
+    // rather than on an arbitrary same-sequence pair.
     let message = send(
         &member,
         room_id,
@@ -298,29 +294,12 @@ fn a_forked_lanes_anchor_rows_do_not_depend_on_arrival_order() {
         .kick_member(owner.device(), room_id, member.account_id(), 2_000)
         .expect("the owner kicks the member");
     import_governance(&owner, &third, room_id, channel_id);
+    // ADR 0066: the kick names no tip, so no OPENED comes back as an anchor.
     for holder in [&owner, &third] {
-        assert_eq!(standing(holder, opened), ContentStanding::Effective);
-        assert_eq!(
-            standing(holder, message.create_operation_id),
-            ContentStanding::Effective
-        );
+        assert_eq!(standing(holder, opened), equivocation);
+        assert_eq!(standing(holder, message.create_operation_id), equivocation);
+        assert!(lane_anchors(holder, scope_id).is_empty());
     }
-    assert_eq!(
-        lane_anchors(&owner, scope_id).len(),
-        1,
-        "the picked OPENED is restored as exactly one effective anchor"
-    );
-    for holder in [&owner, &third] {
-        for (key, _) in lane_anchors(holder, scope_id) {
-            let id = RoomOperationId::from_bytes(key[76..].try_into().unwrap());
-            assert_eq!(standing(holder, id), ContentStanding::Effective);
-        }
-    }
-    assert_eq!(
-        lane_anchors(&owner, scope_id),
-        lane_anchors(&third, scope_id),
-        "once a statement has picked a tip on both"
-    );
     assert_index_rebuilds(&owner, room_id, "owner");
     assert_index_rebuilds(&third, room_id, "third");
     for holder in [&owner, &third] {

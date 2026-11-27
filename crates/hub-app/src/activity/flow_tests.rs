@@ -151,6 +151,7 @@ fn exchange(from: &LocalAccount, to: &LocalAccount, at_ms: u64) -> OutboxDeliver
             &hub_core::direct_message::DirectMessage::encode_text(
                 &format!("message at {at_ms}"),
                 None,
+                hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
             )
             .unwrap(),
             at_ms,
@@ -273,7 +274,10 @@ async fn dm_send_and_receive_append_no_source_operation() {
 #[tokio::test]
 async fn activity_exposes_mailbox_custody_and_exact_device_read_progress() {
     use hub_core::mailbox::{copy::InnerKind, storage_types::client_send::DeliveryProgress};
-    use hub_store::mailbox::send_intent::{SendEvidence, SendKey};
+    use hub_store::mailbox::{
+        receipt_intent::ReceiptPreference,
+        send_intent::{SendEvidence, SendKey},
+    };
     let Friends { alice, bob } = friends().await;
     let delivery = exchange(&alice, &bob, 2_000);
     let key = SendKey {
@@ -324,6 +328,8 @@ async fn activity_exposes_mailbox_custody_and_exact_device_read_progress() {
         (false, DeliveryProgress::DELIVERED),
         (true, DeliveryProgress::READ),
     ] {
+        repo.set_receipt_preference(alice.account_id, ReceiptPreference::Enabled)
+            .unwrap();
         repo.apply_send_evidence(
             key,
             SendEvidence::Device {
@@ -350,6 +356,13 @@ async fn activity_exposes_mailbox_custody_and_exact_device_read_progress() {
         );
         assert_eq!(progress(), Some(expected));
     }
+    repo.set_receipt_preference(alice.account_id, ReceiptPreference::Disabled)
+        .unwrap();
+    assert_eq!(
+        progress(),
+        Some(DeliveryProgress::SENT),
+        "receipts off does not show a delivered or read receipt either"
+    );
 }
 
 /// Test round #33 (the owner's snapshot: row 9 of 29): a received row synced from a sibling

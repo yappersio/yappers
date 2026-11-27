@@ -13,8 +13,7 @@ use hub_core::{
     document::{RelationshipDocumentIdBody, SyncDocumentDescriptor},
     governance::{GovernanceEnvelope, GovernanceRefs},
     ids::{
-        AccountId, DeliveryId, FriendRequestId, IrohEndpointId, ManifestId, OperationId,
-        RelationshipEventId,
+        AccountId, FriendRequestId, IrohEndpointId, ManifestId, OperationId, RelationshipEventId,
     },
     manifest::{
         ActiveDeviceEntry, ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id,
@@ -139,7 +138,11 @@ impl Fixture {
             &self.sender_manifest,
             &self.receiver_manifest,
             PacketMetadata {
-                delivery_id: DeliveryId::from_bytes([delivery_marker; 16]),
+                // A1: the sender's salt of this marker binds the delivery id.
+                delivery_id: hub_core::direct_message::dm_delivery_id(
+                    self.sender_manifest.id_body.account_id,
+                    &[delivery_marker; 16],
+                ),
                 delivery_revision,
                 packet_seq,
                 created_at_ms: 1_000 + packet_seq,
@@ -149,7 +152,7 @@ impl Fixture {
                 schema_version: 1,
                 payload_class: PayloadClass::INLINE,
             },
-            &DirectMessage::encode_text(text, None).unwrap(),
+            &DirectMessage::encode_text(text, None, [delivery_marker; 16]).unwrap(),
             &mut PatternEntropy(delivery_marker.wrapping_add(packet_seq as u8)),
         )
         .unwrap();

@@ -89,3 +89,32 @@ describe("a button's icon slot", () => {
     expect(slots.find((body) => body.includes("inline-size"))).toContain("align-content: center");
   });
 });
+
+describe("the add tile (owner 2026-11-26)", () => {
+  it("is one quiet + slot with Spaces, never a split pair", () => {
+    expect(DOCK_ACTIONS).not.toContain("data-actions-open");
+    expect(DOCK_ACTIONS).not.toContain("--hub-dock-add");
+    expect(DOCK_ACTIONS).not.toContain("inset-block: 0 50%");
+    expect(DOCK_ACTIONS).toContain('[data-has-spaces] [data-kind="create"]');
+    // The add tile shows the glyph alone; Relay's word and Pixel's sign go with the split.
+    expect(rules(DOCK_ACTIONS, '[data-has-spaces] [data-kind="create"] [data-part="label"]').join(" "))
+      .toContain("display: none");
+    expect(rules(DOCK_ACTIONS, '[data-has-spaces] [data-kind="create"] .hub-part-action-label').join(" "))
+      .toContain("display: none");
+  });
+
+  it("draws the dialog's two cards side by side in each look's own material", () => {
+    expect(rules(DOCK_ACTIONS, ".hub-dock-add-choices").join(" "))
+      .toContain("grid-template-columns: repeat(2, minmax(0, 1fr))");
+    expect(rules(DOCK_ACTIONS, ".hub-dock-add-choice").join(" "))
+      .toContain("border: var(--hub-line-width) solid var(--hub-line-default)");
+    expect(rules(DOCK_ACTIONS, ".hub-dock-add-choice:hover").join(" "))
+      .toContain("border-color: var(--hub-accent)");
+    expect(rules(DOCK_ACTIONS, ".hub-exp-relay .hub-dock-add-choice::before").join(" "))
+      .toContain("clip-path: var(--hub-cut-ring)");
+    expect(rules(DOCK_ACTIONS, ".hub-exp-pixel .hub-dock-add-choice").join(" "))
+      .toContain("border-width: var(--hub-px)");
+    expect(rules(DOCK_ACTIONS, ".hub-exp-terminal .hub-dock-add-choice-title").join(" "))
+      .toContain("font: var(--hub-type-meta)");
+  });
+});

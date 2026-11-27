@@ -5,18 +5,26 @@
 // resize included, and hides whenever any layer, menu, docked column or toast of the host would
 // sit under it (DOM cannot draw over a native child).
 
-import { Info, MessageCircle, X } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fullscreen, Info, Maximize2, MessageCircle, MessageCircleOff, Minimize2, X } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router";
 
 import { productLocationState } from "../../app/router/routeDescriptors";
+import { useCollapseNavColumn } from "../../app/shell/RegionSlots";
+import { encodeBase64 } from "../../bridge/base64";
 import { commandErrorCode } from "../../bridge/commandErrors";
 import {
+  listenWebxdcImportRequest,
+  listenWebxdcInstanceEvent,
   listenWebxdcRealtime,
   listenWebxdcSendRefused,
+  WEBXDC_STORAGE_FULL_EVENT,
+  WEBXDC_UNRESPONSIVE_EVENT,
+  webxdcImportAnswer,
   webxdcSetBounds,
   webxdcSetVisible,
+  type WebxdcImportRequest,
 } from "../../bridge/webxdcBridge";
 import { commandErrorMessage } from "../../i18n/commandErrors";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -28,6 +36,7 @@ import { HubLoading } from "../../shared/ui/primitive/HubLoading";
 import { paneLayout, setWebxdcPaneInset, type PaneLayout } from "./paneLayout";
 import { viewMayShow, type ViewBox } from "./runnerVisibility";
 import { trackViewBox } from "./viewTracker";
+import { UpdateYappersButton } from "../updates/UpdateYappersButton";
 import { WebviewUpdateButton, WebxdcAppIcon, webxdcDisplayName } from "./WebxdcCard";
 import { closeIfShowing, closeWebxdcRunner, openRunner, viewRect } from "./webxdcRunner";
 import {
@@ -39,9 +48,23 @@ import {
   type WebxdcRunner,
 } from "./webxdcStore";
 import { webxdcChatRoute } from "./webxdcChatRoute";
+import {
+  appRoomHasChat,
+  chatLayoutKey,
+  chatStripWidth,
+  layoutActions,
+  readChatShown,
+  readYappLayout,
+  subscribeAppRoomChat,
+  writeChatShown,
+  writeYappLayout,
+  type YappLayout,
+} from "./webxdcLayout";
 
 /** The host's answer to an open on an Android System WebView too old to run mini apps. */
 const WEBVIEW_OUTDATED_ERROR = "webxdc_webview_outdated";
+/** The host's answer to an open of a Yapp (mode, field or update) a newer Yappers wrote. */
+const NEEDS_NEWER_APP_ERROR = "webxdc_needs_newer_app";
 const STAGE = '[data-scope="shell"][data-region="stage"]';
 const TOASTS = '[data-scope="toast"][data-part="root"]';
 const DOCKED_SHEETS = '[data-scope="sheet"][data-presentation="docked"][data-state="open"]';
@@ -52,12 +75,17 @@ function boxOf(element: Element | null): ViewBox | null {
   return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
 }
 
-/** The pane's place, read again whenever the stage or the window changes size. */
-function usePaneLayout(): { layout: PaneLayout; stage: HTMLElement | null } {
+/**
+ * The pane's place, read again whenever the stage or the window changes size, in the Yapp's
+ * layout (`webxdcLayout`): `chatShown` is whether the chat strip beside a focused Yapp shows.
+ */
+function usePaneLayout(yappLayout: YappLayout, chatShown: boolean): { layout: PaneLayout; stage: HTMLElement | null } {
   const read = useCallback((): { layout: PaneLayout; stage: HTMLElement | null } => {
     const stage = document.querySelector<HTMLElement>(STAGE);
-    return { layout: paneLayout(stage === null ? null : stage.getBoundingClientRect().width, window.innerWidth), stage };
-  }, []);
+    const width = stage === null ? null : stage.getBoundingClientRect().width;
+    const chat = chatShown && width !== null ? chatStripWidth(width) : 0;
+    return { layout: paneLayout(width, window.innerWidth, yappLayout, chat), stage };
+  }, [yappLayout, chatShown]);
   const [state, setState] = useState(read);
   useLayoutEffect(() => {
     const update = () => setState((current) => {
@@ -74,18 +102,33 @@ function usePaneLayout(): { layout: PaneLayout; stage: HTMLElement | null } {
       window.removeEventListener("resize", update);
     };
   }, [read]);
-  // The stage gives the docked pane its end column; toasts move beside it.
+  // The stage gives the docked pane its end column, and toasts move beside it. Focused, the pane
+  // takes the stage and the route's own content (the chat) narrows to a strip at its end, or
+  // hides with the strip.
   const { layout, stage } = state;
   useLayoutEffect(() => {
-    if (layout.mode !== "docked" || stage === null) return undefined;
-    stage.setAttribute("data-webxdc-pane", "");
-    stage.style.setProperty("--hub-webxdc-pane-w", `${layout.width}px`);
-    setWebxdcPaneInset(layout.width);
-    return () => {
-      stage.removeAttribute("data-webxdc-pane");
-      stage.style.removeProperty("--hub-webxdc-pane-w");
-      setWebxdcPaneInset(0);
-    };
+    if (stage === null) return undefined;
+    if (layout.mode === "docked") {
+      stage.setAttribute("data-webxdc-pane", "");
+      stage.style.setProperty("--hub-webxdc-pane-w", `${layout.width}px`);
+      setWebxdcPaneInset(layout.width);
+      return () => {
+        stage.removeAttribute("data-webxdc-pane");
+        stage.style.removeProperty("--hub-webxdc-pane-w");
+        setWebxdcPaneInset(0);
+      };
+    }
+    if (layout.mode === "focus") {
+      stage.setAttribute("data-webxdc-pane", "focus");
+      stage.setAttribute("data-webxdc-chat", layout.chatWidth > 0 ? "shown" : "hidden");
+      stage.style.setProperty("--hub-webxdc-chat-w", `${layout.chatWidth}px`);
+      return () => {
+        stage.removeAttribute("data-webxdc-pane");
+        stage.removeAttribute("data-webxdc-chat");
+        stage.style.removeProperty("--hub-webxdc-chat-w");
+      };
+    }
+    return undefined;
   }, [layout, stage]);
   return state;
 }
@@ -98,7 +141,36 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
   const { messages, locale } = useI18n();
   const text = messages.webxdc;
   const navigate = useNavigate();
-  const { layout, stage } = usePaneLayout();
+  // The layout the person last left this Yapp in, and whether its chat strip shows (4.8).
+  const [yappLayout, setYappLayout] = useState<YappLayout>(() => readYappLayout(runner.instance.instance));
+  const chatKey = chatLayoutKey(runner.chat);
+  const [chatShown, setChatShown] = useState(() => readChatShown(chatKey));
+  const roomHasChat = useSyncExternalStore(subscribeAppRoomChat, () => appRoomHasChat(chatKey), () => false);
+  // An app room's chat is its channel's own (#214), and may be off: then there is only the Yapp.
+  const hasChat = runner.chat.kind !== "room" || roomHasChat;
+  const { layout, stage } = usePaneLayout(yappLayout, chatShown && hasChat);
+  const wide = layout.mode !== "sheet";
+  const pickLayout = useCallback((next: YappLayout) => {
+    setYappLayout(next);
+    writeYappLayout(runner.instance.instance, next);
+  }, [runner.instance.instance]);
+  const showChat = useCallback((shown: boolean) => {
+    setChatShown(shown);
+    writeChatShown(chatKey, shown);
+  }, [chatKey]);
+  // Focused or full screen, the Space's channel list folds away for the Yapp.
+  useCollapseNavColumn(layout.mode === "focus" || layout.mode === "full");
+  // Esc leaves full screen, back to the focused Yapp.
+  useEffect(() => {
+    if (layout.mode !== "full") return undefined;
+    const leave = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented && layerStack.layers().length === 0) {
+        pickLayout("focus");
+      }
+    };
+    window.addEventListener("keydown", leave);
+    return () => window.removeEventListener("keydown", leave);
+  }, [layout.mode, pickLayout]);
   const view = useRef<HTMLDivElement | null>(null);
   const [box, setBox] = useState<ViewBox | null>(null);
   const opened = useRef<string | null>(null);
@@ -154,6 +226,7 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
   // Hidden under every host layer, and under a tooltip, docked column or toast only where it
   // overlaps. Checked every frame while open: a floating layer is placed a frame or two after it
   // opens, and a docked column animates in, so no single event marks the moment it overlaps.
+  const covering = layout.mode === "full" || layout.mode === "sheet";
   useEffect(() => {
     if (phase !== "open") return undefined;
     let shown: boolean | null = null;
@@ -163,7 +236,8 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
         view: boxOf(view.current),
         layers: layerStack.layers().map((layer) => ({ kind: layer.kind, box: boxOf(layer.element()) })),
         toasts: [...document.querySelectorAll(TOASTS)].map((toast) => boxOf(toast)!),
-        docked: [...document.querySelectorAll(DOCKED_SHEETS)].map((sheet) => boxOf(sheet)!),
+        // Full screen covers the docked columns: they sit under the pane, not over the app.
+        docked: covering ? [] : [...document.querySelectorAll(DOCKED_SHEETS)].map((sheet) => boxOf(sheet)!),
       });
       if (next !== shown) {
         shown = next;
@@ -173,7 +247,7 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
     };
     sync();
     return () => cancelAnimationFrame(frame);
-  }, [phase]);
+  }, [phase, covering]);
 
   // Note 33, S7: "Live" while the app's realtime channel is joined; a new app starts without it.
   // S7r2: an app room's live session can refuse the join: this device is in a call, or it is full.
@@ -217,14 +291,97 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
     };
   }, [instance.instance, locale]);
 
+  // The host's watchdog closed a Yapp that stopped responding (a loop, a crash, its renderer
+  // gone): the pane says so in one line and offers Reload and Close. The view is already gone.
+  useEffect(() => {
+    let stopped = false;
+    let unlisten: (() => void) | null = null;
+    void listenWebxdcInstanceEvent(WEBXDC_UNRESPONSIVE_EVENT, (gone) => {
+      if (gone !== instance.instance) return;
+      opened.current = null;
+      setWebxdcRunnerPhase(instance.instance, "stopped");
+    }).then((stop) => {
+      if (stopped) stop();
+      else unlisten = stop;
+    }, () => undefined);
+    return () => {
+      stopped = true;
+      unlisten?.();
+    };
+  }, [instance.instance]);
+
+  // The Yapp's stored updates reached their quota: new changes are no longer saved here.
+  const [storageFull, setStorageFull] = useState(false);
+  useEffect(() => {
+    setStorageFull(false);
+    let stopped = false;
+    let unlisten: (() => void) | null = null;
+    void listenWebxdcInstanceEvent(WEBXDC_STORAGE_FULL_EVENT, (full) => {
+      if (full === instance.instance) setStorageFull(true);
+    }).then((stop) => {
+      if (stopped) stop();
+      else unlisten = stop;
+    }, () => undefined);
+    return () => {
+      stopped = true;
+      unlisten?.();
+    };
+  }, [instance.instance]);
+
+  // A phone's importFiles: the Yapp asks, the person picks with the system file input here.
+  const [importRequest, setImportRequest] = useState<WebxdcImportRequest | null>(null);
+  const importInput = useRef<HTMLInputElement | null>(null);
+  useEffect(() => {
+    setImportRequest(null);
+    let stopped = false;
+    let unlisten: (() => void) | null = null;
+    void listenWebxdcImportRequest((request) => {
+      if (request.instance === instance.instance) setImportRequest(request);
+    }).then((stop) => {
+      if (stopped) stop();
+      else unlisten = stop;
+    }, () => undefined);
+    return () => {
+      stopped = true;
+      unlisten?.();
+    };
+  }, [instance.instance]);
+  const answerImport = useCallback(async (request: WebxdcImportRequest, files: readonly File[]) => {
+    setImportRequest(null);
+    const total = files.reduce((sum, file) => sum + file.size, 0);
+    const fits = files.length <= request.maxFiles && total <= request.maxTotalBytes
+      && files.every((file) => file.size <= request.maxFileBytes);
+    if (!fits) toast.show({ tone: "warning", title: text.importTooLarge });
+    const picked = fits
+      ? await Promise.all(files.map(async (file) => ({
+        name: file.name,
+        data: encodeBase64(new Uint8Array(await file.arrayBuffer())),
+      })))
+      : [];
+    await webxdcImportAnswer(request.instance, request.id, picked).catch(() => undefined);
+  }, [text.importTooLarge]);
+
   // Leaving the pane (another app replaces it, or the account swaps) closes the view it opened.
   useEffect(() => () => {
     if (opened.current !== null) void closeIfShowing(opened.current);
   }, []);
 
   const chatLabel = text.paneChat(runner.chat.name);
+  const actions = layoutActions(yappLayout);
+  // Beside the chat, the chat button opens the conversation; focused, full screen or on a phone,
+  // it shows or hides the chat beside the Yapp. Full screen, showing it returns to focus.
+  const chatToggle = layout.mode !== "docked" && hasChat;
+  const toggleChat = () => {
+    if (layout.mode === "full") {
+      showChat(true);
+      pickLayout("focus");
+      return;
+    }
+    showChat(!chatShown);
+  };
   const pane = (
     <section data-scope="webxdc-pane" data-part="root" data-mode={layout.mode} data-phase={phase}
+      data-chat={chatToggle && chatShown && layout.mode === "sheet" ? "shown" : undefined}
       aria-label={text.paneLabel(name)}
       className="hub-has-scope hub-scope-webxdc-pane hub-has-part hub-part-root"
     >
@@ -259,9 +416,45 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
             {text.paneFrom(senderName)}
           </span>
         </div>
-        <HubIconButton label={chatLabel} icon={<MessageCircle aria-hidden="true" />} size="sm"
-          onClick={() => void navigate(webxdcChatRoute(runner.chat), { state: productLocationState(accountId) })}
-        />
+        {(layout.mode === "full" || layout.mode === "sheet") && (
+          <span data-scope="webxdc-pane" data-part="mark"
+            className="hub-has-scope hub-scope-webxdc-pane hub-has-part hub-part-mark"
+          >
+            <HubBadge kind="label" tone="neutral" size="xs" value={text.paneMark} />
+          </span>
+        )}
+        {chatToggle ? (
+          <HubIconButton
+            label={chatShown && layout.mode !== "full" ? text.paneChatHide : text.paneChatShow}
+            icon={chatShown && layout.mode !== "full"
+              ? <MessageCircleOff aria-hidden="true" />
+              : <MessageCircle aria-hidden="true" />}
+            size="sm"
+            pressed={chatShown && layout.mode !== "full"}
+            onClick={toggleChat}
+          />
+        ) : layout.mode === "docked" ? (
+          <HubIconButton label={chatLabel} icon={<MessageCircle aria-hidden="true" />} size="sm"
+            onClick={() => void navigate(webxdcChatRoute(runner.chat), { state: productLocationState(accountId) })}
+          />
+        ) : null}
+        {wide && (
+          <HubIconButton
+            label={actions.focus === "chat" ? text.paneInChat : text.paneFocus}
+            icon={actions.focus === "chat" ? <Minimize2 aria-hidden="true" /> : <Maximize2 aria-hidden="true" />}
+            size="sm"
+            onClick={() => pickLayout(actions.focus)}
+          />
+        )}
+        {wide && (
+          <HubIconButton
+            label={layout.mode === "full" ? text.paneExitFullScreen : text.paneFullScreen}
+            icon={<Fullscreen aria-hidden="true" />}
+            size="sm"
+            pressed={layout.mode === "full"}
+            onClick={() => pickLayout(actions.full)}
+          />
+        )}
         <HubIconButton label={text.paneInfo} icon={<Info aria-hidden="true" />} size="sm"
           onClick={() => openWebxdcInfo(instance.instance, runner.chat, senderName)}
         />
@@ -274,10 +467,51 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
       >
         {text.paneWarning}
       </p>
+      {storageFull && (
+        <p data-scope="webxdc-pane" data-part="notice" data-type="caption" role="status"
+          className="hub-has-scope hub-scope-webxdc-pane hub-has-part hub-part-notice"
+        >
+          {text.paneStorageFull}
+        </p>
+      )}
+      {importRequest !== null && phase === "open" && (
+        <div data-scope="webxdc-pane" data-part="import" role="group" aria-label={text.importTitle(name)}
+          className="hub-has-scope hub-scope-webxdc-pane hub-has-part hub-part-import"
+        >
+          <span data-type="caption" dir="auto">{text.importTitle(name)}</span>
+          <HubButton variant="secondary" size="sm"
+            onClick={() => void answerImport(importRequest, [])}
+          >
+            {messages.common.cancel}
+          </HubButton>
+          <HubButton variant="primary" size="sm" onClick={() => importInput.current?.click()}>
+            {text.importChoose}
+          </HubButton>
+          <input ref={importInput} type="file" hidden tabIndex={-1}
+            accept={importRequest.accept.join(",") || undefined} multiple={importRequest.multiple}
+            onChange={(event) => {
+              const files = Array.from(event.currentTarget.files ?? []);
+              event.currentTarget.value = "";
+              void answerImport(importRequest, files);
+            }}
+          />
+        </div>
+      )}
       <div ref={view} data-scope="webxdc-pane" data-part="view" className="hub-has-scope hub-scope-webxdc-pane hub-has-part hub-part-view">
         {/* Under the native view; seen only while a host layer hides the app. */}
         {phase === "open" && <WebxdcAppIcon />}
         {phase === "opening" && <HubLoading size="panel" label={text.paneOpening} step={text.paneOpening} />}
+        {phase === "stopped" && (
+          <div data-scope="webxdc-pane" data-part="stopped" role="alert"
+            className="hub-has-scope hub-scope-webxdc-pane hub-has-part hub-part-stopped"
+          >
+            <p data-type="label">{text.paneStopped}</p>
+            <HubButton variant="secondary" size="sm" onClick={() => void closeWebxdcRunner()}>
+              {text.paneClose}
+            </HubButton>
+            <HubButton variant="primary" size="sm" onClick={retryWebxdcOpen}>{text.paneReload}</HubButton>
+          </div>
+        )}
         {phase === "failed" && (
           <div data-scope="webxdc-pane" data-part="failed" role="alert"
             className="hub-has-scope hub-scope-webxdc-pane hub-has-part hub-part-failed"
@@ -287,6 +521,9 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
             <p data-type="caption">{commandErrorMessage(locale, runner.errorCode)}</p>
             {runner.errorCode === WEBVIEW_OUTDATED_ERROR ? (
               <WebviewUpdateButton />
+            ) : runner.errorCode === NEEDS_NEWER_APP_ERROR ? (
+              // Forward behaviour: a Yapp a newer Yappers wrote waits for the app update.
+              <UpdateYappersButton />
             ) : (
               <HubButton variant="secondary" size="sm" onClick={retryWebxdcOpen}>{text.paneRetry}</HubButton>
             )}
@@ -295,6 +532,7 @@ export function WebxdcRunnerPane({ runner, accountId, senderName }: {
       </div>
     </section>
   );
-  // Docked, the pane is the stage's own end column (it rounds and clips with the stage's plate).
-  return layout.mode === "docked" && stage !== null ? createPortal(pane, stage) : pane;
+  // Docked or focused, the pane is a column of the stage (it rounds and clips with the stage's
+  // plate); full screen and on a phone it covers the window.
+  return (layout.mode === "docked" || layout.mode === "focus") && stage !== null ? createPortal(pane, stage) : pane;
 }

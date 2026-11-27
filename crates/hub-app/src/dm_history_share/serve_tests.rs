@@ -400,11 +400,23 @@ pub(super) fn archive_message_at(
                 sibling_device_generation: friend.device.generation(),
                 peer_account_id: requester,
                 direction: LocalMessageDirection::Outgoing,
-                delivery_id: DeliveryId::from_bytes([marker; 16]),
+                delivery_id: hub_store::dm_id_fixtures::bound_id_with_salt(
+                    friend.account,
+                    [marker; 16],
+                ),
                 packet_id: PacketId::from_bytes([marker; 32]),
                 created_at_ms,
                 content_type: DIRECT_MESSAGE_CONTENT_TYPE,
-                body: &DirectMessage::encode_text("share serving test", None).unwrap(),
+                body: &hub_store::dm_id_fixtures::salted(
+                    hub_store::dm_id_fixtures::bound_id_with_salt(friend.account, [marker; 16]),
+                    DIRECT_MESSAGE_CONTENT_TYPE,
+                    &DirectMessage::encode_text(
+                        "share serving test",
+                        None,
+                        hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+                    )
+                    .unwrap(),
+                ),
             },
             now_ms(),
             &mut PatternEntropy(marker),
@@ -429,7 +441,7 @@ pub(super) fn archive_edit_and_reactions(
     created_at_ms: u64,
 ) {
     let archive = friend.app.store().message_archive();
-    let target = DeliveryId::from_bytes([marker; 16]);
+    let target = hub_store::dm_id_fixtures::bound_id(friend.account, marker);
     assert!(
         archive
             .admit_copied_edit(
@@ -875,6 +887,7 @@ async fn a_cursor_past_the_grant_never_reads_messages_newer_than_until() {
             Some(hub_core::dm_history_share::DmHistoryShareCursor {
                 created_at_ms: u64::MAX,
                 seq: u64::MAX,
+                app: None,
             }),
             64,
         ))
@@ -964,7 +977,7 @@ async fn pages_hold_whole_groups_up_to_the_entry_cap_and_end_done() {
         delivery_ids,
         (1..=70_u8)
             .rev()
-            .map(|marker| DeliveryId::from_bytes([marker; 16]))
+            .map(|marker| hub_store::dm_id_fixtures::bound_id(friend.account, marker))
             .collect::<Vec<_>>(),
         "newest first, no gap and no duplicate"
     );
@@ -1529,7 +1542,7 @@ async fn every_range_serves_only_its_window_newest_first() {
             delivery_ids,
             expected
                 .into_iter()
-                .map(|marker| DeliveryId::from_bytes([marker; 16]))
+                .map(|marker| hub_store::dm_id_fixtures::bound_id(friend.account, marker))
                 .collect::<Vec<_>>(),
             "{days} days, newest first"
         );
@@ -2499,4 +2512,213 @@ async fn skipped_frames_do_not_restart_the_handshake_deadline() {
     );
     sender.abort();
     server.shutdown().await;
+}
+
+/// A DM app instance `creator` started on the message `marker`, as `owner`'s device holds it
+/// in its conversation with `peer`.
+fn dm_app(
+    owner: &TestDevice,
+    peer: AccountId,
+    creator: AccountId,
+    marker: u8,
+    created_at_ms: u64,
+) -> [u8; 16] {
+    let salt = [marker; 32];
+    let other = if creator == owner.account {
+        peer
+    } else {
+        owner.account
+    };
+    let instance = hub_core::webxdc::dm_instance_id(creator, other, &salt);
+    let record = hub_store::WebxdcInstance {
+        account: owner.account,
+        instance,
+        created_by: creator,
+        place: hub_store::WebxdcPlace::Dm {
+            peer,
+            message_delivery_id: DeliveryId::from_bytes([marker; 16]),
+        },
+        salt,
+        manifest_name: "Board".to_owned(),
+        icon_hash: None,
+        bundle_hash: [0x12; 32],
+        bundle: hub_store::WebxdcBundleRef {
+            content_id: hub_core::ids::ContentId::from_bytes([0x13; 32]),
+            ciphertext_blob_hash: hub_core::ids::CiphertextBlobHash::from_bytes([0x14; 32]),
+            ciphertext_bytes: 2,
+            plaintext_bytes: 1,
+            file_name: "app.xdc".to_owned(),
+            media_type: "application/x-webxdc".to_owned(),
+        },
+        next_sequence: 1,
+        next_serial: 1,
+        dropped_updates: 0,
+        last_seen_serial: 0,
+        created_at_ms,
+        mode: Default::default(),
+    };
+    assert!(
+        owner
+            .app
+            .store()
+            .webxdc_state()
+            .insert_instance(
+                &hub_crypto::WebxdcStorageKey::for_device(&owner.device),
+                &record,
+            )
+            .unwrap()
+    );
+    instance
+}
+
+/// Yapps lane 2: a share serves one app's 5,000 updates across pages, after its message and
+/// before any older message, and the message paging never cuts them off: every update comes
+/// once, with its author, and the requester keeps every one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_share_delivers_five_thousand_updates_of_one_app_across_pages() {
+    let requester = account(REQUESTER_WORDS, &[27]).await.pop().unwrap();
+    let friend = account(FRIEND_WORDS, &[37]).await.pop().unwrap();
+    befriend(&requester, &friend);
+    let now = now_ms();
+    let base = now.saturating_sub(10_000_000);
+    // An older plain message, the app's message, then a newer plain message.
+    archive_message_at(&friend, requester.account, 1, base);
+    archive_message_at(&friend, requester.account, 2, base + 10);
+    archive_message_at(&friend, requester.account, 3, base + 20);
+    let instance = dm_app(&friend, requester.account, friend.account, 2, base + 10);
+    let key = hub_crypto::WebxdcStorageKey::for_device(&friend.device);
+    for serial in 1..=5_000_u64 {
+        let signed_at_ms =
+            base + 10 + serial * hub_core::webxdc_records::APP_UPDATE_PACE.spacing_ms;
+        assert!(matches!(
+            friend
+                .app
+                .store()
+                .webxdc_state()
+                .append_update(
+                    &key,
+                    friend.account,
+                    &instance,
+                    friend.account,
+                    friend.device.device_id(),
+                    serial,
+                    format!(r#"{{"n":{serial}}}"#).into_bytes(),
+                    String::new(),
+                    Vec::new(),
+                    signed_at_ms,
+                    None,
+                )
+                .unwrap(),
+            hub_store::WebxdcUpdateOutcome::Inserted { .. }
+        ));
+    }
+    // The requester holds the same app (its own copy of the message's instance).
+    let requester_instance = dm_app(&requester, friend.account, friend.account, 2, base + 10);
+    assert_eq!(requester_instance, instance);
+    let grant = signed_grant_until(&friend, &requester, now);
+    let identity = requester.app.store().local_identity().unwrap().unwrap();
+
+    let mut cursor = None;
+    let mut messages = Vec::new();
+    let mut serials = Vec::new();
+    let mut pages = 0;
+    loop {
+        let page = super::serve::page(
+            &friend.app,
+            friend.account,
+            &friend.device,
+            &grant,
+            &DmHistoryShareWant {
+                after: cursor,
+                max_entries: 64,
+                ext: Default::default(),
+            },
+        )
+        .unwrap();
+        pages += 1;
+        assert!(pages < 1_000, "the share ends");
+        for entry in page.entries.as_slice() {
+            match entry.decode().unwrap() {
+                hub_core::dm_history::DecodedDmHistoryEntry::Message(message) => {
+                    messages.push(message.delivery_id);
+                }
+                hub_core::dm_history::DecodedDmHistoryEntry::AppUpdate(update) => {
+                    assert_eq!(update.author_account, friend.account);
+                    serials.push(update.update().unwrap().serial);
+                }
+                other => panic!("unexpected entry {other:?}"),
+            }
+            crate::dm_history::admission::apply_friend_entry(
+                &requester.app,
+                identity,
+                &requester.device,
+                &grant,
+                entry,
+            )
+            .await
+            .unwrap();
+        }
+        if page.done {
+            break;
+        }
+        let next = page.next.expect("a page that is not done names its cursor");
+        if let Some(after) = cursor {
+            assert!(next.moves_past(after), "every page moves on");
+        }
+        cursor = Some(next);
+    }
+    assert_eq!(
+        messages,
+        [3_u8, 2, 1].map(|marker| DeliveryId::from_bytes([marker; 16])),
+        "newest first"
+    );
+    assert_eq!(
+        serials,
+        (1..=5_000).collect::<Vec<_>>(),
+        "every update once, oldest first"
+    );
+    assert!(pages > 5_000 / 64, "the updates span many pages");
+    let held = requester
+        .app
+        .store()
+        .webxdc_state()
+        .updates(
+            &hub_crypto::WebxdcStorageKey::for_device(&requester.device),
+            requester.account,
+            &instance,
+            0,
+            hub_core::webxdc::WEBXDC_UPDATE_PAGE,
+        )
+        .unwrap();
+    assert_eq!(
+        held.len(),
+        2_000,
+        "a full first page of the requester's copy"
+    );
+    let mut count = 0;
+    let mut after = 0;
+    loop {
+        let page = requester
+            .app
+            .store()
+            .webxdc_state()
+            .updates(
+                &hub_crypto::WebxdcStorageKey::for_device(&requester.device),
+                requester.account,
+                &instance,
+                after,
+                hub_core::webxdc::WEBXDC_UPDATE_PAGE,
+            )
+            .unwrap();
+        let Some(last) = page.last() else {
+            break;
+        };
+        after = last.local_serial;
+        count += page.len();
+        assert!(
+            page.iter()
+                .all(|update| update.author_account == friend.account)
+        );
+    }
+    assert_eq!(count, 5_000, "the requester keeps every update");
 }

@@ -74,18 +74,20 @@ it("explains the retryable unsynced friend request in every locale", () => {
 it("explains a mini app that needs a newer host or has a mismatched file", () => {
   expect(presentCommandError("en", "webxdc_needs_newer_app").message).toContain("newer Yappers");
   expect(presentCommandError("tr", "webxdc_needs_newer_app").message).toContain("daha yeni bir Yappers");
+  expect(presentCommandError("en", "webxdc_waiting_for_state").message).toContain("saved state");
+  expect(presentCommandError("pt-BR", "webxdc_waiting_for_state").message).toContain("estado salvo");
   expect(presentCommandError("en", "webxdc_bundle_mismatch").message).toContain("does not match");
   expect(presentCommandError("tr", "webxdc_bundle_mismatch").message).toContain("eşleşmiyor");
   expect(presentCommandError("en", "webxdc_bundle_changed").message).toContain("changed");
   expect(presentCommandError("tr", "webxdc_bundle_changed").message).toContain("değişti");
 });
 
-it("covers every mini app catalog refusal in every locale", () => {
+it("covers every Yapp catalog refusal in every locale", () => {
   const codes = [
     "webxdc_catalog_not_configured", "webxdc_catalog_privacy_required", "webxdc_catalog_not_fetched",
     "webxdc_catalog_unknown_app", "webxdc_catalog_needs_newer_app", "webxdc_catalog_offline",
     "webxdc_catalog_too_large", "webxdc_catalog_size_mismatch", "webxdc_catalog_sha_mismatch",
-    "webxdc_catalog_signature", "webxdc_catalog_invalid",
+    "webxdc_catalog_signature", "webxdc_catalog_invalid", "webxdc_catalog_stale",
   ];
   for (const code of codes) {
     for (const locale of supportedLocales) {
@@ -93,5 +95,11 @@ it("covers every mini app catalog refusal in every locale", () => {
       expect(error.message.length, `${code} ${locale}`).toBeGreaterThan(15);
       expect(error.detailCode, `${code} ${locale}`).toBeNull();
     }
+  }
+});
+
+it("names the whole app, not one Yapp, when the saved data format cannot be opened", () => {
+  for (const locale of supportedLocales) {
+    expect(presentCommandError(locale, "store_schema_reset_required").message, locale).not.toMatch(/Yapp/u);
   }
 });

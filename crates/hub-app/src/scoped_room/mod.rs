@@ -44,8 +44,14 @@ pub use admission::{
 // are large enough on their own (streaming encryption, blob-store custody,
 // off-executor blocking work) to warrant it, matching how `read_marker` is
 // already its own sibling rather than living in `projection` or `mod.rs`.
+mod app_carry;
 mod app_lane;
 pub use app_lane::ChannelAppSync;
+mod app_live;
+pub(crate) use app_live::leave_room as leave_app_live_room;
+pub use app_live::{APP_LIVE_INBOX_FRAMES, ScopedAppLiveChannel, ScopedAppLiveError};
+#[cfg(test)]
+mod app_live_tests;
 mod app_realtime;
 pub(crate) use app_realtime::ScopedAppRealtime;
 pub use app_realtime::{
@@ -54,7 +60,8 @@ pub use app_realtime::{
 #[cfg(test)]
 mod app_realtime_tests;
 mod app_room;
-pub use app_room::{ChannelAppPin, ChannelAppPinRequest, app_bundle_hash};
+mod app_room_unmirror;
+pub use app_room::{AppCarryRequest, ChannelAppPin, ChannelAppPinRequest, app_bundle_hash};
 mod attachment_authoring;
 pub(crate) use attachment_authoring::repair_scoped_pins_page;
 mod attachment_export;
@@ -636,7 +643,7 @@ use hub_core::{
 use hub_crypto::{ChannelEpochKey, DeviceKeyBundle, EntropySource, OsEntropy};
 use hub_room::{
     AcceptedRoomAccountAuthority, ContentNeed, GovernanceInput, GovernanceState, GovernanceView,
-    LaneChainId, ScopedAuthorization, ScopedChannelKeyEpoch, ScopedRejectReason, StatementReading,
+    LaneChainId, ScopedAuthorization, ScopedChannelKeyEpoch, ScopedRejectReason,
 };
 use hub_store::{RoomScopedAdmissionBatch, RoomScopedAdmissionObject};
 
@@ -776,6 +783,9 @@ pub enum ScopedRoomError {
     /// message that does not name exactly one bundle.
     #[error("mini app update or app message is invalid")]
     InvalidAppUpdate,
+    /// The channel Yapp holds its whole byte quota: nothing is signed or sent.
+    #[error("the Yapp's stored updates are full")]
+    AppStorageFull,
     /// Webxdc S5: the mini app bundle is not downloaded on this device yet.
     #[error("the mini app bundle is not downloaded")]
     AppBundleNotDownloaded,
@@ -1263,10 +1273,10 @@ pub enum ScopedRoomError {
     /// -- checked before anything is signed.
     #[error(transparent)]
     ControlShape(#[from] hub_core::room_scoped_control::RoomScopedControlShapeError),
-    /// #214: a voice chat names no live voice channel and live text channel
-    /// of the Space, so there is nothing to pair.
-    #[error("a voice chat must name a live voice channel and a live text channel of its Space")]
-    InvalidVoiceChatTarget,
+    /// #214: a channel chat names no live voice or app channel and live text
+    /// channel of the Space, so there is nothing to pair.
+    #[error("a channel chat must pair a live voice or app channel with a live text channel")]
+    InvalidChannelChatTarget,
     /// ADR 0055 plan slice S42c: a reaction's emoji is not one grapheme
     /// cluster free of whitespace and control characters
     /// (`hub_core::channel_reaction::validate_reaction_emoji`).
@@ -2182,7 +2192,7 @@ impl ScopedRoomUseCases {
         // ADR 0055 plan slice S35: a reader the grant gives the whole history
         // is sealed every retained epoch it lacks, the current one included,
         // and any other reader without a key of the current epoch that one.
-        let whole = gained_history_readers(&state, &granted, channel_id);
+        let whole = gained_history_readers(&self.app, &state, &granted, channel_id)?;
         let mut epoch_grants =
             self.seal_retained_epochs(device, &local_authority, &granted, channel_id, &whole)?;
         let recipients: Vec<(AccountId, RoomOperationId)> =
@@ -2417,9 +2427,7 @@ impl ScopedRoomUseCases {
             grant_operation_id,
             ext: Default::default(),
         };
-        // P-SPACE-AUTHZ: the revocation states nothing in the channel; what
-        // its subjects write there later anchors past it.
-        let control = RoomScopedControlAction::channel_access_revoked(&action)?.statement_free();
+        let control = RoomScopedControlAction::channel_access_revoked(&action)?;
         let revocation = governance::sign(
             &self.app,
             device,
@@ -3642,13 +3650,14 @@ impl ScopedRoomUseCases {
         if !target.pending(self.app.store(), room_id)? {
             return Ok(());
         }
-        if index::settle_permissions_held(
+        index::settle_permissions_held(
             &self.app,
             room_id,
             target,
             index::PERMISSION_SETTLE_BUDGET,
-        )? {
-            admission::arm_trailing_sweep(&self.app, room_id);
+        )?;
+        if !self.app.scoped_room_runtime.pending_ids(room_id).is_empty() {
+            admission::arm_pending_sweep_now(&self.app, room_id);
         }
         Ok(())
     }
@@ -4669,7 +4678,7 @@ impl ScopedRoomUseCases {
     ) -> Result<RoomOperationId, ScopedRoomError> {
         self.settle_permissions(room_id, PermissionTarget::Channel(channel_id))?;
         let original_message =
-            self.delete_target(device, room_id, channel_id, create_operation_id)?;
+            self.delete_target(device, room_id, channel_id, create_operation_id, now_ms)?;
         self.ensure_writer_lane(device, room_id, channel_id, now_ms)?;
 
         let owner = self.room_owner(room_id)?;
@@ -4740,7 +4749,13 @@ impl ScopedRoomUseCases {
             operation_id,
             id_body,
         })?;
-        index::require_content(&self.app, room_id, &signed)?;
+        #[cfg(test)]
+        let checked = !test_support::SKIP_AUTHORING_CHECK.with(std::cell::Cell::get);
+        #[cfg(not(test))]
+        let checked = true;
+        if checked {
+            index::require_content(&self.app, room_id, &signed)?;
+        }
 
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);
@@ -4775,6 +4790,7 @@ impl ScopedRoomUseCases {
         room_id: RoomId,
         channel_id: RoomChannelId,
         create_operation_id: RoomOperationId,
+        now_ms: u64,
     ) -> Result<RoomScopedMessageIdBody, ScopedRoomError> {
         let account_id = self.local_account_id()?;
         let state = governance::state(&self.app, room_id)?;
@@ -4839,13 +4855,15 @@ impl ScopedRoomUseCases {
                         .into_iter()
                         .map(|loss| (loss, author_seq))
                         .collect(),
+                    signed_after: Default::default(),
                 };
-                let standing = hub_room::lane_standing_at(
-                    &*state,
-                    &anchors,
-                    &lane.at(author_seq),
-                    StatementReading::Kept,
-                );
+                // ADR 0066: judged at the time it is about to be signed, so
+                // a grant made since a loss reaches it.
+                let position = hub_room::LanePosition {
+                    created_at_ms: Some(now_ms),
+                    ..lane.at(author_seq)
+                };
+                let standing = hub_room::lane_standing_at(&*state, &anchors, &position);
                 match standing.verdict(ContentNeed::ModDelete) {
                     ScopedAuthorization::Admit => {}
                     ScopedAuthorization::Pending { missing } => {
@@ -6203,18 +6221,19 @@ fn access_granted_control(
 /// incarnation it reads under -- whom the grant's batch seals every retained
 /// epoch it lacks.
 fn gained_history_readers(
+    app: &crate::HubApp,
     before: &GovernanceState,
     granted: &GovernanceState,
     channel_id: RoomChannelId,
-) -> Vec<(AccountId, RoomOperationId)> {
-    let readers: BTreeSet<AccountId> = epoch_rotation::history_readers(before, channel_id)
+) -> Result<Vec<(AccountId, RoomOperationId)>, ScopedRoomError> {
+    let readers: BTreeSet<AccountId> = epoch_rotation::history_readers(app, before, channel_id)?
         .into_iter()
         .map(|(account_id, _)| account_id)
         .collect();
-    epoch_rotation::history_readers(granted, channel_id)
+    Ok(epoch_rotation::history_readers(app, granted, channel_id)?
         .into_iter()
         .filter(|(account_id, _)| !readers.contains(account_id))
-        .collect()
+        .collect())
 }
 
 /// Refuses, before anything is signed, a channel access grantee `state`

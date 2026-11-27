@@ -371,7 +371,7 @@ pub(super) fn release(
 /// The message `target`, created at `created_at_ms`, no longer shows
 /// undeleted: every row derived from it -- its chips, attachment references
 /// and mention -- leaves, and its reaction states count nothing. The signed
-/// states stay even for a tombstone: a denial cutoff learned later can take
+/// states stay even for a tombstone: a denial learned later can take
 /// its effect away, and the states must then count again whichever order
 /// the two arrived in (C3-06). Only a purge drops them.
 pub(super) fn forget_message(

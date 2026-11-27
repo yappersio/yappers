@@ -113,6 +113,40 @@ fn entry(room: u8, first: AccountId) -> SpaceRecoveryEntry {
     }
 }
 
+/// Finding 4: a friend's answer may name only itself as a hint until the
+/// candidate's governance verifies; later identities are not dialed.
+#[test]
+fn a_friend_cannot_volunteer_third_party_dial_targets() {
+    let (app, _dir) = app();
+    let friend = AccountId::from_bytes([8; 32]);
+    let stranger = AccountId::from_bytes([9; 32]);
+    let mut value = entry(7, friend);
+    value.hints = BoundedVec::new(vec![
+        hint(friend, IrohEndpointId::from_bytes([7; 32]), None, true),
+        hint(stranger, IrohEndpointId::from_bytes([9; 32]), None, true),
+    ])
+    .unwrap();
+    let directory = SpaceRecoveryDirectory::from_entries(vec![value]).unwrap();
+    assert_eq!(
+        merge(&app, &directory, SpacesSource::Friend(friend), None),
+        1
+    );
+    let candidates = candidates_for(&app, RoomId::from_bytes([7; 32]));
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(
+        candidates[0].1,
+        vec![(friend, IrohEndpointId::from_bytes([7; 32]))],
+        "only the friend's own hint is kept"
+    );
+    assert!(
+        app.account_restore
+            .spaces
+            .address(IrohEndpointId::from_bytes([9; 32]))
+            .is_none(),
+        "the third party's address is not remembered"
+    );
+}
+
 /// A friend's answer becomes candidates only, never directory records: entries that do not
 /// name the friend first are refused, one friend holds at most its share, and nothing reaches
 /// the account's signed directory.
@@ -194,7 +228,7 @@ fn candidates_survive_a_restart() {
     let directory =
         SpaceRecoveryDirectory::from_entries(vec![entry(3, AccountId::from_bytes([2; 32]))])
             .unwrap();
-    merge(&app, &directory, SpacesSource::Dht, None);
+    merge(&app, &directory, SpacesSource::MailboxRecord, None);
     drop(app);
     let reopened = Arc::new(HubApp::open(Some(dir.path())).unwrap());
     assert_eq!(

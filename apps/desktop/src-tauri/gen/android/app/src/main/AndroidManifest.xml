@@ -31,6 +31,10 @@
         android:label="@string/app_name"
         android:theme="@style/Theme.hub_desktop"
         android:usesCleartextTraffic="${usesCleartextTraffic}">
+        <!-- A Yapp's WebView runs in its own process: a Yapp that loops, runs out of memory or
+             crashes its renderer stops only this process, never the app's UI
+             (WebxdcRunnerPlugin, YappProcessService). -->
+        <service android:name=".YappProcessService" android:process=":yapp" android:exported="false" />
         <service android:name=".AndroidVoiceService" android:exported="false"
             android:foregroundServiceType="microphone|mediaPlayback" />
         <service android:name=".AndroidConnectionService" android:exported="false"

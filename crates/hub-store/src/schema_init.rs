@@ -253,7 +253,6 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ROOM_SCOPED_MEMBER_NAMES)?;
     write.open_table(schema::PROFILE_CARD_PUBLICATIONS)?;
     write.open_table(schema::ROOM_SCOPED_CHAIN_ROWS)?;
-    write.open_table(schema::ROOM_SCOPED_HELD_CHAINS)?;
     write.open_table(schema::ROOM_SCOPED_LANES)?;
     write.open_table(schema::ROOM_SCOPED_TOUCHES)?;
     write.open_table(schema::ROOM_SCOPED_CHAIN_TOUCHES)?;
@@ -265,7 +264,6 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ROOM_SCOPED_FINGERPRINTS)?;
     write.open_table(schema::ROOM_SCOPED_FALLOUT)?;
     write.open_table(schema::ROOM_SCOPED_INDEX_META)?;
-    write.open_table(schema::ROOM_SCOPED_LOSS_SNAPSHOTS)?;
     write.open_table(schema::ROOM_SCOPED_REFUSALS)?;
     write.open_table(schema::ROOM_SCOPED_LATE_UNREAD)?;
     write.open_table(schema::ROOM_SCOPED_DECRYPT_QUEUE)?;
@@ -305,6 +303,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::WEBXDC_UPDATE_USAGE)?;
     write.open_table(schema::WEBXDC_UPDATE_AUTHORS)?;
     write.open_table(schema::WEBXDC_UPDATE_CURSORS)?;
+    write.open_table(schema::WEBXDC_DM_PACE)?;
     write.open_table(schema::WEBXDC_RECENT_AUTHORS)?;
     write.open_table(schema::WEBXDC_PENDING_UPDATES)?;
     write.open_table(schema::WEBXDC_REMOVED_INSTANCES)?;

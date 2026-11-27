@@ -129,6 +129,7 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
                 (status.account_id, status.endpoint_id),
                 nonce,
                 RESTORE_LOCATOR_LIFETIME_MS,
+                None,
             )
             .await
         })
@@ -138,10 +139,37 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
         let budget = FetchBudget::new();
         let mailbox_permit =
             budget.admit(1, hub_net::friend_recovery::MAX_FRIEND_RECOVERY_BYTES)?;
+        // A4/C4b: the account's sibling locator is read beside the mailbox: its recovery heads
+        // refuse an old record a mailbox replays, and its sibling is the first dial after Ready.
+        let locator_keys = secrets.sibling_locator_keys();
+        let locator_registry = registry.clone();
         let mailbox_read = async {
             let _permit = mailbox_permit;
-            let stores = crate::account_restore::mailbox::source_ids(app, account).await?;
-            crate::account_restore::mailbox::gather(app, keys, &endpoint, &stores).await
+            let locator = async {
+                match locator_registry.as_ref() {
+                    Some(registry) => {
+                        crate::account_restore::sibling_locator::restore(
+                            app,
+                            registry.as_ref(),
+                            &locator_keys,
+                        )
+                        .await
+                    }
+                    None => None,
+                }
+            };
+            let (stores, locator) = tokio::join!(
+                crate::account_restore::mailbox::source_ids(app, account),
+                locator
+            );
+            crate::account_restore::mailbox::gather(
+                app,
+                keys,
+                &endpoint,
+                &stores?,
+                locator.as_ref(),
+            )
+            .await
         };
         tokio::pin!(mailbox_read);
         let mut active = tokio::task::JoinSet::new();
@@ -208,7 +236,12 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
                 },
                 if early_locator.is_some() => {
                     early_locator = None;
-                    listen_until = published;
+                    // The restored account continues at the generation its friends are on, so
+                    // its own later grants never fall back to one a former friend can read.
+                    if let Some((_, generation)) = published {
+                        let _ = app.store().raise_restore_seal_generation(generation);
+                    }
+                    listen_until = published.map(|(until, _)| until);
                     if let (Some(end), Some(until)) = (fallback_end.as_mut(), listen_until) {
                         *end = (*end).max(until);
                     }
@@ -246,7 +279,13 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
                         expected: None,
                         after: None,
                         limit: 512,
-                        ext: Default::default(),
+                        ext: hub_core::friend_recovery::RecoveryReadExt {
+                            expires_at_ms: Some(
+                                hub_core::time::unix_now_ms_saturating()
+                                    + hub_core::friend_recovery::RECOVERY_REQUEST_WINDOW_MS,
+                            ),
+                            ..Default::default()
+                        },
                     };
                     let signed = keys
                         .root

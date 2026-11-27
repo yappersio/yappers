@@ -12,7 +12,7 @@ use super::*;
 use crate::{RoomScopedIndexDelta, RoomScopedIndexTable, Store};
 
 /// The consolidated tables and their logical key lengths.
-const MAPPED: [(RoomScopedIndexTable, usize); 9] = [
+const MAPPED: [(RoomScopedIndexTable, usize); 13] = [
     (RoomScopedIndexTable::Content, 32),
     (RoomScopedIndexTable::Messages, 32),
     (RoomScopedIndexTable::Timeline, 72),
@@ -20,7 +20,11 @@ const MAPPED: [(RoomScopedIndexTable, usize); 9] = [
     (RoomScopedIndexTable::MessageIds, 104),
     (RoomScopedIndexTable::EpochContent, 64),
     (RoomScopedIndexTable::AppUpdateQueue, 72),
+    (RoomScopedIndexTable::AppUpdateLog, 72),
+    (RoomScopedIndexTable::AppBlockHeld, 104),
+    (RoomScopedIndexTable::AppPace, 77),
     (RoomScopedIndexTable::ChainPositions, 108),
+    (RoomScopedIndexTable::ChainTimes, 84),
     (RoomScopedIndexTable::Chains, 68),
 ];
 
@@ -30,7 +34,9 @@ const ADMISSION_ROWS: [(PhysicalTable, usize); 3] =
 
 /// Bytes keys and bounds are drawn from: every registered tag, its
 /// neighbours and both extremes, so a key's own bytes look like tags.
-const ALPHABET: [u8; 8] = [0x00, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x20, 0xff];
+const ALPHABET: [u8; 11] = [
+    0x00, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x20, 0xff,
+];
 
 type Model = BTreeMap<Vec<u8>, Vec<u8>>;
 
@@ -464,11 +470,11 @@ fn every_logical_table_has_its_own_place() {
     use RoomScopedIndexTable as T;
     let all = [
         T::ChainPositions,
+        T::ChainTimes,
         T::LaneAnchors,
         T::AnchorTimes,
         T::Content,
         T::Chains,
-        T::HeldChains,
         T::Lanes,
         T::Timeline,
         T::Messages,
@@ -476,6 +482,10 @@ fn every_logical_table_has_its_own_place() {
         T::ChainTouches,
         T::MessageIds,
         T::EpochContent,
+        T::AppUpdateQueue,
+        T::AppUpdateLog,
+        T::AppBlockHeld,
+        T::AppPace,
         T::KeyGrants,
         T::SealRecipients,
         T::KeyHistoryGrants,
@@ -483,7 +493,6 @@ fn every_logical_table_has_its_own_place() {
         T::Fingerprints,
         T::Fallout,
         T::IndexMeta,
-        T::LossSnapshots,
         T::Refusals,
         T::LateUnread,
         T::DecryptQueue,
@@ -533,6 +542,7 @@ fn every_logical_table_has_its_own_place() {
         (T::MessageIds, "room_scoped_postings", 0x12),
         (T::EpochContent, "room_scoped_postings", 0x20),
         (T::ChainPositions, "room_scoped_chain_rows", 0x10),
+        (T::ChainTimes, "room_scoped_chain_rows", 0x11),
         (T::Chains, "room_scoped_chain_rows", 0x20),
     ] {
         assert_eq!(place(table), (name.to_owned(), Some(tag)), "{table:?}");

@@ -996,6 +996,7 @@ mod removal_cutoffs;
 mod restore;
 mod spaces;
 mod start_empty;
+mod two_copies;
 
 /// Recovery/pairing installs signed own-account authority before any account-data restore.
 pub(super) fn fresh_sibling(owner: &HubApp) -> (Arc<HubApp>, tempfile::TempDir) {

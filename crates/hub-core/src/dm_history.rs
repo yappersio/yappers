@@ -41,7 +41,7 @@ use crate::{
         PollChoices, PollOptions, PollQuestion, validate_poll_options, validate_poll_question,
     },
     dm_history_share::{DmHistoryMessageExt, DmHistoryShareDecision},
-    ids::{AccountId, DeliveryId, PacketId},
+    ids::{AccountId, DeliveryId, DeviceId, PacketId},
     limits::{
         DM_HISTORY_HELLO_BODY_BYTES, DM_HISTORY_PAGE_BODY_BYTES, DM_HISTORY_PAGE_ENTRIES,
         DM_HISTORY_WANT_BODY_BYTES, FRAME_EXTENSION_BYTES, INLINE_PLAINTEXT_PAYLOAD_BYTES,
@@ -128,14 +128,24 @@ pub const DM_HISTORY_POLL_END_ENTRY_BYTES: usize =
 /// (10) + the extension region.
 const DM_HISTORY_THROUGH_ENTRY_BYTES: usize = 10 + SMALL_EXTENSION_BYTES;
 
+/// One encoded [`DmHistoryAppUpdate`]'s bound: author account and device
+/// (32 + 32) + signed time (a u64 varint, 10) + the update (three-byte length
+/// and [`crate::webxdc::WEBXDC_UPDATE_BODY_BYTES`]) + the extension region.
+pub const DM_HISTORY_APP_UPDATE_ENTRY_BYTES: usize = AccountId::BYTE_LEN
+    + DeviceId::BYTE_LEN
+    + 10
+    + 3
+    + crate::webxdc::WEBXDC_UPDATE_BODY_BYTES
+    + SMALL_EXTENSION_BYTES;
+
 /// The bound of one entry's payload, whatever its kind: a text DM's, or a
 /// mini app update's (note 33, S3), whichever is larger, so a newer kind is
 /// never refused on size before its kind is read.
 pub const DM_HISTORY_ENTRY_PAYLOAD_BYTES: usize =
-    if DM_HISTORY_MESSAGE_ENTRY_BYTES > crate::webxdc::WEBXDC_UPDATE_BODY_BYTES {
+    if DM_HISTORY_MESSAGE_ENTRY_BYTES > DM_HISTORY_APP_UPDATE_ENTRY_BYTES {
         DM_HISTORY_MESSAGE_ENTRY_BYTES
     } else {
-        crate::webxdc::WEBXDC_UPDATE_BODY_BYTES
+        DM_HISTORY_APP_UPDATE_ENTRY_BYTES
     };
 
 const _: () = assert!(
@@ -147,7 +157,8 @@ const _: () = assert!(
         && DM_HISTORY_POLL_ENTRY_BYTES <= DM_HISTORY_ENTRY_PAYLOAD_BYTES
         && DM_HISTORY_POLL_VOTE_ENTRY_BYTES <= DM_HISTORY_ENTRY_PAYLOAD_BYTES
         && DM_HISTORY_POLL_END_ENTRY_BYTES <= DM_HISTORY_ENTRY_PAYLOAD_BYTES
-        && crate::webxdc::WEBXDC_UPDATE_BODY_BYTES <= DM_HISTORY_ENTRY_PAYLOAD_BYTES
+        && DM_HISTORY_APP_UPDATE_ENTRY_BYTES <= DM_HISTORY_ENTRY_PAYLOAD_BYTES
+        && crate::webxdc::WEBXDC_UPDATE_BODY_BYTES < 1 << 21
 );
 
 /// A history log's random id; a changed id tells a sibling to restart its
@@ -295,8 +306,10 @@ impl DmHistoryEntryKind {
     /// a [`crate::sibling_wake::SiblingWakeReads`] whose row names the account itself as its
     /// `peer`, since it is about no conversation. Even, so an older sibling skips it.
     pub const SPACE_READS: Self = Self(18);
-    /// Note 33, S3: one mini app state update. Even, so an older sibling keeps
-    /// the row's payload as received and moves its cursor past it.
+    /// Note 33, S3: one mini app state update with its original author and
+    /// signed time ([`DmHistoryAppUpdate`]), whichever side of the DM wrote it.
+    /// Even, so an older sibling keeps the row's payload as received and moves
+    /// its cursor past it.
     pub const APP_UPDATE: Self = Self(20);
 
     #[must_use]
@@ -467,8 +480,9 @@ pub enum DecodedDmHistoryEntry {
     PollVote(DmHistoryPollVote),
     /// Polls: an author's early end.
     PollEnd(DmHistoryPollEnd),
-    /// Note 33, S3: one mini app state update, as its author's own devices replay it.
-    AppUpdate(crate::webxdc::DirectMessageAppUpdate),
+    /// Note 33, S3: one mini app state update with its original author, either
+    /// side of the conversation.
+    AppUpdate(DmHistoryAppUpdate),
     /// #182: a friend device's local share decision, never sent to the requester.
     ShareDecision(DmHistoryShareDecision),
     /// The account's own newest Space read positions; the row's `peer` is the account.
@@ -477,6 +491,62 @@ pub enum DecodedDmHistoryEntry {
 
 /// One account's add/removal of one emoji. Conversation/actor authority,
 /// target tombstone/pending state and time clamping are archive admission rules.
+/// Yapps lane 2 (review 5.6): one mini app update as a device holds it, with
+/// who wrote it. `author_account` is this account or the conversation's
+/// peer; `author_device` and `update.serial` are the original author's, so a
+/// copy dedupes on them whichever device served it; `signed_at_ms` is the
+/// author's signed time, which a peer's update is paced on. `update` is the
+/// canonical [`crate::webxdc::DirectMessageAppUpdate`] body.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DmHistoryAppUpdate {
+    pub author_account: AccountId,
+    pub author_device: DeviceId,
+    pub signed_at_ms: u64,
+    pub update: BoundedBytes<{ crate::webxdc::WEBXDC_UPDATE_BODY_BYTES }>,
+    pub ext: OpaqueExtensions,
+}
+
+impl DmHistoryAppUpdate {
+    /// The entry of `update`, written by `author_device` of `author_account`
+    /// at `signed_at_ms`.
+    pub fn new(
+        author_account: AccountId,
+        author_device: DeviceId,
+        signed_at_ms: u64,
+        update: &crate::webxdc::DirectMessageAppUpdate,
+    ) -> Result<Self, CanonicalWireError> {
+        let encoded = encode_canonical_body(update)?;
+        let actual = encoded.len();
+        Ok(Self {
+            author_account,
+            author_device,
+            signed_at_ms,
+            update: BoundedBytes::new(encoded).map_err(|_| CanonicalWireError::BodyTooLarge {
+                body_name: "dm-history-app-update-v1",
+                actual,
+                max: crate::webxdc::WEBXDC_UPDATE_BODY_BYTES,
+            })?,
+            ext: OpaqueExtensions::default(),
+        })
+    }
+
+    /// The update itself.
+    pub fn update(&self) -> Result<crate::webxdc::DirectMessageAppUpdate, CanonicalWireError> {
+        decode_canonical_body(self.update.as_slice())
+    }
+
+    pub fn validate_shape(&self) -> Result<(), DmHistoryShapeError> {
+        if all_zero(self.author_account.as_bytes())
+            || all_zero(self.author_device.as_bytes())
+            || self.signed_at_ms == 0
+            || self.update().is_err()
+        {
+            return Err(DmHistoryShapeError::InvalidEntry);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DmHistoryReaction {
     pub target: DeliveryId,
@@ -681,17 +751,24 @@ impl DmHistoryEdit {
     }
 }
 
-/// `target` was deleted for everyone.
+/// `target` was deleted for everyone. `direction` is the side that authored
+/// the deleted message: `SENT` for the account itself, `RECEIVED` for the
+/// peer. A sibling applies the delete only to a message of that side.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DmHistoryDelete {
     pub target: DeliveryId,
+    pub direction: ActivityDirection,
     pub deleted_at_ms: u64,
     pub ext: OpaqueExtensions,
 }
 
 impl DmHistoryDelete {
     pub fn validate_shape(&self) -> Result<(), DmHistoryShapeError> {
-        if all_zero(self.target.as_bytes()) || self.deleted_at_ms == 0 {
+        if all_zero(self.target.as_bytes())
+            || self.deleted_at_ms == 0
+            || (self.direction != ActivityDirection::SENT
+                && self.direction != ActivityDirection::RECEIVED)
+        {
             return Err(DmHistoryShapeError::InvalidEntry);
         }
         Ok(())
@@ -814,6 +891,13 @@ canonical_body!(
     "dm-history-poll-end-v1",
     DM_HISTORY_POLL_END_ENTRY_BYTES,
     DmHistoryPollEnd::validate_shape;
+    ext = SMALL_EXTENSION_BYTES
+);
+canonical_body!(
+    DmHistoryAppUpdate,
+    "dm-history-app-update-v1",
+    DM_HISTORY_APP_UPDATE_ENTRY_BYTES,
+    DmHistoryAppUpdate::validate_shape;
     ext = SMALL_EXTENSION_BYTES
 );
 canonical_body!(

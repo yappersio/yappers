@@ -323,14 +323,8 @@ fn moderation_log_preserves_observed_moderator_delete_and_rejudges_unobserved_de
         .scoped_rooms()
         .unassign_role(owner.device(), room, moderator, member.account_id(), 1800)
         .unwrap();
-    // P-SPACE-AUTHZ section 4: the unassignment states nothing in channels;
-    // cutting the member's use of it takes the delete the owner never saw.
-    let cuts = owner
-        .app
-        .scoped_rooms()
-        .cut_member_use(owner.device(), room, member.account_id(), 1810)
-        .unwrap();
-    assert!(!cuts.is_empty());
+    // ADR 0066: the unassignment takes the delete the member's stale device
+    // signs past its window.
     let lost = member
         .app
         .scoped_rooms()
@@ -339,7 +333,7 @@ fn moderation_log_preserves_observed_moderator_delete_and_rejudges_unobserved_de
             room,
             channel,
             second.create_operation_id,
-            1900,
+            1_800 + hub_core::limits::ALLOWED_CLOCK_SKEW_MS + 100,
         )
         .unwrap();
     import_lanes_of(&member, &owner, room, channel, member.account_id());
@@ -504,7 +498,7 @@ fn moderation_log_continuation_crosses_more_than_two_full_nonlog_scan_budgets() 
 }
 
 #[test]
-fn moderation_log_held_channel_record_settles_when_loss_evidence_arrives_and_rejects_are_absent() {
+fn moderation_log_channel_record_before_a_kick_stays_effective_and_rejects_are_absent() {
     let owner = TestAccount::create("audit-held-owner");
     let manager = TestAccount::create("audit-held-manager");
     let reader = TestAccount::create("audit-held-reader");
@@ -547,21 +541,21 @@ fn moderation_log_held_channel_record_settles_when_loss_evidence_arrives_and_rej
             .status,
         "effective"
     );
-    // A kick states its cut in every channel (an unassignment no longer
-    // does, P-SPACE-AUTHZ): the manager's channel record waits for it.
+    // ADR 0066: a later kick takes nothing the manager signed before it,
+    // and nothing waits on a channel record.
     owner
         .app
         .scoped_rooms()
         .kick_member(owner.device(), room, manager.account_id(), 1800)
         .unwrap();
     import_scope(&owner, &reader, room, authoring::space_scope(room));
-    let held = audit(&reader, room);
     assert_eq!(
-        held.iter()
+        audit(&reader, room)
+            .iter()
             .find(|row| row.operation_id == renamed)
             .unwrap()
             .status,
-        "held"
+        "effective"
     );
     import_scope(
         &owner,

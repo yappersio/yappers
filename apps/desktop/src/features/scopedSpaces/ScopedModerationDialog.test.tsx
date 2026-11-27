@@ -175,7 +175,7 @@ describe("scopedModerationErrorMessage", () => {
   const member = "f".repeat(64);
 
   it("says a member who left meanwhile is no longer a member, in both languages (R5-C-01)", () => {
-    for (const kind of ["kick", "appointAdmin", "removeAdmin", "cutUse"] as const) {
+    for (const kind of ["kick", "appointAdmin", "removeAdmin"] as const) {
       expect(scopedModerationErrorMessage({ kind, accountId: member }, "scoped_not_member", "Mert", text)).toBe(
         "Mert is no longer a member of this Space.",
       );

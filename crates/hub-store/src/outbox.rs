@@ -185,6 +185,8 @@ struct Usage {
 struct MessageArchiveHook<'message> {
     own_history: Option<&'message crate::mailbox::send_intent::OwnHistoryAuthor<'message>>,
     local_device: &'message DeviceKeyBundle,
+    /// The DM's content type; a message-creating one fixes the delivery id (A1).
+    content_type: &'message str,
     plaintext: &'message [u8],
     admitted_at_ms: u64,
     /// FE-02: the send request this DM completes, in the same write.

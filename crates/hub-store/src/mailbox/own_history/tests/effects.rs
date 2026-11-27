@@ -26,10 +26,15 @@ fn apply(f: &Fixture, sequence: u64, entry: Entry, marker: u8) -> super::super::
         .unwrap();
     f.store.mailbox().commit_own_history(prepared).unwrap()
 }
-fn sent(marker: u8, direction: ActivityDirection) -> Entry {
+fn sent(f: &Fixture, marker: u8, direction: ActivityDirection) -> Entry {
+    let author = if direction == ActivityDirection::SENT {
+        f.local.account()
+    } else {
+        f.peer.account()
+    };
     Entry::Message(DmHistoryMessage {
         direction,
-        delivery_id: DeliveryId::from_bytes([marker; 16]),
+        delivery_id: crate::dm_id_fixtures::bound_id(author, marker),
         packet_id: PacketId::from_bytes([marker; 32]),
         created_at_ms: 1000,
         content_type: ContentType::new(
@@ -37,8 +42,12 @@ fn sent(marker: u8, direction: ActivityDirection) -> Entry {
         )
         .unwrap(),
         body: BoundedBytes::new(
-            hub_core::direct_message::DirectMessage::encode_text("copied own message", None)
-                .unwrap(),
+            hub_core::direct_message::DirectMessage::encode_text(
+                "copied own message",
+                None,
+                crate::dm_id_fixtures::fixture_salt(marker),
+            )
+            .unwrap(),
         )
         .unwrap(),
         ext: Default::default(),
@@ -68,25 +77,29 @@ fn own_copies_apply_message_edit_reaction_delete_read_without_advancing_live_cur
                 sibling_device_generation: f.local.device.generation(),
                 peer_account_id: peer,
                 direction: hub_crypto::LocalMessageDirection::Incoming,
-                delivery_id: DeliveryId::from_bytes([10; 16]),
+                delivery_id: crate::dm_id_fixtures::bound_id(peer, 10),
                 packet_id: PacketId::from_bytes([10; 32]),
                 created_at_ms: 1000,
                 content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-                body: &hub_core::direct_message::DirectMessage::encode_text("incoming", None)
-                    .unwrap(),
+                body: &hub_core::direct_message::DirectMessage::encode_text(
+                    "incoming",
+                    None,
+                    crate::dm_id_fixtures::fixture_salt(10),
+                )
+                .unwrap(),
             },
             1000,
             &mut Entropy(101),
         )
         .unwrap();
-    assert!(apply(&f, 1, sent(11, ActivityDirection::SENT), 111).changed);
-    assert!(!apply(&f, 1, sent(11, ActivityDirection::SENT), 112).changed);
-    assert!(apply(&f, 2, sent(12, ActivityDirection::SENT), 113).changed);
+    assert!(apply(&f, 1, sent(&f, 11, ActivityDirection::SENT), 111).changed);
+    assert!(!apply(&f, 1, sent(&f, 11, ActivityDirection::SENT), 112).changed);
+    assert!(apply(&f, 2, sent(&f, 12, ActivityDirection::SENT), 113).changed);
     let edited = apply(
         &f,
         3,
         Entry::Edit(DmHistoryEdit {
-            target: DeliveryId::from_bytes([11; 16]),
+            target: crate::dm_id_fixtures::bound_id(account, 11),
             edit_delivery_id: DeliveryId::from_bytes([13; 16]),
             edit_packet_id: PacketId::from_bytes([13; 32]),
             edited_at_ms: 1500,
@@ -102,7 +115,7 @@ fn own_copies_apply_message_edit_reaction_delete_read_without_advancing_live_cur
     assert_eq!(
         f.store
             .message_archive()
-            .edit(account, DeliveryId::from_bytes([11; 16]))
+            .edit(account, crate::dm_id_fixtures::bound_id(account, 11))
             .unwrap()
             .unwrap()
             .edited_at_ms(),
@@ -113,7 +126,7 @@ fn own_copies_apply_message_edit_reaction_delete_read_without_advancing_live_cur
             &f,
             4,
             Entry::Reaction(DmHistoryReaction {
-                target: DeliveryId::from_bytes([11; 16]),
+                target: crate::dm_id_fixtures::bound_id(account, 11),
                 reaction_delivery_id: DeliveryId::from_bytes([14; 16]),
                 reactor: account,
                 emoji: ChannelReactionEmoji::new("👍".to_owned()).unwrap(),
@@ -128,7 +141,7 @@ fn own_copies_apply_message_edit_reaction_delete_read_without_advancing_live_cur
     assert_eq!(
         f.store
             .message_archive()
-            .reactions(account, peer, DeliveryId::from_bytes([11; 16]))
+            .reactions(account, peer, crate::dm_id_fixtures::bound_id(account, 11))
             .unwrap()
             .len(),
         1
@@ -138,7 +151,8 @@ fn own_copies_apply_message_edit_reaction_delete_read_without_advancing_live_cur
             &f,
             5,
             Entry::Delete(DmHistoryDelete {
-                target: DeliveryId::from_bytes([12; 16]),
+                target: crate::dm_id_fixtures::bound_id(account, 12),
+                direction: hub_core::wire::ActivityDirection::SENT,
                 deleted_at_ms: 1700,
                 ext: Default::default()
             }),
@@ -149,7 +163,7 @@ fn own_copies_apply_message_edit_reaction_delete_read_without_advancing_live_cur
     assert!(
         f.store
             .message_archive()
-            .message(account, DeliveryId::from_bytes([12; 16]))
+            .message(account, crate::dm_id_fixtures::bound_id(account, 12))
             .unwrap()
             .is_none()
     );
@@ -197,9 +211,9 @@ fn received_direction_or_foreign_reactor_never_gets_an_own_copy_ack() {
     let f = Fixture::new();
     let outsider = crate::mailbox::test_support::TestAccount::new(44).account();
     let cases = [
-        sent(21, ActivityDirection::RECEIVED),
+        sent(&f, 21, ActivityDirection::RECEIVED),
         Entry::Reaction(DmHistoryReaction {
-            target: DeliveryId::from_bytes([21; 16]),
+            target: crate::dm_id_fixtures::bound_id(f.peer.account(), 21),
             reaction_delivery_id: DeliveryId::from_bytes([22; 16]),
             reactor: outsider,
             emoji: ChannelReactionEmoji::new("👍".to_owned()).unwrap(),
@@ -307,13 +321,13 @@ fn a_revoked_sibling_cannot_admit_an_old_signed_copy_beyond_its_frozen_prefix() 
 #[test]
 fn an_own_edit_six_minutes_ahead_is_applied_as_written() {
     let f = Fixture::new();
-    apply(&f, 1, sent(81, ActivityDirection::SENT), 181);
+    apply(&f, 1, sent(&f, 81, ActivityDirection::SENT), 181);
     let ahead = 3000 + 6 * 60 * 1000;
     let edited = apply(
         &f,
         2,
         Entry::Edit(DmHistoryEdit {
-            target: DeliveryId::from_bytes([81; 16]),
+            target: crate::dm_id_fixtures::bound_id(f.local.account(), 81),
             edit_delivery_id: DeliveryId::from_bytes([82; 16]),
             edit_packet_id: PacketId::from_bytes([82; 32]),
             edited_at_ms: ahead,
@@ -329,7 +343,10 @@ fn an_own_edit_six_minutes_ahead_is_applied_as_written() {
     let stored = f
         .store
         .message_archive()
-        .edit(f.local.account(), DeliveryId::from_bytes([81; 16]))
+        .edit(
+            f.local.account(),
+            crate::dm_id_fixtures::bound_id(f.local.account(), 81),
+        )
         .unwrap()
         .unwrap();
     assert_eq!(stored.edited_at_ms(), ahead);

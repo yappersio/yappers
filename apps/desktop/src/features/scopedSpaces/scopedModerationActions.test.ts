@@ -293,7 +293,7 @@ describe("moderationTargetListed", () => {
   });
 
   it("never takes a member the loaded pages do not hold yet for gone (R5-C-01)", () => {
-    for (const kind of ["kick", "appointAdmin", "removeAdmin", "cutUse"] as const) {
+    for (const kind of ["kick", "appointAdmin", "removeAdmin"] as const) {
       const target = { kind, accountId: "f".repeat(64) };
       expect(moderationTargetListed(seed("ready", true, true, false), SPACE_ID, target)).toBe(true);
       expect(moderationTargetListed(seed("ready", true, true, true), SPACE_ID, target)).toBe(false);

@@ -73,10 +73,10 @@ use super::{
     subject::{SubjectId, conflict_class},
 };
 use crate::{
-    AccessSource, GovernanceView, GrantLosses, ScopedAuthorization, ScopedChainCutoffs,
-    ScopedChannelHistory, ScopedChannelKeyEpoch, ScopedHistoryAnchor, ScopedRejectReason,
-    ScopedSpaceAvatarState, ScopedSpaceChannel, ScopedSpaceGenesis, ScopedSpaceInvite,
-    ScopedSpaceRole, ScopedSpaceSound, ScopedVoiceStanding,
+    AccessSource, GovernanceView, GrantLosses, ScopedAuthorization, ScopedChannelHistory,
+    ScopedChannelKeyEpoch, ScopedHistoryAnchor, ScopedRejectReason, ScopedSpaceAvatarState,
+    ScopedSpaceChannel, ScopedSpaceGenesis, ScopedSpaceInvite, ScopedSpaceRole, ScopedSpaceSound,
+    ScopedVoiceStanding,
     scoped_space::{ScopedChannelPlacement, ScopedSpaceCategory},
 };
 
@@ -90,14 +90,11 @@ pub(super) use tracker::StateTracker;
 pub(super) use tracker::invite_history;
 
 /// One effective denial as the reads see it: a kick, ban or leave of
-/// `subject_account_id`, its Space-scope cutoffs -- those it states, and the
-/// tops of every other Space-scope chain of the subject its frontier holds
-/// (P-SPACE-AUTHZ slice AZ0) -- and the incarnations it ends.
+/// `subject_account_id` and the incarnations it ends.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GovernanceDenial {
     pub kind: RoomScopedDenialKind,
     pub subject_account_id: AccountId,
-    pub cutoffs: ScopedChainCutoffs,
     /// The kick's or leave's named incarnation; for a ban, every incarnation
     /// of its subject in its frontier that no denial there ended.
     pub ended: BTreeSet<RoomOperationId>,
@@ -122,14 +119,6 @@ pub(super) struct DeviceFixRecord {
     pub(super) author: (DeviceId, u32),
     pub(super) first: bool,
     pub(super) tops: BTreeMap<RoomScopeId, (u64, RoomOperationId)>,
-}
-
-/// One channel's effective records of one loss for one subject: their ids
-/// and their cutoffs, intersected.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct GovernanceLossRecord {
-    pub record_operation_ids: BTreeSet<RoomOperationId>,
-    pub cutoffs: ScopedChainCutoffs,
 }
 
 /// One effective join link (6e E1): its creation's id and author, the key a
@@ -215,44 +204,6 @@ struct Member {
     roles: BTreeMap<RoomOperationId, BTreeSet<RoomOperationId>>,
 }
 
-/// One channel's effective records of one loss for one subject: each one's
-/// stated cutoffs, and the record they make.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct LossRecords {
-    stated: BTreeMap<RoomOperationId, ScopedChainCutoffs>,
-    record: GovernanceLossRecord,
-}
-
-impl Default for LossRecords {
-    fn default() -> Self {
-        Self {
-            stated: BTreeMap::new(),
-            record: GovernanceLossRecord {
-                record_operation_ids: BTreeSet::new(),
-                cutoffs: ScopedChainCutoffs::default(),
-            },
-        }
-    }
-}
-
-impl LossRecords {
-    /// The record the stated cutoffs make: theirs, intersected.
-    fn merge(&mut self) {
-        self.record = GovernanceLossRecord {
-            record_operation_ids: self.stated.keys().copied().collect(),
-            cutoffs: intersected(self.stated.values()),
-        };
-    }
-}
-
-/// Cutoffs stated concurrently, intersected; none for no statement.
-fn intersected<'a>(stated: impl Iterator<Item = &'a ScopedChainCutoffs>) -> ScopedChainCutoffs {
-    stated
-        .cloned()
-        .reduce(|merged, next| merged.intersect(&next))
-        .unwrap_or_default()
-}
-
 #[cfg(any(test, feature = "fold-oracle"))]
 thread_local! { static MEMBER_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 #[cfg(any(test, feature = "fold-oracle"))]
@@ -321,7 +272,6 @@ pub struct GovernanceState {
     /// ADR 0062 R3: each account's effective fixes of its removed devices' pasts, by (device,
     /// generation, fix) to the position each names per chain scope.
     device_fixes: Sharded<AccountId, BTreeMap<DeviceFixKey, DeviceFixRecord>>,
-    records: Sharded<(RoomOperationId, RoomChannelId, AccountId), LossRecords>,
     roles: Sharded<RoomOperationId, ScopedSpaceRole>,
     /// Each effective epoch, to its effective announcements.
     epochs: Sharded<ChannelKeyEpochId, BTreeMap<RoomOperationId, ScopedChannelKeyEpoch>>,
@@ -418,14 +368,6 @@ pub struct GovernanceState {
     /// of the grant it revoked: one descriptor per revocation, never one
     /// take per member it reaches (rules lane R2, D1).
     access_revocations: Sharded<RoomOperationId, (RoomChannelId, RoomChannelAccessGrantee)>,
-    /// Each channel to its access revocations of one member grant, by
-    /// account: the index `unrecorded_losses_among` reads instead of every
-    /// revocation once per candidate.
-    access_by_member: Sharded<RoomChannelId, BTreeMap<AccountId, BTreeSet<RoomOperationId>>>,
-    /// Each channel to its access revocations of one role grant, by role.
-    access_by_role: Sharded<RoomChannelId, BTreeMap<RoomOperationId, BTreeSet<RoomOperationId>>>,
-    /// Each channel to its access revocations of an everyone grant.
-    access_by_everyone: Sharded<RoomChannelId, BTreeSet<RoomOperationId>>,
     /// Each effective role reduction or deletion that reaches a channel, to
     /// its role: one descriptor per loss, never one take per holder (rules
     /// lane R2, D2).
@@ -470,7 +412,6 @@ impl GovernanceState {
             denials: Sharded::default(),
             account_denials: Sharded::default(),
             device_fixes: Sharded::default(),
-            records: Sharded::default(),
             roles: Sharded::default(),
             epochs: Sharded::default(),
             channel_epochs: Sharded::default(),
@@ -505,9 +446,6 @@ impl GovernanceState {
             bans: Sharded::default(),
             open_invites: Sharded::default(),
             access_revocations: Sharded::default(),
-            access_by_member: Sharded::default(),
-            access_by_role: Sharded::default(),
-            access_by_everyone: Sharded::default(),
             role_losses: Sharded::default(),
             role_channels: Sharded::default(),
             takes: Sharded::default(),
@@ -582,7 +520,6 @@ impl GovernanceState {
             denials,
             account_denials,
             device_fixes,
-            records,
             roles,
             epochs,
             channel_epochs,
@@ -616,9 +553,6 @@ impl GovernanceState {
             bans,
             open_invites,
             access_revocations,
-            access_by_member,
-            access_by_role,
-            access_by_everyone,
             role_losses,
             role_channels,
             takes,
@@ -661,7 +595,8 @@ mod row {
     pub(super) const EPOCH: u8 = 36;
     pub(super) const PIN: u8 = 37;
     pub(super) const APPROVAL: u8 = 38;
-    pub(super) const LOSS_RECORD: u8 = 39;
+    // 39 (LOSS_RECORD, a channel's record of a loss) is retired with the
+    // record kind (ADR 0066).
     pub(super) const PERMISSION_OVERRIDE: u8 = 40;
     // ADR 0061.
     pub(super) const PERMISSION_SYNC: u8 = 41;
@@ -1182,11 +1117,20 @@ impl GovernanceState {
                 .id(app.bundle.as_bytes())
                 .u64(app.size)
                 .u32(app.state_epoch)
-                .byte(app.ledger.bits())
+                .byte(app.mode.code())
                 .bytes(app.name.as_str().as_bytes())
                 .flag(app.icon_hash.is_some());
             if let Some(icon) = app.icon_hash {
                 entry = entry.id(icon.as_bytes());
+            }
+            // Compaction: the carry decides what every member starts from, so a checkpoint
+            // commits to it.
+            entry = entry.flag(app.ext.carry.is_some());
+            if let Some(carry) = &app.ext.carry {
+                entry = entry
+                    .id(carry.message.as_bytes())
+                    .id(&carry.hash)
+                    .u64(carry.size);
             }
             push(entry);
         }
@@ -1200,18 +1144,6 @@ impl GovernanceState {
                 CheckpointEntry::new(row::APPROVAL)
                     .id(id)
                     .id(revision.as_bytes()),
-            );
-        }
-        for ((loss, record_channel, subject), records) in self.records.iter() {
-            if *record_channel != channel {
-                continue;
-            }
-            push(
-                CheckpointEntry::new(row::LOSS_RECORD)
-                    .id(loss.as_bytes())
-                    .id(id)
-                    .id(subject.as_bytes())
-                    .ids(records.record.record_operation_ids.iter()),
             );
         }
         rows
@@ -1874,159 +1806,62 @@ impl GovernanceState {
         self.created.get(&operation_id).copied()
     }
 
-    /// `channel_id`'s effective records of the loss `revocation_id` for
-    /// `subject_account_id`, intersected, once one stands.
+    /// ADR 0066 key custody: the signed time of the latest loss of
+    /// `account_id`'s standing this governance holds -- an effective denial
+    /// of it, or a role or Admin loss of one of its grants that no later
+    /// write gave back. A device reads it once per record it stores, to mark
+    /// one of the account's that claims a time before it.
     #[must_use]
-    pub fn revocation_record(
-        &self,
-        revocation_id: RoomOperationId,
-        channel_id: RoomChannelId,
-        subject_account_id: AccountId,
-    ) -> Option<&GovernanceLossRecord> {
-        self.records
-            .get(&(revocation_id, channel_id, subject_account_id))
-            .map(|records| &records.record)
+    pub fn latest_standing_loss_at(&self, account_id: AccountId) -> Option<u64> {
+        let denials = self.denials_of(account_id).map(|(denial_id, _)| denial_id);
+        let grant_losses = self
+            .view
+            .grants
+            .get(&account_id)
+            .into_iter()
+            .flatten()
+            .flat_map(|grant| grant.losses.iter())
+            .filter(|loss| loss.restored_by.is_none())
+            .map(|loss| loss.revocation_id);
+        denials
+            .chain(grant_losses)
+            .filter_map(|loss| self.created_at(loss))
+            .max()
     }
 
-    /// Every loss that takes something of a subject holding a chain in
-    /// `channel_id` but has no effective record there yet, as (loss,
-    /// subject) pairs ascending (today's `unrecorded_losses_among`): a lane
-    /// of an incarnation it takes that an effective member grant there
-    /// names or that `content_lanes` lists, or the subject's own chain in
-    /// the channel's authority scope. An access revocation is a loss in its
-    /// own channel only.
-    #[must_use]
-    pub fn unrecorded_losses_among(
+    /// ADR 0066 key custody: whether `account_id` has access to `channel_id`
+    /// and every source of it rests on a record `marked` says -- an Admin's
+    /// appointment, a member or everyone grant, or a role grant or its role
+    /// assignment. The owner's access rests on no record. Stops at the first
+    /// source resting on no marked record, and allocates nothing.
+    pub fn access_only_through(
         &self,
+        account_id: AccountId,
         channel_id: RoomChannelId,
-        content_lanes: &BTreeSet<(AccountId, RoomOperationId)>,
-    ) -> BTreeSet<(RoomOperationId, AccountId)> {
-        let mut unrecorded = BTreeSet::new();
-        for (loss_id, takes) in self.takes.iter() {
-            // A statement-free loss takes from a channel's operations by
-            // their anchors, and waits on no record (P-SPACE-AUTHZ).
-            if takes.channel.is_some_and(|channel| channel != channel_id)
-                || self.view.statement_free(*loss_id)
-            {
-                continue;
-            }
-            for (account_id, taken) in &takes.accounts {
-                if taken.is_empty()
-                    || self
-                        .records
-                        .contains_key(&(*loss_id, channel_id, *account_id))
-                {
-                    continue;
-                }
-                let granted = self
-                    .member_grants
-                    .get(&channel_id)
-                    .and_then(|accounts| accounts.get(account_id));
-                let cuts_lane = taken.keys().any(|incarnation| {
-                    granted.is_some_and(|granted| granted.contains_key(incarnation))
-                        || content_lanes.contains(&(*account_id, *incarnation))
-                });
-                let authors = self
-                    .channel_authors
-                    .get(&channel_id)
-                    .is_some_and(|authors| authors.contains_key(account_id));
-                if cuts_lane || authors {
-                    unrecorded.insert((*loss_id, *account_id));
-                }
-            }
+        marked: impl Fn(RoomOperationId) -> bool,
+    ) -> bool {
+        if self.channel_access(account_id, channel_id).is_none() || self.owner == Some(account_id) {
+            return false;
         }
-        // Only accounts with a lane, member grant or channel authority author
-        // can require a statement. Granting leaves every shared loss set empty.
-        let mut candidates: BTreeSet<AccountId> =
-            content_lanes.iter().map(|(account, _)| *account).collect();
-        if let Some(accounts) = self.member_grants.get(&channel_id) {
-            candidates.extend(accounts.keys().copied());
+        let Some(member) = self.members.get(&account_id) else {
+            return false;
+        };
+        if member.admin && member.appointments.iter().any(|id| !marked(*id)) {
+            return false;
         }
-        if let Some(accounts) = self.channel_authors.get(&channel_id) {
-            candidates.extend(accounts.keys().copied());
-        }
-        for account in candidates {
-            let granted = self
-                .member_grants
-                .get(&channel_id)
-                .and_then(|accounts| accounts.get(&account));
-            let authors = self
-                .channel_authors
-                .get(&channel_id)
-                .is_some_and(|authors| authors.contains_key(&account));
-            let cuts_lane = |incarnation: RoomOperationId| {
-                granted.is_some_and(|granted| granted.contains_key(&incarnation))
-                    || content_lanes.contains(&(account, incarnation))
-            };
-            for loss in self.permission_losses_for(account, channel_id) {
-                if !self.view.statement_free(loss)
-                    && !self.records.contains_key(&(loss, channel_id, account))
-                {
-                    unrecorded.insert((loss, account));
+        self.reaching(channel_id, account_id, member)
+            .all(|(grant_id, grant)| match grant.grantee {
+                RoomChannelAccessGrantee::Role { role_id } => {
+                    marked(grant_id)
+                        || member
+                            .roles
+                            .get(&role_id)
+                            .into_iter()
+                            .flatten()
+                            .all(|assignment| marked(*assignment))
                 }
-            }
-            // Only this channel's revocations that reach the account: its
-            // member grants, the grants of its roles and everyone's, never
-            // every revocation once per candidate.
-            let mut reaching: BTreeSet<RoomOperationId> = self
-                .access_by_member
-                .get(&channel_id)
-                .and_then(|by_account| by_account.get(&account))
-                .into_iter()
-                .flatten()
-                .copied()
-                .collect();
-            for role in self
-                .members
-                .get(&account)
-                .into_iter()
-                .flat_map(|member| member.roles.keys())
-            {
-                reaching.extend(
-                    self.access_by_role
-                        .get(&channel_id)
-                        .and_then(|by_role| by_role.get(role))
-                        .into_iter()
-                        .flatten()
-                        .copied(),
-                );
-            }
-            reaching.extend(
-                self.access_by_everyone
-                    .get(&channel_id)
-                    .into_iter()
-                    .flatten()
-                    .copied(),
-            );
-            for loss in reaching {
-                let incarnations = self.access_loss_incarnations(loss, account);
-                if !self.view.statement_free(loss)
-                    && !self.records.contains_key(&(loss, channel_id, account))
-                    && !incarnations.is_empty()
-                    && (authors
-                        || incarnations
-                            .iter()
-                            .any(|incarnation| cuts_lane(*incarnation)))
-                {
-                    unrecorded.insert((loss, account));
-                }
-            }
-            for grant in self.view.grants.get(&account).into_iter().flatten() {
-                if !authors && !cuts_lane(grant.membership_operation_id) {
-                    continue;
-                }
-                for taken in &grant.losses {
-                    let loss = taken.revocation_id;
-                    if self.role_losses.contains_key(&loss)
-                        && !self.view.statement_free(loss)
-                        && !self.records.contains_key(&(loss, channel_id, account))
-                    {
-                        unrecorded.insert((loss, account));
-                    }
-                }
-            }
-        }
-        unrecorded
+                _ => marked(grant_id),
+            })
     }
 
     /// Shared permission losses relevant to one account and one channel. The
@@ -2123,59 +1958,6 @@ impl GovernanceState {
                 })
                 .collect(),
             _ => BTreeSet::new(),
-        }
-    }
-
-    /// Adds or removes one access revocation from the per-grantee index.
-    pub(super) fn index_access_revocation(
-        &mut self,
-        loss: RoomOperationId,
-        channel: RoomChannelId,
-        grantee: RoomChannelAccessGrantee,
-        add: bool,
-    ) {
-        fn update_key<K: Ord + Clone>(
-            index: &mut Sharded<RoomChannelId, BTreeMap<K, BTreeSet<RoomOperationId>>>,
-            channel: RoomChannelId,
-            key: K,
-            loss: RoomOperationId,
-            add: bool,
-        ) {
-            index.update(
-                channel,
-                |by_key| {
-                    if add {
-                        by_key.entry(key.clone()).or_default().insert(loss);
-                    } else if let Some(losses) = by_key.get_mut(&key) {
-                        losses.remove(&loss);
-                        if losses.is_empty() {
-                            by_key.remove(&key);
-                        }
-                    }
-                },
-                BTreeMap::is_empty,
-            );
-        }
-        match grantee {
-            RoomChannelAccessGrantee::Member { account_id, .. } => {
-                update_key(&mut self.access_by_member, channel, account_id, loss, add);
-            }
-            RoomChannelAccessGrantee::Role { role_id } => {
-                update_key(&mut self.access_by_role, channel, role_id, loss, add);
-            }
-            RoomChannelAccessGrantee::Everyone => {
-                self.access_by_everyone.update(
-                    channel,
-                    |losses| {
-                        if add {
-                            losses.insert(loss);
-                        } else {
-                            losses.remove(&loss);
-                        }
-                    },
-                    BTreeSet::is_empty,
-                );
-            }
         }
     }
 
@@ -2390,48 +2172,6 @@ impl GovernanceState {
         incarnations.extend(self.access_loss_incarnations(revocation_id, subject_account_id));
         incarnations.extend(self.role_loss_incarnations(revocation_id, subject_account_id));
         incarnations
-    }
-
-    /// Every effective statement-free loss that takes something of
-    /// `account_id`'s standing, ascending by id (P-SPACE-AUTHZ section 4):
-    /// what an on-demand cut of the account may state in a channel.
-    #[must_use]
-    pub fn statement_free_losses_of(&self, account_id: AccountId) -> Vec<RoomOperationId> {
-        let mut losses: BTreeSet<_> = self
-            .takes
-            .iter()
-            .filter(|(loss_id, takes)| {
-                self.view.statement_free(**loss_id)
-                    && takes
-                        .accounts
-                        .get(&account_id)
-                        .is_some_and(|taken| !taken.is_empty())
-            })
-            .map(|(loss_id, _)| *loss_id)
-            .collect();
-        losses.extend(self.access_revocations.keys().copied().filter(|loss| {
-            self.view.statement_free(*loss)
-                && !self.access_loss_incarnations(*loss, account_id).is_empty()
-        }));
-        losses.extend(
-            self.role_loss_takes_of(account_id)
-                .into_keys()
-                .filter(|loss| self.view.statement_free(*loss)),
-        );
-        if self.incarnations.contains_key(&account_id) {
-            losses.extend(
-                self.view
-                    .everyone_losses
-                    .iter()
-                    .map(|loss| loss.revocation_id)
-                    .filter(|id| self.view.statement_free(*id)),
-            );
-            losses.extend(self.permission_losses.keys().copied().filter(|id| {
-                self.view.statement_free(*id)
-                    && !self.shared_loss_incarnations(*id, account_id).is_empty()
-            }));
-        }
-        losses.into_iter().collect()
     }
 
     /// Every effective loss that takes something of `account_id`'s standing
@@ -2758,26 +2498,30 @@ impl GovernanceState {
         })
     }
 
-    /// #214: the text channel that is `voice_channel_id`'s own chat for
-    /// `reader`, if any: the channel's declared chat, only while the
-    /// declaring channel is a live voice channel and the named channel is a
-    /// live text channel of this Space that `reader` reads. `None` when the
-    /// channel is not a voice channel, names none, or names a channel that
-    /// is unknown, archived, text-less or unreadable to `reader`.
+    /// #214: the text channel that is `channel_id`'s own chat for `reader`,
+    /// if any: the channel's declared chat, only while the declaring channel
+    /// is a live voice or app channel and the named channel is a live text
+    /// channel of this Space that `reader` reads. `None` when the channel is
+    /// neither, names none (an app channel's chat is off), or names a channel
+    /// that is unknown, archived, text-less or unreadable to `reader`.
     #[must_use]
-    pub fn voice_chat(
+    pub fn channel_chat(
         &self,
         reader: AccountId,
-        voice_channel_id: RoomChannelId,
+        channel_id: RoomChannelId,
     ) -> Option<RoomChannelId> {
         if self.is_archived() {
             return None;
         }
-        let voice = self.channel(voice_channel_id)?;
-        if voice.channel_type != RoomChannelType::VOICE || voice.archived.is_some() {
+        let owner = self.channel(channel_id)?;
+        if !matches!(
+            owner.channel_type,
+            RoomChannelType::VOICE | RoomChannelType::APP
+        ) || owner.archived.is_some()
+        {
             return None;
         }
-        let chat = voice.chat?;
+        let chat = owner.chat?;
         let text = self.channel(chat)?;
         if text.channel_type != RoomChannelType::TEXT || text.archived.is_some() {
             return None;
@@ -2798,6 +2542,17 @@ impl GovernanceState {
             return false;
         }
         self.channel_access(account_id, channel_id) == Some(RoomChannelAccessMode::READ_WRITE)
+    }
+
+    /// Whether the account's frames in a Yapp's live session of the text
+    /// channel count now: it has [`Self::typing_standing`] there and may send
+    /// messages in it. A reader without it may still listen.
+    #[must_use]
+    pub fn app_live_standing(&self, account_id: AccountId, channel_id: RoomChannelId) -> bool {
+        self.typing_standing(account_id, channel_id)
+            && self
+                .channel_permissions(account_id, channel_id)
+                .is_some_and(|mask| mask.contains(RoomPermissions::SEND_MESSAGE))
     }
 
     /// The incarnation the account writes under in the channel now: its
@@ -3577,17 +3332,8 @@ impl GovernanceView for GovernanceState {
             .ineffective_access_grant(channel_id, account_id, membership)
     }
 
-    fn statement(
-        &self,
-        loss_id: RoomOperationId,
-        channel_id: RoomChannelId,
-        account_id: AccountId,
-    ) -> Option<&ScopedChainCutoffs> {
-        self.view.statement(loss_id, channel_id, account_id)
-    }
-
-    fn statement_free(&self, loss_id: RoomOperationId) -> bool {
-        self.view.statement_free(loss_id)
+    fn record_created_at(&self, operation_id: RoomOperationId) -> Option<u64> {
+        self.created_at(operation_id)
     }
 }
 

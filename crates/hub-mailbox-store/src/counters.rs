@@ -32,6 +32,33 @@ pub(crate) fn put_allocation_usage(
 ) -> Result<()> {
     tables::put(tx, schema::ALLOCATION_USAGE, id.as_bytes(), value)
 }
+/// Sets one allocation's charged record bytes and keeps the number of record
+/// holders exact, so empty allocations never dilute the fair share.
+pub(crate) fn set_record_bytes(
+    global: &mut GlobalUsage,
+    usage: &mut AllocationUsage,
+    value: u64,
+) -> Result<()> {
+    let was = usage.record_bytes > 0;
+    let is = value > 0;
+    usage.record_bytes = value;
+    match (was, is) {
+        (false, true) => {
+            global.record_allocations = global
+                .record_allocations
+                .checked_add(1)
+                .ok_or(StoreError::Integrity)?;
+        }
+        (true, false) => {
+            global.record_allocations = global
+                .record_allocations
+                .checked_sub(1)
+                .ok_or(StoreError::Integrity)?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
 
 impl Store {
     pub(crate) fn change_control_charge(

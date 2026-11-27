@@ -87,7 +87,6 @@ const CATEGORIES: [(&str, &[&str]); 5] = [
             "room_scoped_scope_revision",
             "room_scoped_delivery_watermarks",
             "room_scoped_history_window",
-            "room_scoped_loss_snapshots",
             "room_scoped_key_bundles_index",
             "stream_",
             "replay_",

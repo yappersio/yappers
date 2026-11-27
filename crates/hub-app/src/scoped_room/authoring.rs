@@ -607,8 +607,10 @@ pub(super) fn causal_parents_excluding(
 /// ADR 0062 H4, N4: the time an operation of this device in `scope` is signed at: `now_ms`, or,
 /// when later, the newest of its causal parents -- held in `batch` or the store -- less the
 /// future-dated slack, so a clock stepping back never dates an own operation more than that
-/// slack before what it names, which every peer would refuse (`ClockBeforeParent`). Its own previous operation is no parent R4 judges, so a clock
-/// once far ahead is not carried forward.
+/// slack before what it names, which every peer would refuse
+/// (`ClockBeforeParent`). The author's own previous operation is lifted to
+/// separately ([`previous_stamp`]), so the stamp never goes back along its
+/// own chain.
 pub(super) fn chain_stamp(
     store: &Store,
     scope: RoomScopeIdBody,
@@ -637,6 +639,32 @@ pub(super) fn chain_stamp(
         );
     }
     Ok(stamp)
+}
+
+/// ADR 0066 section 7: `stamp` lifted to the signed time of the author's own
+/// previous operation in `scope`, so a governance record -- a loss above
+/// all, which every member refuses when dated before it -- never goes back
+/// along its own chain, whatever this clock says.
+pub(super) fn previous_stamp(
+    store: &Store,
+    scope: RoomScopeIdBody,
+    previous: Option<RoomOperationId>,
+    batch: &[SignedRoomScopedOperation],
+    stamp: u64,
+) -> Result<u64, ScopedRoomError> {
+    let Some(previous) = previous else {
+        return Ok(stamp);
+    };
+    let created = match batch
+        .iter()
+        .find(|operation| operation.unsigned.operation_id == previous)
+    {
+        Some(operation) => Some(operation.unsigned.id_body.created_at_ms),
+        None => store
+            .room_scoped_durable_operation(derive_room_scope_id(&scope)?, previous)?
+            .map(|operation| operation.unsigned.id_body.created_at_ms),
+    };
+    Ok(stamp.max(created.unwrap_or(0)))
 }
 
 /// ADR 0062 N2: a device its account removed at `removed_at_ms`, whose past a fix bounds.
@@ -721,10 +749,10 @@ pub(super) fn top_before_removal(
 /// one per (account, membership incarnation) with an operation admitted
 /// there, whatever gave that account access -- the owner, the Admin class, a
 /// member grant, a role grant or a grant to everyone -- each once. That
-/// includes a removed member's lanes: a kick, ban or leave cuts a lane at its
-/// channel record's cutoff rather than erasing it, so what the member wrote
-/// at or below that cutoff is still the channel's history, shown with its
-/// author. A lane this store holds nothing of has nothing to fold either.
+/// includes a removed member's lanes: a kick, ban or leave refuses only what
+/// the member signed after it (ADR 0066) rather than erasing the lane, so
+/// what the member wrote before it is still the channel's history, shown
+/// with its author. A lane this store holds nothing of has nothing to fold either.
 ///
 /// A writer lane is not a Space-wide singleton the way `space_scope`/
 /// `channel_scope` are: there is one per (channel, account, membership

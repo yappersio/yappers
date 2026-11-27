@@ -3,6 +3,10 @@ import { describe, expect, it } from "vitest";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { enCatalog } from "../../i18n/catalogs/en";
 import { trCatalog } from "../../i18n/catalogs/tr";
+import { deCatalog } from "../../i18n/catalogs/de";
+import { esCatalog } from "../../i18n/catalogs/es";
+import { frCatalog } from "../../i18n/catalogs/fr";
+import { ptBrCatalog } from "../../i18n/catalogs/pt-BR";
 import { parseMarkup, textContent } from "../../test/markup";
 import type { ModerationLogPage } from "../../bridge/scopedModerationLogBridge";
 import { ScopedModerationLogView } from "./ScopedModerationLog";
@@ -13,7 +17,9 @@ const page: ModerationLogPage = { accountId: "a".repeat(64), localDeviceId: "b".
     createdAtMs: 500, actorAccountId: "d".repeat(64), actorDisplayName: index === 2 ? null : "Ada",
     action: "message_deleted", status: status as "effective" | "without_effect" | "held",
     reason: status === "held" ? "awaiting_evidence" : status === "without_effect" ? "rules_without_effect" : null,
-    targetAccountId: "e".repeat(64), channelId: "f".repeat(64), targetOperationId: "4".repeat(64), roleId: "5".repeat(64) })) };
+    targetAccountId: "e".repeat(64), channelId: "f".repeat(64), targetOperationId: "4".repeat(64), roleId: "5".repeat(64), voidable: false,
+    arrivedAfterRemoval: false })) };
+const catalogs = { en: enCatalog, tr: trCatalog, de: deCatalog, es: esCatalog, fr: frCatalog, "pt-BR": ptBrCatalog };
 function render(state: ModerationLogState, locale: "en" | "tr" = "en") {
   return renderToStaticMarkup(<I18nProvider initialPreference={locale} systemLanguages={[locale]}>
     <ScopedModerationLogView state={state} onRefresh={() => {}} onNext={() => {}}
@@ -47,11 +53,23 @@ describe("moderation log view", () => {
   });
   it("uses the stable identity when a departed target has no currently known name", () => {
     const html = render({ phase: "ready", page: { ...page, rows: [{ ...page.rows[0]!,
-      targetAccountId: "9".repeat(64), channelId: null, roleId: null }] }, pending: false, errorCode: null, stale: false });
+      targetAccountId: "9".repeat(64), channelId: null, roleId: null, voidable: false }] }, pending: false, errorCode: null, stale: false });
     expect(html).toContain('aria-label="' + "9".repeat(64) + '"');
     expect(html).not.toContain("Current member");
     expect(html).not.toContain("Current channel");
   });
+  it.each(["en", "tr", "de", "es", "fr", "pt-BR"] as const)(
+    "notes a record that arrived after its author's removal, and only that one, in %s", (locale) => {
+      const rows = [{ ...page.rows[0]!, arrivedAfterRemoval: true }, { ...page.rows[1]! }];
+      const html = renderToStaticMarkup(<I18nProvider initialPreference={locale} systemLanguages={[locale]}>
+        <ScopedModerationLogView state={{ phase: "ready", page: { ...page, rows }, pending: false, errorCode: null,
+          stale: false }} onRefresh={() => {}} onNext={() => {}}
+          names={{ accounts: new Map(), channels: new Map(), roles: new Map() }} />
+      </I18nProvider>);
+      const notes = html.match(/data-part="arrived-after-removal"/g) ?? [];
+      expect(notes).toHaveLength(1);
+      expect(textContent(parseMarkup(html))).toContain(catalogs[locale].scopedSpaces.arrivedAfterRemoval);
+    });
   it("tells the reader that newer records may exist without moving them off their page (R2-01)", () => {
     const html = render({ phase: "ready", page, pending: false, errorCode: null, stale: true });
     expect(html).toContain('data-part="stale"');

@@ -129,7 +129,8 @@ impl ScopedRoomUseCases {
                 MessageBodyRead::Opened(body) => Some(*body),
                 MessageBodyRead::ContentPending
                 | MessageBodyRead::KeyPending
-                | MessageBodyRead::Malformed => None,
+                | MessageBodyRead::Malformed
+                | MessageBodyRead::NeedsNewerVersion => None,
             },
         )
     }
@@ -271,7 +272,8 @@ impl ScopedRoomUseCases {
             MessageBodyRead::Opened(body) => *body,
             MessageBodyRead::ContentPending
             | MessageBodyRead::KeyPending
-            | MessageBodyRead::Malformed => return Ok(ReplyTarget::Missing),
+            | MessageBodyRead::Malformed
+            | MessageBodyRead::NeedsNewerVersion => return Ok(ReplyTarget::Missing),
         };
         // #220: the excerpt reads the text as this reader shows it, its
         // references resolved (`super::text_refs`).

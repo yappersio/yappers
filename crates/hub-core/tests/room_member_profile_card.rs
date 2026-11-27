@@ -327,6 +327,13 @@ fn room_member_profile_card_rejects_zero_fields_and_invalid_names() {
         ),
         (
             RoomMemberProfileCardUnsigned {
+                display_name: name("Ada\u{202E}Lovelace"),
+                ..unsigned()
+            },
+            RoomMemberProfileCardShapeError::InvalidDisplayName,
+        ),
+        (
+            RoomMemberProfileCardUnsigned {
                 issued_at_ms: 0,
                 ..unsigned()
             },

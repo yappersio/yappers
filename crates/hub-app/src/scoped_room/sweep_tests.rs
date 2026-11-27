@@ -323,7 +323,7 @@ fn unsealed_readers(
     state: &GovernanceState,
     channel_id: RoomChannelId,
 ) -> Vec<(AccountId, RoomOperationId)> {
-    epoch_rotation::unsealed_readers(account.app.store(), state, channel_id)
+    epoch_rotation::unsealed_readers(&account.app, state, channel_id)
         .expect("read the unsealed readers")
 }
 
@@ -341,17 +341,6 @@ fn sweep(account: &TestAccount, room_id: RoomId, at_ms: u64) {
         .scoped_rooms()
         .sweep_channels(account.device(), room_id, &target, at_ms)
         .expect("sweep the room's channels");
-}
-
-/// Whether `account` holds no loss unrecorded in `channel_id`, every writer
-/// lane its store holds there included (`fetch_loss_state`).
-fn nothing_unrecorded(account: &TestAccount, room_id: RoomId, channel_id: RoomChannelId) -> bool {
-    let (state, lanes) = account
-        .app
-        .scoped_rooms()
-        .fetch_loss_state(room_id, channel_id)
-        .expect("read the channel's loss state");
-    state.unrecorded_losses_among(channel_id, &lanes).is_empty()
 }
 
 /// An Admin reads a private channel's whole retained history (ADR 0055
@@ -461,18 +450,11 @@ fn a_removed_admin_stops_reading_a_private_channel_after_its_rotation() {
     import_lane(&bob, &owner, room_id, staff);
     let replaced = current_epoch(&owner, room_id, staff);
 
-    let removal = owner_rooms
+    owner_rooms
         .remove_admin(owner.device(), room_id, bob_account, 3_000)
-        .expect("remove bob's appointment")[0];
+        .expect("remove bob's appointment");
     let owner_staff = space_state(&owner, room_id);
     assert_eq!(owner_staff.channel_access(bob_account, staff), None);
-    assert!(
-        owner_staff
-            .revocation_record(removal, staff, bob_account)
-            .is_none(),
-        "the removal states nothing in staff"
-    );
-    assert!(nothing_unrecorded(&owner, room_id, staff));
     assert_eq!(
         channel_contents(&owner, room_id, staff),
         vec![available("from bob")]
@@ -2601,7 +2583,7 @@ fn two_sweeping_devices_converge_on_one_current_epoch() {
         import_space(&carol, sweeper, room_id);
         let state = space_state(sweeper, room_id);
         assert_eq!(
-            epoch_rotation::epoch_refresh(sweeper.app.store(), &state, staff)
+            epoch_rotation::epoch_refresh(&sweeper.app, &state, staff)
                 .expect("read the epoch's refresh"),
             epoch_rotation::EpochRefresh::Rotate,
             "the leave leaves staff's key with carol"
@@ -2691,22 +2673,13 @@ fn an_unassigned_role_holders_messages_stay_readable() {
     import_lane(&bob, &owner, room_id, staff);
     let replaced = current_epoch(&owner, room_id, staff);
 
-    let unassignment = owner_rooms
+    owner_rooms
         .unassign_role(owner.device(), room_id, staff_role, bob_account, 3_000)
-        .expect("take the role from bob")[0];
+        .expect("take the role from bob");
     assert_eq!(
         space_state(&owner, room_id).channel_access(bob_account, staff),
         None
     );
-    for channel_id in [staff, general] {
-        assert!(
-            space_state(&owner, room_id)
-                .revocation_record(unassignment, channel_id, bob_account)
-                .is_none(),
-            "the unassignment states nothing in channels"
-        );
-    }
-    assert!(nothing_unrecorded(&owner, room_id, staff));
     assert_eq!(
         channel_contents(&owner, room_id, staff),
         vec![available("from bob")]
@@ -2773,19 +2746,13 @@ fn revoking_a_role_grant_keeps_its_holders_earlier_messages() {
         .map(|(grant_id, _)| grant_id)
         .expect("the role's grant is live");
 
-    let revocation = owner_rooms
+    owner_rooms
         .revoke_channel_access(owner.device(), room_id, staff, role_grant, 3_000)
         .expect("revoke the role's grant");
     assert_eq!(
         space_state(&owner, room_id).channel_access(bob_account, staff),
         None
     );
-    assert!(
-        space_state(&owner, room_id)
-            .revocation_record(revocation, staff, bob_account)
-            .is_none()
-    );
-    assert!(nothing_unrecorded(&owner, room_id, staff));
     assert_eq!(
         channel_contents(&owner, room_id, staff),
         vec![available("from bob")]

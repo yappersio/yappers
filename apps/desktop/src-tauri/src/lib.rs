@@ -75,6 +75,7 @@ mod log_capture;
 mod log_redaction;
 mod mailbox_commands;
 mod mobile_audio_commands;
+mod my_yapps;
 mod navigation_guard;
 mod network;
 mod notice_settings_commands;
@@ -614,18 +615,28 @@ pub fn run() {
             webxdc::webxdc_close,
             webxdc::webxdc_set_visible,
             webxdc::webxdc_set_bounds,
+            webxdc::webxdc_import_answer,
+            my_yapps::my_yapps_list,
+            my_yapps::my_yapps_add_file,
+            my_yapps::my_yapps_add_catalog,
+            my_yapps::my_yapps_link_preview,
+            my_yapps::my_yapps_link_add,
+            my_yapps::my_yapps_update,
+            my_yapps::my_yapps_remove,
+            my_yapps::my_yapps_bundle,
             webxdc::webxdc_remove_instance,
+            webxdc::bridge_durability::webxdc_compact_room,
             webxdc::webxdc_status,
             webxdc::webxdc_forget_instance,
             webxdc::webxdc_instances,
             webxdc::webxdc_instance,
+            webxdc::webxdc_manifest,
             webxdc::webxdc_send_instance,
             webxdc::webxdc_channel_instance,
             webxdc::webxdc_send_channel_instance,
             webxdc::webxdc_app_room,
             webxdc::webxdc_set_channel_app,
             webxdc_catalog::webxdc_catalog_fetch,
-            webxdc_catalog::webxdc_catalog_download,
             #[cfg(feature = "runtime-e2e")]
             webxdc::webxdc_e2e_open_hostile,
             #[cfg(feature = "runtime-e2e")]
@@ -806,7 +817,6 @@ pub fn run() {
             account_backup_commands::back_up_to_buddies,
             account_backup_commands::persist_backup_preferences,
             account_backup_commands::set_backup_friends_enabled,
-            account_backup_commands::replace_old_backups,
             group_commands::scoped_group_approvals,
             group_commands::scoped_approve_group_request,
             group_commands::scoped_create_group_link,
@@ -879,13 +889,15 @@ pub fn run() {
             scoped_commands::scoped_channel_typers,
             scoped_commands::get_presence_settings,
             scoped_commands::set_presence_settings,
+            scoped_commands::get_receipt_settings,
+            scoped_commands::set_receipt_settings,
             scoped_settings_commands::scoped_create_category,
             scoped_settings_commands::scoped_rename_category,
             scoped_settings_commands::scoped_archive_category,
             scoped_settings_commands::scoped_move_channel,
             scoped_settings_commands::scoped_move_channel_and_sync,
             scoped_settings_commands::scoped_update_channel,
-            scoped_settings_commands::scoped_set_voice_chat,
+            scoped_settings_commands::scoped_set_channel_chat,
             scoped_settings_commands::scoped_delete_channel,
             scoped_settings_commands::scoped_rename_space,
             scoped_settings_commands::scoped_space_relays,
@@ -930,6 +942,7 @@ pub fn run() {
             attachment_safety_commands::attachment_content_safety,
             attachment_safety_commands::attachment_reveal_saved,
             scoped_moderation_commands::scoped_kick_member,
+            scoped_moderation_commands::scoped_void_loss,
             scoped_moderation_commands::scoped_purge_member,
             scoped_moderation_commands::scoped_purge_preview,
             scoped_moderation_commands::scoped_prune_content,
@@ -961,7 +974,6 @@ pub fn run() {
             scoped_role_commands::scoped_unassign_role,
             scoped_role_commands::scoped_appoint_admin,
             scoped_role_commands::scoped_remove_admin,
-            scoped_role_commands::scoped_cut_member_use,
             scoped_role_commands::scoped_offer_ownership,
             scoped_role_commands::scoped_accept_ownership,
             scoped_role_commands::scoped_close_ownership_offer,
@@ -1321,6 +1333,11 @@ fn start_account_services(app: &AppHandle, runtime: &std::sync::Arc<account_host
     if let Ok(status) = state.app_lock_status() {
         mirror_privacy_cover(status.password_set());
     }
+    // F10: a start that is already locked clears the notices a crash or kill of the previous
+    // run left readable beside the locked app.
+    if state.app_ui_locked() {
+        system_notification::retract_all(app);
+    }
     content_signals::spawn(app, runtime);
 }
 
@@ -1527,6 +1544,30 @@ async fn content_gc_loop<F, Fut>(
 
 #[cfg(test)]
 mod tests {
+    /// F10: an account start that is already locked retracts the delivered notices, so a crash
+    /// or kill of the previous run leaves none readable beside the locked app.
+    #[test]
+    fn a_locked_start_retracts_the_previous_runs_notices() {
+        let source = include_str!("lib.rs").replace(
+            "
+", "
+",
+        );
+        let (_, after) = source.split_once("fn start_account_services(").unwrap();
+        let (account_services, _) = after
+            .split_once(
+                "
+}
+",
+            )
+            .unwrap();
+        let (_, locked) = account_services
+            .split_once("if state.app_ui_locked() {")
+            .unwrap();
+        let (locked, _) = locked.split_once("content_signals::spawn").unwrap();
+        assert!(locked.contains("system_notification::retract_all(app);"));
+    }
+
     /// H3 (native-mobile review): CallKit follows each account's runtime, so a swap binds it
     /// to the new account; only the app-lock listener runs once per process.
     #[test]

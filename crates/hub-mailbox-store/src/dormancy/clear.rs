@@ -59,7 +59,8 @@ pub(super) fn clear_turn(
             continue;
         }
         if copy.pending_bitmap == bit {
-            data::terminalize_copy_tx(tx, &copy, false)?;
+            // A dormant or removed slot is no holder: an un-held sole copy stays for backfill.
+            data::release_copy_tx(tx, &mut copy, data::Release::LastBit { bit, stored: false })?;
         } else {
             data::update_slot_counts(tx, allocation, bit, sequence, false)?;
             copy.pending_bitmap &= !bit;

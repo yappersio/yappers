@@ -3,8 +3,14 @@
 //! so it names only what it changes. `--smoke` starts from [`Config::smoke`].
 //! The effective configuration is written to the run directory.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+/// n0's public EU relay (iroh 1.3 `defaults::prod::EU_RELAY_HOSTNAME`). It is
+/// deliberately not one of this build's own `*.relay.yappers.io` relays.
+pub const DEFAULT_SPACE_RELAY: &str = "https://euc1-1.relay.n0.iroh.link.";
 
 pub mod bloat;
 pub mod chaos;
@@ -26,11 +32,18 @@ pub use spam::SpamConfig;
 pub struct Config {
     /// Opt-in post-convergence coverage ranks; leaves preset runtimes unchanged.
     pub coverage: Vec<u8>,
+    /// The public relay `relay_route` (rank 56) pins in its Space: an n0
+    /// relay, not one of this build's own.
+    pub space_relay: String,
     /// One same-code approval retry; disable when proving product recovery.
     pub pairing_approval_retry: bool,
     /// The seed of the action plan: the same seed and configuration give the
     /// same plan (`plan.json`).
     pub seed: u64,
+    /// Devices pinned to a host name from the `--hosts` file; the rest are
+    /// placed by the hosts' weights from the seed.
+    #[serde(default)]
+    pub host_pins: BTreeMap<String, String>,
     pub people: PeopleConfig,
     pub friends: FriendsConfig,
     pub dms: DmConfig,
@@ -347,11 +360,13 @@ impl Default for Config {
         Self {
             pairing_approval_retry: true,
             seed: 1,
+            host_pins: BTreeMap::new(),
             people: PeopleConfig::default(),
             friends: FriendsConfig::default(),
             dms: DmConfig::default(),
             spaces: SpaceConfig::default(),
             coverage: Vec::new(),
+            space_relay: DEFAULT_SPACE_RELAY.to_owned(),
             activity: ActivityConfig::default(),
             churn: ChurnConfig::default(),
             convergence: ConvergenceConfig::default(),

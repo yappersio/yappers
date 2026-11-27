@@ -7,15 +7,18 @@
 
 import { useEffect } from "react";
 
+import { listenWebxdcDraft } from "../../bridge/webxdcBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { chatLockHiddenFor, chatLockStore } from "../chatLock/chatLockStore";
 import { panicStore } from "../deadhand/panicStore";
 import { appLockCovers, appLockStore } from "../lock/appLockStore";
 import { WebxdcAddDialog } from "./WebxdcAddDialog";
+import { WebxdcLinkAddDialog } from "./WebxdcLinkAddDialog";
 import { WebxdcGateHost } from "./WebxdcGateHost";
 import { WebxdcInfoDialog } from "./WebxdcInfoDialog";
 import { WebxdcRunnerPane } from "./WebxdcRunnerPane";
+import { clearWebxdcDrafts, receiveWebxdcDraft } from "./webxdcDraft";
 import { closeWebxdcRunner } from "./webxdcRunner";
 import { activateWebxdcAccount, useWebxdcStore, webxdcChatLockKey, webxdcStore } from "./webxdcStore";
 
@@ -31,9 +34,27 @@ export function WebxdcHost({ accountId, profileName }: { accountId: string; prof
   const runner = useWebxdcStore((state) => state.runner);
 
   useEffect(() => {
+    clearWebxdcDrafts();
     activateWebxdcAccount(accountId);
     return () => activateWebxdcAccount(null);
   }, [accountId]);
+
+  // Standard `sendToChat`: the host stages the draft, this page puts it in the
+  // conversation's composer. One listener for the account's whole shell.
+  useEffect(() => {
+    let stop: (() => void) | undefined;
+    let live = true;
+    void listenWebxdcDraft(receiveWebxdcDraft)
+      .then((unlisten) => {
+        if (live) stop = unlisten;
+        else unlisten();
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+      stop?.();
+    };
+  }, []);
 
   useEffect(() => {
     const closeIfLocked = () => {
@@ -75,6 +96,7 @@ export function WebxdcHost({ accountId, profileName }: { accountId: string; prof
       <WebxdcGateHost />
       <WebxdcInfoDialog accountId={accountId} selfName={selfName} />
       <WebxdcAddDialog />
+      <WebxdcLinkAddDialog />
     </>
   );
 }

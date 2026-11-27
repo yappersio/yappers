@@ -380,10 +380,11 @@ pub enum MessageArchiveHistoryEntry {
         history_seq: u64,
         edit: ArchivedEdit,
     },
-    /// A DM deleted for everyone.
+    /// A DM deleted for everyone; `author_account_id` wrote the deleted DM.
     Delete {
         history_seq: u64,
         peer_account_id: AccountId,
+        author_account_id: AccountId,
         target: DeliveryId,
         deleted_at_ms: u64,
     },
@@ -470,11 +471,12 @@ impl ArchivedAppUpdate {
         self.instance
     }
 
-    /// The update as its author's own devices replay it, opened with `device`'s key.
+    /// The update with its original author, device and signed time, opened with `device`'s
+    /// key: what a later device of the account applies as that author wrote it.
     pub fn open(
         &self,
         device: &hub_crypto::DeviceKeyBundle,
-    ) -> Result<hub_core::webxdc::DirectMessageAppUpdate, MessageArchiveStoreError> {
+    ) -> Result<hub_core::dm_history::DmHistoryAppUpdate, MessageArchiveStoreError> {
         let key = hub_crypto::WebxdcStorageKey::for_device(device);
         let update =
             crate::webxdc_state::decode_update(&self.row, &key, self.account, &self.instance)
@@ -482,7 +484,7 @@ impl ArchivedAppUpdate {
         if update.local_serial != self.local_serial {
             return Err(MessageArchiveStoreError::Corrupt("mini app update row"));
         }
-        Ok(hub_core::webxdc::DirectMessageAppUpdate {
+        let body = hub_core::webxdc::DirectMessageAppUpdate {
             version: hub_core::wire::WireVersion::new(),
             instance: self.instance,
             serial: update.author_serial,
@@ -493,7 +495,14 @@ impl ArchivedAppUpdate {
             seen: hub_core::bounded::BoundedVec::new(update.seen)
                 .map_err(|_| MessageArchiveStoreError::InvalidRecord)?,
             ext: Default::default(),
-        })
+        };
+        hub_core::dm_history::DmHistoryAppUpdate::new(
+            update.author_account,
+            update.author_device,
+            update.signed_at_ms,
+            &body,
+        )
+        .map_err(|_| MessageArchiveStoreError::InvalidRecord)
     }
 }
 
@@ -691,6 +700,8 @@ pub(super) struct PreparedWebxdcInstance {
     pub bundle_hash: [u8; 32],
     pub bundle: hub_core::direct_message::DirectMessageAttachment,
     pub created_at_ms: u64,
+    /// The instance's mode and carried state (Yapps contract 4.2).
+    pub mode: crate::WebxdcMode,
 }
 
 enum PreparedMessageArchiveInsertKind {
@@ -1068,6 +1079,9 @@ pub enum MessageArchiveStoreError {
     CopiedEditNeedsOriginal,
     #[error("message archive delivery id conflicts with an existing record")]
     DeliveryConflict,
+    /// A1: the message's delivery id is not the one its author's salt commits to.
+    #[error("message delivery id is not bound to its author")]
+    DeliveryIdNotBound,
     /// P-MULTI-DEVICE-DM, D4: this device's own edit or delete names no DM of its own in the
     /// conversation.
     #[error("message archive edit or delete names no own message of the conversation")]

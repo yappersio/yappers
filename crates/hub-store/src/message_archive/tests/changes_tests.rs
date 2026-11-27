@@ -33,7 +33,7 @@ fn change(
         account_id,
         direction,
         envelope,
-        plaintext,
+        &salted_for(envelope, plaintext),
         admitted_at_ms,
         &mut TestEntropy(91),
     )
@@ -62,7 +62,7 @@ fn change_envelope(
         .unwrap_or(1);
     let mut packet = envelope(device, account_id, peer_account_id, direction, marker);
     packet.content_type = ContentType::new(content_type.to_owned()).unwrap();
-    packet.delivery_id = DeliveryId::from_bytes(delivery);
+    packet.delivery_id = fixture_delivery(packet.from_account, content_type, delivery);
     packet.created_at_ms = created_at_ms;
     refresh_packet_id(&mut packet);
     packet
@@ -269,7 +269,7 @@ fn edit_before_original_applies_on_arrival() {
     let device = test_device(132);
     let account = test_account(132);
     let peer = test_account(133);
-    let target = DeliveryId::from_bytes([2; 16]);
+    let target = bound_id(peer, 2);
     let edit = |delivery, at, text| {
         incoming_edit(&store, &device, account, peer, target, delivery, at, text)
     };
@@ -319,7 +319,7 @@ fn edit_by_other_account_is_dropped() {
         ),
         ChangeOutcome::Dropped
     );
-    let later = DeliveryId::from_bytes([4; 16]);
+    let later = bound_id(account, 4);
     assert_eq!(
         incoming_edit(&store, &device, account, peer, later, [61; 16], 30_001, "y"),
         ChangeOutcome::Pending
@@ -407,7 +407,7 @@ fn edit_dated_past_the_clock_skew_is_refused_until_due() {
             account,
             LocalMessageDirection::Incoming,
             &packet,
-            &edit_body(target, "edited"),
+            &salted_for(&packet, &edit_body(target, "edited")),
             ADMITTED_AT_MS,
             &mut TestEntropy(92),
         )
@@ -434,7 +434,7 @@ fn tombstone_blocks_late_original_and_edit() {
     let device = test_device(138);
     let account = test_account(138);
     let peer = test_account(139);
-    let target = DeliveryId::from_bytes([6; 16]);
+    let target = bound_id(peer, 6);
     assert_eq!(
         incoming_delete(&store, &device, account, peer, target, [80; 16], 30_000),
         ChangeOutcome::Pending
@@ -615,7 +615,7 @@ fn pending_changes_keep_the_newest_per_conversation_and_never_lose_a_delete() {
     let target = |index: usize| {
         let mut bytes = [0xA0; 16];
         bytes[..8].copy_from_slice(&(index as u64).to_be_bytes());
-        DeliveryId::from_bytes(bytes)
+        bound_id_with_salt(account, bytes)
     };
     for index in 0..=MAX_PENDING_CHANGES_PER_CONVERSATION {
         let mut delivery = [0xB0; 16];
@@ -812,5 +812,135 @@ fn a_target_crowded_by_other_conversations_reads_this_conversations_rows() {
     assert_eq!(
         table_rows(&store, schema::MESSAGE_ARCHIVE_PENDING).len(),
         foreign
+    );
+}
+
+/// A1 / F1: a peer that reuses the account's own delivery id is refused, even with the very
+/// salt of the account's message, so its delete of that id never reaches the account's
+/// message when it arrives.
+#[test]
+fn a_peer_cannot_take_the_accounts_delivery_id_and_its_delete_never_reaches_the_own_message() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let device = test_device(150);
+    let account = test_account(150);
+    let peer = test_account(151);
+    let own = bound_id(account, 1);
+    let mut forged = envelope(&device, account, peer, LocalMessageDirection::Incoming, 1);
+    forged.delivery_id = own;
+    refresh_packet_id(&mut forged);
+    assert!(matches!(
+        insert(
+            &store,
+            &device,
+            account,
+            LocalMessageDirection::Incoming,
+            &forged,
+            &text_body("the peer's message"),
+            20_000,
+        ),
+        Err(MessageArchiveStoreError::DeliveryIdNotBound)
+    ));
+    assert_eq!(
+        incoming_delete(&store, &device, account, peer, own, [90; 16], 30_000),
+        ChangeOutcome::Pending
+    );
+    let real = envelope(&device, account, peer, LocalMessageDirection::Outgoing, 1);
+    assert_eq!(real.delivery_id, own);
+    assert!(matches!(
+        insert(
+            &store,
+            &device,
+            account,
+            LocalMessageDirection::Outgoing,
+            &real,
+            &text_body("the account's own message"),
+            20_001,
+        )
+        .unwrap(),
+        MessageArchiveInsertOutcome::Inserted { .. }
+    ));
+    assert_eq!(
+        shown(&store, &device, account, peer),
+        ["the account's own message"]
+    );
+    crate::message_archive::audit(&store.database()).unwrap();
+}
+
+/// A1: the live packet, the mailbox, a sibling's history and a friend's share all refuse a
+/// message whose delivery id is not the one its author's salt commits to, in both directions.
+#[test]
+fn every_admission_path_refuses_a_delivery_id_its_author_did_not_bind() {
+    use super::super::CopiedArchiveMessage;
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let device = test_device(152);
+    let account = test_account(152);
+    let peer = test_account(153);
+    let unbound = DeliveryId::from_bytes([9; 16]);
+    for direction in [
+        LocalMessageDirection::Outgoing,
+        LocalMessageDirection::Incoming,
+    ] {
+        let mut packet = envelope(&device, account, peer, direction, 9);
+        packet.delivery_id = unbound;
+        refresh_packet_id(&mut packet);
+        let body = text_body("unbound");
+        assert!(matches!(
+            insert(&store, &device, account, direction, &packet, &body, 20_000),
+            Err(MessageArchiveStoreError::DeliveryIdNotBound)
+        ));
+        assert!(matches!(
+            prepare_direct_message(
+                &store,
+                &device,
+                account,
+                direction,
+                &packet,
+                &body,
+                20_000,
+                &mut TestEntropy(152),
+            ),
+            Err(MessageArchiveStoreError::DeliveryIdNotBound)
+        ));
+        let copy = CopiedArchiveMessage {
+            sibling_device_id: DeviceId::from_bytes([0x5b; 32]),
+            sibling_device_generation: 1,
+            peer_account_id: peer,
+            direction,
+            delivery_id: unbound,
+            packet_id: PacketId::from_bytes([9; 32]),
+            created_at_ms: 1_000,
+            content_type: DIRECT_MESSAGE_CONTENT_TYPE,
+            body: &body,
+        };
+        assert!(matches!(
+            store.message_archive().admit_copied(
+                &device,
+                account,
+                copy,
+                20_000,
+                &mut TestEntropy(153)
+            ),
+            Err(MessageArchiveStoreError::DeliveryIdNotBound)
+        ));
+        assert!(matches!(
+            store.message_archive().admit_friend_copy(
+                &device,
+                account,
+                copy,
+                20_000,
+                &mut TestEntropy(154)
+            ),
+            Err(MessageArchiveStoreError::DeliveryIdNotBound)
+        ));
+    }
+    assert!(
+        store
+            .message_archive()
+            .page(account, peer, None, 10)
+            .unwrap()
+            .messages
+            .is_empty()
     );
 }

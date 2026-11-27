@@ -77,7 +77,12 @@ fn live_received_packets_are_known_at_both_stores_without_a_get_or_early_ack() {
         &f,
         109,
         hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-        &hub_core::direct_message::DirectMessage::encode_text("live first", None).unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "live first",
+            None,
+            hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+        )
+        .unwrap(),
     );
     assert!(commit(&f, &case, 2000, true));
     let secret = MailboxSecret::from_bytes([37; 32].into());
@@ -127,7 +132,12 @@ fn live_identity_and_ack_rows_roll_back_with_the_inbox_and_history_effect() {
         &f,
         110,
         hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-        &hub_core::direct_message::DirectMessage::encode_text("atomic live", None).unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "atomic live",
+            None,
+            hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+        )
+        .unwrap(),
     );
     assert!(commit(&f, &case, 2000, false));
     assert!(
@@ -169,7 +179,12 @@ fn a_live_commit_racing_an_already_selected_get_requeues_ack_without_a_second_re
         &f,
         113,
         hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-        &hub_core::direct_message::DirectMessage::encode_text("live won the race", None).unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "live won the race",
+            None,
+            hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+        )
+        .unwrap(),
     );
     assert!(commit(&f, &case, 2000, true));
     let secret = MailboxSecret::from_bytes([37; 32].into());
@@ -244,7 +259,12 @@ fn duplicate_live_admission_keeps_the_original_index_horizon_and_full_metadata_d
         &f,
         111,
         hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-        &hub_core::direct_message::DirectMessage::encode_text("live duplicates", None).unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "live duplicates",
+            None,
+            hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+        )
+        .unwrap(),
     );
     assert!(commit(&f, &case, 2000, true));
     let key = held_key(
@@ -316,7 +336,12 @@ fn duplicate_live_admission_keeps_the_original_index_horizon_and_full_metadata_d
         &f,
         112,
         hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-        &hub_core::direct_message::DirectMessage::encode_text("still live", None).unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "still live",
+            None,
+            hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+        )
+        .unwrap(),
     );
     assert!(!commit(&f, &next, 3000, true));
     assert!(
@@ -343,7 +368,12 @@ fn live_precheck_respects_the_peers_byte_share() {
         &f,
         116,
         hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-        &hub_core::direct_message::DirectMessage::encode_text("over the bytes", None).unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "over the bytes",
+            None,
+            hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+        )
+        .unwrap(),
     );
     assert!(!commit(&f, &case, 2000, true));
 }
@@ -358,7 +388,12 @@ fn live_precheck_charges_the_persisted_peer_share_row() {
         &f,
         114,
         hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-        &hub_core::direct_message::DirectMessage::encode_text("first live", None).unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "first live",
+            None,
+            hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+        )
+        .unwrap(),
     );
     assert!(commit(&f, &first, 2000, true));
     let key = held_key(
@@ -406,7 +441,12 @@ fn live_precheck_charges_the_persisted_peer_share_row() {
         &f,
         115,
         hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
-        &hub_core::direct_message::DirectMessage::encode_text("second live", None).unwrap(),
+        &hub_core::direct_message::DirectMessage::encode_text(
+            "second live",
+            None,
+            hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+        )
+        .unwrap(),
     );
     // Without the flag the pre-check would pass with one byte to spare and the commit would
     // then overflow; the live write must decline instead of failing the receive.

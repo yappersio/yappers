@@ -42,7 +42,12 @@ fn receipt_known_entries_progress_while_unknown_entries_are_durably_retained_wit
                 schema_version: 1,
                 payload_class: PayloadClass::INLINE,
             },
-            &hub_core::direct_message::DirectMessage::encode_text("sent", None).unwrap(),
+            &hub_core::direct_message::DirectMessage::encode_text(
+                "sent",
+                None,
+                hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+            )
+            .unwrap(),
             &mut Entropy(id),
         )
         .unwrap();

@@ -24,6 +24,18 @@ pub async fn scoped_moderation_log(
 }
 
 #[tauri::command]
+pub async fn scoped_void_loss(
+    space_id: String,
+    loss_operation_id: String,
+    state: Active,
+) -> Result<ScopedOperationResponse, CommandError> {
+    state
+        .scoped_void_loss(space_id, loss_operation_id)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
 pub async fn scoped_kick_member(
     space_id: String,
     account_id: String,

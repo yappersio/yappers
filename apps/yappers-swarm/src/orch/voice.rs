@@ -18,8 +18,9 @@
 //!   heard against expected beyond a few frames of edge skew;
 //! - **longest gap**: between two loud played frames (the signal pauses
 //!   400 ms every 2 s by design; the excess over that is the loss you hear);
-//! - **latency**: a played burst onset minus the speaker's burst start
-//!   (one machine, one clock), mouth to ear including the jitter buffer;
+//! - **latency**: a played burst onset minus the speaker's burst start on
+//!   the bot's own clock (remote hosts keep their skew; the report records
+//!   each host's offset), mouth to ear including the jitter buffer;
 //! - **path**: the listener's voice link to the speaker's device, as the
 //!   census saw it (`connected:direct`, `connected:relayed`, ...).
 
@@ -83,10 +84,30 @@ pub struct StatLine {
 
 /// Every device's stats lines, in time order.
 #[must_use]
-pub fn load_stats(bots_dir: &Path, devices: &[String]) -> BTreeMap<String, Vec<StatLine>> {
+pub fn load_stats(
+    bots_dir: &Path,
+    hosts_dir: &Path,
+    devices: &[String],
+    clock_offsets: &BTreeMap<String, i64>,
+) -> BTreeMap<String, Vec<StatLine>> {
     let mut stats = BTreeMap::new();
     for device in devices {
-        let path = bots_dir.join(device).join("work").join("voice.jsonl");
+        let offset = clock_offsets.get(device).copied().unwrap_or(0);
+        let local = bots_dir.join(device).join("work").join("voice.jsonl");
+        let path = if local.is_file() {
+            local
+        } else {
+            let Some(collected) = std::fs::read_dir(hosts_dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|host| host.path().join(device).join("work").join("voice.jsonl"))
+                .find(|path| path.is_file())
+            else {
+                continue;
+            };
+            collected
+        };
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue;
         };
@@ -94,6 +115,15 @@ pub fn load_stats(bots_dir: &Path, devices: &[String]) -> BTreeMap<String, Vec<S
             .lines()
             .filter_map(|line| serde_json::from_str(line).ok())
             .collect();
+        for line in &mut lines {
+            line.t = super::hosts::to_local_ms(line.t, offset);
+            for onset in &mut line.on {
+                *onset = super::hosts::to_local_ms(*onset, offset);
+            }
+            for start in &mut line.seg {
+                *start = super::hosts::to_local_ms(*start, offset);
+            }
+        }
         lines.sort_by_key(|line| line.t);
         stats.insert(device.clone(), lines);
     }
@@ -769,6 +799,33 @@ mod tests {
             lost,
             ..StatLine::default()
         }
+    }
+
+    #[test]
+    fn cross_host_window_subtracts_the_clock_offset() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let work = temp.path().join("bots").join("mac-d1").join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(
+            work.join("voice.jsonl"),
+            format!(
+                "{}\n",
+                serde_json::json!({
+                    "t": 100_000, "pid": 1, "s": 1, "sent": 0, "rx": 0,
+                    "lost": 0, "late": 0, "on": [100_500], "seg": [101_000]
+                })
+            ),
+        )
+        .unwrap();
+        let stats = load_stats(
+            &temp.path().join("bots"),
+            &temp.path().join("hosts"),
+            &["mac-d1".to_owned()],
+            &BTreeMap::from([("mac-d1".to_owned(), 90_000)]),
+        );
+        assert_eq!(stats["mac-d1"][0].t, 10_000);
+        assert_eq!(stats["mac-d1"][0].on, [10_500]);
+        assert_eq!(stats["mac-d1"][0].seg, [11_000]);
     }
 
     #[test]

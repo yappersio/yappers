@@ -247,9 +247,15 @@ extensions! {
         /// The mini app (webxdc) instance this message starts: one of its
         /// attachments is the bundle, named by the BLAKE3 hash of its plaintext
         /// bytes. Even: an older build shows the bundle as a plain file. Usable
-        /// only through [`ChannelMessagePayload::app`]. Field 16 and above stay
-        /// reserved for future app metadata.
+        /// only through [`ChannelMessagePayload::app`].
         14 => app: crate::webxdc::WebxdcAppMeta,
+        /// The instance's mode ([`crate::webxdc_records::AppMode`]); absent is the shared
+        /// mode. Read through [`ChannelMessagePayload::app_mode`].
+        16 => app_mode: crate::webxdc_records::AppMode,
+        /// Compaction: another attachment of this message is the state the instance starts
+        /// from. Usable only through [`ChannelMessagePayload::app_carry`]. Field 20 and above
+        /// stay reserved for future app metadata.
+        18 => app_carry: crate::webxdc_records::AppCarryRef,
     }
 }
 
@@ -595,6 +601,30 @@ impl ChannelMessagePayload {
                 .iter()
                 .any(|attachment| attachment.content_id == app.content_id))
         .then_some(app)
+    }
+
+    /// The mode of the instance this message starts: the shared mode unless the message names
+    /// another. A mode this build does not support keeps the instance and never runs it.
+    #[must_use]
+    pub fn app_mode(&self) -> crate::webxdc_records::AppMode {
+        self.ext.app_mode.unwrap_or_default()
+    }
+
+    /// The carried state the instance this message starts begins with: an attachment of
+    /// this message other than the bundle (its bytes are checked against the reference's
+    /// size and hash when read). `None` otherwise.
+    #[must_use]
+    pub fn app_carry(&self) -> Option<&crate::webxdc_records::AppCarryRef> {
+        let app = self.app()?;
+        let carry = self.ext.app_carry.as_ref()?;
+        (carry.validate_shape().is_ok()
+            && carry.content_id != app.content_id
+            && self
+                .attachments
+                .as_slice()
+                .iter()
+                .any(|attachment| attachment.content_id == carry.content_id))
+        .then_some(carry)
     }
 }
 

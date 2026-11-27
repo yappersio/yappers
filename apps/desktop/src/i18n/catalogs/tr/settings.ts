@@ -83,13 +83,6 @@ export const settingsMessages: MessageCatalog["settings"] = {
   accountBackupNone: "Arkadaşlarında henüz yedeğin yok.",
   accountBackupJustNow: "az önce",
   accountBackupUnverified: "Hiçbir güvenilir arkadaş 14 gündür yedeğini doğrulamadı.",
-  accountBackupOldKept:
-    "Bu cihaz önceki yedeğinin tamamı olmadan geri yüklendi. Arkadaşların o yedeği tutuyor; sen değiştirene kadar bu cihazın yedeklerini almazlar.",
-  accountBackupReplaceOld: "Önceki yedeği değiştir",
-  accountBackupReplaceOldTitle: "Önceki yedeğin değiştirilsin mi?",
-  accountBackupReplaceOldDescription:
-    "Arkadaşların önceki yedeği siler ve bunun yerine bu cihazın yedeklerini tutar. Yalnızca önceki yedekte olan arkadaşlar, Space'ler ve ayarlar bundan sonra geri yüklenemez.",
-  accountBackupReplaceOldConfirm: "Değiştir",
   accountBackupTitle: "Hesap yedeği",
   accountBackupWarning: "Garanti değil. Güvende olmak için dışa aktar ya da başka cihaz eşleştir.",
   accountBackupPassword: "Uygulama parolası",
@@ -209,6 +202,13 @@ export const settingsMessages: MessageCatalog["settings"] = {
   resetAppearanceConfirmAction: "Sıfırla",
   appearanceSaveError: "Görünüm bu cihazda kaydedilemedi.",
   privacyTitle: "Kimlik ve gizlilik",
+  receiptsTitle: "Okundu bilgileri",
+  receiptsDescription: "Kişilerinin neleri aldığını ve okuduğunu nasıl bildiği.",
+  readReceipts: "Okundu bilgisi",
+  readReceiptsDescription:
+    "Mesajları okuduğunda göster. Kapalıyken okundu bilgisi göndermez ve görmezsin.",
+  receiptsLoadFailed: "Bu ayar yüklenemedi.",
+  receiptsSaveFailed: "Bu değişiklik kaydedilmedi. Tekrar dene.",
 
   contributionTitle: "Dosya paylaşımı",
   contributionDescription: "Bu cihaz başkalarının dosyalarından ne kadar tutsun ve paylaşsın.",

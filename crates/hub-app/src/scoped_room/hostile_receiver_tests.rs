@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{HubApp, InitialVaultProtector, ScopedRoleLook, UnlockedLocalDevice};
 use hub_core::{
-    bounded::{BoundedBytes, BoundedVec},
+    bounded::BoundedBytes,
     channel_object::derive_channel_object_commitment_digest,
     channel_publication::decode_scoped_channel_publication,
     channel_tombstone::ChannelMessageTombstone,
@@ -22,8 +22,8 @@ use hub_core::{
     room_scope::RoomScopeIdBody,
     room_scoped_control::{
         RoomChannelAccessGrantee, RoomChannelAccessMode, RoomRoleAssignedAction,
-        RoomScopedChainCutoff, RoomScopedControlAction, RoomScopedDenialAction,
-        RoomScopedDenialKind, RoomSpaceUpdatedAction,
+        RoomScopedControlAction, RoomScopedDenialAction, RoomScopedDenialKind,
+        RoomSpaceUpdatedAction,
     },
     room_scoped_governance::GovernanceRecord,
     room_scoped_operation::{
@@ -221,9 +221,11 @@ impl World {
         super::test_support::finish_deferred_index(&self.accounts[to].app, self.room);
         let report = self.admit(from, to, self.operations(from));
         assert!(report.rejected.is_empty(), "copy rejected: {report:?}");
+        // Referenced openings may have woken content from this same snapshot.
+        let report = self.admit(from, to, self.operations(from));
         assert!(
-            report.pending.is_empty(),
-            "copy left missing prerequisites: {report:?}"
+            report.rejected.is_empty() && report.pending.is_empty(),
+            "copy incomplete: {report:?}"
         );
         super::test_support::finish_deferred_index(&self.accounts[to].app, self.room);
     }

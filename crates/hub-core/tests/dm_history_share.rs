@@ -100,6 +100,7 @@ fn cursor() -> DmHistoryShareCursor {
     DmHistoryShareCursor {
         created_at_ms: until_ms() - 5_000,
         seq: 17,
+        app: None,
     }
 }
 
@@ -177,6 +178,44 @@ fn decision_entry() -> DmHistoryEntry {
     }
 }
 
+/// Yapps lane 2: a cursor inside one app's updates.
+fn app_cursor() -> DmHistoryShareCursor {
+    DmHistoryShareCursor {
+        app: Some(DmHistoryShareAppCursor {
+            instance: [0x42; 16],
+            after_serial: 300,
+        }),
+        ..cursor()
+    }
+}
+
+/// Yapps lane 2: one app-update entry with its original author.
+fn app_update_entry() -> DmHistoryEntry {
+    let update = hub_core::webxdc::DirectMessageAppUpdate {
+        version: hub_core::wire::WireVersion::new(),
+        instance: [0x42; 16],
+        serial: 7,
+        payload: BoundedBytes::new(br#"{"n":7}"#.to_vec()).unwrap(),
+        summary: hub_core::bounded::BoundedString::new(String::new()).unwrap(),
+        seen: BoundedVec::new(Vec::new()).unwrap(),
+        ext: OpaqueExtensions::empty(),
+    };
+    DmHistoryEntry::encode(
+        3,
+        requester(),
+        &hub_core::dm_history::DecodedDmHistoryEntry::AppUpdate(
+            hub_core::dm_history::DmHistoryAppUpdate::new(
+                requester(),
+                hub_core::ids::DeviceId::from_bytes([0x33; 32]),
+                until_ms() - 1_000,
+                &update,
+            )
+            .unwrap(),
+        ),
+    )
+    .unwrap()
+}
+
 fn frames() -> [DmHistoryShareFrame; 4] {
     [
         DmHistoryShareFrame::hello(GRANT_ID, &hello()).unwrap(),
@@ -218,6 +257,36 @@ fn vectors() -> BTreeMap<&'static str, Vec<u8>> {
     {
         add(name, encode_canonical_body(&frame).unwrap());
     }
+    add(
+        "DM_HISTORY_SHARE_FRAME_WANT_IN_APP",
+        encode_canonical_body(
+            &DmHistoryShareFrame::want(
+                GRANT_ID,
+                &DmHistoryShareWant {
+                    after: Some(app_cursor()),
+                    ..want()
+                },
+            )
+            .unwrap(),
+        )
+        .unwrap(),
+    );
+    add(
+        "DM_HISTORY_SHARE_FRAME_PAGE_APP_UPDATES",
+        encode_canonical_body(
+            &DmHistoryShareFrame::page(
+                GRANT_ID,
+                &DmHistorySharePage {
+                    entries: BoundedVec::new(vec![app_update_entry()]).unwrap(),
+                    next: Some(app_cursor()),
+                    done: false,
+                    ext: OpaqueExtensions::empty(),
+                },
+            )
+            .unwrap(),
+        )
+        .unwrap(),
+    );
     add(
         "DM_HISTORY_SHARE_DECISION_ENTRY",
         postcard::to_allocvec(&decision_entry()).unwrap(),
@@ -324,7 +393,7 @@ fn every_body_round_trips_and_fits_its_bound() {
 /// varints; the largest region the body allows must still fit the WANT bound.
 #[test]
 fn a_want_with_the_largest_cursor_and_region_fits_its_bound() {
-    assert_eq!(DM_HISTORY_SHARE_CURSOR_BYTES, 20);
+    assert_eq!(DM_HISTORY_SHARE_CURSOR_BYTES, 47);
     // One unknown even field: field 2, a 251-byte value. Its entries are 254 bytes and the
     // region prefix two more, exactly SMALL_EXTENSION_BYTES.
     let mut region = vec![0xfe, 0x01, 2, 0xfb, 0x01];
@@ -335,6 +404,10 @@ fn a_want_with_the_largest_cursor_and_region_fits_its_bound() {
         after: Some(DmHistoryShareCursor {
             created_at_ms: u64::MAX,
             seq: u64::MAX,
+            app: Some(DmHistoryShareAppCursor {
+                instance: [0xff; 16],
+                after_serial: u64::MAX,
+            }),
         }),
         max_entries: 64,
         ext,
@@ -556,4 +629,34 @@ fn an_older_reader_keeps_origin_and_reencodes_it() {
         Some(DM_HISTORY_SHARE_ORIGIN_FRIEND_COPY)
     );
     assert_eq!(encode_canonical_body(&decoded).unwrap(), bytes);
+}
+
+/// Yapps lane 2: a page cursor moves on when it reaches an older message, or goes further into
+/// the same app's updates, or leaves that app done; never back, and never into another app.
+#[test]
+fn an_app_cursor_moves_only_forward() {
+    let message = cursor();
+    let older = DmHistoryShareCursor {
+        seq: message.seq - 1,
+        ..message
+    };
+    let at = |instance: u8, after_serial: u64| DmHistoryShareCursor {
+        app: Some(DmHistoryShareAppCursor {
+            instance: [instance; 16],
+            after_serial,
+        }),
+        ..message
+    };
+    assert!(older.moves_past(message));
+    assert!(older.moves_past(at(1, 5)));
+    assert!(at(1, 6).moves_past(at(1, 5)));
+    assert!(message.moves_past(at(1, 5)), "the app's updates done");
+    assert!(!at(1, 5).moves_past(at(1, 5)));
+    assert!(!at(1, 4).moves_past(at(1, 5)));
+    assert!(!at(2, 9).moves_past(at(1, 5)), "another app is no progress");
+    assert!(
+        !at(1, 0).moves_past(message),
+        "never back into a finished message"
+    );
+    assert!(!message.moves_past(message));
 }

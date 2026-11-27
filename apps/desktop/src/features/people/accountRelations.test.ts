@@ -58,6 +58,8 @@ function row(
     channelId: null,
     targetOperationId: null,
     roleId: null,
+    voidable: false,
+    arrivedAfterRemoval: false,
   };
 }
 
@@ -124,10 +126,10 @@ describe("accountHints", () => {
       { kind: "notFriend", friendName: "Hana Mori" },
       { kind: "sharedSpaces", spaces: [DEV] },
     ]);
-    expect(accountHints(facts({ contact: contact("accepted"), impersonates: "Hana Mori" }))[0]).toEqual({
-      kind: "friend",
-      name: "Hana Mori",
-    });
+    expect(accountHints(facts({ contact: contact("accepted"), impersonates: "Hana Mori" }))).toEqual([
+      { kind: "notFriend", friendName: "Hana Mori" },
+      { kind: "friend", name: "Hana Mori" },
+    ]);
   });
 
   it("warns of a member's name on another account when no friend's is copied", () => {

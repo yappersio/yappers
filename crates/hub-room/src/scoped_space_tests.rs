@@ -44,7 +44,7 @@ use hub_core::{
     },
     fractional_index::OrderKey,
     ids::{
-        AccountId, ChannelKeyEpochId, CiphertextBlobHash, DeviceId, ManifestId, RoomCategoryId,
+        AccountId, ChannelKeyEpochId, CiphertextBlobHash, ManifestId, RoomCategoryId,
         RoomChannelId, RoomId, RoomOperationId, RoomScopeId,
     },
     room::RoomName,
@@ -61,17 +61,16 @@ use hub_core::{
         RoomScopeIdBody, RoomScopeKind, RoomScopedWriterLaneIdBody, derive_room_scope_id,
     },
     room_scoped_control::{
-        ChannelKeyEpochAnnouncementAction, ChannelKeyEpochReasonKind,
+        AppMode, ChannelKeyEpochAnnouncementAction, ChannelKeyEpochReasonKind,
         DecodedRoomScopedControlAction, RoomAdminAppointedAction, RoomAdminRemovedAction,
         RoomCategoryArchivedAction, RoomCategoryCreatedAction, RoomCategoryCreatedKind,
         RoomCategoryUpdatedAction, RoomChannelAccessGrantedAction, RoomChannelAccessGrantee,
-        RoomChannelAccessMode, RoomChannelAccessRevokedAction, RoomChannelAppLedgerFlags,
-        RoomChannelAppSetAction, RoomChannelCreatedAction, RoomChannelCreatedKind,
-        RoomChannelPlacementSetAction, RoomChannelType, RoomObservedUnbanAction,
-        RoomOwnershipAcceptedAction, RoomOwnershipOfferClosedAction, RoomOwnershipOfferedAction,
-        RoomRevocationCutoffAction, RoomRoleAssignedAction, RoomRoleDefinedAction,
-        RoomRoleDeletedAction, RoomRoleUnassignedAction, RoomRoleUpdatedAction,
-        RoomScopedChainCutoff, RoomScopedControlAction, RoomScopedDenialAction,
+        RoomChannelAccessMode, RoomChannelAccessRevokedAction, RoomChannelAppSetAction,
+        RoomChannelCreatedAction, RoomChannelCreatedKind, RoomChannelPlacementSetAction,
+        RoomChannelType, RoomObservedUnbanAction, RoomOwnershipAcceptedAction,
+        RoomOwnershipOfferClosedAction, RoomOwnershipOfferedAction, RoomRoleAssignedAction,
+        RoomRoleDefinedAction, RoomRoleDeletedAction, RoomRoleUnassignedAction,
+        RoomRoleUpdatedAction, RoomScopedControlAction, RoomScopedDenialAction,
         RoomScopedDenialKind, RoomScopedGenesisIdBody, RoomScopedJoinPolicy, RoomScopedSpaceAvatar,
         RoomScopedSpaceAvatarKey, RoomSpaceAvatarSetAction, RoomSpaceCreatedAction,
         RoomSpaceCreatedKind, RoomSpaceJoinPolicySetAction, RoomTargetInviteAcceptanceAction,
@@ -96,12 +95,11 @@ use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource};
 
 use super::{
     ContentNeed, GovernanceView, LaneChainId, LaneChainOperations, LanePosition, LaneVerdict,
-    ScopedAuthorization, ScopedChainCutoffs, ScopedChannelHistory, ScopedHistoryAnchor,
-    ScopedRejectReason, ScopedSpaceReduction, ScopedSpaceState, StatementReading, StatementTip,
-    apply_admitted_operation, apply_ineffective_operation, authorize_scoped_operation,
-    canonical_operation_order, content_fingerprint, extend_scoped_space, is_message_kind,
-    lane_profile, lane_standing_at, reduce_scoped_space, reduce_scoped_space_extensible,
-    settle_unadmitted,
+    ScopedAuthorization, ScopedChannelHistory, ScopedHistoryAnchor, ScopedRejectReason,
+    ScopedSpaceReduction, ScopedSpaceState, apply_admitted_operation, apply_ineffective_operation,
+    authorize_scoped_operation, canonical_operation_order, content_fingerprint,
+    extend_scoped_space, is_message_kind, lane_profile, lane_standing_at, reduce_scoped_space,
+    reduce_scoped_space_extensible, settle_unadmitted,
 };
 
 const OWNER: AccountId = AccountId::from_bytes([1; 32]);
@@ -462,7 +460,7 @@ fn governance_payload(control: &RoomScopedControlAction) -> Vec<u8> {
         },
         action: control.clone(),
     })
-    .unwrap()
+    .unwrap_or_else(|error| panic!("governance payload {error:?} for {control:?}"))
 }
 
 fn tombstone_payload(message: ModelMessage) -> Vec<u8> {
@@ -535,6 +533,13 @@ struct ModelMessage {
     identity: RoomScopedMessageIdBody,
 }
 
+thread_local! {
+    /// How many milliseconds one history clock tick is: 1 by default, so
+    /// every history spans less than the loss window; a test that wants
+    /// content on both sides of a loss's window (ADR 0066) widens it.
+    static TICK_MS: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
+}
+
 /// Authors one random history on what the reducer admits of it (ADR 0055
 /// plan slice S34a): every step starts from a fold of the history built so
 /// far ([`HistoryBuilder::settle`]), and every operation it signs is applied
@@ -594,7 +599,7 @@ impl HistoryBuilder<'_> {
     /// Never earlier than anything a step can depend on, and shared by two
     /// consecutive steps, so equal `created_at_ms` ties occur.
     fn clock(&self) -> u64 {
-        1_000 + self.step as u64 / 2
+        1_000 + self.step as u64 / 2 * TICK_MS.with(std::cell::Cell::get)
     }
 
     fn devices_of(&self, account: AccountId) -> Vec<usize> {
@@ -827,7 +832,6 @@ impl HistoryBuilder<'_> {
             25 => self.ban(),
             26 => self.unban(),
             27 => self.leave(),
-            28 | 29 => self.record_cutoffs(),
             30 => self.grant_access(),
             31 => self.revoke_access(),
             32 => self.define_role(),
@@ -837,7 +841,6 @@ impl HistoryBuilder<'_> {
             37 => self.unassign_role(),
             38 => self.appoint_admin(),
             39 => self.remove_admin(),
-            42 | 43 => self.record_cutoffs(),
             44 | 45 => self.transfer_ownership(),
             _ => self.write_content(),
         }
@@ -892,8 +895,7 @@ impl HistoryBuilder<'_> {
             let control = RoomScopedControlAction::ownership_accepted(&action).unwrap();
             let mut draft = self.space_draft(&control);
             draft.parents.push(offer_id);
-            let (acceptance_id, _) = self.sign(heir, draft);
-            self.record_at_once(author, acceptance_id);
+            self.sign(heir, draft);
         } else {
             let closer = if self.rng.below(2) == 0 { heir } else { author };
             let action = RoomOwnershipOfferClosedAction {
@@ -1094,27 +1096,23 @@ impl HistoryBuilder<'_> {
             && let Some((pin, current)) = self.state.channel_app(channel_id)
         {
             parents.push(pin);
-            followed = Some((current.state_epoch, current.ledger));
+            followed = Some((current.state_epoch, current.mode));
         }
         let bundle = CiphertextBlobHash::from_bytes(self.nonce());
         let size = 1_000 + self.rng.below(1_000) as u64;
         let drawn_epoch = self.rng.below(8) as u32;
-        let drawn_ledger = if self.rng.below(2) == 0 {
-            RoomChannelAppLedgerFlags::LEDGER
-        } else {
-            RoomChannelAppLedgerFlags::OFF
-        };
-        let (state_epoch, ledger) = match followed {
-            Some((epoch, ledger)) if drawn_epoch < 4 => (epoch, ledger),
-            Some((epoch, _)) if drawn_epoch < 6 => (epoch.saturating_add(1), drawn_ledger),
-            _ => (drawn_epoch, drawn_ledger),
+        let drawn_mode = AppMode::from_code(self.rng.below(2) as u8);
+        let (state_epoch, mode) = match followed {
+            Some((epoch, mode)) if drawn_epoch < 4 => (epoch, mode),
+            Some((epoch, _)) if drawn_epoch < 6 => (epoch.saturating_add(1), drawn_mode),
+            _ => (drawn_epoch, drawn_mode),
         };
         let action = RoomChannelAppSetAction {
             version: WireVersion::new(),
             bundle,
             size,
             state_epoch,
-            ledger,
+            mode,
             name: RoomChannelName::new(format!("App {}", self.step)).unwrap(),
             icon_hash: None,
             ext: Default::default(),
@@ -1219,8 +1217,7 @@ impl HistoryBuilder<'_> {
         let control = RoomScopedControlAction::channel_access_revoked(&action).unwrap();
         let mut draft = self.channel_draft(channel_id, &control);
         draft.parents.push(grant_id);
-        let (revocation_id, _) = self.sign(author, draft);
-        self.record_at_once(author, revocation_id);
+        self.sign(author, draft);
     }
 
     /// Rotates a channel's epoch, naming its current one; a quarter of the
@@ -1740,10 +1737,7 @@ impl HistoryBuilder<'_> {
     }
 
     /// Signs `author`'s Space-scope denial of `subject`, naming the
-    /// incarnation it ends, if any, and half the time the scope's heads,
-    /// with the subject's Space chains cut as [`HistoryBuilder::cut_chains`]
-    /// cuts them, then half the time records it at once (see
-    /// [`HistoryBuilder::record_at_once`]).
+    /// incarnation it ends, if any, and half the time the scope's heads.
     fn deny(
         &mut self,
         author: usize,
@@ -1757,21 +1751,18 @@ impl HistoryBuilder<'_> {
             parents.extend(self.heads_in(&scope));
         }
         let place = self.place(author, &scope);
-        let cutoffs = self.cut_chains(scope, &parents, place.1, subject);
         let action = RoomScopedDenialAction {
             version: WireVersion::new(),
             kind,
             subject_account_id: subject,
             grant_operation_id: membership,
-            cutoffs: BoundedVec::new(cutoffs).unwrap(),
             ext: Default::default(),
         };
         let control = RoomScopedControlAction::denial(&action).unwrap();
         let mut draft = self.space_draft(&control);
         draft.parents = parents;
         draft.name_heads = false;
-        let (denial_id, _) = self.sign_at(author, draft, place);
-        self.record_at_once(author, denial_id);
+        self.sign_at(author, draft, place);
     }
 
     /// Lifts a random nonempty subset of the bans in force on one account,
@@ -1809,160 +1800,6 @@ impl HistoryBuilder<'_> {
             draft.parents = observed;
         }
         self.sign(author, draft);
-    }
-
-    /// Records a loss in a channel (see [`HistoryBuilder::loss_to_record`]),
-    /// by the device [`HistoryBuilder::record_author`] picks.
-    fn record_cutoffs(&mut self) {
-        let Some((channel_id, revocation_id, subject)) = self.loss_to_record() else {
-            self.kick();
-            return;
-        };
-        let author = self.record_author(revocation_id, subject);
-        self.record(author, channel_id, revocation_id, subject);
-    }
-
-    /// A loss a record step records, and the channel it records it in: three
-    /// times in four one the fold finds unrecorded there while its subject
-    /// holds a chain there, if there is one; else half the time one the
-    /// channel has a record of already, which a concurrent record intersects;
-    /// else any denial, in any channel.
-    fn loss_to_record(&mut self) -> Option<(RoomChannelId, RoomOperationId, AccountId)> {
-        let channels = self.channel_ids();
-        let mut unrecorded = Vec::new();
-        for channel_id in &channels {
-            for (revocation_id, subject) in self.state.unrecorded_losses(*channel_id) {
-                unrecorded.push((*channel_id, revocation_id, subject));
-            }
-        }
-        if !unrecorded.is_empty() && self.rng.below(4) != 0 {
-            return Some(unrecorded[self.rng.below(unrecorded.len())]);
-        }
-        let recorded: Vec<(RoomChannelId, RoomOperationId, AccountId)> = self
-            .state
-            .revocation_records
-            .keys()
-            .map(|(revocation_id, channel_id, subject)| (*channel_id, *revocation_id, *subject))
-            .collect();
-        if !recorded.is_empty() && self.rng.below(2) == 0 {
-            return Some(recorded[self.rng.below(recorded.len())]);
-        }
-        let denials: Vec<(RoomOperationId, AccountId)> = self
-            .state
-            .denials
-            .iter()
-            .map(|(denial_id, denial)| (*denial_id, denial.subject_account_id))
-            .collect();
-        if channels.is_empty() || denials.is_empty() {
-            return None;
-        }
-        let (denial_id, subject) = denials[self.rng.below(denials.len())];
-        Some((channels[self.rng.below(channels.len())], denial_id, subject))
-    }
-
-    /// The device recording the loss `revocation_id` of `subject`: for a
-    /// leave, half the time one of the leaver's own, which needs no
-    /// permission or access for it; else one time in four one of the loss's
-    /// author's, which needs no permission either; else a governing one,
-    /// which needs manage_channels -- and for a device loss (plan slice
-    /// S37g), a subject no longer reading the channel. Either of these needs
-    /// access to the channel too (ADR 0055 plan slice S34c).
-    fn record_author(&mut self, revocation_id: RoomOperationId, subject: AccountId) -> usize {
-        let leave = self
-            .state
-            .denial(revocation_id)
-            .is_some_and(|denial| denial.kind == RoomScopedDenialKind::MEMBER_LEFT);
-        let loss_author = self
-            .state
-            .admitted
-            .get(&revocation_id)
-            .map_or(subject, |revocation| {
-                revocation.unsigned.id_body.author_account_id
-            });
-        let account = if leave && self.rng.below(2) == 0 {
-            subject
-        } else if self.rng.below(4) == 0 {
-            loss_author
-        } else {
-            return self.governor();
-        };
-        let devices = self.devices_of(account);
-        devices[self.rng.below(devices.len())]
-    }
-
-    /// Signs `author`'s record of the loss `revocation_id` of `subject` in
-    /// `channel_id`, naming the channel's heads half the time and nothing of
-    /// another scope: the subject's channel-authority chains there cut as
-    /// [`HistoryBuilder::cut_chains`] cuts them, and each of its writer lanes
-    /// there cut anywhere up to the last position the history authored in
-    /// it -- for a device loss (ADR 0055 plan slice S37g), only its device's.
-    fn record(
-        &mut self,
-        author: usize,
-        channel_id: RoomChannelId,
-        revocation_id: RoomOperationId,
-        subject: AccountId,
-    ) {
-        let scope = channel_scope(self.room, channel_id);
-        let parents = if self.rng.below(2) == 0 {
-            self.heads_in(&scope)
-        } else {
-            Vec::new()
-        };
-        let place = self.place(author, &scope);
-        let mut cutoffs = self.cut_chains(scope, &parents, place.1, subject);
-        let cast = self.cast;
-        for membership in self.lanes_of(channel_id, subject) {
-            let writer = writer_scope(self.room, channel_id, subject, membership);
-            let writer_id = derive_room_scope_id(&writer).unwrap();
-            for device in self.devices_of(subject) {
-                let authored = self
-                    .chains
-                    .get(&(writer_id, device))
-                    .map_or(0, |(author_seq, _)| *author_seq);
-                let author_seq = self.rng.below(authored as usize + 1) as u64;
-                if author_seq > 0 {
-                    cutoffs.push(RoomScopedChainCutoff {
-                        writer_membership_operation_id: Some(membership),
-                        device_id: cast[device].key.device_id(),
-                        device_generation: cast[device].key.generation(),
-                        author_seq,
-                        last_operation_id: self.tip_at(&writer, device, author_seq),
-                    });
-                }
-            }
-        }
-        cutoffs.sort_by_key(RoomScopedChainCutoff::chain);
-        let action = RoomRevocationCutoffAction {
-            version: WireVersion::new(),
-            revocation_id,
-            subject_account_id: subject,
-            cutoffs: BoundedVec::new(cutoffs).unwrap(),
-            ext: Default::default(),
-        };
-        let control = RoomScopedControlAction::revocation_cutoff(&action).unwrap();
-        let mut draft = self.channel_draft(channel_id, &control);
-        draft.parents = parents;
-        draft.name_heads = false;
-        self.sign_at(author, draft, place);
-    }
-
-    /// Half the time, records the revocation `revocation_id` at once, as
-    /// authoring a loss does (ADR 0055 plan slice S34a): folds the history
-    /// with it, then has `author` record it for each subject in every channel
-    /// the fold finds waiting on such a record.
-    fn record_at_once(&mut self, author: usize, revocation_id: RoomOperationId) {
-        if self.rng.below(2) == 0 {
-            return;
-        }
-        self.settle();
-        for channel_id in self.channel_ids() {
-            for (loss, subject) in self.state.unrecorded_losses(channel_id) {
-                if loss == revocation_id {
-                    self.record(author, channel_id, loss, subject);
-                }
-            }
-        }
     }
 
     /// A random mask of assignable bits.
@@ -2017,8 +1854,7 @@ impl HistoryBuilder<'_> {
         let control = RoomScopedControlAction::role_updated(&action).unwrap();
         let mut draft = self.space_draft(&control);
         draft.parents.push(role_id);
-        let (update_id, _) = self.sign(author, draft);
-        self.record_at_once(author, update_id);
+        self.sign(author, draft);
     }
 
     /// Deletes a role, naming its definition, then half the time records at
@@ -2039,8 +1875,7 @@ impl HistoryBuilder<'_> {
         let control = RoomScopedControlAction::role_deleted(&action).unwrap();
         let mut draft = self.space_draft(&control);
         draft.parents.push(role_id);
-        let (deletion_id, _) = self.sign(author, draft);
-        self.record_at_once(author, deletion_id);
+        self.sign(author, draft);
     }
 
     /// Assigns a role to MEMBER or THIRD under its current membership -- or,
@@ -2117,8 +1952,7 @@ impl HistoryBuilder<'_> {
         let control = RoomScopedControlAction::role_unassigned(&action).unwrap();
         let mut draft = self.space_draft(&control);
         draft.parents.push(assignment_id);
-        let (unassignment_id, _) = self.sign(author, draft);
-        self.record_at_once(author, unassignment_id);
+        self.sign(author, draft);
     }
 
     /// Appoints MEMBER or THIRD an Admin under its current membership,
@@ -2160,108 +1994,7 @@ impl HistoryBuilder<'_> {
         let control = RoomScopedControlAction::admin_removed(&action).unwrap();
         let mut draft = self.space_draft(&control);
         draft.parents.push(appointment_id);
-        let (removal_id, _) = self.sign(author, draft);
-        self.record_at_once(author, removal_id);
-    }
-
-    /// `subject`'s chain cutoffs in `scope` for an operation there naming
-    /// `parents` after `previous`. Each of the subject's device chains is cut
-    /// anywhere from the last position that operation's causal past holds to
-    /// the last one the history authored -- or, one time in eight where the
-    /// causal past holds any of it, just below that, which is refused.
-    fn cut_chains(
-        &mut self,
-        scope: RoomScopeIdBody,
-        parents: &[RoomOperationId],
-        previous: Option<RoomOperationId>,
-        subject: AccountId,
-    ) -> Vec<RoomScopedChainCutoff> {
-        let scope_id = derive_room_scope_id(&scope).unwrap();
-        let mut roots = parents.to_vec();
-        roots.extend(previous);
-        let held = self.past_positions(&roots, subject, scope);
-        let cast = self.cast;
-        let mut cutoffs = Vec::new();
-        for device in self.devices_of(subject) {
-            let chain = (cast[device].key.device_id(), cast[device].key.generation());
-            let past = held.get(&chain).copied().unwrap_or(0);
-            let authored = self
-                .chains
-                .get(&(scope_id, device))
-                .map_or(past, |(author_seq, _)| (*author_seq).max(past));
-            let mut author_seq = past + self.rng.below((authored - past + 1) as usize) as u64;
-            if past > 0 && self.rng.below(8) == 0 {
-                author_seq = past - 1;
-            }
-            if author_seq > 0 {
-                cutoffs.push(RoomScopedChainCutoff {
-                    writer_membership_operation_id: None,
-                    device_id: chain.0,
-                    device_generation: chain.1,
-                    author_seq,
-                    last_operation_id: self.tip_at(&scope, device, author_seq),
-                });
-            }
-        }
-        cutoffs.sort_by_key(RoomScopedChainCutoff::chain);
-        cutoffs
-    }
-
-    /// The last `author_seq` of each of `account`'s device chains in `scope`
-    /// among `roots` and every operation they causally depend on.
-    fn past_positions(
-        &self,
-        roots: &[RoomOperationId],
-        account: AccountId,
-        scope: RoomScopeIdBody,
-    ) -> BTreeMap<(DeviceId, u32), u64> {
-        let by_id: BTreeMap<RoomOperationId, &SignedRoomScopedOperation> = self
-            .operations
-            .iter()
-            .map(|operation| (operation.unsigned.operation_id, operation))
-            .collect();
-        let mut positions = BTreeMap::new();
-        let mut seen = BTreeSet::new();
-        let mut frontier = roots.to_vec();
-        while let Some(operation_id) = frontier.pop() {
-            if !seen.insert(operation_id) {
-                continue;
-            }
-            let Some(operation) = by_id.get(&operation_id) else {
-                continue;
-            };
-            let body = &operation.unsigned.id_body;
-            if body.author_account_id == account && body.scope == scope {
-                let chain = (body.author_device_id, body.author_device_generation);
-                let position = positions.entry(chain).or_insert(0);
-                *position = body.author_seq.max(*position);
-            }
-            frontier.extend(body.causal_parents.as_slice());
-            frontier.extend(body.previous_operation_id);
-        }
-        positions
-    }
-
-    /// The operation at `author_seq` of `device`'s chain in `scope`, the tip
-    /// a cutoff there names (ADR 0055 plan slice S46b): of two the history
-    /// signed at one position, which only a fork holds, the one with the
-    /// greater id, as authoring states it. Every position up to a chain's
-    /// last one is signed, since each operation follows one of its chain.
-    fn tip_at(&self, scope: &RoomScopeIdBody, device: usize, author_seq: u64) -> RoomOperationId {
-        let key = &self.cast[device].key;
-        self.operations
-            .iter()
-            .map(|operation| &operation.unsigned)
-            .filter(|unsigned| {
-                let body = &unsigned.id_body;
-                body.scope == *scope
-                    && body.author_device_id == key.device_id()
-                    && body.author_device_generation == key.generation()
-                    && body.author_seq == author_seq
-            })
-            .map(|unsigned| unsigned.operation_id)
-            .max()
-            .expect("every position up to a chain's last one is signed")
+        self.sign(author, draft);
     }
 
     /// The heads of `scope` among the operations the fold admitted: those no
@@ -2280,39 +2013,6 @@ impl HistoryBuilder<'_> {
         }
         heads.retain(|head| !named.contains(head));
         heads.into_iter().collect()
-    }
-
-    /// The membership incarnation of every writer lane of `account` in
-    /// `channel_id`, current or not, each once: one a member grant with
-    /// effect names there, or one the history wrote in there whatever gave
-    /// it access (ADR 0055 plan slices S34b and S34c).
-    fn lanes_of(&self, channel_id: RoomChannelId, account: AccountId) -> Vec<RoomOperationId> {
-        let granted = self
-            .state
-            .channel_access_grants
-            .get(&(channel_id, account))
-            .into_iter()
-            .flatten()
-            .filter_map(|grant_id| self.state.access_grants.get(grant_id))
-            .filter_map(|grant| match grant.grantee {
-                RoomChannelAccessGrantee::Member {
-                    membership_operation_id,
-                    ..
-                } => Some(membership_operation_id),
-                _ => None,
-            });
-        let written = self
-            .operations
-            .iter()
-            .map(|operation| operation.unsigned.id_body.scope)
-            .filter(|scope| {
-                scope.kind == RoomScopeKind::WRITER_LANE
-                    && scope.channel_id == Some(channel_id)
-                    && scope.subject_account_id == Some(account)
-            })
-            .filter_map(|scope| scope.authority_grant_id);
-        let lanes: BTreeSet<RoomOperationId> = granted.chain(written).collect();
-        lanes.into_iter().collect()
     }
 }
 
@@ -2894,10 +2594,10 @@ fn roles_fold_order_independently_and_extend_exactly_over_random_histories() {
     let mut saw_effective_assignment = false;
     let mut saw_member_role = false;
     let mut saw_admin = false;
-    let mut saw_recorded_role_loss = false;
+    let mut saw_role_loss = false;
     let mut saw_role_access = false;
     let mut saw_open_channel = false;
-    let mut saw_recorded_access_loss = false;
+    let mut saw_access_loss = false;
     let random = (1..=ROLE_SEEDS).map(|seed| {
         (
             seed,
@@ -2931,20 +2631,9 @@ fn roles_fold_order_independently_and_extend_exactly_over_random_histories() {
             .keys()
             .any(|channel_id| !state.is_private(*channel_id));
         for operation in &history {
-            let Ok(DecodedRoomScopedControlAction::RevocationCutoff(record)) =
-                decode_room_scoped_control_action(operation)
-            else {
-                continue;
-            };
-            let recorded = state.is_effective(operation.unsigned.operation_id)
-                && !state
-                    .loss_incarnations(record.revocation_id, record.subject_account_id)
-                    .is_empty();
-            let revocation = state.admitted.get(&record.revocation_id);
-            saw_recorded_role_loss |=
-                recorded && revocation.is_some_and(|revocation| is_role_revocation(revocation));
-            saw_recorded_access_loss |=
-                recorded && revocation.is_some_and(|revocation| is_access_revocation(revocation));
+            let effective = state.is_effective(operation.unsigned.operation_id);
+            saw_role_loss |= effective && is_role_revocation(operation);
+            saw_access_loss |= effective && is_access_revocation(operation);
         }
     }
     assert!(saw_role, "no seed left a role standing");
@@ -2954,18 +2643,15 @@ fn roles_fold_order_independently_and_extend_exactly_over_random_histories() {
     );
     assert!(saw_member_role, "no seed left a member holding a role");
     assert!(saw_admin, "no seed left an Admin");
-    assert!(
-        saw_recorded_role_loss,
-        "no seed recorded a role loss in a channel"
-    );
+    assert!(saw_role_loss, "no seed admitted a role loss with effect");
     assert!(
         saw_role_access,
         "no seed left a member reading a channel through a role"
     );
     assert!(saw_open_channel, "no seed left a channel open to everyone");
     assert!(
-        saw_recorded_access_loss,
-        "no seed recorded an access revocation in a channel"
+        saw_access_loss,
+        "no seed admitted an access revocation with effect"
     );
 }
 
@@ -2981,7 +2667,6 @@ fn ownership_transfers_fold_order_independently_and_extend_exactly_over_random_h
     let cast = cast();
     let mut saw_transfer = false;
     let mut saw_new_owner = false;
-    let mut saw_recorded_transfer = false;
     for seed in 1..=OWNERSHIP_SEEDS {
         let (room, history) = random_mixed_history(&cast, seed, true, true, true, true, false);
         let full = assert_folds_order_independently_and_extends_exactly(room, &history, seed);
@@ -2990,143 +2675,59 @@ fn ownership_transfers_fold_order_independently_and_extend_exactly_over_random_h
         for operation in &history {
             let operation_id = operation.unsigned.operation_id;
             saw_transfer |= state.transfers.contains_key(&operation_id);
-            if let Ok(DecodedRoomScopedControlAction::RevocationCutoff(record)) =
-                decode_room_scoped_control_action(operation)
-            {
-                saw_recorded_transfer |= state.is_effective(operation_id)
-                    && state.transfers.contains_key(&record.revocation_id);
-            }
         }
     }
     assert!(saw_transfer, "no seed admitted a transfer with effect");
     assert!(saw_new_owner, "no seed ended with another owner");
-    assert!(
-        saw_recorded_transfer,
-        "no seed recorded a transfer in a channel"
-    );
-}
-
-/// Statements state a tip with every lane cutoff (ADR 0055 plan slice
-/// S46b): a chain keeps each tip its intersected statements state, so its
-/// cutoff is the smallest, and a chain one of them leaves out keeps nothing.
-#[test]
-fn chain_cutoffs_keep_every_stated_tip_and_the_smallest_cutoff() {
-    let id = |fill: u8| RoomOperationId::from_bytes([fill; 32]);
-    let device = DeviceId::from_bytes([10; 32]);
-    let lane = Some(id(14));
-    let cutoff = |membership, author_seq, tip: u8| RoomScopedChainCutoff {
-        writer_membership_operation_id: membership,
-        device_id: device,
-        device_generation: 1,
-        author_seq,
-        last_operation_id: id(tip),
-    };
-    let statement = |entries: Vec<RoomScopedChainCutoff>| {
-        ScopedChainCutoffs::from_list(&BoundedVec::new(entries).unwrap())
-    };
-    let first = statement(vec![cutoff(None, 3, 31), cutoff(lane, 7, 32)]);
-    assert_eq!(first.cutoff(None, device, 1), 3);
-    assert_eq!(first.cutoff(lane, device, 1), 7);
-    assert_eq!(
-        first.tips(lane, device, 1).collect::<Vec<_>>(),
-        vec![(7, id(32))]
-    );
-    assert_eq!(first.cutoff(lane, device, 2), 0);
-
-    // A concurrent statement of the same loss keeps the lane on another tip
-    // and leaves the authority chain out.
-    let second = statement(vec![cutoff(lane, 5, 33)]);
-    let intersected = first.intersect(&second);
-    assert_eq!(intersected, second.intersect(&first));
-    assert_eq!(intersected.cutoff(lane, device, 1), 5);
-    assert_eq!(
-        intersected.tips(lane, device, 1).collect::<Vec<_>>(),
-        vec![(5, id(33)), (7, id(32))]
-    );
-    assert_eq!(intersected.cutoff(None, device, 1), 0);
-    assert_eq!(intersected.tips(None, device, 1).count(), 0);
 }
 
 /// A forked lane chain (ADR 0055 plan slice S46b, design risk T18): from the
-/// lowest position holding two stored operations on, an operation keeps its
-/// effect only on a stored statement tip's predecessor path; below it, and
-/// on a chain that never forked, every one keeps it.
+/// lowest position holding two stored operations on, no operation keeps its
+/// effect (ADR 0066: no loss names a branch); below it, and on a chain that
+/// never forked, every one keeps it.
 #[test]
-fn lane_forks_keep_only_a_stored_tip_path_from_the_fork_on() {
+fn lane_forks_keep_nothing_from_the_fork_on() {
     let id = |fill: u8| RoomOperationId::from_bytes([fill; 32]);
-    let tip = |fill: u8, cutoff: u64| StatementTip {
-        loss_id: id(0x70),
-        cutoff,
-        tip: id(fill),
-        stored: true,
-    };
     let equivocation = Some(ScopedRejectReason::Equivocation);
     // 1 <- 2 <- 0x3a <- 0x4a, and a second branch 0x3b <- 0x4b off 2.
     let mut chain = LaneChainOperations::default();
-    for (fill, author_seq, previous) in [
-        (1, 1, None),
-        (2, 2, Some(1)),
-        (0x3a, 3, Some(2)),
-        (0x4a, 4, Some(0x3a)),
-        (0x3b, 3, Some(2)),
-        (0x4b, 4, Some(0x3b)),
-    ] {
-        chain.insert(id(fill), author_seq, previous.map(id));
+    for (fill, author_seq) in [(1, 1), (2, 2), (0x3a, 3), (0x4a, 4), (0x3b, 3), (0x4b, 4)] {
+        chain.insert(id(fill), author_seq);
     }
     assert_eq!(chain.fork_floor(), Some(3));
     assert!(chain.contains(id(0x4b)));
 
-    // Without a statement, both branches lose their effect from the fork on.
-    let forks = chain.forks(&[]);
+    // Both branches lose their effect from the fork on.
+    let forks = chain.forks();
     assert_eq!(forks.floor(), Some(3));
-    assert_eq!(forks.verdict(id(1), 1), None);
-    assert_eq!(forks.verdict(id(2), 2), None);
-    for (fill, author_seq) in [(0x3a, 3), (0x4a, 4), (0x3b, 3), (0x4b, 4)] {
-        assert_eq!(forks.verdict(id(fill), author_seq), equivocation);
+    assert_eq!(forks.verdict(1), None);
+    assert_eq!(forks.verdict(2), None);
+    for author_seq in [3, 4] {
+        assert_eq!(forks.verdict(author_seq), equivocation);
     }
 
-    // A statement naming 0x4a keeps its path, and nothing of the other
-    // branch.
-    let forks = chain.forks(&[tip(0x4a, 4)]);
-    assert_eq!(forks.verdict(id(0x3a), 3), None);
-    assert_eq!(forks.verdict(id(0x4a), 4), None);
-    assert_eq!(forks.verdict(id(0x3b), 3), equivocation);
-    assert_eq!(forks.verdict(id(0x4b), 4), equivocation);
-
-    // A tip at 0x3b keeps 0x3b alone, and a tip the chain does not store
-    // keeps nothing.
-    let forks = chain.forks(&[tip(0x3b, 3), tip(0x5c, 5)]);
-    assert_eq!(forks.verdict(id(0x3b), 3), None);
-    assert_eq!(forks.verdict(id(0x4b), 4), equivocation);
-    assert_eq!(forks.verdict(id(0x3a), 3), equivocation);
-
     let mut straight = LaneChainOperations::default();
-    straight.insert(id(1), 1, None);
-    straight.insert(id(2), 2, Some(id(1)));
+    straight.insert(id(1), 1);
+    straight.insert(id(2), 2);
     assert_eq!(straight.fork_floor(), None);
-    let forks = straight.forks(&[]);
+    let forks = straight.forks();
     assert_eq!(forks.floor(), None);
-    assert_eq!(forks.verdict(id(2), 2), None);
+    assert_eq!(forks.verdict(2), None);
 }
 
 /// Design test 5 (ADR 0055 plan slice S46b) for one history, against any
 /// [`GovernanceView`]: every lane chain's profile equals judging each of its
 /// positions alone, up to one past its last signed one, under the anchors
-/// `fold`, the history's fold, reads for it. A segment's
-/// verdicts are the `Reach` judgment of every position it holds, a position
-/// `Reach` admits waits at most in the `Kept` judgment, and a position is
-/// shown exactly where `Kept` admits it and no statement's tip at or above it
-/// is missing. Returns whether some profile has more than one segment.
+/// `fold`, the history's fold, reads for it. A segment's verdicts are the
+/// judgment of every position it holds, and a position is shown exactly
+/// where that judgment admits it. Returns whether some profile has more than
+/// one segment.
 fn assert_profile_equals_per_op_judgment<G: GovernanceView>(
     view: &G,
     fold: &ScopedSpaceState,
     history: &[SignedRoomScopedOperation],
     seed: u64,
 ) -> bool {
-    let stored: BTreeSet<RoomOperationId> = history
-        .iter()
-        .map(|operation| operation.unsigned.operation_id)
-        .collect();
     let mut chains: BTreeMap<LaneChainId, u64> = BTreeMap::new();
     for position in history.iter().filter_map(LanePosition::of) {
         let last = chains.entry(position.chain).or_default();
@@ -3135,22 +2736,15 @@ fn assert_profile_equals_per_op_judgment<G: GovernanceView>(
     let mut split = false;
     for (chain, last) in chains {
         let anchors = fold.chain_anchors(&chain);
-        let profile = lane_profile(view, chain, &anchors, |operation_id| {
-            stored.contains(&operation_id)
-        });
+        let profile = lane_profile(view, chain, &anchors);
         split |= profile.segments.len() > 1;
         for author_seq in 1..=last + 1 {
             let segment = profile.at(author_seq);
             let position = chain.at(author_seq);
-            let reach = lane_standing_at(view, &anchors, &position, StatementReading::Reach);
-            let kept = lane_standing_at(view, &anchors, &position, StatementReading::Kept);
-            let tip_missing = profile
-                .tips
-                .iter()
-                .any(|tip| !tip.stored && author_seq <= tip.cutoff);
+            let standing = lane_standing_at(view, &anchors, &position);
             for need in ContentNeed::ALL {
                 let context = format!("seed {seed}: {chain:?} at {author_seq}, {need:?}");
-                let expected = match reach.verdict(need) {
+                let expected = match standing.verdict(need) {
                     ScopedAuthorization::Admit => LaneVerdict::Admit,
                     ScopedAuthorization::NoEffect(reason) | ScopedAuthorization::Reject(reason) => {
                         LaneVerdict::NoEffect(*reason)
@@ -3158,18 +2752,11 @@ fn assert_profile_equals_per_op_judgment<G: GovernanceView>(
                     ScopedAuthorization::Pending { .. } => LaneVerdict::NoSource,
                 };
                 assert_eq!(segment.reach[need.index()], expected, "{context}");
-                let kept_verdict = kept.verdict(need);
-                if expected == LaneVerdict::Admit {
-                    assert!(
-                        matches!(
-                            kept_verdict,
-                            ScopedAuthorization::Admit | ScopedAuthorization::Pending { .. }
-                        ),
-                        "{context}: a position reach admits has no effect"
-                    );
-                }
-                let shown = *kept_verdict == ScopedAuthorization::Admit && !tip_missing;
-                assert_eq!(segment.shown(need), shown, "{context}");
+                assert_eq!(
+                    segment.shown(need),
+                    expected == LaneVerdict::Admit,
+                    "{context}"
+                );
             }
         }
     }
@@ -3186,7 +2773,14 @@ fn profile_equals_per_op_judgment() {
     let cast = cast();
     let mut saw_split_profile = false;
     let mut saw_effective_content = false;
-    for seed in 1..=DEVICE_SEEDS {
+    // ADR 0066: a profile splits where a chain's positions fall on both
+    // sides of a loss's window, so the second pass spaces the steps a
+    // minute apart.
+    for (tick_ms, seed) in [1, 60_000]
+        .into_iter()
+        .flat_map(|tick_ms| (1..=DEVICE_SEEDS).map(move |seed| (tick_ms, seed)))
+    {
+        TICK_MS.with(|tick| tick.set(tick_ms));
         let (room, history) = random_mixed_history(&cast, seed, true, true, true, false, false);
         let state = reduce_scoped_space(room, &history).unwrap();
         saw_split_profile |= assert_profile_equals_per_op_judgment(&state, &state, &history, seed);
@@ -3204,13 +2798,14 @@ fn profile_equals_per_op_judgment() {
             let anchors = state
                 .anchors_of(operation)
                 .expect("a writer-lane operation");
-            let profile = lane_profile(&state, position.chain, &anchors, |_| true);
+            let profile = lane_profile(&state, position.chain, &anchors);
             assert!(
                 profile.at(position.author_seq).shown(need),
                 "seed {seed}: {position:?} is effective but not shown for {need:?}"
             );
         }
     }
+    TICK_MS.with(|tick| tick.set(1));
     assert!(saw_split_profile, "no seed split a lane profile");
     assert!(
         saw_effective_content,
@@ -3244,8 +2839,7 @@ fn equal_content_fingerprints_give_equal_lane_profiles() {
             // Anchors are lane content, re-judged by their own arrival: both
             // states are read under the same ones.
             let anchors = later.chain_anchors(&chain);
-            let profiles =
-                [&earlier, &later].map(|state| lane_profile(state, chain, &anchors, |_| true));
+            let profiles = [&earlier, &later].map(|state| lane_profile(state, chain, &anchors));
             assert_eq!(profiles[0], profiles[1], "seed {seed}: {chain:?}");
         }
     }

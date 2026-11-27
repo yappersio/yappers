@@ -68,6 +68,7 @@ use std::{
 
 use tokio::sync::{broadcast::error::RecvError, mpsc, watch};
 
+pub mod app_live;
 pub mod coverage;
 pub mod faults;
 mod soundboard_log;
@@ -85,8 +86,9 @@ pub use crate::state::{
     AppSnapshot, DesktopShutdownOutcome, DesktopState, DesktopStateError, DmAttachmentSelectionRef,
     DmExportAttachmentResponse, FriendRequestSourcesDto, GifInput, ProfileAvatarInput,
     ProfileBannerInput, RelaySetting, ScopedAttachmentSelectionRef, ScopedChannelAccessChoice,
-    ScopedExportAttachmentResponse, ScopedPermissionTargetInput, ScopedWordFilterEntryInput,
-    ScopedWordFilterPresetInput, SoundRefDto, SoundboardSettings, StickerSendInput,
+    ScopedChannelGranteeInput, ScopedExportAttachmentResponse, ScopedPermissionTargetInput,
+    ScopedWordFilterEntryInput, ScopedWordFilterPresetInput, SoundRefDto, SoundboardSettings,
+    StickerSendInput,
 };
 
 use crate::invalidation::{
@@ -373,6 +375,10 @@ pub fn database_space(state: &DesktopState) -> Result<DatabaseSpace, String> {
     state.swarm_database_space()
 }
 
+pub use hub_app::swarm_hooks::{
+    DmTransferPath, SwarmSample, dm_transfer_path, reset_dm_transfer_path, start_swarm_trace,
+    swarm_trace,
+};
 pub use hub_app::{ScopedAttachmentRetryStats, ScopedAttachmentServeStats};
 
 /// How the device answered the Space file permits it served, and what its
@@ -381,6 +387,32 @@ pub fn attachment_stats(
     state: &DesktopState,
 ) -> (ScopedAttachmentServeStats, ScopedAttachmentRetryStats) {
     state.swarm_attachment_stats()
+}
+
+/// One attachment download running now, for the speed probe's first-byte and
+/// progress samples (`DesktopState::attachment_download_progress`).
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadProgress {
+    pub kind: String,
+    pub id: String,
+    pub received_bytes: u64,
+    pub total_bytes: u64,
+}
+
+/// The attachment downloads running now and how far each got.
+pub async fn attachment_download_progress(state: &DesktopState) -> Vec<DownloadProgress> {
+    state
+        .attachment_download_progress()
+        .await
+        .into_iter()
+        .map(|progress| DownloadProgress {
+            kind: progress.kind.to_owned(),
+            id: progress.id,
+            received_bytes: progress.received_bytes,
+            total_bytes: progress.total_bytes,
+        })
+        .collect()
 }
 
 /// Saves a downloaded Space file into `destination_parent`, as
@@ -489,7 +521,6 @@ pub async fn webxdc_set_room_app(
             name: "Probe room".to_owned(),
             icon_hash: None,
             reset_state,
-            ledger: false,
         })
         .await
 }
@@ -502,6 +533,19 @@ pub async fn webxdc_room_payloads(
     channel_id: &str,
 ) -> Result<Option<(u32, Vec<String>)>, DesktopStateError> {
     state.webxdc_room_payloads(space_id, channel_id).await
+}
+
+/// Yapps compaction (rank 61): the owner compacts the app room to `state`, as the pane's
+/// compaction does with the page's `exportState()`.
+pub async fn webxdc_room_compact(
+    state: &DesktopState,
+    space_id: &str,
+    channel_id: &str,
+    carried: &str,
+) -> Result<String, DesktopStateError> {
+    state
+        .webxdc_compact_room_by_ids(space_id, channel_id, carried.as_bytes().to_vec())
+        .await
 }
 
 /// Webxdc S6: write one update into the app room's app.
@@ -560,10 +604,9 @@ pub async fn webxdc_room_realtime_join(
         }
         Err(crate::state::webxdc::RealtimeRefusal::Busy) => Ok("busy"),
         Err(crate::state::webxdc::RealtimeRefusal::Full) => Ok("full"),
-        Err(
-            crate::state::webxdc::RealtimeRefusal::Unavailable
-            | crate::state::webxdc::RealtimeRefusal::Unsupported,
-        ) => Err(DesktopStateError::Webxdc("webxdc_unavailable")),
+        Err(crate::state::webxdc::RealtimeRefusal::Unavailable) => {
+            Err(DesktopStateError::Webxdc("webxdc_unavailable"))
+        }
     }
 }
 
@@ -601,7 +644,11 @@ pub async fn webxdc_room_realtime_leave(
 ) -> Result<(), DesktopStateError> {
     let (account, instance) = room_instance(state, space_id, channel_id).await?;
     room_realtime().remove(&account);
-    state.webxdc_realtime_leave(account, instance, true);
+    state.webxdc_realtime_leave(
+        account,
+        instance,
+        crate::state::webxdc::RealtimeCarrier::AppRoom,
+    );
     Ok(())
 }
 
@@ -826,7 +873,7 @@ pub use crate::state::swarm_coverage::receipt_preference;
 
 pub use crate::state::ConnectionPrivacy;
 pub use crate::state::swarm_coverage::{
-    backdated_record, directory_left_fixture, relay_operations,
+    backdated_record, directory_left_fixture, export_channel_records, relay_operations,
 };
 pub use crate::state::swarm_coverage::{
     create_closed_account, effective_space_relays, ensure_space_session, history_evidence,

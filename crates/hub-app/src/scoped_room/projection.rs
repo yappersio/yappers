@@ -789,6 +789,10 @@ pub enum ScopedMessageContent {
     /// same "pending content, not errors" boundary this module already
     /// draws for [`Self::KeyPending`]/[`Self::ContentPending`].
     Malformed,
+    /// Forward behaviour: the body decodes as a newer Yappers' (a critical field or kind this
+    /// build does not know). It is kept as admitted and shows after an update; until then the
+    /// reader sees "this message needs a newer version of Yappers".
+    NeedsNewerVersion,
 }
 
 /// One attachment's binding, read back out of a decoded
@@ -938,6 +942,10 @@ pub struct ScopedMessageView {
     /// #37: when this device first stored it, on its own clock ("Received"); `None` when
     /// not known.
     pub received_at_ms: Option<u64>,
+    /// ADR 0066: this device first received it after it already knew a
+    /// loss of its author signed later than the time it claims -- shown as
+    /// a small "arrived after removal" note; presentational only.
+    pub arrived_after_removal: bool,
     pub content: ScopedMessageContent,
     /// Whether `content` reflects an admitted `MESSAGE_EDITED` revision
     /// rather than this message's original create text (ADR 0055 plan
@@ -1095,6 +1103,8 @@ pub(super) enum MessageBodyRead {
     ContentPending,
     KeyPending,
     Malformed,
+    /// A newer Yappers wrote it ([`ScopedMessageContent::NeedsNewerVersion`]).
+    NeedsNewerVersion,
 }
 
 /// B5/P2: where an after-read starts, and the channel's change counter when the reader's page was
@@ -1655,7 +1665,7 @@ impl ScopedRoomUseCases {
             mode,
             channel_type: channel.channel_type,
             voice_standing: state.voice_standing(local, channel_id),
-            chat_channel_id: state.voice_chat(local, channel_id),
+            chat_channel_id: state.channel_chat(local, channel_id),
             unread_count,
             category_id,
             order_key,
@@ -2633,7 +2643,8 @@ impl ScopedRoomUseCases {
                 MessageBodyRead::Opened(body) => *body,
                 MessageBodyRead::ContentPending
                 | MessageBodyRead::KeyPending
-                | MessageBodyRead::Malformed => return Ok(Some(facts)),
+                | MessageBodyRead::Malformed
+                | MessageBodyRead::NeedsNewerVersion => return Ok(Some(facts)),
             };
         facts.member_refs = body
             .payload
@@ -2841,6 +2852,7 @@ impl ScopedRoomUseCases {
                 author_device_id: body.author_device_id,
                 created_at_ms: body.created_at_ms,
                 received_at_ms: message.received_at_ms,
+                arrived_after_removal: message.arrived_after_removal,
                 content: ScopedMessageContent::Deleted,
                 edited: false,
                 delivery,
@@ -2863,6 +2875,7 @@ impl ScopedRoomUseCases {
                 author_device_id: body.author_device_id,
                 created_at_ms: body.created_at_ms,
                 received_at_ms: message.received_at_ms,
+                arrived_after_removal: message.arrived_after_removal,
                 content: ScopedMessageContent::ContentPending,
                 edited: false,
                 delivery,
@@ -2911,6 +2924,7 @@ impl ScopedRoomUseCases {
             author_device_id: body.author_device_id,
             created_at_ms: body.created_at_ms,
             received_at_ms: message.received_at_ms,
+            arrived_after_removal: message.arrived_after_removal,
             content,
             edited,
             delivery,
@@ -2977,6 +2991,9 @@ impl ScopedRoomUseCases {
             }
             MessageBodyRead::KeyPending => return unopened(ScopedMessageContent::KeyPending),
             MessageBodyRead::Malformed => return unopened(ScopedMessageContent::Malformed),
+            MessageBodyRead::NeedsNewerVersion => {
+                return unopened(ScopedMessageContent::NeedsNewerVersion);
+            }
         };
         let reply_target = body.reply_to.map(|reply| reply.target_operation_id);
         let payload: ChannelMessagePayload = body.payload;
@@ -3077,7 +3094,8 @@ impl ScopedRoomUseCases {
                 MessageBodyRead::Opened(original) => Box::new(shown_revision(*original, *body)),
                 MessageBodyRead::ContentPending
                 | MessageBodyRead::KeyPending
-                | MessageBodyRead::Malformed => body,
+                | MessageBodyRead::Malformed
+                | MessageBodyRead::NeedsNewerVersion => body,
             },
         ))
     }
@@ -3176,6 +3194,11 @@ impl ScopedRoomUseCases {
         )?;
         Ok(match ChannelMessageBody::decode(&plaintext) {
             Ok(body) => MessageBodyRead::Opened(Box::new(body)),
+            // "Unknown is never malformed" (codec.rs): a newer build's message waits for an
+            // update instead of reading as broken.
+            Err(hub_core::codec::CanonicalWireError::Unknown(_)) => {
+                MessageBodyRead::NeedsNewerVersion
+            }
             Err(_) => MessageBodyRead::Malformed,
         })
     }

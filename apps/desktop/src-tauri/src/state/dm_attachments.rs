@@ -331,10 +331,10 @@ pub struct DmFetchAttachmentResponse {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AttachmentDownloadProgress {
-    pub(super) kind: &'static str,
-    pub(super) id: String,
-    pub(super) received_bytes: u64,
-    pub(super) total_bytes: u64,
+    pub kind: &'static str,
+    pub id: String,
+    pub received_bytes: u64,
+    pub total_bytes: u64,
 }
 
 #[derive(Debug, Serialize)]

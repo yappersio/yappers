@@ -1788,11 +1788,11 @@ pub(super) fn covered_frontier_matches(graph: &Graph, node: NodeId) -> bool {
 
 /// Whether a covered record is one a device may prune once superseded: a
 /// setting. Everything a verdict on kept content may still need --
-/// incarnations, denials, losses and their statements (a role update, which
+/// incarnations, denials, losses (a role update, which
 /// may take bits a later update's reduction and the role's `had` read, among
 /// them: opus-governance M3), grants, roles' definitions, invites, the
 /// genesis and the chain of ownership -- is kept whole. So is an app pin: the
-/// ledger-mode rule judges a later pin by the pin it had seen, which may be
+/// epoch and mode rules judge a later pin by the pin it had seen, which may be
 /// one another pin superseded (plan slice S1).
 pub(crate) fn replaceable(action: &Action) -> bool {
     matches!(

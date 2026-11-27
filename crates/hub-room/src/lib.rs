@@ -13,39 +13,38 @@ pub use account_authority::{AcceptedRoomAccountAuthority, RoomAccountAuthorityEr
 pub use content_moderation::{
     MODERATION_EXEMPT, ModerationCover, ModerationPrune, ModerationPurge, ModerationRecord,
     ModerationSetting, NEWCOMER_MENTIONS, NEWCOMER_PROBATION_MS, SpaceModeration,
-    new_member_wait_free_at, over_rate_limit, rate_limit_free_at, slow_mode_free_at,
-    within_new_member_wait, within_newcomer_probation, within_slow_mode,
+    new_member_wait_free_at, over_rate_limit, prune_cutoff_allowed, rate_limit_free_at,
+    slow_mode_free_at, within_new_member_wait, within_newcomer_probation, within_slow_mode,
 };
 pub use governance::{
     BundleEpochStanding, CheckpointDigest, FUTURE_DATED_MS, Frontier, GovernanceDenial,
     GovernanceDraft, GovernanceDraftError, GovernanceEvaluator, GovernanceInput,
-    GovernanceJoinLink, GovernanceLossRecord, GovernanceOwnershipOffer, GovernanceReference,
-    GovernanceRefusal, GovernanceRejectReason, GovernanceSnapshot, GovernanceState, GovernanceStub,
-    GovernanceVerdict, GovernanceWait, GovernanceWordFilterPart, GovernanceWordFilterVersion,
-    InsertReport, MAX_VERDICT_CHANGES, REMOVED_CHAIN_BOUND, RemoveReport, SubjectHeads,
-    acceptance_header, governance_chain_ref, has_frontier,
+    GovernanceJoinLink, GovernanceOwnershipOffer, GovernanceReference, GovernanceRefusal,
+    GovernanceRejectReason, GovernanceSnapshot, GovernanceState, GovernanceStub, GovernanceVerdict,
+    GovernanceWait, GovernanceWordFilterPart, GovernanceWordFilterVersion, InsertReport,
+    MAX_VERDICT_CHANGES, REMOVED_CHAIN_BOUND, RemoveReport, SubjectHeads, acceptance_header,
+    governance_chain_ref, has_frontier, is_voidable,
 };
 /// The most operations one scoped admission or fold takes at once.
 pub const MAX_SCOPED_LOG_ACTIONS: usize = 10_000;
 pub use scoped_space::{
     AccessLevel, AccessSource, ChainAnchors, ContentNeed, GovernanceView, GrantLoss, GrantLosses,
-    LaneChainId, LaneChainOperations, LaneForks, LaneOverlay, LanePosition, LaneProfile,
-    LaneSegment, LaneStanding, LaneVerdict, PermissionLayer, PermissionOverrideLayer,
-    PermissionOverrideLoss, ScopedAuthorization, ScopedChainCutoffs, ScopedChannelHistory,
-    ScopedChannelKeyEpoch, ScopedHistoryAnchor, ScopedRejectReason, ScopedSpaceAvatarState,
-    ScopedSpaceChannel, ScopedSpaceGenesis, ScopedSpaceInvite, ScopedSpaceRole, ScopedSpaceSound,
-    ScopedVoiceStanding, StatementReading, StatementTip, app_pin_refusal, content_fingerprint,
-    lane_holds_at, lane_losses, lane_profile, lane_role_holds_at, lane_standing_at,
+    LaneChainId, LaneChainOperations, LaneForks, LanePosition, LaneProfile, LaneSegment,
+    LaneStanding, LaneVerdict, PermissionLayer, PermissionOverrideLayer, PermissionOverrideLoss,
+    ScopedAuthorization, ScopedChannelHistory, ScopedChannelKeyEpoch, ScopedHistoryAnchor,
+    ScopedRejectReason, ScopedSpaceAvatarState, ScopedSpaceChannel, ScopedSpaceGenesis,
+    ScopedSpaceInvite, ScopedSpaceRole, ScopedSpaceSound, ScopedVoiceStanding, app_pin_refusal,
+    content_fingerprint, lane_holds_at, lane_losses, lane_profile, lane_role_holds_at,
+    lane_standing_at, lane_time_thresholds, loss_refuses, loss_takes,
 };
 /// The joint fold (plan slice S46h): the oracle the subject model and the
 /// content index are tested against, for tests and the `fold-oracle` feature
 /// only.
 #[cfg(any(test, feature = "fold-oracle"))]
 pub use scoped_space::{
-    MAX_SCOPED_SPACE_OPERATIONS, ScopedAttachmentOrigin, ScopedRevocationRecord, ScopedSpaceDenial,
-    ScopedSpaceError, ScopedSpaceJoinPolicyState, ScopedSpaceReduction, ScopedSpaceState,
-    authorize_scoped_operation, extend_scoped_space, reduce_scoped_space,
-    reduce_scoped_space_extensible,
+    MAX_SCOPED_SPACE_OPERATIONS, ScopedAttachmentOrigin, ScopedSpaceDenial, ScopedSpaceError,
+    ScopedSpaceJoinPolicyState, ScopedSpaceReduction, ScopedSpaceState, authorize_scoped_operation,
+    extend_scoped_space, reduce_scoped_space, reduce_scoped_space_extensible,
 };
 pub use scoped_support_dependency::{
     ScopedSupportDependencyError, required_scoped_support_dependencies,

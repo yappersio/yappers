@@ -255,7 +255,17 @@ fn space_relays_are_bounded_ordered_and_secondary_to_the_stored_choice() {
     assert_eq!(choice.with_space_relays([]), stored);
     let space_only = RelayChoice::Default.with_space_relays(choice.space_urls().to_vec());
     assert_eq!(space_only.configured(), RelayChoice::Default);
-    assert_eq!(space_only.primary().unwrap().urls(), choice.space_urls());
+    let mut tiers = default_relay_map().urls::<Vec<RelayUrl>>();
+    for url in choice.space_urls() {
+        if !tiers.contains(url) {
+            tiers.push(url.clone());
+        }
+    }
+    assert_eq!(
+        space_only.primary().unwrap().urls(),
+        tiers,
+        "a trusted Space relay adds a tier and never replaces the bundled relays"
+    );
     assert_eq!(
         space_only.with_space_relays(choice.space_urls().to_vec()),
         space_only

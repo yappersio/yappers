@@ -33,10 +33,9 @@ export type WebxdcChat =
   | { kind: "channel"; roomId: string; channelId: string; name: string }
   | { kind: "room"; roomId: string; channelId: string; name: string };
 
-/** S6: how "Set app / Change app" pins into an app room: keep its data or start fresh, ledger or not. */
+/** S6: how "Set app / Change app" pins into an app room: keep its data or start fresh. */
 export interface WebxdcPinOptions {
   resetState: boolean;
-  ledger: boolean;
 }
 
 /** The chat-lock key of `chat` (`chatLockStore`): the DM, or the channel's Space or group. */
@@ -44,7 +43,8 @@ export function webxdcChatLockKey(chat: WebxdcChat): ChatKey {
   return chat.kind === "dm" ? `dm:${chat.peerAccountId}` : `group:${chat.roomId}`;
 }
 
-export type WebxdcRunnerPhase = "opening" | "open" | "failed";
+/** `stopped`: the host closed a Yapp that stopped responding (a loop, a crash); Reload opens it again. */
+export type WebxdcRunnerPhase = "opening" | "open" | "failed" | "stopped";
 
 export interface WebxdcRunner {
   instance: WebxdcAnyInstance;
@@ -62,6 +62,8 @@ export interface WebxdcRunner {
 
 /** The host's code for an Android System WebView without the features a mini app view needs. */
 export const WEBVIEW_OUTDATED = "webview_outdated";
+/** Android older than 11: a Yapp's own process is not possible there. */
+export const ANDROID_OUTDATED = "android_outdated";
 
 /** Android System WebView on Google Play, where the user updates it. */
 export const WEBVIEW_PLAY_URL = "https://play.google.com/store/apps/details?id=com.google.android.webview";
@@ -103,6 +105,8 @@ export interface WebxdcState {
   addTo: WebxdcChat | null;
   /** S6: how Add app pins when `addTo` is an app room. */
   addPin: WebxdcPinOptions;
+  /** An add link (`yappers://yapps/add?src=`) waiting for the person's confirmation. */
+  linkAdd: string | null;
 }
 
 const EMPTY: Omit<WebxdcState, "accountId"> = {
@@ -115,7 +119,8 @@ const EMPTY: Omit<WebxdcState, "accountId"> = {
   gate: null,
   info: null,
   addTo: null,
-  addPin: { resetState: false, ledger: false },
+  addPin: { resetState: false },
+  linkAdd: null,
 };
 
 /** S6: the key of one app room in `appRooms`. */
@@ -305,6 +310,7 @@ export function appRoomInstance(roomId: string, channelId: string, room: WebxdcA
     lastSerial: 0,
     lastSeenSerial: 0,
     summary: null,
+    needsNewer: pin.needsNewer,
   };
 }
 
@@ -462,10 +468,19 @@ export function closeWebxdcInfo(): void {
   webxdcStore.setState({ info: null });
 }
 
-export function openWebxdcAdd(chat: WebxdcChat, pin: WebxdcPinOptions = { resetState: false, ledger: false }): void {
+export function openWebxdcAdd(chat: WebxdcChat, pin: WebxdcPinOptions = { resetState: false }): void {
   webxdcStore.setState({ addTo: chat, addPin: pin });
 }
 
 export function closeWebxdcAdd(): void {
   webxdcStore.setState({ addTo: null });
+}
+
+/** Show the confirm sheet for an add link; nothing is fetched before the person agrees. */
+export function openYappLinkAdd(src: string): void {
+  webxdcStore.setState({ linkAdd: src });
+}
+
+export function closeYappLinkAdd(): void {
+  webxdcStore.setState({ linkAdd: null });
 }

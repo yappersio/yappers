@@ -50,6 +50,17 @@ impl ChannelPublicationKind {
     pub const fn is_known(self) -> bool {
         matches!(self.0, 1..=4 | 6)
     }
+    /// The object kind a publication of this kind commits to.
+    #[must_use]
+    pub const fn object_kind(self) -> Option<ChannelObjectKind> {
+        Some(match self {
+            Self::METADATA => ChannelObjectKind::CHANNEL_METADATA,
+            Self::MESSAGE_CREATED | Self::MESSAGE_EDITED => ChannelObjectKind::MESSAGE_REVISION,
+            Self::ATTACHMENT => ChannelObjectKind::ATTACHMENT,
+            Self::APP_UPDATE => ChannelObjectKind::APP_UPDATE,
+            _ => return None,
+        })
+    }
     pub const fn from_code(code: u16) -> Result<Self, ChannelPublicationError> {
         if Self(code).is_known() {
             Ok(Self(code))
@@ -101,15 +112,10 @@ impl ChannelObjectPublication {
         if self.epoch_id.as_bytes() == &[0; 32] {
             return Err(ChannelPublicationError::InvalidShape);
         }
-        let expected = match self.kind {
-            ChannelPublicationKind::METADATA => ChannelObjectKind::CHANNEL_METADATA,
-            ChannelPublicationKind::MESSAGE_CREATED | ChannelPublicationKind::MESSAGE_EDITED => {
-                ChannelObjectKind::MESSAGE_REVISION
-            }
-            ChannelPublicationKind::ATTACHMENT => ChannelObjectKind::ATTACHMENT,
-            ChannelPublicationKind::APP_UPDATE => ChannelObjectKind::APP_UPDATE,
-            _ => return Err(ChannelPublicationError::InvalidShape),
-        };
+        let expected = self
+            .kind
+            .object_kind()
+            .ok_or(ChannelPublicationError::InvalidShape)?;
         if self.commitment.identity.kind != expected {
             return Err(ChannelPublicationError::InvalidShape);
         }
@@ -182,6 +188,7 @@ pub fn validate_channel_message_edit_context(
     edit: &SignedRoomScopedOperation,
     original: &SignedRoomScopedOperation,
 ) -> Result<(), ChannelPublicationError> {
+    let edited_at_ms = edit.unsigned.id_body.created_at_ms;
     let edit = decode_scoped_channel_publication(edit)?;
     let create = decode_scoped_channel_publication(original)?;
     if edit.kind != ChannelPublicationKind::MESSAGE_EDITED
@@ -192,7 +199,22 @@ pub fn validate_channel_message_edit_context(
     {
         return Err(ChannelPublicationError::InvalidCreateReference);
     }
+    // ADR 0066 section 7: an edit is never dated before the message it
+    // edits, beyond the clock skew, so a stale device cannot date one back
+    // to before a loss.
+    if dated_before_target(edited_at_ms, original) {
+        return Err(ChannelPublicationError::DatedBeforeTarget);
+    }
     Ok(())
+}
+
+/// ADR 0066 section 7: whether an operation signed at `touched_at_ms` that
+/// acts on `target` -- an edit, a tombstone, a pin -- is dated before it,
+/// beyond [`crate::limits::ALLOWED_CLOCK_SKEW_MS`].
+#[must_use]
+pub fn dated_before_target(touched_at_ms: u64, target: &SignedRoomScopedOperation) -> bool {
+    touched_at_ms.saturating_add(crate::limits::ALLOWED_CLOCK_SKEW_MS)
+        < target.unsigned.id_body.created_at_ms
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -203,6 +225,8 @@ pub enum ChannelPublicationError {
     InvalidEnvelope,
     #[error("channel edit does not bind the exact original create")]
     InvalidCreateReference,
+    #[error("channel edit is dated before the message it edits")]
+    DatedBeforeTarget,
     #[error(transparent)]
     Canonical(#[from] CanonicalWireError),
 }

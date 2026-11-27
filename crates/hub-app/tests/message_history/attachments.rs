@@ -216,7 +216,7 @@ async fn attachments_dm_reads_its_files_and_lists_shared_content() {
             .map(|entry| (entry.delivery_id, entry.item.clone()))
             .collect::<Vec<_>>(),
         [(
-            DeliveryId::from_bytes([92; 16]),
+            hub_store::dm_id_fixtures::bound_id(fixture.peer_account_id(), 92),
             DirectMessageSharedItem::Link("https://b.example".to_owned())
         )]
     );

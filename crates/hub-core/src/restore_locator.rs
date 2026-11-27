@@ -21,12 +21,26 @@ use serde::{Deserialize, Serialize};
 
 pub const RESTORE_LOCATOR_RECORD_NAME: &str = "_hub-restore";
 pub const RESTORE_LOCATOR_BODY_BYTES: usize = 512 + crate::limits::SMALL_EXTENSION_BYTES;
-/// A sealed locator: a 24-byte nonce, the body and a 16-byte tag.
-pub const RESTORE_LOCATOR_SEALED_BYTES: usize = 24 + RESTORE_LOCATOR_BODY_BYTES + 16;
+/// A sealed locator: the 4-byte seal generation, a 24-byte nonce, the body and a 16-byte tag.
+/// A parked record (no restore running) is the generation alone.
+pub const RESTORE_LOCATOR_SEALED_BYTES: usize = 4 + 24 + RESTORE_LOCATOR_BODY_BYTES + 16;
+/// Seal generations per grant epoch. Each unfriend or block of a granted friend moves the
+/// account to the next generation; a grant of generation `g` opens locators sealed at `g` or
+/// below and never above, so a former friend's grant cannot read a later restore's locator.
+/// Past the last generation the account stays on it.
+pub const RESTORE_SEAL_GENERATIONS: u32 = 1 << 16;
 pub const RESTORE_LOCATOR_LIFETIME_MS: u64 = 5 * 60 * 1000;
 /// The longest a locator may live: the backup search after a restore (#32) renews one about
 /// hourly for its whole window, so a friend's lookup at any time finds it.
 pub const RESTORE_LOCATOR_MAX_LIFETIME_MS: u64 = 2 * 60 * 60 * 1000;
+/// How long a restore rendezvous grant stays valid from its issue: long enough
+/// that a restore works for years after the last device went silent. The owner
+/// renews it while the friendship lasts; an unfriend or block revokes it at
+/// the owner's next grant pass by moving the remaining friends to the next
+/// seal generation ([`RESTORE_SEAL_GENERATIONS`]).
+pub const RESTORE_RENDEZVOUS_GRANT_LIFETIME_MS: u64 = 10 * 365 * 24 * 60 * 60 * 1_000;
+/// How much of a grant's life must be left before the owner renews it.
+pub const RESTORE_RENDEZVOUS_GRANT_RENEW_BEFORE_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
 /// The domain of a holder hint's proof.
 pub const RESTORE_HOLDER_PROOF_DOMAIN: &[u8] = b"hub.restore-holder-proof.v1";
 /// The friend packet content type that carries a [`SignedRestoreRendezvousGrant`].
@@ -43,6 +57,8 @@ pub struct RecoveryHolderHint {
     /// The friend account whose grant answers the locator.
     pub holder_account_id: AccountId,
     pub restore_nonce: [u8; 32],
+    /// When the grant the holder answers under expires.
+    pub grant_expires_at_ms: u64,
     pub holder_endpoint_id: IrohEndpointId,
     pub expires_at_ms: u64,
     pub direct_addresses: DirectAddresses,
@@ -70,9 +86,11 @@ impl RecoveryHolderHint {
     pub fn proof_transcript(&self, claimant_endpoint_id: IrohEndpointId) -> Vec<u8> {
         let mut transcript = Vec::with_capacity(256);
         transcript.extend_from_slice(RESTORE_HOLDER_PROOF_DOMAIN);
+        transcript.extend_from_slice(&self.version.code().to_be_bytes());
         transcript.extend_from_slice(self.recovered_account_id.as_bytes());
         transcript.extend_from_slice(self.holder_account_id.as_bytes());
         transcript.extend_from_slice(&self.restore_nonce);
+        transcript.extend_from_slice(&self.grant_expires_at_ms.to_be_bytes());
         transcript.extend_from_slice(self.holder_endpoint_id.as_bytes());
         transcript.extend_from_slice(claimant_endpoint_id.as_bytes());
         transcript.extend_from_slice(&self.expires_at_ms.to_be_bytes());
@@ -96,6 +114,7 @@ impl RecoveryHolderHint {
                 transcript.extend_from_slice(value.as_bytes());
             }
         }
+        transcript.extend_from_slice(&postcard::to_allocvec(&self.ext).unwrap_or_default());
         transcript
     }
 }
@@ -115,6 +134,7 @@ impl CanonicalBody for RecoveryHolderHint {
             || self.holder_account_id == self.recovered_account_id
             || self.holder_endpoint_id.as_bytes() == &[0; 32]
             || self.restore_nonce == [0; 32]
+            || self.grant_expires_at_ms == 0
             || self.holder_proof == [0; 32]
             || self.expires_at_ms == 0
             || self
@@ -210,6 +230,11 @@ pub struct RestoreRendezvousGrant {
     pub seal_key: [u8; 32],
     /// The keyed-BLAKE3 key of this holder's hint proofs.
     pub holder_secret: [u8; 32],
+    /// When this grant stops authorizing the holder's hints.
+    pub expires_at_ms: u64,
+    /// The seal generation `seal_key` belongs to: it opens locators sealed at this
+    /// generation or below.
+    pub generation: u32,
     pub ext: OpaqueExtensions,
 }
 impl std::fmt::Debug for RestoreRendezvousGrant {
@@ -219,6 +244,7 @@ impl std::fmt::Debug for RestoreRendezvousGrant {
             .field("owner", &self.owner)
             .field("holder", &self.holder)
             .field("locator_key", &self.locator_key)
+            .field("generation", &self.generation)
             .finish_non_exhaustive()
     }
 }
@@ -237,6 +263,8 @@ impl CanonicalBody for RestoreRendezvousGrant {
             || self.locator_key == [0; 32]
             || self.seal_key == [0; 32]
             || self.holder_secret == [0; 32]
+            || self.expires_at_ms == 0
+            || self.generation >= RESTORE_SEAL_GENERATIONS
         {
             return Err(CanonicalShapeError::new("invalid restore rendezvous grant"));
         }
@@ -289,6 +317,7 @@ mod tests {
             recovered_account_id: AccountId::from_bytes([1; 32]),
             holder_account_id: AccountId::from_bytes([2; 32]),
             restore_nonce: [3; 32],
+            grant_expires_at_ms: 10_000,
             holder_endpoint_id: IrohEndpointId::from_bytes([4; 32]),
             expires_at_ms: 10_000,
             direct_addresses: DirectAddresses::new(vec![]).unwrap(),
@@ -322,6 +351,14 @@ mod tests {
         let mut changed = base;
         changed.expires_at_ms += 1;
         assert_ne!(changed.proof_transcript(claimant), transcript);
+
+        // The wire version and extension region are covered too.
+        let mut changed = hint();
+        changed.ext.unknown.push(2, vec![1, 2]);
+        assert_ne!(
+            changed.proof_transcript(claimant),
+            hint().proof_transcript(claimant)
+        );
     }
 
     fn locator(issued_at_ms: u64, expires_at_ms: u64) -> RestoreLocatorBody {
@@ -379,6 +416,8 @@ mod tests {
             locator_key: [3; 32],
             seal_key: [0xa5; 32],
             holder_secret: [0x5a; 32],
+            expires_at_ms: 10_000,
+            generation: 0,
             ext: OpaqueExtensions::default(),
         };
         let encoded = encode_canonical_body(&grant).unwrap();
