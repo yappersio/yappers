@@ -2934,9 +2934,33 @@ fn fold_to_fixed_point(
     let (mut content, mut governance): (BTreeMap<_, _>, BTreeMap<_, _>) = unadmitted
         .into_iter()
         .partition(|(_, operation)| is_message_kind(operation));
-    // Space red team #3: the evaluator counts every present creation of a device, whatever its
-    // arrival; the fold counts every one it was handed, before any round admits them.
-    for (operation_id, operation) in &governance {
+    note_channel_creations(&mut state, &governance);
+    admit_enforcing(&mut state, &mut governance);
+    admit_to_fixed_point(&mut state, &mut content);
+    let mut unadmitted = governance;
+    unadmitted.append(&mut content);
+    settle_unadmitted(&mut state, &unadmitted);
+
+    ScopedSpaceReduction {
+        state: Arc::new(state),
+        unadmitted,
+    }
+}
+
+/// Evaluates every operation a fold left unadmitted once more against its
+/// final state and records each permanent rejection.
+/// Space red team #3: records every channel creation among `operations` by
+/// its author device. The evaluator counts every present creation of a
+/// device, whatever its arrival, so every fold -- the two-phase one and any
+/// single fixed point over the same operations -- counts every one it was
+/// handed before any round admits them; otherwise the per-device bound
+/// ([`hub_core::limits::ROOM_CHANNEL_CREATIONS_PER_DEVICE`]) would read a
+/// different count, and the state a different bookkeeping, by fold.
+fn note_channel_creations(
+    state: &mut ScopedSpaceState,
+    operations: &BTreeMap<RoomOperationId, Arc<SignedRoomScopedOperation>>,
+) {
+    for (operation_id, operation) in operations {
         if matches!(
             decode_room_scoped_control_action(operation),
             Ok(DecodedRoomScopedControlAction::ChannelCreated(_))
@@ -2953,20 +2977,8 @@ fn fold_to_fixed_point(
                 .insert(*operation_id);
         }
     }
-    admit_enforcing(&mut state, &mut governance);
-    admit_to_fixed_point(&mut state, &mut content);
-    let mut unadmitted = governance;
-    unadmitted.append(&mut content);
-    settle_unadmitted(&mut state, &unadmitted);
-
-    ScopedSpaceReduction {
-        state: Arc::new(state),
-        unadmitted,
-    }
 }
 
-/// Evaluates every operation a fold left unadmitted once more against its
-/// final state and records each permanent rejection.
 fn settle_unadmitted(
     state: &mut ScopedSpaceState,
     unadmitted: &BTreeMap<RoomOperationId, Arc<SignedRoomScopedOperation>>,
