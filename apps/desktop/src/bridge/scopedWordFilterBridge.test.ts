@@ -56,6 +56,7 @@ const HELD_MESSAGE = {
   review: {
     revisionOperationId: REVISION_ID,
     entries: ["pills"],
+    reasons: [],
     expiresAtMs: 1_737_604_800_000,
   },
 };
@@ -197,10 +198,12 @@ describe("scopedApproveMessage", () => {
 
 describe("scopedCheckOutgoingText", () => {
   it("parses the entries that refuse and hold the text", async () => {
-    vi.mocked(invoke).mockResolvedValue({ blocked: ["spam"], held: ["salak*"] });
+    vi.mocked(invoke).mockResolvedValue({ blocked: ["spam"], held: ["salak*"], blockedReasons: [], heldReasons: [] });
     await expect(scopedCheckOutgoingText(SPACE_ID, "spam salaklar")).resolves.toEqual({
       blocked: ["spam"],
       held: ["salak*"],
+      blockedReasons: [],
+      heldReasons: [],
     });
     expect(invoke).toHaveBeenCalledWith("scoped_check_outgoing_text", {
       spaceId: SPACE_ID,
@@ -209,7 +212,7 @@ describe("scopedCheckOutgoingText", () => {
   });
 
   it("rejects a malformed check", async () => {
-    vi.mocked(invoke).mockResolvedValue({ blocked: [""], held: [] });
+    vi.mocked(invoke).mockResolvedValue({ blocked: [""], held: [], blockedReasons: [], heldReasons: [] });
     await expect(scopedCheckOutgoingText(SPACE_ID, "x")).rejects.toThrow();
   });
 });

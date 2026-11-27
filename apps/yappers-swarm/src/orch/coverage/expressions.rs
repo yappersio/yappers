@@ -232,6 +232,25 @@ async fn wait_dm_item(
     find_item(&shown, kind, field, value).ok_or_else(|| "the item went away".into())
 }
 
+/// Waits until `device` shows an incoming DM sticker `sticker_id` from `peer`; answers that item.
+pub(super) async fn wait_dm_sticker(
+    exec: &Exec,
+    device: &str,
+    peer: &str,
+    sticker_id: &Value,
+) -> Result<Value, String> {
+    wait_dm_item(
+        exec,
+        device,
+        peer,
+        "sticker",
+        "stickerId",
+        sticker_id,
+        "incoming",
+    )
+    .await
+}
+
 /// Waits until `device` shows a channel `kind` whose `field` is `value`; answers that item.
 async fn wait_space_item(
     exec: &Exec,

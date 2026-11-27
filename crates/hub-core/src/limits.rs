@@ -682,6 +682,60 @@ const _: () = assert!(
         <= ROOM_SCOPED_CONTROL_BODY_BYTES,
     "a full word-filter page must fit the scoped control body budget"
 );
+// --- AutoMod (2026-11-27): the link filter, mention limit and spam rules
+// that extend the Space word filter. ---
+/// Bound on one link-filter domain, in bytes: the DNS name maximum.
+pub const ROOM_AUTOMOD_DOMAIN_BYTES: usize = 253;
+/// Domains one `AUTOMOD_LINK_DOMAINS_SET` page carries at most. Twenty-five
+/// full domains fit the scoped control body beside the page and version.
+pub const ROOM_AUTOMOD_DOMAIN_PAGE_ENTRIES: usize = 25;
+/// Pages an AutoMod link-domain list has: `ROOM_AUTOMOD_DOMAIN_PAGES *
+/// ROOM_AUTOMOD_DOMAIN_PAGE_ENTRIES` = 200 domains in all.
+pub const ROOM_AUTOMOD_DOMAIN_PAGES: usize = 8;
+/// Exempt roles an `AUTOMOD_SET` names at most.
+pub const ROOM_AUTOMOD_EXEMPT_ROLES: usize = 8;
+/// The most distinct mentions one message may carry when the mention limit
+/// is on: a product bound, checked where the setting is written.
+pub const ROOM_AUTOMOD_MAX_MENTIONS: u8 = 50;
+/// The most repeated copies of one text the repeat rule counts.
+pub const ROOM_AUTOMOD_MAX_REPEAT_COUNT: u8 = 10;
+/// The longest repeat window, in seconds.
+pub const ROOM_AUTOMOD_MAX_REPEAT_WINDOW_SECONDS: u16 = 300;
+/// The most messages the rate rule counts in its fixed ten-second window.
+pub const ROOM_AUTOMOD_MAX_RATE_COUNT: u8 = 100;
+/// The rate rule's fixed window: more than `rate_count` creates in ten
+/// seconds hold the excess.
+pub const ROOM_AUTOMOD_RATE_WINDOW_MS: u64 = 10_000;
+/// Exact maximum canonical AutoMod entry: a two-byte length prefix and the
+/// bounded domain = 2 + 253 = 255.
+pub const ROOM_AUTOMOD_DOMAIN_ENCODED_BYTES: usize = 2 + ROOM_AUTOMOD_DOMAIN_BYTES;
+/// Exact maximum canonical `AUTOMOD_LINK_DOMAINS_SET` body: V1 byte + the
+/// one-byte page + a one-byte length prefix and
+/// `ROOM_AUTOMOD_DOMAIN_PAGE_ENTRIES` domains = 1 + 1 + 1 + 25 * 255 = 6,378.
+pub const ROOM_AUTOMOD_LINK_DOMAINS_SET_ACTION_BYTES: usize =
+    1 + 1 + 1 + ROOM_AUTOMOD_DOMAIN_PAGE_ENTRIES * ROOM_AUTOMOD_DOMAIN_ENCODED_BYTES;
+/// Exact maximum canonical `AUTOMOD_SET` body: V1 byte + link mode, link
+/// action and the link-exempt role's Option tag (+ 32 bytes when present) +
+/// mention limit and action + repeat count and its two-byte window + rate
+/// count + a one-byte length prefix and `ROOM_AUTOMOD_EXEMPT_ROLES` roles.
+pub const ROOM_AUTOMOD_SET_ACTION_BYTES: usize =
+    1 + 1 + 1 + 1 + 32 + 1 + 1 + 1 + 2 + 1 + 1 + ROOM_AUTOMOD_EXEMPT_ROLES * 32;
+const _: () = assert!(
+    ROOM_AUTOMOD_DOMAIN_BYTES >= 1 << 7
+        && ROOM_AUTOMOD_DOMAIN_BYTES < 1 << 14
+        && ROOM_AUTOMOD_DOMAIN_PAGE_ENTRIES < 1 << 7
+        && ROOM_AUTOMOD_DOMAIN_PAGES <= u8::MAX as usize,
+    "a full domain's length prefix must be exactly two Postcard varint bytes, a page a u8"
+);
+const _: () = assert!(
+    ROOM_AUTOMOD_LINK_DOMAINS_SET_ACTION_BYTES + SMALL_EXTENSION_BYTES
+        <= ROOM_SCOPED_CONTROL_BODY_BYTES,
+    "a full AutoMod domain page must fit the scoped control body budget"
+);
+const _: () = assert!(
+    ROOM_AUTOMOD_SET_ACTION_BYTES + SMALL_EXTENSION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
+    "the AutoMod settings must fit the scoped control body budget"
+);
 // --- ADR 0055 plan slice S46j: the governance record header (wire only), ---
 // --- owner decision 91.                                                 ---
 /// Bound on `GovernanceHeader.writes`: an acceptance alone already writes
@@ -1971,5 +2025,7 @@ pub const fn max_body_bytes(message_type: MessageType) -> usize {
         MessageType::ProfilePhotoResponse => {
             crate::profile_photo::PROFILE_PHOTO_RESPONSE_BODY_BYTES
         }
+        MessageType::StickerPackRequest => crate::sticker_pack::STICKER_PACK_REQUEST_BODY_BYTES,
+        MessageType::StickerPackResponse => crate::sticker_pack::STICKER_PACK_RESPONSE_BODY_BYTES,
     }
 }

@@ -217,7 +217,8 @@ pub use signing::{
     verify_room_scoped_poll_definition_state, verify_room_scoped_poll_end_state,
     verify_room_scoped_poll_vote_state, verify_room_scoped_reaction_state,
     verify_room_scoped_session_proof_signature, verify_room_target_join_request_signature,
-    verify_root_governance, verify_soundboard_play_signature, verify_typing_signal_signature,
+    verify_root_governance, verify_soundboard_play_signature,
+    verify_sticker_pack_manifest_signature, verify_typing_signal_signature,
     verify_video_frame_signature, verify_voice_frame_signature,
     verify_voice_link_device_proof_signature, verify_voice_state_signature,
 };

@@ -30,6 +30,7 @@ function row(key: string, overrides: Partial<QueueRow> = {}): QueueRow {
     body: `held ${key}`,
     createdAtMs: NOW - 1_000,
     entries: ["casino"],
+    reasons: [],
     expiresAtMs: NOW + 6 * DAY + 3_600_000,
     canDelete: true,
     busy: null,
@@ -106,6 +107,17 @@ describe("the rows of the queue", () => {
     expect(html).toContain(`dateTime="${new Date(NOW - 1_000).toISOString()}"`);
   });
 
+  it("names an AutoMod reason beside the words, and alone when no word matched", () => {
+    const together = render({
+      rows: [row("1", { entries: ["casino"], reasons: ["link", "rate"] })],
+    });
+    expect(together).toContain("Matched: casino");
+    expect(together).toContain("Held for: links, message rate");
+    const alone = render({ rows: [row("1", { entries: [], reasons: ["mentions", "repeat"] })] });
+    expect(alone).toContain("Held for: mentions, repeated text");
+    expect(alone).not.toContain("Matched:");
+  });
+
   it("counts the messages that wait, in the title", () => {
     expect(render({ rows: [row("1")] })).toContain("1 message");
     const many = render({ rows: [row("1"), row("2"), row("3")] });
@@ -180,7 +192,7 @@ describe("the rows built from what the backend holds", () => {
         pinned: false,
         blockedAuthor: false,
         replyTo: null,
-        review: { revisionOperationId: "r".repeat(64), entries: ["casino"], expiresAtMs: NOW + DAY },
+        review: { revisionOperationId: "r".repeat(64), entries: ["casino"], reasons: [], expiresAtMs: NOW + DAY },
         ...overrides,
       },
     };

@@ -518,6 +518,15 @@ export interface ConversationStickerSnapshot {
   width: number;
   height: number;
   stickerId: string;
+  /** The public pack the sender sent it from, when they attached one. */
+  pack: StickerPackRef | null;
+}
+
+/** A sticker's public pack: who published it, which pack, which signed manifest. */
+export interface StickerPackRef {
+  author: string;
+  packId: string;
+  manifest: string;
 }
 
 export interface ConversationReactionSnapshot {
@@ -1429,14 +1438,19 @@ export function sendDirectGif(
     .then(parsePacketDelivery);
 }
 
-/** Sends one personal sticker as a DM (review M4); the host reads and checks its bytes. */
+/**
+ * Sends one personal sticker as a DM (review M4); the host reads and checks
+ * its bytes. `packId` names the public pack it was picked from: the host
+ * attaches that pack's reference only while the pack is published.
+ */
 export function sendDirectSticker(
   peerAccountId: string,
   stickerId: string,
   title: string,
   replyTo: string | null = null,
+  packId: string | null = null,
 ): Promise<PacketDeliveryResponse> {
-  return invoke<unknown>("dm_send_sticker", { peerAccountId, stickerId, title, replyTo })
+  return invoke<unknown>("dm_send_sticker", { peerAccountId, stickerId, title, replyTo, packId })
     .then(parsePacketDelivery);
 }
 

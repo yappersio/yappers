@@ -5781,7 +5781,10 @@ impl<'a> Ctx<'a> {
             Action::OwnershipOffered(_) => self.ownership_offered(node),
             Action::OwnershipAccepted(_) => self.ownership_accepted(node),
             Action::OwnershipOfferClosed(_) => Ok(self.ownership_offer_closed(node)),
-            Action::WordFilterSet(_) | Action::WordFilterEntriesSet(_) => self.require(
+            Action::WordFilterSet(_)
+            | Action::WordFilterEntriesSet(_)
+            | Action::AutoModSet(_)
+            | Action::AutoModLinkDomainsSet(_) => self.require(
                 node,
                 RoomPermissions::MODERATE_MESSAGES,
                 Reason::WordFilterPermissionDenied,

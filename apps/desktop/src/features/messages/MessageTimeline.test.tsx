@@ -392,7 +392,7 @@ describe("MessageTimeline DM sticker", () => {
           plaintextBytes: 300, state: "available", failure: null, fetchCancelId: null,
         }],
         gif: null, reactions: [],
-        sticker: { title: "wave", width: 64, height: 64, stickerId: "f".repeat(64) },
+        sticker: { title: "wave", width: 64, height: 64, stickerId: "f".repeat(64), pack: null },
       }],
     }).messages;
     expect(parsed.sticker?.title).toBe("wave");

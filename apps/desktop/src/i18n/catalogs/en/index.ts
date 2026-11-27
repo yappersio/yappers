@@ -61,6 +61,7 @@ import { uiMessages } from "./ui";
 import { updatesMessages } from "./updates";
 import { viewerMessages } from "./viewer";
 import { voiceMessages } from "./voice";
+import { autoModMessages } from "./autoMod";
 import { wordFilterMessages } from "./wordFilter";
 import { webxdcMessages } from "./webxdc";
 import { workspacesMessages } from "./workspaces";
@@ -122,6 +123,7 @@ export const enCatalog = isolateCatalog({
   syncStatus: syncStatusMessages,
   spaceAdmin: spaceAdminMessages,
   spaceManage: spaceManageMessages,
+  autoMod: autoModMessages,
   wordFilter: wordFilterMessages,
   workspaces: workspacesMessages,
   webxdc: webxdcMessages,

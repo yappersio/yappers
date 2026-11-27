@@ -328,6 +328,7 @@ struct ConversationStickerSnapshot {
     width: u16,
     height: u16,
     sticker_id: String,
+    pack: Option<super::scoped_expressions::StickerPackRefDto>,
 }
 
 impl From<ConversationSticker> for ConversationStickerSnapshot {
@@ -337,6 +338,7 @@ impl From<ConversationSticker> for ConversationStickerSnapshot {
             width: sticker.width,
             height: sticker.height,
             sticker_id: encode_id(&sticker.sticker_id),
+            pack: sticker.pack.map(Into::into),
         }
     }
 }

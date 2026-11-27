@@ -1,44 +1,132 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { parsePersonalStickerDocument } from "./personalStickerStore";
+vi.mock("../../bridge/scopedExpressionsBridge", () => ({
+  expressionsDelete: vi.fn(() => Promise.resolve()),
+  stickerPackPublish: vi.fn(() => Promise.resolve("e".repeat(64))),
+  stickerPackUnpublish: vi.fn(() => Promise.resolve()),
+  stickerPackForget: vi.fn(() => Promise.resolve()),
+}));
+
+import { expressionsDelete, stickerPackForget, stickerPackPublish, stickerPackUnpublish } from "../../bridge/scopedExpressionsBridge";
+import { PUBLISH_DELAY_MS, moved, packStickers, parsePersonalStickerDocument, usePersonalStickers } from "./personalStickerStore";
 
 const ID = "a".repeat(64);
+const OTHER = "b".repeat(64);
+const PACK = "c".repeat(32);
+const EMPTY = { version: 1, packs: [], stickers: [], favourites: [] };
+
+function sticker(id: string) {
+  return { id, title: "", width: 64, height: 64, encodedBytes: 120 };
+}
+
+beforeEach(() => {
+  usePersonalStickers.setState({ document: structuredClone(EMPTY) as never });
+  vi.mocked(expressionsDelete).mockClear();
+  vi.mocked(stickerPackPublish).mockClear();
+  vi.mocked(stickerPackUnpublish).mockClear();
+});
 
 describe("personal sticker document", () => {
-  it("starts empty for a missing or unreadable document", () => {
-    expect(parsePersonalStickerDocument(null)).toEqual({ version: 1, stickers: [], favourites: [] });
-    expect(parsePersonalStickerDocument("{not json")).toEqual({ version: 1, stickers: [], favourites: [] });
-    expect(parsePersonalStickerDocument(JSON.stringify({ version: 2, stickers: [] }))).toEqual({
-      version: 1,
-      stickers: [],
-      favourites: [],
-    });
+  it("starts empty for a missing, unreadable, other-version or pack-less document", () => {
+    expect(parsePersonalStickerDocument(null)).toEqual(EMPTY);
+    expect(parsePersonalStickerDocument("{not json")).toEqual(EMPTY);
+    expect(parsePersonalStickerDocument(JSON.stringify({ version: 2, stickers: [], packs: [] }))).toEqual(EMPTY);
+    expect(parsePersonalStickerDocument(JSON.stringify({ version: 1, stickers: [] }))).toEqual(EMPTY);
   });
 
-  it("keeps valid entries and drops malformed ones", () => {
+  it("keeps valid entries, drops malformed ones and pack entries that name no sticker", () => {
     const document = parsePersonalStickerDocument(
       JSON.stringify({
         version: 1,
+        packs: [{ id: PACK, title: "Mine", public: false, stickerIds: [ID, OTHER] }, { id: "bad" }],
         stickers: [
-          { id: ID, title: "wave", width: 64, height: 64, encodedBytes: 120, createdAtMs: 1 },
+          { id: ID, title: "wave", width: 64, height: 64, encodedBytes: 120, createdAtMs: 1, keywords: ["👋"] },
           { id: "not-hex", title: "bad" },
         ],
         favourites: [ID, 7],
       }),
     );
-    expect(document.stickers).toHaveLength(1);
-    expect(document.stickers[0]?.id).toBe(ID);
+    expect(document.stickers.map((entry) => entry.id)).toEqual([ID]);
+    expect(document.packs).toEqual([{ id: PACK, title: "Mine", public: false, stickerIds: [ID] }]);
     expect(document.favourites).toEqual([ID]);
+  });
+});
+
+describe("personal packs", () => {
+  it("puts a sticker in a default pack, then into the pack the person picks", () => {
+    const store = usePersonalStickers.getState();
+    store.add(sticker(ID));
+    const [first] = usePersonalStickers.getState().document.packs;
+    expect(first?.title).toBe("");
+    expect(first?.stickerIds).toEqual([ID]);
+    const cats = usePersonalStickers.getState().createPack("Cats");
+    usePersonalStickers.getState().add({ ...sticker(OTHER), keywords: ["🐱"] }, cats);
+    const document = usePersonalStickers.getState().document;
+    const pack = document.packs.find((entry) => entry.id === cats);
+    expect(pack && packStickers(document, pack).map((entry) => entry.keywords)).toEqual([["🐱"]]);
+  });
+
+  it("renames, reorders and publishes packs", () => {
+    const store = usePersonalStickers.getState();
+    const a = store.createPack("A");
+    const b = usePersonalStickers.getState().createPack("B");
+    usePersonalStickers.getState().movePack(b, -1);
+    usePersonalStickers.getState().renamePack(a, "Alpha");
+    usePersonalStickers.getState().setPackPublic(a, true);
+    const packs = usePersonalStickers.getState().document.packs;
+    expect(packs.map((pack) => pack.title)).toEqual(["B", "Alpha"]);
+    expect(packs[1]?.public).toBe(true);
+    expect(moved([{ id: "x" }, { id: "y" }], "x", -1).map((entry) => entry.id)).toEqual(["x", "y"]);
+  });
+
+  it("deletes a sticker's file only when no pack holds it any more", () => {
+    const store = usePersonalStickers.getState();
+    const a = store.createPack("A");
+    const b = usePersonalStickers.getState().createPack("B");
+    usePersonalStickers.getState().add(sticker(ID), a);
+    usePersonalStickers.getState().add(sticker(ID), b);
+    usePersonalStickers.getState().removeFromPack(a, ID);
+    expect(expressionsDelete).not.toHaveBeenCalled();
+    usePersonalStickers.getState().deletePack(b);
+    expect(expressionsDelete).toHaveBeenCalledWith(ID);
+    expect(usePersonalStickers.getState().document.stickers).toEqual([]);
+  });
+});
+
+describe("copied public packs", () => {
+  it("stops serving a copied pack when it is deleted", () => {
+    const pack = usePersonalStickers.getState().createPack("Dots", { copiedFrom: "c".repeat(64) });
+    usePersonalStickers.getState().deletePack(pack);
+    expect(stickerPackForget).toHaveBeenCalledWith("c".repeat(64));
+  });
+});
+
+describe("public packs", () => {
+  it("signs a public pack once its edits settle and unpublishes it when made private", () => {
+    vi.useFakeTimers();
+    try {
+      const pack = usePersonalStickers.getState().createPack("Cats");
+      usePersonalStickers.getState().add({ ...sticker(ID), keywords: ["🐱"] }, pack);
+      usePersonalStickers.getState().setPackPublic(pack, true);
+      usePersonalStickers.getState().rename(ID, "P");
+      usePersonalStickers.getState().rename(ID, "Paw");
+      expect(stickerPackPublish).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(PUBLISH_DELAY_MS);
+      expect(stickerPackPublish).toHaveBeenCalledTimes(1);
+      expect(stickerPackPublish).toHaveBeenCalledWith(pack, "Cats", [{ stickerId: ID, title: "Paw", keywords: "🐱" }]);
+      usePersonalStickers.getState().setPackPublic(pack, false);
+      expect(stickerPackUnpublish).toHaveBeenCalledWith(pack);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
 // Review M10: a sticker's broadcast name is the person's own, empty until
 // they give one, and editable after the import.
 describe("personal sticker names", () => {
-  it("renames a sticker, keeps its spaces and keeps the name inside the title bound", async () => {
-    const { usePersonalStickers } = await import("./personalStickerStore");
-    const store = usePersonalStickers.getState();
-    store.add({ id: ID, title: "", width: 64, height: 64, encodedBytes: 120 });
+  it("renames a sticker, keeps its spaces and keeps the name inside the title bound", () => {
+    usePersonalStickers.getState().add(sticker(ID));
     usePersonalStickers.getState().rename(ID, "wave hello");
     expect(usePersonalStickers.getState().document.stickers[0]?.title).toBe("wave hello");
     usePersonalStickers.getState().rename(ID, "é".repeat(40));

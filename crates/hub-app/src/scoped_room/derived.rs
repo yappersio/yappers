@@ -130,7 +130,8 @@ use hub_crypto::{ChannelEpochKey, DeviceKeyBundle, derive_channel_epoch_key_comm
 use hub_room::{GovernanceState, ScopedChannelKeyEpoch};
 use hub_store::{
     ATTACHMENT_REFS_KEY_BYTES, DECRYPT_QUEUE_KEY_BYTES, RoomScopedIndexTable as Table, Store,
-    attachment_refs_key, decrypt_queue_key, mentions_key, message_payload_refs_key,
+    attachment_refs_key, automod_fingerprints_key, decrypt_queue_key, mentions_key,
+    message_payload_refs_key,
 };
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
@@ -396,7 +397,31 @@ pub(super) fn forget_references(
     let mut planned = PlannedRows::default();
     plan_mention(rows, &mut planned, topic, target, created_at_ms, false)?;
     plan_references(rows, &mut planned, topic, target, &BTreeSet::new())?;
+    plan_fingerprint(rows, &mut planned, topic, target, created_at_ms, None)?;
     planned.apply(rows);
+    Ok(())
+}
+
+/// Plans filing `fingerprint`, the short hash of the text of `target`'s
+/// current revision, under the create's timeline position for AutoMod's
+/// repeat rule (`super::automod`), or removing it with `None`.
+fn plan_fingerprint(
+    rows: &Rows<'_>,
+    planned: &mut PlannedRows,
+    topic: RoomScopeId,
+    target: RoomOperationId,
+    created_at_ms: u64,
+    fingerprint: Option<[u8; hub_store::AUTOMOD_FINGERPRINT_BYTES]>,
+) -> Result<(), ScopedRoomError> {
+    let key = automod_fingerprints_key(topic, created_at_ms, target);
+    let held = rows.get(Table::AutoModFingerprints, &key)?;
+    match fingerprint {
+        Some(fingerprint) if held.as_deref() != Some(fingerprint.as_slice()) => {
+            planned.put(Table::AutoModFingerprints, &key, fingerprint.to_vec());
+        }
+        None if held.is_some() => planned.delete(Table::AutoModFingerprints, &key),
+        _ => {}
+    }
     Ok(())
 }
 
@@ -1140,6 +1165,21 @@ pub(super) fn plan_revision(
         if mention == Mention::Role {
             planned.flag_mention();
         }
+        // AutoMod's repeat rule reads the text of an author's previous
+        // messages by this hash, never by decrypting them.
+        let fingerprint = body.map(|body| {
+            super::automod::text_fingerprint(
+                body.payload.text.as_ref().map_or("", |text| text.as_str()),
+            )
+        });
+        plan_fingerprint(
+            batch.rows(),
+            &mut planned,
+            item.topic,
+            item.target,
+            created_at_ms,
+            fingerprint,
+        )?;
     }
     Ok(planned)
 }

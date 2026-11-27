@@ -492,6 +492,10 @@ impl AccountProtocolServer {
                         identity.account_id(),
                         identity.iroh_endpoint_id(),
                     ),
+                )?
+                .accept_handler(
+                    HubProtocol::StickerPack,
+                    crate::sticker_pack_net::StickerPackHandler::new(Arc::clone(&app)),
                 )?;
             if profile.serves(HubProtocol::DeviceSync) {
                 builder = builder.accept_handler(

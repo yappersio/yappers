@@ -1912,11 +1912,12 @@ pub async fn dm_send_sticker(
     sticker_id: String,
     title: String,
     reply_to: Option<String>,
+    pack_id: Option<String>,
     app: AppHandle,
     state: Active,
 ) -> Result<PacketDeliveryResponse, CommandError> {
     let result = state
-        .dm_send_sticker(peer_account_id, sticker_id, title, reply_to)
+        .dm_send_sticker(peer_account_id, sticker_id, title, reply_to, pack_id)
         .await;
     emit_dm_result(&app, &state, result)
 }

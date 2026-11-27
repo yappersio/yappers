@@ -145,6 +145,7 @@ export const settingsMessages = {
   sectionHelp: "Aide",
   sectionWorkspaces: "Canvas",
   sectionVoice: "Voix et audio",
+  sectionStickers: "Stickers",
   chatTitle: "Discussion",
   languageSectionTitle: "Langue",
   languagePickerLabel: "Langue de l'appli",
@@ -266,6 +267,8 @@ export const settingsMessages = {
   noiseCredit:
     "La suppression du bruit par IA utilise RNNoise, de Jean-Marc Valin, Mozilla et la Xiph.Org Foundation, via la bibliothèque nnnoiseless de Joe Neeman (BSD-3-Clause).",
   noiseLicenseTrigger: "Licence RNNoise",
+  stickersCreditTitle: "Stickers",
+  stickersCredit: (pack: string, author: string, license: string) => `${pack} : par ${author}, ${license}`,
   soundsCreditTitle: "Sons d'interface",
   soundsCredit:
     "Les sons d'interface sont synthétisés avec une copie adaptée de Cuelume, de Daniel Belyi, un ensemble sélectionné de sons d'interaction Web Audio (MIT).",

@@ -41,7 +41,7 @@ function message(overrides: Partial<ScopedMessage> = {}): ScopedMessage {
 
 function held(overrides: Partial<ScopedMessage> = {}): ScopedMessage {
   return message({
-    review: { revisionOperationId: "r".repeat(64), entries: ["casino"], expiresAtMs: FAR_FUTURE },
+    review: { revisionOperationId: "r".repeat(64), entries: ["casino"], reasons: [], expiresAtMs: FAR_FUTURE },
     ...overrides,
   });
 }

@@ -37,6 +37,7 @@ export function sectionLabel(
     sectionHelp: string;
     sectionDiagnostics: string;
     sectionVoice: string;
+    sectionStickers: string;
     sectionWorkspaces: string;
   },
   mailboxSection: string,
@@ -59,6 +60,8 @@ export function sectionLabel(
       return messages.sectionWorkspaces;
     case "voice":
       return messages.sectionVoice;
+    case "stickers":
+      return messages.sectionStickers;
     case "notifications":
       return notificationsSection;
     case "mailbox":

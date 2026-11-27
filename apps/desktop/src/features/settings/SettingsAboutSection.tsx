@@ -10,6 +10,7 @@ import { GAME_ICON_AUTHORS, GAME_ICONS_CREDIT } from "../../shared/ui/icons/game
 import gameIconsLicense from "../../shared/ui/icons/game/LICENSE.txt?raw";
 import emojiNotices from "../../shared/emoji/EMOJI-NOTICES.txt?raw";
 import { HubDisclosure } from "../../shared/ui/primitive/HubDisclosure";
+import { BUILTIN_STICKER_PACKS } from "../expressions/builtinStickerPacks";
 import { SettingsGroup, SettingsPage } from "./SettingsPage";
 import { SettingsWindowsStartup } from "./SettingsWindowsStartup";
 import { SettingsUpdates } from "../updates/SettingsUpdates";
@@ -78,6 +79,7 @@ export function SettingsAboutSection({ backend }: { backend: AppSnapshot["backen
       </SettingsGroup>
       <SettingsIconsCredit />
       <SettingsEmojiCredit />
+      <SettingsStickersCredit />
       <SettingsSoundsCredit />
       <SettingsNoiseSuppressionCredit />
     </SettingsPage>
@@ -105,6 +107,20 @@ export function SettingsEmojiCredit() {
         >{emojiNotices}</pre>
       </div>
     </HubDisclosure>
+  </SettingsGroup>;
+}
+
+/** Each bundled sticker pack's author and licence, as its `pack.json` names them. */
+export function SettingsStickersCredit() {
+  const { messages, locale } = useI18n();
+  const text = messages.settings;
+  if (BUILTIN_STICKER_PACKS.length === 0) return null;
+  return <SettingsGroup title={text.stickersCreditTitle}>
+    {BUILTIN_STICKER_PACKS.map((pack) => (
+      <p key={pack.id} data-scope="settings-page" data-part="credit" data-type="body"
+        className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-credit"
+      >{text.stickersCredit(pack.title[locale], pack.author, pack.license)}</p>
+    ))}
   </SettingsGroup>;
 }
 

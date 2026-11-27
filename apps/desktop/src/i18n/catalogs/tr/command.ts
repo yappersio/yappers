@@ -44,6 +44,7 @@ export const commandMessages: MessageCatalog["command"] = {
     language: ["Dil", "Yappers'ın konuştuğu dil", "yerel ayar", "türkçe", "ingilizce"],
     chat: ["Sohbet", "Kendi anahtarınla GIF ara", "gif", "giphy"],
     voice: ["Ses", "Cihazlar, bas-konuş ve ses düzeyleri", "mikrofon", "ses"],
+    stickers: ["Çıkartmalar", "Çıkartma paketlerin", "paket", "emoji"],
     notifications: [
       "Bildirimler",
       "Sesler, uyarılar ve Rahatsız etme",

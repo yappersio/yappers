@@ -93,7 +93,7 @@ fn fixture_plan(base: &Plan, rank: u8) -> Plan {
             || (index == 1
                 && matches!(
                     rank,
-                    1 | 2 | 4 | 5 | 6 | 7 | 8 | 11 | 13 | 17 | 23 | 36 | 37 | 42 | 46
+                    1 | 2 | 4 | 5 | 6 | 7 | 8 | 11 | 13 | 17 | 23 | 36 | 37 | 42 | 46 | 62
                 )) {
             2
         } else {
@@ -411,6 +411,8 @@ mod isolation_tests {
         assert_eq!(friendships(45), 1);
         assert_eq!(devices(46), [1, 2]);
         assert_eq!(friendships(46), 1);
+        assert_eq!(devices(62), [1, 2]);
+        assert_eq!(friendships(62), 1);
         assert_eq!(devices(47), [1, 1, 1]);
         assert_eq!(friendships(47), 2);
         assert_eq!(devices(48), [1, 1, 1, 1]);

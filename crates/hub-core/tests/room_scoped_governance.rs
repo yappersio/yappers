@@ -409,6 +409,26 @@ fn a_sound_subject_is_tag_28_with_its_sound_id() {
     assert!(encode_canonical_body(&forged).is_err());
 }
 
+/// AutoMod (2026-11-27): a link-domain page is tag 30 with its one-byte page;
+/// even, so a build that does not know it reads an ignorable subject.
+#[test]
+fn an_automod_domain_page_subject_is_tag_30() {
+    let key = SubjectKey::AutoModDomainPage(3);
+    assert_eq!(encode_canonical_body(&key).unwrap(), vec![0x1e, 0x03]);
+    assert_eq!(
+        decode_canonical_body::<SubjectKey>(&[0x1e, 0x03]).unwrap(),
+        key
+    );
+    assert_eq!(key.unknown_code(), None);
+    assert!(!UnknownGovernancePart::Subject(30).is_critical());
+    assert!(decode_canonical_body::<SubjectKey>(&[0x1e, 0x08]).is_err());
+    let forged = SubjectKey::Unknown {
+        tag: 30,
+        body: UnknownSubjectBody::new(&[0x03]).unwrap(),
+    };
+    assert!(encode_canonical_body(&forged).is_err());
+}
+
 /// P-FORWARD-COMPAT slice 4: a Space or channel field this build does not
 /// know is a bare code that decodes, and known fields keep the bytes of the
 /// unit variants they were.
@@ -421,6 +441,9 @@ fn subject_fields_are_open_codes() {
     );
     // Code 7 is NEW_MEMBER_WAIT_SET's field (P-MODERATION-SCALE); 9 is
     // still unknown.
+    let automod = SubjectKey::SpaceField(SpaceField::AutoMod);
+    assert_eq!(encode_canonical_body(&automod).unwrap(), vec![0x01, 0x0c]);
+    assert_eq!(automod.unknown_code(), None);
     let unknown = decode_canonical_body::<SubjectKey>(&[0x01, 0x09]).unwrap();
     assert_eq!(unknown, SubjectKey::SpaceField(SpaceField::Unknown(9)));
     assert_eq!(unknown.unknown_code(), Some(9));

@@ -95,6 +95,7 @@ pub(super) enum SubjectId {
     Epoch(RoomChannelId, ChannelKeyEpochId),
     Pin(RoomChannelId, RoomOperationId),
     WordFilterPage(u8),
+    AutoModDomainPage(u8),
     Approval(RoomChannelId, RoomOperationId),
     Everyone,
     Override(RoomChannelId, RoomPermissionOverrideTarget),
@@ -171,6 +172,7 @@ impl SubjectId {
                 message_create_operation_id,
             } => Self::Pin(channel_id, message_create_operation_id),
             SubjectKey::WordFilterPage(page) => Self::WordFilterPage(page),
+            SubjectKey::AutoModDomainPage(page) => Self::AutoModDomainPage(page),
             SubjectKey::Approval {
                 channel_id,
                 revision_operation_id,
@@ -308,6 +310,8 @@ pub(crate) fn action_references(action: &DecodedRoomScopedControlAction) -> Vec<
         | Action::MessagePinned(_)
         | Action::WordFilterSet(_)
         | Action::WordFilterEntriesSet(_)
+        | Action::AutoModSet(_)
+        | Action::AutoModLinkDomainsSet(_)
         | Action::MessageApproved(_)
         | Action::SpaceEveryonePermissionsSet(_)
         | Action::MemberPurged(_)
@@ -498,6 +502,10 @@ pub(crate) fn implied_subject_keys<'a>(
         | Action::OwnershipOfferClosed(_) => vec![SubjectKey::SpaceField(SpaceField::Owner)],
         Action::WordFilterSet(_) => vec![SubjectKey::SpaceField(SpaceField::WordFilter)],
         Action::WordFilterEntriesSet(set) => vec![SubjectKey::WordFilterPage(set.page)],
+        Action::AutoModSet(_) => vec![SubjectKey::SpaceField(SpaceField::AutoMod)],
+        Action::AutoModLinkDomainsSet(set) => {
+            vec![SubjectKey::AutoModDomainPage(set.page)]
+        }
         Action::MessageApproved(approval) => vec![SubjectKey::Approval {
             channel_id: channel?,
             revision_operation_id: approval.revision_operation_id,

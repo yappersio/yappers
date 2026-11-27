@@ -235,6 +235,9 @@ pub enum SignatureDomain {
     SpaceWakeRegistration,
     SpaceReport,
     SpaceReportStatus,
+    /// Stickers: a device's signature over its account's public sticker
+    /// pack manifest, which any peer may relay but never change.
+    StickerPackManifest,
 }
 
 impl SignatureDomain {
@@ -320,6 +323,7 @@ impl SignatureDomain {
             Self::SpaceWakeRegistration => b"hub.space-wake-registration-signature.v1",
             Self::SpaceReport => b"hub.space-report-signature.v1",
             Self::SpaceReportStatus => b"hub.space-report-status-signature.v1",
+            Self::StickerPackManifest => b"hub.sticker-pack-manifest-signature.v1",
         }
     }
 
@@ -392,6 +396,9 @@ impl SignatureDomain {
             // body bound does not: the app realtime message type's does.
             Self::AppRealtimeFrame => MessageType::DmAppRealtime,
             Self::ManifestAuthorityBinding => MessageType::ManifestAuthority,
+            // A pack manifest is content metadata; its transcript must hold
+            // up to `STICKER_PACK_MANIFEST_UNSIGNED_BYTES`.
+            Self::StickerPackManifest => MessageType::Content,
             Self::CurrentCarriageProof => MessageType::ArtifactAuthority,
         }
     }

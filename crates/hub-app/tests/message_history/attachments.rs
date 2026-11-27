@@ -299,6 +299,7 @@ async fn a_sticker_dm_is_sent_shown_checked_and_reused() {
         height: sticker.height,
         sticker_id: sticker.sticker_id,
         pack_item: None,
+        ext: Default::default(),
     };
     let first = hub_app::stage_direct_message_sticker(
         &fixture.app,

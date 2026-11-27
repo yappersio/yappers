@@ -51,6 +51,7 @@ mod safety_words;
 mod seeder;
 mod soundboard;
 mod spaces;
+mod sticker_packs;
 mod webxdc_lane;
 mod yapp_gate;
 
@@ -478,6 +479,7 @@ coverage_ranks! {
     59 => app_mirror::run(exec).await,
     60 => app_mirror::windowed_room(exec).await,
     61 => app_durability::run(exec).await,
+    62 => sticker_packs::sticker_packs(exec).await,
 }
 
 #[cfg(test)]

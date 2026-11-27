@@ -41,6 +41,10 @@ use crate::{
     limits::{
         CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES, CHANNEL_KEY_EPOCH_EXTENSION_BYTES,
         MAX_KEY_BUNDLE_CHUNKS, ROOM_ADMIN_APPOINTED_ACTION_BYTES, ROOM_ADMIN_REMOVED_ACTION_BYTES,
+        ROOM_AUTOMOD_DOMAIN_BYTES, ROOM_AUTOMOD_DOMAIN_PAGE_ENTRIES, ROOM_AUTOMOD_DOMAIN_PAGES,
+        ROOM_AUTOMOD_EXEMPT_ROLES, ROOM_AUTOMOD_LINK_DOMAINS_SET_ACTION_BYTES,
+        ROOM_AUTOMOD_MAX_MENTIONS, ROOM_AUTOMOD_MAX_RATE_COUNT, ROOM_AUTOMOD_MAX_REPEAT_COUNT,
+        ROOM_AUTOMOD_MAX_REPEAT_WINDOW_SECONDS, ROOM_AUTOMOD_SET_ACTION_BYTES,
         ROOM_CATEGORY_ARCHIVED_ACTION_BYTES, ROOM_CATEGORY_CREATED_ACTION_BYTES,
         ROOM_CATEGORY_UPDATED_ACTION_BYTES, ROOM_CHANNEL_ACCESS_GRANTED_ACTION_BYTES,
         ROOM_CHANNEL_ACCESS_REVOKED_ACTION_BYTES, ROOM_CHANNEL_ARCHIVED_ACTION_BYTES,
@@ -276,7 +280,12 @@ open_kind!(
     SPACE_SOUND_REMOVED = 65,
     // ADR 0066 section 7 (review G2): the owner voids one loss, which then
     // takes nothing. In SPACE_GOVERNANCE; odd: it changes what counts.
-    LOSS_VOIDED = 67
+    LOSS_VOIDED = 67,
+    // AutoMod (2026-11-27): the link filter, mention limit and spam rules
+    // beside the word filter, in SPACE_GOVERNANCE. Even codes: an older build
+    // stores them without effect and keeps its full history.
+    AUTOMOD_SET = 72,
+    AUTOMOD_LINK_DOMAINS_SET = 74
 );
 // Test round 1, T34: how a word-filter entry matches -- a whole word, or a
 // word's start, for suffixed forms -- and what a match does: masks the
@@ -287,6 +296,19 @@ open_kind!(RoomWordFilterAction, MASK = 1, HOLD = 2, BLOCK = 3);
 // Test round 1, T34 and T37: the built-in word lists a Space may switch on.
 // A rule names a list and never carries its words.
 open_kind!(RoomWordFilterPresetList, ENGLISH = 1, TURKISH = 2);
+// AutoMod (2026-11-27): how the link filter reads a message's links -- off,
+// every link, only the listed domains, or every link but the listed domains --
+// and what a link, mention or spam violation does: hold the message for
+// review, or hold it and have an honest sender refuse to send it. Spam
+// violations always hold.
+open_kind!(
+    RoomAutoModLinkMode,
+    OFF = 1,
+    BLOCK_ALL = 2,
+    ALLOW = 3,
+    BLOCK = 4
+);
+open_kind!(RoomAutoModAction, HOLD = 1, BLOCK = 2);
 // ADR 0055 plan slice S34c, owner decisions 32 and 34: what one channel
 // access grant lets its grantee do there. A grantee reads and writes when any
 // of its grants is `READ_WRITE`; an announcement channel is a grant to
@@ -533,6 +555,16 @@ canonical!(
     ROOM_WORD_FILTER_ENTRIES_SET_ACTION_BYTES
 );
 canonical!(
+    RoomAutoModSetAction,
+    "room-automod-set-action-v1",
+    ROOM_AUTOMOD_SET_ACTION_BYTES
+);
+canonical!(
+    RoomAutoModLinkDomainsSetAction,
+    "room-automod-link-domains-set-action-v1",
+    ROOM_AUTOMOD_LINK_DOMAINS_SET_ACTION_BYTES
+);
+canonical!(
     RoomMessageApprovedAction,
     "room-message-approved-action-v1",
     ROOM_MESSAGE_APPROVED_ACTION_BYTES
@@ -724,6 +756,20 @@ pub enum RoomScopedControlShapeError {
     InvalidWordFilterHoldDays,
     #[error("word filter page is past the last page")]
     InvalidWordFilterPage,
+    #[error("automod link domain is not a normalised lowercase host")]
+    InvalidAutoModDomain,
+    #[error("automod link domains are not strictly ascending")]
+    InvalidAutoModDomains,
+    #[error("automod exempt roles are not strictly ascending")]
+    InvalidAutoModExemptRoles,
+    #[error("automod mention limit is outside 0 to 50")]
+    InvalidAutoModMentionLimit,
+    #[error("automod repeat rule is outside 0 to 20 copies in 1 to 300 seconds")]
+    InvalidAutoModRepeat,
+    #[error("automod rate limit is outside 0 to 100 messages")]
+    InvalidAutoModRate,
+    #[error("automod link mode or action is unknown")]
+    InvalidAutoModSetting,
 }
 
 #[derive(Debug, thiserror::Error)]
