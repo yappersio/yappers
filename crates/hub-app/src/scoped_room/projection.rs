@@ -2509,11 +2509,13 @@ impl ScopedRoomUseCases {
         limit: usize,
     ) -> Result<ScopedMessagePage, ScopedProjectionError> {
         // docs/design/threads.md: a thread's messages leave the main
-        // timeline, so a page reads on in windows of at least
-        // [`MAIN_TIMELINE_WINDOW`] until it is full or the channel ends, at
-        // most [`MAIN_TIMELINE_SCAN_ROUNDS`] windows. A full page resumes
+        // timeline, so a page reads on until it is full or the channel ends,
+        // at most [`MAIN_TIMELINE_SCAN_ROUNDS`] windows. The first window is
+        // the page itself, so a channel without threads reads no row before
+        // it; only a page that thread messages left short reads on, in
+        // windows of at least [`MAIN_TIMELINE_WINDOW`]. A full page resumes
         // before its own oldest message.
-        let window_rows = limit.max(MAIN_TIMELINE_WINDOW);
+        let mut window_rows = limit;
         let mut messages: Vec<ScopedMessageView> = Vec::new();
         let mut before_position = before_position;
         let mut next_position = None;
@@ -2552,6 +2554,7 @@ impl ScopedRoomUseCases {
                 break;
             }
             before_position = next;
+            window_rows = limit.max(MAIN_TIMELINE_WINDOW);
         }
         let next_cursor = next_position.map(|(created_at_ms, operation_id)| ScopedMessageCursor {
             created_at_ms,
