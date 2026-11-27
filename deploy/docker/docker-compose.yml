@@ -75,7 +75,29 @@ services:
       - push-gateway-data:/var/lib/hub-push-gateway
       - ./secrets:/run/secrets:ro
 
+  server:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/server.Dockerfile
+    image: yappers/server:local
+    restart: unless-stopped
+    profiles: ["server"]
+    environment:
+      YAPPERS_SERVER_DATA: /var/lib/yappers-server
+      YAPPERS_SERVER_KEY_FILE: /run/secrets/yappers-server-key
+      RUST_LOG: ${RUST_LOG:-warn}
+    volumes:
+      - server-data:/var/lib/yappers-server
+      - ${YAPPERS_SERVER_BOTS_DIR:-./bots}:/bots:ro
+    secrets:
+      - yappers-server-key
+
+secrets:
+  yappers-server-key:
+    file: ${YAPPERS_SERVER_KEY_SOURCE:-./secrets/yappers-server-key}
+
 volumes:
   relay-data:
   mailbox-data:
   push-gateway-data:
+  server-data:

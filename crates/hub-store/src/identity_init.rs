@@ -560,14 +560,14 @@ fn identity_io(operation: &'static str, path: &Path, source: std::io::Error) -> 
 mod tests;
 
 /// Test-only: the opened bytes of the sealed identity file at `path`.
-#[cfg(test)]
-pub(crate) fn read_identity_file_for_test(path: &Path) -> Vec<u8> {
+#[cfg(any(test, feature = "test-support"))]
+pub fn read_identity_file_for_test(path: &Path) -> Vec<u8> {
     read_optional_with_limit(path, 1 << 20).unwrap().unwrap()
 }
 
 /// Test-only: writes `plaintext` sealed as the identity file at `path`.
-#[cfg(test)]
-pub(crate) fn write_identity_file_for_test(path: &Path, plaintext: &[u8]) {
+#[cfg(any(test, feature = "test-support"))]
+pub fn write_identity_file_for_test(path: &Path, plaintext: &[u8]) {
     let data_dir = path.parent().unwrap();
     let sealed = seal_identity_file(data_dir, &identity_purpose(path), plaintext).unwrap();
     std::fs::write(path, sealed).unwrap();

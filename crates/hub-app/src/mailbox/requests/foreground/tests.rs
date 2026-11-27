@@ -223,6 +223,25 @@ async fn live_eof_then_foreground_reconciliation_publishes_one_pending_node_from
     );
     intake::pending_sender(&alice_node, &bob, &mut runtime, &request.request).await;
     runtime.reconcile_routes().await.unwrap();
+    // Since 8bfd280e7 a renewed request from a pending sender supersedes its
+    // pending one, so the actual latest pending request is the one bob's own
+    // projection now shows; alice's own document still names her original.
+    let latest = bob
+        .store()
+        .account_views()
+        .materialize_current_checkpoint(bob_id)
+        .unwrap()
+        .unwrap()
+        .snapshot
+        .id_body
+        .contacts
+        .as_slice()
+        .iter()
+        .find(|contact| contact.peer_account == alice_id)
+        .unwrap()
+        .clone();
+    let latest_node = latest.requested.as_ref().unwrap().event_id;
+    let latest_request_id = latest.request_id.unwrap();
     assert_eq!(state(&bob, bob_id, alice_id), Some(ContactState::PENDING));
     runtime.shutdown().await.unwrap();
     alice_node.shutdown().await;
@@ -256,7 +275,12 @@ async fn live_eof_then_foreground_reconciliation_publishes_one_pending_node_from
             .requested
             .as_ref()
             .unwrap();
-        assert_eq!(provenance.event_id, request.node);
+        let expected = if peer == alice_id {
+            latest_node
+        } else {
+            request.node
+        };
+        assert_eq!(provenance.event_id, expected);
         assert_eq!(
             provenance.author_manifest_id.into_bytes(),
             request
@@ -279,7 +303,7 @@ async fn live_eof_then_foreground_reconciliation_publishes_one_pending_node_from
             "the sibling reduces the document without running request admission"
         );
     }
-    Box::pin(intake::decide(&service, &alice, &bob, request.request_id)).await;
+    Box::pin(intake::decide(&service, &alice, &bob, latest_request_id)).await;
     assert_eq!(
         state(&bob, bob_id, alice_id),
         Some(ContactState::ACCEPTED),

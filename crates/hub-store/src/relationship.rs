@@ -14,6 +14,7 @@ pub(crate) mod retirement;
 #[cfg(all(test, windows))]
 mod retirement_tests;
 mod sync;
+pub use request_nodes::MIN_RENEWAL_INTERVAL_MS;
 pub use retirement::RelationshipSyncedInboundOrderPage;
 
 pub(crate) use audit::audit;

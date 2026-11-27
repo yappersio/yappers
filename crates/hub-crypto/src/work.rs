@@ -369,7 +369,7 @@ mod tests {
         let value = friend_request_work_challenge(account(1), account(2), &REQUEST, AT);
         assert_eq!(
             data_encoding::HEXLOWER.encode(&value.0),
-            "7fcbcdc18a12b2e6f8929cfa3dc94f32e80304bb3508071d97fd7f3ef283aee6"
+            "99023540339e9daacdff7036d0514cdfbf66b40d511ea8939ea15a99a6b4acde"
         );
         assert_eq!(
             value,

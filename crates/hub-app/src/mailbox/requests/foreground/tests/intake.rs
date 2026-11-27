@@ -49,10 +49,30 @@ pub(super) async fn pending_sender(
             .is_empty(),
         "consumed peer staging is reclaimed by the production inbox maintenance turn"
     );
+    // Since 8bfd280e7 (owner fix, 2026-11-25) a renewed request from a pending
+    // sender supersedes its pending one, and a renewal restarts the pending pair
+    // at its latest request. These renewals are signed at the original's time,
+    // inside the renewal pace, so they are dropped: storage stays exactly flat.
+    let after = bob.store().relationships().usage(account).unwrap();
+    assert_eq!(after.peer_reservation_count, before.peer_reservation_count);
     assert_eq!(
-        bob.store().relationships().usage(account).unwrap(),
-        before,
-        "a pending sender cannot append more requested nodes before the local decision"
+        after.materialized_document_count,
+        before.materialized_document_count
+    );
+    assert_eq!(
+        (
+            after.event_count,
+            after.event_bytes,
+            after.record_count,
+            after.saved_document_bytes
+        ),
+        (
+            before.event_count,
+            before.event_bytes,
+            before.record_count,
+            before.saved_document_bytes
+        ),
+        "a pending sender's paced renewals add nothing: {after:?}"
     );
 }
 

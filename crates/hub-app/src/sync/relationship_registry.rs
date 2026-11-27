@@ -173,6 +173,9 @@ impl<'store> RelationshipDocumentRegistry<'store> {
         if candidate.descriptor() != &persisted.descriptor.id_body {
             return Err(RelationshipDocumentRegistryError::DescriptorMismatch);
         }
+        // A stranger's pending pair restarts at its latest request before anything is verified:
+        // an older request a sibling still holds is dropped here, never checked or stored.
+        candidate.restart_pending_inbound()?;
         let stored = persisted.document.records()?;
         let verify = records_to_verify(&stored, candidate.records()?);
         let usage_guard = self
@@ -327,8 +330,9 @@ impl HubApp {
         };
         let stored = candidate.records()?;
         candidate.apply_records(records)?;
+        candidate.restart_pending_inbound()?;
         let records = candidate.records()?;
-        if records.len() == stored.len() {
+        if records == stored {
             return Ok(false);
         }
         let verify = records_to_verify(&stored, records);

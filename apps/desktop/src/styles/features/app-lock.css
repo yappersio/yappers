@@ -88,10 +88,6 @@ html[data-app-locked] :is(#root, [data-hub-layer-root]) {
   background: var(--hub-bg-window);
 }
 
-[data-lock-background]:not([data-lock-background="art"]) .hub-scope-onboarding-stage.hub-part-backdrop {
-  display: none;
-}
-
 .hub-scope-lock.hub-part-background {
   position: fixed;
   inset-block-end: calc(var(--hub-mobile-safe-bottom, env(safe-area-inset-bottom)) + var(--hub-space-6));

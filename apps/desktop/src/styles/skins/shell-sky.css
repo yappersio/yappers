@@ -338,7 +338,7 @@
   /* The glass material (the mockup's `.glass`): the baked copy of the world shows through
      the translucent paper (WorldBackdrop's glass layer). */
 
-  :is(.hub-scope-sysnav.hub-part-root, .hub-scope-window-controls.hub-part-root) {
+  :is(.hub-scope-shell.hub-part-header-dock, .hub-scope-window-controls.hub-part-root) {
     border: var(--hub-line-width) solid var(--sky-line-glass);
     background: var(--hub-surface-chrome);
     box-shadow: var(--sky-shadow-glass);
@@ -362,6 +362,37 @@
   .hub-scope-sysnav.hub-part-root {
     padding: var(--sky-dock-inset);
     border-radius: var(--hub-radius-pill);
+  }
+
+  /* One glass dock holds the destinations and, after a hairline, search and details. The
+     destinations' own box is transparent inside it. */
+  .hub-scope-shell.hub-part-header-dock {
+    display: flex;
+    align-items: center;
+    gap: var(--hub-space-1);
+    padding: var(--sky-dock-inset);
+    border-radius: var(--hub-radius-pill);
+  }
+  .hub-scope-shell.hub-part-header-dock > .hub-scope-sysnav.hub-part-root {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+  .hub-scope-shell.hub-part-header-tools {
+    display: flex;
+    align-items: center;
+    gap: var(--hub-space-0-5);
+    padding-inline-start: var(--hub-space-1);
+    border-inline-start: var(--hub-line-width) solid var(--sky-bar-rule);
+  }
+  /* Everything in the dock is one control box: the dock's inner height, the glass's inner radius
+     and its hover tint (titlebar-hit.css sizes every title-bar control from these tokens). */
+  header.hub-scope-shell.hub-part-titlebar .hub-scope-shell.hub-part-header-dock {
+    --_hit: calc(var(--hub-header-control-h, 40px) - 2 * var(--sky-dock-inset) - 2 * var(--hub-line-width));
+    --_hit-radius: var(--sky-dock-item-radius);
+    --_hit-hover: var(--sky-glass-hover);
+    --_hit-pressed: var(--sky-dock-button-hover);
   }
 
   .hub-scope-sysnav[data-fit-axis="horizontal"] .hub-scope-icon-button.hub-part-root {
@@ -944,7 +975,7 @@
 }
 :root:is([data-hub-material="solid"], [data-hub-material="tinted"]).hub-exp-sky :is(
   .hub-scope-shell.hub-part-brand [data-shell-part="drawer-toggle"],
-  .hub-scope-sysnav.hub-part-root, .hub-scope-window-controls.hub-part-root,
+  .hub-scope-shell.hub-part-header-dock, .hub-scope-window-controls.hub-part-root,
   .hub-scope-status-pill.hub-part-root
 ) {
   background: var(--sky-header-material);
@@ -955,6 +986,7 @@
     :is(
         .hub-scope-sysnav.hub-part-root,
         .hub-scope-window-controls.hub-part-root,
+        .hub-scope-shell.hub-part-header-dock,
         .hub-scope-switcher.hub-part-thumb
       ) {
       border: 1px solid CanvasText;

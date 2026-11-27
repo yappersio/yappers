@@ -248,6 +248,9 @@ impl RelationshipRepository<'_> {
                 "descriptor or reductions missing",
             ));
         }
+        // A stranger's pending pair restarts at its latest request on every device, so an older
+        // request a sibling still holds, or one arriving late, never comes back.
+        candidate.restart_pending_inbound()?;
         let records = candidate.records()?;
         if records.is_empty() {
             return Err(RelationshipStoreError::SyncedDocumentRejected(
@@ -306,7 +309,9 @@ impl RelationshipRepository<'_> {
                 RelationshipDocument::load(descriptor.id_body.clone(), &snapshot.bytes)?;
             previous_records = previous.records()?;
             previous_nodes = super::request_nodes::usage(&previous_records)?;
-            if !records_are_subset(&previous_records, &records)? {
+            let restarted = pending_inbound_only(&descriptor.id_body, &previous_records)
+                && pending_inbound_only(&descriptor.id_body, &records);
+            if !restarted && !records_are_subset(&previous_records, &records)? {
                 return Err(RelationshipStoreError::SyncedDocumentRejected(
                     "records drop baseline records",
                 ));
@@ -410,7 +415,7 @@ impl RelationshipRepository<'_> {
             previous_nodes,
             super::request_nodes::usage(&records)?,
         )?;
-        super::request_nodes::rows::put(
+        super::request_nodes::rows::replace(
             &write,
             descriptor.account_id(),
             descriptor.id_body.peer_account,
@@ -658,6 +663,15 @@ fn index_records(
     Ok((events, freezes))
 }
 
+/// Whether `records` hold only a stranger's pending requests. A restart may replace such a
+/// stored document with its latest request; a pair with any other history never restarts.
+fn pending_inbound_only(
+    descriptor: &hub_core::document::RelationshipDocumentIdBody,
+    records: &[RelationshipDocumentRecord],
+) -> bool {
+    hub_viewbase::relationship_document::latest_pending_inbound(records, descriptor).is_some()
+}
+
 fn records_are_subset(
     previous: &[RelationshipDocumentRecord],
     next: &[RelationshipDocumentRecord],
@@ -687,22 +701,25 @@ pub(crate) fn apply_document_usage(
     next_bytes: usize,
     materialized: bool,
 ) -> Result<(), RelationshipStoreError> {
-    let record_delta = next_records.checked_sub(previous_records).ok_or(
-        RelationshipStoreError::SyncedDocumentRejected("document record count shrinks"),
-    )?;
-    let record_delta =
-        u64::try_from(record_delta).map_err(|_| RelationshipStoreError::DocumentQuotaExceeded)?;
+    // Only a restarted stranger pair's document shrinks; callers check every other one keeps
+    // its baseline records.
+    let previous_records = u64::try_from(previous_records)
+        .map_err(|_| RelationshipStoreError::DocumentQuotaExceeded)?;
+    let next_records =
+        u64::try_from(next_records).map_err(|_| RelationshipStoreError::DocumentQuotaExceeded)?;
     let previous_bytes =
         u64::try_from(previous_bytes).map_err(|_| RelationshipStoreError::DocumentQuotaExceeded)?;
     let next_bytes =
         u64::try_from(next_bytes).map_err(|_| RelationshipStoreError::DocumentQuotaExceeded)?;
     account.record_count = account
         .record_count
-        .checked_add(record_delta)
+        .checked_sub(previous_records)
+        .and_then(|count| count.checked_add(next_records))
         .ok_or(RelationshipStoreError::DocumentQuotaExceeded)?;
     directory.record_count = directory
         .record_count
-        .checked_add(record_delta)
+        .checked_sub(previous_records)
+        .and_then(|count| count.checked_add(next_records))
         .ok_or(RelationshipStoreError::DocumentQuotaExceeded)?;
     if materialized {
         account.materialized_document_count = account

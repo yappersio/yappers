@@ -5,7 +5,7 @@ import type { MessageCatalog } from "../../types";
 export const experienceRelayMessages: MessageCatalog["experienceRelay"] = {
   doors: {
     head: "Space'ler",
-    tag: "Herkes [doğrudan] bağlanır",
+    tag: "[Yappers]",
     create: "Yeni",
     join: "Katıl",
     build: (version: string) => `Sürüm ${version}`,
@@ -43,17 +43,12 @@ export const experienceRelayMessages: MessageCatalog["experienceRelay"] = {
     yourDevice: "senin cihazın",
   },
   portal: {
-    kicker: ["Sunucu atlaması", "Atlama 01", "Eşten eşe"],
-    from: "Nereden",
-    to: "Nereye",
-    node: (index: string) => `Düğüm ${index}`,
-    members: (count: number) => `${count} üye`,
-    log: "Kayıt",
-    route: "Rota",
-    local: "Yerel",
-    open: "Açık",
-    peerToPeer: "Eşten eşe",
-    ok: "Tamam",
+    kicker: ["Sunucu atlaması", "Atlama 01"],
+    /** The caption under the route line; the local variant for a route on this device. */
+    caption: {
+      peerToPeer: "Eşten eşe · şifreli",
+      local: "Yerel · şifreli",
+    },
     resolving: "{name} çözülüyor",
     tape: (from: string, to: string) =>
       `Sunucu atlaması ▸ ${from} → ${to} ▸ Atlama 01 ▸ `,
