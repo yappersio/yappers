@@ -216,6 +216,7 @@ fn controls() -> Vec<StreamControl> {
                 drawer: peer(0x51),
                 color: 7,
                 stroke: draw_stroke(DRAW_BATCH_MAX_POINTS),
+                signature: Ed25519Signature::from_bytes([0x0c; 64]),
             },
         },
     ]
@@ -247,10 +248,25 @@ fn a_maximal_relayed_stroke_batch_stays_small() {
             drawer: peer(0x51),
             color: 7,
             stroke: draw_stroke(DRAW_BATCH_MAX_POINTS),
+            signature: Ed25519Signature::from_bytes([0x0c; 64]),
         },
     };
     let encoded = encode_canonical_body(&relay).unwrap();
-    assert!(encoded.len() < 480, "{}", encoded.len());
+    assert!(encoded.len() < 540, "{}", encoded.len());
+    // What the sharer signs for it fits its exact bound.
+    let StreamControl::DrawRelay { relay, .. } = relay else {
+        unreachable!()
+    };
+    let origin = relay.origin(
+        RoomId::from_bytes([0x41; 32]),
+        RoomChannelId::from_bytes([0x42; 32]),
+        DeviceId::from_bytes([0x43; 32]),
+        TrackKind::SCREEN,
+    );
+    assert_eq!(
+        encode_canonical_body(&origin).unwrap().len(),
+        hub_core::limits::DRAW_RELAY_ORIGIN_BYTES
+    );
     // One point more than a batch carries does not decode.
     let mut points = vec![DrawPoint { x: 1, y: 1 }; DRAW_BATCH_MAX_POINTS + 1];
     assert!(
@@ -781,6 +797,7 @@ fn stream_controls_reject_what_does_not_fit_the_encoding() {
                 drawer: peer(0x51),
                 color: 8,
                 stroke: draw_stroke(1),
+                signature: Ed25519Signature::from_bytes([0x0c; 64]),
             },
         },
     ];

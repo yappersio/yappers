@@ -452,6 +452,22 @@ impl DeviceKeyBundle {
         crate::signing::sign_video_frame(&self.signing_key.0, origin)
     }
 
+    /// Signs one stroke batch drawn on this device's shared screen, for its
+    /// relay down the share's tree; the origin must be well formed and name
+    /// this device as its sharer.
+    pub fn sign_draw_relay(
+        &self,
+        origin: &hub_core::video_media::DrawRelayOrigin,
+    ) -> Result<hub_core::wire::Ed25519Signature, CryptoError> {
+        origin
+            .validate_shape()
+            .map_err(|_| CryptoError::InvalidProtocolBody)?;
+        if origin.sharer_device_id != self.device_id {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        crate::signing::sign_draw_relay(&self.signing_key.0, origin)
+    }
+
     /// Signs one frame of this device's voice in a large call
     /// (P-VOICE-FORWARDERS); the origin must be well formed and name this
     /// device as its speaker.

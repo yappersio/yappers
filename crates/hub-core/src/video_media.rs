@@ -15,8 +15,11 @@
 //!
 //! Drawing on a shared screen rides the same stream: a viewer's draw request
 //! and stroke batches go to the sharer, the sharer's answer goes back, and the
-//! sharer relays each stroke it accepted, naming its drawer, to the other
-//! viewers ([`DrawStroke`], [`DrawRelay`], [`DrawPermission`]).
+//! sharer relays each stroke it accepted, naming its drawer, down the relay
+//! tree ([`DrawStroke`], [`DrawRelay`], [`DrawPermission`]). The sharer's
+//! device signs each relay over a [`DrawRelayOrigin`] under
+//! `SignatureDomain::DrawRelay`, so a relaying viewer forwards it verbatim and
+//! can drop it, never change or forge it.
 //!
 //! `StreamCapacity`, `StreamParent`, `StreamChild`, `StreamReparent` and
 //! `StreamProgress` carry no extension region: a later field there is a new
@@ -59,9 +62,9 @@ use crate::{
     },
     ids::{AccountId, AudioSessionId, DeviceId, RoomChannelId, RoomId},
     limits::{
-        DRAW_BATCH_MAX_POINTS, DRAW_MAX_WIDTH, DRAW_PALETTE_COLORS, SMALL_EXTENSION_BYTES,
-        STREAM_CONTROL_BYTES, VIDEO_FRAME_HEADER_BYTES, VIDEO_FRAME_MAX_BYTES,
-        VIDEO_FRAME_ORIGIN_BYTES, VIDEO_FRAME_PAYLOAD_MAX_BYTES,
+        DRAW_BATCH_MAX_POINTS, DRAW_MAX_WIDTH, DRAW_PALETTE_COLORS, DRAW_RELAY_ORIGIN_BYTES,
+        SMALL_EXTENSION_BYTES, STREAM_CONTROL_BYTES, VIDEO_FRAME_HEADER_BYTES,
+        VIDEO_FRAME_MAX_BYTES, VIDEO_FRAME_ORIGIN_BYTES, VIDEO_FRAME_PAYLOAD_MAX_BYTES,
     },
     wire::{AudioCodecProfile, Ed25519Signature, VideoPayloadDigest, WireVersion},
 };
@@ -660,17 +663,95 @@ impl DrawStroke {
     }
 }
 
-/// A stroke batch the sharer accepted, relayed to the share's other viewers:
-/// who drew it, as the sharer's own link to them said, and its colour.
+/// A stroke batch the sharer accepted, relayed down the share's tree: who
+/// drew it, as the sharer's own link to them said, its colour, and the
+/// sharer device's signature over its [`DrawRelayOrigin`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DrawRelay {
     pub drawer: StreamPeer,
     pub color: u8,
     pub stroke: DrawStroke,
+    pub signature: Ed25519Signature,
 }
 
 impl DrawRelay {
     pub fn validate_shape(&self) -> Result<(), VideoShapeError> {
+        self.drawer.validate_shape()?;
+        if usize::from(self.color) >= DRAW_PALETTE_COLORS {
+            return Err(VideoShapeError::InvalidDraw);
+        }
+        self.stroke.validate_shape()
+    }
+
+    /// What the sharer signed for this relay, in the call and publication a
+    /// receiver knows: the channel (or a DM call's stand-ins), the sharer's
+    /// device and the track.
+    #[must_use]
+    pub fn origin(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        sharer_device_id: DeviceId,
+        track: TrackKind,
+    ) -> DrawRelayOrigin {
+        DrawRelayOrigin::new(
+            room_id,
+            channel_id,
+            sharer_device_id,
+            track,
+            self.drawer,
+            self.color,
+            self.stroke.clone(),
+        )
+    }
+}
+
+/// What the sharer's device signs for one relayed stroke batch: the call,
+/// the publication (its device, track and, in the stroke, its generation),
+/// the drawer, the colour and the batch itself. Never sent: each receiver
+/// rebuilds it from what it knows and the relay it got.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DrawRelayOrigin {
+    pub version: WireVersion,
+    pub room_id: RoomId,
+    pub channel_id: RoomChannelId,
+    pub sharer_device_id: DeviceId,
+    pub track: TrackKind,
+    pub drawer: StreamPeer,
+    pub color: u8,
+    pub stroke: DrawStroke,
+}
+
+impl DrawRelayOrigin {
+    #[must_use]
+    pub fn new(
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        sharer_device_id: DeviceId,
+        track: TrackKind,
+        drawer: StreamPeer,
+        color: u8,
+        stroke: DrawStroke,
+    ) -> Self {
+        Self {
+            version: WireVersion::new(),
+            room_id,
+            channel_id,
+            sharer_device_id,
+            track,
+            drawer,
+            color,
+            stroke,
+        }
+    }
+
+    pub fn validate_shape(&self) -> Result<(), VideoShapeError> {
+        if all_zero(self.room_id.as_bytes())
+            || all_zero(self.channel_id.as_bytes())
+            || all_zero(self.sharer_device_id.as_bytes())
+        {
+            return Err(VideoShapeError::ZeroIdentifier);
+        }
         self.drawer.validate_shape()?;
         if usize::from(self.color) >= DRAW_PALETTE_COLORS {
             return Err(VideoShapeError::InvalidDraw);
@@ -1481,6 +1562,17 @@ impl CanonicalBody for StreamControl {
         }
         StreamControl::validate_shape(self)
             .map_err(|_| CanonicalShapeError::new("invalid stream control"))
+    }
+}
+
+impl private::Sealed for DrawRelayOrigin {}
+impl CanonicalBody for DrawRelayOrigin {
+    const BODY_NAME: &'static str = "draw-relay-origin-v1";
+    const MAX_BODY_BYTES: usize = DRAW_RELAY_ORIGIN_BYTES;
+
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        DrawRelayOrigin::validate_shape(self)
+            .map_err(|_| CanonicalShapeError::new("invalid draw relay origin"))
     }
 }
 

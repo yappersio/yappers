@@ -309,6 +309,7 @@ fn controls() -> Vec<(&'static str, StreamControl)> {
                         ])
                         .unwrap(),
                     },
+                    signature: Ed25519Signature::from_bytes([0x0c; 64]),
                 },
             },
         ),
