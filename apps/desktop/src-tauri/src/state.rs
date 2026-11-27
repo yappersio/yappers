@@ -290,7 +290,9 @@ mod dm_calls;
 pub(crate) mod mailbox_settings;
 use mailbox_settings::DesktopMailboxSettings;
 pub use mailbox_settings::{MailboxSetting, MailboxSettingsResponse, MailboxTestResponse};
+mod gif_provider;
 pub(crate) mod mirror_spaces;
+pub use gif_provider::{GifKeyTestResponse, GifPageRequest, GifPageResponse};
 mod presence_settings;
 mod receipt_settings;
 mod space_relay_status;
@@ -1039,6 +1041,8 @@ impl fmt::Debug for AccountBackupResponse {
 #[derive(Debug)]
 pub enum DesktopStateError {
     StateUnavailable,
+    GifProviderUnavailable,
+    GifProviderInvalid,
     PushSettingsUnavailable,
     ConnectionPrivacyUnavailable,
     ConnectionPrivacyRestart,

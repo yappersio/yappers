@@ -22,7 +22,7 @@ fn error(code: &'static str) -> Error {
 }
 
 /// The documents the webview captured, by key; every other document is a native setting.
-const FRONTEND_DOCUMENTS: [&str; 9] = [
+pub(super) const FRONTEND_DOCUMENTS: [&str; 9] = [
     "appearance",
     "notifications",
     "notification-levels",

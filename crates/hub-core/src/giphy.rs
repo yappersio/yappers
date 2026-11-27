@@ -28,8 +28,8 @@ pub const GIPHY_MEDIA_HOSTS: [&str; 7] = [
     "i.giphy.com",
 ];
 
-/// The GIPHY API host the picker's webview `fetch` may reach. Never a media
-/// host, and never a host a GIF body may name.
+/// The GIPHY API host the desktop host's provider command reaches with the
+/// user's saved key. Never a media host, and never a host a GIF body may name.
 pub const GIPHY_API_HOST: &str = "api.giphy.com";
 
 /// The whole URL bound, also its Postcard string bound.
