@@ -1,6 +1,6 @@
-// The Spaces route's two dialogs (owner 2026-09-30): the switcher's create button reaches Create a
-// Space and its join button Join a Space, and neither ever opens the other's. The dialogs are
-// replaced by markers that say whether they are open, and with which link.
+// The Spaces route's two dialogs (owner 2026-09-30): the switcher's create button reaches the
+// first-Space window and its join button Join a Space, and neither ever opens the other's. The
+// dialogs are replaced by markers that say whether they are open, and with which link.
 
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
@@ -9,10 +9,10 @@ import { parseMarkup, type MarkupNode } from "../../test/markup";
 
 import { SpacesDialogsHost, type SpacesDialogs } from "./SpacesDialogsHost";
 
-vi.mock("./ScopedCreateSpaceDialog", async () => {
+vi.mock("../onboarding/firstSpace/FirstSpaceDialog", async () => {
   const { createElement } = await import("react");
   return {
-    ScopedCreateSpaceDialog: ({ open }: { open: boolean }) =>
+    FirstSpaceDialog: ({ open }: { open: boolean }) =>
       createElement("i", { "data-dialog": "create", "data-open": String(open) }),
   };
 });
@@ -52,13 +52,13 @@ function render(dialogs: Pick<SpacesDialogs, "open" | "prefill">): Record<"creat
 }
 
 describe("the Spaces route's dialogs", () => {
-  it("open Create a Space for the create intent and leave Join a Space shut", () => {
+  it("open the first-Space window for the create intent and leave Join a Space shut", () => {
     const { create, join } = render({ open: "create", prefill: "" });
     expect(create.attrs["data-open"]).toBe("true");
     expect(join.attrs["data-open"]).toBe("false");
   });
 
-  it("open Join a Space for the join intent, with its link, and leave Create a Space shut", () => {
+  it("open Join a Space for the join intent, with its link, and leave the create window shut", () => {
     const { create, join } = render({ open: "join", prefill: "7K2P-9QXM" });
     expect(join.attrs["data-open"]).toBe("true");
     expect(join.attrs["data-prefill"]).toBe("7K2P-9QXM");

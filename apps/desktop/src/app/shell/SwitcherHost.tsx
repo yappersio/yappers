@@ -28,6 +28,8 @@ import type { ScopedSpaceSummary, ScopedSyncingSpace } from "../../bridge/scoped
 import { folderArtStore } from "../../features/dock/folderArtStore";
 import { createFolderArtLayoutSync } from "../../features/dock/folderArtLifecycle";
 import { FolderArtDialog } from "../../features/dock/FolderArtDialog";
+import { firstRunPreferencesStore } from "../../features/onboarding/firstSpace/firstRunPreferences";
+import { useFirstRunPulse } from "../../features/onboarding/firstSpace/useFirstRun";
 import { fetchScopedSpaceList } from "../../features/scopedSpaces/scopedSpaceQueries";
 import { scopedRefreshVisible } from "../../features/scopedSpaces/scopedRefreshPolicy";
 import { SCOPED_SPACE_LIST_KEY, scopedChannelsKey } from "../../features/scopedSpaces/scopedSpaceQueryRuntime";
@@ -227,6 +229,7 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
   const suppressClick = useRef(false);
 
   const { status } = data;
+  const firstRunSpaces = useFirstRunPulse("spaces", accountId);
   const expandedItems = useMemo(() => expandSwitcherFolders(data.items, openFolders), [data.items, openFolders]);
   const hasSpaces = expandedItems.some(item => item.kind === "space" || item.kind === "group");
   // With Spaces, Create and Join are one add tile (owner 2026-11-26); the empty dock keeps both.
@@ -274,6 +277,8 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
 
   const activate = useCallback(
     (item: SwitcherItem, origin: DOMRect | undefined, viaKeyboard: boolean, element: HTMLElement | null) => {
+      // The first press ends the create-Space hint for good, whether it opens the dialog or a flow.
+      if (item.kind === "create") firstRunPreferencesStore.getState().stopSpacesPulse();
       // With Spaces, the one add tile opens the Add a Space dialog instead of a flow directly.
       if (opensAddSpaceDialog(item.kind, hasSpaces)) {
         addSpaceFlow.current = false;
@@ -526,6 +531,12 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
       "data-kind": item.kind,
       "data-current": item.id === currentId ? "" : undefined,
       "data-focus-target": item.kind === "group" ? `dock-folder:${item.folderId}` : undefined,
+      ...(item.kind === "create" && firstRunSpaces
+        ? {
+            "data-first-run-hint": "spaces" as const,
+            "data-first-run-placement": orientation === "vertical" ? "right-start" : "bottom-start",
+          }
+        : undefined),
       onClick(event: MouseEvent<HTMLElement>) {
         if (suppressClick.current) {
           suppressClick.current = false;
@@ -608,6 +619,7 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
     },
     itemProps,
     accountId,
+    firstRunHint: firstRunSpaces ? "spaces" : undefined,
   };
 
   return (

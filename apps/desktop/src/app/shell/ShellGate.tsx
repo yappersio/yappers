@@ -15,6 +15,7 @@ import { RouterProvider } from "react-router/dom";
 
 import { retryStartupOpen, type AppSnapshot } from "../../bridge/backend";
 import { FinalizationStatus } from "../../features/onboarding/FinalizationStatus";
+import { HandoffCompleteContext } from "./HandoffCompleteContext";
 import { PreProductFrame } from "../../features/onboarding/PreProductFrame";
 import { HandoffHost, shouldSkipOnboardingHandoff } from "../../features/onboarding/visual/HandoffHost";
 import {
@@ -224,11 +225,11 @@ function ProductRouterGate({
   }
 
   return (
-    <>
+    <HandoffCompleteContext.Provider value={handoffComplete}>
       <RouterProvider router={productRouter} />
       <RefusedNavigationOwner accountId={accountId} />
       {!handoffComplete && <HandoffSlot onComplete={completeHandoff} />}
-    </>
+    </HandoffCompleteContext.Provider>
   );
 }
 

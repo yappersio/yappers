@@ -16,7 +16,13 @@ function Glyph({ id }: { id: MobileDestination }) {
 
 /** Five familiar destinations, drawn in each look's own street/signage language. */
 export function MobileNavigation({ items, label, onNavigate }: {
-  items: readonly { id: MobileDestination; label: string; destination: string; active: boolean }[];
+  items: readonly {
+    id: MobileDestination;
+    label: string;
+    destination: string;
+    active: boolean;
+    firstRun?: { hint: "friends"; placement: string };
+  }[];
   label: string;
   onNavigate(destination: string): void;
 }) {
@@ -29,6 +35,12 @@ export function MobileNavigation({ items, label, onNavigate }: {
     <div className="mobile-navigation-track" style={{ "--mobile-navigation-index": active, "--mobile-navigation-count": items.length } as CSSProperties}>
       <div className="mobile-navigation-marker" aria-hidden="true">{Marker && <Marker index={active} count={items.length} />}</div>
       {items.map((item, index) => <button key={item.id} type="button" className="mobile-navigation-stop" data-mobile-tab={item.id}
+        {...(item.firstRun === undefined
+          ? undefined
+          : {
+              "data-first-run-hint": item.firstRun.hint,
+              "data-first-run-placement": item.firstRun.placement,
+            })}
         aria-label={item.label} aria-current={item.active ? "page" : undefined} onClick={() => { if (tabHaptic !== undefined && !item.active) mobileHaptic(tabHaptic); onNavigate(item.destination); }}>
         <span className="mobile-navigation-code" aria-hidden="true">{String(index + 1).padStart(2, "0")}</span>
         <span className="mobile-navigation-icon" aria-hidden="true"><Glyph id={item.id} /></span>
