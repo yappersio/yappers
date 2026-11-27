@@ -180,6 +180,7 @@ export function dismissToastByUser(id: ToastId): void {
   const record = toastStore.getState().toasts.find((candidate) => candidate.id === id);
   if (record === undefined || record.closing) return;
   set(dismissToast(toastStore.getState(), id));
+  record.options.onClose?.();
   record.options.onDismiss?.();
 }
 

@@ -23,6 +23,7 @@ import { conversationStore } from "../../features/messages/conversationStore";
 import { useGifKeyPresence } from "../../features/expressions/gifKeyPresenceStore";
 import { NativeSourcePickerHost } from "../../features/screenShare/NativeSourcePicker";
 import { ScreenShareNoticeHost } from "../../features/screenShare/ScreenShareNoticeHost";
+import { DrawRequestToasts } from "../../features/screenShare/DrawRequestToasts";
 import { useScreenShareOwner } from "../../features/screenShare/screenShareOwner";
 import { SCOPED_SPACE_LIST_KEY } from "../../features/scopedSpaces/scopedSpaceQueryRuntime";
 import { useScopedSpaceQuery } from "../../features/scopedSpaces/scopedSpaceQueryStore";
@@ -167,6 +168,7 @@ function ReadyDesktopShell({ backend, account, revision }: ReadyDesktopShellProp
       <DmCallIncomingHost accountId={account.accountId} />
       <DmCallPermissionHost />
       <ScreenShareNoticeHost />
+      <DrawRequestToasts />
       <NativeSourcePickerHost />
       <ScopedJoinRequestsSheetHost accountId={account.accountId} />
       <MessageClockNotice accountId={account.accountId} />

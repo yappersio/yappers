@@ -34,6 +34,7 @@ import {
 import { presetOf } from "./capabilityProbe";
 import { closeNativeSourcePicker, pickNativeSource } from "./NativeSourcePicker";
 import { nativePublishStats } from "./publishStats";
+import { screenShareDraw } from "./shareDraw";
 import type {
   BestFor,
   ShareController,
@@ -137,6 +138,7 @@ export function createNativeShareController(
   ): Promise<void> {
     if (candidate.over) return;
     candidate.over = true;
+    screenShareDraw.end();
     // A Change source list open for this share goes with it.
     dependencies.closePickSource();
     const ended = reason === "stopped" ? null : { reason };
@@ -168,6 +170,14 @@ export function createNativeShareController(
     onViewers: (viewers) => {
       if (running(candidate)) update({ viewers });
     },
+    // The host knows the captured monitor's place; a window's strokes stay on the viewers'
+    // pictures.
+    ...screenShareDraw.handlers(() => ({
+      surface: candidate.request.surface === "window" ? "window" : "monitor",
+      width: 0,
+      height: 0,
+      native: true,
+    })),
     onCaptureEnded: (reason) => void teardown(candidate, endOf(reason), true),
     onSoundBlocked: () => {
       if (!running(candidate)) return;

@@ -345,12 +345,13 @@ pub use audio_runtime::{
     prepare_audio_session, run_live_audio_session,
 };
 pub use audio_runtime::{
-    CameraEncoding, EncodedVideoFrame, EncoderTargets, LiveShare, LiveViewer, LockStopped,
-    PushOutcome, RelaySettings, ScreenShareError, ScreenShareState, ScreenShareUseCases,
-    ShareBestFor, ShareEnd, ShareFrameRate, ShareQuality, ShareResolution, ShareSession,
-    ShareSettings, SharerEvent, SharerNotice, StreamAudioFrame, StreamInfo, StreamPeer,
-    StreamSettings, TrackKind, VideoDecoders, ViewerEvent, ViewerFrame, ViewerNotice, WatchAsk,
-    WatchEnd, WatchParent, WatchSession, WatchStatus, WatchTotals, camera_encodings,
+    CameraEncoding, DrawPoint, DrawStatus, Drawers, DrawnStroke, EncodedVideoFrame, EncoderTargets,
+    LiveShare, LiveViewer, LockStopped, PushOutcome, RelaySettings, ScreenShareError,
+    ScreenShareState, ScreenShareUseCases, ShareBestFor, ShareEnd, ShareFrameRate, ShareQuality,
+    ShareResolution, ShareSession, ShareSettings, SharerEvent, SharerNotice, StreamAudioFrame,
+    StreamInfo, StreamPeer, StreamSettings, StrokeInput, TrackKind, VideoDecoders, ViewerEvent,
+    ViewerFrame, ViewerNotice, WatchAsk, WatchEnd, WatchParent, WatchSession, WatchStatus,
+    WatchTotals, camera_encodings,
 };
 pub use audio_runtime::{
     DEFAULT_SOUND_IDS, SoundboardCounters, SoundboardPlayError, SoundboardPlayed,

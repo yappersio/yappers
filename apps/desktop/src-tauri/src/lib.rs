@@ -110,6 +110,8 @@ mod scoped_word_filter_commands;
 mod screen_share_commands;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod screen_share_native_commands;
+#[cfg(desktop)]
+mod screen_share_overlay;
 mod secret_capture;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod seeder_pool;
@@ -1070,6 +1072,16 @@ pub fn run() {
             screen_share_commands::screen_share_unsubscribe,
             screen_share_commands::screen_share_unsubscribe_all,
             screen_share_commands::screen_share_report_stats,
+            screen_share_commands::screen_share_answer_draw,
+            screen_share_commands::screen_share_revoke_draw,
+            screen_share_commands::screen_share_request_draw,
+            screen_share_commands::screen_share_send_stroke,
+            #[cfg(desktop)]
+            screen_share_overlay::screen_share_overlay_show,
+            #[cfg(desktop)]
+            screen_share_overlay::screen_share_overlay_hide,
+            #[cfg(desktop)]
+            screen_share_overlay::screen_share_overlay_draw,
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             screen_share_native_commands::screen_share_start_native,
             #[cfg(any(target_os = "macos", target_os = "windows"))]

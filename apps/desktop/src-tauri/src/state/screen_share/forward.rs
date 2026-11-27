@@ -145,6 +145,8 @@ pub(super) async fn forward_viewer_events(
             }
             ViewerEvent::Notice(notice) => ViewerMessage::Event(ViewerEventDto::notice(notice)),
             ViewerEvent::Serving(serving) => ViewerMessage::Event(ViewerEventDto::serving(serving)),
+            ViewerEvent::Draw(status) => ViewerMessage::Event(ViewerEventDto::draw(status)),
+            ViewerEvent::Stroke(stroke) => ViewerMessage::Event(ViewerEventDto::stroke(stroke)),
             ViewerEvent::Ended(end) => {
                 let delivered = sink(
                     subscription,

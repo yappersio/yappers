@@ -1,0 +1,499 @@
+//! The sharer's draw overlay: while at least one viewer may draw on this
+//! device's shared screen, a transparent, click-through, always-on-top window
+//! covers the shared monitor and shows the strokes, each fading out about
+//! three seconds after its last point (`public/draw-overlay.js`).
+//!
+//! The page drives it: `screen_share_overlay_show` when the first grant goes
+//! live, with what the capture shares; `screen_share_overlay_draw` for every
+//! stroke batch the share hands it; `screen_share_overlay_hide` when the last
+//! grant ends or the share stops. The window
+//!
+//! - is kept out of screen captures (`content_protected`), so the shared
+//!   picture never carries a stroke twice: every viewer draws strokes over
+//!   the video itself;
+//! - ignores the cursor and never takes focus, so the sharer keeps working;
+//! - takes the main window's WebView profile and browser arguments, which
+//!   every WebView2 of the process must share;
+//! - loads only the app's own static page, which takes strokes by `eval`
+//!   from here and holds nothing else.
+//!
+//! Only a whole monitor is covered: a shared window's bounds move, so a window
+//! share keeps the strokes on the viewers' pictures only. Which monitor:
+//!
+//! - a native capture (Windows) names the captured monitor's place on the
+//!   desktop, which picks it exactly, identical monitors included;
+//! - a native capture on macOS names its pixel size and scale, which picks
+//!   the one monitor of both;
+//! - the webview's capture names only its size: the one monitor of that
+//!   size, or the only monitor there is.
+//!
+//! Anything ambiguous shows no overlay. On macOS the window joins every Space
+//! and full-screen app at the status-window level; its transparency needs
+//! Tauri's `macos-private-api` feature, which this app can use because its
+//! Mac build ships notarized outside the Mac App Store. Linux has no capture
+//! exclusion: there the overlay may also show in the shared picture, a moment
+//! behind each viewer's own copy.
+
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Manager};
+
+use crate::commands::CommandError;
+
+const LABEL: &str = "draw-overlay";
+const PAGE: &str = "draw-overlay.html";
+/// The most batches one call hands the overlay.
+const MAX_BATCHES: usize = 64;
+/// The most numbers one batch's points carry: 64 points, x then y.
+const MAX_POINT_NUMBERS: usize = 2 * hub_core::limits::DRAW_BATCH_MAX_POINTS;
+const MAX_KEY_LEN: usize = 160;
+
+/// What the capture shares, as the page knows it.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OverlayTargetInput {
+    surface: OverlaySurface,
+    width: u32,
+    height: u32,
+    /// The share is a native capture: the host knows its monitor itself.
+    native: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum OverlaySurface {
+    Monitor,
+    Window,
+    Unknown,
+}
+
+/// One stroke batch for the overlay: `key` names its stroke (drawer and
+/// stroke id), `points` is flat, x then y, each `0..=65535`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OverlayStroke {
+    key: String,
+    color: u8,
+    width: u8,
+    end: bool,
+    points: Vec<u16>,
+}
+
+impl OverlayStroke {
+    fn valid(&self) -> bool {
+        !self.key.is_empty()
+            && self.key.len() <= MAX_KEY_LEN
+            && self
+                .key
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b':'))
+            && usize::from(self.color) < hub_core::limits::DRAW_PALETTE_COLORS
+            && (1..=hub_core::limits::DRAW_MAX_WIDTH).contains(&self.width)
+            && !self.points.is_empty()
+            && self.points.len().is_multiple_of(2)
+            && self.points.len() <= MAX_POINT_NUMBERS
+    }
+}
+
+/// A rectangle of the desktop in physical pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Area {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+}
+
+/// One monitor as the window system lists it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Screen {
+    area: Area,
+    /// Its scale in thousandths.
+    scale_milli: u32,
+}
+
+/// What names the shared monitor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shared {
+    /// The webview's capture: only its size.
+    Size(u32, u32),
+    /// A native capture: its size, and its place or scale where known.
+    Native {
+        position: Option<(i32, i32)>,
+        width: u32,
+        height: u32,
+        scale_milli: Option<u32>,
+    },
+}
+
+/// The only item of `items`, or the only screen there is.
+fn only(screens: &[Screen], mut items: impl Iterator<Item = Screen>) -> Option<Area> {
+    match (items.next(), items.next()) {
+        (Some(screen), None) => Some(screen.area),
+        (None, None) if screens.len() == 1 => screens.first().map(|screen| screen.area),
+        _ => None,
+    }
+}
+
+/// The area the overlay covers, among `screens` (see the module doc).
+fn pick_area(screens: &[Screen], shared: Shared) -> Option<Area> {
+    match shared {
+        Shared::Size(width, height) => only(
+            screens,
+            screens
+                .iter()
+                .copied()
+                .filter(|screen| (screen.area.width, screen.area.height) == (width, height)),
+        ),
+        Shared::Native {
+            position: Some((x, y)),
+            width,
+            height,
+            ..
+        } => Some(
+            screens
+                .iter()
+                .find(|screen| (screen.area.x, screen.area.y) == (x, y))
+                .map_or(
+                    Area {
+                        x,
+                        y,
+                        width,
+                        height,
+                    },
+                    |screen| screen.area,
+                ),
+        ),
+        Shared::Native {
+            position: None,
+            width,
+            height,
+            scale_milli,
+        } => only(
+            screens,
+            screens.iter().copied().filter(|screen| {
+                (screen.area.width, screen.area.height) == (width, height)
+                    && scale_milli.is_none_or(|scale| scale == screen.scale_milli)
+            }),
+        ),
+    }
+}
+
+/// What the live share names of its monitor.
+fn shared(target: OverlayTargetInput, state: &crate::account_host::Active) -> Option<Shared> {
+    if !target.native {
+        return Some(Shared::Size(target.width, target.height));
+    }
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        let bounds = state.screen_share_native_monitor()?;
+        Some(Shared::Native {
+            position: bounds.position,
+            width: bounds.width,
+            height: bounds.height,
+            scale_milli: bounds.scale_milli,
+        })
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = state;
+        None
+    }
+}
+
+/// Shows the overlay over the shared monitor, or moves it there. Answers
+/// whether an overlay shows: `false` for a window share, an unknown monitor
+/// or a platform without one, where only viewers show the strokes.
+#[tauri::command]
+pub async fn screen_share_overlay_show(
+    app: AppHandle,
+    target: OverlayTargetInput,
+    state: crate::account_host::Active,
+) -> Result<bool, CommandError> {
+    let screens: Vec<Screen> = app
+        .available_monitors()
+        .unwrap_or_default()
+        .iter()
+        .map(|monitor| Screen {
+            area: Area {
+                x: monitor.position().x,
+                y: monitor.position().y,
+                width: monitor.size().width,
+                height: monitor.size().height,
+            },
+            scale_milli: (monitor.scale_factor() * 1_000.0)
+                .round()
+                .clamp(1.0, 100_000.0) as u32,
+        })
+        .collect();
+    let area = (target.surface == OverlaySurface::Monitor)
+        .then(|| shared(target, &state))
+        .flatten()
+        .and_then(|shared| pick_area(&screens, shared));
+    let Some(area) = area else {
+        close(&app);
+        return Ok(false);
+    };
+    let window = match app.get_webview_window(LABEL) {
+        Some(window) => window,
+        None => match build(&app) {
+            Some(window) => window,
+            None => return Ok(false),
+        },
+    };
+    let placed = window
+        .set_position(tauri::PhysicalPosition::new(area.x, area.y))
+        .is_ok()
+        && window
+            .set_size(tauri::PhysicalSize::new(area.width, area.height))
+            .is_ok()
+        && window.set_ignore_cursor_events(true).is_ok()
+        && window.show().is_ok();
+    #[cfg(target_os = "macos")]
+    if placed {
+        macos::over_every_space(&window);
+    }
+    if !placed {
+        close(&app);
+    }
+    Ok(placed)
+}
+
+/// Closes the overlay, if it shows.
+#[tauri::command]
+pub async fn screen_share_overlay_hide(app: AppHandle) {
+    close(&app);
+}
+
+/// Hands the overlay stroke batches to draw; nothing while it is closed.
+#[tauri::command]
+pub fn screen_share_overlay_draw(
+    app: AppHandle,
+    strokes: Vec<OverlayStroke>,
+) -> Result<(), CommandError> {
+    let Some(window) = app.get_webview_window(LABEL) else {
+        return Ok(());
+    };
+    let strokes: Vec<_> = strokes
+        .into_iter()
+        .take(MAX_BATCHES)
+        .filter(OverlayStroke::valid)
+        .collect();
+    if strokes.is_empty() {
+        return Ok(());
+    }
+    if let Ok(json) = serde_json::to_string(&strokes) {
+        let _ = window.eval(format!("window.yappersDraw && window.yappersDraw({json});"));
+    }
+    Ok(())
+}
+
+fn close(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(LABEL) {
+        let _ = window.destroy();
+    }
+}
+
+/// A hidden overlay window, built from the main window's configuration so it
+/// shares its WebView profile and browser arguments.
+fn build(app: &AppHandle) -> Option<tauri::WebviewWindow> {
+    let mut config = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|window| window.label == crate::window_lifecycle::MAIN_WINDOW_LABEL)?
+        .clone();
+    config.label = LABEL.to_owned();
+    config.url = tauri::WebviewUrl::App(PAGE.into());
+    config.title = String::new();
+    config.center = false;
+    config.x = None;
+    config.y = None;
+    config.min_width = None;
+    config.min_height = None;
+    config.max_width = None;
+    config.max_height = None;
+    config.resizable = false;
+    config.maximizable = false;
+    config.minimizable = false;
+    config.closable = false;
+    config.decorations = false;
+    config.visible = false;
+    config.focus = false;
+    config.focusable = false;
+    config.transparent = true;
+    config.shadow = false;
+    config.always_on_top = true;
+    config.skip_taskbar = true;
+    // Out of every capture: Windows' WDA_EXCLUDEFROMCAPTURE, macOS's
+    // NSWindowSharingNone.
+    config.content_protected = true;
+    config.visible_on_all_workspaces = true;
+    config.background_color = None;
+    config.drag_drop_enabled = false;
+    config.devtools = Some(false);
+    tauri::WebviewWindowBuilder::from_config(app, &config)
+        .ok()?
+        .build()
+        .inspect_err(|error| tracing::warn!(?error, "screen share: the draw overlay did not open"))
+        .ok()
+}
+
+/// macOS: the overlay over every Space and full-screen app.
+#[cfg(target_os = "macos")]
+mod macos {
+    use objc2::{msg_send, runtime::AnyObject};
+
+    /// `NSWindowCollectionBehaviorCanJoinAllSpaces | Stationary |
+    /// IgnoresCycle | FullScreenAuxiliary`.
+    const BEHAVIOR: usize = (1 << 0) | (1 << 4) | (1 << 6) | (1 << 8);
+    /// `NSStatusWindowLevel`: above a full-screen app's window.
+    const LEVEL: isize = 25;
+
+    pub(super) fn over_every_space(window: &tauri::WebviewWindow) {
+        let Ok(ns_window) = window.ns_window() else {
+            return;
+        };
+        // A raw pointer is not `Send`; its address crosses to the main thread.
+        let address = ns_window as usize;
+        let _ = window.run_on_main_thread(move || {
+            // SAFETY: `address` is the overlay's live NSWindow, used on the
+            // main thread while the window stands; both setters take plain
+            // integers.
+            unsafe {
+                let ns_window = &*(address as *const AnyObject);
+                let _: () = msg_send![ns_window, setCollectionBehavior: BEHAVIOR];
+                let _: () = msg_send![ns_window, setLevel: LEVEL];
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn screen(x: i32, width: u32, height: u32, scale_milli: u32) -> Screen {
+        Screen {
+            area: Area {
+                x,
+                y: 0,
+                width,
+                height,
+            },
+            scale_milli,
+        }
+    }
+
+    #[test]
+    fn a_page_capture_names_the_only_monitor_of_its_size() {
+        let screens = [
+            screen(0, 2_560, 1_440, 1_000),
+            screen(2_560, 1_920, 1_080, 1_000),
+        ];
+        assert_eq!(
+            pick_area(&screens, Shared::Size(1_920, 1_080)),
+            Some(screens[1].area)
+        );
+        // Two monitors of that size, or none of it: no overlay.
+        let twins = [
+            screen(0, 1_920, 1_080, 1_000),
+            screen(1_920, 1_920, 1_080, 1_000),
+        ];
+        assert_eq!(pick_area(&twins, Shared::Size(1_920, 1_080)), None);
+        assert_eq!(pick_area(&screens, Shared::Size(1_280, 720)), None);
+        // One monitor is the shared one, whatever size the capture scaled to.
+        let one = [screen(0, 3_840, 2_160, 1_500)];
+        assert_eq!(
+            pick_area(&one, Shared::Size(1_920, 1_080)),
+            Some(one[0].area)
+        );
+        assert_eq!(pick_area(&[], Shared::Size(1_920, 1_080)), None);
+    }
+
+    #[test]
+    fn a_native_capture_names_its_monitor_among_identical_ones() {
+        let twins = [
+            screen(0, 1_920, 1_080, 1_000),
+            screen(1_920, 1_920, 1_080, 1_000),
+        ];
+        let native = |x| Shared::Native {
+            position: Some((x, 0)),
+            width: 1_920,
+            height: 1_080,
+            scale_milli: None,
+        };
+        assert_eq!(pick_area(&twins, native(1_920)), Some(twins[1].area));
+        assert_eq!(pick_area(&twins, native(0)), Some(twins[0].area));
+        // A monitor the window system does not list is covered by its own
+        // bounds.
+        assert_eq!(
+            pick_area(&twins, native(-1_920)),
+            Some(Area {
+                x: -1_920,
+                y: 0,
+                width: 1_920,
+                height: 1_080
+            })
+        );
+        // macOS: size and scale tell a Retina monitor from a plain one of
+        // the same pixel size.
+        let mixed = [
+            screen(0, 2_880, 1_800, 2_000),
+            screen(2_880, 2_880, 1_800, 1_000),
+        ];
+        let scaled = |scale| Shared::Native {
+            position: None,
+            width: 2_880,
+            height: 1_800,
+            scale_milli: Some(scale),
+        };
+        assert_eq!(pick_area(&mixed, scaled(1_000)), Some(mixed[1].area));
+        assert_eq!(pick_area(&mixed, scaled(2_000)), Some(mixed[0].area));
+        let same = [
+            screen(0, 2_880, 1_800, 2_000),
+            screen(2_880, 2_880, 1_800, 2_000),
+        ];
+        assert_eq!(pick_area(&same, scaled(2_000)), None);
+    }
+
+    #[test]
+    fn only_a_bounded_stroke_with_a_plain_key_reaches_the_overlay() {
+        let good = OverlayStroke {
+            key: "acc:dev:7".to_owned(),
+            color: 7,
+            width: 4,
+            end: false,
+            points: vec![0, 0, 65_535, 65_535],
+        };
+        assert!(good.valid());
+        for bad in [
+            OverlayStroke {
+                key: "a\");alert(1);(\"".to_owned(),
+                ..good.clone()
+            },
+            OverlayStroke {
+                key: String::new(),
+                ..good.clone()
+            },
+            OverlayStroke {
+                color: 8,
+                ..good.clone()
+            },
+            OverlayStroke {
+                width: 0,
+                ..good.clone()
+            },
+            OverlayStroke {
+                points: vec![1, 2, 3],
+                ..good.clone()
+            },
+            OverlayStroke {
+                points: vec![0; MAX_POINT_NUMBERS + 2],
+                ..good.clone()
+            },
+        ] {
+            assert!(!bad.valid(), "{bad:?}");
+        }
+    }
+}
