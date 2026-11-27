@@ -26,7 +26,7 @@ RUN groupadd --system --gid 10001 yappers \
 COPY --from=build /src/target/release/yappers-server /usr/local/bin/yappers-server
 RUN chmod 0755 /usr/local/bin/yappers-server
 
-# Config (server.json, control address) and data (the encrypted store, bot packages) are
+# Config (the control address) and data (each bot's encrypted account and package) are
 # separate folders in one volume; the key file comes from a secret, never from the volume.
 ENV YAPPERS_SERVER_CONFIG_DIR=/var/lib/yappers-server/config \
     YAPPERS_SERVER_DATA_DIR=/var/lib/yappers-server/data \
