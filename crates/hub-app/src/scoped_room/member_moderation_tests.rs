@@ -650,3 +650,133 @@ fn an_invite_from_before_a_lockdown_stays_dead_after_it_is_lifted() {
             .is_member(late.account_id())
     );
 }
+
+/// A timeout and AutoMod together: an honest client in timeout is refused
+/// by the timeout before AutoMod reads its text; what a modified client
+/// sends meanwhile is covered by the timeout and never reaches AutoMod's
+/// review queue; the composer's timeout banner stands whatever AutoMod
+/// holds, and once the timeout is lifted AutoMod alone judges the member.
+#[test]
+fn a_timeout_refuses_before_automod_judges_and_automod_leaves_the_banner_alone() {
+    let owner = TestAccount::create("mp-am-owner");
+    let member = TestAccount::create("mp-am-member");
+    let (room_id, channel_id) = room_with_members(&owner, &[&member], 1_000);
+    let rule = super::ScopedAutoModRule {
+        link_mode: hub_core::room_scoped_control::RoomAutoModLinkMode::BLOCK_ALL,
+        link_action: hub_core::room_scoped_control::RoomAutoModAction::HOLD,
+        link_exempt_role: None,
+        link_domains: Vec::new(),
+        mention_limit: 0,
+        mention_action: hub_core::room_scoped_control::RoomAutoModAction::HOLD,
+        repeat_count: 0,
+        repeat_window_seconds: 0,
+        rate_count: 0,
+        exempt_roles: Vec::new(),
+    };
+    owner
+        .app
+        .scoped_rooms()
+        .set_automod(owner.device(), room_id, &rule, 2_000)
+        .expect("set AutoMod");
+    owner
+        .app
+        .scoped_rooms()
+        .time_out_member(
+            owner.device(),
+            room_id,
+            member.account_id(),
+            Some(HOUR),
+            TIMEOUT_AT,
+        )
+        .expect("time the member out");
+    sync_governance(&owner, &member, room_id, channel_id);
+    let link = "read https://example.com/x";
+    assert!(matches!(
+        member
+            .app
+            .scoped_rooms()
+            .send_text(member.device(), room_id, channel_id, link, 1_500_000),
+        Err(ScopedRoomError::SendPaced {
+            pace: ScopedSendPace::TimedOut,
+            ..
+        })
+    ));
+    member
+        .app
+        .scoped_room_runtime
+        .word_filters()
+        .set_clock(1_500_000);
+    let pacing = member
+        .app
+        .scoped_rooms()
+        .send_pacing(room_id, channel_id)
+        .expect("read the pacing");
+    assert_eq!(
+        pacing.wait.map(|wait| wait.pace),
+        Some(ScopedSendPace::TimedOut)
+    );
+    pacing::MODIFIED_CLIENT.with(|modified| modified.set(true));
+    member.send(room_id, channel_id, link, 1_500_000);
+    pacing::MODIFIED_CLIENT.with(|modified| modified.set(false));
+    let lane = lane_of(&member, room_id, channel_id, member.account_id());
+    import_scope(&member, &owner, room_id, lane);
+    owner
+        .app
+        .scoped_room_runtime
+        .word_filters()
+        .set_clock(1_600_000);
+    assert!(owner.texts(room_id, channel_id).is_empty());
+    assert!(
+        owner
+            .app
+            .scoped_rooms()
+            .held_messages(owner.device(), room_id)
+            .expect("read the review queue")
+            .is_empty(),
+        "a message the timeout covers never waits for AutoMod's review"
+    );
+
+    owner
+        .app
+        .scoped_rooms()
+        .time_out_member(
+            owner.device(),
+            room_id,
+            member.account_id(),
+            None,
+            2_500_000,
+        )
+        .expect("lift the timeout");
+    sync_governance(&owner, &member, room_id, channel_id);
+    member.send(room_id, channel_id, link, 3_000_000);
+    member
+        .app
+        .scoped_room_runtime
+        .word_filters()
+        .set_clock(3_000_100);
+    assert!(
+        member
+            .app
+            .scoped_rooms()
+            .send_pacing(room_id, channel_id)
+            .expect("read the pacing")
+            .wait
+            .is_none_or(|wait| wait.pace != ScopedSendPace::TimedOut)
+    );
+    import_scope(&member, &owner, room_id, lane);
+    owner
+        .app
+        .scoped_room_runtime
+        .word_filters()
+        .set_clock(3_000_100);
+    let held = owner
+        .app
+        .scoped_rooms()
+        .held_messages(owner.device(), room_id)
+        .expect("read the review queue");
+    assert_eq!(held.len(), 1, "AutoMod holds the link after the lift");
+    assert_eq!(
+        held[0].message.review.as_ref().expect("held").reasons,
+        [super::ScopedAutoModReason::Link]
+    );
+}
