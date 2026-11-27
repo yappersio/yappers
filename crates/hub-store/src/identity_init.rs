@@ -562,9 +562,7 @@ mod tests;
 /// Test-only: the opened bytes of the sealed identity file at `path`.
 #[cfg(test)]
 pub(crate) fn read_identity_file_for_test(path: &Path) -> Vec<u8> {
-    read_optional_with_limit(path, 1 << 20)
-        .unwrap()
-        .unwrap()
+    read_optional_with_limit(path, 1 << 20).unwrap().unwrap()
 }
 
 /// Test-only: writes `plaintext` sealed as the identity file at `path`.
