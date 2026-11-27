@@ -5382,37 +5382,56 @@ impl<'a> Ctx<'a> {
             && self.graph.ancestor(top, top_record.seq() - record.seq()) == Some(node)
     }
 
-    /// Moderation pack: whether the latest effective join guard in `at`'s
-    /// causal past -- what its issuer had seen -- has the Space in lockdown.
-    /// Issuers do not write the guard's subject, so reachability selects
-    /// their past; a Space without a guard reads nothing.
-    fn locked_down(&self, at: NodeId) -> bool {
+    /// Moderation pack: why a join signed at `at_ms` through an invite (and
+    /// link) minted under `generations` has no effect, if it has none: the
+    /// join guard in force then -- the latest effective version signed no
+    /// later than `at_ms` plus the skew, read from its subject so a guard
+    /// arriving later judges the reader again -- has the Space in lockdown,
+    /// or names a later invite generation than one of them. An O(1) compare
+    /// per guard version; nothing walks the graph.
+    fn join_refused(&self, at_ms: u64, generations: &[u32]) -> Option<ScopedRejectReason> {
         let subject =
             SubjectId::SpaceField(hub_core::room_scoped_governance::SpaceField::JoinGuard.code());
-        let all: Vec<_> = self
+        let bound = at_ms.saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
+        let (lockdown, generation) = self
             .effective_of(subject)
-            .filter_map(|node| match &self.record(node).action {
-                Action::SpaceJoinGuardSet(set) => Some((node, set.lockdown)),
-                _ => None,
+            .filter_map(|node| {
+                let record = self.record(node);
+                let created_at_ms = record.body().created_at_ms;
+                match &record.action {
+                    Action::SpaceJoinGuardSet(set) if created_at_ms <= bound => Some((
+                        (created_at_ms, record.id()),
+                        (set.lockdown, set.invite_generation),
+                    )),
+                    _ => None,
+                }
             })
-            .collect();
-        // A Space that never locked down walks nothing.
-        if !all.iter().any(|(_, lockdown)| *lockdown) {
-            return false;
+            .max_by_key(|(key, _)| *key)
+            .map(|(_, guard)| guard)?;
+        if lockdown {
+            return Some(ScopedRejectReason::SpaceLockedDown);
         }
-        let guards: Vec<_> = all
-            .into_iter()
-            .filter(|(node, _)| self.graph.reaches(at, *node))
-            .collect();
-        guards
+        generations
             .iter()
-            .filter(|(node, _)| {
-                !guards
-                    .iter()
-                    .any(|(other, _)| self.dominates(*other, subject, *node))
-            })
-            .max_by_key(|(node, _)| self.conflict_key(*node))
-            .is_some_and(|(_, lockdown)| *lockdown)
+            .any(|minted| *minted < generation)
+            .then_some(ScopedRejectReason::InviteFromBeforeLockdown)
+    }
+
+    /// The invite generations a join through `invite`, a
+    /// `TARGET_INVITE_CREATED`, rests on: the invite's own and, for an
+    /// invite minted through a join link, the link's.
+    fn invite_generations(
+        &self,
+        invite: &hub_core::room_scoped_control::RoomTargetInviteAction,
+    ) -> Vec<u32> {
+        let mut generations = vec![invite.ext.generation.unwrap_or(0)];
+        if let Some(link) = invite.ext.link
+            && let Some(node) = self.lookup(link)
+            && let Action::JoinLinkCreated(created) = &self.record(node).action
+        {
+            generations.push(created.ext.generation.unwrap_or(0));
+        }
+        generations
     }
 
     fn group_approval_required(&self, at: NodeId) -> bool {
@@ -5504,10 +5523,15 @@ impl<'a> Ctx<'a> {
                         return Ok(approval);
                     }
                 }
-                // Moderation pack: an issuer that had seen the Space's
-                // lockdown admits nobody.
-                if verdict.is_effective() && self.locked_down(node) {
-                    return Ok(no_effect(Reason::SpaceLockedDown));
+                // Moderation pack: no invite works in a lockdown, nor one
+                // minted under an older invite generation.
+                if verdict.is_effective()
+                    && let Some(reason) = self.join_refused(
+                        record.body().created_at_ms,
+                        &self.invite_generations(invite),
+                    )
+                {
+                    return Ok(no_effect(reason));
                 }
                 match invite.ext.link {
                     Some(link) if verdict.is_effective() => self.link_admits(node, link),
@@ -5536,7 +5560,27 @@ impl<'a> Ctx<'a> {
             Action::SpaceSoundUpdated(update) => self.sound_changed(node, update.sound_id),
             Action::SpaceSoundRemoved(removal) => self.sound_changed(node, removal.sound_id),
             Action::TargetInviteAccepted(acceptance) => {
-                self.invite_response(node, acceptance.invite_operation_id)
+                let verdict = self.invite_response(node, acceptance.invite_operation_id)?;
+                if !verdict.is_effective() {
+                    return Ok(verdict);
+                }
+                // Moderation pack: a join in a lockdown, or through an invite
+                // minted before the latest one, has no effect.
+                let generations = self
+                    .lookup(acceptance.invite_operation_id)
+                    .and_then(|invite| match &self.record(invite).action {
+                        Action::TargetInviteCreated(invite) => {
+                            Some(self.invite_generations(invite))
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                Ok(
+                    match self.join_refused(record.body().created_at_ms, &generations) {
+                        Some(reason) => no_effect(reason),
+                        None => verdict,
+                    },
+                )
             }
             Action::TargetInviteCancelled(cancellation) => {
                 self.invite_response(node, cancellation.invite_operation_id)

@@ -2044,6 +2044,7 @@ fn contributions(ctx: &Ctx<'_>, node: NodeId) -> Vec<Contribution> {
                 max_uses: created.max_uses,
                 requires_approval: created.requires_approval,
                 mirror_role: created.ext.mirror_role,
+                generation: created.ext.generation.unwrap_or(0),
             }));
         }
         (Action::TargetInviteCancelled(cancellation), _) if effective => {
@@ -2763,6 +2764,7 @@ fn moderation_record(ctx: &Ctx<'_>, node: NodeId) -> Option<ModerationRecord> {
             lockdown: guard.lockdown,
             max_joins: guard.max_joins,
             per_minutes: guard.per_minutes,
+            invite_generation: guard.invite_generation,
         }),
         _ => return None,
     })

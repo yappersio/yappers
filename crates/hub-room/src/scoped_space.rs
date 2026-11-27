@@ -656,6 +656,11 @@ pub enum ScopedRejectReason {
     /// admits nobody.
     #[error("the invite was signed while the Space was not accepting new members")]
     SpaceLockedDown,
+    /// Moderation pack: the invite or its join link was minted under an
+    /// older invite generation than the join guard in force: a lockdown
+    /// since voided it.
+    #[error("the invite was minted before the Space's latest lockdown")]
+    InviteFromBeforeLockdown,
     /// 6e E1: a link invite or revocation names no join link of this room
     /// its record had seen.
     #[error("the join link the record names is no link its record had seen")]

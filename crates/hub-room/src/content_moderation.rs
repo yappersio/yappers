@@ -49,6 +49,31 @@
 //! reactions, poll votes, voice and app writes are refused by the same
 //! version in force ([`SpaceModeration::timeout_until_at`]).
 //!
+//! # Join guard
+//!
+//! `SPACE_JOIN_GUARD_SET` is judged by signed time like the settings above:
+//! the guard in force for a record is the latest effective version signed no
+//! later than it plus the skew ([`SpaceModeration::join_guard_at`]). While its
+//! lockdown is on no invite and no acceptance has effect, and turning it on
+//! raises its `invite_generation`: an invite or join link carries the
+//! generation it was minted under, and a join through one older than the
+//! guard in force has no effect, so what was out before a lockdown stays dead
+//! after it is lifted. Each check is one compare per guard version.
+//!
+//! # Accepted limits (moderation pack)
+//!
+//! - **The join rate is honest-device policy.** A link device sends a join
+//!   past "N joins per M minutes" to the approval book, counting the
+//!   members' signed join times, so every honest link device agrees. It is
+//!   no verdict: an invite a modified link device mints past the rate still
+//!   has effect, as the device's own surge mode never does either.
+//! - **Reactions, poll votes, voice and app writes read the reader's clock.**
+//!   They are not message creates and carry no verdict: a timed-out member's
+//!   reaction state or vote is not taken while its timeout lasts by the
+//!   receiving device's clock, its voice is not heard and its app writes are
+//!   refused. A state refused meanwhile and offered again after the timeout
+//!   ends may be taken then. Only message creates are judged by signed time.
+//!
 //! Every rule binds every create alike. A create at a lane position no anchor
 //! covers has no effect before any of them (P-SPACE-AUTHZ section 1, the
 //! content judge's `Unanchored`). Readers select pacing settings at that anchor
@@ -178,6 +203,9 @@ pub struct JoinGuardVersion {
     /// Link joins admitted at once per window; 0 for no rate.
     pub max_joins: u32,
     pub per_minutes: u32,
+    /// The invite generation: invites and links minted under an older one
+    /// admit nobody.
+    pub invite_generation: u32,
 }
 
 /// One effective version of a setting: slow mode's seconds or the

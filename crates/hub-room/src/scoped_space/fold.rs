@@ -3965,8 +3965,12 @@ fn authorize_target_invite_created(
     if permission != ScopedAuthorization::Admit {
         return permission;
     }
-    if locked_down_at(state, operation) {
-        return ScopedAuthorization::NoEffect(ScopedRejectReason::SpaceLockedDown);
+    if let Some(reason) = join_refused_at(
+        state,
+        operation.unsigned.id_body.created_at_ms,
+        &invite_generations_of(state, operation),
+    ) {
+        return ScopedAuthorization::NoEffect(reason);
     }
     if state.space_kind() == Some(hub_core::room_scoped_control::SpaceKind::GROUP)
         && let Ok(DecodedRoomScopedControlAction::TargetInviteCreated(invite)) =
@@ -3978,45 +3982,62 @@ fn authorize_target_invite_created(
     permission
 }
 
-/// Moderation pack: whether the latest effective join guard in
-/// `operation`'s causal past has the Space in lockdown, as
-/// `Ctx::locked_down` reads it.
-fn locked_down_at(state: &ScopedSpaceState, operation: &SignedRoomScopedOperation) -> bool {
-    let past = causal_past(state, operation);
-    let guards: Vec<_> = state
+/// Moderation pack: why a join signed at `at_ms` through an invite (and
+/// link) minted under `generations` has no effect, as `Ctx::join_refused`
+/// reads it: the latest effective join guard signed no later than `at_ms`
+/// plus the skew is in lockdown or names a later invite generation.
+fn join_refused_at(
+    state: &ScopedSpaceState,
+    at_ms: u64,
+    generations: &[u32],
+) -> Option<ScopedRejectReason> {
+    let bound = at_ms.saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
+    let (lockdown, generation) = state
         .admitted
         .iter()
-        .filter(|(id, _)| past.contains(id) && state.is_effective(**id))
-        .filter_map(
-            |(id, record)| match decode_room_scoped_control_action(record).ok()? {
-                DecodedRoomScopedControlAction::SpaceJoinGuardSet(set) => {
-                    Some((*id, record, set.lockdown))
+        .filter(|(id, _)| state.is_effective(**id))
+        .filter_map(|(id, record)| {
+            let created_at_ms = record.unsigned.id_body.created_at_ms;
+            match decode_room_scoped_control_action(record).ok()? {
+                DecodedRoomScopedControlAction::SpaceJoinGuardSet(set)
+                    if created_at_ms <= bound =>
+                {
+                    Some(((created_at_ms, *id), (set.lockdown, set.invite_generation)))
                 }
                 _ => None,
-            },
-        )
-        .collect();
-    guards
+            }
+        })
+        .max_by_key(|(key, _)| *key)
+        .map(|(_, guard)| guard)?;
+    if lockdown {
+        return Some(ScopedRejectReason::SpaceLockedDown);
+    }
+    generations
         .iter()
-        .filter(|(id, _, _)| {
-            !guards
-                .iter()
-                .any(|(other, record, _)| other != id && causal_past(state, record).contains(id))
-        })
-        .max_by_key(|(id, record, _)| {
-            (
-                if state.owned_link(record).is_ok() {
-                    2
-                } else if author_is_admin(state, record) {
-                    1
-                } else {
-                    0
-                },
-                record.unsigned.id_body.created_at_ms,
-                *id,
-            )
-        })
-        .is_some_and(|(_, _, lockdown)| *lockdown)
+        .any(|minted| *minted < generation)
+        .then_some(ScopedRejectReason::InviteFromBeforeLockdown)
+}
+
+/// The invite generations a join through `invitation` rests on: its own
+/// and its join link's.
+fn invite_generations_of(
+    state: &ScopedSpaceState,
+    invitation: &SignedRoomScopedOperation,
+) -> Vec<u32> {
+    let Ok(DecodedRoomScopedControlAction::TargetInviteCreated(invite)) =
+        decode_room_scoped_control_action(invitation)
+    else {
+        return Vec::new();
+    };
+    let mut generations = vec![invite.ext.generation.unwrap_or(0)];
+    if let Some(link) = invite.ext.link
+        && let Some(record) = state.admitted.get(&link)
+        && let Ok(DecodedRoomScopedControlAction::JoinLinkCreated(created)) =
+            decode_room_scoped_control_action(record)
+    {
+        generations.push(created.ext.generation.unwrap_or(0));
+    }
+    generations
 }
 
 fn authorize_target_invite_accepted(
@@ -4102,6 +4123,13 @@ fn authorize_target_invite_accepted(
     }
     if !issuer_invites_at(state, invitation, operation) {
         return ScopedAuthorization::NoEffect(ScopedRejectReason::InviteIssuerLostRight);
+    }
+    if let Some(reason) = join_refused_at(
+        state,
+        operation.unsigned.id_body.created_at_ms,
+        &invite_generations_of(state, invitation),
+    ) {
+        return ScopedAuthorization::NoEffect(reason);
     }
     ScopedAuthorization::Admit
 }

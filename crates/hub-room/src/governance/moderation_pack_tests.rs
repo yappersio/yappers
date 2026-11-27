@@ -1,7 +1,10 @@
 //! Moderation pack (2026-11-27): the member timeout and the Space's join
 //! guard, judged by the evaluator and the fold alike in every order.
 use super::*;
-use hub_core::room_moderation_controls::{RoomMemberTimedOutAction, RoomSpaceJoinGuardSetAction};
+use hub_core::{
+    room_moderation_controls::{RoomMemberTimedOutAction, RoomSpaceJoinGuardSetAction},
+    room_scoped_control::RoomTargetInviteExt,
+};
 
 fn timeout_record(
     story: &mut Story<'_>,
@@ -25,6 +28,7 @@ fn guard_record(
     story: &mut Story<'_>,
     author: usize,
     lockdown: bool,
+    invite_generation: u32,
     parents: Vec<RoomOperationId>,
 ) -> RoomOperationId {
     story.tick();
@@ -33,6 +37,7 @@ fn guard_record(
         lockdown,
         max_joins: 10,
         per_minutes: 5,
+        invite_generation,
         ext: Default::default(),
     };
     let control = RoomScopedControlAction::space_join_guard_set(&action).unwrap();
@@ -125,20 +130,55 @@ fn a_timeout_without_the_bit_is_refused() {
     assert!(evaluator.state().moderation().timeouts_of(THIRD).is_empty());
 }
 
-/// The lockdown: an invite whose issuer had seen it admits nobody, one that
-/// had not seen it still does, and one after it is switched off does again.
-/// The guard needs `manage_space`.
+/// Story steps for 310 seconds of signed time: past the allowed skew, and
+/// two of them stay below the tests' evaluator clock.
+const PHASE: usize = 620_000;
+
+/// `author`'s invite of `target` minted under `generation`.
+fn invite_under(
+    story: &mut Story<'_>,
+    author: usize,
+    target: AccountId,
+    generation: u32,
+    parents: Vec<RoomOperationId>,
+) -> RoomOperationId {
+    story.tick();
+    let action = RoomTargetInviteAction {
+        version: WireVersion::new(),
+        target_account_id: target,
+        invite_nonce: story.builder.nonce(),
+        expires_at_ms: default_room_target_invite_expiry(story.builder.clock()).unwrap(),
+        ext: RoomTargetInviteExt {
+            generation: (generation > 0).then_some(generation),
+            ..RoomTargetInviteExt::default()
+        },
+    };
+    let control = RoomScopedControlAction::target_invite_created(&action).unwrap();
+    story.space_record(author, &control, parents)
+}
+
+/// The lockdown, by signed time and the invite generation: no invite minted
+/// during it has effect; one minted before it is refused after it and stays
+/// refused once it is lifted, since lifting keeps the raised generation; a
+/// fresh invite of the new generation admits. The guard needs
+/// `manage_space`. Evaluator and fold agree in every order.
 #[test]
-fn an_invite_signed_after_the_lockdown_admits_nobody() {
+fn an_invite_from_before_the_lockdown_stays_refused_after_it() {
     let cast = cast_with_fourth();
     let mut story = Story::new(&cast, 463, member_bits().union(RoomPermissions::INVITE));
     let (member, third) = join_both(&mut story);
-    let denied_guard = guard_record(&mut story, 2, true, vec![member, third]);
-    let lockdown = guard_record(&mut story, 0, true, vec![member, third]);
-    let racing = story.invite(4, FOURTH, vec![member, third]);
-    let refused = story.invite(0, FOURTH, vec![lockdown]);
-    let reopened = guard_record(&mut story, 0, false, vec![refused]);
-    let admitted = story.invite(0, FOURTH, vec![reopened]);
+    let old = invite_under(&mut story, 0, FOURTH, 0, vec![member, third]);
+    // Each phase lies well past the allowed clock skew after the one before.
+    story.builder.step += PHASE;
+    let denied_guard = guard_record(&mut story, 2, true, 1, vec![old]);
+    let lockdown = guard_record(&mut story, 0, true, 1, vec![old]);
+    let during = invite_under(&mut story, 4, FOURTH, 1, vec![lockdown]);
+    story.builder.step += PHASE;
+    let reopened = guard_record(&mut story, 0, false, 1, vec![during]);
+    let old_join = story.accept(5, old, vec![old, reopened]);
+    let stale = invite_under(&mut story, 4, FOURTH, 0, vec![old_join]);
+    let fresh = invite_under(&mut story, 0, FOURTH, 1, vec![stale]);
+    let joined = story.accept(5, fresh, vec![fresh]);
     let evaluator = assert_order_independent(&story, 463);
     let state = fold(&story);
     assert_verdict_matches_fold(
@@ -149,19 +189,28 @@ fn an_invite_signed_after_the_lockdown_admits_nobody() {
             ScopedRejectReason::JoinGuardPermissionDenied,
         )),
     );
-    assert_verdict_matches_fold(&evaluator, &state, lockdown, GovernanceVerdict::Effective);
-    assert_verdict_matches_fold(&evaluator, &state, racing, GovernanceVerdict::Effective);
+    for effective in [old, lockdown, reopened, fresh, joined] {
+        assert_verdict_matches_fold(&evaluator, &state, effective, GovernanceVerdict::Effective);
+    }
     assert_verdict_matches_fold(
         &evaluator,
         &state,
-        refused,
+        during,
         no_effect(ScopedRejectReason::SpaceLockedDown),
     );
-    assert_verdict_matches_fold(&evaluator, &state, admitted, GovernanceVerdict::Effective);
+    for refused in [old_join, stale] {
+        assert_verdict_matches_fold(
+            &evaluator,
+            &state,
+            refused,
+            no_effect(ScopedRejectReason::InviteFromBeforeLockdown),
+        );
+    }
+    assert_eq!(evaluator.membership(FOURTH), Some(joined));
     let governance = evaluator.state();
     let guard = governance.moderation().join_guard().unwrap();
     assert!(!guard.lockdown);
-    assert_eq!(guard.max_joins, 10);
+    assert_eq!(guard.invite_generation, 1);
 }
 
 /// Forward compatibility: a build that does not know a moderation pack kind

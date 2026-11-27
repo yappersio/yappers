@@ -351,6 +351,7 @@ fn the_join_guard_in_force_is_the_latest_signed_before_the_record() {
             lockdown,
             max_joins: 0,
             per_minutes: 0,
+            invite_generation: 0,
         })
     };
     let moderation =
