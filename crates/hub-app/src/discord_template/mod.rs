@@ -622,10 +622,9 @@ fn access_for(kind: Kind, base: u64, overwrites: &Overwrites, admins: &[usize]) 
     } else {
         access.push((BlueprintTarget::Everyone, RoomChannelAccessMode::READ_WRITE));
         for &(index, allow, deny) in &overwrites.roles {
-            if !admins.contains(&index)
-                && !(role_has(base, overwrites, allow, deny, gate)
-                    && role_has(base, overwrites, allow, deny, write))
-            {
+            let full = role_has(base, overwrites, allow, deny, gate)
+                && role_has(base, overwrites, allow, deny, write);
+            if !full && !admins.contains(&index) {
                 restricted.push(index);
             }
         }
