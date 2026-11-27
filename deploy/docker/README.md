@@ -152,6 +152,9 @@ docker run --rm \
 docker compose start mailbox
 ```
 
+If you run the push profile, stop `push-gateway` with the mailbox and bring both
+back with `docker compose --profile push up -d`.
+
 Keep `store.env`, `endpoint.key`, `service.key`, `mailbox.redb` and
 `admission.redb` together. The service key is the pin devices trust; an endpoint
 key alone cannot restore that identity. Back up the push gateway volume too if
@@ -185,6 +188,8 @@ server link.
 docker compose down      # stop and remove the containers; keep the volumes
 docker compose down -v   # also delete the relay, mailbox and push-gateway data
 ```
+
+Add `--profile push` to either command when you run the gateway.
 
 ## Health
 
