@@ -38,7 +38,8 @@ import { StickerImage, stickerSource, type StickerSource } from "./StickerImage"
 
 /** One sticker the composer picked. */
 export type PickedSticker =
-  | { kind: "personal"; stickerId: string; title: string }
+  /** `packId`: the public pack it was picked from, whose reference the host attaches. */
+  | { kind: "personal"; stickerId: string; title: string; packId?: string }
   | { kind: "space"; packItem: string; title: string };
 
 export interface StickerSpaceContext {
@@ -234,7 +235,12 @@ export function StickerTab({
                   favourite={document.favourites.includes(sticker.id)}
                   onFavourite={() => toggleFavourite(sticker.id)}
                   onPick={() =>
-                    void onPick?.({ kind: "personal", stickerId: sticker.id, title: sticker.title })
+                    void onPick?.({
+                      kind: "personal",
+                      stickerId: sticker.id,
+                      title: sticker.title,
+                      ...(own.public ? { packId: own.id } : {}),
+                    })
                   }
                 />
               ))}

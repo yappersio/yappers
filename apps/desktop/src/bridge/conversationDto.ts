@@ -1,7 +1,7 @@
 import type { ConversationPageResponse, ConversationAroundResponse, ConversationMessageSnapshot,
   ConversationReplySnapshot, DirectPinnedMessagesResponse } from "./backend";
 import { parseDmAttachment } from "./dmAttachmentDto";
-import { parseScopedPoll } from "./scopedMessageDto";
+import { parseScopedPoll, parseStickerPackRef } from "./scopedMessageDto";
 import { assertNativeCounter } from "./sessionBinding";
 import { BridgeValidationError } from "./commandErrors";
 import { array, assertBoolean, assertClosedValue, assertNonEmptyString, assertOptionalString,
@@ -119,11 +119,12 @@ function parseGif(value: unknown): NonNullable<ConversationMessageSnapshot["gif"
 
 function parseSticker(value: unknown): NonNullable<ConversationMessageSnapshot["sticker"]> {
   const sticker = record(value, "Message sticker");
-  exactKeys(sticker, ["title", "width", "height", "stickerId"], "Message sticker");
+  exactKeys(sticker, ["title", "width", "height", "stickerId", "pack"], "Message sticker");
   if (typeof sticker.title !== "string") throw new BridgeValidationError("Message sticker is invalid");
   assertSafeCount(sticker.width, "Sticker width");
   assertSafeCount(sticker.height, "Sticker height");
   assertScopedId(sticker.stickerId, "Sticker id");
+  parseStickerPackRef(sticker.pack, "Message sticker pack");
   return sticker as unknown as NonNullable<ConversationMessageSnapshot["sticker"]>;
 }
 

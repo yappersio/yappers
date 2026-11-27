@@ -61,6 +61,10 @@ export const expressionsMessages = {
     title: "Sticker",
     add: "Añadir a mis stickers",
     added: "Añadido a tus stickers",
+    fromPack: "De un paquete de stickers público",
+    addPack: "Añadir paquete",
+    addingPack: "Añadiendo el paquete…",
+    packAdded: "Paquete añadido",
   },
   addFlow: {
     title: "Añadir sticker",

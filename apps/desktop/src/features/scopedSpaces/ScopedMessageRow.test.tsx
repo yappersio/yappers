@@ -623,7 +623,7 @@ describe("a sticker row's fallback", () => {
     const sticker = message({
       content: {
         kind: "available", text: null, attachments: [attachment], gif: null, gifInvalid: false,
-        sticker: { title: "", width: 64, height: 64, stickerId: "e".repeat(64), packItem: null },
+        sticker: { title: "", width: 64, height: 64, stickerId: "e".repeat(64), packItem: null, pack: null },
       },
     });
     const card = <span>attachment card</span>;

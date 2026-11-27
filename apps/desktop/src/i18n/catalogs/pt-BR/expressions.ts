@@ -64,6 +64,10 @@ export const expressionsMessages = {
     title: "Figurinha",
     add: "Adicionar às minhas figurinhas",
     added: "Adicionada às suas figurinhas",
+    fromPack: "De um pacote de figurinhas público",
+    addPack: "Adicionar pacote",
+    addingPack: "Adicionando o pacote…",
+    packAdded: "Pacote adicionado",
   },
   addFlow: {
     title: "Adicionar figurinha",

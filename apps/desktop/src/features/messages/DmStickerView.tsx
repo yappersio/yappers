@@ -40,5 +40,5 @@ export function DmStickerView({
     () => directStickerBytes(peerAccountId, deliveryId),
     (code) => DM_STICKER_REFUSALS.has(code),
   );
-  return <StickerFigure view={view} title={sticker.title} fallback={fallback} />;
+  return <StickerFigure view={view} title={sticker.title} fallback={fallback} pack={sticker.pack ?? null} />;
 }

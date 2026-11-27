@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 
+import type { StickerPackRef } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { StickerImage } from "./StickerImage";
 import { StickerInfoDialog } from "./StickerInfoDialog";
@@ -11,10 +12,16 @@ export function StickerFigure({
   view,
   title,
   fallback,
+  pack = null,
+  spaceId = null,
 }: {
   view: StickerBytesView;
   title: string;
   fallback: ReactNode;
+  /** The public pack the sender attached, which the info sheet offers to add. */
+  pack?: StickerPackRef | null;
+  /** The Space the sticker came from, whose governance knows the pack author's devices. */
+  spaceId?: string | null;
 }) {
   const { messages } = useI18n();
   const [infoOpen, setInfoOpen] = useState(false);
@@ -45,7 +52,14 @@ export function StickerFigure({
         <StickerImage source={view.source} alt={title} />
       </button>
       {infoOpen && (
-        <StickerInfoDialog open onClose={() => setInfoOpen(false)} source={view.source} title={title} />
+        <StickerInfoDialog
+          open
+          onClose={() => setInfoOpen(false)}
+          source={view.source}
+          title={title}
+          pack={pack}
+          spaceId={spaceId}
+        />
       )}
     </figure>
   );

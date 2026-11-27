@@ -38,5 +38,7 @@ export function StickerMessageView({
     resolved,
   );
   if (!resolved) return <>{fallback}</>;
-  return <StickerFigure view={view} title={sticker.title} fallback={fallback} />;
+  return (
+    <StickerFigure view={view} title={sticker.title} fallback={fallback} pack={sticker.pack ?? null} spaceId={spaceId} />
+  );
 }

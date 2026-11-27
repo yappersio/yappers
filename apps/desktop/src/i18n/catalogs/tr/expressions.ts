@@ -63,6 +63,10 @@ export const expressionsMessages: MessageCatalog["expressions"] = {
     title: "Çıkartma",
     add: "Çıkartmalarıma ekle",
     added: "Çıkartmalarına eklendi",
+    fromPack: "Herkese açık bir çıkartma paketinden",
+    addPack: "Paketi ekle",
+    addingPack: "Paket ekleniyor…",
+    packAdded: "Paket eklendi",
   },
   addFlow: {
     title: "Çıkartma ekle",

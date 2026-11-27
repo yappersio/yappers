@@ -64,13 +64,6 @@ export function expressionsHandlers(context) {
   }
 
   return {
-    expressions_import: () => ({
-      stickerId: PERSONAL_ID,
-      title: "Waving crab",
-      width: 96,
-      height: 96,
-      encodedBytes: 12_288,
-    }),
     expressions_store_sticker: (args) => ({
       stickerId: PERSONAL_ID,
       title: "",

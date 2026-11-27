@@ -1,9 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../../bridge/scopedExpressionsBridge", () => ({ expressionsDelete: vi.fn(() => Promise.resolve()) }));
+vi.mock("../../bridge/scopedExpressionsBridge", () => ({
+  expressionsDelete: vi.fn(() => Promise.resolve()),
+  stickerPackPublish: vi.fn(() => Promise.resolve("e".repeat(64))),
+  stickerPackUnpublish: vi.fn(() => Promise.resolve()),
+}));
 
-import { expressionsDelete } from "../../bridge/scopedExpressionsBridge";
-import { moved, packStickers, parsePersonalStickerDocument, usePersonalStickers } from "./personalStickerStore";
+import { expressionsDelete, stickerPackPublish, stickerPackUnpublish } from "../../bridge/scopedExpressionsBridge";
+import { PUBLISH_DELAY_MS, moved, packStickers, parsePersonalStickerDocument, usePersonalStickers } from "./personalStickerStore";
 
 const ID = "a".repeat(64);
 const OTHER = "b".repeat(64);
@@ -17,6 +21,8 @@ function sticker(id: string) {
 beforeEach(() => {
   usePersonalStickers.setState({ document: structuredClone(EMPTY) as never });
   vi.mocked(expressionsDelete).mockClear();
+  vi.mocked(stickerPackPublish).mockClear();
+  vi.mocked(stickerPackUnpublish).mockClear();
 });
 
 describe("personal sticker document", () => {
@@ -83,6 +89,27 @@ describe("personal packs", () => {
     usePersonalStickers.getState().deletePack(b);
     expect(expressionsDelete).toHaveBeenCalledWith(ID);
     expect(usePersonalStickers.getState().document.stickers).toEqual([]);
+  });
+});
+
+describe("public packs", () => {
+  it("signs a public pack once its edits settle and unpublishes it when made private", () => {
+    vi.useFakeTimers();
+    try {
+      const pack = usePersonalStickers.getState().createPack("Cats");
+      usePersonalStickers.getState().add({ ...sticker(ID), keywords: ["🐱"] }, pack);
+      usePersonalStickers.getState().setPackPublic(pack, true);
+      usePersonalStickers.getState().rename(ID, "P");
+      usePersonalStickers.getState().rename(ID, "Paw");
+      expect(stickerPackPublish).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(PUBLISH_DELAY_MS);
+      expect(stickerPackPublish).toHaveBeenCalledTimes(1);
+      expect(stickerPackPublish).toHaveBeenCalledWith(pack, "Cats", [{ stickerId: ID, title: "Paw", keywords: "🐱" }]);
+      usePersonalStickers.getState().setPackPublic(pack, false);
+      expect(stickerPackUnpublish).toHaveBeenCalledWith(pack);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

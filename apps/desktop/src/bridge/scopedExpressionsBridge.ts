@@ -34,16 +34,8 @@ export interface ScopedExpressionsList {
 }
 
 export type StickerSendInput =
-  | { kind: "personal"; stickerId: string; title: string }
+  | { kind: "personal"; stickerId: string; title: string; packId?: string | null }
   | { kind: "space"; packItem: string };
-
-/** Imports the picture the user picks; `null` when the picker was cancelled. */
-export function expressionsImport(): Promise<ExpressionsSticker | null> {
-  return invoke<unknown>("expressions_import").then((value) => {
-    if (value === null) return null;
-    return parseSticker(value, "expressions_import");
-  });
-}
 
 /**
  * Stores sticker bytes this renderer holds -- a built-in pack's, a received
@@ -53,6 +45,42 @@ export function expressionsImport(): Promise<ExpressionsSticker | null> {
 export function expressionsStoreSticker(bytes: Uint8Array): Promise<ExpressionsSticker> {
   return invoke<unknown>("expressions_store_sticker", { bytes: Array.from(bytes) }).then((value) =>
     parseSticker(value, "expressions_store_sticker"));
+}
+
+/** One sticker a public pack is published with. */
+export interface PublishSticker {
+  stickerId: string;
+  title: string;
+  keywords: string;
+}
+
+/** Signs and stores the manifest of one of this account's packs, making it public. */
+export function stickerPackPublish(packId: string, title: string, stickers: PublishSticker[]): Promise<string> {
+  return invoke<{ manifestHash: string }>("sticker_pack_publish", { packId, title, stickers })
+    .then((value) => value.manifestHash);
+}
+
+/** Makes one of this account's packs private again. */
+export function stickerPackUnpublish(packId: string): Promise<void> {
+  return invoke("sticker_pack_unpublish", { packId });
+}
+
+/** A public pack copied into this account: its title and every sticker. */
+export interface CopiedStickerPack {
+  title: string;
+  stickers: { sticker: ExpressionsSticker; keywords: string }[];
+}
+
+/**
+ * Copies the public pack a received sticker names: the host verifies its
+ * signed manifest and every sticker by hash. `spaceId` is the Space the
+ * sticker came from, whose governance knows the author's devices.
+ */
+export function stickerPackCopy(
+  pack: { author: string; packId: string; manifest: string },
+  spaceId: string | null,
+): Promise<CopiedStickerPack> {
+  return invoke<CopiedStickerPack>("sticker_pack_copy", { ...pack, spaceId });
 }
 
 /** One sticker a linked pack lists. */

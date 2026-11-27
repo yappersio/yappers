@@ -1,7 +1,11 @@
 import { create } from "zustand";
 
 import { accountStorage } from "../../shared/storage/scopedStorage";
-import { expressionsDelete } from "../../bridge/scopedExpressionsBridge";
+import {
+  expressionsDelete,
+  stickerPackPublish,
+  stickerPackUnpublish,
+} from "../../bridge/scopedExpressionsBridge";
 
 /** The account-scoped personal sticker document: the person's packs (design slice D8). */
 export const EXPRESSIONS_STORAGE_KEY = "hub.expressions.v1";
@@ -139,6 +143,65 @@ export function moved<T extends { id: string }>(list: readonly T[], id: string, 
   return next;
 }
 
+/** What a public pack's manifest is signed over: its title and its stickers' ids, titles and emoji. */
+function publishedShape(document: PersonalStickerDocument, pack: PersonalPack): string {
+  return JSON.stringify([
+    pack.title,
+    packStickers(document, pack).map((sticker) => [sticker.id, sticker.title, sticker.keywords]),
+  ]);
+}
+
+/** How long a public pack waits after its last change before it is signed again. */
+export const PUBLISH_DELAY_MS = 1_500;
+const publishTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+/** Signs public pack `packId` again once its edits settle, from the document as it is then. */
+function schedulePublish(packId: string): void {
+  clearTimeout(publishTimers.get(packId));
+  publishTimers.set(packId, setTimeout(() => {
+    publishTimers.delete(packId);
+    const document = usePersonalStickers.getState().document;
+    const pack = document.packs.find((entry) => entry.id === packId);
+    if (pack === undefined || !pack.public || pack.stickerIds.length === 0) return;
+    void stickerPackPublish(
+      pack.id,
+      pack.title,
+      packStickers(document, pack).map((sticker) => ({
+        stickerId: sticker.id,
+        title: sticker.title,
+        keywords: sticker.keywords.join(""),
+      })),
+    ).catch(() => {
+      // The pack stays marked public; its sends carry no reference until a
+      // later change publishes it.
+    });
+  }, PUBLISH_DELAY_MS));
+}
+
+/**
+ * Keeps the host's signed manifests in step with the person's public packs:
+ * a public pack whose title or stickers changed is published again (a new
+ * revision), and one made private or deleted is unpublished, so no later
+ * send carries its reference.
+ */
+export function syncPublishedPacks(previous: PersonalStickerDocument, next: PersonalStickerDocument): void {
+  const before = new Map(previous.packs.map((pack) => [pack.id, pack]));
+  for (const pack of next.packs) {
+    const old = before.get(pack.id);
+    if (pack.public && pack.stickerIds.length > 0) {
+      if (old?.public === true && publishedShape(previous, old) === publishedShape(next, pack)) continue;
+      schedulePublish(pack.id);
+    } else if (old?.public === true) {
+      clearTimeout(publishTimers.get(pack.id));
+      void stickerPackUnpublish(pack.id).catch(() => undefined);
+    }
+  }
+  const kept = new Set(next.packs.map((pack) => pack.id));
+  for (const pack of previous.packs) {
+    if (pack.public && !kept.has(pack.id)) void stickerPackUnpublish(pack.id).catch(() => undefined);
+  }
+}
+
 interface PersonalStickerState {
   document: PersonalStickerDocument;
   /**
@@ -168,8 +231,10 @@ interface PersonalStickerState {
 /** The person's own packs and favourites, kept in the account's own storage. */
 export const usePersonalStickers = create<PersonalStickerState>((set, get) => {
   const commit = (next: PersonalStickerDocument) => {
+    const previous = get().document;
     writePersonalStickers(next);
     set({ document: next });
+    syncPublishedPacks(previous, next);
   };
   /** Drops stickers no pack holds any more, deleting their files. */
   const prune = (document: PersonalStickerDocument): PersonalStickerDocument => {

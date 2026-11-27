@@ -268,7 +268,7 @@ export function MessageComposer({
     if (sticker.kind !== "personal") return;
     const replyTo = strip.reply?.targetId ?? null;
     strip.clear();
-    void sendDirectSticker(peerAccountId, sticker.stickerId, sticker.title, replyTo).catch((error) => {
+    void sendDirectSticker(peerAccountId, sticker.stickerId, sticker.title, replyTo, sticker.packId ?? null).catch((error) => {
       toast.show({
         tone: "danger",
         title: commandErrorMessage(locale, commandErrorCode(error)),

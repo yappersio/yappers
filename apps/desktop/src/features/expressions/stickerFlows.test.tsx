@@ -3,7 +3,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../bridge/scopedExpressionsBridge", () => ({
   expressionsDelete: vi.fn(() => Promise.resolve()),
-  expressionsImport: vi.fn(),
   expressionsStickerBytes: vi.fn(),
   expressionsStoreSticker: vi.fn((bytes: Uint8Array) => Promise.resolve({
     stickerId: String(bytes[0]).padStart(64, "0"),
@@ -13,6 +12,12 @@ vi.mock("../../bridge/scopedExpressionsBridge", () => ({
     encodedBytes: bytes.length,
   })),
   stickerPackLinkPreview: vi.fn(),
+  stickerPackPublish: vi.fn(() => Promise.resolve("e".repeat(64))),
+  stickerPackUnpublish: vi.fn(() => Promise.resolve()),
+  stickerPackCopy: vi.fn(() => Promise.resolve({
+    title: "Dots",
+    stickers: [{ sticker: { stickerId: "e".repeat(64), title: "Wave", width: 64, height: 64, encodedBytes: 300 }, keywords: "👋🙂" }],
+  })),
   stickerPackLinkSticker: vi.fn((_link: string, file: string) => Promise.resolve(new Uint8Array([Number(file[1]) + 1, 0]))),
 }));
 
@@ -21,7 +26,7 @@ import type { PackLinkPreview } from "../../bridge/scopedExpressionsBridge";
 import { emojiKeywords, saveAddedSticker } from "./AddStickerDialog";
 import { addLinkedPack, ImportPackDialog, importPackStep, linkHost, linkedPackTitle, type ImportPackState } from "./ImportPackDialog";
 import { packStickers, usePersonalStickers } from "./personalStickerStore";
-import { addReceivedSticker, StickerInfoDialog } from "./StickerInfoDialog";
+import { addPublicPack, addReceivedSticker, packCopyStep, StickerInfoDialog } from "./StickerInfoDialog";
 
 const PREVIEW: PackLinkPreview = {
   host: "raw.githubusercontent.com",
@@ -67,6 +72,38 @@ describe("a received sticker's info sheet", () => {
     const document = usePersonalStickers.getState().document;
     expect(document.stickers.map((sticker) => [sticker.id, sticker.title])).toEqual([[id, "Wave"]]);
     expect(document.packs[0]?.stickerIds).toEqual([id]);
+  });
+});
+
+describe("a received sticker from a public pack", () => {
+  const PACK = { author: "a".repeat(64), packId: "b".repeat(32), manifest: "c".repeat(64) };
+  const SOURCE = { url: "blob:wave", animationMs: null, width: 96, height: 96, bytes: new Uint8Array([1]) };
+
+  it("offers Add pack, shows progress with Cancel while copying, and words an offline owner plainly", () => {
+    const idle = render(<StickerInfoDialog open portal={false} onClose={() => {}} title="Wave" source={SOURCE} pack={PACK} />);
+    expect(idle).toContain("From a public sticker pack");
+    expect(idle).toContain("Add pack");
+    const copying = render(<StickerInfoDialog open portal={false} onClose={() => {}} title="Wave" source={SOURCE} pack={PACK}
+      initialCopy={{ kind: "copying" }} />);
+    expect(copying).toContain('role="progressbar"');
+    expect(copying).toContain("Cancel");
+    const offline = render(<StickerInfoDialog open portal={false} onClose={() => {}} title="Wave" source={SOURCE} pack={PACK}
+      initialCopy={{ kind: "failed", code: "sticker_pack_owner_offline" }} />, "tr");
+    expect(offline).toContain("Paketin sahibi çevrimdışı");
+    const plain = render(<StickerInfoDialog open portal={false} onClose={() => {}} title="Wave" source={SOURCE} />);
+    expect(plain).not.toContain("Add pack");
+  });
+
+  it("steps through copying and copies the pack into a new pack of the person's own", async () => {
+    expect(packCopyStep({ kind: "idle" }, { kind: "start" })).toEqual({ kind: "copying" });
+    expect(packCopyStep({ kind: "copying" }, { kind: "failed", code: "x_y" })).toEqual({ kind: "failed", code: "x_y" });
+    expect(packCopyStep({ kind: "copying" }, { kind: "cancel" })).toEqual({ kind: "idle" });
+    expect(packCopyStep({ kind: "idle" }, { kind: "failed", code: "x_y" })).toEqual({ kind: "idle" });
+    const packId = await addPublicPack(PACK, null);
+    const document = usePersonalStickers.getState().document;
+    const pack = document.packs.find((entry) => entry.id === packId);
+    expect(pack?.title).toBe("Dots");
+    expect(pack && packStickers(document, pack).map((sticker) => [sticker.title, sticker.keywords])).toEqual([["Wave", ["👋", "🙂"]]]);
   });
 });
 
