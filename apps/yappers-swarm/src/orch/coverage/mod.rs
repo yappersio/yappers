@@ -57,6 +57,7 @@ mod sticker_packs;
 mod threads;
 mod webxdc_lane;
 mod yapp_gate;
+mod yappers_server;
 
 pub(super) async fn call(
     exec: &Exec,
@@ -502,6 +503,7 @@ coverage_ranks! {
     62 => sticker_packs::sticker_packs(exec).await,
     63 => moderation_pack::run(exec).await,
     65 => space_flood::run(exec).await,
+    66 => yappers_server::run(exec).await,
 }
 
 #[cfg(test)]

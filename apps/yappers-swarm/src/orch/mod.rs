@@ -493,6 +493,7 @@ const NAMED_COVERAGE_RANKS: [(&str, u8); 26] = [
     ("sticker-packs", 62),
     ("moderation-pack", 63),
     ("space-flood", 65),
+    ("yappers-server", 66),
 ];
 
 fn coverage_rank(value: &str) -> Result<u8, String> {
@@ -522,10 +523,14 @@ fn remote_unsupported(args: &SwarmArgs, config: &Config) -> Option<&'static str>
     }
 }
 
-/// The relay-route probe (rank 56) needs public relays: loopback has none.
+/// The relay-route probe (rank 56) needs public relays: loopback has none. The yappers-server
+/// probe (rank 66) runs the product binary, which has no swarm hooks to reach a local network.
 fn relay_route_network_ok(config: &Config) -> Result<(), String> {
     if config.coverage.contains(&56) && config.local_only() {
         return Err("coverage rank 56 (relay-route) requires --network public".to_owned());
+    }
+    if config.coverage.contains(&66) && config.local_only() {
+        return Err("coverage rank 66 (yappers-server) requires --network public".to_owned());
     }
     Ok(())
 }
