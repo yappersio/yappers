@@ -34,12 +34,17 @@
 //! exclusion: there the overlay may also show in the shared picture, a moment
 //! behind each viewer's own copy.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
 use crate::commands::CommandError;
 
 const LABEL: &str = "draw-overlay";
+/// The newest show or hide; a show whose number is no longer current closes
+/// the window it built instead of leaving it over the share.
+static EPOCH: AtomicU64 = AtomicU64::new(0);
 const PAGE: &str = "draw-overlay.html";
 /// The most batches one call hands the overlay.
 const MAX_BATCHES: usize = 64;
@@ -209,6 +214,12 @@ pub async fn screen_share_overlay_show(
     target: OverlayTargetInput,
     state: crate::account_host::Active,
 ) -> Result<bool, CommandError> {
+    let epoch = EPOCH.fetch_add(1, Ordering::AcqRel) + 1;
+    // The page may ask after the share already ended; nothing to cover then.
+    if !state.screen_share_state().shares_screen() {
+        close(&app);
+        return Ok(false);
+    }
     let screens: Vec<Screen> = app
         .available_monitors()
         .unwrap_or_default()
@@ -240,6 +251,10 @@ pub async fn screen_share_overlay_show(
             None => return Ok(false),
         },
     };
+    if EPOCH.load(Ordering::Acquire) != epoch {
+        close(&app);
+        return Ok(false);
+    }
     let placed = window
         .set_position(tauri::PhysicalPosition::new(area.x, area.y))
         .is_ok()
@@ -252,10 +267,11 @@ pub async fn screen_share_overlay_show(
     if placed {
         macos::over_every_space(&window);
     }
-    if !placed {
+    if !placed || EPOCH.load(Ordering::Acquire) != epoch {
         close(&app);
+        return Ok(false);
     }
-    Ok(placed)
+    Ok(true)
 }
 
 /// Closes the overlay, if it shows.
@@ -287,7 +303,11 @@ pub fn screen_share_overlay_draw(
     Ok(())
 }
 
-fn close(app: &AppHandle) {
+/// Closes the overlay window the host owns: the page asks, and so does the
+/// host when the screen publication ends. A show still building sees this
+/// epoch and closes what it opened.
+pub(crate) fn close(app: &AppHandle) {
+    EPOCH.fetch_add(1, Ordering::AcqRel);
     if let Some(window) = app.get_webview_window(LABEL) {
         let _ = window.destroy();
     }

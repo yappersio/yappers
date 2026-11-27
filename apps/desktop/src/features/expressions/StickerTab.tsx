@@ -33,7 +33,12 @@ import {
   builtinStickerKey,
   type BuiltinSticker,
 } from "./builtinStickerPacks";
-import { StickerImage, stickerSource, type StickerSource } from "./StickerImage";
+import {
+  StickerImage,
+  stickerSource,
+  useNearView,
+  type StickerSource,
+} from "./StickerImage";
 
 /** One sticker the composer picked. */
 export type PickedSticker =
@@ -302,9 +307,10 @@ function StickerTile({
 }) {
   const { messages } = useI18n();
   const text = messages.expressions;
-  const picture = useStickerSource(source);
+  const { picture, sentinel } = useStickerSource(source);
   return (
     <div className="hub-expression-sticker-tile">
+      <span ref={sentinel} aria-hidden="true" />
       <button
         type="button"
         role="gridcell"
@@ -334,8 +340,9 @@ function StickerTile({
   );
 }
 
-export function useStickerSource(source: TileSource): StickerSource | null {
+export function useStickerSource(source: TileSource) {
   const [picture, setPicture] = useState<StickerSource | null>(null);
+  const [sentinel, near] = useNearView<HTMLSpanElement>();
   const key =
     source.kind === "personal"
       ? `personal:${source.stickerId}`
@@ -343,6 +350,7 @@ export function useStickerSource(source: TileSource): StickerSource | null {
         ? `space:${source.spaceId}:${source.packItem}`
         : builtinStickerKey(source.sticker);
   useEffect(() => {
+    if (!near) return undefined;
     let live = true;
     let created: string | null = null;
     const read =
@@ -367,8 +375,8 @@ export function useStickerSource(source: TileSource): StickerSource | null {
     };
     // The key names the exact bytes; the source object itself is recreated per render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key]);
-  return picture;
+  }, [key, near]);
+  return { picture, sentinel };
 }
 
 /**

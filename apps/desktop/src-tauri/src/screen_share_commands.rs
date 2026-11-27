@@ -361,6 +361,11 @@ pub(crate) fn spawn_events(
         state.apply_screen_share_relay_settings().await;
         while changes.changed().await.is_ok() {
             let state_now = state.screen_share_state();
+            // The overlay belongs to the screen publication: when the last one
+            // ends, the host closes it even if the page cannot ask.
+            if !state_now.shares_screen() {
+                crate::screen_share_overlay::close(&app);
+            }
             crate::account_events::emit_account(
                 &app,
                 state.event_session_id(),

@@ -196,13 +196,24 @@ export function syncPublishedPacks(previous: PersonalStickerDocument, next: Pers
       if (old?.public === true && publishedShape(previous, old) === publishedShape(next, pack)) continue;
       schedulePublish(pack.id);
     } else if (old?.public === true) {
-      clearTimeout(publishTimers.get(pack.id));
+      const timer = publishTimers.get(pack.id);
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        publishTimers.delete(pack.id);
+      }
       void stickerPackUnpublish(pack.id).catch(() => undefined);
     }
   }
   const kept = new Set(next.packs.map((pack) => pack.id));
   for (const pack of previous.packs) {
-    if (pack.public && !kept.has(pack.id)) void stickerPackUnpublish(pack.id).catch(() => undefined);
+    if (!kept.has(pack.id)) {
+      const timer = publishTimers.get(pack.id);
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        publishTimers.delete(pack.id);
+      }
+      if (pack.public) void stickerPackUnpublish(pack.id).catch(() => undefined);
+    }
   }
 }
 
@@ -356,8 +367,10 @@ export const usePersonalStickers = create<PersonalStickerState>((set, get) => {
       commit(prune({ ...document, packs: document.packs.filter((pack) => pack.id !== id) }));
     },
     reload() {
-      // A pending publish re-reads the document when it fires, so it skips a
-      // pack another account's document does not hold.
+      // Timers belong to the account that scheduled them; another account's
+      // document is never theirs to publish.
+      for (const timer of publishTimers.values()) clearTimeout(timer);
+      publishTimers.clear();
       set({ document: readPersonalStickers() });
     },
   };

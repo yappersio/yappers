@@ -11,28 +11,49 @@ interface FirstImage {
   mediaType: string;
 }
 
-/** What each post's first message holds, read once per post (a failed read is tried again later). */
+/** The most posts whose first image is remembered; the oldest goes first. */
+const MAX_FIRST_IMAGES = 256;
+/** What each post's first message holds, read once per post while it has an answer to keep. */
 const firstImages = new Map<string, Promise<FirstImage | null>>();
+
+/** Forgets every post's thumbnail: another account's posts are not this one's to answer. */
+export function clearForumThumbCache(): void {
+  firstImages.clear();
+}
 
 /**
  * The first image of a post's first message, which is the post's anchor: the one-message page the
- * reply jump reads, then the first available image attachment of it.
+ * reply jump reads, then the first available image attachment of it. A null answer is not kept,
+ * so a post whose image was still downloading is read again; the map is a bounded LRU.
  */
 function firstImageOf(spaceId: string, channelId: string, anchor: string): Promise<FirstImage | null> {
   const key = `${spaceId}:${channelId}:${anchor}`;
-  let held = firstImages.get(key);
-  if (held === undefined) {
-    held = scopedChannelMessagesAround(spaceId, channelId, anchor, 2).then((page) => {
-      const message = page.messages.find((candidate) => candidate.createOperationId === anchor);
-      if (message === undefined || message.content.kind !== "available") return null;
-      return (
-        message.content.attachments.find(
-          (attachment) => attachment.mediaType.startsWith("image/") && attachment.state === "available",
-        ) ?? null
-      );
-    });
-    held.catch(() => firstImages.delete(key));
-    firstImages.set(key, held);
+  const remembered = firstImages.get(key);
+  if (remembered !== undefined) {
+    // Move it to the newest end.
+    firstImages.delete(key);
+    firstImages.set(key, remembered);
+    return remembered;
+  }
+  const held = scopedChannelMessagesAround(spaceId, channelId, anchor, 2).then((page) => {
+    const message = page.messages.find((candidate) => candidate.createOperationId === anchor);
+    if (message === undefined || message.content.kind !== "available") return null;
+    return (
+      message.content.attachments.find(
+        (attachment) => attachment.mediaType.startsWith("image/") && attachment.state === "available",
+      ) ?? null
+    );
+  });
+  // A failed or empty read is not an answer to remember.
+  held.then(
+    (image) => { if (image === null) firstImages.delete(key); },
+    () => firstImages.delete(key),
+  );
+  firstImages.set(key, held);
+  while (firstImages.size > MAX_FIRST_IMAGES) {
+    const oldest = firstImages.keys().next().value;
+    if (oldest === undefined) break;
+    firstImages.delete(oldest);
   }
   return held;
 }

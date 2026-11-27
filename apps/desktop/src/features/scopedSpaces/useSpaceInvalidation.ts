@@ -8,21 +8,38 @@ import { useEffect, useRef } from "react";
 
 import { fullFromElsewhere, listenForInvalidations } from "../../bridge/stateEvents";
 
+export interface SpaceInvalidationOptions {
+  /** Only the Space's own scope counts; its channels and threads do not. */
+  spaceOnly?: boolean;
+  /** The thread anchor whose thread scope counts; channel scopes do not. */
+  thread?: string;
+  /** Any thread of the Space counts; channel scopes do not. */
+  threadsOnly?: boolean;
+}
+
 export function useSpaceInvalidation(
   spaceId: string, onChange: () => void, channelId?: string,
+  options: SpaceInvalidationOptions = {},
 ): void {
   const latest = useRef(onChange);
   latest.current = onChange;
+  const { spaceOnly = false, thread, threadsOnly = false } = options;
   useEffect(() => {
     let stopped = false;
     let unlisten: (() => void) | null = null;
     void listenForInvalidations((event) => {
-      const touches = event.scopes.some(
-        (scope) =>
-          (scope.kind === "space" && scope.spaceId === spaceId) ||
-          ((scope.kind === "spaceChannel" || scope.kind === "spaceThread") && scope.spaceId === spaceId &&
-            (channelId === undefined || scope.channelId === channelId)),
-      );
+      const touches = event.scopes.some((scope) => {
+        if (scope.kind === "space") return scope.spaceId === spaceId;
+        if (spaceOnly) return false;
+        if (scope.kind === "spaceThread") {
+          return scope.spaceId === spaceId &&
+            (channelId === undefined || scope.channelId === channelId) &&
+            (thread === undefined || scope.thread === thread);
+        }
+        if (thread !== undefined || threadsOnly) return false;
+        return scope.kind === "spaceChannel" && scope.spaceId === spaceId &&
+          (channelId === undefined || scope.channelId === channelId);
+      });
       if (fullFromElsewhere(event) || touches) latest.current();
     }).then(
       (stop) => {
@@ -35,5 +52,5 @@ export function useSpaceInvalidation(
       stopped = true;
       unlisten?.();
     };
-  }, [spaceId, channelId]);
+  }, [spaceId, channelId, spaceOnly, thread, threadsOnly]);
 }

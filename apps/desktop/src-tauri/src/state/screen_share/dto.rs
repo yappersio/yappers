@@ -823,6 +823,12 @@ pub struct ScreenShareStateResponse {
 }
 
 impl ScreenShareStateResponse {
+    /// Whether this device publishes a screen now, so the draw overlay has
+    /// an owner.
+    pub(crate) fn shares_screen(&self) -> bool {
+        self.live.iter().any(|live| live.track == TrackDto::Screen)
+    }
+
     pub(super) fn of(state: &ScreenShareState) -> Self {
         Self {
             live: state

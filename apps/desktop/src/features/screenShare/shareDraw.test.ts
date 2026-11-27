@@ -90,6 +90,32 @@ describe("the sharer's draw overlay", () => {
     expect(drawStore.getState().requests).toEqual([]);
   });
 
+  it("hides an overlay that finishes opening after the grant already ended", async () => {
+    const base = host();
+    let answer!: (shown: boolean) => void;
+    const calls = { show: 0, hide: 0 };
+    const draw = createShareDraw({
+      ...base.fake,
+      showOverlay: () => {
+        calls.show += 1;
+        return new Promise<boolean>((resolve) => { answer = resolve; });
+      },
+      hideOverlay: async () => {
+        calls.hide += 1;
+      },
+    });
+    const handlers = draw.handlers(() => target);
+    handlers.onDrawers?.([], [{ peer: peer("1"), color: 0 }]);
+    // The grant ends while the window is still being built: hide finds nothing.
+    handlers.onDrawers?.([], []);
+    expect(calls.show).toBe(1);
+    expect(calls.hide).toBe(1);
+    answer(true);
+    await settle();
+    // The late answer hides the window it opened.
+    expect(calls.hide).toBe(2);
+  });
+
   it("keeps strokes on the viewers only where no overlay shows", async () => {
     const { fake, drawn, runTimers } = host(false);
     const draw = createShareDraw(fake);

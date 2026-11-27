@@ -9,7 +9,9 @@ import { useTimeoutClock } from "./useTimeoutClock";
 export function ScopedTimeoutBadge({ untilMs }: { untilMs: number }) {
   const { messages } = useI18n();
   const text = messages.scopedSpaces;
-  const left = timeoutLeftParts(untilMs - useTimeoutClock());
+  const active = untilMs > Date.now();
+  const now = useTimeoutClock(active);
+  const left = active ? timeoutLeftParts(untilMs - now) : null;
   if (left === null) return null;
   const label = text.timedOutBadge(text.timeoutLeft(left));
   return (

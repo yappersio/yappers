@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import {
+  expressionsDelete,
   expressionsStoreSticker,
   stickerPackLinkPreview,
   stickerPackLinkSticker,
@@ -104,29 +105,38 @@ export async function addLinkedPack(
   signal: AbortSignal,
 ): Promise<"added" | "cancelled"> {
   const stored: { sticker: Awaited<ReturnType<typeof expressionsStoreSticker>>; title: string; emoji: string[] }[] = [];
-  let total = 0;
-  for (const [index, entry] of preview.manifest.stickers.entries()) {
+  try {
+    let total = 0;
+    for (const [index, entry] of preview.manifest.stickers.entries()) {
+      if (signal.aborted) return "cancelled";
+      const bytes = await stickerPackLinkSticker(link, entry.file);
+      total += bytes.length;
+      if (total > LINKED_PACK_MAX_BYTES) throw Object.assign(new Error("too large"), { code: "sticker_pack_too_large" });
+      stored.push({ sticker: await expressionsStoreSticker(bytes), title: entry.title, emoji: entry.emoji });
+      onProgress(index + 1);
+    }
     if (signal.aborted) return "cancelled";
-    const bytes = await stickerPackLinkSticker(link, entry.file);
-    total += bytes.length;
-    if (total > LINKED_PACK_MAX_BYTES) throw Object.assign(new Error("too large"), { code: "sticker_pack_too_large" });
-    stored.push({ sticker: await expressionsStoreSticker(bytes), title: entry.title, emoji: entry.emoji });
-    onProgress(index + 1);
+    const store = usePersonalStickers.getState();
+    const packId = store.createPack(title, { source: link });
+    for (const { sticker, title: name, emoji } of stored) {
+      usePersonalStickers.getState().add({
+        id: sticker.stickerId,
+        title: stickerTitle(name),
+        width: sticker.width,
+        height: sticker.height,
+        encodedBytes: sticker.encodedBytes,
+        keywords: emoji,
+      }, packId);
+    }
+    return "added";
+  } finally {
+    // Cancel, a failed fetch or an oversize pack leaves no converted file behind, and a finished
+    // import keeps only what a pack now holds.
+    const held = new Set(usePersonalStickers.getState().document.stickers.map((sticker) => sticker.id));
+    for (const { sticker } of stored) {
+      if (!held.has(sticker.stickerId)) void expressionsDelete(sticker.stickerId).catch(() => undefined);
+    }
   }
-  if (signal.aborted) return "cancelled";
-  const store = usePersonalStickers.getState();
-  const packId = store.createPack(title, { source: link });
-  for (const { sticker, title: name, emoji } of stored) {
-    usePersonalStickers.getState().add({
-      id: sticker.stickerId,
-      title: stickerTitle(name),
-      width: sticker.width,
-      height: sticker.height,
-      encodedBytes: sticker.encodedBytes,
-      keywords: emoji,
-    }, packId);
-  }
-  return "added";
 }
 
 /** The preview's first thumbnails, loading as they arrive. */
@@ -138,10 +148,14 @@ function Thumbnails({ link, preview }: { link: string; preview: PackLinkPreview 
     void (async () => {
       for (const entry of preview.manifest.stickers.slice(0, PREVIEW_THUMBNAILS)) {
         try {
-          const loaded = stickerSource(await stickerPackLinkSticker(link, entry.file));
+          const bytes = await stickerPackLinkSticker(link, entry.file);
+          // Closing the dialog stops the downloads; a result that lands after cleanup is never made.
+          if (!live) break;
+          const loaded = stickerSource(bytes);
           created.push(loaded.url);
-          if (live) setPictures((current) => [...current, loaded]);
+          setPictures((current) => [...current, loaded]);
         } catch {
+          if (!live) break;
           // A thumbnail that does not load leaves its place empty; Add reports it.
         }
       }

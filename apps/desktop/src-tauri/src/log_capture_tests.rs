@@ -269,15 +269,23 @@ fn a_log_file_is_records_another_key_cannot_read_and_export_decrypts_it() {
     let mut torn = raw.clone();
     torn.extend_from_slice(&[200, 0, 0, 0, 1, 2, 3]);
     fs::write(root.path().join("logs/app.log"), &torn).unwrap();
-    let reopened = RotatingLogs::new(root.path(), LOG_FILE_MAX_BYTES, sealer(&key)).unwrap();
-    drop(reopened);
-    assert!(
-        open_records(
-            &sealer(&key),
-            &fs::read(root.path().join("logs/app.log")).unwrap()
-        )
-        .contains("marker-of-a-log-line")
+    let mut reopened = RotatingLogs::new(root.path(), LOG_FILE_MAX_BYTES, sealer(&key)).unwrap();
+    // The torn tail is cut at open, and the next record lands after the last good one.
+    assert_eq!(
+        fs::metadata(root.path().join("logs/app.log"))
+            .unwrap()
+            .len(),
+        raw.len() as u64
     );
+    reopened.append("INFO hub_app: after-the-crash\n").unwrap();
+    assert_eq!(
+        reopened.snapshot().unwrap(),
+        [(
+            "app.log".to_owned(),
+            "INFO hub_app: marker-of-a-log-line\nINFO hub_app: after-the-crash\n".to_owned()
+        )]
+    );
+    drop(reopened);
     // Another key's log, or a plain one an older build wrote, is removed at open.
     let mut other =
         RotatingLogs::new(root.path(), LOG_FILE_MAX_BYTES, sealer(&test_key())).unwrap();

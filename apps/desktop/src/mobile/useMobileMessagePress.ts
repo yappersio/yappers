@@ -1,55 +1,21 @@
 import { useEffect, useRef, type HTMLAttributes } from "react";
 import { isMobileRuntime } from "../shared/platform/mobileRuntime";
 import { mobileHaptic } from "./mobileHaptic";
-
-interface PendingPress {
-  timer: ReturnType<typeof setTimeout>;
-  x: number;
-  y: number;
-  target: HTMLElement;
-  owner: object;
-}
-
-/** The one press waiting to become a long press; a row unmounts with nothing else to clean. */
-let pendingPress: PendingPress | null = null;
-/** How many rows share the page's two cancel listeners. */
-let listenerUsers = 0;
-
-function cancelPendingPress(): void {
-  const press = pendingPress;
-  if (press === null) return;
-  pendingPress = null;
-  clearTimeout(press.timer);
-  press.target.removeAttribute("data-mobile-pressed");
-}
-
-function cancelFromPage(): void {
-  cancelPendingPress();
-}
-
-/** One scroll and one swipe listener for every row, added with the first enabled row. */
-function holdPageCancelListeners(): void {
-  listenerUsers += 1;
-  if (listenerUsers > 1) return;
-  window.addEventListener("hub:mobile-swipe-start", cancelFromPage);
-  window.addEventListener("scroll", cancelFromPage, true);
-}
-
-function releasePageCancelListeners(): void {
-  if (listenerUsers === 0) return;
-  listenerUsers -= 1;
-  if (listenerUsers > 0) return;
-  window.removeEventListener("hub:mobile-swipe-start", cancelFromPage);
-  window.removeEventListener("scroll", cancelFromPage, true);
-  cancelPendingPress();
-}
+import {
+  armPendingPress,
+  cancelPendingPress,
+  holdPageCancelListeners,
+  pendingPressOwner,
+  pendingPressPoint,
+  releasePageCancelListeners,
+} from "./pendingPress";
 
 /** Long press reuses the owner's context-menu action list; scrolling and interactive children win. */
 export function useMobileMessagePress(enabled: boolean, allowInteractiveRoot = false): HTMLAttributes<HTMLElement> {
   const owner = useRef<object>({});
   const lastOpened = useRef(0);
   function cancel() {
-    if (pendingPress?.owner === owner.current) cancelPendingPress();
+    cancelPendingPress(owner.current);
   }
   useEffect(() => cancel, []);
   useEffect(() => {
@@ -59,6 +25,8 @@ export function useMobileMessagePress(enabled: boolean, allowInteractiveRoot = f
       cancel();
       releasePageCancelListeners();
     };
+    // `cancel` reads the stable owner token.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enabled]);
   useEffect(() => { if (!enabled) cancel(); }, [enabled]);
   if (!enabled || !isMobileRuntime()) return {};
@@ -76,8 +44,8 @@ export function useMobileMessagePress(enabled: boolean, allowInteractiveRoot = f
       const x = event.clientX;
       const y = event.clientY;
       target.setAttribute("data-mobile-pressed", "");
-      pendingPress = { x, y, target, owner: ownerToken, timer: setTimeout(() => {
-        if (pendingPress?.owner !== ownerToken) return;
+      const timer = setTimeout(() => {
+        if (pendingPressOwner() !== ownerToken) return;
         cancelPendingPress();
         if (!target.isConnected) return;
         const selection = window.getSelection();
@@ -87,12 +55,13 @@ export function useMobileMessagePress(enabled: boolean, allowInteractiveRoot = f
         mobileHaptic("longPress");
         target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: x, clientY: y }));
         lastOpened.current = performance.now();
-      }, 350) };
+      }, 350);
+      armPendingPress(ownerToken, { x, y }, timer, () => target.removeAttribute("data-mobile-pressed"));
     },
     onPointerMove: (event) => {
-      const value = pendingPress;
-      if (value !== null && value.owner === owner.current &&
-        Math.hypot(event.clientX - value.x, event.clientY - value.y) > 10) cancelPendingPress();
+      const point = pendingPressPoint(owner.current);
+      if (point !== null &&
+        Math.hypot(event.clientX - point.x, event.clientY - point.y) > 10) cancelPendingPress();
     },
     onPointerUp: cancel,
     onPointerCancel: cancel,
