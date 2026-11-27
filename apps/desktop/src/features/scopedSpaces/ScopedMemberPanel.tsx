@@ -294,11 +294,14 @@ export function ScopedMemberPanel({
     return memberListItems(here, here.some((section) => section.id === "role"));
   }, [collapsed, dialect.grouping, localeTag, roles, views]);
 
+  // The phone's list, built only on a phone (the desktop list above is the other one).
+  const mobileItems = useMemo(() => mobile ? memberListItems(memberSections(views, "presence", localeTag, roles))
+    .filter(item => item.kind !== "head" || item.section !== "all") : [], [mobile, views, localeTag, roles]);
   // The multi-select: the rows it can tick in the order the list shows them, and the ticks the
   // list still holds (a member who leaves meanwhile drops out of it).
   const selectableIds = useMemo(
-    () => items.flatMap((item) => (item.kind === "row" && canSelectMember(item.view.member) ? [item.view.accountId] : [])),
-    [items],
+    () => (mobile ? mobileItems : items).flatMap((item) => (item.kind === "row" && canSelectMember(item.view.member) ? [item.view.accountId] : [])),
+    [items, mobile, mobileItems],
   );
   const onToggle = useCallback(
     (id: string, range: boolean) => setSelection((current) => toggleMemberSelection(current, selectableIds, id, range)),
@@ -378,14 +381,18 @@ export function ScopedMemberPanel({
       ? "close"
       : dialect.action;
 
-  // The phone's list, built only on a phone (the desktop list above is the other one).
-  const mobileItems = useMemo(() => mobile ? memberListItems(memberSections(views, "presence", localeTag, roles))
-    .filter(item => item.kind !== "head" || item.section !== "all") : [], [mobile, views, localeTag, roles]);
   if (mobile) return <>
     <MobileMembers items={mobileItems} phase={phase} error={phase === "error" ? text.errorMessage(entry?.errorCode ?? null) : null}
       searchComplete={!searching || search.complete}
       query={query} onQuery={setQuery} onRetry={() => void fetchScopedSpaceMembers(scopedSpaceQueryStore, spaceId)}
       onShown={onShown} onOpen={view => openPersonProfile(view.accountId, spaceId)}
+      selection={{
+        active: selecting, canStart: canSelect, selected: selection.selected,
+        onStart: id => { setSelectMode(true); setSelection(toggleMemberSelection(EMPTY_MEMBER_SELECTION, selectableIds, id, false)); },
+        onToggle: id => onToggle(id, false), onCancel: () => setSelectMode(false),
+        ...(moderation?.canKick === true ? { onRemove: () => massAct("kick") } : {}),
+        ...(moderation?.canBan === true ? { onBan: () => massAct("ban") } : {}),
+      }}
       statusOf={view => memberStatus(view, context, personPresenceOf, localeTag, admin, nowMs).status}
       actionsOf={(view, viewRoles) => memberMenuItems(view, { ...context, register: () => undefined }, messages, viewRoles)}
       onInvite={scopedSpaceCapabilities({ isOwner, permissions }).invite ? () => setMobileInviteOpen(true) : undefined}
