@@ -79,6 +79,8 @@ pub struct BlueprintCategory {
 pub enum BlueprintChannelKind {
     Text,
     Voice,
+    /// docs/design/threads.md: a forum channel.
+    Forum,
 }
 
 /// Whether a channel follows its category's overrides or keeps its own.
@@ -240,6 +242,7 @@ impl ScopedRoomUseCases {
             let channel_type = match channel.kind {
                 BlueprintChannelKind::Text => RoomChannelType::TEXT,
                 BlueprintChannelKind::Voice => RoomChannelType::VOICE,
+                BlueprintChannelKind::Forum => RoomChannelType::FORUM,
             };
             let channel_id = match self.create_channel_of_type(
                 device,

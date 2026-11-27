@@ -280,6 +280,7 @@ fn preview_view(code: &str, import: &DiscordTemplateImport) -> DiscordTemplatePr
         kind: match channel.kind {
             BlueprintChannelKind::Text => "text",
             BlueprintChannelKind::Voice => "voice",
+            BlueprintChannelKind::Forum => "forum",
         },
         access: match channel
             .access
@@ -347,7 +348,6 @@ const fn skip_kind(kind: TemplateSkipKind) -> &'static str {
         TemplateSkipKind::Slowmode => "slowmode",
         TemplateSkipKind::VoiceUserLimit => "voice_user_limit",
         TemplateSkipKind::AgeRestricted => "age_restricted",
-        TemplateSkipKind::ForumAsText => "forum_as_text",
         TemplateSkipKind::StageAsVoice => "stage_as_voice",
         TemplateSkipKind::UnsupportedChannel => "unsupported_channel",
         TemplateSkipKind::AfkChannel => "afk_channel",

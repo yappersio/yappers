@@ -265,8 +265,6 @@ pub enum TemplateSkipKind {
     Slowmode,
     VoiceUserLimit,
     AgeRestricted,
-    /// A forum or media channel, which comes over as a text channel.
-    ForumAsText,
     /// A stage channel, which comes over as a voice channel.
     StageAsVoice,
     /// A channel type Yappers has no channel for.
@@ -472,6 +470,8 @@ fn clamp_bytes(text: &str, max: usize) -> &str {
 enum Kind {
     Text,
     Voice,
+    /// docs/design/threads.md: a forum (15) or media (16) channel.
+    Forum,
 }
 
 /// One channel's or category's role overwrites, resolved against the roles.
@@ -566,7 +566,7 @@ struct AccessOutcome {
 /// otherwise open. Roles with Administrator are let in and write everywhere.
 fn access_for(kind: Kind, base: u64, overwrites: &Overwrites, admins: &[usize]) -> AccessOutcome {
     let (gate, write) = match kind {
-        Kind::Text => (VIEW_CHANNEL, SEND_MESSAGES),
+        Kind::Text | Kind::Forum => (VIEW_CHANNEL, SEND_MESSAGES),
         Kind::Voice => (VIEW_CHANNEL | CONNECT, SPEAK),
     };
     let role_overwrite = |index: usize| {
@@ -786,10 +786,7 @@ pub fn map_template(template: &DiscordTemplate) -> DiscordTemplateImport {
         );
         let kind = match channel.kind {
             0 | 5 => Kind::Text,
-            15 | 16 => {
-                skip(TemplateSkipKind::ForumAsText, Some(&name), Vec::new());
-                Kind::Text
-            }
+            15 | 16 => Kind::Forum,
             2 => Kind::Voice,
             13 => {
                 skip(TemplateSkipKind::StageAsVoice, Some(&name), Vec::new());
@@ -885,8 +882,9 @@ pub fn map_template(template: &DiscordTemplate) -> DiscordTemplateImport {
             kind: match kind {
                 Kind::Text => BlueprintChannelKind::Text,
                 Kind::Voice => BlueprintChannelKind::Voice,
+                Kind::Forum => BlueprintChannelKind::Forum,
             },
-            topic: (kind == Kind::Text)
+            topic: (kind != Kind::Voice)
                 .then(|| channel.topic.as_deref().and_then(clean_topic))
                 .flatten(),
             category,

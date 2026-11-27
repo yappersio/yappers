@@ -155,8 +155,6 @@ export const createFormsMessages = {
           return "Aquí los canales de voz no tienen límite de personas.";
         case "age_restricted":
           return "La restricción de edad no se traslada.";
-        case "forum_as_text":
-          return "Los canales de foro y multimedia llegan como canales de texto.";
         case "stage_as_voice":
           return "Los canales de escenario llegan como canales de voz.";
         case "unsupported_channel":

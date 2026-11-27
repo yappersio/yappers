@@ -155,8 +155,6 @@ export const createFormsMessages = {
           return "Sprachkanäle haben hier kein Personenlimit.";
         case "age_restricted":
           return "Die Altersbeschränkung kommt nicht mit.";
-        case "forum_as_text":
-          return "Forum- und Medienkanäle kommen als Textkanäle mit.";
         case "stage_as_voice":
           return "Stage-Kanäle kommen als Sprachkanäle mit.";
         case "unsupported_channel":

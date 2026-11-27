@@ -147,8 +147,6 @@ export const createFormsMessages: MessageCatalog["createForms"] = {
           return "Buradaki ses kanallarında kişi sınırı yok.";
         case "age_restricted":
           return "Yaş sınırı gelmez.";
-        case "forum_as_text":
-          return "Forum ve medya kanalları metin kanalı olarak gelir.";
         case "stage_as_voice":
           return "Sahne kanalları ses kanalı olarak gelir.";
         case "unsupported_channel":

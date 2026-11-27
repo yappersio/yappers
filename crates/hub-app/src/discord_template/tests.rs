@@ -204,7 +204,7 @@ fn categories_and_channels_keep_their_order_types_and_topics() {
         .iter()
         .map(|channel| (channel.name.as_str(), channel.kind, channel.category))
         .collect();
-    use BlueprintChannelKind::{Text, Voice};
+    use BlueprintChannelKind::{Forum, Text, Voice};
     assert_eq!(
         channels,
         [
@@ -212,7 +212,7 @@ fn categories_and_channels_keep_their_order_types_and_topics() {
             ("welcome", Text, Some(0)),
             ("announcements", Text, Some(0)),
             ("general", Text, Some(1)),
-            ("help", Text, Some(1)),
+            ("help", Forum, Some(1)),
             ("mod-chat", Text, Some(2)),
             ("Lounge", Voice, Some(3)),
             ("Stage", Voice, Some(3)),
@@ -303,7 +303,6 @@ fn what_cannot_come_over_is_listed_with_its_reason() {
         ["1"]
     );
     assert_eq!(subject(TemplateSkipKind::Slowmode), ["general"]);
-    assert_eq!(subject(TemplateSkipKind::ForumAsText), ["help"]);
     assert_eq!(subject(TemplateSkipKind::StageAsVoice), ["Stage"]);
     assert_eq!(subject(TemplateSkipKind::VoiceUserLimit), ["Lounge"]);
     assert_eq!(subject(TemplateSkipKind::AgeRestricted), ["rules"]);

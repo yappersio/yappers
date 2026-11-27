@@ -155,8 +155,6 @@ export const createFormsMessages = {
           return "Voice channels here have no user limit.";
         case "age_restricted":
           return "The age restriction doesn't come over.";
-        case "forum_as_text":
-          return "Forum and media channels come over as text channels.";
         case "stage_as_voice":
           return "Stage channels come over as voice channels.";
         case "unsupported_channel":

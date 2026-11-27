@@ -10,7 +10,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { BridgeValidationError } from "./commandErrors";
 import { array, assertScopedId, record } from "./scopedValidation";
 
-export type DiscordChannelKind = "text" | "voice";
+export type DiscordChannelKind = "text" | "voice" | "forum";
 export type DiscordChannelAccess = "open" | "read_only" | "private";
 
 export interface DiscordTemplateChannel {
@@ -41,7 +41,6 @@ export const DISCORD_SKIP_KINDS = [
   "slowmode",
   "voice_user_limit",
   "age_restricted",
-  "forum_as_text",
   "stage_as_voice",
   "unsupported_channel",
   "afk_channel",
@@ -113,7 +112,7 @@ function parseChannel(value: unknown): DiscordTemplateChannel {
   const dto = record(value, "Template channel");
   return {
     name: text(dto.name, "Channel name"),
-    kind: oneOf(dto.kind, ["text", "voice"] as const, "Channel kind"),
+    kind: oneOf(dto.kind, ["text", "voice", "forum"] as const, "Channel kind"),
     access: oneOf(dto.access, ["open", "read_only", "private"] as const, "Channel access"),
     topic: optionalText(dto.topic, "Channel topic"),
   };

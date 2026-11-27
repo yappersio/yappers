@@ -1,4 +1,4 @@
-import { Eye, Hash, Lock, Volume2 } from "lucide-react";
+import { Eye, Hash, Lock, MessagesSquare, Volume2 } from "lucide-react";
 import { useEffect, useReducer, useRef, type RefObject } from "react";
 import { useNavigate } from "react-router";
 
@@ -384,7 +384,7 @@ function RoleChip({ role }: { role: DiscordTemplateRole }) {
 function ChannelRow({ channel }: { channel: DiscordTemplateChannel }) {
   const { messages } = useI18n();
   const text = messages.createForms.discordImport;
-  const Icon = channel.kind === "voice" ? Volume2 : Hash;
+  const Icon = channel.kind === "voice" ? Volume2 : channel.kind === "forum" ? MessagesSquare : Hash;
   return (
     <li data-type="caption" data-scope="discord-import" data-part="channel"
       className="hub-has-scope hub-scope-discord-import hub-has-part hub-part-channel"

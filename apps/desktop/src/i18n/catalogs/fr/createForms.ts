@@ -155,8 +155,6 @@ export const createFormsMessages = {
           return "Ici, les salons vocaux n'ont pas de limite de personnes.";
         case "age_restricted":
           return "La restriction d'âge n'est pas reprise.";
-        case "forum_as_text":
-          return "Les salons forum et médias arrivent comme salons textuels.";
         case "stage_as_voice":
           return "Les salons de conférence arrivent comme salons vocaux.";
         case "unsupported_channel":

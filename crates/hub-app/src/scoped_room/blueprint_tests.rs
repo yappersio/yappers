@@ -238,7 +238,7 @@ fn a_mapped_template_builds_its_channels_roles_and_overrides() {
     assert_eq!(stage.channel_type, RoomChannelType::VOICE);
     assert_eq!(
         channel(&account, room_id, "help").channel_type,
-        RoomChannelType::TEXT
+        RoomChannelType::FORUM
     );
 }
 
