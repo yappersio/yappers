@@ -56,8 +56,16 @@ impl Paths {
         self.config.join("server.key")
     }
 
+    /// The control pipe's name and token (Windows).
+    #[cfg(windows)]
     pub fn control_file(&self) -> PathBuf {
         self.config.join("control.json")
+    }
+
+    /// The control socket (Unix).
+    #[cfg(unix)]
+    pub fn control_socket(&self) -> PathBuf {
+        self.config.join("control.sock")
     }
 
     /// The bots, `bots/<name>/` each (`hub_bot_host::bot`), beside `bots/sdk-js` and

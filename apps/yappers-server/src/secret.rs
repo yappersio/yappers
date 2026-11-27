@@ -11,11 +11,40 @@
 //!
 //! The key file never lives inside the data folder: a copied or stolen data folder alone opens
 //! nothing. A key file that is a symlink, is not private (Unix), or does not hold a full key is
-//! refused.
+//! refused. A systemd unit passes it as a credential (`LoadCredential`, read through
+//! `YAPPERS_SERVER_KEY_FILE=%d/server-key`), readable by the service only.
+//!
+//! The passphrase is taken out of the process environment at start ([`take_passphrase`]), so
+//! no later reader of the environment sees it. (Linux keeps the start-time environment in
+//! `/proc/<pid>/environ`, readable by the server's own user only; scripts run as their own
+//! user with `YAPPERS_SERVER_SCRIPT_USER`.)
 use crate::paths::Paths;
 use hub_bot_host::files::{private_directory, private_write};
-use std::{io::Read, path::Path};
+use std::{io::Read, path::Path, sync::OnceLock};
 use zeroize::Zeroizing;
+
+/// The passphrase taken from the environment at start, if one was set.
+static PASSPHRASE: OnceLock<Option<Zeroizing<String>>> = OnceLock::new();
+
+/// Takes `YAPPERS_SERVER_PASSPHRASE` out of the environment and keeps it for [`read`].
+///
+/// # Safety
+///
+/// Must run before any other thread exists: it changes the process environment.
+pub unsafe fn take_passphrase() {
+    let value = std::env::var_os(PASSPHRASE_ENV)
+        .filter(|value| !value.is_empty())
+        .map(|value| Zeroizing::new(value.to_string_lossy().into_owned()));
+    if value.is_some() {
+        // SAFETY: the caller guarantees no other thread reads or writes the environment.
+        unsafe { std::env::remove_var(PASSPHRASE_ENV) };
+    }
+    let _ = PASSPHRASE.set(value);
+}
+
+fn passphrase() -> Option<&'static Zeroizing<String>> {
+    PASSPHRASE.get().and_then(Option::as_ref)
+}
 
 pub const PASSPHRASE_ENV: &str = "YAPPERS_SERVER_PASSPHRASE";
 pub const KEY_FILE_ENV: &str = "YAPPERS_SERVER_KEY_FILE";
@@ -30,7 +59,13 @@ pub enum Source {
 }
 
 pub fn source(paths: &Paths) -> Result<Source, String> {
-    source_with(paths, |name| std::env::var_os(name))
+    source_with(paths, |name| {
+        if name == PASSPHRASE_ENV {
+            passphrase().map(|value| value.as_str().into())
+        } else {
+            std::env::var_os(name)
+        }
+    })
 }
 
 pub fn source_with(
@@ -56,8 +91,9 @@ pub fn source_with(
 pub fn read(source: &Source) -> Result<Zeroizing<String>, String> {
     match source {
         Source::Passphrase => {
-            let value = std::env::var(PASSPHRASE_ENV)
-                .map_err(|_| format!("{PASSPHRASE_ENV} is not valid UTF-8"))?;
+            let value = passphrase()
+                .map(|value| value.as_str().to_owned())
+                .ok_or_else(|| format!("{PASSPHRASE_ENV} is not set"))?;
             if value.chars().count() < MIN_PASSPHRASE {
                 return Err(format!(
                     "{PASSPHRASE_ENV} must be at least {MIN_PASSPHRASE} characters"

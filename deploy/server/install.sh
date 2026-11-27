@@ -179,9 +179,18 @@ if [ "$with_systemd" -eq 1 ]; then
             --shell /usr/sbin/nologin yappers \
             || fail "could not create the yappers user"
     fi
-    for folder in /var/lib/yappers-server /var/lib/yappers-server/config /var/lib/yappers-server/data; do
-        install -d -m 0700 -o yappers -g yappers "$folder" || fail "could not create $folder"
-    done
+    # Bot scripts run as this user: it reads its package and nothing of the server's.
+    if ! id -u yappers-bot >/dev/null 2>&1; then
+        useradd --system --user-group --no-create-home --home-dir /nonexistent \
+            --shell /usr/sbin/nologin yappers-bot \
+            || fail "could not create the yappers-bot user"
+    fi
+    install -d -m 0711 -o yappers -g yappers /var/lib/yappers-server \
+        || fail "could not create /var/lib/yappers-server"
+    install -d -m 0700 -o yappers -g yappers /var/lib/yappers-server/config \
+        || fail "could not create /var/lib/yappers-server/config"
+    install -d -m 0711 -o yappers -g yappers /var/lib/yappers-server/data \
+        || fail "could not create /var/lib/yappers-server/data"
 
     fetch "$base/$SERVICE" "$downloads/$SERVICE"
     install -m 0644 "$downloads/$SERVICE" "/etc/systemd/system/$SERVICE" \

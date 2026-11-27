@@ -1,17 +1,20 @@
-//! A running server's private control line: `join`, `mirror`, `status` and the others reach the
-//! daemon that holds the store, instead of opening it a second time.
+//! A running server's private control line: `bot join`, `status` and the others reach the
+//! daemon that holds the stores, instead of opening them a second time.
 //!
-//! Loopback TCP on a random port; its port and a random token sit in `control.json` in the
-//! config folder (0600), so only the server user can use it. One JSON request line, one JSON
-//! reply line.
+//! - **Unix:** a Unix socket, `control.sock` in the config folder (0600 under the server's
+//!   umask). Each connection's peer is checked with `SO_PEERCRED`: only the server's own user
+//!   is answered. A script running as its own user (`YAPPERS_SERVER_SCRIPT_USER`) cannot reach
+//!   it.
+//! - **Windows:** a local named pipe that refuses remote clients; its default ACL lets only
+//!   the server's user, administrators and SYSTEM write to it. A random token in
+//!   `control.json` (config folder) also travels with each request and is compared in
+//!   constant time.
+//!
+//! One JSON request line, one JSON reply line; every connection is served in its own task.
 use crate::paths::Paths;
-use hub_bot_host::files::private_write;
 use serde::{Deserialize, Serialize};
-use std::net::{Ipv4Addr, SocketAddr};
-use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    net::{TcpListener, TcpStream},
-};
+use std::sync::Arc;
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 
 const MAX_REQUEST: u64 = 64 * 1024;
 const MAX_REPLY: u64 = 8 * 1024 * 1024;
@@ -37,16 +40,15 @@ pub enum Request {
     OwnerPair { bot: String },
     /// `bot owner add`: the code an owner's app shows.
     OwnerAdd { bot: String, code: String },
-}
-
-#[derive(Serialize, Deserialize)]
-struct Address {
-    port: u16,
-    token: String,
+    /// `bot owner approve`: a pending pairing becomes an owner.
+    OwnerApprove { bot: String, account: String },
+    /// `bot owner allow-install`: whether owners may install code on the bot.
+    OwnerAllowInstall { bot: String, on: bool },
 }
 
 #[derive(Serialize, Deserialize)]
 struct Envelope {
+    #[serde(default)]
     token: String,
     request: Request,
 }
@@ -56,110 +58,19 @@ struct Reply {
     result: Result<String, String>,
 }
 
-fn random_token() -> Result<String, String> {
-    let mut bytes = zeroize::Zeroizing::new([0_u8; 32]);
-    hub_crypto::EntropySource::fill(&mut hub_crypto::OsEntropy, &mut bytes[..])
-        .map_err(|_| "no system randomness".to_owned())?;
-    Ok(data_encoding::HEXLOWER.encode(&bytes[..]))
-}
-
-/// Sends `request` to a running daemon; `None` when none runs.
-pub async fn request(paths: &Paths, request: &Request) -> Result<Option<String>, String> {
-    let text = match std::fs::read(paths.control_file()) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e.to_string()),
-    };
-    let Ok(address) = serde_json::from_slice::<Address>(&text) else {
-        return Ok(None);
-    };
-    let mut stream = match TcpStream::connect((Ipv4Addr::LOCALHOST, address.port)).await {
-        Ok(stream) => stream,
-        Err(_) => return Ok(None),
-    };
-    let mut line = serde_json::to_vec(&Envelope {
-        token: address.token,
-        request: request.clone(),
-    })
-    .map_err(|e| e.to_string())?;
-    line.push(b'\n');
-    stream.write_all(&line).await.map_err(|e| e.to_string())?;
-    let reply = read_line(stream, MAX_REPLY).await?;
-    let reply: Reply = serde_json::from_str(&reply).map_err(|e| e.to_string())?;
-    reply.result.map(Some)
-}
-
-/// Whether a daemon answers on the control line.
-pub async fn running(paths: &Paths) -> bool {
-    matches!(request(paths, &Request::Status).await, Ok(Some(_)))
-}
-
-/// Serves requests with `execute` until `stop` resolves; removes the address after.
-pub async fn serve<F, Fut>(
-    paths: &Paths,
-    execute: F,
-    stop: impl std::future::Future<Output = ()>,
-) -> Result<(), String>
-where
-    F: Fn(Request) -> Fut,
-    Fut: std::future::Future<Output = Result<String, String>>,
-{
-    let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
-        .await
-        .map_err(|e| e.to_string())?;
-    let address = Address {
-        port: listener.local_addr().map_err(|e| e.to_string())?.port(),
-        token: random_token()?,
-    };
-    let path = paths.control_file();
-    private_write(
-        &path,
-        &serde_json::to_vec(&address).map_err(|e| e.to_string())?,
-    )?;
-    tokio::pin!(stop);
-    let outcome = loop {
-        let accepted = tokio::select! {
-            accepted = listener.accept() => accepted,
-            () = &mut stop => break Ok(()),
-        };
-        let Ok((stream, _)) = accepted else { continue };
-        tokio::select! {
-            _ = handle(stream, &address.token, &execute) => {}
-            () = &mut stop => break Ok(()),
-        }
-    };
-    let _ = std::fs::remove_file(path);
-    outcome
-}
-
-async fn handle<F, Fut>(stream: TcpStream, token: &str, execute: &F) -> Result<(), String>
-where
-    F: Fn(Request) -> Fut,
-    Fut: std::future::Future<Output = Result<String, String>>,
-{
-    let (read, mut write) = stream.into_split();
-    let line = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        read_line(read, MAX_REQUEST),
-    )
-    .await
-    .map_err(|_| "control request timed out".to_owned())??;
-    let envelope: Envelope = serde_json::from_str(&line).map_err(|e| e.to_string())?;
-    if envelope.token != token {
-        return Err("control authentication refused".into());
+/// Whether two tokens are equal, in time independent of where they differ.
+fn same_token(left: &str, right: &str) -> bool {
+    let (left, right) = (left.as_bytes(), right.as_bytes());
+    if left.len() != right.len() {
+        return false;
     }
-    let reply = Reply {
-        result: execute(envelope.request).await,
-    };
-    let mut bytes = serde_json::to_vec(&reply).map_err(|e| e.to_string())?;
-    bytes.push(b'\n');
-    write.write_all(&bytes).await.map_err(|e| e.to_string())
+    left.iter()
+        .zip(right)
+        .fold(0_u8, |acc, (a, b)| acc | (a ^ b))
+        == 0
 }
 
-async fn read_line(
-    reader: impl tokio::io::AsyncRead + Unpin,
-    limit: u64,
-) -> Result<String, String> {
+async fn read_line(reader: impl AsyncRead + Unpin, limit: u64) -> Result<String, String> {
     let mut line = String::new();
     BufReader::new(reader.take(limit))
         .read_line(&mut line)
@@ -171,17 +82,231 @@ async fn read_line(
     Ok(line)
 }
 
+/// Sends one request on a connected stream and reads its reply.
+async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: S,
+    token: String,
+    request: &Request,
+) -> Result<String, String> {
+    let (read, mut write) = tokio::io::split(stream);
+    let mut line = serde_json::to_vec(&Envelope {
+        token,
+        request: request.clone(),
+    })
+    .map_err(|e| e.to_string())?;
+    line.push(b'\n');
+    write.write_all(&line).await.map_err(|e| e.to_string())?;
+    let reply = read_line(read, MAX_REPLY).await?;
+    let reply: Reply = serde_json::from_str(&reply).map_err(|e| e.to_string())?;
+    reply.result
+}
+
+/// Serves one connection: one request line, one reply line.
+async fn handle<S, F, Fut>(stream: S, token: Option<&str>, execute: &F) -> Result<(), String>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+    F: Fn(Request) -> Fut,
+    Fut: std::future::Future<Output = Result<String, String>>,
+{
+    let (read, mut write) = tokio::io::split(stream);
+    let line = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        read_line(read, MAX_REQUEST),
+    )
+    .await
+    .map_err(|_| "control request timed out".to_owned())??;
+    let envelope: Envelope = serde_json::from_str(&line).map_err(|e| e.to_string())?;
+    if let Some(token) = token
+        && !same_token(&envelope.token, token)
+    {
+        return Err("control authentication refused".into());
+    }
+    let reply = Reply {
+        result: execute(envelope.request).await,
+    };
+    let mut bytes = serde_json::to_vec(&reply).map_err(|e| e.to_string())?;
+    bytes.push(b'\n');
+    write.write_all(&bytes).await.map_err(|e| e.to_string())
+}
+
+/// Whether a daemon answers on the control line.
+pub async fn running(paths: &Paths) -> bool {
+    matches!(request(paths, &Request::Status).await, Ok(Some(_)))
+}
+
+#[cfg(unix)]
+mod line {
+    use super::*;
+    use std::os::unix::fs::MetadataExt;
+    use tokio::net::{UnixListener, UnixStream};
+
+    /// Sends `request` to a running daemon; `None` when none runs.
+    pub async fn request(paths: &Paths, request: &Request) -> Result<Option<String>, String> {
+        let Ok(stream) = UnixStream::connect(paths.control_socket()).await else {
+            return Ok(None);
+        };
+        exchange(stream, String::new(), request).await.map(Some)
+    }
+
+    /// Serves requests with `execute` until `stop` resolves; removes the socket after.
+    pub async fn serve<F, Fut>(
+        paths: &Paths,
+        execute: F,
+        stop: impl std::future::Future<Output = ()>,
+    ) -> Result<(), String>
+    where
+        F: Fn(Request) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<String, String>> + Send,
+    {
+        let path = paths.control_socket();
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+                .map_err(|e| e.to_string())?;
+        }
+        let own_uid = std::fs::metadata(&path).map_err(|e| e.to_string())?.uid();
+        let execute = Arc::new(execute);
+        tokio::pin!(stop);
+        loop {
+            let accepted = tokio::select! {
+                accepted = listener.accept() => accepted,
+                () = &mut stop => break,
+            };
+            let Ok((stream, _)) = accepted else { continue };
+            let peer = stream.peer_cred().map(|cred| cred.uid());
+            if peer.ok() != Some(own_uid) {
+                tracing::warn!("a control connection from another user was refused");
+                continue;
+            }
+            let execute = Arc::clone(&execute);
+            tokio::spawn(async move {
+                if let Err(error) = handle(stream, None, &*execute).await {
+                    tracing::debug!(%error, "a control connection failed");
+                }
+            });
+        }
+        let _ = std::fs::remove_file(path);
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+mod line {
+    use super::*;
+    use hub_bot_host::files::private_write;
+    use tokio::net::windows::named_pipe::{ClientOptions, ServerOptions};
+
+    #[derive(Serialize, Deserialize)]
+    struct Address {
+        pipe: String,
+        token: String,
+    }
+
+    fn random_hex() -> Result<String, String> {
+        let mut bytes = zeroize::Zeroizing::new([0_u8; 32]);
+        hub_crypto::EntropySource::fill(&mut hub_crypto::OsEntropy, &mut bytes[..])
+            .map_err(|_| "no system randomness".to_owned())?;
+        Ok(data_encoding::HEXLOWER.encode(&bytes[..]))
+    }
+
+    /// Sends `request` to a running daemon; `None` when none runs.
+    pub async fn request(paths: &Paths, request: &Request) -> Result<Option<String>, String> {
+        let text = match std::fs::read(paths.control_file()) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.to_string()),
+        };
+        let Ok(address) = serde_json::from_slice::<Address>(&text) else {
+            return Ok(None);
+        };
+        let Ok(client) = ClientOptions::new().open(&address.pipe) else {
+            return Ok(None);
+        };
+        exchange(client, address.token, request).await.map(Some)
+    }
+
+    /// Serves requests with `execute` until `stop` resolves; removes the address after.
+    pub async fn serve<F, Fut>(
+        paths: &Paths,
+        execute: F,
+        stop: impl std::future::Future<Output = ()>,
+    ) -> Result<(), String>
+    where
+        F: Fn(Request) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<String, String>> + Send,
+    {
+        let address = Address {
+            pipe: format!(r"\\.\pipe\yappers-server-{}", random_hex()?),
+            token: random_hex()?,
+        };
+        let mut server = ServerOptions::new()
+            .first_pipe_instance(true)
+            .reject_remote_clients(true)
+            .create(&address.pipe)
+            .map_err(|e| e.to_string())?;
+        let path = paths.control_file();
+        private_write(
+            &path,
+            &serde_json::to_vec(&address).map_err(|e| e.to_string())?,
+        )?;
+        let execute = Arc::new(execute);
+        let token: Arc<str> = Arc::from(address.token.as_str());
+        tokio::pin!(stop);
+        loop {
+            tokio::select! {
+                connected = server.connect() => {
+                    if connected.is_err() {
+                        continue;
+                    }
+                }
+                () = &mut stop => break,
+            }
+            let next = ServerOptions::new()
+                .reject_remote_clients(true)
+                .create(&address.pipe)
+                .map_err(|e| e.to_string())?;
+            let stream = std::mem::replace(&mut server, next);
+            let execute = Arc::clone(&execute);
+            let token = Arc::clone(&token);
+            tokio::spawn(async move {
+                if let Err(error) = handle(stream, Some(&token), &*execute).await {
+                    tracing::debug!(%error, "a control connection failed");
+                }
+            });
+        }
+        let _ = std::fs::remove_file(path);
+        Ok(())
+    }
+}
+
+pub use line::{request, serve};
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn paths(root: &std::path::Path) -> Paths {
+        Paths {
+            config: root.join("c"),
+            data: root.join("d"),
+        }
+    }
+
+    #[test]
+    fn tokens_compare_whole() {
+        assert!(same_token("abcd", "abcd"));
+        assert!(!same_token("abcd", "abce"));
+        assert!(!same_token("abcd", "abc"));
+    }
+
+    /// L7: each connection runs in its own task, so a client that never sends its line does
+    /// not hold the next one up.
     #[tokio::test]
-    async fn a_running_daemon_answers_and_a_stopped_one_is_absent() {
+    async fn a_running_daemon_answers_each_connection_on_its_own() {
         let root = tempfile::tempdir().unwrap();
-        let paths = Paths {
-            config: root.path().join("c"),
-            data: root.path().join("d"),
-        };
+        let paths = paths(root.path());
         hub_bot_host::files::private_directory(&paths.config).unwrap();
         assert_eq!(request(&paths, &Request::Status).await.unwrap(), None);
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
@@ -202,34 +327,28 @@ mod tests {
             .await
         });
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !paths.control_file().exists() {
+        while request(&paths, &Request::Load { bot: "x".into() })
+            .await
+            .unwrap()
+            .is_none()
+        {
             assert!(std::time::Instant::now() < deadline);
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
-        assert_eq!(
-            request(&paths, &Request::Load { bot: "x".into() })
-                .await
-                .unwrap(),
-            Some("loaded x".into())
-        );
-        assert!(request(&paths, &Request::Status).await.is_err());
-        // A wrong token is refused without an answer.
-        let address: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(paths.control_file()).unwrap()).unwrap();
-        let mut stream = TcpStream::connect((
-            Ipv4Addr::LOCALHOST,
-            address["port"].as_u64().unwrap() as u16,
-        ))
-        .await
-        .unwrap();
-        stream
-            .write_all(b"{\"token\":\"bad\",\"request\":{\"action\":\"status\"}}\n")
+        // A silent client stays connected while another one is answered.
+        #[cfg(unix)]
+        let _silent = tokio::net::UnixStream::connect(paths.control_socket())
             .await
             .unwrap();
-        assert!(read_line(stream, MAX_REPLY).await.is_err());
+        assert_eq!(
+            request(&paths, &Request::Load { bot: "y".into() })
+                .await
+                .unwrap(),
+            Some("loaded y".into())
+        );
+        assert!(request(&paths, &Request::Status).await.is_err());
         stop.send(()).unwrap();
         server.await.unwrap().unwrap();
-        assert!(!paths.control_file().exists());
         assert_eq!(request(&paths, &Request::Status).await.unwrap(), None);
     }
 }

@@ -91,10 +91,11 @@ installer refuses to overwrite an old copy of it still named `yappers-server`.
 
 | Variable | Meaning | Default |
 | --- | --- | --- |
-| `YAPPERS_SERVER_CONFIG_DIR` | `server.key`, the control address | Linux `$XDG_CONFIG_HOME/yappers-server` (`~/.config/yappers-server`), macOS `~/Library/Application Support/yappers-server/config`, Windows `%APPDATA%\yappers-server` |
+| `YAPPERS_SERVER_CONFIG_DIR` | `server.key`, the control socket (`control.sock`; Windows: `control.json`) | Linux `$XDG_CONFIG_HOME/yappers-server` (`~/.config/yappers-server`), macOS `~/Library/Application Support/yappers-server/config`, Windows `%APPDATA%\yappers-server` |
 | `YAPPERS_SERVER_DATA_DIR` | each bot's folder `bots/<name>/` (its encrypted account, package, settings), `bots/sdk-*` | Linux `$XDG_DATA_HOME/yappers-server` (`~/.local/share/yappers-server`), macOS `.../yappers-server/data`, Windows `%LOCALAPPDATA%\yappers-server\data` |
 | `YAPPERS_SERVER_KEY_FILE` | the server key file (a Docker or systemd secret) | `server.key` in the config folder |
 | `YAPPERS_SERVER_PASSPHRASE` | a passphrase (at least 12 characters) used instead of a key file | unset |
+| `YAPPERS_SERVER_SCRIPT_USER` | the user bot scripts run as (Unix); the server needs CAP_SETUID/CAP_SETGID | `yappers-bot` in the systemd unit and the Docker image; unset elsewhere (scripts run as the server user) |
 | `YAPPERS_SERVER_LOG` | log filter, `tracing` syntax | `warn,yappers_server=info` |
 | `YAPPERS_SERVER_RELEASES_URL` | another release API for `update` (a mirror); signatures are still checked | GitHub's latest release |
 
@@ -121,6 +122,8 @@ yappers-server bot mirror off <name> <space>
 yappers-server bot list | show <name> | status <name> | logs <name> [--follow]
 yappers-server bot start | stop | restart <name>
 yappers-server bot owner pair <name>                 # a code for the owner's app
+yappers-server bot owner approve <name> <account>    # after comparing the words
+yappers-server bot owner allow-install <name> on|off # owners may install code (off)
 yappers-server bot delete <name> [--yes]
 yappers-server run                                   # foreground: every bot
 yappers-server status                                # JSON: every bot's status
@@ -143,17 +146,20 @@ docker build --build-arg SOURCE_COMMIT=$(git rev-parse HEAD)   -f deploy/docker/
 ```
 
 The image has no GUI libraries; it carries `node` and `python3` for bots. Create the key on
-the host, readable by the container's user (uid 10001) only:
+the host, readable by root only. The container runs the server as root with every capability
+dropped but SETUID/SETGID, and bot scripts as `yappers-bot` (uid 10002), which cannot read the
+key, the control socket or the accounts:
 
 ```sh
 mkdir -p secrets && openssl rand -hex 32 > secrets/yappers-server-key
-sudo chown 10001:10001 secrets/yappers-server-key && sudo chmod 600 secrets/yappers-server-key
+sudo chown 0:0 secrets/yappers-server-key && sudo chmod 600 secrets/yappers-server-key
 docker volume create yappers-server
-run() { docker run --rm -it -v yappers-server:/var/lib/yappers-server   -v "$PWD/secrets/yappers-server-key:/run/secrets/yappers-server-key:ro" yappers/server "$@"; }
+caps="--cap-drop ALL --cap-add SETUID --cap-add SETGID --security-opt no-new-privileges:true"
+run() { docker run --rm -it $caps -v yappers-server:/var/lib/yappers-server   -v "$PWD/secrets/yappers-server-key:/run/secrets/yappers-server-key:ro" yappers/server "$@"; }
 run init
 run bot create mirror
 run bot join mirror <invite-link>
-docker run -d --name yappers-server --restart unless-stopped   -v yappers-server:/var/lib/yappers-server   -v "$PWD/secrets/yappers-server-key:/run/secrets/yappers-server-key:ro" yappers/server
+docker run -d --name yappers-server --restart unless-stopped $caps   -v yappers-server:/var/lib/yappers-server   -v "$PWD/secrets/yappers-server-key:/run/secrets/yappers-server-key:ro" yappers/server
 docker exec yappers-server yappers-server bot mirror on mirror <space>
 ```
 
@@ -220,6 +226,16 @@ Docker:
 docker rm -f yappers-server
 docker volume rm yappers-server
 ```
+
+## Security
+
+`docs/bots.md` ("Security") says what a bot's code can and cannot reach. In short: with the
+systemd unit or the Docker image, scripts run as `yappers-bot`, which reads its package and
+nothing else of the server (the key comes as a systemd credential or a root-owned secret; the
+config folder and accounts are 0700; the control socket answers only the server's user). On
+a manual install without `YAPPERS_SERVER_SCRIPT_USER`, on macOS and on Windows, scripts run as
+the server user and can read what it reads. Owners install code only where you ran
+`bot owner allow-install <bot> on`.
 
 ## Privacy
 

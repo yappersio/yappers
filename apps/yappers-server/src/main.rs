@@ -203,6 +203,18 @@ enum OwnerCommand {
         bot: String,
         account: String,
     },
+    /// Make a pending pairing an owner: compare the words the log shows with the owner's app.
+    Approve {
+        bot: String,
+        account: String,
+    },
+    /// Let owners install code on this bot (`on`), or stop them (`off`, the default).
+    /// An owner allowed to install code can run code on this machine.
+    AllowInstall {
+        bot: String,
+        #[arg(value_parser = ["on", "off"])]
+        state: String,
+    },
 }
 
 #[derive(Subcommand, Debug, PartialEq, Eq)]
@@ -232,6 +244,10 @@ fn main() -> ExitCode {
     // is then private to the server user.
     unsafe {
         libc::umask(0o077);
+    }
+    // SAFETY: before any thread exists (the runtime and the log writer start below).
+    unsafe {
+        secret::take_passphrase();
     }
     let cli = Cli::parse();
     tracing_subscriber::fmt()
@@ -285,6 +301,9 @@ async fn run(cli: Cli) -> Result<String, String> {
     let paths = Paths::resolve(cli.config_dir, cli.data_dir)?;
     private_directory(&paths.config)?;
     private_directory(&paths.data)?;
+    // Passable, not listable: a script running as its own user reaches its package inside;
+    // the config folder (key, control socket) stays the server user's only.
+    hub_bot_host::files::traversable_directory(&paths.data)?;
     match cli.command {
         Command::Init => init(&paths),
         Command::Run => daemon(&paths).await,
@@ -321,6 +340,59 @@ fn bot_root(paths: &Paths, name: &str) -> Result<PathBuf, String> {
     Ok(root)
 }
 
+/// The low-privilege user scripts run as, from `YAPPERS_SERVER_SCRIPT_USER` (a user name;
+/// Unix). Unset runs scripts as the server user.
+fn script_user() -> Result<Option<hub_bot_host::supervisor::RunAs>, String> {
+    let Some(name) = std::env::var_os(SCRIPT_USER_ENV).filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
+    #[cfg(unix)]
+    {
+        let name = name
+            .to_str()
+            .ok_or_else(|| format!("{SCRIPT_USER_ENV} is not valid UTF-8"))?;
+        let user = lookup_user(name).ok_or_else(|| format!("{SCRIPT_USER_ENV}: no user {name}"))?;
+        if user.uid == 0 {
+            return Err(format!("{SCRIPT_USER_ENV} must not be root"));
+        }
+        Ok(Some(user))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = name;
+        Err(format!("{SCRIPT_USER_ENV} is supported on Unix only"))
+    }
+}
+
+const SCRIPT_USER_ENV: &str = "YAPPERS_SERVER_SCRIPT_USER";
+
+/// The ids of the user `name` (`getpwnam_r`).
+#[cfg(unix)]
+fn lookup_user(name: &str) -> Option<hub_bot_host::supervisor::RunAs> {
+    let name = std::ffi::CString::new(name).ok()?;
+    let mut buffer = vec![0_u8; 16 * 1024];
+    // SAFETY: `passwd` is plain data getpwnam_r fills; `buffer` outlives the call and its
+    // length is passed; the result pointer is read only when the call reports success.
+    unsafe {
+        let mut passwd: libc::passwd = std::mem::zeroed();
+        let mut found: *mut libc::passwd = std::ptr::null_mut();
+        let status = libc::getpwnam_r(
+            name.as_ptr(),
+            &mut passwd,
+            buffer.as_mut_ptr().cast(),
+            buffer.len(),
+            &mut found,
+        );
+        if status != 0 || found.is_null() {
+            return None;
+        }
+        Some(hub_bot_host::supervisor::RunAs {
+            uid: passwd.pw_uid,
+            gid: passwd.pw_gid,
+        })
+    }
+}
+
 /// Opens one bot's account and host.
 async fn open_bot(paths: &Paths, name: &str, create: bool) -> Result<LoadedBot, String> {
     if !create {
@@ -332,6 +404,7 @@ async fn open_bot(paths: &Paths, name: &str, create: bool) -> Result<LoadedBot, 
         name,
         Protector::Password(&password),
         create,
+        script_user()?,
     )
     .await
     .map_err(|error| match error.code.as_str() {
@@ -391,7 +464,9 @@ async fn forward(paths: &Paths, request: Request) -> Result<String, String> {
         Request::Control { bot, .. }
         | Request::ScriptFile { bot, .. }
         | Request::OwnerPair { bot }
-        | Request::OwnerAdd { bot, .. } => Some(bot.clone()),
+        | Request::OwnerAdd { bot, .. }
+        | Request::OwnerApprove { bot, .. }
+        | Request::OwnerAllowInstall { bot, .. } => Some(bot.clone()),
     };
     match &name {
         Some(name) => bots.insert(name, open_bot(paths, name, false).await?),
@@ -470,6 +545,25 @@ async fn execute(paths: &Paths, bots: &Bots, request: Request) -> Result<String,
             .pair_with_owner_code(&code)
             .await
             .map_err(|e| e.to_string()),
+        Request::OwnerApprove { bot, account } => loaded(&bot)?
+            .owner
+            .approve(&account)
+            .await
+            .map_err(|e| e.to_string()),
+        Request::OwnerAllowInstall { bot, on } => {
+            loaded(&bot)?
+                .bot
+                .set_allow_owner_install(on)
+                .map_err(|e| e.to_string())?;
+            Ok(if on {
+                format!(
+                    "Owners of {bot} may now install code. WARNING: an owner will be able to run \
+                     code on this machine, as the scripts' user."
+                )
+            } else {
+                format!("Owners of {bot} may no longer install code.")
+            })
+        }
     }
 }
 
@@ -486,15 +580,20 @@ async fn daemon(paths: &Paths) -> Result<String, String> {
         }
     }
     tracing::info!(bots = bots.all().len(), "yappers-server running");
-    let served = control::serve(
-        paths,
-        |request| {
-            let bots = Arc::clone(&bots);
-            async move { execute(paths, &bots, request).await }
-        },
-        shutdown_signal(),
-    )
-    .await;
+    let served = {
+        let bots = Arc::clone(&bots);
+        let server_paths = paths.clone();
+        control::serve(
+            paths,
+            move |request| {
+                let bots = Arc::clone(&bots);
+                let paths = server_paths.clone();
+                async move { execute(&paths, &bots, request).await }
+            },
+            shutdown_signal(),
+        )
+        .await
+    };
     for loaded in bots.all() {
         loaded.close().await;
     }
@@ -714,6 +813,19 @@ async fn bot_command(paths: &Paths, command: BotCommand) -> Result<String, Strin
                 forward(paths, control(bot, ControlCommand::OwnerRemove { account }))
                     .await
                     .map(|_| "Removed.".into())
+            }
+            OwnerCommand::Approve { bot, account } => {
+                forward(paths, Request::OwnerApprove { bot, account }).await
+            }
+            OwnerCommand::AllowInstall { bot, state } => {
+                forward(
+                    paths,
+                    Request::OwnerAllowInstall {
+                        bot,
+                        on: state == "on",
+                    },
+                )
+                .await
             }
         },
         BotCommand::Script { command } => match command {
