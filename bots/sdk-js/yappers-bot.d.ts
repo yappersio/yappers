@@ -1,0 +1,252 @@
+// Type declarations for the dependency-free yappers-server bot SDK.
+
+export const MAX_LINE_BYTES: number;
+
+export interface Space {
+  id: string;
+  name: string;
+}
+
+export interface Author {
+  account: string;
+  name: string;
+  bot: boolean;
+}
+
+export interface Attachment {
+  name: string;
+  size: number;
+  mime: string;
+}
+
+export interface Message {
+  id: string;
+  author: Author;
+  text: string;
+  reply_to: string | null;
+  attachments: Attachment[];
+  created_at_ms: number;
+  [field: string]: unknown;
+}
+
+export interface Hello {
+  v: 1;
+  type: "hello";
+  bot: string;
+  account: string;
+  spaces: Space[];
+  [field: string]: unknown;
+}
+
+export interface EventBase {
+  v: 1;
+  type: "event";
+  event: string;
+  space: string;
+  channel: string;
+  thread: string | null;
+  [field: string]: unknown;
+}
+
+export interface MessageCreatedEvent extends EventBase {
+  event: "message_created";
+  message: Message;
+}
+
+export interface MessageEditedEvent extends EventBase {
+  event: "message_edited";
+  message: Message;
+}
+
+export interface MessageDeletedEvent extends EventBase {
+  event: "message_deleted";
+  message_id: string;
+}
+
+export interface ReactionEvent extends EventBase {
+  event: "reaction_added" | "reaction_removed";
+  message_id: string;
+  emoji: string;
+  account: string;
+}
+
+export interface MemberEvent extends EventBase {
+  event: "member_joined" | "member_left" | "member_kicked" | "member_banned";
+  account: string;
+  name: string;
+}
+
+export interface ThreadCreatedEvent extends EventBase {
+  event: "thread_created";
+  thread: string;
+  title: string;
+  anchor: string;
+}
+
+export interface CommandEvent extends EventBase {
+  event: "command";
+  name: string;
+  args: string;
+  message: Message;
+}
+
+export type BotEvent =
+  | MessageCreatedEvent
+  | MessageEditedEvent
+  | MessageDeletedEvent
+  | ReactionEvent
+  | MemberEvent
+  | ThreadCreatedEvent
+  | CommandEvent;
+
+export type BotEventHandler<T> = (event: T) => void | Promise<void>;
+
+export interface Reply {
+  v: 1;
+  type: "reply";
+  id: string;
+  ok: boolean;
+  result?: unknown;
+  error?: string;
+  message?: string;
+  [field: string]: unknown;
+}
+
+export class BotError extends Error {
+  code: string;
+  reply?: Reply;
+}
+
+export interface Sticker {
+  pack: string;
+  id: string;
+}
+
+export interface SendOptions {
+  space: string;
+  channel: string;
+  text: string;
+  thread?: string | null;
+  replyTo?: string | null;
+  files?: string[];
+  sticker?: Sticker;
+}
+
+export interface SendResult {
+  message_id: string;
+}
+
+export interface ReplyTarget {
+  space: string;
+  channel: string;
+  thread?: string | null;
+  message: Message;
+}
+
+export interface ReactOptions {
+  space: string;
+  channel: string;
+  messageId: string;
+  emoji: string;
+}
+
+export interface CreateThreadOptions {
+  space: string;
+  channel: string;
+  title: string;
+  anchor?: string | null;
+  text: string;
+}
+
+export interface TimeoutOptions {
+  space: string;
+  account: string;
+  seconds: number;
+  reason?: string;
+}
+
+export interface KickOptions {
+  space: string;
+  account: string;
+  reason?: string;
+}
+
+export interface BanOptions {
+  space: string;
+  account: string;
+  reason?: string;
+}
+
+export interface CommandDefinition {
+  name: string;
+  description: string;
+}
+
+export interface ProfileOptions {
+  name?: string;
+  about?: string;
+}
+
+export interface ListMembersOptions {
+  space: string;
+  after?: string;
+  limit?: number;
+}
+
+export interface MemberList {
+  members: Array<{
+    account: string;
+    name: string;
+    [field: string]: unknown;
+  }>;
+  next?: string | null;
+  [field: string]: unknown;
+}
+
+export interface GetMessageOptions {
+  space: string;
+  channel: string;
+  messageId: string;
+}
+
+export interface Bot {
+  readonly hello: Hello | null;
+  readonly name: string | null;
+  readonly account: string | null;
+  readonly spaces: Space[];
+
+  on(event: "hello", handler: BotEventHandler<Hello>): this;
+  on(
+    event: "message" | "message_created",
+    handler: BotEventHandler<MessageCreatedEvent>
+  ): this;
+  on(event: "message_edited", handler: BotEventHandler<MessageEditedEvent>): this;
+  on(event: "message_deleted", handler: BotEventHandler<MessageDeletedEvent>): this;
+  on(
+    event: "reaction_added" | "reaction_removed",
+    handler: BotEventHandler<ReactionEvent>
+  ): this;
+  on(
+    event: "member_joined" | "member_left" | "member_kicked" | "member_banned",
+    handler: BotEventHandler<MemberEvent>
+  ): this;
+  on(event: "thread_created", handler: BotEventHandler<ThreadCreatedEvent>): this;
+  on(event: "command", handler: BotEventHandler<CommandEvent>): this;
+  on(event: string, handler: BotEventHandler<BotEvent | Hello>): this;
+
+  send(options: SendOptions): Promise<SendResult>;
+  reply(target: ReplyTarget, text: string): Promise<SendResult>;
+  react(options: ReactOptions): Promise<unknown>;
+  createThread(options: CreateThreadOptions): Promise<unknown>;
+  timeout(options: TimeoutOptions): Promise<unknown>;
+  kick(options: KickOptions): Promise<unknown>;
+  ban(options: BanOptions): Promise<unknown>;
+  registerCommands(commands: CommandDefinition[]): Promise<unknown>;
+  setProfile(profile: ProfileOptions): Promise<unknown>;
+  listMembers(options: ListMembersOptions): Promise<MemberList>;
+  getMessage(options: GetMessageOptions): Promise<Message>;
+}
+
+export function createBot(): Bot;
+
+export default createBot;
