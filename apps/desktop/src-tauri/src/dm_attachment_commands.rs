@@ -9,7 +9,8 @@
 use tauri::AppHandle;
 
 use crate::account_host::Active;
-use crate::commands::{CommandError, RemoveSpaceAttachmentSelectionFileResponse, emit_dm_result};
+use crate::command_error::CommandError;
+use crate::commands::{RemoveSpaceAttachmentSelectionFileResponse, emit_dm_result};
 use crate::state::{
     AttachmentDownloadProgress, DesktopStateError, DiscardSpaceAttachmentSelectionResponse,
     DmAttachmentSelectionRef, DmExportAttachmentResponse, DmFetchAttachmentResponse,

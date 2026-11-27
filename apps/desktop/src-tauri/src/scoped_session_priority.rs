@@ -8,8 +8,10 @@ use super::scoped_spaces::{
     parse_scoped_channel_id, parse_scoped_room_id, scoped_invalid_input, scoped_stale_binding,
 };
 use super::{DesktopState, DesktopStateError, LocalDeviceBinding, NetworkOperationContext};
+#[cfg(feature = "gui")]
 use crate::account_host::Active;
-use crate::commands::CommandError;
+#[cfg(feature = "gui")]
+use crate::command_error::CommandError;
 use hub_app::{
     ScopedSessionNotificationLevel, ScopedSessionPriorityChannel, ScopedSessionPriorityChannelMute,
     ScopedSessionPriorityChoice, ScopedSessionPriorityChoiceDelta, ScopedSessionPriorityError,
@@ -285,6 +287,7 @@ impl DesktopState {
     }
 }
 
+#[cfg(feature = "gui")]
 #[tauri::command]
 pub async fn scoped_update_session_priorities(
     request: ScopedSessionPriorityInput,

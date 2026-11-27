@@ -4,10 +4,17 @@
     any(feature = "swarm-hooks", feature = "server"),
     allow(private_interfaces)
 )]
+// Without the app (the headless server's build) the commands and windows that use most of the
+// state layer are not compiled, so much of it is unused there; the app's build still checks it.
+#![cfg_attr(not(feature = "gui"), allow(dead_code, unused_imports))]
+#[cfg(feature = "gui")]
 mod account_backup_commands;
+#[cfg(feature = "gui")]
 mod account_events;
+#[cfg(feature = "gui")]
 mod account_host;
 pub mod account_slots;
+#[cfg(feature = "gui")]
 mod account_slots_commands;
 #[cfg(target_os = "android")]
 mod android_app_icon;
@@ -23,38 +30,61 @@ mod android_network;
 mod android_push;
 #[cfg(target_os = "android")]
 mod android_vault;
+#[cfg(feature = "gui")]
 mod app_health_commands;
+#[cfg(feature = "gui")]
 mod app_icon_commands;
+#[cfg(feature = "gui")]
 mod app_lock_commands;
+#[cfg(feature = "gui")]
 mod app_lock_guard;
+#[cfg(feature = "gui")]
 mod attachment_image_preview_commands;
+#[cfg(feature = "gui")]
 mod attachment_safety_commands;
+#[cfg(feature = "gui")]
 mod attachment_thumbnail_commands;
 pub mod audio;
 mod background_notify;
 #[cfg(test)]
 mod build_guard;
+#[cfg(feature = "gui")]
 mod chat_lock_commands;
+#[cfg(feature = "gui")]
 mod chat_lock_guard;
+mod command_error;
+#[cfg(feature = "gui")]
 mod commands;
+#[cfg(feature = "gui")]
 mod composer_attachment_commands;
+#[cfg(feature = "gui")]
 mod connection_privacy_commands;
 mod content_signals;
 mod crash_capture;
+#[cfg(feature = "gui")]
 mod deadhand_commands;
 mod discord_template;
+#[cfg(feature = "gui")]
 mod discord_template_commands;
+#[cfg(feature = "gui")]
 mod dm_attachment_commands;
+#[cfg(feature = "gui")]
 mod dm_call_commands;
+#[cfg(feature = "gui")]
 mod dm_history_share_commands;
+#[cfg(feature = "gui")]
 mod friend_request_settings_commands;
+#[cfg(feature = "gui")]
 mod friend_safety_commands;
+#[cfg(feature = "gui")]
 mod gif_provider_commands;
+#[cfg(feature = "gui")]
 mod group_commands;
 #[cfg(any(feature = "swarm-hooks", feature = "server"))]
 mod headless_runtime;
 mod heap_trim;
 #[cfg(windows)]
+#[cfg(feature = "gui")]
 mod installer_splash;
 mod invalidation;
 #[cfg(target_os = "ios")]
@@ -72,99 +102,153 @@ mod ios_callkit;
 mod ios_push;
 mod latency_trace;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(feature = "gui")]
 mod light_runtime;
 mod link_image;
 mod link_metadata;
+#[cfg(feature = "gui")]
 mod link_preview_commands;
+#[cfg(feature = "gui")]
 mod link_video_window;
+#[cfg(feature = "gui")]
 mod lock_settings_commands;
 mod log_archive;
 mod log_capture;
 mod log_redaction;
+#[cfg(feature = "gui")]
 mod mailbox_commands;
+#[cfg(feature = "gui")]
 mod mobile_audio_commands;
+#[cfg(feature = "gui")]
 mod my_yapps;
+#[cfg(feature = "gui")]
 mod navigation_guard;
 mod network;
+#[cfg(feature = "gui")]
 mod notice_settings_commands;
+#[cfg(feature = "gui")]
 mod notification_gate_log;
 mod presence;
 mod projection;
+#[cfg(feature = "gui")]
 pub mod push_commands;
+#[cfg(feature = "gui")]
 mod reads_elsewhere;
 mod received_file_safety;
+#[cfg(feature = "gui")]
 mod recovery_clipboard;
+#[cfg(feature = "gui")]
 mod relay_commands;
+#[cfg(feature = "gui")]
 mod reporting_commands;
 #[cfg(feature = "runtime-e2e")]
+#[cfg(feature = "gui")]
 mod runtime_e2e;
 #[cfg(any(feature = "runtime-e2e", feature = "swarm-hooks"))]
 pub mod runtime_mailbox;
+#[cfg(feature = "gui")]
 mod salvage_commands;
+#[cfg(feature = "gui")]
 mod save_file_commands;
+#[cfg(feature = "gui")]
 mod scoped_attachment_commands;
+#[cfg(feature = "gui")]
 mod scoped_automod_commands;
+#[cfg(feature = "gui")]
 mod scoped_channel_access_commands;
+#[cfg(feature = "gui")]
 mod scoped_channel_permission_commands;
+#[cfg(feature = "gui")]
 mod scoped_commands;
+#[cfg(feature = "gui")]
 mod scoped_expressions_commands;
+#[cfg(feature = "gui")]
 mod scoped_moderation_commands;
+#[cfg(feature = "gui")]
 mod scoped_role_commands;
+#[cfg(feature = "gui")]
 mod scoped_settings_commands;
+#[cfg(feature = "gui")]
 mod scoped_voice_commands;
+#[cfg(feature = "gui")]
 mod scoped_word_filter_commands;
+#[cfg(feature = "gui")]
 mod screen_share_commands;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(feature = "gui")]
 mod screen_share_native_commands;
 #[cfg(desktop)]
+#[cfg(feature = "gui")]
 mod screen_share_overlay;
+#[cfg(feature = "gui")]
 mod secret_capture;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod seeder_pool;
 #[cfg(feature = "server")]
 pub mod server;
+#[cfg(feature = "gui")]
 mod server_link_commands;
+#[cfg(feature = "gui")]
 mod short_code_commands;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod single_instance;
+#[cfg(feature = "gui")]
 mod soundboard_commands;
 mod soundboard_pack;
+#[cfg(feature = "gui")]
 mod startup_notice_commands;
 mod startup_recovery;
 mod state;
 mod sticker_pack_link;
+#[cfg(feature = "gui")]
 mod storage_compaction_commands;
 /// Headless access for the bot swarm test harness (`apps/yappers-swarm`); test-only.
 #[cfg(feature = "swarm-hooks")]
 #[doc(hidden)]
 pub mod swarm_hooks;
+#[cfg(feature = "gui")]
 mod sync_status_commands;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(feature = "gui")]
 mod system_notification;
+#[cfg(feature = "gui")]
 mod typing_events;
+#[cfg(feature = "gui")]
 mod update_commands;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod utc;
 mod voice_audio;
 #[cfg(any(target_os = "android", test))]
 mod voice_idle;
 mod web_storage_purge;
+#[cfg(feature = "gui")]
 mod webview_environment;
 mod webview_profile;
+#[cfg(feature = "gui")]
 mod webxdc;
+#[cfg(feature = "gui")]
 mod webxdc_catalog;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(feature = "gui")]
 mod window_bounds;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 #[path = "mobile_lifecycle.rs"]
+#[cfg(feature = "gui")]
 mod window_lifecycle;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(feature = "gui")]
 mod window_lifecycle;
 #[cfg(windows)]
 mod windows_presence;
+#[cfg(feature = "gui")]
 mod windows_startup;
 #[cfg(windows)]
+#[cfg(feature = "gui")]
 mod windows_update;
 
+#[cfg(feature = "gui")]
 use tauri::{AppHandle, Manager};
+#[cfg(feature = "gui")]
 pub use webview_environment::clear_webview_runtime_overrides;
 
 #[cfg(target_os = "ios")]
@@ -186,6 +270,7 @@ pub extern "C" fn hub_ios_register_native_hooks(
     let _ = IOS_NATIVE_HOOKS.set(IosNativeHooks { install, open_url });
 }
 
+#[cfg(feature = "gui")]
 /// Tauri's async runtime with 8 MiB worker stacks instead of tokio's 2 MiB: the account,
 /// pairing and Space runtimes poll deep async state, and a stack overflow ends the process
 /// without a trace (a device pairing start did on Windows, 2026-10-15).
@@ -223,6 +308,7 @@ fn runtime_thread_limits(cores: usize) -> (usize, usize) {
     (cores.clamp(2, most), 64)
 }
 
+#[cfg(feature = "gui")]
 /// Runs `work` to its end on an async-runtime worker (8 MiB stack) and waits for it here: the
 /// caller -- the main thread at exit -- only polls a join handle, never the deep future itself
 /// on its own 1 MiB stack (code review P5 #2). `None` when the task did not finish.
@@ -246,6 +332,7 @@ fn mobile_store_dir(app_data_dir: &std::path::Path) -> std::path::PathBuf {
     }
 }
 
+#[cfg(feature = "gui")]
 /// H4: restarts the app after a wipe or a confirmed Start fresh. Android relaunches its activity
 /// in a new process; iOS allows no relaunch, so the app ends and the next launch is a fresh
 /// start; the desktop restarts as before.
@@ -267,6 +354,7 @@ pub(crate) async fn restart_app(app: &AppHandle) {
     app.request_restart();
 }
 
+#[cfg(feature = "gui")]
 /// L10: while an app password is set, the OS shows no app content outside the app: Android's
 /// window is secure (no screenshots, no recents preview) and iOS covers its app-switcher
 /// snapshot. Mirrored at start and on every app lock change. A shown secret (a pairing code,
@@ -287,6 +375,7 @@ pub(crate) fn mirror_privacy_cover(enabled: bool) {
     let _ = enabled;
 }
 
+#[cfg(feature = "gui")]
 /// The network shutdown at exit, on a worker, within `timeout`; `None` past it or without state.
 pub(crate) fn shutdown_on_worker(
     app: &AppHandle,
@@ -343,6 +432,7 @@ pub fn tune_mimalloc() {
     }
 }
 
+#[cfg(feature = "gui")]
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(all(target_os = "android", feature = "runtime-e2e"))]
@@ -1223,6 +1313,7 @@ pub fn run() {
     });
 }
 
+#[cfg(feature = "gui")]
 fn spawn_startup_open(app: tauri::AppHandle) {
     crash_capture::spawn_logged(async move {
         let startup = app.state::<startup_recovery::DesktopStartup>();
@@ -1335,6 +1426,7 @@ fn forward_ios_open_url(url: &str) {
 /// A deb or rpm install registers the `yappers` scheme through its desktop
 /// entry; an AppImage has none, so it registers its current path at startup.
 /// A failed registration costs only deep links, never startup.
+#[cfg(feature = "gui")]
 #[cfg(target_os = "linux")]
 fn register_appimage_deep_links(app: &tauri::App) {
     use tauri_plugin_deep_link::DeepLinkExt;
@@ -1348,6 +1440,7 @@ fn register_appimage_deep_links(app: &tauri::App) {
 
 /// Runs once per process, whichever open turned an account ready. Its entries look up the open
 /// account at the moment they act and do nothing when there is none.
+#[cfg(feature = "gui")]
 fn start_app_services(app: &AppHandle) {
     heap_trim::start();
     // Android has no app-wide service that needs the handle.
@@ -1361,6 +1454,7 @@ fn start_app_services(app: &AppHandle) {
 
 /// Starts every task that serves the open account; [`account_host::AccountRuntime::start_services_once`]
 /// runs it once per runtime.
+#[cfg(feature = "gui")]
 fn start_account_services(app: &AppHandle, runtime: &std::sync::Arc<account_host::AccountRuntime>) {
     let state = runtime.state();
     state.start_push_registration(app.clone(), runtime);
@@ -1401,6 +1495,7 @@ fn start_account_services(app: &AppHandle, runtime: &std::sync::Arc<account_host
 
 /// Polls: sends the definitions this device's own DM poll messages still owe
 /// after a quit or crash between the message and its definition.
+#[cfg(feature = "gui")]
 fn spawn_owed_poll_definitions(runtime: &std::sync::Arc<account_host::AccountRuntime>) {
     let state = std::sync::Arc::clone(runtime.state());
     runtime.spawn("owed-poll-definitions", async move {
@@ -1409,6 +1504,7 @@ fn spawn_owed_poll_definitions(runtime: &std::sync::Arc<account_host::AccountRun
 }
 
 /// L5: finishes a removed device's message cleanup a quit or crash left half done.
+#[cfg(feature = "gui")]
 fn spawn_device_cleanup_resume(runtime: &std::sync::Arc<account_host::AccountRuntime>) {
     let state = std::sync::Arc::clone(runtime.state());
     runtime.spawn("device-cleanup-resume", async move {
@@ -1420,6 +1516,7 @@ fn spawn_device_cleanup_resume(runtime: &std::sync::Arc<account_host::AccountRun
 /// blocks, Spaces or profile change, when the webview's settings change, and at least daily.
 /// A burst is coalesced into one production after a short quiet period, at most one runs at
 /// a time, and productions are spaced by a minimum gap.
+#[cfg(feature = "gui")]
 fn spawn_backup_production(runtime: &std::sync::Arc<account_host::AccountRuntime>) {
     use tokio::sync::broadcast::error::RecvError;
     const QUIET: std::time::Duration = std::time::Duration::from_secs(30);
@@ -1457,6 +1554,7 @@ fn spawn_backup_production(runtime: &std::sync::Arc<account_host::AccountRuntime
     });
 }
 
+#[cfg(feature = "gui")]
 fn spawn_network_start(app: AppHandle, runtime: &std::sync::Arc<account_host::AccountRuntime>) {
     let state = std::sync::Arc::clone(runtime.state());
     runtime.spawn("network-start", async move {
@@ -1466,6 +1564,7 @@ fn spawn_network_start(app: AppHandle, runtime: &std::sync::Arc<account_host::Ac
     });
 }
 
+#[cfg(feature = "gui")]
 fn spawn_restore_progress(app: AppHandle, runtime: &std::sync::Arc<account_host::AccountRuntime>) {
     let state = std::sync::Arc::clone(runtime.state());
     let mut progress = state.subscribe_restore_progress();
@@ -1481,6 +1580,7 @@ fn spawn_restore_progress(app: AppHandle, runtime: &std::sync::Arc<account_host:
 
 /// Opens content storage, and keeps trying in the background while it does
 /// not open (SW-22: the network runs without it meanwhile).
+#[cfg(feature = "gui")]
 fn spawn_content_storage_start(
     app: AppHandle,
     runtime: &std::sync::Arc<account_host::AccountRuntime>,
@@ -1495,6 +1595,7 @@ fn spawn_content_storage_start(
     });
 }
 
+#[cfg(feature = "gui")]
 fn spawn_content_gc(app: AppHandle, runtime: &std::sync::Arc<account_host::AccountRuntime>) {
     let state = std::sync::Arc::clone(runtime.state());
     runtime.spawn("content-gc", async move {

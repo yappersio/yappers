@@ -16,7 +16,7 @@
 
 use tauri::{Manager, Runtime, ipc::Invoke};
 
-use crate::commands::CommandError;
+use crate::command_error::CommandError;
 use crate::state::{AppLockErrorKind, DesktopStateError};
 
 pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[

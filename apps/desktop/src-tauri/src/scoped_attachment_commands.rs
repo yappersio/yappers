@@ -12,7 +12,7 @@
 use tauri::AppHandle;
 
 use crate::account_host::Active;
-use crate::commands::CommandError;
+use crate::command_error::CommandError;
 use crate::state::{
     ScopedAttachmentSelectionRef, ScopedCancelAttachmentResponse, ScopedExportAttachmentResponse,
     ScopedFetchAttachmentResponse, ScopedRetryAttachmentResponse, ScopedSendAttachmentsResponse,

@@ -2,7 +2,7 @@ use hub_app::{HostConfirmation, RecoveryWords, RecoveryWordsError};
 use zeroize::Zeroizing;
 
 use super::{DesktopState, DesktopStateError, app_lock, now_ms};
-use crate::commands::CommandError;
+use crate::command_error::CommandError;
 
 impl DesktopState {
     pub fn recovery_words_available(&self) -> bool {

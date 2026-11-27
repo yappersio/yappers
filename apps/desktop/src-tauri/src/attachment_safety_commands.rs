@@ -2,7 +2,7 @@
 
 use crate::account_host::Active;
 use crate::{
-    commands::CommandError,
+    command_error::CommandError,
     state::{
         attachment_safety::AttachmentSafetyResponse,
         attachment_thumbnails::StoredAttachmentThumbnailTarget,

@@ -5,6 +5,7 @@ use std::{
 };
 
 use hub_store::{DataDir, StoreError};
+#[cfg(feature = "gui")]
 use tauri::{Context, Runtime};
 
 const DATA_DIR_SCOPE_HEX_LEN: usize = 24;
@@ -47,6 +48,7 @@ pub(crate) fn default_store_path() -> Option<PathBuf> {
     }
 }
 
+#[cfg(feature = "gui")]
 pub(crate) fn prepare_context<R: Runtime>(
     context: &mut Context<R>,
 ) -> Result<StartupGuard, SingleInstanceError> {
@@ -144,6 +146,7 @@ fn acquire_startup_lock(data_dir: &DataDir) -> Result<StartupGuard, SingleInstan
     })
 }
 
+#[cfg(feature = "gui")]
 /// Releases the startup lock; a start whose data folder could not be prepared holds none.
 pub(crate) fn release_startup_guard(app: &tauri::AppHandle) {
     use tauri::Manager;

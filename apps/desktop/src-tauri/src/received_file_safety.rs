@@ -1059,7 +1059,7 @@ mod saved_path_tests {
 
     #[test]
     fn only_a_failed_os_protection_hook_has_the_protection_failure_ipc_code() {
-        use crate::{commands::CommandError, state::DesktopStateError};
+        use crate::{command_error::CommandError, state::DesktopStateError};
         let directory = tempfile::tempdir().unwrap();
         let staged = directory.path().join(".received.tmp");
         let destination = directory.path().join("received.txt");

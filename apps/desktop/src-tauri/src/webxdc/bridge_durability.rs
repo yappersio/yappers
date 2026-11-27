@@ -14,7 +14,7 @@ use std::{
 use tauri::AppHandle;
 use tokio::sync::oneshot;
 
-use crate::{account_host::Active, commands::CommandError};
+use crate::{account_host::Active, command_error::CommandError};
 
 /// The characters of the JSON text one piece carries: well under the bridge's message bound
 /// even at four UTF-8 bytes a character.

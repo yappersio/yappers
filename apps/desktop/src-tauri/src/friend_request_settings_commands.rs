@@ -2,7 +2,7 @@
 //! forwards to its `DesktopState` method; see `hub_app::FriendRequestSources` for the rule.
 
 use crate::account_host::Active;
-use crate::commands::CommandError;
+use crate::command_error::CommandError;
 use crate::state::FriendRequestSourcesDto;
 
 #[tauri::command]

@@ -188,9 +188,11 @@ pub use dm_history_share::{
     DmHistoryShareIncoming, DmHistoryShareOutgoing, DmHistoryShareStateResponse,
 };
 pub use dm_typing::DmTypingResponse;
+#[cfg(feature = "gui")]
 pub(crate) use dm_typing::spawn_typing_forwarder;
 mod message;
 pub use dm_history_status::DmHistorySyncStatusResponse;
+#[cfg(feature = "gui")]
 pub(crate) use dm_history_status::spawn_status_forwarder;
 pub use message::{
     ClearConversationHistoryResponse, ConversationAroundResponse, ConversationPageResponse,
@@ -302,6 +304,7 @@ pub use space_relay_status::ScopedSpaceRelayStatusResponse;
 mod sync_status;
 mod syncing_spaces;
 pub use sync_status::SyncStatusResponse;
+#[cfg(feature = "gui")]
 pub(crate) use sync_status::spawn_sync_status_forwarder;
 mod sync_uploads;
 use mirror_spaces::DesktopMirrorSpaces;

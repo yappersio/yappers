@@ -6,7 +6,7 @@ use tokio::time::timeout;
 
 use super::frame::encode_frame_batch;
 use super::*;
-use crate::commands::CommandError;
+use crate::command_error::CommandError;
 use crate::state::AppLockErrorKind;
 
 fn open_state() -> (tempfile::TempDir, DesktopState) {

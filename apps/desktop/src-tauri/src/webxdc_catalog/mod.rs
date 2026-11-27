@@ -21,7 +21,7 @@ use hub_core::sync::LockExt;
 use serde::{Deserialize, Serialize};
 
 use crate::account_host::Active;
-use crate::commands::CommandError;
+use crate::command_error::CommandError;
 
 use self::format::{CatalogApp, CatalogAppView, CatalogError};
 

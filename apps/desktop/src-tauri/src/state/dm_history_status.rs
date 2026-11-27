@@ -2,6 +2,7 @@
 
 use hub_app::DmHistoryRuntimeSnapshot;
 use serde::Serialize;
+#[cfg(feature = "gui")]
 use tauri::AppHandle;
 use tokio::sync::watch;
 
@@ -104,6 +105,7 @@ impl DesktopState {
     }
 }
 
+#[cfg(feature = "gui")]
 /// Owner and account lifecycle events bind replacement channels; snapshots use watch.
 /// No network/operation lock spans the event wait.
 pub(crate) fn spawn_status_forwarder(

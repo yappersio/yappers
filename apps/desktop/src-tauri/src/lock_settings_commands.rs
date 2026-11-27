@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 
 use crate::account_host::Active;
-use crate::commands::CommandError;
+use crate::command_error::CommandError;
 use crate::state::AppLockStatusResponse;
 
 #[derive(Debug, Serialize)]
@@ -152,7 +152,7 @@ mod native {
     /// The platform key's name: one per account on this device.
     pub(super) fn alias(
         state: &crate::state::DesktopState,
-    ) -> Result<String, crate::commands::CommandError> {
+    ) -> Result<String, crate::command_error::CommandError> {
         state
             .event_account_id()
             .map(|account| {
@@ -161,7 +161,7 @@ mod native {
                     crate::state::encode_id(account.as_bytes())
                 )
             })
-            .ok_or_else(|| crate::commands::CommandError::from_code("app_lock_no_account"))
+            .ok_or_else(|| crate::command_error::CommandError::from_code("app_lock_no_account"))
     }
 }
 
@@ -173,7 +173,7 @@ mod native {
     use zeroize::Zeroizing;
 
     use super::{BiometricPromptCopy, unavailable};
-    use crate::commands::CommandError;
+    use crate::command_error::CommandError;
 
     // The same shape as Android's; no biometric key is ever released here.
     #[allow(dead_code)]

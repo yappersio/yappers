@@ -7,6 +7,7 @@ use std::{
 use hub_app::{StateInvalidation, StateInvalidationScope};
 use hub_core::ids::{AccountId, RoomId};
 use serde::Serialize;
+#[cfg(feature = "gui")]
 use tauri::AppHandle;
 use tokio::sync::{broadcast::error::RecvError, watch};
 
@@ -157,6 +158,7 @@ pub(crate) struct AppInvalidatedEvent {
     pub scopes: Vec<InvalidationScope>,
 }
 
+#[cfg(feature = "gui")]
 pub(crate) fn spawn(app: AppHandle, runtime: &std::sync::Arc<crate::account_host::AccountRuntime>) {
     let state = std::sync::Arc::clone(runtime.state());
     crate::webxdc::spawn_update_forwarder(app.clone(), runtime);
@@ -243,6 +245,7 @@ pub(crate) fn spawn(app: AppHandle, runtime: &std::sync::Arc<crate::account_host
     });
 }
 
+#[cfg(feature = "gui")]
 /// MC3 F1-b: runs the network refresh a batch asks for -- one naming the
 /// account's routes, or a lost one -- apart from the invalidation loop,
 /// which never waits for it. Requests coalesce: however many arrive while a
@@ -393,6 +396,7 @@ pub(crate) fn set_last_emitted_revision_for_test(revision: u64) {
     LAST_EMITTED_REVISION.store(revision, Ordering::Release);
 }
 
+#[cfg(feature = "gui")]
 /// A full event for a local command's result or state change ([`FullCause::Command`]).
 pub(crate) fn emit_full(app: &AppHandle, state: &crate::state::DesktopState, revision: u64) {
     emit(
@@ -411,6 +415,7 @@ pub(crate) fn emit_full(app: &AppHandle, state: &crate::state::DesktopState, rev
     );
 }
 
+#[cfg(feature = "gui")]
 /// A failed command's full event, only when the revision moved past every event told: an error
 /// that changed nothing sends the frontend nothing to read again.
 pub(crate) fn emit_full_if_moved(
@@ -423,6 +428,7 @@ pub(crate) fn emit_full_if_moved(
     }
 }
 
+#[cfg(feature = "gui")]
 /// A local command's own change, named by the scopes it changed: a DM command's conversation and
 /// delivery. Nothing is told without a signed-in account (such a command fails before changing).
 pub(crate) fn emit_command_scopes(
@@ -448,6 +454,7 @@ pub(crate) fn emit_command_scopes(
     );
 }
 
+#[cfg(feature = "gui")]
 fn emit(app: &AppHandle, session_id: u64, event: AppInvalidatedEvent) {
     LAST_EMITTED_REVISION.fetch_max(event.revision, Ordering::AcqRel);
     crate::account_events::emit_account(app, session_id, STATE_CHANGED_EVENT, event);
@@ -708,6 +715,7 @@ fn map_scope(scope: StateInvalidationScope) -> Option<InvalidationScope> {
     })
 }
 
+#[cfg(feature = "gui")]
 /// Separate transient cause event; the fresh readonly query repairs missed events.
 fn spawn_device_revocations(
     app: AppHandle,

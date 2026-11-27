@@ -32,7 +32,7 @@ use tauri::ipc::Channel;
 use tauri_plugin_opener::OpenerExt;
 
 use crate::account_host::Active;
-use crate::commands::CommandError;
+use crate::command_error::CommandError;
 #[cfg(target_os = "macos")]
 use crate::state::DesktopStateError;
 use crate::state::{

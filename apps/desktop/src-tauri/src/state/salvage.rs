@@ -17,6 +17,7 @@ use hub_app::is_moved_aside_name;
 use hub_core::{ids::AccountId, sync::LockExt};
 use hub_store::salvage::{SalvageCategory, SalvageKeys, SalvageReader, SalvageReport};
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "gui")]
 use tauri::AppHandle;
 use zeroize::Zeroizing;
 
@@ -679,6 +680,7 @@ impl DesktopState {
         Ok(status_from_journal(&journal))
     }
 
+    #[cfg(feature = "gui")]
     /// Begins (or resumes) an import off the UI thread. Progress is in the journal.
     pub(crate) fn start_salvage_import(
         app: AppHandle,
@@ -761,7 +763,7 @@ impl DesktopState {
             claim_job_slot_guard().ok_or_else(|| SalvageCommandError::new("salvage_busy"))?;
         let directory = data_dir(self);
         let candidate = PathBuf::from(path);
-        tauri::async_runtime::spawn_blocking(move || delete_old_data_now(&directory, &candidate))
+        tokio::task::spawn_blocking(move || delete_old_data_now(&directory, &candidate))
             .await
             .map_err(|_| SalvageCommandError::new("salvage_delete_failed"))?
     }
@@ -779,7 +781,7 @@ impl DesktopState {
         let password = password.map(Zeroizing::new);
         let (status, job) = prepare_salvage_import(self, categories)?;
         let state = std::sync::Arc::clone(self);
-        tauri::async_runtime::spawn(async move {
+        tokio::spawn(async move {
             let _job = job;
             let directory = data_dir(&state);
             let mut start_network =
@@ -827,6 +829,7 @@ fn delete_old_data_now(directory: &Path, candidate: &Path) -> Result<(), Salvage
     Ok(())
 }
 
+#[cfg(feature = "gui")]
 async fn run_import(
     app: AppHandle,
     state: std::sync::Arc<DesktopState>,
@@ -1096,7 +1099,7 @@ async fn import_account(
     let export_root = root.duplicate().map_err(|_| "salvage_root_unreadable")?;
     let copy_root = work.join("old-account");
     let export_source = source.to_path_buf();
-    let body = tauri::async_runtime::spawn_blocking(move || {
+    let body = tokio::task::spawn_blocking(move || {
         hub_app::build_account_body(&export_source, &copy_root, &export_root)
     })
     .await
@@ -1181,7 +1184,7 @@ async fn import_dm(
         .map_err(|_| "salvage_device_unreadable")?;
     let new_device = new_device.into_shared_signing_device();
     let now = now_ms();
-    let report = tauri::async_runtime::spawn_blocking(move || {
+    let report = tokio::task::spawn_blocking(move || {
         app.salvage_import_dm_history(
             &database,
             account,
@@ -1533,7 +1536,7 @@ async fn import_files(
     let blobs_root = work.join("old-blobs");
     let copy_root = blobs_root.clone();
     let copy_work = work.clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         let free =
             hub_store::salvage::free_space(&copy_work).map_err(|_| "salvage_files_unreadable")?;
         if !has_copy_space(free, source_tree_bytes(&old_root)) {

@@ -17,7 +17,7 @@ use hub_crypto::WebxdcStorageKey;
 use tauri::AppHandle;
 
 use crate::{
-    commands::CommandError,
+    command_error::CommandError,
     state::{DesktopState, webxdc::WEBXDC_DELIVERY_BATCH},
     webxdc::{
         OpenInput, WebxdcContext, WebxdcStatus,

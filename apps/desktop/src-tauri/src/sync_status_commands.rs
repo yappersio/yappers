@@ -1,6 +1,6 @@
 //! The sync status: one content-free read, allowed while the app is locked.
 use crate::account_host::Active;
-use crate::commands::CommandError;
+use crate::command_error::CommandError;
 use crate::state::SyncStatusResponse;
 
 #[tauri::command]

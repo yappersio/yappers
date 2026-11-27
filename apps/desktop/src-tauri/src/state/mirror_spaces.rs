@@ -20,8 +20,9 @@ use super::scoped_spaces::{
 };
 use super::settings_file::{read_sealed_settings_file_with_limit, write_sealed_settings_file};
 use super::{DesktopState, DesktopStateError, LocalDeviceBinding, ScopedErrorKind, encode_id};
+#[cfg(feature = "gui")]
 use crate::account_host::Active;
-use crate::commands::CommandError;
+use crate::command_error::CommandError;
 use hub_core::ids::RoomId;
 use hub_core::sync::LockExt;
 use serde::{Deserialize, Serialize};
@@ -33,6 +34,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
+#[cfg(feature = "gui")]
 use tauri::AppHandle;
 
 /// The event a revoked mirror is told by, once per Space.
@@ -566,6 +568,7 @@ impl DesktopState {
     }
 }
 
+#[cfg(feature = "gui")]
 /// Starts the task that turns hub-app's mirror revocations into dropped
 /// consent and the `scoped-mirror-revoked` event (see the module doc); it
 /// ends once hub-app's revocation watch is gone.
@@ -593,10 +596,12 @@ pub(crate) fn spawn_revocation_events(
     });
 }
 
+#[cfg(feature = "gui")]
 #[tauri::command]
 pub async fn scoped_mirror_spaces(state: Active) -> Result<MirrorSpacesResponse, CommandError> {
     state.mirror_spaces_response().await.map_err(Into::into)
 }
+#[cfg(feature = "gui")]
 #[tauri::command]
 pub async fn scoped_set_mirror_space(
     request: MirrorSpaceInput,
@@ -604,6 +609,7 @@ pub async fn scoped_set_mirror_space(
 ) -> Result<MirrorSpacesResponse, CommandError> {
     state.set_mirror_space(request).await.map_err(Into::into)
 }
+#[cfg(feature = "gui")]
 #[tauri::command]
 pub async fn scoped_set_mirror_limit(
     request: MirrorLimitInput,

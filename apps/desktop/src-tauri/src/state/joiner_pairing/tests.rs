@@ -565,7 +565,7 @@ fn a_refused_catch_up_fails_with_its_own_reason() {
 #[test]
 fn a_start_without_a_network_route_fails_as_not_ready() {
     let code = |error: &hub_app::DevicePairingError| {
-        let command = crate::commands::CommandError::from(super::pairing_start_error(error));
+        let command = crate::command_error::CommandError::from(super::pairing_start_error(error));
         serde_json::to_value(command).unwrap()["code"].clone()
     };
     assert_eq!(

@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use hub_store::ChatLockTarget;
 
-use crate::commands::CommandError;
+use crate::command_error::CommandError;
 use crate::state::DesktopState;
 
 /// Where a target command names its chat in the invoke payload.

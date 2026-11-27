@@ -40,7 +40,7 @@ where
     F: Future<Output = T> + Send + 'static,
     T: Send + 'static,
 {
-    tauri::async_runtime::spawn(async move {
+    spawn_detached(async move {
         if let Err(error) = tokio::spawn(work).await {
             if error.is_panic() {
                 let payload = error.into_panic();
@@ -60,7 +60,7 @@ where
     F: FnOnce() -> T + Send + 'static,
     T: Send + 'static,
 {
-    tauri::async_runtime::spawn(async move {
+    spawn_detached(async move {
         if let Err(error) = tokio::task::spawn_blocking(work).await {
             if error.is_panic() {
                 let payload = error.into_panic();
@@ -147,4 +147,13 @@ mod tests {
             "the payload was not cut to {MAX_PANIC_PAYLOAD_CHARS} characters"
         );
     }
+}
+
+/// The app's async runtime: tauri's (the same tokio runtime, installed at start) in the app,
+/// tokio's own in the headless server.
+fn spawn_detached(work: impl Future<Output = ()> + Send + 'static) {
+    #[cfg(feature = "gui")]
+    tauri::async_runtime::spawn(work);
+    #[cfg(not(feature = "gui"))]
+    tokio::spawn(work);
 }

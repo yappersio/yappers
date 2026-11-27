@@ -78,7 +78,7 @@ pub use hub_app::{PhotoStrip, strip_photo_metadata};
 pub use soundboard_log::{install_soundboard_log, soundboard_counters};
 pub use synthetic_voice::{LOUD_RMS, PERIOD_FRAMES, SyntheticVoice, VOICED_FRAMES};
 
-pub use crate::commands::CommandError;
+pub use crate::command_error::CommandError;
 pub use crate::state::attachment_safety::{
     ReceivedAttachmentExpectedMetadata, ReceivedAttachmentFetchPurpose,
 };

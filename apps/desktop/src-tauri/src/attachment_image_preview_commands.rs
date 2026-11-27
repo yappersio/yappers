@@ -2,7 +2,7 @@
 
 use crate::account_host::Active;
 use crate::{
-    commands::CommandError,
+    command_error::CommandError,
     state::attachment_thumbnails::{AttachmentThumbnailTarget, StoredAttachmentThumbnailTarget},
 };
 use tauri::ipc::{InvokeResponseBody, Response};

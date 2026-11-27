@@ -3,7 +3,7 @@ use std::fmt::Debug;
 use hub_net::EndpointMode;
 
 use super::*;
-use crate::commands::CommandError;
+use crate::command_error::CommandError;
 use crate::network::DesktopNetworkConfig;
 use crate::state::{AppUnlock, StartupAccount};
 

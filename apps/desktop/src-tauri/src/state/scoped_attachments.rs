@@ -2166,7 +2166,7 @@ mod tests {
     use hub_core::ids::{CiphertextBlobHash, ContentId};
     use tokio::time::timeout;
 
-    use crate::commands::CommandError;
+    use crate::command_error::CommandError;
     use crate::state::attachment_selections::DesktopAsyncContentTestGate;
 
     const SHORT_WAIT: Duration = Duration::from_secs(5);

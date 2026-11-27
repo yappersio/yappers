@@ -131,7 +131,7 @@ mod fetch_intent_tests {
             ),
         ] {
             let mapped =
-                crate::commands::CommandError::from(map_attachment_fetch_intent_error(&error));
+                crate::command_error::CommandError::from(map_attachment_fetch_intent_error(&error));
             assert_eq!(serde_json::to_value(mapped).unwrap()["code"], code);
         }
     }
@@ -364,8 +364,9 @@ mod export_context_tests {
             ));
             assert!(!polled.load(Ordering::Acquire));
         }
-        let error =
-            crate::commands::CommandError::from(DesktopStateError::AttachmentSaveIntentChanged);
+        let error = crate::command_error::CommandError::from(
+            DesktopStateError::AttachmentSaveIntentChanged,
+        );
         assert_eq!(
             serde_json::to_value(error).unwrap()["code"],
             "attachment_save_intent_changed"
@@ -673,12 +674,12 @@ impl DesktopState {
             if !metadata.is_file() {
                 return Err(DesktopStateError::SpaceAttachmentSourceUnavailable);
             }
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            #[cfg(all(feature = "gui", not(any(target_os = "android", target_os = "ios"))))]
             {
                 tauri_plugin_opener::reveal_item_in_dir(path)
                     .map_err(|_| DesktopStateError::SpaceAttachmentSourceUnavailable)
             }
-            #[cfg(any(target_os = "android", target_os = "ios"))]
+            #[cfg(any(not(feature = "gui"), target_os = "android", target_os = "ios"))]
             {
                 let _ = path;
                 Err(DesktopStateError::SpaceAttachmentSourceUnavailable)

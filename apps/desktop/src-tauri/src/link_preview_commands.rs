@@ -6,7 +6,7 @@
 //! renderer asks.
 
 use crate::account_host::Active;
-use crate::commands::CommandError;
+use crate::command_error::CommandError;
 use crate::link_image::{LinkImage, LinkImageError};
 use crate::state::{DesktopState, LinkPreviewsResponse, ScopedJoinPreviewResponse};
 use serde::Serialize;

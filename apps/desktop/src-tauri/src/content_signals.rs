@@ -44,6 +44,7 @@ enum Watch {
     Once,
 }
 
+#[cfg(feature = "gui")]
 /// Keeps the content server's conditions current for the account's lifetime, and the host's
 /// copy every seeder reads (multi-account Seeder).
 pub(crate) fn spawn(

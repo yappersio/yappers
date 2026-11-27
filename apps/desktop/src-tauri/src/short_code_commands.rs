@@ -7,7 +7,8 @@
 use tauri::AppHandle;
 
 use crate::account_host::Active;
-use crate::commands::{CommandError, emit_friend_result};
+use crate::command_error::CommandError;
+use crate::commands::emit_friend_result;
 use crate::state::{
     CurrentFriendShortCodeResponse, FriendControlResponse, FriendShortCodeResponse,
     PermanentFriendCodeResponse, ResolvedShortCodeResponse, RevokeSpaceShortCodeResponse,

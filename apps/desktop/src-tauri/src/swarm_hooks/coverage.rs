@@ -157,7 +157,11 @@ pub async fn webxdc_set_room_app_bundle(
             reset_state: reset,
         })
         .await
-        .map_err(|error| crate::commands::CommandError::from(error).code().to_owned())?;
+        .map_err(|error| {
+            crate::command_error::CommandError::from(error)
+                .code()
+                .to_owned()
+        })?;
     Ok(json!({
         "pinOperationId": operation,
         "bundleHash": hex(&summary.2),
@@ -182,7 +186,11 @@ pub async fn webxdc_send_dm_app(
             summary.2,
         )
         .await
-        .map_err(|error| crate::commands::CommandError::from(error).code().to_owned())?;
+        .map_err(|error| {
+            crate::command_error::CommandError::from(error)
+                .code()
+                .to_owned()
+        })?;
     Ok(json!({
         "instance": instance,
         "deliveryId": delivery.delivery_id(),
@@ -237,7 +245,11 @@ pub async fn webxdc_open_probe(state: &DesktopState, args: &Value) -> Result<Val
         state
             .webxdc_channel_instance(space, channel, operation)
             .await
-            .map_err(|error| crate::commands::CommandError::from(error).code().to_owned())?
+            .map_err(|error| {
+                crate::command_error::CommandError::from(error)
+                    .code()
+                    .to_owned()
+            })?
             .ok_or_else(|| "webxdc_instance_missing".to_owned())?
             .instance_hex()
     } else if let (Some(space), Some(channel)) =
@@ -246,7 +258,11 @@ pub async fn webxdc_open_probe(state: &DesktopState, args: &Value) -> Result<Val
         state
             .webxdc_app_room(space, channel)
             .await
-            .map_err(|error| crate::commands::CommandError::from(error).code().to_owned())?
+            .map_err(|error| {
+                crate::command_error::CommandError::from(error)
+                    .code()
+                    .to_owned()
+            })?
             .instance
             .ok_or_else(|| "webxdc_instance_missing".to_owned())?
             .instance_hex()
@@ -353,7 +369,11 @@ pub async fn webxdc_fetch_dm_bundle(state: &DesktopState, instance: &str) -> Res
             metadata,
         )
         .await
-        .map_err(|error| crate::commands::CommandError::from(error).code().to_owned())?;
+        .map_err(|error| {
+            crate::command_error::CommandError::from(error)
+                .code()
+                .to_owned()
+        })?;
     Ok(json!({"fetched": true}))
 }
 
@@ -367,7 +387,11 @@ pub async fn webxdc_fetch_room_bundle(
     let view = state
         .webxdc_app_room(space, channel)
         .await
-        .map_err(|error| crate::commands::CommandError::from(error).code().to_owned())?;
+        .map_err(|error| {
+            crate::command_error::CommandError::from(error)
+                .code()
+                .to_owned()
+        })?;
     let record = view
         .instance
         .ok_or_else(|| "webxdc_instance_missing".to_owned())?;
@@ -394,7 +418,11 @@ pub async fn webxdc_fetch_room_bundle(
             metadata,
         )
         .await
-        .map_err(|error| crate::commands::CommandError::from(error).code().to_owned())?;
+        .map_err(|error| {
+            crate::command_error::CommandError::from(error)
+                .code()
+                .to_owned()
+        })?;
     serde_json::to_value(response).map_err(|error| error.to_string())
 }
 
@@ -409,7 +437,11 @@ pub async fn webxdc_tamper_room_bundle(
     let view = state
         .webxdc_app_room(space, channel)
         .await
-        .map_err(|error| crate::commands::CommandError::from(error).code().to_owned())?;
+        .map_err(|error| {
+            crate::command_error::CommandError::from(error)
+                .code()
+                .to_owned()
+        })?;
     let mut record = view
         .instance
         .ok_or_else(|| "webxdc_instance_missing".to_owned())?;

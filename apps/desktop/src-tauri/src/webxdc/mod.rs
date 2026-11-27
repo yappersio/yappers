@@ -24,7 +24,7 @@ use serde::Serialize;
 use tauri::AppHandle;
 
 use crate::account_host::Active;
-use crate::commands::CommandError;
+use crate::command_error::CommandError;
 
 /// The navigation allowlist: only the app's own origin and the blank document
 /// the engine may start with.

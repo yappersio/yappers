@@ -3,6 +3,7 @@ use super::{DesktopState, DesktopStateError, encode_id, parse_account_id};
 use hub_app::{DmTypingEvent, DmTypingSendOutcome};
 use serde::Serialize;
 use std::sync::atomic::Ordering;
+#[cfg(feature = "gui")]
 use tauri::AppHandle;
 use tokio::sync::broadcast;
 const EVENT: &str = "dm-typing-changed";
@@ -83,6 +84,7 @@ impl DesktopState {
         })
     }
 }
+#[cfg(feature = "gui")]
 pub(crate) fn spawn_typing_forwarder(
     app: AppHandle,
     runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,

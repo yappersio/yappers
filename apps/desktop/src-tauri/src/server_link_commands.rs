@@ -8,7 +8,8 @@
 use tauri::AppHandle;
 
 use crate::account_host::Active;
-use crate::commands::{CommandError, emit_revision};
+use crate::command_error::CommandError;
+use crate::commands::emit_revision;
 use crate::state::{DesktopStateError, ServerLink, ServerLinkAppliedResponse, ServerLinkResponse};
 
 /// Decodes `link`; a refusal carries one of the `server_link_*` codes.

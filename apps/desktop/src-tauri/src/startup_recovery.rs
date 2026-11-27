@@ -32,6 +32,7 @@ use std::sync::{
     OnceLock,
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
+#[cfg(feature = "gui")]
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::Mutex as AsyncMutex;
 
@@ -39,6 +40,9 @@ use crate::account_slots::SlotId;
 use crate::state::{DesktopStartupFailure, DesktopState};
 
 /// How many siblings a move tries when the time-named one is taken.
+/// The root marker a whole-device wipe writes before anything is destroyed: a start that finds
+/// it wipes every slot and opens a fresh one instead of opening a survivor.
+pub(crate) const WHOLE_DEVICE_WIPE_FILE: &str = "accounts.wipe";
 const MOVE_ASIDE_ATTEMPTS: u32 = 100;
 const FRESH_START_MARKER: &str = ".start-fresh-confirmed";
 const RECOVER_DATA_MARKER: &str = ".recover-data-confirmed";
@@ -46,12 +50,14 @@ const RECOVER_DATA_MARKER: &str = ".recover-data-confirmed";
 /// just moved for a start whose window still held it (Windows).
 const WEBVIEW_PENDING_SUFFIX: &str = ".webview-pending";
 
+#[cfg(feature = "gui")]
 pub(crate) static PHASE_APP: OnceLock<AppHandle> = OnceLock::new();
 static OPTIMIZING: AtomicBool = AtomicBool::new(false);
 /// The clock the desktop prepared its context with, so the deadhand's pending check
 /// and its start wipe read the same time.
 static STARTUP_NOW_MS: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(feature = "gui")]
 #[tauri::command]
 pub(crate) fn get_startup_phase() -> Option<&'static str> {
     OPTIMIZING
@@ -60,13 +66,16 @@ pub(crate) fn get_startup_phase() -> Option<&'static str> {
 }
 
 pub(crate) fn set_startup_phase(active: bool) {
-    if OPTIMIZING.swap(active, Ordering::AcqRel) != active
-        && let Some(app) = PHASE_APP.get()
-    {
+    let changed = OPTIMIZING.swap(active, Ordering::AcqRel) != active;
+    #[cfg(feature = "gui")]
+    if changed && let Some(app) = PHASE_APP.get() {
         let _ = app.emit("startup-phase", get_startup_phase());
     }
+    #[cfg(not(feature = "gui"))]
+    let _ = changed;
 }
 
+#[cfg(feature = "gui")]
 /// What a later open needs, and why the last one failed.
 pub(crate) struct DesktopStartup {
     data_dir: Mutex<Option<PathBuf>>,
@@ -86,6 +95,7 @@ pub(crate) struct DesktopStartup {
     pub(crate) open_gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
 }
 
+#[cfg(feature = "gui")]
 impl DesktopStartup {
     pub(crate) fn new(data_dir: Option<PathBuf>, resource_dir: Option<PathBuf>) -> Self {
         Self {
@@ -234,6 +244,7 @@ impl StartupCommandError {
     }
 }
 
+#[cfg(feature = "gui")]
 /// The startup record setup manages; an async command can arrive while setup still runs.
 fn managed_startup(
     app: &AppHandle,
@@ -242,6 +253,7 @@ fn managed_startup(
         .ok_or(StartupCommandError::new("store_unavailable"))
 }
 
+#[cfg(feature = "gui")]
 /// Opens the desktop state again after a failed start, without restarting the process. Answers
 /// at once when it is open already; a failure answers its code, which `get_app_snapshot` reports
 /// from then on.
@@ -307,6 +319,7 @@ pub async fn retry_startup_open(app: AppHandle) -> Result<(), StartupCommandErro
     Ok(())
 }
 
+#[cfg(feature = "gui")]
 /// Moves the data folder aside and restarts the app (see the module doc). Refused unless the
 /// failure allows a fresh start. A failure found after the store opened restarts before the move,
 /// so the next process has no managed database handles. Nothing is deleted.
@@ -315,12 +328,14 @@ pub async fn move_data_aside_and_restart(app: AppHandle) -> Result<(), StartupCo
     move_and_restart(app, false).await
 }
 
+#[cfg(feature = "gui")]
 /// The same move, but leaves a request naming the moved folder so "Recover data" finds it.
 #[tauri::command]
 pub async fn recover_data_and_restart(app: AppHandle) -> Result<(), StartupCommandError> {
     move_and_restart(app, true).await
 }
 
+#[cfg(feature = "gui")]
 async fn move_and_restart(app: AppHandle, recover: bool) -> Result<(), StartupCommandError> {
     let startup = managed_startup(&app)?;
     // Same order as the startup worker and Retry: the startup's busy guard, then the one
@@ -371,6 +386,7 @@ async fn move_and_restart(app: AppHandle, recover: bool) -> Result<(), StartupCo
     finish_restart(&app, moved).await
 }
 
+#[cfg(feature = "gui")]
 /// A revoked device's "Set up this device again": the same Start fresh the startup screen uses.
 /// It moves the data folder (and everything in it) aside, never deletes it, and restarts into
 /// onboarding, where pairing and restoring from the recovery words already live. Refused unless
@@ -397,6 +413,7 @@ pub async fn reset_revoked_device(app: AppHandle) -> Result<(), StartupCommandEr
     confirm_managed_fresh_start(&app, data_dir, false).await
 }
 
+#[cfg(feature = "gui")]
 /// The directory a managed Start fresh or revoked reset moves: the slot that is open now.
 /// The startup record is only the fallback for a root-scope failure, before any slot exists.
 fn current_account_dir(
@@ -408,6 +425,7 @@ fn current_account_dir(
         .or_else(|| startup.data_dir())
 }
 
+#[cfg(feature = "gui")]
 /// The managed Start fresh: the marker it leaves moves the folder at the next start, after the
 /// process's store and log handles are gone. The answer never comes, so the screen stays busy.
 async fn confirm_managed_fresh_start(
@@ -423,6 +441,7 @@ async fn confirm_managed_fresh_start(
     finish_restart(app, marked.map(|marked| marked.map(|()| None))).await
 }
 
+#[cfg(feature = "gui")]
 /// The one place a confirmed Start fresh restarts: `moved` names the sibling the data folder went
 /// to, or `None` when a marker waits for the next process.
 async fn finish_restart(
@@ -583,8 +602,7 @@ pub(crate) fn prepare_webview_before_windows(data_dir: &Path, profile: Option<&P
         tracing::warn!(%error, "a Start fresh WebView profile move did not finish");
     }
     let now = startup_now_ms().unwrap_or_else(hub_core::time::unix_now_ms_saturating);
-    let root_wipe =
-        fs::symlink_metadata(data_dir.join(crate::account_host::WHOLE_DEVICE_WIPE_FILE)).is_ok();
+    let root_wipe = fs::symlink_metadata(data_dir.join(WHOLE_DEVICE_WIPE_FILE)).is_ok();
     // A root-scope wipe of the whole accounts root takes the shared profile. A slot's own
     // pending wipe or Start fresh must not: the profile holds every other account's page
     // storage, so only the slot's own keys go.
@@ -870,7 +888,7 @@ fn next_moved_aside_target(path: &Path, seconds: u64) -> io::Result<PathBuf> {
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn moved_aside_stamp(seconds: u64) -> String {
-    crate::save_file_commands::Utc::of(seconds).file_stamp()
+    crate::utc::Utc::of(seconds).file_stamp()
 }
 
 /// The mobile builds have no file stamp: the Unix time names the folder.
@@ -1309,11 +1327,7 @@ mod tests {
         let data_dir = root.path().join("store");
         let slot = data_dir.join("accounts").join("0001020304050607");
         fs::create_dir_all(&slot).unwrap();
-        fs::write(
-            data_dir.join(crate::account_host::WHOLE_DEVICE_WIPE_FILE),
-            b"HUBWIPE1",
-        )
-        .unwrap();
+        fs::write(data_dir.join(WHOLE_DEVICE_WIPE_FILE), b"HUBWIPE1").unwrap();
         let profile = root.path().join("webview-profile-live");
         fs::create_dir_all(&profile).unwrap();
         let held = fs::OpenOptions::new()

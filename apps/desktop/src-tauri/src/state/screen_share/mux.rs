@@ -31,7 +31,14 @@ use std::{
 
 use hub_core::sync::LockExt;
 use serde::Serialize;
+#[cfg(feature = "gui")]
 use tauri::ipc::InvokeResponseBody;
+/// The headless server has no webview channel; screen share frames never reach a sink there.
+#[cfg(not(feature = "gui"))]
+pub(crate) enum InvokeResponseBody {
+    Json(String),
+    Raw(Vec<u8>),
+}
 use tokio::sync::mpsc;
 
 use super::{

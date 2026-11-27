@@ -27,6 +27,7 @@ fn main() {
         "CARGO_FEATURE_DEFAULT",
         "CARGO_FEATURE_CUSTOM_PROTOCOL",
         "CARGO_FEATURE_WEBDRIVER",
+        "CARGO_FEATURE_GUI",
     ] {
         println!("cargo:rerun-if-env-changed={feature}");
     }
@@ -67,12 +68,27 @@ fn main() {
     );
     // Tauri's default Windows manifest (Common Controls v6) plus the segment heap
     // (Windows 10 2004+): the NT/LFH process heap kept far more committed than allocated.
+    #[cfg(feature = "gui")]
     if let Err(error) = tauri_build::try_build(
         tauri_build::Attributes::new()
             .windows_attributes(tauri_build::WindowsAttributes::new_without_app_manifest()),
     ) {
         println!("{error:#}");
         std::process::exit(1);
+    }
+    // Without the app (the headless server), the `desktop`/`mobile` cfgs tauri-build sets.
+    #[cfg(not(feature = "gui"))]
+    {
+        println!("cargo:rustc-check-cfg=cfg(desktop)");
+        println!("cargo:rustc-check-cfg=cfg(mobile)");
+        let mobile = matches!(
+            env::var("CARGO_CFG_TARGET_OS").as_deref(),
+            Ok("android" | "ios")
+        );
+        println!(
+            "cargo:rustc-cfg={}",
+            if mobile { "mobile" } else { "desktop" }
+        );
     }
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("ios") {
         cc::Build::new()

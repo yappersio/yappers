@@ -7,7 +7,7 @@
 
 use tauri::AppHandle;
 
-use crate::commands::CommandError;
+use crate::command_error::CommandError;
 
 /// The look whose icon is the shipped default.
 const DEFAULT_LOOK: &str = "sky-light";

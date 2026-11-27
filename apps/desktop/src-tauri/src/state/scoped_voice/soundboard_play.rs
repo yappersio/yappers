@@ -383,7 +383,7 @@ mod tests {
     use hub_core::ids::{AccountId, RoomId, RoomOperationId};
 
     use super::*;
-    use crate::commands::CommandError;
+    use crate::command_error::CommandError;
 
     fn space_sound() -> SoundRefDto {
         SoundRefDto::Space {

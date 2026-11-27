@@ -18,7 +18,7 @@ use tauri::{
 use zeroize::Zeroizing;
 
 use crate::background_notify::Notice;
-use crate::commands::CommandError;
+use crate::command_error::CommandError;
 use crate::lock_settings_commands::BiometricPromptCopy;
 
 type Call = Box<dyn Fn(&'static str, Value) -> Result<Value, String> + Send + Sync>;

@@ -3,7 +3,7 @@
 
 use serde::Serialize;
 
-use crate::{account_host::Active, commands::CommandError};
+use crate::{account_host::Active, command_error::CommandError};
 
 /// The two rows a friend's profile shows, and whether this device marked them verified.
 #[derive(Debug, Serialize)]

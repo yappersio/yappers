@@ -1,7 +1,7 @@
 use std::{fmt::Debug, time::Duration};
 
 use super::*;
-use crate::commands::CommandError;
+use crate::command_error::CommandError;
 use crate::network::DesktopNetworkConfig;
 use crate::state::{NetworkStatus, StartupAccount, map_device_unlock_error};
 

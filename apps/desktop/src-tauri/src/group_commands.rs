@@ -1,6 +1,6 @@
 use crate::account_host::Active;
 use crate::{
-    commands::CommandError,
+    command_error::CommandError,
     state::{CreatedGroupDto, GroupCallDto, GroupInfoDto, ScopedOperationResponse},
 };
 #[tauri::command]

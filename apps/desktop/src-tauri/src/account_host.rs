@@ -17,7 +17,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 use crate::account_slots::{AccountSlots, AccountSlotsError, SlotId, WhileInactive};
-use crate::commands::CommandError;
+use crate::command_error::CommandError;
 use crate::link_image::{LinkImageError, LinkImageFetcher};
 use crate::startup_recovery::DesktopStartup;
 use crate::state::{DesktopStartupFailure, DesktopState};
@@ -26,9 +26,7 @@ use crate::state::{DesktopStartupFailure, DesktopState};
 /// process-state reset must all finish within it.
 pub(crate) const SWAP_DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// The root marker a whole-device wipe writes before anything is destroyed: a start that finds
-/// it wipes every slot and opens a fresh one instead of opening a survivor.
-pub(crate) const WHOLE_DEVICE_WIPE_FILE: &str = "accounts.wipe";
+use crate::startup_recovery::WHOLE_DEVICE_WIPE_FILE;
 const WHOLE_DEVICE_WIPE_MARKER: &[u8; 8] = b"HUBWIPE1";
 
 /// Managed once, in setup. The only thing that knows which account is open.
