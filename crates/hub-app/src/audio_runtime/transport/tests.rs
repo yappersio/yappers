@@ -77,7 +77,7 @@ fn a_newer_peers_control_is_skipped_and_a_malformed_one_ends_the_link() {
     critical.extend_from_slice(&[3, 5, 1, 0]);
     // An unknown kind, a screen-share control of an unknown tag, a critical
     // field: each is skipped.
-    for bytes in [vec![5, 0x2a], vec![2, 16, 0x2a], critical] {
+    for bytes in [vec![5, 0x2a], vec![2, 30, 0x2a], critical] {
         assert!(unreadable_control(&read(&bytes)), "{bytes:?}");
     }
     // A known kind cut short, a read failure and a control this build reads

@@ -17,8 +17,26 @@ use hub_core::{
 };
 use hub_crypto::{OsEntropy, VaultPassword};
 
-#[tokio::test]
-async fn acceptance_follow_up_survives_restart_and_cannot_overtake_its_decision() {
+#[test]
+fn acceptance_follow_up_survives_restart_and_cannot_overtake_its_decision() {
+    // The whole two-account flow, restart included, builds futures too large
+    // for a debug test thread's default stack: it runs on a thread of its own
+    // with room, under its own runtime.
+    std::thread::Builder::new()
+        .stack_size(32 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(acceptance_follow_up_survives_restart());
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+async fn acceptance_follow_up_survives_restart() {
     let service = CurrentService::new(None).await;
     let (_a_dir, alice, a_node) = service.account().await;
     let source_router = crate::service_test_support::serve_requests(&alice, &a_node);
