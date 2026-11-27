@@ -133,6 +133,19 @@ fn poke_opt_in_is_absent_by_default_and_roundtrips_in_both_profiles() {
         ..unsigned_card()
     };
     let encoded = encode_canonical_body(&card).unwrap();
+    let mut card_golden = vec![1];
+    card_golden.extend([1; 32]);
+    card_golden.extend([2; 32]);
+    card_golden.push(1);
+    card_golden.extend([3; 32]);
+    card_golden.push(1);
+    card_golden.extend([4; 32]);
+    card_golden.push(1);
+    card_golden.extend([3, b'A', b'd', b'a']);
+    card_golden.extend([0, 0]);
+    card_golden.push(1);
+    card_golden.extend([3, 10, 1, 1]);
+    assert_eq!(encoded, card_golden);
     assert_eq!(
         decode_canonical_body::<ProfileCardUnsigned>(&encoded)
             .unwrap()
