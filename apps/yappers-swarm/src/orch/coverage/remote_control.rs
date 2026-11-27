@@ -1,4 +1,4 @@
-//! `--coverage remote-control` (rank 66): remote control's grant state machine with the fake
+//! `--coverage remote-control` (rank 68): remote control's grant state machine with the fake
 //! injector. One bot asks to control its own fake monitor share, is granted, sends one input batch,
 //! sees it injected, revokes, and sees the held key released. Compiled for the next run; not run
 //! in this slice.
@@ -12,7 +12,7 @@ pub async fn run(exec: &Exec) -> Result<(), String> {
         .plan
         .accounts
         .first()
-        .ok_or("rank 66 needs an account")?
+        .ok_or("rank 68 needs an account")?
         .devices[0];
     let result = call(exec, device, "coverage_remote_control", json!({})).await?;
     let pass = result["requested"] == true

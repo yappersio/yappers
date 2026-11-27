@@ -493,7 +493,7 @@ const NAMED_COVERAGE_RANKS: [(&str, u8); 27] = [
     ("sticker-packs", 62),
     ("moderation-pack", 63),
     ("space-flood", 65),
-    ("remote-control", 66),
+    ("remote-control", 68),
 ];
 
 fn coverage_rank(value: &str) -> Result<u8, String> {
