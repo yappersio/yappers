@@ -3,9 +3,13 @@
 //! the same `DesktopState` calls the Tauri commands make. A GIF is a reference: nothing here
 //! fetches from GIPHY.
 //!
-//! - `sticker_import { seed }`: writes a small seeded PNG in the work directory and imports it as
-//!   a personal sticker: `{ stickerId, title, width, height, encodedBytes }`.
-//! - `dm_send_gif { peer, gif }`, `dm_send_sticker { peer, stickerId, title }`: one DM each.
+//! - `sticker_import { seed }`: imports a small seeded PNG as a personal sticker, as the
+//!   webview's file input hands its bytes over: `{ stickerId, title, width, height,
+//!   encodedBytes }`.
+//! - `dm_send_gif { peer, gif }`, `dm_send_sticker { peer, stickerId, title, packId? }`: one DM
+//!   each; `packId` names a published pack whose reference the sticker then carries.
+//! - `sticker_pack_publish { packId, title, stickers }`, `sticker_pack_unpublish { packId }`,
+//!   `sticker_pack_preview { source }`, `sticker_pack_copy { source }`: public sticker packs.
 //! - `space_send_gif { spaceId, channelId, gif }`, `space_send_sticker { spaceId, channelId,
 //!   sticker }` with `sticker` `{ kind: "personal", stickerId, title }` or `{ kind: "space",
 //!   packItem }`.
@@ -19,7 +23,9 @@
 
 use std::sync::Arc;
 
-use hub_desktop_lib::swarm_hooks::{GifInput, StickerSendInput};
+use hub_desktop_lib::swarm_hooks::{
+    GifInput, PublishStickerInput, StickerPackSourceInput, StickerSendInput,
+};
 use serde_json::{Value, json};
 
 use super::{
@@ -44,6 +50,10 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: &Value) -> Option<CmdResu
         "expressions_remove" => expressions_remove(bot, args).await,
         "giphy_rating" => giphy_rating(bot, args).await,
         "giphy_rating_set" => giphy_rating_set(bot, args).await,
+        "sticker_pack_publish" => sticker_pack_publish(bot, args).await,
+        "sticker_pack_unpublish" => sticker_pack_unpublish(bot, args),
+        "sticker_pack_preview" => sticker_pack_preview(bot, args).await,
+        "sticker_pack_copy" => sticker_pack_copy(bot, args).await,
         _ => return None,
     })
 }
@@ -76,14 +86,9 @@ fn seeded_png(seed: u64) -> Result<Vec<u8>, CmdError> {
 
 async fn sticker_import(bot: &Arc<Bot>, args: &Value) -> CmdResult {
     let seed = args.get("seed").and_then(Value::as_u64).unwrap_or(1);
-    let directory = bot.work_dir.join("stickers");
-    std::fs::create_dir_all(&directory)
-        .map_err(|error| CmdError::new("work_dir", error.to_string()))?;
-    let path = directory.join(format!("{seed}.png"));
-    std::fs::write(&path, seeded_png(seed)?)
-        .map_err(|error| CmdError::new("work_dir", error.to_string()))?;
+    let bytes = seeded_png(seed)?;
     let state = Arc::clone(&bot.state);
-    let imported = tokio::task::spawn_blocking(move || state.expressions_import(&path))
+    let imported = tokio::task::spawn_blocking(move || state.expressions_store_sticker(&bytes))
         .await
         .map_err(|error| CmdError::new("sticker_import", error.to_string()))??;
     to_json(&imported)
@@ -106,9 +111,36 @@ async fn dm_send_sticker(bot: &Bot, args: &Value) -> CmdResult {
                 string(args, "stickerId")?,
                 string(args, "title")?,
                 None,
+                args.get("packId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
             )
             .await?,
     )
+}
+
+async fn sticker_pack_publish(bot: &Bot, args: &Value) -> CmdResult {
+    let stickers: Vec<PublishStickerInput> = input(args, "stickers")?;
+    to_json(
+        &bot.state
+            .sticker_pack_publish(string(args, "packId")?, string(args, "title")?, stickers)
+            .await?,
+    )
+}
+
+fn sticker_pack_unpublish(bot: &Bot, args: &Value) -> CmdResult {
+    bot.state.sticker_pack_unpublish(&string(args, "packId")?)?;
+    Ok(json!({}))
+}
+
+async fn sticker_pack_preview(bot: &Bot, args: &Value) -> CmdResult {
+    let source: StickerPackSourceInput = input(args, "source")?;
+    to_json(&bot.state.sticker_pack_preview(source).await?)
+}
+
+async fn sticker_pack_copy(bot: &Bot, args: &Value) -> CmdResult {
+    let source: StickerPackSourceInput = input(args, "source")?;
+    to_json(&bot.state.sticker_pack_copy(source).await?)
 }
 
 async fn space_send_gif(bot: &Bot, args: &Value) -> CmdResult {
