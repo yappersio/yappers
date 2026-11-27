@@ -13,6 +13,7 @@ import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubPopover } from "../../shared/ui/primitive/HubPopover";
 import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 
+import { DrawRequestToasts } from "./DrawRequestToasts";
 import { LiveBadge } from "./LiveBadge";
 import { QualityFields } from "./QualityFields";
 import { ShareLocalPreview } from "./ShareLocalPreview";
@@ -256,6 +257,8 @@ export function ShareLiveSection({ nameOf }: { nameOf(accountId: string): string
   const healthCause = useShareHealthCause();
   const card = useLiveCardCollapsed();
   return (
+    <>
+    <DrawRequestToasts nameOf={nameOf} />
     <ShareLiveView
       share={share}
       healthCause={healthCause}
@@ -270,6 +273,7 @@ export function ShareLiveSection({ nameOf }: { nameOf(accountId: string): string
       onSound={(on) => void changeShareSound(on)}
       previewLabel={text.previewLabel}
     />
+    </>
   );
 }
 

@@ -217,4 +217,17 @@ export const screenShareMessages = {
   helpRelayHint:
     "Pasa llamadas y transmisiones cuando tienes ancho de banda libre. Desactivado en modo privado.",
   helpRelayFailed: "No se pudo guardar ese ajuste.",
+  // Drawing on a shared screen.
+  draw: "Dibujar",
+  drawAsked: "Solicitado…",
+  drawPenOn: "Dejar de dibujar",
+  drawPenOff: "Dibujar de nuevo",
+  drawRequest: (name: string) => `${name} quiere dibujar en tu pantalla`,
+  drawAllow: "Permitir",
+  drawDecline: "Rechazar",
+  drawDeclined: "Rechazaron tu solicitud para dibujar",
+  drawExpired: "Nadie respondió a tu solicitud para dibujar",
+  drawRevoked: "Ya no puedes dibujar en esta pantalla",
+  drawStop: (name: string) => `Quitar a ${name} el permiso de dibujar`,
+  drawLayer: "Dibujo en la pantalla compartida",
 } as const;

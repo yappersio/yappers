@@ -96,6 +96,17 @@ import {
 } from "./publishStats";
 import type { EncoderChoice, Size } from "./screenSharePresets";
 import { screenCapture, insideCap } from "./screenCapture";
+import { screenShareDraw } from "./shareDraw";
+import type { OverlayTarget } from "../../bridge/screenShareBridge";
+
+/** What a display capture shares, for the sharer's draw overlay. */
+function overlayTargetOf(captured: MediaStreamTrack): OverlayTarget {
+  const settings = captured.getSettings() as MediaTrackSettings & { displaySurface?: string };
+  const surface = settings.displaySurface === "monitor" ? "monitor"
+    : settings.displaySurface === "window" || settings.displaySurface === "browser" ? "window"
+      : "unknown";
+  return { surface, width: settings.width ?? 0, height: settings.height ?? 0 };
+}
 
 /** What the screen track streams: a display, one window, or a video device (a camera, OBS). */
 export type ShareSurface = "monitor" | "window" | "device";
@@ -480,6 +491,7 @@ export function createPublisher(
   ): Promise<void> {
     if (candidate.over) return;
     candidate.over = true;
+    if (track === "screen") screenShareDraw.end();
     if (candidate.staleTimer !== null) dependencies.clearTimeout(candidate.staleTimer);
     candidate.staleTimer = null;
     if (candidate.statsTimer !== null) dependencies.clearInterval(candidate.statsTimer);
@@ -650,6 +662,8 @@ export function createPublisher(
     onViewers: (viewers) => {
       if (running(candidate)) update({ viewers });
     },
+    // Viewers may ask to draw on a screen, never on a camera.
+    ...(track === "screen" ? screenShareDraw.handlers(() => overlayTargetOf(candidate.track)) : {}),
     onEnded: (reason) => void teardown(candidate, reason, false),
   });
 

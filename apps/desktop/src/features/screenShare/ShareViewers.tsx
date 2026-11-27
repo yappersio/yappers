@@ -1,10 +1,13 @@
 import { anatomyProps } from "../../shared/ui/anatomy";
-import { Users } from "lucide-react";
+import { PencilOff, Users } from "lucide-react";
 
-import type { StreamPeer } from "../../bridge/screenShareBridge";
+import { revokeDraw, type StreamPeer } from "../../bridge/screenShareBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
+import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubPopover } from "../../shared/ui/primitive/HubPopover";
+
+import { useSharerDrawing } from "./drawStore";
 
 import { peerKey } from "./streamersStore";
 
@@ -27,6 +30,7 @@ export function ShareViewers({
   const { messages } = useI18n();
   const text = messages.screenShare;
   const count = `${text.viewersLabel}: ${text.watchingCount(viewers.length)}`;
+  const drawing = useSharerDrawing();
   // The folded card's row keeps the count alone, with the icon carrying its meaning; the
   // expanded card is where the list opens (#208).
   if (compact) {
@@ -85,6 +89,10 @@ export function ShareViewers({
                   <span data-truncate="" data-user-text="">
                     {name}
                   </span>
+                  {drawing.some((drawer) => peerKey(drawer.peer) === peerKey(viewer)) && (
+                    <HubIconButton size="sm" data-share-part="stop-drawing" label={text.drawStop(name)}
+                      icon={<PencilOff size={14} />} onClick={() => void revokeDraw(viewer)} />
+                  )}
                 </li>
               );
             })}
