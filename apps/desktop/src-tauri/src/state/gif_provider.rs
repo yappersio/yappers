@@ -20,7 +20,7 @@ use hub_core::giphy::{GIPHY_API_HOST, GiphyGifId, GiphyMediaKind, GiphyMediaUrl,
 use reqwest::{Client, Response, StatusCode};
 use serde::{Deserialize, Serialize};
 
-use super::settings_file::{read_settings_file, write_settings_file};
+use super::settings_file::{read_sealed_settings_file, write_sealed_settings_file};
 use super::{DesktopState, DesktopStateError};
 
 /// The settings file's name. Deliberately not one of the files a backup exports.
@@ -167,13 +167,14 @@ fn normalized_key(key: &str) -> Result<String, DesktopStateError> {
 }
 
 fn read_settings(path: &Path) -> Result<GifProviderSettings, DesktopStateError> {
-    read_settings_file(path)
+    read_sealed_settings_file(path)
         .map(Option::unwrap_or_default)
         .map_err(|_| DesktopStateError::GifProviderUnavailable)
 }
 
 fn write_settings(path: &Path, settings: &GifProviderSettings) -> Result<(), DesktopStateError> {
-    write_settings_file(path, settings).map_err(|_| DesktopStateError::GifProviderUnavailable)
+    write_sealed_settings_file(path, settings)
+        .map_err(|_| DesktopStateError::GifProviderUnavailable)
 }
 
 impl DesktopState {
@@ -513,7 +514,13 @@ mod tests {
         assert!(state.gif_provider_key_presence("giphy").unwrap());
         let path = state.gif_provider_settings_path();
         assert!(path.exists());
-        let stored: GifProviderSettings = read_settings_file(&path).unwrap().unwrap();
+        // The key is sealed at rest (ADR 0067): the file never holds it in clear.
+        let raw = std::fs::read(&path).unwrap();
+        assert!(
+            !raw.windows(SECRET.len())
+                .any(|window| window == SECRET.as_bytes())
+        );
+        let stored: GifProviderSettings = read_sealed_settings_file(&path).unwrap().unwrap();
         assert_eq!(stored.providers["giphy"].api_key, SECRET);
         state.gif_provider_key_clear("giphy").unwrap();
         assert!(!state.gif_provider_key_presence("giphy").unwrap());
@@ -526,9 +533,10 @@ mod tests {
         let state = DesktopState::open(Some(directory.path())).unwrap();
         state.create_account().await.unwrap();
         state.gif_provider_key_set("giphy", SECRET).unwrap();
-        let stored: GifProviderSettings = read_settings_file(&state.gif_provider_settings_path())
-            .unwrap()
-            .unwrap();
+        let stored: GifProviderSettings =
+            read_sealed_settings_file(&state.gif_provider_settings_path())
+                .unwrap()
+                .unwrap();
         let debug = format!("{stored:?}");
         assert!(!debug.contains(SECRET), "the key must not print");
         assert!(debug.contains("set"));
