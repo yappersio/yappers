@@ -236,4 +236,60 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   drawRevoked: "Artık bu ekranda çizemezsin",
   drawStop: (name: string) => `${name} çizmeyi bıraksın`,
   drawLayer: "Paylaşılan ekranda çizim",
+
+  // Ekran paylaşımında uzaktan kontrol.
+  controlRequest: "Kontrol iste",
+  controlAsked: "İstendi…",
+  controlStop: "Kontrolü bırak",
+  controlStopNamed: (name: string) => `${name} kontrol etmeyi bıraksın`,
+  controlDeclined: "Kontrol isteğin reddedildi",
+  controlExpired: "Kontrol isteğine yanıt gelmedi",
+  controlRevoked: "Artık bu ekranı kontrol edemezsin",
+  controlActive: (name: string) => `${name} kontrol ediyor`,
+  controlYou: "Ekranı sen kontrol ediyorsun",
+  controlLayer: "Paylaşılan ekranı kontrol ediyorsun. Durdurmak için Escape'e iki kez bas.",
+  controlKeyboard: "Klavye",
+  controlGlow: "Biri kontrol ederken parıltı göster",
+  controlGlowHint: "Kontrol edilen ekranı yumuşak bir çerçeve işaretler. Durdur düğmesi her durumda kalır.",
+  controlRequestTitle: (name: string) =>
+    `${name} farenin ve klavyenin kontrolünü istiyor.`,
+  controlRequestBody:
+    "Bu bilgisayarda senin yapabildiğin her şeyi yapabilecek.",
+  controlAllowShortcuts: "Sistem kısayollarına izin ver",
+  controlAllowShortcutsHint:
+    "Windows tuşu, Alt+Tab ve benzeri sistem kısayolları. Varsayılan olarak kapalı.",
+  controlCtrlAltDel: "Ctrl+Alt+Del gönderilemez.",
+  controlAllow: "İzin ver",
+  controlDecline: "Reddet",
+  controlAccessibility:
+    "Yappers'a Gizlilik ve Güvenlik → Erişilebilirlik iznini ver, sonra yeniden iste.",
+  controlWayland: "Wayland'de kontrol henüz desteklenmiyor.",
+  controlUnavailable: "Bu yayın kontrol edilemez.",
+  controlFailed: "Bu kontrol isteği yanıtlanamadı.",
+  controlEnded: (reason:
+    | "released"
+    | "revoked"
+    | "controller_left"
+    | "idle"
+    | "flood"
+    | "app_locked"
+    | "chat_locked"
+    | "screen_locked"
+    | "share_ended"
+    | "replaced"
+    | "hotkey"): string => {
+    switch (reason) {
+      case "released": return "Kontrol bitti";
+      case "revoked": return "Kontrol durduruldu";
+      case "controller_left": return "Kontrol eden kişi ayrıldı";
+      case "idle": return "10 dakika giriş olmadığı için kontrol bitti";
+      case "flood": return "Kontrol bitti: çok fazla giriş";
+      case "app_locked": return "Kontrol bitti: uygulama kilitlendi";
+      case "chat_locked": return "Kontrol bitti: sohbet kilitlendi";
+      case "screen_locked": return "Kontrol bitti: ekran kilitlendi";
+      case "share_ended": return "Kontrol yayınla birlikte bitti";
+      case "replaced": return "Kontrolü başka biri aldı";
+      case "hotkey": return "Kontrol acil kısayolla bitti";
+    }
+  },
 };

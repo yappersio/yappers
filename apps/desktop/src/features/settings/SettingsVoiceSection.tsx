@@ -1,4 +1,5 @@
 import { useI18n } from "../../i18n/I18nProvider";
+import { ControlGlowSwitch } from "../screenShare/ControlGlowSwitch";
 import { HelpRelaySwitch } from "../screenShare/HelpRelaySwitch";
 import { NativeCaptureSwitch } from "../screenShare/NativeCaptureSwitch";
 import { ScopedVoiceMicTestPanel } from "../scopedSpaces/ScopedVoiceMicTestPanel";
@@ -37,6 +38,7 @@ export function SettingsVoiceSection() {
       <SettingsGroup>
         <HelpRelaySwitch />
         <NativeCaptureSwitch />
+        <ControlGlowSwitch />
       </SettingsGroup>
       {/* Mute and deafen keys need a keyboard: a phone has none to bind (#30). */}
       {!isMobileRuntime() && <SettingsKeyboardGroup />}

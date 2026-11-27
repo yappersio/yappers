@@ -233,4 +233,60 @@ export const screenShareMessages = {
   drawRevoked: "Du kannst auf diesem Bildschirm nicht mehr zeichnen",
   drawStop: (name: string) => `${name} das Zeichnen entziehen`,
   drawLayer: "Zeichnen auf dem geteilten Bildschirm",
+  // Remote control during a screen share.
+  controlRequest: "Request control",
+  controlAsked: "Asked…",
+  controlStop: "Stop control",
+  controlStopNamed: (name: string) => `Stop ${name} controlling`,
+  controlDeclined: "Your request to control was declined",
+  controlExpired: "Nobody answered your request to control",
+  controlRevoked: "You can no longer control this screen",
+  controlActive: (name: string) => `${name} is controlling`,
+  controlYou: "You are controlling",
+  controlLayer: "Controlling the shared screen. Press Escape twice to stop.",
+  controlKeyboard: "Keyboard",
+  controlGlow: "Show a glow while someone controls",
+  controlGlowHint:
+    "A soft border marks the controlled screen. The Stop pill stays either way.",
+  controlRequestTitle: (name: string) =>
+    `${name} wants to control your mouse and keyboard.`,
+  controlRequestBody:
+    "They will be able to do anything you can on this computer.",
+  controlAllowShortcuts: "Allow system shortcuts",
+  controlAllowShortcutsHint:
+    "Windows, Alt+Tab and similar system shortcuts. Off by default.",
+  controlCtrlAltDel: "Ctrl+Alt+Del can't be sent.",
+  controlAllow: "Allow",
+  controlDecline: "Decline",
+  controlAccessibility:
+    "Allow Yappers in Privacy & Security → Accessibility, then ask again.",
+  controlWayland: "Control isn't supported on Wayland yet.",
+  controlUnavailable: "This share can't be controlled.",
+  controlFailed: "That control request couldn't be answered.",
+  controlEnded: (reason:
+    | "released"
+    | "revoked"
+    | "controller_left"
+    | "idle"
+    | "flood"
+    | "app_locked"
+    | "chat_locked"
+    | "screen_locked"
+    | "share_ended"
+    | "replaced"
+    | "hotkey"): string => {
+    switch (reason) {
+      case "released": return "Control ended";
+      case "revoked": return "Control stopped";
+      case "controller_left": return "The controller left";
+      case "idle": return "Control ended after 10 minutes without input";
+      case "flood": return "Control ended: too much input";
+      case "app_locked": return "Control ended: the app was locked";
+      case "chat_locked": return "Control ended: a chat lock engaged";
+      case "screen_locked": return "Control ended: the screen was locked";
+      case "share_ended": return "Control ended with the stream";
+      case "replaced": return "Another person took control";
+      case "hotkey": return "Control ended with the emergency hotkey";
+    }
+  },
 } as const;
