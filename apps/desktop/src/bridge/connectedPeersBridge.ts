@@ -68,9 +68,6 @@ function peer(value: unknown): ConnectedPeer {
   if ((kind === "own_device") !== row.isSibling) throw new BridgeValidationError("Invalid sibling kind");
   if (kind === "own_device" && row.accountId !== null) throw new BridgeValidationError("Invalid own device account");
   if (kind === "person" && row.accountId === null) throw new BridgeValidationError("Connected person has no account");
-  if (["mailbox", "push_gateway", "other_server"].includes(kind) && row.accountId !== null) {
-    throw new BridgeValidationError("Connected server has an account");
-  }
   assertOptionalString(row.displayName, "Connected display name");
   if (row.displayName !== null && [...row.displayName].length > 128) throw new BridgeValidationError("Connected name too long");
   const paths = array(row.paths, "Connected paths").map((path) => {

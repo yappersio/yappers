@@ -49,6 +49,8 @@ describe("connected peer native boundary", () => {
   it("keeps server kinds and a mirror's Space, and rejects contradictory ones", () => {
     const value = snapshot(); value.peers[0].kind = "mailbox";
     expect(parseConnectedPeers(value, binding).peers[0].kind).toBe("mailbox");
+    Object.assign(value.peers[0], { accountId: "e".repeat(64) });
+    expect(parseConnectedPeers(value, binding).peers[0]).toMatchObject({ kind: "mailbox" });
     Object.assign(value.peers[0], { kind: "mirror", mirrorSpaceName: "Book club", accountId: "e".repeat(64) });
     expect(parseConnectedPeers(value, binding).peers[0]).toMatchObject({ kind: "mirror", mirrorSpaceName: "Book club" });
     Object.assign(value.peers[0], { mirrorSpaceName: null });
