@@ -5099,6 +5099,27 @@ impl ScopedRoomUseCases {
             .collect())
     }
 
+    /// The signing key of `account_id`'s active device `device_id` at
+    /// `generation`, in the current manifest of the authority this Space
+    /// accepted for that account; `None` when it lists no such device.
+    pub(crate) fn member_device_signing_key(
+        &self,
+        room_id: RoomId,
+        account_id: AccountId,
+        device_id: DeviceId,
+        generation: u32,
+    ) -> Option<hub_core::wire::Ed25519PublicKey> {
+        let authority = self.resolve_authority(room_id, account_id).ok()?;
+        authority
+            .current_manifest()
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .find(|entry| entry.device_id == device_id && entry.device_generation == generation)
+            .map(|entry| entry.signing_public_key)
+    }
+
     /// [`Self::peer_active_endpoint_ids`] with each endpoint's device, in
     /// the manifest's order (SW-4b).
     pub(super) fn peer_active_devices(

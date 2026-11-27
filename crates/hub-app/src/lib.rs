@@ -114,7 +114,9 @@ mod runtime_actor;
 pub mod sibling_wake;
 pub use sibling_wake::ReadElsewhere;
 mod space_waker;
+mod sticker_animation;
 mod sticker_image;
+mod sticker_pack;
 pub use dm_typing::{DmTypingError, DmTypingEvent, DmTypingSendOutcome, DmTypingSender};
 pub use webxdc_realtime::{
     WEBXDC_REALTIME_INBOX_FRAMES, WebxdcRealtimeChannel, WebxdcRealtimeError,
@@ -255,6 +257,10 @@ pub use photo_metadata::{PhotoStrip, is_photo, strip_photo_metadata, undecodable
 pub use sticker_image::{
     ImportedSticker, STICKER_SOURCE_MAX_BYTES, StickerImportError, import_sticker,
     validate_sticker_bytes,
+};
+pub use sticker_pack::{
+    CopiedStickerPack, PublishedSticker, StickerPackError, StickerPackPeers, copy_sticker_pack,
+    sign_sticker_pack_manifest, sticker_pack_ref, verify_sticker_pack_manifest,
 };
 
 use std::{

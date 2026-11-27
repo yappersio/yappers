@@ -17,8 +17,10 @@
 //! and unknown chunk and any trailing bytes; then every frame is decoded to
 //! prove it draws. It must already fit inside [`STICKER_MAX_DIMENSION`], have
 //! at most [`STICKER_MAX_FRAMES`] frames of at least [`STICKER_MIN_FRAME_MS`]
-//! each, and loop within [`STICKER_MAX_DURATION_MS`]. Animated GIFs and APNGs
-//! are refused rather than silently losing their animation.
+//! each, and loop within [`STICKER_MAX_DURATION_MS`]. An animated GIF, or
+//! an animated WebP past those bounds, is converted into one that fits
+//! ([`crate::sticker_animation`]); an animated PNG is refused rather than
+//! silently losing its animation.
 //!
 //! The identity is BLAKE3 of the canonical output bytes, so importing the
 //! same picture twice is one sticker. The bounds are the wire marker's own
@@ -57,7 +59,7 @@ pub struct ImportedSticker {
 pub enum StickerImportError {
     #[error("the image is not a PNG, JPEG or WebP")]
     Invalid,
-    #[error("an animated GIF or PNG, or an animated WebP past the frame bounds")]
+    #[error("an animated PNG, or an animated WebP past the frame bounds where it must fit")]
     Animated,
     #[error("the sticker is over its byte or pixel bound")]
     TooLarge,
@@ -70,10 +72,25 @@ pub fn import_sticker(bytes: &[u8], title: &str) -> Result<ImportedSticker, Stic
     if bytes.is_empty() || bytes.len() as u64 > STICKER_SOURCE_MAX_BYTES {
         return Err(StickerImportError::TooLarge);
     }
-    if is_gif(bytes) {
-        return Err(StickerImportError::Animated);
-    }
-    if let Some(canonical) = canonical_animated_webp(bytes)? {
+    let animated = if is_gif(bytes) {
+        match crate::sticker_animation::gif_to_sticker(bytes)? {
+            Some(converted) => Some(converted),
+            None => return still_sticker(crate::sticker_animation::gif_first_frame(bytes)?, title),
+        }
+    } else {
+        match canonical_animated_webp(bytes) {
+            Ok(found) => found,
+            // An animated WebP past the bounds is re-encoded inside them.
+            Err(StickerImportError::Animated | StickerImportError::TooLarge) => {
+                let rebuilt =
+                    rebuild_animated_webp(bytes, false)?.ok_or(StickerImportError::Invalid)?;
+                Some(crate::sticker_animation::webp_to_sticker(&rebuilt)?)
+            }
+            Err(error) => return Err(error),
+        }
+    };
+    if let Some(animated) = animated {
+        let canonical = canonical_animated_webp(&animated)?.ok_or(StickerImportError::Invalid)?;
         let (width, height) = check_animated_webp(&canonical)?;
         return Ok(ImportedSticker {
             sticker_id: *blake3::hash(&canonical).as_bytes(),
@@ -94,6 +111,14 @@ pub fn import_sticker(bytes: &[u8], title: &str) -> Result<ImportedSticker, Stic
         return Err(StickerImportError::Animated);
     }
     image.apply_orientation(orientation);
+    still_sticker(image, title)
+}
+
+/// A still picture as the canonical lossless sticker WebP.
+fn still_sticker(
+    mut image: image::DynamicImage,
+    title: &str,
+) -> Result<ImportedSticker, StickerImportError> {
     if image.width() > u32::from(STICKER_MAX_DIMENSION)
         || image.height() > u32::from(STICKER_MAX_DIMENSION)
     {
@@ -224,6 +249,16 @@ fn u24(bytes: &[u8]) -> u32 {
 /// WebP that is malformed or past the frame or pixel bounds -- all checked on
 /// the container before any pixel is decoded.
 fn canonical_animated_webp(bytes: &[u8]) -> Result<Option<Vec<u8>>, StickerImportError> {
+    rebuild_animated_webp(bytes, true)
+}
+
+/// [`canonical_animated_webp`]; with `strict` false the frame, time, pixel
+/// and byte bounds are not enforced, for an import that re-encodes the
+/// animation inside them ([`crate::sticker_animation::webp_to_sticker`]).
+fn rebuild_animated_webp(
+    bytes: &[u8],
+    strict: bool,
+) -> Result<Option<Vec<u8>>, StickerImportError> {
     if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
         return Ok(None);
     }
@@ -244,7 +279,9 @@ fn canonical_animated_webp(bytes: &[u8]) -> Result<Option<Vec<u8>>, StickerImpor
     }
     let width = u24(&header.payload[4..7]) + 1;
     let height = u24(&header.payload[7..10]) + 1;
-    if width > u32::from(STICKER_MAX_DIMENSION) || height > u32::from(STICKER_MAX_DIMENSION) {
+    if strict
+        && (width > u32::from(STICKER_MAX_DIMENSION) || height > u32::from(STICKER_MAX_DIMENSION))
+    {
         return Err(StickerImportError::TooLarge);
     }
     let mut vp8x = header.payload.to_vec();
@@ -267,11 +304,12 @@ fn canonical_animated_webp(bytes: &[u8]) -> Result<Option<Vec<u8>>, StickerImpor
                 }
                 count += 1;
                 let delay = u24(&chunk.payload[12..15]);
-                if count > STICKER_MAX_FRAMES || delay < STICKER_MIN_FRAME_MS {
-                    return Err(StickerImportError::Animated);
-                }
                 duration = duration.saturating_add(delay);
-                if duration > STICKER_MAX_DURATION_MS {
+                if strict
+                    && (count > STICKER_MAX_FRAMES
+                        || delay < STICKER_MIN_FRAME_MS
+                        || duration > STICKER_MAX_DURATION_MS)
+                {
                     return Err(StickerImportError::Animated);
                 }
                 let mut frame = chunk.payload[..ANMF_HEADER_BYTES].to_vec();
@@ -317,7 +355,7 @@ fn canonical_animated_webp(bytes: &[u8]) -> Result<Option<Vec<u8>>, StickerImpor
     }
     let riff = u32::try_from(out.len() - 8).map_err(|_| StickerImportError::TooLarge)?;
     out[4..8].copy_from_slice(&riff.to_le_bytes());
-    if out.len() as u64 > STICKER_MAX_BYTES {
+    if strict && out.len() as u64 > STICKER_MAX_BYTES {
         return Err(StickerImportError::TooLarge);
     }
     Ok(Some(out))
@@ -434,13 +472,10 @@ mod tests {
     }
 
     #[test]
-    fn a_still_webp_is_accepted_and_a_gif_is_refused() {
+    fn a_still_webp_is_accepted_and_a_broken_gif_is_refused() {
         import_sticker(&webp(40, 40), "webp").unwrap();
         let gif = b"GIF89a\x01\0\x01\0\0\0\0;";
-        assert_eq!(
-            import_sticker(gif, "gif"),
-            Err(StickerImportError::Animated)
-        );
+        assert_eq!(import_sticker(gif, "gif"), Err(StickerImportError::Invalid));
     }
 
     #[test]
@@ -563,26 +598,85 @@ mod tests {
     }
 
     #[test]
-    fn an_animated_webp_past_the_frame_bounds_is_refused() {
+    fn an_animated_webp_past_the_bounds_is_refused_received_and_fitted_on_import() {
         for source in [
             animated_webp(16, STICKER_MAX_FRAMES + 1, STICKER_MIN_FRAME_MS, &[]),
             animated_webp(16, 2, STICKER_MIN_FRAME_MS - 1, &[]),
             animated_webp(16, 4, STICKER_MAX_DURATION_MS / 3, &[]),
         ] {
             assert_eq!(
-                import_sticker(&source, "long"),
-                Err(StickerImportError::Animated)
-            );
-            assert_eq!(
                 validate_sticker_bytes(&source),
                 Err(StickerImportError::Animated)
             );
+            let fitted = import_sticker(&source, "long").unwrap();
+            assert_within_bounds(&fitted.bytes);
         }
-        let wide = animated_webp(u32::from(STICKER_MAX_DIMENSION) + 1, 1, 100, &[]);
-        assert_eq!(
-            import_sticker(&wide, "wide"),
-            Err(StickerImportError::TooLarge)
+        let wide = animated_webp(u32::from(STICKER_MAX_DIMENSION) + 1, 2, 100, &[]);
+        let fitted = import_sticker(&wide, "wide").unwrap();
+        assert!(fitted.width <= STICKER_MAX_DIMENSION);
+        assert_within_bounds(&fitted.bytes);
+    }
+
+    /// The frames and loop of an animated sticker, and that it travels as it is.
+    fn assert_within_bounds(bytes: &[u8]) {
+        assert!(validate_sticker_bytes(bytes).is_ok());
+        assert_eq!(import_sticker(bytes, "again").unwrap().bytes, bytes);
+        let frames: Vec<_> = image::codecs::webp::WebPDecoder::new(std::io::Cursor::new(bytes))
+            .unwrap()
+            .into_frames()
+            .map(|frame| frame.unwrap().delay().numer_denom_ms())
+            .collect();
+        assert!(frames.len() <= STICKER_MAX_FRAMES as usize);
+        let total: u32 = frames
+            .iter()
+            .map(|(numerator, denominator)| numerator / denominator)
+            .sum();
+        assert!(total <= STICKER_MAX_DURATION_MS, "{total} ms");
+        assert!(
+            frames
+                .iter()
+                .all(|(numerator, denominator)| numerator / denominator >= STICKER_MIN_FRAME_MS)
         );
+    }
+
+    /// An animated GIF of `frames` frames of `side` x `side`, each shown for
+    /// `delay` centiseconds.
+    fn animated_gif(side: u16, frames: u16, delay: u16) -> Vec<u8> {
+        let mut encoder = gif::Encoder::new(Vec::new(), side, side, &[]).unwrap();
+        encoder.set_repeat(gif::Repeat::Infinite).unwrap();
+        for index in 0..frames {
+            let mut pixels = Vec::new();
+            for y in 0..side {
+                for x in 0..side {
+                    pixels.extend_from_slice(&[(x + index * 7) as u8, y as u8, 90, 255]);
+                }
+            }
+            let mut frame = gif::Frame::from_rgba_speed(side, side, &mut pixels, 10);
+            frame.delay = delay;
+            encoder.write_frame(&frame).unwrap();
+        }
+        encoder.into_inner().unwrap()
+    }
+
+    #[test]
+    fn an_animated_gif_becomes_an_animated_sticker_within_the_bounds() {
+        let sticker = import_sticker(&animated_gif(64, 5, 10), "gif").unwrap();
+        assert_eq!((sticker.width, sticker.height), (64, 64));
+        assert_within_bounds(&sticker.bytes);
+        // Long, fast and large: cut to 3 s, merged to 60 frames, the zero
+        // delay played as 100 ms, scaled inside 320 px.
+        let long = import_sticker(&animated_gif(400, 120, 0), "long").unwrap();
+        assert!(long.width <= STICKER_MAX_DIMENSION && long.height <= STICKER_MAX_DIMENSION);
+        assert_within_bounds(&long.bytes);
+        let many = import_sticker(&animated_gif(16, 200, 2), "many").unwrap();
+        assert_within_bounds(&many.bytes);
+    }
+
+    #[test]
+    fn a_one_frame_gif_becomes_a_still_sticker() {
+        let sticker = import_sticker(&animated_gif(24, 1, 10), "still").unwrap();
+        assert_eq!(&sticker.bytes[12..16], b"VP8L");
+        assert_eq!((sticker.width, sticker.height), (24, 24));
     }
 
     #[test]
