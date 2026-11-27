@@ -4,16 +4,10 @@
 and runs bots. This guide covers the host install, Docker, updates, rollback,
 backup, and removal.
 
-## Placeholders the release owner fills
+## Where releases come from
 
-| Placeholder | Value |
-| --- | --- |
-| `{{RELEASES_BASE}}` | Base URL for release assets, for example `https://github.com/OWNER/REPO/releases/latest/download`. `install.sh` and the systemd files must be published there too. |
-| `{{OWNER}}` | GitHub organization or user that owns the release repository. |
-| `{{REPO}}` | GitHub repository name. |
-
-The crate's default release API is
-`https://api.github.com/repos/{{OWNER}}/{{REPO}}/releases/latest`.
+Releases are published to `yappersio/yappers-releases`. The crate's default release API is
+`https://api.github.com/repos/yappersio/yappers-releases/releases/latest`.
 
 ## What a release publishes
 
@@ -67,19 +61,19 @@ Install OpenSSL 3 if you want the installer itself to reject a bad download.
 As root, into `/usr/local/bin`:
 
 ```sh
-curl -fsSL {{RELEASES_BASE}}/install.sh | sudo sh
+curl -fsSL https://github.com/yappersio/yappers-releases/releases/latest/download/install.sh | sudo sh
 ```
 
 As yourself, into `~/.local/bin`:
 
 ```sh
-curl -fsSL {{RELEASES_BASE}}/install.sh | sh
+curl -fsSL https://github.com/yappersio/yappers-releases/releases/latest/download/install.sh | sh
 ```
 
 With a systemd service and the weekly update check:
 
 ```sh
-curl -fsSL {{RELEASES_BASE}}/install.sh | sudo sh -s -- --systemd --timer
+curl -fsSL https://github.com/yappersio/yappers-releases/releases/latest/download/install.sh | sudo sh -s -- --systemd --timer
 ```
 
 `--systemd` creates the `yappers` system user and `/var/lib/yappers-server`, but

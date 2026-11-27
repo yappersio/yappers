@@ -39,5 +39,5 @@
     }
   ],
   "permissions": ["read_messages", "send_messages", "add_reactions", "manage_messages"],
-  "homepage": "https://github.com/{{OWNER}}/{{REPO}}/tree/main/bots/examples/giveaway"
+  "homepage": "https://github.com/yappersio/yappers/tree/main/bots/examples/giveaway"
 }

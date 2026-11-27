@@ -31,10 +31,9 @@ use std::path::{Path, PathBuf};
 pub use github::Release;
 use thiserror::Error;
 
-/// GitHub's latest-release endpoint. `{{OWNER}}` and `{{REPO}}` are filled by
-/// the release owner; the placeholder default fails loudly.
+/// GitHub's latest-release endpoint of the public releases repository.
 pub const DEFAULT_RELEASES_URL: &str =
-    "https://api.github.com/repos/{{OWNER}}/{{REPO}}/releases/latest";
+    "https://api.github.com/repos/yappersio/yappers-releases/releases/latest";
 
 /// Base64 of the raw 32-byte Ed25519 verifying key that signs releases.
 /// The placeholder default makes every verification fail loudly.
