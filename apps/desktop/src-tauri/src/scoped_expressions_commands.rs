@@ -1,10 +1,8 @@
 //! Desktop commands for personal stickers, the Space sticker pack and the
 //! Space's GIPHY rating (test round 1, GIFs, design slices D5, D8 and D2).
-//! Each forwards straight to its `DesktopState` method; `expressions_import`
-//! is the one command here that opens the native file picker. See
+//! Each forwards straight to its `DesktopState` method; a picked picture
+//! arrives as bytes from the WebView's own file input. See
 //! `state/scoped_expressions.rs` for the guards, DTOs and error mapping.
-
-use tauri::AppHandle;
 
 use crate::account_host::Active;
 use crate::commands::CommandError;
@@ -12,56 +10,6 @@ use crate::state::{
     ExpressionsStickerDto, ScopedExpressionsListResponse, ScopedGiphyRatingResponse,
     ScopedMessageSentResponse, StickerSendInput,
 };
-
-/// Imports the picture the user picks as a personal sticker. `None` means
-/// the picker was cancelled.
-#[tauri::command]
-pub async fn expressions_import(
-    app: AppHandle,
-    state: Active,
-) -> Result<Option<ExpressionsStickerDto>, CommandError> {
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    {
-        use tauri_plugin_dialog::DialogExt;
-
-        let selected =
-            tokio::task::spawn_blocking(move || app.dialog().file().blocking_pick_file())
-                .await
-                .map_err(|_| {
-                    CommandError::from(crate::state::DesktopStateError::Scoped(
-                        crate::state::ScopedErrorKind::ExpressionsUnavailable,
-                    ))
-                })?;
-        let Some(selected) = selected else {
-            return Ok(None);
-        };
-        let path = selected.into_path().map_err(|_| {
-            CommandError::from(crate::state::DesktopStateError::Scoped(
-                crate::state::ScopedErrorKind::ExpressionsUnavailable,
-            ))
-        })?;
-        // Review M6: the read, bounded decode, resize and lossless encode
-        // run on the blocking pool, never on an async worker.
-        tauri::async_runtime::spawn_blocking(move || state.expressions_import(&path))
-            .await
-            .map_err(|_| {
-                CommandError::from(crate::state::DesktopStateError::Scoped(
-                    crate::state::ScopedErrorKind::ExpressionsUnavailable,
-                ))
-            })?
-            .map(Some)
-            .map_err(Into::into)
-    }
-
-    #[cfg(any(target_os = "android", target_os = "ios"))]
-    {
-        let _ = (app, state);
-        Err(crate::state::DesktopStateError::Scoped(
-            crate::state::ScopedErrorKind::ExpressionsUnavailable,
-        )
-        .into())
-    }
-}
 
 /// Stores sticker bytes the renderer holds (a built-in, received or linked
 /// pack's sticker) as a personal sticker, through the import pipeline.
@@ -112,6 +60,41 @@ pub async fn sticker_pack_link_sticker(
         .await
         .map(|sticker| sticker.bytes)
         .map_err(|error| CommandError::from_code(error.code()))
+}
+
+/// Publishes one of this account's packs: signs and stores its manifest.
+#[tauri::command]
+pub async fn sticker_pack_publish(
+    pack_id: String,
+    title: String,
+    stickers: Vec<crate::state::PublishStickerInput>,
+    state: Active,
+) -> Result<crate::state::StickerPackPublishedDto, CommandError> {
+    state
+        .sticker_pack_publish(pack_id, title, stickers)
+        .await
+        .map_err(Into::into)
+}
+
+/// Makes one of this account's packs private: its manifest is deleted.
+#[tauri::command]
+pub async fn sticker_pack_unpublish(pack_id: String, state: Active) -> Result<(), CommandError> {
+    state.sticker_pack_unpublish(&pack_id).map_err(Into::into)
+}
+
+/// Copies the public pack a received sticker names into this account.
+#[tauri::command]
+pub async fn sticker_pack_copy(
+    author: String,
+    pack_id: String,
+    manifest: String,
+    space_id: Option<String>,
+    state: Active,
+) -> Result<crate::state::CopiedStickerPackDto, CommandError> {
+    state
+        .sticker_pack_copy(author, pack_id, manifest, space_id)
+        .await
+        .map_err(Into::into)
 }
 
 #[tauri::command]

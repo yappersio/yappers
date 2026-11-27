@@ -293,6 +293,10 @@ pub(crate) const TARGETS: &[(&str, TargetSpec)] = &[
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const METADATA_ONLY: &[(&str, &str)] = &[
     (
+        "sticker_pack_copy",
+        "copies a public sticker pack by the reference the caller passes; it reads no message of          the Space, only the Space's member governance to check the pack author's device.",
+    ),
+    (
         "friend_safety_words",
         "the friendship's comparison words from both identity keys; no message content is read.",
     ),
@@ -841,7 +845,6 @@ pub(crate) const FREE: &[&str] = &[
     "export_account_backup",
     "export_logs",
     "expressions_delete",
-    "expressions_import",
     "expressions_sticker_bytes",
     "expressions_store_sticker",
     "fetch_link_image",
@@ -1099,8 +1102,11 @@ pub(crate) const FREE: &[&str] = &[
     "start_account_restore_empty",
     "start_device_pairing",
     "start_device_pairing_from_code",
+    "sticker_pack_copy",
     "sticker_pack_link_preview",
     "sticker_pack_link_sticker",
+    "sticker_pack_publish",
+    "sticker_pack_unpublish",
     "storage_compaction_status",
     "summon_main_window",
     "sync_status",

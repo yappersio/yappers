@@ -112,8 +112,14 @@ pub(crate) enum ScopedErrorKind {
     StickerInvalid,
     /// The sticker's canonical bytes are over 512 KiB.
     StickerTooLarge,
-    /// An animated image cannot be a sticker in 0.0.2.
+    /// An animated PNG, or an animation the sticker bounds cannot hold.
     StickerAnimated,
+    /// No peer that holds a public sticker pack can be reached now.
+    StickerPackOwnerOffline,
+    /// A public sticker pack needs a newer version of the app.
+    StickerPackNewerVersion,
+    /// A public sticker pack's manifest or stickers did not verify.
+    StickerPackUnsafe,
     /// The Space's sticker pack already lists its 120 items.
     ExpressionsFull,
     /// The local account lacks `manage_expressions` in this Space.
@@ -239,6 +245,9 @@ impl ScopedErrorKind {
             Self::StickerInvalid => "sticker_invalid",
             Self::StickerTooLarge => "sticker_too_large",
             Self::StickerAnimated => "sticker_animated",
+            Self::StickerPackOwnerOffline => "sticker_pack_owner_offline",
+            Self::StickerPackNewerVersion => "sticker_pack_newer_version",
+            Self::StickerPackUnsafe => "sticker_pack_unsafe",
             Self::ExpressionsFull => "expressions_full",
             Self::ExpressionsPermission => "expressions_permission",
             Self::ExpressionsNotEnabled => "expressions_not_enabled",
@@ -897,6 +906,7 @@ struct ScopedStickerDto {
     height: u16,
     sticker_id: String,
     pack_item: Option<String>,
+    pack: Option<super::scoped_expressions::StickerPackRefDto>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1287,6 +1297,7 @@ fn scoped_message_content_dto(content: ScopedMessageContent) -> ScopedMessageCon
                     pack_item: sticker
                         .pack_item
                         .map(|pack_item| encode_id(pack_item.as_bytes())),
+                    pack: sticker.ext.pack.map(Into::into),
                 })
             }),
         },

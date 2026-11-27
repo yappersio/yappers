@@ -10,7 +10,6 @@
 //! codes.
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-use std::path::Path;
 use std::path::PathBuf;
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -34,6 +33,134 @@ use super::{DesktopState, DesktopStateError, encode_id, now_ms};
 
 /// The account-local directory holding canonical sticker WebP files.
 const STICKER_DIRECTORY: &str = "expressions/stickers";
+
+/// The account-local directory holding the signed manifests of this
+/// account's public packs, one file per pack id.
+const PACK_MANIFEST_DIRECTORY: &str = "expressions/packs";
+
+/// A sticker's public pack, as the webview reads it from a message.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StickerPackRefDto {
+    author: String,
+    pack_id: String,
+    manifest: String,
+}
+
+impl From<hub_core::sticker::StickerPackRef> for StickerPackRefDto {
+    fn from(reference: hub_core::sticker::StickerPackRef) -> Self {
+        Self {
+            author: encode_id(reference.author.as_bytes()),
+            pack_id: encode_id(&reference.pack_id.0),
+            manifest: encode_id(&reference.manifest),
+        }
+    }
+}
+
+/// One sticker a public pack is published with.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublishStickerInput {
+    sticker_id: String,
+    title: String,
+    keywords: String,
+}
+
+/// A published pack: the hash its stickers' references name.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StickerPackPublishedDto {
+    manifest_hash: String,
+}
+
+/// One sticker of a pack copied from its peers.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopiedPackStickerDto {
+    sticker: ExpressionsStickerDto,
+    keywords: String,
+}
+
+/// A pack copied from its peers into this account's sticker store.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopiedStickerPackDto {
+    title: String,
+    stickers: Vec<CopiedPackStickerDto>,
+}
+
+/// The pack source this build has: what this device already holds. A pack
+/// whose manifest or stickers are only on its author's or other peers'
+/// devices is [`hub_app::StickerPackError::OwnerOffline`] until the public
+/// pack transport lands.
+struct LocalStickerPackPeers {
+    stickers: PathBuf,
+    manifests: PathBuf,
+}
+
+impl hub_app::StickerPackPeers for LocalStickerPackPeers {
+    async fn manifest(
+        &self,
+        hash: [u8; 32],
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, hub_app::StickerPackError> {
+        let entries = std::fs::read_dir(&self.manifests)
+            .map_err(|_| hub_app::StickerPackError::OwnerOffline)?;
+        for entry in entries.flatten() {
+            if let Ok(bytes) = std::fs::read(entry.path())
+                && bytes.len() <= max_bytes
+                && *blake3::hash(&bytes).as_bytes() == hash
+            {
+                return Ok(bytes);
+            }
+        }
+        Err(hub_app::StickerPackError::OwnerOffline)
+    }
+
+    async fn sticker(
+        &self,
+        sticker_id: [u8; 32],
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, hub_app::StickerPackError> {
+        let path = self
+            .stickers
+            .join(format!("{}.webp", encode_id(&sticker_id)));
+        match std::fs::read(path) {
+            Ok(bytes) if bytes.len() <= max_bytes => Ok(bytes),
+            _ => Err(hub_app::StickerPackError::OwnerOffline),
+        }
+    }
+}
+
+/// The command code for one pack failure.
+pub(super) fn sticker_pack_error(error: hub_app::StickerPackError) -> DesktopStateError {
+    use hub_app::StickerPackError as E;
+    DesktopStateError::Scoped(match error {
+        E::OwnerOffline => ScopedErrorKind::StickerPackOwnerOffline,
+        E::NewerVersion => ScopedErrorKind::StickerPackNewerVersion,
+        E::Malformed => ScopedErrorKind::StickerInvalid,
+        E::HashMismatch | E::UnknownSigner | E::BadSignature | E::StickerMismatch => {
+            ScopedErrorKind::StickerPackUnsafe
+        }
+    })
+}
+
+/// Parses a pack id: exactly 16 bytes in lowercase hex.
+fn parse_pack_id(value: &str) -> Result<hub_core::sticker::StickerPackId, DesktopStateError> {
+    if value.len() != 32
+        || !value
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(scoped_invalid_input());
+    }
+    let mut bytes = [0_u8; 16];
+    for (index, slot) in bytes.iter_mut().enumerate() {
+        *slot = u8::from_str_radix(&value[index * 2..index * 2 + 2], 16)
+            .map_err(|_| scoped_invalid_input())?;
+    }
+    Ok(hub_core::sticker::StickerPackId(bytes))
+}
 
 /// One imported personal sticker.
 #[derive(Debug, Serialize)]
@@ -85,8 +212,14 @@ pub struct ScopedGiphyRatingResponse {
     tag = "kind"
 )]
 pub enum StickerSendInput {
-    /// A personal sticker, stored in this account's sticker directory.
-    Personal { sticker_id: String, title: String },
+    /// A personal sticker, stored in this account's sticker directory;
+    /// `pack_id` names the public pack it was picked from, if any.
+    Personal {
+        sticker_id: String,
+        title: String,
+        #[serde(default)]
+        pack_id: Option<String>,
+    },
     /// A live item of the Space's pack, named by its create operation id.
     Space { pack_item: String },
 }
@@ -110,38 +243,184 @@ impl DesktopState {
         self.app.store().data_dir().join(STICKER_DIRECTORY)
     }
 
+    fn pack_manifest_root(&self) -> PathBuf {
+        self.app.store().data_dir().join(PACK_MANIFEST_DIRECTORY)
+    }
+
+    /// The reference a sticker sent from this account's pack `pack_id`
+    /// carries: only when that pack is published (its signed manifest is
+    /// stored here) and lists the sticker. A private pack never has one.
+    pub(super) fn published_pack_ref(
+        &self,
+        pack_id: Option<&str>,
+        sticker_id: &[u8; 32],
+    ) -> Option<hub_core::sticker::StickerPackRef> {
+        let pack_id = parse_pack_id(pack_id?).ok()?;
+        let path = self
+            .pack_manifest_root()
+            .join(format!("{}.manifest", encode_id(&pack_id.0)));
+        let bytes = std::fs::read(path).ok()?;
+        let manifest: hub_core::sticker_pack::StickerPackManifest =
+            hub_core::codec::decode_canonical_body(&bytes).ok()?;
+        if manifest.unsigned.pack_id != pack_id
+            || !manifest
+                .unsigned
+                .stickers
+                .as_slice()
+                .iter()
+                .any(|entry| &entry.sticker_id == sticker_id)
+        {
+            return None;
+        }
+        Some(hub_app::sticker_pack_ref(
+            &manifest,
+            *blake3::hash(&bytes).as_bytes(),
+        ))
+    }
+
+    /// Publishes this account's pack `pack_id`: signs its manifest with the
+    /// device key and stores it, replacing an earlier one. Called whenever a
+    /// public pack changes.
+    pub async fn sticker_pack_publish(
+        &self,
+        pack_id: String,
+        title: String,
+        stickers: Vec<PublishStickerInput>,
+    ) -> Result<StickerPackPublishedDto, DesktopStateError> {
+        let pack = parse_pack_id(&pack_id)?;
+        let mut held = Vec::with_capacity(stickers.len());
+        for sticker in &stickers {
+            held.push((
+                self.expressions_sticker_bytes(&sticker.sticker_id)?,
+                sticker,
+            ));
+        }
+        let listed: Vec<_> = held
+            .iter()
+            .map(|(bytes, sticker)| hub_app::PublishedSticker {
+                bytes,
+                title: &sticker.title,
+                keywords: &sticker.keywords,
+            })
+            .collect();
+        let now = now_ms()?;
+        let (device, _binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let account = device.identity().account_id();
+        let signed = hub_app::sign_sticker_pack_manifest(
+            device.signing_device(),
+            account,
+            pack,
+            now,
+            &title,
+            &listed,
+        );
+        device.lock();
+        let (_, bytes, hash) = signed.map_err(sticker_pack_error)?;
+        let root = self.pack_manifest_root();
+        std::fs::create_dir_all(&root)
+            .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
+        let path = root.join(format!("{pack_id}.manifest"));
+        let temporary = root.join(format!("{pack_id}.tmp"));
+        std::fs::write(&temporary, &bytes)
+            .and_then(|()| std::fs::rename(&temporary, &path))
+            .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
+        Ok(StickerPackPublishedDto {
+            manifest_hash: encode_id(&hash),
+        })
+    }
+
+    /// Makes this account's pack `pack_id` private again: its manifest is
+    /// deleted, so no later send carries a reference to it.
+    pub fn sticker_pack_unpublish(&self, pack_id: &str) -> Result<(), DesktopStateError> {
+        let pack = parse_pack_id(pack_id)?;
+        let path = self
+            .pack_manifest_root()
+            .join(format!("{}.manifest", encode_id(&pack.0)));
+        match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(_) => Err(DesktopStateError::Scoped(
+                ScopedErrorKind::StorageUnavailable,
+            )),
+        }
+    }
+
+    /// Copies the public pack a received sticker names into this account's
+    /// sticker store: the manifest verified against the reference and its
+    /// author's device (from the governance held here, or the Space
+    /// `space_id` the sticker came from), then every missing sticker,
+    /// hash-checked and held to the received-sticker bounds.
+    pub async fn sticker_pack_copy(
+        &self,
+        author: String,
+        pack_id: String,
+        manifest: String,
+        space_id: Option<String>,
+    ) -> Result<CopiedStickerPackDto, DesktopStateError> {
+        let reference = hub_core::sticker::StickerPackRef {
+            author: hub_core::ids::AccountId::from_bytes(
+                decode_hex_32(&author).ok_or_else(scoped_invalid_input)?,
+            ),
+            pack_id: parse_pack_id(&pack_id)?,
+            manifest: decode_hex_32(&manifest).ok_or_else(scoped_invalid_input)?,
+        };
+        let room = space_id.as_deref().map(parse_scoped_room_id).transpose()?;
+        let peers = LocalStickerPackPeers {
+            stickers: self.sticker_root(),
+            manifests: self.pack_manifest_root(),
+        };
+        let root = self.sticker_root();
+        let app = std::sync::Arc::clone(&self.app);
+        let copied = hub_app::copy_sticker_pack(
+            &peers,
+            &reference,
+            |account, device, generation| {
+                app.sticker_pack_signer_key(account, device, generation, room)
+            },
+            |id| root.join(format!("{}.webp", encode_id(id))).exists(),
+            |_, _| {},
+            || false,
+        )
+        .await
+        .map_err(sticker_pack_error)?
+        .ok_or_else(|| DesktopStateError::Scoped(ScopedErrorKind::StickerPackOwnerOffline))?;
+        for (_, bytes) in &copied.fetched {
+            let sticker = import_sticker(bytes, "").map_err(sticker_import_error)?;
+            self.store_sticker(&sticker)?;
+        }
+        let mut stickers = Vec::new();
+        for entry in copied.manifest.unsigned.stickers.as_slice() {
+            let id = encode_id(&entry.sticker_id);
+            stickers.push(CopiedPackStickerDto {
+                sticker: ExpressionsStickerDto {
+                    sticker_id: id,
+                    title: entry.title.as_str().to_owned(),
+                    width: entry.width,
+                    height: entry.height,
+                    encoded_bytes: u64::from(entry.bytes),
+                },
+                keywords: entry.keywords.as_str().to_owned(),
+            });
+        }
+        Ok(CopiedStickerPackDto {
+            title: copied.manifest.unsigned.title.as_str().to_owned(),
+            stickers,
+        })
+    }
+
     fn sticker_path(&self, sticker_id: &str) -> Result<PathBuf, DesktopStateError> {
         let id = parse_sticker_id(sticker_id)?;
         Ok(self.sticker_root().join(format!("{}.webp", encode_id(&id))))
     }
 
-    /// Imports the picture at `source_path` as a personal sticker: a fresh
-    /// bounded decode, an orientation, a fit inside 320 x 320 and a lossless
-    /// WebP re-encode (which strips metadata), stored once by BLAKE3 id. Its
-    /// title starts empty. Blocking: a command runs it off the executor.
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    pub fn expressions_import(
-        &self,
-        source_path: &Path,
-    ) -> Result<ExpressionsStickerDto, DesktopStateError> {
-        let size = std::fs::metadata(source_path)
-            .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StickerInvalid))?
-            .len();
-        if size == 0 || size > STICKER_SOURCE_MAX_BYTES {
-            return Err(DesktopStateError::Scoped(ScopedErrorKind::StickerTooLarge));
-        }
-        let bytes = std::fs::read(source_path)
-            .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StickerInvalid))?;
-        // Review M10: never the file name, which can carry a capture time
-        // or a place; the person names the sticker in the manager.
-        let sticker = import_sticker(&bytes, "").map_err(sticker_import_error)?;
-        self.store_sticker(&sticker)
-    }
-
-    /// Stores sticker `bytes` the renderer already holds -- a built-in
-    /// pack's, a received sticker's, or a linked pack's converted image --
-    /// as a personal sticker, through the same import pipeline as a picked
-    /// file. A canonical sticker comes back unchanged, so a built-in sticker
+    /// Stores sticker `bytes` the renderer holds -- a picked picture (an
+    /// animation as it is, a still one cropped to PNG), a built-in pack's, a
+    /// received sticker's, or a linked pack's converted image -- as a
+    /// personal sticker: a bounded decode, a fit inside 320 x 320 and a
+    /// canonical WebP (which strips metadata), stored once by BLAKE3 id. Its
+    /// title starts empty (review M10). A canonical sticker comes back unchanged, so a built-in sticker
     /// is sent exactly as the picker shows it. Blocking: a command runs it
     /// off the executor.
     pub fn expressions_store_sticker(
@@ -427,11 +706,19 @@ impl DesktopState {
             .await?;
         let scoped = self.app.scoped_rooms();
         let result = match sticker {
-            StickerSendInput::Personal { sticker_id, title } => {
+            StickerSendInput::Personal {
+                sticker_id,
+                title,
+                pack_id,
+            } => {
                 let bytes = self.expressions_sticker_bytes(&sticker_id);
                 match bytes {
                     Ok(bytes) => {
-                        let marker = personal_marker(&bytes, &title)?;
+                        let pack = self.published_pack_ref(
+                            pack_id.as_deref(),
+                            blake3::hash(&bytes).as_bytes(),
+                        );
+                        let marker = personal_marker(&bytes, &title, pack)?;
                         scoped
                             .send_sticker(
                                 device.signing_device(),
@@ -490,7 +777,7 @@ impl DesktopState {
     ) -> Result<ScopedMessageSentResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let bytes = self.expressions_sticker_bytes(&sticker_id)?;
-        let marker = personal_marker(&bytes, &title)?;
+        let marker = personal_marker(&bytes, &title, None)?;
         let now = now_ms()?;
         let blobs = self
             .content_blobs
@@ -586,10 +873,11 @@ impl DesktopState {
 
 /// The marker for personal sticker `bytes`: the caller's title, the decoded
 /// dimensions and BLAKE3 of the canonical file, never a claim the bytes do
-/// not support.
+/// not support, and the reference of the public pack it was sent from.
 pub(super) fn personal_marker(
     bytes: &[u8],
     title: &str,
+    pack: Option<hub_core::sticker::StickerPackRef>,
 ) -> Result<StickerMarker, DesktopStateError> {
     let (width, height) = validate_sticker_bytes(bytes).map_err(sticker_import_error)?;
     Ok(StickerMarker {
@@ -598,7 +886,10 @@ pub(super) fn personal_marker(
         height,
         sticker_id: *blake3::hash(bytes).as_bytes(),
         pack_item: None,
-        ext: Default::default(),
+        ext: hub_core::sticker::StickerMarkerExt {
+            pack,
+            ..Default::default()
+        },
     })
 }
 
@@ -613,25 +904,20 @@ mod tests {
     use super::StickerSendInput;
 
     /// A 1 x 1 RGBA PNG.
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     const PNG: [u8; 70] = [
         137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6,
         0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 218, 99, 100, 96, 248, 95, 15,
         0, 2, 135, 1, 128, 235, 71, 186, 146, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
     ];
 
-    /// Review M10: the import never names a sticker after its source file,
-    /// whose name can carry a capture time or a place; the name starts empty
-    /// and the person gives one.
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    /// Review M10: a stored sticker's name starts empty and the person
+    /// gives one.
     #[test]
-    fn an_imported_sticker_never_takes_its_file_name() {
+    fn a_stored_sticker_starts_without_a_name() {
         let directory = tempfile::tempdir().unwrap();
         let state = crate::state::DesktopState::open(Some(directory.path())).unwrap();
-        let source = directory.path().join("IMG_home_front_door.png");
-        std::fs::write(&source, PNG).unwrap();
-        let imported = state.expressions_import(&source).unwrap();
-        assert_eq!(imported.title, "");
+        let stored = state.expressions_store_sticker(&PNG).unwrap();
+        assert_eq!(stored.title, "");
     }
 
     /// Every sticker of every pack bundled with the app is already a
@@ -688,7 +974,7 @@ mod tests {
         .expect("personal sticker input");
         assert!(matches!(
             personal,
-            StickerSendInput::Personal { sticker_id, title }
+            StickerSendInput::Personal { sticker_id, title, pack_id: None }
                 if sticker_id == "a".repeat(64) && title == "wave"
         ));
         let space: StickerSendInput = serde_json::from_value(serde_json::json!({
