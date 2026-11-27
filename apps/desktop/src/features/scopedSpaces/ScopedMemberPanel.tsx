@@ -470,11 +470,17 @@ export function ScopedMemberPanel({
             {title}
           </h2>
           {normalPhase === "ready" && <MembersCount panel={dialect} tally={tally} />}
-          {normalPhase === "ready" && <ScopedBotsCount count={paging?.bots ?? 0} />}
         </div>
         {trailing === null && <>{selectControl}{actionControl}</>}
       </header>
       {trailing !== null && (action !== "close" || selectControl !== null) && createPortal(<>{selectControl}{action !== "close" && actionControl}</>, trailing)}
+      {/* A row of its own under the header, so no look's heading gives up its count to it. */}
+      {normalPhase === "ready" && (paging?.bots ?? 0) > 0 && (
+        <div data-scope="space-members" data-part="bots-row"
+          className="hub-has-scope hub-scope-space-members hub-has-part hub-part-bots-row">
+          <ScopedBotsCount count={paging?.bots ?? 0} />
+        </div>
+      )}
       <ScopedJoinRequestsNotice spaceId={spaceId} />
 
       {selecting && (

@@ -903,12 +903,16 @@ describe("bots in the member list (docs/design/bot-accounts.md)", () => {
     expect(render(false)).not.toContain('data-scope="bot-badge"');
   });
 
-  it("says in its header how many bots the Space has, and nothing without one", () => {
+  it("says under its header how many bots the Space has, and nothing without one", () => {
     paging.current = { next: null, total: withBot.members.length, bots: 1 };
     const html = render(false, withBot);
+    // A row of its own right after the header: the heading keeps its count whole in every look.
     const header = html.slice(html.indexOf('data-part="header"'), html.indexOf("</header>"));
-    expect(header).toContain('data-part="bots"');
-    expect(header).toContain("1 bot");
+    expect(header).not.toContain('data-part="bots"');
+    const after = html.slice(html.indexOf("</header>"));
+    expect(after.indexOf('data-part="bots-row"')).toBeGreaterThan(-1);
+    expect(after.indexOf('data-part="bots-row"')).toBeLessThan(after.indexOf('data-part="row"'));
+    expect(after).toContain("1 bot");
     paging.current = { next: null, total: readyEntry.members.length, bots: 0 };
     expect(render(false)).not.toContain('data-part="bots"');
   });

@@ -86,8 +86,9 @@ export function MobileMembers({ items, phase, error, query, onQuery, onRetry, on
   return <section ref={panel} className="mobile-members-panel" aria-label={messages.scopedSpaces.memberPanelTitle}>
     <div className="mobile-members-tools"><HubSearchField label={messages.spaceAdmin.findMember} placeholder={messages.spaceAdmin.findPlaceholder}
       value={query} onValueChange={onQuery} clearLabel={messages.spaceAdmin.findClear} />
-      {phase === "ready" && <ScopedBotsCount count={bots} />}
       {onInvite && <HubIconButton label={messages.scopedSpaces.invitePeople} icon={<UserPlus aria-hidden="true" />} onClick={onInvite} />}</div>
+    {/* A row of its own: the tools row is the search and one button. */}
+    {phase === "ready" && bots > 0 && <div className="mobile-members-bots"><ScopedBotsCount count={bots} /></div>}
     {selection !== undefined && selecting && <div className="mobile-members-select-bar">
       <span role="status" className="mobile-members-select-count">{text.selectionCount(selection.selected.size)}</span>
       {selection.onRemove && <HubButton size="sm" disabled={selection.selected.size === 0} onClick={selection.onRemove}>{text.massRemove}</HubButton>}

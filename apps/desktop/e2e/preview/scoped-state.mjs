@@ -299,6 +299,7 @@ export function buildSpaceState(spec, localKey) {
       ...(spec.memberNames?.[person] === undefined ? {} : { searchName: spec.memberNames[person] }),
       membershipOperationId: membershipId(key, person),
       isAdmin: spec.admins.includes(person),
+      automated: spec.bots?.includes(person) === true,
       roleIds: spec.roles
         .filter((role) => role.members.includes(person))
         .map((role) => roleId(key, role.key)),

@@ -757,3 +757,10 @@
   vertical-align: middle;
   line-height: 1;
 }
+
+/* "N bots" sits on a row of its own under the member list's header, at the header's inset. */
+.hub-scope-space-members.hub-part-bots-row {
+  display: flex;
+  flex: none;
+  padding: 0 var(--hub-space-4) var(--hub-space-2);
+}
