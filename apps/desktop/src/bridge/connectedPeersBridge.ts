@@ -7,6 +7,9 @@ import {
 
 export const CONNECTED_PEER_PATHS = ["direct", "relayed", "unknown"] as const;
 export type ConnectedPeerPath = (typeof CONNECTED_PEER_PATHS)[number];
+export const CONNECTED_PEER_KINDS = ["person", "own_device", "mailbox", "push_gateway", "mirror",
+  "other_server"] as const;
+export type ConnectedPeerKind = (typeof CONNECTED_PEER_KINDS)[number];
 export interface ConnectedPeerBinding {
   accountId: string;
   localDeviceId: string;
@@ -19,6 +22,9 @@ export interface ConnectedPeer {
   deviceId: string | null;
   deviceGeneration: number | null;
   isSibling: boolean;
+  kind: ConnectedPeerKind;
+  /** The Space whose current presence names this peer as a mirror; only for `mirror`. */
+  mirrorSpaceName: string | null;
   displayName: string | null;
   paths: ConnectedPeerPath[];
   connectionCount: number;
@@ -44,7 +50,7 @@ export interface ConnectedPeersSnapshot extends ConnectedPeerBinding {
 function peer(value: unknown): ConnectedPeer {
   const row = record(value, "Connected peer");
   exactKeys(row, ["endpointId", "accountId", "deviceId", "deviceGeneration", "isSibling",
-    "displayName", "paths", "connectionCount", "rttMs"], "Connected peer");
+    "kind", "mirrorSpaceName", "displayName", "paths", "connectionCount", "rttMs"], "Connected peer");
   assertScopedId(row.endpointId, "Connected endpointId");
   assertOptionalScopedId(row.accountId, "Connected accountId");
   assertOptionalScopedId(row.deviceId, "Connected deviceId");
@@ -52,6 +58,19 @@ function peer(value: unknown): ConnectedPeer {
   if (row.deviceGeneration === 0) throw new BridgeValidationError("Connected device generation is zero");
   if ((row.deviceId === null) !== (row.deviceGeneration === null)) throw new BridgeValidationError("Incomplete connected device binding");
   assertBoolean(row.isSibling, "Connected sibling");
+  assertClosedValue(row.kind, CONNECTED_PEER_KINDS, "Connected peer kind");
+  const kind = row.kind;
+  assertOptionalString(row.mirrorSpaceName, "Connected mirror Space");
+  if (row.mirrorSpaceName !== null && ([...row.mirrorSpaceName].length === 0 || [...row.mirrorSpaceName].length > 128)) {
+    throw new BridgeValidationError("Invalid connected mirror Space");
+  }
+  if ((kind === "mirror") !== (row.mirrorSpaceName !== null)) throw new BridgeValidationError("Incomplete connected mirror");
+  if ((kind === "own_device") !== row.isSibling) throw new BridgeValidationError("Invalid sibling kind");
+  if (kind === "own_device" && row.accountId !== null) throw new BridgeValidationError("Invalid own device account");
+  if (kind === "person" && row.accountId === null) throw new BridgeValidationError("Connected person has no account");
+  if (["mailbox", "push_gateway", "other_server"].includes(kind) && row.accountId !== null) {
+    throw new BridgeValidationError("Connected server has an account");
+  }
   assertOptionalString(row.displayName, "Connected display name");
   if (row.displayName !== null && [...row.displayName].length > 128) throw new BridgeValidationError("Connected name too long");
   const paths = array(row.paths, "Connected paths").map((path) => {
@@ -63,8 +82,8 @@ function peer(value: unknown): ConnectedPeer {
   if (row.connectionCount === 0) throw new BridgeValidationError("Connected endpoint has no connection");
   if (row.rttMs !== null) assertSafeCount(row.rttMs, "Connected round trip", U32_MAX);
   return { endpointId: row.endpointId, accountId: row.accountId, deviceId: row.deviceId,
-    deviceGeneration: row.deviceGeneration, isSibling: row.isSibling, displayName: row.displayName,
-    paths, connectionCount: row.connectionCount, rttMs: row.rttMs };
+    deviceGeneration: row.deviceGeneration, isSibling: row.isSibling, kind, mirrorSpaceName: row.mirrorSpaceName,
+    displayName: row.displayName, paths, connectionCount: row.connectionCount, rttMs: row.rttMs };
 }
 
 export function parseConnectedPeers(value: unknown, binding: ConnectedPeerBinding): ConnectedPeersSnapshot {

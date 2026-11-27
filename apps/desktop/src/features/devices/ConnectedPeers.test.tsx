@@ -7,12 +7,13 @@ import { deviceMessages as en } from "../../i18n/catalogs/en/devices";
 import { deviceMessages as tr } from "../../i18n/catalogs/tr/devices";
 import { summariseLinkMap } from "../../shared/theme/linkMapModel";
 import { ConnectedPeersView } from "./ConnectedPeers";
-import { connectedPeerNames, connectedPeersMap } from "./connectedPeersModel";
+import { connectedPeerGroups, connectedPeerNames, connectedPeersMap } from "./connectedPeersModel";
 import type { ConnectedPeersQueryState } from "./connectedPeersQuery";
 
-const peer = (id: string, paths: ConnectedPeer["paths"]): ConnectedPeer => ({ endpointId: id.repeat(64),
-  accountId: null, deviceId: null, deviceGeneration: null, isSibling: false, displayName: null,
-  paths, connectionCount: paths.length, rttMs: null });
+const peer = (id: string, paths: ConnectedPeer["paths"], extra: Partial<ConnectedPeer> = {}): ConnectedPeer => ({
+  endpointId: id.repeat(64), accountId: null, deviceId: null, deviceGeneration: null, isSibling: false,
+  kind: "person", mirrorSpaceName: null, displayName: null, paths, connectionCount: paths.length,
+  rttMs: null, ...extra });
 const snapshot = (overrides: Partial<ConnectedPeersSnapshot> = {}): ConnectedPeersSnapshot => ({
   accountId: "a".repeat(64), localDeviceId: "b".repeat(64), localDeviceGeneration: 1,
   capturedAtMs: 123, available: true, partial: false, peers: [], deviceConnections: [], ...overrides });
@@ -74,6 +75,28 @@ describe("Connected peers presentation", () => {
     const html = render(snapshot({ peers: [{ ...peer("c", ["direct"]), rttMs: 0, connectionCount: 2 }] }), "tr");
     expect(html).toContain("Bağlantılar"); expect(html).toContain("Doğrudan");
     expect(html).toContain("En kısa gecikme"); expect(html).not.toContain("127.0.0.1");
+  });
+  it("names servers by role, separates them from people and counts only people", () => {
+    const sibling = peer("b", ["direct"], { accountId: "a".repeat(64), deviceId: "f".repeat(64),
+      deviceGeneration: 1, isSibling: true, kind: "own_device" });
+    const friend = peer("c", ["direct"], { accountId: "f".repeat(64), kind: "person", displayName: "sam" });
+    const mailbox = peer("d", ["relayed"], { kind: "mailbox" });
+    const mirror = peer("e", ["relayed"], { kind: "mirror", accountId: "9".repeat(64),
+      mirrorSpaceName: "Book club" });
+    const data = snapshot({ peers: [sibling, friend, mailbox, mirror] });
+    const groups = connectedPeerGroups(data);
+    expect(groups.people.map((row) => row.kind)).toEqual(["own_device", "person"]);
+    expect(groups.servers.map((row) => row.kind)).toEqual(["mailbox", "mirror"]);
+    const names = connectedPeerNames(data, en, (accountId) => accountId === "f".repeat(64) ? "sam" : null);
+    expect([...names.values()]).toEqual([en.otherDevice(null), "sam", en.connectedServerMailbox,
+      en.connectedServerMirror("Book club")]);
+    expect(connectedPeersMap(data, en, names).nodes.map((node) => node.kind))
+      .toEqual(["self", "device", "peer", "server", "server"]);
+    const html = render(data);
+    expect(html).toContain(en.connectedCount(2, false));
+    expect(html).toContain(en.connectedServersTitle);
+    expect(html).toContain(en.connectedServerMirror("Book club"));
+    expect(html).not.toContain(en.connectedOtherPeer(1));
   });
   it("names a friend by their name and numbers the peers it cannot name, so labels fit", () => {
     const friend = { ...peer("e", ["direct"]), accountId: "f".repeat(64) };

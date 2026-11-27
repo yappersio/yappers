@@ -28,6 +28,8 @@ export interface LinkMapSummary {
   peers: number;
   /** Your own devices other than the one the map is about, drawn or not. */
   devices: number;
+  /** Infrastructure servers: never people, never your devices. */
+  servers: number;
   direct: number;
   relayed: number;
   connecting: number;
@@ -87,15 +89,17 @@ export function summariseLinkMap(
     else if (node.kind === "peer") unlinked += 1;
   }
   const peers = others.filter((node) => node.kind === "peer").length;
-  const devices = others.length - peers;
+  const devices = others.filter((node) => node.kind === "device").length;
+  const servers = others.filter((node) => node.kind === "server").length;
   const links = direct + relayed + unknownLive;
   let status: LinkMapStatus;
   if (links > 0) status = { kind: "live", links };
   else if (connecting > 0) status = { kind: "connecting", links: connecting };
   else if (peers > 0) status = { kind: "idle" };
   else if (devices > 0) status = { kind: "devices", count: devices + 1 };
+  else if (servers > 0) status = { kind: "live", links: servers };
   else status = { kind: "waiting" };
-  return { peers, devices, direct, relayed, connecting, unlinked, status };
+  return { peers, devices, servers, direct, relayed, connecting, unlinked, status };
 }
 
 // ---------------------------------------------------------------------------

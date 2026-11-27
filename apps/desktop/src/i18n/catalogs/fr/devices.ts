@@ -36,6 +36,10 @@ export const deviceMessages = {
     return plural === "one" ? `${prefix}${count} connecté` : `${prefix}${count} connectés`;
   },
   connectedOtherPeer: (index: number) => `Autre ${index}`,
+  connectedServersTitle: "Serveurs",
+  connectedServerMailbox: "Boîte aux lettres",
+  connectedServerPush: "Serveur de notifications",
+  connectedServerMirror: (space: string) => `Miroir du Space : ${space}`,
   connectedPath: (path: "direct" | "relayed" | "unknown") => path === "direct" ? "Direct" : path === "relayed" ? "Via relais" : "Chemin inconnu",
   connectedHeldPath: (path: string) => `Connecté · ${path}`,
   connectedConnections: (count: number) => {

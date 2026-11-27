@@ -4,7 +4,8 @@ import { getConnectedPeers, parseConnectedPeers } from "./connectedPeersBridge";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 const binding = { accountId: "a".repeat(64), localDeviceId: "b".repeat(64), localDeviceGeneration: 1 };
 const peer = () => ({ endpointId: "c".repeat(64), accountId: null, deviceId: null, deviceGeneration: null,
-  isSibling: false, displayName: null, paths: ["unknown"], connectionCount: 1, rttMs: null });
+  isSibling: false, kind: "other_server", mirrorSpaceName: null, displayName: null,
+  paths: ["unknown"], connectionCount: 1, rttMs: null });
 const snapshot = () => ({ ...binding, capturedAtMs: 1000, available: true, partial: false, peers: [peer()],
   deviceConnections: [] as unknown[] });
 beforeEach(() => vi.mocked(invoke).mockReset());
@@ -44,6 +45,18 @@ describe("connected peer native boundary", () => {
     expect(() => parseConnectedPeers(value, binding)).toThrow("zero");
     Object.assign(value.peers[0], { deviceGeneration: 1, directIp: "192.0.2.1" });
     expect(() => parseConnectedPeers(value, binding)).toThrow("shape");
+  });
+  it("keeps server kinds and a mirror's Space, and rejects contradictory ones", () => {
+    const value = snapshot(); value.peers[0].kind = "mailbox";
+    expect(parseConnectedPeers(value, binding).peers[0].kind).toBe("mailbox");
+    Object.assign(value.peers[0], { kind: "mirror", mirrorSpaceName: "Book club", accountId: "e".repeat(64) });
+    expect(parseConnectedPeers(value, binding).peers[0]).toMatchObject({ kind: "mirror", mirrorSpaceName: "Book club" });
+    Object.assign(value.peers[0], { mirrorSpaceName: null });
+    expect(() => parseConnectedPeers(value, binding)).toThrow("mirror");
+    Object.assign(value.peers[0], { kind: "other_server", accountId: null, mirrorSpaceName: "Book club" });
+    expect(() => parseConnectedPeers(value, binding)).toThrow("mirror");
+    Object.assign(value.peers[0], { kind: "closed" });
+    expect(() => parseConnectedPeers(value, binding)).toThrow("kind");
   });
   it("rejects zero current connections and a populated unavailable inventory", () => {
     const value = snapshot(); value.peers[0].connectionCount = 0;

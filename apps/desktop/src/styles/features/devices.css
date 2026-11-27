@@ -206,6 +206,9 @@
   gap: var(--hub-space-3); padding: 0; margin: 0; list-style: none; }
 .connected-peers-list li { display: grid; gap: var(--hub-space-1); min-inline-size: 0; overflow-wrap: anywhere; }
 .connected-peers-list span { color: var(--hub-text-secondary); font: var(--hub-type-caption); }
+.connected-peers-servers { display: grid; gap: var(--hub-space-2); }
+.connected-peers-servers-title { display: flex; align-items: center; gap: var(--hub-space-1);
+  margin: 0; color: var(--hub-text-secondary); }
 .hub-scope-connected-peers p { margin-block: 0; }
 .device-map-archive {
   display: flex;

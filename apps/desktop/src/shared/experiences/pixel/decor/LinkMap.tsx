@@ -48,6 +48,12 @@ const DEVICE = {
   rows: ["kkkkkkkkkkkk", "kBBBBBBBBBBk", "kBbBBBBBBBBk", "kBBBBBBBBBBk", "kBBBBBBBBBBk", "kBBBBBBBBBBk", "kkkkkkkkkkkk", "....ssss....", "..ssssssss.."],
 };
 
+/** A little server rack: two lit bays in a dark case. */
+const SERVER = {
+  palette: { k: "#193040", B: "#63a2dc", s: "#56697a" },
+  rows: ["kkkkkkkkkkkk", "kssssssssssk", "ksBBBBBBBBsk", "kssssssssssk", "ksBBBBBBBBsk", "kssssssssssk", "kkkkkkkkkkkk", "....ssss....", "..ssssssss.."],
+};
+
 type Point = { x: number; y: number };
 
 function Packet({ from, to }: { from: Point; to: Point }) {
@@ -127,7 +133,9 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
               </span>
             );
           }
-          const sprite = node.node.kind === "device" ? DEVICE : avatarSprite(node.id, pixelLook);
+          const sprite = node.node.kind === "device" ? DEVICE
+            : node.node.kind === "server" ? SERVER
+              : avatarSprite(node.id, pixelLook);
           return (
             <span
               key={node.id}

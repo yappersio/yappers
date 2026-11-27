@@ -223,7 +223,7 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
   };
   const placed = layoutLinkMap(nodes, LINK_MAP_FRAME, layout).nodes;
   const summary = summariseLinkMap(nodes, edges);
-  const others = summary.peers + summary.devices;
+  const others = summary.peers + summary.devices + summary.servers;
   const selfId = nodes.find((node) => node.kind === "self")?.id ?? null;
   const self = selfId === null ? null : point(placed, selfId);
   const relayedPeers = edges
@@ -344,7 +344,11 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
               style={{ "--relay-node": personColour(node.id) } as CSSProperties}
               className="hub-has-scope hub-scope-link-map hub-has-part hub-part-node"
             >
-              <path d={`M${node.x - 5} ${node.y - 5}h10v10h-10Z`} data-part="square"
+              <path
+                d={node.node.kind === "server"
+                  ? `M${node.x} ${node.y - 7}l7 7l-7 7l-7 -7Z`
+                  : `M${node.x - 5} ${node.y - 5}h10v10h-10Z`}
+                data-part="square"
                 className="hub-has-part hub-part-square"
               />
               <text x={node.x} y={node.y + 17} textAnchor="middle" data-part="label" data-user-text=""

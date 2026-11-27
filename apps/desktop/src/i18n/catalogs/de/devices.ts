@@ -32,6 +32,10 @@ export const deviceMessages = {
   connectedCaptured: "Zuletzt gelesen",
   connectedCount: (count: number, partial: boolean) => `${partial ? "Mindestens " : ""}${count} verbunden`,
   connectedOtherPeer: (index: number) => `Weitere ${index}`,
+  connectedServersTitle: "Server",
+  connectedServerMailbox: "Briefkasten",
+  connectedServerPush: "Benachrichtigungsserver",
+  connectedServerMirror: (space: string) => `Space-Spiegel: ${space}`,
   connectedPath: (path: "direct" | "relayed" | "unknown") => path === "direct" ? "Direkt" : path === "relayed" ? "Über Relay" : "Pfad unbekannt",
   connectedHeldPath: (path: string) => `Verbunden · ${path}`,
   connectedConnections: (count: number) => {

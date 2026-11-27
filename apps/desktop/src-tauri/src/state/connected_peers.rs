@@ -1,6 +1,6 @@
 //! Read-only current device connections. No network operation/mutex or vault prompt.
 use super::{DesktopState, DesktopStateError, StartupAccount, encode_id, now_ms};
-use hub_app::{DeviceAuthorityStatus, ScopedConnectedPeerIdentity};
+use hub_app::{DeviceAuthorityStatus, HubApp, ScopedConnectedPeerIdentity};
 use hub_core::{ids::IrohEndpointId, limits::MAX_JS_SAFE_INTEGER};
 use hub_net::{
     ConnectedEndpointObservation, EndpointConnectionSnapshot, HubTransportPath,
@@ -31,6 +31,93 @@ struct DeviceConnectionDto {
     last_seen_ms: Option<u64>,
 }
 
+/// What a current connection is, from data this app already holds. Never
+/// inferred from latency or the route it happens to take.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ConnectedPeerKind {
+    Person,
+    OwnDevice,
+    Mailbox,
+    PushGateway,
+    Mirror,
+    OtherServer,
+}
+
+/// Configured infrastructure endpoints, keyed by the exact endpoint id bytes.
+#[derive(Debug, Default)]
+struct KnownServerEndpoints {
+    mailbox: BTreeSet<[u8; 32]>,
+    push_gateway: BTreeSet<[u8; 32]>,
+}
+
+impl KnownServerEndpoints {
+    /// Reads the configured mailbox catalog and the account's active store
+    /// routes. The push gateway is a keyed HTTP service reached through a
+    /// mailbox registration, so it contributes no Iroh endpoint today.
+    fn current(app: &HubApp) -> Self {
+        let mut known = Self::default();
+        let Ok(catalog) = app.mailbox_catalog() else {
+            return known;
+        };
+        for store in catalog.stores() {
+            known.mailbox.extend(
+                store
+                    .endpoints()
+                    .iter()
+                    .map(|endpoint| *endpoint.as_bytes()),
+            );
+        }
+        if let Ok(providers) = app.mailbox_providers() {
+            for store in providers {
+                let Some(route) = catalog.route(store) else {
+                    continue;
+                };
+                known.mailbox.extend(
+                    route
+                        .endpoints()
+                        .iter()
+                        .map(|endpoint| *endpoint.as_bytes()),
+                );
+            }
+        }
+        known
+    }
+}
+
+/// Classify one endpoint in order of the strongest held fact: its own-device
+/// binding, a configured infrastructure endpoint, a current mirror standing,
+/// a live account identity, else an unnamed endpoint.
+fn classify_peer(
+    endpoint: &[u8; 32],
+    identity: Option<&ScopedConnectedPeerIdentity>,
+    local_account: hub_core::ids::AccountId,
+    known: &KnownServerEndpoints,
+    mailbox_connection: bool,
+) -> ConnectedPeerKind {
+    if identity.is_some_and(|identity| identity.account_id == local_account) {
+        return ConnectedPeerKind::OwnDevice;
+    }
+    if mailbox_connection || known.mailbox.contains(endpoint) {
+        return ConnectedPeerKind::Mailbox;
+    }
+    if known.push_gateway.contains(endpoint) {
+        return ConnectedPeerKind::PushGateway;
+    }
+    if identity.is_some_and(|identity| {
+        identity
+            .mirror_space_name
+            .as_deref()
+            .is_some_and(|name| !name.is_empty())
+    }) {
+        return ConnectedPeerKind::Mirror;
+    }
+    if identity.is_some() {
+        return ConnectedPeerKind::Person;
+    }
+    ConnectedPeerKind::OtherServer
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ConnectedPeerDto {
@@ -39,6 +126,8 @@ struct ConnectedPeerDto {
     device_id: Option<String>,
     device_generation: Option<u32>,
     is_sibling: bool,
+    kind: ConnectedPeerKind,
+    mirror_space_name: Option<String>,
     display_name: Option<String>,
     paths: Vec<&'static str>,
     connection_count: u16,
@@ -72,13 +161,30 @@ fn peer_dto(
     peer: ConnectedEndpointObservation,
     identity: Option<&ScopedConnectedPeerIdentity>,
     local_account: hub_core::ids::AccountId,
+    known: &KnownServerEndpoints,
 ) -> ConnectedPeerDto {
+    let kind = classify_peer(
+        peer.endpoint_id.as_bytes(),
+        identity,
+        local_account,
+        known,
+        peer.mailbox,
+    );
     ConnectedPeerDto {
         endpoint_id: encode_id(peer.endpoint_id.as_bytes()),
         account_id: identity.map(|identity| encode_id(identity.account_id.as_bytes())),
         device_id: identity.map(|identity| encode_id(identity.device_id.as_bytes())),
         device_generation: identity.map(|identity| identity.device_generation),
         is_sibling: identity.is_some_and(|identity| identity.account_id == local_account),
+        kind,
+        mirror_space_name: (kind == ConnectedPeerKind::Mirror).then(|| {
+            identity
+                .and_then(|identity| identity.mirror_space_name.clone())
+                .unwrap_or_default()
+                .chars()
+                .take(128)
+                .collect()
+        }),
         display_name: identity
             .and_then(|identity| identity.display_name.clone())
             .map(|name| name.chars().take(128).collect()),
@@ -123,6 +229,7 @@ fn own_endpoint_labels(
             device_id: device.device_id,
             device_generation: device.device_generation,
             display_name: None,
+            mirror_space_name: None,
         };
         if labels.get(&endpoint).is_some_and(|old| {
             old.device_id != identity.device_id
@@ -195,6 +302,7 @@ impl DesktopState {
                 .connected_peer_identities(&wanted)
                 .map_err(|_| DesktopStateError::DeviceProjection)?
         };
+        let known_servers = KnownServerEndpoints::current(self.app.as_ref());
         let (own_labels, own_retired) =
             own_endpoint_labels(&devices.devices, identity.account_id());
         let identifiable_siblings: BTreeSet<_> = own_labels
@@ -215,7 +323,7 @@ impl DesktopState {
                 {
                     return None;
                 }
-                Some(peer_dto(peer, label, identity.account_id()))
+                Some(peer_dto(peer, label, identity.account_id(), &known_servers))
             })
             .collect();
         if !self.network_operation_is_current(context) {
@@ -459,6 +567,8 @@ mod tests {
                 device_id: None,
                 device_generation: None,
                 is_sibling: false,
+                kind: ConnectedPeerKind::Person,
+                mirror_space_name: None,
                 display_name: None,
                 paths: vec!["relayed"],
                 connection_count: 1,
@@ -482,14 +592,19 @@ mod tests {
             paths: vec![path],
             connection_count: 1,
             rtt_ms: rtt,
+            mailbox: false,
         };
+        let known = KnownServerEndpoints::default();
         let unknown = serde_json::to_value(peer_dto(
             observation(HubTransportPath::Unknown, None),
             None,
             account,
+            &known,
         ))
         .unwrap();
         assert_eq!(unknown["paths"], serde_json::json!(["unknown"]));
+        assert_eq!(unknown["kind"], "other_server");
+        assert_eq!(unknown["mirrorSpaceName"], serde_json::Value::Null);
         assert_eq!(unknown["accountId"], serde_json::Value::Null);
         assert_eq!(unknown["deviceId"], serde_json::Value::Null);
         assert!(unknown.get("directIp").is_none());
@@ -498,15 +613,91 @@ mod tests {
             observation(HubTransportPath::Direct, Some(20)),
             None,
             account,
+            &known,
         );
         let relay = peer_dto(
             observation(HubTransportPath::Relay, Some(50)),
             None,
             account,
+            &known,
         );
         assert_eq!(direct.paths, vec!["direct"]);
         assert_eq!(relay.paths, vec!["relayed"]);
         assert_eq!(relay.rtt_ms, Some(50));
+    }
+
+    #[test]
+    fn current_connections_classify_only_from_held_identity_and_configured_servers() {
+        let local = hub_core::ids::AccountId::from_bytes([0xa1; 32]);
+        let peer_account = hub_core::ids::AccountId::from_bytes([0xa2; 32]);
+        let mailbox = [0xa3; 32];
+        let push = [0xa4; 32];
+        let mirror = [0xa5; 32];
+        let person = [0xa6; 32];
+        let unknown = [0xa7; 32];
+        let known = KnownServerEndpoints {
+            mailbox: BTreeSet::from([mailbox]),
+            push_gateway: BTreeSet::from([push]),
+        };
+        let own = ScopedConnectedPeerIdentity {
+            account_id: local,
+            device_id: hub_core::ids::DeviceId::from_bytes([0xa8; 32]),
+            device_generation: 1,
+            display_name: None,
+            mirror_space_name: None,
+        };
+        let mirror_identity = ScopedConnectedPeerIdentity {
+            account_id: peer_account,
+            device_id: hub_core::ids::DeviceId::from_bytes([0xa9; 32]),
+            device_generation: 1,
+            display_name: None,
+            mirror_space_name: Some("Book club".to_owned()),
+        };
+        let person_identity = ScopedConnectedPeerIdentity {
+            mirror_space_name: None,
+            ..mirror_identity.clone()
+        };
+
+        assert_eq!(
+            classify_peer(own.account_id.as_bytes(), Some(&own), local, &known, false),
+            ConnectedPeerKind::OwnDevice
+        );
+        assert_eq!(
+            classify_peer(&mailbox, None, local, &known, false),
+            ConnectedPeerKind::Mailbox
+        );
+        assert_eq!(
+            classify_peer(&mailbox, None, local, &known, true),
+            ConnectedPeerKind::Mailbox,
+            "a live mailbox ALPN names an unlisted contact mailbox"
+        );
+        assert_eq!(
+            classify_peer(&push, None, local, &known, false),
+            ConnectedPeerKind::PushGateway
+        );
+        assert_eq!(
+            classify_peer(&mirror, Some(&mirror_identity), local, &known, false),
+            ConnectedPeerKind::Mirror
+        );
+        assert_eq!(
+            classify_peer(&person, Some(&person_identity), local, &known, false),
+            ConnectedPeerKind::Person
+        );
+        assert_eq!(
+            classify_peer(&unknown, None, local, &known, false),
+            ConnectedPeerKind::OtherServer
+        );
+        // An empty configured set never turns a live person into a server.
+        assert_eq!(
+            classify_peer(
+                &person,
+                Some(&person_identity),
+                local,
+                &KnownServerEndpoints::default(),
+                false
+            ),
+            ConnectedPeerKind::Person
+        );
     }
 
     #[test]

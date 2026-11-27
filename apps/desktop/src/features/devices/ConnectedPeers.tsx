@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
-import { Network, RefreshCw } from "lucide-react";
+import { Network, RefreshCw, Server } from "lucide-react";
 import { getConnectedPeers, type ConnectedPeerBinding } from "../../bridge/connectedPeersBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { formatDateTime } from "../../i18n/format";
@@ -10,7 +10,9 @@ import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { HubSkeleton, HubSkeletonGroup } from "../../shared/ui/primitive/HubSkeleton";
 import { canonicalStore, useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { appLockCovers, appLockStore } from "../lock/appLockStore";
-import { connectedBindingKey, connectedPeerNames, connectedPeerPath, connectedPeersMap } from "./connectedPeersModel";
+import {
+  connectedBindingKey, connectedPeerGroups, connectedPeerNames, connectedPeerPath, connectedPeersMap,
+} from "./connectedPeersModel";
 import { createConnectedPeersQuery, type ConnectedPeersQueryState } from "./connectedPeersQuery";
 
 function currentIdentity(): string | null {
@@ -61,6 +63,7 @@ export function ConnectedPeersView({ state, contactName = () => null, onRefresh 
   const text = messages.devices;
   const LinkMap = useDecor("LinkMap");
   const snapshot = state.snapshot;
+  const groups = snapshot === null ? null : connectedPeerGroups(snapshot);
   const names = snapshot === null ? null : connectedPeerNames(snapshot, text, contactName);
   const map = snapshot === null || names === null ? null : connectedPeersMap(snapshot, text, names);
   return <HomePanel id="connected-peers-heading" panel="connections" icon={<Network size={16} />}
@@ -74,7 +77,7 @@ export function ConnectedPeersView({ state, contactName = () => null, onRefresh 
     <p className="connected-peers-status" aria-live="polite" aria-atomic="true">
       {state.refreshing ? text.connectedUpdating : snapshot === null ?
         (state.errorCode === null ? text.connectedLoading : text.connectedReadFailed) :
-        snapshot.available ? text.connectedCount(snapshot.peers.length, snapshot.partial) : text.connectedUnavailable}
+        snapshot.available ? text.connectedCount(groups?.people.length ?? 0, snapshot.partial) : text.connectedUnavailable}
     </p>
     {state.errorCode !== null && <HubCallout tone="warning" title={text.connectedReadFailed}>
       {text.connectedRetryHint}
@@ -86,12 +89,27 @@ export function ConnectedPeersView({ state, contactName = () => null, onRefresh 
     {snapshot?.available === true && map !== null && <>
       <div className="device-map-canvas connected-peers-map"><LinkMap nodes={map.nodes} edges={map.edges} layout="centre" /></div>
       {snapshot.partial && <p data-type="caption">{text.connectedPartial}</p>}
-      {snapshot.peers.length === 0 ? !snapshot.partial && <p>{text.connectedEmpty}</p> :
-        <ul className="connected-peers-list">{snapshot.peers.map((peer) => <li key={peer.endpointId}>
-          <strong data-type="author" data-user-text="">{names?.get(peer.endpointId)}</strong>
-          <span data-type="caption">{connectedPeerPath(peer, text)} · {text.connectedConnections(peer.connectionCount)}
-            {peer.rttMs !== null && " · " + text.connectedRtt(peer.rttMs)}</span>
-        </li>)}</ul>}
+      {snapshot.peers.length === 0 ? !snapshot.partial && <p>{text.connectedEmpty}</p> : <>
+        {groups !== null && groups.people.length > 0 &&
+          <ul className="connected-peers-list">{groups.people.map((peer) => <li key={peer.endpointId}
+            data-kind={peer.kind}>
+            <strong data-type="author" data-user-text="">{names?.get(peer.endpointId)}</strong>
+            <span data-type="caption">{connectedPeerPath(peer, text)} · {text.connectedConnections(peer.connectionCount)}
+              {peer.rttMs !== null && " · " + text.connectedRtt(peer.rttMs)}</span>
+          </li>)}</ul>}
+        {groups !== null && groups.servers.length > 0 &&
+          <section className="connected-peers-servers" data-part="servers">
+            <h3 className="connected-peers-servers-title" data-type="caption">
+              <Server size={14} aria-hidden="true" /> {text.connectedServersTitle}
+            </h3>
+            <ul className="connected-peers-list">{groups.servers.map((peer) => <li key={peer.endpointId}
+              data-kind={peer.kind}>
+              <strong data-type="author" data-user-text="">{names?.get(peer.endpointId)}</strong>
+              <span data-type="caption">{connectedPeerPath(peer, text)} · {text.connectedConnections(peer.connectionCount)}
+                {peer.rttMs !== null && " · " + text.connectedRtt(peer.rttMs)}</span>
+            </li>)}</ul>
+          </section>}
+      </>}
       <p data-type="caption">{text.connectedCaptured}: {formatDateTime(snapshot.capturedAtMs, localeTag)}</p>
     </>}
   </div></HomePanel>;

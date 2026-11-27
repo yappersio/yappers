@@ -11,7 +11,7 @@ use iroh::{
     endpoint::{AfterHandshakeOutcome, Connection, EndpointHooks, WeakConnectionHandle},
 };
 
-use crate::resources::HubTransportPath;
+use crate::{HubProtocol, resources::HubTransportPath};
 
 const MAX_ENDPOINT_REGISTRIES: usize = 512;
 const MAX_OBSERVED_CONNECTIONS: usize = 1024;
@@ -24,6 +24,9 @@ pub struct ConnectedEndpointObservation {
     pub paths: Vec<HubTransportPath>,
     pub connection_count: u16,
     pub rtt_ms: Option<u32>,
+    /// Any live connection to this endpoint carries the mailbox protocol. A
+    /// held fact, not a route or latency guess.
+    pub mailbox: bool,
 }
 
 /// The selected route of the live connections to one peer: direct, relayed,
@@ -180,11 +183,13 @@ impl ConnectionObserver {
                     paths: Vec::new(),
                     connection_count: 0,
                     rtt_ms: None,
+                    mailbox: false,
                 }
             });
             if !peer.paths.contains(&path) {
                 peer.paths.push(path);
             }
+            peer.mailbox |= connection.alpn() == HubProtocol::Mailbox.alpn();
             peer.connection_count = peer.connection_count.saturating_add(1);
             peer.rtt_ms = match (peer.rtt_ms, rtt_ms) {
                 (Some(left), Some(right)) => Some(left.min(right)),
@@ -514,6 +519,36 @@ mod tests {
         client.close().await;
         server.close().await;
         relay_server.shutdown().await.expect("stop the test relay");
+    }
+
+    #[tokio::test]
+    async fn a_mailbox_connection_is_marked_without_guessing_from_its_route() {
+        let client = endpoint(0x8f).await;
+        let server = endpoint(0x90).await;
+        let other = endpoint(0x91).await;
+        server.set_alpns(vec![HubProtocol::Mailbox.alpn().to_vec()]);
+        other.set_alpns(vec![HubProtocol::FriendPacket.alpn().to_vec()]);
+        let (mailbox_link, mailbox_inbound) =
+            connect(&client, &server, HubProtocol::Mailbox.alpn()).await;
+        let (person_link, person_inbound) =
+            connect(&client, &other, HubProtocol::FriendPacket.alpn()).await;
+        let snapshot = endpoint_connection_snapshot(client.id()).unwrap();
+        let mailbox = snapshot
+            .peers
+            .iter()
+            .find(|peer| peer.endpoint_id == server.id())
+            .unwrap();
+        let person = snapshot
+            .peers
+            .iter()
+            .find(|peer| peer.endpoint_id == other.id())
+            .unwrap();
+        assert!(mailbox.mailbox);
+        assert!(!person.mailbox);
+        drop((mailbox_link, mailbox_inbound, person_link, person_inbound));
+        client.close().await;
+        server.close().await;
+        other.close().await;
     }
 
     #[tokio::test]

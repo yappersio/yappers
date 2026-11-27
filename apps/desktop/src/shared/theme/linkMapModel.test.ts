@@ -14,6 +14,7 @@ import {
 const me: LinkNode = { id: "me", kind: "self", label: "You" };
 const peer = (id: string, extra: Partial<LinkNode> = {}): LinkNode => ({ id, kind: "peer", label: id, ...extra });
 const device = (id: string, extra: Partial<LinkNode> = {}): LinkNode => ({ id, kind: "device", label: id, ...extra });
+const server = (id: string, extra: Partial<LinkNode> = {}): LinkNode => ({ id, kind: "server", label: id, ...extra });
 const edge = (to: string, path: LinkEdge["path"], live = false): LinkEdge => ({ from: "me", to, path, live });
 
 const WORDS: LinkMapWords = {
@@ -33,6 +34,12 @@ describe("summariseLinkMap", () => {
       status: { kind: "live", links: 1 } });
     expect(linkMapFacts(nodes, edges, WORDS)[1].note).toBe("Connected · Path unknown");
     expect(edges[0].live).toBe(false);
+  });
+  it("counts a server as a live link, never as a person or one of your devices", () => {
+    const summary = summariseLinkMap([me, server("mailbox"), peer("a")], [edge("mailbox", "direct"), edge("a", "relayed")]);
+    expect(summary).toMatchObject({ peers: 1, devices: 0, servers: 1, direct: 1, relayed: 1 });
+    expect(summary.status).toEqual({ kind: "live", links: 2 });
+    expect(linkMapFacts([me, server("mailbox")], [edge("mailbox", "direct")], WORDS)[1].note).toBe("direct");
   });
   it("counts direct, relayed and opening links, and the people without one", () => {
     const summary = summariseLinkMap(

@@ -35,7 +35,8 @@ describe("device authority is not live status", () => {
   it("a device the reading does not cover stays unknown, even with a live sibling endpoint", () => {
     const snapshot = value(); snapshot.deviceConnections = [];
     snapshot.peers = [{ endpointId: device.irohEndpointId!, accountId: binding.accountId, deviceId: device.deviceId, deviceGeneration: 1,
-      isSibling: true, displayName: null, paths: ["unknown"], connectionCount: 1, rttMs: null }];
+      isSibling: true, kind: "own_device", mirrorSpaceName: null, displayName: null, paths: ["unknown"],
+      connectionCount: 1, rttMs: null }];
     expect(deviceConnectionView(device, binding, snapshot, 1000)).toEqual({ state: "unknown", lastSeenMs: null });
   });
   it("absence from a partial or unavailable transport reading remains unknown and restart has no invented history", () => {

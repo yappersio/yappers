@@ -241,6 +241,12 @@ function CentreLinkMap({ nodes, edges, focusId }: DecorSlotProps["LinkMap"]) {
 "cy": at.y,
 "r": self ? 9 : 6
 })} />
+          {at.node.kind === "server" && (
+            <rect x={at.x - 9} y={at.y - 9} width="18" height="18" rx="2"
+              transform={`rotate(45 ${at.x} ${at.y})`} data-part="server"
+              className="hub-has-part hub-part-server"
+            />
+          )}
           {self && <circle data-part="self-core" cx={at.x} cy={at.y} r="3.5" className="hub-has-part hub-part-self-core" />}
           <text x={at.x} y={at.y + (self ? 25 : 22)} textAnchor="middle" data-user-text="">
             {self ? text.you : stationSign(at.node)}
@@ -317,6 +323,12 @@ function TransitLinkMap({ nodes, edges, focusId }: DecorSlotProps["LinkMap"]) {
                 data-focused={station.node.id === focusId ? "" : undefined} className="hub-has-scope hub-scope-link-map hub-has-part hub-part-node"
               >
                 <circle cx={station.x} cy={LANE_Y[lane.index]} r="6" />
+                {station.node.kind === "server" && (
+                  <rect x={station.x - 9} y={LANE_Y[lane.index] - 9} width="18" height="18" rx="2"
+                    transform={`rotate(45 ${station.x} ${LANE_Y[lane.index]})`} data-part="server"
+                    className="hub-has-part hub-part-server"
+                  />
+                )}
                 <text
                   x={station.x}
                   y={LANE_Y[lane.index] - 12}
