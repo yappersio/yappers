@@ -34,6 +34,18 @@ class Bot {
     this.name = null;
     this.account = null;
     this.spaces = [];
+    // The bot's own key-value storage on the server: sealed, kept across restarts, 1 MiB.
+    this.kv = {
+      get: (key) => this._request("kv_get", { key }).then((r) => r.value ?? null),
+      set: (key, value) => this._request("kv_set", { key, value }),
+      delete: (key) => this._request("kv_delete", { key }),
+      list: ({ prefix, after, limit } = {}) =>
+        this._request("kv_list", {
+          prefix: prefix ?? undefined,
+          after: after ?? undefined,
+          limit: limit ?? undefined,
+        }),
+    };
 
     const lines = createInterface({ input, crlfDelay: Infinity });
     lines.on("line", (line) => this._handleLine(line));

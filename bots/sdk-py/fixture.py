@@ -28,6 +28,19 @@ async def on_message(event):
 
 
 async def on_command(event):
+    if event["name"] == "kv":
+        try:
+            await bot.kv.set("score:ada", {"points": 3})
+            value = await bot.kv.get("score:ada")
+            page = await bot.kv.list(prefix="score:", limit=10)
+            await bot.kv.delete("score:ada")
+            await bot.kv.set("big", "x")
+            keys = ",".join(page["keys"])
+            await bot.set_profile(about=f"kv:{value['points']}:{keys}")
+        except Exception as error:
+            await bot.set_profile(about=f"kv-error:{error.code}")
+        return
+
     if event["name"] == "error":
         try:
             await bot.send(

@@ -264,6 +264,11 @@ class Bot:
             self._write_lock = asyncio.Lock()
             self._reader_task = loop.create_task(self._read_loop())
 
+    @property
+    def kv(self) -> "KeyValueStore":
+        """The bot's own key-value storage on the server: sealed, kept across restarts, 1 MiB."""
+        return KeyValueStore(self)
+
     async def _request(self, type_name: str, fields: dict[str, Any]) -> Any:
         self._ensure_reader()
         if self._closed:
@@ -458,3 +463,39 @@ class Bot:
             sys.stderr.flush()
         except Exception:
             pass
+
+
+class KeyValueStore:
+    """`bot.kv`: keys are 1-128 UTF-8 bytes, a value is any JSON up to 64 KiB, 1 MiB in total.
+    A full store raises BotError with code `quota`."""
+
+    def __init__(self, bot: Any) -> None:
+        self._bot = bot
+
+    async def get(self, key: str) -> Any:
+        """The stored value, or None."""
+        result = await self._bot._request("kv_get", {"key": key})
+        return (result or {}).get("value")
+
+    async def set(self, key: str, value: Any) -> Any:
+        return await self._bot._request("kv_set", {"key": key, "value": value})
+
+    async def delete(self, key: str) -> Any:
+        return await self._bot._request("kv_delete", {"key": key})
+
+    async def list(
+        self,
+        *,
+        prefix: str | None = None,
+        after: str | None = None,
+        limit: int | None = None,
+    ) -> dict[str, Any]:
+        """`{"keys": [...], "next": <key or None>}`; pass `next` as `after` for the next page."""
+        fields: dict[str, Any] = {}
+        if prefix is not None:
+            fields["prefix"] = prefix
+        if after is not None:
+            fields["after"] = after
+        if limit is not None:
+            fields["limit"] = limit
+        return await self._bot._request("kv_list", fields)

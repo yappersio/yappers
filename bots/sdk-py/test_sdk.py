@@ -248,6 +248,47 @@ class SDKTests(unittest.TestCase):
         self.assertEqual(follow_up["type"], "set_profile")
         self.assertEqual(follow_up["about"], "error:rate_limited")
 
+    def test_kv_sends_the_kv_requests_and_reads_their_results(self) -> None:
+        self.handshake()
+        self.server.send(command_event("kv"))
+
+        def answer(request: dict[str, Any], result: Any) -> None:
+            self.server.send(
+                {"v": 1, "type": "reply", "id": request["id"], "ok": True, "result": result}
+            )
+
+        put = self.server.next_json()
+        self.assertEqual(put["type"], "kv_set")
+        self.assertEqual(put["key"], "score:ada")
+        self.assertEqual(put["value"], {"points": 3})
+        answer(put, {})
+
+        get = self.server.next_json()
+        self.assertEqual(get["type"], "kv_get")
+        answer(get, {"value": {"points": 3}})
+
+        listing = self.server.next_json()
+        self.assertEqual(listing["type"], "kv_list")
+        self.assertEqual(listing["prefix"], "score:")
+        self.assertEqual(listing["limit"], 10)
+        self.assertNotIn("after", listing)
+        answer(listing, {"keys": ["score:ada"], "next": None})
+
+        delete = self.server.next_json()
+        self.assertEqual(delete["type"], "kv_delete")
+        self.assertEqual(delete["key"], "score:ada")
+        answer(delete, {})
+
+        big = self.server.next_json()
+        self.assertEqual(big["type"], "kv_set")
+        self.server.send(
+            {"v": 1, "type": "reply", "id": big["id"], "ok": False, "error": "quota", "message": "full"}
+        )
+
+        follow_up = self.server.next_json()
+        self.assertEqual(follow_up["type"], "set_profile")
+        self.assertEqual(follow_up["about"], "kv-error:quota")
+
     def test_ping_is_answered_with_pong(self) -> None:
         self.handshake()
         self.server.send({"v": 1, "type": "ping", "t": 12345})

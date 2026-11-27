@@ -243,6 +243,48 @@ test("an error reply rejects the request with its code", async (t) => {
   assert.equal(followUp.about, "error:rate_limited");
 });
 
+test("bot.kv sends the kv requests and reads their results", async (t) => {
+  const server = start(t);
+  await handshake(server);
+
+  server.send(commandEvent("kv"));
+
+  const answer = (request, result) =>
+    server.send({ v: 1, type: "reply", id: request.id, ok: true, result });
+
+  const set = await nextJson(server);
+  assert.equal(set.type, "kv_set");
+  assert.equal(set.key, "score:ada");
+  assert.deepEqual(set.value, { points: 3 });
+  answer(set, {});
+
+  const get = await nextJson(server);
+  assert.equal(get.type, "kv_get");
+  assert.equal(get.key, "score:ada");
+  answer(get, { value: { points: 3 } });
+
+  const list = await nextJson(server);
+  assert.equal(list.type, "kv_list");
+  assert.equal(list.prefix, "score:");
+  assert.equal(list.limit, 10);
+  assert.equal("after" in list, false);
+  answer(list, { keys: ["score:ada"], next: null });
+
+  const del = await nextJson(server);
+  assert.equal(del.type, "kv_delete");
+  assert.equal(del.key, "score:ada");
+  answer(del, {});
+
+  // A full store refuses with `quota`, which reaches the bot as the error code.
+  const big = await nextJson(server);
+  assert.equal(big.type, "kv_set");
+  server.send({ v: 1, type: "reply", id: big.id, ok: false, error: "quota", message: "full" });
+
+  const followUp = await nextJson(server);
+  assert.equal(followUp.type, "set_profile");
+  assert.equal(followUp.about, "kv-error:quota");
+});
+
 test("pings are answered with a pong", async (t) => {
   const server = start(t);
   await handshake(server);

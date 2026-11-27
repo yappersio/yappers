@@ -245,6 +245,30 @@ export interface Bot {
   setProfile(profile: ProfileOptions): Promise<unknown>;
   listMembers(options: ListMembersOptions): Promise<MemberList>;
   getMessage(options: GetMessageOptions): Promise<Message>;
+  /** The bot's own key-value storage on the server (1 MiB; keys up to 128 bytes). */
+  readonly kv: KeyValueStore;
+}
+
+export interface KvListOptions {
+  prefix?: string;
+  after?: string;
+  /** At most 200. */
+  limit?: number;
+}
+
+export interface KvList {
+  keys: string[];
+  /** Pass as `after` for the next page; null on the last one. */
+  next: string | null;
+}
+
+export interface KeyValueStore {
+  /** The stored value, or null. */
+  get(key: string): Promise<unknown>;
+  /** Fails with code `quota` past 1 MiB in total, `invalid` past 64 KiB per value. */
+  set(key: string, value: unknown): Promise<unknown>;
+  delete(key: string): Promise<unknown>;
+  list(options?: KvListOptions): Promise<KvList>;
 }
 
 export function createBot(): Bot;

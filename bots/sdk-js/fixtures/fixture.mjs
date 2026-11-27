@@ -21,6 +21,20 @@ bot.on("message", async (event) => {
 });
 
 bot.on("command", async (event) => {
+  if (event.name === "kv") {
+    try {
+      await bot.kv.set("score:ada", { points: 3 });
+      const value = await bot.kv.get("score:ada");
+      const page = await bot.kv.list({ prefix: "score:", limit: 10 });
+      await bot.kv.delete("score:ada");
+      await bot.kv.set("big", "x");
+      await bot.setProfile({ about: `kv:${value.points}:${page.keys.join(",")}` });
+    } catch (error) {
+      await bot.setProfile({ about: `kv-error:${error.code}` });
+    }
+    return;
+  }
+
   if (event.name === "error") {
     try {
       await bot.send({
