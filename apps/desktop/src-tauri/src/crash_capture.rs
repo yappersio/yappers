@@ -112,6 +112,15 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
         .unwrap_or("non-string panic payload")
 }
 
+/// The app's async runtime: tauri's (the same tokio runtime, installed at start) in the app,
+/// tokio's own in the headless server.
+fn spawn_detached(work: impl Future<Output = ()> + Send + 'static) {
+    #[cfg(feature = "gui")]
+    tauri::async_runtime::spawn(work);
+    #[cfg(not(feature = "gui"))]
+    tokio::spawn(work);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -147,13 +156,4 @@ mod tests {
             "the payload was not cut to {MAX_PANIC_PAYLOAD_CHARS} characters"
         );
     }
-}
-
-/// The app's async runtime: tauri's (the same tokio runtime, installed at start) in the app,
-/// tokio's own in the headless server.
-fn spawn_detached(work: impl Future<Output = ()> + Send + 'static) {
-    #[cfg(feature = "gui")]
-    tauri::async_runtime::spawn(work);
-    #[cfg(not(feature = "gui"))]
-    tokio::spawn(work);
 }
