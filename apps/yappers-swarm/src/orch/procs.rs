@@ -368,7 +368,6 @@ impl Fleet {
         Self::new(launch, devices, events)
     }
 
-    #[must_use]
     /// Starts a process that is not a swarm bot (the yappers-server probe's binary) under the
     /// run's environment and job, so it ends with the run.
     pub(super) fn spawn_external(
@@ -385,6 +384,7 @@ impl Fleet {
         Ok(child)
     }
 
+    #[must_use]
     pub fn slot(&self, id: &str) -> Option<Arc<BotSlot>> {
         self.bots.get(id).cloned()
     }

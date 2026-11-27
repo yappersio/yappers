@@ -66,7 +66,7 @@ use std::{
     sync::Arc,
 };
 
-use tokio::sync::{broadcast::error::RecvError, mpsc, watch};
+use tokio::sync::{mpsc, watch};
 
 pub mod app_live;
 pub mod coverage;
@@ -95,7 +95,7 @@ pub use crate::state::{
 pub use crate::headless_runtime::{network_start, open, spawn_network_start, start_services};
 use crate::state::{
     DesktopStartupFailure, JoinerPairingAction, JoinerPairingAttemptError, StartedJoinerPairing,
-    encode_id, mirror_spaces::MirrorSpacesResponse,
+    mirror_spaces::MirrorSpacesResponse,
 };
 
 /// [`open`] on the app's relay-only transport (`EndpointMode::RelayOnly`,
