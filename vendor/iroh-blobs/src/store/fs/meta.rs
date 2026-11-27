@@ -511,9 +511,14 @@ impl Actor {
         cmds: tokio::sync::mpsc::Receiver<Command>,
         mut ds: DeleteHandle,
         options: BatchOptions,
+        meta_db: Option<super::options::MetaDbOpener>,
     ) -> Result<Self, ActorError> {
         debug!("creating or opening meta database at {}", db_path.display());
-        let db = match redb::Database::create(db_path) {
+        let opened = match meta_db {
+            Some(open) => (open.0)(&db_path),
+            None => redb::Database::create(db_path),
+        };
+        let db = match opened {
             Ok(db) => db,
             Err(DatabaseError::UpgradeRequired(v)) => {
                 return Err(anyerr!(

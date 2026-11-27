@@ -82,7 +82,7 @@ fn failed_cleanup_of_a_superseded_entry_does_not_block_new_photo_custody() {
 }
 
 #[test]
-fn serial_same_hash_writers_create_only_one_staging_twin() {
+fn serial_same_hash_writers_leave_no_staging_copy() {
     let directory = tempfile::tempdir().unwrap();
     let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
     let owner = AccountId::from_bytes([88; 32]);
@@ -99,5 +99,5 @@ fn serial_same_hash_writers_create_only_one_staging_twin() {
         .flatten()
         .filter(|entry| entry.file_name().to_string_lossy().contains(".staging-"))
         .count();
-    assert_eq!(twins, 1);
+    assert_eq!(twins, 0);
 }

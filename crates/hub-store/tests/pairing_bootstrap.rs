@@ -540,7 +540,7 @@ fn corrupt_persisted_bootstrap_fails_startup_audit() {
     let path = store.database_path();
     drop(store);
 
-    let database = redb::Database::open(path).unwrap();
+    let database = hub_store::open_database_file(path, false).unwrap();
     let write = database.begin_write().unwrap();
     write
         .open_table(TableDefinition::<&[u8], &[u8]>::new("pairing_bootstraps"))
@@ -569,7 +569,7 @@ fn missing_trusted_manifest_is_reported_by_the_bootstrap_cross_audit() {
     let path = store.database_path();
     drop(store);
 
-    let database = redb::Database::open(path).unwrap();
+    let database = hub_store::open_database_file(path, false).unwrap();
     let write = database.begin_write().unwrap();
     let mut key = Vec::new();
     key.extend_from_slice(fixture.account_id().as_bytes());

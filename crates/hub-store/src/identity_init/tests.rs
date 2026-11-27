@@ -74,7 +74,7 @@ fn future_authorization_journal_is_read_only_and_retained_across_restart() {
         );
         assert_eq!(error.failure_kind(), crate::StoreFailureKind::Other);
         assert_eq!(
-            std::fs::read(directory.path().join(JOURNAL_FILE)).unwrap(),
+            super::read_identity_file_for_test(&directory.path().join(JOURNAL_FILE)),
             encoded
         );
     }
@@ -220,16 +220,17 @@ fn newer_local_identity_marker_asks_for_an_update_and_stays() {
         store.install_initial_identity(&identity).unwrap();
     }
     let path = directory.path().join(marker::MARKER_FILE);
-    let mut encoded = std::fs::read(&path).unwrap();
+    let mut encoded = super::read_identity_file_for_test(&path);
     // The postcard varint of the version is one byte right after the magic.
     assert_eq!(encoded[8], 1);
     encoded[8] = 2;
     encoded.extend_from_slice(b"a newer field");
-    std::fs::write(&path, &encoded).unwrap();
+    super::write_identity_file_for_test(&path, &encoded);
+    let sealed = std::fs::read(&path).unwrap();
     for _ in 0..2 {
         let error = Store::open(Some(directory.path())).err().unwrap();
         assert!(matches!(error, StoreError::NeedsNewerApp(_)), "{error:?}");
-        assert_eq!(std::fs::read(&path).unwrap(), encoded);
+        assert_eq!(std::fs::read(&path).unwrap(), sealed);
     }
 }
 
@@ -668,7 +669,7 @@ fn pairing_read_limits_cover_full_binding_and_reject_limit_plus_one() {
     let path = directory.path().join("large-pairing-journal");
     for maximum in [paired::MAX_JOURNAL_BYTES, pairing_attempt::MAX_BYTES] {
         assert!(maximum > MAX_JOURNAL_BYTES);
-        std::fs::write(&path, vec![0; maximum]).unwrap();
+        super::write_identity_file_for_test(&path, &vec![0; maximum]);
         assert_eq!(
             read_optional_with_limit(&path, maximum)
                 .unwrap()
@@ -677,7 +678,7 @@ fn pairing_read_limits_cover_full_binding_and_reject_limit_plus_one() {
             maximum
         );
         assert!(read_optional(&path).is_err());
-        std::fs::write(&path, vec![0; maximum + 1]).unwrap();
+        super::write_identity_file_for_test(&path, &vec![0; maximum + 1]);
         assert!(read_optional_with_limit(&path, maximum).is_err());
     }
 }
@@ -815,7 +816,7 @@ fn status_reads_during_staging_never_unlink_the_writers_temp_journal() {
             .matches_authorization(paired.transcript(), paired.proposal())
     );
     // Discard still clears the journal, the temp file and the attempt.
-    std::fs::write(&temp, paired::encode(&paired).unwrap()).unwrap();
+    super::write_identity_file_for_test(&temp, &paired::encode(&paired).unwrap());
     store.request_pairing_discard(session).unwrap();
     finish_discard(&store, session).unwrap();
     assert!(!journal.exists() && !temp.exists());

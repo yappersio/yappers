@@ -105,9 +105,20 @@ pub(super) fn parse_sticker_id(value: &str) -> Result<[u8; 32], DesktopStateErro
     decode_hex_32(value).ok_or_else(scoped_invalid_input)
 }
 
+/// A personal sticker file's purpose name, bound into its sealing.
+const STICKER_PURPOSE: &str = "personal-sticker";
+
 impl DesktopState {
     fn sticker_root(&self) -> PathBuf {
         self.app.store().data_dir().join(STICKER_DIRECTORY)
+    }
+
+    /// The sealer of personal stickers (ADR 0067): the data folder's image key.
+    fn sticker_files(&self) -> hub_crypto::data_at_rest::SealedFiles {
+        self.app
+            .store()
+            .data_key()
+            .sealed_files(hub_crypto::DataPurpose::Avatars)
     }
 
     fn sticker_path(&self, sticker_id: &str) -> Result<PathBuf, DesktopStateError> {
@@ -140,20 +151,11 @@ impl DesktopState {
             .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
         let path = root.join(format!("{}.webp", encode_id(&sticker.sticker_id)));
         if !path.exists() {
-            // Write a sibling and rename, so a reader never sees half a
-            // sticker and the same identity is one file.
-            let temporary = root.join(format!("{}.tmp", encode_id(&sticker.sticker_id)));
-            std::fs::write(&temporary, &sticker.bytes)
+            // Sealed at rest and replaced atomically, so a reader never sees half a sticker and
+            // the same identity is one file.
+            self.sticker_files()
+                .write(&path, STICKER_PURPOSE, &sticker.bytes)
                 .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
-            if let Err(error) = std::fs::rename(&temporary, &path) {
-                let _ = std::fs::remove_file(&temporary);
-                if !path.exists() {
-                    return Err(DesktopStateError::Scoped(
-                        ScopedErrorKind::StorageUnavailable,
-                    ));
-                }
-                tracing::debug!(?error, "sticker rename raced another import");
-            }
         }
         Ok(ExpressionsStickerDto {
             sticker_id: encode_id(&sticker.sticker_id),
@@ -170,8 +172,15 @@ impl DesktopState {
         sticker_id: &str,
     ) -> Result<Vec<u8>, DesktopStateError> {
         let path = self.sticker_path(sticker_id)?;
-        let bytes = std::fs::read(&path)
-            .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::ExpressionsUnavailable))?;
+        let bytes = self
+            .sticker_files()
+            .read(&path, STICKER_PURPOSE)
+            .ok()
+            .flatten()
+            .ok_or(DesktopStateError::Scoped(
+                ScopedErrorKind::ExpressionsUnavailable,
+            ))?
+            .to_vec();
         if bytes.is_empty() || bytes.len() as u64 > STICKER_MAX_BYTES {
             return Err(DesktopStateError::Scoped(
                 ScopedErrorKind::ExpressionsUnavailable,

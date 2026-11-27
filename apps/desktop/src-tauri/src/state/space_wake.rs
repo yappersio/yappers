@@ -7,7 +7,7 @@ use super::scoped_spaces::{
     map_scoped_projection_error, map_scoped_room_error, parse_scoped_room_id, scoped_invalid_input,
     scoped_stale_binding,
 };
-use super::settings_file::{read_settings_file_with_limit, write_settings_file};
+use super::settings_file::{read_sealed_settings_file_with_limit, write_sealed_settings_file};
 use super::{DesktopState, DesktopStateError, LocalDeviceBinding, ScopedErrorKind, encode_id};
 use crate::account_host::Active;
 use crate::commands::CommandError;
@@ -35,7 +35,7 @@ pub(super) struct DesktopSpaceWakers {
 impl DesktopSpaceWakers {
     pub(super) fn open(data_dir: &Path) -> Self {
         let path = data_dir.join("space-wake-wakers.json");
-        let read = read_settings_file_with_limit::<Vec<String>>(&path, MAX_FILE_BYTES);
+        let read = read_sealed_settings_file_with_limit::<Vec<String>>(&path, MAX_FILE_BYTES);
         let saved = read.is_ok();
         let rooms = match read {
             Ok(ids) => ids
@@ -67,7 +67,7 @@ impl DesktopSpaceWakers {
             .iter()
             .map(|room| encode_id(room.as_bytes()))
             .collect();
-        let saved = match write_settings_file(&self.path, &ids) {
+        let saved = match write_sealed_settings_file(&self.path, &ids) {
             Ok(()) => true,
             Err(error) => {
                 eprintln!("Desktop Space wake choices were not saved: {error}");

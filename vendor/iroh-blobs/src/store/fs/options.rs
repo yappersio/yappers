@@ -112,6 +112,23 @@ pub struct Options {
     pub batch: BatchOptions,
     /// Gc configuration.
     pub gc: Option<GcConfig>,
+    /// Local patch: how the metadata database file is opened. `None` opens it as a plain redb
+    /// file; an embedder that encrypts its data at rest passes its own backend here.
+    pub meta_db: Option<MetaDbOpener>,
+}
+
+/// Local patch: opens the metadata database at a path, with the backend the embedder chooses.
+#[derive(Clone)]
+pub struct MetaDbOpener(
+    pub std::sync::Arc<
+        dyn Fn(&Path) -> Result<redb::Database, redb::DatabaseError> + Send + Sync,
+    >,
+);
+
+impl std::fmt::Debug for MetaDbOpener {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MetaDbOpener")
+    }
 }
 
 impl Options {
@@ -122,6 +139,7 @@ impl Options {
             inline: InlineOptions::default(),
             batch: BatchOptions::default(),
             gc: None,
+            meta_db: None,
         }
     }
 

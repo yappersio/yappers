@@ -2096,7 +2096,7 @@ fn mirror_cold_load_never_blesses_skipped_authority_evidence_after_restart() {
         } = owner;
         drop(app);
         if missing_original {
-            let database = redb::Database::open(path).unwrap();
+            let database = hub_store::open_database_file(path, false).unwrap();
             let write = database.begin_write().unwrap();
             let scope =
                 hub_core::room_scope::derive_room_scope_id(&authoring::space_scope(room)).unwrap();

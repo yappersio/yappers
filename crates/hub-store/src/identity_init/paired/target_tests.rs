@@ -129,7 +129,7 @@ fn exact_pairing_targets_and_proposal_survive_a_real_journal_restart() {
         store.bind_pairing_attempt(&paired).unwrap();
         store.stage_paired_identity(&paired).unwrap();
         assert_eq!(
-            std::fs::read(directory.path().join(JOURNAL_FILE)).unwrap(),
+            crate::identity_init::read_identity_file_for_test(&directory.path().join(JOURNAL_FILE)),
             expected
         );
     }

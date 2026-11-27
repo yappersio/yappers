@@ -384,7 +384,7 @@ fn restart_rebuilds_a_corrupt_profile_cache_keeping_the_own_card() {
     let path = store.database_path();
     drop(store);
 
-    let database = redb::Database::open(path).unwrap();
+    let database = hub_store::open_database_file(path, false).unwrap();
     let write = database.begin_write().unwrap();
     {
         let mut index = write
@@ -450,7 +450,7 @@ fn restart_drops_an_undecodable_cached_card_and_publishes_again() {
 
     // Today's value: version (2), cached time (8), length (4), then the card -- its version
     // byte, its 64-byte signature and the unsigned card. The old layout put the signature last.
-    let database = redb::Database::open(path).unwrap();
+    let database = hub_store::open_database_file(path, false).unwrap();
     let write = database.begin_write().unwrap();
     {
         let mut cache = write

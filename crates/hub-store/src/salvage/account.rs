@@ -25,7 +25,7 @@ pub struct SalvagedAccountRows {
 /// Reads the own account log and block index from an already repaired copy. Pages and damaged
 /// rows are bounded and dropped; a file that does not open answers `None`.
 pub fn read_account_rows(database_path: &Path) -> Option<SalvagedAccountRows> {
-    let database = match redb::ReadOnlyDatabase::open(database_path) {
+    let database = match crate::database_handle::open_database_file(database_path, true) {
         Ok(database) => database,
         Err(_) => return None,
     };

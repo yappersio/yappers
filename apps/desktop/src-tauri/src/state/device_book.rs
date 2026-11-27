@@ -34,7 +34,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use super::settings_file::{read_settings_file, write_settings_file};
+use super::settings_file::{read_sealed_settings_file, write_sealed_settings_file};
 
 /// Where the book persists, in the data directory.
 const DEVICE_BOOK_FILE: &str = "device-book.json";
@@ -181,7 +181,7 @@ impl DeviceBook {
     /// failed, so the device never reads as a normal active one.
     pub(super) fn open(data_dir: &Path, local: Option<(String, u32)>) -> Self {
         let path = data_dir.join(DEVICE_BOOK_FILE);
-        let mut stored = match read_settings_file::<StoredDeviceBook>(&path) {
+        let mut stored = match read_sealed_settings_file::<StoredDeviceBook>(&path) {
             Ok(stored) => stored.unwrap_or_default(),
             Err(error) => {
                 eprintln!("Hub desktop device book unreadable, its dates are lost: {error}");
@@ -218,7 +218,7 @@ impl DeviceBook {
     /// without a time when the copy lacks it, as the open does. Salvaged removals are left out:
     /// they describe a removal the old machine started, not this one.
     pub(super) fn import_salvaged(&self, from: &Path, local: Option<(String, u32)>) -> bool {
-        let Ok(Some(salvaged)) = read_settings_file::<StoredDeviceBook>(from) else {
+        let Ok(Some(salvaged)) = read_sealed_settings_file::<StoredDeviceBook>(from) else {
             return false;
         };
         let mut stored = self.stored.lock_unpoisoned();
@@ -352,7 +352,7 @@ impl DeviceBook {
 
 /// Persists `stored`. A failure is logged and changes nothing else: the dates are a convenience.
 fn save(path: &Path, stored: &StoredDeviceBook) {
-    if let Err(error) = write_settings_file(path, stored) {
+    if let Err(error) = write_sealed_settings_file(path, stored) {
         eprintln!("Hub desktop device book was not saved: {error}");
     }
 }
@@ -470,7 +470,7 @@ mod tests {
         book.note_added(OTHER_ID, 1, 1_000);
         book.set_removal(&[(OTHER_ID.to_owned(), 1)], Some(DeviceRemoval::Failed));
         let salvaged_path = directory.path().join("salvaged-device-book.json");
-        write_settings_file(
+        write_sealed_settings_file(
             &salvaged_path,
             &StoredDeviceBook {
                 devices: vec![
