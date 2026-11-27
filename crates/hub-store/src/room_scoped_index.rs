@@ -732,16 +732,18 @@ pub fn object_reclaims_key(
 
 pub(crate) const OBJECT_BUDGETS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_object_budgets");
-/// One [`OBJECT_BUDGETS`] key's length: topic(32) ++ account(32).
-pub const OBJECT_BUDGETS_KEY_BYTES: usize = 32 + 32;
-/// `topic(32) ++ account(32)` -> the bytes of channel objects of that
-/// author in that channel this device retains (Space flood #1), a
-/// latest-state counter read and written once per object.
+/// One [`OBJECT_BUDGETS`] key's length: room(32) ++ topic(32) ++ account(32).
+pub const OBJECT_BUDGETS_KEY_BYTES: usize = 32 + 32 + 32;
+/// `room(32) ++ topic(32) ++ account(32)` -> the bytes of channel objects of
+/// that author under that topic -- a channel's, or the Space's own -- this
+/// device retains (Space flood #1): a latest-state counter read and written
+/// once per object. The room comes first, so a rebuild clears a room's.
 pub fn object_budgets_key(
+    room: RoomId,
     topic: RoomScopeId,
     account: AccountId,
 ) -> [u8; OBJECT_BUDGETS_KEY_BYTES] {
-    concat_key(&[topic.as_bytes(), account.as_bytes()])
+    concat_key(&[room.as_bytes(), topic.as_bytes(), account.as_bytes()])
 }
 
 pub(crate) const AUTOMOD_FINGERPRINTS: TableDefinition<&[u8], &[u8]> =
