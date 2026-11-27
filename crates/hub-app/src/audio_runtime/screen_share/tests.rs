@@ -508,6 +508,16 @@ impl Node {
     /// A device whose share can be controlled: its monitor is 1,000 x 500 at
     /// (100, 200), and its injection lands in the returned fake.
     fn new_controlled(index: u8, relay: RelaySettings) -> (Self, Arc<super::FakeInjector>) {
+        let (node, injector, _) = Self::new_controlled_with_idle(index, relay);
+        (node, injector)
+    }
+
+    /// A controllable device, with the fake local-input clock too, so a test
+    /// can see when the hardware hooks are live.
+    fn new_controlled_with_idle(
+        index: u8,
+        relay: RelaySettings,
+    ) -> (Self, Arc<super::FakeInjector>, Arc<super::FakeIdle>) {
         let injector = Arc::new(super::FakeInjector::new());
         let windows = Arc::new(super::FakeWindows::default());
         let idle = Arc::new(super::FakeIdle::default());
@@ -526,7 +536,7 @@ impl Node {
             width: 1_000,
             height: 500,
         }));
-        (node, injector)
+        (node, injector, idle)
     }
 
     fn build(

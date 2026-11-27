@@ -60,7 +60,7 @@ fn last_controls(encoder: &Encoder) -> Option<super::super::Controls> {
 
 #[tokio::test(start_paused = true)]
 async fn a_granted_controller_injects_until_revoked_and_the_share_ends_cleanly() {
-    let (sharer, injector) = Node::new_controlled(0, relay(WIDE_UPLOAD));
+    let (sharer, injector, sharer_idle) = Node::new_controlled_with_idle(0, relay(WIDE_UPLOAD));
     let (viewer, _) = Node::new_controlled(1, relay(WIDE_UPLOAD));
     mesh(&[&sharer, &viewer]);
     let (generation, encoder) = go_live(&sharer, 2_000).await;
@@ -83,6 +83,10 @@ async fn a_granted_controller_injects_until_revoked_and_the_share_ends_cleanly()
         ControlStatus::Granted {
             allow_shortcuts: false
         }
+    );
+    assert!(
+        sharer_idle.is_active(),
+        "the hardware hooks are live with the grant"
     );
     until_encoder(&encoder, |encoder| {
         last_controls(encoder).is_some_and(|controls| controls.controller == Some(viewer.peer))
@@ -109,6 +113,7 @@ async fn a_granted_controller_injects_until_revoked_and_the_share_ends_cleanly()
         .await
         .unwrap();
     assert_eq!(next_control(&mut watch).await, ControlStatus::Revoked);
+    assert!(!sharer_idle.is_active(), "the revoke uninstalled the hooks");
     until_encoder(&encoder, |encoder| {
         last_controls(encoder).is_some_and(|controls| controls.controller.is_none())
     })
@@ -140,7 +145,15 @@ async fn a_granted_controller_injects_until_revoked_and_the_share_ends_cleanly()
             allow_shortcuts: false
         }
     );
+    assert!(
+        sharer_idle.is_active(),
+        "the second grant installed them again"
+    );
     sharer.runtime.stop(TRACK, ShareEnd::Stopped).await.unwrap();
+    assert!(
+        !sharer_idle.is_active(),
+        "the share end uninstalled the hooks"
+    );
     loop {
         match next_event(&mut watch).await {
             ViewerEvent::Ended(end) => {
@@ -246,7 +259,7 @@ async fn a_window_share_offers_no_control() {
 
 #[tokio::test(start_paused = true)]
 async fn control_ends_when_the_controller_leaves() {
-    let (sharer, injector) = Node::new_controlled(0, relay(WIDE_UPLOAD));
+    let (sharer, injector, sharer_idle) = Node::new_controlled_with_idle(0, relay(WIDE_UPLOAD));
     let (viewer, _) = Node::new_controlled(1, relay(WIDE_UPLOAD));
     connect(&sharer, &viewer);
     let (_generation, encoder) = go_live(&sharer, 2_000).await;
@@ -268,6 +281,7 @@ async fn control_ends_when_the_controller_leaves() {
             allow_shortcuts: false
         }
     );
+    assert!(sharer_idle.is_active());
     viewer
         .runtime
         .send_control_input(watch.id, vec![key_down(ControlKey::SHIFT.0)]);
@@ -280,9 +294,44 @@ async fn control_ends_when_the_controller_leaves() {
             .contains(&ControlEnd::ControllerLeft)
     })
     .await;
+    assert!(
+        !sharer_idle.is_active(),
+        "the controller leaving uninstalled the hooks"
+    );
     assert!(injector.recorded().iter().any(|event| {
         event.event.kind == ControlEvent::KEY_UP && event.event.code == ControlKey::SHIFT.0
     }));
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_a_hardware_clock_control_is_not_granted() {
+    let (sharer, _, sharer_idle) = Node::new_controlled_with_idle(0, relay(WIDE_UPLOAD));
+    let (viewer, _) = Node::new_controlled(1, relay(WIDE_UPLOAD));
+    connect(&sharer, &viewer);
+    let (_generation, encoder) = go_live(&sharer, 2_000).await;
+    let mut watch = keeping_up(viewer.watch(&sharer).await);
+    let _ = next_control(&mut watch).await;
+    viewer.runtime.request_control(watch.id).await.unwrap();
+    until_encoder(&encoder, |encoder| {
+        last_controls(encoder).is_some_and(|controls| controls.requests == [viewer.peer])
+    })
+    .await;
+    sharer_idle
+        .fail_begin
+        .store(true, std::sync::atomic::Ordering::Release);
+    assert_eq!(
+        sharer
+            .runtime
+            .answer_control(TRACK, viewer.peer, true, false)
+            .await,
+        Err(ScreenShareError::ControlUnavailable)
+    );
+    assert!(!sharer_idle.is_active());
+    assert_eq!(next_control(&mut watch).await, ControlStatus::Unavailable);
+    until_encoder(&encoder, |encoder| {
+        last_controls(encoder).is_some_and(|controls| controls.controller.is_none())
+    })
+    .await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -334,7 +383,7 @@ async fn every_participant_sees_who_controls() {
 
 #[tokio::test(start_paused = true)]
 async fn a_source_change_ends_control() {
-    let (sharer, injector) = Node::new_controlled(0, relay(WIDE_UPLOAD));
+    let (sharer, injector, sharer_idle) = Node::new_controlled_with_idle(0, relay(WIDE_UPLOAD));
     let (viewer, _) = Node::new_controlled(1, relay(WIDE_UPLOAD));
     connect(&sharer, &viewer);
     let (_generation, encoder) = go_live(&sharer, 2_000).await;
@@ -362,8 +411,11 @@ async fn a_source_change_ends_control() {
     until_injected(&injector, 1).await;
 
     // A new source (None: a window, or another monitor) is a new mapping: the grant ends.
+    assert!(sharer_idle.is_active());
     sharer.runtime.set_control_monitor(None);
     assert_eq!(next_control(&mut watch).await, ControlStatus::Revoked);
+    assert!(!sharer_idle.is_active());
+    assert!(!sharer_idle.is_active(), "the revoke uninstalled the hooks");
     until_encoder(&encoder, |encoder| {
         last_controls(encoder).is_some_and(|controls| controls.controller.is_none())
     })

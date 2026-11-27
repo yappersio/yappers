@@ -8,14 +8,19 @@
 //! Windows uses `SendInput`: absolute points mapped to the monitor, Unicode
 //! text as `KEYEVENTF_UNICODE`, special keys as virtual-key codes. The
 //! foreground window's elevation is checked first: UIPI is never bypassed.
-//! `GetLastInputInfo` counts hardware input only, so injected events never
-//! extend the local-input-wins window.
+//! Local input is counted by low-level mouse and keyboard hooks on their own
+//! message-loop thread; events flagged `LL*_INJECTED` (including the lower-IL
+//! variants) never move the clock, so a batch's own `SendInput` events do not
+//! pause the next batch.
 //!
 //! macOS posts `CGEvent`s and needs Accessibility permission;
 //! `CGPreflightPostEventAccess` decides whether a grant may start. Until it
-//! is given the control request says how to allow it.
+//! is given the control request says how to allow it. The idle clock reads
+//! only `kCGEventSourceStateHIDSystemState`, never the combined session.
 //!
-//! Linux X11 uses XTest, with XScreenSaver's idle counter. Wayland has no
+//! Linux X11 uses XTest for injection and XInput2 raw events for real-device
+//! input: XTest events do not produce raw events. If XI2 is missing, control
+//! is refused rather than silently dropping local-input-wins. Wayland has no
 //! accepted remote-desktop crate in this lock file: it refuses rather than
 //! falling back to X11.
 //!
@@ -109,7 +114,7 @@ mod platform {
         (
             Arc::new(windows::WindowsInjector),
             Arc::new(windows::WindowsWindows),
-            Arc::new(windows::WindowsIdle),
+            Arc::new(windows::WindowsIdle::default()),
         )
     }
 
@@ -119,11 +124,10 @@ mod platform {
         Arc<dyn WindowJudge>,
         Arc<dyn IdleSource>,
     ) {
-        let injected = Arc::new(std::sync::Mutex::new(None));
         (
-            Arc::new(macos::MacInjector::new(Arc::clone(&injected))),
+            Arc::new(macos::MacInjector),
             Arc::new(macos::MacWindows),
-            Arc::new(macos::MacIdle::new(injected)),
+            Arc::new(macos::MacIdle),
         )
     }
 
@@ -142,10 +146,11 @@ mod platform {
                 Arc::new(NoIdle),
             );
         }
+        let raw = Arc::new(linux::X11Raw::default());
         (
-            Arc::new(linux::X11Injector::default()),
-            Arc::new(linux::X11Windows),
-            Arc::new(linux::X11Idle::default()),
+            Arc::new(linux::X11Injector::new(Arc::clone(&raw))),
+            Arc::new(linux::X11Windows::default()),
+            Arc::new(linux::X11Idle::new(raw)),
         )
     }
 
@@ -246,16 +251,27 @@ mod platform {
 
     #[cfg(target_os = "windows")]
     mod windows {
-        use std::sync::{Mutex, MutexGuard, PoisonError};
+        use std::{
+            sync::{
+                Mutex, MutexGuard, PoisonError,
+                atomic::{AtomicBool, AtomicU64, Ordering},
+                mpsc,
+            },
+            thread,
+            time::Duration,
+        };
 
         use hub_core::video_media::{ControlEvent, ControlKey};
         use windows::Win32::{
-            Foundation::{CloseHandle, HANDLE, HWND, POINT},
+            Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM},
             Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
             System::{
                 StationsAndDesktops::{CloseDesktop, DESKTOP_SWITCHDESKTOP, OpenInputDesktop},
                 SystemInformation::GetTickCount64,
-                Threading::{OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION},
+                Threading::{
+                    GetCurrentThreadId, OpenProcess, OpenProcessToken,
+                    PROCESS_QUERY_LIMITED_INFORMATION,
+                },
             },
             UI::{
                 Input::KeyboardAndMouse::{
@@ -270,9 +286,13 @@ mod platform {
                     VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP, VK_X,
                 },
                 WindowsAndMessaging::{
-                    GetForegroundWindow, GetSystemMetrics, GetWindowThreadProcessId,
-                    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-                    WindowFromPoint,
+                    CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW,
+                    GetSystemMetrics, GetWindowThreadProcessId, KBDLLHOOKSTRUCT,
+                    KBDLLHOOKSTRUCT_FLAGS, LLKHF_INJECTED, LLKHF_LOWER_IL_INJECTED, LLMHF_INJECTED,
+                    LLMHF_LOWER_IL_INJECTED, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW,
+                    PostThreadMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+                    SM_YVIRTUALSCREEN, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
+                    WH_KEYBOARD_LL, WH_MOUSE_LL, WM_QUIT, WindowFromPoint,
                 },
             },
         };
@@ -546,23 +566,204 @@ mod platform {
             }
         }
 
-        pub(super) struct WindowsIdle;
+        /// The last input a real device made, in `GetTickCount64` millis. The
+        /// low-level hooks write it; injected events never do.
+        static HOOK_LAST_REAL_MS: AtomicU64 = AtomicU64::new(0);
+        static HOOKS_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+        /// A keyboard hook's `flags` is injected, at either integrity.
+        #[must_use]
+        pub(super) fn keyboard_injected(flags: KBDLLHOOKSTRUCT_FLAGS) -> bool {
+            flags.0 & (LLKHF_INJECTED.0 | LLKHF_LOWER_IL_INJECTED.0) != 0
+        }
+
+        /// A mouse hook's `flags` is injected, at either integrity.
+        #[must_use]
+        pub(super) fn mouse_injected(flags: u32) -> bool {
+            flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED) != 0
+        }
+
+        unsafe extern "system" fn keyboard_hook(
+            code: i32,
+            wparam: WPARAM,
+            lparam: LPARAM,
+        ) -> LRESULT {
+            if code >= 0 {
+                // SAFETY: a low-level keyboard hook always passes a
+                // KBDLLHOOKSTRUCT for a non-negative code.
+                let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+                if !keyboard_injected(info.flags) {
+                    HOOK_LAST_REAL_MS.store(unsafe { GetTickCount64() }, Ordering::Relaxed);
+                }
+            }
+            unsafe { CallNextHookEx(None, code, wparam, lparam) }
+        }
+
+        unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+            if code >= 0 {
+                // SAFETY: a low-level mouse hook always passes an
+                // MSLLHOOKSTRUCT for a non-negative code.
+                let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
+                if !mouse_injected(info.flags) {
+                    HOOK_LAST_REAL_MS.store(unsafe { GetTickCount64() }, Ordering::Relaxed);
+                }
+            }
+            unsafe { CallNextHookEx(None, code, wparam, lparam) }
+        }
+
+        fn seed_last_real() {
+            let mut info = LASTINPUTINFO {
+                cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+                dwTime: 0,
+            };
+            if unsafe { GetLastInputInfo(&mut info) }.as_bool() {
+                let now = unsafe { GetTickCount64() };
+                let now32 = now & 0xffff_ffff;
+                let age = now32.wrapping_sub(u64::from(info.dwTime));
+                HOOK_LAST_REAL_MS.store(now.saturating_sub(age), Ordering::Relaxed);
+            }
+        }
+
+        struct HookThread {
+            thread_id: u32,
+            join: thread::JoinHandle<()>,
+        }
+
+        /// The Windows hardware-input clock: low-level mouse and keyboard hooks
+        /// on their own message-loop thread, installed only while a grant is
+        /// live. Injected events (`LL*_INJECTED`) never move the clock.
+        pub(super) struct WindowsIdle {
+            hooks: Mutex<Option<HookThread>>,
+        }
+
+        impl Default for WindowsIdle {
+            fn default() -> Self {
+                Self {
+                    hooks: Mutex::new(None),
+                }
+            }
+        }
+
+        impl WindowsIdle {
+            fn start(&self) -> bool {
+                let mut held = lock(&self.hooks);
+                if held.is_some() {
+                    return true;
+                }
+                let (ready, installed) = mpsc::sync_channel(1);
+                let join = match thread::Builder::new()
+                    .name("screen-share-hardware-input".to_owned())
+                    .spawn(move || run_hooks(ready))
+                {
+                    Ok(join) => join,
+                    Err(_) => return false,
+                };
+                match installed.recv() {
+                    Ok(Ok(thread_id)) => {
+                        HOOKS_ACTIVE.store(true, Ordering::Release);
+                        *held = Some(HookThread { thread_id, join });
+                        true
+                    }
+                    _ => {
+                        HOOKS_ACTIVE.store(false, Ordering::Release);
+                        let _ = join.join();
+                        false
+                    }
+                }
+            }
+
+            fn stop(&self) {
+                let hooks = lock(&self.hooks).take();
+                HOOKS_ACTIVE.store(false, Ordering::Release);
+                if let Some(hooks) = hooks {
+                    let _ = unsafe {
+                        PostThreadMessageW(hooks.thread_id, WM_QUIT, WPARAM(0), LPARAM(0))
+                    };
+                    let _ = hooks.join.join();
+                }
+                HOOK_LAST_REAL_MS.store(0, Ordering::Release);
+            }
+        }
+
+        fn run_hooks(ready: mpsc::SyncSender<Result<u32, ()>>) {
+            let mouse = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), None, 0) };
+            let keyboard =
+                unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), None, 0) };
+            let (mouse, keyboard) = match (mouse, keyboard) {
+                (Ok(mouse), Ok(keyboard)) => (mouse, keyboard),
+                (mouse, keyboard) => {
+                    if let Ok(mouse) = mouse {
+                        let _ = unsafe { UnhookWindowsHookEx(mouse) };
+                    }
+                    if let Ok(keyboard) = keyboard {
+                        let _ = unsafe { UnhookWindowsHookEx(keyboard) };
+                    }
+                    let _ = ready.send(Err(()));
+                    return;
+                }
+            };
+            seed_last_real();
+            let mut message = MSG::default();
+            // Create this thread's message queue before the parent may post
+            // WM_QUIT to it.
+            let _ = unsafe { PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE) };
+            let _ = ready.send(Ok(unsafe { GetCurrentThreadId() }));
+            while unsafe { GetMessageW(&mut message, None, 0, 0) }.0 > 0 {
+                unsafe {
+                    let _ = TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
+            }
+            let _ = unsafe { UnhookWindowsHookEx(keyboard) };
+            let _ = unsafe { UnhookWindowsHookEx(mouse) };
+            HOOKS_ACTIVE.store(false, Ordering::Release);
+        }
 
         impl IdleSource for WindowsIdle {
-            fn since_local_input(&self) -> Option<std::time::Duration> {
-                let mut info = LASTINPUTINFO {
-                    cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
-                    dwTime: 0,
-                };
-                if unsafe { GetLastInputInfo(&mut info) }.as_bool() {
-                    let now = unsafe { GetTickCount64() };
-                    let last = u64::from(info.dwTime);
-                    Some(std::time::Duration::from_millis(
-                        now.saturating_sub(last) & 0xffff_ffff,
-                    ))
-                } else {
-                    None
+            fn since_local_input(&self) -> Option<Duration> {
+                if !HOOKS_ACTIVE.load(Ordering::Acquire) {
+                    // No hardware-only clock: refuse rather than let injected
+                    // events pass as the person's own.
+                    return Some(Duration::ZERO);
                 }
+                let last = HOOK_LAST_REAL_MS.load(Ordering::Acquire);
+                if last == 0 {
+                    return None;
+                }
+                let now = unsafe { GetTickCount64() };
+                Some(Duration::from_millis(now.saturating_sub(last)))
+            }
+
+            fn begin(&self) -> bool {
+                self.start()
+            }
+
+            fn end(&self) {
+                self.stop();
+            }
+        }
+
+        impl Drop for WindowsIdle {
+            fn drop(&mut self) {
+                self.stop();
+            }
+        }
+
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+
+            #[test]
+            fn injected_hook_events_never_count_as_local_input() {
+                assert!(!keyboard_injected(KBDLLHOOKSTRUCT_FLAGS(0)));
+                assert!(!keyboard_injected(KBDLLHOOKSTRUCT_FLAGS(0x01)));
+                assert!(keyboard_injected(KBDLLHOOKSTRUCT_FLAGS(LLKHF_INJECTED.0)));
+                assert!(keyboard_injected(KBDLLHOOKSTRUCT_FLAGS(
+                    LLKHF_LOWER_IL_INJECTED.0
+                )));
+                assert!(!mouse_injected(0));
+                assert!(mouse_injected(LLMHF_INJECTED));
+                assert!(mouse_injected(LLMHF_LOWER_IL_INJECTED));
             }
         }
 
@@ -624,19 +825,7 @@ mod platform {
             fn CGEventSourceSecondsSinceLastEventType(state: u32, event_type: u32) -> f64;
         }
 
-        pub(super) struct MacInjector {
-            /// When this device last posted a CGEvent, so the idle clock can
-            /// tell its own injections from the sharer's input.
-            injected: std::sync::Arc<std::sync::Mutex<Option<std::time::Instant>>>,
-        }
-
-        impl MacInjector {
-            pub(super) fn new(
-                injected: std::sync::Arc<std::sync::Mutex<Option<std::time::Instant>>>,
-            ) -> Self {
-                Self { injected }
-            }
-        }
+        pub(super) struct MacInjector;
 
         impl InputInjector for MacInjector {
             fn availability(&self) -> ControlAvailability {
@@ -738,9 +927,6 @@ mod platform {
                         up.post(CGEventTapLocation::HID);
                     }
                     _ => {}
-                }
-                if let Ok(mut last) = self.injected.lock() {
-                    *last = Some(std::time::Instant::now());
                 }
                 Ok(())
             }
@@ -848,11 +1034,16 @@ mod platform {
             }
         }
 
+        /// `kCGEventSourceStateHIDSystemState`: hardware input only, never
+        /// the combined session state (which counts posted events too).
+        const HID_SYSTEM_STATE: u32 = 1;
+
         pub(super) struct MacIdle;
 
         impl IdleSource for MacIdle {
             fn since_local_input(&self) -> Option<std::time::Duration> {
-                let seconds = unsafe { CGEventSourceSecondsSinceLastEventType(0, u32::MAX) };
+                let seconds =
+                    unsafe { CGEventSourceSecondsSinceLastEventType(HID_SYSTEM_STATE, u32::MAX) };
                 (seconds >= 0.0).then(|| std::time::Duration::from_secs_f64(seconds))
             }
         }
@@ -860,28 +1051,47 @@ mod platform {
 
     #[cfg(target_os = "linux")]
     mod linux {
-        use std::sync::{Mutex, MutexGuard, PoisonError};
+        use std::{
+            sync::{
+                Arc, Mutex, MutexGuard, PoisonError,
+                atomic::{AtomicBool, AtomicU64, Ordering},
+                mpsc,
+            },
+            thread,
+            time::Duration,
+        };
 
         use hub_core::video_media::{ControlEvent, ControlKey};
         use x11rb::connection::Connection;
-        use x11rb::protocol::xproto::ConnectionExt as _;
+        use x11rb::protocol::{
+            Event,
+            xinput::{ConnectionExt as XinputConnectionExt, EventMask, XIEventMask},
+            xproto::ConnectionExt as _,
+        };
 
         use super::super::{
             ControlAvailability, ControlPlatform, IdleSource, InjectError, InjectEvent,
             InputInjector, WindowJudge,
         };
 
-        #[derive(Default)]
-        pub(super) struct X11Injector {
-            connection: Mutex<Option<X11>>,
-        }
-
         struct X11 {
             connection: x11rb::rust_connection::RustConnection,
             root: u32,
         }
 
+        pub(super) struct X11Injector {
+            connection: Mutex<Option<X11>>,
+            raw: Arc<X11Raw>,
+        }
+
         impl X11Injector {
+            pub(super) fn new(raw: Arc<X11Raw>) -> Self {
+                Self {
+                    connection: Mutex::new(None),
+                    raw,
+                }
+            }
+
             fn with<T>(
                 &self,
                 action: impl FnOnce(&X11) -> Result<T, InjectError>,
@@ -890,7 +1100,7 @@ mod platform {
                 if held.is_none() {
                     let (connection, screen) =
                         x11rb::connect(None).map_err(|_| InjectError::Unavailable)?;
-                    let root = screen.roots[0].root;
+                    let root = connection.setup().roots[screen].root;
                     *held = Some(X11 { connection, root });
                 }
                 action(held.as_ref().expect("a connection"))
@@ -899,7 +1109,7 @@ mod platform {
 
         impl InputInjector for X11Injector {
             fn availability(&self) -> ControlAvailability {
-                if self
+                let xtest = self
                     .with(|connection| {
                         connection
                             .connection
@@ -907,8 +1117,8 @@ mod platform {
                             .map_err(|_| InjectError::Unavailable)
                             .and_then(|info| info.ok_or(InjectError::Unavailable))
                     })
-                    .is_ok()
-                {
+                    .is_ok();
+                if xtest && self.raw.available() {
                     ControlAvailability::Ready
                 } else {
                     ControlAvailability::Unsupported
@@ -1139,24 +1349,167 @@ mod platform {
             }
         }
 
-        #[derive(Default)]
+        struct X11RawState {
+            active: AtomicBool,
+            last_real_ms: AtomicU64,
+            epoch: std::time::Instant,
+        }
+
+        /// The X11 hardware-input clock: XInput2 raw events from real devices,
+        /// which XTest-injected events do not produce. If XI2 is missing the
+        /// gate refuses control rather than silently disabling the rule.
+        pub(super) struct X11Raw {
+            state: Arc<X11RawState>,
+            worker: Mutex<Option<thread::JoinHandle<()>>>,
+        }
+
+        impl Default for X11Raw {
+            fn default() -> Self {
+                Self {
+                    state: Arc::new(X11RawState {
+                        active: AtomicBool::new(false),
+                        last_real_ms: AtomicU64::new(0),
+                        epoch: std::time::Instant::now(),
+                    }),
+                    worker: Mutex::new(None),
+                }
+            }
+        }
+
+        impl X11Raw {
+            fn available(&self) -> bool {
+                let Ok((connection, _)) = x11rb::connect(None) else {
+                    return false;
+                };
+                connection
+                    .extension_information(x11rb::protocol::xinput::X11_EXTENSION_NAME)
+                    .ok()
+                    .flatten()
+                    .is_some()
+            }
+
+            fn start(&self) -> bool {
+                let mut held = lock(&self.worker);
+                if held.is_some() {
+                    return true;
+                }
+                let (ready, installed) = mpsc::sync_channel(1);
+                let state = Arc::clone(&self.state);
+                let join = match thread::Builder::new()
+                    .name("screen-share-x11-raw-input".to_owned())
+                    .spawn(move || run_raw_input(state, ready))
+                {
+                    Ok(join) => join,
+                    Err(_) => return false,
+                };
+                match installed.recv() {
+                    Ok(true) => {
+                        *held = Some(join);
+                        true
+                    }
+                    _ => {
+                        self.state.active.store(false, Ordering::Release);
+                        let _ = join.join();
+                        false
+                    }
+                }
+            }
+
+            fn stop(&self) {
+                self.state.active.store(false, Ordering::Release);
+                if let Some(worker) = lock(&self.worker).take() {
+                    let _ = worker.join();
+                }
+                self.state.last_real_ms.store(0, Ordering::Release);
+            }
+        }
+
+        fn run_raw_input(state: Arc<X11RawState>, ready: mpsc::SyncSender<bool>) {
+            let Ok((connection, screen)) = x11rb::connect(None) else {
+                let _ = ready.send(false);
+                return;
+            };
+            let xinput = connection
+                .extension_information(x11rb::protocol::xinput::X11_EXTENSION_NAME)
+                .ok()
+                .flatten();
+            if xinput.is_none() {
+                let _ = ready.send(false);
+                return;
+            }
+            let root = connection.setup().roots[screen].root;
+            let mask = [EventMask {
+                // XIAllMasterDevices: raw events from real devices, not XTest.
+                deviceid: 1,
+                mask: vec![
+                    XIEventMask::RAW_MOTION
+                        | XIEventMask::RAW_KEY_PRESS
+                        | XIEventMask::RAW_BUTTON_PRESS,
+                ],
+            }];
+            if connection.xi_select_events(root, &mask).is_err() || connection.flush().is_err() {
+                let _ = ready.send(false);
+                return;
+            }
+            state.active.store(true, Ordering::Release);
+            let _ = ready.send(true);
+            while state.active.load(Ordering::Acquire) {
+                match connection.poll_for_event() {
+                    Ok(Some(event)) => match event {
+                        Event::XinputRawMotion(_)
+                        | Event::XinputRawKeyPress(_)
+                        | Event::XinputRawButtonPress(_) => {
+                            let elapsed = u64::try_from(state.epoch.elapsed().as_millis())
+                                .unwrap_or(u64::MAX);
+                            state.last_real_ms.store(elapsed, Ordering::Release);
+                        }
+                        _ => {}
+                    },
+                    Ok(None) => thread::sleep(Duration::from_millis(5)),
+                    Err(_) => break,
+                }
+            }
+            state.active.store(false, Ordering::Release);
+        }
+
         pub(super) struct X11Idle {
-            connection: Mutex<Option<x11rb::rust_connection::RustConnection>>,
+            raw: Arc<X11Raw>,
+        }
+
+        impl X11Idle {
+            pub(super) fn new(raw: Arc<X11Raw>) -> Self {
+                Self { raw }
+            }
         }
 
         impl IdleSource for X11Idle {
-            fn since_local_input(&self) -> Option<std::time::Duration> {
-                use x11rb::protocol::screensaver::ConnectionExt as _;
-                let mut held = lock(&self.connection);
-                if held.is_none() {
-                    *held = x11rb::connect(None).ok().map(|(connection, _)| connection);
+            fn since_local_input(&self) -> Option<Duration> {
+                if !self.raw.state.active.load(Ordering::Acquire) {
+                    // No hardware-only clock: block rather than mistake XTest
+                    // events for the person's input.
+                    return Some(Duration::ZERO);
                 }
-                let connection = held.as_ref()?;
-                let root = connection.setup().roots[0].root;
-                let reply = connection.screensaver_query_info(root).ok()?.reply().ok()?;
-                Some(std::time::Duration::from_millis(u64::from(
-                    reply.ms_since_user_input,
-                )))
+                let last = self.raw.state.last_real_ms.load(Ordering::Acquire);
+                if last == 0 {
+                    return None;
+                }
+                let elapsed =
+                    u64::try_from(self.raw.state.epoch.elapsed().as_millis()).unwrap_or(u64::MAX);
+                Some(Duration::from_millis(elapsed.saturating_sub(last)))
+            }
+
+            fn begin(&self) -> bool {
+                self.raw.start()
+            }
+
+            fn end(&self) {
+                self.raw.stop();
+            }
+        }
+
+        impl Drop for X11Idle {
+            fn drop(&mut self) {
+                self.raw.stop();
             }
         }
 

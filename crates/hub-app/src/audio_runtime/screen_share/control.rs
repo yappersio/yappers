@@ -214,8 +214,19 @@ pub trait WindowJudge: Send + Sync {
 /// How long since the sharer's own, non-injected input: the local-input-wins
 /// clock.
 pub trait IdleSource: Send + Sync {
-    /// `None` when the platform cannot say, which never blocks remote input.
+    /// How long since the sharer's own hardware input: injected events never
+    /// count. `None` when the platform has seen no local input since it began
+    /// watching, which never blocks remote input.
     fn since_local_input(&self) -> Option<Duration>;
+
+    /// Start watching hardware input while a grant is live; `false` when the
+    /// platform has no reliable hardware-only source, so the grant is refused.
+    fn begin(&self) -> bool {
+        true
+    }
+
+    /// Stop watching: every stop path calls this.
+    fn end(&self) {}
 }
 
 /// What one injected batch did.
@@ -381,6 +392,18 @@ impl RemoteControl {
         report
     }
 
+    /// Starts the local-input clock for a new grant. `false` when the platform
+    /// cannot tell hardware input from injected input: no grant then.
+    pub fn control_started(&self) -> bool {
+        self.idle.begin()
+    }
+
+    /// Ends the local-input clock on every stop path, then releases held input.
+    pub fn control_ended(&self) {
+        self.idle.end();
+        self.release_all();
+    }
+
     /// Releases every key and button still held by remote input, in an order
     /// that leaves no modifier down: keys, then modifiers, then buttons.
     pub fn release_all(&self) {
@@ -406,7 +429,7 @@ impl RemoteControl {
 
 impl Drop for RemoteControl {
     fn drop(&mut self) {
-        self.release_all();
+        self.control_ended();
     }
 }
 
@@ -1267,17 +1290,55 @@ impl WindowJudge for FakeWindows {
     }
 }
 
-/// A test fake idle clock.
+/// A test fake local-input clock: real input and injected events are kept
+/// apart, as the platform backends must keep them.
 #[cfg(any(test, feature = "swarm-hooks"))]
 #[derive(Debug, Default)]
 pub struct FakeIdle {
+    /// Since the last real input; the only age that pauses injection.
     pub since: Mutex<Option<Duration>>,
+    /// Since the last event the test injected; never consulted.
+    pub injected: Mutex<Option<Duration>>,
+    pub active: std::sync::atomic::AtomicBool,
+    pub begins: std::sync::atomic::AtomicU32,
+    pub ends: std::sync::atomic::AtomicU32,
+    pub fail_begin: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(any(test, feature = "swarm-hooks"))]
+impl FakeIdle {
+    /// Record an injected event without touching the real-input clock.
+    pub fn injected_event(&self) {
+        *lock(&self.injected) = Some(Duration::ZERO);
+    }
+
+    #[must_use]
+    pub fn is_active(&self) -> bool {
+        self.active.load(std::sync::atomic::Ordering::Acquire)
+    }
 }
 
 #[cfg(any(test, feature = "swarm-hooks"))]
 impl IdleSource for FakeIdle {
     fn since_local_input(&self) -> Option<Duration> {
         *lock(&self.since)
+    }
+
+    fn begin(&self) -> bool {
+        use std::sync::atomic::Ordering;
+        if self.fail_begin.load(Ordering::Acquire) {
+            return false;
+        }
+        self.begins.fetch_add(1, Ordering::AcqRel);
+        self.active.store(true, Ordering::Release);
+        true
+    }
+
+    fn end(&self) {
+        use std::sync::atomic::Ordering;
+        if self.active.swap(false, Ordering::AcqRel) {
+            self.ends.fetch_add(1, Ordering::AcqRel);
+        }
     }
 }
 
@@ -1359,6 +1420,30 @@ impl ShareHub {
             .ok_or(ScreenShareError::NotLive)??;
         if let Some(ended) = answer.ended {
             self.end_control_for(track, generation, ended, ControlEnd::Replaced);
+        }
+        if allow && !self.scope.control.control_started() {
+            // No hardware-only local-input source here: never grant without
+            // the rule that the sharer's own input wins.
+            let _ = self.with_publication_ref(track, |sharer| {
+                sharer.control.release(viewer, Instant::now());
+                sharer.emit(super::SharerEvent::Controls {
+                    controls: sharer.control.controls(),
+                    availability: ControlAvailability::Unsupported,
+                });
+            });
+            self.send_to(
+                viewer,
+                super::hub::control_permission(
+                    track,
+                    ControlPermission {
+                        generation,
+                        state: ControlPermission::UNAVAILABLE,
+                        allow_shortcuts: false,
+                        controller: None,
+                    },
+                ),
+            );
+            return Err(ScreenShareError::ControlUnavailable);
         }
         if allow {
             super::log::control_start(&super::log::short_peer(viewer));
@@ -1518,7 +1603,7 @@ impl ShareHub {
             .published
             .get(&track)
             .and_then(|sharer| sharer.control.controls().controller);
-        self.scope.control.release_all();
+        self.scope.control.control_ended();
         if let Some(controller) = controller {
             super::log::control_stop(&super::log::short_peer(controller), "share-end");
             self.send_to(
@@ -1547,7 +1632,7 @@ impl ShareHub {
         controller: StreamPeer,
         reason: ControlEnd,
     ) {
-        self.scope.control.release_all();
+        self.scope.control.control_ended();
         super::log::control_stop(&super::log::short_peer(controller), log_reason(reason));
         self.send_to(
             controller,
@@ -1824,7 +1909,7 @@ const fn log_reason(reason: ControlEnd) -> &'static str {
     }
 }
 
-/// The swarm's control probe (rank 66, `apps/yappers-swarm`): asks, grants, injects a fake batch,
+/// The swarm's control probe (rank 68, `apps/yappers-swarm`): asks, grants, injects a fake batch,
 /// revokes and checks the fake injector and the released key. Compiled only under the swarm
 /// hooks; it never runs in a product build.
 #[cfg(feature = "swarm-hooks")]
@@ -1878,12 +1963,15 @@ pub fn swarm_probe() -> Result<serde_json::Value, String> {
         width: 1_000,
         height: 1_000,
     }));
+    if !control.control_started() {
+        return Err("no hardware-only local input source".into());
+    }
     let report = control.inject(&events, false);
     if report.injected != 2 {
         return Err(format!("injected {}", report.injected));
     }
     board.revoke(peer, now).map_err(|error| error.to_string())?;
-    control.release_all();
+    control.control_ended();
     let recorded = injector.recorded();
     let released = recorded.iter().any(|event| {
         event.event.kind == ControlEvent::KEY_UP && event.event.code == ControlKey::CONTROL.0
@@ -2342,6 +2430,42 @@ mod tests {
         assert!(!report.local_input);
         assert_eq!(report.injected, 1);
         assert_eq!(injector.recorded().len(), 1);
+    }
+
+    #[test]
+    fn injected_events_never_pause_but_real_input_does() {
+        let (control, injector, _, idle) = harness();
+        assert!(control.control_started());
+        assert!(idle.is_active());
+        idle.injected_event();
+        *lock(&idle.since) = Some(Duration::from_secs(5));
+        let report = control.inject(&[event(ControlEvent::MOVE)], false);
+        assert!(!report.local_input);
+        assert_eq!(report.injected, 1);
+
+        *lock(&idle.since) = Some(LOCAL_INPUT_WINS - Duration::from_millis(1));
+        let report = control.inject(&[event(ControlEvent::MOVE)], false);
+        assert!(report.local_input);
+        assert_eq!(injector.recorded().len(), 1);
+
+        *lock(&idle.since) = Some(LOCAL_INPUT_WINS);
+        let report = control.inject(&[event(ControlEvent::MOVE)], false);
+        assert!(!report.local_input);
+        assert_eq!(injector.recorded().len(), 2);
+
+        control.control_ended();
+        assert!(!idle.is_active(), "the stop uninstalled the hardware clock");
+        assert_eq!(idle.ends.load(std::sync::atomic::Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn a_platform_without_a_hardware_clock_refuses_control() {
+        let (control, _, _, idle) = harness();
+        idle.fail_begin
+            .store(true, std::sync::atomic::Ordering::Release);
+        assert!(!control.control_started());
+        assert!(!idle.is_active());
+        control.control_ended();
     }
 
     #[test]

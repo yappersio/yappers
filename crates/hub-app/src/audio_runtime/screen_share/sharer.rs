@@ -1325,7 +1325,7 @@ impl ShareHub {
                 }
                 let was_controller = sharer.control.remove(viewer);
                 if was_controller {
-                    hub.scope.control.release_all();
+                    hub.scope.control.control_ended();
                     sharer.emit(SharerEvent::ControlEnded(super::ControlEnd::ControllerLeft));
                 }
                 sharer.emit(SharerEvent::Controls {

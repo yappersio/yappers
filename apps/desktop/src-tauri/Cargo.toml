@@ -100,7 +100,7 @@ libc.workspace = true
 # Remote control on X11 (screen_share_control.rs): XTest for injection and
 # XScreenSaver for the local-input clock. The version already in Cargo.lock,
 # with two of its own features; nothing new is fetched.
-x11rb = { version = "=0.13.2", features = ["xtest", "screensaver"] }
+x11rb = { version = "=0.13.2", features = ["xinput", "xtest"] }
 tauri-plugin-wdio-webdriver = { version = "=1.3.0-next.1", optional = true }
 # The screen capture permission handler (T13, `screen_share_commands.rs`): the
 # version wry and Tauri already lock, with the WebKitGTK 2.40 API the child
