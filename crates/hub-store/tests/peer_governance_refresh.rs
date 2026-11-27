@@ -862,7 +862,7 @@ fn an_unreadable_leftover_marker_does_not_stop_the_startup_cleanup() {
     store.peer_governance_refresh().begin(request).unwrap();
     let path = store.database_path();
     drop(store);
-    let database = redb::Database::open(path).unwrap();
+    let database = hub_store::open_database_file(path, false).unwrap();
     let write = database.begin_write().unwrap();
     write
         .open_table(redb::TableDefinition::<&[u8], &[u8]>::new(

@@ -62,7 +62,7 @@ fn current_record_omits_retired_bytes_and_refuses_both_retired_layouts() {
         let path = store.database_path();
         drop(store);
 
-        let database = redb::Database::open(path).unwrap();
+        let database = hub_store::open_database_file(path, false).unwrap();
         let write = database.begin_write().unwrap();
         let mut table = write.open_table(CONTENT_RESOURCE_POLICY).unwrap();
         let current = table.get("local").unwrap().unwrap().value().to_vec();
@@ -141,7 +141,7 @@ fn singleton_under_wrong_key_is_reset_to_defaults_after_open() {
     let path = store.database_path();
     drop(store);
 
-    let database = redb::Database::open(path).unwrap();
+    let database = hub_store::open_database_file(path, false).unwrap();
     let write = database.begin_write().unwrap();
     let mut table = write.open_table(CONTENT_RESOURCE_POLICY).unwrap();
     let value = table.get("local").unwrap().unwrap().value().to_vec();

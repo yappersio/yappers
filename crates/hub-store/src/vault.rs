@@ -68,9 +68,9 @@ impl VaultOpenCounts {
 
 #[derive(Clone, Debug)]
 pub struct VaultSnapshot {
-    revision: u64,
-    record: VaultRecord,
-    throttle: UnlockThrottle,
+    pub(crate) revision: u64,
+    pub(crate) record: VaultRecord,
+    pub(crate) throttle: UnlockThrottle,
 }
 
 impl VaultSnapshot {
@@ -568,6 +568,7 @@ impl<'store> VaultRepository<'store> {
         let kind = match key.kind {
             VaultRecordKind::Root => "root",
             VaultRecordKind::Device => "device",
+            VaultRecordKind::DataKey => "data-key",
         };
         self.store.data_dir().join(VAULT_DIR).join(format!(
             "{}.{}.vault",
@@ -630,7 +631,7 @@ fn validate_identity(key: VaultKey, record: &VaultRecord) -> StoreResult<()> {
     Ok(())
 }
 
-fn encode_bundle(key: VaultKey, snapshot: &VaultSnapshot) -> StoreResult<Vec<u8>> {
+pub(crate) fn encode_bundle(key: VaultKey, snapshot: &VaultSnapshot) -> StoreResult<Vec<u8>> {
     validate_identity(key, &snapshot.record)?;
     let record = snapshot.record.encode().map_err(StoreError::VaultCodec)?;
     let throttle = snapshot.throttle.encode().map_err(StoreError::VaultCodec)?;
@@ -687,6 +688,7 @@ pub(crate) fn salvage_vault_path(data_dir: &Path, key: VaultKey) -> PathBuf {
     let kind = match key.kind {
         VaultRecordKind::Root => "root",
         VaultRecordKind::Device => "device",
+        VaultRecordKind::DataKey => "data-key",
     };
     data_dir.join(VAULT_DIR).join(format!(
         "{}.{}.vault",
@@ -827,7 +829,7 @@ pub fn remove_vault_directory(data_dir: &Path) -> StoreResult<()> {
     }
 }
 
-fn load_bundle(path: &Path, key: VaultKey) -> StoreResult<VaultSnapshot> {
+pub(crate) fn load_bundle(path: &Path, key: VaultKey) -> StoreResult<VaultSnapshot> {
     decode_bundle(key, &read_bundle(path)?)
 }
 
@@ -912,7 +914,7 @@ fn decode_bundle_body(encoded: &[u8]) -> StoreResult<VaultSnapshot> {
     })
 }
 
-fn persist_bundle(path: &Path, encoded: &[u8]) -> StoreResult<()> {
+pub(crate) fn persist_bundle(path: &Path, encoded: &[u8]) -> StoreResult<()> {
     persist_bundle_with_hook(path, encoded, |_| Ok(()))
 }
 

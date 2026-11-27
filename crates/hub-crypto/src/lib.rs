@@ -18,6 +18,8 @@ pub use channel_object_grant::{open_channel_object_key_grant, seal_channel_objec
 pub use signing::verify_channel_object_key_grant_signature;
 mod canonical;
 pub mod content;
+pub mod data_at_rest;
+pub use data_at_rest::{DataAtRestKey, DataPurpose};
 mod provider;
 
 #[cfg(test)]

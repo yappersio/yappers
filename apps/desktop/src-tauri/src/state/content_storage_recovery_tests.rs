@@ -264,9 +264,12 @@ async fn network_initialization_does_not_wait_for_a_slow_pin_audit() {
     let existing = state.content_blobs.lock().await.as_ref().cloned();
     let blobs = match existing {
         Some(blobs) => blobs,
-        None => hub_net::FilesystemBlobStore::load(directory.path().join(CONTENT_BLOB_DIRECTORY))
-            .await
-            .unwrap(),
+        None => hub_net::FilesystemBlobStore::load_with_key(
+            directory.path().join(CONTENT_BLOB_DIRECTORY),
+            state.app.store().data_key(),
+        )
+        .await
+        .unwrap(),
     };
     let source = directory.path().join("pin-audit-ciphertext");
     std::fs::write(&source, [41; 128]).unwrap();

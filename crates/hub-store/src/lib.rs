@@ -100,7 +100,11 @@ pub use friend_safety::FriendSafetyRepository;
 mod content_resource_policy;
 mod content_staging;
 mod data_dir;
+pub mod data_key;
 mod database_handle;
+pub use database_handle::open_database_file;
+#[cfg(any(test, feature = "test-support"))]
+pub use database_handle::patch_database_bytes_for_test;
 mod db;
 mod device_route;
 mod document_recovery;

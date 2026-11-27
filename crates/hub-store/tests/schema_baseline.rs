@@ -15,7 +15,7 @@ struct SchemaSnapshot {
 }
 
 fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
-    let database = redb::Database::open(data_dir.join("hub.redb")).unwrap();
+    let database = hub_store::open_database_file(data_dir.join("hub.redb"), false).unwrap();
     let read = database.begin_read().unwrap();
     let version = read
         .open_table(TableDefinition::<&str, u64>::new("meta"))
@@ -353,7 +353,7 @@ const EXPECTED_TABLES: [&str; 282] = [
 ];
 
 fn table_names(path: std::path::PathBuf) -> BTreeSet<String> {
-    let database = redb::Database::open(path).unwrap();
+    let database = hub_store::open_database_file(path, false).unwrap();
     let read = database.begin_read().unwrap();
     let names = read
         .list_tables()
@@ -429,7 +429,7 @@ fn store_at_version(data_dir: &std::path::Path, version: u64) -> redb::Database 
 /// diagnostic.
 fn store_at_stamp(data_dir: &std::path::Path, version: u64, min_reader: u64) -> redb::Database {
     let path = Store::open(Some(data_dir)).unwrap().database_path();
-    let database = redb::Database::open(path).unwrap();
+    let database = hub_store::open_database_file(path, false).unwrap();
     let write = database.begin_write().unwrap();
     {
         let mut meta = write
@@ -500,7 +500,7 @@ fn a_store_stamped_above_this_reader_asks_for_an_update_and_stays_untouched() {
             assert_markers(temp.path());
             assert_eq!(schema_snapshot(temp.path()), before);
         }
-        let database = redb::Database::open(temp.path().join("hub.redb")).unwrap();
+        let database = hub_store::open_database_file(temp.path().join("hub.redb"), false).unwrap();
         let read = database.begin_read().unwrap();
         let meta = read
             .open_table(TableDefinition::<&str, u64>::new("meta"))
@@ -526,7 +526,7 @@ fn a_newer_store_within_this_reader_level_opens_and_keeps_its_stamp() {
         let store = Store::open(Some(temp.path())).unwrap();
         assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION + 1);
     }
-    let database = redb::Database::open(temp.path().join("hub.redb")).unwrap();
+    let database = hub_store::open_database_file(temp.path().join("hub.redb"), false).unwrap();
     let read = database.begin_read().unwrap();
     let meta = read
         .open_table(TableDefinition::<&str, u64>::new("meta"))
@@ -543,7 +543,7 @@ fn a_newer_store_within_this_reader_level_opens_and_keeps_its_stamp() {
 fn the_reader_level_is_stamped_and_unknown_meta_keys_are_tolerated() {
     let temp = tempfile::tempdir().unwrap();
     let path = Store::open(Some(temp.path())).unwrap().database_path();
-    let database = redb::Database::open(&path).unwrap();
+    let database = hub_store::open_database_file(&path, false).unwrap();
     let write = database.begin_write().unwrap();
     {
         let mut meta = write
@@ -561,7 +561,7 @@ fn the_reader_level_is_stamped_and_unknown_meta_keys_are_tolerated() {
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
     drop(store);
 
-    let database = redb::Database::open(&path).unwrap();
+    let database = hub_store::open_database_file(&path, false).unwrap();
     let write = database.begin_write().unwrap();
     write
         .open_table(TableDefinition::<&str, u64>::new("meta"))
@@ -648,7 +648,7 @@ fn a_same_stamp_store_without_the_mini_app_tables_gains_them_and_dm_history_load
     let path = store.database_path();
     drop(store);
 
-    let database = redb::Database::open(path).unwrap();
+    let database = hub_store::open_database_file(path, false).unwrap();
     let read = database.begin_read().unwrap();
     let names = read
         .list_tables()
@@ -685,7 +685,7 @@ fn an_unknown_table_is_kept_and_a_missing_table_is_added_to_a_same_stamp_store()
         assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
         let path = store.database_path();
         drop(store);
-        let database = redb::Database::open(path).unwrap();
+        let database = hub_store::open_database_file(path, false).unwrap();
         let read = database.begin_read().unwrap();
         let names = read
             .list_tables()
@@ -747,7 +747,7 @@ fn missing_schema_repeatedly_rejects_without_moving_identity_or_pairing_data() {
     let store = Store::open(Some(temp.path())).unwrap();
     let path = store.database_path();
     drop(store);
-    let database = redb::Database::open(path).unwrap();
+    let database = hub_store::open_database_file(path, false).unwrap();
     let write = database.begin_write().unwrap();
     assert!(
         write

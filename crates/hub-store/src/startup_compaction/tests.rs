@@ -26,7 +26,7 @@ fn fixture() -> (tempfile::TempDir, redb::Database) {
 fn fixture_with(count: u64) -> (tempfile::TempDir, redb::Database) {
     let directory = tempfile::tempdir().unwrap();
     drop(crate::Store::open(Some(directory.path())).unwrap());
-    let database = redb::Database::create(directory.path().join("hub.redb")).unwrap();
+    let database = crate::open_database_file(directory.path().join("hub.redb"), false).unwrap();
     let write = database.begin_write().unwrap();
     {
         let mut rows = write.open_table(ROWS).unwrap();
@@ -97,7 +97,7 @@ fn free(database: &redb::Database, bytes: u64) -> u64 {
 fn large_live_fixture() -> (tempfile::TempDir, redb::Database) {
     let directory = tempfile::tempdir().unwrap();
     drop(crate::Store::open(Some(directory.path())).unwrap());
-    let database = redb::Database::create(directory.path().join("hub.redb")).unwrap();
+    let database = crate::open_database_file(directory.path().join("hub.redb"), false).unwrap();
     let write = database.begin_write().unwrap();
     {
         let mut rows = write.open_table(ROWS).unwrap();
@@ -175,7 +175,7 @@ fn a_store_over_the_threshold_is_requested_and_compacts_at_the_next_start() {
     let (directory, before) = large_fixture();
     let bytes = size(&directory);
     // The background check runs after the open and schedules the pass.
-    let database = redb::Database::open(directory.path().join("hub.redb")).unwrap();
+    let database = crate::open_database_file(directory.path().join("hub.redb"), false).unwrap();
     check(&database, NOW, bytes, MIN_FREE_BYTES).unwrap();
     assert_eq!(get(&database, REQUESTED), Some(1));
     assert_eq!(get(&database, ATTEMPT), Some(NOW));
@@ -341,7 +341,7 @@ fn over_the_automatic_cap_is_recorded_as_skipped_and_deferred_for_a_week() {
 #[test]
 fn compaction_write_failure_still_opens_store_with_rows_and_cooldown() {
     let (directory, before) = large_fixture();
-    let database = redb::Database::open(directory.path().join("hub.redb")).unwrap();
+    let database = crate::open_database_file(directory.path().join("hub.redb"), false).unwrap();
     put(&database, REQUESTED, 1);
     drop(database);
     let fault = Arc::new(AtomicBool::new(false));

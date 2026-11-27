@@ -856,21 +856,34 @@ async fn retrieve(
     };
     let root = SearchRoot::open(&app, identity).await?;
     let claimant: IrohEndpointId = identity.iroh_endpoint_id();
-    let kept = tokio::time::timeout(
-        RETRIEVE_TIMEOUT,
-        crate::account_backup_buddies::retrieve_backup_for_restore(
-            &app,
-            &endpoint,
-            candidate,
-            root.session().root(),
-            claimant,
-        ),
-    )
-    .await
-    .unwrap_or(RetrieveOutcome::Failed);
+    let mut retries = RETRIEVE_RETRY_DELAYS.iter();
+    let kept = loop {
+        let kept = tokio::time::timeout(
+            RETRIEVE_TIMEOUT,
+            crate::account_backup_buddies::retrieve_backup_for_restore(
+                &app,
+                &endpoint,
+                candidate.clone(),
+                root.session().root(),
+                claimant,
+            ),
+        )
+        .await
+        .unwrap_or(RetrieveOutcome::Failed);
+        match (kept, retries.next()) {
+            (RetrieveOutcome::Failed, Some(delay)) => tokio::time::sleep(*delay).await,
+            (kept, _) => break kept,
+        }
+    };
     root.release();
     Some(kept)
 }
+
+/// How long a failed retrieve waits before each next attempt. The friend's device takes one
+/// backup connection from this device at a time and refuses another
+/// (`EndpointConnectionLimit`): a re-link or a Spaces ask to the same friend, which this search
+/// also starts, can hold that place when the retrieve dials.
+const RETRIEVE_RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(3), Duration::from_secs(10)];
 
 /// REC-11: re-links with the proven friend `holder` at `candidate` under the search's root
 /// (`super::relink`); `None` when the root did not open.
@@ -1403,7 +1416,12 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
                 let relink_endpoint = endpoint.clone();
                 let device = Arc::clone(&search.device);
                 let relink_candidate = candidate.clone();
+                // The friend's device takes one connection from this device at a time (its
+                // per-peer inbound limit) and drops a second one: the re-link waits for the
+                // retrieve to end, so it never costs the retrieve its connection.
+                let (retrieved, retrieve_ended) = tokio::sync::oneshot::channel::<()>();
                 relinks.spawn(async move {
+                    let _ = retrieve_ended.await;
                     (
                         holder,
                         relink(
@@ -1418,7 +1436,9 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
                     )
                 });
                 let task = retrieves.spawn(async move {
-                    (retrieve(app, endpoint, identity, candidate).await, holder)
+                    let outcome = retrieve(app, endpoint, identity, candidate).await;
+                    drop(retrieved);
+                    (outcome, holder)
                 });
                 slots.take(RetrieveKind::Offered);
                 kinds.insert(task.id(), RetrieveKind::Offered);

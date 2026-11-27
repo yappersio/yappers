@@ -83,7 +83,7 @@ struct SalvagePage<T> {
 /// Reads up to `limit` rows after `after` from one old-archive table, decoding the rows it
 /// understands. A row it cannot decode keeps its place in the key order and is dropped.
 fn read_page<T>(
-    database: &redb::ReadOnlyDatabase,
+    database: &redb::Database,
     table: redb::TableDefinition<'static, &'static [u8], &'static [u8]>,
     after: Option<&[u8]>,
     limit: usize,
@@ -123,7 +123,7 @@ fn read_page<T>(
 
 /// [`read_page`] for the old archive's read-cursor table, whose values are stored as `u64`.
 fn read_u64_page<T>(
-    database: &redb::ReadOnlyDatabase,
+    database: &redb::Database,
     table: redb::TableDefinition<'static, &'static [u8], u64>,
     after: Option<&[u8]>,
     limit: usize,
@@ -249,7 +249,7 @@ fn check_account(
 
 /// Checks every row of one byte table against `expected`, page by page.
 fn check_table(
-    database: &redb::ReadOnlyDatabase,
+    database: &redb::Database,
     table: redb::TableDefinition<'static, &'static [u8], &'static [u8]>,
     expected: AccountId,
     account: &mut Option<AccountId>,
@@ -275,7 +275,7 @@ fn check_table(
 }
 
 fn check_u64_table(
-    database: &redb::ReadOnlyDatabase,
+    database: &redb::Database,
     table: redb::TableDefinition<'static, &'static [u8], u64>,
     expected: AccountId,
     account: &mut Option<AccountId>,
@@ -303,7 +303,7 @@ fn check_u64_table(
 /// The old archive's account, checked over every row it decodes, so one foreign row refuses
 /// the whole archive before anything is written. `None` when no table holds a decodable row.
 fn archived_account(
-    database: &redb::ReadOnlyDatabase,
+    database: &redb::Database,
     expected: AccountId,
 ) -> Result<Option<AccountId>, SalvageDmError> {
     let mut account = None;
@@ -355,7 +355,7 @@ struct ClearWatermarks {
 
 fn clear_watermarks(database_path: &Path) -> ClearWatermarks {
     let mut watermarks = ClearWatermarks::default();
-    let Ok(database) = redb::ReadOnlyDatabase::open(database_path) else {
+    let Ok(database) = crate::database_handle::open_database_file(database_path, true) else {
         return watermarks;
     };
     let Ok(read) = database.begin_read() else {
@@ -404,8 +404,8 @@ pub fn import_dm_history(
     cancelled: impl Fn() -> bool,
     mut progress: impl FnMut(&SalvageDmReport),
 ) -> Result<SalvageDmReport, SalvageDmError> {
-    let database =
-        redb::ReadOnlyDatabase::open(database_path).map_err(|_| SalvageDmError::Unreadable)?;
+    let database = crate::database_handle::open_database_file(database_path, true)
+        .map_err(|_| SalvageDmError::Unreadable)?;
     // An archive with no decodable row has nothing to import, not a failure.
     let Some(account) = archived_account(&database, expected_account)? else {
         return Ok(SalvageDmReport::default());
@@ -1056,8 +1056,11 @@ mod tests {
         crate::message_archive::tests::salvage_messages_fixture(&source, 71, 1_201);
         drop(source);
 
-        let database = redb::ReadOnlyDatabase::open(source_directory.path().join("hub.redb"))
-            .expect("the old archive opens");
+        let database = crate::database_handle::open_database_file(
+            source_directory.path().join("hub.redb"),
+            true,
+        )
+        .expect("the old archive opens");
         let mut after = None;
         let mut pages = 0;
         let mut seen = 0;
@@ -1096,23 +1099,25 @@ mod tests {
             crate::message_archive::tests::salvage_fixture(&source, 31);
         drop(source);
         // A killed writer leaves redb's recovery-required bit set in the header's god byte
-        // (after the magic number): a read-only open refuses the file until a copy is repaired.
+        // (after the magic number). The scan's snapshot open repairs it in memory only; the
+        // import reads a repaired copy.
         let database = source_directory.join("hub.redb");
-        let mut bytes = std::fs::read(&database).unwrap();
-        assert_eq!(&bytes[..9], b"redb\x1a\x0a\xa9\x0d\x0a");
-        bytes[9] |= 0x02;
-        std::fs::write(&database, bytes).unwrap();
+        crate::database_handle::patch_database_bytes_for_test(&database, 0, |bytes| {
+            assert_eq!(&bytes[..9], b"redb\x1a\x0a\xa9\x0d\x0a");
+            bytes[9] |= 0x02;
+        });
+        let unclean = std::fs::read(&database).unwrap();
 
         let work = directory.path().join("work");
         let scan = SalvageReader::new(&source_directory, &work)
             .scan()
             .expect("scan");
-        assert!(
-            scan.report.database.repaired_copy,
-            "the damaged file must need the scan's repair"
+        assert!(scan.report.database.read_only, "the snapshot open reads it");
+        assert_eq!(
+            std::fs::read(&database).unwrap(),
+            unclean,
+            "a snapshot open never changes the old file"
         );
-        // A failed import cleans the work folder; remove only the repaired copy by its path.
-        std::fs::remove_file(work.join("hub.redb")).unwrap();
 
         let copy = SalvageReader::new(&source_directory, &work)
             .database_copy()

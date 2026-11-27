@@ -2,7 +2,7 @@ use hub_core::ids::{AccountId, DeviceId};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
-use crate::{AccountMnemonic, DeviceKeyBundle, IrohEndpointSecret};
+use crate::{AccountMnemonic, DeviceKeyBundle, IrohEndpointSecret, data_at_rest::DataAtRestKey};
 
 use super::{
     record::{VaultProtectorKind, VaultRecord, VaultRecordKind},
@@ -205,7 +205,45 @@ pub(super) fn validate_plaintext(
     match kind {
         VaultRecordKind::Root => decode_root_session(account_id, plaintext).map(|_| ()),
         VaultRecordKind::Device => decode_device_session(account_id, plaintext).map(|_| ()),
+        VaultRecordKind::DataKey => decode_data_key(account_id, plaintext).map(|_| ()),
     }
+}
+
+/// The fixed account the data-at-rest key's record names: the key belongs to the install, which
+/// exists before any account.
+pub const DATA_KEY_ACCOUNT: AccountId =
+    AccountId::from_bytes(*b"yappers install data key\0\0\0\0\0\0\0\0");
+
+#[derive(Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
+struct DataKeyPayload {
+    version: u16,
+    key: [u8; 32],
+}
+
+pub(super) fn encode_data_key(key: &DataAtRestKey) -> Result<EncodedVaultPayload, VaultError> {
+    encode_secret(&DataKeyPayload {
+        version: 1,
+        key: *key.expose(),
+    })
+}
+
+pub(super) fn decode_data_key(
+    account_id: AccountId,
+    plaintext: &[u8],
+) -> Result<DataAtRestKey, VaultError> {
+    if account_id != DATA_KEY_ACCOUNT {
+        return Err(VaultError::InvalidPayload);
+    }
+    let mut payload = decode_secret::<DataKeyPayload>(plaintext)?;
+    if payload.version > 1 {
+        return Err(VaultError::NeedsNewerApp("a data key payload"));
+    }
+    if payload.version != 1 {
+        return Err(VaultError::InvalidPayload);
+    }
+    Ok(DataAtRestKey::from_bytes(Zeroizing::new(std::mem::take(
+        &mut payload.key,
+    ))))
 }
 
 /// Whether `plaintext` is exactly the 0.0.1 six-field device payload. It is

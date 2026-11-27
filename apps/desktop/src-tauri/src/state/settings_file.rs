@@ -14,6 +14,13 @@
 //! A version this build does not read is [`SettingsFileError::NeedsNewerApp`]: the data is
 //! good, updating the app reads it, and [`write_settings_file`] refuses to overwrite it. A
 //! document without the current envelope is invalid; there is no pre-version shape.
+//!
+//! Documents that hold personal data (who was called, which devices and Spaces, backup
+//! choices) are sealed at rest (ADR 0067): [`read_sealed_settings_file`] and
+//! [`write_sealed_settings_file`] keep the same envelope inside XChaCha20-Poly1305 under the
+//! data folder's document key, the file name bound as associated data. Pure settings (voice,
+//! screen share, connection privacy, push, relays, link previews, notices) stay plain: they
+//! name no one, and the startup reads some before the data key opens.
 
 use std::{
     fmt,
@@ -135,6 +142,76 @@ fn decode_value<T: DeserializeOwned>(value: serde_json::Value) -> Result<T, Sett
     serde_json::from_value(inner.clone()).map_err(SettingsFileError::from)
 }
 
+/// The sealer and the purpose name of the sealed document at `path`: the document key of the
+/// folder that holds it (the folder's data-at-rest key) and its file name.
+fn sealing(path: &Path) -> io::Result<(hub_crypto::data_at_rest::SealedFiles, String)> {
+    let folder = path
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no data folder"))?;
+    let purpose = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no file name"))?
+        .to_owned();
+    let key = hub_store::data_key::for_data_dir(folder).map_err(io::Error::other)?;
+    Ok((key.sealed_files(hub_crypto::DataPurpose::JsonDocs), purpose))
+}
+
+/// [`read_settings_file`] for a sealed document. A file that does not open (another key, a
+/// plain file, damage) is a parse error: the caller starts that document fresh.
+pub(crate) fn read_sealed_settings_file<T: DeserializeOwned>(
+    path: &Path,
+) -> Result<Option<T>, SettingsFileError> {
+    read_sealed_settings_file_with_limit(path, u64::MAX)
+}
+
+/// [`read_sealed_settings_file`] with a byte limit on the opened document.
+pub(crate) fn read_sealed_settings_file_with_limit<T: DeserializeOwned>(
+    path: &Path,
+    maximum_bytes: u64,
+) -> Result<Option<T>, SettingsFileError> {
+    let (files, purpose) = sealing(path)?;
+    let opened = match files.read(path, &purpose) {
+        Ok(Some(opened)) => opened,
+        Ok(None) => return Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+            return Err(SettingsFileError::Parse(error.to_string()));
+        }
+        Err(error) => return Err(SettingsFileError::Io(error)),
+    };
+    if opened.len() as u64 > maximum_bytes {
+        return Err(SettingsFileError::Parse(format!(
+            "settings file exceeds {maximum_bytes} bytes"
+        )));
+    }
+    decode_value(serde_json::from_slice(&opened)?).map(Some)
+}
+
+/// [`write_settings_file`] for a sealed document. Refuses to replace a sealed document a newer
+/// app wrote; one that does not open is replaced.
+pub(crate) fn write_sealed_settings_file<T: Serialize>(
+    path: &Path,
+    setting: &T,
+) -> std::io::Result<()> {
+    let (files, purpose) = sealing(path)?;
+    if let Ok(Some(existing)) = files.read(path, &purpose)
+        && let Ok(value) = serde_json::from_slice::<serde_json::Value>(&existing)
+        && file_version(&value).is_some_and(|version| version > SETTINGS_FORMAT_VERSION)
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("{} was written by a newer app", path.display()),
+        ));
+    }
+    let envelope = serde_json::json!({
+        "version": SETTINGS_FORMAT_VERSION,
+        "value": setting,
+    });
+    let bytes = zeroize::Zeroizing::new(serde_json::to_vec(&envelope).map_err(io::Error::other)?);
+    files.write(path, &purpose, &bytes)?;
+    sync_parent(path)
+}
+
 /// Writes `setting` to `path` durably (see the module doc). Refuses to replace a document a
 /// newer app wrote.
 pub(crate) fn write_settings_file<T: Serialize>(path: &Path, setting: &T) -> std::io::Result<()> {
@@ -197,6 +274,38 @@ fn sync_parent(_path: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sealed_document_shows_no_plaintext_and_reads_back() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("dm-call-log.json");
+        assert_eq!(
+            read_sealed_settings_file::<Vec<String>>(&path).unwrap(),
+            None
+        );
+        write_sealed_settings_file(&path, &vec!["peer-account-marker".to_owned()]).unwrap();
+        let raw = std::fs::read(&path).unwrap();
+        assert!(
+            !raw.windows(19)
+                .any(|window| window == b"peer-account-marker")
+        );
+        assert_eq!(
+            read_sealed_settings_file::<Vec<String>>(&path).unwrap(),
+            Some(vec!["peer-account-marker".to_owned()])
+        );
+        // Renamed to another document, it does not open.
+        let other = directory.path().join("device-book.json");
+        std::fs::copy(&path, &other).unwrap();
+        assert!(read_sealed_settings_file::<Vec<String>>(&other).is_err());
+        // A plain document of an older build is unreadable, and is replaced.
+        write_settings_file(&path, &vec!["plain".to_owned()]).unwrap();
+        assert!(read_sealed_settings_file::<Vec<String>>(&path).is_err());
+        write_sealed_settings_file(&path, &vec!["again".to_owned()]).unwrap();
+        assert_eq!(
+            read_sealed_settings_file::<Vec<String>>(&path).unwrap(),
+            Some(vec!["again".to_owned()])
+        );
+    }
 
     #[test]
     fn a_settings_file_is_replaced_whole_and_read_back() {

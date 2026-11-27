@@ -190,19 +190,67 @@ impl Stream for ImportChannel {
 /// count): what one more opened store, a seeded account's included, costs in threads.
 pub const BLOB_STORE_RUNTIME_WORKERS: usize = iroh_blobs::store::fs::STORE_RUNTIME_WORKERS;
 
+/// The key every test store of this process shares, so a test reopens its own store.
+#[cfg(any(test, feature = "test-support"))]
+fn test_data_key() -> &'static hub_crypto::DataAtRestKey {
+    static KEY: std::sync::OnceLock<hub_crypto::DataAtRestKey> = std::sync::OnceLock::new();
+    KEY.get_or_init(|| {
+        hub_crypto::DataAtRestKey::generate(&mut hub_crypto::OsEntropy).expect("test entropy")
+    })
+}
+
+/// Opens one of the content store's redb files encrypted under `key` (ADR 0067): `file` names
+/// it and separates its sector keys.
+pub(crate) fn open_encrypted_database(
+    path: &Path,
+    key: &hub_crypto::DataAtRestKey,
+    file: &str,
+    cache_bytes: Option<usize>,
+) -> Result<redb::Database, redb::DatabaseError> {
+    let handle = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)?;
+    let mut builder = redb::Builder::new();
+    if let Some(bytes) = cache_bytes {
+        builder.set_cache_size(bytes);
+    }
+    builder.create_with_backend(hub_crypto::data_at_rest::EncryptedFileBackend::new(
+        handle,
+        key.sector_cipher(hub_crypto::DataPurpose::Blobs, file),
+    )?)
+}
+
 impl FilesystemBlobStore {
+    /// Test-only: [`Self::load_with_key`] under the key all test stores of this process share.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn load(root: impl AsRef<Path>) -> Result<Self, BlobStoreError> {
+        Self::load_with_key(root, test_data_key()).await
+    }
+
+    /// Opens the content store under `root`, its databases encrypted under `key` (the data
+    /// folder's data-at-rest key). The blob files hold ciphertext already.
+    pub async fn load_with_key(
+        root: impl AsRef<Path>,
+        key: &hub_crypto::DataAtRestKey,
+    ) -> Result<Self, BlobStoreError> {
         let root = root.as_ref();
         // Iroh Blobs builds and drops its own runtime when the store actor fails to open,
         // which does not return promptly for an unusable root; reject that root first.
         std::fs::create_dir_all(root).map_err(|error| BlobStoreError::upstream("root", error))?;
-        let pin_journal = journal::PinJournal::load(root.to_path_buf()).await?;
+        let pin_journal = journal::PinJournal::load(root.to_path_buf(), key.clone()).await?;
         // HUNT-sync-1: Iroh Blobs' store actor dies on a damaged database without its load
         // returning, so the file is checked first and the load itself runs under a deadline.
-        damage::preflight_blob_database(root.join("blobs.db")).await?;
+        damage::preflight_blob_database(root.join("blobs.db"), key.clone()).await?;
         let gc = BlobGcController::new();
         let mut options = Options::new(root);
         options.gc = Some(gc.config());
+        let meta_key = key.clone();
+        options.meta_db = Some(iroh_blobs::store::fs::options::MetaDbOpener(Arc::new(
+            move |path| open_encrypted_database(path, &meta_key, "blobs.db", None),
+        )));
         let inner =
             damage::within_deadline(FsStore::load_with_opts(root.join("blobs.db"), options))
                 .await

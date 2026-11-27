@@ -113,6 +113,7 @@ pub(super) fn wrap_aad(
     aad.push(match kind {
         super::VaultRecordKind::Root => 0,
         super::VaultRecordKind::Device => 1,
+        super::VaultRecordKind::DataKey => 2,
     });
     aad.extend_from_slice(account.as_bytes());
     aad.extend_from_slice(&locator);

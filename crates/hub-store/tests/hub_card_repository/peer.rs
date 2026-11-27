@@ -220,7 +220,7 @@ fn startup_drops_malformed_hub_card_rows_after_open() {
         let store = Store::open(Some(temp.path())).unwrap();
         store.database_path()
     };
-    let database = redb::Database::create(&database_path).unwrap();
+    let database = hub_store::open_database_file(&database_path, false).unwrap();
     let write = database.begin_write().unwrap();
     let definition: redb::TableDefinition<&[u8], &[u8]> = redb::TableDefinition::new("hub_cards");
     write
@@ -239,7 +239,7 @@ fn startup_drops_malformed_hub_card_rows_after_open() {
             .any(|finding| finding.table == "hub_cards"
                 && finding.state == hub_store::StoreTableState::Repaired)
     );
-    let database = redb::Database::create(&database_path).unwrap();
+    let database = hub_store::open_database_file(&database_path, false).unwrap();
     assert_eq!(
         database
             .begin_read()
