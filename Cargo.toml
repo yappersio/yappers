@@ -5,6 +5,7 @@ members = [
     "apps/hub-mailbox",
     "apps/hub-push-gateway",
     "apps/ops-stats-collector",
+    "apps/yappers-server",
     "apps/yappers-swarm",
     "crates/hub-app",
     "crates/hub-audio",

@@ -9836,6 +9836,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "yappers-server"
+version = "0.0.2"
+dependencies = [
+ "clap",
+ "data-encoding",
+ "hub-app",
+ "hub-crypto",
+ "hub-desktop",
+ "hub-net",
+ "libc",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "zeroize",
+ "zip",
+]
+
+[[package]]
 name = "yappers-swarm"
 version = "0.1.0"
 dependencies = [
