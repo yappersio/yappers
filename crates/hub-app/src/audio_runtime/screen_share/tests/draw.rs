@@ -18,11 +18,12 @@ fn line(stroke: u32, end: bool) -> StrokeInput {
 /// The next draw event `watch` gets: its own drawing's status or a stroke.
 async fn next_draw(watch: &mut WatchSession) -> ViewerEvent {
     loop {
-        match next_event(watch).await {
-            event @ (ViewerEvent::Draw(_) | ViewerEvent::Stroke(_) | ViewerEvent::Ended(_)) => {
-                return event;
-            }
-            _ => {}
+        let event = next_event(watch).await;
+        if matches!(
+            event,
+            ViewerEvent::Draw(_) | ViewerEvent::Stroke(_) | ViewerEvent::Ended(_)
+        ) {
+            return event;
         }
     }
 }

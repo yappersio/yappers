@@ -1322,7 +1322,7 @@ pub struct StrokeInputDto {
 impl StrokeInputDto {
     pub(super) fn into_hub(self) -> Result<StrokeInput, DesktopStateError> {
         if self.points.is_empty()
-            || self.points.len() % 2 != 0
+            || !self.points.len().is_multiple_of(2)
             || self.points.len() > 2 * hub_core::limits::DRAW_BATCH_MAX_POINTS
         {
             return Err(DesktopStateError::ScreenShare(

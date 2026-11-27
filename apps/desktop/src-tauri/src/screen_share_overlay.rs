@@ -76,7 +76,7 @@ impl OverlayStroke {
             && usize::from(self.color) < hub_core::limits::DRAW_PALETTE_COLORS
             && (1..=hub_core::limits::DRAW_MAX_WIDTH).contains(&self.width)
             && !self.points.is_empty()
-            && self.points.len() % 2 == 0
+            && self.points.len().is_multiple_of(2)
             && self.points.len() <= MAX_POINT_NUMBERS
     }
 }
