@@ -16,6 +16,8 @@ vi.mock("../../bridge/scopedExpressionsBridge", () => ({
   stickerPackUnpublish: vi.fn(() => Promise.resolve()),
   stickerPackPreview: vi.fn(() => Promise.resolve({ title: "Dots", stickerCount: 3 })),
   stickerPackForget: vi.fn(() => Promise.resolve()),
+  stickerPackCopyProgress: vi.fn(() => Promise.resolve({ done: 1, total: 3 })),
+  stickerPackCopyCancel: vi.fn(() => Promise.resolve()),
   stickerPackCopy: vi.fn(() => Promise.resolve({
     title: "Dots",
     manifestHash: "c".repeat(64),
@@ -104,8 +106,9 @@ describe("a received sticker from a public pack", () => {
     const idle = render(<StickerInfoDialog open portal={false} onClose={() => {}} title="Wave" source={SOURCE} pack={PACK} />);
     expect(idle).toContain("Add pack");
     const copying = render(<StickerInfoDialog open portal={false} onClose={() => {}} title="Wave" source={SOURCE} pack={PACK}
-      initialCopy={{ kind: "copying" }} />);
+      initialCopy={{ kind: "copying", done: 1, total: 3 }} />);
     expect(copying).toContain('role="progressbar"');
+    expect(copying).toContain("Adding 1 of 3");
     expect(copying).toContain("Cancel");
     const offline = render(<StickerInfoDialog open portal={false} onClose={() => {}} title="Wave" source={SOURCE} pack={PACK}
       initialCopy={{ kind: "failed", code: "sticker_pack_owner_offline" }} />, "tr");
@@ -115,11 +118,14 @@ describe("a received sticker from a public pack", () => {
   });
 
   it("steps through copying and copies the pack into a new pack of the person's own", async () => {
-    expect(packCopyStep({ kind: "idle" }, { kind: "start" })).toEqual({ kind: "copying" });
-    expect(packCopyStep({ kind: "copying" }, { kind: "failed", code: "x_y" })).toEqual({ kind: "failed", code: "x_y" });
-    expect(packCopyStep({ kind: "copying" }, { kind: "cancel" })).toEqual({ kind: "idle" });
+    expect(packCopyStep({ kind: "idle" }, { kind: "start" })).toEqual({ kind: "copying", done: 0, total: 0 });
+    const copying = { kind: "copying", done: 0, total: 0 } as const;
+    expect(packCopyStep(copying, { kind: "progress", done: 2, total: 5 })).toEqual({ kind: "copying", done: 2, total: 5 });
+    expect(packCopyStep({ kind: "idle" }, { kind: "progress", done: 2, total: 5 })).toEqual({ kind: "idle" });
+    expect(packCopyStep(copying, { kind: "failed", code: "x_y" })).toEqual({ kind: "failed", code: "x_y" });
+    expect(packCopyStep(copying, { kind: "cancel" })).toEqual({ kind: "idle" });
     expect(packCopyStep({ kind: "idle" }, { kind: "failed", code: "x_y" })).toEqual({ kind: "idle" });
-    const packId = await addPublicPack({ ...PACK, sender: null, spaceId: null });
+    const packId = await addPublicPack({ ...PACK, sender: null, spaceId: null }, "copy-1");
     const document = usePersonalStickers.getState().document;
     const pack = document.packs.find((entry) => entry.id === packId);
     expect(pack?.title).toBe("Dots");

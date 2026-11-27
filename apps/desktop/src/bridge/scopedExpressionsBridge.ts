@@ -95,8 +95,18 @@ export function stickerPackPreview(source: StickerPackSource): Promise<{ title: 
  * this device, the author's devices or other known holders, and verifies the
  * signed manifest and every sticker by hash.
  */
-export function stickerPackCopy(source: StickerPackSource): Promise<CopiedStickerPack> {
-  return invoke<CopiedStickerPack>("sticker_pack_copy", { source });
+export function stickerPackCopy(source: StickerPackSource, copyId: string): Promise<CopiedStickerPack> {
+  return invoke<CopiedStickerPack>("sticker_pack_copy", { source, copyId });
+}
+
+/** How far the pack copy `copyId` is; `null` once it ended. */
+export function stickerPackCopyProgress(copyId: string): Promise<{ done: number; total: number } | null> {
+  return invoke("sticker_pack_copy_progress", { copyId });
+}
+
+/** Stops the pack copy `copyId` on the host, the request in flight included. */
+export function stickerPackCopyCancel(copyId: string): Promise<void> {
+  return invoke("sticker_pack_copy_cancel", { copyId });
 }
 
 /** Forgets a copied public pack: this device stops serving it. */

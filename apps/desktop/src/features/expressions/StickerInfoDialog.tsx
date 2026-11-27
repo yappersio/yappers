@@ -4,6 +4,8 @@ import type { StickerPackRef } from "../../bridge/backend";
 import {
   expressionsStoreSticker,
   stickerPackCopy,
+  stickerPackCopyCancel,
+  stickerPackCopyProgress,
   stickerPackPreview,
   type StickerPackSource,
 } from "../../bridge/scopedExpressionsBridge";
@@ -36,16 +38,26 @@ export async function addReceivedSticker(bytes: Uint8Array, title: string): Prom
 /** "Add pack" on a received sticker's sheet, as it goes. */
 export type PackCopyState =
   | { kind: "idle" }
-  | { kind: "copying" }
+  | { kind: "copying"; done: number; total: number }
   | { kind: "failed"; code: string };
 
-export type PackCopyEvent = { kind: "start" } | { kind: "done" } | { kind: "failed"; code: string } | { kind: "cancel" };
+export type PackCopyEvent =
+  | { kind: "start" }
+  | { kind: "progress"; done: number; total: number }
+  | { kind: "done" }
+  | { kind: "failed"; code: string }
+  | { kind: "cancel" };
+
+/** How often the sheet asks the host how far a copy is. */
+export const PACK_COPY_POLL_MS = 300;
 
 /** The sheet's "Add pack" steps (pure): a cancel or a success returns to idle. */
 export function packCopyStep(state: PackCopyState, event: PackCopyEvent): PackCopyState {
   switch (event.kind) {
     case "start":
-      return state.kind === "copying" ? state : { kind: "copying" };
+      return state.kind === "copying" ? state : { kind: "copying", done: 0, total: 0 };
+    case "progress":
+      return state.kind === "copying" ? { kind: "copying", done: event.done, total: event.total } : state;
     case "failed":
       return state.kind === "copying" ? { kind: "failed", code: event.code } : state;
     case "done":
@@ -70,8 +82,8 @@ export type PackPreviewState =
  * the host verifies the signed manifest and every sticker by hash, and keeps
  * serving the copy to later copiers.
  */
-export async function addPublicPack(source: StickerPackSource): Promise<string> {
-  const copied = await stickerPackCopy(source);
+export async function addPublicPack(source: StickerPackSource, copyId: string): Promise<string> {
+  const copied = await stickerPackCopy(source, copyId);
   const packId = usePersonalStickers.getState().createPack(copied.title, { copiedFrom: copied.manifestHash });
   for (const { sticker, keywords } of copied.stickers) {
     usePersonalStickers.getState().add({
@@ -125,6 +137,7 @@ export function StickerInfoDialog({
   const [adding, setAdding] = useState(false);
   const [copy, setCopy] = useState<PackCopyState>(initialCopy ?? { kind: "idle" });
   const attempt = useRef(0);
+  const copyId = useRef<string | null>(null);
   const [preview, setPreview] = useState<PackPreviewState>(initialPreview ?? { kind: "loading" });
   const packSource: StickerPackSource | null = pack === null ? null : { ...pack, sender, spaceId };
   const packKey = pack === null ? null : `${pack.author}:${pack.packId}:${pack.manifest}`;
@@ -160,8 +173,10 @@ export function StickerInfoDialog({
   };
   const addPack = (reference: StickerPackSource) => {
     const current = ++attempt.current;
+    const id = crypto.randomUUID();
+    copyId.current = id;
     dispatch({ kind: "start" });
-    addPublicPack(reference)
+    addPublicPack(reference, id)
       .then(() => {
         if (current !== attempt.current) return;
         dispatch({ kind: "done" });
@@ -174,8 +189,25 @@ export function StickerInfoDialog({
   };
   const cancelCopy = () => {
     attempt.current += 1;
+    const id = copyId.current;
+    copyId.current = null;
+    if (id !== null) void stickerPackCopyCancel(id).catch(() => undefined);
     dispatch({ kind: "cancel" });
   };
+  // While a copy runs, the host's per-sticker progress, asked a few times a second.
+  const copying = copy.kind === "copying";
+  useEffect(() => {
+    const id = copyId.current;
+    if (!copying || id === null) return undefined;
+    const timer = window.setInterval(() => {
+      void stickerPackCopyProgress(id)
+        .then((progress) => {
+          if (progress !== null && copyId.current === id) dispatch({ kind: "progress", ...progress });
+        })
+        .catch(() => undefined);
+    }, PACK_COPY_POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [copying]);
   return (
     <HubDialog
       open={open}
@@ -226,7 +258,13 @@ export function StickerInfoDialog({
             )}
           </div>
         )}
-        {copy.kind === "copying" && <HubProgress label={text.info.addingPack} valueText={text.info.addingPack} />}
+        {copy.kind === "copying" && (
+          <HubProgress
+            value={copy.total > 0 ? copy.done / copy.total : undefined}
+            label={text.info.addingPack}
+            valueText={copy.total > 0 ? text.importLink.progress(copy.done, copy.total) : text.info.addingPack}
+          />
+        )}
         {copy.kind === "failed" && (
           <p role="alert" className="hub-sticker-import-error">{commandErrorMessage(locale, copy.code)}</p>
         )}
