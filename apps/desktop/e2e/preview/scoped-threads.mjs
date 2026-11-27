@@ -7,7 +7,7 @@
 // thread's first message lives in `channel.messages` like the backend's main timeline keeps it,
 // with `threadId` set to its own id; every other thread message stays out of the main timeline.
 
-import { hexCursor, parseHexCursor } from "./ids.mjs";
+import { hexCursor, hexId, parseHexCursor } from "./ids.mjs";
 import { refuse, scope } from "./scoped-context.mjs";
 import { channelModeFor, permissionsOf } from "./scoped-state.mjs";
 
@@ -82,6 +82,7 @@ export function threadHandlers(context, { append }) {
               preview: last.content.text ? [...last.content.text.split("\n")[0]].slice(0, 120).join("") : null,
             },
       unread: Math.min(unread, MAX_UNREAD),
+      readAtMs: thread.readAtMs ?? null,
       canManage: canManage(space),
     };
   }
@@ -128,7 +129,7 @@ export function threadHandlers(context, { append }) {
       autoArchive: "24h",
       tags: [],
       standalone: false,
-      readAtMs: Date.now(),
+      readAtMs: Date.now() - 1,
       ...fields,
     };
     threadsOf(channel).push(thread);
@@ -277,7 +278,49 @@ export function threadHandlers(context, { append }) {
     },
     scoped_mark_thread_read(args) {
       const { channel } = readable(args);
-      findByAnchor(channel, args.anchor).readAtMs = Date.now();
+      const thread = findByAnchor(channel, args.anchor);
+      // The signed time of the newest thread message read, as the backend keeps it.
+      thread.readAtMs = Math.max(
+        thread.readAtMs ?? 0,
+        ...repliesOf(channel, thread.anchor).map((message) => message.createdAtMs),
+      );
+      return null;
+    },
+    scoped_thread_summary(args) {
+      const { space, channel } = readable(args);
+      const thread = threadsOf(channel).find((candidate) => candidate.anchor === args.anchor);
+      return thread === undefined || (thread.hidden && !canManage(space)) ? null : summary(space, channel, thread);
+    },
+    // Preview only: another member writes in a thread. The reader is told as the backend tells it:
+    // when it follows the thread, or the message mentions it (`args.mention`).
+    preview_receive_thread_message(args) {
+      const { space, channel } = readable(args);
+      const thread = findByAnchor(channel, args.thread);
+      const author = space.members.find((member) => member.accountId === args.authorAccountId);
+      if (author === undefined || author.accountId === context.localAccountId()) refuse("scoped_not_member");
+      if (typeof args.text !== "string" || args.text.trim().length === 0) refuse("scoped_invalid_input");
+      (channel.threadMessages ??= []).push({
+        messageId: context.nextId("message"),
+        createOperationId: context.nextId("operation"),
+        authorAccountId: author.accountId,
+        authorDeviceId: hexId(`preview:device:${author.accountId}`),
+        createdAtMs: Date.now(),
+        edited: false,
+        content: { kind: "available", text: args.text, attachments: [], gif: null, gifInvalid: false, sticker: null },
+        delivery: null,
+        reactions: [],
+        pinned: false,
+        blockedAuthor: false,
+        newcomer: false,
+        roleMention: false,
+        replyTo: null,
+        review: null,
+        threadId: thread.anchor,
+      });
+      context.invalidate(scope.channel(space.spaceId, channel.channelId));
+      if (thread.following || args.mention === true) {
+        context.invalidate(scope.thread(space.spaceId, channel.channelId, thread.anchor, args.mention === true));
+      }
       return null;
     },
   };

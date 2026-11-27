@@ -3,7 +3,7 @@ import type { ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
 import { writeLastTextChannel } from "./lastTextChannel";
 import { callChatChannel } from "./spaceLanding";
 
-const channel = (channelId: string, channelType: "text" | "voice", mode = "read_write") =>
+const channel = (channelId: string, channelType: "text" | "voice" | "forum", mode = "read_write") =>
   ({ channelId, channelType, mode }) as ScopedChannelSummary;
 
 function memoryStorage() {
@@ -40,4 +40,8 @@ it("ignores a remembered channel that is gone, then uses the first writable text
   expect(callChatChannel("space", [channel("lounge", "voice"), news, chat], storage)).toBe(chat);
   expect(callChatChannel("space", [news, channel("lounge", "voice")], storage)).toBe(news);
   expect(callChatChannel("space", [channel("lounge", "voice")], storage)).toBeNull();
+});
+
+it("a Space with only forum channels has no call chat, so the call shows none", () => {
+  expect(callChatChannel("space", [channel("general-voice", "voice"), channel("ideas", "forum")], memoryStorage())).toBeNull();
 });

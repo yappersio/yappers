@@ -267,6 +267,7 @@ function routeScope(
     case "spaceChannels":
     case "spaceModeration":
     case "spaceChannel":
+    case "spaceThread":
     case "spacePresence":
     case "spaceDashboard":
     case "spaceMemberProfiles":
@@ -304,6 +305,8 @@ function scopeKey(scope: InvalidationScope): string {
       return `${scope.kind}:${scope.spaceId}`;
     case "spaceChannel":
       return `${scope.kind}:${scope.spaceId}:${scope.channelId}`;
+    case "spaceThread":
+      return `${scope.kind}:${scope.spaceId}:${scope.channelId}:${scope.thread}`;
     case "spaceMemberProfiles":
     case "spaceMembers":
       return `${scope.kind}:${scope.spaceId}:${scope.accountIds?.join(",") ?? "*"}`;

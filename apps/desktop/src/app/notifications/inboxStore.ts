@@ -251,6 +251,21 @@ export function recordInboxChannelRead(
     channelCursors: { [`${space}/${channel}`]: channelMessageCursor({ createdAt, message }) },
   });
 }
+/**
+ * A thread's read position moved to `readAtMs` (its newest read message's signed time): the
+ * mentions in it up to there are read. A fast path after the thread is marked read, and what a
+ * restart learns from the backend's summary.
+ */
+export function recordInboxThreadRead(
+  accountId: string,
+  space: string,
+  thread: string,
+  readAtMs: number | null,
+) {
+  const state = inboxStore.getState();
+  if (state.accountId !== accountId || !state.ready || state.readFailed) return;
+  resolveInbox({ threadReads: { [`${space}/${thread}`]: readAtMs } });
+}
 /** End an account/device lifetime before deleting; stale producers can no longer write it back. */
 export function discardInbox(accountId?: string): Promise<void> {
   const state = inboxStore.getState();

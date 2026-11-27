@@ -49,6 +49,7 @@ const summary = {
   lastActivityMs: 1_737_000_100_000,
   lastMessage: { createOperationId: "6".repeat(64), authorAccountId: "7".repeat(64), createdAtMs: 1_737_000_100_000, preview: "see you" },
   unread: 2,
+  readAtMs: 1_737_000_050_000,
   canManage: false,
 };
 

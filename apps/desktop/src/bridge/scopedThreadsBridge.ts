@@ -17,6 +17,7 @@ import { parseScopedMessagePageResponse, type ScopedMessagePageResponse } from "
 import {
   parseScopedSidebarThreads,
   parseScopedThreadSummaries,
+  parseScopedThreadSummary,
   SCOPED_THREAD_AUTO_ARCHIVE_CHOICES,
   SCOPED_THREAD_TAGS_MAX,
   SCOPED_THREAD_TITLE_MAX,
@@ -93,6 +94,19 @@ export async function scopedChannelThreads(
   return invoke<unknown>("scoped_channel_threads", { spaceId, channelId }).then((value) =>
     parseScopedThreadSummaries(value, "Scoped channel threads"),
   );
+}
+
+/** One thread's summary (last message, author, read position), or null when it is gone. */
+export async function scopedThreadSummary(
+  spaceId: string,
+  channelId: string,
+  anchor: string,
+): Promise<ScopedThreadSummary | null> {
+  assertScopedId(spaceId, "spaceId");
+  assertScopedId(channelId, "channelId");
+  assertScopedId(anchor, "anchor");
+  const value = await invoke<unknown>("scoped_thread_summary", { spaceId, channelId, anchor });
+  return value === null ? null : parseScopedThreadSummary(value);
 }
 
 /** The sidebar's thread rows of a Space, one entry per channel that has threads. */

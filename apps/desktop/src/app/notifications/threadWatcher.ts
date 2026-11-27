@@ -1,167 +1,169 @@
-// New messages in the threads the reader follows (docs/design/threads.md). A thread's messages
-// are channel content, so each `spaceChannel` invalidation may mean one; the channel watcher never
-// sees them (the main timeline drops them). This watcher reads the Space's sidebar threads (each
-// active thread with its `following` flag and `unread` count, which rises with every message of
-// someone else) and tells a followed thread whose unread count rose since the last look. The first
-// look of a Space only learns the counts. The notice names the thread, the author and the start of
-// the last message, which the channel's thread list carries. The rules are the channels': a muted
-// Space or channel, Do Not Disturb, a Space set to nothing or to mentions, a locked chat and the
-// window looking at that very thread (the thread panel) are all silent.
+// New messages in threads (docs/design/threads.md). The backend publishes a `spaceThread` scope,
+// in O(1), when a message of another account first arrives in a thread the reader follows, or
+// when a message mentions the reader (by name or a role they hold) even in a thread they do not
+// follow; `thread` is the anchor and `mention` says which. This watcher turns each one into a
+// notice: the channel rules apply (a muted Space or channel, Do Not Disturb, a Space set to
+// nothing, a locked chat, a blocked author, the window looking at that very thread), and the level
+// "mentions" tells only of a mention. The words come from the thread's own summary (its last
+// message, author and preview), one O(1) read; while the app is locked that read is refused and
+// the notice is the content-free one the channel watcher uses. A mention also enters the inbox,
+// as an item that clears against the thread's own read position.
 
 import { chatLockIsLocked } from "../../features/chatLock/chatLockStore";
 import { shownThread } from "../../features/scopedSpaces/threads/threadOpenRequest";
-import { scopedAuthor, scopedBlockedAuthors, scopedMemberNames } from "../../features/scopedSpaces/scopedTimelineAdapter";
 import { SCOPED_SPACE_LIST_KEY, scopedMembersKey } from "../../features/scopedSpaces/scopedSpaceQueryRuntime";
+import { scopedAuthor, scopedBlockedAuthors, scopedMemberNames } from "../../features/scopedSpaces/scopedTimelineAdapter";
+import { commandErrorCode } from "../../bridge/commandErrors";
 import type { InvalidationScope } from "../../bridge/stateEvents";
-import type { ScopedThreadSummary } from "../../bridge/scopedThreadDto";
-import { rememberBounded } from "./boundedMemory";
-import { logSuppressed } from "./notificationGateLog";
+import { inboxStore, recordInboxThreadRead } from "./inboxStore";
 import { channelIsSilent, decideChannelMessage } from "./notificationDecision";
+import { logSuppressed } from "./notificationGateLog";
 import { notificationLevelsStore, spaceNotificationLevel } from "./notificationLevels";
 import { isChannelMuted, isSpaceMuted } from "./notificationPreferences";
-import { channelNotice } from "./notificationText";
+import { channelNotice, chatLockedNotice } from "./notificationText";
 import { readReadyAccount } from "./readAccount";
 import type { Watcher, WatcherContext } from "./watcherContext";
 
-/** Threads whose last unread count is remembered at once. */
-const MAX_WATCHED_THREADS = 1_024;
-/** The least gap between two looks at one Space: messages arrive in bursts. */
-const LOOK_GAP_MS = 1_000;
+type ThreadScope = Extract<InvalidationScope, { kind: "spaceThread" }>;
 
-/** The followed threads whose unread count rose from `before` (pure); learns every count. */
-export function risenFollowedThreads(
-  before: ReadonlyMap<string, number>,
-  rows: readonly { channelId: string; threads: readonly ScopedThreadSummary[] }[],
-  firstLook: boolean,
-): { risen: ScopedThreadSummary[]; counts: Map<string, number> } {
-  const risen: ScopedThreadSummary[] = [];
-  const counts = new Map<string, number>();
-  for (const row of rows) {
-    for (const thread of row.threads) {
-      counts.set(thread.anchor, thread.unread);
-      if (firstLook || !thread.following || thread.archived || thread.hidden || thread.hiddenForMe) continue;
-      if (thread.unread > (before.get(thread.anchor) ?? 0)) risen.push(thread);
-    }
-  }
-  return { risen, counts };
+/** Whether a refusal is the app-lock's (the thread commands are refused while the app is locked). */
+function refusedWhileLocked(error: unknown): boolean {
+  return commandErrorCode(error).includes("locked");
 }
 
 export function createThreadWatcher(context: WatcherContext): Watcher {
   const { deps } = context;
-  const unread = new Map<string, number>();
-  const looked = new Set<string>();
-  const lastLook = new Map<string, number>();
-  const trailing = new Map<string, ReturnType<typeof setTimeout>>();
 
-  async function evaluate(spaceId: string): Promise<void> {
-    if (isSpaceMuted(context.preferences(), spaceId)) return;
-    const level = spaceNotificationLevel(context.preferences(), notificationLevelsStore.getState(), spaceId);
-    const rows = await deps.fetchSidebarThreads(spaceId);
-    if (!context.active()) return;
-    const firstLook = !looked.has(spaceId);
-    looked.add(spaceId);
-    const { risen, counts } = risenFollowedThreads(unread, rows, firstLook);
-    for (const [anchor, count] of counts) rememberBounded(unread, anchor, count, MAX_WATCHED_THREADS);
-    if (risen.length === 0) return;
-    // A Space set to nothing or to mentions tells of no thread message: none says it mentions.
-    if (level !== "all") {
-      logSuppressed("channelMessage", `level_${level}`);
+  async function evaluate(scope: ThreadScope): Promise<void> {
+    const { spaceId, channelId, thread } = scope;
+    const mention = scope.mention === true;
+    const preferences = context.preferences();
+    if (isSpaceMuted(preferences, spaceId) || isChannelMuted(preferences, spaceId, channelId)) return;
+    const level = spaceNotificationLevel(preferences, notificationLevelsStore.getState(), spaceId);
+    if (level === "nothing" || (level === "mentions" && !mention)) {
+      logSuppressed(mention ? "mention" : "channelMessage", `level_${level}`);
       return;
     }
-    if (chatLockIsLocked(`group:${spaceId}`)) return;
+    if (!deps.emit && channelIsSilent(preferences, { spaceId, channelId })) return;
+    const attention = context.attention();
+    // The window looking at this very thread: its panel marks it read, nothing to announce.
+    const open = shownThread();
+    if (attention.windowFocused && !attention.locked && open?.spaceId === spaceId && open.anchor === thread) {
+      logSuppressed(mention ? "mention" : "channelMessage", "viewing");
+      return;
+    }
     const account = readReadyAccount(deps.canonical, context.accountId);
     if (account === null) return;
-    const attention = context.attention();
-    for (const thread of risen) {
-      const { channelId } = thread;
-      if (isChannelMuted(context.preferences(), spaceId, channelId) || channelIsSilent(context.preferences(), { spaceId, channelId })) {
-        continue;
-      }
-      // The window looking at this very thread: its panel marks it read, nothing to announce.
-      const open = shownThread();
-      if (attention.windowFocused && !attention.locked && open?.spaceId === spaceId && open.anchor === thread.anchor) {
-        logSuppressed("channelMessage", "viewing");
-        continue;
-      }
-      const threads = await deps.fetchChannelThreads(spaceId, channelId);
-      if (!context.active()) return;
-      const last = threads.find((candidate) => candidate.anchor === thread.anchor)?.lastMessage ?? null;
-      if (last === null || last.authorAccountId === context.accountId) continue;
-      if (scopedBlockedAuthors(account.contacts).has(last.authorAccountId)) continue;
-      // Only the channel's own open view is ignored by the shared rules; this thread was handled above.
-      const delivery = decideChannelMessage(
-        context.preferences(),
-        { ...attention, open: null },
-        { spaceId, channelId },
-        false,
-        level,
-      );
-      const spaces = deps.queryStore.getState().entries;
-      const members = spaces[scopedMembersKey(spaceId)];
-      const author = scopedAuthor(last.authorAccountId, {
-        localAccountId: context.accountId,
-        localName: account.displayName,
-        youLabel: "",
-        contacts: account.contacts,
-        memberNames: scopedMemberNames(members?.kind === "members" ? members.members : []),
-      });
-      const list = spaces[SCOPED_SPACE_LIST_KEY];
-      const space = list?.kind === "spaceList" ? (list.spaces.find((candidate) => candidate.spaceId === spaceId)?.name ?? null) : null;
-      context.deliver(
-        context.messageDelivery(delivery, last.createdAtMs, null, {
-          kind: "channel",
-          spaceId,
-          channelId,
-          thread: thread.anchor,
-        }),
-        {
-          ...channelNotice(deps.environment.copy(), {
-            spaceName: space,
-            channelName: thread.title,
-            sender: author.kind === "id" ? null : author.name,
-            text: last.preview ?? "",
-            mention: false,
-            showContent: context.preferences().showContent,
-          }),
-          target: { kind: "channel", spaceId, channelId, thread: thread.anchor },
-        },
-      );
-    }
-  }
+    const target = { kind: "channel" as const, spaceId, channelId, thread };
+    const delivery = decideChannelMessage(preferences, { ...attention, open: null }, { spaceId, channelId }, mention, level);
+    if (delivery === null && !deps.emit) return;
 
-  function look(spaceId: string): void {
-    const now = Date.now();
-    const last = lastLook.get(spaceId);
-    if (last !== undefined && now - last < LOOK_GAP_MS) {
-      if (!trailing.has(spaceId)) {
-        trailing.set(
-          spaceId,
-          setTimeout(() => {
-            trailing.delete(spaceId);
-            if (context.active()) look(spaceId);
-          }, LOOK_GAP_MS - (now - last)),
-        );
+    // A locked chat, or an app that refuses the read, tells without content.
+    let summary = null;
+    let contentFree = chatLockIsLocked(`group:${spaceId}`);
+    if (!contentFree) {
+      try {
+        summary = await deps.fetchThreadSummary(spaceId, channelId, thread);
+      } catch (error) {
+        if (!refusedWhileLocked(error)) return;
+        contentFree = true;
       }
+    }
+    if (!context.active()) return;
+    const last = summary?.lastMessage ?? null;
+    if (!contentFree && (summary === null || last === null)) return;
+    if (last !== null && (last.authorAccountId === context.accountId || scopedBlockedAuthors(account.contacts).has(last.authorAccountId))) return;
+
+    if (contentFree) {
+      context.deliver(
+        context.messageDelivery(delivery, deps.environment.now(), null, target),
+        { ...chatLockedNotice(deps.environment.copy(), target, deps.environment.chatLockCopy?.()), target },
+      );
       return;
     }
-    lastLook.set(spaceId, now);
-    void context.coalesce(`threads:${spaceId}`, () => evaluate(spaceId)).catch(() => undefined);
+    if (summary === null || last === null) return;
+    const entries = deps.queryStore.getState().entries;
+    const members = entries[scopedMembersKey(spaceId)];
+    const list = entries[SCOPED_SPACE_LIST_KEY];
+    const spaceName =
+      list?.kind === "spaceList" ? (list.spaces.find((candidate) => candidate.spaceId === spaceId)?.name ?? null) : null;
+    const author = scopedAuthor(last.authorAccountId, {
+      localAccountId: context.accountId,
+      localName: account.displayName,
+      youLabel: "",
+      contacts: account.contacts,
+      memberNames: scopedMemberNames(members?.kind === "members" ? members.members : []),
+    });
+    context.deliver(
+      context.messageDelivery(delivery, last.createdAtMs, null, target),
+      {
+        ...channelNotice(deps.environment.copy(), {
+          spaceName,
+          channelName: summary.title,
+          sender: author.kind === "id" ? null : author.name,
+          text: last.preview ?? "",
+          mention,
+          showContent: preferences.showContent,
+        }),
+        target,
+      },
+      // Only a mention is kept in the inbox; a followed thread's message is a notice alone.
+      mention
+        ? {
+            id: `thread:${spaceId}:${thread}:${last.createOperationId}`,
+            kind: "mention",
+            at: last.createdAtMs,
+            actor: author.kind === "id" ? "" : author.name,
+            context: summary.title,
+            source: {
+              type: "thread",
+              space: spaceId,
+              channel: channelId,
+              thread,
+              message: last.createOperationId,
+              createdAt: last.createdAtMs,
+            },
+            ext: { actorId: last.authorAccountId },
+          }
+        : undefined,
+    );
+  }
+
+  /** The thread mentions still in the inbox learn where their thread's read position stands. */
+  function reconcileOpenMentions(): void {
+    const seen = new Set<string>();
+    for (const item of inboxStore.getState().document.items) {
+      const source = item.source;
+      if (item.outcome || source.type !== "thread") continue;
+      const key = `${source.space}/${source.channel}/${source.thread}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      void deps.fetchThreadSummary(source.space, source.channel, source.thread).then(
+        (summary) => {
+          if (context.active() && summary !== null) {
+            recordInboxThreadRead(context.accountId, source.space, source.thread, summary.readAtMs);
+          }
+        },
+        () => undefined,
+      );
+    }
   }
 
   return {
     scopes(scopes: readonly InvalidationScope[]) {
       for (const scope of scopes) {
-        if (scope.kind === "spaceChannel") look(scope.spaceId);
+        if (scope.kind !== "spaceThread") continue;
+        void context
+          .coalesce(`thread:${scope.spaceId}/${scope.thread}`, () => evaluate(scope))
+          .catch(() => undefined);
       }
     },
     start() {
-      return () => {
-        for (const timer of trailing.values()) clearTimeout(timer);
-        trailing.clear();
-        lastLook.clear();
-        unread.clear();
-        looked.clear();
-      };
+      // The inbox loads after the run starts: look once it has had the time to.
+      const timer = setTimeout(() => {
+        if (context.active()) reconcileOpenMentions();
+      }, 5_000);
+      return () => clearTimeout(timer);
     },
   };
 }

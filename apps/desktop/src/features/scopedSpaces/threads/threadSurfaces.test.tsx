@@ -80,6 +80,7 @@ function thread(id: string, overrides: Partial<ScopedThreadSummary> = {}): Scope
     lastActivityMs: 1_000,
     lastMessage: null,
     unread: 0,
+    readAtMs: null,
     canManage: false,
     ...overrides,
   };

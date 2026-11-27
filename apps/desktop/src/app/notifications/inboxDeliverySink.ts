@@ -5,6 +5,7 @@ import type { OsNotifier } from "./osNotifier";
 import { notificationCopy } from "./notificationText";
 import type { InboxItem } from "./inboxModel";
 import { isChannelOpen, isDirectOpen } from "./openConversation";
+import { shownThread } from "../../features/scopedSpaces/threads/threadOpenRequest";
 import { inboxCopy, inboxTitle } from "./inboxCopy";
 import { deliveredNotice } from "./notificationDeliveryPolicy";
 import type { InboxDeliverySink } from "./inboxPublisher";
@@ -15,6 +16,10 @@ function viewingDestination(event: InboxItem, environment: NotificationEnvironme
   const source = event.source,
     open = environment.openConversation();
   if (source.type === "channel") return isChannelOpen(open, source.space, source.channel);
+  if (source.type === "thread") {
+    const shown = shownThread();
+    return shown?.spaceId === source.space && shown.anchor === source.thread;
+  }
   if (source.type === "direct" || source.type === "invite" || source.type === "call")
     return isDirectOpen(open, source.peer);
   const route =
@@ -61,6 +66,8 @@ export function createInboxDeliverySink(options: {
     const target =
       source.type === "channel"
         ? { kind: "channel" as const, spaceId: source.space, channelId: source.channel }
+        : source.type === "thread"
+          ? { kind: "channel" as const, spaceId: source.space, channelId: source.channel, thread: source.thread }
         : source.type === "direct" || source.type === "invite" || source.type === "call"
           ? { kind: "direct" as const, peerAccountId: source.peer }
           : source.type === "friend" || source.type === "buddy"

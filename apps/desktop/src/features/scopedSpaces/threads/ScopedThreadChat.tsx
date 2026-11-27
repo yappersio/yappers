@@ -21,6 +21,7 @@ import { ScopedChannelTimeline } from "../ScopedChannelTimeline";
 import { ScopedComposer } from "../ScopedComposer";
 import { scopedAuthor, scopedExcerpt, scopedLastEditable, scopedMemberNames } from "../scopedTimelineAdapter";
 
+import { recordInboxThreadRead } from "../../../app/notifications/inboxStore";
 import { visiblePendingRows } from "../../../state/sendQueue";
 import {
   pendingScopedMessage,
@@ -120,14 +121,19 @@ export function ScopedThreadChat({
 
   // The thread is read once its newest message is shown and again when a newer one arrives.
   const newest = view.messages[0]?.createOperationId ?? null;
+  const newestAt = view.messages[0]?.createdAtMs ?? 0;
   const marked = useRef<string | null>(null);
   const markRead = useCallback(() => {
     if (newest === null || marked.current === newest || readingObscured || !windowAttention.attended()) return;
     marked.current = newest;
-    void scopedMarkThreadRead(spaceId, channelId, anchor).catch(() => {
-      if (marked.current === newest) marked.current = null;
-    });
-  }, [anchor, channelId, newest, readingObscured, spaceId]);
+    void scopedMarkThreadRead(spaceId, channelId, anchor).then(
+      // A mention of the reader in this thread is read with it.
+      () => recordInboxThreadRead(accountId, spaceId, anchor, newestAt),
+      () => {
+        if (marked.current === newest) marked.current = null;
+      },
+    );
+  }, [accountId, anchor, channelId, newest, newestAt, readingObscured, spaceId]);
   useEffect(() => {
     markRead();
     return windowAttention.onAttended(markRead);

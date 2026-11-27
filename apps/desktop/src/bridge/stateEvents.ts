@@ -29,6 +29,11 @@ export type InvalidationScope =
   | { kind: "spaceReports"; spaceId: string }
   /** B5: `mentionsReader` (present only when true): the change includes a new mention of the reader. */
   | { kind: "spaceChannel"; spaceId: string; channelId: string; mentionsReader?: true }
+  /**
+   * A message of another account first arrived in a thread the reader follows, or mentions the
+   * reader (even in one it does not follow); `thread` is the thread's anchor.
+   */
+  | { kind: "spaceThread"; spaceId: string; channelId: string; thread: string; mention?: true }
   | { kind: "spacePresence"; spaceId: string }
   /** G7-01: these members' cards changed, nothing else of the Space; `accountIds` null for many. */
   | { kind: "spaceMemberProfiles"; spaceId: string; accountIds: string[] | null }
@@ -146,6 +151,7 @@ const SCOPE_FIELDS = {
   spaceMembers: ["spaceId", "accountIds"], spaceRoles: ["spaceId"], spaceChannels: ["spaceId"],
   spaceModeration: ["spaceId"], spaceReports: ["spaceId"],
   spaceChannel: ["spaceId", "channelId", "mentionsReader"], spacePresence: ["spaceId"],
+  spaceThread: ["spaceId", "channelId", "thread", "mention"],
   spaceMemberProfiles: ["spaceId", "accountIds"], messageClock: [], mirror: [],
 } satisfies {
   [K in InvalidationScope["kind"]]:
@@ -159,11 +165,13 @@ function parseScope(value: unknown): InvalidationScope {
     throw new BridgeValidationError(`Unknown invalidation scope: ${kind}`);
   }
   const fields: readonly string[] = SCOPE_FIELDS[scope.kind as InvalidationScope["kind"]];
-  const present = fields.filter((field) => field !== "mentionsReader" || Object.hasOwn(scope, field));
+  const present = fields.filter(
+    (field) => (field !== "mentionsReader" && field !== "mention") || Object.hasOwn(scope, field),
+  );
   exactKeys(scope, ["kind", ...present], "Invalidation scope");
   for (const field of present) {
-    if (field === "mentionsReader") {
-      if (scope.mentionsReader !== true) throw new BridgeValidationError("mentionsReader is invalid");
+    if (field === "mentionsReader" || field === "mention") {
+      if (scope[field] !== true) throw new BridgeValidationError(`${field} is invalid`);
       continue;
     }
     if (field === "accountIds") {

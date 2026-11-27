@@ -20,7 +20,7 @@ export function useSpaceInvalidation(
       const touches = event.scopes.some(
         (scope) =>
           (scope.kind === "space" && scope.spaceId === spaceId) ||
-          (scope.kind === "spaceChannel" && scope.spaceId === spaceId &&
+          ((scope.kind === "spaceChannel" || scope.kind === "spaceThread") && scope.spaceId === spaceId &&
             (channelId === undefined || scope.channelId === channelId)),
       );
       if (fullFromElsewhere(event) || touches) latest.current();

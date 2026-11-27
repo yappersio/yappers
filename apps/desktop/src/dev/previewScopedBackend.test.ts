@@ -1733,6 +1733,32 @@ describe("preview direct messages", () => {
 });
 
 describe("preview threads", () => {
+  it("tells a followed thread's reader with a spaceThread scope, and answers one thread's summary and read position", async () => {
+    const { backend, emitted } = installScenario("default");
+    const ids = { spaceId: TOKYO, channelId: TOKYO_GENERAL };
+    const anchor = await scopedSendMessage(TOKYO, TOKYO_GENERAL, "plan the trip");
+    await backend.invoke("scoped_create_thread", { ...ids, anchor: anchor.operationId, title: "Trip plans" });
+    const kenji = previewIds.account("kenji");
+    emitted.length = 0;
+    await backend.invoke("preview_receive_thread_message", { ...ids, thread: anchor.operationId, authorAccountId: kenji, text: "booked" });
+    const scopes = emitted.flatMap((entry) => ((entry.payload as { scopes?: { kind: string }[] }).scopes ?? []));
+    expect(scopes).toContainEqual({ kind: "spaceThread", spaceId: TOKYO, channelId: TOKYO_GENERAL, thread: anchor.operationId });
+    emitted.length = 0;
+    await backend.invoke("scoped_set_thread_following", { spaceId: TOKYO, anchor: anchor.operationId, following: false });
+    await backend.invoke("preview_receive_thread_message", { ...ids, thread: anchor.operationId, authorAccountId: kenji, text: "plain" });
+    await backend.invoke("preview_receive_thread_message", { ...ids, thread: anchor.operationId, authorAccountId: kenji, text: "@you", mention: true });
+    const later = emitted.flatMap((entry) => ((entry.payload as { scopes?: { kind: string; mention?: true }[] }).scopes ?? [])).filter((scope) => scope.kind === "spaceThread");
+    expect(later).toEqual([expect.objectContaining({ mention: true })]);
+
+    const before = (await backend.invoke("scoped_thread_summary", { ...ids, anchor: anchor.operationId })) as { lastMessage: { preview: string }; unread: number; readAtMs: number | null };
+    expect(before.lastMessage.preview).toBe("@you");
+    expect(before.unread).toBeGreaterThan(0);
+    await backend.invoke("scoped_mark_thread_read", { ...ids, anchor: anchor.operationId });
+    const after = (await backend.invoke("scoped_thread_summary", { ...ids, anchor: anchor.operationId })) as { unread: number; readAtMs: number | null };
+    expect(after.unread).toBe(0);
+    expect(after.readAtMs).not.toBeNull();
+    expect(await backend.invoke("scoped_thread_summary", { ...ids, anchor: "f".repeat(64) })).toBeNull();
+  });
   it("makes a thread on a message, lists it, pages and sends into it, and keeps its messages out of the timeline", async () => {
     const { backend } = installScenario("default");
     const anchor = await scopedSendMessage(TOKYO, TOKYO_GENERAL, "plan the trip");

@@ -79,12 +79,12 @@ export function publishInboxEvent(
   if (chatLockStore.getState().status?.sessionOpen !== true && sourceIsLocked(source, lockedChatKeys()))
     return logSuppressed(event.kind, "chat_locked");
   if (
-    (source.type === "channel" || source.type === "invite" || source.type === "report") &&
+    (source.type === "channel" || source.type === "thread" || source.type === "invite" || source.type === "report") &&
     source.space &&
     isSpaceMuted(prefs, source.space)
   )
     return logSuppressed(event.kind, "space_muted");
-  if (source.type === "channel" && isChannelMuted(prefs, source.space, source.channel))
+  if ((source.type === "channel" || source.type === "thread") && isChannelMuted(prefs, source.space, source.channel))
     return logSuppressed(event.kind, "channel_muted");
   // DND suppresses attention, not security history or actionable source recovery.
   const quiet =

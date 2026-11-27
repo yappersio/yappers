@@ -44,7 +44,7 @@ function thread(overrides: Partial<ScopedThreadSummary> = {}): ScopedThreadSumma
     threadId: "5".repeat(64), anchor: ANCHOR, channelId: CHANNEL, creatorAccountId: ALICE, createdAtMs: 1,
     title: "Plans", archived: false, locked: false, hidden: false, hiddenForMe: false, following: true,
     autoArchive: "24h", tags: [], standalone: false, replyCount: 0, lastActivityMs: 1, lastMessage: null,
-    unread: 0, canManage: false, ...overrides,
+    unread: 0, readAtMs: null, canManage: false, ...overrides,
   };
 }
 

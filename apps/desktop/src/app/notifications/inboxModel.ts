@@ -22,6 +22,15 @@ export type InboxSource =
   | { type: "ownJoin"; space: string; requestedAt: number; verdict: "approved" | "declined" }
   | { type: "buddy"; peer: string }
   | { type: "channel"; space: string; channel: string; message: string; createdAt: number }
+  /** A mention in a thread: it clears against that thread's own read position. */
+  | {
+      type: "thread";
+      space: string;
+      channel: string;
+      thread: string;
+      message: string;
+      createdAt: number;
+    }
   | { type: "direct"; peer: string; sequence: string; createdAt: number; delivery?: string }
   | {
       type: "invite";
@@ -69,6 +78,8 @@ export interface InboxFacts {
   viewedSpaceList?: boolean;
   buddies?: Readonly<Record<string, { trusted: boolean; trustsBack: boolean }>>;
   channelCursors?: Readonly<Record<string, string | null>>;
+  /** `space/thread` to the signed time of the newest message read there (null before any). */
+  threadReads?: Readonly<Record<string, number | null>>;
   directRead?: Readonly<Record<string, { sequence: string | null; createdAt: number | null }>>;
   joinedSpaces?: ReadonlySet<string>;
   returnedCalls?: Readonly<Record<string, number>>;
@@ -146,6 +157,12 @@ export function resolveInboxItem(item: InboxItem, facts: InboxFacts): InboxOutco
         return cursor && channelMessageCursor(source) <= cursor ? "read" : null;
       }
       return null;
+    }
+    case "thread": {
+      const key = `${source.space}/${source.thread}`;
+      if (!facts.threadReads || !Object.hasOwn(facts.threadReads, key)) return null;
+      const readAt = facts.threadReads[key];
+      return readAt !== null && readAt >= source.createdAt ? "read" : null;
     }
     case "direct": {
       const mark = facts.directRead?.[source.peer];
@@ -227,7 +244,9 @@ export function ingestInbox(
   const key = (source: InboxSource) =>
     source.type === "channel"
       ? `${source.space}/${source.channel}`
-      : source.type === "direct"
+      : source.type === "thread"
+        ? `${source.space}/${source.thread}`
+        : source.type === "direct"
         ? source.peer
         : source.type === "status"
           ? source.route
@@ -248,6 +267,12 @@ export function ingestInbox(
     if (
       previous.source.type === "channel" &&
       source.type === "channel" &&
+      previous.source.createdAt > source.createdAt
+    )
+      source = previous.source;
+    if (
+      previous.source.type === "thread" &&
+      source.type === "thread" &&
       previous.source.createdAt > source.createdAt
     )
       source = previous.source;
@@ -393,7 +418,9 @@ export function parseInboxItem(value: unknown): InboxItem | null {
             ? ["peer"]
             : source.type === "channel"
               ? ["space", "channel", "message"]
-              : source.type === "direct"
+              : source.type === "thread"
+                ? ["space", "channel", "thread", "message"]
+                : source.type === "direct"
                 ? ["peer", "sequence"]
                 : source.type === "invite"
                   ? ["peer", "sequence"]
@@ -419,7 +446,7 @@ export function parseInboxItem(value: unknown): InboxItem | null {
   )
     return null;
   if (
-    ["channel", "direct", "invite"].includes(String(source.type)) &&
+    ["channel", "thread", "direct", "invite"].includes(String(source.type)) &&
     !Number.isSafeInteger(source.createdAt)
   )
     return null;

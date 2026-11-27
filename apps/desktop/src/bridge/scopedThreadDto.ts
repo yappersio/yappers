@@ -60,6 +60,8 @@ export interface ScopedThreadSummary {
   lastActivityMs: number;
   lastMessage: ScopedThreadLastMessage | null;
   unread: number;
+  /** The signed time of the newest thread message this device read, or null before any. */
+  readAtMs: number | null;
   canManage: boolean;
 }
 
@@ -114,6 +116,7 @@ export function parseScopedThreadSummary(value: unknown): ScopedThreadSummary {
       "lastActivityMs",
       "lastMessage",
       "unread",
+      "readAtMs",
       "canManage",
     ],
     "Scoped thread",
@@ -135,6 +138,7 @@ export function parseScopedThreadSummary(value: unknown): ScopedThreadSummary {
   assertSafeCount(thread.replyCount, "Scoped thread replyCount");
   assertSafeCount(thread.lastActivityMs, "Scoped thread lastActivityMs");
   assertSafeCount(thread.unread, "Scoped thread unread");
+  if (thread.readAtMs !== null) assertSafeCount(thread.readAtMs, "Scoped thread readAtMs");
   return {
     threadId: thread.threadId,
     anchor: thread.anchor,
@@ -154,6 +158,7 @@ export function parseScopedThreadSummary(value: unknown): ScopedThreadSummary {
     lastActivityMs: thread.lastActivityMs,
     lastMessage: thread.lastMessage === null ? null : parseLastMessage(thread.lastMessage),
     unread: thread.unread,
+    readAtMs: thread.readAtMs as number | null,
     canManage: thread.canManage as boolean,
   };
 }

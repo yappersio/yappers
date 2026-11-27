@@ -7,7 +7,7 @@ import { vi } from "vitest";
 
 import type { AppSnapshot, ContactSnapshot, ConversationMessageSnapshot } from "../../bridge/backend";
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
-import type { ScopedSidebarThreads, ScopedThreadSummary } from "../../bridge/scopedThreadDto";
+import type { ScopedThreadSummary } from "../../bridge/scopedThreadDto";
 import type { ScopedChannelSummary, ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
 import type { ScopedVoiceParticipant, ScopedVoiceState } from "../../bridge/scopedVoiceBridge";
 import type { AppInvalidatedEvent, InvalidationScope } from "../../bridge/stateEvents";
@@ -117,8 +117,9 @@ export function createHarness(options: HarnessOptions = {}) {
   const fetchChannelMessages = vi.fn(async (spaceId: string, channelId: string) => [
     ...(world.pages.get(`${spaceId}/${channelId}`) ?? []),
   ]);
-  const fetchSidebarThreads = vi.fn(async (_spaceId: string) => [] as ScopedSidebarThreads[]);
-  const fetchChannelThreads = vi.fn(async (_spaceId: string, _channelId: string) => [] as ScopedThreadSummary[]);
+  const fetchThreadSummary = vi.fn(
+    async (_spaceId: string, _channelId: string, _anchor: string) => null as ScopedThreadSummary | null,
+  );
   const refreshChannels = vi.fn(async (_spaceId: string) => undefined);
   const fetchVoiceParticipants = vi.fn(async (spaceId: string, channelId: string) => {
     seedParticipants(world.participants, spaceId, channelId);
@@ -172,8 +173,7 @@ export function createHarness(options: HarnessOptions = {}) {
       return Promise.resolve(unlisten);
     },
     fetchChannelMessages,
-    fetchSidebarThreads,
-    fetchChannelThreads,
+    fetchThreadSummary,
     refreshChannels,
     refreshConversation,
     fetchVoiceParticipants,
@@ -246,8 +246,7 @@ export function createHarness(options: HarnessOptions = {}) {
     sounds,
     badge,
     fetchChannelMessages,
-    fetchSidebarThreads,
-    fetchChannelThreads,
+    fetchThreadSummary,
     refreshChannels,
     refreshConversation,
     fetchVoiceParticipants,

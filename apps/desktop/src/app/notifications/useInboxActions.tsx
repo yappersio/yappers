@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { requestThreadOpen } from "../../features/scopedSpaces/threads/threadOpenRequest";
 import { useNavigate } from "react-router";
 import { acceptContact, ignoreContact } from "../../bridge/contactsBridge";
 import { rememberContactProfile } from "../../features/people/knownContactProfiles";
@@ -53,7 +54,7 @@ export function useInboxActions(accountId: string, onNavigate: () => void) {
   function jump(item: InboxItem) {
     const source = item.source;
     let path = "/people";
-    if (source.type === "channel") path = buildSpaceChannelRoute(source.space, source.channel);
+    if (source.type === "channel" || source.type === "thread") path = buildSpaceChannelRoute(source.space, source.channel);
     else if (source.type === "report") {
       path = buildSpaceRoute(source.space);
       reportStore.getState().openQueue(accountId, source.space);
@@ -63,6 +64,9 @@ export function useInboxActions(accountId: string, onNavigate: () => void) {
     else if (source.type === "ownJoin")
       path = source.verdict === "approved" ? buildSpaceRoute(source.space) : "/spaces";
     else if (source.type === "status") path = source.route;
+    if (source.type === "thread") {
+      requestThreadOpen({ spaceId: source.space, channelId: source.channel, anchor: source.thread });
+    }
     onNavigate();
     acknowledgeInbox(item.id);
     inboxStore.setState({ open: false });

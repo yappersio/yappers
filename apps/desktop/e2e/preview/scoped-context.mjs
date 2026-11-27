@@ -34,6 +34,10 @@ export const scope = {
   spaceList: () => ({ kind: "spaceList" }),
   space: (spaceId) => ({ kind: "space", spaceId }),
   channel: (spaceId, channelId) => ({ kind: "spaceChannel", spaceId, channelId }),
+  /** A message of another account first arrived in a followed thread, or mentions the reader. */
+  thread: (spaceId, channelId, thread, mention = false) => ({
+    kind: "spaceThread", spaceId, channelId, thread, ...(mention ? { mention: true } : {}),
+  }),
   spacePresence: (spaceId) => ({ kind: "spacePresence", spaceId }),
 };
 
