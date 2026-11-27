@@ -821,3 +821,50 @@ fn a_released_edit_joins_the_objectless_list() {
         "{wanted:?}"
     );
 }
+
+/// No caps on self actions: a rebuild charges none of the local account's
+/// own objects, so an author whose own messages are far past the budget
+/// still holds and shows every one of them after a rebuild.
+#[test]
+fn a_rebuild_charges_none_of_the_local_accounts_own_objects() {
+    let owner = TestAccount::create("flood-own-owner");
+    let (room_id, channel_id) = room_with_members(&owner, &[], 1_000);
+    let creates: Vec<RoomOperationId> = (0..5)
+        .map(|index| {
+            owner.send(
+                room_id,
+                channel_id,
+                &text(index, 12 * 1_024),
+                10_000 + index * 60_000,
+            )
+        })
+        .collect();
+    let lane = lane_of(&owner, room_id, channel_id, owner.account_id());
+    let operations = lane_operations(&owner, lane);
+    super::test_support::finish_deferred_index(&owner.app, room_id);
+    // A budget far below the five large messages.
+    flood::BUDGET_OVERRIDE.with(|limit| limit.set(Some(16 * 1_024)));
+    index::force_stale_for_test(owner.app.store(), room_id).unwrap();
+    let lock = owner.app.scoped_rooms().room_owner(room_id).unwrap();
+    for _ in 0..8_192 {
+        let held = lock.lock().unwrap();
+        let done = index::reconcile_index_upgrade_chunk(&owner.app, room_id).unwrap();
+        drop(held);
+        if done {
+            break;
+        }
+    }
+    flood::BUDGET_OVERRIDE.with(|limit| limit.set(None));
+    let topic = index::channel_topic(room_id, channel_id).unwrap();
+    let batch = index::IndexBatch::new(&owner.app, room_id);
+    assert_eq!(batch.budget(topic, owner.account_id()).unwrap(), 0);
+    assert_eq!(batch.space_budget(owner.account_id()).unwrap(), 0);
+    assert_eq!(held(&owner, &operations), 5);
+    for create in creates {
+        assert!(
+            owner
+                .text_of(room_id, channel_id, create)
+                .starts_with("edit ")
+        );
+    }
+}

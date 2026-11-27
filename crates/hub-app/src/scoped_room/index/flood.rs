@@ -180,7 +180,8 @@ impl IndexBatch<'_> {
         Ok(())
     }
 
-    /// Space flood #1, an index rebuild's audit: charges the stored publication
+    /// Space flood #1, an index rebuild's audit: charges another account's
+    /// stored publication
     /// `operation_id`'s object, when this store holds it, to its author's
     /// budgets, whatever their bound -- the counters are rebuilt from the
     /// objects held, in the pass that rebuilds them.
@@ -189,6 +190,18 @@ impl IndexBatch<'_> {
         operation_id: RoomOperationId,
         row: &ContentRow,
     ) -> Result<(), ScopedRoomError> {
+        // No caps on self actions: the local account's own objects are never
+        // charged, here as at admission, so a rebuild leaves its own
+        // messages' budgets untouched.
+        let account = row.chain.lane.account_id;
+        if account
+            == self
+                .app
+                .scoped_room_runtime
+                .local_account_id(self.app.store())?
+        {
+            return Ok(());
+        }
         let Some((digest, bytes)) = self.publication_object(row.chain.lane_scope, operation_id)?
         else {
             return Ok(());
@@ -197,7 +210,6 @@ impl IndexBatch<'_> {
             return Ok(());
         }
         let topic = channel_topic(self.room_id, row.chain.lane.channel_id)?;
-        let account = row.chain.lane.account_id;
         self.move_budget(topic, account, bytes, true)?;
         self.move_budget(space_budget_topic(self.room_id), account, bytes, true)
     }
