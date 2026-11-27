@@ -130,6 +130,11 @@ extensions! {
         /// UI that shows the badge must verify it against the mirror role the
         /// Space's governance grants that account, never trust this byte alone.
         6 => server_mirror: bool,
+        /// The account declares itself automated (a bot): the account profile's flag
+        /// (`hub_core::domain::ProfileSetExt::automated`), `Some(true)` or absent. Every member
+        /// shows a BOT badge by its name, because a bot reads the Space's messages as a member.
+        /// Self-declared: a modified client can leave it out, and moderators can still kick.
+        8 => automated: bool,
     }
 }
 
@@ -186,6 +191,9 @@ impl RoomMemberProfileCardUnsigned {
         }
         if self.ext.invite.is_some_and(|invite| !invite.is_valid()) {
             return Err(RoomMemberProfileCardShapeError::InvalidInvite);
+        }
+        if self.ext.automated == Some(false) {
+            return Err(RoomMemberProfileCardShapeError::InvalidAutomatedFlag);
         }
         // Checked here too, so a card inside a signed one or a frame keeps
         // the bound its own body has.
@@ -292,6 +300,8 @@ pub enum RoomMemberProfileCardShapeError {
         "room member profile card invite must name a nonzero code and a 1 to 2^53 - 1 seal time"
     )]
     InvalidInvite,
+    #[error("room member profile card automated flag is absent when unset, never false")]
+    InvalidAutomatedFlag,
     #[error("room member profile card extension region is over its caps")]
     ExtensionTooLarge,
     #[error("room member profile card device signature must not be zero")]

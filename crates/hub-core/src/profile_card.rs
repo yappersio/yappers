@@ -27,6 +27,9 @@ extensions! {
         2 => banner: ProfileBannerKey,
         /// The immutable profile photo, fetched by authorized siblings and friends.
         4 => small_avatar_ref: ProfileAvatarBlobRef,
+        /// The profile's automated-account flag (`ProfileSetExt::automated`): `Some(true)` for a
+        /// bot, absent for a person.
+        6 => automated: bool,
     }
 }
 
@@ -84,6 +87,9 @@ impl ProfileCardUnsigned {
                 .validate_shape()
                 .map_err(|_| ProfileCardShapeError::InvalidAvatarReference)?;
         }
+        if self.ext.automated == Some(false) {
+            return Err(ProfileCardShapeError::InvalidAutomatedFlag);
+        }
         Ok(())
     }
 }
@@ -108,6 +114,8 @@ pub enum ProfileCardShapeError {
     InvalidBannerKey,
     #[error("profile card avatar reference is invalid")]
     InvalidAvatarReference,
+    #[error("profile card automated flag is absent when unset, never false")]
+    InvalidAutomatedFlag,
 }
 
 impl private::Sealed for ProfileCardUnsigned {}
