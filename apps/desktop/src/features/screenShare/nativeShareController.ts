@@ -170,12 +170,13 @@ export function createNativeShareController(
     onViewers: (viewers) => {
       if (running(candidate)) update({ viewers });
     },
-    // The native capture's size is not the page's to read: a monitor's overlay is placed when
-    // the computer has one monitor, and a window's strokes stay on the viewers' pictures.
+    // The host knows the captured monitor's place; a window's strokes stay on the viewers'
+    // pictures.
     ...screenShareDraw.handlers(() => ({
       surface: candidate.request.surface === "window" ? "window" : "monitor",
       width: 0,
       height: 0,
+      native: true,
     })),
     onCaptureEnded: (reason) => void teardown(candidate, endOf(reason), true),
     onSoundBlocked: () => {

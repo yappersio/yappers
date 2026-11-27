@@ -105,7 +105,7 @@ function overlayTargetOf(captured: MediaStreamTrack): OverlayTarget {
   const surface = settings.displaySurface === "monitor" ? "monitor"
     : settings.displaySurface === "window" || settings.displaySurface === "browser" ? "window"
       : "unknown";
-  return { surface, width: settings.width ?? 0, height: settings.height ?? 0 };
+  return { surface, width: settings.width ?? 0, height: settings.height ?? 0, native: false };
 }
 
 /** What the screen track streams: a display, one window, or a video device (a camera, OBS). */

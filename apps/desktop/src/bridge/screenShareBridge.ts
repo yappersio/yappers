@@ -800,6 +800,8 @@ export interface OverlayTarget {
   surface: "monitor" | "window" | "unknown";
   width: number;
   height: number;
+  /** A native capture: the host knows the captured monitor's place itself. */
+  native: boolean;
 }
 
 /** One stroke batch for the sharer's overlay: `key` names its stroke. */
@@ -822,6 +824,7 @@ export async function showDrawOverlay(target: OverlayTarget): Promise<boolean> {
       surface: target.surface,
       width: Math.max(0, Math.trunc(target.width)),
       height: Math.max(0, Math.trunc(target.height)),
+      native: target.native,
     },
   });
   return shown === true;

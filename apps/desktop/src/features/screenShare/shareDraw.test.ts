@@ -6,7 +6,7 @@ import { drawStore } from "./drawStore";
 import { createShareDraw, type ShareDrawHost } from "./shareDraw";
 
 const peer = (seed: string) => ({ accountId: `acc${seed}`, deviceId: `dev${seed}` });
-const target: OverlayTarget = { surface: "monitor", width: 1_920, height: 1_080 };
+const target: OverlayTarget = { surface: "monitor", width: 1_920, height: 1_080, native: false };
 
 function stroke(id: number): DrawnStroke {
   return { drawer: peer("1"), color: 2, stroke: id, width: 4, end: false, points: [1, 2, 3, 4] };
@@ -93,7 +93,7 @@ describe("the sharer's draw overlay", () => {
   it("keeps strokes on the viewers only where no overlay shows", async () => {
     const { fake, drawn, runTimers } = host(false);
     const draw = createShareDraw(fake);
-    const handlers = draw.handlers(() => ({ surface: "window", width: 0, height: 0 }));
+    const handlers = draw.handlers(() => ({ surface: "window", width: 0, height: 0, native: false }));
     handlers.onDrawers?.([], [{ peer: peer("1"), color: 0 }]);
     await settle();
     handlers.onStroke?.(stroke(1));
