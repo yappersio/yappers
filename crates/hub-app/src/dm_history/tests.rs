@@ -3191,11 +3191,16 @@ async fn parked_unknown_final_writer_rejects_real_revocation_or_identity_replace
                 .unwrap();
         } else {
             // Another real installed same-account device marker replaces this
-            // one after preparation. No fabricated selector or marker encoding.
-            let replacement =
-                std::fs::read(fixture._dirs[1].path().join("identity.current")).unwrap();
-            assert_ne!(replacement, original_marker);
-            std::fs::write(&marker_path, replacement).unwrap();
+            // one after preparation. No fabricated selector or marker encoding:
+            // its own opened bytes, sealed under this folder's key (ADR 0067).
+            let replacement = hub_store::read_identity_file_for_test(
+                &fixture._dirs[1].path().join("identity.current"),
+            );
+            assert_ne!(
+                replacement,
+                hub_store::read_identity_file_for_test(&marker_path)
+            );
+            hub_store::write_identity_file_for_test(&marker_path, &replacement);
         }
         assert!(matches!(
             fixture.apps[0].store().park_history_and_record_cursor(

@@ -69,9 +69,17 @@ pub(super) async fn send_both_orders(
     let decision_id = id(&ticket, decision.envelope.delivery_id.as_bytes());
     assert!((120..=136).contains(&decision_id.as_bytes()[0]));
     for before in [true, false] {
-        let mut entropy = select(&ticket, |copy| {
-            copy != decision_id && (copy < decision_id) == before
-        });
+        // A DM's delivery id is bound to its author and id salt (1d7403b9e):
+        // the salt, not the outbox's entropy, places the copy before or after
+        // the decision's.
+        let salt = (1_u128..=4096)
+            .map(u128::to_be_bytes)
+            .find(|salt| {
+                let delivery = hub_core::direct_message::dm_delivery_id(account, salt);
+                let copy = id(&ticket, delivery.as_bytes());
+                copy != decision_id && (copy < decision_id) == before
+            })
+            .expect("bounded deterministic fixture salt search");
         let packet = app
             .friend_packet_authoring()
             .enqueue(
@@ -89,11 +97,11 @@ pub(super) async fn send_both_orders(
                         "after acceptance"
                     },
                     None,
-                    hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+                    salt,
                 )
                 .unwrap(),
                 hub_core::time::unix_now_ms_saturating(),
-                &mut entropy,
+                &mut OsEntropy,
             )
             .unwrap();
         assert_eq!(
