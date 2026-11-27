@@ -49,10 +49,19 @@ pub(super) async fn pending_sender(
             .is_empty(),
         "consumed peer staging is reclaimed by the production inbox maintenance turn"
     );
+    // Since 8bfd280e7 (owner fix, 2026-11-25) a renewed request from a
+    // pending sender supersedes its pending one: the projection keeps the one
+    // pending request, and the renewals it admits are bounded by the sender's
+    // two-row live allowance -- never one more peer, reservation or document.
+    let after = bob.store().relationships().usage(account).unwrap();
+    assert_eq!(after.peer_reservation_count, before.peer_reservation_count);
     assert_eq!(
-        bob.store().relationships().usage(account).unwrap(),
-        before,
-        "a pending sender cannot append more requested nodes before the local decision"
+        after.materialized_document_count,
+        before.materialized_document_count
+    );
+    assert!(
+        after.event_count <= before.event_count + 2,
+        "a pending sender's renewals stay within its live allowance: {after:?}"
     );
 }
 
