@@ -479,14 +479,24 @@ export function ScopedAutoModEditor({
   const read = async (silent: boolean) => {
     try {
       const automod = await scopedAutomod(spaceId);
-      const current = draftRef.current;
-      if (current !== null && !sameRule(current, ruleOf(automod))) {
-        if (silent && !sameRule(current, ruleOf(savedRef.current ?? automod))) {
-          savedRef.current = automod;
-          setSaved(automod);
+      if (silent) {
+        const savedBefore = savedRef.current;
+        // Nothing the moderator saved changed: keep the draft untouched.
+        if (savedBefore !== null && sameRule(ruleOf(automod), ruleOf(savedBefore))) return;
+        const draft = draftRef.current;
+        const edited = draft !== null && savedBefore !== null && !sameRule(draft, ruleOf(savedBefore));
+        savedRef.current = automod;
+        setSaved(automod);
+        // A real saved change under unsaved edits: warn and keep the draft.
+        if (edited && draft !== null && !sameRule(draft, ruleOf(automod))) {
           setChangedElsewhere(true);
           return;
         }
+        setDraft(ruleOf(automod));
+        setPhase("ready");
+        setErrorCode(null);
+        setChangedElsewhere(false);
+        return;
       }
       adopt(automod);
     } catch (error) {
@@ -512,7 +522,8 @@ export function ScopedAutoModEditor({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [spaceId]);
 
-  useSpaceInvalidation(spaceId, () => void read(true));
+  // AutoMod writes are Space-scope changes; messages in its channels are not.
+  useSpaceInvalidation(spaceId, () => void read(true), undefined, { spaceOnly: true });
 
   const edit = (change: (rule: ScopedAutoModRule) => ScopedAutoModRule) => {
     setDraft((current) => current === null ? current : change(current));
