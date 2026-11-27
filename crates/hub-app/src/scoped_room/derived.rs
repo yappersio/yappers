@@ -587,19 +587,29 @@ fn plan_mention(
     Ok(())
 }
 
-/// Whether any content of `room_id` waits for the worker -- queued, or for
-/// its epoch's key: what it finds is not all found yet.
-pub(super) fn waits(store: &Store, room_id: RoomId) -> Result<bool, ScopedRoomError> {
+/// At most `limit` operations of `room_id` that wait for the worker --
+/// queued, or for their epoch's key.
+pub(super) fn waiting_operations(
+    store: &Store,
+    room_id: RoomId,
+    limit: usize,
+) -> Result<Vec<RoomOperationId>, ScopedRoomError> {
+    let mut waiting = Vec::new();
     for state in [QUEUED, AWAITING_KEY] {
         let (start, end) = queue_range(room_id, state, None);
-        if !store
-            .room_scoped_index_range(Table::DecryptQueue, &start, &end, 1)?
-            .is_empty()
-        {
-            return Ok(true);
+        for (key, _) in store.room_scoped_index_range(
+            Table::DecryptQueue,
+            &start,
+            &end,
+            limit - waiting.len(),
+        )? {
+            waiting.push(queue_entry(&key)?.1);
+        }
+        if waiting.len() >= limit {
+            break;
         }
     }
-    Ok(false)
+    Ok(waiting)
 }
 
 /// Folds `value` for a mention match: without accents, lowercase, the

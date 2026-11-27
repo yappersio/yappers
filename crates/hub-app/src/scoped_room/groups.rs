@@ -320,7 +320,7 @@ impl ScopedRoomUseCases {
             unread_partial: syncing
                 || unread_count
                     .is_none_or(|count| count >= projection::MAX_SCOPED_CHANNEL_UNREAD_COUNT)
-                || derived::waits(self.app.store(), room)?,
+                || index::others_content_waits(&self.app, room, self.local_account_id()?)?,
             ongoing_call,
             revision: self.app.store().room_scoped_revision(room)?,
             room_id: room,

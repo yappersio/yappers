@@ -10491,9 +10491,37 @@ impl ScopedRoomUseCases {
         let partial = rows.len() == limit
             || late_rows.len() == MAX_LATE_UNREAD_PER_CHANNEL
             || counted >= cap
-            || derived::waits(store, room_id)?;
+            || others_content_waits(&self.app, room_id, local_account_id)?;
         Ok((counted.min(cap), partial))
     }
+}
+
+/// How many waiting operations [`others_content_waits`] looks at before it
+/// answers that some may be another account's.
+const WAITING_LOOK: usize = 64;
+
+/// Whether content of another account than `local_account_id` waits for this
+/// device's worker in `room_id`, so a count read off derived rows -- its
+/// mentions, a thread's unread -- may fall short. The local account's own
+/// messages, which the worker opens too (docs/design/threads.md), never
+/// mention it nor count as unread, so they never make a count partial.
+pub(super) fn others_content_waits(
+    app: &HubApp,
+    room_id: RoomId,
+    local_account_id: AccountId,
+) -> Result<bool, ScopedRoomError> {
+    let waiting = derived::waiting_operations(app.store(), room_id, WAITING_LOOK + 1)?;
+    if waiting.len() > WAITING_LOOK {
+        return Ok(true);
+    }
+    let batch = IndexBatch::new(app, room_id);
+    for operation_id in waiting {
+        match batch.content(operation_id)? {
+            Some(row) if row.chain.lane.account_id == local_account_id => {}
+            _ => return Ok(true),
+        }
+    }
+    Ok(false)
 }
 
 impl IndexBatch<'_> {
