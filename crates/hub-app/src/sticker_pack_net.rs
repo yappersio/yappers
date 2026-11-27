@@ -384,6 +384,7 @@ pub struct NetworkStickerPackPeers<D: StickerPackPeerDialer> {
     dialer: D,
     peers: Vec<IrohEndpointAddr>,
     last: Mutex<Option<usize>>,
+    cancel: tokio_util::sync::CancellationToken,
 }
 
 impl<D: StickerPackPeerDialer> NetworkStickerPackPeers<D> {
@@ -394,7 +395,15 @@ impl<D: StickerPackPeerDialer> NetworkStickerPackPeers<D> {
             dialer,
             peers,
             last: Mutex::new(None),
+            cancel: tokio_util::sync::CancellationToken::new(),
         }
+    }
+
+    /// Stops every request, the one in flight included, once `cancel` fires.
+    #[must_use]
+    pub fn with_cancel(mut self, cancel: tokio_util::sync::CancellationToken) -> Self {
+        self.cancel = cancel;
+        self
     }
 
     async fn item(
@@ -408,11 +417,12 @@ impl<D: StickerPackPeerDialer> NetworkStickerPackPeers<D> {
             .into_iter()
             .chain((0..self.peers.len()).filter(|index| Some(*index) != first));
         for index in order {
-            if let Some(bytes) = self
-                .dialer
-                .ask(&self.peers[index], kind, hash, max_bytes)
-                .await
-            {
+            let asked = tokio::select! {
+                biased;
+                () = self.cancel.cancelled() => return Err(StickerPackError::Cancelled),
+                asked = self.dialer.ask(&self.peers[index], kind, hash, max_bytes) => asked,
+            };
+            if let Some(bytes) = asked {
                 if let Ok(mut last) = self.last.lock() {
                     *last = Some(index);
                 }

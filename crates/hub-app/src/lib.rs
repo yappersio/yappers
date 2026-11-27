@@ -267,6 +267,8 @@ pub use sticker_pack_net::{
     COPIED_PACK_DIRECTORY, EndpointDialer, LocalThenNetwork, NetworkStickerPackPeers,
     PACK_MANIFEST_DIRECTORY, STICKER_DIRECTORY, StickerPackFolders, StickerPackPeerDialer,
 };
+/// The token that stops a sticker pack copy, the request in flight included.
+pub use tokio_util::sync::CancellationToken as StickerPackCancel;
 
 use std::{
     collections::{BTreeMap, BTreeSet},

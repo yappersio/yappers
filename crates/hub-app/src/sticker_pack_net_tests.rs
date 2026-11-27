@@ -321,3 +321,94 @@ async fn an_offline_author_is_skipped_and_the_pack_comes_from_another_holder() {
         Some(StickerPackError::OwnerOffline)
     );
 }
+
+/// A peer that holds the manifest and answers it at once, but never finishes
+/// sending a sticker: it cancels the copy while that request is in flight.
+struct StallingPeer {
+    manifest: ([u8; 32], Vec<u8>),
+    cancel: crate::StickerPackCancel,
+}
+
+impl StickerPackPeerDialer for StallingPeer {
+    async fn ask(
+        &self,
+        _peer: &IrohEndpointAddr,
+        kind: StickerPackItemKind,
+        hash: [u8; 32],
+        _max_bytes: usize,
+    ) -> Option<Vec<u8>> {
+        if kind == StickerPackItemKind::MANIFEST && hash == self.manifest.0 {
+            return Some(self.manifest.1.clone());
+        }
+        self.cancel.cancel();
+        std::future::pending().await
+    }
+}
+
+#[tokio::test]
+async fn a_cancel_stops_the_request_in_flight_and_between_stickers() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = StickerPackFolders::of(root.path());
+    let pack = publish(&folders, 8);
+    let device = &pack.device;
+    let key = |account: AccountId, device_id, generation| -> Option<Ed25519PublicKey> {
+        (account == AUTHOR && device_id == device.device_id() && generation == device.generation())
+            .then(|| device.signing_key().public_key())
+    };
+    // In flight: the stalled sticker request ends as cancelled, not after its timeout.
+    let cancel = crate::StickerPackCancel::new();
+    let stalling = NetworkStickerPackPeers::new(
+        StallingPeer {
+            manifest: (pack.reference.manifest, pack.manifest.clone()),
+            cancel: cancel.clone(),
+        },
+        vec![address(13)],
+    )
+    .with_cancel(cancel.clone());
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        copy_sticker_pack(
+            &stalling,
+            &pack.reference,
+            key,
+            |_| false,
+            |_, _| {},
+            || cancel.is_cancelled(),
+        ),
+    )
+    .await
+    .expect("the cancel ended the request at once");
+    assert_eq!(result.err(), Some(StickerPackError::Cancelled));
+
+    // Between stickers: progress reports one, then the cancel stops the rest.
+    let mut held = HashMap::new();
+    held.insert(pack.reference.manifest, pack.manifest.clone());
+    for bytes in &pack.stickers {
+        held.insert(id(bytes), bytes.clone());
+    }
+    let holder = address(14);
+    let peers = NetworkStickerPackPeers::new(
+        FakePeers {
+            holdings: HashMap::from([(holder.clone(), held)]),
+            asked: AtomicUsize::new(0),
+        },
+        vec![holder],
+    );
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let mut seen = Vec::new();
+    let copied = copy_sticker_pack(
+        &peers,
+        &pack.reference,
+        key,
+        |_| false,
+        |done, total| {
+            seen.push((done, total));
+            stop.store(true, Ordering::Relaxed);
+        },
+        || stop.load(Ordering::Relaxed),
+    )
+    .await
+    .unwrap();
+    assert!(copied.is_none());
+    assert_eq!(seen, vec![(1, 2)]);
+}

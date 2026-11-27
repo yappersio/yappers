@@ -46,6 +46,8 @@ pub enum StickerPackError {
     StickerMismatch,
     #[error("no peer that holds the pack can be reached now")]
     OwnerOffline,
+    #[error("the copy was cancelled")]
+    Cancelled,
 }
 
 /// One sticker a pack is published with: its canonical bytes, title and emoji.
