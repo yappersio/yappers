@@ -1096,7 +1096,7 @@ impl ScopedRoomUseCases {
                 .clear_room_scoped_owed_rotations_if_unchanged(room_id, &owed)?;
             return Ok(());
         }
-        let now_ms = super::session_runtime::current_time_ms().unwrap_or(due_by_ms);
+        let now_ms = governance::owed_rotation_clock_ms(&self.app).unwrap_or(due_by_ms);
         for (line, read) in due {
             // The Space's line carries every public channel's audience root;
             // one rotation of it is every exposed public channel's, as a loss

@@ -658,6 +658,9 @@ async fn the_watcher_pays_a_row_due_in_sixty_seconds() {
 /// SEC-1: a watcher starts before the loss, so the row exists only in the
 /// watcher's own running life: the authored loss batch re-arms it, and the
 /// next due row is paid. Without the re-arm the watcher sleeps for ever.
+/// The coalescing window is judged on the test's own clock
+/// (`governance::owed_rotation_clock_ms`), never on how fast the machine
+/// ran, so the test is deterministic.
 #[tokio::test(start_paused = true)]
 async fn a_watcher_started_before_the_loss_pays_the_row_it_records() {
     let owner = TestAccount::create("sec1-live-owner");
@@ -682,6 +685,8 @@ async fn a_watcher_started_before_the_loss_pays_the_row_it_records() {
         .kick_member(owner.device(), room_id, carol.account_id(), now_ms)
         .expect("the second kick records a row");
     let before = current_epoch(&owner, room_id, channel);
+    // When the first row is paid, the line's epoch is past its window.
+    governance::set_admission_clock(&owner.app, now_ms + 1_000);
 
     let cancel = CancellationToken::new();
     let mut sweeps = ScopedSweeps::new(cancel.clone());
@@ -697,6 +702,9 @@ async fn a_watcher_started_before_the_loss_pays_the_row_it_records() {
     })
     .await;
     let paid = current_epoch(&owner, room_id, channel);
+    // The paid rotation was signed at the test's clock; the second row is
+    // paid once that epoch is past its window too.
+    governance::set_admission_clock(&owner.app, now_ms + 2_000);
 
     owner
         .app
