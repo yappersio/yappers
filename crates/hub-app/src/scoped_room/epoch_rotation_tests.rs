@@ -332,7 +332,7 @@ fn refresh(
     state: &GovernanceState,
     channel_id: RoomChannelId,
 ) -> EpochRefresh {
-    epoch_refresh(account.app.store(), state, channel_id).expect("read the epoch's refresh")
+    epoch_refresh(&account.app, state, channel_id).expect("read the epoch's refresh")
 }
 
 /// `author`'s writer lane in `channel_id`, under the membership incarnation

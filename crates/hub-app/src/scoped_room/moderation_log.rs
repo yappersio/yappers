@@ -125,6 +125,7 @@ impl ScopedRoomUseCases {
         if !permitted(&state, local) {
             return Err(rejected());
         }
+        let marks = governance::marks(&self.app, room_id)?;
         let mut cursor = cursor.unwrap_or_default();
         if cursor.position_after.as_ref().is_some_and(|position| {
             position.len() != 108
@@ -187,7 +188,9 @@ impl ScopedRoomUseCases {
                     partial = true;
                     continue;
                 }
-                if let Some(entry) = self.moderation_governance_row(&state, local, &operation)? {
+                if let Some(entry) =
+                    self.moderation_governance_row(&state, &marks, local, &operation)?
+                {
                     rows.push(entry);
                 }
             }
@@ -365,6 +368,7 @@ impl ScopedRoomUseCases {
     fn moderation_governance_row(
         &self,
         state: &GovernanceState,
+        marks: &std::collections::BTreeSet<RoomOperationId>,
         local: AccountId,
         operation: &SignedRoomScopedOperation,
     ) -> Result<Option<ScopedModerationLogRow>, ScopedRoomError> {
@@ -497,11 +501,7 @@ impl ScopedRoomUseCases {
         {
             return Ok(None);
         }
-        entry.arrived_after_removal = governance::arrived_after_removal(
-            self.app.store(),
-            operation.unsigned.id_body.scope.room_id,
-            entry.operation_id,
-        )?;
+        entry.arrived_after_removal = marks.contains(&entry.operation_id);
         if !state.is_admitted(entry.operation_id) {
             entry.status = "held";
             entry.reason = Some("awaiting_evidence");

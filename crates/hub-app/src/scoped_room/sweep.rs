@@ -2000,7 +2000,7 @@ impl ScopedRoomUseCases {
             }
         }
         let recipients = if manages_channels && !complete {
-            epoch_rotation::history_readers(store, &state, channel_id)?
+            epoch_rotation::history_readers(&self.app, &state, channel_id)?
         } else {
             Vec::new()
         };
@@ -2122,12 +2122,12 @@ impl ScopedRoomUseCases {
             state = governance::state(&self.app, room_id)?;
             holders = epoch_rotation::EpochDeviceHolders::of(store, &state, channel_id)?;
         }
+        let marks = governance::marks(&self.app, room_id)?;
         let others_lacking = manages_channels
             && seal_others
             && accounts.iter().any(|account| {
                 account.account_id() != author.account_id()
-                    && governance::served_reader(store, &state, channel_id, account.account_id())
-                        .unwrap_or(false)
+                    && governance::served_reader(&marks, &state, channel_id, account.account_id())
                     && !epoch_rotation::account_devices_lacking(
                         &state, channel_id, account, false, &holders,
                     )

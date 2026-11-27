@@ -323,7 +323,7 @@ fn unsealed_readers(
     state: &GovernanceState,
     channel_id: RoomChannelId,
 ) -> Vec<(AccountId, RoomOperationId)> {
-    epoch_rotation::unsealed_readers(account.app.store(), state, channel_id)
+    epoch_rotation::unsealed_readers(&account.app, state, channel_id)
         .expect("read the unsealed readers")
 }
 
@@ -2534,7 +2534,7 @@ fn two_sweeping_devices_converge_on_one_current_epoch() {
         import_space(&carol, sweeper, room_id);
         let state = space_state(sweeper, room_id);
         assert_eq!(
-            epoch_rotation::epoch_refresh(sweeper.app.store(), &state, staff)
+            epoch_rotation::epoch_refresh(&sweeper.app, &state, staff)
                 .expect("read the epoch's refresh"),
             epoch_rotation::EpochRefresh::Rotate,
             "the leave leaves staff's key with carol"

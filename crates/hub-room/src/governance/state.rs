@@ -1829,45 +1829,39 @@ impl GovernanceState {
             .max()
     }
 
-    /// ADR 0066 key custody: the records each source of `account_id`'s
-    /// access to `channel_id` stands on -- none for the owner, the
-    /// appointment for an Admin, the grant for a member or everyone grant,
-    /// and the grant with the assignment for a role grant. `None` when the
-    /// account has no access there.
-    #[must_use]
-    pub fn channel_access_records(
+    /// ADR 0066 key custody: whether `account_id` has access to `channel_id`
+    /// and every source of it rests on a record `marked` says -- an Admin's
+    /// appointment, a member or everyone grant, or a role grant or its role
+    /// assignment. The owner's access rests on no record. Stops at the first
+    /// source resting on no marked record, and allocates nothing.
+    pub fn access_only_through(
         &self,
         account_id: AccountId,
         channel_id: RoomChannelId,
-    ) -> Option<Vec<Vec<RoomOperationId>>> {
-        self.channel_access(account_id, channel_id)?;
-        let member = self.members.get(&account_id)?;
-        if self.owner == Some(account_id) {
-            return Some(vec![Vec::new()]);
+        marked: impl Fn(RoomOperationId) -> bool,
+    ) -> bool {
+        if self.channel_access(account_id, channel_id).is_none() || self.owner == Some(account_id) {
+            return false;
         }
-        let mut sources: Vec<Vec<RoomOperationId>> = Vec::new();
-        if member.admin {
-            sources.extend(
-                member
-                    .appointments
-                    .iter()
-                    .map(|appointment| vec![*appointment]),
-            );
+        let Some(member) = self.members.get(&account_id) else {
+            return false;
+        };
+        if member.admin && member.appointments.iter().any(|id| !marked(*id)) {
+            return false;
         }
-        for (grant_id, grant) in self.reaching(channel_id, account_id, member) {
-            match grant.grantee {
-                RoomChannelAccessGrantee::Role { role_id } => sources.extend(
-                    member
-                        .roles
-                        .get(&role_id)
-                        .into_iter()
-                        .flatten()
-                        .map(|assignment| vec![grant_id, *assignment]),
-                ),
-                _ => sources.push(vec![grant_id]),
-            }
-        }
-        Some(sources)
+        self.reaching(channel_id, account_id, member)
+            .all(|(grant_id, grant)| match grant.grantee {
+                RoomChannelAccessGrantee::Role { role_id } => {
+                    marked(grant_id)
+                        || member
+                            .roles
+                            .get(&role_id)
+                            .into_iter()
+                            .flatten()
+                            .all(|assignment| marked(*assignment))
+                }
+                _ => marked(grant_id),
+            })
     }
 
     /// Shared permission losses relevant to one account and one channel. The
