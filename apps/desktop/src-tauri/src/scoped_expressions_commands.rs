@@ -92,13 +92,34 @@ pub async fn sticker_pack_preview(
     state.sticker_pack_preview(source).await.map_err(Into::into)
 }
 
-/// Copies the public pack a received sticker names into this account.
+/// Copies the public pack a received sticker names into this account;
+/// `copy_id` names the copy for its progress and cancel.
 #[tauri::command]
 pub async fn sticker_pack_copy(
     source: crate::state::StickerPackSourceInput,
+    copy_id: String,
     state: Active,
 ) -> Result<crate::state::CopiedStickerPackDto, CommandError> {
-    state.sticker_pack_copy(source).await.map_err(Into::into)
+    state
+        .sticker_pack_copy(source, copy_id)
+        .await
+        .map_err(Into::into)
+}
+
+/// How far the pack copy `copy_id` is: `{ done, total }`, or null once it ended.
+#[tauri::command]
+pub async fn sticker_pack_copy_progress(
+    copy_id: String,
+    state: Active,
+) -> Result<Option<crate::state::StickerPackCopyProgressDto>, CommandError> {
+    Ok(state.sticker_pack_copy_progress(&copy_id))
+}
+
+/// Stops the pack copy `copy_id`, the request in flight included.
+#[tauri::command]
+pub async fn sticker_pack_copy_cancel(copy_id: String, state: Active) -> Result<(), CommandError> {
+    state.sticker_pack_copy_cancel(&copy_id);
+    Ok(())
 }
 
 /// Forgets a copied public pack: this device stops serving it.

@@ -119,7 +119,55 @@ pub(super) fn sticker_pack_error(error: hub_app::StickerPackError) -> DesktopSta
         E::HashMismatch | E::UnknownSigner | E::BadSignature | E::StickerMismatch => {
             ScopedErrorKind::StickerPackUnsafe
         }
+        E::Cancelled => ScopedErrorKind::StickerPackCancelled,
     })
+}
+
+/// One running pack copy: how far it is and the token that stops it.
+struct PackCopyJob {
+    done: std::sync::atomic::AtomicUsize,
+    total: std::sync::atomic::AtomicUsize,
+    cancel: hub_app::StickerPackCancel,
+}
+
+/// The most pack copies that run at once, every account together.
+const MAX_PACK_COPY_JOBS: usize = 16;
+
+/// The running pack copies by the id the webview chose for each.
+fn pack_copy_jobs()
+-> &'static std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<PackCopyJob>>> {
+    static JOBS: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<PackCopyJob>>>,
+    > = std::sync::OnceLock::new();
+    JOBS.get_or_init(Default::default)
+}
+
+/// Forgets a finished copy, however it ended.
+struct PackCopyJobGuard(String);
+
+impl Drop for PackCopyJobGuard {
+    fn drop(&mut self) {
+        if let Ok(mut jobs) = pack_copy_jobs().lock() {
+            jobs.remove(&self.0);
+        }
+    }
+}
+
+/// A copy id the webview chose: 1 to 64 letters, digits or dashes.
+fn valid_copy_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+}
+
+/// How far one pack copy is.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StickerPackCopyProgressDto {
+    done: usize,
+    total: usize,
 }
 
 /// Parses a pack id: exactly 16 bytes in lowercase hex.
@@ -328,6 +376,7 @@ impl DesktopState {
     async fn pack_source(
         &self,
         source: &StickerPackSourceInput,
+        cancel: hub_app::StickerPackCancel,
     ) -> Result<
         (
             hub_core::sticker::StickerPackRef,
@@ -376,6 +425,7 @@ impl DesktopState {
         let network = match endpoint {
             Some(endpoint) => {
                 hub_app::NetworkStickerPackPeers::new(hub_app::EndpointDialer(endpoint), peers)
+                    .with_cancel(cancel)
             }
             None => {
                 return Err(DesktopStateError::Scoped(
@@ -401,7 +451,9 @@ impl DesktopState {
         source: StickerPackSourceInput,
     ) -> Result<StickerPackPreviewDto, DesktopStateError> {
         use hub_app::StickerPackPeers as _;
-        let (reference, room, peers) = self.pack_source(&source).await?;
+        let (reference, room, peers) = self
+            .pack_source(&source, hub_app::StickerPackCancel::new())
+            .await?;
         let bytes = peers
             .manifest(
                 reference.manifest,
@@ -430,11 +482,35 @@ impl DesktopState {
     /// devices, the sender's or connected members of the Space, each
     /// hash-checked and held to the received-sticker bounds. The copy is
     /// kept so this device serves the pack to later copiers.
+    ///
+    /// `copy_id` names the copy for [`Self::sticker_pack_copy_progress`] and
+    /// [`Self::sticker_pack_copy_cancel`]; a cancel stops it between stickers
+    /// and stops the request in flight, and nothing it fetched is kept.
     pub async fn sticker_pack_copy(
         &self,
         source: StickerPackSourceInput,
+        copy_id: String,
     ) -> Result<CopiedStickerPackDto, DesktopStateError> {
-        let (reference, room, peers) = self.pack_source(&source).await?;
+        use std::sync::atomic::Ordering;
+        if !valid_copy_id(&copy_id) {
+            return Err(scoped_invalid_input());
+        }
+        let job = std::sync::Arc::new(PackCopyJob {
+            done: Default::default(),
+            total: Default::default(),
+            cancel: hub_app::StickerPackCancel::new(),
+        });
+        {
+            let mut jobs = pack_copy_jobs()
+                .lock()
+                .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::ExpressionsUnavailable))?;
+            if jobs.len() >= MAX_PACK_COPY_JOBS || jobs.contains_key(&copy_id) {
+                return Err(scoped_invalid_input());
+            }
+            jobs.insert(copy_id.clone(), std::sync::Arc::clone(&job));
+        }
+        let _guard = PackCopyJobGuard(copy_id);
+        let (reference, room, peers) = self.pack_source(&source, job.cancel.clone()).await?;
         let root = self.sticker_root();
         let app = std::sync::Arc::clone(&self.app);
         let copied = hub_app::copy_sticker_pack(
@@ -444,12 +520,20 @@ impl DesktopState {
                 app.sticker_pack_signer_key(account, device, generation, room)
             },
             |id| root.join(format!("{}.webp", encode_id(id))).exists(),
-            |_, _| {},
-            || false,
+            |done, total| {
+                job.total.store(total, Ordering::Relaxed);
+                job.done.store(done, Ordering::Relaxed);
+            },
+            || job.cancel.is_cancelled(),
         )
         .await
         .map_err(sticker_pack_error)?
-        .ok_or_else(|| DesktopStateError::Scoped(ScopedErrorKind::StickerPackOwnerOffline))?;
+        .ok_or_else(|| DesktopStateError::Scoped(ScopedErrorKind::StickerPackCancelled))?;
+        if job.cancel.is_cancelled() {
+            return Err(DesktopStateError::Scoped(
+                ScopedErrorKind::StickerPackCancelled,
+            ));
+        }
         for (_, bytes) in &copied.fetched {
             let sticker = import_sticker(bytes, "").map_err(sticker_import_error)?;
             self.store_sticker(&sticker)?;
@@ -476,6 +560,27 @@ impl DesktopState {
             manifest_hash: encode_id(&reference.manifest),
             stickers,
         })
+    }
+
+    /// How far the pack copy `copy_id` is; `None` once it ended or never began.
+    #[must_use]
+    pub fn sticker_pack_copy_progress(&self, copy_id: &str) -> Option<StickerPackCopyProgressDto> {
+        use std::sync::atomic::Ordering;
+        let jobs = pack_copy_jobs().lock().ok()?;
+        let job = jobs.get(copy_id)?;
+        Some(StickerPackCopyProgressDto {
+            done: job.done.load(Ordering::Relaxed),
+            total: job.total.load(Ordering::Relaxed),
+        })
+    }
+
+    /// Stops the pack copy `copy_id`: between stickers, and the request in flight.
+    pub fn sticker_pack_copy_cancel(&self, copy_id: &str) {
+        if let Ok(jobs) = pack_copy_jobs().lock()
+            && let Some(job) = jobs.get(copy_id)
+        {
+            job.cancel.cancel();
+        }
     }
 
     /// Forgets a copied public pack: this device stops serving it.

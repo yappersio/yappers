@@ -120,6 +120,8 @@ pub(crate) enum ScopedErrorKind {
     StickerPackNewerVersion,
     /// A public sticker pack's manifest or stickers did not verify.
     StickerPackUnsafe,
+    /// The person cancelled a public sticker pack copy.
+    StickerPackCancelled,
     /// The Space's sticker pack already lists its 120 items.
     ExpressionsFull,
     /// The local account lacks `manage_expressions` in this Space.
@@ -248,6 +250,7 @@ impl ScopedErrorKind {
             Self::StickerPackOwnerOffline => "sticker_pack_owner_offline",
             Self::StickerPackNewerVersion => "sticker_pack_newer_version",
             Self::StickerPackUnsafe => "sticker_pack_unsafe",
+            Self::StickerPackCancelled => "sticker_pack_cancelled",
             Self::ExpressionsFull => "expressions_full",
             Self::ExpressionsPermission => "expressions_permission",
             Self::ExpressionsNotEnabled => "expressions_not_enabled",

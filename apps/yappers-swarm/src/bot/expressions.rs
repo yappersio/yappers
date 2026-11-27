@@ -140,7 +140,12 @@ async fn sticker_pack_preview(bot: &Bot, args: &Value) -> CmdResult {
 
 async fn sticker_pack_copy(bot: &Bot, args: &Value) -> CmdResult {
     let source: StickerPackSourceInput = input(args, "source")?;
-    to_json(&bot.state.sticker_pack_copy(source).await?)
+    let copy_id = args
+        .get("copyId")
+        .and_then(Value::as_str)
+        .unwrap_or("swarm-copy")
+        .to_owned();
+    to_json(&bot.state.sticker_pack_copy(source, copy_id).await?)
 }
 
 async fn space_send_gif(bot: &Bot, args: &Value) -> CmdResult {

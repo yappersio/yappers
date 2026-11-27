@@ -1104,6 +1104,8 @@ pub(crate) const FREE: &[&str] = &[
     "start_device_pairing",
     "start_device_pairing_from_code",
     "sticker_pack_copy",
+    "sticker_pack_copy_cancel",
+    "sticker_pack_copy_progress",
     "sticker_pack_forget",
     "sticker_pack_link_preview",
     "sticker_pack_link_sticker",

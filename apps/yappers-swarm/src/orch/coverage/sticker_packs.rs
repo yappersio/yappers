@@ -64,7 +64,8 @@ pub(super) async fn sticker_packs(exec: &Exec) -> Result<(), String> {
 
     // 4 and 5. Copies on both of M's devices.
     for device in [m, sibling] {
-        let copied = call(exec, device, "sticker_pack_copy", json!({"source": source})).await?;
+        let input = json!({"source": source, "copyId": format!("copy-{device}")});
+        let copied = call(exec, device, "sticker_pack_copy", input).await?;
         let count = copied["stickers"].as_array().map_or(0, Vec::len);
         if copied["title"] != "Coverage pack" || count != 2 || copied["manifestHash"] != manifest {
             return Err(format!("{device} copied {copied}"));
