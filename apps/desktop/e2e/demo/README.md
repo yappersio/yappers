@@ -120,15 +120,14 @@ look); friendship, the Space and the Space invite happen before recording.
 Stickers are not shown: they are the user's or the Space's own images, not
 GIPHY content.
 
-1. Build the release executable with the key in the environment, never on the
-   command line or in a file: set `GIPHY_KEY1` in the shell session first
-   (`$env:GIPHY_KEY1 = Read-Host`), then run the normal desktop release build.
-   `vite.config.ts` reads it at build time. Do not echo it.
-2. From `apps/desktop`: `node e2e/demo/run.mjs launch --story giphy --exe <absolute path to that exe>`
+1. Build the normal release executable; builds carry no GIPHY key.
+2. On each client's profile, open Settings > Chat, paste that profile's own
+   GIPHY API key, press Test key, and leave the page. Do not echo the key.
+   From `apps/desktop`: `node e2e/demo/run.mjs launch --story giphy --exe <absolute path to that exe>`
    (add `--commit <hash>` to record provenance), then `rehearse` or `record`
    at the `demo>` prompt. A preflight opens the GIF tab before recording and
-   aborts with a clear message if it says GIFs are unavailable (a keyless
-   build) or shows no results, so such a build is never recorded.
+   aborts with a clear message if the profile has no saved key or the tab
+   shows no results, so such a launch is never recorded.
 3. `record` writes `<run directory>/recording/hub-demo.mp4` (1080p, no audio).
    Then `node e2e/demo/finish.mjs <absolute recording directory>` adds English
    captions under `target/demo-recordings/` and copies the result to

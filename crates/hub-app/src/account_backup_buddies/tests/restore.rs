@@ -351,7 +351,7 @@ async fn restore_after_the_author_is_removed(friend_after_seal: bool) {
 
 /// What a recovery-word restore installs (`hub_store::account_restore`): every earlier manifest
 /// of the account, derived from its verified governance.
-fn install_derived_manifest_history(app: &HubApp, account: AccountId) {
+pub(super) fn install_derived_manifest_history(app: &HubApp, account: AccountId) {
     let authority = app.current_manifest_authority(account).unwrap();
     let governance =
         hub_viewbase::validate_complete_governance(account, authority.operations()).unwrap();

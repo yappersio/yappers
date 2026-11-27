@@ -319,22 +319,14 @@ impl WebxdcInstanceDto {
 
 /// The summary of the instance's newest update: one row read, so the card
 /// line costs the same whatever the instance's history. Without the device's
-/// key (the device would not unlock) the card shows no summary.
+/// key (the device would not unlock) the card shows no summary, and none comes
+/// from a blocked author (a block raises no notice from a Yapp).
 fn latest_summary(
     state: &Active,
     key: Option<&hub_crypto::WebxdcStorageKey>,
     record: &hub_store::WebxdcInstance,
 ) -> Option<String> {
-    let last = record
-        .next_serial
-        .checked_sub(1)
-        .filter(|serial| *serial > 0)?;
-    let update = state
-        .webxdc_updates_after(record.account, &record.instance_hex(), key?, last - 1, 1)
-        .ok()?
-        .into_iter()
-        .next()?;
-    card_summary(&update.summary)
+    card_summary(&state.webxdc_latest_summary(key?, record)?)
 }
 
 /// The card shows the summary as one clipped plain-text line: control and

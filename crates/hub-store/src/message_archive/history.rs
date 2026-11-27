@@ -1295,7 +1295,9 @@ impl MessageArchiveRepository<'_> {
             }
             // The instance was read above, so a local author can never be pending, and its
             // own updates are paced above, not by the friend rule.
-            crate::WebxdcUpdateOutcome::Pending | crate::WebxdcUpdateOutcome::TooFast => {
+            crate::WebxdcUpdateOutcome::Pending
+            | crate::WebxdcUpdateOutcome::TooFast
+            | crate::WebxdcUpdateOutcome::WrittenWhileBlocked => {
                 return Ok(crate::WebxdcAuthorOutcome::UnknownInstance);
             }
         };

@@ -14,6 +14,7 @@ import { SettingsMailboxSection } from "./SettingsMailboxSection";
 import { SettingsNavigator } from "./SettingsNavigator";
 import { SettingsNetworkSection } from "./SettingsNetworkSection";
 import { SettingsNotificationsSection } from "./SettingsNotificationsSection";
+import { SettingsChatSection } from "./SettingsChatSection";
 import { SettingsPrivacySection } from "./SettingsPrivacySection";
 import { SettingsProfileSection } from "./SettingsProfileSection";
 import { isSettingsSectionId } from "./settingsSections";
@@ -69,6 +70,7 @@ export function SettingsRoute({
         {section === "accounts" && <SettingsAccountsSection />}
         {section === "appearance" && <SettingsAppearanceSection accountId={account.accountId} />}
         {section === "language" && <SettingsLanguageSection />}
+        {section === "chat" && <SettingsChatSection />}
         {section === "privacy" && <SettingsPrivacySection accountId={account.accountId}
           onOpenBlocked={() => void navigate(`${productRoutePaths.people}/blocked`, { state: productLocationState(account.accountId) })} />}
         {section === "contribution" && <ContentContributionSection />}

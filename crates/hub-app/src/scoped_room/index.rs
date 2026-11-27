@@ -137,12 +137,11 @@ use hub_room::{
 };
 use hub_store::{
     LANE_CHAIN_KEY_BYTES, RoomScopedIndexDelta, RoomScopedIndexTable, RoomScopedReadMarkerPosition,
-    Store, anchor_times_key, anchor_times_value, app_block_held_key, app_pace_key,
-    app_update_queue_key, chain_positions_key, chain_times_key, chain_touches_key, content_key,
-    epoch_content_key, fallout_key, fingerprints_key, index_meta_key, key_grants_key,
-    lane_chain_key, lanes_key, late_unread_key, late_unread_range, mentions_key, message_ids_key,
-    messages_key, refusals_key, seal_holders_key, seal_recipients_key, timeline_key, touches_key,
-    unread_counters_key,
+    Store, anchor_times_key, anchor_times_value, app_pace_key, app_update_queue_key,
+    chain_positions_key, chain_times_key, chain_touches_key, content_key, epoch_content_key,
+    fallout_key, fingerprints_key, index_meta_key, key_grants_key, lane_chain_key, lanes_key,
+    late_unread_key, late_unread_range, mentions_key, message_ids_key, messages_key, refusals_key,
+    seal_holders_key, seal_recipients_key, timeline_key, touches_key, unread_counters_key,
 };
 
 use super::{
@@ -8990,112 +8989,6 @@ pub(crate) fn queued_app_updates(
     app_queue_rows(store, Table::AppUpdateQueue, &start, &end, limit)
 }
 
-/// Review 5.13: moves the queued updates `held`, each `(author, created_at_ms, operation id)`
-/// of an account the local account blocks, out of `instance_create`'s queue into its
-/// held-by-block list, in one write: a pass never reads them again until the block is lifted
-/// ([`release_unblocked_app_updates`]).
-pub(crate) fn hold_app_updates_for_block(
-    store: &Store,
-    room_id: RoomId,
-    instance_create: RoomOperationId,
-    held: &[(AccountId, u64, RoomOperationId)],
-) -> Result<(), ScopedRoomError> {
-    if held.is_empty() {
-        return Ok(());
-    }
-    let mut delta = RoomScopedIndexDelta::for_room(room_id);
-    for (author, created_at_ms, operation_id) in held {
-        delta.delete(
-            Table::AppUpdateQueue,
-            &app_update_queue_key(instance_create, *created_at_ms, *operation_id),
-        );
-        delta.put(
-            Table::AppBlockHeld,
-            &app_block_held_key(instance_create, *author, *created_at_ms, *operation_id),
-            &[],
-        );
-    }
-    store.commit_room_scoped_index(&delta)?;
-    Ok(())
-}
-
-/// Moves the held updates of every author no longer blocked (`blocked` says who still is)
-/// back into `instance_create`'s queue. Reads one row per held author while its block stands,
-/// whatever it wrote. Returns how many updates went back.
-pub(crate) fn release_unblocked_app_updates(
-    store: &Store,
-    room_id: RoomId,
-    instance_create: RoomOperationId,
-    blocked: impl Fn(AccountId) -> bool,
-) -> Result<usize, ScopedRoomError> {
-    let end = app_block_held_key(
-        instance_create,
-        AccountId::from_bytes(MAX_ID),
-        u64::MAX,
-        RoomOperationId::from_bytes(MAX_ID),
-    );
-    let mut start = app_block_held_key(
-        instance_create,
-        AccountId::from_bytes(ZERO_ID),
-        0,
-        RoomOperationId::from_bytes(ZERO_ID),
-    )
-    .to_vec();
-    let mut released = 0;
-    loop {
-        let Some((first, _)) = store
-            .room_scoped_index_range(Table::AppBlockHeld, &start, &end, 1)?
-            .into_iter()
-            .next()
-        else {
-            return Ok(released);
-        };
-        let author = AccountId::from_bytes(
-            first
-                .get(32..64)
-                .ok_or_else(corrupt)?
-                .try_into()
-                .map_err(|_| corrupt())?,
-        );
-        let author_end = app_block_held_key(
-            instance_create,
-            author,
-            u64::MAX,
-            RoomOperationId::from_bytes(MAX_ID),
-        );
-        if !blocked(author) {
-            loop {
-                let page = store.room_scoped_index_range(
-                    Table::AppBlockHeld,
-                    &first,
-                    &author_end,
-                    APP_QUEUE_PAGE,
-                )?;
-                if page.is_empty() {
-                    break;
-                }
-                let mut delta = RoomScopedIndexDelta::for_room(room_id);
-                for (key, _) in &page {
-                    let mut input = RowReader(key.get(64..).ok_or_else(corrupt)?);
-                    let created_at_ms = input.u64()?;
-                    let operation_id = RoomOperationId::from_bytes(input.id()?);
-                    input.finish()?;
-                    delta.delete(Table::AppBlockHeld, key);
-                    delta.put(
-                        Table::AppUpdateQueue,
-                        &app_update_queue_key(instance_create, created_at_ms, operation_id),
-                        &[],
-                    );
-                }
-                store.commit_room_scoped_index(&delta)?;
-                released += page.len();
-            }
-        }
-        start = author_end.to_vec();
-        start.push(0);
-    }
-}
-
 /// Removes the judged updates `done` from the queue of `instance_create` in `room_id`, in one
 /// write.
 pub(crate) fn dequeue_app_updates(
@@ -9136,9 +9029,8 @@ pub(crate) fn requeue_app_updates(
     )
 }
 
-/// Drops the update queue, the update log and the held updates of
-/// `instance_create` in `room_id`: its instance message is gone, or it is an earlier app room
-/// epoch. Nothing reads them again (HUNT-apps-8).
+/// Drops the update queue and the update log of `instance_create` in `room_id`: its instance
+/// message is gone, or it is an earlier app room epoch. Nothing reads them again (HUNT-apps-8).
 pub(crate) fn drop_app_update_queue(
     store: &Store,
     room_id: RoomId,
@@ -9148,19 +9040,7 @@ pub(crate) fn drop_app_update_queue(
     for table in [Table::AppUpdateQueue, Table::AppUpdateLog] {
         drop_app_rows(store, room_id, table, &start, &end)?;
     }
-    let start = app_block_held_key(
-        instance_create,
-        AccountId::from_bytes(ZERO_ID),
-        0,
-        RoomOperationId::from_bytes(ZERO_ID),
-    );
-    let end = app_block_held_key(
-        instance_create,
-        AccountId::from_bytes(MAX_ID),
-        u64::MAX,
-        RoomOperationId::from_bytes(MAX_ID),
-    );
-    drop_app_rows(store, room_id, Table::AppBlockHeld, &start, &end)
+    Ok(())
 }
 
 /// Contract 4.5, the author's side: when the next app update this device signs in the writer

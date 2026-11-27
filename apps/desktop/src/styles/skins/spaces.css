@@ -752,7 +752,11 @@
       letter-spacing: var(--hub-type-meta-tracking);
     }
 
-    /* .tick: 16 px, 6 after the text, in text-lo; delivered in neon */
+    /* .tick: 16 px in text-lo, delivered in neon; a phone's follows the text, 1 after it */
+    .hub-scope-message-row.hub-part-tick {
+      color: var(--night-text-lo, var(--hub-text-tertiary));
+    }
+
     .hub-scope-message-row.hub-part-meta {
       margin-inline-start: 1px;
       vertical-align: -3px;
@@ -1195,7 +1199,7 @@
       letter-spacing: var(--hub-type-body-tracking);
     }
 
-    /* .tick: 6 after the text, lowered 3, in ink-3 */
+    /* .tick: in ink-3; a phone's follows the text, lowered 3 */
     .hub-scope-message-row.hub-part-meta {
       margin-inline-start: 1px;
       vertical-align: -3px;
@@ -1634,7 +1638,7 @@
       letter-spacing: var(--hub-type-meta-tracking);
     }
 
-    /* .tick: 7 after the text, lowered 3, in text-3 */
+    /* .tick: in text-3; a phone's follows the text, lowered 3 */
     .hub-scope-message-row.hub-part-meta {
       margin-inline-start: 2px;
       vertical-align: -3px;
@@ -2081,7 +2085,7 @@
       letter-spacing: var(--hub-type-meta-tracking);
     }
 
-    /* .tick: 6 after the text, lowered 2, in ink-400 */
+    /* .tick: in ink-400; a phone's follows the text, lowered 2 */
     .hub-scope-message-row.hub-part-meta {
       margin-inline-start: 1px;
       vertical-align: -2px;
@@ -2577,8 +2581,9 @@
       letter-spacing: var(--hub-type-meta-tracking);
     }
 
-    /* .st: the tick and "SENT" (micro caps), 8 after the text, lowered 3 */
-    .hub-scope-message-row.hub-part-meta {
+    /* .st: the tick and "SENT" (micro caps), 5 apart; a phone's follows the text, lowered 3 */
+    .hub-scope-message-row.hub-part-meta,
+    .hub-scope-message-row.hub-part-tick {
       gap: 5px;
       align-items: center;
       margin-inline-start: 3px;
@@ -2587,12 +2592,14 @@
       white-space: nowrap;
     }
 
-    /* The state in words on the newest message only (#mLast). */
-    .hub-scope-timeline.hub-part-item:last-child
-      .hub-scope-message-row.hub-part-row:last-child
-      .hub-scope-message-row.hub-part-meta
-      .hub-scope-space-message.hub-part-tick-label {
-      display: inline;
+    /* The state in words on the newest message only (#mLast); a narrow row drops it. */
+    @media (min-width: 521px) {
+      .hub-scope-timeline.hub-part-item:last-child
+        .hub-scope-message-row.hub-part-row:last-child
+        .hub-scope-message-row.hub-part-tick
+        .hub-scope-space-message.hub-part-tick-label {
+        display: inline;
+      }
     }
 
     .hub-scope-space-message.hub-part-tick-label {

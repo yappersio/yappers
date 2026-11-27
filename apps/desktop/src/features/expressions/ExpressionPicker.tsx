@@ -16,6 +16,8 @@ import { mobileReducedMotion } from "../../mobile/mobileSpring";
 import { EmojiPickerBody } from "../composer/EmojiPicker";
 import { useConnectionPrivacy } from "../connectionPrivacy/connectionPrivacyStore";
 import { GifTab } from "./GifTab";
+import { defaultGifProvider } from "./gifProviderRegistry";
+import { useGifKeyPresence } from "./gifKeyPresenceStore";
 import { DM_GIPHY_RATING, pickerGiphyRating, type GiphyRatingCode } from "./giphyRating";
 import { StickerTab, type PickedSticker, type StickerSpaceContext } from "./StickerTab";
 import { giphyAllowed, needsGifPrivacy } from "./expressionSessionStore";
@@ -210,6 +212,11 @@ export function tabAfterGifCancel(tab: ExpressionTab): ExpressionTab {
   return tab === "gif" ? "emoji" : tab;
 }
 
+/** The tabs the picker offers: GIFs only while its provider has a saved key. */
+export function expressionTabs(hasGifKey: boolean): readonly ExpressionTab[] {
+  return hasGifKey ? EXPRESSION_TABS : EXPRESSION_TABS.filter((tab) => tab !== "gif");
+}
+
 /** Tabs plus the active tab's body. Each tab owns its search. */
 export function ExpressionPickerBody({
   onPickEmoji,
@@ -233,10 +240,18 @@ export function ExpressionPickerBody({
   const confirmed = useExpressionSession((state) => state.pickerConfirmed);
   const confirmPicker = useExpressionSession((state) => state.confirmPicker);
   const { settings } = useConnectionPrivacy();
+  const gifProvider = defaultGifProvider();
+  const gifKeyPresent = useGifKeyPresence((state) => state.present[gifProvider.id] === true);
+  const refreshGifKey = useGifKeyPresence((state) => state.refresh);
   const [privacyOpen, setPrivacyOpen] = useState(false);
   const [allowedThisOpen, setAllowedThisOpen] = useState(false);
-  const tab = initialTab ?? storedTab;
+  const tabs = expressionTabs(gifKeyPresent);
+  const requestedTab = initialTab ?? storedTab;
+  const tab = tabs.includes(requestedTab) ? requestedTab : "emoji";
   const spaceId = space?.spaceId;
+  useEffect(() => {
+    void refreshGifKey(gifProvider.id);
+  }, [gifProvider.id, refreshGifKey]);
   // Review H4: read once per open, before the GIF tab makes any request.
   const [rating, setRating] = useState<GiphyRatingCode | null>(
     spaceId === undefined ? DM_GIPHY_RATING : null,
@@ -251,6 +266,7 @@ export function ExpressionPickerBody({
     };
   }, [spaceId]);
   const chooseTab = (next: ExpressionTab) => {
+    if (!tabs.includes(next)) return;
     if (next !== "gif" || allowedThisOpen || !needsGifPrivacy(settings, confirmed)) {
       setTab(next);
       setPrivacyOpen(false);
@@ -282,7 +298,7 @@ export function ExpressionPickerBody({
             const next = EXPRESSION_TABS.find((candidate) => candidate === value);
             if (next !== undefined) chooseTab(next);
           }}
-          options={EXPRESSION_TABS.map((value) => {
+          options={tabs.map((value) => {
             const Icon = TAB_ICONS[value];
             return {
               value,

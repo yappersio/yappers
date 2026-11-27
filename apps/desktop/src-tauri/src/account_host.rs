@@ -5326,7 +5326,7 @@ mod tests {
     /// Every account task starts through `AccountRuntime::spawn`; only app-level tasks are direct.
     #[test]
     fn account_tasks_start_through_the_runtime() {
-        const ALLOWED: [(&str, &str); 12] = [
+        const ALLOWED: [(&str, &str); 13] = [
             ("account_host.rs", "the runtime itself"),
             (
                 "light_runtime.rs",
@@ -5342,6 +5342,10 @@ mod tests {
                 "the headless swarm import the harness owns",
             ),
             ("swarm_hooks.rs", "the swarm test harness"),
+            (
+                "system_notification.rs",
+                "a Linux toast is shown off the caller and holds no account state",
+            ),
             ("runtime_e2e.rs", "the runtime-e2e test hook"),
             (
                 "account_slots_commands.rs",

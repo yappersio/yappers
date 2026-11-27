@@ -48,9 +48,11 @@
 //! channel; its sequence is newer than the watermark of its `(device,
 //! live_id)` and that live session was not stopped; the device signature
 //! verifies against an active device of the author's current manifest; the
-//! author has `app_live_standing` and is not blocked by the local account.
-//! Only then the bucket of the sender's device is charged, so a forwarder
-//! cannot drain an honest sender's bucket with frames it made up. A frame
+//! author has `app_live_standing`. A member the local account blocked is heard
+//! and forwarded like any other: the app's state is one for every member, and
+//! a block only hides (`super::blocks`). Only then the bucket of the sender's
+//! device is charged, so a forwarder cannot drain an honest sender's bucket
+//! with frames it made up. A frame
 //! that passes goes to the local receiver (an inbox of
 //! [`APP_LIVE_INBOX_FRAMES`], dropped when full) and, unchanged, to every
 //! other session whose peer is live in the instance. A frame larger than
@@ -99,7 +101,7 @@ use tokio::sync::mpsc;
 use crate::HubApp;
 
 use super::{
-    ScopedRoomError, ScopedRoomUseCases, authoring, blocks, gossip, governance,
+    ScopedRoomError, ScopedRoomUseCases, authoring, gossip, governance,
     sync::{WeakWriterQueue, WriterQueue},
     voice_presence::presence_now_ms,
     writer::REALTIME_LARGE_FRAME_BYTES,
@@ -755,7 +757,6 @@ impl SessionAppLive {
         };
         if !state.app_live_standing(body.sender_account_id, body.channel_id)
             || !signed_by_sender(&self.app, &data)
-            || blocks::blocked_accounts(&self.app).contains(&body.sender_account_id)
         {
             return;
         }

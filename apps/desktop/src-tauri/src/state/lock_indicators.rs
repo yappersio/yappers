@@ -54,7 +54,7 @@ mod tests {
         let room = super::super::encode_id(&[7; 32]);
         std::fs::write(
             directory.path().join("mirror-spaces.json"),
-            format!(r#"{{"{room}":{{"limitBytes":null}}}}"#),
+            format!(r#"{{"version":1,"value":{{"{room}":{{"limitBytes":null}}}}}}"#),
         )
         .unwrap();
         let state = DesktopState::open(Some(directory.path())).unwrap();

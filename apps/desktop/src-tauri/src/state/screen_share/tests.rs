@@ -237,6 +237,16 @@ fn the_built_in_capture_switch_is_on_by_default_and_kept_per_device() {
     assert_eq!(reopened.native_capture_switch(), None);
 }
 
+/// `contents` in the versioned settings envelope every settings file carries; anything that is
+/// not a JSON object is written as it is, as a damaged file would be.
+fn versioned(contents: &str) -> String {
+    if contents.starts_with('{') {
+        format!(r#"{{"version":1,"value":{contents}}}"#)
+    } else {
+        contents.to_owned()
+    }
+}
+
 #[test]
 fn a_settings_file_that_says_less_or_nothing_readable_gives_the_defaults() {
     let directory = tempfile::tempdir().unwrap();
@@ -248,7 +258,7 @@ fn a_settings_file_that_says_less_or_nothing_readable_gives_the_defaults() {
         ("not json", true),
         ("", true),
     ] {
-        std::fs::write(&path, contents).unwrap();
+        std::fs::write(&path, versioned(contents)).unwrap();
         let settings = DesktopScreenShare::open(directory.path());
         assert_eq!(settings.help_relay(), expected, "{contents:?}");
         assert_eq!(settings.stream_volume(), PeerVolume::default());
@@ -256,7 +266,7 @@ fn a_settings_file_that_says_less_or_nothing_readable_gives_the_defaults() {
     // A gain past the most is held to it.
     std::fs::write(
         &path,
-        r#"{"streamVolume":{"gainPercent":900,"muted":true}}"#,
+        versioned(r#"{"streamVolume":{"gainPercent":900,"muted":true}}"#),
     )
     .unwrap();
     assert_eq!(
@@ -341,7 +351,7 @@ fn startup_plays_streams_at_the_saved_volume() {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(
         directory.path().join(SCREEN_SHARE_SETTINGS_FILE),
-        r#"{"streamVolume":{"gainPercent":40,"muted":false}}"#,
+        versioned(r#"{"streamVolume":{"gainPercent":40,"muted":false}}"#),
     )
     .unwrap();
     let state = DesktopState::open(Some(directory.path())).unwrap();
@@ -408,7 +418,7 @@ async fn startup_applies_the_saved_choice_to_hub_app() {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(
         directory.path().join(SCREEN_SHARE_SETTINGS_FILE),
-        r#"{"helpRelay":false}"#,
+        versioned(r#"{"helpRelay":false}"#),
     )
     .unwrap();
     let state = DesktopState::open(Some(directory.path())).unwrap();

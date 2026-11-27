@@ -25,11 +25,12 @@
 //! into the local mini app store from the instance's queue
 //! (`index::queued_app_updates`): what this device stored, or saw gain effect,
 //! since the last pass, oldest signed first, a page of `index::APP_QUEUE_PAGE` at
-//! a time, so a pass costs the new updates. Only updates with effect apply; one of
-//! an account the local account blocks moves to the instance's held-by-block list
-//! and comes back after an unblock; one past the instance's byte quota stays queued
-//! (`full`); one a newer build wrote stays queued (`needs_newer_app`); every other
-//! judged one leaves the queue. An update past its author's pace (contract 4.5) is
+//! a time, so a pass costs the new updates. Only updates with effect apply, a
+//! blocked author's too: the app's state is one for every member, and a block only
+//! hides the card's summary line (`super::blocks`). One past the instance's byte
+//! quota stays queued (`full`); one a newer build wrote stays queued
+//! (`needs_newer_app`); every other judged one leaves the queue. An update past its
+//! author's pace (contract 4.5) is
 //! never queued. A carried state is delivered before anything else (`app_carry`).
 //! A deleted instance message ends the instance. The author and device are the lane's signed ones, the sequence
 //! the author's; the store's per-author ledger bounds each remote author and
@@ -64,8 +65,8 @@ use std::{collections::BTreeMap, sync::PoisonError};
 
 use super::projection::MessageBodyRead;
 use super::{
-    LaneChainId, PermissionTarget, ScopedRoomError, ScopedRoomUseCases, authoring, blocks,
-    governance, index, require_text_channel,
+    LaneChainId, PermissionTarget, ScopedRoomError, ScopedRoomUseCases, authoring, governance,
+    index, require_text_channel,
 };
 use crate::StateInvalidationScope;
 
@@ -73,15 +74,12 @@ use crate::StateInvalidationScope;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ChannelAppSync {
     /// Queued updates it read: what arrived or gained effect since the last
-    /// pass, and what still waits (a blocked author's, one whose object is not
-    /// here yet).
+    /// pass, and what still waits (one whose object is not here yet).
     pub read: usize,
     /// Updates newly stored for the app.
     pub applied: usize,
     /// Updates judged and refused by the store (bound, conflict, not JSON).
     pub refused: usize,
-    /// Updates of blocked authors moved to the held-by-block list.
-    pub held: usize,
     /// The instance holds its whole byte quota: updates past it stay queued until a
     /// compaction makes room (the host says "this Yapp is full").
     pub full: bool,
@@ -203,10 +201,6 @@ impl ScopedRoomUseCases {
             sync.waiting_for_state = true;
             return Ok(sync);
         }
-        // Review 5.13: an author whose block was lifted gets its held updates back.
-        index::release_unblocked_app_updates(store, room_id, create_operation_id, |author| {
-            blocks::is_blocked(&self.app, author)
-        })?;
         let mut unknown = false;
         let mut after = None;
         loop {
@@ -224,7 +218,6 @@ impl ScopedRoomUseCases {
             let full_page = queued.len() == index::APP_QUEUE_PAGE;
             sync.read += queued.len();
             let mut done = Vec::with_capacity(queued.len());
-            let mut held_for_block = Vec::new();
             let mut opened = Vec::with_capacity(queued.len());
             let mut opened_keys = Vec::with_capacity(queued.len());
             for (signed_at_ms, operation_id) in queued {
@@ -237,11 +230,6 @@ impl ScopedRoomUseCases {
                     index::AppUpdateRead::Later => continue,
                 };
                 let body = &operation.unsigned.id_body;
-                if blocks::is_blocked(&self.app, body.author_account_id) {
-                    sync.held += 1;
-                    held_for_block.push((body.author_account_id, signed_at_ms, operation_id));
-                    continue;
-                }
                 let update = match self.open_app_update(device, room_id, channel_id, &operation)? {
                     LaneUpdate::Opened(update) => update,
                     LaneUpdate::Later => continue,
@@ -286,12 +274,6 @@ impl ScopedRoomUseCases {
                 }
             }
             index::dequeue_app_updates(store, room_id, create_operation_id, &done)?;
-            index::hold_app_updates_for_block(
-                store,
-                room_id,
-                create_operation_id,
-                &held_for_block,
-            )?;
             if applied > 0 {
                 sync.applied += applied;
                 self.app
