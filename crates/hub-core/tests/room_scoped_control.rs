@@ -4132,6 +4132,23 @@ fn device_past_fixed_matches_its_golden_bytes() {
     );
 }
 
+/// Moderation pack: an invite minted under invite generation 2 carries it in
+/// its extension region -- field 5, a one-byte value -- after the plain
+/// invite's bytes, and decodes back to it.
+#[test]
+fn an_invite_carries_its_invite_generation_as_a_critical_extension() {
+    let mut invite = vector_target_invite();
+    invite.ext.generation = Some(2);
+    let mut payload = vector("invite.payload");
+    payload.extend([0x03, 0x05, 0x01, 0x02]);
+    assert_eq!(payload, vector("invite_generation.payload"));
+    assert_eq!(encode_canonical_body(&invite).unwrap(), payload);
+    assert_eq!(
+        decode_canonical_body::<RoomTargetInviteAction>(&payload).unwrap(),
+        invite
+    );
+}
+
 /// Moderation pack (2026-11-27): a timeout of `[0x14; 32]` until 600000.
 fn member_timed_out() -> RoomMemberTimedOutAction {
     RoomMemberTimedOutAction {
@@ -4149,6 +4166,7 @@ fn space_join_guard_set() -> RoomSpaceJoinGuardSetAction {
         lockdown: true,
         max_joins: 10,
         per_minutes: 5,
+        invite_generation: 1,
         ext: Default::default(),
     }
 }
@@ -4178,7 +4196,7 @@ fn the_moderation_pack_records_match_their_golden_vectors() {
         DecodedRoomScopedControlAction::MemberTimedOut(member_timed_out())
     );
 
-    let payload = vec![0x01, 0x01, 10, 5];
+    let payload = vec![0x01, 0x01, 10, 5, 1];
     assert_eq!(payload, vector("space_join_guard_set.payload"));
     assert_eq!(
         encode_canonical_body(&space_join_guard_set()).unwrap(),

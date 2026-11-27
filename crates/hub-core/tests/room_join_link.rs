@@ -344,11 +344,11 @@ fn unknown_join_link_extension_fields_keep_the_forward_compat_rule() {
     ));
 
     let mut critical = created(None, Some(1));
-    critical.ext = postcard::from_bytes(&[3, 5, 1, 0xAA]).unwrap();
+    critical.ext = postcard::from_bytes(&[3, 7, 1, 0xAA]).unwrap();
     let encoded = encode_canonical_body(&critical).unwrap();
     assert!(matches!(
         decode_canonical_body::<RoomJoinLinkCreatedAction>(&encoded),
-        Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(5)))
+        Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(7)))
     ));
 }
 
@@ -431,12 +431,13 @@ fn an_invite_names_its_link_in_a_critical_field() {
         invite(Some(link))
     );
 
-    // Field 5 is unknown to this build and odd: the invite is unknown.
+    // Field 7 is unknown to this build and odd: the invite is unknown.
+    // (Field 5 is the invite generation since the moderation pack.)
     let mut critical = plain;
-    critical.extend([3, 5, 1, 0]);
+    critical.extend([3, 7, 1, 0]);
     assert!(matches!(
         decode_canonical_body::<RoomTargetInviteAction>(&critical),
-        Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(5)))
+        Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(7)))
     ));
 }
 

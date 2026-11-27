@@ -63,6 +63,7 @@ fn guard(lockdown: bool, max_joins: u32, per_minutes: u32) -> RoomSpaceJoinGuard
         lockdown,
         max_joins,
         per_minutes,
+        invite_generation: 3,
         ext: Default::default(),
     }
 }

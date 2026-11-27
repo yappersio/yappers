@@ -37,9 +37,9 @@ pub const CHANNEL_SLOW_MODE_SET_ACTION_BYTES: usize = 1 + 5 + SMALL_EXTENSION_BY
 pub const NEW_MEMBER_WAIT_SET_ACTION_BYTES: usize = 1 + 5 + SMALL_EXTENSION_BYTES;
 /// Version byte, subject account, a `u64` varint and the extension region.
 pub const MEMBER_TIMED_OUT_ACTION_BYTES: usize = 1 + 32 + 10 + SMALL_EXTENSION_BYTES;
-/// Version byte, the lockdown flag, two `u32` varints and the extension
+/// Version byte, the lockdown flag, three `u32` varints and the extension
 /// region.
-pub const SPACE_JOIN_GUARD_SET_ACTION_BYTES: usize = 1 + 1 + 5 + 5 + SMALL_EXTENSION_BYTES;
+pub const SPACE_JOIN_GUARD_SET_ACTION_BYTES: usize = 1 + 1 + 5 + 5 + 5 + SMALL_EXTENSION_BYTES;
 const _: () = assert!(ROOM_CONTENT_PRUNE_KEPT < 128);
 
 /// `MEMBER_PURGED`, in the Space scope: every message of `subject_account_id`,
@@ -101,13 +101,17 @@ pub struct RoomMemberTimedOutAction {
 /// the Space's raid protection. While `lockdown` is on no invite takes
 /// effect, so nobody new joins. `max_joins` joins through join links per
 /// `per_minutes` minutes enter at once and the rest wait for approval; 0
-/// for both turns the rate off.
+/// for both turns the rate off. `invite_generation` is the Space's invite
+/// generation: turning the lockdown on raises it, and a join through an
+/// invite or join link minted under an older one has no effect, so the
+/// invites out before a lockdown stay dead after it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomSpaceJoinGuardSetAction {
     pub version: WireVersion,
     pub lockdown: bool,
     pub max_joins: u32,
     pub per_minutes: u32,
+    pub invite_generation: u32,
     pub ext: OpaqueExtensions,
 }
 
