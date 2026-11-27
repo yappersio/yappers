@@ -26,6 +26,11 @@ const ALLOWED_WORDS: Readonly<Record<string, readonly string[]>> = {
   // The media path value ("direct" | "relay"), not the Relay look.
   "features/calls/CallTile.tsx": ["relay"],
   "features/screenShare/watchController.ts": ["relay"],
+  // The connection path value in the Devices orbit and list, not the Relay look.
+  "features/devices/ConnectedPeers.tsx": ["relay"],
+  "features/devices/globe/globeModel.ts": ["relay"],
+  "features/devices/globe/orbitScene.ts": ["relay"],
+  "features/devices/globe/webgpu/renderer.ts": ["relay"],
 };
 
 function relative(key: string): string {

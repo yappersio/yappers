@@ -25,9 +25,12 @@ export interface OrbitText {
   you: string;
   relayVia(host: string): string;
   direct: string;
+  directLan: string;
+  directInternet: string;
   offline: string;
   rtt(ms: number): string;
   gate(host: string): string;
+  since(ms: number): string;
 }
 
 export interface OrbitSceneOptions {
@@ -48,6 +51,8 @@ export interface OrbitScene {
 const GATE_RADIUS = ORBIT_OUTER + 1.3;
 const TRAIL = 48;
 const DUST = 1600;
+/** The same ring the WebGPU path draws: at most this many sparks in flight. */
+const MAX_SPARKS = 16;
 
 function glowTexture(): THREE.CanvasTexture {
   const size = 128;
@@ -153,7 +158,7 @@ export function createOrbitScene(canvas: HTMLCanvasElement, host: HTMLElement, o
 
   function colourOf(node: OrbitNode): THREE.Color {
     if (node.path === "offline") return new THREE.Color(palette.muted);
-    if (node.path === "relay") return new THREE.Color(palette.relay);
+    if (node.kind === "server" || node.path === "relay") return new THREE.Color(palette.relay);
     return new THREE.Color(node.kind === "device" ? palette.device : palette.accent);
   }
 
@@ -299,7 +304,7 @@ export function createOrbitScene(canvas: HTMLCanvasElement, host: HTMLElement, o
     const ms = orbiter.node.rttMs ?? 120;
     sparks.push({ sprite, from: direction === "out" ? corePoint : nodePoint, via: viaPoint,
       to: direction === "out" ? nodePoint : corePoint, t: 0, speed: 1 / (0.7 + Math.min(1500, ms) / 600) });
-    if (sparks.length > 80) { const old = sparks.shift()!; system.remove(old.sprite); }
+    if (sparks.length >= MAX_SPARKS) { const old = sparks.shift()!; system.remove(old.sprite); }
   }
 
   // ---- interaction: drag to turn, hover for detail ----
@@ -324,8 +329,12 @@ export function createOrbitScene(canvas: HTMLCanvasElement, host: HTMLElement, o
     for (const orbiter of orbiters.values()) {
       if (raycaster.ray.distanceToPoint(orbiter.head.getWorldPosition(new THREE.Vector3())) < 0.35) {
         const node = orbiter.node;
-        found = `${node.label}\n${node.path === "offline" ? text.offline : node.path === "relay" && node.relay !== null
-          ? text.relayVia(gates.get(node.relay)?.relay.host ?? node.relay) : text.direct}${node.rttMs === null ? "" : ` · ${text.rtt(node.rttMs)}`}`;
+        const route = node.path === "offline" ? text.offline
+          : node.path === "relay" && node.relay !== null
+            ? text.relayVia(gates.get(node.relay)?.relay.host ?? node.relay)
+            : node.direct === "direct_lan" ? text.directLan
+              : node.direct === "direct_internet" ? text.directInternet : text.direct;
+        found = `${node.label}\n${node.context === null ? "" : `${node.context} · `}${route}${node.rttMs === null ? "" : ` · ${text.rtt(node.rttMs)}`}${node.connectedSinceMs === null ? "" : ` · ${text.since(node.connectedSinceMs)}`}`;
         break;
       }
     }

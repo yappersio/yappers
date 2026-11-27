@@ -43,7 +43,12 @@ const MAX_LIGHTS = 8;
 const MAX_SPARKS = 16;
 const FOCAL_PX = 360;
 const HALF_HEIGHT_PX = 240;
-const GATES: [number, number, number][] = [[-1.75, 0.95, 3.2], [1.8, -0.85, 3.2]];
+const GATES: [number, number, number][] = [
+  [-1.75, 0.95, 3.2],
+  [1.8, -0.85, 3.2],
+  [0.25, 1.9, 3.1],
+  [-0.3, -1.9, 3.1],
+];
 
 type Vec4 = [number, number, number, number];
 
@@ -148,7 +153,7 @@ export function createGpuOrbit(canvas: HTMLCanvasElement, host: HTMLElement, opt
         const node = lights[i]?.node;
         if (node === undefined) return [0, 0, 0, 0];
         if (node.path === "offline") return rgb(palette.muted, 0.3);
-        if (node.path === "relay") return relayColour;
+        if (node.kind === "server" || node.path === "relay") return relayColour;
         return rgb(node.kind === "device" ? palette.device : palette.accent);
       }),
       sparks: sparks.map((spark) => [...spark] as Vec4),
@@ -231,7 +236,11 @@ export function createGpuOrbit(canvas: HTMLCanvasElement, host: HTMLElement, opt
       if (!near(head(light.orbit, time), 16)) continue;
       const node = light.node;
       const host = node.relay === null ? null : model?.relays.find((relay) => relay.id === node.relay)?.host ?? node.relay;
-      found = `${node.label}\n${node.path === "offline" ? text.offline : host !== null ? text.relayVia(host) : text.direct}${node.rttMs === null ? "" : ` · ${text.rtt(node.rttMs)}`}`;
+      const route = node.path === "offline" ? text.offline
+        : host !== null ? text.relayVia(host)
+          : node.direct === "direct_lan" ? text.directLan
+            : node.direct === "direct_internet" ? text.directInternet : text.direct;
+      found = `${node.label}\n${node.context === null ? "" : `${node.context} · `}${route}${node.rttMs === null ? "" : ` · ${text.rtt(node.rttMs)}`}${node.connectedSinceMs === null ? "" : ` · ${text.since(node.connectedSinceMs)}`}`;
       break;
     }
     if (found === null) model?.relays.slice(0, GATES.length).forEach((relay, i) => { if (found === null && near(GATES[i]!, 18)) found = text.gate(relay.host); });

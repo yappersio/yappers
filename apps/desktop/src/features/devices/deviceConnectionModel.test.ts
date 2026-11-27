@@ -5,7 +5,8 @@ import { deviceConnectionView } from "./deviceConnectionModel";
 const binding = { accountId: "a".repeat(64), localDeviceId: "b".repeat(64), localDeviceGeneration: 1 };
 const device: DeviceSnapshot = { unused: false, inactive: false, deviceId: "c".repeat(64), deviceGeneration: 1, status: "active", isLocal: false,
   irohEndpointId: "d".repeat(64), name: null, platform: null, addedAtMs: 999, lastActiveAtMs: 999 };
-const value = (): ConnectedPeersSnapshot => ({ ...binding, capturedAtMs: 1000, available: true, partial: false, peers: [],
+const value = (): ConnectedPeersSnapshot => ({ ...binding, capturedAtMs: 1000, available: true, partial: false,
+  homeRelayHost: null, privateMode: false, peers: [],
   deviceConnections: [{ deviceId: device.deviceId, deviceGeneration: 1, online: false, lastSeenMs: null }] });
 describe("device authority is not live status", () => {
   it("an authorized offline device stays offline with no time inferred from added/legacy active metadata", () => {
@@ -36,7 +37,10 @@ describe("device authority is not live status", () => {
     const snapshot = value(); snapshot.deviceConnections = [];
     snapshot.peers = [{ endpointId: device.irohEndpointId!, accountId: binding.accountId, deviceId: device.deviceId, deviceGeneration: 1,
       isSibling: true, kind: "own_device", mirrorSpaceName: null, displayName: null, paths: ["unknown"],
-      connectionCount: 1, rttMs: null }];
+      relayHosts: [], directPaths: [], connectedSinceMs: null, purpose: "space_member",
+      purposeAccountId: binding.accountId, purposeDeviceId: device.deviceId, purposeDeviceGeneration: 1,
+      purposeSpaceId: null, purposeSpaceName: null, purposeDisplayName: null, connectionCount: 1,
+      rttMs: null }];
     expect(deviceConnectionView(device, binding, snapshot, 1000)).toEqual({ state: "unknown", lastSeenMs: null });
   });
   it("absence from a partial or unavailable transport reading remains unknown and restart has no invented history", () => {

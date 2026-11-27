@@ -205,6 +205,10 @@ export function ConnectedPeersView({ state, contactName = NO_CONTACT, onRefresh,
   const lines = useActivity(snapshot, names, controller);
   const peers = snapshot?.available === true ? snapshot.peers : [];
   const direct = peers.filter((peer) => !relayed(peer)).length;
+  const knownRelayHosts = new Set(ORBIT_RELAYS.map((relay) => relay.host));
+  const unknownRelays = new Set(peers.flatMap((peer) => peer.relayHosts)
+    .filter((host) => !knownRelayHosts.has(host)));
+  const relayCount = ORBIT_RELAYS.length + unknownRelays.size;
   const archived = orderedDevices(devices).filter((device) => device.status === "revoked" && !device.isLocal);
   const time = (at: number) => new Date(at).toLocaleTimeString(localeTag, { hour12: false });
 
@@ -250,7 +254,7 @@ export function ConnectedPeersView({ state, contactName = NO_CONTACT, onRefresh,
             <span>{platform ?? ""}{platform !== null ? " · " : ""}{BUILD_VERSION}</span>
           </div>
           <div className="devices-network-hud" data-corner="top-end" aria-hidden="true">
-            <span><b>{text.hudConnected(groups?.people.length ?? 0)}</b> · {text.hudRelays(ORBIT_RELAYS.length)}</span>
+            <span><b>{text.hudConnected(groups?.people.length ?? 0)}</b> · {text.hudRelays(relayCount)}</span>
             <span>{text.hudAbstract}</span>
           </div>
           <div className="devices-network-hud devices-network-legend" data-corner="bottom-start" aria-hidden="true">

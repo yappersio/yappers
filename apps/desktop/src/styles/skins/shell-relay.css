@@ -1447,13 +1447,6 @@
   stroke-width: 1.5;
 }
 
-/* An infrastructure server: a hollow diamond in the relay lane's own colour. */
-.hub-exp-relay .hub-scope-link-map.hub-part-node[data-kind="server"] .hub-part-square {
-  fill: none;
-  stroke: var(--hub-link-relay);
-  stroke-width: 1.3;
-}
-
 .hub-exp-relay .hub-scope-link-map.hub-part-node[data-state="conflict"] .hub-part-square {
   stroke: var(--hub-danger);
   stroke-width: 1.5;

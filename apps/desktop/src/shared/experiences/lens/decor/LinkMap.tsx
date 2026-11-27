@@ -95,12 +95,6 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
               <ellipse data-part="highlight" cx={r1(node.x - r * 0.3)} cy={r1(node.y - r * 0.4)} rx={r1(r * 0.4)} ry={r1(r * 0.22)}
                 className="hub-has-part hub-part-highlight"
               />
-              {node.kind !== "more" && node.node.kind === "server" && (
-                <rect x={node.x - r - 3} y={node.y - r - 3} width={(r + 3) * 2} height={(r + 3) * 2}
-                  transform={`rotate(45 ${node.x} ${node.y})`} data-part="server"
-                  className="hub-has-part hub-part-server"
-                />
-              )}
               {self && <circle data-part="index" cx={node.x} cy={node.y + r + 4} r="2"
                 className="hub-has-part hub-part-index"
               />}

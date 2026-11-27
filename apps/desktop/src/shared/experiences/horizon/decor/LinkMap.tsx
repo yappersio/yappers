@@ -149,12 +149,6 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
                 <circle data-part="disc" cx={node.x} cy={node.y} r={r}
                   className="hub-has-part hub-part-disc"
                 />
-                {node.kind !== "more" && node.node.kind === "server" && (
-                  <rect x={node.x - r - 3} y={node.y - r - 3} width={(r + 3) * 2} height={(r + 3) * 2}
-                    transform={`rotate(45 ${node.x} ${node.y})`} data-part="server"
-                    className="hub-has-part hub-part-server"
-                  />
-                )}
                 {isSelf && <circle data-part="core" cx={node.x} cy={node.y} r={r * 0.4}
                   className="hub-has-part hub-part-core"
                 />}

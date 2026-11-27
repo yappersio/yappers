@@ -43,7 +43,7 @@ export type DeviceState = DeviceSnapshot["status"];
  */
 export interface LinkNode {
   id: string;
-  kind: "self" | "peer" | "device" | "server";
+  kind: "self" | "peer" | "device";
   label: string;
   path?: LinkPath;
   state?: DeviceState;

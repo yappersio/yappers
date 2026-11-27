@@ -1299,13 +1299,6 @@
   stroke-width: 2;
 }
 
-/* Infrastructure: a diamond around the node, drawn in the look's own text colour. */
-.hub-scope-link-map .hub-part-server {
-  fill: none;
-  stroke: var(--hub-text-secondary);
-  stroke-width: 1.25;
-  opacity: 0.85;
-}
 
 .hub-scope-link-map.hub-part-node text {
   fill: var(--hub-text-secondary);

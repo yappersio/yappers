@@ -8,14 +8,9 @@ import { useStore } from "zustand";
 import type { ConnectedPeersSnapshot } from "../../../bridge/connectedPeersBridge";
 import { useI18n } from "../../../i18n/I18nProvider";
 import { appliedAppearanceStore } from "../../../shared/theme/applyAppearance";
+import { orbitStyleFor } from "../../../shared/theme/orbitStyle";
 import { orbitModel } from "./globeModel";
 import type { OrbitPalette, OrbitScene, OrbitStyle, OrbitText } from "./orbitScene";
-
-export function orbitStyleFor(experience: string): OrbitStyle {
-  if (experience === "relay" || experience === "terminal") return "wire";
-  if (experience === "night" || experience === "lens") return "neon";
-  return "soft";
-}
 
 function readPalette(element: HTMLElement, style: OrbitStyle): OrbitPalette {
   const css = getComputedStyle(element);
@@ -50,19 +45,23 @@ export function NetworkOrbit({ snapshot, names, youLabel, offlineDevices, contro
   youLabel: string;
   offlineDevices: readonly { id: string; label: string }[];
 }) {
-  const { messages } = useI18n();
+  const { messages, localeTag } = useI18n();
   const text = messages.devices;
   const host = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const scene = useRef<OrbitScene | null>(null);
   const experience = useStore(appliedAppearanceStore, (state) => state.effective.experience);
   const style = orbitStyleFor(experience);
-  const model = useMemo(() => orbitModel({ snapshot, names, youLabel, homeRelay: null, offlineDevices }),
-    [snapshot, names, youLabel, offlineDevices]);
+  const model = useMemo(() => orbitModel({ snapshot, names, youLabel,
+    homeRelayHost: snapshot.homeRelayHost, offlineDevices }),
+  [snapshot, names, youLabel, offlineDevices]);
   const modelRef = useRef(model);
   modelRef.current = model;
   const orbitText: OrbitText = useMemo(() => ({ you: youLabel, relayVia: text.orbitRelayVia, direct: text.orbitDirect,
-    offline: text.orbitOffline, rtt: text.orbitRtt, gate: text.orbitGate }), [text, youLabel]);
+    directLan: text.connectedDirectLan, directInternet: text.connectedDirectInternet,
+    offline: text.orbitOffline, rtt: text.orbitRtt, gate: text.orbitGate,
+    since: (ms: number) => `${text.connectedSince}: ${new Date(ms).toLocaleTimeString(localeTag, { hour12: false })}` }),
+  [text, youLabel, localeTag]);
 
   // Start once per style family: WebGPU first, the three.js view if it cannot start.
   useEffect(() => {

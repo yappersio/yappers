@@ -114,13 +114,6 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
               className="hub-has-scope hub-scope-link-map hub-has-part hub-part-node"
             >
               <circle cx={node.x} cy={node.y} r={node.node.kind === "self" ? SELF_R : NODE_R} />
-              {node.node.kind === "server" && (
-                <rect x={node.x - NODE_R - 3} y={node.y - NODE_R - 3}
-                  width={(NODE_R + 3) * 2} height={(NODE_R + 3) * 2}
-                  transform={`rotate(45 ${node.x} ${node.y})`} data-part="server"
-                  className="hub-has-scope hub-scope-link-map hub-has-part hub-part-server"
-                />
-              )}
               <NodeLabel x={node.x} y={node.y + (node.node.kind === "self" ? SELF_R : NODE_R) + 12}
                 text={linkLabel(node.node, node.node.kind === "self" ? SELF_CHARS : LABEL_CHARS)} />
             </g>
