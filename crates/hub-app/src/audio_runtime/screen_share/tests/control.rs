@@ -7,7 +7,7 @@ use hub_core::{
     video_media::{ControlEvent, ControlInput, ControlKey},
 };
 
-use super::super::{ControlEnd, ControlStatus};
+use super::super::{ControlBlocked, ControlEnd, ControlStatus};
 use super::*;
 
 fn move_event(x: i32, y: i32) -> ControlEvent {
@@ -371,6 +371,50 @@ async fn a_source_change_ends_control() {
     assert!(injector.recorded().iter().any(|event| {
         event.event.kind == ControlEvent::KEY_UP && event.event.code == ControlKey::SHIFT.0
     }));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_elevated_window_is_surfaced_and_nothing_more_is_injected() {
+    let (sharer, injector) = Node::new_controlled(0, relay(WIDE_UPLOAD));
+    let (viewer, _) = Node::new_controlled(1, relay(WIDE_UPLOAD));
+    connect(&sharer, &viewer);
+    let (_generation, encoder) = go_live(&sharer, 2_000).await;
+    let mut watch = keeping_up(viewer.watch(&sharer).await);
+    let _ = next_control(&mut watch).await;
+    viewer.runtime.request_control(watch.id).await.unwrap();
+    until_encoder(&encoder, |encoder| {
+        last_controls(encoder).is_some_and(|controls| controls.requests == [viewer.peer])
+    })
+    .await;
+    sharer
+        .runtime
+        .answer_control(TRACK, viewer.peer, true, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        next_control(&mut watch).await,
+        ControlStatus::Granted {
+            allow_shortcuts: false
+        }
+    );
+    *lock(&injector.fail) = Some(super::super::InjectError::Elevated);
+    viewer
+        .runtime
+        .send_control_input(watch.id, vec![key_down(ControlKey::SHIFT.0)]);
+    until_encoder(&encoder, |encoder| {
+        lock(&encoder.log)
+            .control_blocked
+            .contains(&ControlBlocked::Elevated)
+    })
+    .await;
+    assert!(injector.recorded().is_empty());
+    // The next batch after the refusal is taken again (the guard stopped,
+    // it did not end the grant).
+    *lock(&injector.fail) = None;
+    viewer
+        .runtime
+        .send_control_input(watch.id, vec![key_down(ControlKey::SHIFT.0)]);
+    until_injected(&injector, 1).await;
 }
 
 async fn until_injected(injector: &super::super::FakeInjector, count: usize) {

@@ -699,6 +699,7 @@ struct EncoderLog {
     /// Every control state the share sent and every control end.
     controls: Vec<(super::Controls, super::ControlAvailability)>,
     control_ends: Vec<super::ControlEnd>,
+    control_blocked: Vec<super::ControlBlocked>,
     ended: Option<ShareEnd>,
 }
 
@@ -788,6 +789,9 @@ impl Encoder {
                                     availability,
                                 } => log.controls.push((controls, availability)),
                                 SharerEvent::ControlEnded(reason) => log.control_ends.push(reason),
+                                SharerEvent::ControlBlocked(reason) => {
+                                    log.control_blocked.push(reason);
+                                }
                                 SharerEvent::Ended(end) => log.ended = Some(end),
                             }
                             log.ended.is_some()

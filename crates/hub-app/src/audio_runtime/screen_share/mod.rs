@@ -61,8 +61,8 @@ mod carrier;
 #[cfg(feature = "swarm-hooks")]
 pub use control::swarm_probe as remote_control_swarm_probe;
 pub use control::{
-    ControlAvailability, ControlEnd, ControlPlatform, ControlStatus, Controls, IdleSource,
-    InjectError, InjectEvent, InputInjector, MonitorRect, RemoteControl, WindowJudge,
+    ControlAvailability, ControlBlocked, ControlEnd, ControlPlatform, ControlStatus, Controls,
+    IdleSource, InjectError, InjectEvent, InputInjector, MonitorRect, RemoteControl, WindowJudge,
 };
 #[cfg(any(test, feature = "swarm-hooks"))]
 pub use control::{FakeIdle, FakeInjector, FakeWindows};
@@ -253,6 +253,8 @@ pub enum SharerEvent {
     },
     /// Remote control ended, for the notice after it.
     ControlEnded(ControlEnd),
+    /// A remote event was refused by a local defence.
+    ControlBlocked(ControlBlocked),
     Ended(ShareEnd),
 }
 

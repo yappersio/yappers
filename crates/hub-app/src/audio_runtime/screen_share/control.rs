@@ -99,6 +99,14 @@ pub enum ControlStatus {
     },
 }
 
+/// A remote event the sharer's machine refused, told once so the sharer
+/// knows control is not reaching that surface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ControlBlocked {
+    /// The target runs elevated; UIPI cannot be bypassed.
+    Elevated,
+}
+
 /// Why control ended, for the sharer's notice after it did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ControlEnd {
@@ -1449,6 +1457,11 @@ impl ShareHub {
                 let report = self.scope.control.inject(&events, allow_shortcuts);
                 if report.elevated || report.app_window || report.blocked_shortcut {
                     super::log::control_injection_blocked(&super::log::short_peer(from), report);
+                }
+                if report.elevated
+                    && let Some(sharer) = self.published.get(&track)
+                {
+                    sharer.emit(super::SharerEvent::ControlBlocked(ControlBlocked::Elevated));
                 }
             }
             Some(AcceptedInput::Flood) => {

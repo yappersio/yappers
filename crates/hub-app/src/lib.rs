@@ -361,15 +361,15 @@ pub use audio_runtime::{
     prepare_audio_session, run_live_audio_session,
 };
 pub use audio_runtime::{
-    CameraEncoding, ControlAvailability, ControlEnd, ControlPlatform, ControlStatus, Controls,
-    DrawPoint, DrawStatus, Drawers, DrawnStroke, EncodedVideoFrame, EncoderTargets, IdleSource,
-    InjectError, InjectEvent, InputInjector, LiveShare, LiveViewer, LockStopped, MonitorRect,
-    PushOutcome, RelaySettings, RemoteControl, ScreenShareError, ScreenShareState,
-    ScreenShareUseCases, ShareBestFor, ShareEnd, ShareFrameRate, ShareQuality, ShareResolution,
-    ShareSession, ShareSettings, SharerEvent, SharerNotice, StreamAudioFrame, StreamInfo,
-    StreamPeer, StreamSettings, StrokeInput, TrackKind, VideoDecoders, ViewerEvent, ViewerFrame,
-    ViewerNotice, WatchAsk, WatchEnd, WatchParent, WatchSession, WatchStatus, WatchTotals,
-    WindowJudge, camera_encodings,
+    CameraEncoding, ControlAvailability, ControlBlocked, ControlEnd, ControlPlatform,
+    ControlStatus, Controls, DrawPoint, DrawStatus, Drawers, DrawnStroke, EncodedVideoFrame,
+    EncoderTargets, IdleSource, InjectError, InjectEvent, InputInjector, LiveShare, LiveViewer,
+    LockStopped, MonitorRect, PushOutcome, RelaySettings, RemoteControl, ScreenShareError,
+    ScreenShareState, ScreenShareUseCases, ShareBestFor, ShareEnd, ShareFrameRate, ShareQuality,
+    ShareResolution, ShareSession, ShareSettings, SharerEvent, SharerNotice, StreamAudioFrame,
+    StreamInfo, StreamPeer, StreamSettings, StrokeInput, TrackKind, VideoDecoders, ViewerEvent,
+    ViewerFrame, ViewerNotice, WatchAsk, WatchEnd, WatchParent, WatchSession, WatchStatus,
+    WatchTotals, WindowJudge, camera_encodings,
 };
 pub use audio_runtime::{
     DEFAULT_SOUND_IDS, SoundboardCounters, SoundboardPlayError, SoundboardPlayed,
