@@ -8,7 +8,8 @@ use crate::{MAX_BINARY_BYTES, UpdateError};
 /// A release ready to download.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Release {
-    /// The release tag without a leading `v`.
+    /// The release tag with one leading `v` removed; the version bound by the
+    /// signature.
     pub version: String,
     /// The tag exactly as GitHub reports it.
     pub tag: String,

@@ -2,8 +2,19 @@
 //!
 //! A release publishes `yappers-server-<target-triple>[.exe]` and a detached
 //! `<asset>.sig`. The signature is the base64 encoding of a 64-byte Ed25519
-//! signature over the 32-byte SHA-256 digest of the binary. The public key is
-//! the base64 encoding of the raw 32-byte Ed25519 verifying key.
+//! signature over this exact domain-separated message:
+//!
+//! ```text
+//! b"yappers-server-update-v1\n" || version || b"\n" || target || b"\n" || sha256(binary)
+//! ```
+//!
+//! `version` is the release tag with one leading `v` removed, `target` is the
+//! exact target triple in the asset name, and `sha256(binary)` is the 32-byte
+//! digest. [`signed_message`] produces those bytes. The public key is the
+//! base64 encoding of the raw 32-byte Ed25519 verifying key.
+//!
+//! Binding the version and target prevents a genuinely signed older binary
+//! from being relabelled as a newer release, or reused for another platform.
 //!
 //! This crate never executes a downloaded file. [`check`] only reports a newer
 //! release, [`download_and_verify`] stages it beside the running binary,
@@ -40,6 +51,29 @@ pub const MAX_RELEASE_METADATA_BYTES: u64 = 8 * 1024 * 1024;
 
 /// A detached signature is 64 bytes, or 88 bytes as padded base64.
 pub const MAX_SIGNATURE_BYTES: u64 = 4 * 1024;
+
+/// The exact bytes covered by a release signature.
+///
+/// The message is:
+///
+/// ```text
+/// b"yappers-server-update-v1\n" || version || b"\n" || target || b"\n" || sha256(binary)
+/// ```
+///
+/// `version` is the release tag with one leading `v` removed, and `target` is
+/// the exact target triple in the asset name. Both must match the release being
+/// installed; otherwise the signature is refused.
+pub fn signed_message(version: &str, target: &str, binary_digest: &[u8; 32]) -> Vec<u8> {
+    let mut message =
+        Vec::with_capacity(b"yappers-server-update-v1\n".len() + version.len() + target.len() + 34);
+    message.extend_from_slice(b"yappers-server-update-v1\n");
+    message.extend_from_slice(version.as_bytes());
+    message.push(b'\n');
+    message.extend_from_slice(target.as_bytes());
+    message.push(b'\n');
+    message.extend_from_slice(binary_digest);
+    message
+}
 
 /// Where the release API lives, which target to pick, and which binary to
 /// replace.
@@ -123,8 +157,9 @@ pub enum UpdateError {
     /// The `.sig` asset is not a raw 64-byte Ed25519 signature in base64.
     #[error("update signature is not a base64-encoded 64-byte Ed25519 signature")]
     InvalidSignature,
-    /// The signature is well-formed but does not cover this binary.
-    #[error("update signature does not match the downloaded binary")]
+    /// The signature is well-formed but does not cover this release's version,
+    /// target and binary.
+    #[error("update signature does not match this release's version, target, or binary")]
     SignatureMismatch,
     /// A response declared or sent more bytes than the update limit allows.
     #[error("{name} is larger than the {limit}-byte update limit")]
@@ -222,7 +257,13 @@ pub async fn download_and_verify(
     let signature_text =
         download::read_bounded(response, MAX_SIGNATURE_BYTES, &release.signature_name).await?;
     let signature = verify::decode_signature(&signature_text)?;
-    verify::verify_digest(&digest, &signature, UPDATE_PUBLIC_KEY)?;
+    verify::verify_release(
+        &release.version,
+        &config.target,
+        &digest,
+        &signature,
+        UPDATE_PUBLIC_KEY,
+    )?;
 
     let (_file, path) = staged
         .keep()

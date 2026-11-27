@@ -38,14 +38,18 @@ fn compact_text(value: &str) -> Vec<u8> {
         .collect()
 }
 
-/// Verify a signature over a SHA-256 digest.
-pub(crate) fn verify_digest(
+/// Verify a release signature over the domain-separated version, target and
+/// binary digest.
+pub(crate) fn verify_release(
+    version: &str,
+    target: &str,
     digest: &[u8; 32],
     signature: &Signature,
     public_key: &str,
 ) -> Result<(), UpdateError> {
     let key = decode_public_key(public_key)?;
-    key.verify_strict(digest, signature)
+    let message = crate::signed_message(version, target, digest);
+    key.verify_strict(&message, signature)
         .map_err(|_| UpdateError::SignatureMismatch)
 }
 
@@ -55,6 +59,9 @@ mod tests {
     use ed25519_dalek::{Signer, SigningKey};
     use sha2::{Digest, Sha256};
 
+    const VERSION: &str = "1.2.3";
+    const TARGET: &str = "x86_64-unknown-linux-gnu";
+
     fn test_key() -> (SigningKey, String) {
         let mut seed = [0_u8; 32];
         getrandom::fill(&mut seed).expect("the OS entropy source answers");
@@ -63,30 +70,72 @@ mod tests {
         (key, public)
     }
 
-    fn signature_for(key: &SigningKey, message: &[u8]) -> Signature {
-        let digest = Sha256::digest(message);
-        key.sign(&digest)
+    fn digest(binary: &[u8]) -> [u8; 32] {
+        let digest = Sha256::digest(binary);
+        let mut bytes = [0_u8; 32];
+        bytes.copy_from_slice(&digest);
+        bytes
+    }
+
+    fn sign(key: &SigningKey, version: &str, target: &str, binary: &[u8]) -> (Signature, [u8; 32]) {
+        let digest = digest(binary);
+        let message = crate::signed_message(version, target, &digest);
+        (key.sign(&message), digest)
     }
 
     #[test]
-    fn accepts_a_matching_signature() {
-        let (key, public) = test_key();
-        let signature = signature_for(&key, b"the release binary");
-        let digest = Sha256::digest(b"the release binary");
-        let mut digest_bytes = [0_u8; 32];
-        digest_bytes.copy_from_slice(&digest);
-        verify_digest(&digest_bytes, &signature, &public).unwrap();
+    fn message_binds_domain_version_target_and_digest() {
+        let digest = [7_u8; 32];
+        let message = crate::signed_message(VERSION, TARGET, &digest);
+        let mut expected = Vec::new();
+        expected.extend_from_slice(b"yappers-server-update-v1\n");
+        expected.extend_from_slice(VERSION.as_bytes());
+        expected.push(b'\n');
+        expected.extend_from_slice(TARGET.as_bytes());
+        expected.push(b'\n');
+        expected.extend_from_slice(&digest);
+        assert_eq!(message, expected);
     }
 
     #[test]
-    fn rejects_a_signature_for_different_bytes() {
+    fn accepts_the_correct_message() {
         let (key, public) = test_key();
-        let signature = signature_for(&key, b"the release binary");
-        let digest = Sha256::digest(b"a different binary");
-        let mut digest_bytes = [0_u8; 32];
-        digest_bytes.copy_from_slice(&digest);
+        let (signature, digest) = sign(&key, VERSION, TARGET, b"the release binary");
+        verify_release(VERSION, TARGET, &digest, &signature, &public).unwrap();
+    }
+
+    #[test]
+    fn refuses_an_old_binary_relabelled_as_a_newer_version() {
+        let (key, public) = test_key();
+        let (signature, digest) = sign(&key, "1.2.2", TARGET, b"the older binary");
         assert!(matches!(
-            verify_digest(&digest_bytes, &signature, &public),
+            verify_release(VERSION, TARGET, &digest, &signature, &public),
+            Err(UpdateError::SignatureMismatch)
+        ));
+    }
+
+    #[test]
+    fn refuses_a_signature_made_for_another_target() {
+        let (key, public) = test_key();
+        let (signature, digest) = sign(
+            &key,
+            VERSION,
+            "aarch64-unknown-linux-gnu",
+            b"the release binary",
+        );
+        assert!(matches!(
+            verify_release(VERSION, TARGET, &digest, &signature, &public),
+            Err(UpdateError::SignatureMismatch)
+        ));
+    }
+
+    #[test]
+    fn refuses_a_signature_for_different_binary_bytes() {
+        let (key, public) = test_key();
+        let (signature, _) = sign(&key, VERSION, TARGET, b"the release binary");
+        let different = digest(b"a different binary");
+        assert!(matches!(
+            verify_release(VERSION, TARGET, &different, &signature, &public),
             Err(UpdateError::SignatureMismatch)
         ));
     }
@@ -94,8 +143,14 @@ mod tests {
     #[test]
     fn placeholder_key_fails_loudly() {
         let signature = Signature::from_bytes(&[0_u8; 64]);
-        let error =
-            verify_digest(&[0_u8; 32], &signature, "{{YAPPERS_SERVER_UPDATE_PUBKEY}}").unwrap_err();
+        let error = verify_release(
+            VERSION,
+            TARGET,
+            &[0_u8; 32],
+            &signature,
+            "{{YAPPERS_SERVER_UPDATE_PUBKEY}}",
+        )
+        .unwrap_err();
         assert!(matches!(error, UpdateError::PlaceholderPublicKey));
         assert!(error.to_string().contains("YAPPERS_SERVER_UPDATE_PUBKEY"));
     }
@@ -103,7 +158,7 @@ mod tests {
     #[test]
     fn signature_asset_is_padded_base64_of_64_bytes() {
         let (key, _) = test_key();
-        let signature = signature_for(&key, b"message");
+        let signature = key.sign(b"message");
         let encoded = data_encoding::BASE64.encode(&signature.to_bytes());
         let decoded = decode_signature(encoded.as_bytes()).unwrap();
         assert_eq!(decoded, signature);
