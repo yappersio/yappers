@@ -56,14 +56,10 @@ pub(super) enum Watch {
     CategoryOverridesOf(RoomCategoryId),
     /// Every `EPOCH(*, epoch)`.
     EpochId(ChannelKeyEpochId),
-    /// Every `EPOCH(line, *)`: an index no rule watches. The second-INITIAL
-    /// rule scans it for an epoch in the judged record's causal past, which
-    /// is fixed once the record is present, so a later rotation of the line
-    /// re-judges nothing.
-    EpochLine(RoomChannelId),
-    /// Every INITIAL `EPOCH(line, *)` (no previous epoch): what a concurrent
-    /// second INITIAL is judged against. A rotation never touches it, so a
-    /// rotation costs the line's INITIAL no judgment (ROOM-D01 NEW-2).
+    /// Every INITIAL `EPOCH(line, *)` (no previous epoch): what a later
+    /// INITIAL of the line is judged against (review R1, R3). A rotation
+    /// never touches it, so a rotation costs the line's INITIAL no judgment
+    /// (ROOM-D01 NEW-2).
     EpochLineInitial(RoomChannelId),
     /// Every ownership record of one link (ADR 0063 OWN-4).
     OwnershipLink(RoomOperationId),

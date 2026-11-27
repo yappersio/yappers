@@ -6954,11 +6954,11 @@ fn last_rotation_cost(epochs: u32) -> (u64, u64) {
     )
 }
 
-/// ROOM-D01 cost round: the second-INITIAL rule is order independent on a
-/// long line. A cap on the line's watch kept the first 64 arrivals, so a
-/// lower-id concurrent INITIAL arriving after 64 epochs of its rival was
-/// never seen by the rival on one peer and was on another: two effective
-/// INITIALs on one peer, one on the other.
+/// Review R1: a late lower-id concurrent INITIAL never rejects an
+/// established line. Both INITIALs stand in every arrival order, the
+/// established line's 70 successors keep their effect, and its newest epoch
+/// stays current (highest number, then lowest id), on the evaluator and the
+/// fold alike.
 #[test]
 fn a_late_lower_id_initial_is_judged_alike_in_any_arrival_order() {
     let cast = cast();
@@ -7016,18 +7016,163 @@ fn a_late_lower_id_initial_is_judged_alike_in_any_arrival_order() {
         );
     }
     assert_eq!(verdict(&late_peer, low), GovernanceVerdict::Effective);
-    assert_eq!(
-        verdict(&late_peer, high),
-        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
-            ScopedRejectReason::ChannelKeyEpochAlreadyInitialized
-        ))
-    );
-    let _ = (member, third, chain);
+    for epoch in &chain {
+        assert_eq!(verdict(&late_peer, *epoch), GovernanceVerdict::Effective);
+    }
+    for peer in [&at_once, &late_peer] {
+        assert_eq!(
+            peer.state()
+                .channel_key_epoch(channel)
+                .map(|epoch| epoch.operation_id),
+            Some(previous),
+            "the established line's newest epoch stays current"
+        );
+    }
+    let state = fold(&story);
+    assert!(state.is_effective(low));
+    for epoch in &chain {
+        assert!(state.is_effective(*epoch));
+    }
+    let _ = (member, third);
 }
 
-/// Final red-team finding 4: a second INITIAL epoch on a line that already
-/// has one is refused, exactly as the fold refuses it. A stale manager
-/// device that does not know the first epoch cannot replace the line.
+/// Review R1: two concurrent INITIALs of one line both stand, and the
+/// current epoch is the lower operation id of the two, in both arrival
+/// orders, on the evaluator and the fold alike.
+#[test]
+fn concurrent_initials_both_stand_and_the_lower_id_is_current() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 90, reader_bits());
+    let (member, third) = join_both(&mut story);
+    let (channel, creation) = story.create_channel(0);
+    let grant = story.grant(
+        0,
+        channel,
+        RoomChannelAccessGrantee::Everyone,
+        vec![creation],
+    );
+    let (a, _, _) = channel_epoch(&mut story, 0, channel, 1, None, None, vec![grant]);
+    let (b, _, _) = channel_epoch(&mut story, 1, channel, 1, None, None, vec![grant]);
+    let low = a.min(b);
+    let inputs = story.inputs();
+    let mut reversed = inputs.clone();
+    let last = reversed.len() - 1;
+    reversed.swap(last - 1, last);
+    for order in [inputs, reversed] {
+        let evaluator = evaluate(&order);
+        for id in [a, b] {
+            assert_eq!(verdict(&evaluator, id), GovernanceVerdict::Effective);
+        }
+        assert_eq!(
+            evaluator
+                .state()
+                .channel_key_epoch(channel)
+                .map(|epoch| epoch.operation_id),
+            Some(low)
+        );
+    }
+    let state = fold(&story);
+    assert!(state.is_effective(a) && state.is_effective(b));
+    let _ = (member, third);
+}
+
+/// Review G1(c): a rotation is never dated before its predecessor's
+/// announcement beyond the future-dated slack, even when it does not name
+/// the predecessor as a causal parent; one dated after it stands. Alike in
+/// both arrival orders.
+#[test]
+fn a_rotation_dated_before_its_predecessor_is_refused() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 92, reader_bits());
+    let (member, third) = join_both(&mut story);
+    let (channel, creation) = story.create_channel(0);
+    let grant = story.grant(
+        0,
+        channel,
+        RoomChannelAccessGrantee::Everyone,
+        vec![creation],
+    );
+    let saved = story.builder.step;
+    // The INITIAL at about 400 s, the backdated rotation at about 1 s.
+    story.builder.step = usize::try_from((400_000 - 1_000) * 2).expect("a story date");
+    let (initial, _, body) = channel_epoch(&mut story, 0, channel, 1, None, None, vec![grant]);
+    let after = story.builder.step;
+    story.builder.step = saved;
+    let (backdated, _, _) = channel_epoch(&mut story, 1, channel, 2, Some(body), None, vec![grant]);
+    story.builder.step = after;
+    let inputs = story.inputs();
+    let mut reversed = inputs.clone();
+    let last = reversed.len() - 1;
+    reversed.swap(last - 1, last);
+    for order in [inputs, reversed] {
+        let evaluator = evaluate(&order);
+        assert_eq!(verdict(&evaluator, initial), GovernanceVerdict::Effective);
+        assert_eq!(
+            verdict(&evaluator, backdated),
+            GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+                ScopedRejectReason::ClockBeforeParent
+            ))
+        );
+    }
+    let (honest, _, _) = channel_epoch(&mut story, 0, channel, 2, Some(body), None, vec![initial]);
+    let evaluator = evaluate(&story.inputs());
+    assert_eq!(verdict(&evaluator, honest), GovernanceVerdict::Effective);
+    let _ = (member, third);
+}
+
+/// Review R3: an INITIAL without effect -- by an Admin removed more than the
+/// window before it -- blocks nothing: the owner's later
+/// INITIAL that has it in its causal past still makes the channel's line,
+/// in every arrival order.
+#[test]
+fn an_ineffective_initial_in_the_past_does_not_block_the_line() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 91, reader_bits());
+    let (member, third) = join_both(&mut story);
+    let (channel, creation) = story.create_channel(0);
+    let grant = story.grant(
+        0,
+        channel,
+        RoomChannelAccessGrantee::Everyone,
+        vec![creation],
+    );
+    let appointment = story.appoint(0, MEMBER, member, vec![third]);
+    let removal = story.remove_admin(0, appointment, vec![appointment]);
+    // The removed Admin signs an INITIAL past the window: no effect, never a
+    // line.
+    story.builder.step += usize::try_from(2 * (hub_core::limits::ALLOWED_CLOCK_SKEW_MS + 10_000))
+        .expect("a story date");
+    let (stray, _, _) = channel_epoch(&mut story, 2, channel, 1, None, None, vec![grant]);
+    let _ = removal;
+    let (honest, _, _) = channel_epoch(&mut story, 0, channel, 1, None, None, vec![stray]);
+    let inputs = story.inputs();
+    let mut reversed = inputs.clone();
+    let last = reversed.len() - 1;
+    reversed.swap(last - 1, last);
+    for order in [inputs, reversed] {
+        let evaluator = evaluate(&order);
+        assert!(matches!(
+            verdict(&evaluator, stray),
+            GovernanceVerdict::NoEffect(_)
+        ));
+        assert_eq!(verdict(&evaluator, honest), GovernanceVerdict::Effective);
+        assert_eq!(
+            evaluator
+                .state()
+                .channel_key_epoch(channel)
+                .map(|epoch| epoch.operation_id),
+            Some(honest)
+        );
+    }
+    let state = fold(&story);
+    assert!(state.is_effective(honest));
+    let _ = (member, third);
+}
+
+/// Final red-team finding 4, review R1: an INITIAL that already had the
+/// line's INITIAL in its causal past re-initialises nothing -- no effect,
+/// never a rejection -- exactly as the fold judges it, so it cannot replace
+/// the line and what names it still resolves.
 #[test]
 fn a_second_initial_epoch_is_refused_by_the_evaluator() {
     let cast = cast();
@@ -7046,9 +7191,7 @@ fn a_second_initial_epoch_is_refused_by_the_evaluator() {
     assert_eq!(verdict(&evaluator, first), GovernanceVerdict::Effective);
     assert_eq!(
         verdict(&evaluator, second),
-        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
-            ScopedRejectReason::ChannelKeyEpochAlreadyInitialized
-        ))
+        no_effect(ScopedRejectReason::ChannelKeyEpochAlreadyInitialized)
     );
     let state = fold(&story);
     assert_verdict_matches_fold(&evaluator, &state, first, GovernanceVerdict::Effective);
@@ -7056,9 +7199,7 @@ fn a_second_initial_epoch_is_refused_by_the_evaluator() {
         &evaluator,
         &state,
         second,
-        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
-            ScopedRejectReason::ChannelKeyEpochAlreadyInitialized,
-        )),
+        no_effect(ScopedRejectReason::ChannelKeyEpochAlreadyInitialized),
     );
     let _ = (member, third);
 }

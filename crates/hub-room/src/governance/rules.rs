@@ -7226,6 +7226,22 @@ impl<'a> Ctx<'a> {
         if context.is_err() {
             return Ok(reject(Reason::InvalidChannelKeyEpochContext));
         }
+        // Review G1(c): a rotation is never dated before its predecessor's
+        // announcement, beyond the future-dated slack, so a removed
+        // manager's stale device cannot slip a successor in under an epoch
+        // signed after its removal.
+        if let (Some(EpochPredecessor::Present(_)), Some(previous)) = (&predecessor, previous) {
+            let floor = record.body().created_at_ms.saturating_add(FUTURE_DATED_MS);
+            let predecessor_at = self
+                .bucket(Watch::EpochId(previous))
+                .iter()
+                .filter(|other| self.record(**other).verdict == GovernanceVerdict::Effective)
+                .map(|other| self.record(*other).body().created_at_ms)
+                .min();
+            if predecessor_at.is_some_and(|signed_at| signed_at > floor) {
+                return Ok(reject(Reason::ClockBeforeParent));
+            }
+        }
         let Ok(epoch_id) = derive_channel_key_epoch_id(epoch) else {
             return Ok(reject(Reason::InvalidPayload));
         };
@@ -7235,50 +7251,35 @@ impl<'a> Ctx<'a> {
         if repeated {
             return Ok(reject(Reason::ChannelKeyEpochAlreadyInitialized));
         }
-        // A second INITIAL epoch on a line that already has one is refused,
-        // as the fold refuses it. An epoch in this record's causal past blocks
-        // it; a concurrent epoch blocks it only when its operation id is the
-        // smaller one, the same canonical tie-break `repeated` uses. A later
-        // record that merely descends from this one does not block it.
-        if epoch.previous_epoch_id.is_none() {
-            // A second INITIAL is refused when an epoch announcement is in
-            // its causal past, or when a concurrent INITIAL has the smaller
-            // canonical operation id. A successor is not a concurrent first
-            // epoch even when its id is smaller: it is judged after its
-            // predecessor, so ignoring it here also keeps this read acyclic.
-            //
-            // ROOM-D01 NEW-2: the causal past of a present record is fixed
-            // (every ancestor is present before it is judged), so the scan of
-            // the line's epochs is not a watched read: a later rotation can
-            // never join this record's past, and re-judging the INITIAL on
-            // every rotation would cost O(line length) per rotation. Only a
-            // concurrent INITIAL can change the answer, and those alone are
-            // watched (`EpochLineInitial`), so every peer re-judges on the
-            // same arrivals whatever their order.
-            let own_id = record.id();
-            let in_past = self
-                .graph
-                .bucket(Watch::EpochLine(line))
-                .iter()
-                .any(|other| *other != node && self.graph.reaches(node, *other));
-            let blocked = in_past
-                || self
-                    .bucket(Watch::EpochLineInitial(line))
-                    .iter()
-                    .any(|other| {
-                        *other != node
-                            && self.record(*other).id() < own_id
-                            && !self.graph.reaches(*other, node)
-                            && matches!(
-                                self.verdict(*other),
-                                GovernanceVerdict::Effective | GovernanceVerdict::Held
-                            )
-                    });
-            if blocked {
-                return Ok(reject(Reason::ChannelKeyEpochAlreadyInitialized));
-            }
+        // Review R1 and R3: who may rotate is asked first, so a refused
+        // record pays no line scan (holders review finding 5). Concurrent
+        // INITIALs both stand, and the line's current epoch is the highest
+        // number, then the lowest operation id, as the state keeps it: a late
+        // lower-id INITIAL never rejects an established line. An INITIAL
+        // that already had an effective (or held) INITIAL of the line in its
+        // causal past re-initialises nothing and has no effect. Only the
+        // line's INITIALs are read, as a watched read of their verdicts, so
+        // an ineffective INITIAL blocks nothing and a re-judged one moves
+        // every peer alike.
+        let allowed = self.may_rotate_epoch(node, channel)?;
+        if allowed != GovernanceVerdict::Effective || epoch.previous_epoch_id.is_some() {
+            return Ok(allowed);
         }
-        self.may_rotate_epoch(node, channel)
+        let in_past = self
+            .bucket(Watch::EpochLineInitial(line))
+            .iter()
+            .any(|other| {
+                *other != node
+                    && self.graph.reaches(node, *other)
+                    && matches!(
+                        self.verdict(*other),
+                        GovernanceVerdict::Effective | GovernanceVerdict::Held
+                    )
+            });
+        if in_past {
+            return Ok(no_effect(Reason::ChannelKeyEpochAlreadyInitialized));
+        }
+        Ok(allowed)
     }
 
     /// The single place that decides whether the author of the epoch

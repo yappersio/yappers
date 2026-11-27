@@ -4588,10 +4588,12 @@ fn grant_membership(
 /// `previous_epoch_id` (an opaque [`hub_core::ids::ChannelKeyEpochId`]
 /// hash, not an operation ID) resolves against all of them, not only the
 /// current one:
-/// - No previous named: the channel's first epoch --
+/// - No previous named: an INITIAL --
 ///   `ChannelKeyEpochAnnouncementAction::validate_shape` already forces
-///   `INITIAL` whenever `previous_epoch_id` is absent -- which a channel that
-///   already has an epoch refuses (`ChannelKeyEpochAlreadyInitialized`).
+///   `INITIAL` whenever `previous_epoch_id` is absent. Concurrent INITIALs
+///   both stand (review R1); one that had an effective INITIAL of the line in
+///   its causal past has no effect (`ChannelKeyEpochAlreadyInitialized`), as
+///   the evaluator judges it.
 /// - A previous named: it must stand for this channel as
 ///   [`channel_key_epoch_standing`] decides -- `Pending` until an
 ///   announcement of it is admitted, rejected when it is another channel's
@@ -4617,13 +4619,22 @@ fn authorize_channel_key_epoch(
     if body.scope.channel_id.is_some() && !state.channels.contains_key(&channel_id) {
         return ScopedAuthorization::Reject(ScopedRejectReason::UnknownChannel);
     }
+    let mut initialised_before = false;
     let context_previous = match action.epoch.previous_epoch_id {
-        None if state.current_channel_key_epochs.contains_key(&channel_id) => {
-            return ScopedAuthorization::Reject(
-                ScopedRejectReason::ChannelKeyEpochAlreadyInitialized,
-            );
+        None => {
+            let initials: BTreeSet<RoomOperationId> = state
+                .channel_key_epochs
+                .values()
+                .filter(|epoch| {
+                    epoch.epoch_id_body.channel_id == channel_id
+                        && epoch.epoch_id_body.previous_epoch_id.is_none()
+                })
+                .map(|epoch| epoch.operation_id)
+                .collect();
+            initialised_before = !initials.is_empty()
+                && !reached_in_causal_past(state, operation, &initials).is_empty();
+            None
         }
-        None => None,
         Some(previous_id) => match channel_key_epoch_standing(state, channel_id, previous_id) {
             Ok(previous) => Some(&previous.epoch_id_body),
             Err(verdict) => return verdict,
@@ -4632,6 +4643,20 @@ fn authorize_channel_key_epoch(
     if validate_channel_key_epoch_context(operation, context_previous).is_err() {
         return ScopedAuthorization::Reject(ScopedRejectReason::InvalidChannelKeyEpochContext);
     }
+    // Review G1(c), as the evaluator judges it: never dated before the
+    // predecessor's announcement beyond the future-dated slack.
+    let floor = body
+        .created_at_ms
+        .saturating_add(crate::governance::FUTURE_DATED_MS);
+    if action
+        .epoch
+        .previous_epoch_id
+        .and_then(|previous| state.channel_key_epochs.get(&previous))
+        .and_then(|previous| state.admitted.get(&previous.operation_id))
+        .is_some_and(|previous| previous.unsigned.id_body.created_at_ms > floor)
+    {
+        return ScopedAuthorization::Reject(ScopedRejectReason::ClockBeforeParent);
+    }
     let Ok(epoch_id) = derive_channel_key_epoch_id(&action.epoch) else {
         return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload);
     };
@@ -4639,10 +4664,16 @@ fn authorize_channel_key_epoch(
         return ScopedAuthorization::Reject(ScopedRejectReason::ChannelKeyEpochAlreadyInitialized);
     }
     let denied = ScopedRejectReason::ChannelKeyEpochPermissionDenied;
-    if body.scope.channel_id.is_some() {
+    let allowed = if body.scope.channel_id.is_some() {
         require_channel_permission(state, operation, RoomPermissions::MANAGE_CHANNELS, denied)
     } else {
         require_permission(state, operation, RoomPermissions::MANAGE_CHANNELS, denied)
+    };
+    match allowed {
+        ScopedAuthorization::Admit if initialised_before => {
+            ScopedAuthorization::NoEffect(ScopedRejectReason::ChannelKeyEpochAlreadyInitialized)
+        }
+        other => other,
     }
 }
 
@@ -8847,15 +8878,16 @@ fn apply_admitted_governance(
             }
         }
         // Every admitted epoch stays (ADR 0055 plan slice S32). The current
-        // one moves only to a strictly higher number, so of two concurrent
-        // rotations naming the same predecessor, the first one canonical
-        // order admits stays current and the other stays resolvable.
+        // one is the highest number, then the lowest operation id, as the
+        // evaluator's state keeps it: of two concurrent INITIALs or rotations
+        // naming the same predecessor, both stay resolvable (review R1).
         DecodedRoomScopedControlAction::ChannelKeyEpoch(action) => {
             if let Ok(epoch_id) = derive_channel_key_epoch_id(&action.epoch) {
                 let channel_id = action.epoch.channel_id;
-                let supersedes = state
-                    .channel_key_epoch(channel_id)
-                    .is_none_or(|current| action.epoch.epoch > current.epoch);
+                let supersedes = state.channel_key_epoch(channel_id).is_none_or(|current| {
+                    (action.epoch.epoch, std::cmp::Reverse(operation_id))
+                        > (current.epoch, std::cmp::Reverse(current.operation_id))
+                });
                 state.channel_key_epochs.insert(
                     epoch_id,
                     ScopedChannelKeyEpoch {
