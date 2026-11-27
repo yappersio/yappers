@@ -205,7 +205,13 @@ function menuPoint(anchor: HTMLElement, orientation: SwitcherOrientation): { x: 
   return orientation === "vertical" ? { x: rect.right, y: rect.top } : { x: rect.left, y: rect.bottom };
 }
 
-export function SwitcherHost({ accountId, data, render }: { accountId: string; data: SwitcherData; render?(props: SwitcherProps): ReactNode }) {
+export function SwitcherHost({ accountId, data, render, firstRunHint = true }: {
+  accountId: string;
+  data: SwitcherData;
+  render?(props: SwitcherProps): ReactNode;
+  /** On the phone the Spaces tab carries the create hint; the drawer's tile keeps the pulse off. */
+  firstRunHint?: boolean;
+}) {
   const { switcherOrientation: orientation, width } = useShellMetrics();
   const experience = useStore(appliedAppearanceStore, (state) => state.effective.experience);
   const { messages, locale } = useI18n();
@@ -229,7 +235,8 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
   const suppressClick = useRef(false);
 
   const { status } = data;
-  const firstRunSpaces = useFirstRunPulse("spaces", accountId);
+  const spacesPulse = useFirstRunPulse("spaces", accountId);
+  const firstRunSpaces = firstRunHint && spacesPulse;
   const expandedItems = useMemo(() => expandSwitcherFolders(data.items, openFolders), [data.items, openFolders]);
   const hasSpaces = expandedItems.some(item => item.kind === "space" || item.kind === "group");
   // With Spaces, Create and Join are one add tile (owner 2026-11-26); the empty dock keeps both.

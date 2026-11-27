@@ -99,6 +99,7 @@ export function MobileShell({ accountId, profile, spaces, listStatus }: {
   const placement = useMemo(() => ({ stage, navHeader, nav }), []);
   const metrics = useMemo(() => ({ ...DEFAULT_OPT_INS, switcherOrientation: "vertical" as const, width: "narrow" as const, short: false, compactNav: true, drawer: true }), []);
   const switcher = useSwitcherItems({ accountId, spaces, listStatus });
+  const firstRunSpaces = useFirstRunPulse("spaces", accountId);
   const firstRunFriends = useFirstRunPulse("friends", accountId);
   useSwitcherPrefetch(accountId, listStatus === "ready" ? spaces : null);
   const BuildingsProvider = useDecor("SpaceBuildingsProvider");
@@ -287,9 +288,11 @@ export function MobileShell({ accountId, profile, spaces, listStatus }: {
           {!channelOpen && !page && <MobileNavigation label={messages.shell.regions.sysnav} onNavigate={go}
             items={controls.map(({ id, path: destination, label }) => ({ id: id as MobileDestination, destination, label,
               active: id === "messages" ? path.startsWith("/messages") : id === "home" ? homeOpen : path.startsWith(destination),
-              firstRun: id === "people" && firstRunFriends
-                ? { hint: "friends" as const, placement: "top-start" }
-                : undefined }))} />}
+              firstRun: id === "spaces" && firstRunSpaces
+                ? { hint: "spaces" as const, placement: "top-start" }
+                : id === "people" && firstRunFriends
+                  ? { hint: "friends" as const, placement: "top-start" }
+                  : undefined }))} />}
         </div>
         <div ref={drawer.scrimRef} className="mobile-drawer-scrim" aria-hidden="true" onClick={() => drawer.setSide(null)} />
         <div ref={drawer.leftRef} className="mobile-drawer mobile-drawer-left" data-side="left" inert={drawer.side !== "left" || undefined}
@@ -299,7 +302,7 @@ export function MobileShell({ accountId, profile, spaces, listStatus }: {
             <HubIconButton label={copy.tabs.chats} icon={<MessageCircle size={24} />} aria-current={messagesList ? "page" : undefined} onClick={() => go(buildMessagesClassicRoute(null))} />
             <HubIconButton label={copy.tabs.people} icon={<Users size={24} />} aria-current={peopleRoot ? "page" : undefined} onClick={() => go(productRoutePaths.people)} />
             {!lite && <span className="mobile-dock-rule" />}
-            {!lite && <SwitcherHost accountId={accountId} data={switcher} render={props => <MobileDock {...props} />} />}
+            {!lite && <SwitcherHost accountId={accountId} data={switcher} firstRunHint={false} render={props => <MobileDock {...props} />} />}
             {!lite && <HubIconButton label={messages.shell.routes.spaces} icon={<Building2 size={24} />} onClick={() => go(productRoutePaths.spaces)} />}
           </nav>
           <section className="mobile-nav">

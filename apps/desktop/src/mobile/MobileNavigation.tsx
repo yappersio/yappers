@@ -21,7 +21,7 @@ export function MobileNavigation({ items, label, onNavigate }: {
     label: string;
     destination: string;
     active: boolean;
-    firstRun?: { hint: "friends"; placement: string };
+    firstRun?: { hint: "spaces" | "friends"; placement: string };
   }[];
   label: string;
   onNavigate(destination: string): void;
