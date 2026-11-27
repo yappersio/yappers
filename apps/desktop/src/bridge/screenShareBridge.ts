@@ -1134,6 +1134,8 @@ export function reportPageMediaError(source: MediaErrorSource, error: unknown): 
  * as the page starts. Where nothing is held it does nothing.
  */
 export async function stopOrphanedScreenShares(): Promise<void> {
+  // A reloaded page has no grant left, so any overlay it left is an orphan too.
+  await hideDrawOverlay().catch(() => undefined);
   const state = await getScreenShareState();
   const gone = ["screen_share_not_live", "screen_share_not_watching", "screen_share_not_in_call"];
   const ignoreGone = ignoreRefusals(gone);

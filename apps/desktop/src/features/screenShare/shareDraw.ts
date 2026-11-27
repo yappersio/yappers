@@ -77,7 +77,12 @@ export function createShareDraw(host: ShareDrawHost): ShareDraw {
     const asked = epoch;
     void host.showOverlay(target).then(
       (shown) => {
-        if (asked !== epoch || overlay !== "opening") return;
+        if (asked !== epoch || overlay !== "opening") {
+          // A hide that ran while the window was still being built found
+          // nothing to close: the late answer closes what it opened.
+          if (shown && overlay === "closed") void host.hideOverlay().catch(() => undefined);
+          return;
+        }
         overlay = shown ? "open" : "closed";
       },
       () => {
