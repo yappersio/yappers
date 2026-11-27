@@ -48,47 +48,102 @@ pub(super) fn prune_covered_root_parts(
     let Some(newest_root) = newest.audience_root.as_ref() else {
         return Ok(0);
     };
-    if newest.epoch_id_body.channel_id != line
-        || app
-            .scoped_room_runtime
-            .cached_audience_roots(newest_root.root_id)
-            .is_none_or(|(_, history)| history.is_none())
-    {
+    if newest.epoch_id_body.channel_id != line {
         return Ok(0);
     }
-    let roots: std::collections::BTreeMap<[u8; 32], &ScopedChannelKeyEpoch> = state
+    let history_held = app
+        .scoped_room_runtime
+        .cached_audience_roots(newest_root.root_id)
+        .is_some_and(|(_, history)| history.is_some());
+    let links: std::collections::BTreeMap<[u8; 32], RootLink> = state
         .channel_key_epochs(line)
-        .filter_map(|candidate| Some((candidate.audience_root.as_ref()?.root_id, candidate)))
+        .filter_map(|candidate| {
+            let root = candidate.audience_root.as_ref()?;
+            Some((
+                root.root_id,
+                RootLink {
+                    epoch_id: candidate.epoch_id,
+                    previous_root_id: root.previous_root_id,
+                    history_link: root.ext.history_link.is_some(),
+                    created_at_ms: state.created_at(candidate.operation_id),
+                },
+            ))
+        })
         .collect();
     let store = app.store();
-    let mut deleted = 0;
-    let mut current = newest;
-    loop {
-        let Some(root) = current.audience_root.as_ref() else {
-            break;
-        };
-        if root.ext.history_link.is_none() {
-            break;
-        }
-        let Some(previous) = root.previous_root_id.and_then(|id| roots.get(&id)) else {
-            break;
-        };
-        if store
-            .room_scoped_key_part(state.room_id(), line, previous.epoch_id)?
-            .is_none()
-        {
-            break;
-        }
-        let aged = state
-            .created_at(previous.operation_id)
-            .is_some_and(|created| now_ms.saturating_sub(created) > ROOT_PART_GRACE_MS);
-        if aged {
-            store.delete_room_scoped_key_part(state.room_id(), line, previous.epoch_id)?;
-            deleted += 1;
-        }
-        current = previous;
+    let mut failed = None;
+    let covered = covered_root_parts(
+        &links,
+        newest_root.root_id,
+        history_held,
+        now_ms,
+        |epoch_id| match store.room_scoped_key_part(state.room_id(), line, epoch_id) {
+            Ok(part) => part.is_some(),
+            Err(error) => {
+                failed = Some(error);
+                false
+            }
+        },
+    );
+    if let Some(error) = failed {
+        return Err(error.into());
     }
-    Ok(deleted)
+    for epoch_id in &covered {
+        store.delete_room_scoped_key_part(state.room_id(), line, *epoch_id)?;
+    }
+    Ok(covered.len())
+}
+
+/// One Space-line root as [`covered_root_parts`] walks it.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct RootLink {
+    pub(super) epoch_id: hub_core::ids::ChannelKeyEpochId,
+    pub(super) previous_root_id: Option<[u8; 32]>,
+    pub(super) history_link: bool,
+    pub(super) created_at_ms: Option<u64>,
+}
+
+/// The epochs whose own parts [`prune_covered_root_parts`] deletes: none
+/// unless this device holds `newest`'s history key (`history_held`); else,
+/// walking from the root `newest` back through each root's history link,
+/// every older root with a part (`has_part`) older than
+/// [`ROOT_PART_GRACE_MS`]. A root without a history link ends the walk, as
+/// does the first older root whose part is already gone, so `has_part` is
+/// asked once per part over the Space's life.
+pub(super) fn covered_root_parts(
+    links: &std::collections::BTreeMap<[u8; 32], RootLink>,
+    newest: [u8; 32],
+    history_held: bool,
+    now_ms: u64,
+    mut has_part: impl FnMut(hub_core::ids::ChannelKeyEpochId) -> bool,
+) -> Vec<hub_core::ids::ChannelKeyEpochId> {
+    let mut covered = Vec::new();
+    if !history_held {
+        return covered;
+    }
+    let mut current = newest;
+    while let Some(link) = links.get(&current) {
+        if !link.history_link {
+            break;
+        }
+        let Some(previous_id) = link.previous_root_id else {
+            break;
+        };
+        let Some(previous) = links.get(&previous_id) else {
+            break;
+        };
+        if !has_part(previous.epoch_id) {
+            break;
+        }
+        if previous
+            .created_at_ms
+            .is_some_and(|created| now_ms.saturating_sub(created) > ROOT_PART_GRACE_MS)
+        {
+            covered.push(previous.epoch_id);
+        }
+        current = previous_id;
+    }
+    covered
 }
 
 pub(super) struct AudienceEpoch {
@@ -736,4 +791,77 @@ fn note_audience_root_chain_scan() {
 #[cfg(test)]
 pub(super) fn audience_root_chain_scans() -> usize {
     AUDIENCE_ROOT_CHAIN_SCANS.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+mod prune_tests {
+    use super::{ROOT_PART_GRACE_MS, RootLink, covered_root_parts};
+    use hub_core::ids::ChannelKeyEpochId;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    fn root(byte: u8) -> [u8; 32] {
+        [byte; 32]
+    }
+
+    fn epoch(byte: u8) -> ChannelKeyEpochId {
+        ChannelKeyEpochId::from_bytes([byte; 32])
+    }
+
+    /// Roots 1..=n, each linking to the one before it with a history link,
+    /// root `k` created at `k` days.
+    fn chain(n: u8) -> BTreeMap<[u8; 32], RootLink> {
+        (1..=n)
+            .map(|k| {
+                (
+                    root(k),
+                    RootLink {
+                        epoch_id: epoch(k),
+                        previous_root_id: (k > 1).then(|| root(k - 1)),
+                        history_link: k > 1,
+                        created_at_ms: Some(u64::from(k) * 24 * 60 * 60 * 1_000),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    /// Holders review finding 6: nothing goes without the newest root's
+    /// history key; with it, only parts older than the grace go, a young one
+    /// stays while the walk goes on past it, and a root without a history
+    /// link ends the walk.
+    #[test]
+    fn only_covered_parts_past_the_grace_are_pruned() {
+        let mut links = chain(6);
+        let now = 6 * 24 * 60 * 60 * 1_000 + 60 * 60 * 1_000;
+        let held: BTreeSet<ChannelKeyEpochId> = (1..=6).map(epoch).collect();
+        let none = covered_root_parts(&links, root(6), false, now, |e| held.contains(&e));
+        assert!(
+            none.is_empty(),
+            "nothing without the newest root's history key"
+        );
+        let covered = covered_root_parts(&links, root(6), true, now, |e| held.contains(&e));
+        // Roots 5 and 4 are younger than 72 hours; 3, 2 and 1 are older.
+        assert_eq!(covered, vec![epoch(3), epoch(2), epoch(1)]);
+        assert!(now - 4 * 24 * 60 * 60 * 1_000 <= ROOT_PART_GRACE_MS);
+        // Root 3 carries no history link: nothing below it is covered.
+        links.get_mut(&root(3)).unwrap().history_link = false;
+        let covered = covered_root_parts(&links, root(6), true, now, |e| held.contains(&e));
+        assert_eq!(covered, vec![epoch(3)]);
+    }
+
+    /// The walk stops at the first older root whose part is gone, so over a
+    /// Space's life each part is asked about once.
+    #[test]
+    fn the_walk_stops_at_the_first_part_already_gone() {
+        let links = chain(40);
+        let now = 40 * 24 * 60 * 60 * 1_000;
+        let held: BTreeSet<ChannelKeyEpochId> = (35..=40).map(epoch).collect();
+        let mut asked = 0;
+        let covered = covered_root_parts(&links, root(40), true, now, |e| {
+            asked += 1;
+            held.contains(&e)
+        });
+        assert_eq!(covered, vec![epoch(36), epoch(35)]);
+        assert_eq!(asked, 6, "roots 39 down to 34, then it stops");
+    }
 }

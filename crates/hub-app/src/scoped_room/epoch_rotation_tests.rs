@@ -4034,3 +4034,26 @@ fn a_reader_a_bundle_skipped_stays_owed_until_sealed() {
         "a reader a counted seal reaches is owed nothing"
     );
 }
+
+/// Holders review finding 6: a private channel's own key parts are never
+/// pruned -- no root history covers them -- whatever their age.
+#[test]
+fn private_channel_parts_are_never_pruned() {
+    let owner = TestAccount::create("f6-keep-owner");
+    let bob = TestAccount::create("f6-keep-bob");
+    let (room_id, _general) = room_with_members(&owner, &[&bob], 1_000);
+    let private = owner
+        .app
+        .scoped_rooms()
+        .create_channel_with_access(owner.device(), room_id, "keep", &[], 1_500)
+        .expect("create a private channel");
+    let state = space_state(&owner, room_id);
+    let epoch = state
+        .channel_key_epoch(private)
+        .expect("the private channel's epoch")
+        .clone();
+    let pruned =
+        super::audience_keys::prune_covered_root_parts(&owner.app, &state, &epoch, u64::MAX)
+            .expect("prune");
+    assert_eq!(pruned, 0, "a private channel's parts are never pruned");
+}
