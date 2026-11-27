@@ -31,3 +31,5 @@ pub mod rate;
 pub mod script;
 #[cfg(feature = "host")]
 pub mod supervisor;
+#[cfg(feature = "host")]
+pub mod text;

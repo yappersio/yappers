@@ -76,13 +76,9 @@ impl LogRing {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Appends one line (cut at [`MAX_LINE_CHARS`], control characters dropped).
+    /// Appends one line (cut at [`MAX_LINE_CHARS`]; control, bidi and format characters dropped).
     pub fn append(&self, line: &str) {
-        let clean: String = line
-            .chars()
-            .filter(|c| !c.is_control() || *c == '\t')
-            .take(MAX_LINE_CHARS)
-            .collect();
+        let clean = crate::text::clean(line, MAX_LINE_CHARS);
         let mut state = self.state();
         if state.current.len() + clean.len() + 1 > SEGMENT_BYTES {
             let _ = self.seal(&mut state);

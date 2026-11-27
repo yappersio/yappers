@@ -53,14 +53,18 @@ pub fn for_script_file(script: &Path) -> Result<ScriptConfig, String> {
         .extension()
         .and_then(|e| e.to_str())
         .map(str::to_ascii_lowercase);
-    let (program, args) = match extension.as_deref() {
-        Some("js" | "mjs" | "cjs") => ("node".to_owned(), vec![file.clone()]),
-        Some("py") => (
-            package::Runtime::Python.program().to_owned(),
-            vec![file.clone()],
-        ),
-        _ => (file.clone(), Vec::new()),
+    // Only a script its runtime runs: never an executable, whatever names it.
+    let program = match extension.as_deref() {
+        Some("js" | "mjs" | "cjs") => "node".to_owned(),
+        Some("py") => package::Runtime::Python.program().to_owned(),
+        _ => {
+            return Err(format!(
+                "{} is not a .js, .mjs, .cjs or .py script",
+                script.display()
+            ));
+        }
     };
+    let args = vec![file.clone()];
     Ok(ScriptConfig {
         source: ScriptSource::Script { path: file },
         program,
@@ -105,7 +109,10 @@ pub fn write_sdks(bots: &Path) -> Result<(), String> {
         private_directory(&dir)?;
         private_write(&dir.join(file), text.as_bytes())?;
     }
-    Ok(())
+    // Public code a script running as its own user reads.
+    crate::files::traversable_directory(bots)?;
+    crate::files::readable_tree(&bots.join("sdk-js"))?;
+    crate::files::readable_tree(&bots.join("sdk-py"))
 }
 
 #[cfg(test)]
@@ -130,11 +137,18 @@ mod tests {
                 root.path().canonicalize().unwrap()
             );
         }
-        let binary = root.path().join("bot");
-        std::fs::write(&binary, "").unwrap();
-        let config = for_script_file(&binary).unwrap();
-        assert!(config.program.ends_with("bot") && config.args.is_empty());
         assert!(for_script_file(&root.path().join("missing.py")).is_err());
+    }
+
+    /// M2: only a script its runtime runs; never an executable.
+    #[test]
+    fn an_executable_or_extensionless_file_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        for name in ["bot", "bot.exe", "bot.sh", "bot.bat", "bot.py.exe"] {
+            let path = root.path().join(name);
+            std::fs::write(&path, "").unwrap();
+            assert!(for_script_file(&path).is_err(), "{name}");
+        }
     }
 
     #[test]

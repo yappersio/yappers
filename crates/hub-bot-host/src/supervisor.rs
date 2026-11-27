@@ -1,7 +1,9 @@
 //! Runs one bot script as a child process and keeps it running.
 //!
 //! - **Transport:** NDJSON over the child's stdin (server to bot) and stdout (bot to server);
-//!   its stderr goes to the server log under the bot's name.
+//!   its stderr goes to the bot's sealed log, each line `[script] `, cut at a line cap and
+//!   metered per second (over [`STDERR_LINES_PER_SECOND`] the rest of that second is counted,
+//!   not kept); the supervisor's own notes are `[host] `.
 //! - **Restarts:** a bot that exits, floods or stops answering pings is restarted after
 //!   [`Backoff`] (1 s doubling to 60 s; a minute's good run starts it over).
 //! - **Bounds:** a line longer than [`Limits::max_line`] is dropped; commands past
@@ -9,9 +11,12 @@
 //!   [`Limits::event_queue`] and the ones that do not fit are dropped and counted, so a slow
 //!   bot never holds the server up; output over [`Limits::flood_bytes`] a second for
 //!   [`Limits::flood_seconds`] seconds in a row restarts the bot.
-//! - **Isolation:** the script runs with the server user's rights; the operator trusts their
-//!   own scripts. Nothing of the account's keys or the server password reaches it: its
-//!   environment is cleared to a short allowlist.
+//! - **Isolation:** its environment is cleared to a short allowlist, so no server secret
+//!   (key file path, passphrase) reaches it, and its folder is its package. With
+//!   [`Limits::run_as`] (a server's `YAPPERS_SERVER_SCRIPT_USER`, Unix) it runs as that
+//!   low-privilege user, which cannot read the server key, the control socket or the accounts;
+//!   without it, it runs with the server user's rights. docs/bots.md ("Security") says what
+//!   is and is not isolated.
 use crate::protocol::{self, ErrorCode, Incoming, Refusal};
 use crate::rate::{Backoff, FloodMeter, TokenBucket};
 use serde_json::Value;
@@ -24,7 +29,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::{Child, Command},
     sync::{mpsc, watch},
 };
@@ -32,6 +37,17 @@ use tokio::{
 /// How long one request may run (a send waiting for the network) before it answers
 /// `timed_out`; requests run one at a time per bot.
 const REQUEST_DEADLINE: Duration = Duration::from_secs(120);
+/// The bytes of one stderr line kept; the rest of a longer line is dropped.
+const STDERR_LINE_BYTES: usize = 8 * 1024;
+/// stderr lines kept per second; the rest of the second is counted in one `[host]` line.
+pub const STDERR_LINES_PER_SECOND: u32 = 100;
+
+/// A low-privilege user a script runs as (Unix): numeric ids, resolved by the server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RunAs {
+    pub uid: u32,
+    pub gid: u32,
+}
 
 pub use crate::account::BoxFuture;
 
@@ -58,6 +74,8 @@ pub struct Limits {
     pub flood_seconds: u32,
     pub ping_interval: Duration,
     pub event_queue: usize,
+    /// Run the script as this user (Unix); `None` runs it as the server user.
+    pub run_as: Option<RunAs>,
 }
 
 impl Default for Limits {
@@ -69,6 +87,7 @@ impl Default for Limits {
             flood_seconds: 5,
             ping_interval: Duration::from_secs(30),
             event_queue: 1024,
+            run_as: None,
         }
     }
 }
@@ -157,7 +176,7 @@ pub fn spawn(spec: Spec, limits: Limits, host: Arc<dyn Host>) -> Handle {
             }
             let started = Instant::now();
             starts.fetch_add(1, Ordering::Relaxed);
-            let ended = match start(&spec) {
+            let ended = match start(&spec, limits.run_as) {
                 Ok(child) => run(&spec, &limits, &host, child, &mut queue, &mut stopped).await,
                 Err(error) => Ended::Failed(format!("cannot start: {error}")),
             };
@@ -165,7 +184,7 @@ pub fn spawn(spec: Spec, limits: Limits, host: Arc<dyn Host>) -> Handle {
                 Ended::Stopped => return,
                 Ended::Failed(reason) => {
                     tracing::warn!(bot = %spec.name, %reason, "bot stopped; restarting");
-                    host.log(&format!("stopped: {reason}; restarting"));
+                    host.log(&format!("[host] stopped: {reason}; restarting"));
                 }
             }
             let wait = backoff.next(started.elapsed());
@@ -178,26 +197,113 @@ pub fn spawn(spec: Spec, limits: Limits, host: Arc<dyn Host>) -> Handle {
     handle
 }
 
-fn start(spec: &Spec) -> std::io::Result<Child> {
+/// The whole environment a script starts with, from the server's (`lookup`): the allowlist,
+/// its name, and a test's extras. Nothing else of the server's environment passes.
+pub fn script_env(
+    spec: &Spec,
+    lookup: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Vec<(String, std::ffi::OsString)> {
+    let mut env: Vec<(String, std::ffi::OsString)> = ENV_ALLOW
+        .iter()
+        .filter_map(|name| lookup(name).map(|value| ((*name).to_owned(), value)))
+        .collect();
+    env.push(("YAPPERS_BOT_NAME".to_owned(), spec.name.clone().into()));
+    for (name, value) in &spec.env {
+        env.push((name.clone(), value.into()));
+    }
+    env
+}
+
+fn start(spec: &Spec, run_as: Option<RunAs>) -> std::io::Result<Child> {
     let mut command = Command::new(&spec.program);
     command
         .args(&spec.args)
         .current_dir(&spec.dir)
         .env_clear()
+        .envs(script_env(spec, |name| std::env::var_os(name)))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    for name in ENV_ALLOW {
-        if let Some(value) = std::env::var_os(name) {
-            command.env(name, value);
+    #[cfg(unix)]
+    if let Some(run_as) = run_as {
+        command.uid(run_as.uid).gid(run_as.gid);
+        // SAFETY: runs in the forked child before exec and calls only prctl, which is
+        // async-signal-safe. Clearing the ambient capabilities (the server may hold
+        // CAP_SETUID/CAP_SETGID to switch users) means the script starts with none.
+        #[cfg(target_os = "linux")]
+        unsafe {
+            command.pre_exec(|| {
+                if libc::prctl(
+                    libc::PR_CAP_AMBIENT,
+                    libc::PR_CAP_AMBIENT_CLEAR_ALL,
+                    0,
+                    0,
+                    0,
+                ) != 0
+                {
+                    let error = std::io::Error::last_os_error();
+                    // A kernel without ambient capabilities has none to clear.
+                    if error.raw_os_error() != Some(libc::EINVAL) {
+                        return Err(error);
+                    }
+                }
+                Ok(())
+            });
         }
     }
-    command.env("YAPPERS_BOT_NAME", &spec.name);
-    for (name, value) in &spec.env {
-        command.env(name, value);
-    }
+    #[cfg(not(unix))]
+    let _ = run_as;
     command.spawn()
+}
+
+/// Keeps a script's stderr in its log: lines cut at [`STDERR_LINE_BYTES`], at most
+/// [`STDERR_LINES_PER_SECOND`] a second (the rest counted), with no limit on the total.
+async fn log_stderr(stderr: impl tokio::io::AsyncRead + Unpin, host: Arc<dyn Host>) {
+    let mut reader = BufReader::with_capacity(16 * 1024, stderr);
+    let mut line = Vec::new();
+    let mut window = Instant::now();
+    let mut kept = 0_u32;
+    let mut dropped = 0_u64;
+    let mut emit = |line: &[u8], host: &Arc<dyn Host>| {
+        if window.elapsed() >= Duration::from_secs(1) {
+            if dropped > 0 {
+                host.log(&format!(
+                    "[host] {dropped} script log lines dropped (over {STDERR_LINES_PER_SECOND} a second)"
+                ));
+            }
+            window = Instant::now();
+            kept = 0;
+            dropped = 0;
+        }
+        if kept < STDERR_LINES_PER_SECOND {
+            kept += 1;
+            host.log(&format!("[script] {}", String::from_utf8_lossy(line)));
+        } else {
+            dropped += 1;
+        }
+    };
+    loop {
+        let chunk = match reader.fill_buf().await {
+            Ok([]) | Err(_) => break,
+            Ok(chunk) => chunk,
+        };
+        let taken = chunk.len();
+        let mut rest = chunk;
+        while let Some(end) = rest.iter().position(|b| *b == b'\n') {
+            let room = STDERR_LINE_BYTES.saturating_sub(line.len());
+            line.extend_from_slice(&rest[..end.min(room)]);
+            emit(&line, &host);
+            line.clear();
+            rest = &rest[end + 1..];
+        }
+        let room = STDERR_LINE_BYTES.saturating_sub(line.len());
+        line.extend_from_slice(&rest[..rest.len().min(room)]);
+        reader.consume(taken);
+    }
+    if !line.is_empty() {
+        emit(&line, &host);
+    }
 }
 
 enum Ended {
@@ -220,13 +326,7 @@ async fn run(
         return Ended::Failed("no stdio".into());
     };
     // The script's stderr is its log: kept in the bot's sealed log ring, never the server's.
-    let log_host = Arc::clone(host);
-    tokio::spawn(async move {
-        let mut lines = BufReader::new(stderr.take(64 * 1024 * 1024)).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            log_host.log(&line);
-        }
-    });
+    tokio::spawn(log_stderr(stderr, Arc::clone(host)));
     // Lines the bot sent, read with the line bound and the flood meter.
     let (lines_tx, mut lines) = mpsc::channel::<Result<Vec<u8>, String>>(64);
     let reader_limits = limits.clone();
@@ -617,5 +717,93 @@ mod tests {
         }
         assert!(handle.dropped_events.load(Ordering::Relaxed) >= 8);
         handle.stop();
+    }
+
+    /// A host that keeps only the log lines.
+    #[derive(Default)]
+    struct LogSink(Mutex<Vec<String>>);
+
+    impl Host for LogSink {
+        fn hello(&self, bot: &str) -> BoxFuture<'_, Value> {
+            let hello = protocol::hello(bot, "00", json!([]));
+            Box::pin(async move { hello })
+        }
+        fn log(&self, line: &str) {
+            self.0.lock().unwrap().push(line.to_owned());
+        }
+        fn handle<'a>(
+            &'a self,
+            _bot: &'a str,
+            _kind: &'a str,
+            _body: Value,
+        ) -> BoxFuture<'a, Result<Value, Refusal>> {
+            Box::pin(async move { Ok(json!({})) })
+        }
+    }
+
+    /// H1: no server secret, nor a path to one, reaches a script's environment.
+    #[test]
+    fn a_scripts_environment_carries_no_server_secret() {
+        let server_env = |name: &str| -> Option<std::ffi::OsString> {
+            match name {
+                "PATH" => Some("/usr/bin".into()),
+                "HOME" => Some("/home/yappers".into()),
+                _ => None,
+            }
+        };
+        let secrets = [
+            "YAPPERS_SERVER_PASSPHRASE",
+            "YAPPERS_SERVER_KEY_FILE",
+            "YAPPERS_SERVER_CONFIG_DIR",
+            "YAPPERS_SERVER_DATA_DIR",
+        ];
+        let mut env = script_env(&spec("x"), server_env);
+        // Whatever the server's environment holds, only the allowlist is read from it.
+        let everything = |name: &str| -> Option<std::ffi::OsString> {
+            Some(format!("/etc/yappers-server/{name}").into())
+        };
+        env.extend(script_env(&spec("x"), everything));
+        for (name, value) in &env {
+            assert!(!secrets.contains(&name.as_str()), "{name}");
+            // The allowlist, the bot's name, and the test spec's own extra (the fake bot mode).
+            assert!(
+                ENV_ALLOW.contains(&name.as_str())
+                    || name == "YAPPERS_BOT_NAME"
+                    || spec("x").env.iter().any(|(extra, _)| extra == name),
+                "{name}"
+            );
+            let value = value.to_string_lossy();
+            assert!(
+                !value.contains("server.key") && !value.contains("control"),
+                "{value}"
+            );
+        }
+    }
+
+    /// L5/L6: stderr is read line by line with a per-line cap and a per-second meter, never
+    /// a total cap, and each kept line is marked as the script's.
+    #[tokio::test]
+    async fn stderr_lines_are_capped_metered_and_marked() {
+        let host = Arc::new(LogSink::default());
+        let mut input = Vec::new();
+        input.extend_from_slice(&vec![b'a'; 20_000]);
+        input.push(b'\n');
+        for i in 0..300 {
+            input.extend_from_slice(format!("line {i}\n").as_bytes());
+        }
+        log_stderr(&input[..], host.clone() as Arc<dyn Host>).await;
+        let lines = host.0.lock().unwrap().clone();
+        assert!(lines.iter().all(|l| l.starts_with("[script] ")));
+        assert_eq!(lines[0].len(), "[script] ".len() + STDERR_LINE_BYTES);
+        assert_eq!(lines.len(), STDERR_LINES_PER_SECOND as usize);
+        // A later stream is not cut off by the earlier one's total.
+        let host = Arc::new(LogSink::default());
+        let big = "z".repeat(1024) + "\n";
+        let input = big.repeat(STDERR_LINES_PER_SECOND as usize);
+        log_stderr(input.as_bytes(), host.clone() as Arc<dyn Host>).await;
+        assert_eq!(
+            host.0.lock().unwrap().len(),
+            STDERR_LINES_PER_SECOND as usize
+        );
     }
 }

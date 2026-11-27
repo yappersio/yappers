@@ -205,6 +205,9 @@ impl Source {
 pub struct Fetched {
     pub manifest: Manifest,
     pub pin: String,
+    /// A GitHub commit named by its sha: GitHub serves a fork's commit under the repository's
+    /// name too, so the preview says it may come from a fork.
+    pub commit_from_any_fork: bool,
 }
 
 fn client(github: bool) -> Result<reqwest::Client, String> {
@@ -264,7 +267,9 @@ pub async fn fetch(source: &Source, staging: &Path) -> Result<Fetched, String> {
             reference,
         } => {
             let client = client(true)?;
-            let sha = if reference.len() == 40 && reference.bytes().all(|b| b.is_ascii_hexdigit()) {
+            let named_sha =
+                reference.len() == 40 && reference.bytes().all(|b| b.is_ascii_hexdigit());
+            let sha = if named_sha {
                 reference.to_ascii_lowercase()
             } else {
                 let response = client
@@ -293,7 +298,9 @@ pub async fn fetch(source: &Source, staging: &Path) -> Result<Fetched, String> {
             let zip = bounded_body(response, MAX_ZIP_BYTES).await?;
             // The codeload zip holds one top folder, `<repo>-<sha>/`.
             unpack(&zip, staging, Some(path))?;
-            finish(staging, sha)
+            let mut fetched = finish(staging, sha)?;
+            fetched.commit_from_any_fork = named_sha;
+            Ok(fetched)
         }
         Source::ZipUrl(url) => {
             let response = client(false)?
@@ -323,7 +330,11 @@ pub async fn fetch(source: &Source, staging: &Path) -> Result<Fetched, String> {
 
 fn finish(staging: &Path, pin: String) -> Result<Fetched, String> {
     let manifest = read_manifest(staging)?;
-    Ok(Fetched { manifest, pin })
+    Ok(Fetched {
+        manifest,
+        pin,
+        commit_from_any_fork: false,
+    })
 }
 
 /// A relative path with only normal parts, or why not.
@@ -468,8 +479,17 @@ pub fn read_manifest(dir: &Path) -> Result<Manifest, String> {
     if bytes.len() as u64 > MAX_MANIFEST_BYTES {
         return Err(format!("{MANIFEST} is too large"));
     }
-    let manifest: Manifest =
+    let mut manifest: Manifest =
         serde_json::from_slice(&bytes).map_err(|e| format!("{MANIFEST}: {e}"))?;
+    // What the operator reads (and confirms by hash) carries no invisible characters.
+    for field in [
+        &mut manifest.description,
+        &mut manifest.author,
+        &mut manifest.license,
+        &mut manifest.homepage,
+    ] {
+        *field = crate::text::clean(field, 1_000);
+    }
     validate(&manifest, dir)?;
     Ok(manifest)
 }
@@ -625,7 +645,8 @@ pub fn install(staging: &Path, target: &Path) -> Result<(), String> {
         return Err(error.to_string());
     }
     let _ = std::fs::remove_dir_all(&old);
-    Ok(())
+    // A script running as its own user reads its package, and only that.
+    crate::files::readable_tree(target)
 }
 
 #[cfg(test)]
@@ -933,5 +954,22 @@ mod tests {
         assert!(target.join("new").is_file());
         assert!(!target.join("old").exists());
         assert!(!staging.exists());
+    }
+
+    /// L8: a manifest's text fields carry no bidi or format characters into the preview.
+    #[test]
+    fn manifest_text_is_shown_without_invisible_characters() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("bot.mjs"), "").unwrap();
+        std::fs::write(
+            dir.path().join(MANIFEST),
+            serde_json::json!({"v":1,"name":"echo","runtime":"node","entry":"bot.mjs",
+                "author":"Ada\u{202E}evil\u{2066}","description":"hi\u{200B}there\u{7}"})
+            .to_string(),
+        )
+        .unwrap();
+        let manifest = read_manifest(dir.path()).unwrap();
+        assert_eq!(manifest.author, "Adaevil");
+        assert_eq!(manifest.description, "hithere");
     }
 }

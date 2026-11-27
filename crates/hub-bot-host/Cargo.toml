@@ -24,6 +24,7 @@ host = [
     "tokio/process",
     "tokio/fs",
     "tokio/time",
+    "dep:libc",
 ]
 
 [dependencies]
@@ -42,6 +43,10 @@ tracing.workspace = true
 url = { workspace = true, optional = true }
 # Bot packages: the workspace's zip, already locked, with deflate only.
 zip = { version = "=9.0.0", default-features = false, features = ["deflate-flate2"], optional = true }
+
+# Clearing a script's ambient capabilities when it runs as its own user (Linux).
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true, optional = true }
 
 [dev-dependencies]
 # Test folders keep their data-at-rest key in memory.
