@@ -71,7 +71,7 @@ use tokio::{
 use crate::voice_audio::VoiceDeviceSelection;
 
 use super::scoped_voice::{DeviceState, KeptDevices};
-use super::settings_file::{read_settings_file, write_settings_file};
+use super::settings_file::{read_sealed_settings_file, write_sealed_settings_file};
 use super::{
     DesktopState, DesktopStateError, NetworkOperationContext, encode_id, parse_account_id,
 };
@@ -328,7 +328,7 @@ impl CallLog {
         }
     }
     fn open(path: PathBuf) -> Self {
-        let entries = match read_settings_file::<CallLogFile>(&path) {
+        let entries = match read_sealed_settings_file::<CallLogFile>(&path) {
             Ok(file) => file.unwrap_or_default().entries,
             Err(error) => {
                 eprintln!("Hub desktop call log unreadable, starting empty: {error}");
@@ -347,7 +347,7 @@ impl CallLog {
     /// a call id the live log already holds keeps the live entry, and both sides' entries are
     /// kept newest-last under the log's bound.
     fn import_salvaged(&self, from: &Path) -> bool {
-        let Ok(Some(file)) = read_settings_file::<CallLogFile>(from) else {
+        let Ok(Some(file)) = read_sealed_settings_file::<CallLogFile>(from) else {
             return false;
         };
         let mut entries = self.entries.lock_unpoisoned();
@@ -364,7 +364,7 @@ impl CallLog {
             let file = CallLogFile {
                 entries: next.clone(),
             };
-            if write_settings_file(&self.path, &file).is_err() {
+            if write_sealed_settings_file(&self.path, &file).is_err() {
                 return false;
             }
         }
@@ -387,7 +387,7 @@ impl CallLog {
             let file = CallLogFile {
                 entries: entries.clone(),
             };
-            if let Err(error) = write_settings_file(&self.path, &file) {
+            if let Err(error) = write_sealed_settings_file(&self.path, &file) {
                 eprintln!("Hub desktop call log was not saved: {error}");
             }
         }
@@ -1617,7 +1617,7 @@ mod tests {
         state.dm_calls.log.append_current(&state.app, wrong);
         assert!(events.try_recv().is_err());
         assert!(!state.dm_call_notice_is_current(&ended_dto(wrong).owner));
-        let file = read_settings_file::<CallLogFile>(state.dm_calls.log.path())
+        let file = read_sealed_settings_file::<CallLogFile>(state.dm_calls.log.path())
             .unwrap()
             .unwrap();
         assert_eq!(file.entries.len(), 1);
@@ -1709,7 +1709,7 @@ mod tests {
                 .map(|index| log_entry(record(4, DmCallOutcome::Busy, 1_000 + index)))
                 .collect(),
         };
-        write_settings_file(reopened.path(), &full).unwrap();
+        write_sealed_settings_file(reopened.path(), &full).unwrap();
         let newest = record(5, DmCallOutcome::Completed, 9_000);
         CallLog::open(reopened.path().to_path_buf()).append(newest);
         let kept = CallLog::open(reopened.path().to_path_buf());
@@ -1727,7 +1727,7 @@ mod tests {
         log.append(record(1, DmCallOutcome::Completed, 300));
 
         let salvaged_path = directory.path().join("salvaged-dm-call-log.json");
-        write_settings_file(
+        write_sealed_settings_file(
             &salvaged_path,
             &CallLogFile {
                 entries: vec![

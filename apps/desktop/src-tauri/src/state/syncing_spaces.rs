@@ -13,7 +13,7 @@
 //! Reading a bad file never prevents startup: it keeps nothing.
 use super::encode_id;
 use super::scoped_spaces::parse_scoped_room_id;
-use super::settings_file::{read_settings_file, write_settings_file};
+use super::settings_file::{read_sealed_settings_file, write_sealed_settings_file};
 use hub_app::ScopedSyncingState;
 use hub_core::sync::LockExt;
 use hub_core::{ids::RoomId, limits::ROOM_NAME_BYTES};
@@ -99,7 +99,7 @@ fn parse_rooms<T>(map: BTreeMap<String, T>, keep: impl Fn(&T) -> bool) -> BTreeM
 impl DesktopSyncingSpaces {
     pub(super) fn open(data_dir: &Path) -> Self {
         let path = data_dir.join("syncing-spaces.json");
-        let rooms = match read_settings_file::<BTreeMap<String, SyncingSpaceEntry>>(&path) {
+        let rooms = match read_sealed_settings_file::<BTreeMap<String, SyncingSpaceEntry>>(&path) {
             Ok(map) => parse_rooms(map.unwrap_or_default(), |entry| {
                 entry.name.as_deref().is_none_or(valid_name)
             }),
@@ -120,7 +120,7 @@ impl DesktopSyncingSpaces {
             .iter()
             .map(|(room, entry)| (encode_id(room.as_bytes()), entry))
             .collect();
-        if let Err(error) = write_settings_file(&self.path, &stored) {
+        if let Err(error) = write_sealed_settings_file(&self.path, &stored) {
             eprintln!("Desktop syncing Spaces were not saved: {error}");
         }
     }
