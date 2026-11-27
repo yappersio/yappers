@@ -1656,6 +1656,28 @@ pub fn spawn_scoped_sync(
     // `ScopedSyncHandle::peer_endpoint_id`'s own doc.
     let peer_endpoint_id = link.remote().endpoint_id();
     let peer_device = (session.peer_device_id, session.peer_device_generation);
+    // Local-only display purpose, attached once the handshake authenticated
+    // this peer. A join requester is not yet a member; a current mirror is
+    // named as one; every other session names its Space member.
+    let purpose = if session.visibility == super::session::ScopedSessionVisibility::Requester {
+        hub_net::ConnectionPurpose::join_request()
+    } else if app
+        .scoped_rooms()
+        .mirrored_peers(session.room_id)
+        .contains(&session.peer_account_id)
+    {
+        hub_net::ConnectionPurpose::mirror(session.room_id)
+    } else {
+        hub_net::ConnectionPurpose::space_member(
+            session.room_id,
+            session.peer_account_id,
+            session.peer_device_id,
+            session.peer_device_generation,
+        )
+    };
+    if let Ok(remote) = iroh::EndpointId::from_bytes(peer_endpoint_id.as_bytes()) {
+        hub_net::tag_endpoint_purpose(remote, purpose);
+    }
     let (permit_tx, permit_rx) = mpsc::channel(SCOPED_SYNC_ATTACHMENT_PERMIT_COMMAND_CAPACITY);
     let queue = WriterQueue::with_cancellation(cancel.child_token());
     let writer = queue.cut_handle();

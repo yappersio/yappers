@@ -5,7 +5,7 @@ use super::{
     ScopedRoomError, ScopedRoomUseCases, governance, member_profiles,
     voice_presence::presence_now_ms,
 };
-use hub_core::ids::{AccountId, DeviceId, IrohEndpointId};
+use hub_core::ids::{AccountId, DeviceId, IrohEndpointId, RoomId};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,6 +27,24 @@ pub struct ScopedConnectedPeerIdentities {
 }
 
 impl ScopedRoomUseCases {
+    /// A Space's current display name, for a local purpose label. Read-only
+    /// local state; no membership or authority is inferred from the name.
+    #[must_use]
+    pub fn space_name(&self, room_id: RoomId) -> Option<String> {
+        governance::state(&self.app, room_id)
+            .ok()?
+            .name()
+            .map(|name| name.as_str().to_owned())
+    }
+
+    /// A current member's display name in one Space, for the same local label.
+    #[must_use]
+    pub fn member_display_name(&self, room_id: RoomId, account_id: AccountId) -> Option<String> {
+        let state = governance::state(&self.app, room_id).ok()?;
+        let local = self.local_account_id().ok()?;
+        member_profiles::member_display_name(&self.app, room_id, &state, local, account_id)
+    }
+
     /// Optional current identity for an endpoint already observed by this device.
     /// A live authenticated scoped session proves the account binding; current
     /// authority proves its device. Route hints are never identity evidence.

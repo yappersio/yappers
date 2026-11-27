@@ -112,6 +112,23 @@ async fn connected_identity_survives_presence_expiry_and_sharing_off_then_ends_w
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_authenticated_scoped_session_tags_its_endpoint_as_a_space_member() {
+    let owner = TestAccount::create("t51-purpose-owner").await;
+    let member = TestAccount::create("t51-purpose-member").await;
+    let room = space_with_members(&owner, &[&member], 1_000);
+    let network = MemoryNetwork::new();
+    let peer = actual_peer(&network, &member, &owner, room).await;
+    let endpoint =
+        iroh::EndpointId::from_bytes(member.identity.iroh_endpoint_id().as_bytes()).unwrap();
+    let purpose = hub_net::endpoint_purpose(endpoint).expect("the session authenticated its peer");
+    assert_eq!(purpose.kind, hub_net::ConnectionPurposeKind::SpaceMember);
+    assert_eq!(purpose.room_id, Some(room));
+    assert_eq!(purpose.account_id, Some(member.account_id()));
+    assert_eq!(purpose.device_id, Some(member.device.device_id()));
+    peer.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn two_spaces_sharing_an_endpoint_do_not_create_two_device_identities() {
     let owner = TestAccount::create("t51-two-owner").await;
     let member = TestAccount::create("t51-two-member").await;

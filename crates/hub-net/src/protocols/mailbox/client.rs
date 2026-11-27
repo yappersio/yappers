@@ -98,6 +98,10 @@ impl MailboxClient {
             lease: Mutex::new(lease.0.take()),
         });
         sessions.push(Arc::downgrade(&session));
+        crate::connection_observer::tag_endpoint_purpose(
+            remote,
+            crate::connection_observer::ConnectionPurpose::mailbox(),
+        );
         Ok(MailboxSession(session))
     }
     /// Closes pooled connections before the account endpoint is stopped.
