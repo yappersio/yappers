@@ -110,8 +110,8 @@ fn poke_opt_in_is_absent_by_default_and_roundtrips_in_both_profiles() {
 
     let mut accepting = profile();
     accepting.ext.accepts_pokes = Some(true);
-    // Core profile bytes, then ext: field 4, one value byte, true.
-    let golden = [1, 1, 0, 3, b'A', b'd', b'a', 0, 0, 0, 3, 4, 1, 1];
+    // Core profile bytes, then ext: field 8, one value byte, true.
+    let golden = [1, 1, 0, 3, b'A', b'd', b'a', 0, 0, 0, 3, 8, 1, 1];
     assert_eq!(encode_canonical_body(&accepting).unwrap(), golden);
     assert_eq!(
         decode_canonical_body::<ProfileSet>(&golden).unwrap(),
@@ -140,6 +140,28 @@ fn poke_opt_in_is_absent_by_default_and_roundtrips_in_both_profiles() {
             .accepts_pokes,
         Some(true)
     );
+}
+
+#[test]
+fn profile_ext_fields_four_and_six_are_kept_as_unknown_and_reencode_byte_equal() {
+    // Empty-ext core profile, then ext entries: field 4 -> [1], field 6 -> [9, 9].
+    let bytes = [
+        1, 1, 0, 3, b'A', b'd', b'a', 0, 0, 0, 7, 4, 1, 1, 6, 2, 9, 9,
+    ];
+    let decoded = decode_canonical_body::<ProfileSet>(&bytes).unwrap();
+    assert_eq!(decoded.ext.accepts_pokes, None);
+    assert_eq!(
+        decoded.ext.unknown.iter().collect::<Vec<_>>(),
+        [(4, &[1_u8][..]), (6, &[9_u8, 9][..])]
+    );
+    assert_eq!(encode_canonical_body(&decoded).unwrap(), bytes);
+    // Both fields stay ignorable: a profile that knows the poke field still reads them.
+    let mut knowing = decoded;
+    knowing.ext.accepts_pokes = Some(true);
+    let encoded = encode_canonical_body(&knowing).unwrap();
+    let read = decode_canonical_body::<ProfileSet>(&encoded).unwrap();
+    assert_eq!(read.ext.accepts_pokes, Some(true));
+    assert_eq!(read.ext.unknown.len(), 2);
 }
 
 /// A friend's card names a revision from 1 to `MAX_JS_SAFE_INTEGER`, so the app's webview reads
