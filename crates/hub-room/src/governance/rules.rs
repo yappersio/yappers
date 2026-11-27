@@ -5768,6 +5768,13 @@ impl<'a> Ctx<'a> {
                 self.channel_setting(node, Reason::SlowModePermissionDenied)
             }
             Action::ChannelAppSet(_) => self.channel_install_app(node),
+            Action::ThreadCreated(_) => self.channel_action(
+                node,
+                RoomPermissions::CREATE_THREADS,
+                Reason::ThreadPermissionDenied,
+            ),
+            Action::ThreadUpdated(update) => self.thread_updated(node, update),
+            Action::ForumTagsSet(_) => self.forum_tags_set(node),
             Action::NewMemberWaitSet(_) => self.require(
                 node,
                 RoomPermissions::MANAGE_SPACE,
@@ -7264,6 +7271,54 @@ impl<'a> Ctx<'a> {
         denied: ScopedRejectReason,
     ) -> Judged<GovernanceVerdict> {
         self.channel_action(node, RoomPermissions::MANAGE_CHANNELS, denied)
+    }
+
+    /// A thread's settings change (docs/design/threads.md): it had seen the
+    /// thread's `THREAD_CREATED` in its own channel. Locking or hiding, or
+    /// changing a thread its author did not start, needs `manage_threads`;
+    /// the creator's own title, archive, auto-archive and tags need only
+    /// access to the channel.
+    fn thread_updated(
+        &self,
+        node: NodeId,
+        update: &hub_core::room_scoped_control::RoomThreadUpdatedAction,
+    ) -> Judged<GovernanceVerdict> {
+        let created = self
+            .lookup(update.thread_id)
+            .ok_or_else(|| missing(update.thread_id))?;
+        let subject = SubjectId::Thread(update.thread_id);
+        let creation = self.record(created);
+        if !matches!(creation.action, Action::ThreadCreated(_))
+            || creation.channel() != self.record(node).channel()
+            || !self.dominates(node, subject, created)
+        {
+            return Ok(reject(ScopedRejectReason::UnknownThread));
+        }
+        self.rests_on(created)?;
+        let needed = if update.moderates() || self.record(node).author() != creation.author() {
+            RoomPermissions::MANAGE_THREADS
+        } else {
+            RoomPermissions::NONE
+        };
+        self.channel_action(node, needed, ScopedRejectReason::ThreadPermissionDenied)
+    }
+
+    /// A forum's tag list: `manage_channels` in a forum channel.
+    fn forum_tags_set(&self, node: NodeId) -> Judged<GovernanceVerdict> {
+        let Some(channel) = self.record(node).channel() else {
+            return Ok(reject(ScopedRejectReason::InvalidPayload));
+        };
+        self.channel_exists(channel)?;
+        let forum = self.channel_genesis(channel).is_some_and(|genesis| {
+            matches!(
+                &self.record(genesis).action,
+                Action::ChannelCreated(created) if created.channel_type == RoomChannelType::FORUM
+            )
+        });
+        if !forum {
+            return Ok(reject(ScopedRejectReason::ForumTagsPermissionDenied));
+        }
+        self.channel_setting(node, ScopedRejectReason::ForumTagsPermissionDenied)
     }
 
     /// A record about one channel: the channel exists, its author reads it,

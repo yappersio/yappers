@@ -35,8 +35,9 @@ use hub_core::{
     room_permissions::RoomPermissions,
     room_scope::RoomScopeIdBody,
     room_scoped_control::{
-        RoomChannelCreatedAction, RoomChannelType, RoomIconId, RoomRoleColor,
-        RoomScopedSpaceAvatar, RoomSoundClipRef, RoomSoundEmoji, RoomSoundName,
+        ForumTag, RoomChannelCreatedAction, RoomChannelType, RoomIconId, RoomRoleColor,
+        RoomScopedSpaceAvatar, RoomSoundClipRef, RoomSoundEmoji, RoomSoundName, ThreadAutoArchive,
+        ThreadTitle,
     },
 };
 
@@ -329,6 +330,32 @@ pub struct ScopedSpaceSound {
     /// The add's author: no field of the record can disagree with it.
     pub uploader: AccountId,
     pub created_at_ms: u64,
+}
+
+/// One thread of a channel as its settings records resolve it
+/// (docs/design/threads.md): its `THREAD_CREATED` id, the anchor its
+/// messages name, its creator and start time, and each setting's latest
+/// write. Whether it reads as archived after inactivity is the reader's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScopedSpaceThread {
+    pub thread_id: RoomOperationId,
+    pub channel_id: RoomChannelId,
+    pub anchor: RoomOperationId,
+    pub creator: AccountId,
+    pub created_at_ms: u64,
+    pub title: ThreadTitle,
+    pub archived: bool,
+    pub locked: bool,
+    pub hidden: bool,
+    pub auto_archive: ThreadAutoArchive,
+    pub tags: Vec<u16>,
+}
+
+/// A forum channel's tag list as its latest `FORUM_TAGS_SET` gives it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScopedForumTags {
+    pub tags: Vec<ForumTag>,
+    pub require_tag: bool,
 }
 
 /// The outcome of evaluating one scoped operation against admitted state.
@@ -671,6 +698,17 @@ pub enum ScopedRejectReason {
     /// terminal.
     #[error("the sound was removed")]
     SoundRemoved,
+    /// docs/design/threads.md: starting a thread needs `create_threads`;
+    /// locking or hiding one, or changing another member's, `manage_threads`.
+    #[error("issuer lacks the thread permission the record needs")]
+    ThreadPermissionDenied,
+    /// A thread update names no `THREAD_CREATED` of its channel its record
+    /// had seen.
+    #[error("the thread the record names is no thread its record had seen")]
+    UnknownThread,
+    /// A forum's tag list needs `manage_channels`, and only a forum has one.
+    #[error("issuer lacks manage_channels for the forum's tags, or the channel is no forum")]
+    ForumTagsPermissionDenied,
     /// P-FORWARD-COMPAT slice 4: the record's kind, a value or critical field
     /// of it, or a subject it names is unknown to this build, which stores it
     /// without effect.
@@ -760,6 +798,8 @@ impl ScopedRejectReason {
                 | Self::InstallAppPermissionDenied
                 | Self::NewMemberWaitPermissionDenied
                 | Self::SoundPermissionDenied
+                | Self::ThreadPermissionDenied
+                | Self::ForumTagsPermissionDenied
         )
     }
 }

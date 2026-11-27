@@ -74,9 +74,9 @@ use super::{
 };
 use crate::{
     AccessSource, GovernanceView, GrantLosses, ScopedAuthorization, ScopedChannelHistory,
-    ScopedChannelKeyEpoch, ScopedHistoryAnchor, ScopedRejectReason, ScopedSpaceAvatarState,
-    ScopedSpaceChannel, ScopedSpaceGenesis, ScopedSpaceInvite, ScopedSpaceRole, ScopedSpaceSound,
-    ScopedVoiceStanding,
+    ScopedChannelKeyEpoch, ScopedForumTags, ScopedHistoryAnchor, ScopedRejectReason,
+    ScopedSpaceAvatarState, ScopedSpaceChannel, ScopedSpaceGenesis, ScopedSpaceInvite,
+    ScopedSpaceRole, ScopedSpaceSound, ScopedSpaceThread, ScopedVoiceStanding,
     scoped_space::{ScopedChannelPlacement, ScopedSpaceCategory},
 };
 
@@ -295,6 +295,12 @@ pub struct GovernanceState {
     /// Each channel's current app pin (plan slice S1): the latest effective
     /// `CHANNEL_APP_SET` and its action.
     channel_apps: Sharded<RoomChannelId, (RoomOperationId, RoomChannelAppSetAction)>,
+    /// Each channel's threads by their `THREAD_CREATED` id
+    /// (docs/design/threads.md), each as its settings records resolve it.
+    threads: Sharded<RoomChannelId, BTreeMap<RoomOperationId, ScopedSpaceThread>>,
+    /// Each forum channel's current tag list: its latest effective
+    /// `FORUM_TAGS_SET` and what it sets.
+    forum_tags: Sharded<RoomChannelId, (RoomOperationId, ScopedForumTags)>,
     /// Each channel to the message revisions an effective approval names,
     /// with those approvals.
     approvals: Sharded<RoomChannelId, BTreeMap<RoomOperationId, BTreeSet<RoomOperationId>>>,
@@ -421,6 +427,8 @@ impl GovernanceState {
             channel_authors: Sharded::default(),
             pins: Sharded::default(),
             channel_apps: Sharded::default(),
+            threads: Sharded::default(),
+            forum_tags: Sharded::default(),
             approvals: Sharded::default(),
             word_filter_versions: Arc::new(Vec::new()),
             moderation: Arc::new(SpaceModeration::default()),
@@ -529,6 +537,8 @@ impl GovernanceState {
             channel_authors,
             pins,
             channel_apps,
+            threads,
+            forum_tags,
             approvals,
             word_filter_versions,
             moderation,
@@ -608,6 +618,10 @@ mod row {
     pub(super) const CHANNEL_APP: u8 = 44;
     /// Soundboard design 2.3: one live sound of the Space's pack.
     pub(super) const SOUND: u8 = 45;
+    /// docs/design/threads.md: one thread's resolved settings.
+    pub(super) const THREAD: u8 = 46;
+    /// docs/design/threads.md: a forum channel's current tag list.
+    pub(super) const FORUM_TAGS: u8 = 47;
     pub(super) const CATEGORY_OVERRIDE: u8 = 23;
 }
 
@@ -1131,6 +1145,41 @@ impl GovernanceState {
                     .id(carry.message.as_bytes())
                     .id(&carry.hash)
                     .u64(carry.size);
+            }
+            push(entry);
+        }
+        for (thread_id, thread) in self.threads.get(&channel).into_iter().flatten() {
+            let mut entry = CheckpointEntry::new(row::THREAD)
+                .id(id)
+                .id(thread_id.as_bytes())
+                .id(thread.anchor.as_bytes())
+                .id(thread.creator.as_bytes())
+                .u64(thread.created_at_ms)
+                .bytes(thread.title.as_str().as_bytes())
+                .flag(thread.archived)
+                .flag(thread.locked)
+                .flag(thread.hidden)
+                .u32(u32::from(thread.auto_archive.code()))
+                .u32(u32::try_from(thread.tags.len()).unwrap_or(u32::MAX));
+            for tag in &thread.tags {
+                entry = entry.u32(u32::from(*tag));
+            }
+            push(entry);
+        }
+        if let Some((operation_id, tags)) = self.forum_tags.get(&channel) {
+            let mut entry = CheckpointEntry::new(row::FORUM_TAGS)
+                .id(id)
+                .id(operation_id.as_bytes())
+                .flag(tags.require_tag)
+                .u32(u32::try_from(tags.tags.len()).unwrap_or(u32::MAX));
+            for tag in &tags.tags {
+                entry = entry
+                    .u32(u32::from(tag.id))
+                    .bytes(tag.name.as_str().as_bytes())
+                    .flag(tag.emoji.is_some());
+                if let Some(emoji) = &tag.emoji {
+                    entry = entry.bytes(emoji.as_str().as_bytes());
+                }
             }
             push(entry);
         }
@@ -3162,6 +3211,48 @@ impl GovernanceState {
     pub fn playable_space_sounds(&self) -> impl Iterator<Item = &ScopedSpaceSound> + '_ {
         self.space_sounds()
             .take(hub_core::limits::SPACE_SOUND_PACK_MAX)
+    }
+
+    /// The thread `thread_id` of `channel` (docs/design/threads.md): its
+    /// `THREAD_CREATED` has effect.
+    #[must_use]
+    pub fn thread(
+        &self,
+        channel: RoomChannelId,
+        thread_id: RoomOperationId,
+    ) -> Option<&ScopedSpaceThread> {
+        self.threads.get(&channel)?.get(&thread_id)
+    }
+
+    /// Every thread of `channel`, ascending by `THREAD_CREATED` id.
+    pub fn threads(&self, channel: RoomChannelId) -> impl Iterator<Item = &ScopedSpaceThread> + '_ {
+        self.threads
+            .get(&channel)
+            .into_iter()
+            .flat_map(BTreeMap::values)
+    }
+
+    /// The thread whose messages name `anchor` in `channel`: of the threads
+    /// started on it, the one with the lowest `(signed time, id)`.
+    #[must_use]
+    pub fn thread_of_anchor(
+        &self,
+        channel: RoomChannelId,
+        anchor: RoomOperationId,
+    ) -> Option<&ScopedSpaceThread> {
+        self.threads(channel)
+            .filter(|thread| thread.anchor == anchor)
+            .min_by_key(|thread| (thread.created_at_ms, thread.thread_id))
+    }
+
+    /// A forum channel's current tag list; the empty list for a channel
+    /// that set none.
+    #[must_use]
+    pub fn forum_tags(&self, channel: RoomChannelId) -> ScopedForumTags {
+        self.forum_tags
+            .get(&channel)
+            .map(|(_, tags)| tags.clone())
+            .unwrap_or_default()
     }
 
     /// Every effective join link, ascending by id, revoked, expired or used up

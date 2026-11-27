@@ -19,8 +19,17 @@ pub const CATEGORY_PERMISSION_OVERRIDE_SET_KIND_CODE: u16 = 53;
 pub const ATTACH_FILES_BIT: u8 = 14;
 pub const PIN_MESSAGES_BIT: u8 = 15;
 pub const STREAM_BIT: u8 = 16;
-pub const CHANNEL_OVERRIDABLE_BITS: u64 =
-    (1 << 12) | (1 << ATTACH_FILES_BIT) | (1 << PIN_MESSAGES_BIT) | (1 << STREAM_BIT);
+pub const CHANNEL_OVERRIDABLE_BITS: u64 = (1 << 12)
+    | (1 << ATTACH_FILES_BIT)
+    | (1 << PIN_MESSAGES_BIT)
+    | (1 << STREAM_BIT)
+    | RoomPermissions::CREATE_THREADS.bits()
+    | RoomPermissions::SEND_IN_THREADS.bits()
+    | RoomPermissions::MANAGE_THREADS.bits();
+const _: () = assert!(
+    CHANNEL_OVERRIDABLE_BITS == RoomPermissions::CHANNEL_OVERRIDABLE.bits(),
+    "one channel-overridable set"
+);
 
 /// A future target still fits the unchanged opaque subject body after the
 /// 32-byte channel selector and maximal kind/body framing. No new subject

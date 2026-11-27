@@ -249,6 +249,7 @@ fn send(
             None,
             at_ms + 1,
             None,
+            None,
         )
         .expect("send a message")
         .operation_id
@@ -364,6 +365,7 @@ fn send_role(
             None,
             None,
             at_ms + 1,
+            None,
             None,
         )
         .expect("send a role mention")

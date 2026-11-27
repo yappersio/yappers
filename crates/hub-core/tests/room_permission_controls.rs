@@ -41,8 +41,8 @@ fn permission_body_codecs_have_exact_golden_bytes() {
     );
     assert_eq!(
         RoomPermissions::ALL_ASSIGNABLE.bits(),
-        0x7fffff,
-        "the current permission registry includes MIRROR_SPACE, INSTALL_APP, the soundboard bits and MANAGE_EXPRESSIONS"
+        0x3ff_ffff,
+        "the current permission registry includes MIRROR_SPACE, INSTALL_APP, the soundboard bits, MANAGE_EXPRESSIONS and the thread bits"
     );
     let everyone = RoomSpaceEveryonePermissionsSetAction {
         version: WireVersion::new(),

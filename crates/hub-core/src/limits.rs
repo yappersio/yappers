@@ -555,6 +555,46 @@ const _: () = assert!(
     ROOM_SPACE_SOUND_ADDED_ACTION_BYTES + SMALL_EXTENSION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
     "a sound pack record must fit the scoped control body budget"
 );
+// --- Threads and forum channels (docs/design/threads.md). ---
+/// The most characters a thread title holds.
+pub const THREAD_TITLE_CHARS: usize = 100;
+/// A thread title's byte bound: its characters at four bytes each.
+pub const THREAD_TITLE_BYTES: usize = 4 * THREAD_TITLE_CHARS;
+/// The most tags one forum post carries.
+pub const THREAD_TAGS: usize = 5;
+/// The most tags a forum channel defines.
+pub const FORUM_TAGS: usize = 20;
+/// The most characters a forum tag's name holds.
+pub const FORUM_TAG_NAME_CHARS: usize = 20;
+/// A forum tag name's byte bound.
+pub const FORUM_TAG_NAME_BYTES: usize = 4 * FORUM_TAG_NAME_CHARS;
+/// A forum tag emoji's byte bound: one grapheme.
+pub const FORUM_TAG_EMOJI_BYTES: usize = 16;
+/// Maximum canonical `THREAD_CREATED` body: V1 byte + 32-byte anchor + the
+/// title (two-byte length prefix and its bytes) + the auto-archive code (a
+/// `u16` varint, at most 3 bytes) + the tag count and at most five `u16`
+/// varints = 1 + 32 + 402 + 3 + 16 = 454.
+pub const ROOM_THREAD_CREATED_ACTION_BYTES: usize =
+    1 + 32 + (2 + THREAD_TITLE_BYTES) + 3 + (1 + 3 * THREAD_TAGS);
+/// Maximum canonical `THREAD_UPDATED` body: V1 byte + 32-byte thread id +
+/// the optional title (Option tag, prefix, bytes) + three optional flags
+/// (2 bytes each) + the optional auto-archive code (1 + 3) + the optional
+/// tags (Option tag, count, five varints) = 1 + 32 + 403 + 6 + 4 + 17 = 463.
+pub const ROOM_THREAD_UPDATED_ACTION_BYTES: usize =
+    1 + 32 + (1 + 2 + THREAD_TITLE_BYTES) + 3 * 2 + (1 + 3) + (1 + 1 + 3 * THREAD_TAGS);
+/// Maximum canonical `FORUM_TAGS_SET` body: V1 byte + the tag count + twenty
+/// tags (a `u16` varint id, a one-byte-prefixed name, an optional
+/// one-byte-prefixed emoji) + the require flag = 1 + 1 + 20 * 102 + 1 = 2,043.
+pub const ROOM_FORUM_TAGS_SET_ACTION_BYTES: usize =
+    1 + 1 + FORUM_TAGS * (3 + (1 + FORUM_TAG_NAME_BYTES) + (1 + 1 + FORUM_TAG_EMOJI_BYTES)) + 1;
+const _: () = assert!(
+    THREAD_TITLE_BYTES >= 128 && THREAD_TITLE_BYTES < 1 << 14 && FORUM_TAG_NAME_BYTES < 128,
+    "a title's length prefix is two varint bytes and a tag name's one"
+);
+const _: () = assert!(
+    ROOM_FORUM_TAGS_SET_ACTION_BYTES + SMALL_EXTENSION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
+    "a forum tag list must fit the scoped control body budget"
+);
 /// Exact maximum canonical `CHANNEL_ACCESS_GRANTED` body (ADR 0055 plan slice
 /// S34c, owner decision 32): V1 byte + the grantee's closed tag byte and its
 /// largest payload, a member's 32-byte account and 32-byte membership

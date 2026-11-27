@@ -59,7 +59,8 @@ pub(super) const SCOPED_ROOM_WORK_LIMIT: u64 = hub_room::MAX_SCOPED_LOG_ACTIONS 
 /// G5: members get view and send, (plan milestone M12) join and speak in
 /// voice channels, (ADR 0055 plan slice S42c, owner decision 75) react to
 /// messages and (2026-11-18 soundboard design, section 3.2) play sounds,
-/// beside whatever their roles add.
+/// and (docs/design/threads.md) start and write in threads, beside whatever
+/// their roles add.
 pub(super) const DEFAULT_MEMBER_PERMISSIONS: RoomPermissions = RoomPermissions::from_bits(
     RoomPermissions::VIEW_CHANNEL.bits()
         | RoomPermissions::SEND_MESSAGE.bits()
@@ -68,7 +69,8 @@ pub(super) const DEFAULT_MEMBER_PERMISSIONS: RoomPermissions = RoomPermissions::
         | RoomPermissions::ADD_REACTIONS.bits()
         | RoomPermissions::ATTACH_FILES.bits()
         | RoomPermissions::STREAM.bits()
-        | RoomPermissions::USE_SOUNDBOARD.bits(),
+        | RoomPermissions::USE_SOUNDBOARD.bits()
+        | RoomPermissions::THREADS_DEFAULT.bits(),
 );
 
 pub(super) fn space_scope(room_id: RoomId) -> RoomScopeIdBody {

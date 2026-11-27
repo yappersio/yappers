@@ -55,6 +55,7 @@ impl ScopedRoomUseCases {
         bytes: Vec<u8>,
         marker: StickerMarker,
         reply_to: Option<RoomOperationId>,
+        thread: Option<RoomOperationId>,
         now_ms: u64,
     ) -> Result<ScopedMessageSent, ScopedRoomError> {
         marker
@@ -88,12 +89,12 @@ impl ScopedRoomUseCases {
                 .await?
             {
                 return self.author_sticker_reference(
-                    device, room_id, channel_id, marker, reference, reply_to, now_ms,
+                    device, room_id, channel_id, marker, reference, reply_to, thread, now_ms,
                 );
             }
         }
         self.send_sticker_bytes(
-            device, blobs, room_id, channel_id, bytes, marker, reply_to, now_ms,
+            device, blobs, room_id, channel_id, bytes, marker, reply_to, thread, now_ms,
         )
         .await
     }
@@ -111,6 +112,7 @@ impl ScopedRoomUseCases {
         channel_id: RoomChannelId,
         pack_item: RoomOperationId,
         reply_to: Option<RoomOperationId>,
+        thread: Option<RoomOperationId>,
         now_ms: u64,
     ) -> Result<ScopedMessageSent, ScopedRoomError> {
         let (bytes, mut marker) = self
@@ -118,7 +120,7 @@ impl ScopedRoomUseCases {
             .await?;
         marker.pack_item = Some(pack_item);
         self.send_sticker(
-            device, blobs, room_id, channel_id, bytes, marker, reply_to, now_ms,
+            device, blobs, room_id, channel_id, bytes, marker, reply_to, thread, now_ms,
         )
         .await
     }
@@ -174,7 +176,7 @@ impl ScopedRoomUseCases {
         }
         marker.pack_item = None;
         self.send_sticker(
-            device, blobs, room_id, channel_id, bytes, marker, None, now_ms,
+            device, blobs, room_id, channel_id, bytes, marker, None, None, now_ms,
         )
         .await
     }
@@ -434,6 +436,7 @@ impl ScopedRoomUseCases {
         marker: StickerMarker,
         reference: ChannelMessageAttachmentReference,
         reply_to: Option<RoomOperationId>,
+        thread: Option<RoomOperationId>,
         now_ms: u64,
     ) -> Result<ScopedMessageSent, ScopedRoomError> {
         let payload = ChannelMessagePayload {
@@ -442,6 +445,7 @@ impl ScopedRoomUseCases {
             attachments: BoundedVec::new(vec![reference])?,
             ext: ChannelMessagePayloadExt {
                 sticker: Some(marker),
+                thread: thread.map(Some),
                 ..Default::default()
             },
         };

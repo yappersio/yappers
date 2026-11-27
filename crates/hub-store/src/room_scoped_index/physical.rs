@@ -41,6 +41,9 @@ pub(crate) const OP_ROWS: TableDefinition<&[u8], &[u8]> =
 pub(crate) const OP_CONTENT: u8 = 0x10;
 /// `RoomScopedIndexTable::Messages`'s tag in [`OP_ROWS`].
 pub(crate) const OP_MESSAGES: u8 = 0x11;
+/// `RoomScopedIndexTable::ThreadOf`'s tag in [`OP_ROWS`]: the thread a create
+/// belongs to, owned by the create.
+pub(crate) const OP_THREAD: u8 = 0x12;
 
 /// The postings each topic or epoch owns: a topic's timeline
 /// ([`POSTING_TIMELINE`]), unread counters ([`POSTING_UNREAD_COUNTERS`]) and
@@ -64,6 +67,10 @@ pub(crate) const POSTING_APP_UPDATE_LOG: u8 = 0x14;
 pub(crate) const POSTING_APP_BLOCK_HELD: u8 = 0x15;
 /// `RoomScopedIndexTable::AppPace`'s tag in [`POSTINGS`], owned by the lane scope.
 pub(crate) const POSTING_APP_PACE: u8 = 0x16;
+/// `RoomScopedIndexTable::ThreadMessages`'s tag in [`POSTINGS`], owned by the topic.
+pub(crate) const POSTING_THREAD_MESSAGES: u8 = 0x17;
+/// `RoomScopedIndexTable::ThreadCounts`'s tag in [`POSTINGS`], owned by the topic.
+pub(crate) const POSTING_THREAD_COUNTS: u8 = 0x18;
 /// `RoomScopedIndexTable::EpochContent`'s tag in [`POSTINGS`].
 pub(crate) const POSTING_EPOCH_CONTENT: u8 = 0x20;
 

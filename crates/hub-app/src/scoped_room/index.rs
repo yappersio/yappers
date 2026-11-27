@@ -1783,6 +1783,10 @@ pub(super) fn content_neutral(operation: &SignedRoomScopedOperation) -> bool {
             | DecodedRoomScopedControlAction::SpaceSoundAdded(_)
             | DecodedRoomScopedControlAction::SpaceSoundUpdated(_)
             | DecodedRoomScopedControlAction::SpaceSoundRemoved(_)
+            // Threads: settings and tags change no message's standing.
+            | DecodedRoomScopedControlAction::ThreadCreated(_)
+            | DecodedRoomScopedControlAction::ThreadUpdated(_)
+            | DecodedRoomScopedControlAction::ForumTagsSet(_)
             | DecodedRoomScopedControlAction::GovernanceCheckpoint(_)
             // ADR 0062 R3: a device's past fix changes no stored content's
             // standing; it refuses new positions at admission.
@@ -4937,7 +4941,9 @@ impl<'a> IndexBatch<'a> {
                 decode_room_scoped_control_action(operation),
                 Ok(DecodedRoomScopedControlAction::MessagePinned(_)
                     | DecodedRoomScopedControlAction::MessageUnpinned(_)
-                    | DecodedRoomScopedControlAction::MessageApproved(_))
+                    | DecodedRoomScopedControlAction::MessageApproved(_)
+                    | DecodedRoomScopedControlAction::ThreadCreated(_)
+                    | DecodedRoomScopedControlAction::ThreadUpdated(_))
             ) && let Some(channel_id) = operation.unsigned.id_body.scope.channel_id
             {
                 self.note_channel_changed(channel_id)?;
@@ -6218,20 +6224,6 @@ impl<'a> IndexBatch<'a> {
             .app
             .scoped_room_runtime
             .local_account_id(self.app.store())?;
-        // PERF1: a revision of the local account's too short to name an
-        // attachment derives no references (`derived::may_reference_attachments`)
-        // and mentions nobody it reads; another account's is opened for the
-        // mentions of the local account it may hold (P2.1). An edit's
-        // references are its create's, so the create's length decides.
-        if matches!(row.kind, ContentKind::Create | ContentKind::Edit)
-            && row.chain.lane.account_id == local_account_id
-            && !self.may_reference_attachments(&row, operation_id)?
-            && !self
-                .operation(row.chain.lane_scope, operation_id)?
-                .is_some_and(|operation| derived::may_reference_attachments(&operation))
-        {
-            return Ok(None);
-        }
         let channel_id = row.chain.lane.channel_id;
         let state = self.state()?;
         if state
@@ -6363,29 +6355,6 @@ impl<'a> IndexBatch<'a> {
             return Err(corrupt());
         }
         Ok(Some((item.channel_id, planned)))
-    }
-
-    /// Whether the revision `operation_id`, stored as `row`, may reference
-    /// an attachment (`derived::may_reference_attachments`): a create by its
-    /// own length, an edit by its create's, whose attachments it shows. One
-    /// this store does not hold may.
-    fn may_reference_attachments(
-        &self,
-        row: &ContentRow,
-        operation_id: RoomOperationId,
-    ) -> Result<bool, ScopedRoomError> {
-        let (lane_scope, revision) = match (row.kind, row.target) {
-            (ContentKind::Edit, Some(target)) => match self.content(target)? {
-                Some(create) if create.kind == ContentKind::Create => {
-                    (create.chain.lane_scope, target)
-                }
-                _ => return Ok(true),
-            },
-            _ => (row.chain.lane_scope, operation_id),
-        };
-        Ok(self
-            .operation(lane_scope, revision)?
-            .is_none_or(|operation| derived::may_reference_attachments(&operation)))
     }
 
     fn activity_visible(
@@ -6521,6 +6490,15 @@ impl<'a> IndexBatch<'a> {
         let Some(row) = self.content(operation_id)? else {
             return Ok(false);
         };
+        // docs/design/threads.md: a thread's messages never count on their
+        // channel's badge.
+        if self
+            .rows
+            .get(Table::ThreadOf, &hub_store::thread_of_key(operation_id))?
+            .is_some()
+        {
+            return Ok(false);
+        }
         Ok(row.chain.lane.account_id != account_id && self.listing(operation_id, &row)?.shown)
     }
 
@@ -10762,7 +10740,11 @@ fn late_unread_count(
             continue;
         };
         let listed = batch.listing(operation_id, &create_row)?;
+        let in_thread = store
+            .room_scoped_index_get(Table::ThreadOf, &hub_store::thread_of_key(operation_id))?
+            .is_some();
         if create_row.chain.lane.account_id != account_id
+            && !in_thread
             && history.shows(create_row.created_at_ms)
             && listed.shown
             && !listed.deleted

@@ -57,8 +57,9 @@ use super::{
 };
 use crate::{
     GrantLoss, GrantLosses, ModerationPrune, ModerationPurge, ModerationRecord, ModerationSetting,
-    ScopedChannelKeyEpoch, ScopedRejectReason, ScopedSpaceAvatarState, ScopedSpaceChannel,
-    ScopedSpaceGenesis, ScopedSpaceInvite, ScopedSpaceRole, ScopedSpaceSound, SpaceModeration,
+    ScopedChannelKeyEpoch, ScopedForumTags, ScopedRejectReason, ScopedSpaceAvatarState,
+    ScopedSpaceChannel, ScopedSpaceGenesis, ScopedSpaceInvite, ScopedSpaceRole, ScopedSpaceSound,
+    ScopedSpaceThread, SpaceModeration,
     governance::{
         GovernanceVerdict,
         cuts::{Cuts, ownership_of},
@@ -188,6 +189,8 @@ enum Contribution {
     JoinLinkUse(RoomOperationId),
     /// Soundboard design 2.3: a live sound, given by its add.
     Sound(ScopedSpaceSound),
+    /// docs/design/threads.md: a thread, given by its `THREAD_CREATED`.
+    Thread(ScopedSpaceThread),
     Approval(RoomChannelId, RoomOperationId),
     Pin(RoomChannelId, RoomOperationId),
     Category(RoomCategoryId),
@@ -1170,6 +1173,11 @@ impl Book {
                 self.row_keys.insert(SpaceRowKey::Sound(id));
                 set(&mut state.space_sounds, id, sound.clone(), add);
             }
+            Contribution::Thread(thread) => state.threads.update(
+                thread.channel_id,
+                |threads| keep(threads, id, thread.clone(), add),
+                BTreeMap::is_empty,
+            ),
             Contribution::Approval(channel, revision) => state.approvals.update(
                 *channel,
                 |approved| {
@@ -1416,6 +1424,7 @@ impl Book {
             state.channels.set(channel, None);
             state.placements.set(channel, None);
             state.channel_apps.set(channel, None);
+            state.forum_tags.set(channel, None);
             return;
         };
         let field = |field| {
@@ -1482,6 +1491,20 @@ impl Book {
             }
         });
         state.channel_apps.set(channel, app);
+        let forum_tags = current(ctx, field(ChannelField::ForumTags), |action| {
+            matches!(action, Action::ForumTagsSet(_))
+        })
+        .and_then(|node| match &graph.nodes[node].action {
+            Action::ForumTagsSet(set) => Some((
+                graph.nodes[node].id(),
+                ScopedForumTags {
+                    tags: set.tags.as_slice().to_vec(),
+                    require_tag: set.require_tag,
+                },
+            )),
+            _ => None,
+        });
+        state.forum_tags.set(channel, forum_tags);
         let archived = effective_of(ctx, SubjectId::ChannelArchived(channel))
             .into_iter()
             .map(|archive| graph.nodes[archive].id())
@@ -2177,6 +2200,11 @@ fn contributions(ctx: &Ctx<'_>, node: NodeId) -> Vec<Contribution> {
                 given.push(Contribution::Sound(sound));
             }
         }
+        (Action::ThreadCreated(_), _) if effective => {
+            if let Some(thread) = thread_of(ctx, node) {
+                given.push(Contribution::Thread(thread));
+            }
+        }
         (Action::WordFilterSet(_) | Action::WordFilterEntriesSet(_), _) if effective => {
             if let Some(version) = word_filter_version(ctx, node) {
                 given.push(Contribution::WordFilter(version));
@@ -2374,6 +2402,62 @@ fn space_sound_of(ctx: &Ctx<'_>, add: NodeId) -> Option<ScopedSpaceSound> {
         clip: added.clip,
         uploader: record.author(),
         created_at_ms: record.body().created_at_ms,
+    })
+}
+
+/// The thread the effective `THREAD_CREATED` `created` starts, as its
+/// settings stand (docs/design/threads.md): each field from the current write
+/// of it -- the creation or an update -- by the conflict order.
+fn thread_of(ctx: &Ctx<'_>, created: NodeId) -> Option<ScopedSpaceThread> {
+    let graph = ctx.graph();
+    let record = &graph.nodes[created];
+    let Action::ThreadCreated(creation) = &record.action else {
+        return None;
+    };
+    let channel_id = record.channel()?;
+    let thread_id = record.id();
+    let subject = SubjectId::Thread(thread_id);
+    let update = |sets: fn(&hub_core::room_scoped_control::RoomThreadUpdatedAction) -> bool| {
+        current(
+            ctx,
+            subject,
+            |action| matches!(action, Action::ThreadUpdated(update) if sets(update)),
+        )
+        .and_then(|node| match &graph.nodes[node].action {
+            Action::ThreadUpdated(update) => Some(update.clone()),
+            _ => None,
+        })
+    };
+    let title = update(|u| u.title.is_some())
+        .and_then(|u| u.title)
+        .unwrap_or_else(|| creation.title.clone());
+    let archived = update(|u| u.archived.is_some())
+        .and_then(|u| u.archived)
+        .unwrap_or(false);
+    let locked = update(|u| u.locked.is_some())
+        .and_then(|u| u.locked)
+        .unwrap_or(false);
+    let hidden = update(|u| u.hidden.is_some())
+        .and_then(|u| u.hidden)
+        .unwrap_or(false);
+    let auto_archive = update(|u| u.auto_archive.is_some())
+        .and_then(|u| u.auto_archive)
+        .unwrap_or(creation.auto_archive);
+    let tags = update(|u| u.tags.is_some())
+        .and_then(|u| u.tags)
+        .unwrap_or_else(|| creation.tags.clone());
+    Some(ScopedSpaceThread {
+        thread_id,
+        channel_id,
+        anchor: creation.anchor,
+        creator: record.author(),
+        created_at_ms: record.body().created_at_ms,
+        title,
+        archived,
+        locked,
+        hidden,
+        auto_archive,
+        tags: tags.as_slice().to_vec(),
     })
 }
 

@@ -624,7 +624,15 @@ fn a_space_gif_is_a_fallback_text_message_with_a_validated_reference() {
         height: 270,
     };
     let sent = rooms
-        .send_gif(owner.device(), room, channel, gif.clone(), None, 1_030)
+        .send_gif(
+            owner.device(),
+            room,
+            channel,
+            gif.clone(),
+            None,
+            None,
+            1_030,
+        )
         .unwrap();
     let page = rooms
         .messages(
@@ -663,7 +671,7 @@ fn a_space_gif_is_a_fallback_text_message_with_a_validated_reference() {
     let mut invalid = gif;
     invalid.width = 0;
     assert!(matches!(
-        rooms.send_gif(owner.device(), room, channel, invalid, None, 1_040),
+        rooms.send_gif(owner.device(), room, channel, invalid, None, None, 1_040),
         Err(ScopedRoomError::InvalidGif)
     ));
 }

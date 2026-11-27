@@ -16,11 +16,7 @@
 //! (`super::index`) in the transaction that makes it count: an admission's,
 //! an authored commit's or a fallout's that flips its standing. A reader
 //! whose history of the channel starts at an anchor (`FROM_GRANT`) never
-//! queues content created before it, and a revision whose ciphertext is too
-//! short to name an attachment is never queued at all
-//! ([`may_reference_attachments`], PERF1): it derives no references, which
-//! its message holds already, so a plain text message costs its admission
-//! no queue row and the worker no transaction.
+//! queues content created before it.
 //!
 //! S5, the decrypt fold: an admission whose new create of a message nothing
 //! touches yet would queue it derives it in its own transaction instead,
@@ -33,14 +29,12 @@
 //!
 //! # Edits
 //!
-//! An edit changes a message's text only: the attachments and the reply a
-//! message shows are its create's, whatever an edit's own body carries --
-//! nothing, in an edit authored before edits carried them on. So the worker
-//! deriving an edit opens the create's object too and files the create's
-//! references ([`projection::shown_revision`]); while the create does not
-//! open, the edit's own stand in. For the PERF1 test an edit counts the
-//! create's length, and a create whose object comes only after its message
-//! was edited is derived again through the edit.
+//! An edit changes a message's text only: the attachments, the reply and the
+//! thread a message shows are its create's, whatever an edit's own body
+//! carries. So the worker deriving an edit opens the create's object too and
+//! files the create's references ([`projection::shown_revision`]); while the
+//! create does not open, the edit's own stand in. A create whose object comes
+//! only after its message was edited is derived again through the edit.
 //!
 //! # Mentions
 //!
@@ -51,6 +45,14 @@
 //! create's timeline position ([`plan_mention`]); the row leaves with the
 //! revision's other derived rows. Unread mention counts read those rows
 //! (`super::ScopedRoomUseCases::unread_mentions`), never decrypting.
+//!
+//! # Threads
+//!
+//! docs/design/threads.md: a create whose payload names a thread files its
+//! row under the thread ([`plan_thread`]): the thread's timeline row, the
+//! create's own row naming the thread, and the thread's count moved by one.
+//! Every revision is opened for it, the local account's own short ones too:
+//! a thread id is only in the plaintext.
 //!
 //! Content that stops counting -- its standing flipped by fallout, its
 //! message deleted or no longer shown, an edit no longer the winning one --
@@ -116,9 +118,8 @@ use hub_core::{
     channel_epoch_key_grant::{CompactKeyGrantDevice, CompactKeyGrantGroup, KeyGrantor},
     channel_message_payload::ChannelMessageBody,
     channel_object::derive_channel_object_commitment_digest,
-    channel_publication::{ChannelObjectPublication, decode_scoped_channel_publication},
-    codec::{decode_canonical_body, encode_canonical_body},
-    content::{CONTENT_AEAD_TAG_BYTES, CONTENT_CONTAINER_PREFIX_BYTES},
+    channel_publication::decode_scoped_channel_publication,
+    codec::decode_canonical_body,
     ids::{
         AccountId, ChannelKeyEpochId, ChannelObjectCommitmentDigest, RoomChannelId, RoomId,
         RoomOperationId, RoomScopeId,
@@ -131,6 +132,7 @@ use hub_room::{GovernanceState, ScopedChannelKeyEpoch};
 use hub_store::{
     ATTACHMENT_REFS_KEY_BYTES, DECRYPT_QUEUE_KEY_BYTES, RoomScopedIndexTable as Table, Store,
     attachment_refs_key, decrypt_queue_key, mentions_key, message_payload_refs_key,
+    thread_counts_key, thread_messages_key, thread_of_key,
 };
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
@@ -191,40 +193,8 @@ const REACTION_WAIT: &[u8] = b"r";
 const ZERO_ID: [u8; 32] = [0; 32];
 const MAX_ID: [u8; 32] = [u8::MAX; 32];
 
-/// The fewest bytes a message payload naming an attachment encodes to
-/// (`hub_core::channel_message_payload`, in Postcard): its version, its
-/// absent text and its list's length, a byte each, and one reference -- its
-/// version (1), three 32-byte ids (96), and two sizes, a file name and a
-/// media type of at least one byte each (4). 3 + 1 + 96 + 4 = 104.
-pub(super) const MIN_REFERENCING_PAYLOAD_BYTES: u64 = 104;
-
 fn corrupt() -> ScopedRoomError {
     hub_store::StoreError::Corrupt("room scoped derived row").into()
-}
-
-/// Whether the message revision `operation` -- a create or an edit -- may
-/// reference an attachment, read off its clear publication alone (PERF1): a
-/// payload shorter than [`MIN_REFERENCING_PAYLOAD_BYTES`] names none, so
-/// deriving it would file no references, which is what its message holds
-/// already, and the worker is not handed it. The committed ciphertext's
-/// length bounds the payload's: the container's prefix, at least one AEAD
-/// tag and the identity prefix come off it, and a ciphertext of any other
-/// length never opens. A publication that does not decode may.
-pub(super) fn may_reference_attachments(operation: &SignedRoomScopedOperation) -> bool {
-    let body = operation.unsigned.id_body.operation_body.as_slice();
-    let Ok(publication) = decode_canonical_body::<ChannelObjectPublication>(body) else {
-        return true;
-    };
-    let commitment = &publication.commitment;
-    let Ok(identity) = encode_canonical_body(&commitment.identity) else {
-        return true;
-    };
-    let overhead = CONTENT_CONTAINER_PREFIX_BYTES + CONTENT_AEAD_TAG_BYTES + identity.len();
-    let payload = commitment
-        .binding
-        .ciphertext_bytes
-        .saturating_sub(u64::try_from(overhead).unwrap_or(u64::MAX));
-    payload >= MIN_REFERENCING_PAYLOAD_BYTES
 }
 
 /// What one queued item derives.
@@ -396,8 +366,119 @@ pub(super) fn forget_references(
     let mut planned = PlannedRows::default();
     plan_mention(rows, &mut planned, topic, target, created_at_ms, false)?;
     plan_references(rows, &mut planned, topic, target, &BTreeSet::new())?;
+    plan_thread(
+        rows,
+        &mut planned,
+        topic,
+        target,
+        created_at_ms,
+        None,
+        false,
+    )?;
     planned.apply(rows);
     Ok(())
+}
+
+/// Plans filing the create `target`, created at `created_at_ms`, as
+/// docs/design/threads.md section 4 says. `thread` is what an opened revision
+/// says (`Some(Some(thread))`, or `Some(None)` for no thread); `None` forgets
+/// the message, which no longer counts. The create's own row naming its
+/// thread is a fact of the create and stays once known, so a deleted thread
+/// message never falls back into the main timeline; the thread's timeline row
+/// and its count follow whether the message counts. A create newly filed
+/// also drops its channel's unread counters, which then count again without
+/// it.
+fn plan_thread(
+    rows: &Rows<'_>,
+    planned: &mut PlannedRows,
+    topic: RoomScopeId,
+    target: RoomOperationId,
+    created_at_ms: u64,
+    thread: Option<Option<RoomOperationId>>,
+    mentions_reader: bool,
+) -> Result<(), ScopedRoomError> {
+    let of_key = thread_of_key(target);
+    let known = match rows.get(Table::ThreadOf, &of_key)? {
+        Some(raw) if raw.len() == 72 => Some(RoomOperationId::from_bytes(id_at(&raw, 32)?)),
+        Some(_) => return Err(corrupt()),
+        None => None,
+    };
+    let counts = thread.is_some();
+    let thread = match (thread, known) {
+        // Forgotten: the row stays filed under the thread it is known in.
+        (None, Some(known)) => known,
+        (None, None) | (Some(None), None) => return Ok(()),
+        // The create decides once: a later revision never moves it.
+        (Some(_), Some(known)) => known,
+        (Some(Some(thread)), None) => {
+            let mut value = Vec::with_capacity(72);
+            value.extend_from_slice(topic.as_bytes());
+            value.extend_from_slice(thread.as_bytes());
+            value.extend_from_slice(&created_at_ms.to_be_bytes());
+            planned.put(Table::ThreadOf, &of_key, value);
+            thread
+        }
+    };
+    let filed_key = thread_messages_key(topic, thread, created_at_ms, target);
+    let filed = rows.get(Table::ThreadMessages, &filed_key)?.is_some();
+    let count_key = thread_counts_key(topic, thread);
+    let (count, mentioned) = match rows.get(Table::ThreadCounts, &count_key)? {
+        Some(raw) => thread_count_value(&raw)?,
+        None => (0, false),
+    };
+    let mention_news = counts && mentions_reader && !mentioned;
+    if filed == counts && !mention_news {
+        return Ok(());
+    }
+    if filed == counts {
+        planned.put(
+            Table::ThreadCounts,
+            &count_key,
+            encode_thread_count(count, true),
+        );
+        return Ok(());
+    }
+    if counts {
+        planned.put(Table::ThreadMessages, &filed_key, Vec::new());
+        planned.put(
+            Table::ThreadCounts,
+            &count_key,
+            encode_thread_count(count.saturating_add(1), mentioned || mentions_reader),
+        );
+        if known.is_none() {
+            let (start, end) = prefix_range(topic.as_bytes(), 64);
+            for (key, _) in rows.range(Table::UnreadCounters, &start, &end, usize::MAX)? {
+                planned.delete(Table::UnreadCounters, &key);
+            }
+        }
+    } else {
+        planned.delete(Table::ThreadMessages, &filed_key);
+        match count.saturating_sub(1) {
+            0 if !mentioned => planned.delete(Table::ThreadCounts, &count_key),
+            left => planned.put(
+                Table::ThreadCounts,
+                &count_key,
+                encode_thread_count(left, mentioned),
+            ),
+        }
+    }
+    Ok(())
+}
+
+/// A [`thread_counts_key`] row's value: the thread's message count, and
+/// whether a message of it ever mentioned the local account by name (which
+/// makes the account follow the thread).
+pub(super) fn thread_count_value(raw: &[u8]) -> Result<(u32, bool), ScopedRoomError> {
+    let [a, b, c, d, flags] = raw else {
+        return Err(corrupt());
+    };
+    Ok((u32::from_be_bytes([*a, *b, *c, *d]), *flags & 1 != 0))
+}
+
+fn encode_thread_count(count: u32, mentioned: bool) -> Vec<u8> {
+    let mut value = count.to_be_bytes().to_vec();
+    value.push(u8::from(mentioned));
+    value
 }
 
 /// Derived-row writes planned against a batch's rows and written only once
@@ -1140,6 +1221,17 @@ pub(super) fn plan_revision(
         if mention == Mention::Role {
             planned.flag_mention();
         }
+        // The message counts; a body that does not open names no thread.
+        let thread = Some(body.and_then(|body| body.payload.thread_of(item.target)));
+        plan_thread(
+            batch.rows(),
+            &mut planned,
+            item.topic,
+            item.target,
+            created_at_ms,
+            thread,
+            mention == Mention::Named,
+        )?;
     }
     Ok(planned)
 }

@@ -135,6 +135,7 @@ async fn a_space_sticker_is_one_attachment_with_the_marker() {
             sticker.bytes,
             marker,
             None,
+            None,
             1_100,
         )
         .await
@@ -197,6 +198,7 @@ async fn a_second_send_in_the_same_channel_reuses_the_attachment_origin() {
             sticker.bytes.clone(),
             marker(),
             None,
+            None,
             1_100,
         )
         .await
@@ -209,6 +211,7 @@ async fn a_second_send_in_the_same_channel_reuses_the_attachment_origin() {
             channel_id,
             sticker.bytes.clone(),
             marker(),
+            None,
             None,
             1_200,
         )
@@ -496,6 +499,7 @@ async fn a_sticker_send_never_reuses_another_members_attachment() {
             sticker.bytes.clone(),
             marker_of(&sticker),
             None,
+            None,
             1_100,
         )
         .await
@@ -513,6 +517,7 @@ async fn a_sticker_send_never_reuses_another_members_attachment() {
             channel_id,
             sticker.bytes.clone(),
             marker_of(&sticker),
+            None,
             None,
             1_200,
         )
@@ -542,6 +547,7 @@ async fn a_reused_sticker_send_still_refuses_a_newcomer() {
             sticker.bytes.clone(),
             marker_of(&sticker),
             None,
+            None,
             1_100,
         )
         .await
@@ -560,6 +566,7 @@ async fn a_reused_sticker_send_still_refuses_a_newcomer() {
             channel_id,
             sticker.bytes.clone(),
             marker_of(&sticker),
+            None,
             None,
             1_000 + 700_000,
         )

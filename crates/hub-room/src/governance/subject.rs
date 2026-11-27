@@ -39,6 +39,9 @@
 //! | `JOIN_LINK_REVOKED` | `JOIN_LINK(link)` | -- |
 //! | `SPACE_SOUND_ADDED` | `SOUND(own id)` | -- |
 //! | `SPACE_SOUND_UPDATED` / `_REMOVED` | `SOUND(sound)` | -- |
+//! | `THREAD_CREATED` | `THREAD(own id)` | -- |
+//! | `THREAD_UPDATED` | `THREAD(thread)` | -- |
+//! | `FORUM_TAGS_SET` | `CHANNEL_FIELD(c, forum tags)` | -- |
 //!
 //! An invite minted through a join link (6e E1) writes the link's subject
 //! when the link has a use limit, so a later invite's clock shows every use
@@ -105,6 +108,8 @@ pub(super) enum SubjectId {
     DevicePast(AccountId, DeviceId, u32),
     /// Soundboard design 2.3: one sound of the Space's pack.
     Sound(RoomOperationId),
+    /// docs/design/threads.md: one thread's settings.
+    Thread(RoomOperationId),
     Unknown(u16, UnknownSubjectBody),
 }
 
@@ -185,6 +190,7 @@ impl SubjectId {
             } => Self::CategoryOverride(category_id, target),
             SubjectKey::JoinLink(link) => Self::JoinLink(link),
             SubjectKey::Sound(sound_id) => Self::Sound(sound_id),
+            SubjectKey::Thread(thread_id) => Self::Thread(thread_id),
             SubjectKey::Unknown { tag, body } => Self::Unknown(tag, body),
         }
     }
@@ -288,6 +294,8 @@ pub(crate) fn action_references(action: &DecodedRoomScopedControlAction) -> Vec<
         Action::LossVoided(void) => vec![void.loss_operation_id],
         Action::SpaceSoundUpdated(update) => vec![update.sound_id],
         Action::SpaceSoundRemoved(removal) => vec![removal.sound_id],
+        Action::ThreadUpdated(update) => vec![update.thread_id],
+        Action::ThreadCreated(_) | Action::ForumTagsSet(_) => Vec::new(),
         Action::SpaceCreated(_)
         | Action::ChannelCreated(_)
         | Action::JoinLinkCreated(_)
@@ -528,6 +536,9 @@ pub(crate) fn implied_subject_keys<'a>(
         Action::SpaceSoundAdded(_) => vec![SubjectKey::Sound(operation.unsigned.operation_id)],
         Action::SpaceSoundUpdated(update) => vec![SubjectKey::Sound(update.sound_id)],
         Action::SpaceSoundRemoved(removal) => vec![SubjectKey::Sound(removal.sound_id)],
+        Action::ThreadCreated(_) => vec![SubjectKey::Thread(operation.unsigned.operation_id)],
+        Action::ThreadUpdated(update) => vec![SubjectKey::Thread(update.thread_id)],
+        Action::ForumTagsSet(_) => vec![field_of(ChannelField::ForumTags)?],
         Action::Unknown(_) => return None,
     };
     Some(writes)

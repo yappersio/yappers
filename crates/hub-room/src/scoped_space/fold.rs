@@ -3609,6 +3609,26 @@ fn authorize_governance(
             operation,
             ScopedRejectReason::SlowModePermissionDenied,
         ),
+        // Threads (docs/design/threads.md): the fold oracle judges only the
+        // permission each record needs; the governance evaluator is the
+        // authority for the full thread rules.
+        DecodedRoomScopedControlAction::ThreadCreated(_) => require_channel_permission(
+            state,
+            operation,
+            RoomPermissions::CREATE_THREADS,
+            ScopedRejectReason::ThreadPermissionDenied,
+        ),
+        DecodedRoomScopedControlAction::ThreadUpdated(_) => require_channel_permission(
+            state,
+            operation,
+            RoomPermissions::NONE,
+            ScopedRejectReason::ThreadPermissionDenied,
+        ),
+        DecodedRoomScopedControlAction::ForumTagsSet(_) => authorize_channel_setting(
+            state,
+            operation,
+            ScopedRejectReason::ForumTagsPermissionDenied,
+        ),
         DecodedRoomScopedControlAction::ChannelAppSet(action) => {
             authorize_channel_app_set(state, operation, &action)
         }
@@ -9286,6 +9306,9 @@ fn apply_admitted_governance(
         | DecodedRoomScopedControlAction::ContentPruned(_)
         | DecodedRoomScopedControlAction::ChannelSlowModeSet(_)
         | DecodedRoomScopedControlAction::NewMemberWaitSet(_)
+        | DecodedRoomScopedControlAction::ThreadCreated(_)
+        | DecodedRoomScopedControlAction::ThreadUpdated(_)
+        | DecodedRoomScopedControlAction::ForumTagsSet(_)
         | DecodedRoomScopedControlAction::GovernanceCheckpoint(_)
         | DecodedRoomScopedControlAction::Unknown(_) => {}
     }

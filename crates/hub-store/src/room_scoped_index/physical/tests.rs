@@ -12,9 +12,12 @@ use super::*;
 use crate::{RoomScopedIndexDelta, RoomScopedIndexTable, Store};
 
 /// The consolidated tables and their logical key lengths.
-const MAPPED: [(RoomScopedIndexTable, usize); 13] = [
+const MAPPED: [(RoomScopedIndexTable, usize); 16] = [
     (RoomScopedIndexTable::Content, 32),
     (RoomScopedIndexTable::Messages, 32),
+    (RoomScopedIndexTable::ThreadOf, 32),
+    (RoomScopedIndexTable::ThreadMessages, 104),
+    (RoomScopedIndexTable::ThreadCounts, 64),
     (RoomScopedIndexTable::Timeline, 72),
     (RoomScopedIndexTable::UnreadCounters, 64),
     (RoomScopedIndexTable::MessageIds, 104),
@@ -34,8 +37,8 @@ const ADMISSION_ROWS: [(PhysicalTable, usize); 3] =
 
 /// Bytes keys and bounds are drawn from: every registered tag, its
 /// neighbours and both extremes, so a key's own bytes look like tags.
-const ALPHABET: [u8; 11] = [
-    0x00, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x20, 0xff,
+const ALPHABET: [u8; 13] = [
+    0x00, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x20, 0xff,
 ];
 
 type Model = BTreeMap<Vec<u8>, Vec<u8>>;

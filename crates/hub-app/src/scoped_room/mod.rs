@@ -296,12 +296,20 @@ pub use channel_permissions::{
     ScopedPermissionSource,
 };
 mod pins;
+mod threads;
+pub use threads::{
+    MAX_SCOPED_THREAD_UNREAD, MAX_SIDEBAR_THREADS, ScopedForumTag, ScopedForumTags,
+    ScopedSidebarThreads, ScopedThreadLastMessage, ScopedThreadStarted, ScopedThreadSummary,
+    ScopedThreadUpdate,
+};
 mod poll_states;
 mod poll_sync;
 mod polls;
 #[cfg(test)]
 mod polls_tests;
 mod projection;
+#[cfg(test)]
+mod threads_tests;
 pub use dashboard::{ScopedDashboardChannel, ScopedDashboardParticipant, ScopedSpaceDashboard};
 #[cfg(feature = "scale-lab")]
 pub use poll_states::{lab_poll_view_reads, lab_poll_view_reads_reset};
@@ -1100,6 +1108,17 @@ pub enum ScopedRoomError {
     /// a deleted message (which never reads) and a second tombstone (a
     /// no-op), so that its fold never depends on the order they arrive in,
     /// which is exactly why authoring has to refuse them itself.
+    /// docs/design/threads.md: no thread of the channel stands on that
+    /// message, or the message cannot start one.
+    #[error("the thread is not in this channel")]
+    ThreadNotFound,
+    /// The thread is archived, locked or hidden, and the account does not
+    /// manage threads.
+    #[error("the thread is closed")]
+    ThreadClosed,
+    /// A forum that requires a tag refuses a post with none.
+    #[error("this forum needs a tag on every post")]
+    ForumTagRequired,
     #[error("room {room_id:?} channel {channel_id:?} message {operation_id:?} is already deleted")]
     MessageAlreadyDeleted {
         room_id: RoomId,
@@ -3933,6 +3952,7 @@ impl ScopedRoomUseCases {
             None,
             now_ms,
             None,
+            None,
         )
     }
 
@@ -3947,6 +3967,7 @@ impl ScopedRoomUseCases {
     /// holds every GIF for review. The title is the author's words (review
     /// M9): a blocked title is refused here and masked or held by readers.
     /// The title is not indexed or searched.
+    #[allow(clippy::too_many_arguments)]
     pub fn send_gif(
         &self,
         device: &DeviceKeyBundle,
@@ -3954,6 +3975,7 @@ impl ScopedRoomUseCases {
         channel_id: RoomChannelId,
         gif: GiphyGif,
         reply_to: Option<RoomOperationId>,
+        thread: Option<RoomOperationId>,
         now_ms: u64,
     ) -> Result<ScopedMessageSent, ScopedRoomError> {
         gif.validate().map_err(|_| ScopedRoomError::InvalidGif)?;
@@ -3964,6 +3986,7 @@ impl ScopedRoomUseCases {
                 version: WireVersion::new(),
                 gif,
             }),
+            thread: thread.map(Some),
             ..Default::default()
         };
         let payload = ChannelMessagePayload {
@@ -3989,7 +4012,7 @@ impl ScopedRoomUseCases {
         now_ms: u64,
     ) -> Result<ScopedMessageSent, ScopedRoomError> {
         self.author_text(
-            device, room_id, channel_id, text, refs, None, None, now_ms, None,
+            device, room_id, channel_id, text, refs, None, None, now_ms, None, None,
         )
     }
 
@@ -4019,6 +4042,7 @@ impl ScopedRoomUseCases {
             None,
             now_ms,
             None,
+            None,
         )
     }
 
@@ -4043,6 +4067,7 @@ impl ScopedRoomUseCases {
             Some(target_operation_id),
             None,
             now_ms,
+            None,
             None,
         )
     }
@@ -4073,6 +4098,7 @@ impl ScopedRoomUseCases {
         text: &str,
         refs: &[TextRef],
         reply_to: Option<RoomOperationId>,
+        thread: Option<RoomOperationId>,
         mentions: &[AccountId],
         request_id: hub_store::SendRequestId,
         now_ms: u64,
@@ -4106,6 +4132,7 @@ impl ScopedRoomUseCases {
             Some(request),
             now_ms,
             None,
+            thread,
         ) {
             Err(ScopedRoomError::Admission(hub_store::RoomScopedAdmissionError::PendingSend(
                 hub_store::PendingSendError::AlreadySent(receipt),
@@ -4139,6 +4166,7 @@ impl ScopedRoomUseCases {
         completes: Option<hub_store::PendingSendRequest>,
         now_ms: u64,
         poll: Option<&polls::PollDraft>,
+        thread: Option<RoomOperationId>,
     ) -> Result<ScopedMessageSent, ScopedRoomError> {
         let local_account = self.local_account_authority(room_id)?.account_id();
         let context_state = governance::state(&self.app, room_id)?;
@@ -4152,6 +4180,7 @@ impl ScopedRoomUseCases {
                 version: WireVersion::new(),
             });
         }
+        payload.ext.thread = thread.map(Some);
         self.author_message(
             device, room_id, channel_id, &text, payload, reply_to, completes, now_ms, true, poll,
         )
@@ -4192,6 +4221,30 @@ impl ScopedRoomUseCases {
             .map(|target| self.require_reply_target(room_id, channel_id, target))
             .transpose()?;
         require_text_channel(&context_state, channel_id)?;
+        // docs/design/threads.md: a thread's message goes only where the
+        // thread takes it; a forum's top level holds posts alone.
+        match payload.ext.thread {
+            Some(Some(anchor)) => {
+                self.require_thread_writable(&context_state, account_id, channel_id, anchor)?;
+            }
+            Some(None) => {
+                if !context_state
+                    .channel_permissions(account_id, channel_id)
+                    .is_some_and(|mask| {
+                        mask.contains(hub_core::room_permissions::RoomPermissions::CREATE_THREADS)
+                    })
+                {
+                    return Err(ScopedRoomError::Rejected(
+                        ScopedRejectReason::ThreadPermissionDenied,
+                    ));
+                }
+            }
+            None if context_state.channel_type(channel_id) == Some(RoomChannelType::FORUM) => {
+                return Err(ScopedRoomError::ThreadNotFound);
+            }
+            None => {}
+        }
+        let thread_anchor = payload.ext.thread.flatten();
         let expressions_channel = context_state
             .channel(channel_id)
             .is_some_and(|channel| channel.expressions);
@@ -4384,11 +4437,37 @@ impl ScopedRoomUseCases {
             None,
             own_poll,
         )?;
+        if let Some(anchor) = thread_anchor {
+            self.note_thread_sent(room_id, anchor, now_ms, operation_id);
+        }
 
         Ok(ScopedMessageSent {
             message_id,
             operation_id,
         })
+    }
+
+    /// docs/design/threads.md: the first message of a thread with no anchor
+    /// message, whose own id the thread then takes: a channel message marked
+    /// as the start of its own thread.
+    pub(super) fn author_thread_root(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        text: &str,
+        refs: &[TextRef],
+        now_ms: u64,
+    ) -> Result<ScopedMessageSent, ScopedRoomError> {
+        let local_account = self.local_account_authority(room_id)?.account_id();
+        let context_state = governance::state(&self.app, room_id)?;
+        let (text, refs) =
+            text_refs::author_text_refs(&context_state, local_account, channel_id, text, refs);
+        let mut payload = channel_message_payload(&text, &refs)?;
+        payload.ext.thread = Some(None);
+        self.author_message(
+            device, room_id, channel_id, &text, payload, None, None, now_ms, true, None,
+        )
     }
 
     /// Replaces a message's text (ADR 0055 plan slice S21): frames `text` as
@@ -6196,7 +6275,9 @@ fn require_text_channel(
 /// text channel or an app room, whose writer lanes carry them too. A voice
 /// channel carries only live voice.
 pub(crate) fn carries_messages(channel_type: RoomChannelType) -> bool {
-    channel_type == RoomChannelType::TEXT || channel_type == RoomChannelType::APP
+    channel_type == RoomChannelType::TEXT
+        || channel_type == RoomChannelType::APP
+        || channel_type == RoomChannelType::FORUM
 }
 
 /// A `CHANNEL_ACCESS_GRANTED` giving `grantee` `mode` access and `history`

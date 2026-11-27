@@ -710,6 +710,48 @@ pub fn mentions_key(
     ])
 }
 
+/// One [`RoomScopedIndexTable::ThreadMessages`] key's length: topic(32) ++
+/// thread(32) ++ created_at(8) ++ create(32).
+pub const THREAD_MESSAGES_KEY_BYTES: usize = 32 + 32 + 8 + 32;
+/// `topic(32) ++ thread(32) ++ created_at_ms(8, big-endian) ++ create(32)`
+/// (docs/design/threads.md): one message of a thread, filed once as this
+/// device's decrypt worker reads the thread id in its create's payload. A
+/// thread's rows ascend by timeline position, so its panel pages them and its
+/// last row is its latest reply.
+pub fn thread_messages_key(
+    topic: RoomScopeId,
+    thread: RoomOperationId,
+    created_at_ms: u64,
+    create: RoomOperationId,
+) -> [u8; THREAD_MESSAGES_KEY_BYTES] {
+    concat_key(&[
+        topic.as_bytes(),
+        thread.as_bytes(),
+        &created_at_ms.to_be_bytes(),
+        create.as_bytes(),
+    ])
+}
+
+/// One [`RoomScopedIndexTable::ThreadCounts`] key's length: topic(32) ++
+/// thread(32).
+pub const THREAD_COUNTS_KEY_BYTES: usize = 32 + 32;
+/// `topic(32) ++ thread(32)`: how many messages a thread holds, a big-endian
+/// `u32`, moved by one as each [`thread_messages_key`] row is filed or
+/// forgotten.
+pub fn thread_counts_key(
+    topic: RoomScopeId,
+    thread: RoomOperationId,
+) -> [u8; THREAD_COUNTS_KEY_BYTES] {
+    concat_key(&[topic.as_bytes(), thread.as_bytes()])
+}
+
+/// `create(32)`: the thread a create's message belongs to, its value
+/// `topic(32) ++ thread(32) ++ created_at_ms(8)`: what forgetting the message
+/// removes.
+pub fn thread_of_key(create: RoomOperationId) -> [u8; 32] {
+    *create.as_bytes()
+}
+
 /// One [`RoomScopedIndexTable::UnreadCounters`] key's length: topic(32) ++
 /// account(32).
 pub const UNREAD_COUNTERS_KEY_BYTES: usize = 32 + 32;
@@ -938,6 +980,11 @@ pub enum RoomScopedIndexTable {
     /// P2.1 (schema 88): [`MENTIONS`] and the unread counters.
     Mentions,
     UnreadCounters,
+    /// docs/design/threads.md: [`thread_messages_key`], [`thread_counts_key`]
+    /// and [`thread_of_key`], written by the decrypt worker.
+    ThreadMessages,
+    ThreadCounts,
+    ThreadOf,
     Objectless,
     /// ADR 0055 plan slice S46m (schema 73): [`GOV_RECORDS`].
     GovRecords,
@@ -965,11 +1012,15 @@ impl RoomScopedIndexTable {
             POSTING_APP_UPDATE_QUEUE, POSTING_EPOCH_CONTENT, POSTING_MESSAGE_IDS, POSTING_TIMELINE,
             POSTING_UNREAD_COUNTERS, POSTINGS,
         };
+        use physical::{OP_THREAD, POSTING_THREAD_COUNTS, POSTING_THREAD_MESSAGES};
         match self {
             Self::Content => PhysicalTable::tagged(OP_ROWS, OP_CONTENT),
             Self::Messages => PhysicalTable::tagged(OP_ROWS, OP_MESSAGES),
             Self::Timeline => PhysicalTable::tagged(POSTINGS, POSTING_TIMELINE),
             Self::UnreadCounters => PhysicalTable::tagged(POSTINGS, POSTING_UNREAD_COUNTERS),
+            Self::ThreadMessages => PhysicalTable::tagged(POSTINGS, POSTING_THREAD_MESSAGES),
+            Self::ThreadCounts => PhysicalTable::tagged(POSTINGS, POSTING_THREAD_COUNTS),
+            Self::ThreadOf => PhysicalTable::tagged(OP_ROWS, OP_THREAD),
             Self::MessageIds => PhysicalTable::tagged(POSTINGS, POSTING_MESSAGE_IDS),
             Self::EpochContent => PhysicalTable::tagged(POSTINGS, POSTING_EPOCH_CONTENT),
             Self::AppUpdateQueue => PhysicalTable::tagged(POSTINGS, POSTING_APP_UPDATE_QUEUE),

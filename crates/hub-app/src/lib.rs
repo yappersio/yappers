@@ -636,6 +636,11 @@ pub use scoped_room::{
     ScopedMessageReview, ScopedOutgoingTextCheck, ScopedWordFilter, ScopedWordFilterRule,
 };
 pub use scoped_room::{
+    MAX_SCOPED_THREAD_UNREAD, MAX_SIDEBAR_THREADS, ScopedForumTag, ScopedForumTags,
+    ScopedSidebarThreads, ScopedThreadLastMessage, ScopedThreadStarted, ScopedThreadSummary,
+    ScopedThreadUpdate,
+};
+pub use scoped_room::{
     ScopedAdmissionPending, ScopedAdmissionPendingReason, ScopedAdmissionRejectReason,
     ScopedAdmissionRejection, ScopedAdmissionReport, ScopedLaneGap, ScopedNewlyAdmitted,
 };

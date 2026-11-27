@@ -1168,6 +1168,7 @@ fn a_gif_title_is_masked_and_a_blocked_one_refused() {
             channel_id,
             gif_titled("you are a SALAK friend"),
             None,
+            None,
             base + 2 * MINUTE_MS,
         )
         .expect("send a GIF")
@@ -1184,6 +1185,7 @@ fn a_gif_title_is_masked_and_a_blocked_one_refused() {
         room_id,
         channel_id,
         gif_titled("a scam link"),
+        None,
         None,
         base + 3 * MINUTE_MS,
     );

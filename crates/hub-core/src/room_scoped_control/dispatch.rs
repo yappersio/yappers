@@ -74,6 +74,9 @@ pub enum DecodedRoomScopedControlAction {
     SpaceSoundAdded(RoomSpaceSoundAddedAction),
     SpaceSoundUpdated(RoomSpaceSoundUpdatedAction),
     SpaceSoundRemoved(RoomSpaceSoundRemovedAction),
+    ThreadCreated(RoomThreadCreatedAction),
+    ThreadUpdated(RoomThreadUpdatedAction),
+    ForumTagsSet(RoomForumTagsSetAction),
     /// A record this build cannot apply (P-FORWARD-COMPAT slice 4): only
     /// [`decode_room_scoped_control_action`] reports it, through
     /// [`crate::room_scoped_governance::GovernanceRecord::decode_action`],
@@ -286,6 +289,15 @@ impl RoomScopedControlAction {
         body: &RoomSpaceSoundUpdatedAction,
     ) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::SPACE_SOUND_UPDATED, body)
+    }
+    pub fn thread_created(body: &RoomThreadCreatedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::THREAD_CREATED, body)
+    }
+    pub fn thread_updated(body: &RoomThreadUpdatedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::THREAD_UPDATED, body)
+    }
+    pub fn forum_tags_set(body: &RoomForumTagsSetAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::FORUM_TAGS_SET, body)
     }
     pub fn space_sound_removed(
         body: &RoomSpaceSoundRemovedAction,
@@ -556,6 +568,12 @@ impl RoomScopedControlAction {
                 decode_canonical_body(self.body.as_slice())
                     .map(DecodedRoomScopedControlAction::SpaceSoundUpdated)
             }
+            RoomScopedControlKind::THREAD_CREATED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::ThreadCreated),
+            RoomScopedControlKind::THREAD_UPDATED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::ThreadUpdated),
+            RoomScopedControlKind::FORUM_TAGS_SET => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::ForumTagsSet),
             RoomScopedControlKind::SPACE_SOUND_REMOVED => {
                 decode_canonical_body(self.body.as_slice())
                     .map(DecodedRoomScopedControlAction::SpaceSoundRemoved)
@@ -669,6 +687,11 @@ pub fn decode_room_scoped_control_action(
         | DecodedRoomScopedControlAction::ChannelArchived(_)
         | DecodedRoomScopedControlAction::MessagePinned(_)
         | DecodedRoomScopedControlAction::MessageUnpinned(_) => channel,
+        // Threads: a thread's title and a forum's tags reach only the
+        // channel's readers, as its name does.
+        DecodedRoomScopedControlAction::ThreadCreated(_)
+        | DecodedRoomScopedControlAction::ThreadUpdated(_)
+        | DecodedRoomScopedControlAction::ForumTagsSet(_) => channel,
         DecodedRoomScopedControlAction::SpaceUpdated(_)
         | DecodedRoomScopedControlAction::SpaceArchived(_)
         | DecodedRoomScopedControlAction::LossVoided(_) => public,

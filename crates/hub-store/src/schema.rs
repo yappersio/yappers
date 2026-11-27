@@ -732,3 +732,7 @@ pub(crate) const CHAT_LOCK_SETTINGS: TableDefinition<&[u8], &[u8]> =
 /// times. Device-local; it goes with the rest of the data directory.
 pub(crate) const CHAT_LOCK_ATTEMPTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("chat_lock_attempts");
+// Threads (`crate::thread_local_state`): account, room and thread to this device's read position,
+// follow choice and personal hide. Never synced, backed up or exported.
+pub(crate) const THREAD_LOCAL_STATE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("thread_local_state");

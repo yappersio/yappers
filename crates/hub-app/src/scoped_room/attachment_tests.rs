@@ -39,8 +39,8 @@ use hub_core::{
     channel_object::{ChannelObjectIdentity, ChannelObjectKind, RoomScopedMessageIdBody},
     channel_publication::{ChannelObjectPublication, ChannelPublicationKind},
     codec::encode_canonical_body,
-    content::{CONTENT_AEAD_TAG_BYTES, CONTENT_CONTAINER_PREFIX_BYTES, ContentFileName},
-    ids::{CiphertextBlobHash, ContentId, RoomChannelId, RoomId, RoomOperationId},
+    content::ContentFileName,
+    ids::{ContentId, RoomChannelId, RoomId, RoomOperationId},
     room_operation::RoomOperationKind,
     room_scope::RoomScopeIdBody,
     room_scoped_control::{
@@ -2570,10 +2570,6 @@ async fn a_stored_text_only_edit_still_shows_the_creates_attachments() {
         Some(sent.operation_id),
         1_200,
     );
-    assert!(
-        !derived::may_reference_attachments(&edit),
-        "a text-only edit is too short to name a file itself"
-    );
     let edit_id = edit.unsigned.operation_id;
     let report = scoped
         .import_operations(room_id, vec![edit], vec![object])
@@ -2676,37 +2672,6 @@ fn rotate_channel_epoch(
         .import_operations(room_id, vec![signed], Vec::new())
         .unwrap();
     assert!(report.admitted.contains(&operation_id), "{report:?}");
-}
-
-/// PERF1: the smallest payload naming an attachment -- no text, and one
-/// reference to a one-byte file with one-letter names -- is no shorter than
-/// the bound below which a revision is never handed to the decrypt worker
-/// (`derived::may_reference_attachments`).
-#[test]
-fn the_smallest_payload_naming_an_attachment_meets_the_derive_bound() {
-    let reference = ChannelMessageAttachmentReference {
-        version: WireVersion::new(),
-        origin_operation_id: RoomOperationId::from_bytes([1; 32]),
-        content_id: ContentId::from_bytes([2; 32]),
-        ciphertext_blob_hash: CiphertextBlobHash::from_bytes([3; 32]),
-        ciphertext_bytes: (CONTENT_CONTAINER_PREFIX_BYTES + 1 + CONTENT_AEAD_TAG_BYTES) as u64,
-        plaintext_bytes: 1,
-        file_name: ContentFileName::new("a".to_owned()).unwrap(),
-        media_type: ContentType::new("a".to_owned()).unwrap(),
-        ext: Default::default(),
-    };
-    let payload = ChannelMessagePayload {
-        ext: Default::default(),
-        version: WireVersion::new(),
-        text: None,
-        attachments: BoundedVec::new(vec![reference]).unwrap(),
-    };
-    let encoded = encode_canonical_body(&payload).unwrap();
-    assert!(
-        encoded.len() as u64 >= derived::MIN_REFERENCING_PAYLOAD_BYTES,
-        "{} bytes",
-        encoded.len()
-    );
 }
 
 async fn fetch_test_runtime(

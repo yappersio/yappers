@@ -391,7 +391,43 @@ impl ScopedRoomUseCases {
         }
         self.settle_reaction_targets(room_id, topic, &shown)?;
         let mut poll_targets = Vec::new();
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| {
+                u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+            });
         for view in views.iter_mut() {
+            // docs/design/threads.md: a message whose content does not show
+            // here is still known in its thread once it was opened once.
+            if view.thread_id.is_none()
+                && let Some(raw) = store.room_scoped_index_get(
+                    hub_store::RoomScopedIndexTable::ThreadOf,
+                    &hub_store::thread_of_key(view.create_operation_id),
+                )?
+                && let Some(thread) = raw.get(32..64)
+            {
+                let mut id = [0_u8; 32];
+                id.copy_from_slice(thread);
+                view.thread_id = Some(RoomOperationId::from_bytes(id));
+            }
+            if view
+                .thread_id
+                .is_none_or(|thread| thread == view.create_operation_id)
+                && let Some(thread) = state.thread_of_anchor(channel_id, view.create_operation_id)
+            {
+                let summary = self.thread_summary(
+                    Some(device),
+                    room_id,
+                    state,
+                    local_account_id,
+                    topic,
+                    thread,
+                    now_ms,
+                )?;
+                if (!summary.hidden || summary.can_manage) && !summary.hidden_for_me {
+                    view.thread = Some(Box::new(summary));
+                }
+            }
             view.role_mention = !view.newcomer
                 && !view.blocked_author
                 && view.review.is_none()

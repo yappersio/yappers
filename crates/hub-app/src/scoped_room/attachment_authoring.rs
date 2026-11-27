@@ -248,9 +248,18 @@ pub struct ScopedStagedAttachments {
     /// Webxdc S5: the mini app the message starts, its bundle the one staged file
     /// ([`ScopedStagedAttachments::start_app`]).
     app: Option<hub_core::webxdc::WebxdcAppMeta>,
+    /// docs/design/threads.md: the thread the message goes into
+    /// ([`ScopedStagedAttachments::set_thread`]).
+    thread: Option<RoomOperationId>,
 }
 
 impl ScopedStagedAttachments {
+    /// docs/design/threads.md: makes the message these attachments commit
+    /// into a message of the thread `anchor` names.
+    pub fn set_thread(&mut self, anchor: Option<RoomOperationId>) {
+        self.thread = anchor;
+    }
+
     /// Webxdc S5: makes the message these attachments commit into start a mini app whose
     /// bundle is the one staged file: a fresh salt and the instance id this channel and
     /// author derive from it (HUNT-apps-6), the manifest's name (at
@@ -438,6 +447,7 @@ impl ScopedRoomUseCases {
         bytes: Vec<u8>,
         marker: hub_core::sticker::StickerMarker,
         reply_to: Option<RoomOperationId>,
+        thread: Option<RoomOperationId>,
         now_ms: u64,
     ) -> Result<ScopedMessageSent, ScopedRoomError> {
         let file_name = ContentFileName::new("sticker.webp".to_owned())
@@ -460,6 +470,7 @@ impl ScopedRoomUseCases {
                 None,
             )
             .await?;
+        staged.set_thread(thread);
         let result = self.commit_staged_sticker(device, &mut staged, marker, reply_to, now_ms);
         let completed = self.finish_staged_attachments(blobs, staged).await;
         let sent = result?;
@@ -816,6 +827,7 @@ impl ScopedRoomUseCases {
             epoch_id,
             attachments: staged,
             app: None,
+            thread: None,
         })
     }
 
@@ -1016,6 +1028,7 @@ impl ScopedRoomUseCases {
                 target_operation_id,
             }),
             sticker.clone(),
+            staged.thread,
         )?;
 
         // The room lock, held for exactly the remaining synchronous work:
@@ -1045,6 +1058,18 @@ impl ScopedRoomUseCases {
             .transpose()?;
         require_text_channel(&context_state, channel_id)?;
         require_attachment_write(&context_state, room_id, channel_id, account_id)?;
+        let thread = staged.thread;
+        match thread {
+            Some(anchor) => {
+                self.require_thread_writable(&context_state, account_id, channel_id, anchor)?;
+            }
+            None if context_state.channel_type(channel_id)
+                == Some(hub_core::room_scoped_control::RoomChannelType::FORUM) =>
+            {
+                return Err(ScopedRoomError::ThreadNotFound);
+            }
+            None => {}
+        }
         let current_membership =
             authoring::writing_membership(&context_state, room_id, channel_id, account_id)?;
         // P-MODERATION-SCALE: never signed earlier than the lane's last
@@ -1196,8 +1221,15 @@ impl ScopedRoomUseCases {
             object_nonce,
             message: Some(message_id_body),
         };
-        let payload_bytes =
-            attachment_message_body(caption, attachment_refs, &refs, app, reply_to, sticker)?;
+        let payload_bytes = attachment_message_body(
+            caption,
+            attachment_refs,
+            &refs,
+            app,
+            reply_to,
+            sticker,
+            thread,
+        )?;
         let encrypted = hub_crypto::encrypt_channel_object_with_epoch(
             &epoch_key,
             &object_identity,
@@ -1256,6 +1288,9 @@ impl ScopedRoomUseCases {
                 channel_id,
             }],
         )?;
+        if let Some(anchor) = thread {
+            self.note_thread_sent(room_id, anchor, now_ms, operation_id);
+        }
 
         Ok(ScopedMessageSent {
             message_id,
@@ -1294,11 +1329,13 @@ fn attachment_message_body(
     app: Option<hub_core::webxdc::WebxdcAppMeta>,
     reply_to: Option<ChannelMessageReplyReference>,
     sticker: Option<hub_core::sticker::StickerMarker>,
+    thread: Option<RoomOperationId>,
 ) -> Result<Vec<u8>, ScopedRoomError> {
     let mut ext = ChannelMessagePayloadExt::default();
     ext.set_text_refs(text_refs);
     ext.app = app;
     ext.sticker = sticker;
+    ext.thread = thread.map(Some);
     let payload = ChannelMessagePayload {
         ext,
         version: WireVersion::new(),

@@ -169,6 +169,8 @@ pub enum ChannelField {
     PermissionSync,
     /// Plan slice S1: `CHANNEL_APP_SET`, an odd code.
     App,
+    /// Threads: `FORUM_TAGS_SET`, a forum channel's tag list.
+    ForumTags,
     /// A field this build does not know, by its code.
     Unknown(u16),
 }
@@ -184,6 +186,7 @@ open_field!(
     PermissionSync = 7,
     Chat = 9,
     App = 11,
+    ForumTags = 12,
 );
 
 /// The body of a subject this build does not know, kept byte for byte so a
@@ -317,6 +320,11 @@ pub enum SubjectKey {
     /// founds it under that id. Its updates and removal write it. Tag 28,
     /// even: a build that does not know it ignores the record.
     Sound(RoomOperationId),
+    /// `THREAD(thread)` (docs/design/threads.md): one thread's settings,
+    /// keyed by its `THREAD_CREATED` operation id, which founds it under that
+    /// id. Its updates write it. Tag 29: a build that does not know it
+    /// ignores the record.
+    Thread(RoomOperationId),
     /// A subject this build does not know, including unallocated20/22.
     Unknown {
         tag: u16,
@@ -375,7 +383,8 @@ impl SubjectKey {
             Self::Member(account_id) => reject_zero_id(account_id.as_bytes()),
             Self::Invite(invite_operation_id)
             | Self::JoinLink(invite_operation_id)
-            | Self::Sound(invite_operation_id) => reject_zero_id(invite_operation_id.as_bytes()),
+            | Self::Sound(invite_operation_id)
+            | Self::Thread(invite_operation_id) => reject_zero_id(invite_operation_id.as_bytes()),
             Self::Role(role_id) => reject_zero_id(role_id.as_bytes()),
             Self::Assign {
                 membership_operation_id,
@@ -443,7 +452,7 @@ impl SubjectKey {
                 Ok(())
             }
             Self::Unknown { tag, .. } => {
-                if *tag < KNOWN_SUBJECT_TAGS || matches!(*tag, 21 | 23 | 24 | 25 | 27 | 28) {
+                if *tag < KNOWN_SUBJECT_TAGS || matches!(*tag, 21 | 23 | 24 | 25 | 27 | 28 | 29) {
                     return Err(RoomScopedGovernanceShapeError::UnknownSubjectTag);
                 }
                 Ok(())
@@ -543,6 +552,10 @@ impl Serialize for SubjectKey {
             } => {
                 tuple.serialize_element(&17_u16)?;
                 tuple.serialize_element(&(channel_id, message_create_operation_id))?;
+            }
+            Self::Thread(thread_id) => {
+                tuple.serialize_element(&29_u16)?;
+                tuple.serialize_element(&RawBody(thread_id.as_bytes()))?;
             }
             Self::WordFilterPage(page) => {
                 tuple.serialize_element(&18_u16)?;
@@ -756,6 +769,14 @@ impl<'de> Deserialize<'de> for SubjectKey {
                             de::Error::custom("join link subject body is not an id")
                         })?;
                         SubjectKey::JoinLink(RoomOperationId::from_bytes(bytes))
+                    }
+                    29 => {
+                        let body = next!(sequence, BoundedBytes<UNKNOWN_SUBJECT_BODY_BYTES>);
+                        let bytes: [u8; 32] = body
+                            .as_slice()
+                            .try_into()
+                            .map_err(|_| de::Error::custom("thread subject body is not an id"))?;
+                        SubjectKey::Thread(RoomOperationId::from_bytes(bytes))
                     }
                     28 => {
                         let body = next!(sequence, BoundedBytes<UNKNOWN_SUBJECT_BODY_BYTES>);

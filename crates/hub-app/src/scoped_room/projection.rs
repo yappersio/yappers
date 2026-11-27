@@ -179,6 +179,14 @@ use super::{
 /// larger `limit` is silently clamped down to this, never rejected.
 pub const MAX_SCOPED_MESSAGE_PAGE_MESSAGES: usize = 100;
 
+/// How many timeline windows one main-timeline page reads at most while
+/// thread messages leave it (docs/design/threads.md): a page that stays
+/// short after them still carries its cursor.
+const MAIN_TIMELINE_SCAN_ROUNDS: usize = 8;
+
+/// The fewest timeline rows one main-timeline window reads.
+const MAIN_TIMELINE_WINDOW: usize = 64;
+
 /// Cap on [`ScopedChannelSummary::unread_count`] (ADR 0055 plan slice S7a):
 /// once counting a channel's unread messages reaches this many, it stops
 /// rather than walking the rest of the channel's admitted history just to
@@ -998,6 +1006,13 @@ pub struct ScopedMessageView {
     /// reads each under its current name, or neutrally where this reader may
     /// not know it (`super::text_refs`). Empty for content without text.
     pub references: Vec<ScopedTextReference>,
+    /// docs/design/threads.md: the thread this message is in -- the thread
+    /// id its create names -- `None` for a channel message. The main
+    /// timeline never lists a thread's message.
+    pub thread_id: Option<RoomOperationId>,
+    /// The thread started on this message, as the summary under it shows
+    /// it, `None` when there is none or the reader may not see it.
+    pub thread: Option<Box<super::ScopedThreadSummary>>,
 }
 
 /// One live item of a Space's sticker pack (test round 1, GIFs, design
@@ -2336,7 +2351,7 @@ impl ScopedRoomUseCases {
             return Ok(None);
         }
         between_scan_and_open();
-        let messages = self.open_page_messages(
+        let mut messages = self.open_page_messages(
             device,
             room_id,
             channel_id,
@@ -2344,6 +2359,8 @@ impl ScopedRoomUseCases {
             &state,
             &newer,
         )?;
+        // docs/design/threads.md: a thread's messages leave the main timeline.
+        messages.retain(main_timeline_shows);
         let after_cursor = messages
             .first()
             .map(|message| {
@@ -2417,7 +2434,7 @@ impl ScopedRoomUseCases {
     /// [`Self::messages`] documents: the local account, the room's
     /// governance and the account's history of the channel, with the content
     /// index ready.
-    fn message_reading(
+    pub(super) fn message_reading(
         &self,
         room_id: RoomId,
         channel_id: RoomChannelId,
@@ -2491,20 +2508,48 @@ impl ScopedRoomUseCases {
         before_position: Option<(u64, RoomOperationId)>,
         limit: usize,
     ) -> Result<ScopedMessagePage, ScopedProjectionError> {
-        let (window, next_position) =
-            self.timeline_scan(room_id, channel_id, history, before_position, limit)?;
+        // docs/design/threads.md: a thread's messages leave the main
+        // timeline, so a page reads on in windows of at least
+        // [`MAIN_TIMELINE_WINDOW`] until it is full or the channel ends, at
+        // most [`MAIN_TIMELINE_SCAN_ROUNDS`] windows. A full page resumes
+        // before its own oldest message.
+        let window_rows = limit.max(MAIN_TIMELINE_WINDOW);
+        let mut messages: Vec<ScopedMessageView> = Vec::new();
+        let mut before_position = before_position;
+        let mut next_position = None;
+        for _ in 0..MAIN_TIMELINE_SCAN_ROUNDS {
+            let (window, next) =
+                self.timeline_scan(room_id, channel_id, history, before_position, window_rows)?;
+            let page = self.open_page_messages(
+                device,
+                room_id,
+                channel_id,
+                local_account_id,
+                state,
+                &window,
+            )?;
+            for view in page.into_iter().filter(main_timeline_shows) {
+                messages.push(view);
+                if messages.len() == limit {
+                    break;
+                }
+            }
+            if messages.len() == limit {
+                next_position = messages
+                    .last()
+                    .map(|view| (view.created_at_ms, view.create_operation_id));
+                break;
+            }
+            next_position = next;
+            if next.is_none() {
+                break;
+            }
+            before_position = next;
+        }
         let next_cursor = next_position.map(|(created_at_ms, operation_id)| ScopedMessageCursor {
             created_at_ms,
             operation_id,
         });
-        let messages = self.open_page_messages(
-            device,
-            room_id,
-            channel_id,
-            local_account_id,
-            state,
-            &window,
-        )?;
 
         Ok(ScopedMessagePage {
             room_id,
@@ -2518,7 +2563,7 @@ impl ScopedRoomUseCases {
     /// Opens `window`'s creates (oldest first) as a newest-first page: each resolved and marked,
     /// and only those the reader may see. One list of exact positions, never a second timeline
     /// read, so a message admitted meanwhile can neither shift nor drop one.
-    fn open_page_messages(
+    pub(super) fn open_page_messages(
         &self,
         device: &DeviceKeyBundle,
         room_id: RoomId,
@@ -2845,6 +2890,19 @@ impl ScopedRoomUseCases {
         let blocked_author = blocks::is_blocked(&self.app, body.author_account_id);
 
         if message.deleted {
+            // docs/design/threads.md: a deleted message stays where its
+            // create put it, so its thread is read off the create's payload.
+            let thread_id = self
+                .open_scoped_message_content_in_state(
+                    device,
+                    room_id,
+                    channel_id,
+                    &message.create,
+                    &message.create,
+                    state,
+                )
+                .ok()
+                .and_then(|(_, _, ext)| thread_of_ext(&ext, create_operation_id));
             return Ok(ScopedMessageView {
                 message_id,
                 create_operation_id,
@@ -2865,6 +2923,8 @@ impl ScopedRoomUseCases {
                 newcomer: message.newcomer,
                 role_mention: false,
                 references: Vec::new(),
+                thread_id,
+                thread: None,
             });
         }
         let Some(current) = &message.current else {
@@ -2888,6 +2948,8 @@ impl ScopedRoomUseCases {
                 newcomer: message.newcomer,
                 role_mention: false,
                 references: Vec::new(),
+                thread_id: None,
+                thread: None,
             });
         };
         let edited = current.unsigned.operation_id != create_operation_id;
@@ -2943,6 +3005,8 @@ impl ScopedRoomUseCases {
             newcomer: message.newcomer,
             role_mention: false,
             references: shown.references,
+            thread_id: thread_of_ext(&ext, create_operation_id),
+            thread: None,
         })
     }
 
@@ -3430,14 +3494,39 @@ pub(super) fn shown_revision(
     create: ChannelMessageBody,
     edit: ChannelMessageBody,
 ) -> ChannelMessageBody {
+    let mut ext = edit.payload.ext;
+    // docs/design/threads.md: only the create says which thread a message
+    // is in.
+    ext.thread = create.payload.ext.thread;
     ChannelMessageBody {
         payload: ChannelMessagePayload {
-            ext: edit.payload.ext,
+            ext,
             version: edit.payload.version,
             text: edit.payload.text,
             attachments: create.payload.attachments,
         },
         reply_to: create.reply_to,
+    }
+}
+
+/// Whether the main timeline lists `view` (docs/design/threads.md): a
+/// channel message, or a standalone thread's first message, which the
+/// channel shows as the one "started a thread" line. Every other thread
+/// message shows only in its thread.
+fn main_timeline_shows(view: &ScopedMessageView) -> bool {
+    view.thread_id
+        .is_none_or(|thread| thread == view.create_operation_id)
+}
+
+/// The thread a create whose payload extension is `ext` belongs to.
+fn thread_of_ext(
+    ext: &hub_core::channel_message_payload::ChannelMessagePayloadExt,
+    create_operation_id: RoomOperationId,
+) -> Option<RoomOperationId> {
+    match ext.thread? {
+        Some(anchor) if anchor.as_bytes() != &[0; 32] => Some(anchor),
+        Some(_) => None,
+        None => Some(create_operation_id),
     }
 }
 

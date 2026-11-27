@@ -46,26 +46,28 @@ use crate::{
         ROOM_CHANNEL_ACCESS_REVOKED_ACTION_BYTES, ROOM_CHANNEL_ARCHIVED_ACTION_BYTES,
         ROOM_CHANNEL_CREATED_ACTION_BYTES, ROOM_CHANNEL_PLACEMENT_SET_ACTION_BYTES,
         ROOM_CHANNEL_UPDATED_ACTION_BYTES, ROOM_DEVICE_PAST_FIXED_ACTION_BYTES,
-        ROOM_DEVICE_PAST_TOPS, ROOM_GOVERNANCE_CHECKPOINT_ACTION_BYTES, ROOM_ICON_ID_BYTES,
-        ROOM_LOSS_VOIDED_ACTION_BYTES, ROOM_MESSAGE_APPROVED_ACTION_BYTES,
-        ROOM_MESSAGE_PINNED_ACTION_BYTES, ROOM_MESSAGE_UNPINNED_ACTION_BYTES,
-        ROOM_OBSERVED_UNBAN_ACTION_BYTES, ROOM_OWNERSHIP_ACCEPTED_ACTION_BYTES,
-        ROOM_OWNERSHIP_OFFER_CLOSED_ACTION_BYTES, ROOM_OWNERSHIP_OFFERED_ACTION_BYTES,
-        ROOM_ROLE_ASSIGNED_ACTION_BYTES, ROOM_ROLE_DEFINED_ACTION_BYTES,
-        ROOM_ROLE_DELETED_ACTION_BYTES, ROOM_ROLE_UNASSIGNED_ACTION_BYTES,
-        ROOM_ROLE_UPDATED_ACTION_BYTES, ROOM_SCOPED_CONTROL_ACTION_BYTES,
-        ROOM_SCOPED_CONTROL_BODY_BYTES, ROOM_SCOPED_CONTROL_EXTENSION_BYTES,
-        ROOM_SCOPED_DENIAL_ACTION_BYTES, ROOM_SCOPED_GENESIS_ID_BODY_BYTES,
-        ROOM_SCOPED_OBSERVED_BANS, ROOM_SPACE_ARCHIVED_ACTION_BYTES,
-        ROOM_SPACE_AVATAR_SET_ACTION_BYTES, ROOM_SPACE_CREATED_ACTION_BYTES,
-        ROOM_SPACE_HISTORY_POLICY_SET_ACTION_BYTES, ROOM_SPACE_JOIN_POLICY_SET_ACTION_BYTES,
-        ROOM_SPACE_SOUND_ADDED_ACTION_BYTES, ROOM_SPACE_SOUND_REMOVED_ACTION_BYTES,
-        ROOM_SPACE_SOUND_UPDATED_ACTION_BYTES, ROOM_SPACE_UPDATED_ACTION_BYTES,
-        ROOM_TARGET_INVITE_ACCEPTANCE_BODY_BYTES, ROOM_TARGET_INVITE_BODY_BYTES,
-        ROOM_TARGET_INVITE_CANCELLATION_BODY_BYTES, ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS,
-        ROOM_WORD_FILTER_ENTRIES_SET_ACTION_BYTES, ROOM_WORD_FILTER_ENTRY_BYTES,
-        ROOM_WORD_FILTER_PAGE_ENTRIES, ROOM_WORD_FILTER_PAGES, ROOM_WORD_FILTER_PRESETS,
-        ROOM_WORD_FILTER_SET_ACTION_BYTES, SMALL_EXTENSION_BYTES, SPACE_TITLE_RECORD_SIGNED_BYTES,
+        ROOM_DEVICE_PAST_TOPS, ROOM_FORUM_TAGS_SET_ACTION_BYTES,
+        ROOM_GOVERNANCE_CHECKPOINT_ACTION_BYTES, ROOM_ICON_ID_BYTES, ROOM_LOSS_VOIDED_ACTION_BYTES,
+        ROOM_MESSAGE_APPROVED_ACTION_BYTES, ROOM_MESSAGE_PINNED_ACTION_BYTES,
+        ROOM_MESSAGE_UNPINNED_ACTION_BYTES, ROOM_OBSERVED_UNBAN_ACTION_BYTES,
+        ROOM_OWNERSHIP_ACCEPTED_ACTION_BYTES, ROOM_OWNERSHIP_OFFER_CLOSED_ACTION_BYTES,
+        ROOM_OWNERSHIP_OFFERED_ACTION_BYTES, ROOM_ROLE_ASSIGNED_ACTION_BYTES,
+        ROOM_ROLE_DEFINED_ACTION_BYTES, ROOM_ROLE_DELETED_ACTION_BYTES,
+        ROOM_ROLE_UNASSIGNED_ACTION_BYTES, ROOM_ROLE_UPDATED_ACTION_BYTES,
+        ROOM_SCOPED_CONTROL_ACTION_BYTES, ROOM_SCOPED_CONTROL_BODY_BYTES,
+        ROOM_SCOPED_CONTROL_EXTENSION_BYTES, ROOM_SCOPED_DENIAL_ACTION_BYTES,
+        ROOM_SCOPED_GENESIS_ID_BODY_BYTES, ROOM_SCOPED_OBSERVED_BANS,
+        ROOM_SPACE_ARCHIVED_ACTION_BYTES, ROOM_SPACE_AVATAR_SET_ACTION_BYTES,
+        ROOM_SPACE_CREATED_ACTION_BYTES, ROOM_SPACE_HISTORY_POLICY_SET_ACTION_BYTES,
+        ROOM_SPACE_JOIN_POLICY_SET_ACTION_BYTES, ROOM_SPACE_SOUND_ADDED_ACTION_BYTES,
+        ROOM_SPACE_SOUND_REMOVED_ACTION_BYTES, ROOM_SPACE_SOUND_UPDATED_ACTION_BYTES,
+        ROOM_SPACE_UPDATED_ACTION_BYTES, ROOM_TARGET_INVITE_ACCEPTANCE_BODY_BYTES,
+        ROOM_TARGET_INVITE_BODY_BYTES, ROOM_TARGET_INVITE_CANCELLATION_BODY_BYTES,
+        ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS, ROOM_THREAD_CREATED_ACTION_BYTES,
+        ROOM_THREAD_UPDATED_ACTION_BYTES, ROOM_WORD_FILTER_ENTRIES_SET_ACTION_BYTES,
+        ROOM_WORD_FILTER_ENTRY_BYTES, ROOM_WORD_FILTER_PAGE_ENTRIES, ROOM_WORD_FILTER_PAGES,
+        ROOM_WORD_FILTER_PRESETS, ROOM_WORD_FILTER_SET_ACTION_BYTES, SMALL_EXTENSION_BYTES,
+        SPACE_TITLE_RECORD_SIGNED_BYTES,
     },
     room::RoomName,
     room_category::RoomCategoryIdBody,
@@ -276,7 +278,14 @@ open_kind!(
     SPACE_SOUND_REMOVED = 65,
     // ADR 0066 section 7 (review G2): the owner voids one loss, which then
     // takes nothing. In SPACE_GOVERNANCE; odd: it changes what counts.
-    LOSS_VOIDED = 67
+    LOSS_VOIDED = 67,
+    // Threads and forum channels (docs/design/threads.md): a thread's
+    // latest-state settings and a forum's tag list, in the channel's own
+    // CHANNEL_AUTHORITY scope. Even: an older build stores them without effect
+    // and shows the thread's messages inline.
+    THREAD_CREATED = 66,
+    THREAD_UPDATED = 68,
+    FORUM_TAGS_SET = 70
 );
 // Test round 1, T34: how a word-filter entry matches -- a whole word, or a
 // word's start, for suffixed forms -- and what a match does: masks the
@@ -329,7 +338,10 @@ open_kind!(RoomChannelCreatedKind, GENESIS = 1);
 // and an app room (plan slice S1) carries its pinned mini app's writer lanes
 // and, like a voice channel, a live session for the members who may read it;
 // who sees either follows its channel access (ADR 0055 owner decision 32).
-open_kind!(RoomChannelType, TEXT = 1, VOICE = 2, APP = 3);
+// A forum channel (docs/design/threads.md) lists its threads (posts) at the
+// top level; an older build sees an unknown type and shows "needs a newer
+// version".
+open_kind!(RoomChannelType, TEXT = 1, VOICE = 2, APP = 3, FORUM = 4);
 // Mirrors RoomChannelCreatedKind: a single variant today, room to add one
 // without breaking RoomCategoryCreatedAction's own wire shape.
 open_kind!(RoomCategoryCreatedKind, GENESIS = 1);
@@ -588,6 +600,24 @@ canonical!(
     "invalid sound pack record"
 );
 canonical!(
+    RoomThreadCreatedAction,
+    "room-thread-created-action-v1",
+    ROOM_THREAD_CREATED_ACTION_BYTES,
+    "invalid thread record"
+);
+canonical!(
+    RoomThreadUpdatedAction,
+    "room-thread-updated-action-v1",
+    ROOM_THREAD_UPDATED_ACTION_BYTES,
+    "invalid thread record"
+);
+canonical!(
+    RoomForumTagsSetAction,
+    "room-forum-tags-set-action-v1",
+    ROOM_FORUM_TAGS_SET_ACTION_BYTES,
+    "invalid forum tags record"
+);
+canonical!(
     RoomAdminAppointedAction,
     "room-admin-appointed-action-v1",
     ROOM_ADMIN_APPOINTED_ACTION_BYTES
@@ -716,6 +746,12 @@ pub enum RoomScopedControlShapeError {
     InvalidSoundEmoji,
     #[error("sound clip reference is outside its size or duration bounds")]
     InvalidSoundClip,
+    #[error("thread title is empty, padded, control-bearing or over 100 characters")]
+    InvalidThreadTitle,
+    #[error("thread update sets no field")]
+    EmptyThreadUpdate,
+    #[error("forum tags are malformed, unordered, repeated or required while empty")]
+    InvalidForumTags,
     #[error("word filter entry is padded, holds a control character or `*`, or no letter")]
     InvalidWordFilterEntry,
     #[error("word filter presets are not strictly ascending by list")]
@@ -874,6 +910,8 @@ mod roles;
 pub use roles::*;
 mod sounds;
 pub use sounds::*;
+mod threads;
+pub use threads::*;
 mod dispatch;
 pub use dispatch::*;
 mod context;

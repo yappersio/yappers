@@ -253,9 +253,16 @@ extensions! {
         /// mode. Read through [`ChannelMessagePayload::app_mode`].
         16 => app_mode: crate::webxdc_records::AppMode,
         /// Compaction: another attachment of this message is the state the instance starts
-        /// from. Usable only through [`ChannelMessagePayload::app_carry`]. Field 20 and above
+        /// from. Usable only through [`ChannelMessagePayload::app_carry`]. Fields 20 and 22
         /// stay reserved for future app metadata.
         18 => app_carry: crate::webxdc_records::AppCarryRef,
+        /// The thread this message belongs to (docs/design/threads.md):
+        /// `Some(anchor)` names the thread's id, a `MESSAGE_CREATED` of this
+        /// channel; `None` makes this message the first of its own thread,
+        /// whose id is this message's create. Only a create's value counts.
+        /// Even: an older build shows the message inline in the channel.
+        /// Read through [`ChannelMessagePayload::thread_of`].
+        24 => thread: Option<RoomOperationId>,
     }
 }
 
@@ -587,6 +594,18 @@ impl ChannelMessagePayload {
 }
 
 impl ChannelMessagePayload {
+    /// The thread a create of this payload belongs to, given the create's own
+    /// operation id: its anchor, or the create itself for a thread's first
+    /// message. `None` for a channel message. A zero anchor is no thread.
+    #[must_use]
+    pub fn thread_of(&self, create_operation_id: RoomOperationId) -> Option<RoomOperationId> {
+        match self.ext.thread? {
+            Some(anchor) if anchor.as_bytes() == &[0; 32] => None,
+            Some(anchor) => Some(anchor),
+            None => Some(create_operation_id),
+        }
+    }
+
     /// The mini app instance this message starts, when its extension names
     /// one that is well formed and whose bundle is one of the message's own
     /// attachments; otherwise the message is shown without an app (the field

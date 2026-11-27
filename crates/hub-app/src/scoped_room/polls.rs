@@ -122,6 +122,7 @@ impl ScopedRoomUseCases {
             None,
             now_ms,
             Some(&draft),
+            None,
         )?;
         let topic = index::channel_topic(room_id, channel_id)?;
         poll_sync::authored(&self.app, room_id, topic, sent.operation_id, true);

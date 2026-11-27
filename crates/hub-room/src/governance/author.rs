@@ -79,9 +79,10 @@ fn draft_writes(
     let writes = match draft.action {
         Action::SpaceCreated(_) => vec![SubjectKey::Space],
         Action::ChannelCreated(_) => vec![SubjectKey::Channel(in_channel()?)],
-        Action::RoleDefined(_) | Action::JoinLinkCreated(_) | Action::SpaceSoundAdded(_) => {
-            Vec::new()
-        }
+        Action::RoleDefined(_)
+        | Action::JoinLinkCreated(_)
+        | Action::SpaceSoundAdded(_)
+        | Action::ThreadCreated(_) => Vec::new(),
         // 6e E1: an invite through a limited link writes the link's subject.
         Action::TargetInviteCreated(invite) => match invite.ext.link {
             Some(link) if super::subject::limited_link(named(link)?) => {
@@ -257,6 +258,11 @@ fn draft_writes(
         Action::NewMemberWaitSet(_) => vec![SubjectKey::SpaceField(SpaceField::NewMemberWait)],
         Action::SpaceSoundUpdated(update) => vec![SubjectKey::Sound(update.sound_id)],
         Action::SpaceSoundRemoved(removal) => vec![SubjectKey::Sound(removal.sound_id)],
+        Action::ThreadUpdated(update) => vec![SubjectKey::Thread(update.thread_id)],
+        Action::ForumTagsSet(_) => vec![SubjectKey::ChannelField {
+            channel_id: in_channel()?,
+            field: ChannelField::ForumTags,
+        }],
         // A build never authors what it does not know.
         Action::Unknown(_) => return Err(GovernanceDraftError::Underivable),
     };
