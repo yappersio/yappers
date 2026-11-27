@@ -142,6 +142,19 @@ export const messagesMessages: MessageCatalog["messages"] = {
   reactionError: (code: string) => commandErrorMessage("tr", code, "messages.reactionError"),
 
   // Composer.
+  pokes: {
+    action: "Dürt",
+    menu: (name: string) => `${name} için dürtme işlemleri`,
+    mute: "Bu kişiden dürtme alma",
+    unmute: "Bu kişiden dürtme al",
+    received: (name: string) => `👋 ${name} seni dürttü`,
+    peerOff: (name: string) => `${name} dürtme kabul etmiyor`,
+    offline: "Çevrimiçi değil",
+    muted: (name: string) => `${name} kişisinden dürtme almıyorsun`,
+    wait: (seconds: number) => `${seconds} sn bekle`,
+    unavailable: "Dürtme burada kullanılamıyor",
+  },
+
   composerPlaceholder: (name: string) => `${name} kişisine mesaj`,
   mobileComposerPlaceholder: "Mesaj…",
   composerLabel: (name: string) => `${name} kişisine mesaj`,

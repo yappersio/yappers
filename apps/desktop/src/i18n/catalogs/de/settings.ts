@@ -7,6 +7,15 @@ export const settingsMessages = {
   exportLogsAction: "ZIP speichern",
   logsExported: "Protokolle exportiert.",
   blockedPeople: "Blockierte Personen",
+  pokes: {
+    title: "Anstupser",
+    description: "Ein kleiner Anstupser unter Freunden, die gleichzeitig online sind.",
+    toggle: "Anstupser empfangen",
+    toggleDescription:
+      "Freunde können dich dann anstupsen, während ihr beide online seid. Standardmäßig aus.",
+    failedTitle: "Speichern fehlgeschlagen.",
+    failed: "Die Auswahl wurde nicht geändert. Versuch es erneut.",
+  },
   downloadsTitle: "Downloads",
   downloadsDm: "Direktnachricht",
   downloadsRefresh: "Aktualisieren",

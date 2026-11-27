@@ -222,6 +222,8 @@ export interface ProfileSnapshot {
   /** C25: the built-in backdrop key the profile names as its banner; none shows the default. */
   banner: string | null;
   revision: number;
+  /** Whether friends may poke this account; absent means off. */
+  acceptsPokes?: boolean;
 }
 
 export interface DeviceListSnapshot {

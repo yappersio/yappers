@@ -7,6 +7,15 @@ export const settingsMessages = {
   exportLogsAction: "Salvar ZIP",
   logsExported: "Logs exportados.",
   blockedPeople: "Pessoas bloqueadas",
+  pokes: {
+    title: "Cutucadas",
+    description: "Um pequeno cutucão entre amigos que estão online ao mesmo tempo.",
+    toggle: "Receber cutucadas",
+    toggleDescription:
+      "Seus amigos poderão te cutucar enquanto vocês dois estiverem online. Desativado por padrão.",
+    failedTitle: "Não foi possível salvar.",
+    failed: "A opção não mudou. Tente de novo.",
+  },
   downloadsTitle: "Downloads",
   downloadsDm: "Mensagem direta",
   downloadsRefresh: "Atualizar",

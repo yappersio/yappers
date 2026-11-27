@@ -25,6 +25,8 @@ export interface ContactProfileSnapshot {
   /** C25: the built-in backdrop key the contact's signed card names as its banner. */
   banner: string | null;
   revision: number | null;
+  /** Whether the signed card says this friend accepts pokes; absent means off. */
+  acceptsPokes?: boolean;
 }
 
 export interface FriendControlResponse {
