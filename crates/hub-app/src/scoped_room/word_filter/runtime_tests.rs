@@ -21,14 +21,16 @@ use hub_core::{
     room_permissions::RoomPermissions,
     room_scope::RoomScopeIdBody,
     room_scoped_control::{
-        RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelType, RoomWordFilterAction,
-        RoomWordFilterEntry, RoomWordFilterMatch, RoomWordFilterPreset, RoomWordFilterPresetList,
+        RoomAutoModAction, RoomAutoModLinkMode, RoomChannelAccessGrantee, RoomChannelAccessMode,
+        RoomChannelType, RoomWordFilterAction, RoomWordFilterEntry, RoomWordFilterMatch,
+        RoomWordFilterPreset, RoomWordFilterPresetList,
     },
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
 use hub_room::ScopedRejectReason;
 use hub_store::LocalIdentity;
 
+use super::super::automod::{ScopedAutoModReason, ScopedAutoModRule};
 use super::super::{
     ScopedAdmissionReport, ScopedMessageContent, ScopedMessagePageRequest, ScopedMessageView,
     ScopedRoleLook, ScopedRoomError, ScopedRoomUseCases, authoring,
@@ -1190,5 +1192,217 @@ fn a_gif_title_is_masked_and_a_blocked_one_refused() {
     assert!(
         matches!(refused, Err(ScopedRoomError::WordFilterBlocked { .. })),
         "{refused:?}"
+    );
+}
+
+/// Every AutoMod rule off, for the tests to change one at a time.
+fn automod_rule() -> ScopedAutoModRule {
+    ScopedAutoModRule {
+        link_mode: RoomAutoModLinkMode::OFF,
+        link_action: RoomAutoModAction::HOLD,
+        link_exempt_role: None,
+        link_domains: Vec::new(),
+        mention_limit: 0,
+        mention_action: RoomAutoModAction::HOLD,
+        repeat_count: 0,
+        repeat_window_seconds: 0,
+        rate_count: 0,
+        exempt_roles: Vec::new(),
+    }
+}
+
+#[test]
+fn automod_holds_links_and_mentions_but_exempts_the_owner_and_a_role() {
+    let owner = TestAccount::create("owner-password");
+    let member = TestAccount::create("member-password");
+    let base = base_ms();
+    let (room_id, channel_id) = room_with_member(&owner, &member, base);
+    let rule = ScopedAutoModRule {
+        link_mode: RoomAutoModLinkMode::BLOCK_ALL,
+        link_action: RoomAutoModAction::HOLD,
+        mention_limit: 2,
+        ..automod_rule()
+    };
+    owner
+        .rooms()
+        .set_automod(owner.device(), room_id, &rule, base + MINUTE_MS)
+        .expect("set AutoMod");
+    import_scope(&owner, &member, room_id, authoring::space_scope(room_id));
+    let seen = member.rooms().automod(room_id).expect("read AutoMod");
+    assert_eq!(seen.link_mode, RoomAutoModLinkMode::BLOCK_ALL);
+    assert_eq!(seen.mention_limit, 2);
+    assert!(!seen.can_moderate);
+
+    let linked = send(
+        &member,
+        room_id,
+        channel_id,
+        "read https://example.com/x",
+        base + 2 * MINUTE_MS,
+    );
+    let mentioned = send(
+        &member,
+        room_id,
+        channel_id,
+        "@ada @grace @linus hello",
+        base + 2 * MINUTE_MS + 1_000,
+    );
+    catch_up(&member, &owner, room_id, channel_id);
+    let view = view_of(&member, room_id, channel_id, linked).expect("the author sees it");
+    assert_eq!(
+        view.review.expect("held").reasons,
+        [ScopedAutoModReason::Link]
+    );
+    let view = view_of(&member, room_id, channel_id, mentioned).expect("the author sees it");
+    assert_eq!(
+        view.review.expect("held").reasons,
+        [ScopedAutoModReason::Mentions]
+    );
+    let check = member
+        .rooms()
+        .check_outgoing_text(room_id, "https://example.com and @ada @grace @linus")
+        .expect("check a send");
+    assert_eq!(
+        check.held_reasons,
+        [ScopedAutoModReason::Link, ScopedAutoModReason::Mentions]
+    );
+
+    // The owner is exempt from every rule.
+    let owner_link = send(
+        &owner,
+        room_id,
+        channel_id,
+        "https://example.com from the owner",
+        base + 3 * MINUTE_MS,
+    );
+    assert!(
+        view_of(&owner, room_id, channel_id, owner_link)
+            .expect("the owner sees it")
+            .review
+            .is_none()
+    );
+
+    // A configured role exempts the member too.
+    let role_id = owner
+        .rooms()
+        .define_role(
+            owner.device(),
+            room_id,
+            "Trusted",
+            RoomPermissions::NONE,
+            ScopedRoleLook {
+                color: None,
+                badge: None,
+                hoist: false,
+            },
+            base + 4 * MINUTE_MS,
+        )
+        .expect("define the role");
+    owner
+        .rooms()
+        .assign_role(
+            owner.device(),
+            room_id,
+            role_id,
+            member.account_id(),
+            base + 5 * MINUTE_MS,
+        )
+        .expect("assign the role");
+    let exemption = ScopedAutoModRule {
+        exempt_roles: vec![role_id],
+        ..rule.clone()
+    };
+    owner
+        .rooms()
+        .set_automod(owner.device(), room_id, &exemption, base + 6 * MINUTE_MS)
+        .expect("exempt the role");
+    import_scope(&owner, &member, room_id, authoring::space_scope(room_id));
+    let exempt_link = send(
+        &member,
+        room_id,
+        channel_id,
+        "https://example.com from a trusted member",
+        base + 7 * MINUTE_MS,
+    );
+    assert!(
+        view_of(&member, room_id, channel_id, exempt_link)
+            .expect("the member sees it")
+            .review
+            .is_none()
+    );
+}
+
+#[test]
+fn automod_holds_repeated_text() {
+    let owner = TestAccount::create("owner-password");
+    let member = TestAccount::create("member-password");
+    let base = base_ms();
+    let (room_id, channel_id) = room_with_member(&owner, &member, base);
+    let repeat = ScopedAutoModRule {
+        repeat_count: 3,
+        repeat_window_seconds: 60,
+        ..automod_rule()
+    };
+    owner
+        .rooms()
+        .set_automod(owner.device(), room_id, &repeat, base + MINUTE_MS)
+        .expect("set the repeat rule");
+    import_scope(&owner, &member, room_id, authoring::space_scope(room_id));
+    for step in 0..3 {
+        send(
+            &member,
+            room_id,
+            channel_id,
+            "the same text",
+            base + 2 * MINUTE_MS + step * 2_000,
+        );
+        catch_up(&member, &owner, room_id, channel_id);
+        let _ = owner.page(room_id, channel_id);
+    }
+    let held = owner
+        .rooms()
+        .held_messages(owner.device(), room_id)
+        .expect("read the queue");
+    assert_eq!(held.len(), 1, "the third copy waits");
+    assert_eq!(
+        held[0].message.review.as_ref().expect("held").reasons,
+        [ScopedAutoModReason::Repeat]
+    );
+}
+
+#[test]
+fn automod_holds_the_rate_excess() {
+    let owner = TestAccount::create("owner-password");
+    let member = TestAccount::create("member-password");
+    let base = base_ms();
+    let (room_id, channel_id) = room_with_member(&owner, &member, base);
+    let rate = ScopedAutoModRule {
+        rate_count: 2,
+        ..automod_rule()
+    };
+    owner
+        .rooms()
+        .set_automod(owner.device(), room_id, &rate, base + MINUTE_MS)
+        .expect("set the rate rule");
+    import_scope(&owner, &member, room_id, authoring::space_scope(room_id));
+    for step in 0..3 {
+        send(
+            &member,
+            room_id,
+            channel_id,
+            &format!("message {step}"),
+            base + 2 * MINUTE_MS + step * 1_000,
+        );
+        catch_up(&member, &owner, room_id, channel_id);
+        let _ = owner.page(room_id, channel_id);
+    }
+    let held = owner
+        .rooms()
+        .held_messages(owner.device(), room_id)
+        .expect("read the queue");
+    assert_eq!(held.len(), 1, "the third message waits");
+    assert_eq!(
+        held[0].message.review.as_ref().expect("held").reasons,
+        [ScopedAutoModReason::Rate]
     );
 }
