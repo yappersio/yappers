@@ -1,0 +1,27 @@
+{
+  "format": "yappers-space-template",
+  "version": 1,
+  "name": "Freunde",
+  "description": "Memes, Pläne und ein Ort zum Abhängen.",
+  "locale": "de",
+  "categories": [],
+  "channels": [
+    {
+      "name": "allgemein",
+      "kind": "text"
+    },
+    {
+      "name": "memes",
+      "kind": "text"
+    },
+    {
+      "name": "pläne",
+      "kind": "text"
+    },
+    {
+      "name": "Treffpunkt",
+      "kind": "voice"
+    }
+  ],
+  "roles": []
+}
