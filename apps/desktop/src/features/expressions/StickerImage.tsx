@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+  type RefObject,
+} from "react";
 
 import { readStickerWebp } from "./stickerWebp";
 
@@ -9,21 +16,18 @@ export interface StickerSource {
   animationMs: number | null;
   width: number;
   height: number;
-  /** The checked bytes, for "Add to my stickers". */
-  bytes: Uint8Array;
+  /** Reads the checked bytes again for "Add to my stickers", instead of retaining a second copy. */
+  load?: () => Promise<Uint8Array>;
 }
 
 /** An object URL for sticker `bytes` and what the UI needs to pause it. */
 export function stickerSource(bytes: Uint8Array): StickerSource {
-  const copy = new ArrayBuffer(bytes.byteLength);
-  new Uint8Array(copy).set(bytes);
   const info = readStickerWebp(bytes);
   return {
-    url: URL.createObjectURL(new Blob([copy], { type: "image/webp" })),
+    url: URL.createObjectURL(new Blob([Uint8Array.from(bytes)], { type: "image/webp" })),
     animationMs: info !== null && info.frames > 1 ? Math.max(info.durationMs, 1) : null,
     width: info?.width ?? 0,
     height: info?.height ?? 0,
-    bytes,
   };
 }
 
@@ -53,14 +57,48 @@ function watch(element: Element, onChange: (visible: boolean) => void): () => vo
   };
 }
 
+/** One element that is near the viewport, seen by the same observer as the stickers. */
+export function useNearView<T extends Element>(): [RefObject<T | null>, boolean] {
+  const ref = useRef<T>(null);
+  const [near, setNear] = useState(false);
+  useEffect(() => {
+    if (near) return undefined;
+    const element = ref.current;
+    if (element === null) return undefined;
+    return watch(element, (visible) => {
+      if (visible) setNear(true);
+    });
+  }, [near]);
+  return [ref, near];
+}
+
+// One motion subscription for every sticker, however many are mounted.
+const motionListeners = new Set<() => void>();
+let motionQuery: MediaQueryList | null = null;
+let motionAttributes: MutationObserver | null = null;
+
+function notifyMotion(): void {
+  for (const listener of [...motionListeners]) listener();
+}
+
 function subscribeMotion(onChange: () => void): () => void {
-  const query = window.matchMedia("(prefers-reduced-motion: reduce)");
-  query.addEventListener("change", onChange);
-  const attributes = new MutationObserver(onChange);
-  attributes.observe(document.documentElement, { attributes: true, attributeFilter: ["data-hub-motion"] });
+  motionListeners.add(onChange);
+  if (motionListeners.size === 1) {
+    motionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+    motionQuery.addEventListener("change", notifyMotion);
+    motionAttributes = new MutationObserver(notifyMotion);
+    motionAttributes.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-hub-motion"],
+    });
+  }
   return () => {
-    query.removeEventListener("change", onChange);
-    attributes.disconnect();
+    motionListeners.delete(onChange);
+    if (motionListeners.size > 0) return;
+    motionQuery?.removeEventListener("change", notifyMotion);
+    motionAttributes?.disconnect();
+    motionQuery = null;
+    motionAttributes = null;
   };
 }
 
@@ -111,7 +149,7 @@ export function StickerImage({
   }, [animated]);
 
   useEffect(() => {
-    if (!animated || !reduced) return undefined;
+    if (!animated || !reduced || !visible) return undefined;
     let live = true;
     let created: string | null = null;
     firstFrame(source.url)
@@ -128,7 +166,7 @@ export function StickerImage({
       setPoster(null);
       if (created !== null) URL.revokeObjectURL(created);
     };
-  }, [animated, reduced, source.url]);
+  }, [animated, reduced, source.url, visible]);
 
   useEffect(() => {
     if (!once || source.animationMs === null) return undefined;

@@ -74,7 +74,7 @@ export function useStickerBytes(
     load()
       .then((bytes) => {
         if (!live) return;
-        const source = stickerSource(bytes);
+        const source = { ...stickerSource(bytes), load };
         created = source.url;
         dispatch({ kind: "loaded", source });
       })

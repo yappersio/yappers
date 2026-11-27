@@ -107,7 +107,17 @@ export function AddStickerDialog({
     }).catch(() => undefined);
     return () => {
       live = false;
+      setPicture(null);
       if (created !== null) URL.revokeObjectURL(created);
+    };
+  }, [sticker]);
+
+  useEffect(() => {
+    if (sticker === null) return undefined;
+    return () => {
+      // Closing the dialog any way but Save deletes a converted file no pack holds.
+      const held = usePersonalStickers.getState().document.stickers.some((entry) => entry.id === sticker.stickerId);
+      if (!held) void expressionsDelete(sticker.stickerId).catch(() => undefined);
     };
   }, [sticker]);
 

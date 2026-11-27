@@ -142,10 +142,8 @@ export function stickerPackLinkPreview(link: string): Promise<PackLinkPreview> {
 
 /** Fetches one image of a linked pack, converted into a canonical sticker. */
 export function stickerPackLinkSticker(link: string, file: string): Promise<Uint8Array> {
-  return invoke<number[]>("sticker_pack_link_sticker", { link, file }).then((value) => {
-    if (!Array.isArray(value)) throw new BridgeValidationError("sticker_pack_link_sticker");
-    return Uint8Array.from(value);
-  });
+  return invoke<ArrayBuffer>("sticker_pack_link_sticker", { link, file })
+    .then((value) => rawBytes(value, "sticker_pack_link_sticker"));
 }
 
 export function expressionsDelete(stickerId: string): Promise<void> {
@@ -154,10 +152,8 @@ export function expressionsDelete(stickerId: string): Promise<void> {
 
 /** One personal sticker's canonical WebP. */
 export function expressionsStickerBytes(stickerId: string): Promise<Uint8Array> {
-  return invoke<number[]>("expressions_sticker_bytes", { stickerId }).then((value) => {
-    if (!Array.isArray(value)) throw new BridgeValidationError("expressions_sticker_bytes");
-    return Uint8Array.from(value);
-  });
+  return invoke<ArrayBuffer>("expressions_sticker_bytes", { stickerId })
+    .then((value) => rawBytes(value, "expressions_sticker_bytes"));
 }
 
 export function scopedSendSticker(
@@ -185,11 +181,8 @@ export function scopedStickerBytes(
   channelId: string,
   createOperationId: string,
 ): Promise<Uint8Array> {
-  return invoke<number[]>("scoped_sticker_bytes", { spaceId, channelId, createOperationId })
-    .then((value) => {
-      if (!Array.isArray(value)) throw new BridgeValidationError("scoped_sticker_bytes");
-      return Uint8Array.from(value);
-    });
+  return invoke<ArrayBuffer>("scoped_sticker_bytes", { spaceId, channelId, createOperationId })
+    .then((value) => rawBytes(value, "scoped_sticker_bytes"));
 }
 
 export function scopedExpressionsList(spaceId: string): Promise<ScopedExpressionsList> {
@@ -201,10 +194,8 @@ export function scopedExpressionsItemBytes(
   spaceId: string,
   packItem: string,
 ): Promise<Uint8Array> {
-  return invoke<number[]>("scoped_expressions_item_bytes", { spaceId, packItem }).then((value) => {
-    if (!Array.isArray(value)) throw new BridgeValidationError("scoped_expressions_item_bytes");
-    return Uint8Array.from(value);
-  });
+  return invoke<ArrayBuffer>("scoped_expressions_item_bytes", { spaceId, packItem })
+    .then((value) => rawBytes(value, "scoped_expressions_item_bytes"));
 }
 
 export function scopedExpressionsAdd(
@@ -232,6 +223,12 @@ export function scopedGiphyRating(spaceId: string): Promise<"g" | "pg" | "pg-13"
 
 export function scopedGiphyRatingSet(spaceId: string, rating: "g" | "pg" | "pg-13"): Promise<string> {
   return invoke<string>("scoped_giphy_rating_set", { spaceId, rating });
+}
+
+/** A raw `tauri::ipc::Response` reaches the webview as an `ArrayBuffer` and nothing else. */
+function rawBytes(value: unknown, command: string): Uint8Array {
+  if (!(value instanceof ArrayBuffer)) throw new BridgeValidationError(command);
+  return new Uint8Array(value);
 }
 
 function parseSticker(value: unknown, command: string): ExpressionsSticker {

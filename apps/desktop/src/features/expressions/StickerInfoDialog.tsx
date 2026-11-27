@@ -160,9 +160,10 @@ export function StickerInfoDialog({
   }, [packKey, open, initialPreview]);
   const dispatch = (event: PackCopyEvent) => setCopy((current) => packCopyStep(current, event));
   const add = async () => {
+    if (source.load === undefined) return;
     setAdding(true);
     try {
-      await addReceivedSticker(source.bytes, title);
+      await addReceivedSticker(await source.load(), title);
       toast.show({ tone: "positive", title: text.info.added, owner: "expressions" });
       onClose();
     } catch (error) {
@@ -179,6 +180,7 @@ export function StickerInfoDialog({
     addPublicPack(reference, id)
       .then(() => {
         if (current !== attempt.current) return;
+        copyId.current = null;
         dispatch({ kind: "done" });
         toast.show({ tone: "positive", title: text.info.packAdded, owner: "expressions" });
         onClose();
@@ -194,6 +196,14 @@ export function StickerInfoDialog({
     if (id !== null) void stickerPackCopyCancel(id).catch(() => undefined);
     dispatch({ kind: "cancel" });
   };
+  // A dialog removed by a virtualised row or a route change still stops its host copy.
+  useEffect(() => () => {
+    const id = copyId.current;
+    if (id === null) return;
+    copyId.current = null;
+    attempt.current += 1;
+    void stickerPackCopyCancel(id).catch(() => undefined);
+  }, []);
   // While a copy runs, the host's per-sticker progress, asked a few times a second.
   const copying = copy.kind === "copying";
   useEffect(() => {

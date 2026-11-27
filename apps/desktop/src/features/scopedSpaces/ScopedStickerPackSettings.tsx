@@ -19,8 +19,13 @@ import { usePersonalStickers, type PersonalSticker } from "../expressions/person
 import "../expressions/expressions.css";
 
 function Thumb({ source, title }: { source: TileSource; title: string }) {
-  const picture = useStickerSource(source);
-  return picture === null ? null : <StickerImage source={picture} alt={title} />;
+  const { picture, sentinel } = useStickerSource(source);
+  return (
+    <>
+      <span ref={sentinel} aria-hidden="true" />
+      {picture === null ? null : <StickerImage source={picture} alt={title} />}
+    </>
+  );
 }
 
 /**
