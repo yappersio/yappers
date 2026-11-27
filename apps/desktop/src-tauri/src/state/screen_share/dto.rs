@@ -6,10 +6,11 @@
 //! mirrors and checks every one of them.
 
 use hub_app::{
-    CameraEncoding, EncoderTargets, LiveShare, LiveViewer, PeerVolume, RelaySettings,
-    ScreenShareState, ShareBestFor, ShareEnd, ShareFrameRate, ShareQuality, ShareResolution,
-    ShareSettings, SharerEvent, SharerNotice, StreamInfo, StreamPeer, StreamSettings, TrackKind,
-    VideoDecoders, ViewerNotice, WatchAsk, WatchEnd, WatchStatus,
+    CameraEncoding, DrawPoint, DrawStatus, Drawers, DrawnStroke, EncoderTargets, LiveShare,
+    LiveViewer, PeerVolume, RelaySettings, ScreenShareState, ShareBestFor, ShareEnd,
+    ShareFrameRate, ShareQuality, ShareResolution, ShareSettings, SharerEvent, SharerNotice,
+    StreamInfo, StreamPeer, StreamSettings, StrokeInput, TrackKind, VideoDecoders, ViewerNotice,
+    WatchAsk, WatchEnd, WatchStatus,
 };
 use hub_core::{
     ids::{AccountId, DeviceId},
@@ -1099,6 +1100,13 @@ pub enum SharerEventDto {
     KeyframeWanted { encoding: u8 },
     /// `slow_upload` or `relay_budget`: the quality was lowered.
     Notice { notice: SharerNoticeDto },
+    /// Who asks to draw on this screen, oldest first, and who draws now.
+    Drawers {
+        requests: Vec<StreamPeerDto>,
+        drawing: Vec<DrawerDto>,
+    },
+    /// A stroke batch an allowed viewer drew, for the overlay.
+    Stroke { stroke: DrawnStrokeDto },
     /// Everyone who watches now, relayed viewers included.
     Viewers { viewers: Vec<StreamPeerDto> },
     /// The native capture stopped on its own; the share stops next (SS8).
@@ -1199,6 +1207,19 @@ impl SharerEventDto {
             SharerEvent::Viewers(viewers) => Self::Viewers {
                 viewers: viewers.into_iter().map(StreamPeerDto::of).collect(),
             },
+            SharerEvent::Drawers(Drawers { requests, drawing }) => Self::Drawers {
+                requests: requests.into_iter().map(StreamPeerDto::of).collect(),
+                drawing: drawing
+                    .into_iter()
+                    .map(|(peer, color)| DrawerDto {
+                        peer: StreamPeerDto::of(peer),
+                        color,
+                    })
+                    .collect(),
+            },
+            SharerEvent::Stroke(stroke) => Self::Stroke {
+                stroke: DrawnStrokeDto::of(stroke),
+            },
             SharerEvent::Ended(end) => Self::Ended {
                 reason: match end {
                     ShareEnd::Stopped => ShareEndDto::Stopped,
@@ -1230,8 +1251,98 @@ pub enum ViewerEventDto {
         encoding: Option<u8>,
         reason: u16,
     },
+    /// The publisher's answer to this device's request to draw, or a change
+    /// of it; `color` is the palette index while granted.
+    Draw { status: DrawStatusDto, color: u8 },
+    /// A stroke batch another viewer drew, relayed by the publisher.
+    Stroke { stroke: DrawnStrokeDto },
     /// The watch ended; the channel closes after it.
     Ended { reason: WatchEndDto },
+}
+
+/// What became of this device's request to draw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DrawStatusDto {
+    Granted,
+    Declined,
+    Revoked,
+    Expired,
+}
+
+/// One allowed drawer and its palette colour.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DrawerDto {
+    peer: StreamPeerDto,
+    color: u8,
+}
+
+/// One stroke batch to show. `points` is flat, x then y, each `0..=65535`
+/// across the shared frame.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DrawnStrokeDto {
+    drawer: StreamPeerDto,
+    color: u8,
+    stroke: u32,
+    width: u8,
+    end: bool,
+    points: Vec<u16>,
+}
+
+impl DrawnStrokeDto {
+    pub(super) fn of(stroke: DrawnStroke) -> Self {
+        Self {
+            drawer: StreamPeerDto::of(stroke.drawer),
+            color: stroke.color,
+            stroke: stroke.stroke,
+            width: stroke.width,
+            end: stroke.end,
+            points: stroke
+                .points
+                .into_iter()
+                .flat_map(|point| [point.x, point.y])
+                .collect(),
+        }
+    }
+}
+
+/// One batch of a stroke this device draws, as the page sends it: `points`
+/// flat, x then y.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StrokeInputDto {
+    stroke: u32,
+    width: u8,
+    end: bool,
+    points: Vec<u16>,
+}
+
+impl StrokeInputDto {
+    pub(super) fn into_hub(self) -> Result<StrokeInput, DesktopStateError> {
+        if self.points.is_empty()
+            || self.points.len() % 2 != 0
+            || self.points.len() > 2 * hub_core::limits::DRAW_BATCH_MAX_POINTS
+        {
+            return Err(DesktopStateError::ScreenShare(
+                ScreenShareErrorKind::NotDrawing,
+            ));
+        }
+        Ok(StrokeInput {
+            stroke: self.stroke,
+            width: self.width,
+            end: self.end,
+            points: self
+                .points
+                .chunks_exact(2)
+                .map(|pair| DrawPoint {
+                    x: pair[0],
+                    y: pair[1],
+                })
+                .collect(),
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -1278,6 +1389,22 @@ impl ViewerEventDto {
             generation: generation_text(serving.generation),
             encoding: serving.encoding,
             reason: serving.reason,
+        }
+    }
+
+    pub(super) fn draw(status: DrawStatus) -> Self {
+        let (status, color) = match status {
+            DrawStatus::Granted { color } => (DrawStatusDto::Granted, color),
+            DrawStatus::Declined => (DrawStatusDto::Declined, 0),
+            DrawStatus::Revoked => (DrawStatusDto::Revoked, 0),
+            DrawStatus::Expired => (DrawStatusDto::Expired, 0),
+        };
+        Self::Draw { status, color }
+    }
+
+    pub(super) fn stroke(stroke: DrawnStroke) -> Self {
+        Self::Stroke {
+            stroke: DrawnStrokeDto::of(stroke),
         }
     }
 
