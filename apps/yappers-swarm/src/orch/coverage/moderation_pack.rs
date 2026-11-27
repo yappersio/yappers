@@ -1,4 +1,4 @@
-//! Rank 62 (`--coverage moderation-pack`): a member's timeout and the
+//! Rank 63 (`--coverage moderation-pack`): a member's timeout and the
 //! Space's lockdown between real clients. The owner O runs a Space with
 //! member B; C is outside it.
 //!

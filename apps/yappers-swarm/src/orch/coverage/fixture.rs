@@ -62,7 +62,8 @@ fn fixture_plan(base: &Plan, rank: u8) -> Plan {
         // A, B and C, and eight listeners that tip the call past the mesh
         // (`VOICE_MESH_MAX` = 10) for the forwarder repeat.
         11
-    } else if matches!(rank, 32 | 34) {
+    } else if matches!(rank, 32 | 34 | 63) {
+        // 63: the owner, the member it times out and the outsider.
         3
     } else if matches!(rank, 57 | 61) {
         // 57: the owner, the moderator (two devices), the third account and
@@ -279,7 +280,7 @@ mod isolation_tests {
             .chain([30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 42, 43])
             .chain(44..=48)
             .chain(50..=56)
-            .chain([58, 59, 60, 61])
+            .chain([58, 59, 60, 61, 63])
         {
             let plan = fixture_plan(&base, rank);
             for device in &plan.devices {

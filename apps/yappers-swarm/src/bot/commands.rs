@@ -638,7 +638,7 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
                 .scoped_kick_member(a.str("spaceId")?, a.str("accountId")?)
                 .await?,
         )?),
-        // Moderation pack (rank 62): a timeout, or its lift without
+        // Moderation pack (rank 63): a timeout, or its lift without
         // `durationMs`, and the join guard.
         "timeout" => Ok(to_json(
             &bot.state
