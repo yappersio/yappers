@@ -1406,3 +1406,42 @@ fn automod_holds_the_rate_excess() {
         [ScopedAutoModReason::Rate]
     );
 }
+
+#[test]
+fn automod_blocks_a_link_send_for_an_honest_sender() {
+    let owner = TestAccount::create("owner-password");
+    let member = TestAccount::create("member-password");
+    let base = base_ms();
+    let (room_id, channel_id) = room_with_member(&owner, &member, base);
+    let rule = ScopedAutoModRule {
+        link_mode: RoomAutoModLinkMode::BLOCK_ALL,
+        link_action: RoomAutoModAction::BLOCK,
+        ..automod_rule()
+    };
+    owner
+        .rooms()
+        .set_automod(owner.device(), room_id, &rule, base + MINUTE_MS)
+        .expect("set AutoMod");
+    import_scope(&owner, &member, room_id, authoring::space_scope(room_id));
+
+    let check = member
+        .rooms()
+        .check_outgoing_text(room_id, "read https://example.com")
+        .expect("check the send");
+    assert_eq!(check.blocked_reasons, [ScopedAutoModReason::Link]);
+    let refused = member.rooms().send_text(
+        member.device(),
+        room_id,
+        channel_id,
+        "read https://example.com",
+        base + 2 * MINUTE_MS,
+    );
+    assert!(
+        matches!(
+            refused,
+            Err(ScopedRoomError::WordFilterBlocked { ref entries, .. })
+                if entries.as_slice() == ["link"]
+        ),
+        "{refused:?}"
+    );
+}
