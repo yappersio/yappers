@@ -202,6 +202,7 @@ fn source(width: u32, height: u32) -> PickedSource {
         surface: SurfaceDto::Monitor,
         width,
         height,
+        monitor: None,
         content: Arc::new(()),
     }
 }

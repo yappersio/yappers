@@ -17,11 +17,22 @@
 //! - loads only the app's own static page, which takes strokes by `eval`
 //!   from here and holds nothing else.
 //!
-//! Only a whole monitor is covered: a shared window's bounds move and are not
-//! known to the webview's capture, so a window share keeps the strokes on the
-//! viewers' pictures only. A monitor is picked by the capture's size; with
-//! several monitors of that size, or none, there is no overlay. macOS shows
-//! none: a transparent window there needs Tauri's private-API feature.
+//! Only a whole monitor is covered: a shared window's bounds move, so a window
+//! share keeps the strokes on the viewers' pictures only. Which monitor:
+//!
+//! - a native capture (Windows) names the captured monitor's place on the
+//!   desktop, which picks it exactly, identical monitors included;
+//! - a native capture on macOS names its pixel size and scale, which picks
+//!   the one monitor of both;
+//! - the webview's capture names only its size: the one monitor of that
+//!   size, or the only monitor there is.
+//!
+//! Anything ambiguous shows no overlay. On macOS the window joins every Space
+//! and full-screen app at the status-window level; its transparency needs
+//! Tauri's `macos-private-api` feature, which this app can use because its
+//! Mac build ships notarized outside the Mac App Store. Linux has no capture
+//! exclusion: there the overlay may also show in the shared picture, a moment
+//! behind each viewer's own copy.
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
@@ -43,6 +54,8 @@ pub struct OverlayTargetInput {
     surface: OverlaySurface,
     width: u32,
     height: u32,
+    /// The share is a native capture: the host knows its monitor itself.
+    native: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -81,18 +94,109 @@ impl OverlayStroke {
     }
 }
 
-/// The monitor a capture of `width` x `height` pixels shares, among
-/// `monitors` (their physical sizes): the only one of that size, or the only
-/// monitor there is.
-fn pick_monitor(monitors: &[(u32, u32)], width: u32, height: u32) -> Option<usize> {
-    let mut sized = monitors
-        .iter()
-        .enumerate()
-        .filter(|(_, size)| **size == (width, height));
-    match (sized.next(), sized.next()) {
-        (Some((index, _)), None) => Some(index),
-        (None, None) if monitors.len() == 1 => Some(0),
+/// A rectangle of the desktop in physical pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Area {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+}
+
+/// One monitor as the window system lists it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Screen {
+    area: Area,
+    /// Its scale in thousandths.
+    scale_milli: u32,
+}
+
+/// What names the shared monitor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shared {
+    /// The webview's capture: only its size.
+    Size(u32, u32),
+    /// A native capture: its size, and its place or scale where known.
+    Native {
+        position: Option<(i32, i32)>,
+        width: u32,
+        height: u32,
+        scale_milli: Option<u32>,
+    },
+}
+
+/// The only item of `items`, or the only screen there is.
+fn only(screens: &[Screen], mut items: impl Iterator<Item = Screen>) -> Option<Area> {
+    match (items.next(), items.next()) {
+        (Some(screen), None) => Some(screen.area),
+        (None, None) if screens.len() == 1 => screens.first().map(|screen| screen.area),
         _ => None,
+    }
+}
+
+/// The area the overlay covers, among `screens` (see the module doc).
+fn pick_area(screens: &[Screen], shared: Shared) -> Option<Area> {
+    match shared {
+        Shared::Size(width, height) => only(
+            screens,
+            screens
+                .iter()
+                .copied()
+                .filter(|screen| (screen.area.width, screen.area.height) == (width, height)),
+        ),
+        Shared::Native {
+            position: Some((x, y)),
+            width,
+            height,
+            ..
+        } => Some(
+            screens
+                .iter()
+                .find(|screen| (screen.area.x, screen.area.y) == (x, y))
+                .map_or(
+                    Area {
+                        x,
+                        y,
+                        width,
+                        height,
+                    },
+                    |screen| screen.area,
+                ),
+        ),
+        Shared::Native {
+            position: None,
+            width,
+            height,
+            scale_milli,
+        } => only(
+            screens,
+            screens.iter().copied().filter(|screen| {
+                (screen.area.width, screen.area.height) == (width, height)
+                    && scale_milli.is_none_or(|scale| scale == screen.scale_milli)
+            }),
+        ),
+    }
+}
+
+/// What the live share names of its monitor.
+fn shared(target: OverlayTargetInput, state: &crate::account_host::Active) -> Option<Shared> {
+    if !target.native {
+        return Some(Shared::Size(target.width, target.height));
+    }
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        let bounds = state.screen_share_native_monitor()?;
+        Some(Shared::Native {
+            position: bounds.position,
+            width: bounds.width,
+            height: bounds.height,
+            scale_milli: bounds.scale_milli,
+        })
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = state;
+        None
     }
 }
 
@@ -103,19 +207,29 @@ fn pick_monitor(monitors: &[(u32, u32)], width: u32, height: u32) -> Option<usiz
 pub async fn screen_share_overlay_show(
     app: AppHandle,
     target: OverlayTargetInput,
+    state: crate::account_host::Active,
 ) -> Result<bool, CommandError> {
-    if cfg!(target_os = "macos") || target.surface != OverlaySurface::Monitor {
-        close(&app);
-        return Ok(false);
-    }
-    let monitors = app.available_monitors().unwrap_or_default();
-    let sizes: Vec<(u32, u32)> = monitors
+    let screens: Vec<Screen> = app
+        .available_monitors()
+        .unwrap_or_default()
         .iter()
-        .map(|monitor| (monitor.size().width, monitor.size().height))
+        .map(|monitor| Screen {
+            area: Area {
+                x: monitor.position().x,
+                y: monitor.position().y,
+                width: monitor.size().width,
+                height: monitor.size().height,
+            },
+            scale_milli: (monitor.scale_factor() * 1_000.0)
+                .round()
+                .clamp(1.0, 100_000.0) as u32,
+        })
         .collect();
-    let Some(monitor) =
-        pick_monitor(&sizes, target.width, target.height).and_then(|index| monitors.get(index))
-    else {
+    let area = (target.surface == OverlaySurface::Monitor)
+        .then(|| shared(target, &state))
+        .flatten()
+        .and_then(|shared| pick_area(&screens, shared));
+    let Some(area) = area else {
         close(&app);
         return Ok(false);
     };
@@ -126,10 +240,18 @@ pub async fn screen_share_overlay_show(
             None => return Ok(false),
         },
     };
-    let placed = window.set_position(*monitor.position()).is_ok()
-        && window.set_size(*monitor.size()).is_ok()
+    let placed = window
+        .set_position(tauri::PhysicalPosition::new(area.x, area.y))
+        .is_ok()
+        && window
+            .set_size(tauri::PhysicalSize::new(area.width, area.height))
+            .is_ok()
         && window.set_ignore_cursor_events(true).is_ok()
         && window.show().is_ok();
+    #[cfg(target_os = "macos")]
+    if placed {
+        macos::over_every_space(&window);
+    }
     if !placed {
         close(&app);
     }
@@ -203,7 +325,10 @@ fn build(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     config.shadow = false;
     config.always_on_top = true;
     config.skip_taskbar = true;
+    // Out of every capture: Windows' WDA_EXCLUDEFROMCAPTURE, macOS's
+    // NSWindowSharingNone.
     config.content_protected = true;
+    config.visible_on_all_workspaces = true;
     config.background_color = None;
     config.drag_drop_enabled = false;
     config.devtools = Some(false);
@@ -214,24 +339,122 @@ fn build(app: &AppHandle) -> Option<tauri::WebviewWindow> {
         .ok()
 }
 
+/// macOS: the overlay over every Space and full-screen app.
+#[cfg(target_os = "macos")]
+mod macos {
+    use objc2::{msg_send, runtime::AnyObject};
+
+    /// `NSWindowCollectionBehaviorCanJoinAllSpaces | Stationary |
+    /// IgnoresCycle | FullScreenAuxiliary`.
+    const BEHAVIOR: usize = (1 << 0) | (1 << 4) | (1 << 6) | (1 << 8);
+    /// `NSStatusWindowLevel`: above a full-screen app's window.
+    const LEVEL: isize = 25;
+
+    pub(super) fn over_every_space(window: &tauri::WebviewWindow) {
+        let Ok(ns_window) = window.ns_window() else {
+            return;
+        };
+        // A raw pointer is not `Send`; its address crosses to the main thread.
+        let address = ns_window as usize;
+        let _ = window.run_on_main_thread(move || {
+            // SAFETY: `address` is the overlay's live NSWindow, used on the
+            // main thread while the window stands; both setters take plain
+            // integers.
+            unsafe {
+                let ns_window = &*(address as *const AnyObject);
+                let _: () = msg_send![ns_window, setCollectionBehavior: BEHAVIOR];
+                let _: () = msg_send![ns_window, setLevel: LEVEL];
+            }
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn screen(x: i32, width: u32, height: u32, scale_milli: u32) -> Screen {
+        Screen {
+            area: Area {
+                x,
+                y: 0,
+                width,
+                height,
+            },
+            scale_milli,
+        }
+    }
+
     #[test]
-    fn the_shared_monitor_is_the_only_one_of_the_captures_size() {
-        let monitors = [(2_560, 1_440), (1_920, 1_080)];
-        assert_eq!(pick_monitor(&monitors, 1_920, 1_080), Some(1));
-        assert_eq!(pick_monitor(&monitors, 2_560, 1_440), Some(0));
-        // Two monitors of that size, or none of it: no overlay.
+    fn a_page_capture_names_the_only_monitor_of_its_size() {
+        let screens = [
+            screen(0, 2_560, 1_440, 1_000),
+            screen(2_560, 1_920, 1_080, 1_000),
+        ];
         assert_eq!(
-            pick_monitor(&[(1_920, 1_080), (1_920, 1_080)], 1_920, 1_080),
-            None
+            pick_area(&screens, Shared::Size(1_920, 1_080)),
+            Some(screens[1].area)
         );
-        assert_eq!(pick_monitor(&monitors, 1_280, 720), None);
+        // Two monitors of that size, or none of it: no overlay.
+        let twins = [
+            screen(0, 1_920, 1_080, 1_000),
+            screen(1_920, 1_920, 1_080, 1_000),
+        ];
+        assert_eq!(pick_area(&twins, Shared::Size(1_920, 1_080)), None);
+        assert_eq!(pick_area(&screens, Shared::Size(1_280, 720)), None);
         // One monitor is the shared one, whatever size the capture scaled to.
-        assert_eq!(pick_monitor(&[(3_840, 2_160)], 1_920, 1_080), Some(0));
-        assert_eq!(pick_monitor(&[], 1_920, 1_080), None);
+        let one = [screen(0, 3_840, 2_160, 1_500)];
+        assert_eq!(
+            pick_area(&one, Shared::Size(1_920, 1_080)),
+            Some(one[0].area)
+        );
+        assert_eq!(pick_area(&[], Shared::Size(1_920, 1_080)), None);
+    }
+
+    #[test]
+    fn a_native_capture_names_its_monitor_among_identical_ones() {
+        let twins = [
+            screen(0, 1_920, 1_080, 1_000),
+            screen(1_920, 1_920, 1_080, 1_000),
+        ];
+        let native = |x| Shared::Native {
+            position: Some((x, 0)),
+            width: 1_920,
+            height: 1_080,
+            scale_milli: None,
+        };
+        assert_eq!(pick_area(&twins, native(1_920)), Some(twins[1].area));
+        assert_eq!(pick_area(&twins, native(0)), Some(twins[0].area));
+        // A monitor the window system does not list is covered by its own
+        // bounds.
+        assert_eq!(
+            pick_area(&twins, native(-1_920)),
+            Some(Area {
+                x: -1_920,
+                y: 0,
+                width: 1_920,
+                height: 1_080
+            })
+        );
+        // macOS: size and scale tell a Retina monitor from a plain one of
+        // the same pixel size.
+        let mixed = [
+            screen(0, 2_880, 1_800, 2_000),
+            screen(2_880, 2_880, 1_800, 1_000),
+        ];
+        let scaled = |scale| Shared::Native {
+            position: None,
+            width: 2_880,
+            height: 1_800,
+            scale_milli: Some(scale),
+        };
+        assert_eq!(pick_area(&mixed, scaled(1_000)), Some(mixed[1].area));
+        assert_eq!(pick_area(&mixed, scaled(2_000)), Some(mixed[0].area));
+        let same = [
+            screen(0, 2_880, 1_800, 2_000),
+            screen(2_880, 2_880, 1_800, 2_000),
+        ];
+        assert_eq!(pick_area(&same, scaled(2_000)), None);
     }
 
     #[test]

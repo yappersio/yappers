@@ -59,7 +59,11 @@ serde_json.workspace = true
 # The mini app manifest's real TOML reader (B3): the workspace version, already locked.
 toml.workspace = true
 # `image-png` decodes the embedded per-look window icons for `set_icon`.
-tauri = { version = "=2.11.6", features = ["tray-icon", "image-png"] }
+# `macos-private-api`: the sharer's draw overlay is a transparent window, which
+# macOS allows only through private AppKit API. The Mac build ships notarized
+# outside the Mac App Store, so that is acceptable here; it pairs with
+# `app.macOSPrivateApi` in tauri.conf.json.
+tauri = { version = "=2.11.6", features = ["tray-icon", "image-png", "macos-private-api"] }
 tauri-plugin-opener = "=2.5.5"
 thiserror.workspace = true
 # `net` resolves a link image's host itself; `io-util` serves its tests.
