@@ -18,43 +18,12 @@ async function openDm(page, peer) {
   await visible(page.getByRole("textbox", { name: `Message to ${peer}`, exact: true }));
 }
 
-// Fails clearly on a keyless build so it is never recorded.
-const watched = new WeakSet();
-function watchGiphy(page) {
-  if (!watched.has(page)) {
-    watched.add(page);
-    // Status and path only: the request URL carries the key.
-    page.on("response", (response) => {
-      const url = new URL(response.url());
-      if (url.hostname !== "api.giphy.com") return;
-      console.error(`GIPHY ${url.pathname} -> HTTP ${response.status()}`);
-      // Shape of the first media URLs only (path with long tokens masked, no query).
-      response.json().then((body) => {
-        for (const item of (body?.data ?? []).slice(0, 2)) {
-          for (const key of ["fixed_height", "fixed_height_still"]) {
-            const media = new URL(item.images[key].url);
-            const path = media.pathname.replace(/[A-Za-z0-9._=-]{24,}/g, (m) => `<${m.slice(0, 3)}..len${m.length}>`);
-            console.error(`  ${key}: ${media.hostname}${path} w=${JSON.stringify(item.images[key].width)}`);
-          }
-        }
-      }).catch(() => {});
-    });
-    page.on("requestfailed", (request) => {
-      const url = new URL(request.url());
-      if (url.hostname === "api.giphy.com") console.error(`GIPHY ${url.pathname} -> failed: ${request.failure()?.errorText}`);
-    });
-  }
-}
+// Fails clearly when the profile has no saved key, so a keyless launch is never recorded.
 async function waitForGifs(page) {
-  watchGiphy(page);
   const deadline = Date.now() + 45_000;
   while (Date.now() < deadline) {
     const note = picker(page).locator('[data-part="gif-note"]');
     if (await note.count() > 0 && await note.first().isVisible()) {
-      const text = (await note.first().textContent())?.trim() ?? "";
-      if (text.includes("aren't available")) {
-        throw new Error("The GIF tab says GIFs are unavailable: this build has no GIPHY key. Rebuild with GIPHY_KEY1 set.");
-      }
       throw new Error("The GIF tab shows no results (offline, rate limited or empty); fix before recording.");
     }
     if (await tiles(page).count() > 0 && await tiles(page).first().isVisible()) return;
@@ -69,8 +38,10 @@ async function openGifTab(page) {
     await activate(page.getByRole("button", { name: "Emoji, GIFs and stickers", exact: true }));
     await visible(picker(page));
   }
-  watchGiphy(page);
   const tab = picker(page).getByRole("radio", { name: "GIFs", exact: true });
+  if (await tab.count() === 0) {
+    throw new Error("This profile has no GIF tab: save a GIPHY key in Settings > Chat first.");
+  }
   if ((await tab.getAttribute("aria-checked")) !== "true") await activate(tab);
   // Only shown when connection privacy asks first; tick "don't ask again" so one
   // preflight answer covers the recorded scenes.
