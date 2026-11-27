@@ -1,24 +1,28 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { invoke } from "@tauri-apps/api/core";
 
 import { fetchGiphyPage } from "./giphyClient";
 import { pickerGiphyRating } from "./giphyRating";
 
-const ok = () => new Response(JSON.stringify({ meta: { status: 200 }, data: [] }), { status: 200 });
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
-// Review H4: the picker sends the Space's own rating on every GIPHY request.
 describe("the picker's GIPHY rating", () => {
-  it("sends the Space's rating in the request URL", async () => {
+  beforeEach(() => {
+    vi.mocked(invoke).mockReset();
+    vi.mocked(invoke).mockResolvedValue({ state: "empty" });
+  });
+
+  it("sends the Space's rating in the page request", async () => {
     const read = vi.fn(async () => "g" as const);
     const rating = await pickerGiphyRating("a".repeat(64), read);
     expect(read).toHaveBeenCalledWith("a".repeat(64));
-    const fetchImpl = vi.fn<typeof fetch>(async () => ok());
     await fetchGiphyPage(
-      { query: "", offset: 0, rating, locale: "en", signal: new AbortController().signal },
-      fetchImpl,
-      "fake-key",
+      { query: "", offset: 0, rating, locale: "en" },
+      "trending",
     );
-    const [url] = fetchImpl.mock.calls[0] ?? [];
-    expect(new URL(String(url)).searchParams.get("rating")).toBe("g");
+    expect(vi.mocked(invoke).mock.calls[0]?.[1]).toMatchObject({
+      request: { rating: "g" },
+    });
   });
 
   it("uses PG-13 in a DM and never asks a Space", async () => {

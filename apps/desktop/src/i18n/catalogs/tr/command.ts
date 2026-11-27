@@ -42,6 +42,7 @@ export const commandMessages: MessageCatalog["command"] = {
     privacy: ["Gizlilik", "Kimlik ve gizlilik", "kimlik"],
     appearance: ["Görünüm", "Deneyim, açık/koyu ve hareket", "tema", "deneyim", "hareket"],
     language: ["Dil", "Yappers'ın konuştuğu dil", "yerel ayar", "türkçe", "ingilizce"],
+    chat: ["Sohbet", "Kendi anahtarınla GIF ara", "gif", "giphy"],
     voice: ["Ses", "Cihazlar, bas-konuş ve ses düzeyleri", "mikrofon", "ses"],
     notifications: [
       "Bildirimler",

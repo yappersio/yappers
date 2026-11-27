@@ -214,6 +214,8 @@ impl From<DesktopStateError> for CommandError {
         };
         let code = match error {
             DesktopStateError::StateUnavailable => "state_unavailable",
+            DesktopStateError::GifProviderUnavailable => "gif_provider_unavailable",
+            DesktopStateError::GifProviderInvalid => "gif_provider_invalid",
             DesktopStateError::ConnectionPrivacyUnavailable => "connection_privacy_unavailable",
             DesktopStateError::ConnectionPrivacyRestart => "connection_privacy_restart",
             DesktopStateError::LinkPreviewsUnavailable => "link_previews_unavailable",
