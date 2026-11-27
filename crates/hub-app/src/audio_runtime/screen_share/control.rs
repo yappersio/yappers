@@ -1583,9 +1583,7 @@ impl ShareHub {
         };
         let Some(permission) = self.published.get(&track).map(|sharer| {
             let controls = sharer.control.controls();
-            if self.scope.control.availability() == ControlAvailability::Ready
-                && self.scope.control.controllable()
-            {
+            if self.scope.control.controllable() {
                 ControlPermission {
                     generation,
                     state: if controls.controller.is_some() {
@@ -1623,8 +1621,7 @@ impl ShareHub {
         generation: u64,
         except: Option<StreamPeer>,
     ) {
-        let ready = self.scope.control.availability() == ControlAvailability::Ready
-            && self.scope.control.controllable();
+        let ready = self.scope.control.controllable();
         let Some(permission) = self.published.get(&track).map(|sharer| {
             let controls = sharer.control.controls();
             ControlPermission {
