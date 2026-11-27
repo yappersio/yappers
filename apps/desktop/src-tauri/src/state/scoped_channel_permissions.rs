@@ -418,7 +418,17 @@ mod tests {
         let (space_id, channel_id) = owned_channel(&owner).await;
 
         let before = permissions_of(&owner, &space_id, &channel_id).await;
-        assert_eq!(before["permissions"].as_array().unwrap().len(), 23);
+        // The owner holds every permission, by its stable name, in ascending
+        // name order: the thread permissions among them.
+        let all = scoped_permission_names(RoomPermissions::ALL_ASSIGNABLE);
+        assert_eq!(all.len(), 26);
+        let mut sorted = all.clone();
+        sorted.sort_unstable();
+        assert_eq!(all, sorted);
+        for name in ["create_threads", "manage_threads", "send_in_threads"] {
+            assert!(all.contains(&name), "{name}");
+        }
+        assert_eq!(before["permissions"], json!(all));
         assert_eq!(before["overrides"], json!([]));
 
         let set = owner
