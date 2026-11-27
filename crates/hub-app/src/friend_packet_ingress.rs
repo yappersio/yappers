@@ -19,7 +19,7 @@ use hub_crypto::{
     DeviceKeyBundle, OsEntropy, decrypt_verified_packet, verify_receipt_for_manifest,
 };
 use hub_net::{
-    AuthenticatedTransportPeer, FriendPacketService, FriendPacketServiceError,
+    AuthenticatedTransportPeer, FriendPacketService, FriendPacketServiceError, LiveNoticeKind,
     PreparedFriendReceipt,
 };
 use hub_store::{
@@ -33,12 +33,53 @@ type Clock = fn() -> u64;
 
 const MAX_RECEIPT_SEQUENCE_PREPARE_ATTEMPTS: usize = 8;
 
+/// A cheap per-peer cap on every typing or poke notice, before any authority
+/// work or decode of its body: a poke flood costs at most this many decodes per
+/// minute. Realtime frames keep their own byte bucket.
+const LIVE_NOTICE_MAX_PER_MINUTE: u32 = 60;
+const LIVE_NOTICE_PEERS: usize = 1_024;
+
+#[derive(Default)]
+struct LiveNoticeIngress {
+    peers: std::sync::Mutex<
+        std::collections::BTreeMap<hub_core::ids::IrohEndpointId, (std::time::Instant, u32)>,
+    >,
+}
+
+impl LiveNoticeIngress {
+    fn admit(&self, peer: hub_core::ids::IrohEndpointId, now: std::time::Instant) -> bool {
+        let mut peers = self
+            .peers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if peers.len() >= LIVE_NOTICE_PEERS {
+            peers.retain(|_, (start, _)| {
+                now.saturating_duration_since(*start) < std::time::Duration::from_secs(60)
+            });
+            if peers.len() >= LIVE_NOTICE_PEERS && !peers.contains_key(&peer) {
+                return false;
+            }
+        }
+        let entry = peers.entry(peer).or_insert((now, 0));
+        if now.saturating_duration_since(entry.0) >= std::time::Duration::from_secs(60) {
+            *entry = (now, 0);
+        }
+        if entry.1 >= LIVE_NOTICE_MAX_PER_MINUTE {
+            return false;
+        }
+        entry.1 += 1;
+        true
+    }
+}
+
 pub struct FriendPacketIngress {
     app: Arc<HubApp>,
     recipient: Arc<DeviceKeyBundle>,
     recipient_manifest: DeviceManifest,
     clock: Clock,
     typing_epoch: u64,
+    poke_epoch: u64,
+    live_notices: Arc<LiveNoticeIngress>,
 }
 
 impl std::fmt::Debug for FriendPacketIngress {
@@ -103,6 +144,8 @@ impl FriendPacketIngress {
         let recipient_manifest = manifest.clone();
         Ok(Self {
             typing_epoch: app.dm_typing.epoch(),
+            poke_epoch: app.dm_poke.epoch(),
+            live_notices: Arc::new(LiveNoticeIngress::default()),
             app,
             recipient,
             recipient_manifest,
@@ -865,6 +908,39 @@ impl FriendPacketIngress {
     }
 }
 
+#[cfg(test)]
+mod live_notice_budget_tests {
+    use super::*;
+
+    #[test]
+    fn one_peer_is_capped_at_the_per_minute_budget_and_another_keeps_its_own() {
+        let budget = LiveNoticeIngress::default();
+        let peer = hub_core::ids::IrohEndpointId::from_bytes([1; 32]);
+        let other = hub_core::ids::IrohEndpointId::from_bytes([2; 32]);
+        let now = std::time::Instant::now();
+        for _ in 0..LIVE_NOTICE_MAX_PER_MINUTE {
+            assert!(budget.admit(peer, now));
+        }
+        assert!(!budget.admit(peer, now));
+        assert!(budget.admit(other, now), "each peer has its own budget");
+        assert!(budget.admit(peer, now + std::time::Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn the_peer_book_stays_bounded() {
+        let budget = LiveNoticeIngress::default();
+        let now = std::time::Instant::now();
+        for index in 0..(LIVE_NOTICE_PEERS as u16) {
+            let mut bytes = [0; 32];
+            bytes[..2].copy_from_slice(&index.to_be_bytes());
+            assert!(budget.admit(hub_core::ids::IrohEndpointId::from_bytes(bytes), now));
+        }
+        let mut bytes = [0; 32];
+        bytes[31] = 1;
+        assert!(!budget.admit(hub_core::ids::IrohEndpointId::from_bytes(bytes), now));
+    }
+}
+
 impl FriendPacketService for FriendPacketIngress {
     fn allow_positive_receipt(&self) -> bool {
         crate::run_store_work(|| {
@@ -877,6 +953,19 @@ impl FriendPacketService for FriendPacketIngress {
             )
         })
     }
+    fn admit_live_notice(&self, peer: AuthenticatedTransportPeer, kind: LiveNoticeKind) -> bool {
+        if kind == LiveNoticeKind::AppRealtime {
+            return true;
+        }
+        if !self
+            .live_notices
+            .admit(peer.endpoint_id(), std::time::Instant::now())
+        {
+            return false;
+        }
+        kind != LiveNoticeKind::Poke || self.app.dm_poke.accepts_pokes(self.poke_epoch)
+    }
+
     async fn handle_typing(
         &self,
         peer: AuthenticatedTransportPeer,
@@ -913,6 +1002,41 @@ impl FriendPacketService for FriendPacketIngress {
                 FriendPacketServiceError::Rejected("typing contact or owner is no longer current")
             })
     }
+    async fn handle_poke(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        body: hub_core::dm_poke::DmPokeNotice,
+    ) -> Result<(), FriendPacketServiceError> {
+        let at = tokio::time::Instant::now();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let admission = self
+            .app
+            .typing_cpu_lane
+            .admit(deadline)
+            .await
+            .map_err(|_| {
+                FriendPacketServiceError::Rejected("poke authority capacity unavailable")
+            })?;
+        let app = Arc::clone(&self.app);
+        let device = crate::dm_typing::LocalTypingBinding::from_device(&self.recipient);
+        let epoch = self.poke_epoch;
+        let now_ms = (self.clock)();
+        admission
+            .run_until(deadline, move || {
+                if std::time::Instant::now() >= deadline {
+                    return Err(crate::DmPokeError::Closed);
+                }
+                app.receive_dm_poke(epoch, device, peer.endpoint_id(), &body, at, now_ms)
+            })
+            .await
+            .map_err(|_| {
+                FriendPacketServiceError::Rejected("poke authority work did not complete")
+            })?
+            .map_err(|_| {
+                FriendPacketServiceError::Rejected("poke contact or owner is no longer current")
+            })
+    }
+
     async fn handle_app_realtime(
         &self,
         peer: AuthenticatedTransportPeer,
@@ -1431,5 +1555,22 @@ mod diagnostic_tests {
         for (error, expected) in cases {
             assert_eq!(friend_ingress_diagnostic_failure(&error), expected);
         }
+    }
+
+    #[test]
+    fn live_notice_ingress_caps_one_peer_at_sixty_a_minute_and_never_persists_another() {
+        use std::time::{Duration, Instant};
+
+        let ingress = LiveNoticeIngress::default();
+        let peer = hub_core::ids::IrohEndpointId::from_bytes([1; 32]);
+        let other = hub_core::ids::IrohEndpointId::from_bytes([2; 32]);
+        let start = Instant::now();
+        for index in 0..LIVE_NOTICE_MAX_PER_MINUTE {
+            assert!(ingress.admit(peer, start + Duration::from_millis(u64::from(index))));
+        }
+        assert!(!ingress.admit(peer, start + Duration::from_secs(1)));
+        assert!(ingress.admit(other, start + Duration::from_secs(1)));
+        assert!(ingress.admit(peer, start + Duration::from_secs(61)));
+        assert_eq!(ingress.peers.lock().unwrap().len(), 2);
     }
 }

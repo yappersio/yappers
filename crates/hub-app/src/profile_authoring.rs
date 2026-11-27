@@ -64,6 +64,12 @@ pub enum ProfileBannerUpdate {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PokeAcceptanceUpdate {
+    Keep,
+    Set(bool),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProfileWrite {
     Inserted,
     AlreadyApplied,
@@ -97,7 +103,53 @@ impl<'app> ProfileAuthoring<'app> {
             inspect_small_avatar(avatar.as_slice())
                 .map_err(ProfileAuthoringError::InvalidAvatar)?;
         }
-        self.write(device, &update, None, created_at_ms)
+        self.write(
+            device,
+            &update,
+            None,
+            PokeAcceptanceUpdate::Keep,
+            created_at_ms,
+        )
+    }
+
+    /// Publishes whether friends may send this account ephemeral pokes, keeping
+    /// the profile's text, photo and banner. A changed flag is one new revision,
+    /// so the profile card friends already fetch carries it.
+    pub fn set_accepts_pokes(
+        &self,
+        device: &DeviceKeyBundle,
+        accepts: bool,
+        created_at_ms: u64,
+    ) -> Result<ProfileWriteOutcome, ProfileAuthoringError> {
+        let identity = self
+            .app
+            .store()
+            .local_identity()?
+            .ok_or(ProfileAuthoringError::AccountNotInitialized)?;
+        let prepared = self.app.prepare_account_authoring(identity.account_id())?;
+        let profile = prepared
+            .reduction()
+            .profile()
+            .profile
+            .clone()
+            .ok_or(ProfileAuthoringError::ProfileUnavailable)?;
+        let update = ProfileUpdate {
+            display_name: profile.display_name,
+            about: profile.about,
+            status: profile.status,
+            avatar: ProfileAvatarUpdate::Keep,
+            banner: ProfileBannerUpdate::Keep,
+        };
+        let outcome = self.write(
+            device,
+            &update,
+            None,
+            PokeAcceptanceUpdate::Set(accepts),
+            created_at_ms,
+        )?;
+        self.app
+            .set_dm_poke_acceptance(identity.account_id(), accepts);
+        Ok(outcome)
     }
 
     /// P-ACCOUNT-LOG AL6 B2: writes `lost`, an edit of this device that lost to a concurrent
@@ -124,7 +176,13 @@ impl<'app> ProfileAuthoring<'app> {
                 .clone()
                 .map_or(ProfileBannerUpdate::Remove, ProfileBannerUpdate::Set),
         };
-        self.write(device, &update, reference, created_at_ms)
+        self.write(
+            device,
+            &update,
+            reference,
+            PokeAcceptanceUpdate::Set(lost.ext.accepts_pokes.unwrap_or(false)),
+            created_at_ms,
+        )
     }
 
     /// `reference`, when set, is the photo reference to write in place of `update.avatar`.
@@ -133,6 +191,7 @@ impl<'app> ProfileAuthoring<'app> {
         device: &DeviceKeyBundle,
         update: &ProfileUpdate,
         reference: Option<Option<ProfileAvatarBlobRef>>,
+        pokes: PokeAcceptanceUpdate,
         created_at_ms: u64,
     ) -> Result<ProfileWriteOutcome, ProfileAuthoringError> {
         let identity = self
@@ -182,9 +241,11 @@ impl<'app> ProfileAuthoring<'app> {
                 && profile_matches(
                     profile,
                     reduction.profile().banner.as_ref(),
+                    reduction.profile().accepts_pokes,
                     reduction.profile().small_avatar_ref,
                     small_avatar_ref,
                     update,
+                    pokes,
                 )
             {
                 return Ok(ProfileWriteOutcome {
@@ -202,6 +263,7 @@ impl<'app> ProfileAuthoring<'app> {
                 expected_head,
                 reduction.profile(),
                 update,
+                pokes,
                 small_avatar_ref,
                 created_at_ms,
             )?;
@@ -330,14 +392,20 @@ fn finish_committed(
 fn profile_matches(
     profile: &ProfileView,
     banner: Option<&ProfileBannerKey>,
+    current_accepts_pokes: bool,
     current_avatar_ref: Option<ProfileAvatarBlobRef>,
     next_avatar_ref: Option<ProfileAvatarBlobRef>,
     update: &ProfileUpdate,
+    pokes: PokeAcceptanceUpdate,
 ) -> bool {
     profile.display_name == update.display_name
         && profile.about == update.about
         && profile.status == update.status
         && current_avatar_ref == next_avatar_ref
+        && match pokes {
+            PokeAcceptanceUpdate::Keep => true,
+            PokeAcceptanceUpdate::Set(accepts) => current_accepts_pokes == accepts,
+        }
         && match &update.banner {
             ProfileBannerUpdate::Keep => true,
             ProfileBannerUpdate::Set(key) => banner == Some(key),
@@ -377,6 +445,7 @@ fn build_operation(
     expected_head: Option<SourceHead>,
     reduction: &hub_viewbase::ProfileReduction,
     update: &ProfileUpdate,
+    pokes: PokeAcceptanceUpdate,
     small_avatar_ref: Option<ProfileAvatarBlobRef>,
     created_at_ms: u64,
 ) -> Result<hub_core::governance::SignedOp, ProfileAuthoringError> {
@@ -406,6 +475,11 @@ fn build_operation(
         banner,
         ext: ProfileSetExt {
             small_avatar_ref,
+            accepts_pokes: match pokes {
+                PokeAcceptanceUpdate::Keep => reduction.accepts_pokes,
+                PokeAcceptanceUpdate::Set(accepts) => accepts,
+            }
+            .then_some(true),
             ..ProfileSetExt::default()
         },
     };
@@ -447,6 +521,8 @@ fn build_operation(
 pub enum ProfileAuthoringError {
     #[error("local account is not initialized")]
     AccountNotInitialized,
+    #[error("the local profile is unavailable")]
+    ProfileUnavailable,
     /// Test round 1, T9: the photo to set is no small avatar.
     #[error("profile photo is no small avatar")]
     InvalidAvatar(SmallAvatarError),

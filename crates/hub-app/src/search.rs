@@ -93,6 +93,7 @@ impl<'app> ProfileSearchUseCases<'app> {
             ext: ProfileCardExt {
                 banner,
                 small_avatar_ref,
+                accepts_pokes: profile.ext.accepts_pokes,
                 ..ProfileCardExt::default()
             },
         };

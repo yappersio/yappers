@@ -13,8 +13,8 @@ use crate::{
 };
 
 use super::{
-    ProfileAuthoringError, ProfileAvatarUpdate, ProfileBannerUpdate, ProfileUpdate, ProfileWrite,
-    build_operation,
+    PokeAcceptanceUpdate, ProfileAuthoringError, ProfileAvatarUpdate, ProfileBannerUpdate,
+    ProfileUpdate, ProfileWrite, build_operation,
 };
 
 fn update(display_name: &str, about: Option<&str>, status: Option<&str>) -> ProfileUpdate {
@@ -239,6 +239,7 @@ fn account_activation_repairs_missing_document_record() {
         expected_head,
         reduction.profile(),
         &update,
+        PokeAcceptanceUpdate::Keep,
         None,
         3,
     )
@@ -424,6 +425,7 @@ fn advertised_photo_without_local_blob_is_pending_while_projection_stays_usable(
         None,
         reduction.profile(),
         &update("Ada", None, None),
+        PokeAcceptanceUpdate::Keep,
         Some(reference),
         2,
     )

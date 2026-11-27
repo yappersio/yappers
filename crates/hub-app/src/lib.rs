@@ -103,6 +103,7 @@ mod dm_call;
 mod dm_history;
 /// #182: the friend-side and requester-side DM-history share policy.
 pub mod dm_history_share;
+mod dm_poke;
 mod dm_typing;
 pub mod downloads;
 #[cfg(test)]
@@ -120,6 +121,9 @@ mod sticker_animation;
 mod sticker_image;
 mod sticker_pack;
 mod sticker_pack_net;
+#[cfg(feature = "swarm-hooks")]
+pub use dm_poke::DmPokeStats;
+pub use dm_poke::{DmPokeError, DmPokeEvent, DmPokeSendOutcome, DmPokeSender, DmPokeState};
 pub use dm_typing::{DmTypingError, DmTypingEvent, DmTypingSendOutcome, DmTypingSender};
 pub use webxdc_realtime::{
     WEBXDC_REALTIME_INBOX_FRAMES, WebxdcRealtimeChannel, WebxdcRealtimeError,
@@ -864,6 +868,8 @@ pub struct HubApp {
     /// endpoint, idle-closed; Space and DM fetches share it.
     blob_connections: hub_net::BlobConnectionPool,
     dm_typing: Arc<dm_typing::DmTypingRegistry>,
+    dm_poke: Arc<dm_poke::DmPokeRegistry>,
+    dm_poke_mutes: dm_poke::DmPokeMutes,
     /// Test round 0.0.1 #3: each friend's last direct answer ([`direct_contacts`]).
     direct_contacts: direct_contacts::DirectContacts,
     /// Test round 0.0.1 #58: the queue of the worker that asks friends for missing profile
@@ -1141,6 +1147,8 @@ impl HubApp {
             friend_packet_connections: hub_net::ConnectionPool::default(),
             blob_connections: hub_net::BlobConnectionPool::default(),
             dm_typing: Arc::new(dm_typing::DmTypingRegistry::default()),
+            dm_poke: Arc::new(dm_poke::DmPokeRegistry::default()),
+            dm_poke_mutes: Default::default(),
             direct_contacts: Default::default(),
             profile_card_asks: Default::default(),
             contact_device_hints: Default::default(),

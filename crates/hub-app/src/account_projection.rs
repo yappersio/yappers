@@ -70,6 +70,8 @@ pub struct AccountProfile {
     /// C25: the built-in backdrop key the profile names as its banner.
     pub banner: Option<String>,
     pub revision: u64,
+    /// Whether friends may send this account ephemeral pokes.
+    pub accepts_pokes: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -84,6 +86,8 @@ pub struct AccountPeerProfile {
     /// C25: the built-in backdrop key the contact's signed card names as its banner.
     pub banner: Option<String>,
     pub revision: Option<u64>,
+    /// Whether the contact's signed card says it accepts pokes.
+    pub accepts_pokes: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -580,6 +584,7 @@ fn account_profile(
         photo_hash,
         banner,
         revision: profile.revision,
+        accepts_pokes: profile.ext.accepts_pokes.unwrap_or(false),
     }
 }
 
@@ -594,6 +599,7 @@ fn last_known_profile(display_name: String) -> AccountPeerProfile {
         photo_hash: None,
         banner: None,
         revision: None,
+        accepts_pokes: false,
     }
 }
 
@@ -620,6 +626,7 @@ fn account_peer_profile(snapshot: hub_store::ProfileCacheSnapshot) -> AccountPee
             .as_ref()
             .map(|key| key.as_str().to_owned()),
         revision: Some(profile.profile_revision),
+        accepts_pokes: profile.ext.accepts_pokes.unwrap_or(false),
     }
 }
 
