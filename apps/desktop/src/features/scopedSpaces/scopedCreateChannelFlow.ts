@@ -51,9 +51,10 @@ export function listedCategoryId(
  * What the form makes, in the order it offers it: a text channel, a voice channel, an
  * announcement channel -- a text channel everyone reads and only chosen roles and members write in
  * -- or an app room (webxdc S6), a channel that runs one mini app for everyone in it. The backend
- * knows an announcement channel as a text channel with an announcement access choice.
+ * knows an announcement channel as a text channel with an announcement access choice. A forum
+ * (threads) is a channel whose top level is the list of its posts.
  */
-export const SCOPED_CHANNEL_KINDS = ["text", "voice", "announcement", "app"] as const;
+export const SCOPED_CHANNEL_KINDS = ["text", "voice", "announcement", "app", "forum"] as const;
 
 export type ScopedChannelKind = (typeof SCOPED_CHANNEL_KINDS)[number];
 
@@ -163,7 +164,7 @@ export function createChannelReducer(
 
 /** The backend's channel type for a kind: a voice channel is voice, an app room an app room. */
 export function scopedChannelTypeOf(kind: ScopedChannelKind): ScopedChannelType {
-  return kind === "voice" ? "voice" : kind === "app" ? "app" : "text";
+  return kind === "voice" ? "voice" : kind === "app" ? "app" : kind === "forum" ? "forum" : "text";
 }
 
 /** Who reads and writes the channel the form makes beside its creator (ADR 0055 plan slice S36c). */

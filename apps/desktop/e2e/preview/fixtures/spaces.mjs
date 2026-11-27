@@ -14,7 +14,9 @@ import { TOKYO_MESSAGES } from "./tokyo-messages.mjs";
 /** What every member of a Space holds before any role (ascending, as the wire carries it). */
 export const DEFAULT_PERMISSIONS = [
   "add_reactions",
+  "create_threads",
   "join_voice",
+  "send_in_threads",
   "send_message",
   "speak",
   "view_channel",

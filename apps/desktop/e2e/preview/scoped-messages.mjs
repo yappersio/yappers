@@ -15,6 +15,7 @@ import { previewBoundedImage, previewFileBytes, previewSafety, previewThumbnail 
 import { previewFetchMs, trackPreviewDownload } from "./download-progress.mjs";
 import { refuse, scope } from "./scoped-context.mjs";
 import { CIPHERTEXT_OVERHEAD_BYTES, channelModeFor, expressionOf } from "./scoped-state.mjs";
+import { threadHandlers } from "./scoped-threads.mjs";
 
 /** Past this size a preview Space fetch takes its time (test 0.0.1 #10-#12). */
 const LARGE_FILE_BYTES = 8 * 1_048_576;
@@ -128,7 +129,8 @@ export function messageHandlers(context) {
     const channel = context.channel(space, args.channelId);
     const mode = channelModeFor(space, channel, context.localAccountId());
     if (mode === null) refuse("scoped_no_channel_access");
-    if (channel.channelType !== "text") refuse("scoped_rejected");
+    // A forum answers the main timeline too (empty: its posts are threads).
+    if (channel.channelType !== "text" && channel.channelType !== "forum") refuse("scoped_rejected");
     return { space, channel, mode };
   }
 
@@ -140,7 +142,7 @@ export function messageHandlers(context) {
   }
 
   function findMessage(channel, createOperationId) {
-    const message = channel.messages.find(
+    const message = [...channel.messages, ...(channel.threadMessages ?? [])].find(
       (candidate) => candidate.createOperationId === createOperationId,
     );
     if (message === undefined) refuse("scoped_not_found");
@@ -149,7 +151,9 @@ export function messageHandlers(context) {
 
   /** The reaction and pin commands key by `messageId`, not `createOperationId`. */
   function findMessageById(channel, messageId) {
-    const message = channel.messages.find((candidate) => candidate.messageId === messageId);
+    const message = [...channel.messages, ...(channel.threadMessages ?? [])].find(
+      (candidate) => candidate.messageId === messageId,
+    );
     if (message === undefined) refuse("scoped_not_found");
     return message;
   }
@@ -187,7 +191,12 @@ export function messageHandlers(context) {
     };
   }
 
-  function appendMessage(space, channel, text, attachments, replyTo = null) {
+  /**
+   * Adds the local account's message. `thread` is null for a channel message, a thread's anchor
+   * for a reply in it, or "self" for the first message of a standalone thread (it stays in the
+   * main timeline, its own thread's id).
+   */
+  function appendMessage(space, channel, text, attachments, replyTo = null, thread = null) {
     const message = {
       messageId: context.nextId("message"),
       createOperationId: context.nextId("operation"),
@@ -204,7 +213,10 @@ export function messageHandlers(context) {
       replyTo: replyReference(channel, replyTo),
       review: null,
     };
-    channel.messages.push(message);
+    if (thread === "self") message.threadId = message.createOperationId;
+    else if (thread !== null) message.threadId = thread;
+    if (thread !== null && thread !== "self") (channel.threadMessages ??= []).push(message);
+    else channel.messages.push(message);
     context.invalidate(scope.channel(space.spaceId, channel.channelId));
     if (!context.offline) {
       context.later(() => {
@@ -273,7 +285,10 @@ export function messageHandlers(context) {
     return { space, channel, message, attachment };
   }
 
+  const threads = threadHandlers(context, { append: appendMessage });
+
   return {
+    ...threads.commands,
     attachment_selection_image_preview(args) {
       const selection = findSelection({ ...args, ...args.target });
       const file = selection.files[args.attachmentIndex];
@@ -305,7 +320,7 @@ export function messageHandlers(context) {
       if (catchingUpMs > 0 && Date.now() - catchingUpSince < catchingUpMs) {
         refuse("scoped_channel_catching_up");
       }
-      const { channel } = readableTextChannel(args);
+      const { space, channel } = readableTextChannel(args);
       const limit = clampLimit(args.limit);
       let end = channel.messages.length;
       if (args.before !== null && args.before !== undefined) {
@@ -319,7 +334,7 @@ export function messageHandlers(context) {
       }
       const start = Math.max(0, end - limit);
       return {
-        messages: channel.messages.slice(start, end).reverse(),
+        messages: channel.messages.slice(start, end).map((message) => threads.decorate(space, channel, message)).reverse(),
         nextCursor: start > 0 || channel.olderUnloaded ? hexCursor(start) : null,
         locked: false,
       };
@@ -327,7 +342,7 @@ export function messageHandlers(context) {
     // The page holding one message (test round 1, T20): at most half of `limit` newer messages,
     // then it and older ones, `limit` in all; `hasNewer` while newer ones remain past the page.
     scoped_channel_messages_around(args) {
-      const { channel } = readableTextChannel(args);
+      const { space, channel } = readableTextChannel(args);
       const limit = clampLimit(args.limit);
       const index = channel.messages.findIndex(
         (message) => message.createOperationId === args.createOperationId,
@@ -338,7 +353,7 @@ export function messageHandlers(context) {
       const end = newerCount > newerLimit ? index + 1 + newerLimit : channel.messages.length;
       const start = Math.max(0, end - limit);
       return {
-        messages: channel.messages.slice(start, end).reverse(),
+        messages: channel.messages.slice(start, end).map((message) => threads.decorate(space, channel, message)).reverse(),
         nextCursor: start > 0 || channel.olderUnloaded ? hexCursor(start) : null,
         hasNewer: end < channel.messages.length,
         locked: false,
@@ -353,7 +368,8 @@ export function messageHandlers(context) {
       if (args.mentions !== undefined && (!Array.isArray(args.mentions) || args.mentions.length > 8)) {
         refuse("scoped_invalid_input");
       }
-      return appendMessage(space, channel, args.text, [], args.replyTo);
+      if (args.thread) threads.admitSend(space, channel, args.thread);
+      return appendMessage(space, channel, args.text, [], args.replyTo, args.thread ?? null);
     },
     scoped_edit_message(args) {
       const { space, channel } = writableTextChannel(args);
@@ -732,7 +748,8 @@ export function messageHandlers(context) {
         };
       });
       const text = typeof args.text === "string" && args.text.trim().length > 0 ? args.text : null;
-      return appendMessage(space, channel, text, attachments, args.replyTo);
+      if (args.thread) threads.admitSend(space, channel, args.thread);
+      return appendMessage(space, channel, text, attachments, args.replyTo, args.thread ?? null);
     },
     async scoped_fetch_attachment(args) {
       const { space, channel, message, attachment } = findAttachment(args);

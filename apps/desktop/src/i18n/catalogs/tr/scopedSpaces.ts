@@ -430,6 +430,12 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
         return "Mesajları denetle";
       case "pin_messages":
         return "Mesajları sabitle";
+      case "create_threads":
+        return "Konu başlat";
+      case "send_in_threads":
+        return "Konularda yaz";
+      case "manage_threads":
+        return "Konuları yönet";
     }
   },
 

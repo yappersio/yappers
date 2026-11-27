@@ -155,9 +155,9 @@ describe("the form's steps", () => {
     expect(stateAfter([{ kind: "open" }], fromPlus)).toEqual(CREATE_CHANNEL_START);
   });
 
-  it("offers a text, a voice and an announcement channel, in that order", () => {
-    expect(SCOPED_CHANNEL_KINDS).toEqual(["text", "voice", "announcement", "app"]);
-    expect(SCOPED_CHANNEL_KINDS.map(scopedChannelTypeOf)).toEqual(["text", "voice", "text", "app"]);
+  it("offers a text, a voice, an announcement, an app and a forum channel, in that order", () => {
+    expect(SCOPED_CHANNEL_KINDS).toEqual(["text", "voice", "announcement", "app", "forum"]);
+    expect(SCOPED_CHANNEL_KINDS.map(scopedChannelTypeOf)).toEqual(["text", "voice", "text", "app", "forum"]);
   });
 
   it("sets, changes and clears the icon", () => {

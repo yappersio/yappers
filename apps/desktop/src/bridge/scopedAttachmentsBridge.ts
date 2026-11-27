@@ -197,17 +197,20 @@ export async function scopedSendAttachments(
   replyTo: string | null = null,
   mentions: readonly string[] = [],
   references: readonly import("../state/sendIntents").SpaceReference[] = [],
+  thread: string | null = null,
 ): Promise<ScopedSendAttachmentsResponse> {
   assertScopedId(spaceId, "spaceId");
   assertScopedId(channelId, "channelId");
   assertScopedAttachmentSelectionRef(attachmentSelection);
   assertOptionalScopedId(replyTo, "replyTo");
+  assertOptionalScopedId(thread, "thread");
   assertScopedMentions(mentions);
   return invoke<unknown>("scoped_send_attachments", {
     spaceId,
     channelId,
     text,
     replyTo,
+    ...(thread === null ? {} : { thread }),
     attachmentSelection: {
       selectionToken: attachmentSelection.selectionToken,
       generation: attachmentSelection.generation,

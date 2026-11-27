@@ -482,6 +482,12 @@ export const scopedSpacesMessages = {
         return "Moderar mensagens";
       case "pin_messages":
         return "Fixar mensagens";
+      case "create_threads":
+        return "Criar tópicos";
+      case "send_in_threads":
+        return "Escrever em tópicos";
+      case "manage_threads":
+        return "Gerenciar tópicos";
     }
   },
 

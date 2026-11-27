@@ -1,4 +1,4 @@
-import { Blocks, Hash, Images, Lock, Megaphone, Pin, UsersRound } from "lucide-react";
+import { Blocks, Hash, Images, Lock, Megaphone, MessagesSquare, Pin, UsersRound } from "lucide-react";
 import type { Ref } from "react";
 import { MobileHeaderActions } from "../../mobile/MobileHeaderActions";
 import { MobileChannelIdentity } from "../../mobile/MobileChannelIdentity";
@@ -30,6 +30,9 @@ export interface ScopedChannelHeaderProps {
   membersControlsId?: string | null;
   pinsOpen: boolean;
   onTogglePins(): void;
+  /** The Threads list is open; threads are offered only where `onToggleThreads` is given. */
+  threadsOpen?: boolean;
+  onToggleThreads?(): void;
   /** The shared-content panel (test round 1, T23) is open. */
   sharedOpen: boolean;
   onToggleShared(): void;
@@ -68,6 +71,8 @@ export function ScopedChannelHeader({
   membersControlsId = null,
   pinsOpen,
   onTogglePins,
+  threadsOpen = false,
+  onToggleThreads,
   sharedOpen,
   onToggleShared,
   searchOpen,
@@ -81,7 +86,8 @@ export function ScopedChannelHeader({
   const TypeIcon = useDecor("ChannelTypeIcon");
   const readOnly = channel.mode === "read_only";
   const app = channel.channelType === "app";
-  const Icon = app ? Blocks : channel.isPrivate ? Lock : readOnly ? Megaphone : Hash;
+  const forum = channel.channelType === "forum";
+  const Icon = app ? Blocks : forum ? MessagesSquare : channel.isPrivate ? Lock : readOnly ? Megaphone : Hash;
   // The channel's own icon (test round 1, T19), unless the library does not have it.
   const ownIcon = useGameIconStatus(channel.icon) === "unknown" ? null : channel.icon;
 
@@ -110,7 +116,7 @@ export function ScopedChannelHeader({
             </span>
           )}
           {/* The typeface's own "#", for the skins whose concept sets it in type (Relay). */}
-          {ownIcon === null && !channel.isPrivate && !readOnly && (
+          {ownIcon === null && !channel.isPrivate && !readOnly && !forum && (
             <span data-scope="channel-header" data-part="glyph" aria-hidden="true" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-glyph">
               #
             </span>
@@ -145,7 +151,17 @@ export function ScopedChannelHeader({
         <span data-scope="channel-header" data-part="tool" data-tool="mute" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-tool">
           <ChannelMuteToggle spaceId={spaceId} channelId={channel.channelId} />
         </span>
-        {(channel.pinnedCount > 0 || pinsOpen) && (
+        {onToggleThreads !== undefined && (
+          <span data-scope="channel-header" data-part="tool" data-tool="threads" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-tool">
+            <MobileChannelTool
+              label={messages.threads.threadsOpen}
+              pressed={threadsOpen}
+              icon={<MessagesSquare aria-hidden="true" />}
+              onClick={onToggleThreads}
+            />
+          </span>
+        )}
+        {!forum && (channel.pinnedCount > 0 || pinsOpen) && (
           <span data-scope="channel-header" data-part="tool" data-tool="pins" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-tool">
             <MobileChannelTool
               label={text.pinnedMessages}

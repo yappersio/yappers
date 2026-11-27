@@ -69,7 +69,7 @@ export const createFormsMessages = {
     `El canal se creó, pero su modo lento no se guardó. ${reason} Configúralo en los ajustes del canal.`,
 
   // Create channel: the type cards, the announcement's writers and the channel icon.
-  channelKindLabel: (kind: "text" | "voice" | "announcement" | "app"): string => {
+  channelKindLabel: (kind: "text" | "voice" | "announcement" | "app" | "forum"): string => {
     switch (kind) {
       case "text":
         return "Canal de texto";
@@ -79,9 +79,11 @@ export const createFormsMessages = {
         return "Canal de anuncios";
       case "app":
         return "Sala de apps";
+      case "forum":
+        return "Foro";
     }
   },
-  channelKindDescription: (kind: "text" | "voice" | "announcement" | "app"): string => {
+  channelKindDescription: (kind: "text" | "voice" | "announcement" | "app" | "forum"): string => {
     switch (kind) {
       case "text":
         return "Mensajes y archivos";
@@ -91,6 +93,8 @@ export const createFormsMessages = {
         return "Todos leen, personas elegidas escriben";
       case "app":
         return "Una Yapp para todos aquí";
+      case "forum":
+        return "Publicaciones para debatir";
     }
   },
   writersLegend: "Quién puede escribir",

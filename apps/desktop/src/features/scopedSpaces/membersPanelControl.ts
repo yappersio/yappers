@@ -9,5 +9,5 @@ import type { ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
 export function channelHeaderOwnsContextToggle(
   channelType: ScopedChannelSummary["channelType"] | null,
 ): boolean {
-  return channelType === "text";
+  return channelType === "text" || channelType === "forum";
 }

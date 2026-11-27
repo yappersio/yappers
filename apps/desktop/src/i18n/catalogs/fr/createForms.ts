@@ -69,7 +69,7 @@ export const createFormsMessages = {
     `Le salon a été créé, mais son mode lent n'a pas été enregistré. ${reason} Définis-le dans les réglages du salon.`,
 
   // Create channel: the type cards, the announcement's writers and the channel icon.
-  channelKindLabel: (kind: "text" | "voice" | "announcement" | "app"): string => {
+  channelKindLabel: (kind: "text" | "voice" | "announcement" | "app" | "forum"): string => {
     switch (kind) {
       case "text":
         return "Salon textuel";
@@ -79,9 +79,11 @@ export const createFormsMessages = {
         return "Salon d'annonces";
       case "app":
         return "Salle d'appli";
+      case "forum":
+        return "Forum";
     }
   },
-  channelKindDescription: (kind: "text" | "voice" | "announcement" | "app"): string => {
+  channelKindDescription: (kind: "text" | "voice" | "announcement" | "app" | "forum"): string => {
     switch (kind) {
       case "text":
         return "Messages et fichiers";
@@ -91,6 +93,8 @@ export const createFormsMessages = {
         return "Tout le monde lit, des personnes choisies écrivent";
       case "app":
         return "Une Yapp pour tout le monde ici";
+      case "forum":
+        return "Des publications à discuter";
     }
   },
   writersLegend: "Qui peut écrire",

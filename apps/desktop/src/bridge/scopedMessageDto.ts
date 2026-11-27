@@ -11,6 +11,7 @@ import { BridgeValidationError } from "./commandErrors";
 // `ScopedMessageReplyDto` (test round 1, T20), and why a message waits for
 // review, `ScopedMessageReviewDto` (test round 1, T34).
 
+import { parseScopedThreadSummary, type ScopedThreadSummary } from "./scopedThreadDto";
 import {
   array,
   assertBoolean,
@@ -319,6 +320,10 @@ export interface ScopedMessage {
   mentionsMe?: boolean;
   /** #220: stable references, spans in UTF-16 units of the shown text; absent when none. */
   references?: ScopedMessageReference[];
+  /** The thread this message is in; absent for a channel message. */
+  threadId?: string;
+  /** Present on an anchor message that has a thread, and on a standalone thread's first message. */
+  thread?: ScopedThreadSummary;
 }
 
 export interface ScopedMessageReference {
@@ -587,6 +592,8 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
       "roleMention",
       ...(mentions ? ["mentionsMe"] : []),
       ...(Object.prototype.hasOwnProperty.call(message, "references") ? ["references"] : []),
+      ...(Object.prototype.hasOwnProperty.call(message, "threadId") ? ["threadId"] : []),
+      ...(Object.prototype.hasOwnProperty.call(message, "thread") ? ["thread"] : []),
     ],
     "Scoped message",
   );
@@ -619,6 +626,8 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
     : array(message.references, "Scoped message references").map(parseScopedMessageReference);
   const replyTo = message.replyTo === null ? null : parseScopedMessageReply(message.replyTo);
   const review = message.review === null ? null : parseScopedMessageReview(message.review);
+  if (message.threadId !== undefined) assertScopedId(message.threadId, "threadId");
+  const thread = message.thread === undefined ? undefined : parseScopedThreadSummary(message.thread);
   return {
     messageId: message.messageId,
     createOperationId: message.createOperationId,
@@ -641,6 +650,8 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
     roleMention: message.roleMention,
     ...(mentions ? { mentionsMe: message.mentionsMe === true } : {}),
     ...(references.length > 0 ? { references } : {}),
+    ...(message.threadId === undefined ? {} : { threadId: message.threadId as string }),
+    ...(thread === undefined ? {} : { thread }),
   };
 }
 

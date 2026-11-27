@@ -3,7 +3,7 @@ import { LayoutGrid , Square } from "lucide-react";
 import { groupDataSnapshot } from "../groups/groupData";
 import { openWorkspaceSource } from "../workspaces/openWorkspaceSource";
 import { publishWorkspaceJump } from "../workspaces/sources/workspaceJumps";
-import { Copy, Flag, Info, Pencil, Pin, PinOff, Reply, SmilePlus, Trash2 } from "lucide-react";
+import { Copy, Flag, Info, MessagesSquare, Pencil, Pin, PinOff, Reply, SmilePlus, Trash2 } from "lucide-react";
 import { PinnedMarker } from "../../shared/ui/composite/PinnedMarker";
 import { canReportSpace, openReport, scopedMessageReport } from "../reporting/reportStore";
 import { useReportStaff } from "../reporting/useReportStaff";
@@ -57,6 +57,9 @@ import {
   scopedMessageMutable,
   type ScopedAuthorNaming,
 } from "./scopedTimelineAdapter";
+import { ScopedThreadSummaryBox } from "./threads/ScopedThreadSummaryBox";
+import { useThreadActions } from "./threads/ThreadActionsContext";
+import { threadScopeId } from "./threads/threadModel";
 import { MessageInfoDialog } from "../messages/MessageInfoDialog";
 import { selectedMessageText, withSelectedTextCopy } from "../messages/messageSelectionMenu";
 import { mobileMenuRowOrigin, MobileEmojiSheet, type MobileSheetOrigin } from "../../mobile/MobileEmojiSheet";
@@ -140,6 +143,7 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
   const text = messages.scopedSpaces;
   const composerText = messages.composer;
   const confirm = useConfirm();
+  const threads = useThreadActions();
   const [menu, setMenu] = useState<{
     position: ContextMenuPosition;
     anchor: HTMLElement | null;
@@ -187,7 +191,11 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
 
   // Reply (test round 1, T20): offered on a message the reader can read that is not a pending send
   // (a deleted or unreadable one cannot be answered), while the channel's composer takes replies.
-  const replyKey = scopedSendKey(spaceId, channelId);
+  // A message inside a thread is answered in the thread's own composer.
+  const replyKey = scopedSendKey(
+    spaceId,
+    message.threadId === undefined ? channelId : threadScopeId(channelId, message.threadId),
+  );
   const replyable = useCanReply(replyKey) && pendingId === null && message.content.kind === "available";
   const startReply = useCallback(() => {
     const answered = scopedReplyOf(message, localAccountId, scopedAuthor(message.authorAccountId, naming).name);
@@ -242,6 +250,8 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
       target: {
         key: `scoped-poll:${message.messageId}`,
         isCurrent: () => {
+          // A thread's messages are not in the channel's cache: the thread panel keeps them current.
+          if (message.threadId !== undefined) return message.poll?.canEnd === true;
           const entry = scopedSpaceQueryStore.getState().entries[scopedChannelMessagesKey(spaceId, channelId)];
           const current =
             entry?.kind === "messages"
@@ -261,7 +271,7 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
         description: text.errorMessage(commandErrorCode(error)),
       });
     }
-  }, [channelId, confirm, message.messageId, messageId, spaceId, text, toast]);
+  }, [channelId, confirm, message.messageId, message.poll?.canEnd, message.threadId, messageId, spaceId, text, toast]);
 
   const setPinned = useCallback(
     async function attempt(pinned: boolean): Promise<void> {
@@ -322,6 +332,8 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
             key: `scoped-message:${message.messageId}`,
             // The message as the store holds it now: deleted meanwhile, the question is stale.
             isCurrent: () => {
+              // A thread's messages are not in the channel's cache: the thread panel keeps them current.
+              if (message.threadId !== undefined) return true;
               const entry = scopedSpaceQueryStore.getState().entries[scopedChannelMessagesKey(spaceId, channelId)];
               const current =
                 entry?.kind === "messages"
@@ -335,7 +347,7 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
       );
       if (answer.status === "confirmed") await runDelete();
     },
-    [channelId, channelName, confirm, message.messageId, runDelete, spaceId, text],
+    [channelId, channelName, confirm, message.messageId, message.threadId, runDelete, spaceId, text],
   );
 
   const copyToClipboard = useCallback((value: string) => {
@@ -438,6 +450,25 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
       icon: <Reply aria-hidden="true" />,
       onSelect: startReply,
     });
+  }
+  // A message of the channel starts a thread, or opens the one it has; a thread's own messages do neither.
+  if (threads !== null && message.threadId === undefined && live && pendingId === null) {
+    if (message.thread !== undefined) {
+      const summary = message.thread;
+      menuItems.push({
+        id: "open-thread",
+        label: messages.threads.openThread,
+        icon: <MessagesSquare aria-hidden="true" />,
+        onSelect: () => threads.openThread({ channelId: summary.channelId, anchor: summary.anchor, summary }),
+      });
+    } else if (threads.canCreate && message.content.kind === "available") {
+      menuItems.push({
+        id: "create-thread",
+        label: messages.threads.createThread,
+        icon: <MessagesSquare aria-hidden="true" />,
+        onSelect: () => threads.createThread(message),
+      });
+    }
   }
   if (mutable && onEdit !== null) {
     menuItems.push({
@@ -656,6 +687,9 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
                 onToggle={reactable ? (emoji, present) => void toggleReaction(emoji, present) : null}
                 onPickerOpenChange={setPickerOpen}
               />
+              {message.thread !== undefined && message.threadId === undefined && (
+                <ScopedThreadSummaryBox thread={message.thread} naming={naming} />
+              )}
               {message.review != null && (
                 <ScopedReviewNote
                   spaceId={spaceId}

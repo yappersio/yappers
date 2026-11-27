@@ -62,12 +62,14 @@ export function scopedSendSticker(
   channelId: string,
   sticker: StickerSendInput,
   replyTo: string | null,
+  thread: string | null = null,
 ): Promise<{ messageId: string; operationId: string }> {
   return invoke<{ messageId: string; operationId: string }>("scoped_send_sticker", {
     spaceId,
     channelId,
     sticker,
     replyTo,
+    ...(thread === null ? {} : { thread }),
   });
 }
 

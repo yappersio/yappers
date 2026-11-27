@@ -1,4 +1,4 @@
-import { Blocks, Hash, Megaphone, Volume2 } from "lucide-react";
+import { Blocks, Hash, Megaphone, MessagesSquare, Volume2 } from "lucide-react";
 import { useEffect, useReducer, useRef, useState, type RefObject } from "react";
 import { useNavigate } from "react-router";
 
@@ -438,5 +438,7 @@ function ChannelKindGlyph({ kind }: { kind: ScopedChannelKind }) {
       return <Megaphone aria-hidden="true" size={20} />;
     case "app":
       return <Blocks aria-hidden="true" size={20} />;
+    case "forum":
+      return <MessagesSquare aria-hidden="true" size={20} />;
   }
 }

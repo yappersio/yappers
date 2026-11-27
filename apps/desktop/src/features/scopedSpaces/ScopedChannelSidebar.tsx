@@ -1,5 +1,6 @@
-import { Blocks, FolderPlus, Hash, LayoutGrid, Lock, Megaphone, Plus, RotateCcw, Settings } from "lucide-react";
+import { Blocks, FolderPlus, Hash, LayoutGrid, Lock, Megaphone, MessagesSquare, Plus, RotateCcw, Settings } from "lucide-react";
 import {
+  Fragment,
   memo,
   useCallback,
   useEffect,
@@ -42,6 +43,7 @@ import {
 } from "./ScopedChannelMoveControls";
 import { SKELETON_DELAY_MS, useDelayed } from "./ScopedChannelView";
 import { ScopedUnreadCount } from "./ScopedUnreadCount";
+import { SidebarThreadRows, SidebarThreadsProvider } from "./threads/ScopedSidebarThreads";
 import { ScopedVoiceChannelItem } from "./ScopedVoiceChannelItem";
 import { channelRowSign } from "./channelGlyphModel";
 import {
@@ -347,6 +349,7 @@ export function ScopedChannelSidebar({
   }, [actions]);
 
   return (
+    <SidebarThreadsProvider spaceId={spaceId}>
     <div
       ref={rootRef}
       data-scope="channel-list"
@@ -440,6 +443,7 @@ export function ScopedChannelSidebar({
       {management.dialog}
       {categoryManagement.dialog}
     </div>
+    </SidebarThreadsProvider>
   );
 }
 
@@ -693,8 +697,8 @@ function ChannelCategoryRows({
             onOpenStage={onOpenStage}
           />
         ) : (
+          <Fragment key={channel.channelId}>
           <TextRow
-            key={channel.channelId}
             accountId={accountId}
             spaceId={spaceId}
             channel={channel}
@@ -706,6 +710,8 @@ function ChannelCategoryRows({
             groups={groups}
             settingsOpen={channelSettingsChannelId === channel.channelId}
           />
+          <SidebarThreadRows channelId={channel.channelId} />
+          </Fragment>
         ),
       )}
     </ul>
@@ -835,7 +841,7 @@ const TextRow = memo(function TextRow({
     { ownIcon: custom, lockAtEnd: getThemePack(effective.experience).lockAtEnd === true },
   );
   const TypeIcon = useDecor("ChannelTypeIcon");
-  const Icon = glyph === "app" ? Blocks : glyph === "lock" ? Lock : glyph === "megaphone" ? Megaphone : Hash;
+  const Icon = glyph === "app" ? Blocks : glyph === "lock" ? Lock : glyph === "megaphone" ? Megaphone : channel.channelType === "forum" ? MessagesSquare : Hash;
   // The open channel is being read: its count is not shown, and the view marks it read.
   const unread = !active && channel.unreadCount > 0;
   const { entries, prepare } = useRowMenuEntries(manage, channel, categories, moves, accountId, spaceId);

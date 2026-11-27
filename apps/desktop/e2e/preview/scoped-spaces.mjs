@@ -241,7 +241,7 @@ export function spaceHandlers(context) {
       const space = context.memberSpace(args.spaceId);
       context.requirePermission(space, "manage_channels");
       assertName(args.name);
-      if (args.channelType !== "text" && args.channelType !== "voice") {
+      if (args.channelType !== "text" && args.channelType !== "voice" && args.channelType !== "forum") {
         refuse("scoped_invalid_input");
       }
       const channel = newChannel(args.name, args.channelType, args.access ?? { kind: "open" });

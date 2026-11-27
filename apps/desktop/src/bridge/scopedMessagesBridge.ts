@@ -100,7 +100,7 @@ export interface ScopedPinnedMessagesResponse {
   nextCursor: string | null;
 }
 
-function parseScopedMessagePageResponse(value: unknown): ScopedMessagePageResponse {
+export function parseScopedMessagePageResponse(value: unknown): ScopedMessagePageResponse {
   const response = record(value, "Scoped message page response");
   const hasAfterCursor = Object.hasOwn(response, "afterCursor");
   const hasGap = Object.hasOwn(response, "gap");
@@ -306,10 +306,12 @@ export async function scopedSendMessage(
   mentions: readonly string[] = [],
   references: readonly import("../state/sendIntents").SpaceReference[] = [],
   requestId: string | null = null,
+  thread: string | null = null,
 ): Promise<ScopedMessageSentResponse> {
   assertScopedId(spaceId, "spaceId");
   assertScopedId(channelId, "channelId");
   assertOptionalScopedId(replyTo, "replyTo");
+  assertOptionalScopedId(thread, "thread");
   // P-PRESENCE-SCALE D4: the accounts the mention picker picked, each told of the message.
   assertScopedMentions(mentions);
   if (requestId !== null && !isSendRequestId(requestId))
@@ -319,6 +321,7 @@ export async function scopedSendMessage(
     channelId,
     text,
     replyTo,
+    ...(thread === null ? {} : { thread }),
     ...(mentions.length === 0 ? {} : { mentions: [...mentions] }),
     ...(references.length === 0 ? {} : { references: [...references] }),
     // FE-02: the kept send request this message commits; a request sent already answers with it.
@@ -332,11 +335,13 @@ export async function scopedSendGif(
   channelId: string,
   gif: import("./backend").GifInput,
   replyTo: string | null = null,
+  thread: string | null = null,
 ): Promise<ScopedMessageSentResponse> {
   assertScopedId(spaceId, "spaceId");
   assertScopedId(channelId, "channelId");
   assertOptionalScopedId(replyTo, "replyTo");
-  return invoke<unknown>("scoped_send_gif", { spaceId, channelId, gif, replyTo })
+  assertOptionalScopedId(thread, "thread");
+  return invoke<unknown>("scoped_send_gif", { spaceId, channelId, gif, replyTo, ...(thread === null ? {} : { thread }) })
     .then(parseScopedMessageSentResponse);
 }
 

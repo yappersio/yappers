@@ -31,6 +31,12 @@ export interface ScopedChannelCapabilities {
   attachFiles: boolean;
   /** Go Live in a voice channel (`stream`). */
   stream: boolean;
+  /** "Create thread" and "New thread"/"New post" (`create_threads`). */
+  createThreads: boolean;
+  /** Writing in a thread (`send_in_threads`). */
+  sendInThreads: boolean;
+  /** Locking and hiding threads (`manage_threads`). */
+  manageThreads: boolean;
 }
 
 /**
@@ -49,6 +55,9 @@ export function scopedChannelCapabilities(
     react: held.includes("add_reactions"),
     attachFiles: held.includes("attach_files"),
     stream: held.includes("stream"),
+    createThreads: held.includes("create_threads"),
+    sendInThreads: held.includes("send_in_threads"),
+    manageThreads: held.includes("manage_threads"),
   };
 }
 
@@ -111,7 +120,10 @@ export type ScopedPermissionChoices = Record<
 export const INHERIT_ALL: ScopedPermissionChoices = {
   add_reactions: "inherit",
   attach_files: "inherit",
+  create_threads: "inherit",
+  manage_threads: "inherit",
   pin_messages: "inherit",
+  send_in_threads: "inherit",
   stream: "inherit",
 };
 

@@ -79,6 +79,9 @@ describe("scopedChannelStanding", () => {
   });
 });
 
+/** What a channel without the three thread permissions offers. */
+const NO_THREADS = { createThreads: false, sendInThreads: false, manageThreads: false };
+
 describe("scopedChannelCapabilities", () => {
   it("follows the channel's permissions, not the Space's, once the backend states them", () => {
     const space = ["attach_files", "pin_messages", "stream"] as const;
@@ -87,12 +90,14 @@ describe("scopedChannelCapabilities", () => {
       react: false,
       attachFiles: true,
       stream: false,
+      ...NO_THREADS,
     });
     expect(scopedChannelCapabilities([], channel(["pin_messages", "stream"]))).toEqual({
       pin: true,
       react: false,
       attachFiles: false,
       stream: true,
+      ...NO_THREADS,
     });
   });
 
@@ -108,6 +113,19 @@ describe("scopedChannelCapabilities", () => {
       react: false,
       attachFiles: false,
       stream: false,
+      ...NO_THREADS,
+    });
+  });
+
+  it("reads the three thread permissions from the channel's own list", () => {
+    expect(scopedChannelCapabilities([], channel(["create_threads", "manage_threads"]))).toMatchObject({
+      createThreads: true,
+      sendInThreads: false,
+      manageThreads: true,
+    });
+    expect(scopedChannelCapabilities(["send_in_threads"], channel([]))).toMatchObject({
+      createThreads: false,
+      sendInThreads: false,
     });
   });
 });
@@ -124,7 +142,10 @@ describe("override choices", () => {
     expect(choices).toEqual({
       add_reactions: "inherit",
       attach_files: "allow",
+      create_threads: "inherit",
+      manage_threads: "inherit",
       pin_messages: "deny",
+      send_in_threads: "inherit",
       stream: "deny",
     });
     expect(overrideOfChoices(choices)).toEqual({

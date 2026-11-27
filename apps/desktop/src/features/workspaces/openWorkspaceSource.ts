@@ -65,11 +65,11 @@ export function openWorkspaceSource(request: OpenWorkspaceSourceRequest & { navi
  * An app room is reserved for a later build (the Space scene says what it
  * needs instead of rendering the mini app), so it opens no canvas source.
  */
-export function workspaceSourceFromCommand(intent: CommandIntent, channelType?: "text" | "voice" | "app"): WorkspaceSource | null {
+export function workspaceSourceFromCommand(intent: CommandIntent, channelType?: "text" | "voice" | "app" | "forum"): WorkspaceSource | null {
   if (intent.kind === "open-person" || intent.kind === "open-message") return { kind: "dm", peerId: intent.accountId };
   if (intent.kind === "join-voice") return { kind: "voice", spaceId: intent.spaceId, channelId: intent.channelId };
   if (intent.kind === "open-channel") {
-    if (channelType === "app") return null;
+    if (channelType === "app" || channelType === "forum") return null;
     return { kind: channelType === "voice" ? "voice" : "channel", spaceId: intent.spaceId, channelId: intent.channelId };
   }
   return null;

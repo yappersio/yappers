@@ -61,7 +61,7 @@ export const createFormsMessages: MessageCatalog["createForms"] = {
   slowModeSaveFailed: (reason: string) =>
     `Kanal oluşturuldu ama yavaş modu kaydedilemedi. ${reason} Kanal ayarlarından ayarlayabilirsin.`,
 
-  channelKindLabel: (kind: "text" | "voice" | "announcement" | "app"): string => {
+  channelKindLabel: (kind: "text" | "voice" | "announcement" | "app" | "forum"): string => {
     switch (kind) {
       case "text":
         return "Metin kanalı";
@@ -71,9 +71,11 @@ export const createFormsMessages: MessageCatalog["createForms"] = {
         return "Duyuru kanalı";
       case "app":
         return "Uygulama odası";
+      case "forum":
+        return "Forum";
     }
   },
-  channelKindDescription: (kind: "text" | "voice" | "announcement" | "app"): string => {
+  channelKindDescription: (kind: "text" | "voice" | "announcement" | "app" | "forum"): string => {
     switch (kind) {
       case "text":
         return "Mesajlar ve dosyalar";
@@ -83,6 +85,8 @@ export const createFormsMessages: MessageCatalog["createForms"] = {
         return "Herkes okur, seçilenler yazar";
       case "app":
         return "Buradaki herkes için tek Yapp";
+      case "forum":
+        return "Üyelerin tartışabildiği gönderiler";
     }
   },
   writersLegend: "Kimler yazabilir",

@@ -46,6 +46,8 @@ import {
 import { openPersonProfile } from "../profile/PersonProfileModal";
 import { usePersonProfileHost } from "../profile/PersonProfileHost";
 import { ScopedMemberContextMenu, type MemberMenuTarget } from "./ScopedMemberContextMenu";
+import { ScopedThreadStartedLine } from "./threads/ScopedThreadSummaryBox";
+import { useThreadActions } from "./threads/ThreadActionsContext";
 
 export interface ScopedChannelTimelineProps {
   spaceId: string;
@@ -99,6 +101,8 @@ export interface ScopedChannelTimelineProps {
   /** A message to jump to and highlight for 2 s (search results). */
   highlightId: string | null;
   onHighlightEnd(messageId: string): void;
+  /** These are a thread's own messages (its panel): its first message is a message, not a system line. */
+  inThread?: boolean;
 }
 
 /**
@@ -148,6 +152,7 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
   onEdit,
   highlightId,
   onHighlightEnd,
+  inThread = false,
 }: ScopedChannelTimelineProps) {
   const { localeTag, messages } = useI18n();
   const personProfile = usePersonProfileHost();
@@ -267,6 +272,7 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
         canPin={canPin}
         canReact={canReact}
         editingStore={editing}
+        inThread={inThread}
         rowKeys={rows.current.rowKeys}
         pendingIds={rows.current.pendingIds}
         naming={naming}
@@ -283,6 +289,7 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
       channelId,
       channelName,
       editing,
+      inThread,
       localAccountId,
       naming,
       onEdit,
@@ -399,10 +406,19 @@ interface EditingState {
   id: string | null;
 }
 
-/** A timeline row that reads whether it is the edited message from the timeline's editing store. */
-const TimelineRow = memo(function TimelineRow({ editingStore, ...props }:
-  Omit<ScopedMessageRowProps, "editing"> & { editingStore: StoreApi<EditingState> }) {
+/**
+ * A timeline row that reads whether it is the edited message from the timeline's editing store.
+ * The first message of a standalone thread (it is its own thread's id) is one small system line in
+ * the channel's timeline instead of a message; inside the thread it is an ordinary row.
+ */
+export const TimelineRow = memo(function TimelineRow({ editingStore, inThread, ...props }:
+  Omit<ScopedMessageRowProps, "editing"> & { editingStore: StoreApi<EditingState>; inThread: boolean }) {
   const editing = useStore(editingStore, (state) => state.id === props.message.messageId);
+  const threads = useThreadActions();
+  const { message } = props;
+  if (!inThread && threads !== null && message.thread !== undefined && message.threadId === message.createOperationId) {
+    return <ScopedThreadStartedLine thread={message.thread} authorAccountId={message.authorAccountId} naming={props.naming} />;
+  }
   return <ScopedMessageRow {...props} editing={editing} />;
 });
 
@@ -422,6 +438,7 @@ const AuthorGroup = memo(function AuthorGroup({
   canPin,
   canReact,
   editingStore,
+  inThread,
   rowKeys,
   pendingIds,
   naming,
@@ -441,6 +458,7 @@ const AuthorGroup = memo(function AuthorGroup({
   canPin: boolean;
   canReact: boolean;
   editingStore: StoreApi<EditingState>;
+  inThread: boolean;
   rowKeys: ReadonlyMap<string, string>;
   pendingIds: ReadonlySet<string>;
   naming: ScopedMessageRowProps["naming"];
@@ -481,6 +499,7 @@ const AuthorGroup = memo(function AuthorGroup({
           <TimelineRow
             key={rowKeys.get(message.messageId) ?? message.messageId}
             editingStore={editingStore}
+            inThread={inThread}
             pendingId={pendingIds.has(message.messageId) ? message.messageId : null}
             keyPendingTip={group.keyPendingStarts?.has(message.messageId) ?? false}
             spaceId={spaceId}

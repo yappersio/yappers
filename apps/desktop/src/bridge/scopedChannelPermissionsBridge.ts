@@ -9,7 +9,7 @@ import { BridgeValidationError } from "./commandErrors";
 //
 // What a member may do in one channel is its Space permissions adjusted by the
 // channel's overrides: the Space's Everyone mask, then the channel's override
-// of everyone, then those of the member's roles. Only four permissions are
+// of everyone, then those of the member's roles. Only seven permissions are
 // overridden per channel (`SCOPED_CHANNEL_OVERRIDABLE_PERMISSIONS`); the owner
 // and the Admins hold every permission in every channel whatever an override
 // says. The read states the local account's own effective permissions of the
@@ -54,7 +54,10 @@ export type { ScopedOperationResponse, ScopedPermission };
 export const SCOPED_CHANNEL_OVERRIDABLE_PERMISSIONS = [
   "add_reactions",
   "attach_files",
+  "create_threads",
+  "manage_threads",
   "pin_messages",
+  "send_in_threads",
   "stream",
 ] as const satisfies readonly ScopedPermission[];
 

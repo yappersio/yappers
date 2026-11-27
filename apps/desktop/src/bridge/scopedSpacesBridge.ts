@@ -184,7 +184,7 @@ export interface ScopedChannelSummary {
 /** What a channel carries: messages, or live voice. */
 // Plan slice S1: an app room is a real channel the core admits. This build
 // lists it and shows the "needs a newer Yappers" card; it creates none.
-export const SCOPED_CHANNEL_TYPES = ["text", "voice", "app"] as const;
+export const SCOPED_CHANNEL_TYPES = ["text", "voice", "app", "forum"] as const;
 export type ScopedChannelType = (typeof SCOPED_CHANNEL_TYPES)[number];
 
 export interface ScopedCategorySummary {

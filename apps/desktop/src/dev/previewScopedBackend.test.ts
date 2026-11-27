@@ -1731,3 +1731,43 @@ describe("preview direct messages", () => {
     expect(sentEntry()?.state).toBe("received");
   });
 });
+
+describe("preview threads", () => {
+  it("makes a thread on a message, lists it, pages and sends into it, and keeps its messages out of the timeline", async () => {
+    const { backend } = installScenario("default");
+    const anchor = await scopedSendMessage(TOKYO, TOKYO_GENERAL, "plan the trip");
+    const ids = { spaceId: TOKYO, channelId: TOKYO_GENERAL };
+    const created = (await backend.invoke("scoped_create_thread", {
+      ...ids, anchor: anchor.operationId, title: "Trip plans",
+    })) as { operationId: string };
+    await backend.invoke("scoped_send_message", {
+      ...ids, text: "day one", replyTo: null, thread: anchor.operationId,
+    });
+
+    const threads = (await backend.invoke("scoped_channel_threads", ids)) as { threadId: string; anchor: string; replyCount: number; title: string }[];
+    expect(threads).toEqual([expect.objectContaining({ threadId: created.operationId, anchor: anchor.operationId, replyCount: 1, title: "Trip plans" })]);
+
+    const page = (await backend.invoke("scoped_thread_messages", { ...ids, anchor: anchor.operationId, before: null, limit: 10 })) as { messages: { threadId?: string }[] };
+    expect(page.messages.map((message) => message.threadId)).toEqual([anchor.operationId]);
+
+    const main = (await backend.invoke("scoped_channel_messages", { ...ids, before: null, limit: 200 })) as { messages: { createOperationId: string; threadId?: string; thread?: { replyCount: number } }[] };
+    expect(main.messages.some((message) => message.threadId !== undefined)).toBe(false);
+    expect(main.messages.find((message) => message.createOperationId === anchor.operationId)?.thread?.replyCount).toBe(1);
+
+    await backend.invoke("scoped_update_thread", { ...ids, threadId: created.operationId, update: { archived: true } });
+    await expect(backend.invoke("scoped_send_message", { ...ids, text: "late", replyTo: null, thread: anchor.operationId })).rejects.toMatchObject({ code: "scoped_rejected" });
+  });
+
+  it("starts a standalone thread whose first message stays in the timeline, and a forum's tags", async () => {
+    const { backend } = installScenario("default");
+    const ids = { spaceId: TOKYO, channelId: TOKYO_GENERAL };
+    const started = (await backend.invoke("scoped_start_thread", { ...ids, title: "Ideas", text: "first", tags: [] })) as { anchor: string };
+    const main = (await backend.invoke("scoped_channel_messages", { ...ids, before: null, limit: 200 })) as { messages: { createOperationId: string; threadId?: string; thread?: unknown }[] };
+    const first = main.messages.find((message) => message.createOperationId === started.anchor);
+    expect(first?.threadId).toBe(started.anchor);
+    expect(first?.thread).toBeDefined();
+
+    await backend.invoke("scoped_set_forum_tags", { ...ids, tags: { tags: [{ id: 1, name: "Bug", emoji: null }], requireTag: true } });
+    expect(await backend.invoke("scoped_forum_tags", ids)).toEqual({ tags: [{ id: 1, name: "Bug", emoji: null }], requireTag: true });
+  });
+});

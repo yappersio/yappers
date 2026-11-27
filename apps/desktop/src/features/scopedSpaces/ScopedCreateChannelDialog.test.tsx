@@ -178,7 +178,7 @@ describe("ScopedCreateChannelFields", () => {
 
   it("offers Announcement and, since webxdc S6, App room beside Text and Voice", () => {
     const html = renderFields();
-    expect(countRole(html, "radio")).toBe(4);
+    expect(countRole(html, "radio")).toBe(5);
     expect(byRole(html, "radio", "Announcement channel")).not.toBeNull();
     expect(describedBy(html, "radio", "App room")).toBe("One Yapp for everyone here");
   });
@@ -303,7 +303,7 @@ describe("ScopedCreateChannelFields", () => {
     expect(byRole(html, "combobox", "Yavaş mod")).not.toBeNull();
     expect(html).not.toContain("Channel settings");
     expect(byRole(html, "radio", "Uygulama odası")).not.toBeNull();
-    expect(countRole(html, "radio")).toBe(4);
+    expect(countRole(html, "radio")).toBe(5);
   });
 });
 

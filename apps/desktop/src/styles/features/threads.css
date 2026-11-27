@@ -1,0 +1,550 @@
+/*
+ * Threads and forum channels (docs/design/threads.md): the summary box under an anchor message,
+ * the system line of a standalone thread, the thread panel, the Threads list, the sidebar's thread
+ * rows, the forum's post list and its tag chips. Only the tokens every look defines: no colour of
+ * its own, so each look draws these in its own language.
+ */
+
+/* ------------------------------------------------------------------ */
+/* Under a message                                                      */
+
+.hub-scope-space-thread-summary.hub-part-root {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  box-sizing: border-box;
+  inline-size: 100%;
+  max-inline-size: 420px;
+  margin-block-start: var(--hub-space-1);
+  padding: var(--hub-space-1-5) var(--hub-space-2-5);
+  border: var(--hub-line-width) solid var(--hub-line-subtle);
+  border-radius: var(--hub-radius-control);
+  background: var(--hub-surface-sunken);
+  color: var(--hub-text-secondary);
+  font: var(--hub-type-caption);
+  text-align: start;
+  cursor: pointer;
+}
+
+.hub-scope-space-thread-summary.hub-part-root:is(:hover, :focus-visible) {
+  background: var(--hub-surface-hover);
+  border-color: var(--hub-line-default);
+}
+
+.hub-scope-space-thread-summary.hub-part-icon {
+  flex: none;
+  color: var(--hub-accent-ink);
+}
+
+.hub-scope-space-thread-summary.hub-part-body {
+  display: grid;
+  flex: 1;
+  gap: var(--hub-space-0-5);
+  min-inline-size: 0;
+}
+
+.hub-scope-space-thread-summary.hub-part-title {
+  min-inline-size: 0;
+  color: var(--hub-text-primary);
+  font-weight: var(--hub-type-strong-weight);
+}
+
+.hub-scope-space-thread-summary.hub-part-last {
+  min-inline-size: 0;
+  color: var(--hub-text-secondary);
+}
+
+.hub-scope-space-thread-summary.hub-part-meta {
+  color: var(--hub-text-tertiary);
+}
+
+.hub-scope-space-thread-summary.hub-part-dot {
+  flex: none;
+  inline-size: var(--hub-space-2);
+  block-size: var(--hub-space-2);
+  border-radius: var(--hub-radius-pill);
+  background: var(--hub-accent);
+}
+
+.hub-scope-space-thread-line.hub-part-root {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--hub-space-1);
+  margin: 0;
+  padding-block: var(--hub-space-0-5);
+  color: var(--hub-text-tertiary);
+}
+
+.hub-scope-space-thread-line.hub-part-icon {
+  flex: none;
+  align-self: center;
+}
+
+.hub-scope-space-thread-line:is(.hub-part-title, .hub-part-all) {
+  padding: 0;
+  color: var(--hub-text-link);
+  font: inherit;
+  cursor: pointer;
+}
+
+.hub-scope-space-thread-line.hub-part-title {
+  min-inline-size: 0;
+  font-weight: var(--hub-type-strong-weight);
+  text-align: start;
+}
+
+.hub-scope-space-thread-line:is(.hub-part-title, .hub-part-all):is(:hover, :focus-visible) {
+  text-decoration: underline;
+}
+
+/* ------------------------------------------------------------------ */
+/* The thread panel                                                     */
+
+.hub-scope-space-thread.hub-part-root {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  block-size: 100%;
+  min-block-size: 0;
+}
+
+.hub-scope-space-thread.hub-part-header {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  block-size: var(--hub-layout-header-h);
+  padding: 0 var(--hub-space-2-5) 0 var(--hub-space-4);
+}
+
+.hub-scope-space-thread.hub-part-title {
+  flex: 1;
+  min-inline-size: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--hub-text-primary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* The overlay sheet and the phone's drawer title the panel themselves: the title steps aside. */
+:is(#hub-shell-context-overlay, .mobile-context-body) .hub-scope-space-thread.hub-part-title {
+  visibility: hidden;
+}
+
+.hub-scope-space-thread.hub-part-body {
+  display: grid;
+  min-block-size: 0;
+}
+
+.hub-scope-space-thread.hub-part-body > .hub-scope-space-channel.hub-part-root {
+  min-block-size: 0;
+}
+
+.hub-scope-space-thread:is(.hub-part-skeleton-row) {
+  display: grid;
+  gap: var(--hub-space-2);
+  padding: var(--hub-space-2-5) var(--hub-space-4);
+}
+
+.hub-scope-space-thread.hub-part-empty {
+  align-self: end;
+  margin: 0;
+  padding: var(--hub-space-3) var(--hub-space-4);
+  color: var(--hub-text-tertiary);
+  text-align: center;
+}
+
+.hub-scope-space-thread.hub-part-closed {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--hub-space-3);
+  padding: var(--hub-space-3) var(--hub-space-4);
+  color: var(--hub-text-secondary);
+}
+
+.hub-scope-space-thread.hub-part-anchor {
+  display: grid;
+  gap: var(--hub-space-0-5);
+  box-sizing: border-box;
+  inline-size: calc(100% - 2 * var(--hub-space-4));
+  margin: var(--hub-space-3) var(--hub-space-4);
+  padding: var(--hub-space-2) var(--hub-space-2-5);
+  border: var(--hub-line-width) solid var(--hub-line-subtle);
+  border-radius: var(--hub-radius-control);
+  background: var(--hub-surface-sunken);
+  color: var(--hub-text-secondary);
+  text-align: start;
+}
+
+.hub-scope-space-thread.hub-part-anchor[data-actionable] {
+  cursor: pointer;
+}
+
+.hub-scope-space-thread.hub-part-anchor[data-actionable]:is(:hover, :focus-visible) {
+  background: var(--hub-surface-hover);
+}
+
+.hub-scope-space-thread.hub-part-anchor-label {
+  color: var(--hub-text-tertiary);
+}
+
+.hub-scope-space-thread.hub-part-anchor-author {
+  color: var(--hub-text-primary);
+  font-weight: var(--hub-type-strong-weight);
+}
+
+.hub-scope-space-thread.hub-part-anchor-text {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow-wrap: anywhere;
+}
+
+/* ------------------------------------------------------------------ */
+/* The Threads list and the forum's post list                           */
+
+.hub-scope-space-threads.hub-part-root {
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  block-size: 100%;
+  min-block-size: 0;
+}
+
+.hub-scope-space-threads.hub-part-header {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  block-size: var(--hub-layout-header-h);
+  padding: 0 var(--hub-space-2-5) 0 var(--hub-space-4);
+}
+
+.hub-scope-space-threads.hub-part-title {
+  flex: 1;
+  min-inline-size: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--hub-text-primary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+:is(#hub-shell-context-overlay, .mobile-context-body) .hub-scope-space-threads.hub-part-title {
+  visibility: hidden;
+}
+
+.hub-scope-space-threads.hub-part-tabs {
+  padding: 0 var(--hub-space-4) var(--hub-space-2);
+}
+
+.hub-scope-space-threads.hub-part-body {
+  min-block-size: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 var(--hub-space-2) var(--hub-space-3);
+}
+
+.hub-scope-space-threads.hub-part-skeleton-row {
+  display: grid;
+  gap: var(--hub-space-2);
+  padding: var(--hub-space-2-5);
+}
+
+.hub-scope-space-threads.hub-part-list,
+.hub-scope-space-forum.hub-part-list {
+  display: grid;
+  gap: var(--hub-space-0-5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.hub-scope-space-threads.hub-part-row {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  border-radius: var(--hub-radius-row);
+}
+
+.hub-scope-space-threads.hub-part-row[data-hidden] .hub-scope-space-threads.hub-part-open {
+  opacity: 0.55;
+}
+
+.hub-scope-space-threads.hub-part-row:hover {
+  background: var(--hub-surface-hover);
+}
+
+.hub-scope-space-threads.hub-part-open,
+.hub-scope-space-forum.hub-part-post-open {
+  display: grid;
+  flex: 1;
+  gap: var(--hub-space-0-5);
+  min-inline-size: 0;
+  padding: var(--hub-space-2) var(--hub-space-2-5);
+  color: var(--hub-text-secondary);
+  font: var(--hub-type-caption);
+  text-align: start;
+  cursor: pointer;
+}
+
+.hub-scope-space-threads.hub-part-row-title-line,
+.hub-scope-space-forum.hub-part-post-title-line {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  min-inline-size: 0;
+}
+
+.hub-scope-space-threads.hub-part-row-title,
+.hub-scope-space-forum.hub-part-post-title {
+  flex: 1;
+  min-inline-size: 0;
+  color: var(--hub-text-primary);
+  font: var(--hub-type-body);
+  font-weight: var(--hub-type-strong-weight);
+}
+
+.hub-scope-space-threads[data-unread] .hub-scope-space-threads.hub-part-row-title,
+.hub-scope-space-forum[data-unread] .hub-scope-space-forum.hub-part-post-title {
+  color: var(--hub-text-primary);
+}
+
+.hub-scope-space-threads.hub-part-row-lock {
+  flex: none;
+  color: var(--hub-text-tertiary);
+}
+
+.hub-scope-space-threads.hub-part-row-badge {
+  flex: none;
+  color: var(--hub-text-tertiary);
+}
+
+.hub-scope-space-threads.hub-part-row-last {
+  min-inline-size: 0;
+}
+
+.hub-scope-space-threads.hub-part-row-meta,
+.hub-scope-space-forum.hub-part-post-meta {
+  color: var(--hub-text-tertiary);
+}
+
+.hub-scope-space-forum.hub-part-root {
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  block-size: 100%;
+  min-block-size: 0;
+  min-inline-size: 0;
+}
+
+.hub-scope-space-forum.hub-part-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--hub-space-3);
+  padding: var(--hub-space-3) var(--hub-space-4) var(--hub-space-2);
+}
+
+.hub-scope-space-forum.hub-part-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hub-space-1-5);
+  padding: 0 var(--hub-space-4) var(--hub-space-2);
+}
+
+.hub-scope-space-forum.hub-part-body {
+  min-block-size: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 var(--hub-space-3) var(--hub-space-4);
+}
+
+.hub-scope-space-forum.hub-part-skeleton-row {
+  display: grid;
+  gap: var(--hub-space-2);
+  padding: var(--hub-space-3);
+}
+
+.hub-scope-space-forum.hub-part-post {
+  border-radius: var(--hub-radius-row);
+}
+
+.hub-scope-space-forum.hub-part-post:hover {
+  background: var(--hub-surface-hover);
+}
+
+.hub-scope-space-forum.hub-part-post[data-archived] {
+  opacity: 0.7;
+}
+
+.hub-scope-space-forum.hub-part-post-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hub-space-1);
+}
+
+.hub-scope-space-forum.hub-part-post-icon {
+  display: inline;
+  vertical-align: -1px;
+}
+
+/* A tag, as a filter or a picker (pressed) and as a badge on a post. */
+.hub-scope-space-forum-tag.hub-part-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hub-space-1);
+  padding: var(--hub-space-0-5) var(--hub-space-2);
+  border: var(--hub-line-width) solid var(--hub-line-subtle);
+  border-radius: var(--hub-radius-pill);
+  background: transparent;
+  color: var(--hub-text-secondary);
+  font: var(--hub-type-caption);
+  cursor: pointer;
+}
+
+.hub-scope-space-forum-tag.hub-part-chip:is(:hover, :focus-visible) {
+  background: var(--hub-surface-hover);
+}
+
+.hub-scope-space-forum-tag.hub-part-chip[aria-pressed="true"] {
+  border-color: var(--hub-line-accent);
+  background: var(--hub-accent-soft);
+  color: var(--hub-accent-ink);
+}
+
+.hub-scope-space-forum-tag.hub-part-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hub-space-1);
+  padding: 0 var(--hub-space-1-5);
+  border-radius: var(--hub-radius-pill);
+  background: var(--hub-surface-sunken);
+  color: var(--hub-text-secondary);
+}
+
+/* ------------------------------------------------------------------ */
+/* The dialogs' fields and the forum's tag settings                     */
+
+.hub-scope-space-thread-form.hub-part-fields {
+  display: grid;
+  gap: var(--hub-space-3);
+}
+
+.hub-scope-space-thread-form.hub-part-tags {
+  display: grid;
+  gap: var(--hub-space-2);
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.hub-scope-space-thread-form.hub-part-tag-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hub-space-1-5);
+}
+
+.hub-scope-space-thread-form.hub-part-error {
+  margin: 0;
+  color: var(--hub-danger-ink);
+}
+
+.hub-scope-space-forum-tags.hub-part-root {
+  display: grid;
+  gap: var(--hub-space-3);
+  padding: var(--hub-space-4);
+}
+
+.hub-scope-space-forum-tags:is(.hub-part-title, .hub-part-hint, .hub-part-empty) {
+  margin: 0;
+}
+
+.hub-scope-space-forum-tags:is(.hub-part-hint, .hub-part-empty) {
+  color: var(--hub-text-tertiary);
+}
+
+.hub-scope-space-forum-tags.hub-part-list {
+  display: grid;
+  gap: var(--hub-space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.hub-scope-space-forum-tags.hub-part-row {
+  display: grid;
+  grid-template-columns: 4.5rem minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--hub-space-2);
+}
+
+.hub-scope-space-forum-tags.hub-part-emoji {
+  min-inline-size: 0;
+}
+
+.hub-scope-space-forum-tags:is(.hub-part-actions, .hub-part-save) {
+  display: flex;
+  justify-content: flex-start;
+}
+
+/* ------------------------------------------------------------------ */
+/* The sidebar's nested thread rows                                     */
+
+.hub-scope-channel-thread-row.hub-part-root,
+.hub-scope-channel-thread-row.hub-part-more-root {
+  display: flex;
+  min-inline-size: 0;
+  list-style: none;
+}
+
+.hub-scope-channel-thread-row.hub-part-link {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--hub-space-2);
+  min-inline-size: 0;
+  padding: var(--hub-space-1) var(--hub-space-2);
+  padding-inline-start: var(--hub-space-8);
+  border-radius: var(--hub-radius-row);
+  color: var(--hub-text-secondary);
+  text-align: start;
+  cursor: pointer;
+}
+
+.hub-scope-channel-thread-row.hub-part-link:is(:hover, :focus-visible) {
+  background: var(--hub-surface-nav-hover);
+  color: var(--hub-text-primary);
+}
+
+.hub-scope-channel-thread-row.hub-part-root[data-unread] .hub-scope-channel-thread-row.hub-part-name {
+  color: var(--hub-text-primary);
+  font-weight: var(--hub-type-strong-weight);
+}
+
+.hub-scope-channel-thread-row.hub-part-icon {
+  flex: none;
+  color: var(--hub-text-tertiary);
+}
+
+.hub-scope-channel-thread-row.hub-part-name {
+  flex: 1;
+  min-inline-size: 0;
+}
+
+.hub-scope-channel-thread-row.hub-part-end {
+  flex: none;
+}
+
+.hub-scope-channel-thread-row.hub-part-more {
+  padding: var(--hub-space-1) var(--hub-space-2);
+  padding-inline-start: var(--hub-space-8);
+  color: var(--hub-text-tertiary);
+  text-align: start;
+  cursor: pointer;
+}
+
+.hub-scope-channel-thread-row.hub-part-more:is(:hover, :focus-visible) {
+  color: var(--hub-text-primary);
+  text-decoration: underline;
+}

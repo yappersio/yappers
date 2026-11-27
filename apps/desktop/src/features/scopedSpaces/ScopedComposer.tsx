@@ -19,7 +19,7 @@ import type { ContactSnapshot, SpaceAttachmentSelection } from "../../bridge/bac
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
 import type { ScopedChannelSummary, ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
-import { scopedCreatePoll, scopedSendGif } from "../../bridge/scopedMessagesBridge";
+import { scopedCreatePoll, scopedSendGif, scopedSendMessage } from "../../bridge/scopedMessagesBridge";
 import { scopedSendSticker } from "../../bridge/scopedExpressionsBridge";
 import { commandErrorMessage } from "../../i18n/commandErrors";
 import { toast } from "../../shared/ui/overlay/toast";
@@ -60,6 +60,8 @@ import { channelCandidates } from "../composer/channelModel";
 import { referencesForSend } from "../composer/referenceModel";
 import { insertText } from "../composer/pasteModel";
 import { composerReplies } from "../composer/replyStore";
+import type { ComposerReply } from "../composer/replyModel";
+import type { SpaceReference } from "../../state/sendIntents";
 import { currentSelection, useDraftEditor } from "../composer/useDraftEditor";
 import { useComposerPaste } from "../composer/useComposerPaste";
 import { useFileDrop } from "../composer/useFileDrop";
@@ -81,6 +83,7 @@ import { ScopedTypingLine } from "./ScopedTypingLine";
 import { useScopedSendPacing } from "./useScopedSendPacing";
 import { useScopedTypingSender } from "./useScopedTypingSender";
 import { useWordFilterGate } from "./useWordFilterGate";
+import { threadScopeId } from "./threads/threadModel";
 import { newcomerBlock, newcomerLeftParts, waitParts } from "./scopedPacingModel";
 
 /** The channel message limit in characters (design-system 10.2); the counter shows from 3,600. */
@@ -173,6 +176,34 @@ export const COMPOSER_GLYPHS: Partial<Record<ExperienceId, { attach: ReactNode; 
   relay: { attach: <Plus focusable={false} /> },
 };
 
+/**
+ * Sends a text message. A channel's goes to its send queue (kept on this device first, shown as a
+ * pending row); a thread's goes straight to the backend naming the thread, because the channel's
+ * queue would show it as a pending row in the channel's own timeline.
+ */
+export async function sendScopedComposerText(input: {
+  spaceId: string;
+  channelId: string;
+  thread: string | undefined;
+  text: string;
+  reply: ComposerReply | null;
+  mentions: readonly string[];
+  references: readonly SpaceReference[];
+}): Promise<void> {
+  const { spaceId, channelId, thread, text, reply, mentions, references } = input;
+  if (thread === undefined) {
+    await scopedSendQueue.submit({
+      spaceId,
+      channelId,
+      ...(reply === null ? {} : { replyTo: reply }),
+      ...(mentions.length === 0 ? {} : { mentions }),
+      ...(references.length === 0 ? {} : { references }),
+    }, text);
+    return;
+  }
+  await scopedSendMessage(spaceId, channelId, text, reply?.targetId ?? null, mentions, references, null, thread);
+}
+
 export interface ScopedComposerProps {
   /** The reader's account: who "You" is, and whose friends' names people are mentioned by. */
   accountId: string;
@@ -198,6 +229,12 @@ export interface ScopedComposerProps {
   localName: string | null;
   /** The reader's own message being edited in this composer (the edit strip), or null. */
   editing: ScopedMessage | null;
+  /**
+   * The thread this composer writes into (its anchor): every send names it, its draft and reply
+   * are the thread's own, and it queues nothing in the channel's send queue. Absent in the
+   * channel's own composer.
+   */
+  thread?: string;
   /** Up in an empty composer: edit the last own message. */
   onEditLast(): void;
   /** The edit was cancelled or saved. */
@@ -263,6 +300,7 @@ export function ScopedComposer({
   contacts,
   localName,
   editing,
+  thread,
   onEditLast,
   onEditEnd,
   inputRef,
@@ -274,14 +312,16 @@ export function ScopedComposer({
   const glyphs = COMPOSER_GLYPHS[effective.experience];
   const numbers = useMemo(() => new Intl.NumberFormat(localeTag), [localeTag]);
   const confirm = useConfirm();
+  // A thread's draft, reply and app draft are its own, apart from the channel's.
+  const scopeId = thread === undefined ? channelId : threadScopeId(channelId, thread);
   const appDraftTarget = useMemo<WebxdcDraftTarget>(
-    () => ({ kind: "space", spaceId, channelId }),
-    [spaceId, channelId],
+    () => ({ kind: "space", spaceId, channelId: scopeId }),
+    [spaceId, scopeId],
   );
   const openingAppDraft = peekWebxdcDraft(appDraftTarget);
   const openingAppDraftApplied = useRef(openingAppDraft);
   const [value, setValue] = useState(() =>
-    mergeWebxdcDraftText(scopedDraft(spaceId, channelId), openingAppDraft?.text ?? ""),
+    mergeWebxdcDraftText(scopedDraft(spaceId, scopeId), openingAppDraft?.text ?? ""),
   );
   const [sendState, setSendState] = useState<ComposerSendState>("idle");
   const [feedback, setFeedback] = useState<ComposerFeedback | null>(null);
@@ -296,7 +336,7 @@ export function ScopedComposer({
   const editingId = editing?.messageId ?? null;
   const busy = sendState === "sending" || picking || adding || removingIndex !== null || discarding;
   // The typing signals of a new message: not in a read-only channel, not while editing.
-  const typing = useScopedTypingSender(spaceId, channelId, !readOnly && editing === null);
+  const typing = useScopedTypingSender(spaceId, channelId, !readOnly && editing === null && thread === undefined);
   const pacing = useScopedSendPacing(spaceId, channelId, !readOnly);
   const paced = editing === null ? pacing.wait : null;
   // #56: a newcomer's first day: what is locked, said before a send, and the draft checked as typed.
@@ -306,7 +346,7 @@ export function ScopedComposer({
   // Webxdc S5: "Add app" sends a file, so it needs what a file needs here (the composer itself is
   // shown only to a writer of the channel), and a platform that runs apps.
   const appsAvailable = useWebxdcStore((state) => state.available === true);
-  const appsAllowed = appsAvailable && attachAllowed && editing === null;
+  const appsAllowed = appsAvailable && attachAllowed && editing === null && thread === undefined;
 
   // What the async work below reads at the moment it lands, not as it was when it began.
   const selectionRef = useRef<SpaceAttachmentSelection | null>(null);
@@ -349,8 +389,8 @@ export function ScopedComposer({
   // The draft outlives the composer (a channel switch, a Space round trip);
   // during an edit the draft is the stashed text.
   useEffect(() => {
-    keepDraft(spaceId, channelId, editingId === null ? value : stash.current);
-  }, [channelId, editingId, spaceId, value]);
+    keepDraft(spaceId, scopeId, editingId === null ? value : stash.current);
+  }, [editingId, scopeId, spaceId, value]);
 
   // A Yapp's sendToChat draft lands here: its text after what the reader
   // typed, and its file as the tray's selection. A file that would replace
@@ -365,7 +405,7 @@ export function ScopedComposer({
         if (incoming.text.length > 0 && incoming !== openingAppDraftApplied.current) {
           setValue((current) => {
             const next = mergeWebxdcDraftText(current, incoming.text);
-            keepDraft(spaceId, channelId, next);
+            keepDraft(spaceId, scopeId, next);
             return next;
           });
         }
@@ -377,7 +417,7 @@ export function ScopedComposer({
     };
     apply();
     return subscribeWebxdcDrafts(apply);
-  }, [appDraftTarget, channelId, setSelection, spaceId]);
+  }, [appDraftTarget, channelId, scopeId, setSelection, spaceId]);
 
   useEffect(() => {
     if (TRACE_LATENCY) installDroppedInputTrace();
@@ -407,7 +447,7 @@ export function ScopedComposer({
   }, [editing, editingId]);
 
   // A reply (test round 1, T20): the rows of this channel offer Reply while the composer takes them.
-  const replyKey = scopedSendKey(spaceId, channelId);
+  const replyKey = scopedSendKey(spaceId, scopeId);
   const strip = useReplyStrip({
     conversationKey: replyKey,
     takesReplies: !readOnly,
@@ -482,7 +522,7 @@ export function ScopedComposer({
     candidates,
     channels: channelOptions,
     edit,
-    contextKey: `${accountId}:${spaceId}:${channelId}`,
+    contextKey: `${accountId}:${spaceId}:${scopeId}`,
   });
   followRef.current = mention.follow;
 
@@ -580,7 +620,7 @@ export function ScopedComposer({
   function sendGif(gif: PickedGif) {
     const replyTo = strip.reply?.targetId ?? null;
     strip.clear();
-    void scopedSendGif(spaceId, channelId, gif, replyTo).catch((error) => {
+    void scopedSendGif(spaceId, channelId, gif, replyTo, thread ?? null).catch((error) => {
       toast.show({
         tone: "danger",
         title: commandErrorMessage(locale, commandErrorCode(error)),
@@ -596,7 +636,7 @@ export function ScopedComposer({
       sticker.kind === "personal"
         ? ({ kind: "personal", stickerId: sticker.stickerId, title: sticker.title } as const)
         : ({ kind: "space", packItem: sticker.packItem } as const);
-    void scopedSendSticker(spaceId, channelId, outgoing, replyTo).catch((error) => {
+    void scopedSendSticker(spaceId, channelId, outgoing, replyTo, thread ?? null).catch((error) => {
       toast.show({
         tone: "danger",
         title: commandErrorMessage(locale, commandErrorCode(error)),
@@ -670,7 +710,7 @@ export function ScopedComposer({
       try {
         // The tour leaves the channel at once: the kept draft is emptied as well as the input.
         await startPerfDiagnostics(confirm, composerText.perfDiagnostics, messages.common.fileFilters.text, replyKey, () => {
-          keepDraft(spaceId, channelId, "");
+          keepDraft(spaceId, scopeId, "");
           setValue((current) => (current === submitted ? "" : current));
         });
       } finally {
@@ -727,13 +767,9 @@ export function ScopedComposer({
       keeping.current = true;
       const revision = lifetime.capture();
       try {
-        await scopedSendQueue.submit({
-          spaceId,
-          channelId,
-          ...(answered === null ? {} : { replyTo: answered }),
-          ...(mentions.length === 0 ? {} : { mentions }),
-          ...(references.length === 0 ? {} : { references }),
-        }, trimmed);
+        await sendScopedComposerText({
+          spaceId, channelId, thread, text: trimmed, reply: answered, mentions, references,
+        });
       } catch (error) {
         if (lifetime.current(revision)) {
           setFeedback({ tone: "danger", text: text.sendFailed(text.errorMessage(commandErrorCode(error))) });
@@ -748,7 +784,7 @@ export function ScopedComposer({
       pacing.noteSent();
       if (!lifetime.current(revision)) {
         // The composer moved on meanwhile: the kept draft goes, unless it changed since.
-        if (scopedDraft(spaceId, channelId) === submitted) keepDraft(spaceId, channelId, "");
+        if (scopedDraft(spaceId, scopeId) === submitted) keepDraft(spaceId, scopeId, "");
         return;
       }
       // Only what was sent is cleared: text typed meanwhile stays.
@@ -773,6 +809,7 @@ export function ScopedComposer({
       mentions,
       references,
       unstripped === "sendAnyway",
+      thread ?? null,
     );
     if (!result.ok) {
       setSendState("failed");
@@ -854,7 +891,7 @@ export function ScopedComposer({
       <div data-scope="space-composer" data-part="typing"
         className="hub-has-scope hub-scope-space-composer hub-has-part hub-part-typing"
       >
-        <ScopedTypingLine spaceId={spaceId} channelId={channelId} />
+        {thread === undefined && <ScopedTypingLine spaceId={spaceId} channelId={channelId} />}
       </div>
       <HubComposer
         value={value}

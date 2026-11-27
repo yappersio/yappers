@@ -69,7 +69,7 @@ export const createFormsMessages = {
     `The channel was created, but its slow mode wasn't saved. ${reason} Set it in channel settings.`,
 
   // Create channel: the type cards, the announcement's writers and the channel icon.
-  channelKindLabel: (kind: "text" | "voice" | "announcement" | "app"): string => {
+  channelKindLabel: (kind: "text" | "voice" | "announcement" | "app" | "forum"): string => {
     switch (kind) {
       case "text":
         return "Text channel";
@@ -79,9 +79,11 @@ export const createFormsMessages = {
         return "Announcement channel";
       case "app":
         return "App room";
+      case "forum":
+        return "Forum";
     }
   },
-  channelKindDescription: (kind: "text" | "voice" | "announcement" | "app"): string => {
+  channelKindDescription: (kind: "text" | "voice" | "announcement" | "app" | "forum"): string => {
     switch (kind) {
       case "text":
         return "Messages and files";
@@ -91,6 +93,8 @@ export const createFormsMessages = {
         return "Everyone reads, chosen people write";
       case "app":
         return "One Yapp for everyone here";
+      case "forum":
+        return "Posts people can discuss";
     }
   },
   writersLegend: "Who can write",

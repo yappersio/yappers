@@ -4,18 +4,20 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { HubTabs } from "../../shared/ui/primitive/HubTabs";
+import type { ScopedChannelType } from "../../bridge/scopedSpacesBridge";
 
 import { ScopedChannelAccessSection } from "./ScopedChannelAccessSection";
 import { ScopedChannelIconSection } from "./ScopedChannelIconSection";
 import { ScopedChannelPermissionsSection } from "./ScopedChannelPermissionsSection";
 import { ScopedSlowModeSetting } from "./ScopedPacingSettings";
+import { ScopedForumTagsSection } from "./threads/ScopedForumTagsSection";
 import type { ScopedQueryEntry } from "./scopedSpaceQueryStore";
 
 /**
  * A channel's settings (design-system 10.6, ADR 0055 plan slice S36c; #55, owner 2026-10-15) as
  * their own modal for an account holding `manage_channels`: one header ("#name settings") and one
  * close; on a wide screen the sections are tabs under its header -- Icon (test round 1, T19),
- * Slow mode (P-MODERATION-SCALE), Access and, for an account that also holds `manage_roles`
+ * Slow mode (P-MODERATION-SCALE), Access, for a forum its post Tags, and, for an account that also holds `manage_roles`
  * (`canEditPermissions`), Permissions (7f) -- and on a phone a full-screen page with the sections one
  * under the other. Every entry point (the channel row's menu, its gear) opens this one surface. The
  * route keys it by channel, so nothing picked or pending for one channel carries over to the next.
@@ -25,6 +27,7 @@ export function ScopedChannelSettingsPanel({
   channelId,
   channelName,
   channelIcon,
+  channelType,
   categoryName,
   accessEntry,
   permissionsEntry,
@@ -38,6 +41,8 @@ export function ScopedChannelSettingsPanel({
   channelName: string;
   /** The channel's icon (a library id) now, or `null`. */
   channelIcon: string | null;
+  /** The channel's type: a forum's settings add its post tags. */
+  channelType: ScopedChannelType | null;
   /** The name of the category the channel sits in, if any. */
   categoryName: string | null;
   accessEntry: ScopedQueryEntry | null;
@@ -62,6 +67,8 @@ export function ScopedChannelSettingsPanel({
     { id: "slow-mode", label: text.slowModeLabel, content: <ScopedSlowModeSetting spaceId={spaceId} channelId={channelId} /> },
     { id: "access", label: text.channelAccessHeading,
       content: <ScopedChannelAccessSection spaceId={spaceId} channelId={channelId} entry={accessEntry} members={members} roles={roles} /> },
+    ...(channelType === "forum" ? [{ id: "tags", label: messages.threads.forumTagsTab,
+      content: <ScopedForumTagsSection spaceId={spaceId} channelId={channelId} /> }] : []),
     ...(canEditPermissions ? [{ id: "permissions", label: text.channelPermissionsHeading,
       content: <ScopedChannelPermissionsSection spaceId={spaceId} channelId={channelId} channelName={channelName} categoryName={categoryName} entry={permissionsEntry} roles={roles} /> }] : []),
   ];

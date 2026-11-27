@@ -90,6 +90,17 @@ import { ScopedInviteDialog } from "./ScopedInviteDialog";
 import { ScopedMemberPanel } from "./ScopedMemberPanel";
 import { ScopedOwnershipOfferNotice } from "./ScopedOwnershipOfferNotice";
 import { ScopedPinnedPanel } from "./ScopedPinnedPanel";
+import { ScopedForumView } from "./threads/ScopedForumView";
+import { ScopedNewThreadDialog } from "./threads/ScopedNewThreadDialog";
+import { ScopedThreadNameDialog } from "./threads/ScopedThreadNameDialog";
+import { ScopedThreadPanel } from "./threads/ScopedThreadPanel";
+import { ScopedThreadsList } from "./threads/ScopedThreadsList";
+import { ThreadActionsProvider, type ThreadActions } from "./threads/ThreadActionsContext";
+import { defaultThreadTitle } from "./threads/threadModel";
+import { scopedCreateThread } from "../../bridge/scopedThreadsBridge";
+import type { ScopedThreadSummary } from "../../bridge/scopedThreadDto";
+import type { ScopedMessage } from "../../bridge/scopedMessageDto";
+import { commandErrorCode } from "../../bridge/scopedValidation";
 import { ScopedMemberLooksProvider } from "./ScopedRoleName";
 import { ScopedSpaceSettingsPanel } from "./ScopedSpaceSettingsPanel";
 import { SpaceRelaysTip } from "./ScopedSpaceRelayControls";
@@ -164,9 +175,14 @@ export type ScenePanel =
   | { kind: "settings"; section?: "moderation" }
   | { kind: "search"; channelId: string; previous: ScenePanel }
   | { kind: "pins"; channelId: string }
-  | { kind: "shared"; channelId: string };
+  | { kind: "shared"; channelId: string }
+  /** A channel's Threads list. */
+  | { kind: "threads"; channelId: string }
+  /** One thread (its anchor), with what the opener knew of it. */
+  | { kind: "thread"; channelId: string; anchor: string; summary?: ScopedThreadSummary };
 
-export type ResolvedPanel = "none" | "members" | "settings" | "search" | "pins" | "shared" | "voice";
+export type ResolvedPanel =
+  | "none" | "members" | "settings" | "search" | "pins" | "shared" | "threads" | "thread" | "voice";
 
 export interface SceneContextPresentation { title:string; titleName?:string; node:ReactNode }
 
@@ -376,8 +392,11 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
     if (panel.kind === "search" && panel.channelId !== shownId) {
       clearScopedSearch(scopedSearchStore, spaceId, panel.channelId);
       setPanel(panel.previous);
-    } else if ((panel.kind === "pins" || panel.kind === "shared") && panel.channelId !== shownId) {
-      // Pins and shared content belong to their channel.
+    } else if (
+      (panel.kind === "pins" || panel.kind === "shared" || panel.kind === "threads" || panel.kind === "thread") &&
+      panel.channelId !== shownId
+    ) {
+      // Pins, shared content and threads belong to their channel.
       setPanel({ kind: "auto" });
     }
   }, [panel, shownId, spaceId]);
@@ -429,6 +448,74 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   const sharedSignal = useMemo(
     () => scopedSharedSignal(messagesEntry?.kind === "messages" ? messagesEntry.messages : []),
     [messagesEntry],
+  );
+
+  // -- threads (docs/design/threads.md) -------------------------------------------
+  // The thread on screen fills the stage ("open full size"; a phone always shows it that way).
+  const [threadFull, setThreadFull] = useState(false);
+  // A request to open a thread or a list of another channel waits for the route to get there.
+  const [pendingThread, setPendingThread] = useState<
+    | { kind: "thread"; channelId: string; anchor: string; summary?: ScopedThreadSummary }
+    | { kind: "threads"; channelId: string }
+    | null
+  >(null);
+  // The message a thread is being made on, and the channel it is in.
+  const [nameFor, setNameFor] = useState<{ message: ScopedMessage; channelId: string } | null>(null);
+  const threadComposerRef = useRef<HTMLTextAreaElement>(null);
+  const [newThreadOpen, setNewThreadOpen] = useState(false);
+  const threadsShown = panel.kind === "threads" && panel.channelId === shownId && contextColumn.shown;
+  const toggleThreads = useCallback(() => {
+    if (shownId === null) return;
+    if (threadsShown) {
+      closePanel();
+      return;
+    }
+    setThreadFull(false);
+    setPanel({ kind: "threads", channelId: shownId });
+    contextColumn.reveal();
+  }, [closePanel, contextColumn, shownId, threadsShown]);
+  const requestThread = useCallback(
+    (request: NonNullable<typeof pendingThread>) => {
+      // A forum's list of threads is its own main view: there is no panel to open for it.
+      const forum = channels.find((candidate) => candidate.channelId === request.channelId)?.channelType === "forum";
+      if (request.kind === "threads" && forum) {
+        if (request.channelId !== shownId) {
+          void navigate(buildSpaceChannelRoute(spaceId, request.channelId), {
+            state: productLocationState(accountId),
+          });
+        }
+        return;
+      }
+      setPendingThread(request);
+      if (request.channelId !== shownId) {
+        void navigate(buildSpaceChannelRoute(spaceId, request.channelId), {
+          state: productLocationState(accountId),
+        });
+      }
+    },
+    [accountId, channels, navigate, shownId, spaceId],
+  );
+  useEffect(() => {
+    if (pendingThread === null || pendingThread.channelId !== shownId) return;
+    setPendingThread(null);
+    setThreadFull(pendingThread.kind === "thread" && isMobileRuntime());
+    setPanel(
+      pendingThread.kind === "thread"
+        ? { kind: "thread", channelId: pendingThread.channelId, anchor: pendingThread.anchor, summary: pendingThread.summary }
+        : { kind: "threads", channelId: pendingThread.channelId },
+    );
+    contextColumn.reveal();
+  }, [contextColumn, pendingThread, shownId]);
+  const threadActions = useMemo<ThreadActions>(
+    () => ({
+      canCreate: channelCapabilities.createThreads,
+      openThread: (target) => requestThread({ kind: "thread", ...target }),
+      createThread: (message) => {
+        if (shownId !== null) setNameFor({ message, channelId: shownId });
+      },
+      openThreadList: (target) => requestThread({ kind: "threads", channelId: target }),
+    }),
+    [channelCapabilities.createThreads, requestThread, shownId],
   );
 
   // -- search, jump and highlight ------------------------------------------------
@@ -565,7 +652,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
     messagesEntry?.kind === "messages" ? messagesEntry.messages.length : 0,
   );
   const arrived =
-    channelsPhase !== "loading" && (channel === null || channel.channelType === "voice" || messagesPhase !== "loading");
+    channelsPhase !== "loading" && (channel === null || channel.channelType === "voice" || channel.channelType === "forum" || messagesPhase !== "loading");
   useTravelArrival(active ? spaceArrivalKey(spaceId) : null, arrived);
 
   // -- keys (on screen only) ----------------------------------------------------
@@ -590,7 +677,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
         keys: [{ key: "f", ctrl: true }],
         editable: true,
         run: () => {
-          if (latest.current.channel?.channelType !== "text") return false;
+          if (latest.current.channel?.channelType !== "text" && latest.current.channel?.channelType !== "forum") return false;
           searchRef.current?.focus();
           return true;
         },
@@ -866,29 +953,34 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   );
 
   const textChannel = channel !== null && channel.channelType === "text" ? channel : null;
+  // A forum has the room header too (search, people, shared files), but no pins and no timeline.
+  const forumChannel = channel !== null && channel.channelType === "forum" ? channel : null;
+  const roomChannel = textChannel ?? forumChannel;
   // The room header's people icon is the one control for the context column on a channel page,
   // as in Discord; the shell's title-bar toggle leaves its slot empty there. A voice or app
   // channel has no room header, so the title-bar toggle keeps working as on every other page.
   useOwnContextToggle(!unsynced && channelHeaderOwnsContextToggle(channel?.channelType ?? null));
   const membersControlsId = contextColumn.mode === "overlay" ? "hub-shell-context-overlay" : "hub-shell-context";
   let stageHeader: ReactNode = null;
-  if (textChannel !== null) {
+  if (roomChannel !== null) {
     stageHeader = (
       <ScopedChannelHeader
-        key={textChannel.channelId}
+        key={roomChannel.channelId}
         spaceId={spaceId}
-        channel={textChannel}
-        categoryName={categories.find((category) => category.categoryId === textChannel.categoryId)?.name ?? null}
+        channel={roomChannel}
+        categoryName={categories.find((category) => category.categoryId === roomChannel.categoryId)?.name ?? null}
         membersOpen={membersShown}
         onToggleMembers={toggleMembers}
         membersControlsId={membersControlsId}
         pinsOpen={pinsShown}
         onTogglePins={togglePins}
+        threadsOpen={threadsShown}
+        onToggleThreads={textChannel === null ? undefined : toggleThreads}
         sharedOpen={sharedShown}
         onToggleShared={toggleShared}
         searchOpen={searchOpen}
         onSearchOpenChange={(open) => {
-          if (open) setSearchOpenFor(textChannel.channelId);
+          if (open) setSearchOpenFor(roomChannel.channelId);
           else closeSearch();
         }}
         onSearchSubmitted={() => {
@@ -896,7 +988,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
           setPanel((current) =>
             current.kind === "search"
               ? current
-              : { kind: "search", channelId: textChannel.channelId, previous: current },
+              : { kind: "search", channelId: roomChannel.channelId, previous: current },
           );
         }}
         onEnterResults={() => focusFirstResult()}
@@ -906,6 +998,60 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   } else if (channelsPhase === "loading") {
     stageHeader = <ScopedChannelHeaderSkeleton />;
   }
+
+  // The thread on screen: in the side column, or -- opened full size, and always on a phone -- in
+  // the stage in place of the channel's own view.
+  const threadPanel =
+    panel.kind === "thread" && panel.channelId === shownId && roomChannel !== null ? panel : null;
+  const threadIsFull = threadPanel !== null && (threadFull || isMobileRuntime());
+  const threadMembers = membersEntry?.kind === "members" && membersEntry.status !== "loading" ? membersEntry.members : null;
+  const threadRoles = rolesEntry?.kind === "roles" && rolesEntry.status !== "loading" ? rolesEntry.roles : null;
+  const closeThread = () => {
+    setThreadFull(false);
+    if (threadIsFull) setPanel({ kind: "auto" });
+    else closePanel();
+  };
+  const threadElement = (full: boolean): ReactNode =>
+    threadPanel === null || roomChannel === null ? null : (
+      <SpaceReplyJumpProvider
+        value={(createOperationId) => {
+          if (full) {
+            setThreadFull(false);
+            setPanel({ kind: "auto" });
+          }
+          return jumpToOperation(createOperationId);
+        }}
+      >
+        <ScopedThreadPanel
+          key={`${threadPanel.channelId}:${threadPanel.anchor}`}
+          accountId={accountId}
+          spaceId={spaceId}
+          channel={roomChannel}
+          channels={channels}
+          anchor={threadPanel.anchor}
+          initial={threadPanel.summary}
+          localName={localName}
+          contacts={contacts}
+          ownerAccountId={space?.ownerAccountId ?? null}
+          members={threadMembers}
+          roles={threadRoles}
+          canDeleteOthers={canDeleteOthers}
+          canReact={channelCapabilities.react}
+          canAttachFiles={channelCapabilities.attachFiles}
+          canSendInThreads={channelCapabilities.sendInThreads}
+          canManageExpressions={space?.permissions.includes("manage_expressions") ?? false}
+          canManageChannels={canManageChannels}
+          full={full}
+          onToggleFull={() => setThreadFull((current) => !current)}
+          onClose={closeThread}
+          onOpenChannel={(nextChannelId) =>
+            void navigate(buildSpaceChannelRoute(spaceId, nextChannelId), { state: productLocationState(accountId) })
+          }
+          composerRef={threadComposerRef}
+        />
+      </SpaceReplyJumpProvider>
+    );
+  const fullThread = threadIsFull ? threadElement(true) : null;
 
   let stage: ReactNode = null;
   if (unsynced) {
@@ -1022,9 +1168,19 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
         call={call}
       />
     );
+  } else if (forumChannel !== null) {
+    stage = fullThread !== null ? fullThread : (
+      <ScopedForumView
+        key={forumChannel.channelId}
+        spaceId={spaceId}
+        channel={forumChannel}
+        naming={naming}
+        canCreate={channelCapabilities.createThreads}
+      />
+    );
   } else if (textChannel !== null) {
     // A reply's quoted line jumps to the message it answers through this scene's jump (T20).
-    stage = (
+    stage = fullThread !== null ? fullThread : (
       <SpaceReplyJumpProvider value={jumpToOperation}>
         <ScopedChannelView
           key={textChannel.channelId}
@@ -1112,15 +1268,15 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
       }
       break;
     case "search":
-      if (textChannel !== null) {
+      if (roomChannel !== null) {
         context = {
-          title: text.searchResultsTitle(textChannel.name),
-          titleName: textChannel.name,
+          title: text.searchResultsTitle(roomChannel.name),
+          titleName: roomChannel.name,
           node: (
             <ScopedChannelSearchPanel
               spaceId={spaceId}
-              channelId={textChannel.channelId}
-              channelName={textChannel.name}
+              channelId={roomChannel.channelId}
+              channelName={roomChannel.name}
               naming={naming}
               onClose={closeSearch}
               onJump={jumpToMessage}
@@ -1151,16 +1307,16 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
       }
       break;
     case "shared":
-      if (textChannel !== null) {
+      if (roomChannel !== null) {
         context = {
-          title: messages.sharedContent.titleChannel(textChannel.name),
-          titleName: textChannel.name,
+          title: messages.sharedContent.titleChannel(roomChannel.name),
+          titleName: roomChannel.name,
           node: (
             <ScopedSharedContent
-              key={textChannel.channelId}
+              key={roomChannel.channelId}
               spaceId={spaceId}
-              channelId={textChannel.channelId}
-              channelName={textChannel.name}
+              channelId={roomChannel.channelId}
+              channelName={roomChannel.name}
               naming={naming}
               signal={sharedSignal}
               onShow={jumpToOperation}
@@ -1168,6 +1324,35 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
             />
           ),
         };
+      }
+      break;
+    case "threads":
+      if (textChannel !== null) {
+        context = {
+          title: messages.threads.threadsTitle,
+          titleName: textChannel.name,
+          node: (
+            <ScopedThreadsList
+              key={textChannel.channelId}
+              spaceId={spaceId}
+              channelId={textChannel.channelId}
+              channelName={textChannel.name}
+              naming={naming}
+              canCreate={channelCapabilities.createThreads}
+              onNewThread={() => setNewThreadOpen(true)}
+              onOpen={(thread) =>
+                requestThread({ kind: "thread", channelId: thread.channelId, anchor: thread.anchor, summary: thread })
+              }
+              onClose={closePanel}
+            />
+          ),
+        };
+      }
+      break;
+    case "thread":
+      // Full size gives the stage the thread and leaves the column nothing to show.
+      if (threadPanel !== null && !threadIsFull) {
+        context = { title: messages.threads.threadPanelTitle, node: threadElement(false) };
       }
       break;
     case "voice":
@@ -1186,6 +1371,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
           channelId={settingsChannelId}
           channelName={settingsTarget?.name ?? ""}
           channelIcon={settingsTarget?.icon ?? null}
+          channelType={settingsTarget?.channelType ?? null}
           accessEntry={accessEntry}
           categoryName={categories.find((category) => category.categoryId === settingsTarget?.categoryId)?.name ?? null}
           permissionsEntry={settingsPermissionsEntry}
@@ -1208,6 +1394,40 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
             spaceId={spaceId}
             open={createCategoryOpen}
             onClose={() => setCreateCategoryOpen(false)}
+          />
+        </>
+      )}
+      {roomChannel !== null && (
+        <>
+          <ScopedThreadNameDialog
+            open={nameFor !== null}
+            mode="create"
+            initialTitle={defaultThreadTitle(
+              nameFor?.message.content.kind === "available" ? nameFor.message.content.text : null,
+            )}
+            onClose={() => setNameFor(null)}
+            onSubmit={async (title) => {
+              if (nameFor === null) return { ok: false, message: messages.threads.threadActionFailed };
+              try {
+                await scopedCreateThread(spaceId, nameFor.channelId, nameFor.message.createOperationId, title);
+              } catch (error) {
+                return { ok: false, message: text.errorMessage(commandErrorCode(error)) };
+              }
+              setNameFor(null);
+              requestThread({ kind: "thread", channelId: nameFor.channelId, anchor: nameFor.message.createOperationId });
+              return { ok: true };
+            }}
+          />
+          <ScopedNewThreadDialog
+            open={newThreadOpen}
+            mode="thread"
+            spaceId={spaceId}
+            channelId={roomChannel.channelId}
+            forumTags={null}
+            onClose={() => setNewThreadOpen(false)}
+            onStarted={(started) =>
+              requestThread({ kind: "thread", channelId: roomChannel.channelId, anchor: started.anchor })
+            }
           />
         </>
       )}
@@ -1247,6 +1467,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
     // No shell (tests, galleries): the slots' inline fallbacks.
     if (!active) return null;
     return (
+      <ThreadActionsProvider value={threadActions}>
       <div {...anatomyProps("div", {
         "data-scope": "space-scene",
         "data-part": "root",
@@ -1261,13 +1482,14 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
         {voiceSession}
         {dialogs}
       </div>
+      </ThreadActionsProvider>
     );
   }
 
   // The adopting slots come first: their hosts are in place before the
   // content's layout effects run (a revealed timeline restores its offset).
   return (
-    <>
+    <ThreadActionsProvider value={threadActions}>
       <ScenePresentation>
       {active && (
         <>
@@ -1295,7 +1517,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
       </ScenePresentation>
       {active && voiceSession}
       {active && dialogs}
-    </>
+    </ThreadActionsProvider>
   );
 
   function focusFirstResult() {

@@ -480,6 +480,12 @@ export const scopedSpacesMessages = {
         return "Nachrichten moderieren";
       case "pin_messages":
         return "Nachrichten anheften";
+      case "create_threads":
+        return "Threads starten";
+      case "send_in_threads":
+        return "In Threads schreiben";
+      case "manage_threads":
+        return "Threads verwalten";
     }
   },
 

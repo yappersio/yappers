@@ -457,6 +457,12 @@ export const scopedSpacesMessages = {
         return "Moderate messages";
       case "pin_messages":
         return "Pin messages";
+      case "create_threads":
+        return "Start threads";
+      case "send_in_threads":
+        return "Send in threads";
+      case "manage_threads":
+        return "Manage threads";
     }
   },
 
