@@ -115,11 +115,12 @@ fn sun(p: vec2f, centre: vec2f, radius: f32, color: vec3f, strength: f32) -> vec
     color += params.warm.rgb * pow(cloudC, 3.0) * 0.22;
     color += params.outer.rgb * exp(-dot(p, p) / 26000.0) * 0.5;
   } else if (mode == 4u) {
-    // Lens: large out-of-focus discs.
+    // Lens: large out-of-focus discs drifting through the frame.
     color = mix(params.paper.rgb, params.sky.rgb, 0.35);
     let cellSize = 145.0;
-    let cell = floor(p / cellSize);
-    let local = fract(p / cellSize) - 0.5;
+    let drift = vec2f(sin(params.time * 0.05), cos(params.time * 0.037)) * 26.0;
+    let cell = floor((p + drift) / cellSize);
+    let local = fract((p + drift) / cellSize) - 0.5;
     let rnd = hash21(cell);
     let centre = vec2f(hash21(cell + 7.0) - 0.5, hash21(cell + 13.0) - 0.5) * 0.45;
     let disc = 1.0 - smoothstep(0.18, 0.34 + rnd * 0.22, length(local - centre));

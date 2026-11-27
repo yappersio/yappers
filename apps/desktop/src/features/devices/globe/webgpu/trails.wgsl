@@ -125,19 +125,28 @@ struct VertexOut {
   out.color = lights.color[trail].rgb;
   out.halo = 0.0;
 
+  let mode = u32(lights.crt + 0.5);
   if (segment == POINTS - 1u) {
-    // Head halo: a small screen-aligned quad with a radial falloff.
+    // Head halo: a small screen-aligned quad with a radial falloff. Radar lights flare as its
+    // sweep line crosses their bearing.
     let headPosition = orbit(trail, params.time);
     let head = project(headPosition);
     let centered = vec2f(corner.x * 2.0 - 1.0, corner.y);
-    out.position = clip(head + centered * HALO_RADIUS_PX, params.aspect);
+    var flare = 1.0;
+    if (mode == 1u) {
+      let bearing = atan2(headPosition.y, headPosition.x);
+      let sweep = params.time * 0.8;
+      let delta = abs(atan2(sin(bearing - sweep), cos(bearing - sweep)));
+      flare = 1.0 + (1.0 - smoothstep(0.0, 0.45, delta)) * 1.1;
+    }
+    out.position = clip(head + centered * HALO_RADIUS_PX * flare, params.aspect);
     out.local = centered;
-    out.alpha = smoothstep(1.2, 2.4, params.time) * coreVisibility(headPosition) * lights.color[trail].a;
+    out.alpha = smoothstep(1.2, 2.4, params.time) * coreVisibility(headPosition) *
+      lights.color[trail].a * flare;
     out.halo = 1.0;
     return out;
   }
 
-  let mode = u32(lights.crt + 0.5);
   if (mode == 1u && (segment % 7u) < 3u) { return out; }
   if (mode == 7u && (segment % 5u) < 2u) { return out; }
   let fade = 1.0 - f32(segment + 1u) / f32(POINTS);
