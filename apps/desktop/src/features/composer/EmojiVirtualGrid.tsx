@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 
 import { EMOJI_COLUMNS } from "./emojiModel";
 import { EmojiGlyph } from "../../shared/ui/EmojiGlyph";
+import { isImeKey } from "../../shared/ui/composite/sendMorphModel";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
 const ROW_HEIGHT = 42;
@@ -121,7 +122,7 @@ export function EmojiVirtualGrid({ items, label, initialKey, focusRequest, onFoc
   }, [focusRequest, items]);
 
   function onKeyDown(event: KeyboardEvent<HTMLButtonElement>, index: number, item: EmojiGridItem) {
-    if (event.nativeEvent.isComposing || event.ctrlKey || event.altKey || event.metaKey) return;
+    if (isImeKey(event.nativeEvent) || event.ctrlKey || event.altKey || event.metaKey) return;
     if ((event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) && item.hasVariants && onVariants) {
       event.preventDefault(); onVariants(item); return;
     }

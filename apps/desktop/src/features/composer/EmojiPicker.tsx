@@ -4,6 +4,7 @@ import { Apple, Flag, Hand, Hash, History, LayoutGrid, Leaf, Lightbulb, Plane, S
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
+import { isImeKey } from "../../shared/ui/composite/sendMorphModel";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubPopover } from "../../shared/ui/primitive/HubPopover";
 import { HubSearchField } from "../../shared/ui/primitive/HubSearchField";
@@ -49,11 +50,11 @@ export interface EmojiPickerProps {
 }
 
 export function handleEmojiSearchKey(event: { target: EventTarget; key: string; ctrlKey: boolean;
-  altKey: boolean; metaKey: boolean; nativeEvent: { isComposing: boolean }; preventDefault(): void },
+  altKey: boolean; metaKey: boolean; nativeEvent: { isComposing: boolean; keyCode: number }; preventDefault(): void },
   first: EmojiEntry | undefined, pick: (entry: EmojiEntry) => void, focusGrid: () => void): void {
   // The wrapper also contains Clear: its native Enter/Space activation belongs to that button.
   if (typeof HTMLInputElement === "undefined" || !(event.target instanceof HTMLInputElement) ||
-    event.target.type !== "search" || event.nativeEvent.isComposing || event.ctrlKey || event.altKey || event.metaKey) return;
+    event.target.type !== "search" || isImeKey(event.nativeEvent) || event.ctrlKey || event.altKey || event.metaKey) return;
   if (event.key === "ArrowDown" && first !== undefined) { event.preventDefault(); focusGrid(); }
   else if (event.key === "Enter") { event.preventDefault(); if (first !== undefined) pick(first); }
 }

@@ -105,8 +105,13 @@ export interface ComposerKey {
   keyCode: number;
 }
 
-function composing(event: ComposerKey): boolean {
+/** True while an IME composes or processes the key: WebKit sends 229 as it commits or cancels. */
+export function isImeKey(event: Pick<ComposerKey, "isComposing" | "keyCode">): boolean {
   return event.isComposing || event.keyCode === 229;
+}
+
+function composing(event: ComposerKey): boolean {
+  return isImeKey(event);
 }
 
 /** Enter sends; Shift+Enter inserts a newline; never while an IME composes (design-system 6.13). */

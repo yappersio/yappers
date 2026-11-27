@@ -8,6 +8,7 @@ import {
   inputMaxLength,
   isCancelKey,
   isEditLastKey,
+  isImeKey,
   isSubmitKey,
   sendLabelKey,
   sendPhase,
@@ -103,6 +104,12 @@ describe("keys", () => {
   it("never submits while an IME composes", () => {
     expect(isSubmitKey(key({ isComposing: true }))).toBe(false);
     expect(isSubmitKey(key({ keyCode: 229 }))).toBe(false);
+  });
+
+  it("treats WebKit's keyCode 229 as composing even when isComposing is false", () => {
+    expect(isImeKey({ isComposing: false, keyCode: 229 })).toBe(true);
+    expect(isImeKey({ isComposing: true, keyCode: 27 })).toBe(true);
+    expect(isImeKey({ isComposing: false, keyCode: 27 })).toBe(false);
   });
 
   it("leaves Shift+Enter and modified Enter to the editor", () => {
