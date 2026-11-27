@@ -25,6 +25,7 @@ function member(accountId: string, extra: Partial<ScopedSpaceMember> = {}): Scop
     hasAvatar: false,
     photoHash: null,
     profileRevision: null,
+    automated: false,
     ...extra,
   };
 }
@@ -51,7 +52,7 @@ const naming = {
     canAccept: false,
     canIgnore: false,
     canBlock: true,
-    profile: { displayName, about: null, status: null, hasAvatar: false, photoHash: null, banner: null, revision: 1 },
+    profile: { displayName, about: null, status: null, hasAvatar: false, photoHash: null, banner: null, automated: false, revision: 1 },
   })),
   memberNames: new Map<string, string>(),
 };

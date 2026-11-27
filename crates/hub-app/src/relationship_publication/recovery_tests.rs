@@ -1689,6 +1689,7 @@ fn a_relationship_publication_in_flight_never_projects_the_account_without_its_p
                 status: None,
                 avatar: crate::ProfileAvatarUpdate::Keep,
                 banner: crate::ProfileBannerUpdate::Keep,
+                automated: None,
             },
             1_000,
         )

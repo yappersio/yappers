@@ -38,6 +38,8 @@ const TOKYO_CREW = {
   relays: ["https://Tokyo-Relay.Example.org", "https://Backup-Relay.Example.org"],
   owner: "aiko",
   admins: ["deniz"],
+  // Noah runs as a bot here: its rows, messages and card show the BOT badge.
+  bots: ["noah"],
   avatar: { from: "#ff5f6d", to: "#ffc371", glyph: "TC", available: true },
   joinPolicy: "approval",
   historyPolicy: "all_retained",

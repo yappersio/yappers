@@ -8,7 +8,7 @@ export const experienceRelayMessages = {
     /** The door column's head: "SPACES 04". */
     head: "Spaces",
     /** The vertical tag along the column's foot; the word in brackets is lime. */
-    tag: "La gente se conecta [directamente]",
+    tag: "[Yappers]",
     /** The visible words of the two buttons under the doors (their full labels come from the host). */
     create: "Nuevo",
     join: "Unirse",

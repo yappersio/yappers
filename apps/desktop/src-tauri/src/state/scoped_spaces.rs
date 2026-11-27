@@ -736,6 +736,8 @@ pub(super) struct ScopedSpaceMemberDto {
     profile_revision: Option<u64>,
     /// R4-C-02: the photo's hash (hex), what a view keys its photo read by.
     photo_hash: Option<String>,
+    /// The member's account declares itself automated (a bot): a BOT badge by its name.
+    automated: bool,
 }
 
 /// `delivery` is the double tick (ADR 0055 plan slices M07e1 and M07e2,
@@ -1107,6 +1109,7 @@ pub(super) fn scoped_space_member_dto(member: ScopedSpaceMember) -> ScopedSpaceM
         has_avatar: member.has_avatar,
         profile_revision: member.profile_revision,
         photo_hash: member.photo_hash.map(|hash| encode_id(&hash)),
+        automated: member.automated,
     }
 }
 
@@ -4564,6 +4567,7 @@ mod tests {
             has_avatar: false,
             profile_revision: None,
             photo_hash: None,
+            automated: false,
         };
 
         let named = serde_json::to_value(scoped_space_member_dto(member(Some("Ada")))).unwrap();
@@ -4579,6 +4583,7 @@ mod tests {
             keys,
             [
                 "accountId",
+                "automated",
                 "displayName",
                 "hasAvatar",
                 "isAdmin",

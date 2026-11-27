@@ -55,7 +55,7 @@ function contact(personKey, displayName, about, status) {
     canAccept: false,
     canIgnore: false,
     canBlock: true,
-    profile: { displayName, about: about ?? null, status: status ?? null, hasAvatar: false, photoHash: null, banner: null, revision: 1 },
+    profile: { displayName, about: about ?? null, status: status ?? null, hasAvatar: false, photoHash: null, banner: null, automated: false, revision: 1 },
   };
 }
 

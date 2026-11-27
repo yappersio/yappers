@@ -12,6 +12,8 @@ import { HubSkeleton } from "../shared/ui/primitive/HubSkeleton";
 import type { HubMenuEntry } from "../shared/ui/primitive/HubMenu";
 import { useNotFriendMark } from "../shared/ui/identity/AccountIdentity";
 import type { MemberListItem, MemberView } from "../features/scopedSpaces/memberSections";
+import { BotBadge } from "../features/people/BotBadge";
+import { ScopedBotsCount } from "../features/scopedSpaces/ScopedBotsCount";
 import { memberRolePills, RolePills } from "../features/scopedSpaces/RolePills";
 import { useRoleColor } from "../features/scopedSpaces/useRoleColor";
 import { MobileMenuSheet } from "./MobileMenu";
@@ -37,8 +39,10 @@ export interface MobileMemberSelection {
   onBan?: () => void;
 }
 
-export function MobileMembers({ items, phase, error, query, onQuery, onRetry, onShown, onOpen, statusOf, actionsOf, onInvite, notice, after, searchComplete = true, selection }: {
+export function MobileMembers({ items, phase, error, query, onQuery, onRetry, onShown, onOpen, statusOf, actionsOf, onInvite, notice, after, searchComplete = true, selection, bots = 0 }: {
   items: readonly MemberListItem[]; phase: string; error: string | null; query: string; onQuery(value: string): void;
+  /** How many members are bots: the tools row says so when any is. */
+  bots?: number;
   onRetry(): void; onShown(accountIds: string[], nearEnd: boolean): void; onOpen(view: MemberView): void;
   /** A member's status line (`memberStatus`). */
   statusOf(view: MemberView): string;
@@ -83,6 +87,8 @@ export function MobileMembers({ items, phase, error, query, onQuery, onRetry, on
     <div className="mobile-members-tools"><HubSearchField label={messages.spaceAdmin.findMember} placeholder={messages.spaceAdmin.findPlaceholder}
       value={query} onValueChange={onQuery} clearLabel={messages.spaceAdmin.findClear} />
       {onInvite && <HubIconButton label={messages.scopedSpaces.invitePeople} icon={<UserPlus aria-hidden="true" />} onClick={onInvite} />}</div>
+    {/* A row of its own: the tools row is the search and one button. */}
+    {phase === "ready" && bots > 0 && <div className="mobile-members-bots"><ScopedBotsCount count={bots} /></div>}
     {selection !== undefined && selecting && <div className="mobile-members-select-bar">
       <span role="status" className="mobile-members-select-count">{text.selectionCount(selection.selected.size)}</span>
       {selection.onRemove && <HubButton size="sm" disabled={selection.selected.size === 0} onClick={selection.onRemove}>{text.massRemove}</HubButton>}
@@ -146,7 +152,7 @@ function MobileMemberRow({ view, onOpen, statusOf, actionsOf, onHeld, selection 
         onContextMenu={event => { event.preventDefault(); setMenu(true); }} onKeyDown={event => {
           if (event.key === "ContextMenu" || event.shiftKey && event.key === "F10") { event.preventDefault(); setMenu(true); }
         }}>
-        <span className="mobile-member-name" style={{ color }}>{name}</span>{notFriend}
+        <span className="mobile-member-name" style={{ color }}>{name}</span>{view.member.automated && <BotBadge />}{notFriend}
       </button>
     </span>
     {pills.length > 0

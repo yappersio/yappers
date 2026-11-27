@@ -27,6 +27,7 @@ import { ScopedTimeoutBadge } from "./ScopedTimeoutBadge";
 import { canSelectMember } from "./scopedModerationPackModel";
 import { useRoleColor } from "./useRoleColor";
 import type { MemberView } from "./memberSections";
+import { BotBadge } from "../people/BotBadge";
 import { memberRolePills, RolePills } from "./RolePills";
 import { canManageScopedMemberRoles } from "./scopedRoleModel";
 import { openPersonProfile } from "../profile/PersonProfileModal";
@@ -207,6 +208,7 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
             >
               {view.name}
             </span>
+            {view.member.automated && <BotBadge />}
             {notFriend}
             {timedOutUntil !== undefined && <ScopedTimeoutBadge untilMs={timedOutUntil} />}
             {view.look.badge !== null && view.look.badgeRoleName !== null && (

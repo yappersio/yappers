@@ -765,6 +765,7 @@ async fn sibling_without_a_space_fetches_after_sync_and_revocation_before_send_d
                 status: None,
                 avatar: crate::ProfileAvatarUpdate::Set(changed.clone()),
                 banner: crate::ProfileBannerUpdate::Keep,
+                automated: None,
             },
             now_ms(),
         )
@@ -877,6 +878,7 @@ async fn unresolved_own_reference_recovers_on_the_same_selected_operation_withou
                 status: None,
                 avatar: crate::ProfileAvatarUpdate::Set(photo.clone()),
                 banner: crate::ProfileBannerUpdate::Keep,
+                automated: None,
             },
             now_ms(),
         )
@@ -1149,6 +1151,7 @@ async fn damaged_friend_cache_is_refetched_through_the_authenticated_framed_prot
                 status: None,
                 avatar: crate::ProfileAvatarUpdate::Set(photo.clone()),
                 banner: crate::ProfileBannerUpdate::Keep,
+                automated: None,
             },
             now_ms(),
         )

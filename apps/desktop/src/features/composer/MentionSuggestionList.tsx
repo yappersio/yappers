@@ -20,6 +20,7 @@ import { EmojiGlyph } from "../../shared/ui/EmojiGlyph";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 
+import { BotBadge } from "../people/BotBadge";
 import type { MentionCandidate } from "./mentionModel";
 import type { ChannelCandidate } from "./channelModel";
 import type { EmojiEntry } from "./emojiData";
@@ -182,6 +183,7 @@ export function MentionSuggestionList({
                   {name !== null && <span data-scope="combobox" data-part="item-emoji-name"
                     data-type="caption" className="hub-has-scope hub-scope-combobox hub-has-part hub-part-item-emoji-name">{name}</span>}
                 </span>
+                {person?.bot === true && <BotBadge />}
                 {person?.online === true && (
                   <span data-scope="combobox" data-part="item-status" data-type="meta" className="hub-has-scope hub-scope-combobox hub-has-part hub-part-item-status">
                     {text.mentionOnline}

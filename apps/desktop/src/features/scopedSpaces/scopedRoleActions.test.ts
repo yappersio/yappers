@@ -86,6 +86,7 @@ const MEMBER = {
   hasAvatar: false,
   photoHash: null,
   profileRevision: null,
+  automated: false,
 };
 
 beforeEach(() => {
@@ -104,7 +105,7 @@ beforeEach(() => {
   vi.mocked(scopedListSpaces).mockReset();
   vi.mocked(scopedSpaceMembersPage).mockReset();
   vi.mocked(scopedSpaceRoles).mockResolvedValue({ roles: [MODERATORS], offers: [] });
-  vi.mocked(scopedSpaceMembersPage).mockResolvedValue({ members: [MEMBER], next: null, total: 1 });
+  vi.mocked(scopedSpaceMembersPage).mockResolvedValue({ members: [MEMBER], next: null, total: 1, bots: 0 });
   vi.mocked(scopedListSpaces).mockResolvedValue({ spaces: [], syncing: [] });
 });
 

@@ -60,7 +60,7 @@ function snapshot(revision: number, contacts: ContactSnapshot[]): AppSnapshot {
       accountId: ME,
       deviceId: "device-me",
       deviceGeneration: 1,
-      profile: { displayName: LOCAL_NAME, about: null, status: null, hasAvatar: false, photoHash: null, banner: null, revision: 1 },
+      profile: { displayName: LOCAL_NAME, about: null, status: null, hasAvatar: false, photoHash: null, banner: null, automated: false, revision: 1 },
       friendInvite: null,
       contacts,
       devices: { manifestId: "manifest", items: [] },

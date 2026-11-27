@@ -1151,6 +1151,7 @@ async fn joined_friend_restore_fixture_with(
                     status: None,
                     avatar: crate::ProfileAvatarUpdate::Remove,
                     banner: crate::ProfileBannerUpdate::Remove,
+                    automated: None,
                 },
                 now(),
             )

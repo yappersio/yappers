@@ -598,6 +598,15 @@ pub async fn mirror_spaces(
     state.headless_mirror_spaces().await
 }
 
+/// Declares this bot's account automated (a bot) or a person: every member and contact then
+/// sees, or stops seeing, a BOT badge by its name.
+pub async fn set_automated_account(
+    state: &DesktopState,
+    automated: bool,
+) -> Result<(), DesktopStateError> {
+    state.swarm_set_automated_account(automated).await
+}
+
 /// `scoped_set_mirror_space` for `space_id`, as the settings switch sends it.
 pub async fn set_mirror_space(
     state: &DesktopState,

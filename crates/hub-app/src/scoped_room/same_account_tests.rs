@@ -5317,6 +5317,7 @@ async fn first_catch_up_preserves_live_mentions_received_with_the_initial_histor
                 status: None,
                 avatar: crate::ProfileAvatarUpdate::Keep,
                 banner: crate::ProfileBannerUpdate::Keep,
+                automated: None,
             },
             base,
         )

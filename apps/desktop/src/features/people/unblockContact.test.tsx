@@ -33,7 +33,7 @@ function blocked(accountId = YUKI): ContactSnapshot {
     accountId,
     state: "blocked",
     requestId: null,
-    profile: { displayName: "Yuki", about: null, status: null, hasAvatar: false, photoHash: null, banner: null, revision: 1 },
+    profile: { displayName: "Yuki", about: null, status: null, hasAvatar: false, photoHash: null, banner: null, revision: 1, automated: false },
     canAccept: false,
     canIgnore: false,
     canBlock: false,

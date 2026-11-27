@@ -534,33 +534,34 @@ describe("scopedSpaceMembersPage", () => {
     hasAvatar: false,
     photoHash: null,
     profileRevision: null,
+    automated: false,
   };
 
   it("pre-validates spaceId and returns parsed members", async () => {
     await expect(scopedSpaceMembersPage("bad", null, 500)).rejects.toThrow("spaceId is invalid");
 
-    vi.mocked(invoke).mockResolvedValue({ members: [member], next: null, total: 1 });
+    vi.mocked(invoke).mockResolvedValue({ members: [member], next: null, total: 1, bots: 0 });
     const response = await scopedSpaceMembersPage(SPACE_ID, null, 500);
     expect(invoke).toHaveBeenLastCalledWith("scoped_space_members_page", { spaceId: SPACE_ID, limit: 500 });
-    expect(response).toEqual({ members: [member], next: null, total: 1 });
+    expect(response).toEqual({ members: [member], next: null, total: 1, bots: 0 });
   });
 
   it("returns a member's display name", async () => {
     const named = { ...member, displayName: "Ada" };
-    vi.mocked(invoke).mockResolvedValue({ members: [named], next: null, total: 1 });
-    await expect(scopedSpaceMembersPage(SPACE_ID, null, 500)).resolves.toEqual({ members: [named], next: null, total: 1 });
+    vi.mocked(invoke).mockResolvedValue({ members: [named], next: null, total: 1, bots: 0 });
+    await expect(scopedSpaceMembersPage(SPACE_ID, null, 500)).resolves.toEqual({ members: [named], next: null, total: 1, bots: 0 });
   });
 
   it("returns an Admin's flag and every role a member holds", async () => {
     const admin = { ...member, isOwner: false, isLocal: false, isAdmin: true, roleIds: [ROLE_ID] };
-    vi.mocked(invoke).mockResolvedValue({ members: [admin], next: null, total: 1 });
-    await expect(scopedSpaceMembersPage(SPACE_ID, null, 500)).resolves.toEqual({ members: [admin], next: null, total: 1 });
+    vi.mocked(invoke).mockResolvedValue({ members: [admin], next: null, total: 1, bots: 0 });
+    await expect(scopedSpaceMembersPage(SPACE_ID, null, 500)).resolves.toEqual({ members: [admin], next: null, total: 1, bots: 0 });
   });
 
   it("returns a member's photo mark: whether its card has a photo, and the card's revision", async () => {
     const withPhoto = { ...member, hasAvatar: true, photoHash: null, profileRevision: 7 };
     const named = { ...member, hasAvatar: false, photoHash: null, profileRevision: 3 };
-    vi.mocked(invoke).mockResolvedValue({ members: [withPhoto, named, member], next: null, total: 1 });
+    vi.mocked(invoke).mockResolvedValue({ members: [withPhoto, named, member], next: null, total: 1, bots: 0 });
     const response = await scopedSpaceMembersPage(SPACE_ID, null, 500);
     expect(response.members.map((entry) => [entry.hasAvatar, entry.profileRevision])).toEqual([
       [true, 7],
@@ -570,20 +571,24 @@ describe("scopedSpaceMembersPage", () => {
   });
 
   it.each([
-    ["extra member key", { members: [{ ...member, extra: true }], next: null, total: 1 }],
-    ["missing hasAvatar", { members: [{ ...member, hasAvatar: undefined, photoHash: null }], next: null, total: 1 }],
-    ["missing profileRevision", { members: [{ ...member, profileRevision: undefined }], next: null, total: 1 }],
-    ["non-boolean hasAvatar", { members: [{ ...member, hasAvatar: 1, photoHash: null }], next: null, total: 1 }],
-    ["non-numeric profileRevision", { members: [{ ...member, profileRevision: "7" }], next: null, total: 1 }],
-    ["negative profileRevision", { members: [{ ...member, profileRevision: -1 }], next: null, total: 1 }],
-    ["fractional profileRevision", { members: [{ ...member, profileRevision: 1.5 }], next: null, total: 1 }],
-    ["undefined displayName", { members: [{ ...member, displayName: undefined }], next: null, total: 1 }],
-    ["non-string displayName", { members: [{ ...member, displayName: 1 }], next: null, total: 1 }],
-    ["bad membershipOperationId", { members: [{ ...member, membershipOperationId: "short" }], next: null, total: 1 }],
-    ["non-boolean isOwner", { members: [{ ...member, isOwner: 1 }], next: null, total: 1 }],
-    ["non-boolean isAdmin", { members: [{ ...member, isAdmin: null }], next: null, total: 1 }],
-    ["roleIds not an array", { members: [{ ...member, roleIds: ROLE_ID }], next: null, total: 1 }],
-    ["bad role id", { members: [{ ...member, roleIds: ["B".repeat(64)] }], next: null, total: 1 }],
+    ["extra member key", { members: [{ ...member, extra: true }], next: null, total: 1, bots: 0 }],
+    ["missing hasAvatar", { members: [{ ...member, hasAvatar: undefined, photoHash: null }], next: null, total: 1, bots: 0 }],
+    ["missing profileRevision", { members: [{ ...member, profileRevision: undefined }], next: null, total: 1, bots: 0 }],
+    ["non-boolean hasAvatar", { members: [{ ...member, hasAvatar: 1, photoHash: null }], next: null, total: 1, bots: 0 }],
+    ["non-numeric profileRevision", { members: [{ ...member, profileRevision: "7" }], next: null, total: 1, bots: 0 }],
+    ["negative profileRevision", { members: [{ ...member, profileRevision: -1 }], next: null, total: 1, bots: 0 }],
+    ["fractional profileRevision", { members: [{ ...member, profileRevision: 1.5 }], next: null, total: 1, bots: 0 }],
+    ["undefined displayName", { members: [{ ...member, displayName: undefined }], next: null, total: 1, bots: 0 }],
+    ["non-string displayName", { members: [{ ...member, displayName: 1 }], next: null, total: 1, bots: 0 }],
+    ["bad membershipOperationId", { members: [{ ...member, membershipOperationId: "short" }], next: null, total: 1, bots: 0 }],
+    ["non-boolean isOwner", { members: [{ ...member, isOwner: 1 }], next: null, total: 1, bots: 0 }],
+    ["non-boolean isAdmin", { members: [{ ...member, isAdmin: null }], next: null, total: 1, bots: 0 }],
+    ["roleIds not an array", { members: [{ ...member, roleIds: ROLE_ID }], next: null, total: 1, bots: 0 }],
+    ["bad role id", { members: [{ ...member, roleIds: ["B".repeat(64)] }], next: null, total: 1, bots: 0 }],
+    ["missing automated", { members: [{ ...member, automated: undefined }], next: null, total: 1, bots: 0 }],
+    ["non-boolean automated", { members: [{ ...member, automated: 1 }], next: null, total: 1, bots: 0 }],
+    ["missing bots", { members: [member], next: null, total: 1 }],
+    ["negative bots", { members: [member], next: null, total: 1, bots: -1 }],
   ])("rejects: %s", async (_label, response) => {
     vi.mocked(invoke).mockResolvedValue(response);
     await expect(scopedSpaceMembersPage(SPACE_ID, null, 500)).rejects.toThrow();

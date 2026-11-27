@@ -56,6 +56,7 @@ fn contacts_inner(
                     status: None,
                     avatar: crate::ProfileAvatarUpdate::Keep,
                     banner: crate::ProfileBannerUpdate::Keep,
+                    automated: None,
                 },
                 1_000,
             )

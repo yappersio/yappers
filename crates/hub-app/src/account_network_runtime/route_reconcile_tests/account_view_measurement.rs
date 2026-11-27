@@ -183,6 +183,7 @@ fn edit_profile(fixture: &Fixture, now_ms: u64) {
                 status: None,
                 avatar: ProfileAvatarUpdate::Keep,
                 banner: ProfileBannerUpdate::Keep,
+                automated: None,
             },
             now_ms,
         )
@@ -500,6 +501,7 @@ fn a_profile_banner_read_after_a_refresh_uses_the_remembered_banner() {
                 status: None,
                 avatar: ProfileAvatarUpdate::Keep,
                 banner: ProfileBannerUpdate::Set(key.clone()),
+                automated: None,
             },
             2_600,
         )
@@ -576,6 +578,7 @@ fn a_profile_edit_after_a_whole_view_publication_rebuilds_no_peer() {
                 status: None,
                 avatar: ProfileAvatarUpdate::Keep,
                 banner: ProfileBannerUpdate::Keep,
+                automated: None,
             },
             2_600,
         )

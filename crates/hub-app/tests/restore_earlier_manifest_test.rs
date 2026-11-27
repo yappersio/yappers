@@ -50,6 +50,7 @@ fn set_profile(app: &HubApp, password: &VaultPassword) {
                 status: None,
                 avatar: ProfileAvatarUpdate::Remove,
                 banner: ProfileBannerUpdate::Remove,
+                automated: None,
             },
             1000,
         )

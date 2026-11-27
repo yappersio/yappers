@@ -349,6 +349,7 @@ export function spaceHandlers(context) {
         members: page.map((member) => memberView(space, member, local, context.world.photos)),
         next: after.length > page.length && page.length > 0 ? page[page.length - 1].accountId : null,
         total: sorted.length,
+        bots: sorted.filter((member) => member.automated === true).length,
       };
     },
     // Which of the reader's Spaces list each asked account, in the order asked (owner, 2026-10-24).

@@ -24,6 +24,7 @@ fn update(display_name: &str, about: Option<&str>, status: Option<&str>) -> Prof
         status: status.map(|value| BoundedString::new(value.to_owned()).unwrap()),
         avatar: ProfileAvatarUpdate::Keep,
         banner: ProfileBannerUpdate::Keep,
+        automated: None,
     }
 }
 
@@ -527,6 +528,99 @@ fn profile_banner_is_set_kept_signed_removed_and_read_after_reopening() {
             .unwrap(),
         Some(Some(key))
     );
+}
+
+/// The automated-account flag: set by `set_automated_account` with everything else kept, kept by
+/// a later edit that does not name it, carried by the signed profile card, read again after a
+/// reopen, and cleared the same way. Setting what the profile already says writes nothing.
+#[test]
+fn the_automated_flag_is_set_kept_signed_and_cleared() {
+    let directory = tempfile::tempdir().unwrap();
+    let password = VaultPassword::new("automated-flag");
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    let account = app
+        .create_account(InitialVaultProtector::Password(&password))
+        .unwrap()
+        .into_account()
+        .identity()
+        .account_id();
+    let unlocked = app.unlock_local_device_password(&password, 1).unwrap();
+    let device = unlocked.signing_device();
+    let authoring = app.profile_authoring();
+    let key = ProfileBannerKey::new("region-anatolia".to_owned()).unwrap();
+    let named = authoring
+        .set(
+            device,
+            with_banner(ProfileBannerUpdate::Set(key.clone())),
+            2,
+        )
+        .unwrap();
+
+    let bot = authoring.set_automated_account(device, true, 3).unwrap();
+    assert_eq!(bot.write, ProfileWrite::Inserted);
+    assert_eq!(bot.profile.display_name, named.profile.display_name);
+    assert_eq!(bot.banner.as_ref(), Some(&key));
+    assert_eq!(
+        app.profile_automated(account, bot.operation_id).unwrap(),
+        Some(true)
+    );
+    let again = authoring.set_automated_account(device, true, 4).unwrap();
+    assert_eq!(again.write, ProfileWrite::AlreadyApplied);
+
+    // An edit that does not name the flag keeps it, and the card friends receive carries it.
+    let renamed = authoring
+        .set(device, update("Ada Bot", None, None), 5)
+        .unwrap();
+    assert_eq!(renamed.write, ProfileWrite::Inserted);
+    assert_eq!(
+        app.profile_automated(account, renamed.operation_id)
+            .unwrap(),
+        Some(true)
+    );
+    let card = app
+        .profile_search()
+        .author_local_profile_card(device, 6)
+        .unwrap()
+        .card;
+    assert_eq!(card.unsigned.ext.automated, Some(true));
+
+    unlocked.lock();
+    drop(app);
+    let reopened = HubApp::open(Some(directory.path())).unwrap();
+    let profile = reopened
+        .current_checkpoint(account)
+        .unwrap()
+        .snapshot
+        .id_body
+        .profile
+        .unwrap();
+    assert_eq!(profile.operation_id, renamed.operation_id);
+    assert_eq!(
+        reopened
+            .profile_automated(account, profile.operation_id)
+            .unwrap(),
+        Some(true)
+    );
+
+    let unlocked = reopened.unlock_local_device_password(&password, 7).unwrap();
+    let device = unlocked.signing_device();
+    let person = reopened
+        .profile_authoring()
+        .set_automated_account(device, false, 8)
+        .unwrap();
+    assert_eq!(person.write, ProfileWrite::Inserted);
+    assert_eq!(
+        reopened
+            .profile_automated(account, person.operation_id)
+            .unwrap(),
+        Some(false)
+    );
+    let card = reopened
+        .profile_search()
+        .author_local_profile_card(device, 9)
+        .unwrap()
+        .card;
+    assert_eq!(card.unsigned.ext.automated, None);
 }
 
 /// Test round 1, T9: bytes that are no small avatar -- another image type,

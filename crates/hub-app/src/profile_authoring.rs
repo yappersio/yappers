@@ -36,6 +36,8 @@ pub struct ProfileUpdate {
     pub status: Option<ProfileText>,
     pub avatar: ProfileAvatarUpdate,
     pub banner: ProfileBannerUpdate,
+    /// Whether the account declares itself automated (a bot); `None` keeps the current flag.
+    pub automated: Option<bool>,
 }
 
 /// Test round 1, T9: what a profile update does with the small profile
@@ -100,6 +102,35 @@ impl<'app> ProfileAuthoring<'app> {
         self.write(device, &update, None, created_at_ms)
     }
 
+    /// Declares the local account automated (a bot, `automated` true) or a person: the next
+    /// profile revision, signed by `device`, with the current name, text, photo and banner; nothing
+    /// when the profile already says so. Every member and contact sees a BOT badge by a bot's
+    /// name. The bot CLI calls this when it sets an account up. The account needs a profile.
+    pub fn set_automated_account(
+        &self,
+        device: &DeviceKeyBundle,
+        automated: bool,
+        created_at_ms: u64,
+    ) -> Result<ProfileWriteOutcome, ProfileAuthoringError> {
+        let account_id = self
+            .app
+            .store()
+            .local_identity()?
+            .ok_or(ProfileAuthoringError::AccountNotInitialized)?
+            .account_id();
+        let view = self.app.current_view(account_id)?;
+        let profile = view.profile().ok_or(ProfileAuthoringError::NoProfile)?;
+        let update = ProfileUpdate {
+            display_name: profile.display_name.clone(),
+            about: profile.about.clone(),
+            status: profile.status.clone(),
+            avatar: ProfileAvatarUpdate::Keep,
+            banner: ProfileBannerUpdate::Keep,
+            automated: Some(automated),
+        };
+        self.write(device, &update, None, created_at_ms)
+    }
+
     /// P-ACCOUNT-LOG AL6 B2: writes `lost`, an edit of this device that lost to a concurrent
     /// account-core rotation, again as the next revision on top of the current profile: its
     /// text, its banner and its photo, by the reference it named. Nothing is written when the
@@ -123,6 +154,7 @@ impl<'app> ProfileAuthoring<'app> {
                 .banner
                 .clone()
                 .map_or(ProfileBannerUpdate::Remove, ProfileBannerUpdate::Set),
+            automated: Some(lost.ext.automated == Some(true)),
         };
         self.write(device, &update, reference, created_at_ms)
     }
@@ -184,6 +216,7 @@ impl<'app> ProfileAuthoring<'app> {
                     reduction.profile().banner.as_ref(),
                     reduction.profile().small_avatar_ref,
                     small_avatar_ref,
+                    reduction.profile().automated,
                     update,
                 )
             {
@@ -332,9 +365,11 @@ fn profile_matches(
     banner: Option<&ProfileBannerKey>,
     current_avatar_ref: Option<ProfileAvatarBlobRef>,
     next_avatar_ref: Option<ProfileAvatarBlobRef>,
+    automated: bool,
     update: &ProfileUpdate,
 ) -> bool {
-    profile.display_name == update.display_name
+    update.automated.is_none_or(|next| next == automated)
+        && profile.display_name == update.display_name
         && profile.about == update.about
         && profile.status == update.status
         && current_avatar_ref == next_avatar_ref
@@ -406,6 +441,10 @@ fn build_operation(
         banner,
         ext: ProfileSetExt {
             small_avatar_ref,
+            automated: update
+                .automated
+                .unwrap_or(reduction.automated)
+                .then_some(true),
             ..ProfileSetExt::default()
         },
     };
@@ -447,6 +486,8 @@ fn build_operation(
 pub enum ProfileAuthoringError {
     #[error("local account is not initialized")]
     AccountNotInitialized,
+    #[error("the local account has no profile yet")]
+    NoProfile,
     /// Test round 1, T9: the photo to set is no small avatar.
     #[error("profile photo is no small avatar")]
     InvalidAvatar(SmallAvatarError),

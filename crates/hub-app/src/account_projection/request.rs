@@ -49,6 +49,7 @@ pub(super) fn request_profile(
         has_avatar: false,
         photo_hash: None,
         banner: None,
+        automated: false,
         revision: None,
     }))
 }

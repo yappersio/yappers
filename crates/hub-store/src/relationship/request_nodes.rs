@@ -169,7 +169,8 @@ pub(crate) fn include_in_write(
     ))
 }
 
-/// Adds only newly stored node bytes/counts to the same account/directory quotas.
+/// Moves the shared account/directory quotas from the stored node usage to the next one. Nodes
+/// only grow, except that a restarted stranger pair replaces its pending request.
 pub(crate) fn apply_delta(
     write: &WriteTransaction,
     local: AccountId,
@@ -177,21 +178,68 @@ pub(crate) fn apply_delta(
     previous: Usage,
     next: Usage,
 ) -> Result<(), RelationshipStoreError> {
-    let count = next
-        .count
-        .checked_sub(previous.count)
-        .ok_or(RelationshipStoreError::InvalidDocumentPublication)?;
-    let bytes = next
-        .bytes
-        .checked_sub(previous.bytes)
-        .ok_or(RelationshipStoreError::InvalidDocumentPublication)?;
-    if count == 0 && bytes == 0 {
+    if previous == next {
         return Ok(());
     }
     let mut account = repository::read_account_usage(write, local)?;
     let mut directory = repository::read_directory_usage(write)?;
-    repository::apply_usage_delta(write, &mut account, &mut directory, count, bytes, false)?;
+    replace_usage(write, &mut account, &mut directory, previous, next, false)?;
     repository::persist_peer_usage(write, &account, &directory, peer)
+}
+
+/// Releases `previous` node usage and charges `next` against the same quotas.
+pub(super) fn replace_usage(
+    write: &WriteTransaction,
+    account: &mut crate::repository_usage::RelationshipUsage,
+    directory: &mut crate::repository_usage::RelationshipDirectoryUsage,
+    previous: Usage,
+    next: Usage,
+    new_reservation: bool,
+) -> Result<(), RelationshipStoreError> {
+    let (count, bytes) = if next.count >= previous.count && next.bytes >= previous.bytes {
+        (next.count - previous.count, next.bytes - previous.bytes)
+    } else {
+        repository::release_usage(account, directory, previous.count, previous.bytes)?;
+        (next.count, next.bytes)
+    };
+    repository::apply_usage_delta(write, account, directory, count, bytes, new_reservation)
+}
+
+/// A stranger's renewal takes effect at most once per this interval after the pending request
+/// it would replace was signed. A sooner renewal waits, refused at the window like a full one:
+/// the recipient keeps nothing of it and the sender delivers it again later, so the newest
+/// consent is never lost and a flood of renewals costs the recipient nothing. Each device judges
+/// it by its own clock against the same signed time, and the restart keeps the latest request
+/// wherever a sibling admitted it.
+pub const MIN_RENEWAL_INTERVAL_MS: u64 = 10 * 60 * 1000;
+
+/// Whether `request` is a renewal of a stranger's pending pair that must wait: it is newer than
+/// the pending request, which was signed less than the interval before `now_ms`. Older requests
+/// need no check: the restart keeps the pending one and drops them with no row.
+pub(crate) fn renewal_waits(
+    records: &[RelationshipDocumentRecord],
+    descriptor: &RelationshipDocumentIdBody,
+    request: &hub_core::mailbox::request::RequestPlain,
+    now_ms: u64,
+) -> Result<bool, RelationshipStoreError> {
+    let Some(latest) =
+        hub_viewbase::relationship_document::latest_pending_inbound(records, descriptor)
+    else {
+        return Ok(false);
+    };
+    let (pending, _) = hub_core::codec::decode_canonical_body_preserving_unknown::<
+        hub_core::mailbox::request::RequestPlain,
+    >(latest.value.as_slice())
+    .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?;
+    let node = hub_core::relationship_publication::derive_relationship_mailbox_request_id(request)
+        .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?;
+    let pending_node = latest
+        .event_id
+        .ok_or(RelationshipStoreError::InvalidDocumentPublication)?;
+    Ok(request.sender == descriptor.peer_account
+        && (request.created_at, node.into_bytes())
+            > (pending.created_at, pending_node.into_bytes())
+        && now_ms < pending.created_at.saturating_add(MIN_RENEWAL_INTERVAL_MS))
 }
 
 /// Counts current lane rows plus request document values under one writer snapshot.
@@ -237,6 +285,23 @@ pub(crate) fn contains_in_write(
 }
 
 impl RelationshipRepository<'_> {
+    /// Whether `request`, a renewal of `local`'s pending pair with its sender, must wait for the
+    /// renewal interval before it may replace the pending request.
+    pub fn renewal_waits(
+        &self,
+        local: AccountId,
+        request: &hub_core::mailbox::request::RequestPlain,
+        now_ms: u64,
+    ) -> Result<bool, RelationshipStoreError> {
+        let descriptor = descriptor(local, request.sender)?;
+        let Some(snapshot) = self.store.documents().get_relationship(&descriptor)? else {
+            return Ok(false);
+        };
+        let records =
+            RelationshipDocument::load(descriptor.id_body.clone(), &snapshot.bytes)?.records()?;
+        renewal_waits(&records, &descriptor.id_body, request, now_ms)
+    }
+
     /// Reads exact R from the durable relationship source, including future
     /// critical bytes as opaque evidence. This grants no consent or capability;
     /// acceptance/preview callers still require the current contact projection.

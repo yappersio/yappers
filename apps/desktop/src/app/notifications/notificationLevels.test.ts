@@ -29,15 +29,15 @@ describe("a Space's notification level", () => {
     const { levels, preferences } = setup();
     const level = () => spaceNotificationLevel(preferences.getState().preferences, levels.getState(), SPACE);
     expect(level()).toBe("all");
-    scopedMemberPaging.setState({ pages: { [SPACE]: { next: null, total: LARGE_SPACE_MEMBERS - 1 } } });
+    scopedMemberPaging.setState({ pages: { [SPACE]: { next: null, total: LARGE_SPACE_MEMBERS - 1, bots: 0 } } });
     expect(level()).toBe("all");
-    scopedMemberPaging.setState({ pages: { [SPACE]: { next: null, total: LARGE_SPACE_MEMBERS } } });
+    scopedMemberPaging.setState({ pages: { [SPACE]: { next: null, total: LARGE_SPACE_MEMBERS, bots: 0 } } });
     expect(level()).toBe("mentions");
   });
 
   it("keeps a choice over the default; Nothing is the Space's mute", () => {
     const { memory, levels, preferences } = setup();
-    scopedMemberPaging.setState({ pages: { [SPACE]: { next: null, total: 5_000 } } });
+    scopedMemberPaging.setState({ pages: { [SPACE]: { next: null, total: 5_000, bots: 0 } } });
     const level = (spaceId: string) =>
       spaceNotificationLevel(preferences.getState().preferences, levels.getState(), spaceId);
     setSpaceNotificationLevel(SPACE, "all", levels, preferences, () => memory.storage);

@@ -5,7 +5,7 @@ import type { MessageCatalog } from "../../types";
 export const experienceRelayMessages: MessageCatalog["experienceRelay"] = {
   doors: {
     head: "Space'ler",
-    tag: "Herkes [doğrudan] bağlanır",
+    tag: "[Yappers]",
     create: "Yeni",
     join: "Katıl",
     build: (version: string) => `Sürüm ${version}`,

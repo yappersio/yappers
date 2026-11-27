@@ -1743,6 +1743,7 @@ async fn startup_retries_changed_account_view_candidate_after_profile_write() {
                                 status: None,
                                 avatar: ProfileAvatarUpdate::Keep,
                                 banner: crate::ProfileBannerUpdate::Keep,
+                                automated: None,
                             },
                             1,
                         )

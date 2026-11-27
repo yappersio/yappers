@@ -37,7 +37,7 @@ const HASH_B = "2".repeat(64);
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 function profile(revision: number, hasAvatar: boolean): ProfileSnapshot {
-  return { displayName: "Me", about: null, status: null, hasAvatar, photoHash: null, banner: null, revision };
+  return { displayName: "Me", about: null, status: null, hasAvatar, photoHash: null, banner: null, automated: false, revision };
 }
 
 function contact(
@@ -49,7 +49,7 @@ function contact(
     accountId,
     state,
     requestId: null,
-    profile: peer === null ? null : { displayName: "Peer", about: null, status: null, banner: null, ...peer },
+    profile: peer === null ? null : { displayName: "Peer", about: null, status: null, banner: null, automated: false, ...peer },
     canAccept: false,
     canIgnore: false,
     canBlock: true,
@@ -96,6 +96,7 @@ function member(accountId: string, hasAvatar: boolean, profileRevision: number |
     roleIds: [],
     hasAvatar, photoHash: null,
     profileRevision,
+    automated: false,
   };
 }
 

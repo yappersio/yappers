@@ -423,7 +423,8 @@ export const ConversationPanel = memo(function ConversationPanel({
           scopeKey={key}
           accountId={accountId}
           selfName={selfName}
-          peer={{ accountId: contact.accountId, name: peerName, friend: contact.state === "accepted" }}
+          peer={{ accountId: contact.accountId, name: peerName, friend: contact.state === "accepted",
+            bot: contact.profile?.automated === true }}
           messages={filteredMessages}
           pending={query.length > 0 ? [] : pending}
           rowKeys={sendAliases}

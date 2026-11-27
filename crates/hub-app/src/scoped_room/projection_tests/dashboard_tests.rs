@@ -14,6 +14,7 @@ fn name(account: &TestAccount, value: &str) {
                 status: None,
                 avatar: ProfileAvatarUpdate::Keep,
                 banner: crate::ProfileBannerUpdate::Keep,
+                automated: None,
             },
             500,
         )

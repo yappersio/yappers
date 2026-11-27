@@ -281,7 +281,7 @@ function readySnapshot(
         status: null,
         hasAvatar: false,
         photoHash: null,
-        banner: null,
+        banner: null, automated: false,
         revision: 1,
       },
       friendInvite: null,

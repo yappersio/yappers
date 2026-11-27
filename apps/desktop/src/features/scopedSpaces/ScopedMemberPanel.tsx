@@ -83,6 +83,7 @@ import { voiceDeviceCode } from "./voiceStageModel";
 import { ScopedJoinRequestsNotice } from "./ScopedJoinRequestsSheet";import { useMemberSearch } from "./useMemberSearch";
 
 import { rememberScopedMemberOnScreen, useScopedMemberPaging } from "./scopedMemberPaging";
+import { ScopedBotsCount } from "./ScopedBotsCount";
 
 const NO_CONTACTS: readonly ContactSnapshot[] = [];
 const NO_MEMBERS: readonly ScopedSpaceMember[] = [];
@@ -391,6 +392,7 @@ export function ScopedMemberPanel({
 
   if (mobile) return <>
     <MobileMembers items={mobileItems} phase={phase} error={phase === "error" ? text.errorMessage(entry?.errorCode ?? null) : null}
+      bots={paging?.bots ?? 0}
       searchComplete={!searching || search.complete}
       query={query} onQuery={setQuery} onRetry={() => void fetchScopedSpaceMembers(scopedSpaceQueryStore, spaceId)}
       onShown={onShown} onOpen={view => openPersonProfile(view.accountId, spaceId)}
@@ -472,6 +474,13 @@ export function ScopedMemberPanel({
         {trailing === null && <>{selectControl}{actionControl}</>}
       </header>
       {trailing !== null && (action !== "close" || selectControl !== null) && createPortal(<>{selectControl}{action !== "close" && actionControl}</>, trailing)}
+      {/* A row of its own under the header, so no look's heading gives up its count to it. */}
+      {normalPhase === "ready" && (paging?.bots ?? 0) > 0 && (
+        <div data-scope="space-members" data-part="bots-row"
+          className="hub-has-scope hub-scope-space-members hub-has-part hub-part-bots-row">
+          <ScopedBotsCount count={paging?.bots ?? 0} />
+        </div>
+      )}
       <ScopedJoinRequestsNotice spaceId={spaceId} />
 
       {selecting && (

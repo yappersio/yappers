@@ -25,6 +25,7 @@ const contact: ContactSnapshot = {
     status: "Ready",
     hasAvatar: true, photoHash: null, banner: null,
     revision: 2,
+    automated: false,
   },
 };
 
