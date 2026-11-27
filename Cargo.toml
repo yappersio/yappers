@@ -17,6 +17,7 @@ members = [
     "crates/hub-ops-stats",
     "crates/hub-room",
     "crates/hub-scale-lab",
+    "crates/hub-self-update",
     "crates/hub-store",
     "crates/hub-viewbase",
 ]
