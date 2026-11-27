@@ -36,6 +36,11 @@ struct Row {
     voidable: bool,
     /// ADR 0066 key custody: the "arrived after removal" note.
     arrived_after_removal: bool,
+    /// Moderation pack: a timeout row's end.
+    until_ms: Option<u64>,
+    /// Moderation pack: a join guard row's link joins per window.
+    join_max: Option<u32>,
+    join_per_minutes: Option<u32>,
 }
 fn row(value: ScopedModerationLogRow) -> Row {
     Row {
@@ -52,6 +57,9 @@ fn row(value: ScopedModerationLogRow) -> Row {
         role_id: value.role_id.map(|id| encode_id(id.as_bytes())),
         voidable: value.voidable,
         arrived_after_removal: value.arrived_after_removal,
+        until_ms: value.until_ms.map(|until| until.min(MAX_JS_SAFE_INTEGER)),
+        join_max: value.join_rate.map(|(max, _)| max),
+        join_per_minutes: value.join_rate.map(|(_, minutes)| minutes),
     }
 }
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]

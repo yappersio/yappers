@@ -389,8 +389,9 @@ pub use scoped_expressions::{
     StickerSendInput,
 };
 pub use scoped_moderation::{
-    ScopedPrunePreviewResponse, ScopedPurgePreviewResponse, ScopedSendPacingResponse,
-    ScopedSpaceBansResponse, ScopedSpaceModerationResponse,
+    ScopedMassDenialResponse, ScopedPrunePreviewResponse, ScopedPurgePreviewResponse,
+    ScopedRecentJoinsResponse, ScopedSendPacingResponse, ScopedSpaceBansResponse,
+    ScopedSpaceModerationResponse,
 };
 pub use scoped_roles::{
     ScopedDefineRoleResponse, ScopedOperationsResponse, ScopedSpaceRolesResponse,

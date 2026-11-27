@@ -36,6 +36,58 @@ pub async fn scoped_void_loss(
 }
 
 #[tauri::command]
+pub async fn scoped_time_out_member(
+    space_id: String,
+    account_id: String,
+    duration_ms: Option<u64>,
+    state: Active,
+) -> Result<ScopedOperationResponse, CommandError> {
+    state
+        .scoped_time_out_member(space_id, account_id, duration_ms)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_set_join_guard(
+    space_id: String,
+    lockdown: bool,
+    max_joins: u32,
+    per_minutes: u32,
+    state: Active,
+) -> Result<ScopedOperationResponse, CommandError> {
+    state
+        .scoped_set_join_guard(space_id, lockdown, max_joins, per_minutes)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_mass_deny(
+    space_id: String,
+    action: String,
+    account_ids: Vec<String>,
+    state: Active,
+) -> Result<crate::state::ScopedMassDenialResponse, CommandError> {
+    state
+        .scoped_mass_deny(space_id, action, account_ids)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_recent_joins(
+    space_id: String,
+    minutes: u32,
+    state: Active,
+) -> Result<crate::state::ScopedRecentJoinsResponse, CommandError> {
+    state
+        .scoped_recent_joins(space_id, minutes)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
 pub async fn scoped_kick_member(
     space_id: String,
     account_id: String,
