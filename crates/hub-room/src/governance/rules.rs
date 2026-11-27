@@ -46,6 +46,20 @@ type Judged<T> = Result<T, GovernanceVerdict>;
 
 #[cfg(test)]
 thread_local! {
+    /// Test-only: how many INITIAL epoch judgments read the line's INITIALs
+    /// (holders review finding 5).
+    static INITIAL_SCANS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Test-only: how many INITIAL epoch judgments this thread scanned the
+/// line's INITIALs in since the last call.
+#[cfg(test)]
+pub(crate) fn take_initial_scans_for_test() -> u64 {
+    INITIAL_SCANS.with(|scans| scans.replace(0))
+}
+
+#[cfg(test)]
+thread_local! {
     /// Test-only: every derived rules value is also computed the old
     /// pairwise way and compared. On by default; the growth measurement
     /// turns it off.
@@ -7265,6 +7279,8 @@ impl<'a> Ctx<'a> {
         if allowed != GovernanceVerdict::Effective || epoch.previous_epoch_id.is_some() {
             return Ok(allowed);
         }
+        #[cfg(test)]
+        INITIAL_SCANS.with(|scans| scans.set(scans.get() + 1));
         let in_past = self
             .bucket(Watch::EpochLineInitial(line))
             .iter()

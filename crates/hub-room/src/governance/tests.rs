@@ -7076,6 +7076,46 @@ fn concurrent_initials_both_stand_and_the_lower_id_is_current() {
     let _ = (member, third);
 }
 
+/// Holders review finding 5: who may rotate is asked before the line's
+/// INITIALs are read, so a refused author's INITIAL scans nothing, while a
+/// manager's INITIAL scans the line once.
+#[test]
+fn a_refused_authors_initial_scans_no_initials() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 93, reader_bits());
+    let (member, third) = join_both(&mut story);
+    let (channel, creation) = story.create_channel(0);
+    let grant = story.grant(
+        0,
+        channel,
+        RoomChannelAccessGrantee::Everyone,
+        vec![creation],
+    );
+    let inputs = story.inputs();
+    let mut evaluator = evaluate(&inputs);
+    // A plain member (no `manage_channels`) signs an INITIAL.
+    let (refused, _, _) = channel_epoch(&mut story, 2, channel, 1, None, None, vec![grant]);
+    let refused_input = story
+        .inputs()
+        .into_iter()
+        .find(|input| input.operation.unsigned.operation_id == refused)
+        .unwrap();
+    crate::governance::take_initial_scans_for_test();
+    evaluator.insert(vec![refused_input]);
+    assert_ne!(verdict(&evaluator, refused), GovernanceVerdict::Effective);
+    assert_eq!(crate::governance::take_initial_scans_for_test(), 0);
+    let (honest, _, _) = channel_epoch(&mut story, 0, channel, 1, None, None, vec![grant]);
+    let honest_input = story
+        .inputs()
+        .into_iter()
+        .find(|input| input.operation.unsigned.operation_id == honest)
+        .unwrap();
+    evaluator.insert(vec![honest_input]);
+    assert_eq!(verdict(&evaluator, honest), GovernanceVerdict::Effective);
+    assert!(crate::governance::take_initial_scans_for_test() >= 1);
+    let _ = (member, third);
+}
+
 /// Review G1(c): a rotation is never dated before its predecessor's
 /// announcement beyond the future-dated slack, even when it does not name
 /// the predecessor as a causal parent; one dated after it stands. Alike in

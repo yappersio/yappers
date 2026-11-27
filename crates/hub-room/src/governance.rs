@@ -329,6 +329,8 @@ mod input;
 mod member_chains;
 mod reader_index;
 mod rules;
+#[cfg(test)]
+pub(crate) use rules::take_initial_scans_for_test;
 mod sharded;
 mod state;
 mod store;
