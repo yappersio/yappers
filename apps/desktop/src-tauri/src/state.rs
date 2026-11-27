@@ -353,6 +353,7 @@ pub use scoped_presence_scale::{
     ScopedSharedSpacesResponse, ScopedSpaceMemberSearchResponse, ScopedSpaceMembersByIdResponse,
     ScopedSpaceMembersPageResponse,
 };
+mod discord_template_build;
 mod scoped_roles;
 mod scoped_space_settings;
 mod scoped_space_sounds;

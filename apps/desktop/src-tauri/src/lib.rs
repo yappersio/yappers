@@ -39,6 +39,8 @@ mod connection_privacy_commands;
 mod content_signals;
 mod crash_capture;
 mod deadhand_commands;
+mod discord_template;
+mod discord_template_commands;
 mod dm_attachment_commands;
 mod dm_call_commands;
 mod dm_history_share_commands;
@@ -846,6 +848,8 @@ pub fn run() {
             scoped_commands::scoped_remove_syncing_space,
             scoped_commands::scoped_spaces_dashboard,
             scoped_commands::scoped_create_space,
+            discord_template_commands::discord_template_preview,
+            discord_template_commands::discord_template_create,
             scoped_commands::scoped_space_channels,
             scoped_commands::scoped_create_channel,
             scoped_commands::scoped_channel_messages,

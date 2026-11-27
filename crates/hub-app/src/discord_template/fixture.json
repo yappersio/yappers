@@ -1,0 +1,317 @@
+{
+  "code": "hgM48av5Q69A",
+  "name": "Friendly Community",
+  "description": "A starter layout for a friendly community.",
+  "usage_count": 12,
+  "creator_id": "132837293881950208",
+  "created_at": "2026-01-01T00:00:00+00:00",
+  "updated_at": "2026-01-02T00:00:00+00:00",
+  "source_guild_id": "930000000000000000",
+  "is_dirty": null,
+  "serialized_source_guild": {
+    "name": "Friendly Community",
+    "description": null,
+    "region": null,
+    "verification_level": 1,
+    "default_message_notifications": 1,
+    "explicit_content_filter": 2,
+    "preferred_locale": "en-US",
+    "afk_timeout": 300,
+    "afk_channel_id": 41,
+    "system_channel_id": 11,
+    "system_channel_flags": 0,
+    "icon_hash": null,
+    "roles": [
+      {
+        "id": 0,
+        "name": "@everyone",
+        "color": 0,
+        "hoist": false,
+        "mentionable": false,
+        "permissions": "103927369",
+        "icon": null,
+        "unicode_emoji": null
+      },
+      {
+        "id": 1,
+        "name": "Members",
+        "color": 0,
+        "hoist": false,
+        "mentionable": false,
+        "permissions": "0",
+        "icon": null,
+        "unicode_emoji": null
+      },
+      {
+        "id": 2,
+        "name": "𝓜𝓸𝓭𝓼",
+        "color": 3447003,
+        "hoist": true,
+        "mentionable": true,
+        "permissions": "4202502",
+        "icon": null,
+        "unicode_emoji": "🛡"
+      },
+      {
+        "id": 3,
+        "name": "Admin",
+        "color": 15158332,
+        "hoist": true,
+        "mentionable": false,
+        "permissions": "8",
+        "icon": null,
+        "unicode_emoji": null
+      }
+    ],
+    "channels": [
+      {
+        "id": 50,
+        "type": 0,
+        "name": "rules",
+        "position": 0,
+        "topic": "Be kind.",
+        "bitrate": 64000,
+        "user_limit": 0,
+        "nsfw": true,
+        "rate_limit_per_user": 0,
+        "parent_id": null,
+        "default_auto_archive_duration": null,
+        "permission_overwrites": []
+      },
+      {
+        "id": 10,
+        "type": 4,
+        "name": "Information",
+        "position": 0,
+        "topic": null,
+        "bitrate": 64000,
+        "user_limit": 0,
+        "nsfw": false,
+        "rate_limit_per_user": 0,
+        "parent_id": null,
+        "permission_overwrites": [
+          {
+            "id": 0,
+            "type": 0,
+            "allow": "0",
+            "deny": "2048"
+          },
+          {
+            "id": 2,
+            "type": 0,
+            "allow": "2048",
+            "deny": "0"
+          }
+        ]
+      },
+      {
+        "id": 12,
+        "type": 5,
+        "name": "announcements",
+        "position": 1,
+        "topic": "News from the team",
+        "bitrate": 64000,
+        "user_limit": 0,
+        "nsfw": false,
+        "rate_limit_per_user": 0,
+        "parent_id": 10,
+        "permission_overwrites": [
+          {
+            "id": 2,
+            "type": 0,
+            "allow": "2048",
+            "deny": "0"
+          },
+          {
+            "id": 0,
+            "type": 0,
+            "allow": "0",
+            "deny": "2048"
+          }
+        ]
+      },
+      {
+        "id": 11,
+        "type": 0,
+        "name": "welcome",
+        "position": 0,
+        "topic": "Read the rules\u0007 first",
+        "bitrate": 64000,
+        "user_limit": 0,
+        "nsfw": false,
+        "rate_limit_per_user": 0,
+        "parent_id": 10,
+        "permission_overwrites": [
+          {
+            "id": 0,
+            "type": 0,
+            "allow": "0",
+            "deny": "2048"
+          },
+          {
+            "id": 2,
+            "type": 0,
+            "allow": "2048",
+            "deny": "0"
+          }
+        ]
+      },
+      {
+        "id": 20,
+        "type": 4,
+        "name": "Text Channels",
+        "position": 1,
+        "topic": null,
+        "bitrate": 64000,
+        "user_limit": 0,
+        "nsfw": false,
+        "rate_limit_per_user": 0,
+        "parent_id": null,
+        "permission_overwrites": []
+      },
+      {
+        "id": 21,
+        "type": 0,
+        "name": "general",
+        "position": 0,
+        "topic": null,
+        "bitrate": 64000,
+        "user_limit": 0,
+        "nsfw": false,
+        "rate_limit_per_user": 10,
+        "parent_id": 20,
+        "permission_overwrites": [
+          {
+            "id": 0,
+            "type": 0,
+            "allow": "0",
+            "deny": "32768"
+          },
+          {
+            "id": 1,
+            "type": 0,
+            "allow": "64",
+            "deny": "16384"
+          },
+          {
+            "id": "123456789012345678",
+            "type": 1,
+            "allow": "1024",
+            "deny": "0"
+          }
+        ]
+      },
+      {
+        "id": 22,
+        "type": 15,
+        "name": "help",
+        "position": 1,
+        "topic": "Ask anything",
+        "bitrate": 64000,
+        "user_limit": 0,
+        "nsfw": false,
+        "rate_limit_per_user": 0,
+        "parent_id": 20,
+        "permission_overwrites": []
+      },
+      {
+        "id": 30,
+        "type": 4,
+        "name": "Staff",
+        "position": 2,
+        "topic": null,
+        "bitrate": 64000,
+        "user_limit": 0,
+        "nsfw": false,
+        "rate_limit_per_user": 0,
+        "parent_id": null,
+        "permission_overwrites": [
+          {
+            "id": 0,
+            "type": 0,
+            "allow": "0",
+            "deny": "1024"
+          },
+          {
+            "id": 2,
+            "type": 0,
+            "allow": "1024",
+            "deny": "0"
+          }
+        ]
+      },
+      {
+        "id": 31,
+        "type": 0,
+        "name": "mod-chat",
+        "position": 0,
+        "topic": null,
+        "bitrate": 64000,
+        "user_limit": 0,
+        "nsfw": false,
+        "rate_limit_per_user": 0,
+        "parent_id": 30,
+        "permission_overwrites": [
+          {
+            "id": 0,
+            "type": 0,
+            "allow": "0",
+            "deny": "1024"
+          },
+          {
+            "id": 2,
+            "type": 0,
+            "allow": "1024",
+            "deny": "0"
+          }
+        ]
+      },
+      {
+        "id": 40,
+        "type": 4,
+        "name": "Voice",
+        "position": 3,
+        "topic": null,
+        "bitrate": 64000,
+        "user_limit": 0,
+        "nsfw": false,
+        "rate_limit_per_user": 0,
+        "parent_id": null,
+        "permission_overwrites": []
+      },
+      {
+        "id": 42,
+        "type": 13,
+        "name": "Stage",
+        "position": 1,
+        "topic": null,
+        "bitrate": 64000,
+        "user_limit": 0,
+        "nsfw": false,
+        "rate_limit_per_user": 0,
+        "parent_id": 40,
+        "permission_overwrites": [
+          {
+            "id": 0,
+            "type": 0,
+            "allow": "0",
+            "deny": "2097152"
+          }
+        ]
+      },
+      {
+        "id": 41,
+        "type": 2,
+        "name": "Lounge",
+        "position": 0,
+        "topic": null,
+        "bitrate": 64000,
+        "user_limit": 10,
+        "nsfw": false,
+        "rate_limit_per_user": 0,
+        "parent_id": 40,
+        "permission_overwrites": []
+      }
+    ]
+  }
+}
