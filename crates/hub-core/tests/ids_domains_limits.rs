@@ -1073,6 +1073,10 @@ fn key_v1_limits_and_type_profiles_are_exact() {
     assert_eq!(limits::ROOM_WORD_FILTER_SET_ACTION_BYTES, 7);
     assert_eq!(limits::ROOM_WORD_FILTER_ENTRY_ENCODED_BYTES, 67);
     assert_eq!(limits::ROOM_WORD_FILTER_ENTRIES_SET_ACTION_BYTES, 6_703);
+    assert_eq!(limits::ROOM_AUTOMOD_DOMAIN_ENCODED_BYTES, 255);
+    assert_eq!(limits::ROOM_AUTOMOD_LINK_DOMAINS_SET_ACTION_BYTES, 6_378);
+    assert_eq!(limits::ROOM_AUTOMOD_SET_ACTION_BYTES, 299);
+    assert_eq!(limits::ROOM_AUTOMOD_RATE_WINDOW_MS, 10_000);
     assert_eq!(limits::ROOM_MESSAGE_APPROVED_ACTION_BYTES, 33);
     assert_eq!(limits::ROOM_OBSERVED_UNBAN_ACTION_BYTES, 4_131);
     assert_eq!(limits::GOVERNANCE_HEADER_WRITES, 3);

@@ -51,9 +51,10 @@ use crate::{
     },
     limits::{
         GOVERNANCE_HEADER_BODY_BYTES, GOVERNANCE_HEADER_READS, GOVERNANCE_HEADER_WRITES,
-        GOVERNANCE_NAMED_IDS, ROOM_OPERATION_BODY_BYTES, ROOM_SCOPED_CHAIN_REF_ID_BODY_BYTES,
-        ROOM_SCOPED_CONTROL_EXTENSION_BYTES, ROOM_WORD_FILTER_PAGES, SMALL_EXTENSION_BYTES,
-        SUBJECT_KEY_BYTES, SUBJECT_READ_BYTES, SUBJECT_WRITE_BYTES, UNKNOWN_SUBJECT_BODY_BYTES,
+        GOVERNANCE_NAMED_IDS, ROOM_AUTOMOD_DOMAIN_PAGES, ROOM_OPERATION_BODY_BYTES,
+        ROOM_SCOPED_CHAIN_REF_ID_BODY_BYTES, ROOM_SCOPED_CONTROL_EXTENSION_BYTES,
+        ROOM_WORD_FILTER_PAGES, SMALL_EXTENSION_BYTES, SUBJECT_KEY_BYTES, SUBJECT_READ_BYTES,
+        SUBJECT_WRITE_BYTES, UNKNOWN_SUBJECT_BODY_BYTES,
     },
     room_operation::RoomOperationKind,
     room_scope::RoomScopeIdBody,
@@ -128,6 +129,8 @@ pub enum SpaceField {
     Infrastructure,
     /// The Space-wide GIPHY content rating (test round 1, GIFs, D2).
     GiphyRating,
+    /// AutoMod's link, mention and spam settings (2026-11-27).
+    AutoMod,
     /// A field this build does not know, by its code.
     Unknown(u16),
 }
@@ -145,6 +148,7 @@ open_field!(
     Description = 8,
     Infrastructure = 10,
     GiphyRating = 11,
+    AutoMod = 12,
 );
 
 /// The channel setting a [`SubjectKey::ChannelField`] subject names (ADR
@@ -287,6 +291,10 @@ pub enum SubjectKey {
     /// `WORD_FILTER_PAGE(page)`: one page of the Space's word-filter entries
     /// (test round 1, T34), below `ROOM_WORD_FILTER_PAGES`.
     WordFilterPage(u8),
+    /// `AUTOMOD_DOMAIN_PAGE(page)`: one page of the Space's AutoMod
+    /// link-filter domains (2026-11-27), below `ROOM_AUTOMOD_DOMAIN_PAGES`.
+    /// Tag 30, even: a build that does not know it ignores the record.
+    AutoModDomainPage(u8),
     /// `APPROVAL(channel, revision)`: a moderator's approval of one message
     /// revision the word filter holds (test round 1, T34), keyed by the
     /// revision's operation id.
@@ -439,6 +447,12 @@ impl SubjectKey {
                 }
                 Ok(())
             }
+            Self::AutoModDomainPage(page) => {
+                if usize::from(*page) >= ROOM_AUTOMOD_DOMAIN_PAGES {
+                    return Err(RoomScopedGovernanceShapeError::InvalidWordFilterPage);
+                }
+                Ok(())
+            }
             Self::Approval {
                 channel_id,
                 revision_operation_id,
@@ -459,7 +473,7 @@ impl SubjectKey {
                 Ok(())
             }
             Self::Unknown { tag, .. } => {
-                if *tag < KNOWN_SUBJECT_TAGS || matches!(*tag, 21 | 23 | 24 | 25 | 27 | 28) {
+                if *tag < KNOWN_SUBJECT_TAGS || matches!(*tag, 21 | 23 | 24 | 25 | 27 | 28 | 30) {
                     return Err(RoomScopedGovernanceShapeError::UnknownSubjectTag);
                 }
                 Ok(())
@@ -570,6 +584,10 @@ impl Serialize for SubjectKey {
             }
             Self::WordFilterPage(page) => {
                 tuple.serialize_element(&18_u16)?;
+                tuple.serialize_element(page)?;
+            }
+            Self::AutoModDomainPage(page) => {
+                tuple.serialize_element(&30_u16)?;
                 tuple.serialize_element(page)?;
             }
             Self::Approval {
@@ -726,6 +744,7 @@ impl<'de> Deserialize<'de> for SubjectKey {
                         }
                     }
                     18 => SubjectKey::WordFilterPage(next!(sequence, u8)),
+                    30 => SubjectKey::AutoModDomainPage(next!(sequence, u8)),
                     19 => {
                         let (channel_id, revision_operation_id) =
                             next!(sequence, (RoomChannelId, RoomOperationId));
