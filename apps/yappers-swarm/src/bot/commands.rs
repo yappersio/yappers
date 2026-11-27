@@ -638,6 +638,27 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
                 .scoped_kick_member(a.str("spaceId")?, a.str("accountId")?)
                 .await?,
         )?),
+        // Moderation pack (rank 62): a timeout, or its lift without
+        // `durationMs`, and the join guard.
+        "timeout" => Ok(to_json(
+            &bot.state
+                .scoped_time_out_member(
+                    a.str("spaceId")?,
+                    a.str("accountId")?,
+                    a.0.get("durationMs").and_then(Value::as_u64),
+                )
+                .await?,
+        )?),
+        "join_guard" => Ok(to_json(
+            &bot.state
+                .scoped_set_join_guard(
+                    a.str("spaceId")?,
+                    a.bool_or("lockdown", false),
+                    u32::try_from(a.u64_or("maxJoins", 0)).unwrap_or(u32::MAX),
+                    u32::try_from(a.u64_or("perMinutes", 0)).unwrap_or(u32::MAX),
+                )
+                .await?,
+        )?),
         "leave" => Ok(to_json(
             &bot.state.scoped_leave_space(a.str("spaceId")?).await?,
         )?),
