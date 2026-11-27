@@ -279,7 +279,9 @@ export function ScopedChannelSidebar({
   );
 
   const rootRef = useRef<HTMLDivElement>(null);
+  const dragStop = useRef<(() => void) | null>(null);
   const [drag, setDrag] = useState<DragView | null>(null);
+  useEffect(() => () => { dragStop.current?.(); dragStop.current = null; }, []);
   const listDrag = useMemo<ListDrag | null>(
     () =>
       manage === null
@@ -288,7 +290,8 @@ export function ScopedChannelSidebar({
             press(event, channel, moves) {
               const list = rootRef.current;
               if (list === null) return;
-              startRowDrag(event, list, channel.channelId, {
+              dragStop.current?.();
+              dragStop.current = startRowDrag(event, list, channel.channelId, {
                 started: () => setDrag({ channelId: channel.channelId, target: null }),
                 over: (target) => {
                   let next: DragView["target"] = null;
