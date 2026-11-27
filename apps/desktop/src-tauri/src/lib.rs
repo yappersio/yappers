@@ -1,6 +1,9 @@
 // With `swarm-hooks` the test-only `swarm_hooks` module re-exports `DesktopState`, whose public
 // methods name crate-private types; only the harness sees them, through `Serialize`.
-#![cfg_attr(feature = "swarm-hooks", allow(private_interfaces))]
+#![cfg_attr(
+    any(feature = "swarm-hooks", feature = "server"),
+    allow(private_interfaces)
+)]
 mod account_backup_commands;
 mod account_events;
 mod account_host;
@@ -48,6 +51,8 @@ mod friend_request_settings_commands;
 mod friend_safety_commands;
 mod gif_provider_commands;
 mod group_commands;
+#[cfg(any(feature = "swarm-hooks", feature = "server"))]
+mod headless_runtime;
 mod heap_trim;
 #[cfg(windows)]
 mod installer_splash;
@@ -116,6 +121,8 @@ mod screen_share_overlay;
 mod secret_capture;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod seeder_pool;
+#[cfg(feature = "server")]
+pub mod server;
 mod server_link_commands;
 mod short_code_commands;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]

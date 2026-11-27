@@ -21,6 +21,9 @@ runtime-e2e = ["hub-net/swarm-hooks", "hub-store/store-fingerprint", "hub-store/
 # `src/swarm_hooks.rs`), with hub-app's modified-client switches for its
 # spammer bots (off until a bot sets them); no product build turns it on.
 swarm-hooks = ["hub-app/swarm-hooks"]
+# The headless server's facade (`src/server.rs`, `apps/yappers-server`): the desktop runtime
+# without a webview, with no swarm hook. A product build of the server turns it on.
+server = []
 # mimalloc as the global allocator (main.rs, and lib.rs on mobile), tuned to hand freed memory
 # back to the OS at once (`tune_mimalloc`); off unless a build asks for it, for the memory A/B.
 mimalloc = ["dep:mimalloc", "dep:libmimalloc-sys"]

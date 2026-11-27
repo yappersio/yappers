@@ -509,19 +509,19 @@ impl DesktopState {
     }
 }
 
-#[cfg(feature = "swarm-hooks")]
+#[cfg(any(feature = "swarm-hooks", feature = "server"))]
 impl DesktopState {
-    /// Test-only (the bot swarm's mirror scenario, `swarm_hooks`): what
-    /// `scoped_mirror_spaces` answers.
-    pub(crate) async fn swarm_mirror_spaces(
+    /// The headless runtimes (the headless server, the bot swarm): what `scoped_mirror_spaces`
+    /// answers.
+    pub(crate) async fn headless_mirror_spaces(
         &self,
     ) -> Result<MirrorSpacesResponse, DesktopStateError> {
         self.mirror_spaces_response().await
     }
 
-    /// Test-only: `scoped_set_mirror_space` for `space_id`, bound to this
-    /// device's current session as the settings switch binds it.
-    pub(crate) async fn swarm_set_mirror_space(
+    /// `scoped_set_mirror_space` for `space_id`, bound to this device's current session as the
+    /// settings switch binds it.
+    pub(crate) async fn headless_set_mirror_space(
         &self,
         space_id: String,
         enabled: bool,
@@ -536,15 +536,32 @@ impl DesktopState {
         .await
     }
 
-    /// Test-only: whether hub-app mirrors `space_id` now (`is_mirrored`).
-    pub(crate) fn swarm_is_mirrored(&self, space_id: &str) -> Result<bool, DesktopStateError> {
+    /// `scoped_set_mirror_limit` for `space_id` (`None` is unlimited, otherwise at least 1 GB).
+    #[cfg(feature = "server")]
+    pub(crate) async fn headless_set_mirror_limit(
+        &self,
+        space_id: String,
+        limit_bytes: Option<u64>,
+    ) -> Result<MirrorSpacesResponse, DesktopStateError> {
+        let binding = self.mirror_spaces_response().await?.binding;
+        self.set_mirror_limit(MirrorLimitInput {
+            binding,
+            space_id,
+            limit_bytes,
+        })
+        .await
+    }
+
+    /// Whether hub-app mirrors `space_id` now (`is_mirrored`).
+    pub(crate) fn headless_is_mirrored(&self, space_id: &str) -> Result<bool, DesktopStateError> {
         let room = parse_scoped_room_id(space_id)?;
         Ok(self.app.scoped_rooms().is_mirrored(room))
     }
 
-    /// Test-only: hub-app's revocation watch, which
-    /// [`spawn_revocation_events`] follows.
-    pub(crate) fn swarm_subscribe_mirror_revocations(&self) -> tokio::sync::watch::Receiver<u64> {
+    /// hub-app's revocation watch, which [`spawn_revocation_events`] follows.
+    pub(crate) fn headless_subscribe_mirror_revocations(
+        &self,
+    ) -> tokio::sync::watch::Receiver<u64> {
         self.app.scoped_rooms().subscribe_mirror_revocations()
     }
 }
