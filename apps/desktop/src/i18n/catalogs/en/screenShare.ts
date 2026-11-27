@@ -216,4 +216,17 @@ export const screenShareMessages = {
   helpRelayHint:
     "Passes calls and streams on when you have spare bandwidth. Off in privacy mode.",
   helpRelayFailed: "That setting couldn't be saved.",
+  // Drawing on a shared screen.
+  draw: "Draw",
+  drawAsked: "Asked…",
+  drawPenOn: "Stop drawing",
+  drawPenOff: "Draw again",
+  drawRequest: (name: string) => `${name} wants to draw on your screen`,
+  drawAllow: "Allow",
+  drawDecline: "Decline",
+  drawDeclined: "Your request to draw was declined",
+  drawExpired: "Nobody answered your request to draw",
+  drawRevoked: "You can no longer draw on this screen",
+  drawStop: (name: string) => `Stop ${name} drawing`,
+  drawLayer: "Drawing on the shared screen",
 } as const;

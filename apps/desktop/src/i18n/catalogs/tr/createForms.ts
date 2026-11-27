@@ -1,5 +1,6 @@
 // Turkish catalog mirror of ../en/createForms.ts (see that file's own doc).
 
+import type { DiscordMissingPart, DiscordSkipKind } from "../../../bridge/discordTemplateBridge";
 import type { ScopedJoinPolicy } from "../../../bridge/scopedJoinBridge";
 import type { MessageCatalog } from "../../types";
 
@@ -96,4 +97,89 @@ export const createFormsMessages: MessageCatalog["createForms"] = {
   channelIconMissing: "Bu simge artık yok. Başkasını seç ya da kaldır.",
   channelIconSaving: "Simge kaydediliyor…",
   channelIconSaveFailed: (reason: string) => `Simge kaydedilemedi. ${reason}`,
+
+  // Import from a Discord template: its own dialog, opened from Create Space.
+  discordImport: {
+    entry: "Discord şablonundan içe aktar",
+    title: "Discord'dan içe aktar",
+    linkLabel: "Şablon bağlantısı",
+    linkHint: "Bir discord.new ya da discord.com/template bağlantısı yapıştır. Yalnızca düzen gelir: kanallar, kategoriler ve roller.",
+    linkInvalid: "Bu bir Discord şablon bağlantısı değil.",
+    preview: "Önizle",
+    back: "Geri",
+    create: "Alanı oluştur",
+    fetching: "Şablon Discord'dan alınıyor…",
+    building: "Alanın kuruluyor…",
+    nameLabel: "Alan adı",
+    channelsHeading: "Kanallar",
+    rolesHeading: "Roller",
+    skippedHeading: "Gelmeyecekler",
+    noRoles: "Herkes dışında rol yok.",
+    uncategorized: "Kategorisiz",
+    private: "Özel",
+    readOnly: "Salt okunur",
+    privacyTitle: "Discord'a bağlanılsın mı?",
+    privacyBody: "Şablonu okumak için bu cihaz onu discord.com'dan ister, bu yüzden Discord IP adresini görür. Hesabınla ilgili hiçbir şey gönderilmez.",
+    privacyContinue: "Devam et",
+    privacyCancel: "Vazgeç",
+    doneTitle: "Alanın hazır",
+    doneMissing: "Birkaç parça oluşturulamadı. Bunları Alan ayarlarından ekleyebilirsin.",
+    openSpace: "Alanı aç",
+    skipReason: (kind: DiscordSkipKind): string => {
+      switch (kind) {
+        case "administrator_on_everyone":
+          return "@everyone üzerindeki Yönetici izni taşınmaz: her üyeye her izni verirdi.";
+        case "unmapped_permissions":
+          return "Yappers'ta karşılığı olan bir izin yok.";
+        case "member_overwrites":
+          return "Tek tek üyelere ait ayarlar Discord sunucusundaki kişileri gösterir.";
+        case "channel_permissions":
+          return "Yappers kanalları bu izin ayarlarını tutmuyor.";
+        case "role_restriction":
+          return "Bir rol, herkesin kullandığı bir kanalda gizlenemez ya da salt okunur tutulamaz.";
+        case "slowmode":
+          return "Kanal başına yavaş mod gelmez.";
+        case "voice_user_limit":
+          return "Buradaki ses kanallarında kişi sınırı yok.";
+        case "age_restricted":
+          return "Yaş sınırı gelmez.";
+        case "forum_as_text":
+          return "Forum ve medya kanalları metin kanalı olarak gelir.";
+        case "stage_as_voice":
+          return "Sahne kanalları ses kanalı olarak gelir.";
+        case "unsupported_channel":
+          return "Yappers'ta bu türde bir kanal yok.";
+        case "afk_channel":
+          return "Yappers'ta AFK kanalı yok.";
+        case "verification_level":
+          return "Doğrulama düzeyi gelmez. Kimlerin katılabileceğini Alan ayarlarından seç.";
+        case "explicit_content_filter":
+          return "İçerik filtresi gelmez. Alan ayarlarında bir kelime filtresi var.";
+        case "role_icon":
+          return "Rol simgeleri gelmez.";
+        case "server_language":
+          return "Sunucu dili gelmez.";
+      }
+    },
+    missingPart: (part: DiscordMissingPart): string => {
+      switch (part) {
+        case "everyone":
+          return "Herkes izinleri";
+        case "role":
+          return "Rol";
+        case "category":
+          return "Kategori";
+        case "category_permissions":
+          return "Kategori izinleri";
+        case "channel":
+          return "Kanal";
+        case "channel_topic":
+          return "Kanal konusu";
+        case "channel_placement":
+          return "Kanalın kategorisi";
+        case "channel_permissions":
+          return "Kanal izinleri";
+      }
+    },
+  },
 };

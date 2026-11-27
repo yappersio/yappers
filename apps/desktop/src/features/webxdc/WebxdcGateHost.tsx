@@ -8,6 +8,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { webxdcManifest, type WebxdcManifest } from "../../bridge/webxdcBridge";
 import { formatBytes } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
+import { isImeKey } from "../../shared/ui/composite/sendMorphModel";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { HubBadge } from "../../shared/ui/primitive/HubBadge";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
@@ -105,6 +106,7 @@ export function WebxdcGateHost() {
               autoComplete="off"
               onChange={(event) => setTyped(event.target.value)}
               onKeyDown={(event) => {
+                if (isImeKey(event.nativeEvent)) return;
                 if (event.key === "Enter") submit();
               }}
             />

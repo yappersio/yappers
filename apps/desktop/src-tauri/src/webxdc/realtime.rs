@@ -18,7 +18,10 @@
 //! ride the room's sync sessions to the devices live in the same instance.
 //! The page API and the "Live" mark are the same for all three.
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{
+    Arc, Mutex, MutexGuard, PoisonError,
+    atomic::{AtomicU64, Ordering},
+};
 
 use hub_core::{ids::AccountId, webxdc::WebxdcInstanceId};
 use serde::Serialize;
@@ -51,6 +54,8 @@ struct RealtimeChanged {
 }
 
 struct Live {
+    /// The receive pump that owns this live channel; a pump from an earlier session must not end it.
+    generation: u64,
     account: AccountId,
     instance: WebxdcInstanceId,
     instance_hex: String,
@@ -76,6 +81,12 @@ enum Channel {
 #[derive(Default)]
 pub(crate) struct RealtimeLink {
     channel: Mutex<Channel>,
+    next_generation: AtomicU64,
+}
+
+/// Whether a receive pump belongs to the live channel that is still current.
+fn owns_generation(current: Option<u64>, generation: u64) -> bool {
+    current == Some(generation)
 }
 
 /// Why a realtime bridge message was dropped, as the bridge counts it.
@@ -149,6 +160,7 @@ impl RealtimeLink {
                 let still_wanted = matches!(*channel, Channel::Joining);
                 match joined {
                     Ok(joined) if still_wanted => {
+                        let generation = link.next_generation.fetch_add(1, Ordering::Relaxed);
                         let (outgoing, queued) = mpsc::channel::<Vec<u8>>(OUTGOING_FRAMES);
                         spawner.spawn(
                             "webxdc-realtime-send",
@@ -166,10 +178,12 @@ impl RealtimeLink {
                                 Arc::clone(&link),
                                 app.clone(),
                                 instance_hex.clone(),
+                                generation,
                                 joined.frames,
                             ),
                         );
                         *channel = Channel::Live(Box::new(Live {
+                            generation,
                             account,
                             instance,
                             instance_hex: instance_hex.clone(),
@@ -240,8 +254,17 @@ impl RealtimeLink {
 
     /// The channel's frames ended without a leave here (the session was
     /// left elsewhere, a voice join took the device over): it is not live.
-    fn ended(&self) {
-        let previous = std::mem::take(&mut *self.lock());
+    /// A pump from a session that was already replaced leaves the new one alone.
+    fn ended(&self, generation: u64) {
+        let mut channel = self.lock();
+        let current = match &*channel {
+            Channel::Live(live) => Some(live.generation),
+            _ => None,
+        };
+        if !owns_generation(current, generation) {
+            return;
+        }
+        let previous = std::mem::take(&mut *channel);
         if let Channel::Live(live) = previous
             && let Some(app) = &live.app
         {
@@ -312,6 +335,7 @@ async fn receive_pump(
     link: Arc<RealtimeLink>,
     app: AppHandle,
     instance_hex: String,
+    generation: u64,
     mut frames: mpsc::Receiver<Vec<u8>>,
 ) {
     while let Some(frame) = frames.recv().await {
@@ -324,7 +348,7 @@ async fn receive_pump(
             tracing::debug!("a mini app realtime frame had no view");
         }
     }
-    link.ended();
+    link.ended(generation);
 }
 
 /// Tells the page of the account that owns the view; a page bound to another
@@ -416,5 +440,18 @@ mod tests {
         assert_eq!(link.send(b"x".to_vec()), Err(RealtimeDrop::NotJoined));
         assert!(!link.is_live());
         link.leave();
+    }
+
+    #[test]
+    fn only_the_current_receive_generation_ends_the_live_channel() {
+        let link = RealtimeLink::default();
+        let first = link.next_generation.fetch_add(1, Ordering::Relaxed);
+        let second = link.next_generation.fetch_add(1, Ordering::Relaxed);
+        assert_ne!(first, second);
+        assert!(owns_generation(Some(second), second));
+        assert!(!owns_generation(Some(second), first));
+        assert!(!owns_generation(None, second));
+        link.ended(first);
+        assert!(!link.is_live());
     }
 }

@@ -223,4 +223,17 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   helpRelayHint:
     "Bağlantın yettiğinde aramaları ve yayınları başkalarına aktarır. Gizli modda kapalı.",
   helpRelayFailed: "Bu ayar kaydedilemedi.",
+  // Drawing on a shared screen.
+  draw: "Çiz",
+  drawAsked: "İstendi…",
+  drawPenOn: "Çizmeyi bırak",
+  drawPenOff: "Yeniden çiz",
+  drawRequest: (name: string) => `${name} ekranında çizmek istiyor`,
+  drawAllow: "İzin ver",
+  drawDecline: "Reddet",
+  drawDeclined: "Çizim isteğin reddedildi",
+  drawExpired: "Çizim isteğine yanıt gelmedi",
+  drawRevoked: "Artık bu ekranda çizemezsin",
+  drawStop: (name: string) => `${name} çizmeyi bıraksın`,
+  drawLayer: "Paylaşılan ekranda çizim",
 };

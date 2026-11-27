@@ -24,6 +24,7 @@ import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import { screenPublisher } from "../screenShare/publishers";
 import { ShareLocalPreview } from "../screenShare/ShareLocalPreview";
 import { StreamVolumeControl } from "../screenShare/StreamVolume";
+import { useStreamDraw } from "../screenShare/StreamDraw";
 import { mediaRegistry } from "../screenShare/watchController";
 import { useMediaStats, useShareState } from "../screenShare/useScreenShare";
 import { callMediaRuntime } from "./callMediaRuntime";
@@ -188,6 +189,8 @@ export function CallTileView({ tile, onPin, size, onStopWatching }: {
   useEffect(() => {
     if (tile.state === "screen-watched") opened.add(tile.id);
   }, [tile.state, tile.id]);
+  // Drawing on a screen this device watches: its Draw button and the layer over the picture.
+  const draw = useStreamDraw(tile.kind === "screen" ? tile.key : null, screenWatched && tile.focused);
   const held = stageHoldKey(tile);
   useEffect(() => (held === null ? undefined : mediaRegistry.holdStage(held)), [held]);
   const share = useShareState(screenPublisher);
@@ -240,8 +243,10 @@ export function CallTileView({ tile, onPin, size, onStopWatching }: {
       data-offpage={tile.offPage ? "" : undefined}
       data-fullscreen={fullscreen ? "" : undefined}
       data-pinned={tile.pinned ? "" : undefined}
+      data-drawing={draw.drawing ? "" : undefined}
       data-flip-key={tileFlipKey(tile)} data-call-tile="">
       <div className="call-tile-body" data-part="video">{picture}</div>
+      {draw.layer}
       {spinner && <span className="call-tile-spinner"><HubSpinner size={24} /></span>}
       {tile.state === "screen-not-watched" && tile.peer !== null && (
         <div className="call-tile-watch" data-card="">
@@ -277,6 +282,7 @@ export function CallTileView({ tile, onPin, size, onStopWatching }: {
         <div className="call-tile-bar" data-part="bar">
           {tile.sound && <StreamVolumeControl />}
           {tile.key !== null && <ViewerStats mediaKey={tile.key} />}
+          {draw.button}
           <HubIconButton size="sm" data-call-part="fullscreen"
             label={fullscreen ? text.exitFullScreen : text.fullScreen}
             pressed={fullscreen}

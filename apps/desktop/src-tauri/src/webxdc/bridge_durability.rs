@@ -62,6 +62,14 @@ pub(crate) fn begin(instance: &str) -> oneshot::Receiver<Result<Vec<u8>, ExportR
     receiver
 }
 
+/// Drops a pending export, e.g. when the page went away before its state arrived.
+fn abandon(instance: &str) {
+    exports()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(instance);
+}
+
 /// One `export-state` piece from `instance`'s page. A piece nobody waits for is dropped.
 pub(crate) fn piece(instance: &str, seq: u32, last: bool, data: &str, missing: bool) {
     let mut exports = exports().lock().unwrap_or_else(PoisonError::into_inner);
@@ -164,6 +172,7 @@ pub(crate) async fn webxdc_compact_room(
         .await
         .is_err()
     {
+        abandon(&instance);
         return Err(CommandError::from_code("webxdc_compact_unavailable"));
     }
     let exported = match tokio::time::timeout(EXPORT_WAIT, export).await {
@@ -175,10 +184,7 @@ pub(crate) async fn webxdc_compact_room(
             return Err(CommandError::from_code("webxdc_compact_too_large"));
         }
         _ => {
-            exports()
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .remove(&instance);
+            abandon(&instance);
             return Err(CommandError::from_code("webxdc_compact_unavailable"));
         }
     };
@@ -204,6 +210,15 @@ mod tests {
         }
         assert_eq!(receiver.try_recv().unwrap(), Err(ExportRefusal::TooLarge));
         assert!(!exports().lock().unwrap().contains_key("over-cap"));
+    }
+
+    /// A view that went away before the export leaves no pending entry behind.
+    #[test]
+    fn a_failed_export_is_abandoned() {
+        let _receiver = begin("gone-view");
+        assert!(exports().lock().unwrap().contains_key("gone-view"));
+        abandon("gone-view");
+        assert!(!exports().lock().unwrap().contains_key("gone-view"));
     }
 
     #[test]

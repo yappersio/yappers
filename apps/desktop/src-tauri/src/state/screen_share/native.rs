@@ -138,6 +138,18 @@ pub struct NativeUpdateInput {
     sound: bool,
 }
 
+/// Where a shared monitor sits, for the sharer's draw overlay: its size in
+/// physical pixels, its top-left corner on the desktop in physical pixels
+/// where the platform says (Windows), and its scale where the platform says
+/// (macOS, in thousandths).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct MonitorBounds {
+    pub(crate) position: Option<(i32, i32)>,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) scale_milli: Option<u32>,
+}
+
 /// A source the system picker returned.
 #[derive(Clone)]
 pub(super) struct PickedSource {
@@ -145,6 +157,8 @@ pub(super) struct PickedSource {
     /// Its size in pixels.
     pub(super) width: u32,
     pub(super) height: u32,
+    /// A monitor's place on the desktop; `None` for a window.
+    pub(super) monitor: Option<MonitorBounds>,
     /// The platform's own description of it (macOS: the content filter;
     /// Windows: the monitor or the window).
     pub(super) content: Arc<dyn Any + Send + Sync>,
@@ -505,6 +519,11 @@ impl NativeShare {
         let source = lock(&share.state).source.clone();
         share.run(&source, config).await?;
         Ok(share)
+    }
+
+    /// The shared monitor's place on the desktop; `None` for a window.
+    fn monitor(&self) -> Option<MonitorBounds> {
+        lock(&self.state).source.monitor
     }
 
     /// The settings the share goes live with, and is at now.
@@ -1082,6 +1101,15 @@ impl DesktopState {
 
     /// Closes an open picker as cancelled: the webview's Stop while a start
     /// or a change of source waits on it.
+    /// The monitor the live native screen share captures, for the draw
+    /// overlay; `None` without one, or for a shared window.
+    pub(crate) fn screen_share_native_monitor(&self) -> Option<MonitorBounds> {
+        lock(&self.screen_share.publish)
+            .get(&TrackKind::SCREEN)
+            .and_then(|slot| slot.native.as_ref())
+            .and_then(|native| native.share.monitor())
+    }
+
     pub fn screen_share_cancel_pick_native(&self) {
         if let Some(capturer) = self.screen_share.native.get() {
             capturer.cancel_pick();

@@ -13,6 +13,7 @@ import type { ScopedChannelGrantee } from "../../bridge/scopedValidation";
 import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
 import { scopedSearchSpaceMembers, type ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
+import { isImeKey } from "../../shared/ui/composite/sendMorphModel";
 import { useLayer } from "../../shared/ui/overlay/layerStack";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { foldForMatch } from "../../shared/ui/primitive/HubCombobox";
@@ -142,6 +143,7 @@ export function ScopedGranteePicker({
     setOpen(false);
   }
   function keyDown(event: KeyboardEvent<HTMLInputElement>) {
+    if (isImeKey(event.nativeEvent)) return;
     if (event.key === "ArrowDown") { event.preventDefault(); setOpen(true); setActive((shownActive + 1) % Math.max(options.length, 1)); }
     else if (event.key === "ArrowUp") { event.preventDefault(); setOpen(true); setActive((shownActive - 1 + options.length) % Math.max(options.length, 1)); }
     else if (event.key === "Enter") {

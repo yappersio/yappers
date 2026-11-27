@@ -353,6 +353,7 @@ pub use scoped_presence_scale::{
     ScopedSharedSpacesResponse, ScopedSpaceMemberSearchResponse, ScopedSpaceMembersByIdResponse,
     ScopedSpaceMembersPageResponse,
 };
+mod discord_template_build;
 mod scoped_roles;
 mod scoped_space_settings;
 mod scoped_space_sounds;
@@ -436,8 +437,8 @@ pub use screen_share::{
     CodecDto, DecoderQueueInput, EncoderReportInput, MediaErrorInput, MediaStatsInput,
     PushOutcomeDto, ScreenShareSettingsResponse, ScreenShareStartedResponse,
     ScreenShareStateResponse, ScreenShareStreamersResponse, ScreenShareSubscribedResponse,
-    ShareSettingsInput, SharerEventDto, StreamPeerDto, SubscriptionStatusDto, TrackDto,
-    WatchWantInput,
+    ShareSettingsInput, SharerEventDto, StreamPeerDto, StrokeInputDto, SubscriptionStatusDto,
+    TrackDto, WatchWantInput,
 };
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub use screen_share::{NativeChangeInput, NativeShareInput, NativeUpdateInput};

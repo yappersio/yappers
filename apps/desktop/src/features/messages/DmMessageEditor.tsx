@@ -3,10 +3,18 @@ import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
 import { commandErrorCode, editDirectMessage } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
+import { isCancelKey, isSubmitKey, type ComposerKey } from "../../shared/ui/composite/sendMorphModel";
 import { toast } from "../../shared/ui/overlay/toast";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubKbd } from "../../shared/ui/primitive/HubKbd";
 import { HubTextArea } from "../../shared/ui/primitive/HubTextArea";
+
+/** What a key does in the editor; neither cancels nor saves while an IME processes it. */
+export function dmEditorAction(event: ComposerKey, mobile: boolean): "cancel" | "save" | null {
+  if (isCancelKey(event)) return "cancel";
+  if (!mobile && isSubmitKey(event)) return "save";
+  return null;
+}
 
 /**
  * Edits one of the reader's own DMs in place (P-MULTI-DEVICE-DM, D4): its text, or for a DM with
@@ -64,11 +72,13 @@ export function DmMessageEditor({
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (event.key === "Escape" && !saving.current) {
+    const action = dmEditorAction(event.nativeEvent, isMobileRuntime());
+    if (action === "cancel") {
+      if (saving.current) return;
       event.preventDefault();
       event.stopPropagation();
       onDone();
-    } else if (!isMobileRuntime() && event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+    } else if (action === "save") {
       event.preventDefault();
       void save();
     }

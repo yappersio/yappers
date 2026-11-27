@@ -11,7 +11,7 @@ import type { StreamPeer } from "../../bridge/screenShareBridge";
 import { setWindowFullscreen } from "../../bridge/windowChromeBridge";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { setMobileLandscape } from "../../mobile/nativeMetrics";
-import { useLayer } from "../../shared/ui/overlay/layerStack";
+import { layerStack, useLayer } from "../../shared/ui/overlay/layerStack";
 import { useI18n } from "../../i18n/I18nProvider";
 import { useLayerRoot } from "../../shared/ui/overlay/useLayerRoot";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
@@ -21,6 +21,14 @@ import { mediaKey } from "../screenShare/watchController";
 import { useMediaEntryState } from "../screenShare/useScreenShare";
 import { CallTileView } from "./CallTile";
 import type { CallTile } from "./callStageModel";
+
+/** Escape leaves full screen only when no layer above it already took the key. */
+export function stageEscapeLeavesFullscreen(
+  event: Pick<KeyboardEvent, "key" | "defaultPrevented">,
+  layersOpen: number,
+): boolean {
+  return event.key === "Escape" && !event.defaultPrevented && layersOpen === 0;
+}
 
 /** Full screen and back: the one button a watched stream and an enlarged camera share. */
 export function StageFullscreenButton({ fullscreen, onToggle }: {
@@ -52,7 +60,7 @@ function useStageFullscreen(active: boolean) {
   useEffect(() => {
     if (!fullscreen) return undefined;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (!stageEscapeLeavesFullscreen(event, layerStack.layers().length)) return;
       event.preventDefault();
       event.stopPropagation();
       setFullscreen(false);

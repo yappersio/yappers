@@ -1,5 +1,6 @@
 import { forwardRef, useEffect, useId, useRef, useState } from "react";
 import { Check, ChevronDown } from "lucide-react";
+import { isImeKey } from "../shared/ui/composite/sendMorphModel";
 import { foldForMatch, matchRange, type HubComboboxProps } from "../shared/ui/primitive/HubCombobox";
 import { anatomyClass } from "../shared/ui/anatomy";
 import { MobileSelectionSheet } from "./MobileSelectionSheet";
@@ -43,7 +44,7 @@ export const MobileCombobox = forwardRef<HTMLInputElement, HubComboboxProps>(fun
       <input {...props} id={`${generated}-search`} data-selection-search="" className="mobile-selection-search" aria-label={triggerLabel} role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls={listId}
         aria-activedescendant={entries[activeIndex] ? `${generated}-option-${activeIndex}` : undefined} value={draft} autoComplete="off" spellCheck={false}
         onChange={(event) => { update(event.target.value, "input"); setActive(0); }} onKeyDown={(event) => {
-          if (event.nativeEvent.isComposing) return;
+          if (isImeKey(event.nativeEvent)) return;
           if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); const next = Math.min(Math.max(activeIndex + (event.key === "ArrowDown" ? 1 : -1), 0), Math.max(0, entries.length - 1)); setActive(next); document.getElementById(`${generated}-option-${next}`)?.scrollIntoView({ block: "nearest" }); }
           else if (event.key === "Enter" && entries[activeIndex]) { event.preventDefault(); select(entries[activeIndex].value); }
           onKeyDown?.(event);

@@ -16,6 +16,7 @@
 //! every 20 ms, and a viewer's mix that takes the stream's sound every 20 ms
 //! as a voice session does.
 
+mod draw;
 mod upload_capacity;
 
 use std::{
@@ -651,6 +652,9 @@ struct EncoderLog {
     notices: Vec<SharerNotice>,
     /// How many audience lists the share sent.
     viewer_lists: usize,
+    /// Every drawers list the share sent, and every stroke it showed.
+    drawers: Vec<super::Drawers>,
+    strokes: Vec<super::DrawnStroke>,
     ended: Option<ShareEnd>,
 }
 
@@ -733,6 +737,8 @@ impl Encoder {
                                 SharerEvent::Targets(targets) => log.targets.push(targets),
                                 SharerEvent::Notice(notice) => log.notices.push(notice),
                                 SharerEvent::Viewers(_) => log.viewer_lists += 1,
+                                SharerEvent::Drawers(drawers) => log.drawers.push(drawers),
+                                SharerEvent::Stroke(stroke) => log.strokes.push(stroke),
                                 SharerEvent::Ended(end) => log.ended = Some(end),
                             }
                             log.ended.is_some()
@@ -863,7 +869,11 @@ async fn next_frame(watch: &mut WatchSession) -> ViewerFrame {
         match next_event(watch).await {
             ViewerEvent::Frame(frame) => return frame,
             ViewerEvent::Ended(end) => panic!("the watch ended: {end:?}"),
-            ViewerEvent::Info(_) | ViewerEvent::Notice(_) | ViewerEvent::Serving(_) => {}
+            ViewerEvent::Info(_)
+            | ViewerEvent::Notice(_)
+            | ViewerEvent::Serving(_)
+            | ViewerEvent::Draw(_)
+            | ViewerEvent::Stroke(_) => {}
         }
     }
 }
@@ -1492,7 +1502,11 @@ fn first_outcome(watch: WatchSession) -> JoinHandle<(Instant, Result<u64, WatchE
                 Ok(Some(ViewerEvent::Frame(frame))) => return (Instant::now(), Ok(frame.sequence)),
                 Ok(Some(ViewerEvent::Ended(end))) => return (Instant::now(), Err(end)),
                 Ok(Some(
-                    ViewerEvent::Info(_) | ViewerEvent::Notice(_) | ViewerEvent::Serving(_),
+                    ViewerEvent::Info(_)
+                    | ViewerEvent::Notice(_)
+                    | ViewerEvent::Serving(_)
+                    | ViewerEvent::Draw(_)
+                    | ViewerEvent::Stroke(_),
                 )) => {}
                 Ok(None) => panic!("the watch went away without an end"),
                 Err(_) => panic!("neither a frame nor an end in time"),
