@@ -293,7 +293,8 @@ function ActionPlanet({ props, index, x, y }: { props: SpaceSwitcherProps; index
   return <li data-scope="switcher" data-part="entry" data-kind={props.items[index].kind}
     data-index={index} data-arc-action="" style={{ left: x - ACTION_PX / 2, top: y - ACTION_PX / 2 }}
     className="hub-scope-switcher hub-part-entry">
-    <HubTooltip content={bindings["aria-label"]} placement="bottom-start">
+    <HubTooltip content={bindings["aria-label"]} placement="bottom-start"
+      disabled={create && props.firstRunHint === "spaces"}>
       <button type="button" {...anatomyProps("button", { "data-scope": "switcher", "data-part": "item",
         "data-action": "", ...bindings })}>
         {create ? <Plus size={20} aria-hidden="true" /> : <Link2 size={20} aria-hidden="true" />}

@@ -24,6 +24,7 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
 import { getThemePack, navLabelsStoreFor } from "../../shared/theme/packRegistry";
+import { useFirstRunPulse } from "../../features/onboarding/firstSpace/useFirstRun";
 import { HubBadge } from "../../shared/ui/primitive/HubBadge";
 import { HubMenu, type HubMenuEntry } from "../../shared/ui/primitive/HubMenu";
 import { SlidingIndicator } from "../../shared/ui/primitive/HubSegmented";
@@ -149,15 +150,25 @@ interface SysnavLinkProps extends NavFaceProps {
   fallback: boolean;
   /** Settings is a control of its own kind (its own box in a row), named or not. */
   settings?: boolean;
+  /** The first-run hint this task carries: its ring and the card beside the entry. */
+  firstRun?: { hint: "friends"; placement: string };
 }
 
-function SysnavLink({ to, accountId, label, tooltip, fallback, settings = false, ...face }: SysnavLinkProps) {
+function SysnavLink({
+  to, accountId, label, tooltip, fallback, settings = false, firstRun, ...face
+}: SysnavLinkProps) {
   return (
     <HubTooltip content={label} disabled={!tooltip}>
       <Link to={to} state={productLocationState(accountId)} aria-label={label}
         aria-current={face.active ? "page" : undefined} data-scope="sysnav" data-part="item"
         data-kind={settings ? "settings" : "destination"}
         data-route-focus-fallback={fallback ? "" : undefined}
+        {...(firstRun === undefined
+          ? undefined
+          : {
+              "data-first-run-hint": firstRun.hint,
+              "data-first-run-placement": firstRun.placement,
+            })}
         className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-item">
         <NavFace {...face} />
       </Link>
@@ -213,6 +224,7 @@ export function SystemNav({ accountId }: { accountId: string }) {
   // A pack may keep its row to icons at every width (Relay's Settings > Appearance switch).
   const labels = useStore(navLabelsStoreFor(experience), state => state.value === "on");;
   const root = useRef<HTMLElement>(null);
+  const firstRunFriends = useFirstRunPulse("friends", accountId);
   const capacity = useVerticalNavFit(root, vertical, DESTINATIONS.length + 1);
   const bell = useInboxBell();
   const counts = useNavCounts(accountId, bell.count);
@@ -250,7 +262,10 @@ export function SystemNav({ accountId }: { accountId: string }) {
       <NavEntry key={id} id={id} folded={hidden.has(id)} count={count}>
         <SysnavLink {...face} to={productRoutePaths[id]} accountId={accountId} label={label}
           active={isUnder(pathname, productRoutePaths[id])} tooltip={compact}
-          fallback={id === "home"} />
+          fallback={id === "home"}
+          firstRun={id === "people" && firstRunFriends
+            ? { hint: "friends", placement: vertical ? "right-start" : "bottom-start" }
+            : undefined} />
       </NavEntry>
     );
   });

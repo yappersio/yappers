@@ -1,0 +1,160 @@
+/*
+ * Shareable Space templates (2026-11-27): the Save as template preview and
+ * the import dialog. Both use the shared dialog, field and switch vocabulary;
+ * this file only groups the preview into readable blocks. Every value is a
+ * token and every block keeps its own scroll on a narrow phone.
+ */
+
+.hub-space-template-save,
+.hub-space-template-import,
+.hub-space-template-preview {
+  display: grid;
+  gap: var(--hub-space-3);
+  min-width: 0;
+}
+
+.hub-space-template-save > .hub-space-template-counts {
+  display: grid;
+  gap: var(--hub-space-1);
+  min-width: 0;
+}
+
+.hub-space-template-counts > h3 {
+  margin: 0;
+  color: var(--hub-text-primary);
+}
+
+.hub-space-template-counts > p {
+  margin: 0;
+  color: var(--hub-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.hub-space-template-switches {
+  display: grid;
+  overflow: hidden;
+  border: var(--hub-line-width, 1px) solid var(--hub-line-subtle);
+  border-radius: var(--hub-radius-panel);
+  background: var(--hub-surface-sunken);
+}
+
+.hub-space-template-switches > .hub-switch {
+  padding: var(--hub-space-2) var(--hub-space-3);
+}
+
+.hub-space-template-switches > .hub-switch + .hub-switch {
+  border-block-start: var(--hub-line-width, 1px) solid var(--hub-line-subtle);
+}
+
+.hub-space-template-note {
+  margin: 0;
+  color: var(--hub-text-secondary);
+}
+
+.hub-space-template-import > .hub-part-field {
+  min-width: 0;
+}
+
+/* The preview reads as one card: identity, counts, then the bot list. */
+.hub-space-template-preview > p {
+  margin: 0;
+  color: var(--hub-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.hub-space-template-identity {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--hub-space-3);
+  min-width: 0;
+}
+
+.hub-space-template-identity > img {
+  inline-size: 3rem;
+  block-size: 3rem;
+  border-radius: var(--hub-radius-panel);
+  object-fit: cover;
+  background: var(--hub-surface-sunken);
+}
+
+.hub-space-template-identity > div {
+  display: grid;
+  gap: var(--hub-space-0-5);
+  min-width: 0;
+}
+
+.hub-space-template-identity h3,
+.hub-space-template-identity p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.hub-space-template-identity h3 {
+  color: var(--hub-text-primary);
+}
+
+.hub-space-template-identity p {
+  color: var(--hub-text-secondary);
+}
+
+.hub-space-template-bots {
+  display: grid;
+  gap: var(--hub-space-2);
+  min-width: 0;
+  padding: var(--hub-space-3);
+  border-radius: var(--hub-radius-panel);
+  background: var(--hub-surface-sunken);
+}
+
+.hub-space-template-bots > h3 {
+  margin: 0;
+  color: var(--hub-text-primary);
+}
+
+.hub-space-template-bots > ul {
+  display: grid;
+  gap: var(--hub-space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.hub-space-template-bots > ul > li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--hub-space-0-5) var(--hub-space-2);
+  align-items: baseline;
+  min-width: 0;
+}
+
+.hub-space-template-bots li > [data-type="body"] {
+  grid-column: 1;
+  color: var(--hub-text-primary);
+  overflow-wrap: anywhere;
+}
+
+.hub-space-template-bots li > [data-type="caption"] {
+  grid-column: 1;
+  color: var(--hub-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.hub-space-template-bots li > [data-type="meta"] {
+  grid-column: 2;
+  grid-row: 1;
+  color: var(--hub-text-tertiary);
+  white-space: nowrap;
+}
+
+/* A phone: the dialog is one column already; only the bot's "Add later" moves under its name. */
+@media (max-width: 720px) {
+  .hub-space-template-bots > ul > li {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .hub-space-template-bots li > [data-type="meta"] {
+    grid-column: 1;
+    grid-row: auto;
+  }
+}

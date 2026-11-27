@@ -1,0 +1,27 @@
+{
+  "format": "yappers-space-template",
+  "version": 1,
+  "name": "Groupe d'étude",
+  "description": "Ressources, aide aux devoirs et une salle d'étude au calme.",
+  "locale": "fr",
+  "categories": [],
+  "channels": [
+    {
+      "name": "général",
+      "kind": "text"
+    },
+    {
+      "name": "ressources",
+      "kind": "text"
+    },
+    {
+      "name": "aide-devoirs",
+      "kind": "text"
+    },
+    {
+      "name": "Salle d'étude",
+      "kind": "voice"
+    }
+  ],
+  "roles": []
+}

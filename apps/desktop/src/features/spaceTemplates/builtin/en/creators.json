@@ -1,0 +1,27 @@
+{
+  "format": "yappers-space-template",
+  "version": 1,
+  "name": "Creators",
+  "description": "A showcase, feedback and a stage for your audience.",
+  "locale": "en",
+  "categories": [],
+  "channels": [
+    {
+      "name": "general",
+      "kind": "text"
+    },
+    {
+      "name": "showcase",
+      "kind": "text"
+    },
+    {
+      "name": "feedback",
+      "kind": "text"
+    },
+    {
+      "name": "Stage",
+      "kind": "voice"
+    }
+  ],
+  "roles": []
+}

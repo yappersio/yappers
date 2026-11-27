@@ -1,0 +1,31 @@
+{
+  "format": "yappers-space-template",
+  "version": 1,
+  "name": "Gaming",
+  "description": "Clips, squads and a lobby for game night.",
+  "locale": "en",
+  "categories": [],
+  "channels": [
+    {
+      "name": "general",
+      "kind": "text"
+    },
+    {
+      "name": "clips",
+      "kind": "text"
+    },
+    {
+      "name": "looking-for-group",
+      "kind": "text"
+    },
+    {
+      "name": "Lobby",
+      "kind": "voice"
+    },
+    {
+      "name": "Squad",
+      "kind": "voice"
+    }
+  ],
+  "roles": []
+}

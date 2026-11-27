@@ -1,0 +1,31 @@
+{
+  "format": "yappers-space-template",
+  "version": 1,
+  "name": "Oyun",
+  "description": "Klipler, ekipler ve oyun gecesi için bir lobi.",
+  "locale": "tr",
+  "categories": [],
+  "channels": [
+    {
+      "name": "genel",
+      "kind": "text"
+    },
+    {
+      "name": "klipler",
+      "kind": "text"
+    },
+    {
+      "name": "grup-arıyorum",
+      "kind": "text"
+    },
+    {
+      "name": "Lobi",
+      "kind": "voice"
+    },
+    {
+      "name": "Ekip",
+      "kind": "voice"
+    }
+  ],
+  "roles": []
+}

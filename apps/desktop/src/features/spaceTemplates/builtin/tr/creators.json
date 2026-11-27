@@ -1,0 +1,27 @@
+{
+  "format": "yappers-space-template",
+  "version": 1,
+  "name": "İçerik üreticileri",
+  "description": "Vitrin, geri bildirim ve izleyicin için bir sahne.",
+  "locale": "tr",
+  "categories": [],
+  "channels": [
+    {
+      "name": "genel",
+      "kind": "text"
+    },
+    {
+      "name": "vitrin",
+      "kind": "text"
+    },
+    {
+      "name": "geri-bildirim",
+      "kind": "text"
+    },
+    {
+      "name": "Sahne",
+      "kind": "voice"
+    }
+  ],
+  "roles": []
+}
