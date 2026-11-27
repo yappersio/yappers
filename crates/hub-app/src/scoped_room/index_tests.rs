@@ -2259,7 +2259,8 @@ fn content_a_loss_takes_is_forwarded_without_a_hold() {
 /// transaction look later. The store adds its heads, chain tip, revision and
 /// admission-log rows. Local rows preserve the admission-time word-filter rule and
 /// text policy, so this stays a fixed budget independent of channel history.
-const PLAIN_MESSAGE_ROWS: usize = 15;
+/// Space flood #1 adds the author's object byte budget, one latest-state row.
+const PLAIN_MESSAGE_ROWS: usize = 16;
 
 /// PERF1, P2.1 and S5: admitting another account's plain text message into
 /// a device that opened the channel's key writes at most

@@ -258,6 +258,8 @@ mod join_tests;
 // Plan slice S47b (ADR 0039): the display name each member shows the others
 // of a Space -- redacted, device-signed member profile cards exchanged over
 // the Space's sessions and kept per Space.
+#[cfg(test)]
+mod flood_tests;
 mod member_moderation;
 #[cfg(test)]
 mod member_moderation_tests;
@@ -4588,7 +4590,8 @@ impl ScopedRoomUseCases {
             text_refs::author_text_refs(&context_state, account_id, channel_id, text, refs);
         let text = text.as_str();
         // Test round 1, T34: an edit is refused as a new message would be, before anything
-        // is signed.
+        // is signed; Space flood #1: and paced as one.
+        self.refuse_paced_edit(&context_state, channel_id, account_id, now_ms)?;
         self.refuse_blocked_text(&context_state, text)?;
         self.anchor_lane(
             device,
