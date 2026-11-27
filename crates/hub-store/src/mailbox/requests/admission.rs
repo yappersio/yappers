@@ -94,6 +94,13 @@ impl MailboxRepository<'_> {
         ) {
             return Err(MailboxError::Capacity(super::super::MailboxPool::Control));
         }
+        if self
+            .store
+            .relationships()
+            .renewal_waits(event.account, &request, now_ms)?
+        {
+            return Err(MailboxError::Capacity(super::super::MailboxPool::Control));
+        }
         let closure =
             ValidatedGovernanceClosure::validate(event.peer, current.operations().to_vec())
                 .map_err(|_| MailboxError::PendingAuthority)?;
