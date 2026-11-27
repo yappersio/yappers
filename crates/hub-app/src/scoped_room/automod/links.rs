@@ -44,7 +44,9 @@ pub(super) fn normalise_host(token: &str) -> Option<String> {
         url::Url::parse(&format!("http://{token}")).ok()
     } else if token.contains("://") {
         return Some(host_of(token.split_once("://")?.1));
-    } else if looks_like_domain(token) {
+    } else if token.contains('/') && token.contains('.') {
+        url::Url::parse(&format!("http://{token}")).ok()
+    } else if looks_like_domain(token.split(':').next().unwrap_or(token)) {
         url::Url::parse(&format!("http://{token}")).ok()
     } else {
         None

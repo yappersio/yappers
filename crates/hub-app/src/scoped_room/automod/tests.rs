@@ -24,6 +24,10 @@ fn urls_normalise_case_punycode_www_and_trailing_dots() {
         normalise_host("(https://example.com/a).").as_deref(),
         Some("example.com")
     );
+    assert_eq!(
+        normalise_host("example.com:8080/x").as_deref(),
+        Some("example.com")
+    );
     assert_eq!(normalise_host("mail@example.com"), None);
     assert_eq!(normalise_host("not a link"), None);
 }
