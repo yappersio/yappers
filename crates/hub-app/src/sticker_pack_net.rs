@@ -1,0 +1,554 @@
+//! Public sticker packs over the network: what this device serves, the
+//! protocol that serves it, and the client that copies a pack from the peers
+//! that hold it.
+//!
+//! **What is served.** Only items of public packs this device holds:
+//! - a signed manifest of one of this account's published packs
+//!   (`expressions/packs/<pack id>.manifest`), or of a public pack it copied
+//!   (`expressions/packs/copied/<manifest hash>.manifest`);
+//! - a sticker one of those manifests lists, read from this account's
+//!   sticker folder and re-hashed before it is sent.
+//!
+//! Nothing else is reachable: the index is built from those manifests alone,
+//! so a private pack (which has no manifest), a DM or Space attachment (which
+//! lives in the encrypted content store, a different place entirely) or any
+//! other file is answered "none". Unpublishing deletes the manifest and
+//! deleting a copied pack deletes its copy, which is the unpin: the next
+//! request finds nothing.
+//!
+//! **Protocol.** `/hub/sticker-pack/1`: one request per stream naming an
+//! item by kind and BLAKE3 hash alone -- never a conversation, a Space or a
+//! sender -- and one response with the item or none. Bounded by the router's
+//! per-protocol connection and stream limits, the responder work permits
+//! (global concurrency), and a per-peer and a global budget of requests and
+//! bytes a minute.
+//!
+//! **Client.** [`NetworkStickerPackPeers`] asks known peers only, in order:
+//! the pack author's devices, then the sender's, then members of the Space
+//! the sticker was seen in that this device is connected to. Each attempt
+//! has a timeout and the number of peers asked is bounded. What comes back
+//! is verified by [`crate::copy_sticker_pack`].
+
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use hub_core::{
+    bounded::BoundedBytes,
+    codec::decode_canonical_body,
+    ids::{AccountId, IrohEndpointId, RoomId},
+    sticker_pack::{
+        STICKER_PACK_ITEM_MAX_BYTES, STICKER_PACK_MANIFEST_BYTES, StickerPackItemKind,
+        StickerPackManifest, StickerPackRequest, StickerPackResponse,
+    },
+    wire::WireVersion,
+};
+use hub_net::{
+    HubConnection, HubDialer, HubProtocol, HubProtocolHandler, IrohEndpoint, IrohEndpointAddr,
+    ProtocolAcceptError, endpoint_addr_from_id, read_wire_body, write_wire_body,
+};
+
+use crate::{HubApp, StickerPackError, StickerPackPeers};
+
+/// The account-local folder of canonical sticker WebP files.
+pub const STICKER_DIRECTORY: &str = "expressions/stickers";
+/// The account-local folder of this account's published pack manifests.
+pub const PACK_MANIFEST_DIRECTORY: &str = "expressions/packs";
+/// Inside [`PACK_MANIFEST_DIRECTORY`]: manifests of public packs copied here.
+pub const COPIED_PACK_DIRECTORY: &str = "copied";
+
+/// The most manifests the index reads: published and copied together.
+const MAX_INDEXED_MANIFESTS: usize = 512;
+/// One request's time bound on either side.
+const ITEM_TIMEOUT: Duration = Duration::from_secs(10);
+/// The most peers one item is asked from.
+const MAX_PEERS_ASKED: usize = 8;
+/// The most connected Space members asked besides the author and sender.
+const CONNECTED_MEMBERS_ASKED: usize = 4;
+/// What one peer may ask in a minute.
+const PEER_REQUESTS_PER_MINUTE: u32 = 240;
+const PEER_BYTES_PER_MINUTE: u64 = 32 * 1024 * 1024;
+/// What every peer together may ask in a minute.
+const GLOBAL_BYTES_PER_MINUTE: u64 = 128 * 1024 * 1024;
+/// The most peers the budget remembers at once.
+const MAX_BUDGET_PEERS: usize = 1024;
+const BUDGET_WINDOW: Duration = Duration::from_secs(60);
+
+/// Where this account keeps public pack data: its sticker folder and its
+/// manifests folder.
+#[derive(Clone, Debug)]
+pub struct StickerPackFolders {
+    pub stickers: PathBuf,
+    pub manifests: PathBuf,
+}
+
+impl StickerPackFolders {
+    #[must_use]
+    pub fn of(data_dir: &Path) -> Self {
+        Self {
+            stickers: data_dir.join(STICKER_DIRECTORY),
+            manifests: data_dir.join(PACK_MANIFEST_DIRECTORY),
+        }
+    }
+
+    /// The manifests this device serves: published ones, then copied ones.
+    fn manifests(&self) -> Vec<Vec<u8>> {
+        let mut found = Vec::new();
+        for folder in [
+            self.manifests.clone(),
+            self.manifests.join(COPIED_PACK_DIRECTORY),
+        ] {
+            let Ok(entries) = std::fs::read_dir(folder) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                if found.len() >= MAX_INDEXED_MANIFESTS {
+                    return found;
+                }
+                let path = entry.path();
+                if path.extension().and_then(|value| value.to_str()) != Some("manifest") {
+                    continue;
+                }
+                if let Ok(bytes) = std::fs::read(&path)
+                    && !bytes.is_empty()
+                    && bytes.len() <= STICKER_PACK_MANIFEST_BYTES
+                {
+                    found.push(bytes);
+                }
+            }
+        }
+        found
+    }
+
+    /// The public item `kind` / `hash` names, if this device serves it.
+    #[must_use]
+    pub fn public_item(&self, kind: StickerPackItemKind, hash: &[u8; 32]) -> Option<Vec<u8>> {
+        let manifests = self.manifests();
+        if kind == StickerPackItemKind::MANIFEST {
+            return manifests
+                .into_iter()
+                .find(|bytes| blake3::hash(bytes).as_bytes() == hash);
+        }
+        if kind != StickerPackItemKind::STICKER {
+            return None;
+        }
+        let listed = manifests.iter().any(|bytes| {
+            decode_canonical_body::<StickerPackManifest>(bytes).is_ok_and(|manifest| {
+                manifest
+                    .unsigned
+                    .stickers
+                    .as_slice()
+                    .iter()
+                    .any(|entry| &entry.sticker_id == hash)
+            })
+        });
+        if !listed {
+            return None;
+        }
+        let path = self.stickers.join(format!("{}.webp", hex(hash)));
+        let bytes = std::fs::read(path).ok()?;
+        (blake3::hash(&bytes).as_bytes() == hash && bytes.len() <= STICKER_PACK_ITEM_MAX_BYTES)
+            .then_some(bytes)
+    }
+
+    /// Keeps a copied public pack's manifest, so this device serves the pack
+    /// to later copiers too.
+    pub fn keep_copied_manifest(&self, bytes: &[u8]) -> std::io::Result<()> {
+        let folder = self.manifests.join(COPIED_PACK_DIRECTORY);
+        std::fs::create_dir_all(&folder)?;
+        let name = hex(blake3::hash(bytes).as_bytes());
+        let temporary = folder.join(format!("{name}.tmp"));
+        std::fs::write(&temporary, bytes)?;
+        std::fs::rename(temporary, folder.join(format!("{name}.manifest")))
+    }
+
+    /// Forgets a copied public pack: this device no longer serves it.
+    pub fn forget_copied_manifest(&self, manifest_hash: &[u8; 32]) -> std::io::Result<()> {
+        let path = self
+            .manifests
+            .join(COPIED_PACK_DIRECTORY)
+            .join(format!("{}.manifest", hex(manifest_hash)));
+        match std::fs::remove_file(path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
+    }
+}
+
+fn hex(bytes: &[u8; 32]) -> String {
+    data_encoding::HEXLOWER.encode(bytes)
+}
+
+/// Per-peer and global request and byte budgets over a sliding minute.
+#[derive(Default)]
+struct ServeBudget {
+    peers: HashMap<IrohEndpointId, (Instant, u32, u64)>,
+    global: Option<(Instant, u64)>,
+}
+
+impl ServeBudget {
+    /// Whether `peer` may ask one more request now.
+    fn admit_request(&mut self, peer: IrohEndpointId, now: Instant) -> bool {
+        if self.peers.len() >= MAX_BUDGET_PEERS && !self.peers.contains_key(&peer) {
+            self.peers
+                .retain(|_, (start, _, _)| now.duration_since(*start) < BUDGET_WINDOW);
+            if self.peers.len() >= MAX_BUDGET_PEERS {
+                return false;
+            }
+        }
+        let entry = self.peers.entry(peer).or_insert((now, 0, 0));
+        if now.duration_since(entry.0) >= BUDGET_WINDOW {
+            *entry = (now, 0, 0);
+        }
+        if entry.1 >= PEER_REQUESTS_PER_MINUTE {
+            return false;
+        }
+        entry.1 += 1;
+        true
+    }
+
+    /// Whether `peer` may be sent `bytes` more now; charges them when so.
+    fn admit_bytes(&mut self, peer: IrohEndpointId, bytes: u64, now: Instant) -> bool {
+        let global = self.global.get_or_insert((now, 0));
+        if now.duration_since(global.0) >= BUDGET_WINDOW {
+            *global = (now, 0);
+        }
+        let Some(entry) = self.peers.get_mut(&peer) else {
+            return false;
+        };
+        if entry.2 + bytes > PEER_BYTES_PER_MINUTE || global.1 + bytes > GLOBAL_BYTES_PER_MINUTE {
+            return false;
+        }
+        entry.2 += bytes;
+        global.1 += bytes;
+        true
+    }
+}
+
+/// The `/hub/sticker-pack/1` responder.
+pub(crate) struct StickerPackHandler {
+    app: Arc<HubApp>,
+    budget: Mutex<ServeBudget>,
+}
+
+impl std::fmt::Debug for StickerPackHandler {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("StickerPackHandler")
+            .finish_non_exhaustive()
+    }
+}
+
+impl StickerPackHandler {
+    pub(crate) fn new(app: Arc<HubApp>) -> Self {
+        Self {
+            app,
+            budget: Mutex::new(ServeBudget::default()),
+        }
+    }
+
+    async fn serve(&self, connection: HubConnection) -> Result<(), StickerPackError> {
+        let peer = IrohEndpointId::from_bytes(*connection.remote_id().as_bytes());
+        let mut stream = connection
+            .accept_bi()
+            .await
+            .map_err(|_| StickerPackError::OwnerOffline)?;
+        let request: StickerPackRequest = read_wire_body(stream.recv_mut(), ITEM_TIMEOUT)
+            .await
+            .map_err(|_| StickerPackError::Malformed)?;
+        stream
+            .require_request_end(ITEM_TIMEOUT)
+            .await
+            .map_err(|_| StickerPackError::Malformed)?;
+        let now = Instant::now();
+        let admitted = self
+            .budget
+            .lock()
+            .map(|mut budget| budget.admit_request(peer, now))
+            .unwrap_or(false);
+        let item = if admitted {
+            let work = self
+                .app
+                .responder_work
+                .admit(crate::responder_work::ResponderProtocol::StickerPack)
+                .await
+                .ok_or(StickerPackError::OwnerOffline)?;
+            let folders = StickerPackFolders::of(self.app.store().data_dir());
+            let item = tokio::task::spawn_blocking(move || {
+                folders.public_item(request.kind, &request.hash)
+            })
+            .await
+            .ok()
+            .flatten();
+            drop(work);
+            item.filter(|bytes| {
+                self.budget
+                    .lock()
+                    .map(|mut budget| budget.admit_bytes(peer, bytes.len() as u64, now))
+                    .unwrap_or(false)
+            })
+        } else {
+            None
+        };
+        let response = StickerPackResponse {
+            version: WireVersion::new(),
+            item: item.and_then(|bytes| BoundedBytes::new(bytes).ok()),
+            ext: Default::default(),
+        };
+        write_wire_body(stream.send_mut(), &response, ITEM_TIMEOUT)
+            .await
+            .map_err(|_| StickerPackError::OwnerOffline)?;
+        stream
+            .finish_response(ITEM_TIMEOUT)
+            .await
+            .map_err(|_| StickerPackError::OwnerOffline)?;
+        Ok(())
+    }
+}
+
+impl HubProtocolHandler for StickerPackHandler {
+    async fn accept(&self, connection: HubConnection) -> Result<(), ProtocolAcceptError> {
+        self.serve(connection)
+            .await
+            .map_err(ProtocolAcceptError::from_err)
+    }
+}
+
+/// Asks one peer for one item.
+async fn ask(
+    endpoint: &IrohEndpoint,
+    peer: IrohEndpointAddr,
+    kind: StickerPackItemKind,
+    hash: [u8; 32],
+    max_bytes: usize,
+) -> Option<Vec<u8>> {
+    tokio::time::timeout(ITEM_TIMEOUT, async {
+        let connection = HubDialer::new(HubProtocol::StickerPack)
+            .connect(endpoint, peer)
+            .await
+            .ok()?;
+        let mut stream = connection.open_bi().await.ok()?;
+        let request = StickerPackRequest {
+            version: WireVersion::new(),
+            kind,
+            hash,
+            ext: Default::default(),
+        };
+        write_wire_body(stream.send_mut(), &request, ITEM_TIMEOUT)
+            .await
+            .ok()?;
+        stream.finish_request().ok()?;
+        let response: StickerPackResponse =
+            read_wire_body(stream.recv_mut(), ITEM_TIMEOUT).await.ok()?;
+        let bytes = response.item?.as_slice().to_vec();
+        (bytes.len() <= max_bytes && blake3::hash(&bytes).as_bytes() == &hash).then_some(bytes)
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// One way to reach a peer that might hold a pack.
+pub trait StickerPackPeerDialer: Send + Sync {
+    /// The item from `peer`, already hash-checked, or `None`.
+    fn ask(
+        &self,
+        peer: &IrohEndpointAddr,
+        kind: StickerPackItemKind,
+        hash: [u8; 32],
+        max_bytes: usize,
+    ) -> impl std::future::Future<Output = Option<Vec<u8>>> + Send;
+}
+
+/// The network: `/hub/sticker-pack/1` from this endpoint.
+pub struct EndpointDialer(pub IrohEndpoint);
+
+impl StickerPackPeerDialer for EndpointDialer {
+    async fn ask(
+        &self,
+        peer: &IrohEndpointAddr,
+        kind: StickerPackItemKind,
+        hash: [u8; 32],
+        max_bytes: usize,
+    ) -> Option<Vec<u8>> {
+        ask(&self.0, peer.clone(), kind, hash, max_bytes).await
+    }
+}
+
+/// A pack source asking known peers in order, the one that answered last
+/// first: the author's devices, then the sender's, then connected members.
+pub struct NetworkStickerPackPeers<D: StickerPackPeerDialer> {
+    dialer: D,
+    peers: Vec<IrohEndpointAddr>,
+    last: Mutex<Option<usize>>,
+}
+
+impl<D: StickerPackPeerDialer> NetworkStickerPackPeers<D> {
+    #[must_use]
+    pub fn new(dialer: D, mut peers: Vec<IrohEndpointAddr>) -> Self {
+        peers.truncate(MAX_PEERS_ASKED);
+        Self {
+            dialer,
+            peers,
+            last: Mutex::new(None),
+        }
+    }
+
+    async fn item(
+        &self,
+        kind: StickerPackItemKind,
+        hash: [u8; 32],
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, StickerPackError> {
+        let first = self.last.lock().ok().and_then(|last| *last);
+        let order = first
+            .into_iter()
+            .chain((0..self.peers.len()).filter(|index| Some(*index) != first));
+        for index in order {
+            if let Some(bytes) = self
+                .dialer
+                .ask(&self.peers[index], kind, hash, max_bytes)
+                .await
+            {
+                if let Ok(mut last) = self.last.lock() {
+                    *last = Some(index);
+                }
+                return Ok(bytes);
+            }
+        }
+        Err(StickerPackError::OwnerOffline)
+    }
+}
+
+impl<D: StickerPackPeerDialer> StickerPackPeers for NetworkStickerPackPeers<D> {
+    async fn manifest(
+        &self,
+        hash: [u8; 32],
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, StickerPackError> {
+        self.item(StickerPackItemKind::MANIFEST, hash, max_bytes)
+            .await
+    }
+    async fn sticker(&self, id: [u8; 32], max_bytes: usize) -> Result<Vec<u8>, StickerPackError> {
+        self.item(StickerPackItemKind::STICKER, id, max_bytes).await
+    }
+}
+
+/// What this device holds first, then the network.
+pub struct LocalThenNetwork<D: StickerPackPeerDialer> {
+    pub local: StickerPackFolders,
+    pub network: NetworkStickerPackPeers<D>,
+}
+
+impl<D: StickerPackPeerDialer> StickerPackPeers for LocalThenNetwork<D> {
+    async fn manifest(
+        &self,
+        hash: [u8; 32],
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, StickerPackError> {
+        if let Some(bytes) = self
+            .local
+            .public_item(StickerPackItemKind::MANIFEST, &hash)
+            .filter(|bytes| bytes.len() <= max_bytes)
+        {
+            return Ok(bytes);
+        }
+        self.network.manifest(hash, max_bytes).await
+    }
+    async fn sticker(&self, id: [u8; 32], max_bytes: usize) -> Result<Vec<u8>, StickerPackError> {
+        let path = self.local.stickers.join(format!("{}.webp", hex(&id)));
+        if let Ok(bytes) = std::fs::read(path)
+            && bytes.len() <= max_bytes
+            && blake3::hash(&bytes).as_bytes() == &id
+        {
+            return Ok(bytes);
+        }
+        self.network.sticker(id, max_bytes).await
+    }
+}
+
+impl HubApp {
+    /// The peers that may hold the public pack `author` published, seen in
+    /// a sticker `sender` sent (in Space `room_id`, when it came from one):
+    /// the author's devices, then the sender's, then up to a few members of
+    /// that Space this device is connected to. Known peers only, and never
+    /// this device.
+    pub fn sticker_pack_peers(
+        self: &Arc<Self>,
+        local_endpoint: IrohEndpointId,
+        author: AccountId,
+        sender: Option<AccountId>,
+        room_id: Option<RoomId>,
+    ) -> Vec<IrohEndpointAddr> {
+        let mut accounts = vec![author];
+        if let Some(sender) = sender.filter(|sender| *sender != author) {
+            accounts.push(sender);
+        }
+        let mut found: Vec<IrohEndpointAddr> = Vec::new();
+        let mut seen: Vec<IrohEndpointId> = vec![local_endpoint];
+        let mut push = |endpoint: IrohEndpointId, address: Option<IrohEndpointAddr>| {
+            if seen.contains(&endpoint) {
+                return;
+            }
+            seen.push(endpoint);
+            if let Some(address) = address.or_else(|| endpoint_addr_from_id(endpoint).ok()) {
+                found.push(address);
+            }
+        };
+        let local = self
+            .store()
+            .local_identity()
+            .ok()
+            .flatten()
+            .map(|identity| identity.account_id());
+        for account in &accounts {
+            let manifest = if Some(*account) == local {
+                self.current_manifest_authority(*account)
+                    .ok()
+                    .map(|authority| authority.manifest().clone())
+            } else {
+                local.and_then(|local| {
+                    let (_, guard) = self
+                        .store()
+                        .peer_governance()
+                        .snapshot_with_guard(local, *account)
+                        .ok()?;
+                    guard.current_manifest().cloned()
+                })
+            };
+            for entry in manifest
+                .iter()
+                .flat_map(|manifest| manifest.id_body.active_devices.as_slice())
+            {
+                let address = local.and_then(|local| {
+                    crate::profile_photo::provider_address(
+                        self,
+                        local,
+                        *account,
+                        entry.iroh_endpoint_id,
+                    )
+                    .ok()
+                });
+                push(entry.iroh_endpoint_id, address);
+            }
+        }
+        if let Some(room_id) = room_id {
+            for endpoint in self.scoped_rooms().sticker_pack_room_endpoints(
+                room_id,
+                &accounts,
+                CONNECTED_MEMBERS_ASKED,
+            ) {
+                push(endpoint, None);
+            }
+        }
+        found.truncate(MAX_PEERS_ASKED);
+        found
+    }
+}
+
+#[cfg(test)]
+#[path = "sticker_pack_net_tests.rs"]
+mod tests;

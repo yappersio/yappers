@@ -5099,6 +5099,41 @@ impl ScopedRoomUseCases {
             .collect())
     }
 
+    /// Stickers: the endpoints in Space `room_id` that may hold a public
+    /// sticker pack: the active devices of `accounts` (its author, the
+    /// sender), then up to `connected_limit` members this device is
+    /// connected to now. Known peers only; nothing is discovered or asked.
+    pub(crate) fn sticker_pack_room_endpoints(
+        &self,
+        room_id: RoomId,
+        accounts: &[AccountId],
+        connected_limit: usize,
+    ) -> Vec<IrohEndpointId> {
+        let mut endpoints = Vec::new();
+        for account in accounts {
+            if let Ok(devices) = self.peer_active_devices(room_id, *account) {
+                endpoints.extend(devices.into_iter().map(|(_, endpoint)| endpoint));
+            }
+        }
+        let mut connected = 0;
+        for (room, _, endpoint) in self
+            .app
+            .scoped_room_runtime
+            .voice_presence()
+            .connected_identity_candidates(256)
+        {
+            if connected >= connected_limit {
+                break;
+            }
+            if room == room_id && !endpoints.contains(&endpoint) {
+                endpoints.push(endpoint);
+                connected += 1;
+            }
+        }
+        endpoints.dedup();
+        endpoints
+    }
+
     /// The signing key of `account_id`'s active device `device_id` at
     /// `generation`, in the current manifest of the authority this Space
     /// accepted for that account; `None` when it lists no such device.

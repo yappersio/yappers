@@ -1,0 +1,323 @@
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use hub_core::{
+    ids::{AccountId, IrohEndpointId},
+    sticker::StickerPackId,
+    sticker_pack::StickerPackItemKind,
+    wire::Ed25519PublicKey,
+};
+use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource};
+use hub_net::{IrohEndpointAddr, endpoint_addr_from_id};
+
+use super::{
+    COPIED_PACK_DIRECTORY, NetworkStickerPackPeers, ServeBudget, StickerPackFolders,
+    StickerPackPeerDialer,
+};
+use crate::{
+    PublishedSticker, StickerPackError, copy_sticker_pack, sign_sticker_pack_manifest,
+    sticker_pack_ref,
+};
+
+struct Entropy(u8);
+
+impl EntropySource for Entropy {
+    fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+        destination.fill(self.0);
+        Ok(())
+    }
+}
+
+const AUTHOR: AccountId = AccountId::from_bytes([3; 32]);
+
+fn sticker(side: u32, shade: u8) -> Vec<u8> {
+    let mut image = image::RgbaImage::new(side, side);
+    for pixel in image.pixels_mut() {
+        *pixel = image::Rgba([shade, 0x40, 0x80, 0xff]);
+    }
+    let mut png = Vec::new();
+    image::ImageEncoder::write_image(
+        image::codecs::png::PngEncoder::new(&mut png),
+        image.as_raw(),
+        side,
+        side,
+        image::ExtendedColorType::Rgba8,
+    )
+    .unwrap();
+    crate::import_sticker(&png, "").unwrap().bytes
+}
+
+fn hex(bytes: &[u8; 32]) -> String {
+    data_encoding::HEXLOWER.encode(bytes)
+}
+
+struct Published {
+    device: DeviceKeyBundle,
+    stickers: Vec<Vec<u8>>,
+    manifest: Vec<u8>,
+    reference: hub_core::sticker::StickerPackRef,
+}
+
+fn publish(folders: &StickerPackFolders, pack: u8) -> Published {
+    let device = DeviceKeyBundle::generate(1, &mut Entropy(1)).unwrap();
+    let stickers = vec![sticker(24, pack), sticker(32, pack.wrapping_add(1))];
+    std::fs::create_dir_all(&folders.stickers).unwrap();
+    std::fs::create_dir_all(&folders.manifests).unwrap();
+    for bytes in &stickers {
+        std::fs::write(
+            folders
+                .stickers
+                .join(format!("{}.webp", hex(blake3::hash(bytes).as_bytes()))),
+            bytes,
+        )
+        .unwrap();
+    }
+    let listed: Vec<_> = stickers
+        .iter()
+        .map(|bytes| PublishedSticker {
+            bytes,
+            title: "Dot",
+            keywords: "",
+        })
+        .collect();
+    let (signed, manifest, hash) = sign_sticker_pack_manifest(
+        &device,
+        AUTHOR,
+        StickerPackId([pack; 16]),
+        1,
+        "Dots",
+        &listed,
+    )
+    .unwrap();
+    std::fs::write(
+        folders.manifests.join(format!(
+            "{}.manifest",
+            data_encoding::HEXLOWER.encode(&[pack; 16])
+        )),
+        &manifest,
+    )
+    .unwrap();
+    Published {
+        reference: sticker_pack_ref(&signed, hash),
+        device,
+        stickers,
+        manifest,
+    }
+}
+
+fn id(bytes: &[u8]) -> [u8; 32] {
+    *blake3::hash(bytes).as_bytes()
+}
+
+/// Isolation: the serve index answers only items of public packs. A private
+/// sticker in the same folder, any other file, and an encrypted DM or Space
+/// attachment (which lives elsewhere and is named by its ciphertext hash)
+/// are all "none".
+#[test]
+fn only_public_pack_items_are_served() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = StickerPackFolders::of(root.path());
+    let pack = publish(&folders, 5);
+    let private = sticker(40, 99);
+    std::fs::write(
+        folders
+            .stickers
+            .join(format!("{}.webp", hex(&id(&private)))),
+        &private,
+    )
+    .unwrap();
+    let ciphertext = b"an encrypted attachment blob".to_vec();
+    std::fs::write(root.path().join("blob.bin"), &ciphertext).unwrap();
+
+    assert_eq!(
+        folders.public_item(StickerPackItemKind::MANIFEST, &pack.reference.manifest),
+        Some(pack.manifest.clone())
+    );
+    assert_eq!(
+        folders.public_item(StickerPackItemKind::STICKER, &id(&pack.stickers[0])),
+        Some(pack.stickers[0].clone())
+    );
+    assert_eq!(
+        folders.public_item(StickerPackItemKind::STICKER, &id(&private)),
+        None
+    );
+    assert_eq!(
+        folders.public_item(StickerPackItemKind::STICKER, &id(&ciphertext)),
+        None
+    );
+    assert_eq!(
+        folders.public_item(StickerPackItemKind::MANIFEST, &id(&private)),
+        None
+    );
+    // A sticker id asked as a manifest, or a manifest hash asked as a sticker.
+    assert_eq!(
+        folders.public_item(StickerPackItemKind::MANIFEST, &id(&pack.stickers[0])),
+        None
+    );
+    assert_eq!(
+        folders.public_item(StickerPackItemKind::STICKER, &pack.reference.manifest),
+        None
+    );
+    // An unknown kind serves nothing.
+    assert_eq!(
+        folders.public_item(StickerPackItemKind(9), &pack.reference.manifest),
+        None
+    );
+    // A sticker file whose bytes were replaced is not served under its name.
+    let tampered = folders
+        .stickers
+        .join(format!("{}.webp", hex(&id(&pack.stickers[1]))));
+    std::fs::write(&tampered, b"other bytes").unwrap();
+    assert_eq!(
+        folders.public_item(StickerPackItemKind::STICKER, &id(&pack.stickers[1])),
+        None
+    );
+}
+
+/// Pin and unpin: publishing serves a pack, unpublishing stops it; a copied
+/// pack is served while kept and not after it is forgotten.
+#[test]
+fn publishing_copying_and_forgetting_pin_and_unpin_a_pack() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = StickerPackFolders::of(root.path());
+    let pack = publish(&folders, 6);
+    let sticker_id = id(&pack.stickers[0]);
+    assert!(
+        folders
+            .public_item(StickerPackItemKind::STICKER, &sticker_id)
+            .is_some()
+    );
+    std::fs::remove_file(folders.manifests.join(format!(
+        "{}.manifest",
+        data_encoding::HEXLOWER.encode(&[6; 16])
+    )))
+    .unwrap();
+    assert!(
+        folders
+            .public_item(StickerPackItemKind::STICKER, &sticker_id)
+            .is_none()
+    );
+    assert!(
+        folders
+            .public_item(StickerPackItemKind::MANIFEST, &pack.reference.manifest)
+            .is_none()
+    );
+
+    folders.keep_copied_manifest(&pack.manifest).unwrap();
+    assert!(folders.manifests.join(COPIED_PACK_DIRECTORY).exists());
+    assert!(
+        folders
+            .public_item(StickerPackItemKind::STICKER, &sticker_id)
+            .is_some()
+    );
+    folders
+        .forget_copied_manifest(&pack.reference.manifest)
+        .unwrap();
+    assert!(
+        folders
+            .public_item(StickerPackItemKind::STICKER, &sticker_id)
+            .is_none()
+    );
+}
+
+#[test]
+fn the_serve_budget_bounds_requests_and_bytes_per_peer() {
+    let mut budget = ServeBudget::default();
+    let now = std::time::Instant::now();
+    let peer = IrohEndpointId::from_bytes([1; 32]);
+    let other = IrohEndpointId::from_bytes([2; 32]);
+    for _ in 0..super::PEER_REQUESTS_PER_MINUTE {
+        assert!(budget.admit_request(peer, now));
+    }
+    assert!(!budget.admit_request(peer, now));
+    assert!(budget.admit_request(other, now));
+    assert!(budget.admit_bytes(other, super::PEER_BYTES_PER_MINUTE, now));
+    assert!(!budget.admit_bytes(other, 1, now));
+    // The next minute starts afresh.
+    let later = now + super::BUDGET_WINDOW;
+    assert!(budget.admit_request(peer, later));
+}
+
+/// Peers that each hold a fixed set of items; some are unreachable.
+struct FakePeers {
+    holdings: HashMap<IrohEndpointAddr, HashMap<[u8; 32], Vec<u8>>>,
+    asked: AtomicUsize,
+}
+
+impl StickerPackPeerDialer for FakePeers {
+    async fn ask(
+        &self,
+        peer: &IrohEndpointAddr,
+        _kind: StickerPackItemKind,
+        hash: [u8; 32],
+        max_bytes: usize,
+    ) -> Option<Vec<u8>> {
+        self.asked.fetch_add(1, Ordering::Relaxed);
+        let bytes = self.holdings.get(peer)?.get(&hash)?.clone();
+        (bytes.len() <= max_bytes && id(&bytes) == hash).then_some(bytes)
+    }
+}
+
+fn address(seed: u8) -> IrohEndpointAddr {
+    // A valid Ed25519 point: the public key of a generated device.
+    let device = DeviceKeyBundle::generate(1, &mut Entropy(seed)).unwrap();
+    endpoint_addr_from_id(IrohEndpointId::from_bytes(
+        *device.signing_key().public_key().as_bytes(),
+    ))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn an_offline_author_is_skipped_and_the_pack_comes_from_another_holder() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = StickerPackFolders::of(root.path());
+    let pack = publish(&folders, 7);
+    let author = address(10);
+    let holder = address(11);
+    let mut held = HashMap::new();
+    held.insert(pack.reference.manifest, pack.manifest.clone());
+    for bytes in &pack.stickers {
+        held.insert(id(bytes), bytes.clone());
+    }
+    // The author holds nothing reachable; the other holder has the pack.
+    let peers = NetworkStickerPackPeers::new(
+        FakePeers {
+            holdings: HashMap::from([(author.clone(), HashMap::new()), (holder.clone(), held)]),
+            asked: AtomicUsize::new(0),
+        },
+        vec![author, holder],
+    );
+    let device = &pack.device;
+    let key = |account: AccountId, device_id, generation| -> Option<Ed25519PublicKey> {
+        (account == AUTHOR && device_id == device.device_id() && generation == device.generation())
+            .then(|| device.signing_key().public_key())
+    };
+    let copied = copy_sticker_pack(&peers, &pack.reference, key, |_| false, |_, _| {}, || false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(copied.fetched.len(), 2);
+    // Manifest: author then holder; each sticker: the holder first (it answered last).
+    assert_eq!(peers.dialer.asked.load(Ordering::Relaxed), 4);
+
+    let nobody = NetworkStickerPackPeers::new(
+        FakePeers {
+            holdings: HashMap::new(),
+            asked: AtomicUsize::new(0),
+        },
+        vec![address(12)],
+    );
+    assert_eq!(
+        copy_sticker_pack(
+            &nobody,
+            &pack.reference,
+            |_, _, _| None,
+            |_| false,
+            |_, _| {},
+            || false
+        )
+        .await
+        .err(),
+        Some(StickerPackError::OwnerOffline)
+    );
+}

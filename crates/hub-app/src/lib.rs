@@ -117,6 +117,7 @@ mod space_waker;
 mod sticker_animation;
 mod sticker_image;
 mod sticker_pack;
+mod sticker_pack_net;
 pub use dm_typing::{DmTypingError, DmTypingEvent, DmTypingSendOutcome, DmTypingSender};
 pub use webxdc_realtime::{
     WEBXDC_REALTIME_INBOX_FRAMES, WebxdcRealtimeChannel, WebxdcRealtimeError,
@@ -261,6 +262,10 @@ pub use sticker_image::{
 pub use sticker_pack::{
     CopiedStickerPack, PublishedSticker, StickerPackError, StickerPackPeers, copy_sticker_pack,
     sign_sticker_pack_manifest, sticker_pack_ref, verify_sticker_pack_manifest,
+};
+pub use sticker_pack_net::{
+    COPIED_PACK_DIRECTORY, EndpointDialer, LocalThenNetwork, NetworkStickerPackPeers,
+    PACK_MANIFEST_DIRECTORY, STICKER_DIRECTORY, StickerPackFolders, StickerPackPeerDialer,
 };
 
 use std::{
