@@ -110,6 +110,20 @@ impl TestAccount {
         self.page(room_id, channel_id).iter().map(text_of).collect()
     }
 
+    /// Closes this account's app and opens it again from its data
+    /// directory, unlocked with `password`: a restart.
+    fn restart(&mut self, password: &str) {
+        // The data directory is locked while its app lives: close it first.
+        let spare = tempfile::tempdir().expect("create a spare directory");
+        let placeholder = Arc::new(HubApp::open(Some(spare.path())).expect("open a spare app"));
+        drop(std::mem::replace(&mut self.app, placeholder));
+        self.app = Arc::new(HubApp::open(Some(self._dir.path())).expect("reopen app"));
+        self.unlocked = self
+            .app
+            .unlock_local_device_password(&VaultPassword::new(password), 1)
+            .expect("unlock device again");
+    }
+
     /// The word filter reads `now_ms` as the time from now on.
     fn set_filter_clock(&self, now_ms: u64) {
         self.app
@@ -1444,4 +1458,216 @@ fn automod_blocks_a_link_send_for_an_honest_sender() {
         ),
         "{refused:?}"
     );
+}
+
+/// Every message of `author`'s writer lane in `channel_id`, oldest first,
+/// with the channel object of each one `author` holds.
+fn lane_operations(
+    author: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+) -> Vec<(
+    hub_core::room_scoped_operation::SignedRoomScopedOperation,
+    Vec<hub_store::RoomScopedAdmissionObject>,
+)> {
+    let lanes = authoring::channel_writer_scopes(&author.app, room_id, channel_id)
+        .expect("list the channel's writer lanes");
+    let mut operations = Vec::new();
+    for lane in lanes {
+        if lane.subject_account_id != Some(author.account_id()) {
+            continue;
+        }
+        for operation in
+            authoring::fetch_scope_operations(author.app.store(), lane).expect("read the lane")
+        {
+            let mut objects = Vec::new();
+            if operation.unsigned.id_body.operation_kind == RoomOperationKind::MESSAGE {
+                let publication =
+                    decode_scoped_channel_publication(&operation).expect("decode publication");
+                let object_id = derive_channel_object_commitment_digest(&publication.commitment)
+                    .expect("derive channel object id");
+                objects.extend(
+                    author
+                        .app
+                        .store()
+                        .room_scoped_object(object_id)
+                        .expect("read channel object"),
+                );
+            }
+            operations.push((operation, objects));
+        }
+    }
+    operations.sort_by_key(|(operation, _)| operation.unsigned.id_body.author_seq);
+    operations
+}
+
+/// The AutoMod reasons `account` holds each of `creates` for, in order.
+fn spam_holds(
+    account: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    creates: &[RoomOperationId],
+) -> Vec<Vec<ScopedAutoModReason>> {
+    // Every listed create is indexed and every queued revision derived
+    // first, so each row and hash the rules read is there.
+    super::super::test_support::finish_deferred_index(&account.app, room_id);
+    for _ in 0..8 {
+        let _ = account.page(room_id, channel_id);
+    }
+    let page = account.page(room_id, channel_id);
+    creates
+        .iter()
+        .map(|create| {
+            page.iter()
+                .find(|view| view.create_operation_id == *create)
+                .expect("the message shows")
+                .review
+                .as_ref()
+                .map(|review| review.reasons.clone())
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+/// AutoMod's spam verdicts are a function of the stored messages: the
+/// author's own device, a member that received them in order and one that
+/// received them newest first with a restart in the middle hold exactly the
+/// same messages -- the third copy for repeating, the fourth message in ten
+/// seconds for the rate -- and a later message that breaks the run, or comes
+/// after the window, is held by none.
+#[test]
+fn automod_spam_holds_agree_across_arrival_orders_and_a_restart() {
+    let owner = TestAccount::create("owner-password");
+    let member = TestAccount::create("member-password");
+    let mut reader = TestAccount::create("reader-password");
+    let base = base_ms();
+    let (room_id, channel_id) = room_with_two_members(&owner, &member, &reader, base);
+    let rule = ScopedAutoModRule {
+        repeat_count: 3,
+        repeat_window_seconds: 60,
+        rate_count: 3,
+        ..automod_rule()
+    };
+    owner
+        .rooms()
+        .set_automod(owner.device(), room_id, &rule, base + MINUTE_MS)
+        .expect("set the spam rules");
+    import_scope(&owner, &member, room_id, authoring::space_scope(room_id));
+    import_scope(&owner, &reader, room_id, authoring::space_scope(room_id));
+    let at = base + 2 * MINUTE_MS;
+    let creates: Vec<RoomOperationId> = [
+        ("spam", 0),
+        ("spam", 1_000),
+        ("spam", 2_000),
+        ("other", 3_000),
+        ("spam", 30_000),
+    ]
+    .into_iter()
+    .map(|(text, offset)| send(&member, room_id, channel_id, text, at + offset))
+    .collect();
+    let expected = vec![
+        Vec::new(),
+        Vec::new(),
+        vec![ScopedAutoModReason::Repeat],
+        vec![ScopedAutoModReason::Rate],
+        Vec::new(),
+    ];
+    assert_eq!(spam_holds(&member, room_id, channel_id, &creates), expected);
+
+    // In order.
+    catch_up(&member, &owner, room_id, channel_id);
+    assert_eq!(spam_holds(&owner, room_id, channel_id, &creates), expected);
+
+    // Newest first, one operation at a time, with a restart halfway.
+    let operations = lane_operations(&member, room_id, channel_id);
+    let half = operations.len() / 2;
+    for (index, (operation, objects)) in operations.into_iter().rev().enumerate() {
+        if index == half {
+            reader.restart("reader-password");
+            for other in [&owner, &member] {
+                reader.rooms().register_account_authority(
+                    other
+                        .rooms()
+                        .local_account_authority(room_id)
+                        .expect("peer local authority"),
+                );
+            }
+        }
+        reader
+            .rooms()
+            .import_operations(room_id, vec![operation], objects)
+            .expect("import one operation");
+    }
+    // What waited in memory for its predecessors is gone with the restart:
+    // the sender offers the lane again, as a peer resends what is missing.
+    catch_up(&member, &reader, room_id, channel_id);
+    // A member who does not moderate is not shown a held message at all.
+    super::super::test_support::finish_deferred_index(&reader.app, room_id);
+    for _ in 0..8 {
+        let _ = reader.page(room_id, channel_id);
+    }
+    let page = reader.page(room_id, channel_id);
+    let shown: Vec<bool> = creates
+        .iter()
+        .map(|create| page.iter().any(|view| view.create_operation_id == *create))
+        .collect();
+    let unheld: Vec<bool> = expected.iter().map(Vec::is_empty).collect();
+    assert_eq!(shown, unheld);
+}
+
+/// A Space `owner` created at `at_ms` with `first` and `second` in it, then
+/// one open channel whose key reached all three.
+fn room_with_two_members(
+    owner: &TestAccount,
+    first: &TestAccount,
+    second: &TestAccount,
+    at_ms: u64,
+) -> (RoomId, RoomChannelId) {
+    let owner_rooms = owner.rooms();
+    let room_id = owner_rooms
+        .create_space(owner.device(), "Space", at_ms)
+        .expect("create space")
+        .room_id;
+    let everyone = [owner, first, second];
+    for a in everyone {
+        for b in everyone {
+            if a.account_id() != b.account_id() {
+                a.rooms().register_account_authority(
+                    b.rooms()
+                        .local_account_authority(room_id)
+                        .expect("peer local authority"),
+                );
+            }
+        }
+    }
+    for (step, member) in [first, second].into_iter().enumerate() {
+        let offset = 100 * step as u64;
+        let ticket = owner_rooms
+            .invite(
+                owner.device(),
+                room_id,
+                member.account_id(),
+                at_ms + 10 + offset,
+            )
+            .expect("invite the member");
+        import_scope(owner, member, room_id, authoring::space_scope(room_id));
+        let request = member
+            .rooms()
+            .request_join(member.device(), &ticket, at_ms + 20 + offset)
+            .expect("build join request");
+        let acceptance = member
+            .rooms()
+            .accept_join(member.device(), &ticket, request, at_ms + 30 + offset)
+            .expect("the member accepts the invite");
+        owner_rooms
+            .import_operations(room_id, vec![acceptance], Vec::new())
+            .expect("the owner imports the acceptance");
+    }
+    let channel_id = owner_rooms
+        .create_channel(owner.device(), room_id, "general", at_ms + 300)
+        .expect("create channel");
+    for member in [first, second] {
+        catch_up(owner, member, room_id, channel_id);
+    }
+    (room_id, channel_id)
 }

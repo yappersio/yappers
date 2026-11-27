@@ -198,9 +198,6 @@ struct RevisionOutcome {
 #[derive(Default)]
 pub(crate) struct ScopedWordFilters {
     cache: Mutex<FilterCache>,
-    /// AutoMod's sliding spam windows (2026-11-27), one per member and
-    /// channel, in memory only.
-    spam: super::automod::SpamWindows,
     /// Test-only: the time the filter reads instead of the system clock.
     #[cfg(test)]
     clock: Mutex<Option<u64>>,
@@ -264,33 +261,6 @@ impl ScopedWordFilters {
     #[cfg(test)]
     pub(super) fn set_clock(&self, now_ms: u64) {
         *self.clock.lock().unwrap_or_else(PoisonError::into_inner) = Some(now_ms);
-    }
-
-    /// AutoMod's spam reasons for `text`, signed at `created_at_ms` as
-    /// `operation_id` by `account_id` in `channel_id` (see
-    /// `super::automod`).
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn spam_reasons(
-        &self,
-        channel_id: RoomChannelId,
-        account_id: AccountId,
-        created_at_ms: u64,
-        operation_id: RoomOperationId,
-        text: &str,
-        repeat_count: u8,
-        repeat_window_seconds: u16,
-        rate_count: u8,
-    ) -> Vec<super::automod::ScopedAutoModReason> {
-        self.spam.reasons(
-            channel_id,
-            account_id,
-            created_at_ms,
-            operation_id,
-            text,
-            repeat_count,
-            repeat_window_seconds,
-            rate_count,
-        )
     }
 }
 
@@ -1047,9 +1017,8 @@ impl ScopedRoomUseCases {
         let revision_operation_id = revision.unsigned.operation_id;
         let created_at_ms = revision.unsigned.id_body.created_at_ms;
         let filters = self.app.scoped_room_runtime.word_filters();
-        let reasons = super::automod::revision_reasons(
-            &self.app, state, channel_id, revision, &text, filters,
-        )?;
+        let reasons =
+            super::automod::revision_reasons(&self.app, state, channel_id, revision, &text)?;
         let approved = state.is_approved(channel_id, revision_operation_id);
         if state.word_filter_versions().is_empty() {
             let (text, references) = compose(&text, &[], refs);
@@ -1120,7 +1089,8 @@ impl ScopedRoomUseCases {
             return Ok(true);
         }
         // AutoMod's link, mention and spam reasons depend on the text and the
-        // sliding window, so a revision it may hold is never skipped unread.
+        // author's previous messages, so a revision it may hold is never
+        // skipped unread.
         if !state.automod_versions().is_empty() {
             return Ok(false);
         }
@@ -1184,8 +1154,6 @@ impl ScopedRoomUseCases {
                 .entry(create_operation_id)
                 .or_insert((oldest_ms, true));
         }
-        // Signed order, so the spam windows see each member's messages as
-        // they were written whatever order the index returned them in.
         let mut candidates: Vec<_> = candidates.into_iter().collect();
         candidates.sort_by_key(|(_, (created_at_ms, _))| *created_at_ms);
         let mut held = Vec::new();

@@ -9,9 +9,10 @@
 //! A link is judged after its host is normalised (punycode, case, `www.`,
 //! trailing dot) against the mode and the at most 200 listed domains. A
 //! mention is a distinct `@name` token, counted once per name. The spam
-//! counters are one bounded sliding window per member and channel, fed in
-//! signed order, so the same signed messages give the same verdict whatever
-//! order they arrived in. A violation holds the message for review; a link or
+//! rules read the author's own previous messages from the content index
+//! (`spam`), so the same stored messages give the same verdict on every
+//! device, whatever order they arrived in and across restarts; nothing is
+//! kept in memory. A violation holds the message for review; a link or
 //! mention rule may instead block, which also makes an honest sender refuse
 //! the text.
 
@@ -21,10 +22,7 @@ mod spam;
 #[cfg(test)]
 mod tests;
 
-use std::{
-    collections::BTreeMap,
-    sync::{Mutex, PoisonError},
-};
+use std::{collections::BTreeMap, sync::PoisonError};
 
 use hub_core::{
     bounded::BoundedString,
@@ -48,7 +46,7 @@ use hub_room::{
     GovernanceAutoModPart, GovernanceAutoModVersion, GovernanceState, ScopedRejectReason,
 };
 
-use self::spam::SpamWindow;
+pub(super) use self::spam::text_fingerprint;
 use super::{ScopedRoomError, ScopedRoomUseCases, authoring, channel_settings, governance, index};
 use crate::StateInvalidationScope;
 
@@ -195,18 +193,18 @@ impl<'a> AutoModRule<'a> {
     /// The reasons `text`, signed at `revision`, breaks the rule.
     fn reasons(
         &self,
+        app: &crate::HubApp,
         state: &GovernanceState,
         channel_id: RoomChannelId,
         revision: &SignedRoomScopedOperation,
         text: &str,
-        filters: &super::word_filter::ScopedWordFilters,
-    ) -> Vec<ScopedAutoModReason> {
+    ) -> Result<Vec<ScopedAutoModReason>, ScopedRoomError> {
         let Some(settings) = self.settings() else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         let account_id = revision.unsigned.id_body.author_account_id;
         if exempt(state, account_id, settings) {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let mut reasons = Vec::new();
         let link_exempt = settings
@@ -223,18 +221,21 @@ impl<'a> AutoModRule<'a> {
             reasons.push(ScopedAutoModReason::Mentions);
         }
         if settings.repeat_count > 0 || settings.rate_count > 0 {
-            reasons.extend(filters.spam_reasons(
+            reasons.extend(spam::reasons(
+                app,
+                revision.unsigned.id_body.scope.room_id,
                 channel_id,
                 account_id,
-                revision.unsigned.id_body.created_at_ms,
                 revision.unsigned.operation_id,
                 text,
-                settings.repeat_count,
-                settings.repeat_window_seconds,
-                settings.rate_count,
-            ));
+                spam::SpamRules {
+                    repeat_count: settings.repeat_count,
+                    repeat_window_seconds: settings.repeat_window_seconds,
+                    rate_count: settings.rate_count,
+                },
+            )?);
         }
-        reasons
+        Ok(reasons)
     }
 
     /// The link and mention reasons for a text about to be sent now, with no
@@ -297,42 +298,6 @@ fn holds_moderate(state: &GovernanceState, account_id: AccountId) -> bool {
     state
         .permission_of(account_id)
         .is_some_and(|held| held.contains(RoomPermissions::MODERATE_MESSAGES))
-}
-
-/// The spam windows this app keeps, in memory only, one per member and
-/// channel.
-#[derive(Default)]
-pub(super) struct SpamWindows {
-    windows: Mutex<BTreeMap<(RoomChannelId, AccountId), SpamWindow>>,
-}
-
-impl SpamWindows {
-    /// Observes `text`, signed at `created_at_ms` as `operation_id`, in
-    /// `account_id`'s window in `channel_id`, and returns the reasons the
-    /// rules name at that position.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn reasons(
-        &self,
-        channel_id: RoomChannelId,
-        account_id: AccountId,
-        created_at_ms: u64,
-        operation_id: RoomOperationId,
-        text: &str,
-        repeat_count: u8,
-        repeat_window_seconds: u16,
-        rate_count: u8,
-    ) -> Vec<ScopedAutoModReason> {
-        let mut windows = self.windows.lock().unwrap_or_else(PoisonError::into_inner);
-        let window = windows.entry((channel_id, account_id)).or_default();
-        window.observe(created_at_ms, operation_id, text);
-        window.reasons(
-            created_at_ms,
-            operation_id,
-            repeat_count,
-            repeat_window_seconds,
-            rate_count,
-        )
-    }
 }
 
 fn normalize_domains(
@@ -586,13 +551,21 @@ pub(super) fn revision_reasons(
     channel_id: RoomChannelId,
     revision: &SignedRoomScopedOperation,
     text: &str,
-    filters: &super::word_filter::ScopedWordFilters,
 ) -> Result<Vec<ScopedAutoModReason>, ScopedRoomError> {
     if state.automod_versions().is_empty() {
         return Ok(Vec::new());
     }
     let rule = AutoModRule::at_revision(app, state, revision)?;
-    Ok(rule.reasons(state, channel_id, revision, text, filters))
+    rule.reasons(app, state, channel_id, revision, text)
+}
+
+/// Whether the Space's current AutoMod rule repeats-checks: then the decrypt
+/// worker files the text hash of every message, the local account's own
+/// short ones included, which the repeat rule reads.
+pub(super) fn repeat_rule_on(state: &GovernanceState) -> bool {
+    AutoModRule::current(state)
+        .settings()
+        .is_some_and(|settings| settings.repeat_count > 1)
 }
 
 /// The bounds the UI and the writer share.

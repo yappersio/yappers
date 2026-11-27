@@ -161,8 +161,8 @@ use crate::HubApp;
 pub(super) mod moderation;
 mod own_read;
 pub(super) use moderation::{
-    CoveredRows, author_creates_before, content_created_at, count_covered, covered_objects_page,
-    pacing_exempt,
+    CoveredRows, author_creates_before, author_positions_before, content_created_at, count_covered,
+    covered_objects_page, message_position, pacing_exempt,
 };
 use own_read::bootstrap_own_read;
 pub(super) use own_read::own_read_needs_bootstrap;
@@ -6229,8 +6229,11 @@ impl<'a> IndexBatch<'a> {
         // and mentions nobody it reads; another account's is opened for the
         // mentions of the local account it may hold (P2.1). An edit's
         // references are its create's, so the create's length decides.
+        // AutoMod: while the Space's repeat rule is on, every message is
+        // derived for its text hash, the local account's own short ones too.
         if matches!(row.kind, ContentKind::Create | ContentKind::Edit)
             && row.chain.lane.account_id == local_account_id
+            && !super::automod::repeat_rule_on(&*self.state()?)
             && !self.may_reference_attachments(&row, operation_id)?
             && !self
                 .operation(row.chain.lane_scope, operation_id)?

@@ -324,7 +324,8 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            1
+            // The settings and the one page its two domains fill.
+            2
         );
         let read = owner.scoped_automod(space_id.clone()).await.unwrap();
         assert_eq!(
