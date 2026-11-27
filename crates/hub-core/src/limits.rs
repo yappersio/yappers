@@ -1581,6 +1581,15 @@ pub const VOICE_LINK_HEARTBEAT_TIMEOUT_MS: u64 = 3 * VOICE_LINK_HEARTBEAT_INTERV
 /// fps, a three-byte bitrate and temporal layers) plus a 256-byte extension
 /// region.
 pub const STREAM_CONTROL_BYTES: usize = 1 + 1 + 10 + 1 + 1 + 3 * 271 + SMALL_EXTENSION_BYTES;
+/// Drawing on a shared screen: the most points one stroke batch carries. A
+/// maximal relayed batch (drawer, colour, generation, stroke id, width, end
+/// and 64 three-byte-varint points) stays under 480 bytes, well inside
+/// [`STREAM_CONTROL_BYTES`].
+pub const DRAW_BATCH_MAX_POINTS: usize = 64;
+/// Drawing: the widest line, in thousandths of the shared frame's height.
+pub const DRAW_MAX_WIDTH: u8 = 32;
+/// Drawing: the size of the palette the sharer gives each drawer a colour from.
+pub const DRAW_PALETTE_COLORS: usize = 8;
 /// T13: the most ciphertext one video frame carries on its stream, 2 MiB. A
 /// bigger frame is dropped and forces a keyframe.
 pub const VIDEO_FRAME_MAX_BYTES: usize = 2 * 1024 * 1024;

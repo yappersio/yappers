@@ -16,9 +16,9 @@ use hub_core::{
     domains::{SignatureDomain, signature_preimage},
     ids::{AccountId, AudioSessionId, DeviceId, RoomChannelId, RoomId},
     limits::{
-        STREAM_CONTROL_BYTES, STREAM_MAX_UNI_STREAMS, VIDEO_FRAME_ENVELOPE_BYTES,
-        VIDEO_FRAME_HEADER_BYTES, VIDEO_FRAME_MAX_BYTES, VIDEO_FRAME_ORIGIN_BYTES,
-        VIDEO_FRAME_PAYLOAD_MAX_BYTES,
+        DRAW_BATCH_MAX_POINTS, STREAM_CONTROL_BYTES, STREAM_MAX_UNI_STREAMS,
+        VIDEO_FRAME_ENVELOPE_BYTES, VIDEO_FRAME_HEADER_BYTES, VIDEO_FRAME_MAX_BYTES,
+        VIDEO_FRAME_ORIGIN_BYTES, VIDEO_FRAME_PAYLOAD_MAX_BYTES,
     },
     message::MessageType,
     video_media::*,
@@ -194,7 +194,68 @@ fn controls() -> Vec<StreamControl> {
                 ext: Default::default(),
             },
         },
+        StreamControl::DrawRequest {
+            track: TrackKind::SCREEN,
+            generation: GENERATION,
+        },
+        StreamControl::DrawPermission {
+            track: TrackKind::SCREEN,
+            permission: DrawPermission {
+                generation: GENERATION,
+                state: DrawPermission::DECLINED,
+                color: 0,
+            },
+        },
+        StreamControl::DrawStroke {
+            track: TrackKind::SCREEN,
+            stroke: draw_stroke(DRAW_BATCH_MAX_POINTS),
+        },
+        StreamControl::DrawRelay {
+            track: TrackKind::SCREEN,
+            relay: DrawRelay {
+                drawer: peer(0x51),
+                color: 7,
+                stroke: draw_stroke(DRAW_BATCH_MAX_POINTS),
+            },
+        },
     ]
+}
+
+/// A stroke batch of `points` maximal points.
+fn draw_stroke(points: usize) -> DrawStroke {
+    DrawStroke {
+        generation: u64::MAX,
+        stroke: u32::MAX,
+        width: hub_core::limits::DRAW_MAX_WIDTH,
+        end: false,
+        points: BoundedVec::new(vec![
+            DrawPoint {
+                x: u16::MAX,
+                y: u16::MAX,
+            };
+            points
+        ])
+        .unwrap(),
+    }
+}
+
+#[test]
+fn a_maximal_relayed_stroke_batch_stays_small() {
+    let relay = StreamControl::DrawRelay {
+        track: TrackKind::SCREEN,
+        relay: DrawRelay {
+            drawer: peer(0x51),
+            color: 7,
+            stroke: draw_stroke(DRAW_BATCH_MAX_POINTS),
+        },
+    };
+    let encoded = encode_canonical_body(&relay).unwrap();
+    assert!(encoded.len() < 480, "{}", encoded.len());
+    // One point more than a batch carries does not decode.
+    let mut points = vec![DrawPoint { x: 1, y: 1 }; DRAW_BATCH_MAX_POINTS + 1];
+    assert!(
+        BoundedVec::<DrawPoint, DRAW_BATCH_MAX_POINTS>::new(std::mem::take(&mut points)).is_err()
+    );
 }
 
 fn origin(payload: &[u8]) -> VideoFrameOrigin {
@@ -324,7 +385,7 @@ fn every_stream_control_round_trips_and_keeps_its_bound() {
 fn stream_control_tags_and_codes_are_open() {
     // A tag this build does not know is unknown, never malformed. Tag 8 is
     // the retired key grant.
-    for tag in [0, 8, 16, 0x7f] {
+    for tag in [0, 8, 20, 0x7f] {
         let mut encoded = encode_canonical_body(&StreamControl::Unsubscribe {
             track: TrackKind::SCREEN,
         })
@@ -565,9 +626,9 @@ fn an_unknown_stream_control_is_unknown_in_every_carrier() {
     // Drop the unsubscribe's tag and track; its unit slot is zero bytes.
     assert_eq!(voice_link_prefix.pop(), Some(2));
     assert_eq!(voice_link_prefix.pop(), Some(2));
-    // Tag 16 with no body, and with one this build cannot read.
+    // Tag 20 with no body, and with one this build cannot read.
     for body in [&[][..], &[0x2a, 0x07][..]] {
-        let mut control = vec![16];
+        let mut control = vec![20];
         control.extend_from_slice(body);
         let mut message = vec![2];
         message.extend_from_slice(&control);
@@ -576,7 +637,7 @@ fn an_unknown_stream_control_is_unknown_in_every_carrier() {
         let unknown = |result: Result<(), CanonicalWireError>| {
             matches!(
                 result,
-                Err(CanonicalWireError::Unknown(UnknownPart::Kind(16)))
+                Err(CanonicalWireError::Unknown(UnknownPart::Kind(20)))
             )
         };
         assert!(unknown(
@@ -674,6 +735,52 @@ fn stream_controls_reject_what_does_not_fit_the_encoding() {
                     device_id: DeviceId::from_bytes([1; 32]),
                 },
                 action: ChildAction::ADD,
+            },
+        },
+        StreamControl::DrawRequest {
+            track: TrackKind::SCREEN,
+            generation: 0,
+        },
+        StreamControl::DrawPermission {
+            track: TrackKind::SCREEN,
+            permission: DrawPermission {
+                generation: GENERATION,
+                state: 0,
+                color: 0,
+            },
+        },
+        StreamControl::DrawPermission {
+            track: TrackKind::SCREEN,
+            permission: DrawPermission {
+                generation: GENERATION,
+                state: DrawPermission::GRANTED,
+                color: 8,
+            },
+        },
+        StreamControl::DrawStroke {
+            track: TrackKind::SCREEN,
+            stroke: draw_stroke(0),
+        },
+        StreamControl::DrawStroke {
+            track: TrackKind::SCREEN,
+            stroke: DrawStroke {
+                width: 0,
+                ..draw_stroke(1)
+            },
+        },
+        StreamControl::DrawStroke {
+            track: TrackKind::SCREEN,
+            stroke: DrawStroke {
+                width: hub_core::limits::DRAW_MAX_WIDTH + 1,
+                ..draw_stroke(1)
+            },
+        },
+        StreamControl::DrawRelay {
+            track: TrackKind::SCREEN,
+            relay: DrawRelay {
+                drawer: peer(0x51),
+                color: 8,
+                stroke: draw_stroke(1),
             },
         },
     ];

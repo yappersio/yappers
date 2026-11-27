@@ -13,6 +13,11 @@
 //! generation, a random nonzero number per share start, so a control of an
 //! earlier share never acts on a later one.
 //!
+//! Drawing on a shared screen rides the same stream: a viewer's draw request
+//! and stroke batches go to the sharer, the sharer's answer goes back, and the
+//! sharer relays each stroke it accepted, naming its drawer, to the other
+//! viewers ([`DrawStroke`], [`DrawRelay`], [`DrawPermission`]).
+//!
 //! `StreamCapacity`, `StreamParent`, `StreamChild`, `StreamReparent` and
 //! `StreamProgress` carry no extension region: a later field there is a new
 //! control tag in the open tag byte, the sanctioned growth path of ADR 0064.
@@ -54,8 +59,9 @@ use crate::{
     },
     ids::{AccountId, AudioSessionId, DeviceId, RoomChannelId, RoomId},
     limits::{
-        SMALL_EXTENSION_BYTES, STREAM_CONTROL_BYTES, VIDEO_FRAME_HEADER_BYTES,
-        VIDEO_FRAME_MAX_BYTES, VIDEO_FRAME_ORIGIN_BYTES, VIDEO_FRAME_PAYLOAD_MAX_BYTES,
+        DRAW_BATCH_MAX_POINTS, DRAW_MAX_WIDTH, DRAW_PALETTE_COLORS, SMALL_EXTENSION_BYTES,
+        STREAM_CONTROL_BYTES, VIDEO_FRAME_HEADER_BYTES, VIDEO_FRAME_MAX_BYTES,
+        VIDEO_FRAME_ORIGIN_BYTES, VIDEO_FRAME_PAYLOAD_MAX_BYTES,
     },
     wire::{AudioCodecProfile, Ed25519Signature, VideoPayloadDigest, WireVersion},
 };
@@ -589,6 +595,90 @@ impl StreamServing {
     }
 }
 
+/// The sharer's answer to a viewer's draw request, or a later change of it:
+/// `GRANTED` with the colour the sharer gave this drawer, or why drawing is
+/// not (or no longer) allowed. An open code: a state this build does not know
+/// reads as not granted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DrawPermission {
+    pub generation: u64,
+    pub state: u8,
+    /// The palette index of this drawer's strokes, below
+    /// [`DRAW_PALETTE_COLORS`]; `0` unless granted.
+    pub color: u8,
+}
+
+impl DrawPermission {
+    pub const GRANTED: u8 = 1;
+    pub const DECLINED: u8 = 2;
+    pub const REVOKED: u8 = 3;
+    pub const EXPIRED: u8 = 4;
+
+    #[must_use]
+    pub const fn granted(&self) -> bool {
+        self.state == Self::GRANTED
+    }
+
+    pub fn validate_shape(&self) -> Result<(), VideoShapeError> {
+        nonzero_generation(self.generation)?;
+        if self.state == 0 || usize::from(self.color) >= DRAW_PALETTE_COLORS {
+            return Err(VideoShapeError::InvalidDraw);
+        }
+        Ok(())
+    }
+}
+
+/// One point of a stroke, relative to the shared frame: `0` is the left or
+/// top edge, `u16::MAX` the right or bottom one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DrawPoint {
+    pub x: u16,
+    pub y: u16,
+}
+
+/// A batch of one stroke's points, from its drawer to the sharer. A stroke is
+/// numbered by its drawer; its batches follow in order, the last one marked
+/// `end`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DrawStroke {
+    pub generation: u64,
+    pub stroke: u32,
+    /// The line width, in thousandths of the frame's height, `1..=`
+    /// [`DRAW_MAX_WIDTH`].
+    pub width: u8,
+    pub end: bool,
+    pub points: BoundedVec<DrawPoint, DRAW_BATCH_MAX_POINTS>,
+}
+
+impl DrawStroke {
+    pub fn validate_shape(&self) -> Result<(), VideoShapeError> {
+        nonzero_generation(self.generation)?;
+        if self.width == 0 || self.width > DRAW_MAX_WIDTH || self.points.as_slice().is_empty() {
+            return Err(VideoShapeError::InvalidDraw);
+        }
+        Ok(())
+    }
+}
+
+/// A stroke batch the sharer accepted, relayed to the share's other viewers:
+/// who drew it, as the sharer's own link to them said, and its colour.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DrawRelay {
+    pub drawer: StreamPeer,
+    pub color: u8,
+    pub stroke: DrawStroke,
+}
+
+impl DrawRelay {
+    pub fn validate_shape(&self) -> Result<(), VideoShapeError> {
+        self.drawer.validate_shape()?;
+        if usize::from(self.color) >= DRAW_PALETTE_COLORS {
+            return Err(VideoShapeError::InvalidDraw);
+        }
+        self.stroke.validate_shape()
+    }
+}
+
 /// One media control frame (see the module doc). Every kind encodes as a
 /// `(tag, track, body)` triple: the tag says what, the track says which
 /// publication, and the body names the rest. A kind without a body carries a
@@ -667,6 +757,20 @@ pub enum StreamControl {
         track: TrackKind,
         serving: StreamServing,
     },
+    /// Tag 16, viewer to sharer: may I draw on this screen?
+    DrawRequest { track: TrackKind, generation: u64 },
+    /// Tag 17, sharer to viewer: the answer to a draw request, or a revoke.
+    DrawPermission {
+        track: TrackKind,
+        permission: DrawPermission,
+    },
+    /// Tag 18, an allowed drawer to the sharer: one batch of a stroke.
+    DrawStroke {
+        track: TrackKind,
+        stroke: DrawStroke,
+    },
+    /// Tag 19, sharer to viewer: a stroke batch the sharer accepted.
+    DrawRelay { track: TrackKind, relay: DrawRelay },
     /// A tag this build does not know. Only decoding produces it, and the
     /// codec reports such a control as `CanonicalWireError::Unknown` without
     /// reading past the tag, so no decoded control carries it and no build
@@ -682,6 +786,9 @@ impl StreamControl {
             Self::Info { info, .. } => info.validate_shape(),
             Self::Refused { .. } => Ok(()),
             Self::Ended {
+                generation: value, ..
+            }
+            | Self::DrawRequest {
                 generation: value, ..
             }
             | Self::KeyframeRequest {
@@ -711,6 +818,9 @@ impl StreamControl {
             }
             Self::Progress { progress, .. } => nonzero_generation(progress.generation),
             Self::Serving { serving, .. } => serving.validate_shape(),
+            Self::DrawPermission { permission, .. } => permission.validate_shape(),
+            Self::DrawStroke { stroke, .. } => stroke.validate_shape(),
+            Self::DrawRelay { relay, .. } => relay.validate_shape(),
             Self::Unknown { .. } => Err(VideoShapeError::UnknownCode),
         }
     }
@@ -746,7 +856,11 @@ impl StreamControl {
             | Self::Reparent { track, .. }
             | Self::CatchingUp { track, .. }
             | Self::Progress { track, .. }
-            | Self::Serving { track, .. } => Some(*track),
+            | Self::Serving { track, .. }
+            | Self::DrawRequest { track, .. }
+            | Self::DrawPermission { track, .. }
+            | Self::DrawStroke { track, .. }
+            | Self::DrawRelay { track, .. } => Some(*track),
             Self::Unknown { .. } => None,
         }
     }
@@ -762,7 +876,11 @@ impl StreamControl {
             Self::Info { info, .. } => Some(info.generation),
             Self::Ended { generation, .. }
             | Self::KeyframeRequest { generation, .. }
-            | Self::CatchingUp { generation, .. } => Some(*generation),
+            | Self::CatchingUp { generation, .. }
+            | Self::DrawRequest { generation, .. } => Some(*generation),
+            Self::DrawPermission { permission, .. } => Some(permission.generation),
+            Self::DrawStroke { stroke, .. } => Some(stroke.generation),
+            Self::DrawRelay { relay, .. } => Some(relay.stroke.generation),
             Self::Report { report, .. } => Some(report.generation),
             Self::Capacity { capacity, .. } => Some(capacity.generation),
             Self::Parent { parent, .. } => Some(parent.generation),
@@ -862,6 +980,26 @@ impl Serialize for StreamControl {
                 tuple.serialize_element(&15_u8)?;
                 tuple.serialize_element(track)?;
                 tuple.serialize_element(serving)?;
+            }
+            Self::DrawRequest { track, generation } => {
+                tuple.serialize_element(&16_u8)?;
+                tuple.serialize_element(track)?;
+                tuple.serialize_element(generation)?;
+            }
+            Self::DrawPermission { track, permission } => {
+                tuple.serialize_element(&17_u8)?;
+                tuple.serialize_element(track)?;
+                tuple.serialize_element(permission)?;
+            }
+            Self::DrawStroke { track, stroke } => {
+                tuple.serialize_element(&18_u8)?;
+                tuple.serialize_element(track)?;
+                tuple.serialize_element(stroke)?;
+            }
+            Self::DrawRelay { track, relay } => {
+                tuple.serialize_element(&19_u8)?;
+                tuple.serialize_element(track)?;
+                tuple.serialize_element(relay)?;
             }
             Self::Unknown { tag } => {
                 tuple.serialize_element(tag)?;
@@ -978,6 +1116,22 @@ impl<'de> Deserialize<'de> for StreamControl {
                     15 => StreamControl::Serving {
                         track: track(&mut sequence)?,
                         serving: body(&mut sequence, &self)?,
+                    },
+                    16 => StreamControl::DrawRequest {
+                        track: track(&mut sequence)?,
+                        generation: body(&mut sequence, &self)?,
+                    },
+                    17 => StreamControl::DrawPermission {
+                        track: track(&mut sequence)?,
+                        permission: body(&mut sequence, &self)?,
+                    },
+                    18 => StreamControl::DrawStroke {
+                        track: track(&mut sequence)?,
+                        stroke: body(&mut sequence, &self)?,
+                    },
+                    19 => StreamControl::DrawRelay {
+                        track: track(&mut sequence)?,
+                        relay: body(&mut sequence, &self)?,
                     },
                     // Not this build's to read past: the control stops here,
                     // and the codec reports it unknown.
@@ -1378,6 +1532,8 @@ pub enum VideoShapeError {
     InvalidDependency,
     #[error("stream key grant is malformed")]
     InvalidMediaKeyGrant,
+    #[error("a draw control is outside its bounds")]
+    InvalidDraw,
 }
 
 #[derive(Debug, thiserror::Error)]
