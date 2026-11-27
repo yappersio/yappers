@@ -60,6 +60,7 @@ import { collectClippedInk } from "./ink-clip.mjs";
 import {
   catalogueIdsForPackage,
   PREVIEW_SCENARIO_NAMES,
+  previewAccountKey,
   previewIds,
   SCENARIO_CATALOGUE,
 } from "./index.mjs";
@@ -807,9 +808,10 @@ async function capture(browser, group, options, defects, notes) {
   });
   const page = await context.newPage();
   // The installed theme is read by the pre-paint script and by the app's own theme store.
-  if (options.themeFile) await page.addInitScript((theme) => {
+  if (options.themeFile) await page.addInitScript(({ theme, key }) => {
+    try { localStorage.setItem(key, JSON.stringify(theme)); } catch {}
     try { localStorage.setItem("hub.theme.v1", JSON.stringify(theme)); } catch {}
-  }, options.themeFile);
+  }, { theme: options.themeFile, key: previewAccountKey("hub.theme.v1") });
   if (options.safeArea) await page.addInitScript(([top, bottom]) => {
     const apply = () => {
       document.documentElement?.style.setProperty("--hub-mobile-safe-top", `${top}px`);
