@@ -5,6 +5,7 @@
  * (styles/imports/legacy.css) until P1A-z empties that layer.
  */
 @import url("../features/home.css") layer(hub.features);
+@import url("../features/first-space.css") layer(hub.features);
 @import url("../features/people.css") layer(hub.features);
 @import url("../features/profile-banner.css") layer(hub.features);
 @import url("../features/syncing-space.css") layer(hub.features);
