@@ -3652,6 +3652,22 @@ fn authorize_governance(
             RoomPermissions::MANAGE_SPACE,
             ScopedRejectReason::NewMemberWaitPermissionDenied,
         ),
+        DecodedRoomScopedControlAction::MemberTimedOut(action) => {
+            if !crate::content_moderation::timeout_until_allowed(
+                action.until_ms,
+                operation.unsigned.id_body.created_at_ms,
+            ) {
+                ScopedAuthorization::Reject(ScopedRejectReason::TimeoutTooLong)
+            } else {
+                authorize_member_timed_out(state, operation, action.subject_account_id)
+            }
+        }
+        DecodedRoomScopedControlAction::SpaceJoinGuardSet(_) => require_permission(
+            state,
+            operation,
+            RoomPermissions::MANAGE_SPACE,
+            ScopedRejectReason::JoinGuardPermissionDenied,
+        ),
         DecodedRoomScopedControlAction::SpaceSoundAdded(_) => require_permission(
             state,
             operation,
@@ -3983,6 +3999,13 @@ fn authorize_target_invite_created(
     if permission != ScopedAuthorization::Admit {
         return permission;
     }
+    if let Some(reason) = join_refused_at(
+        state,
+        operation.unsigned.id_body.created_at_ms,
+        &invite_generations_of(state, operation),
+    ) {
+        return ScopedAuthorization::NoEffect(reason);
+    }
     if state.space_kind() == Some(hub_core::room_scoped_control::SpaceKind::GROUP)
         && let Ok(DecodedRoomScopedControlAction::TargetInviteCreated(invite)) =
             decode_room_scoped_control_action(operation)
@@ -3991,6 +4014,64 @@ fn authorize_target_invite_created(
         return group_link_admits(state, operation, link);
     }
     permission
+}
+
+/// Moderation pack: why a join signed at `at_ms` through an invite (and
+/// link) minted under `generations` has no effect, as `Ctx::join_refused`
+/// reads it: the latest effective join guard signed no later than `at_ms`
+/// plus the skew is in lockdown or names a later invite generation.
+fn join_refused_at(
+    state: &ScopedSpaceState,
+    at_ms: u64,
+    generations: &[u32],
+) -> Option<ScopedRejectReason> {
+    let bound = at_ms.saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
+    let (lockdown, generation) = state
+        .admitted
+        .iter()
+        .filter(|(id, _)| state.is_effective(**id))
+        .filter_map(|(id, record)| {
+            let created_at_ms = record.unsigned.id_body.created_at_ms;
+            match decode_room_scoped_control_action(record).ok()? {
+                DecodedRoomScopedControlAction::SpaceJoinGuardSet(set)
+                    if created_at_ms <= bound =>
+                {
+                    Some(((created_at_ms, *id), (set.lockdown, set.invite_generation)))
+                }
+                _ => None,
+            }
+        })
+        .max_by_key(|(key, _)| *key)
+        .map(|(_, guard)| guard)?;
+    if lockdown {
+        return Some(ScopedRejectReason::SpaceLockedDown);
+    }
+    generations
+        .iter()
+        .any(|minted| *minted < generation)
+        .then_some(ScopedRejectReason::InviteFromBeforeLockdown)
+}
+
+/// The invite generations a join through `invitation` rests on: its own
+/// and its join link's.
+fn invite_generations_of(
+    state: &ScopedSpaceState,
+    invitation: &SignedRoomScopedOperation,
+) -> Vec<u32> {
+    let Ok(DecodedRoomScopedControlAction::TargetInviteCreated(invite)) =
+        decode_room_scoped_control_action(invitation)
+    else {
+        return Vec::new();
+    };
+    let mut generations = vec![invite.ext.generation.unwrap_or(0)];
+    if let Some(link) = invite.ext.link
+        && let Some(record) = state.admitted.get(&link)
+        && let Ok(DecodedRoomScopedControlAction::JoinLinkCreated(created)) =
+            decode_room_scoped_control_action(record)
+    {
+        generations.push(created.ext.generation.unwrap_or(0));
+    }
+    generations
 }
 
 fn authorize_target_invite_accepted(
@@ -4076,6 +4157,13 @@ fn authorize_target_invite_accepted(
     }
     if !issuer_invites_at(state, invitation, operation) {
         return ScopedAuthorization::NoEffect(ScopedRejectReason::InviteIssuerLostRight);
+    }
+    if let Some(reason) = join_refused_at(
+        state,
+        operation.unsigned.id_body.created_at_ms,
+        &invite_generations_of(state, invitation),
+    ) {
+        return ScopedAuthorization::NoEffect(reason);
     }
     ScopedAuthorization::Admit
 }
@@ -5383,6 +5471,39 @@ fn authorize_member_purged(
     if admin_seen_at(state, &place, action.subject_account_id)
         || admin_racing_at(state, &place, action.subject_account_id)
     {
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::PrivilegedSubject);
+    }
+    verdict
+}
+
+/// A member's timeout (moderation pack): `moderate_members`, and the role
+/// order a purge follows ([`authorize_member_purged`]).
+fn authorize_member_timed_out(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    subject: AccountId,
+) -> ScopedAuthorization {
+    let verdict = require_permission(
+        state,
+        operation,
+        RoomPermissions::MODERATE_MEMBERS,
+        ScopedRejectReason::TimeoutPermissionDenied,
+    );
+    if !matches!(
+        verdict,
+        ScopedAuthorization::Admit | ScopedAuthorization::NoEffect(_)
+    ) {
+        return verdict;
+    }
+    let place = ScopedSpacePlace::of(state, operation);
+    if state.owner_facing(&place, subject) {
+        return ScopedAuthorization::NoEffect(ScopedRejectReason::OwnerCannotBeTimedOut);
+    }
+    let by_owner = state.owned_link(operation).is_ok();
+    if verdict != ScopedAuthorization::Admit || by_owner {
+        return verdict;
+    }
+    if admin_seen_at(state, &place, subject) || admin_racing_at(state, &place, subject) {
         return ScopedAuthorization::NoEffect(ScopedRejectReason::PrivilegedSubject);
     }
     verdict
@@ -9355,6 +9476,8 @@ fn apply_admitted_governance(
         | DecodedRoomScopedControlAction::ThreadCreated(_)
         | DecodedRoomScopedControlAction::ThreadUpdated(_)
         | DecodedRoomScopedControlAction::ForumTagsSet(_)
+        | DecodedRoomScopedControlAction::MemberTimedOut(_)
+        | DecodedRoomScopedControlAction::SpaceJoinGuardSet(_)
         | DecodedRoomScopedControlAction::GovernanceCheckpoint(_)
         | DecodedRoomScopedControlAction::Unknown(_) => {}
     }

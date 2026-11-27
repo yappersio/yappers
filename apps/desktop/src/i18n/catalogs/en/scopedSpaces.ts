@@ -306,6 +306,73 @@ export const scopedSpacesMessages = {
   composerNewcomerMentions: (left: string) => `Up to 3 mentions until ${left} pass. Remove some to send.`,
   attachNewcomer: (left: string) => `Files unlock in ${left}`,
 
+  // The moderation pack: a member's timeout, removing several members at once, the raid shortcut and the join guard.
+  timeoutMember: "Timeout",
+  timeoutMemberTitle: (name: string) => `Time out ${name}?`,
+  timeoutMemberDetail: "They can't send messages in this Space until it ends. You can end it early.",
+  timeoutDurationLabel: "Length",
+  timeoutDuration: (durationMs: number): string => {
+    switch (durationMs) {
+      case 60_000:
+        return "60 seconds";
+      case 300_000:
+        return "5 minutes";
+      case 600_000:
+        return "10 minutes";
+      case 3_600_000:
+        return "1 hour";
+      case 86_400_000:
+        return "1 day";
+      case 604_800_000:
+        return "1 week";
+      default:
+        return `${Math.round(durationMs / 60_000)} minutes`;
+    }
+  },
+  timeoutRemove: "Remove timeout",
+  timeoutRemoved: (name: string) => `${name} can send messages again.`,
+  timeoutFailed: (name: string) => `Could not change ${name}'s timeout`,
+  memberTimedOut: (name: string) => `${name} is in timeout.`,
+  timedOutBadge: (left: string) => `Timeout · ${left}`,
+  timeoutLeft: (left: { unit: "day" | "hour" | "minute" | "second"; value: number }) =>
+    `${left.value} ${{ day: "d", hour: "h", minute: "min", second: "s" }[left.unit]}`,
+  composerTimedOut: (until: string) => `You're in timeout until ${until}.`,
+  selectMembers: "Select members",
+  selectMembersDone: "Done selecting",
+  selectionCount: (count: number) => `${count} selected`,
+  selectMemberLabel: (name: string) => `Select ${name}`,
+  massRemove: "Remove",
+  massRemoveTitle: (count: number) =>
+    count === 1 ? "Remove 1 member from this Space?" : `Remove ${count} members from this Space?`,
+  massBanTitle: (count: number) => (count === 1 ? "Ban 1 member?" : `Ban ${count} members?`),
+  massRemoveConfirm: (count: number) => (count === 1 ? "Remove 1 member" : `Remove ${count} members`),
+  massBanConfirm: (count: number) => (count === 1 ? "Ban 1 member" : `Ban ${count} members`),
+  massRemoved: (count: number) => (count === 1 ? "1 member removed." : `${count} members removed.`),
+  massBanned: (count: number) => (count === 1 ? "1 member banned." : `${count} members banned.`),
+  massSkippedLine: (total: number, details: string) => `${total} skipped. ${details}`,
+  massSkipReasons: {
+    notAllowed: "Not allowed",
+    privileged: "Admins and moderators",
+    notMember: "No longer members",
+    alreadyBanned: "Already banned",
+  },
+  raidLabel: "Ban recent joins",
+  raidHint: "Ban everyone who joined in this time. Handy during a raid.",
+  raidWindow: (minutes: number) =>
+    minutes < 60 ? `Last ${minutes} minutes` : minutes === 60 ? "Last hour" : `Last ${minutes / 60} hours`,
+  raidAction: "Ban…",
+  raidNone: "No one joined in that time.",
+  raidBanTitle: (count: number) =>
+    `Ban ${count} ${count === 1 ? "person" : "people"} who joined recently?`,
+  lockdownLabel: "Lockdown",
+  lockdownHint: "While this is on, every new join is refused.",
+  joinRateLabel: "Join limit",
+  joinRateHint: "Joins past the limit wait for approval.",
+  joinRateChoice: (joins: number) => (joins === 0 ? "Off" : `${joins} joins`),
+  joinRateWindowLabel: "Limit period",
+  joinRateWindowChoice: (minutes: number) =>
+    minutes === 60 ? "1 hour" : minutes === 1 ? "1 minute" : `${minutes} minutes`,
+
   // Roles and the Admin class (S36b, owner decision 30).
   adminBadge: "Admin",
   memberRolesLabel: (name: string) => `Roles held by ${name}`,
@@ -453,6 +520,8 @@ export const scopedSpacesMessages = {
         return "Mirror this Space";
       case "edit_info":
         return "Edit Space details";
+      case "moderate_members":
+        return "Time out members";
       case "moderate_messages":
         return "Moderate messages";
       case "pin_messages":

@@ -378,6 +378,12 @@ export function governanceHandlers(context) {
         canPrune: canPurge && held.includes("manage_channels"),
         canSetNewMemberWait: held.includes("manage_space"),
         newMemberWaitMinutes: space.newMemberWaitMinutes ?? 0,
+        canTimeOut: held.includes("moderate_members"),
+        canSetJoinGuard: held.includes("manage_space"),
+        lockdown: space.lockdown ?? false,
+        joinMaxJoins: space.joinMaxJoins ?? 0,
+        joinPerMinutes: space.joinPerMinutes ?? 0,
+        timedOut: (space.timeouts ?? []).filter((timeout) => timeout.untilMs > Date.now()),
       };
     },
     // 0.0.1 test #93: the banned accounts, apart from the member list; ban or unban permission.
@@ -418,7 +424,7 @@ export function governanceHandlers(context) {
     scoped_moderation_log(args) {
       const space = context.memberSpace(args.spaceId);
       const held = permissionsOf(space, context.localAccountId());
-      if (!["delete_others_messages", "kick", "ban", "unban", "moderate_messages"].some((bit) => held.includes(bit))) {
+      if (!["delete_others_messages", "kick", "ban", "unban", "moderate_messages", "moderate_members"].some((bit) => held.includes(bit))) {
         refuse("scoped_rejected");
       }
       if (args.cursor !== null) refuse("scoped_invalid_input");
@@ -445,6 +451,56 @@ export function governanceHandlers(context) {
       });
       removeMember(space, args.accountId);
       return response;
+    },
+    // Moderation pack: a timeout, the join guard, and the mass removal with its raid shortcut.
+    scoped_time_out_member(args) {
+      const space = moderationTarget(args, "moderate_members");
+      subject(space, args.accountId);
+      space.timeouts = (space.timeouts ?? []).filter((timeout) => timeout.accountId !== args.accountId);
+      if (args.durationMs !== null) {
+        space.timeouts.push({ accountId: args.accountId, untilMs: Date.now() + args.durationMs });
+      }
+      return spaceOperation(space, "timeout");
+    },
+    scoped_set_join_guard(args) {
+      const space = context.memberSpace(args.spaceId);
+      context.requirePermission(space, "manage_space");
+      space.lockdown = args.lockdown;
+      space.joinMaxJoins = args.maxJoins;
+      space.joinPerMinutes = args.perMinutes;
+      return spaceOperation(space, "join-guard");
+    },
+    // A fixture Space records no join times: nobody joined recently.
+    scoped_recent_joins(args) {
+      const space = context.memberSpace(args.spaceId);
+      context.requirePermission(space, "ban");
+      return { accountIds: [] };
+    },
+    scoped_mass_deny(args) {
+      const space = context.memberSpace(args.spaceId);
+      context.requirePermission(space, args.action === "ban" ? "ban" : "kick");
+      const denied = [];
+      const skipped = [];
+      for (const accountId of args.accountIds) {
+        if (accountId === space.ownerAccountId) skipped.push({ accountId, reason: "privileged" });
+        else if (accountId === context.localAccountId()) skipped.push({ accountId, reason: "notAllowed" });
+        else if (!space.members.some((member) => member.accountId === accountId)) skipped.push({ accountId, reason: "notMember" });
+        else if (args.action === "ban" && space.bans.some((ban) => ban.accountId === accountId)) skipped.push({ accountId, reason: "alreadyBanned" });
+        else {
+          if (args.action === "ban") {
+            space.bans.push({
+              accountId,
+              banOperationIds: [context.nextId("ban")],
+              bannedAtMs: Date.now(),
+              bannedByAccountId: context.localAccountId(),
+            });
+          }
+          removeMember(space, accountId);
+          denied.push(accountId);
+        }
+      }
+      context.invalidate(scope.space(space.spaceId));
+      return { denied, skipped };
     },
     scoped_purge_member(args) {
       const space = moderationTarget(args, "delete_others_messages");

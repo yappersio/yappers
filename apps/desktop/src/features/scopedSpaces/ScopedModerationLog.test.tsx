@@ -17,7 +17,7 @@ const page: ModerationLogPage = { accountId: "a".repeat(64), localDeviceId: "b".
     createdAtMs: 500, actorAccountId: "d".repeat(64), actorDisplayName: index === 2 ? null : "Ada",
     action: "message_deleted", status: status as "effective" | "without_effect" | "held",
     reason: status === "held" ? "awaiting_evidence" : status === "without_effect" ? "rules_without_effect" : null,
-    targetAccountId: "e".repeat(64), channelId: "f".repeat(64), targetOperationId: "4".repeat(64), roleId: "5".repeat(64), voidable: false,
+    targetAccountId: "e".repeat(64), channelId: "f".repeat(64), targetOperationId: "4".repeat(64), roleId: "5".repeat(64), untilMs: null, joinMax: null, joinPerMinutes: null, voidable: false,
     arrivedAfterRemoval: false })) };
 const catalogs = { en: enCatalog, tr: trCatalog, de: deCatalog, es: esCatalog, fr: frCatalog, "pt-BR": ptBrCatalog };
 function render(state: ModerationLogState, locale: "en" | "tr" = "en") {

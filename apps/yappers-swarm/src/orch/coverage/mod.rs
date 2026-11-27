@@ -35,6 +35,7 @@ mod mailbox;
 mod mailbox_cross;
 mod mailbox_switch;
 mod messages;
+mod moderation_pack;
 mod multi_device;
 mod offline_signup;
 mod ownership;
@@ -498,6 +499,7 @@ coverage_ranks! {
     61 => app_durability::run(exec).await,
     64 => threads::run(exec).await,
     62 => sticker_packs::sticker_packs(exec).await,
+    63 => moderation_pack::run(exec).await,
 }
 
 #[cfg(test)]

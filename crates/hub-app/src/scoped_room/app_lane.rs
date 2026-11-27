@@ -416,6 +416,12 @@ impl ScopedRoomUseCases {
         let state = governance::state(&self.app, room_id)?;
         Ok(
             authoring::writing_membership(&state, room_id, channel_id, account_id).is_ok()
+                && super::member_moderation::timed_out_until(
+                    &state,
+                    account_id,
+                    hub_core::time::unix_now_ms().unwrap_or_default(),
+                )
+                .is_none()
                 && state
                     .channel_permissions(account_id, channel_id)
                     .is_some_and(|mask| {
@@ -504,6 +510,12 @@ impl ScopedRoomUseCases {
         authoring::require_space_member(&state, room_id, account_id)?;
         require_text_channel(&state, channel_id)?;
         let membership = authoring::writing_membership(&state, room_id, channel_id, account_id)?;
+        // Moderation pack: a member in timeout writes to no app.
+        if let Some(until_ms) =
+            super::member_moderation::timed_out_until(&state, account_id, now_ms)
+        {
+            return Err(ScopedRoomError::TimedOut { room_id, until_ms });
+        }
         let writer = authoring::writer_scope(room_id, channel_id, account_id, membership);
         let now_ms = self.lane_time(&state, writer, account_id, device, now_ms)?;
         self.anchor_lane(

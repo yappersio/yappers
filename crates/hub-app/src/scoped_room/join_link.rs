@@ -65,16 +65,6 @@ pub(crate) fn join_link_closed(
     })
 }
 
-/// The extension region a new link record carries. A product link carries
-/// none; a swarm probe may set the mirror role through the test-only switch.
-#[cfg(feature = "swarm-hooks")]
-fn join_link_created_ext() -> RoomJoinLinkCreatedExt {
-    RoomJoinLinkCreatedExt {
-        mirror_role: crate::swarm_hooks::join_link_mirror_role(),
-        ..Default::default()
-    }
-}
-
 /// The use cases' own typed refusal.
 #[derive(Debug, thiserror::Error)]
 pub enum ScopedJoinLinkCreateError {
@@ -189,15 +179,14 @@ impl ScopedRoomUseCases {
                 .map(|expires_in_ms| now_ms.saturating_add(expires_in_ms)),
             max_uses: options.max_uses,
             requires_approval: options.requires_approval,
-            ext: {
+            // Moderation pack: the invite generation the link is minted
+            // under; a swarm probe may set the mirror role through the
+            // test-only switch.
+            ext: RoomJoinLinkCreatedExt {
+                generation: super::member_moderation::invite_generation(&state),
                 #[cfg(feature = "swarm-hooks")]
-                {
-                    join_link_created_ext()
-                }
-                #[cfg(not(feature = "swarm-hooks"))]
-                {
-                    RoomJoinLinkCreatedExt::default()
-                }
+                mirror_role: crate::swarm_hooks::join_link_mirror_role(),
+                ..RoomJoinLinkCreatedExt::default()
             },
         };
         let control = RoomScopedControlAction::join_link_created(&action)?;

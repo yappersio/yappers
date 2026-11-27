@@ -10145,7 +10145,8 @@ fn the_scale_fixtures_keep_their_verdicts() {
     // Plan slice S1, the soundboard and the sticker pack: the two checkpoint
     // fixtures' id-keyed pins moved because their ids bind the state root,
     // whose owner MEMBER row now commits INSTALL_APP, the soundboard bits and
-    // MANAGE_EXPRESSIONS, and the governance clocks branch's fixture changes
+    // MANAGE_EXPRESSIONS (and now MODERATE_MEMBERS and the three thread
+    // bits), and the governance clocks branch's fixture changes
     // moved the concurrent one again on merge. The label-keyed
     // pins did not move, and the 20-member control, which has no checkpoint,
     // did not move either, so no verdict of a non-checkpoint record changed.
@@ -10159,13 +10160,13 @@ fn the_scale_fixtures_keep_their_verdicts() {
         (
             "12 checkpoints",
             &chain,
-            "44a9cdbe7a388e1d9cf5746a59da04f6e5fe34e806f8442a5287036169bf23e7",
+            "7e2f740d284af7dc8a0c4818949e9bba391ee2a43d4934d64b5c8841afddf2fb",
             "fd7ec1c1442cd4b1f5f1e4d498e615f884cf3219402b779b28d1168bd0d142e4",
         ),
         (
             "80 concurrent checkpoints",
             &concurrent_inputs,
-            "6524dbc458c372409b7cfc81a65ee0b4ab950e551d6819c2955cde9f513bb1c8",
+            "d1b31d5a5e455fbad198c977d6ba4a5de96ad97789918b27ca271c637b789468",
             "791d7366a1a9b72c8312c9799fc3cb9005849b988fdf86d8095b4771668512ab",
         ),
     ] {
@@ -12888,6 +12889,8 @@ mod cutoff_chain_tests;
 mod ban_invite_tests;
 #[path = "checkpoint_fork_tests.rs"]
 mod checkpoint_fork_tests;
+#[path = "moderation_pack_tests.rs"]
+mod moderation_pack_tests;
 #[path = "ownership_handover_tests.rs"]
 mod ownership_handover_tests;
 #[path = "ownership_loop_tests.rs"]

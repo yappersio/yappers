@@ -59,6 +59,10 @@ impl RoomPermissions {
     /// Add or remove items of the Space sticker pack inside its hidden
     /// expressions channel. Space-wide; no channel override reaches it.
     pub const MANAGE_EXPRESSIONS: Self = Self(1 << 22);
+    /// Moderation pack (2026-11-27): put a member in timeout and lift it
+    /// (`MEMBER_TIMED_OUT`). The owner and an Admin hold it, as they hold
+    /// every bit, and a role can grant it. Space-wide.
+    pub const MODERATE_MEMBERS: Self = Self(1 << 23);
     /// Start a thread in a channel, or a post in a forum channel
     /// (docs/design/threads.md). In the Space default; channel-overridable.
     pub const CREATE_THREADS: Self = Self(1 << 24);
@@ -90,9 +94,8 @@ impl RoomPermissions {
         .union(Self::SEND_IN_THREADS)
         .union(Self::MANAGE_THREADS);
 
-    /// Every permission this build knows: bits 0..=22 and 24..=26 (bit 23
-    /// is the moderation lane's `MODERATE_MEMBERS`).
-    pub const ALL_ASSIGNABLE: Self = Self(0x77f_ffff);
+    /// Every permission this build knows: bits 0..=26.
+    pub const ALL_ASSIGNABLE: Self = Self(0x7ff_ffff);
 
     /// Any mask, unknown bits included.
     #[must_use]

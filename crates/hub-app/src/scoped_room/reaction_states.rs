@@ -934,6 +934,14 @@ impl ScopedRoomUseCases {
             if unsigned.room_id != room_id
                 || record.validate_shape().is_err()
                 || !reacts(&state, unsigned.channel_id, unsigned.reactor_account_id)
+                // Moderation pack: a state a member in timeout sends is not
+                // taken while the timeout lasts, by this device's clock.
+                || super::member_moderation::timed_out_until(
+                    &state,
+                    unsigned.reactor_account_id,
+                    hub_core::time::unix_now_ms().unwrap_or_default(),
+                )
+                .is_some()
                 || state.membership(unsigned.reactor_account_id)
                     != Some(unsigned.membership_operation_id)
             {

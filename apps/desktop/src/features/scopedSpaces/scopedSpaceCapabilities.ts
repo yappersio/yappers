@@ -51,6 +51,7 @@ const MANAGEMENT_PERMISSIONS: ReadonlySet<ScopedPermission> = new Set<ScopedPerm
   "manage_roles",
   "manage_sounds",
   "manage_space",
+  "moderate_members",
   "moderate_messages",
   "unban",
 ]);
@@ -80,7 +81,7 @@ export function scopedSpaceCapabilities(space: CapabilitySource | null): ScopedS
     manageRoles: held("manage_roles"),
     manageSounds: held("manage_sounds"),
     moderateMessages: held("moderate_messages"),
-    moderationLog: (["delete_others_messages", "kick", "ban", "unban", "moderate_messages"] as const).some(held),
+    moderationLog: (["delete_others_messages", "kick", "ban", "unban", "moderate_messages", "moderate_members"] as const).some(held),
     deleteSpace: space.isOwner && space.updateRequired !== true,
   };
 }

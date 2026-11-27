@@ -421,7 +421,7 @@ mod tests {
         // The owner holds every permission, by its stable name, in ascending
         // name order: the thread permissions among them.
         let all = scoped_permission_names(RoomPermissions::ALL_ASSIGNABLE);
-        assert_eq!(all.len(), 26);
+        assert_eq!(all.len(), 27);
         let mut sorted = all.clone();
         sorted.sort_unstable();
         assert_eq!(all, sorted);

@@ -52,6 +52,9 @@ pub enum ScopedSendPace {
     TooFast,
     SlowMode,
     NewMemberWait,
+    /// Moderation pack: the account is in timeout ("You're in timeout
+    /// until ..."); no exemption lifts it.
+    TimedOut,
 }
 
 /// How long the local account's next message in a channel waits, and why.
@@ -245,6 +248,14 @@ impl ScopedRoomUseCases {
         membership: RoomOperationId,
         now_ms: u64,
     ) -> Result<Option<ScopedSendWait>, ScopedRoomError> {
+        // Moderation pack: a timeout binds moderators too, and outlasts
+        // every pacing wait.
+        if let Some(until_ms) = state.moderation().timeout_until_at(account_id, now_ms) {
+            return Ok(Some(ScopedSendWait {
+                pace: ScopedSendPace::TimedOut,
+                until_ms,
+            }));
+        }
         if index::pacing_exempt(state, account_id) {
             return Ok(None);
         }

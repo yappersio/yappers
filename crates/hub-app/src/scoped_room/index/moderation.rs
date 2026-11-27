@@ -468,6 +468,16 @@ impl IndexBatch<'_> {
                 return Ok(Some(ModerationCover::Purged(purge)));
             }
         }
+        if !moderation.timeouts_of(lane.account_id).is_empty() {
+            let (app, room_id) = (self.app, self.room_id);
+            let timeout =
+                moderation.timeout_covering(lane.account_id, row.created_at_ms, |timeout| {
+                    governance::anchor_holds(app, room_id, &heads, timeout)
+                })?;
+            if let Some(timeout) = timeout {
+                return Ok(Some(ModerationCover::TimedOut(timeout)));
+            }
+        }
         if let Some(prune) =
             moderation.prune_covering(lane.channel_id, operation_id, row.created_at_ms)
         {

@@ -372,6 +372,8 @@ impl ScopedRoomUseCases {
         if state.is_archived() {
             return Err(ScopedJoinRequestError::PolicyDoesNotAcceptRequests { room_id });
         }
+        // Moderation pack: a Space in lockdown takes no request either.
+        self.refuse_locked_down(&state, room_id)?;
         if store
             .room_scoped_join_denial(room_id, requester_account_id)?
             .is_some_and(|denial| denied_link(&denial, Some(link.operation_id)))
@@ -398,6 +400,9 @@ impl ScopedRoomUseCases {
                         .scoped_room_runtime
                         .join_guard()
                         .in_surge(room_id, now_ms)
+                    // Moderation pack: joins past the Space's join rate wait
+                    // for approval, by the members' signed join times.
+                    || super::member_moderation::join_rate_exceeded(&state, now_ms)
             }
             _ => return Err(ScopedJoinRequestError::PolicyDoesNotAcceptRequests { room_id }),
         };
@@ -817,5 +822,6 @@ pub(super) fn test_link() -> GovernanceJoinLink {
         max_uses: None,
         requires_approval: false,
         mirror_role: None,
+        generation: 0,
     }
 }

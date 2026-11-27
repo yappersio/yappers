@@ -20,6 +20,7 @@ import { ScopedModerationLog } from "./ScopedModerationLog";
 import { ScopedPruneControl } from "./ScopedPruneControl";
 import { ScopedReports } from "../reporting/ScopedReports";
 import { ScopedBannedPage } from "./ScopedBannedPage";
+import { ScopedRaidControl } from "./ScopedRaidControl";
 
 export function ScopedModerationSection({
   permissions,
@@ -126,6 +127,7 @@ export function ScopedModerationSection({
           canDeleteOthers={canDeleteOthers}
         />
       )}
+      {permissions.includes("ban") && <ScopedRaidControl spaceId={spaceId} />}
       {(permissions.includes("ban") || permissions.includes("unban")) && (
         <ScopedBannedPage spaceId={spaceId} naming={banNaming} />
       )}

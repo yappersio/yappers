@@ -254,6 +254,11 @@ extensions! {
         /// effect only while the link admits, which a build that does not know the field
         /// cannot judge.
         3 => link: RoomOperationId,
+        /// Moderation pack: the Space's invite generation this invite was minted under
+        /// (`RoomSpaceJoinGuardSetAction::invite_generation`), absent for 0. Critical: a
+        /// join through an invite of an older generation than the guard in force has no
+        /// effect, which a build that does not know the field cannot judge.
+        5 => generation: u32,
     }
 }
 

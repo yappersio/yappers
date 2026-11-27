@@ -328,6 +328,74 @@ export const scopedSpacesMessages = {
   composerNewcomerMentions: (left: string) => `Limite de 3 menções até ${left} passar. Remova algumas para enviar.`,
   attachNewcomer: (left: string) => `Os arquivos liberam em ${left}`,
 
+  // The moderation pack: a member's timeout, removing several members at once, the raid shortcut and the join guard.
+  timeoutMember: "Silenciar temporariamente",
+  timeoutMemberTitle: (name: string) => `Silenciar ${name} temporariamente?`,
+  timeoutMemberDetail: "A pessoa não pode enviar mensagens neste Space até acabar. Você pode encerrar antes.",
+  timeoutDurationLabel: "Duração",
+  timeoutDuration: (durationMs: number): string => {
+    switch (durationMs) {
+      case 60_000:
+        return "60 segundos";
+      case 300_000:
+        return "5 minutos";
+      case 600_000:
+        return "10 minutos";
+      case 3_600_000:
+        return "1 hora";
+      case 86_400_000:
+        return "1 dia";
+      case 604_800_000:
+        return "1 semana";
+      default:
+        return `${Math.round(durationMs / 60_000)} minutos`;
+    }
+  },
+  timeoutRemove: "Remover silêncio",
+  timeoutRemoved: (name: string) => `${name} já pode enviar mensagens.`,
+  timeoutFailed: (name: string) => `Não foi possível alterar o silêncio de ${name}`,
+  memberTimedOut: (name: string) => `${name} está em silêncio temporário.`,
+  timedOutBadge: (left: string) => `Silêncio · ${left}`,
+  timeoutLeft: (left: { unit: "day" | "hour" | "minute" | "second"; value: number }) =>
+    `${left.value} ${{ day: "d", hour: "h", minute: "min", second: "s" }[left.unit]}`,
+  composerTimedOut: (until: string) => `Você está em silêncio temporário até ${until}.`,
+  selectMembers: "Selecionar membros",
+  selectMembersDone: "Concluir seleção",
+  selectionCount: (count: number) => (count === 1 ? "1 selecionado" : `${count} selecionados`),
+  selectMemberLabel: (name: string) => `Selecionar ${name}`,
+  massRemove: "Remover",
+  massRemoveTitle: (count: number) =>
+    count === 1 ? "Remover 1 membro deste Space?" : `Remover ${count} membros deste Space?`,
+  massBanTitle: (count: number) => (count === 1 ? "Banir 1 membro?" : `Banir ${count} membros?`),
+  massRemoveConfirm: (count: number) => (count === 1 ? "Remover 1 membro" : `Remover ${count} membros`),
+  massBanConfirm: (count: number) => (count === 1 ? "Banir 1 membro" : `Banir ${count} membros`),
+  massRemoved: (count: number) => (count === 1 ? "1 membro removido." : `${count} membros removidos.`),
+  massBanned: (count: number) => (count === 1 ? "1 membro banido." : `${count} membros banidos.`),
+  massSkippedLine: (total: number, details: string) =>
+    `${total} ${total === 1 ? "ignorado" : "ignorados"}. ${details}`,
+  massSkipReasons: {
+    notAllowed: "Não permitido",
+    privileged: "Admins e moderadores",
+    notMember: "Não são mais membros",
+    alreadyBanned: "Já banidos",
+  },
+  raidLabel: "Banir entradas recentes",
+  raidHint: "Bane todos que entraram neste período. Útil durante um ataque.",
+  raidWindow: (minutes: number) =>
+    minutes < 60 ? `Últimos ${minutes} minutos` : minutes === 60 ? "Última hora" : `Últimas ${minutes / 60} horas`,
+  raidAction: "Banir…",
+  raidNone: "Ninguém entrou nesse período.",
+  raidBanTitle: (count: number) =>
+    `Banir ${count} ${count === 1 ? "pessoa que entrou" : "pessoas que entraram"} recentemente?`,
+  lockdownLabel: "Bloqueio",
+  lockdownHint: "Enquanto estiver ativo, toda nova entrada é recusada.",
+  joinRateLabel: "Limite de entradas",
+  joinRateHint: "Entradas acima do limite aguardam aprovação.",
+  joinRateChoice: (joins: number) => (joins === 0 ? "Desativado" : `${joins} entradas`),
+  joinRateWindowLabel: "Período do limite",
+  joinRateWindowChoice: (minutes: number) =>
+    minutes === 60 ? "1 hora" : minutes === 1 ? "1 minuto" : `${minutes} minutos`,
+
   // Roles and the Admin class (S36b, owner decision 30).
   adminBadge: "Administrador",
   memberRolesLabel: (name: string) => `Cargos de ${name}`,
@@ -478,6 +546,8 @@ export const scopedSpacesMessages = {
         return "Espelhar este Space";
       case "edit_info":
         return "Editar detalhes do Space";
+      case "moderate_members":
+        return "Silenciar membros temporariamente";
       case "moderate_messages":
         return "Moderar mensagens";
       case "pin_messages":

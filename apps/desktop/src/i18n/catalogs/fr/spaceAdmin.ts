@@ -69,8 +69,15 @@ export const spaceAdminMessages = {
       sound_updated: "Changement de son",
       sound_removed: "Son retiré",
       permissions_changed: "Changement de permissions",
-      loss_voided: "Changement annulé par le propriétaire"
+      loss_voided: "Changement annulé par le propriétaire",
+      member_timed_out: "Exclusion temporaire d'un membre",
+      member_timeout_lifted: "Exclusion temporaire levée",
+      space_locked_down: "Changement du verrouillage",
+      join_guard_set: "Changement de la limite d'arrivées"
     },
+    timedOutUntil: (until: string) => `Exclusion jusqu'à ${until}`,
+    joinGuardLine: (joins: number, minutes: number) =>
+      joins === 0 ? "Limite d'arrivées désactivée" : `Au plus ${joins} arrivées par période de ${minutes} minutes`,
     count: (count: number) => {
       const plural = new Intl.PluralRules("fr-FR").select(count);
       return plural === "one" ? `${count} enregistrement sur cette page` : `${count} enregistrements sur cette page`;
@@ -160,6 +167,7 @@ export const spaceAdminMessages = {
     expressions: "Expressions",
     roles: "Rôles",
     moderation: "Modération",
+    safety: "Sécurité",
     members: "Membres",
     sounds: "Sons",
   },

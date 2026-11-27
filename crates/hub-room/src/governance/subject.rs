@@ -35,6 +35,8 @@
 //! | `CHANNEL_SLOW_MODE_SET` | `CHANNEL_FIELD(c, slow mode)` | -- |
 //! | `CHANNEL_APP_SET` | `CHANNEL_FIELD(c, app)` | -- |
 //! | `NEW_MEMBER_WAIT_SET` | `SPACE_FIELD(new-member wait)` | -- |
+//! | `MEMBER_TIMED_OUT` | -- | `ADMIN(*)` |
+//! | `SPACE_JOIN_GUARD_SET` | `SPACE_FIELD(join guard)` | -- |
 //! | `JOIN_LINK_CREATED` | `JOIN_LINK(own id)` | -- |
 //! | `JOIN_LINK_REVOKED` | `JOIN_LINK(link)` | -- |
 //! | `SPACE_SOUND_ADDED` | `SOUND(own id)` | -- |
@@ -328,6 +330,8 @@ pub(crate) fn action_references(action: &DecodedRoomScopedControlAction) -> Vec<
         | Action::ChannelSlowModeSet(_)
         | Action::ChannelAppSet(_)
         | Action::NewMemberWaitSet(_)
+        | Action::MemberTimedOut(_)
+        | Action::SpaceJoinGuardSet(_)
         | Action::ChannelPermissionSyncSet(_)
         | Action::Unknown(_) => Vec::new(),
     }
@@ -533,10 +537,14 @@ pub(crate) fn implied_subject_keys<'a>(
         Action::GovernanceCheckpoint(_) => vec![checkpoint_subject(channel)],
         // P-MODERATION-SCALE: a purge and a prune are events, writing no
         // subject; slow mode and the new-member wait are settings.
-        Action::MemberPurged(_) | Action::ContentPruned(_) | Action::LossVoided(_) => Vec::new(),
+        Action::MemberPurged(_)
+        | Action::ContentPruned(_)
+        | Action::LossVoided(_)
+        | Action::MemberTimedOut(_) => Vec::new(),
         Action::ChannelSlowModeSet(_) => vec![field_of(ChannelField::SlowMode)?],
         Action::ChannelAppSet(_) => vec![field_of(ChannelField::App)?],
         Action::NewMemberWaitSet(_) => vec![SubjectKey::SpaceField(SpaceField::NewMemberWait)],
+        Action::SpaceJoinGuardSet(_) => vec![SubjectKey::SpaceField(SpaceField::JoinGuard)],
         Action::JoinLinkCreated(_) => vec![SubjectKey::JoinLink(operation.unsigned.operation_id)],
         Action::JoinLinkRevoked(revocation) => {
             vec![SubjectKey::JoinLink(revocation.link_operation_id)]
@@ -592,7 +600,10 @@ fn read_allowed(action: &DecodedRoomScopedControlAction, subject: SubjectId) -> 
         (Action::TargetInviteCreated(invite), SubjectId::JoinLink(link)) => {
             invite.ext.link == Some(link)
         }
-        (Action::Denial(_) | Action::MemberPurged(_), SubjectId::Admin(_)) => true,
+        (
+            Action::Denial(_) | Action::MemberPurged(_) | Action::MemberTimedOut(_),
+            SubjectId::Admin(_),
+        ) => true,
         (Action::RoleUpdated(update), SubjectId::Assign(_, role_id)) => update.role_id == role_id,
         (Action::ChannelPermissionOverrideSet(action), SubjectId::Role(role_id)) => {
             matches!(action.target, RoomPermissionOverrideTarget::Role { role_id: target } if target == role_id)

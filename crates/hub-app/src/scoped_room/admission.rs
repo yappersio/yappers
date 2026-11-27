@@ -681,6 +681,7 @@ fn space_part(action: &DecodedRoomScopedControlAction) -> SpacePart {
         Action::Denial(action) => SpacePart::Member(action.subject_account_id),
         Action::ObservedUnban(action) => SpacePart::Member(action.subject_account_id),
         Action::MemberPurged(action) => SpacePart::Member(action.subject_account_id),
+        Action::MemberTimedOut(action) => SpacePart::Member(action.subject_account_id),
         Action::TargetInviteAccepted(action) => SpacePart::Member(action.target_account_id),
         Action::SpaceEveryonePermissionsSet(_) => SpacePart::Roles,
         action if is_role_action(action) => SpacePart::Roles,
@@ -3388,6 +3389,9 @@ impl ScopedRoomUseCases {
                 Ok(DecodedRoomScopedControlAction::ObservedUnban(_)) => every_channel = true,
                 // #47: a member's purge hides what it wrote in every channel.
                 Ok(DecodedRoomScopedControlAction::MemberPurged(_)) => every_channel = true,
+                // Moderation pack: a timeout hides what its subject signs in
+                // every channel while it is in force.
+                Ok(DecodedRoomScopedControlAction::MemberTimedOut(_)) => every_channel = true,
                 // ADR 0055 plan slice S37c: the Space's genesis, or the local
                 // account's own acceptance, arriving here puts the Space on
                 // the local account's list, and its session runtime records

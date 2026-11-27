@@ -293,6 +293,12 @@ const MODERATION = {
   canPrune: false,
   canSetNewMemberWait: false,
   newMemberWaitMinutes: 0,
+  canTimeOut: false,
+  canSetJoinGuard: false,
+  lockdown: false,
+  joinMaxJoins: 0,
+  joinPerMinutes: 0,
+  timedOut: [],
 };
 
 describe(".offerScopedOwnershipAction", () => {

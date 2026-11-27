@@ -19,8 +19,8 @@ import {
 } from "./scopedPacingModel";
 
 export interface ScopedSendPacingView {
-  /** The wait the next message has now, why, and how long is left; `null` when it may be sent. */
-  wait: { pace: ScopedSendPace; leftMs: number } | null;
+  /** The wait the next message has now, why, how long is left and when it ends; `null` when it may be sent. */
+  wait: { pace: ScopedSendPace; leftMs: number; untilMs: number } | null;
   /** The channel's slow mode in seconds for this reader, 0 when off or exempt. */
   slowModeSeconds: number;
   /** #56: how long the reader's newcomer limits still run; `null` when it is not on them. */
@@ -96,7 +96,7 @@ export function useScopedSendPacing(spaceId: string, channelId: string, enabled:
   }, []);
 
   return {
-    wait: pending === null ? null : { pace: pending.pace, leftMs: pending.untilMs - now },
+    wait: pending === null ? null : { pace: pending.pace, leftMs: pending.untilMs - now, untilMs: pending.untilMs },
     slowModeSeconds: pacing === null || pacing.exempt ? 0 : pacing.slowModeSeconds,
     newcomerLeftMs: newcomer,
     noteSent,

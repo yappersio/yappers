@@ -55,8 +55,8 @@ function context(
     spaceId: SPACE_ID,
     standing: { isOwner, permissions: isOwner ? SCOPED_PERMISSIONS : REGULAR },
     moderation: isOwner
-      ? { canKick: true, canBan: true, canUnban: true, canLeave: true, canPurge: false, canPrune: false, canSetNewMemberWait: false, newMemberWaitMinutes: 0 }
-      : { canKick: false, canBan: false, canUnban: false, canLeave: true, canPurge: false, canPrune: false, canSetNewMemberWait: false, newMemberWaitMinutes: 0 },
+      ? { canKick: true, canBan: true, canUnban: true, canLeave: true, canPurge: false, canPrune: false, canSetNewMemberWait: false, newMemberWaitMinutes: 0, canTimeOut: false, canSetJoinGuard: false, lockdown: false, joinMaxJoins: 0, joinPerMinutes: 0, timedOut: [] }
+      : { canKick: false, canBan: false, canUnban: false, canLeave: true, canPurge: false, canPrune: false, canSetNewMemberWait: false, newMemberWaitMinutes: 0, canTimeOut: false, canSetJoinGuard: false, lockdown: false, joinMaxJoins: 0, joinPerMinutes: 0, timedOut: [] },
     rolesEntry: null,
     held: SCOPED_PERMISSIONS,
     hidingSelf: false,

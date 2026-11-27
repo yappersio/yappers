@@ -144,6 +144,12 @@ const ownerStanding: ScopedSpaceModeration = {
   canPrune: false,
   canSetNewMemberWait: false,
   newMemberWaitMinutes: 0,
+  canTimeOut: false,
+  canSetJoinGuard: false,
+  lockdown: false,
+  joinMaxJoins: 0,
+  joinPerMinutes: 0,
+  timedOut: [],
 };
 
 const memberStanding: ScopedSpaceModeration = {
@@ -155,6 +161,12 @@ const memberStanding: ScopedSpaceModeration = {
   canPrune: false,
   canSetNewMemberWait: false,
   newMemberWaitMinutes: 0,
+  canTimeOut: false,
+  canSetJoinGuard: false,
+  lockdown: false,
+  joinMaxJoins: 0,
+  joinPerMinutes: 0,
+  timedOut: [],
 };
 
 function moderationEntry(moderation: ScopedSpaceModeration): ScopedSpaceModerationEntry {
@@ -437,6 +449,12 @@ describe("ScopedMemberPanel roles and Admins", () => {
     canPrune: false,
     canSetNewMemberWait: false,
     newMemberWaitMinutes: 0,
+    canTimeOut: false,
+    canSetJoinGuard: false,
+    lockdown: false,
+    joinMaxJoins: 0,
+    joinPerMinutes: 0,
+    timedOut: [],
   };
 
   it("tags an Admin, and a member by the first role they hold", () => {

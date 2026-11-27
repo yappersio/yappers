@@ -76,6 +76,10 @@ extensions! {
     /// later one must not reduce the same signed record to different roles.
     pub struct RoomJoinLinkCreatedExt {
         3 => mirror_role: RoomOperationId,
+        /// Moderation pack: the invite generation the link was created under, absent
+        /// for 0. Critical: a link of an older generation than the guard in force mints
+        /// no invite with effect.
+        5 => generation: u32,
     }
 }
 

@@ -17,6 +17,10 @@
   .mobile-members-heading > span { font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); color: var(--hub-text-tertiary); }
   /* A member's row (test 0.0.1 #131): the avatar as tall as the name's line and the status line. */
   .mobile-member-row { --member-avatar: 42px; display: grid; grid-template-columns: 48px minmax(0, 1fr) 48px; align-items: center; gap: 8px; min-block-size: 56px; block-size: auto; min-inline-size: 0; padding: 4px 0; }
+  .mobile-member-row[data-selecting] { grid-template-columns: auto 48px minmax(0, 1fr) 48px; }
+  /* The selection bar: how many are ticked, then what may be done with them. */
+  .mobile-members-select-bar { flex: none; display: flex; align-items: center; gap: 8px; padding-block-end: 8px; min-inline-size: 0; }
+  .mobile-members-select-count { flex: 1; min-inline-size: 0; color: var(--hub-text-secondary); font: var(--hub-type-caption); }
   .mobile-member-avatar { display: grid; place-items: center; inline-size: 48px; block-size: 48px; padding: 0; border: 0; background: transparent; }
   .mobile-member-avatar > .hub-scope-avatar { inline-size: var(--member-avatar); block-size: var(--member-avatar); }
   .mobile-member-primary { position: relative; display: flex; flex: 0 1 auto; align-items: center; min-inline-size: 0; padding: 0; border: 0; background: transparent; color: inherit; text-align: start; }

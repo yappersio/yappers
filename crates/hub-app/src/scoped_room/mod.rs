@@ -258,6 +258,9 @@ mod join_tests;
 // Plan slice S47b (ADR 0039): the display name each member shows the others
 // of a Space -- redacted, device-signed member profile cards exchanged over
 // the Space's sessions and kept per Space.
+mod member_moderation;
+#[cfg(test)]
+mod member_moderation_tests;
 mod member_profiles;
 #[cfg(test)]
 mod member_profiles_tests;
@@ -505,10 +508,12 @@ pub use blueprint::{
     BlueprintChannelPermissions, BlueprintMissing, BlueprintOverride, BlueprintPart, BlueprintRole,
     BlueprintTarget, SpaceBlueprint,
 };
+pub use denial::{ScopedMassDenial, ScopedMassDenialReport, ScopedMassSkip};
 pub(crate) use join_preview::{ScopedJoinPreviewCache, attach_join_preview_server};
 pub use join_request::{
     ScopedJoinRequestError, ScopedJoinRequestRecorded, ScopedJoinRequestSummary,
 };
+pub use member_moderation::ScopedJoinGuard;
 pub use member_profiles::ScopedMemberPhoto;
 pub(crate) use member_profiles::{ScopedMemberPhotoReference, custody_own_member_photo};
 pub use moderation::{ScopedSpaceBan, ScopedSpaceModeration};
@@ -1592,6 +1597,15 @@ pub enum ScopedRoomError {
         pace: ScopedSendPace,
         retry_at_ms: u64,
     },
+    /// Moderation pack: the Space is in lockdown and admits nobody new;
+    /// every invite, join link and approval refuses before anything is
+    /// signed.
+    #[error("room {room_id:?} is not accepting new members right now")]
+    SpaceLockedDown { room_id: RoomId },
+    /// Moderation pack: the local account is in timeout in the Space until
+    /// `until_ms`, and may not react, vote, speak or write to apps.
+    #[error("the local account is in timeout in room {room_id:?} until {until_ms}")]
+    TimedOut { room_id: RoomId, until_ms: u64 },
     /// 6e E3: an honest client refuses what newcomer probation forbids
     /// (`probation`) until `until_ms`. Checked before anything is signed.
     #[error("room {room_id:?} holds this newcomer's {restriction:?} until {until_ms}")]
@@ -3211,6 +3225,9 @@ impl ScopedRoomUseCases {
         let state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&state, room_id, account_id)?;
         channel_settings::require_live_space(&state)?;
+        // Moderation pack: a Space in lockdown admits nobody, and every
+        // member would hold this invite without effect.
+        self.refuse_locked_down(&state, room_id)?;
         if state.is_banned(target_account_id) {
             return Err(ScopedRoomError::AccountBanned {
                 room_id,
@@ -3228,6 +3245,7 @@ impl ScopedRoomUseCases {
             expires_at_ms,
             ext: RoomTargetInviteExt {
                 link,
+                generation: member_moderation::invite_generation(&state),
                 ..RoomTargetInviteExt::default()
             },
         };

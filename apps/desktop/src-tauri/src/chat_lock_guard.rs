@@ -298,6 +298,8 @@ pub(crate) const TARGETS: &[(&str, TargetSpec)] = &[
     ("scoped_purge_preview", TargetSpec::Field("spaceId", ROOM)),
     ("scoped_purge_member", TargetSpec::Field("spaceId", ROOM)),
     ("scoped_ban_member", TargetSpec::Field("spaceId", ROOM)),
+    ("scoped_mass_deny", TargetSpec::Field("spaceId", ROOM)),
+    ("scoped_time_out_member", TargetSpec::Field("spaceId", ROOM)),
     ("scoped_delete_channel", TargetSpec::Field("spaceId", ROOM)),
     ("scoped_delete_space", TargetSpec::Field("spaceId", ROOM)),
     ("private_report_facts", TargetSpec::Field("spaceId", ROOM)),
@@ -483,6 +485,14 @@ pub(crate) const METADATA_ONLY: &[(&str, &str)] = &[
     ),
     (
         "scoped_join_guard",
+        "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_recent_joins",
+        "membership state only; no message content.",
+    ),
+    (
+        "scoped_set_join_guard",
         "Space settings, roles, access or membership metadata only; no message content.",
     ),
     (
@@ -1025,6 +1035,8 @@ pub(crate) const FREE: &[&str] = &[
     "scoped_grant_channel_access",
     "scoped_history_policy",
     "scoped_join_guard",
+    "scoped_recent_joins",
+    "scoped_set_join_guard",
     "scoped_join_link_text",
     "scoped_join_links",
     "scoped_join_policy",

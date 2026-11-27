@@ -139,6 +139,9 @@ pub struct GovernanceJoinLink {
     /// refuses every join through such a link until the mirror feature defines
     /// the role, so the record's meaning cannot differ between builds.
     pub mirror_role: Option<RoomOperationId>,
+    /// The invite generation the link was created under (moderation pack):
+    /// once a lockdown raises it, the link admits nobody.
+    pub generation: u32,
 }
 
 /// An open offer of the Space's ownership (ADR 0063): its id, the account
@@ -3404,6 +3407,15 @@ impl GovernanceState {
             .max_uses
             .is_some_and(|max_uses| self.join_link_uses(link_operation_id) >= u32::from(max_uses));
         link.mirror_role.is_none()
+            && link.generation
+                >= self
+                    .moderation
+                    .join_guard()
+                    .map_or(0, |guard| guard.invite_generation)
+            && !self
+                .moderation
+                .join_guard()
+                .is_some_and(|guard| guard.lockdown)
             && !self.join_link_revoked(link_operation_id)
             && link
                 .expires_at_ms
@@ -3421,6 +3433,18 @@ impl GovernanceState {
     #[must_use]
     pub fn joined_at(&self, membership: RoomOperationId) -> Option<u64> {
         self.joined_at.get(&membership).copied()
+    }
+
+    /// How many incarnations joined at or after `since_ms`, counting no
+    /// further than `cap` (moderation pack, the join rate): a link device's
+    /// read before it admits a join, never per event.
+    #[must_use]
+    pub fn joins_since(&self, since_ms: u64, cap: usize) -> usize {
+        self.joined_at
+            .values()
+            .filter(|joined| **joined >= since_ms)
+            .take(cap)
+            .count()
     }
 
     /// Whether an effective approval in `channel_id` names the message

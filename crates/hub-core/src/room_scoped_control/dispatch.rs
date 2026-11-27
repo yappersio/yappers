@@ -71,6 +71,8 @@ pub enum DecodedRoomScopedControlAction {
     ContentPruned(RoomContentPrunedAction),
     ChannelSlowModeSet(RoomChannelSlowModeSetAction),
     NewMemberWaitSet(RoomNewMemberWaitSetAction),
+    MemberTimedOut(RoomMemberTimedOutAction),
+    SpaceJoinGuardSet(RoomSpaceJoinGuardSetAction),
     JoinLinkCreated(RoomJoinLinkCreatedAction),
     JoinLinkRevoked(RoomJoinLinkRevokedAction),
     SpaceSoundAdded(RoomSpaceSoundAddedAction),
@@ -208,6 +210,14 @@ impl RoomScopedControlAction {
         body: &RoomNewMemberWaitSetAction,
     ) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::NEW_MEMBER_WAIT_SET, body)
+    }
+    pub fn member_timed_out(body: &RoomMemberTimedOutAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::MEMBER_TIMED_OUT, body)
+    }
+    pub fn space_join_guard_set(
+        body: &RoomSpaceJoinGuardSetAction,
+    ) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::SPACE_JOIN_GUARD_SET, body)
     }
     pub fn join_link_created(body: &RoomJoinLinkCreatedAction) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::JOIN_LINK_CREATED, body)
@@ -574,6 +584,12 @@ impl RoomScopedControlAction {
                 decode_canonical_body(self.body.as_slice())
                     .map(DecodedRoomScopedControlAction::NewMemberWaitSet)
             }
+            RoomScopedControlKind::MEMBER_TIMED_OUT => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::MemberTimedOut),
+            RoomScopedControlKind::SPACE_JOIN_GUARD_SET => {
+                decode_canonical_body(self.body.as_slice())
+                    .map(DecodedRoomScopedControlAction::SpaceJoinGuardSet)
+            }
             RoomScopedControlKind::JOIN_LINK_CREATED => decode_canonical_body(self.body.as_slice())
                 .map(DecodedRoomScopedControlAction::JoinLinkCreated),
             RoomScopedControlKind::JOIN_LINK_REVOKED => decode_canonical_body(self.body.as_slice())
@@ -731,6 +747,10 @@ pub fn decode_room_scoped_control_action(
         // the channel's readers, as its name does.
         DecodedRoomScopedControlAction::MemberPurged(_)
         | DecodedRoomScopedControlAction::NewMemberWaitSet(_) => public,
+        // Moderation pack: a timeout names an account, never a channel, and
+        // the join guard is Space-wide, like the join policy.
+        DecodedRoomScopedControlAction::MemberTimedOut(_)
+        | DecodedRoomScopedControlAction::SpaceJoinGuardSet(_) => public,
         // ADR 0062 R3: a device's past fix is Space-wide; it names chains by scope id only.
         DecodedRoomScopedControlAction::DevicePastFixed(_) => public,
         DecodedRoomScopedControlAction::ContentPruned(_)

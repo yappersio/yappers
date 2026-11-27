@@ -69,8 +69,15 @@ export const spaceAdminMessages = {
       sound_updated: "Sound geändert",
       sound_removed: "Sound entfernt",
       permissions_changed: "Berechtigungsänderung",
-      loss_voided: "Vom Besitzer rückgängig gemacht"
+      loss_voided: "Vom Besitzer rückgängig gemacht",
+      member_timed_out: "Mitglieder-Timeout",
+      member_timeout_lifted: "Timeout aufgehoben",
+      space_locked_down: "Lockdown-Änderung",
+      join_guard_set: "Änderung des Beitrittslimits"
     },
+    timedOutUntil: (until: string) => `Timeout bis ${until}`,
+    joinGuardLine: (joins: number, minutes: number) =>
+      joins === 0 ? "Beitrittslimit aus" : `Höchstens ${joins} Beitritte pro ${minutes} Minuten`,
     count: (count: number) => `${count} Einträge auf dieser Seite`,
   },
   // Members panel: titles and counts, in each concept's words.
@@ -157,6 +164,7 @@ export const spaceAdminMessages = {
     expressions: "Emoji und Sticker",
     roles: "Rollen",
     moderation: "Moderation",
+    safety: "Sicherheit",
     members: "Mitglieder",
     sounds: "Sounds",
   },

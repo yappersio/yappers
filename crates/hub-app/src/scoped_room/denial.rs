@@ -80,7 +80,7 @@ use hub_core::{
     ids::{AccountId, RoomChannelId, RoomId, RoomOperationId},
     limits::{
         KEY_BUNDLE_CHUNK_BYTES, KEY_BUNDLE_CHUNK_DEVICES, KEY_BUNDLE_CHUNK_REF_BYTES,
-        KEY_GRANT_DEVICES_PER_ACCOUNT, ROOM_SCOPED_KEYS_SEALED_GROUPS,
+        KEY_GRANT_DEVICES_PER_ACCOUNT, MASS_MODERATION_MAX_MEMBERS, ROOM_SCOPED_KEYS_SEALED_GROUPS,
         ROOM_SCOPED_WRITER_KEYS_SEALED_ACTION_BYTES,
     },
     room_permissions::RoomPermissions,
@@ -628,6 +628,176 @@ impl ScopedRoomUseCases {
     ) -> Result<(usize, usize, usize), ScopedRoomError> {
         let state = governance::state(&self.app, room_id)?;
         Ok(rotation_cost_bound_for(&state, channel_id))
+    }
+}
+
+/// Moderation pack: which mass action [`ScopedRoomUseCases::mass_deny_members`]
+/// takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScopedMassDenial {
+    Kick,
+    Ban,
+}
+
+/// Why one member of a mass kick or ban was left out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScopedMassSkip {
+    /// The local account itself, or the Space's owner.
+    NotAllowed,
+    /// A system Admin, which only the owner may remove.
+    Privileged,
+    /// A kick of an account that is no member.
+    NotMember,
+    /// A ban of an account already banned.
+    AlreadyBanned,
+}
+
+/// What a mass kick or ban did: the members it removed, in one batch, and
+/// the ones it left out, with why.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScopedMassDenialReport {
+    pub denied: Vec<AccountId>,
+    pub skipped: Vec<(AccountId, ScopedMassSkip)>,
+}
+
+impl ScopedRoomUseCases {
+    /// Moderation pack: kicks or bans every member of `subjects` -- at most
+    /// [`MASS_MODERATION_MAX_MEMBERS`] -- in one loss batch: one denial per
+    /// subject, signed in one chain and committed in one transaction, which
+    /// syncs as one batch, with at most one rotation per affected channel for
+    /// the whole batch ([`Self::author_loss_batch`]), never one per member.
+    /// Needs `kick` or `ban`, refused as a whole without it. A subject a
+    /// single kick or ban would refuse is left out and reported; the rest go
+    /// ahead.
+    pub fn mass_deny_members(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        action: ScopedMassDenial,
+        subjects: &[AccountId],
+        now_ms: u64,
+    ) -> Result<ScopedMassDenialReport, ScopedRoomError> {
+        if subjects.len() > MASS_MODERATION_MAX_MEMBERS {
+            return Err(ScopedRoomError::Limit(
+                hub_core::bounded::LimitError::Items {
+                    actual: subjects.len(),
+                    limit: MASS_MODERATION_MAX_MEMBERS,
+                },
+            ));
+        }
+        let (kind, bit, denied_reason) = match action {
+            ScopedMassDenial::Kick => (
+                RoomScopedDenialKind::GRANT_REVOKED,
+                RoomPermissions::KICK,
+                ScopedRejectReason::KickPermissionDenied,
+            ),
+            ScopedMassDenial::Ban => (
+                RoomScopedDenialKind::ACCOUNT_BANNED,
+                RoomPermissions::BAN,
+                ScopedRejectReason::BanPermissionDenied,
+            ),
+        };
+        let owner = self.room_owner(room_id)?;
+        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+        self.settle_permissions_held(room_id, PermissionTarget::All)?;
+        let local_authority = self.local_account_authority(room_id)?;
+        let account_id = local_authority.account_id();
+        let space = authoring::space_scope(room_id);
+        let state = governance::state(&self.app, room_id)?;
+        authoring::require_space_member(&state, room_id, account_id)?;
+        require_bit(&state, account_id, bit, denied_reason)?;
+
+        let mut report = ScopedMassDenialReport::default();
+        let mut revocations: Vec<SignedRoomScopedOperation> = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for subject in subjects.iter().copied() {
+            if !seen.insert(subject) {
+                continue;
+            }
+            let grant_operation_id =
+                match denial_incarnation(&state, room_id, kind, account_id, subject) {
+                    Ok(grant) => grant,
+                    Err(error) => {
+                        report.skipped.push((subject, mass_skip(&error)));
+                        continue;
+                    }
+                };
+            let denial = RoomScopedDenialAction {
+                version: WireVersion::new(),
+                kind,
+                subject_account_id: subject,
+                grant_operation_id,
+                ext: Default::default(),
+            };
+            let control = RoomScopedControlAction::denial(&denial)?;
+            let signed = governance::sign(
+                &self.app,
+                device,
+                space,
+                &local_authority,
+                &control,
+                &revocations,
+                now_ms,
+            )?;
+            revocations.push(signed);
+            report.denied.push(subject);
+        }
+        if revocations.is_empty() {
+            return Ok(report);
+        }
+        let manages_channels = state
+            .permission_of(account_id)
+            .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS));
+        self.author_loss_batch(
+            device,
+            local_authority,
+            revocations,
+            manages_channels,
+            vec![StateInvalidationScope::Space { room_id }],
+            now_ms,
+        )?;
+        Ok(report)
+    }
+
+    /// Moderation pack, the raid shortcut: every current member who joined
+    /// at or after `since_ms` by its signed join time, but the local
+    /// account, the owner and -- unless the local account owns the Space --
+    /// the system Admins: what "ban everyone who joined in the last N
+    /// minutes" names, in account order, at most
+    /// [`MASS_MODERATION_MAX_MEMBERS`].
+    pub fn members_joined_since(
+        &self,
+        room_id: RoomId,
+        since_ms: u64,
+    ) -> Result<Vec<AccountId>, ScopedRoomError> {
+        let account_id = self.local_account_id()?;
+        let state = governance::state(&self.app, room_id)?;
+        let by_owner = state.owner_account_id() == Some(account_id);
+        Ok(state
+            .members()
+            .filter(|(member, membership)| {
+                *member != account_id
+                    && state.owner_account_id() != Some(*member)
+                    && (by_owner || !state.is_admin(*member))
+                    && state
+                        .joined_at(*membership)
+                        .is_some_and(|joined| joined >= since_ms)
+            })
+            .map(|(member, _)| member)
+            .take(MASS_MODERATION_MAX_MEMBERS)
+            .collect())
+    }
+}
+
+/// Why [`denial_incarnation`]'s refusal left a subject out of a mass action.
+fn mass_skip(error: &ScopedRoomError) -> ScopedMassSkip {
+    match error {
+        ScopedRoomError::NotSpaceMember { .. } => ScopedMassSkip::NotMember,
+        ScopedRoomError::AccountBanned { .. } => ScopedMassSkip::AlreadyBanned,
+        ScopedRoomError::Rejected(ScopedRejectReason::PrivilegedSubject) => {
+            ScopedMassSkip::Privileged
+        }
+        _ => ScopedMassSkip::NotAllowed,
     }
 }
 

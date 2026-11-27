@@ -723,6 +723,8 @@ pub(super) fn action_kind(
         Action::LossVoided(_) => "LossVoided",
         Action::ChannelSlowModeSet(_) => "ChannelSlowModeSet",
         Action::NewMemberWaitSet(_) => "NewMemberWaitSet",
+        Action::MemberTimedOut(_) => "MemberTimedOut",
+        Action::SpaceJoinGuardSet(_) => "SpaceJoinGuardSet",
         Action::JoinLinkCreated(_) => "JoinLinkCreated",
         Action::JoinLinkRevoked(_) => "JoinLinkRevoked",
         Action::SpaceSoundAdded(_) => "SpaceSoundAdded",
@@ -1519,10 +1521,22 @@ impl GovernanceEvaluator {
     #[must_use]
     pub fn frontier(&self, operation_id: RoomOperationId) -> Option<&Frontier> {
         let node = self.graph.get(operation_id)?;
-        self.graph.nodes[node]
+        let record = &self.graph.nodes[node];
+        // The checkpoint slot also caches a Space head's past when a channel
+        // record's anchor check reads it (`anchor_head_holds`), on demand and
+        // so in an order the insertion decides: only a checkpoint's and a
+        // channel record's own past is a frontier of the record.
+        let own_slot = record.channel().is_some()
+            || matches!(
+                record.action,
+                hub_core::room_scoped_control::DecodedRoomScopedControlAction::GovernanceCheckpoint(
+                    _
+                )
+            );
+        record
             .frontier
             .as_ref()
-            .or(self.graph.nodes[node].checkpoint_frontier.get())
+            .or(record.checkpoint_frontier.get().filter(|_| own_slot))
             .map(|derived| &derived.public)
     }
 

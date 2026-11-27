@@ -8,7 +8,7 @@ pub use crate::room_app_controls::{AppMode, RoomChannelAppSetAction};
 pub use crate::room_join_link::{RoomJoinLinkCreatedAction, RoomJoinLinkRevokedAction};
 pub use crate::room_moderation_controls::{
     RoomChannelSlowModeSetAction, RoomContentPrunedAction, RoomMemberPurgedAction,
-    RoomNewMemberWaitSetAction,
+    RoomMemberTimedOutAction, RoomNewMemberWaitSetAction, RoomSpaceJoinGuardSetAction,
 };
 pub use crate::room_permission_controls::{
     RoomCategoryPermissionOverrideSetAction, RoomChannelPermissionOverrideSetAction,
@@ -290,6 +290,11 @@ open_kind!(
     THREAD_CREATED = 66,
     THREAD_UPDATED = 68,
     FORUM_TAGS_SET = 70,
+    // Moderation pack (2026-11-27): a member's timeout and the Space's join
+    // guard (lockdown and join rate), in SPACE_GOVERNANCE. Odd: they change
+    // what content counts and who joins.
+    MEMBER_TIMED_OUT = 69,
+    SPACE_JOIN_GUARD_SET = 71,
     // AutoMod (2026-11-27): the link filter, mention limit and spam rules
     // beside the word filter, in SPACE_GOVERNANCE. Even codes: an older build
     // stores them without effect and keeps its full history.

@@ -448,6 +448,12 @@ describe("fetchScopedSpaceModeration", () => {
       canPrune: false,
       canSetNewMemberWait: false,
       newMemberWaitMinutes: 0,
+      canTimeOut: false,
+      canSetJoinGuard: false,
+      lockdown: false,
+      joinMaxJoins: 0,
+      joinPerMinutes: 0,
+      timedOut: [],
       bans: [{ accountId: "d".repeat(64), banOperationIds: ["e".repeat(64)] }],
     };
     vi.mocked(scopedSpaceModeration).mockResolvedValue(standing);

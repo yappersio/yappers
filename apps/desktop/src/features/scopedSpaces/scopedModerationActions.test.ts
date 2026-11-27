@@ -4,8 +4,10 @@ import {
   scopedBanMember,
   scopedKickMember,
   scopedLeaveSpace,
+  scopedMassDeny,
   scopedPurgeMember,
   scopedSpaceModeration,
+  scopedTimeOutMember,
   scopedUnbanMember,
 } from "../../bridge/scopedModerationBridge";
 import { scopedAppointAdmin, scopedRemoveAdmin } from "../../bridge/scopedRolesBridge";
@@ -15,9 +17,11 @@ import {
   banScopedMemberAction,
   kickScopedMemberAction,
   leaveScopedSpaceAction,
+  massDenyScopedMembersAction,
   moderationTargetListed,
   rosterStanding,
   runScopedModerationAction,
+  timeOutScopedMemberAction,
   unbanScopedMemberAction,
 } from "./scopedModerationActions";
 import {
@@ -35,7 +39,11 @@ vi.mock("../../bridge/scopedModerationBridge", () => ({
   scopedPurgeMember: vi.fn(),
   scopedUnbanMember: vi.fn(),
   scopedLeaveSpace: vi.fn(),
+  scopedMassDeny: vi.fn(),
+  scopedTimeOutMember: vi.fn(),
   scopedSpaceModeration: vi.fn(),
+  SCOPED_MASS_DENY_MAX: 500,
+  SCOPED_MASS_DENY_SKIP_REASONS: ["notAllowed", "privileged", "notMember", "alreadyBanned"],
 }));
 vi.mock("../../bridge/scopedRolesBridge", () => ({
   scopedSpaceRoles: vi.fn(),
@@ -79,6 +87,12 @@ const OWNER_STANDING = {
   canPrune: false,
   canSetNewMemberWait: false,
   newMemberWaitMinutes: 0,
+  canTimeOut: false,
+  canSetJoinGuard: false,
+  lockdown: false,
+  joinMaxJoins: 0,
+  joinPerMinutes: 0,
+  timedOut: [],
   bans: [],
 };
 
@@ -87,6 +101,8 @@ beforeEach(() => {
   vi.mocked(scopedBanMember).mockReset();
   vi.mocked(scopedUnbanMember).mockReset();
   vi.mocked(scopedLeaveSpace).mockReset();
+  vi.mocked(scopedMassDeny).mockReset();
+  vi.mocked(scopedTimeOutMember).mockReset();
   vi.mocked(scopedSpaceModeration).mockReset();
   vi.mocked(scopedListSpaces).mockReset();
   vi.mocked(scopedSpaceMembersPage).mockReset();
@@ -149,6 +165,81 @@ describe("banScopedMemberAction", () => {
       status: "ready",
       moderation: banned,
     });
+  });
+});
+
+describe("timeOutScopedMemberAction", () => {
+  it("times the member out, then refetches the standing that lists who is in timeout", async () => {
+    vi.mocked(scopedTimeOutMember).mockResolvedValue({ operationId: OPERATION_ID });
+    vi.mocked(scopedSpaceModeration).mockResolvedValue(OWNER_STANDING);
+    const store = createScopedSpaceQueryStore();
+
+    const result = await timeOutScopedMemberAction(store, SPACE_ID, MEMBER_ACCOUNT_ID, 600_000);
+
+    expect(scopedTimeOutMember).toHaveBeenCalledWith(SPACE_ID, MEMBER_ACCOUNT_ID, 600_000);
+    expect(scopedSpaceModeration).toHaveBeenCalledWith(SPACE_ID);
+    expect(result).toEqual({ ok: true });
+  });
+
+  it("lifts it early with null, and surfaces a refusal without refetching", async () => {
+    vi.mocked(scopedTimeOutMember).mockResolvedValue({ operationId: OPERATION_ID });
+    vi.mocked(scopedSpaceModeration).mockResolvedValue(OWNER_STANDING);
+    const store = createScopedSpaceQueryStore();
+    await runScopedModerationAction(store, SPACE_ID, { kind: "removeTimeout", accountId: MEMBER_ACCOUNT_ID });
+    expect(scopedTimeOutMember).toHaveBeenLastCalledWith(SPACE_ID, MEMBER_ACCOUNT_ID, null);
+
+    vi.mocked(scopedTimeOutMember).mockRejectedValue({ code: "scoped_rejected" });
+    vi.mocked(scopedSpaceModeration).mockClear();
+    const result = await runScopedModerationAction(
+      store, SPACE_ID, { kind: "timeout", accountId: MEMBER_ACCOUNT_ID }, null, 3_600_000);
+    expect(scopedTimeOutMember).toHaveBeenLastCalledWith(SPACE_ID, MEMBER_ACCOUNT_ID, 3_600_000);
+    expect(result).toEqual({ ok: false, errorCode: "scoped_rejected" });
+    expect(scopedSpaceModeration).not.toHaveBeenCalled();
+  });
+
+  it("never turns a timeout without a length into its early end", async () => {
+    vi.mocked(scopedTimeOutMember).mockResolvedValue({ operationId: OPERATION_ID });
+    vi.mocked(scopedSpaceModeration).mockResolvedValue(OWNER_STANDING);
+    await runScopedModerationAction(
+      createScopedSpaceQueryStore(), SPACE_ID, { kind: "timeout", accountId: MEMBER_ACCOUNT_ID });
+    expect(scopedTimeOutMember).toHaveBeenLastCalledWith(SPACE_ID, MEMBER_ACCOUNT_ID, 600_000);
+  });
+});
+
+describe("massDenyScopedMembersAction", () => {
+  it("sends the accounts in batches of 500, merges what came back, and refetches the list", async () => {
+    vi.mocked(scopedMassDeny)
+      .mockResolvedValueOnce({ denied: ["a1"], skipped: [{ accountId: "s1", reason: "privileged" }] })
+      .mockResolvedValueOnce({ denied: ["a2"], skipped: [] });
+    vi.mocked(scopedSpaceMembersPage).mockResolvedValue({ members: [OWNER], next: null, total: 1 });
+    vi.mocked(scopedSpaceModeration).mockResolvedValue(OWNER_STANDING);
+    const ids = Array.from({ length: 501 }, (_unused, index) => `${index}`.padStart(64, "0"));
+    const store = createScopedSpaceQueryStore();
+
+    const result = await massDenyScopedMembersAction(store, SPACE_ID, "ban", ids);
+
+    expect(vi.mocked(scopedMassDeny).mock.calls.map((call) => (call[2] as string[]).length)).toEqual([500, 1]);
+    expect(result).toEqual({
+      ok: true,
+      result: { denied: ["a1", "a2"], skipped: [{ accountId: "s1", reason: "privileged" }] },
+    });
+    expect(scopedSpaceMembersPage).toHaveBeenCalled();
+    expect(scopedSpaceModeration).toHaveBeenCalled();
+  });
+
+  it("reports a refusal of the first batch, and refetches the standing for a ban only", async () => {
+    vi.mocked(scopedMassDeny).mockRejectedValue({ code: "scoped_rejected" });
+    const store = createScopedSpaceQueryStore();
+    await expect(massDenyScopedMembersAction(store, SPACE_ID, "kick", [MEMBER_ACCOUNT_ID])).resolves.toEqual({
+      ok: false,
+      errorCode: "scoped_rejected",
+    });
+    expect(scopedSpaceMembersPage).not.toHaveBeenCalled();
+
+    vi.mocked(scopedMassDeny).mockResolvedValue({ denied: [MEMBER_ACCOUNT_ID], skipped: [] });
+    vi.mocked(scopedSpaceMembersPage).mockResolvedValue({ members: [OWNER], next: null, total: 1 });
+    await massDenyScopedMembersAction(store, SPACE_ID, "kick", [MEMBER_ACCOUNT_ID]);
+    expect(scopedSpaceModeration).not.toHaveBeenCalled();
   });
 });
 

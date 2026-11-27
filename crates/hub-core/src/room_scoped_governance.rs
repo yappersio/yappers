@@ -131,6 +131,9 @@ pub enum SpaceField {
     GiphyRating,
     /// AutoMod's link, mention and spam settings (2026-11-27).
     AutoMod,
+    /// The join guard, lockdown and join rate (moderation pack,
+    /// 2026-11-27): an odd code, as it changes who joins.
+    JoinGuard,
     /// A field this build does not know, by its code.
     Unknown(u16),
 }
@@ -149,6 +152,7 @@ open_field!(
     Infrastructure = 10,
     GiphyRating = 11,
     AutoMod = 12,
+    JoinGuard = 13,
 );
 
 /// The channel setting a [`SubjectKey::ChannelField`] subject names (ADR

@@ -1,0 +1,236 @@
+//! Moderation pack (2026-11-27): the member timeout and the Space's join
+//! guard, judged by the evaluator and the fold alike in every order.
+use super::*;
+use hub_core::{
+    room_moderation_controls::{RoomMemberTimedOutAction, RoomSpaceJoinGuardSetAction},
+    room_scoped_control::RoomTargetInviteExt,
+};
+
+fn timeout_record(
+    story: &mut Story<'_>,
+    author: usize,
+    subject: AccountId,
+    until_ms: u64,
+    parents: Vec<RoomOperationId>,
+) -> RoomOperationId {
+    story.tick();
+    let action = RoomMemberTimedOutAction {
+        version: WireVersion::new(),
+        subject_account_id: subject,
+        until_ms,
+        ext: Default::default(),
+    };
+    let control = RoomScopedControlAction::member_timed_out(&action).unwrap();
+    story.space_record(author, &control, parents)
+}
+
+fn guard_record(
+    story: &mut Story<'_>,
+    author: usize,
+    lockdown: bool,
+    invite_generation: u32,
+    parents: Vec<RoomOperationId>,
+) -> RoomOperationId {
+    story.tick();
+    let action = RoomSpaceJoinGuardSetAction {
+        version: WireVersion::new(),
+        lockdown,
+        max_joins: 10,
+        per_minutes: 5,
+        invite_generation,
+        ext: Default::default(),
+    };
+    let control = RoomScopedControlAction::space_join_guard_set(&action).unwrap();
+    story.space_record(author, &control, parents)
+}
+
+/// A timeout needs `moderate_members`, may last at most a week, and follows
+/// the role order a purge does: one of the owner has no effect, nor has one
+/// of an Admin by anyone but the owner. A later version lifts it.
+#[test]
+fn a_timeout_needs_its_bit_and_follows_the_role_order() {
+    let cast = cast();
+    let bits = member_bits().union(RoomPermissions::MODERATE_MEMBERS);
+    let mut story = Story::new(&cast, 461, bits);
+    let (member, third) = join_both(&mut story);
+    let now = story.builder.clock();
+    let until = now + 3_600_000;
+    let of_owner = timeout_record(&mut story, 4, OWNER, until, vec![member, third]);
+    let by_member = timeout_record(&mut story, 2, THIRD, until, vec![of_owner]);
+    let appointment = story.appoint(0, THIRD, third, vec![by_member]);
+    let of_admin = timeout_record(&mut story, 2, THIRD, until, vec![appointment]);
+    let by_owner = timeout_record(&mut story, 0, THIRD, until, vec![of_admin]);
+    let lift = timeout_record(&mut story, 0, THIRD, 0, vec![by_owner]);
+    let too_long = timeout_record(
+        &mut story,
+        0,
+        MEMBER,
+        now + hub_core::limits::MEMBER_TIMEOUT_MAX_MS + 3_600_000,
+        vec![lift],
+    );
+    let evaluator = assert_order_independent(&story, 461);
+    let state = fold(&story);
+    assert_verdict_matches_fold(
+        &evaluator,
+        &state,
+        of_owner,
+        no_effect(ScopedRejectReason::OwnerCannotBeTimedOut),
+    );
+    assert_verdict_matches_fold(&evaluator, &state, by_member, GovernanceVerdict::Effective);
+    assert_verdict_matches_fold(
+        &evaluator,
+        &state,
+        of_admin,
+        no_effect(ScopedRejectReason::PrivilegedSubject),
+    );
+    assert_verdict_matches_fold(&evaluator, &state, by_owner, GovernanceVerdict::Effective);
+    assert_verdict_matches_fold(&evaluator, &state, lift, GovernanceVerdict::Effective);
+    assert_verdict_matches_fold(
+        &evaluator,
+        &state,
+        too_long,
+        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+            ScopedRejectReason::TimeoutTooLong,
+        )),
+    );
+    let governance = evaluator.state();
+    let moderation = governance.moderation();
+    let versions: Vec<_> = moderation
+        .timeouts_of(THIRD)
+        .iter()
+        .map(|timeout| timeout.operation_id)
+        .collect();
+    assert_eq!(versions.len(), 3);
+    assert!(versions.contains(&by_member) && versions.contains(&lift));
+    assert!(moderation.timeouts_of(OWNER).is_empty());
+    // The lift is the latest version: nothing is in force after it.
+    assert_eq!(moderation.timeout_until_at(THIRD, now + 600_000), None);
+    // A timeout takes no membership and no role.
+    assert!(governance.is_member(THIRD));
+}
+
+/// A member without `moderate_members` times nobody out.
+#[test]
+fn a_timeout_without_the_bit_is_refused() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 462, member_bits());
+    let (member, third) = join_both(&mut story);
+    let until = story.builder.clock() + 60_000;
+    let denied = timeout_record(&mut story, 2, THIRD, until, vec![member, third]);
+    let evaluator = assert_order_independent(&story, 462);
+    let state = fold(&story);
+    assert_verdict_matches_fold(
+        &evaluator,
+        &state,
+        denied,
+        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+            ScopedRejectReason::TimeoutPermissionDenied,
+        )),
+    );
+    assert!(evaluator.state().moderation().timeouts_of(THIRD).is_empty());
+}
+
+/// Story steps for 310 seconds of signed time: past the allowed skew, and
+/// two of them stay below the tests' evaluator clock.
+const PHASE: usize = 620_000;
+
+/// `author`'s invite of `target` minted under `generation`.
+fn invite_under(
+    story: &mut Story<'_>,
+    author: usize,
+    target: AccountId,
+    generation: u32,
+    parents: Vec<RoomOperationId>,
+) -> RoomOperationId {
+    story.tick();
+    let action = RoomTargetInviteAction {
+        version: WireVersion::new(),
+        target_account_id: target,
+        invite_nonce: story.builder.nonce(),
+        expires_at_ms: default_room_target_invite_expiry(story.builder.clock()).unwrap(),
+        ext: RoomTargetInviteExt {
+            generation: (generation > 0).then_some(generation),
+            ..RoomTargetInviteExt::default()
+        },
+    };
+    let control = RoomScopedControlAction::target_invite_created(&action).unwrap();
+    story.space_record(author, &control, parents)
+}
+
+/// The lockdown, by signed time and the invite generation: no invite minted
+/// during it has effect; one minted before it is refused after it and stays
+/// refused once it is lifted, since lifting keeps the raised generation; a
+/// fresh invite of the new generation admits. The guard needs
+/// `manage_space`. Evaluator and fold agree in every order.
+#[test]
+fn an_invite_from_before_the_lockdown_stays_refused_after_it() {
+    let cast = cast_with_fourth();
+    let mut story = Story::new(&cast, 463, member_bits().union(RoomPermissions::INVITE));
+    let (member, third) = join_both(&mut story);
+    let old = invite_under(&mut story, 0, FOURTH, 0, vec![member, third]);
+    // Each phase lies well past the allowed clock skew after the one before.
+    story.builder.step += PHASE;
+    let denied_guard = guard_record(&mut story, 2, true, 1, vec![old]);
+    let lockdown = guard_record(&mut story, 0, true, 1, vec![old]);
+    let during = invite_under(&mut story, 4, FOURTH, 1, vec![lockdown]);
+    story.builder.step += PHASE;
+    let reopened = guard_record(&mut story, 0, false, 1, vec![during]);
+    let old_join = story.accept(5, old, vec![old, reopened]);
+    let stale = invite_under(&mut story, 4, FOURTH, 0, vec![old_join]);
+    let fresh = invite_under(&mut story, 0, FOURTH, 1, vec![stale]);
+    let joined = story.accept(5, fresh, vec![fresh]);
+    let evaluator = assert_order_independent(&story, 463);
+    let state = fold(&story);
+    assert_verdict_matches_fold(
+        &evaluator,
+        &state,
+        denied_guard,
+        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+            ScopedRejectReason::JoinGuardPermissionDenied,
+        )),
+    );
+    for effective in [old, lockdown, reopened, fresh, joined] {
+        assert_verdict_matches_fold(&evaluator, &state, effective, GovernanceVerdict::Effective);
+    }
+    assert_verdict_matches_fold(
+        &evaluator,
+        &state,
+        during,
+        no_effect(ScopedRejectReason::SpaceLockedDown),
+    );
+    for refused in [old_join, stale] {
+        assert_verdict_matches_fold(
+            &evaluator,
+            &state,
+            refused,
+            no_effect(ScopedRejectReason::InviteFromBeforeLockdown),
+        );
+    }
+    assert_eq!(evaluator.membership(FOURTH), Some(joined));
+    let governance = evaluator.state();
+    let guard = governance.moderation().join_guard().unwrap();
+    assert!(!guard.lockdown);
+    assert_eq!(guard.invite_generation, 1);
+}
+
+/// Forward compatibility: a build that does not know a moderation pack kind
+/// -- here the next odd code, as an older build reads 69 or 71 -- stores
+/// the record without effect, reports that the Space needs an update, and
+/// keeps every member's standing.
+#[test]
+fn an_older_build_stores_a_moderation_pack_record_without_effect() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 464, member_bits());
+    let (member, third) = join_both(&mut story);
+    let (unknown, input) = unknown_record(&mut story, 73, vec![member, third]);
+    let mut inputs = story.inputs();
+    inputs.push(input);
+    let evaluator = evaluate(&inputs);
+    assert_eq!(
+        verdict(&evaluator, unknown),
+        no_effect(ScopedRejectReason::UnknownToThisBuild)
+    );
+    assert!(evaluator.update_required());
+    assert_eq!(evaluator.membership(MEMBER), Some(member));
+    assert!(evaluator.state().moderation().is_empty());
+}

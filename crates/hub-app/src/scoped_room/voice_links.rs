@@ -196,7 +196,7 @@ use crate::{
 };
 
 use super::{
-    ScopedRoomUseCases, blocks, governance,
+    ScopedRoomUseCases, blocks, governance, member_moderation,
     projection::{ScopedVoiceLinkRetry, ScopedVoiceLinkState, ScopedVoiceLinkStatus},
     registry::ScopedLiveAdmission,
     voice_presence::{self, LocalVoiceParticipation, VoiceParticipation, presence_now_ms},
@@ -988,8 +988,8 @@ fn channel_peers(
             return None;
         }
     };
-    let local_speaks =
-        state.voice_standing(local.account_id, channel_id) == Some(ScopedVoiceStanding::Speak);
+    // Moderation pack: a member in timeout is heard by nobody.
+    let local_speaks = member_moderation::speaks_now(&state, local.account_id, channel_id);
     let local_streams = state.stream_standing(local.account_id, channel_id);
     let blocked = blocks::blocked_accounts(app);
     let rooms = app.scoped_rooms();
@@ -1003,7 +1003,8 @@ fn channel_peers(
         .filter_map(|participation| {
             let standing = state.voice_standing(participation.account_id, channel_id)?;
             let key = (participation.account_id, participation.device_id);
-            let speaks = standing == ScopedVoiceStanding::Speak;
+            let speaks = standing == ScopedVoiceStanding::Speak
+                && member_moderation::speaks_now(&state, participation.account_id, channel_id);
             let heard = speaks && !blocked.contains(&participation.account_id);
             Some((
                 key,
@@ -1864,9 +1865,11 @@ impl LinkManager {
             self.retry(key, ScopedVoiceLinkRetry::Failed);
             return Flow::Continue;
         };
-        let standing = voice_standing(&app, hello.room_id, hello.channel_id, hello.account_id);
+        let speaks = governance::state(&app, hello.room_id).is_ok_and(|state| {
+            member_moderation::speaks_now(&state, hello.account_id, hello.channel_id)
+        });
         let blocked = blocks::is_blocked(&app, hello.account_id);
-        let heard = standing == Some(ScopedVoiceStanding::Speak) && !blocked;
+        let heard = speaks && !blocked;
         let link = Arc::new(link);
         let carrier = Arc::new(VoiceLinkCarrier::new(
             Arc::clone(&link),

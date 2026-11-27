@@ -169,6 +169,10 @@ pub(crate) enum ScopedErrorKind {
     /// The message would break the rate limit, slow mode or the new-member
     /// wait (P-MODERATION-SCALE): `scoped_send_pacing` says until when.
     SendPaced,
+    /// Moderation pack: the Space is in lockdown and admits nobody new.
+    SpaceLockedDown,
+    /// Moderation pack: the local account is in timeout in the Space.
+    TimedOut,
     /// The message carries a link, attachments or too many mentions while
     /// its author is a newcomer on probation (6e E3).
     NewcomerProbation,
@@ -271,6 +275,8 @@ impl ScopedErrorKind {
             Self::UpdateRequired => "scoped_update_required",
             Self::LinkNeedsNewerApp => "scoped_link_needs_newer_app",
             Self::SendPaced => "scoped_send_paced",
+            Self::SpaceLockedDown => "scoped_space_locked_down",
+            Self::TimedOut => "scoped_timed_out",
             Self::NewcomerProbation => "scoped_newcomer_probation",
             Self::MirrorNotPermitted => "scoped_mirror_not_permitted",
             Self::WakeNotPermitted => "scoped_wake_not_permitted",
@@ -1715,6 +1721,8 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         E::PrunePinsExceeded { .. } => ScopedErrorKind::PrunePinsExceeded,
         E::WordFilterBlocked { .. } => ScopedErrorKind::WordFilterBlocked,
         E::SendPaced { .. } => ScopedErrorKind::SendPaced,
+        E::SpaceLockedDown { .. } => ScopedErrorKind::SpaceLockedDown,
+        E::TimedOut { .. } => ScopedErrorKind::TimedOut,
         E::NewcomerProbation { .. } => ScopedErrorKind::NewcomerProbation,
         E::VoiceCallFull { reason, .. } => voice_call_full_kind(*reason),
         E::KeyBundle(_) => ScopedErrorKind::Internal,

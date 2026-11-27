@@ -68,8 +68,15 @@ export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
       sound_updated: "Ses değişikliği",
       sound_removed: "Ses kaldırma",
       permissions_changed: "İzin değişikliği",
-      loss_voided: "Sahibin geri aldığı değişiklik"
+      loss_voided: "Sahibin geri aldığı değişiklik",
+      member_timed_out: "Üye zaman aşımı",
+      member_timeout_lifted: "Üyenin zaman aşımı kaldırıldı",
+      space_locked_down: "Kilit modu değişikliği",
+      join_guard_set: "Katılım sınırı değişikliği"
     },
+    timedOutUntil: (until: string) => `Bitiş: ${until}`,
+    joinGuardLine: (joins: number, minutes: number) =>
+      joins === 0 ? "Katılım sınırı kapalı" : `${minutes} dakikada en fazla ${joins} katılım`,
     count: (count: number) => `Bu sayfada ${count} kayıt`,
   },
   // Members panel: titles and counts, in each concept's words.
@@ -143,6 +150,7 @@ export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
     expressions: "İfadeler",
     roles: "Roller",
     moderation: "Moderasyon",
+    safety: "Güvenlik",
     members: "Üyeler",
     sounds: "Sesler",
   },

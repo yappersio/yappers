@@ -30,7 +30,7 @@ export interface ScopedPermissionGroup {
   permissions: readonly ScopedPermission[];
 }
 
-/** The role dialog's checkbox groups in display order; together they hold each of the twenty-six permissions exactly once. */
+/** The role dialog's checkbox groups in display order; together they hold each of the twenty-seven permissions exactly once. */
 export const SCOPED_PERMISSION_GROUPS: readonly ScopedPermissionGroup[] = [
   {
     id: "general",
@@ -51,6 +51,7 @@ export const SCOPED_PERMISSION_GROUPS: readonly ScopedPermissionGroup[] = [
       "pin_messages",
       "moderate_messages",
       "manage_threads",
+      "moderate_members",
       "kick",
       "ban",
       "unban",
@@ -176,6 +177,8 @@ export function canOfferScopedOwnership(
 }
 
 export type ScopedMemberMenuAction =
+  | "timeout"
+  | "removeTimeout"
   | "kick"
   | "ban"
   | "purge"
@@ -185,7 +188,8 @@ export type ScopedMemberMenuAction =
 
 /**
  * What another member's row menu offers the local account, in menu order:
- * a kick, a ban and a purge of its messages (P-MODERATION-SCALE) where its
+ * a timeout (or, for a member already in one, its early end), a kick, a ban and
+ * a purge of its messages (P-MODERATION-SCALE) where its
  * moderation standing allows them and
  * `canModerateScopedMember` lets them reach this row, then the owner's
  * "Make Admin" or "Remove Admin" and "Offer ownership". Nothing on the local
@@ -194,12 +198,14 @@ export type ScopedMemberMenuAction =
  */
 export function scopedMemberMenuActions(
   standing: ScopedLocalStanding,
-  moderation: { canKick: boolean; canBan: boolean; canPurge: boolean } | null,
+  moderation: { canKick: boolean; canBan: boolean; canPurge: boolean; canTimeOut?: boolean } | null,
   member: ScopedSpaceMember,
+  timedOut = false,
 ): ScopedMemberMenuAction[] {
   if (moderation === null || member.isOwner || member.isLocal) return [];
   const actions: ScopedMemberMenuAction[] = [];
   if (canModerateScopedMember(standing, member)) {
+    if (moderation.canTimeOut === true) actions.push(timedOut ? "removeTimeout" : "timeout");
     if (moderation.canKick) actions.push("kick");
     if (moderation.canBan) actions.push("ban");
     if (moderation.canPurge) actions.push("purge");

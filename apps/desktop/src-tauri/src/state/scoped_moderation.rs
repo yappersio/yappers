@@ -23,8 +23,9 @@
 //! purge window is `"hour"`, `"day"`, `"week"` or `"all"`.
 
 use hub_app::{
-    ScopedPrunePreview, ScopedPurgePreview, ScopedPurgeWindow, ScopedRoomError, ScopedSendPace,
-    ScopedSendPacing, ScopedSpaceBan, ScopedSpaceModeration,
+    ScopedJoinGuard, ScopedMassDenial, ScopedMassDenialReport, ScopedMassSkip, ScopedPrunePreview,
+    ScopedPurgePreview, ScopedPurgeWindow, ScopedRoomError, ScopedSendPace, ScopedSendPacing,
+    ScopedSpaceBan, ScopedSpaceModeration,
 };
 use hub_core::ids::{RoomChannelId, RoomOperationId};
 use hub_crypto::DeviceKeyBundle;
@@ -55,7 +56,83 @@ pub struct ScopedSpaceModerationResponse {
     can_prune: bool,
     can_set_new_member_wait: bool,
     new_member_wait_minutes: u32,
+    /// Moderation pack: `moderate_members` and `manage_space`.
+    can_time_out: bool,
+    can_set_join_guard: bool,
+    /// The join guard: lockdown, and link joins per window (0 for none).
+    lockdown: bool,
+    join_max_joins: u32,
+    join_per_minutes: u32,
+    /// Every member in timeout now, with when it ends.
+    timed_out: Vec<ScopedTimedOutDto>,
 }
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScopedTimedOutDto {
+    account_id: String,
+    until_ms: u64,
+}
+
+/// Moderation pack: what a mass kick or ban did. `skipped[].reason` is
+/// `"notAllowed"`, `"privileged"`, `"notMember"` or `"alreadyBanned"`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedMassDenialResponse {
+    denied: Vec<String>,
+    skipped: Vec<ScopedMassSkipDto>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScopedMassSkipDto {
+    account_id: String,
+    reason: &'static str,
+}
+
+/// Moderation pack: the members the raid shortcut names.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedRecentJoinsResponse {
+    account_ids: Vec<String>,
+}
+
+const fn mass_skip_name(skip: ScopedMassSkip) -> &'static str {
+    match skip {
+        ScopedMassSkip::NotAllowed => "notAllowed",
+        ScopedMassSkip::Privileged => "privileged",
+        ScopedMassSkip::NotMember => "notMember",
+        ScopedMassSkip::AlreadyBanned => "alreadyBanned",
+    }
+}
+
+fn mass_denial_response(report: ScopedMassDenialReport) -> ScopedMassDenialResponse {
+    ScopedMassDenialResponse {
+        denied: report
+            .denied
+            .iter()
+            .map(|account| encode_id(account.as_bytes()))
+            .collect(),
+        skipped: report
+            .skipped
+            .iter()
+            .map(|(account, skip)| ScopedMassSkipDto {
+                account_id: encode_id(account.as_bytes()),
+                reason: mass_skip_name(*skip),
+            })
+            .collect(),
+    }
+}
+
+/// The longest timeout the desktop asks for, as the core allows.
+const TIMEOUT_DURATIONS_MS: [u64; 6] = [
+    60_000,
+    5 * 60_000,
+    10 * 60_000,
+    60 * 60_000,
+    24 * 60 * 60_000,
+    7 * 24 * 60 * 60_000,
+];
 
 /// #93: the Space's bans for the bans page of Space settings.
 #[derive(Debug, Serialize)]
@@ -106,6 +183,7 @@ pub(super) const fn scoped_send_pace_name(pace: ScopedSendPace) -> &'static str 
         ScopedSendPace::TooFast => "tooFast",
         ScopedSendPace::SlowMode => "slowMode",
         ScopedSendPace::NewMemberWait => "newMemberWait",
+        ScopedSendPace::TimedOut => "timedOut",
     }
 }
 
@@ -176,6 +254,19 @@ fn scoped_space_moderation_response(
         can_prune: moderation.can_prune,
         can_set_new_member_wait: moderation.can_set_new_member_wait,
         new_member_wait_minutes: moderation.new_member_wait_minutes,
+        can_time_out: moderation.can_time_out,
+        can_set_join_guard: moderation.can_set_join_guard,
+        lockdown: moderation.join_guard.lockdown,
+        join_max_joins: moderation.join_guard.max_joins,
+        join_per_minutes: moderation.join_guard.per_minutes,
+        timed_out: moderation
+            .timed_out
+            .iter()
+            .map(|(account, until_ms)| ScopedTimedOutDto {
+                account_id: encode_id(account.as_bytes()),
+                until_ms: *until_ms,
+            })
+            .collect(),
     }
 }
 
@@ -346,6 +437,116 @@ impl DesktopState {
             scoped.set_channel_slow_mode(device, room_id, channel_id, seconds, now)
         })
         .await
+    }
+
+    /// Moderation pack: puts the account in timeout for `duration_ms` --
+    /// one of the six durations the member menu offers -- or lifts it with
+    /// `None`; needs `moderate_members`.
+    pub async fn scoped_time_out_member(
+        &self,
+        space_id: String,
+        account_id: String,
+        duration_ms: Option<u64>,
+    ) -> Result<ScopedOperationResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let account_id = parse_scoped_account_id(&account_id)?;
+        if duration_ms.is_some_and(|duration| !TIMEOUT_DURATIONS_MS.contains(&duration)) {
+            return Err(scoped_invalid_input());
+        }
+        let scoped = self.app.scoped_rooms();
+        self.scoped_moderation_write(move |device, now| {
+            scoped.time_out_member(device, room_id, account_id, duration_ms, now)
+        })
+        .await
+    }
+
+    /// Moderation pack: sets the Space's join guard; needs `manage_space`.
+    pub async fn scoped_set_join_guard(
+        &self,
+        space_id: String,
+        lockdown: bool,
+        max_joins: u32,
+        per_minutes: u32,
+    ) -> Result<ScopedOperationResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        if (max_joins == 0) != (per_minutes == 0) {
+            return Err(scoped_invalid_input());
+        }
+        let guard = ScopedJoinGuard {
+            lockdown,
+            max_joins,
+            per_minutes,
+        };
+        let scoped = self.app.scoped_rooms();
+        self.scoped_moderation_write(move |device, now| {
+            scoped.set_join_guard(device, room_id, guard, now)
+        })
+        .await
+    }
+
+    /// Moderation pack: kicks (`"kick"`) or bans (`"ban"`) every account of
+    /// `account_ids`, at most 500, in one batch; answers who was removed and
+    /// who was left out, with why.
+    pub async fn scoped_mass_deny(
+        &self,
+        space_id: String,
+        action: String,
+        account_ids: Vec<String>,
+    ) -> Result<ScopedMassDenialResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let action = match action.as_str() {
+            "kick" => ScopedMassDenial::Kick,
+            "ban" => ScopedMassDenial::Ban,
+            _ => return Err(scoped_invalid_input()),
+        };
+        if account_ids.len() > hub_core::limits::MASS_MODERATION_MAX_MEMBERS {
+            return Err(scoped_invalid_input());
+        }
+        let subjects = account_ids
+            .iter()
+            .map(|id| parse_scoped_account_id(id))
+            .collect::<Result<Vec<_>, _>>()?;
+        let device = self
+            .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
+            .await?;
+        let result = now_ms().map(|now| {
+            self.app.scoped_rooms().mass_deny_members(
+                device.signing_device(),
+                room_id,
+                action,
+                &subjects,
+                now,
+            )
+        });
+        let report = result?.map_err(map_scoped_room_error)?;
+        Ok(mass_denial_response(report))
+    }
+
+    /// Moderation pack, the raid shortcut: every member who joined in the
+    /// last `minutes` minutes that a mass ban may name. Signs nothing.
+    pub async fn scoped_recent_joins(
+        &self,
+        space_id: String,
+        minutes: u32,
+    ) -> Result<ScopedRecentJoinsResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        if minutes == 0 || minutes > 24 * 60 {
+            return Err(scoped_invalid_input());
+        }
+        let _operation = self.operations.write().await;
+        self.ready_account()?;
+        let since = now_ms()?.saturating_sub(u64::from(minutes) * 60_000);
+        let accounts = self
+            .app
+            .scoped_rooms()
+            .members_joined_since(room_id, since)
+            .map_err(map_scoped_room_error)?;
+        Ok(ScopedRecentJoinsResponse {
+            account_ids: accounts
+                .iter()
+                .map(|account| encode_id(account.as_bytes()))
+                .collect(),
+        })
     }
 
     /// Sets the Space's new-member posting wait in minutes, 0 for off
@@ -677,6 +878,12 @@ mod tests {
                 "canPrune": true,
                 "canSetNewMemberWait": true,
                 "newMemberWaitMinutes": 0,
+                "canTimeOut": true,
+                "canSetJoinGuard": true,
+                "lockdown": false,
+                "joinMaxJoins": 0,
+                "joinPerMinutes": 0,
+                "timedOut": [],
             })
         );
 
@@ -773,6 +980,12 @@ mod tests {
                 "canPrune": false,
                 "canSetNewMemberWait": false,
                 "newMemberWaitMinutes": 0,
+                "canTimeOut": false,
+                "canSetJoinGuard": false,
+                "lockdown": false,
+                "joinMaxJoins": 0,
+                "joinPerMinutes": 0,
+                "timedOut": [],
             })
         );
 

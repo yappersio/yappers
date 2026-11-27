@@ -37,6 +37,7 @@ export const ALL_PERMISSIONS = [
   "manage_space",
   "manage_threads",
   "mirror_space",
+  "moderate_members",
   "moderate_messages",
   "pin_messages",
   "send_in_threads",

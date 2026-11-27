@@ -19,6 +19,7 @@ import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { memberMenuItems, type MemberRowContext } from "./memberRowActions";
 import { useMemberRelation, type MemberRelation } from "./memberRelation";
 import { createMemberViewCache } from "./memberSections";
+import { timeoutsByAccount } from "./scopedModerationPackModel";
 import { useScopedModeration } from "./ScopedModerationDialog";
 import { useScopedOwnershipOffer } from "./ScopedOwnershipOffer";
 import { usableScopedPermissions } from "./scopedSpaceCapabilities";
@@ -108,9 +109,12 @@ export function useScopedMemberMenuItems(
             canBan: reported.canBan && permissions.includes("ban"),
             canUnban: reported.canUnban && permissions.includes("unban"),
             canPurge: reported.canPurge && permissions.includes("delete_others_messages"),
+            canTimeOut: reported.canTimeOut && permissions.includes("moderate_members"),
+            canSetJoinGuard: reported.canSetJoinGuard && permissions.includes("manage_space"),
           },
     [permissions, reported],
   );
+  const timeouts = useMemo(() => timeoutsByAccount(reported?.timedOut ?? []), [reported]);
   const relations = useMemo(() => new Map(contacts.map((contact) => [contact.accountId, contact.state])), [contacts]);
   const viewsOf = useMemo(() => createMemberViewCache(), []);
 
@@ -133,6 +137,7 @@ export function useScopedMemberMenuItems(
       moderation,
       rolesEntry,
       held: permissions,
+      timeouts,
       hidingSelf: false,
       register: () => undefined,
       onModerate: moderate,
@@ -147,7 +152,7 @@ export function useScopedMemberMenuItems(
     return memberMenuItems(view, context, messages);
   }, [
     accountId, addFriend, contacts, localName, members, messages, moderate, moderation, permissions, relation,
-    relations, roles, rolesEntry, space, spaceId, targetAccountId, transfer.start, viewsOf,
+    relations, roles, rolesEntry, space, spaceId, targetAccountId, timeouts, transfer.start, viewsOf,
   ]);
 
   return { items, dialog: transfer.dialog };

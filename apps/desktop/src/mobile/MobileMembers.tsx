@@ -4,7 +4,10 @@ import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import { useI18n } from "../i18n/I18nProvider";
 import { HubAvatar } from "../shared/ui/primitive/HubAvatar";
 import { HubButton, HubIconButton } from "../shared/ui/primitive/HubButton";
+import { HubCheckbox } from "../shared/ui/primitive/HubCheckbox";
 import { HubSearchField } from "../shared/ui/primitive/HubSearchField";
+import { HubVisuallyHidden } from "../shared/ui/primitive/HubVisuallyHidden";
+import { useLayer } from "../shared/ui/overlay/layerStack";
 import { HubSkeleton } from "../shared/ui/primitive/HubSkeleton";
 import type { HubMenuEntry } from "../shared/ui/primitive/HubMenu";
 import { useNotFriendMark } from "../shared/ui/identity/AccountIdentity";
@@ -13,19 +16,47 @@ import { memberRolePills, RolePills } from "../features/scopedSpaces/RolePills";
 import { useRoleColor } from "../features/scopedSpaces/useRoleColor";
 import { MobileMenuSheet } from "./MobileMenu";
 import { MobileSelectionSheet } from "./MobileSelectionSheet";
+import { canSelectMember } from "../features/scopedSpaces/scopedModerationPackModel";
+import { useLongPress } from "./useLongPress";
 import { useMobileMessagePress } from "./useMobileMessagePress";
 import "./MobileMembers.css";
 
-export function MobileMembers({ items, phase, error, query, onQuery, onRetry, onShown, onOpen, statusOf, actionsOf, onInvite, notice, after, searchComplete = true }: {
+/** The phone list's multi-select, owned by the members panel: a long press on a member starts it. */
+export interface MobileMemberSelection {
+  /** Whether selecting is on. */
+  active: boolean;
+  /** Whether the reader may select at all (it may remove or ban). */
+  canStart: boolean;
+  selected: ReadonlySet<string>;
+  onStart(accountId: string): void;
+  onToggle(accountId: string): void;
+  /** Leaves selecting; also what Escape and the back gesture do while it is the top layer. */
+  onCancel(): void;
+  /** Absent where the reader may not remove (or ban). */
+  onRemove?: () => void;
+  onBan?: () => void;
+}
+
+export function MobileMembers({ items, phase, error, query, onQuery, onRetry, onShown, onOpen, statusOf, actionsOf, onInvite, notice, after, searchComplete = true, selection }: {
   items: readonly MemberListItem[]; phase: string; error: string | null; query: string; onQuery(value: string): void;
   onRetry(): void; onShown(accountIds: string[], nearEnd: boolean): void; onOpen(view: MemberView): void;
   /** A member's status line (`memberStatus`). */
   statusOf(view: MemberView): string;
   actionsOf(view: MemberView, viewRoles: () => void): HubMenuEntry[]; onInvite?: () => void; notice?: ReactNode; after?: ReactNode;
   searchComplete?: boolean;
+  selection?: MobileMemberSelection;
 }) {
   const { messages } = useI18n();
+  const text = messages.scopedSpaces;
   const scroll = useRef<HTMLDivElement>(null);
+  const panel = useRef<HTMLElement>(null);
+  const selecting = selection?.active === true;
+  // Selecting is a layer of its own: Escape and the back gesture leave it only while it is on top.
+  useLayer(selecting, {
+    kind: "inspector",
+    element: () => panel.current,
+    onDismiss: () => selection?.onCancel(),
+  });
   const list = items;
   const [heldId, setHeldId] = useState<string | null>(null);
   const heldIndex = items.findIndex(item => item.kind === "row" && item.view.accountId === heldId);
@@ -39,10 +70,16 @@ export function MobileMembers({ items, phase, error, query, onQuery, onRetry, on
     onShown(visible.flatMap(item => { const value = items[item.index]; return value?.kind === "row" ? [value.view.accountId] : []; }),
       visible.some(item => item.index >= items.length - 3));
   }, [shownKey, items, onShown, phase]);
-  return <section className="mobile-members-panel" aria-label={messages.scopedSpaces.memberPanelTitle}>
+  return <section ref={panel} className="mobile-members-panel" aria-label={messages.scopedSpaces.memberPanelTitle}>
     <div className="mobile-members-tools"><HubSearchField label={messages.spaceAdmin.findMember} placeholder={messages.spaceAdmin.findPlaceholder}
       value={query} onValueChange={onQuery} clearLabel={messages.spaceAdmin.findClear} />
       {onInvite && <HubIconButton label={messages.scopedSpaces.invitePeople} icon={<UserPlus aria-hidden="true" />} onClick={onInvite} />}</div>
+    {selection !== undefined && selecting && <div className="mobile-members-select-bar">
+      <span role="status" className="mobile-members-select-count">{text.selectionCount(selection.selected.size)}</span>
+      {selection.onRemove && <HubButton size="sm" disabled={selection.selected.size === 0} onClick={selection.onRemove}>{text.massRemove}</HubButton>}
+      {selection.onBan && <HubButton size="sm" variant="danger" disabled={selection.selected.size === 0} onClick={selection.onBan}>{text.banMember}</HubButton>}
+      <HubButton size="sm" variant="ghost" onClick={selection.onCancel}>{text.selectMembersDone}</HubButton>
+    </div>}
     {notice}
     {phase === "loading" ? <div role="status" aria-label={messages.scopedSpaces.memberPanelLoading} className="mobile-members-loading">{Array.from({ length: 5 }, (_, index) => <HubSkeleton key={index} shape="line" width="long" />)}</div>
       : phase === "error" ? <div role="status"><p>{error}</p><HubButton onClick={onRetry}>{messages.scopedSpaces.retry}</HubButton></div>
@@ -51,7 +88,7 @@ export function MobileMembers({ items, phase, error, query, onQuery, onRetry, on
           {visible.map(item => <div key={item.key} data-index={item.index} ref={rows.measureElement} style={{ position: "absolute", top: 0, insetInline: 0, transform: `translateY(${item.start}px)` }}>
             {list[item.index]!.kind === "head" ? <MemberHeading item={list[item.index]!} /> :
               <MobileMemberRow view={(list[item.index] as Extract<MemberListItem, { kind: "row" }>).view} onOpen={onOpen} statusOf={statusOf} actionsOf={actionsOf}
-                onHeld={(accountId, held) => setHeldId(current => held ? accountId : current === accountId ? null : current)} />}
+                onHeld={(accountId, held) => setHeldId(current => held ? accountId : current === accountId ? null : current)} selection={selection} />}
           </div>)}
         </div>
         {items.length === 0 && searchComplete && <p className="mobile-members-empty">{query.trim() ? messages.spaceAdmin.findNone : messages.scopedSpaces.memberPanelEmpty}</p>}
@@ -68,25 +105,35 @@ function MemberHeading({ item }: { item: MemberListItem }) {
 }
 /** One member as the desktop list draws it (test 0.0.1 #131, #145): the avatar as tall as the name's
  * line and the line under it, the member's pills there, or their status without any. */
-function MobileMemberRow({ view, onOpen, statusOf, actionsOf, onHeld }: { view: MemberView; onOpen(view: MemberView): void; statusOf(view: MemberView): string; actionsOf(view: MemberView, viewRoles: () => void): HubMenuEntry[]; onHeld(accountId: string, held: boolean): void }) {
+function MobileMemberRow({ view, onOpen, statusOf, actionsOf, onHeld, selection }: { view: MemberView; onOpen(view: MemberView): void; statusOf(view: MemberView): string; actionsOf(view: MemberView, viewRoles: () => void): HubMenuEntry[]; onHeld(accountId: string, held: boolean): void; selection?: MobileMemberSelection }) {
   const { messages } = useI18n();
   const [menu, setMenu] = useState(false), [roles, setRoles] = useState(false);
   const row = useRef<HTMLDivElement>(null);
   const held = useRef(onHeld); held.current = onHeld;
   useEffect(() => { held.current(view.accountId, menu || roles); return () => held.current(view.accountId, false); }, [menu, roles, view.accountId]);
-  const press = useMobileMessagePress(true, true);
+  const selecting = selection?.active === true;
+  const selectable = selection !== undefined && canSelectMember(view.member);
+  // Where a long press can start selecting it does that, else it keeps opening the row's menu.
+  const startsSelecting = selection?.canStart === true && selectable && !selecting;
+  const longPress = useLongPress(() => selection?.onStart(view.accountId), startsSelecting);
+  const press = useMobileMessagePress(!selecting && !startsSelecting, true);
+  const checked = selection?.selected.has(view.accountId) === true;
+  const tap = () => { if (!selecting) onOpen(view); else if (selectable) selection.onToggle(view.accountId); };
   const name = view.nameKind === "id" ? messages.messages.mobileNameUnavailable : view.name;
   const named = { ...view, name };
   const notFriend = useNotFriendMark(view.accountId, view.nameKind === "member" ? view.name : null);
   const pills = memberRolePills(view, messages.scopedSpaces);
   const color = useRoleColor(view.look.color);
-  return <><div ref={row} className="mobile-member-row" tabIndex={-1} data-scope="space-members" data-part="row" data-account-id={view.accountId} data-actions-open={menu || roles || undefined}>
-    <button type="button" className="mobile-member-avatar" aria-label={messages.messages.openProfile(name)} onClick={() => onOpen(view)}>
+  return <><div ref={row} className="mobile-member-row" tabIndex={-1} data-scope="space-members" data-part="row" data-account-id={view.accountId} data-actions-open={menu || roles || undefined}
+    data-selecting={selecting || undefined} {...longPress}>
+    {selecting && <HubCheckbox checked={checked} disabled={!selectable} onCheckedChange={() => selection.onToggle(view.accountId)}
+      label={<HubVisuallyHidden>{messages.scopedSpaces.selectMemberLabel(name)}</HubVisuallyHidden>} />}
+    <button type="button" className="mobile-member-avatar" aria-label={messages.messages.openProfile(name)} onClick={tap}>
       <HubAvatar seed={view.accountId} name={name} size="lg" standalone={false} presence={view.presence === "online" ? "online" : view.presence === "offline" ? "offline" : undefined} />
     </button>
     <div className="mobile-member-copy">
     <span className="mobile-member-line">
-      <button type="button" className="mobile-member-primary" {...press} onClick={() => onOpen(view)}
+      <button type="button" className="mobile-member-primary" {...press} onClick={tap}
         onContextMenu={event => { event.preventDefault(); setMenu(true); }} onKeyDown={event => {
           if (event.key === "ContextMenu" || event.shiftKey && event.key === "F10") { event.preventDefault(); setMenu(true); }
         }}>

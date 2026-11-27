@@ -65,14 +65,14 @@ const MEMBER: ScopedLocalStanding = { isOwner: false, permissions: ["send_messag
 const FULL_MODERATION = { canKick: true, canBan: true, canPurge: false };
 
 describe("SCOPED_PERMISSION_GROUPS", () => {
-  it("holds each of the twenty-six permissions exactly once, in four groups", () => {
+  it("holds each of the twenty-seven permissions exactly once, in four groups", () => {
     expect(SCOPED_PERMISSION_GROUPS.map((group) => group.id)).toEqual([
       "general",
       "voice",
       "moderation",
       "management",
     ]);
-    expect(SCOPED_PERMISSION_DISPLAY_ORDER).toHaveLength(26);
+    expect(SCOPED_PERMISSION_DISPLAY_ORDER).toHaveLength(27);
     expect([...SCOPED_PERMISSION_DISPLAY_ORDER].sort()).toEqual([...SCOPED_PERMISSIONS]);
   });
 });
@@ -188,6 +188,15 @@ describe("member row controls", () => {
     expect(scopedMemberMenuActions(MEMBER, FULL_MODERATION, member())).toEqual(["kick", "ban"]);
     expect(scopedMemberMenuActions(OWNER, null, member())).toEqual([]);
     expect(scopedMemberMenuActions(OWNER, FULL_MODERATION, member({ isLocal: true }))).toEqual([]);
+  });
+
+  it("offers a timeout before the kick, or its early end for a member already in one", () => {
+    const timing = { ...FULL_MODERATION, canTimeOut: true };
+    expect(scopedMemberMenuActions(MEMBER, timing, member())).toEqual(["timeout", "kick", "ban"]);
+    expect(scopedMemberMenuActions(MEMBER, timing, member(), true)).toEqual(["removeTimeout", "kick", "ban"]);
+    expect(scopedMemberMenuActions(MEMBER, FULL_MODERATION, member(), true)).toEqual(["kick", "ban"]);
+    expect(scopedMemberMenuActions(ROLE_MANAGER, timing, member({ isAdmin: true }))).toEqual([]);
+    expect(scopedMemberMenuActions(OWNER, timing, member({ isLocal: true }))).toEqual([]);
   });
 
   it("offers a purge of a member's messages after the ban, where a kick or a ban reaches the row", () => {
