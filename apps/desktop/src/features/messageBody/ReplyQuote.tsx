@@ -214,10 +214,15 @@ export function SpaceReplyQuote({
 }) {
   const { messages } = useI18n();
   const text = messages.messageBody.reply;
-  const facts = useMemo(
-    () => spaceReplyFacts(reply, (accountId) => scopedAuthor(accountId, naming).name),
-    [naming, reply],
-  );
+  const usedLine = messages.botCommands.usedLine;
+  const facts = useMemo(() => {
+    const quoted = spaceReplyFacts(reply, (accountId) => scopedAuthor(accountId, naming).name);
+    // A bot's answer to a slash command reads "<invoker> used /<command>" above it, as on
+    // Discord (docs/design/bot-accounts.md), not the command's text.
+    return quoted.state === "available" && reply.command !== undefined
+      ? { ...quoted, excerpt: usedLine(reply.command), hasAttachments: false, expression: null }
+      : quoted;
+  }, [naming, reply, usedLine]);
   const spaceJump = useSpaceReplyJump();
   const target = reply.targetOperationId;
   const jump = useMemo(

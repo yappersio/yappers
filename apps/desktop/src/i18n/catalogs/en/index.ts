@@ -49,6 +49,7 @@ import { recoveryMessages } from "./recovery";
 import { salvageMessages } from "./salvage";
 import { roleLooksMessages } from "./roleLooks";
 import { scopedSpacesMessages } from "./scopedSpaces";
+import { botCommandsMessages } from "./botCommands";
 import { threadsMessages } from "./threads";
 import { screenShareMessages } from "./screenShare";
 import { settingsMessages } from "./settings";
@@ -92,6 +93,7 @@ export const enCatalog = isolateCatalog({
   mobile: mobileMessages,
   messageBody: messageBodyMessages,
   scopedSpaces: scopedSpacesMessages,
+  botCommands: botCommandsMessages,
   threads: threadsMessages,
   dmFiles: dmFilesMessages,
   downloads: downloadsMessages,
