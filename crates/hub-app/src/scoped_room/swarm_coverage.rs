@@ -174,6 +174,18 @@ impl ScopedRoomUseCases {
         Ok(self.app.store().room_scoped_owed_rotation_earliest(room)?)
     }
 
+    /// Space flood #1: the channel-object bytes of `account`'s in `channel`
+    /// this device retains, one point read of its budget row.
+    pub fn swarm_object_budget(
+        &self,
+        room: RoomId,
+        channel: hub_core::ids::RoomChannelId,
+        account: hub_core::ids::AccountId,
+    ) -> Result<u64, ScopedRoomError> {
+        let topic = index::channel_topic(room, channel)?;
+        index::IndexBatch::new(&self.app, room).budget(topic, account)
+    }
+
     /// Two point reads, scoped to a channel this Space actually contains.
     pub fn swarm_message_created_at(
         &self,

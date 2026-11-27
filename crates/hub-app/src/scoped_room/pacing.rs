@@ -237,6 +237,59 @@ impl ScopedRoomUseCases {
         }
     }
 
+    /// Space flood #1: the honest editor's refusal, as [`Self::refuse_paced_send`]
+    /// is the sender's: an edit by `account_id` in `channel_id`, about to be
+    /// signed at `now_ms`, is refused with [`ScopedRoomError::SendPaced`]
+    /// (`TooFast`) while its previous edits there are at the rate limit,
+    /// unless it is exempt; and while it is in timeout.
+    pub(super) fn refuse_paced_edit(
+        &self,
+        state: &GovernanceState,
+        channel_id: RoomChannelId,
+        account_id: AccountId,
+        now_ms: u64,
+    ) -> Result<(), ScopedRoomError> {
+        #[cfg(test)]
+        if MODIFIED_CLIENT.with(std::cell::Cell::get)
+            || self.app.scoped_room_runtime.index_knobs().paces_freely()
+        {
+            return Ok(());
+        }
+        #[cfg(feature = "swarm-hooks")]
+        if crate::swarm_hooks::skips(crate::swarm_hooks::SKIP_PACING) {
+            return Ok(());
+        }
+        let room_id = state.room_id();
+        if let Some(until_ms) = state.moderation().timeout_until_at(account_id, now_ms) {
+            return Err(ScopedRoomError::SendPaced {
+                room_id,
+                channel_id,
+                pace: ScopedSendPace::TimedOut,
+                retry_at_ms: until_ms,
+            });
+        }
+        if index::pacing_exempt(state, account_id) {
+            return Ok(());
+        }
+        let topic = index::channel_topic(room_id, channel_id)?;
+        let previous = index::author_edits_since(
+            self.app.store(),
+            topic,
+            account_id,
+            0,
+            SPACE_MESSAGE_RATE_LIMIT_CREATES,
+        )?;
+        match rate_limit_free_at(&previous) {
+            Some(retry_at_ms) if now_ms < retry_at_ms => Err(ScopedRoomError::SendPaced {
+                room_id,
+                channel_id,
+                pace: ScopedSendPace::TooFast,
+                retry_at_ms,
+            }),
+            _ => Ok(()),
+        }
+    }
+
     /// When `account_id`'s next create in `channel_id` under `membership`,
     /// signed at `now_ms`, would have effect again, if it would have none
     /// now: the latest of the rules it waits on.

@@ -282,6 +282,8 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ROOM_SCOPED_ANCHOR_TIMES)?;
     write.open_table(schema::ROOM_SCOPED_MENTIONS)?;
     write.open_table(schema::ROOM_SCOPED_AUTOMOD_FINGERPRINTS)?;
+    write.open_table(schema::ROOM_SCOPED_OBJECT_RECLAIMS)?;
+    write.open_table(schema::ROOM_SCOPED_OBJECT_BUDGETS)?;
     write.open_table(schema::ROOM_SCOPED_OP_ROWS)?;
     write.open_table(schema::ROOM_SCOPED_POSTINGS)?;
     write.open_table(schema::ROOM_SCOPED_GOV_CHECKPOINTS)?;

@@ -3231,7 +3231,21 @@ impl ScopedRoomUseCases {
         let store = self.app.store();
         let object_id = derive_channel_object_commitment_digest(&publication.commitment)?;
         let Some(object) = store.room_scoped_object(object_id)? else {
-            return Ok(MessageBodyRead::ContentPending);
+            // Space flood #1: an object reclaimed because it was no message
+            // is malformed for good, not pending.
+            let invalid = store
+                .room_scoped_index_get(
+                    hub_store::RoomScopedIndexTable::ObjectReclaims,
+                    &hub_store::object_reclaims_key(object_id),
+                )?
+                .is_some_and(|reason| {
+                    reason.as_slice() == [super::index::flood::Reclaim::Invalid as u8]
+                });
+            return Ok(if invalid {
+                MessageBodyRead::Malformed
+            } else {
+                MessageBodyRead::ContentPending
+            });
         };
 
         // The epoch this object binds, whatever the channel's current one is

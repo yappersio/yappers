@@ -51,6 +51,7 @@ mod restore;
 mod safety_words;
 mod seeder;
 mod soundboard;
+mod space_flood;
 mod spaces;
 mod sticker_packs;
 mod threads;
@@ -500,6 +501,7 @@ coverage_ranks! {
     64 => threads::run(exec).await,
     62 => sticker_packs::sticker_packs(exec).await,
     63 => moderation_pack::run(exec).await,
+    65 => space_flood::run(exec).await,
 }
 
 #[cfg(test)]

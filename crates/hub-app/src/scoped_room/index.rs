@@ -151,11 +151,12 @@ use super::{
 };
 use crate::HubApp;
 
+pub(super) mod flood;
 pub(super) mod moderation;
 mod own_read;
 pub(super) use moderation::{
-    CoveredRows, author_creates_before, author_positions_before, content_created_at, count_covered,
-    covered_objects_page, message_position, pacing_exempt,
+    CoveredRows, author_creates_before, author_edits_since, author_positions_before,
+    content_created_at, count_covered, covered_objects_page, message_position, pacing_exempt,
 };
 use own_read::bootstrap_own_read;
 pub(super) use own_read::own_read_needs_bootstrap;
@@ -4008,6 +4009,10 @@ impl<'a> IndexBatch<'a> {
             &key,
             TouchRow { joined, effect }.encode(row),
         );
+        // Space flood #1: the rate rule reads an author's edits by time.
+        if row.kind == ContentKind::Edit {
+            self.write_author_edit_row(operation_id, row)?;
+        }
         // R5-D-01: an edit's time row stands while its message shows
         // ([`IndexBatch::derive_message`] keeps it so after).
         if row.kind == ContentKind::Edit && shown {
@@ -4150,6 +4155,10 @@ impl<'a> IndexBatch<'a> {
         } else {
             // Touch keys ascend by `(created_at, op)`: the last one wins.
             message.edit = effective.last().copied();
+            // Space flood #1: every edit below the winner keeps no object.
+            for (_, edit) in effective.iter().rev().skip(1) {
+                self.reclaim_object(*edit, flood::Reclaim::Superseded)?;
+            }
         }
         self.write_aggregate(
             target,
@@ -4216,6 +4225,11 @@ impl<'a> IndexBatch<'a> {
                 return Ok(());
             };
             message.edit = previous;
+        }
+        // Space flood #1: an edit that is not the current revision keeps no
+        // object.
+        if !tombstone && message.edit != Some(touch) {
+            self.reclaim_object(touch.1, flood::Reclaim::Superseded)?;
         }
         self.write_aggregate(target, &create, before, message, tombstone)
     }
@@ -4304,6 +4318,10 @@ impl<'a> IndexBatch<'a> {
     ) -> Result<(), ScopedRoomError> {
         if message == before {
             return Ok(());
+        }
+        // Space flood #1: only the current revision's object is kept.
+        if !tombstone {
+            self.settle_winner(before.edit, message.edit)?;
         }
         self.rows
             .put(Table::Messages, &messages_key(target), message.encode());
@@ -6389,8 +6407,15 @@ impl<'a> IndexBatch<'a> {
         else {
             return Ok(None);
         };
-        let body = ChannelMessageBody::decode(&plaintext).ok();
-        let planned = derived::plan_revision(self, &item, body.as_ref())?;
+        // Space flood #1: a body that does not decode is the worker's to
+        // reclaim.
+        let Some(body) = ChannelMessageBody::decode(&plaintext)
+            .ok()
+            .filter(derived::within_character_limit)
+        else {
+            return Ok(None);
+        };
+        let planned = derived::plan_revision(self, &item, Some(&body))?;
         #[cfg(test)]
         if self.app.scoped_room_runtime.index_knobs().fold_fails() {
             return Err(corrupt());
@@ -9920,7 +9945,33 @@ pub(super) fn reconcile_index_upgrade_chunk(
                     batch.rows.delete(Table::IndexMeta, key);
                 }
                 if rows.is_empty() {
-                    job.phase = 1;
+                    // Space flood #1: the room's budgets start again from
+                    // nothing; storing each publication charges them anew.
+                    let (start, end) = (
+                        hub_store::object_budgets_key(
+                            room,
+                            RoomScopeId::from_bytes(ZERO_ID),
+                            AccountId::from_bytes(ZERO_ID),
+                        ),
+                        hub_store::object_budgets_key(
+                            room,
+                            RoomScopeId::from_bytes(MAX_ID),
+                            AccountId::from_bytes(MAX_ID),
+                        ),
+                    );
+                    let rows = upgrade_rows(
+                        &batch.rows,
+                        Table::ObjectBudgets,
+                        &start,
+                        &end,
+                        PERMISSION_PAIR_CHUNK,
+                    )?;
+                    for (key, _) in &rows {
+                        batch.rows.delete(Table::ObjectBudgets, key);
+                    }
+                    if rows.is_empty() {
+                        job.phase = 1;
+                    }
                 }
             }
         }
@@ -10016,6 +10067,11 @@ pub(super) fn reconcile_index_upgrade_chunk(
                     batch
                         .rows
                         .put(Table::IndexMeta, &upgrade_opened_key(room, &chain), vec![1]);
+                }
+                // Space flood #1: the budgets, cleared in phase 0, are charged
+                // again from the objects held, one per audited publication.
+                if matches!(parsed.kind, ContentKind::Create | ContentKind::Edit) {
+                    batch.recharge_object(id, &content)?;
                 }
                 // ADR 0066: the chain's times are derived from its stored
                 // positions; the chain's header is judged after them.
@@ -10285,9 +10341,13 @@ impl ScopedRoomUseCases {
             }));
         }
         let message = batch.message(create_operation_id, &create_row)?;
+        // Space flood #1: an edit over its author's rate has no effect, as a
+        // create over it has none.
         let current = match message.edit {
-            Some((_, edit_id)) => batch.operation(create_row.chain.lane_scope, edit_id)?,
-            None => Some(create.clone()),
+            Some((_, edit_id)) if !batch.edit_paced(edit_id)? => {
+                batch.operation(create_row.chain.lane_scope, edit_id)?
+            }
+            _ => Some(create.clone()),
         };
         Ok(Some(ResolvedMessage {
             create,

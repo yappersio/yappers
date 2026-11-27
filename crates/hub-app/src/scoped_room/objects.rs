@@ -129,17 +129,47 @@ pub(super) fn objectless_rows(
             && !withheld.contains(&digest)
             && !store.room_scoped_object_exists(digest)?
         {
-            let body = &operation.unsigned.id_body;
-            let lane_scope = derive_room_scope_id(&body.scope)?;
-            let mut value = Vec::with_capacity(OBJECTLESS_VALUE_BYTES);
-            value.extend_from_slice(lane_scope.as_bytes());
-            value.extend_from_slice(body.author_device_id.as_bytes());
-            value.extend_from_slice(&body.author_device_generation.to_be_bytes());
-            value.extend_from_slice(&body.author_seq.to_be_bytes());
-            delta.put(RoomScopedIndexTable::Objectless, &key, &value);
+            delta.put(
+                RoomScopedIndexTable::Objectless,
+                &key,
+                &objectless_value(operation)?,
+            );
         }
     }
     Ok(delta)
+}
+
+/// An objectless row's value for `operation`: its lane scope, device,
+/// generation and sequence.
+fn objectless_value(operation: &SignedRoomScopedOperation) -> Result<Vec<u8>, ScopedRoomError> {
+    let body = &operation.unsigned.id_body;
+    let lane_scope = derive_room_scope_id(&body.scope)?;
+    let mut value = Vec::with_capacity(OBJECTLESS_VALUE_BYTES);
+    value.extend_from_slice(lane_scope.as_bytes());
+    value.extend_from_slice(body.author_device_id.as_bytes());
+    value.extend_from_slice(&body.author_device_generation.to_be_bytes());
+    value.extend_from_slice(&body.author_seq.to_be_bytes());
+    Ok(value)
+}
+
+/// One objectless row: its key and value.
+pub(super) type ObjectlessRow = ([u8; OBJECTLESS_KEY_BYTES], Vec<u8>);
+
+/// Space flood #1: the objectless row that lists `operation`, a stored
+/// publication whose object this device no longer holds and wants again --
+/// an edit that is its message's current revision once more -- so sync
+/// fetches it on its own. `None` for an operation with no channel object.
+pub(super) fn objectless_row(
+    room_id: RoomId,
+    operation: &SignedRoomScopedOperation,
+) -> Result<Option<ObjectlessRow>, ScopedRoomError> {
+    let Some((_, topic)) = publication_object(operation) else {
+        return Ok(None);
+    };
+    Ok(Some((
+        objectless_key_of(room_id, topic, operation),
+        objectless_value(operation)?,
+    )))
 }
 
 /// The publications `admitted` holds again -- stored before without their

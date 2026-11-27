@@ -51,6 +51,42 @@ pub(in crate::scoped_room) fn author_topic(
     RoomScopeId::from_bytes(*hasher.finalize().as_bytes())
 }
 
+/// The derive-key context of an author's edit pseudo-topic (Space flood #1).
+const AUTHOR_EDIT_TOPIC_CONTEXT: &str = "hub.room-scoped-author-edits.v1";
+
+/// The pseudo-topic `account_id`'s stored edits in the channel `topic` are
+/// kept under by signed time (Space flood #1): what the rate rule reads for
+/// edits, as [`author_topic`] is for creates.
+pub(in crate::scoped_room) fn author_edit_topic(
+    topic: RoomScopeId,
+    account_id: AccountId,
+) -> RoomScopeId {
+    let mut hasher = blake3::Hasher::new_derive_key(AUTHOR_EDIT_TOPIC_CONTEXT);
+    hasher.update(topic.as_bytes());
+    hasher.update(account_id.as_bytes());
+    RoomScopeId::from_bytes(*hasher.finalize().as_bytes())
+}
+
+/// The signed times of `account_id`'s stored edits in the channel `topic`
+/// at or after `floor_ms`, newest first, at most `limit`, read from the
+/// committed index: what an honest editor paces its next edit by.
+pub(in crate::scoped_room) fn author_edits_since(
+    store: &Store,
+    topic: RoomScopeId,
+    account_id: AccountId,
+    floor_ms: u64,
+    limit: usize,
+) -> Result<Vec<u64>, ScopedRoomError> {
+    let author = author_edit_topic(topic, account_id);
+    let floor = timeline_key(author, floor_ms, RoomOperationId::from_bytes(ZERO_ID));
+    let ceiling = timeline_key(author, u64::MAX, RoomOperationId::from_bytes(MAX_ID));
+    store
+        .room_scoped_index_range_reverse(Table::Timeline, &floor, &ceiling, limit)?
+        .iter()
+        .map(|(key, _)| timeline_position(key).map(|(created_at_ms, _)| created_at_ms))
+        .collect()
+}
+
 /// Whether `account_id` is exempt from the rate limit, slow mode and the
 /// new-member wait in `state` now (decision D5): it holds
 /// `delete_others_messages` or `moderate_messages`, as the owner holds every
@@ -206,6 +242,68 @@ impl IndexBatch<'_> {
         } else {
             self.rows.delete(Table::Timeline, &key);
         }
+    }
+
+    /// Puts `row`'s author edit row for the stored edit `operation_id`
+    /// (Space flood #1, [`author_edit_topic`]).
+    pub(super) fn write_author_edit_row(
+        &mut self,
+        operation_id: RoomOperationId,
+        row: &ContentRow,
+    ) -> Result<(), ScopedRoomError> {
+        let topic = channel_topic(self.room_id, row.chain.lane.channel_id)?;
+        let key = timeline_key(
+            author_edit_topic(topic, row.chain.lane.account_id),
+            row.created_at_ms,
+            operation_id,
+        );
+        self.rows.put(Table::Timeline, &key, Vec::new());
+        Ok(())
+    }
+
+    /// Space flood #1: whether the stored edit `operation_id` is over the
+    /// per-author rate limit (decision D3) its creates keep: its author's
+    /// [`SPACE_MESSAGE_RATE_LIMIT_CREATES`] previous edits in the channel,
+    /// merged across its devices by signed time, all lie within
+    /// [`SPACE_MESSAGE_RATE_LIMIT_WINDOW_MS`] before it, and its author is
+    /// not exempt where it rests. Such an edit has no effect: the message
+    /// shows as if it were not there. One ranged read; a pure function of
+    /// the stored edits, so every device holding them agrees.
+    pub(in crate::scoped_room) fn edit_paced(
+        &mut self,
+        operation_id: RoomOperationId,
+    ) -> Result<bool, ScopedRoomError> {
+        if self.rows.mirror.is_some() {
+            return Ok(false);
+        }
+        let Some(row) = self.content(operation_id)? else {
+            return Ok(false);
+        };
+        let topic = channel_topic(self.room_id, row.chain.lane.channel_id)?;
+        let author = author_edit_topic(topic, row.chain.lane.account_id);
+        let floor = timeline_key(
+            author,
+            row.created_at_ms
+                .saturating_sub(SPACE_MESSAGE_RATE_LIMIT_WINDOW_MS),
+            RoomOperationId::from_bytes(ZERO_ID),
+        );
+        let mut ceiling = before(&timeline_key(author, row.created_at_ms, operation_id));
+        let mut previous = Vec::with_capacity(SPACE_MESSAGE_RATE_LIMIT_CREATES);
+        while previous.len() < SPACE_MESSAGE_RATE_LIMIT_CREATES
+            && ceiling.as_slice() >= floor.as_slice()
+        {
+            let Some((key, _)) = self.rows.last(Table::Timeline, &floor, &ceiling)? else {
+                break;
+            };
+            previous.push(timeline_position(&key)?.0);
+            ceiling = before(&key);
+        }
+        if !over_rate_limit(row.created_at_ms, &previous) {
+            return Ok(false);
+        }
+        let state = self.state()?;
+        let heads = self.anchor_at(&row)?;
+        Ok(!self.exempt_at(&row, &heads, &state)?)
     }
 
     /// The signed times of the listed creates of `row`'s author in its
@@ -626,7 +724,9 @@ pub(in crate::scoped_room) fn count_covered(
 /// the objects of the covered creates read, how many rows were read, and
 /// where the next page starts, `None` once the rows end.
 pub(in crate::scoped_room) struct CoveredPage {
-    pub(in crate::scoped_room) objects: Vec<ChannelObjectCommitmentDigest>,
+    /// Each covered object, with what it charged its author's budgets.
+    pub(in crate::scoped_room) objects:
+        Vec<(ChannelObjectCommitmentDigest, super::flood::ObjectCharge)>,
     /// #51: the covered creates, whose reaction states go with them.
     pub(in crate::scoped_room) creates: Vec<RoomOperationId>,
     pub(in crate::scoped_room) read: usize,
@@ -719,9 +819,15 @@ pub(in crate::scoped_room) fn covered_objects_page(
             let Ok(publication) = decode_scoped_channel_publication(&operation) else {
                 continue;
             };
-            objects.push(derive_channel_object_commitment_digest(
-                &publication.commitment,
-            )?);
+            // Space flood #1: what each object charged its author's budgets.
+            objects.push((
+                derive_channel_object_commitment_digest(&publication.commitment)?,
+                super::flood::ObjectCharge {
+                    topic,
+                    account: operation.unsigned.id_body.author_account_id,
+                    bytes: publication.commitment.binding.ciphertext_bytes,
+                },
+            ));
         }
     }
     Ok(CoveredPage {

@@ -1129,14 +1129,37 @@ impl Worker<'_> {
             return Ok(Outcome::NoKey);
         };
         self.batch.rows().delete(Table::DecryptQueue, key);
+        // Space flood #1 (`super::index::flood`): an object this store holds
+        // that does not open, or whose plaintext is no message body, is
+        // reclaimed in this same commit.
         let Some(plaintext) = self.open(&item, operation_id, &epoch_key)? else {
+            if let Some((digest, _)) = self
+                .batch
+                .publication_object(item.lane_scope, operation_id)?
+                && self.uses.app.store().room_scoped_object_exists(digest)?
+            {
+                self.batch
+                    .reclaim_object(operation_id, index::flood::Reclaim::Invalid)?;
+                self.channels.insert(item.channel_id);
+            }
             return Ok(Outcome::Done);
         };
         match item.kind {
             DerivedKind::Revision => {
+                // Red team finding 8: a text past the character limit is
+                // no message an honest client writes.
+                let Some(decoded) = ChannelMessageBody::decode(&plaintext)
+                    .ok()
+                    .filter(within_character_limit)
+                else {
+                    self.batch
+                        .reclaim_object(operation_id, index::flood::Reclaim::Invalid)?;
+                    self.channels.insert(item.channel_id);
+                    return Ok(Outcome::Done);
+                };
                 // An edit's attachments and reply are its create's
                 // (`super::projection::shown_revision`).
-                let mut body = ChannelMessageBody::decode(&plaintext).ok();
+                let mut body = Some(decoded);
                 if operation_id != item.target
                     && let Some(edit) = body.take()
                 {
@@ -1207,6 +1230,16 @@ impl Worker<'_> {
                 .map(|object| Cow::Owned(object.ciphertext)))
         })
     }
+}
+
+/// Whether `body`'s text keeps the message character limit
+/// ([`hub_core::limits::MESSAGE_TEXT_CHARS`]) an honest sender keeps (red
+/// team finding 8): checked once, when the worker derives it.
+pub(super) fn within_character_limit(body: &ChannelMessageBody) -> bool {
+    body.payload.text.as_ref().is_none_or(|text| {
+        hub_core::bounded::check_characters(text.as_str(), hub_core::limits::MESSAGE_TEXT_CHARS)
+            .is_ok()
+    })
 }
 
 /// The plaintext of the publication `operation` makes, under `epoch_key`,

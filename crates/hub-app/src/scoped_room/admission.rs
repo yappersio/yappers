@@ -2323,8 +2323,10 @@ impl ScopedRoomUseCases {
             .collect();
         let mut objects_to_store = BTreeSet::new();
         for digest in &admitted_object_digests {
+            // Space flood #1: no object a reclaim names is stored again.
             if carried_objects.contains_key(digest)
                 && (newly_stored.contains(digest) || !store.room_scoped_object_exists(*digest)?)
+                && !index_batch.object_reclaimed(*digest)?
             {
                 objects_to_store.insert(*digest);
             }
@@ -2334,6 +2336,30 @@ impl ScopedRoomUseCases {
         let mut moderated_digests = BTreeSet::new();
         for (operation_id, digest) in &publication_digests {
             if objects_to_store.contains(digest) && index_batch.object_moderated(*operation_id)? {
+                moderated_digests.insert(*digest);
+            }
+        }
+        // Space flood #1: each object stored is charged to its author's byte
+        // budget in its channel; one past it is held without its object.
+        for (operation_id, digest) in &publication_digests {
+            if !objects_to_store.contains(digest) || moderated_digests.contains(digest) {
+                continue;
+            }
+            let (Some(operation), Some(object)) =
+                (admitted_ops.get(operation_id), carried_objects.get(digest))
+            else {
+                continue;
+            };
+            let body = &operation.unsigned.id_body;
+            let Some(channel_id) = body.scope.channel_id else {
+                continue;
+            };
+            let charge = index::flood::ObjectCharge {
+                topic: index::channel_topic(room_id, channel_id)?,
+                account: body.author_account_id,
+                bytes: u64::try_from(object.ciphertext.len()).unwrap_or(u64::MAX),
+            };
+            if !index_batch.charge_object(charge)? {
                 moderated_digests.insert(*digest);
             }
         }

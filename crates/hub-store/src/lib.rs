@@ -175,10 +175,11 @@ pub use room_scoped_index::{
     fallout_key, fingerprints_key, gov_attestations_key, gov_checkpoints_key, gov_frontiers_key,
     gov_positions_key, gov_records_key, gov_stubs_key, index_meta_key, key_grants_key,
     lane_chain_key, lanes_key, late_unread_key, late_unread_range, mentions_key, message_ids_key,
-    message_payload_refs_key, messages_key, objectless_key, poll_definitions_key, poll_ends_key,
-    poll_tallies_key, poll_voters_key, poll_votes_key, reaction_chips_key, reaction_reactors_key,
-    reaction_states_key, refusals_key, seal_holders_key, seal_recipients_key, thread_counts_key,
-    thread_messages_key, thread_of_key, timeline_key, touches_key, unread_counters_key,
+    message_payload_refs_key, messages_key, object_budgets_key, object_reclaims_key,
+    objectless_key, poll_definitions_key, poll_ends_key, poll_tallies_key, poll_voters_key,
+    poll_votes_key, reaction_chips_key, reaction_reactors_key, reaction_states_key, refusals_key,
+    seal_holders_key, seal_recipients_key, thread_counts_key, thread_messages_key, thread_of_key,
+    timeline_key, touches_key, unread_counters_key,
 };
 mod room_scoped_join_request;
 pub use room_scoped_join_request::{
