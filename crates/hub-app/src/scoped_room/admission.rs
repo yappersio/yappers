@@ -2087,6 +2087,7 @@ impl ScopedRoomUseCases {
         index_batch.fold_creates();
         index_batch
             .seed_history_floors(history_floors, history_positions.keys().copied().collect());
+        index_batch.set_backfill(history.is_some());
         index_batch.plan_governance(&changed_epochs, &stored_governance, &changed_content)?;
         #[cfg(any(test, feature = "swarm-hooks"))]
         let _index_timer = super::metrics::Timer::start(super::metrics::Phase::IndexContent);

@@ -2086,6 +2086,10 @@ pub(super) struct IndexBatch<'a> {
     /// at -- this device's clock plus `ALLOWED_CLOCK_SKEW_MS` -- read once per
     /// batch.
     due_bound: Option<u64>,
+    /// ADR 0066: this batch is a history page -- older history this device
+    /// catches up on -- so nothing it stores carries the "arrived after
+    /// removal" note.
+    backfill: bool,
     /// S5, the decrypt fold: `None` while this batch queues what it derives
     /// for this device's worker; while an admission's batch folds
     /// ([`Self::fold_creates`]), the new creates noted to derive in its own
@@ -2223,6 +2227,7 @@ impl<'a> IndexBatch<'a> {
             history_floors: BTreeMap::new(),
             history_required: BTreeSet::new(),
             due_bound: None,
+            backfill: false,
             folds: None,
         }
     }
@@ -2241,6 +2246,12 @@ impl<'a> IndexBatch<'a> {
     ) {
         self.history_floors = floors;
         self.history_required = required;
+    }
+
+    /// ADR 0066: marks this batch a history page, whose creates never carry
+    /// the "arrived after removal" note.
+    pub(super) fn set_backfill(&mut self, backfill: bool) {
+        self.backfill = backfill;
     }
 
     /// RH: whether this batch recorded `seed`, a matched history page's
@@ -3703,9 +3714,22 @@ impl<'a> IndexBatch<'a> {
         row: &ContentRow,
     ) -> Result<(), ScopedRoomError> {
         let live = self.judging != Judging::Rebuild;
-        let arrived_after_removal = live && {
-            let state = self.state()?;
-            arrived_after_loss(&state, &row.chain.lane, row.created_at_ms)
+        let arrived_after_removal = live && !self.backfill && {
+            let held_since = self
+                .rows
+                .get(
+                    Table::IndexMeta,
+                    &super::governance::held_since_key(self.room_id),
+                )?
+                .and_then(|raw| <[u8; 8]>::try_from(raw.as_slice()).ok())
+                .map(u64::from_be_bytes);
+            match held_since {
+                Some(held_since) => {
+                    let state = self.state()?;
+                    arrived_after_loss(&state, &row.chain.lane, row.created_at_ms, held_since)
+                }
+                None => false,
+            }
         };
         let message = MessageRow {
             chain: row.chain,
@@ -8075,12 +8099,21 @@ pub(super) fn device_creates_since(
 /// whether a tombstone with effect deletes it.
 /// ADR 0066: whether a post by `lane`'s author claiming `created_at_ms` was
 /// first stored here after this device already held a loss of its author
-/// signed later than that -- presentational only, never a verdict.
-fn arrived_after_loss(state: &GovernanceState, lane: &LaneChainId, created_at_ms: u64) -> bool {
+/// signed later than that and later than `held_since`, when this device
+/// began holding the Space (`governance::held_since_key`): a loss it caught
+/// up on with the history it came with marks nothing. Presentational only,
+/// never a verdict.
+fn arrived_after_loss(
+    state: &GovernanceState,
+    lane: &LaneChainId,
+    created_at_ms: u64,
+    held_since: u64,
+) -> bool {
+    let after = created_at_ms.max(held_since);
     lane_losses(state, lane).into_iter().any(|loss| {
         state
             .created_at(loss)
-            .is_some_and(|loss_at| loss_at > created_at_ms)
+            .is_some_and(|loss_at| loss_at > after)
     })
 }
 
