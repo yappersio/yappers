@@ -55,6 +55,8 @@ pub struct ProfileReduction {
     pub banner: Option<hub_core::domain::ProfileBannerKey>,
     /// The selected photo reference, kept outside the frozen stored ProfileView shape.
     pub small_avatar_ref: Option<hub_core::profile_avatar::ProfileAvatarBlobRef>,
+    /// Whether the selected profile accepts friend pokes; absent means false.
+    pub accepts_pokes: bool,
     pub heads: Vec<OperationId>,
     pub accepted: Vec<AcceptedProfileOperation>,
     pub buffered: Vec<BufferedProfileOperation>,
@@ -372,12 +374,21 @@ fn reduce_profile_iter<'a>(
             .ext
             .small_avatar_ref
     });
+    let accepts_pokes = profile
+        .as_ref()
+        .and_then(|selected| {
+            profile_body(selected.operation_id, &indexed)
+                .ext
+                .accepts_pokes
+        })
+        .unwrap_or(false);
 
     Ok(ProfileReduction {
         account_id,
         profile,
         banner,
         small_avatar_ref,
+        accepts_pokes,
         heads,
         accepted,
         buffered,
@@ -897,6 +908,10 @@ fn select_profile(
         display_name: profile.display_name.clone(),
         about: profile.about.clone(),
         status: profile.status.clone(),
+        ext: hub_core::view::ProfileViewExt {
+            accepts_pokes: profile.ext.accepts_pokes,
+            ..hub_core::view::ProfileViewExt::default()
+        },
     })
 }
 

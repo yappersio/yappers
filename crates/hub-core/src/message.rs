@@ -56,6 +56,8 @@ pub enum MessageType {
     StickerPackRequest = 0x002f,
     /// Stickers: the item a holder serves, or none.
     StickerPackResponse = 0x0030,
+    /// Ephemeral, opt-in direct-message poke on a live friend connection.
+    DmPoke = 0x0031,
 }
 
 impl MessageType {
@@ -124,6 +126,7 @@ impl MessageType {
             0x002e => Some(Self::DmAppRealtime),
             0x002f => Some(Self::StickerPackRequest),
             0x0030 => Some(Self::StickerPackResponse),
+            0x0031 => Some(Self::DmPoke),
             _ => None,
         }
     }

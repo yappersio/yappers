@@ -27,6 +27,8 @@ extensions! {
         2 => banner: ProfileBannerKey,
         /// The immutable profile photo, fetched by authorized siblings and friends.
         4 => small_avatar_ref: ProfileAvatarBlobRef,
+        /// Whether friends may send this account ephemeral pokes. Absent means false.
+        6 => accepts_pokes: bool,
     }
 }
 

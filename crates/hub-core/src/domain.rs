@@ -221,6 +221,8 @@ extensions! {
     pub struct ProfileSetExt {
         /// The photo's immutable blob reference; old readers ignore this optional field.
         2 => small_avatar_ref: ProfileAvatarBlobRef,
+        /// Whether friends may send this account ephemeral pokes. Absent means false.
+        4 => accepts_pokes: bool,
     }
 }
 

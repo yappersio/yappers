@@ -103,6 +103,45 @@ fn card_photo_reference_roundtrips() {
     );
 }
 
+#[test]
+fn poke_opt_in_is_absent_by_default_and_roundtrips_in_both_profiles() {
+    assert_eq!(profile().ext.accepts_pokes, None);
+    assert_eq!(unsigned_card().ext.accepts_pokes, None);
+
+    let mut accepting = profile();
+    accepting.ext.accepts_pokes = Some(true);
+    // Core profile bytes, then ext: field 4, one value byte, true.
+    let golden = [1, 1, 0, 3, b'A', b'd', b'a', 0, 0, 0, 3, 4, 1, 1];
+    assert_eq!(encode_canonical_body(&accepting).unwrap(), golden);
+    assert_eq!(
+        decode_canonical_body::<ProfileSet>(&golden).unwrap(),
+        accepting
+    );
+    assert_eq!(
+        decode_canonical_body::<ProfileSet>(&golden)
+            .unwrap()
+            .ext
+            .accepts_pokes,
+        Some(true)
+    );
+
+    let card = ProfileCardUnsigned {
+        ext: ProfileCardExt {
+            accepts_pokes: Some(true),
+            ..ProfileCardExt::default()
+        },
+        ..unsigned_card()
+    };
+    let encoded = encode_canonical_body(&card).unwrap();
+    assert_eq!(
+        decode_canonical_body::<ProfileCardUnsigned>(&encoded)
+            .unwrap()
+            .ext
+            .accepts_pokes,
+        Some(true)
+    );
+}
+
 /// A friend's card names a revision from 1 to `MAX_JS_SAFE_INTEGER`, so the app's webview reads
 /// every revision it keeps exactly.
 #[test]

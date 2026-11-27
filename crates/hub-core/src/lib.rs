@@ -41,6 +41,7 @@ pub mod display_text;
 pub mod dm_history;
 /// #182: a friend's approved copy of one DM conversation.
 pub mod dm_history_share;
+pub mod dm_poke;
 pub mod dm_typing;
 pub mod document;
 pub mod domain;
