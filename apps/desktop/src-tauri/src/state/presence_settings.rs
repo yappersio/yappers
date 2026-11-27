@@ -284,14 +284,19 @@ impl DesktopState {
         &self,
         space_id: String,
         channel_id: String,
+        thread: Option<String>,
         typing: bool,
     ) -> Result<(), DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let thread = thread
+            .as_deref()
+            .map(super::scoped_spaces::parse_scoped_operation_id)
+            .transpose()?;
         self.ready_account()?;
         self.app
             .scoped_rooms()
-            .set_typing(room_id, channel_id, typing)
+            .set_thread_typing(room_id, channel_id, thread, typing)
             .map_err(map_scoped_room_error)
     }
 
@@ -301,18 +306,24 @@ impl DesktopState {
         &self,
         space_id: String,
         channel_id: String,
+        thread: Option<String>,
     ) -> Result<ScopedChannelTypers, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let thread = thread
+            .as_deref()
+            .map(super::scoped_spaces::parse_scoped_operation_id)
+            .transpose()?;
         self.ready_account()?;
         let account_ids = self
             .app
             .scoped_rooms()
-            .channel_typers(room_id, channel_id)
+            .thread_typers(room_id, channel_id, thread)
             .map_err(map_scoped_room_error)?;
         Ok(ScopedChannelTypers::from(&ScopedTypingChange {
             room_id,
             channel_id,
+            thread,
             account_ids,
         }))
     }
@@ -375,6 +386,10 @@ struct ScopedPeerLinkDto {
 pub struct ScopedChannelTypers {
     space_id: String,
     channel_id: String,
+    /// docs/design/threads.md: the thread they type in; omitted for the
+    /// channel itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thread: Option<String>,
     account_ids: Vec<String>,
 }
 
@@ -383,6 +398,7 @@ impl From<&ScopedTypingChange> for ScopedChannelTypers {
         Self {
             space_id: encode_id(change.room_id.as_bytes()),
             channel_id: encode_id(change.channel_id.as_bytes()),
+            thread: change.thread.map(|thread| encode_id(thread.as_bytes())),
             account_ids: change
                 .account_ids
                 .iter()
@@ -878,6 +894,7 @@ mod tests {
         let change = ScopedTypingChange {
             room_id: RoomId::from_bytes([1; RoomId::BYTE_LEN]),
             channel_id: RoomChannelId::from_bytes([2; RoomChannelId::BYTE_LEN]),
+            thread: None,
             account_ids: vec![account(4), account(3)],
         };
         assert_eq!(
@@ -901,9 +918,13 @@ mod tests {
         let state = DesktopState::open(Some(directory.path())).unwrap();
         let space_id = encode_id(&[1; 32]);
         let channel_id = encode_id(&[2; 32]);
-        let malformed = state.scoped_channel_typers("space".to_owned(), channel_id.clone());
+        let malformed = state.scoped_channel_typers("space".to_owned(), channel_id.clone(), None);
         assert!(malformed.is_err());
-        assert!(state.scoped_channel_typers(space_id, channel_id).is_err());
+        assert!(
+            state
+                .scoped_channel_typers(space_id, channel_id, None)
+                .is_err()
+        );
     }
 
     /// A call's presence refuses a malformed channel id and answers only for

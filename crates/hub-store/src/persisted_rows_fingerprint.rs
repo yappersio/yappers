@@ -229,6 +229,7 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "space_wake_registration_counts",
     "space_wake_registrations",
     "space_wake_routes",
+    "thread_local_state",
     "dm_history_share_incoming",
     "dm_history_share_outgoing",
     "peer_device_first_seen",
@@ -564,6 +565,7 @@ const USER_DATA_TABLES: &[&str] = &[
     "space_private_report_rates",
     "space_private_report_statuses",
     "space_private_reports",
+    "thread_local_state",
     "webxdc_instance_messages",
     "webxdc_instances",
     "webxdc_removed_instances",
@@ -825,7 +827,7 @@ mod tests {
         let first = store.persisted_rows_fingerprint().unwrap();
         assert_eq!(
             first.table_count,
-            248 + crate::mailbox::schema::TABLES.len()
+            249 + crate::mailbox::schema::TABLES.len()
         );
         assert_eq!(store.persisted_rows_fingerprint().unwrap(), first);
         let write = store.database().begin_write().unwrap();

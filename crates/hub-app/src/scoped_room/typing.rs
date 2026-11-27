@@ -70,7 +70,7 @@ use std::{
 };
 
 use hub_core::{
-    ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomScopeId},
+    ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId},
     limits::{
         TYPING_DISPLAY_MS, TYPING_MAX_AGE_MS, TYPING_MAX_HELD_PER_CHANNEL,
         TYPING_MIN_ACCEPT_INTERVAL_MS, TYPING_REPEAT_MS,
@@ -100,12 +100,18 @@ const TYPING_CHANGES_CAPACITY: usize = 256;
 /// after its last signal, never see it flicker.
 pub(super) const TYPING_REPEAT_DUE_MS: u64 = TYPING_REPEAT_MS - 1_000;
 
-/// One text channel's typers changed: every account typing there now, the
-/// local account left out, the most recent first.
+/// Where a member types: a text channel's main timeline, or one of its
+/// threads (docs/design/threads.md) by the thread id its messages name.
+pub(super) type TypingPlace = (RoomChannelId, Option<RoomOperationId>);
+
+/// One text channel's or thread's typers changed: every account typing there
+/// now, the local account left out, the most recent first. `thread` is the
+/// thread id, `None` for the channel itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedTypingChange {
     pub room_id: RoomId,
     pub channel_id: RoomChannelId,
+    pub thread: Option<RoomOperationId>,
     pub account_ids: Vec<AccountId>,
 }
 
@@ -140,15 +146,15 @@ struct TypingBook {
 /// there.
 #[derive(Default)]
 struct RoomTyping {
-    /// Each text channel's typers, by account.
-    channels: BTreeMap<RoomChannelId, BTreeMap<AccountId, Typer>>,
+    /// Each text channel's and thread's typers, by account.
+    channels: BTreeMap<TypingPlace, BTreeMap<AccountId, Typer>>,
     /// The creation time of the last signal taken from each device in each
     /// channel, and until when it is kept.
     watermarks: BTreeMap<(RoomChannelId, AccountId, DeviceId), Watermark>,
     /// When each account's last signal that was not `STOPPED` was taken.
     accepted: BTreeMap<AccountId, u64>,
-    /// This device's last signal in each channel.
-    local: BTreeMap<RoomChannelId, LocalTyping>,
+    /// This device's last signal in each channel and thread.
+    local: BTreeMap<TypingPlace, LocalTyping>,
 }
 
 /// One account typing in a channel.
@@ -177,10 +183,10 @@ struct Watermark {
 }
 
 /// What taking one admitted signal did.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Taken {
-    /// Whether its channel's typers changed.
-    changed: bool,
+    /// The places whose typers changed.
+    changed: Vec<TypingPlace>,
     /// Whether it goes on to the channel's other readers: a typing signal
     /// always, a `STOPPED` one only when it ended a typer.
     forward: bool,
@@ -235,7 +241,7 @@ impl RoomTyping {
             .accepted
             .get(&unsigned.account_id)
             .is_some_and(|at| now_ms < at.saturating_add(TYPING_MIN_ACCEPT_INTERVAL_MS));
-        let typers = self.channels.get(&unsigned.channel_id);
+        let typers = self.channels.get(&place_of(unsigned));
         let full = typers.is_some_and(|typers| {
             typers.len() >= TYPING_MAX_HELD_PER_CHANNEL
                 && !typers.contains_key(&unsigned.account_id)
@@ -258,16 +264,32 @@ impl RoomTyping {
                 stopped,
             },
         );
-        let typers = self.channels.entry(unsigned.channel_id).or_default();
-        let taken = if stopped {
+        let place = place_of(unsigned);
+        let mut changed = Vec::new();
+        // An account types in one place of a channel at a time: a signal for
+        // a thread ends its typing in the channel's other places.
+        for (other, typers) in &mut self.channels {
+            if other.0 == place.0
+                && *other != place
+                && typers
+                    .get(&unsigned.account_id)
+                    .is_some_and(|typer| typer.device_id == unsigned.device_id)
+            {
+                typers.remove(&unsigned.account_id);
+                changed.push(*other);
+            }
+        }
+        self.channels.retain(|_, typers| !typers.is_empty());
+        let typers = self.channels.entry(place).or_default();
+        let forward = if stopped {
             let of_device = typers
                 .get(&unsigned.account_id)
                 .is_some_and(|typer| typer.device_id == unsigned.device_id);
             let ended = of_device && typers.remove(&unsigned.account_id).is_some();
-            Taken {
-                changed: ended,
-                forward: ended,
+            if ended {
+                changed.push(place);
             }
+            ended || !changed.is_empty()
         } else {
             self.accepted.insert(unsigned.account_id, now_ms);
             let before = most_recent_first(typers);
@@ -276,26 +298,26 @@ impl RoomTyping {
                 received_ms: now_ms,
             };
             typers.insert(unsigned.account_id, typer);
-            Taken {
-                changed: most_recent_first(typers) != before,
-                forward: true,
+            if most_recent_first(typers) != before {
+                changed.push(place);
             }
+            true
         };
         if typers.is_empty() {
-            self.channels.remove(&unsigned.channel_id);
+            self.channels.remove(&place);
         }
-        taken
+        Taken { changed, forward }
     }
 
     /// Drops everything past its deadline at `now_ms`; returns the channels
     /// whose typers changed.
-    fn sweep(&mut self, now_ms: u64) -> Vec<RoomChannelId> {
+    fn sweep(&mut self, now_ms: u64) -> Vec<TypingPlace> {
         let mut changed = Vec::new();
-        self.channels.retain(|channel_id, typers| {
+        self.channels.retain(|place, typers| {
             let before = typers.len();
             typers.retain(|_, typer| now_ms < typer.expires_at_ms());
             if typers.len() != before {
-                changed.push(*channel_id);
+                changed.push(*place);
             }
             !typers.is_empty()
         });
@@ -308,12 +330,12 @@ impl RoomTyping {
         changed
     }
 
-    /// `channel_id`'s typers, `local_account_id` left out, the most recent
+    /// `place`'s typers, `local_account_id` left out, the most recent
     /// first.
-    fn typers(&self, channel_id: RoomChannelId, local_account_id: AccountId) -> Vec<AccountId> {
+    fn typers(&self, place: TypingPlace, local_account_id: AccountId) -> Vec<AccountId> {
         let mut typers = self
             .channels
-            .get(&channel_id)
+            .get(&place)
             .map(most_recent_first)
             .unwrap_or_default();
         typers.retain(|account_id| *account_id != local_account_id);
@@ -332,23 +354,24 @@ impl ScopedTyping {
         &self,
         book: &TypingBook,
         room_id: RoomId,
-        channels: &[RoomChannelId],
+        places: &[TypingPlace],
         local_account_id: AccountId,
         blocked: &crate::scoped_room::blocks::BlockedAccounts,
     ) {
         if !book.enabled {
             return;
         }
-        for channel_id in channels {
+        for place in places {
             let account_ids = book
                 .rooms
                 .get(&room_id)
-                .map(|room| shown(room.typers(*channel_id, local_account_id), blocked))
+                .map(|room| shown(room.typers(*place, local_account_id), blocked))
                 .unwrap_or_default();
             // No subscriber is as unexceptional as a change nobody shows.
             let _ = self.changes.send(ScopedTypingChange {
                 room_id,
-                channel_id: *channel_id,
+                channel_id: place.0,
+                thread: place.1,
                 account_ids,
             });
         }
@@ -383,9 +406,8 @@ impl ScopedTyping {
             return None;
         }
         let taken = room.accept(unsigned, now_ms);
-        if taken.changed {
-            let channels = [unsigned.channel_id];
-            self.announce(&book, room_id, &channels, local_account_id, blocked);
+        if !taken.changed.is_empty() {
+            self.announce(&book, room_id, &taken.changed, local_account_id, blocked);
         }
         Some(taken.forward)
     }
@@ -420,13 +442,12 @@ impl ScopedTyping {
         book.rooms
             .iter()
             .flat_map(|(room_id, room)| {
-                room.channels
-                    .keys()
-                    .map(move |channel_id| ScopedTypingChange {
-                        room_id: *room_id,
-                        channel_id: *channel_id,
-                        account_ids: shown(room.typers(*channel_id, local_account_id), blocked),
-                    })
+                room.channels.keys().map(move |place| ScopedTypingChange {
+                    room_id: *room_id,
+                    channel_id: place.0,
+                    thread: place.1,
+                    account_ids: shown(room.typers(*place, local_account_id), blocked),
+                })
             })
             .filter(|change| !change.account_ids.is_empty())
             .collect()
@@ -530,8 +551,8 @@ pub(super) fn drop_rooms(app: &HubApp, room_id: Option<RoomId>) {
         return;
     };
     for (room_id, room) in dropped {
-        let channels: Vec<RoomChannelId> = room.channels.keys().copied().collect();
-        typing.announce(&book, room_id, &channels, local_account_id, &blocked);
+        let places: Vec<TypingPlace> = room.channels.keys().copied().collect();
+        typing.announce(&book, room_id, &places, local_account_id, &blocked);
     }
 }
 
@@ -543,14 +564,14 @@ pub(super) fn drop_lost_standing(app: &Arc<HubApp>, room_id: RoomId) {
         return;
     };
     let typing = app.scoped_room_runtime.typing();
-    let held: Vec<(RoomChannelId, Vec<AccountId>)> = typing
+    let held: Vec<(TypingPlace, Vec<AccountId>)> = typing
         .state()
         .rooms
         .get(&room_id)
         .map(|room| {
             room.channels
                 .iter()
-                .map(|(channel_id, typers)| (*channel_id, typers.keys().copied().collect()))
+                .map(|(place, typers)| (*place, typers.keys().copied().collect()))
                 .collect()
         })
         .unwrap_or_default();
@@ -558,14 +579,15 @@ pub(super) fn drop_lost_standing(app: &Arc<HubApp>, room_id: RoomId) {
         return;
     };
     let mut lost = Vec::new();
-    for (channel_id, accounts) in held {
+    for (place, accounts) in held {
+        let channel_id = place.0;
         // A channel this device may not read any more shows nobody.
         let reads = state.channel_access(local_account_id, channel_id).is_some();
         lost.extend(
             accounts
                 .into_iter()
                 .filter(|account_id| !reads || !state.typing_standing(*account_id, channel_id))
-                .map(|account_id| (channel_id, account_id)),
+                .map(|account_id| (place, account_id)),
         );
     }
     if lost.is_empty() {
@@ -577,15 +599,15 @@ pub(super) fn drop_lost_standing(app: &Arc<HubApp>, room_id: RoomId) {
         return;
     };
     let mut changed = Vec::new();
-    for (channel_id, account_id) in lost {
-        let Some(typers) = room.channels.get_mut(&channel_id) else {
+    for (place, account_id) in lost {
+        let Some(typers) = room.channels.get_mut(&place) else {
             continue;
         };
-        if typers.remove(&account_id).is_some() && !changed.contains(&channel_id) {
-            changed.push(channel_id);
+        if typers.remove(&account_id).is_some() && !changed.contains(&place) {
+            changed.push(place);
         }
         if typers.is_empty() {
-            room.channels.remove(&channel_id);
+            room.channels.remove(&place);
         }
     }
     typing.announce(&book, room_id, &changed, local_account_id, &blocked);
@@ -607,6 +629,20 @@ impl ScopedRoomUseCases {
         channel_id: RoomChannelId,
         typing: bool,
     ) -> Result<(), ScopedRoomError> {
+        self.set_thread_typing(room_id, channel_id, None, typing)
+    }
+
+    /// [`Self::set_typing`] in the thread `thread` names, or in the channel
+    /// itself for `None` (docs/design/threads.md): the signal names the
+    /// thread in its extension region.
+    pub fn set_thread_typing(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        thread: Option<RoomOperationId>,
+        typing: bool,
+    ) -> Result<(), ScopedRoomError> {
+        let place = (channel_id, thread);
         let runtime = &self.app.scoped_room_runtime;
         if !runtime.typing().state().enabled {
             return Ok(());
@@ -623,7 +659,7 @@ impl ScopedRoomUseCases {
             let mut book = runtime.typing().state();
             let last_created_ms = book.last_created_ms;
             let room = book.rooms.entry(room_id).or_default();
-            let last = room.local.get(&channel_id).copied();
+            let last = room.local.get(&place).copied();
             let due = if typing {
                 last.is_none_or(|last| {
                     last.stopped
@@ -642,7 +678,10 @@ impl ScopedRoomUseCases {
                 TypingFlags::STOPPED
             };
             let signal = device.sign_typing_signal(TypingSignalUnsigned {
-                ext: Default::default(),
+                ext: hub_core::typing_signal::TypingSignalExt {
+                    thread,
+                    ..Default::default()
+                },
                 version: WireVersion::new(),
                 room_id,
                 channel_id,
@@ -653,7 +692,7 @@ impl ScopedRoomUseCases {
                 created_at_ms,
             })?;
             room.local.insert(
-                channel_id,
+                place,
                 LocalTyping {
                     created_at_ms,
                     stopped: !typing,
@@ -685,6 +724,17 @@ impl ScopedRoomUseCases {
         room_id: RoomId,
         channel_id: RoomChannelId,
     ) -> Result<Vec<AccountId>, ScopedRoomError> {
+        self.thread_typers(room_id, channel_id, None)
+    }
+
+    /// [`Self::channel_typers`] of the thread `thread` names, or of the
+    /// channel itself for `None`.
+    pub fn thread_typers(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        thread: Option<RoomOperationId>,
+    ) -> Result<Vec<AccountId>, ScopedRoomError> {
         let local_account_id = self.local_account_id()?;
         let blocked = blocks::blocked_accounts(&self.app);
         let book = self.app.scoped_room_runtime.typing().state();
@@ -694,7 +744,12 @@ impl ScopedRoomUseCases {
         Ok(book
             .rooms
             .get(&room_id)
-            .map(|room| shown(room.typers(channel_id, local_account_id), &blocked))
+            .map(|room| {
+                shown(
+                    room.typers((channel_id, thread), local_account_id),
+                    &blocked,
+                )
+            })
             .unwrap_or_default())
     }
 
@@ -739,7 +794,7 @@ impl ScopedRoomUseCases {
             return;
         }
         if !enabled {
-            let shown: Vec<(RoomId, Vec<RoomChannelId>)> = book
+            let shown: Vec<(RoomId, Vec<TypingPlace>)> = book
                 .rooms
                 .iter()
                 .map(|(room_id, room)| (*room_id, room.channels.keys().copied().collect()))
@@ -781,6 +836,17 @@ fn signed_by_author(app: &Arc<HubApp>, signal: &SignedTypingSignal) -> bool {
         .is_some_and(|entry| {
             hub_crypto::verify_typing_signal_signature(entry.signing_public_key, signal).is_ok()
         })
+}
+
+/// Where `unsigned` says its author types.
+fn place_of(unsigned: &TypingSignalUnsigned) -> TypingPlace {
+    (
+        unsigned.channel_id,
+        unsigned
+            .ext
+            .thread
+            .filter(|thread| thread.as_bytes() != &[0; 32]),
+    )
 }
 
 fn typing_frame(topic: RoomScopeId, signal: SignedTypingSignal) -> RoomScopedFrame {
@@ -841,6 +907,29 @@ mod tests {
         admitted
     }
 
+    /// docs/design/threads.md: a typer in a thread shows in that thread
+    /// only, and typing in the channel moves it out of the thread.
+    #[test]
+    fn a_thread_typer_shows_in_its_thread_and_moves_with_its_author() {
+        let mut room = RoomTyping::default();
+        let thread = RoomOperationId::from_bytes([7; 32]);
+        let mut in_thread = signal(1, 1, false, NOW);
+        in_thread.ext.thread = Some(thread);
+        assert!(take(&mut room, &in_thread, NOW));
+        assert_eq!(
+            room.typers((channel(), Some(thread)), account(9)),
+            [account(1)]
+        );
+        assert!(room.typers((channel(), None), account(9)).is_empty());
+        let in_channel = signal(1, 1, false, NOW + 5_000);
+        assert!(take(&mut room, &in_channel, NOW + 5_000));
+        assert!(
+            room.typers((channel(), Some(thread)), account(9))
+                .is_empty()
+        );
+        assert_eq!(room.typers((channel(), None), account(9)), [account(1)]);
+    }
+
     /// Review finding P-1: a Space quiet long enough to hold no typing book
     /// refuses a `STOPPED` signal before its signature is ever checked, and
     /// takes a typing one.
@@ -868,19 +957,19 @@ mod tests {
 
         let typing = signal(1, 1, false, NOW + 200);
         let taken = room.accept(&typing, NOW + 200);
-        assert_eq!((taken.changed, taken.forward), (true, true));
+        assert_eq!((!taken.changed.is_empty(), taken.forward), (true, true));
         let repeat_ms = NOW + 200 + TYPING_MIN_ACCEPT_INTERVAL_MS;
         let repeat = signal(1, 1, false, repeat_ms);
         assert!(room.admits(&repeat, repeat_ms));
         let taken = room.accept(&repeat, repeat_ms);
         // A repeat changes nothing here, but its peers need it.
-        assert_eq!((taken.changed, taken.forward), (false, true));
+        assert_eq!((!taken.changed.is_empty(), taken.forward), (false, true));
 
         let stop_ms = NOW + 300 + TYPING_MIN_ACCEPT_INTERVAL_MS;
         let stop = signal(1, 1, true, stop_ms);
         assert!(room.admits(&stop, stop_ms));
         let taken = room.accept(&stop, stop_ms);
-        assert_eq!((taken.changed, taken.forward), (true, true));
+        assert_eq!((!taken.changed.is_empty(), taken.forward), (true, true));
         let again = signal(1, 1, true, stop_ms + 1);
         assert!(!room.admits(&again, stop_ms + 1), "one stop per signal");
 
@@ -892,7 +981,7 @@ mod tests {
         let late_stop = signal(1, 1, true, late_ms);
         assert!(room.admits(&late_stop, late_ms));
         let taken = room.accept(&late_stop, late_ms);
-        assert_eq!((taken.changed, taken.forward), (false, false));
+        assert_eq!((!taken.changed.is_empty(), taken.forward), (false, false));
     }
 
     /// Plan slice S45b: a signal at or below its device's watermark is a
@@ -914,10 +1003,13 @@ mod tests {
             take(&mut room, &stopped, NOW + 1_100),
             "stopping never waits"
         );
-        assert!(room.typers(channel(), account(0xEE)).is_empty());
+        assert!(room.typers((channel(), None), account(0xEE)).is_empty());
         let again = signal(1, 1, false, NOW + TYPING_MIN_ACCEPT_INTERVAL_MS);
         assert!(take(&mut room, &again, NOW + TYPING_MIN_ACCEPT_INTERVAL_MS));
-        assert_eq!(room.typers(channel(), account(0xEE)), vec![account(1)]);
+        assert_eq!(
+            room.typers((channel(), None), account(0xEE)),
+            vec![account(1)]
+        );
     }
 
     /// Plan slice S45b: a typer shows for eight seconds after its last
@@ -928,10 +1020,13 @@ mod tests {
         let mut room = RoomTyping::default();
         assert!(take(&mut room, &signal(1, 1, false, NOW), NOW));
         assert!(!take(&mut room, &signal(1, 2, true, NOW + 100), NOW + 100));
-        assert_eq!(room.typers(channel(), account(0xEE)), vec![account(1)]);
+        assert_eq!(
+            room.typers((channel(), None), account(0xEE)),
+            vec![account(1)]
+        );
         assert!(room.sweep(NOW + TYPING_DISPLAY_MS - 1).is_empty());
-        assert_eq!(room.sweep(NOW + TYPING_DISPLAY_MS), vec![channel()]);
-        assert!(room.typers(channel(), account(0xEE)).is_empty());
+        assert_eq!(room.sweep(NOW + TYPING_DISPLAY_MS), vec![(channel(), None)]);
+        assert!(room.typers((channel(), None), account(0xEE)).is_empty());
 
         assert!(take(
             &mut room,
@@ -943,7 +1038,7 @@ mod tests {
             &signal(1, 1, true, NOW + 9_100),
             NOW + 9_100
         ));
-        assert!(room.typers(channel(), account(0xEE)).is_empty());
+        assert!(room.typers((channel(), None), account(0xEE)).is_empty());
     }
 
     /// Plan slice S45b: a channel holds at most 32 typers; one past the cap
@@ -963,7 +1058,7 @@ mod tests {
         assert!(take(&mut room, &signal(2, 1, true, later), later));
         assert!(take(&mut room, &signal(2, 1, false, later + 1), later + 1));
         assert_eq!(
-            room.typers(channel(), account(0xEE)).len(),
+            room.typers((channel(), None), account(0xEE)).len(),
             TYPING_MAX_HELD_PER_CHANNEL
         );
     }
@@ -977,7 +1072,7 @@ mod tests {
         assert!(take(&mut room, &signal(2, 1, false, NOW + 10), NOW + 10));
         assert!(take(&mut room, &signal(3, 1, false, NOW + 20), NOW + 20));
         assert_eq!(
-            room.typers(channel(), account(2)),
+            room.typers((channel(), None), account(2)),
             vec![account(3), account(1)]
         );
     }
@@ -1005,8 +1100,8 @@ mod tests {
         assert!(take(&mut room, &signal(3, 1, false, NOW + 20), NOW + 20));
         let blocked =
             blocks::BlockedAccounts::Known(std::collections::BTreeSet::from([account(2)]));
-        let typers = room.typers(channel(), account(0xEE));
+        let typers = room.typers((channel(), None), account(0xEE));
         assert_eq!(shown(typers, &blocked), vec![account(3), account(1)]);
-        assert_eq!(room.typers(channel(), account(0xEE)).len(), 3);
+        assert_eq!(room.typers((channel(), None), account(0xEE)).len(), 3);
     }
 }

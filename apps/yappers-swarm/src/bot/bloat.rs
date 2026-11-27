@@ -165,6 +165,7 @@ fn typing(bot: &Bot, args: &Value) -> CmdResult {
     bot.state.scoped_set_typing(
         text_arg(args, "spaceId")?,
         text_arg(args, "channelId")?,
+        None,
         args.get("typing").and_then(Value::as_bool).unwrap_or(true),
     )?;
     Ok(json!({}))

@@ -84,7 +84,17 @@ pub struct TypingSignalUnsigned {
     /// The signing device's clock when it made this signal; a receiver's
     /// per-device watermark orders signals by it.
     pub created_at_ms: u64,
-    pub ext: crate::codec::OpaqueExtensions,
+    pub ext: TypingSignalExt,
+}
+
+crate::codec::extensions! {
+    /// A typing signal's extension region.
+    pub struct TypingSignalExt {
+        /// docs/design/threads.md: the thread the author types in, by the
+        /// thread id its messages name; absent for the channel itself. Even:
+        /// an older build shows the typer in the channel.
+        2 => thread: crate::ids::RoomOperationId,
+    }
 }
 
 impl TypingSignalUnsigned {

@@ -443,11 +443,12 @@ pub async fn scoped_space_presence(
 pub async fn scoped_set_typing(
     space_id: String,
     channel_id: String,
+    thread: Option<String>,
     typing: bool,
     state: Active,
 ) -> Result<(), CommandError> {
     state
-        .scoped_set_typing(space_id, channel_id, typing)
+        .scoped_set_typing(space_id, channel_id, thread, typing)
         .map_err(Into::into)
 }
 
@@ -457,10 +458,11 @@ pub async fn scoped_set_typing(
 pub async fn scoped_channel_typers(
     space_id: String,
     channel_id: String,
+    thread: Option<String>,
     state: Active,
 ) -> Result<ScopedChannelTypers, CommandError> {
     state
-        .scoped_channel_typers(space_id, channel_id)
+        .scoped_channel_typers(space_id, channel_id, thread)
         .map_err(Into::into)
 }
 

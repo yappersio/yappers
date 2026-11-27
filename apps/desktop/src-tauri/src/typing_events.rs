@@ -15,7 +15,7 @@
 use std::collections::BTreeSet;
 
 use hub_app::ScopedTypingChange;
-use hub_core::ids::{RoomChannelId, RoomId};
+use hub_core::ids::{RoomChannelId, RoomId, RoomOperationId};
 use tauri::AppHandle;
 use tokio::sync::broadcast::error::RecvError;
 
@@ -24,11 +24,11 @@ use crate::state::ScopedChannelTypers;
 pub(crate) const SCOPED_TYPING_EVENT: &str = "scoped-typing-changed";
 
 /// The channels this task last told of typers.
-type Shown = BTreeSet<(RoomId, RoomChannelId)>;
+type Shown = BTreeSet<(RoomId, RoomChannelId, Option<RoomOperationId>)>;
 
 /// Notes `change` in `shown`.
 fn note(shown: &mut Shown, change: &ScopedTypingChange) {
-    let key = (change.room_id, change.channel_id);
+    let key = (change.room_id, change.channel_id, change.thread);
     if change.account_ids.is_empty() {
         shown.remove(&key);
     } else {
@@ -43,13 +43,14 @@ fn catch_up(shown: &mut Shown, snapshot: Vec<ScopedTypingChange>) -> Vec<ScopedT
     let now: Shown = snapshot
         .iter()
         .filter(|change| !change.account_ids.is_empty())
-        .map(|change| (change.room_id, change.channel_id))
+        .map(|change| (change.room_id, change.channel_id, change.thread))
         .collect();
     let mut changes: Vec<ScopedTypingChange> = shown
         .difference(&now)
-        .map(|(room_id, channel_id)| ScopedTypingChange {
+        .map(|(room_id, channel_id, thread)| ScopedTypingChange {
             room_id: *room_id,
             channel_id: *channel_id,
+            thread: *thread,
             account_ids: Vec::new(),
         })
         .collect();
@@ -103,6 +104,7 @@ mod tests {
         ScopedTypingChange {
             room_id: RoomId::from_bytes([room; RoomId::BYTE_LEN]),
             channel_id: RoomChannelId::from_bytes([channel; RoomChannelId::BYTE_LEN]),
+            thread: None,
             account_ids: accounts
                 .iter()
                 .map(|byte| AccountId::from_bytes([*byte; AccountId::BYTE_LEN]))
@@ -127,7 +129,7 @@ mod tests {
         );
         let key = |room, channel| {
             let empty = change(room, channel, &[]);
-            (empty.room_id, empty.channel_id)
+            (empty.room_id, empty.channel_id, None)
         };
         assert_eq!(shown, Shown::from([key(1, 2), key(2, 1)]));
         let cleared = catch_up(&mut shown, Vec::new());
