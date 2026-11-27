@@ -9,8 +9,6 @@ import {
   JUMP_MS,
   JUMP_REVEAL_AT,
   JUMP_TIMELINE,
-  LOG_MS,
-  LOG_STARTS,
   QUICK_BAND,
   QUICK_COVER_AT,
   QUICK_MS,
@@ -75,8 +73,7 @@ describe("Relay jump phases", () => {
     expect(JUMP_MS - JUMP_REVEAL_AT).toBe(320);
   });
 
-  it("finishes the timed A layers (log, blocks, slashes) inside phase A", () => {
-    for (const start of LOG_STARTS) expect(start + LOG_MS).toBeLessThanOrEqual(JUMP_REVEAL_AT);
+  it("finishes the timed A layers (blocks, slashes) inside phase A", () => {
     for (const block of BLOCKS) {
       expect(BLOCK_KEYS[BLOCK_KEYS.length - 1].at * JUMP_MS + block.delay).toBeLessThanOrEqual(JUMP_REVEAL_AT);
     }

@@ -11,9 +11,11 @@ import type { SwitcherItem, SwitcherSpaceItem } from "../../../../app/shell/swit
 import type { SwitcherItemBindings, SwitcherProps } from "../../../../app/shell/useSwitcherItem";
 import { I18nProvider } from "../../../../i18n/I18nProvider";
 import { enCatalog } from "../../../../i18n/catalogs/en";
+import { trCatalog } from "../../../../i18n/catalogs/tr";
 import { defaultSpacePlace } from "../../../../state/appearance/spaceArtStore";
 import { byRole, countRole, hasPart, parseMarkup, textContent, type MarkupNode } from "../../../../test/markup";
 import type { LinkEdge, LinkNode } from "../../../theme/decorSlots";
+import { buildRouteLine, type JumpGeometry, type JumpText } from "../portal/layers";
 import { ChannelStart } from "./ChannelStart";
 import { LinkMap, relaySpots } from "./LinkMap";
 import { SpaceHeader } from "./SpaceHeader";
@@ -41,6 +43,86 @@ function findAll(root: MarkupNode, attrs: Record<string, string>): MarkupNode[] 
   };
   visit(root);
   return found;
+}
+
+/** A DOM stand-in for the portal layer builder (the portal runs outside React). */
+interface FakeNode {
+  tag: string;
+  attrs: Record<string, string>;
+  dataset: Record<string, string>;
+  style: { values: Record<string, string>; setProperty(name: string, value: string): void };
+  children: Array<FakeNode | { textContent: string }>;
+  text: string;
+  textContent: string;
+  append(...nodes: Array<FakeNode | { textContent: string }>): void;
+  setAttribute(name: string, value: string): void;
+  getAttribute(name: string): string | null;
+  removeAttribute(name: string): void;
+}
+
+function fakeNode(tag: string): FakeNode {
+  const node: FakeNode = {
+    tag,
+    attrs: {},
+    dataset: {},
+    style: {
+      values: {},
+      setProperty(name, value) {
+        node.style.values[name] = value;
+      },
+    },
+    children: [],
+    text: "",
+    get textContent() {
+      return node.text + node.children.map((child) => child.textContent).join("");
+    },
+    set textContent(value) {
+      node.text = value;
+    },
+    append(...nodes) {
+      node.children.push(...nodes);
+    },
+    setAttribute(name, value) {
+      if (name.startsWith("data-")) node.dataset[name.slice(5)] = value;
+      else node.attrs[name] = value;
+    },
+    getAttribute(name) {
+      return name.startsWith("data-") ? node.dataset[name.slice(5)] ?? null : node.attrs[name] ?? null;
+    },
+    removeAttribute(name) {
+      if (name.startsWith("data-")) delete node.dataset[name.slice(5)];
+      else delete node.attrs[name];
+    },
+  };
+  return node;
+}
+
+function fakeDocument(locale: "en" | "tr"): Document {
+  return {
+    documentElement: { lang: locale },
+    createElement: fakeNode,
+    createTextNode: (text: string) => ({ textContent: text }),
+  } as unknown as Document;
+}
+
+function fakeParts(root: FakeNode, part: string): FakeNode[] {
+  const found: FakeNode[] = [];
+  const visit = (node: FakeNode) => {
+    if (node.dataset.scope === "relay-portal" && node.dataset.part === part) found.push(node);
+    for (const child of node.children) if ("tag" in child) visit(child);
+  };
+  visit(root);
+  return found;
+}
+
+function fakePartNames(root: FakeNode): string[] {
+  const names: string[] = [];
+  const visit = (node: FakeNode) => {
+    if (node.dataset.scope === "relay-portal" && node.dataset.part !== undefined) names.push(node.dataset.part);
+    for (const child of node.children) if ("tag" in child) visit(child);
+  };
+  visit(root);
+  return names;
 }
 
 function space(spaceId: string, name: string, extra: Partial<SwitcherSpaceItem> = {}): SwitcherSpaceItem {
@@ -120,6 +202,51 @@ const TRIPS: SwitcherItem = {
   unread: null,
   refreshing: false,
 };
+
+describe("Relay portal route", () => {
+  const geometry: JumpGeometry = {
+    area: { x: 0, y: 0, w: 1_344, h: 860 },
+    kx: 1,
+    ky: 1,
+    card: { x: 12, y: 12, w: 264, h: 156 },
+    dpr: 1,
+  };
+  const text: JumpText = { fromCode: "MSJ", toCode: "HMZ", toLabel: "Hamzalar", local: false };
+  const build = (locale: "en" | "tr" = "en", reducedMotion = false) => {
+    const route = buildRouteLine(
+      fakeDocument(locale),
+      geometry,
+      text,
+      (locale === "en" ? enCatalog : trCatalog).experienceRelay,
+      reducedMotion,
+    );
+    return { block: route.block as unknown as FakeNode, dot: route.dot as unknown as FakeNode, travel: route.travel };
+  };
+
+  it("centres both codes and one caption on the rail, with no log rows", () => {
+    const { block } = build();
+    expect(block.style.values.left).toBe("50%");
+    expect(block.style.values.top).toBe("50%");
+    expect(fakeParts(block, "route-from")[0].textContent).toBe("MSJ");
+    expect(fakeParts(block, "route-to")[0].textContent).toBe("HMZ");
+    expect(fakeParts(block, "route-rail")).toHaveLength(1);
+    expect(fakeParts(block, "route-dot")).toHaveLength(1);
+    expect(fakeParts(block, "route-arrow")).toHaveLength(1);
+    expect(fakeParts(block, "route-caption")[0].textContent).toBe("Peer to peer · encrypted");
+    expect(fakePartNames(block).filter((part) => part.startsWith("log"))).toEqual([]);
+  });
+
+  it("shows the line whole and still under reduced motion", () => {
+    expect(build("en", false).dot.style.values.transform).toBe("none");
+    expect(build("en", true).dot.style.values.transform).toMatch(/^translateX\(-?[\d.]+px\)$/);
+  });
+
+  it("writes the caption in the reader's language and keeps a local route local", () => {
+    expect(fakeParts(build("tr").block, "route-caption")[0].textContent).toBe("Eşten eşe · şifreli");
+    const local = buildRouteLine(fakeDocument("en"), geometry, { ...text, local: true }, enCatalog.experienceRelay, false);
+    expect(fakeParts(local.block as unknown as FakeNode, "route-caption")[0].textContent).toBe("Local · encrypted");
+  });
+});
 
 describe("Relay door column", () => {
   const items: SwitcherItem[] = [
