@@ -1150,6 +1150,8 @@ const DirectMessageRow = memo(function DirectMessageRow({
         held={stickerFile.state === "available"}
         sticker={message.sticker}
         fallback={fileCard(stickerFile)}
+        sender={message.direction === "outgoing" ? accountId : message.peerAccountId}
+        nameOf={(account) => account === message.peerAccountId ? peerName : account === accountId ? selfName : undefined}
       />
     ) : undefined;
   const expression = gifCard !== undefined || isSticker;

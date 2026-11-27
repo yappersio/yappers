@@ -15,7 +15,7 @@ import type { ComposerFeedback } from "../../shared/ui/composite/HubComposer";
 import { toast } from "../../shared/ui/overlay/toast";
 
 import { useOutgoingScreen, type OutgoingVerdict } from "./scopedOutgoingCheck";
-import { entriesText } from "./wordFilterModel";
+import { entriesText, reviewLabels } from "./wordFilterModel";
 
 /** What the composer does with a text the gate looked at. */
 export type GateResult =
@@ -33,16 +33,23 @@ export function gateVerdict(
   submitted: string,
   latest: () => string,
   text: MessageCatalog["wordFilter"]["composer"],
+  reasons: MessageCatalog["wordFilter"]["section"]["reasons"],
 ): GateResult {
   if (verdict === "busy") return { proceed: false, blocked: null };
   if (latest() !== submitted) return { proceed: false, blocked: null };
   if (verdict.kind === "blocked") {
-    return { proceed: false, blocked: text.blocked(entriesText(verdict.entries)) };
+    return {
+      proceed: false,
+      blocked: text.blocked(entriesText(reviewLabels(verdict.entries, verdict.reasons, reasons))),
+    };
   }
   if (verdict.kind === "held") {
     return {
       proceed: true,
-      held: { title: text.heldTitle, description: text.held(entriesText(verdict.entries)) },
+      held: {
+        title: text.heldTitle,
+        description: text.held(entriesText(reviewLabels(verdict.entries, verdict.reasons, reasons))),
+      },
     };
   }
   return { proceed: true, held: null };
@@ -62,13 +69,20 @@ export function useWordFilterGate(
 ): WordFilterGate {
   const { messages } = useI18n();
   const text = messages.wordFilter.composer;
+  const reasons = messages.wordFilter.section.reasons;
   const screen = useOutgoingScreen(spaceId);
   const noted = useRef(false);
 
   const passes = useCallback(
     async (trimmed: string, submitted: string) => {
       if (trimmed.length === 0) return true;
-      const result = gateVerdict(await screen(trimmed), submitted, () => latest.current, text);
+      const result = gateVerdict(
+        await screen(trimmed),
+        submitted,
+        () => latest.current,
+        text,
+        reasons,
+      );
       if (!result.proceed) {
         if (result.blocked !== null) {
           noted.current = true;
@@ -79,7 +93,7 @@ export function useWordFilterGate(
       if (result.held !== null) toast.show({ tone: "info", ...result.held });
       return true;
     },
-    [latest, screen, setFeedback, text],
+    [latest, reasons, screen, setFeedback, text],
   );
 
   const typed = useCallback(() => {

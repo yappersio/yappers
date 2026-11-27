@@ -123,6 +123,7 @@ async fn a_space_sticker_is_one_attachment_with_the_marker() {
         height: sticker.height,
         sticker_id: sticker.sticker_id,
         pack_item: None,
+        ext: Default::default(),
     };
     let sent = owner
         .app
@@ -187,6 +188,7 @@ async fn a_second_send_in_the_same_channel_reuses_the_attachment_origin() {
         height: sticker.height,
         sticker_id: sticker.sticker_id,
         pack_item: None,
+        ext: Default::default(),
     };
     let rooms = owner.app.scoped_rooms();
     let first = rooms
@@ -253,6 +255,7 @@ async fn the_space_pack_adds_lists_and_removes_items() {
         height: sticker.height,
         sticker_id: sticker.sticker_id,
         pack_item: None,
+        ext: Default::default(),
     };
     let rooms = owner.app.scoped_rooms();
     let added = rooms
@@ -300,6 +303,7 @@ async fn a_member_without_manage_expressions_cannot_add_a_pack_item() {
         height: sticker.height,
         sticker_id: sticker.sticker_id,
         pack_item: None,
+        ext: Default::default(),
     };
     let error = member
         .app
@@ -458,6 +462,7 @@ fn marker_of(sticker: &crate::ImportedSticker) -> hub_core::sticker::StickerMark
         height: sticker.height,
         sticker_id: sticker.sticker_id,
         pack_item: None,
+        ext: Default::default(),
     }
 }
 

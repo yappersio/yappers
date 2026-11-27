@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use redb::{DatabaseError, ReadableDatabase, ReadableTable, TableError};
+use redb::{ReadableDatabase, ReadableTable, TableError};
 
 use super::{
     report::{DatabaseReport, SalvageReport, TableReport},
@@ -33,7 +33,7 @@ pub struct SalvageReader {
 
 /// What kind of database handle a scan used.
 enum OpenDatabase {
-    ReadOnly(redb::ReadOnlyDatabase),
+    ReadOnly(redb::Database),
     Repaired(redb::Database),
 }
 
@@ -171,18 +171,15 @@ impl SalvageReader {
         }
         fs::copy(&source, &target)?;
         sync_file(&target)?;
-        drop(
-            redb::Database::open(&target).map_err(|source| StoreError::DatabaseOpen {
-                path: target.clone(),
-                source,
-            })?,
-        );
+        // The copy keeps the old folder's key: the same keystore credential opens it.
+        crate::data_key::share_key(&self.source, &self.work)?;
+        drop(crate::database_handle::open_database_file(&target, false)?);
         sync_file(&target)?;
         Ok(target)
     }
 
     fn open(&self, database_path: &Path, report: &mut DatabaseReport) -> Option<OpenDatabase> {
-        match redb::ReadOnlyDatabase::open(database_path) {
+        match crate::database_handle::open_database_file(database_path, true) {
             Ok(database) => {
                 report.read_only = true;
                 match read_stamp(&database) {
@@ -208,7 +205,6 @@ impl SalvageReader {
                     }
                 }
             }
-            Err(DatabaseError::RepairAborted) => self.repair_on_copy(report),
             Err(_) => self.repair_on_copy(report),
         }
     }
@@ -222,7 +218,7 @@ impl SalvageReader {
                 return None;
             }
         };
-        match redb::Database::open(&copy) {
+        match crate::database_handle::open_database_file(&copy, false) {
             Ok(database) => {
                 report.repaired_copy = true;
                 match read_stamp(&database) {

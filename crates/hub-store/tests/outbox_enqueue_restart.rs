@@ -78,7 +78,7 @@ fn missing_allocator_fails_closed() {
         let database_path = store.database_path();
         drop(store);
 
-        let database = redb::Database::open(database_path).unwrap();
+        let database = hub_store::open_database_file(database_path, false).unwrap();
         let write = database.begin_write().unwrap();
         match missing {
             "allocator" => {
@@ -122,7 +122,7 @@ fn zero_allocator_blocks_store_open() {
         let store = Store::open(Some(temp.path())).unwrap();
         let database_path = store.database_path();
         drop(store);
-        let database = redb::Database::open(database_path).unwrap();
+        let database = hub_store::open_database_file(database_path, false).unwrap();
         let write = database.begin_write().unwrap();
         {
             let mut table = write.open_table(ALLOCATORS).unwrap();

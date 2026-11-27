@@ -18,7 +18,7 @@ use super::scoped_spaces::{
     map_scoped_projection_error, map_scoped_room_error, parse_scoped_room_id, scoped_invalid_input,
     scoped_stale_binding,
 };
-use super::settings_file::{read_settings_file_with_limit, write_settings_file};
+use super::settings_file::{read_sealed_settings_file_with_limit, write_sealed_settings_file};
 use super::{DesktopState, DesktopStateError, LocalDeviceBinding, ScopedErrorKind, encode_id};
 use crate::account_host::Active;
 use crate::commands::CommandError;
@@ -66,7 +66,7 @@ fn valid_limit(limit: Option<u64>) -> bool {
 }
 /// The Spaces of a saved list of ids; an unreadable file or entry is no free.
 fn read_frees(path: &Path) -> BTreeSet<RoomId> {
-    match read_settings_file_with_limit::<Vec<String>>(path, MAX_FREES_FILE_BYTES) {
+    match read_sealed_settings_file_with_limit::<Vec<String>>(path, MAX_FREES_FILE_BYTES) {
         Ok(ids) => ids
             .unwrap_or_default()
             .iter()
@@ -93,7 +93,7 @@ pub(super) struct DesktopMirrorSpaces {
 impl DesktopMirrorSpaces {
     pub(super) fn open(data_dir: &Path) -> Self {
         let path = data_dir.join("mirror-spaces.json");
-        let read = read_settings_file_with_limit::<BTreeMap<String, serde_json::Value>>(
+        let read = read_sealed_settings_file_with_limit::<BTreeMap<String, serde_json::Value>>(
             &path,
             MAX_FILE_BYTES,
         );
@@ -157,7 +157,7 @@ impl DesktopMirrorSpaces {
     /// Saves `next` and holds it for this run whether or not it was saved; whether it was.
     fn write_frees(&self, frees: &mut BTreeSet<RoomId>, next: BTreeSet<RoomId>) -> bool {
         let ids: Vec<String> = next.iter().map(|room| encode_id(room.as_bytes())).collect();
-        let saved = match write_settings_file(&self.frees_path, &ids) {
+        let saved = match write_sealed_settings_file(&self.frees_path, &ids) {
             Ok(()) => true,
             Err(error) => {
                 eprintln!("Desktop mirror free was not saved: {error}");
@@ -198,7 +198,7 @@ impl DesktopMirrorSpaces {
         if next.len() > MAX_MIRROR_SPACES {
             return Err(scoped_invalid_input());
         }
-        if let Err(error) = write_settings_file(&self.path, &stored(&next)) {
+        if let Err(error) = write_sealed_settings_file(&self.path, &stored(&next)) {
             eprintln!("Desktop mirror preference was not saved: {error}");
             // Failed enable never opts in. Failed disable stops this run's consent,
             // and the response explicitly says it was not saved for a restart.
@@ -224,7 +224,7 @@ impl DesktopMirrorSpaces {
             return Err(scoped_invalid_input());
         };
         preference.limit_bytes = limit_bytes;
-        if let Err(error) = write_settings_file(&self.path, &stored(&rooms)) {
+        if let Err(error) = write_sealed_settings_file(&self.path, &stored(&rooms)) {
             eprintln!("Desktop mirror limit was not saved: {error}");
             self.saved.store(false, Ordering::Release);
             return Ok(false);

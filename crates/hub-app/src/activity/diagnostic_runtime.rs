@@ -104,6 +104,7 @@ fn local_observation(event: HubTransportDiagnosticEvent) -> LocalDiagnosticObser
                 LocalDiagnosticProtocol::DmHistory
             }
             HubProtocol::ProfilePhoto => LocalDiagnosticProtocol::ProfilePhoto,
+            HubProtocol::StickerPack => LocalDiagnosticProtocol::ContentProvider,
             HubProtocol::AccountBackup => LocalDiagnosticProtocol::AccountBackup,
             HubProtocol::Pairing => LocalDiagnosticProtocol::Pairing,
             HubProtocol::Mailbox => LocalDiagnosticProtocol::Mailbox,

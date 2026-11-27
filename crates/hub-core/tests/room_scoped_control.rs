@@ -12,6 +12,8 @@ use hub_core::{
     },
     limits::{
         ROOM_ADMIN_APPOINTED_ACTION_BYTES, ROOM_ADMIN_REMOVED_ACTION_BYTES,
+        ROOM_AUTOMOD_DOMAIN_BYTES, ROOM_AUTOMOD_DOMAIN_PAGE_ENTRIES, ROOM_AUTOMOD_EXEMPT_ROLES,
+        ROOM_AUTOMOD_LINK_DOMAINS_SET_ACTION_BYTES, ROOM_AUTOMOD_SET_ACTION_BYTES,
         ROOM_AVATAR_ENCODED_BYTES, ROOM_AVATAR_MAX_DIMENSION,
         ROOM_CHANNEL_ACCESS_GRANTED_ACTION_BYTES, ROOM_CHANNEL_ACCESS_REVOKED_ACTION_BYTES,
         ROOM_CHANNEL_ARCHIVED_ACTION_BYTES, ROOM_CHANNEL_CREATED_ACTION_BYTES,
@@ -3646,6 +3648,43 @@ fn message_approved() -> RoomMessageApprovedAction {
     }
 }
 
+/// Links allowed only from the listed domains and blocked otherwise, a role
+/// exempt from the link rule, five mentions held, repeated text and the rate
+/// excess held, two exempt roles.
+fn automod_set() -> RoomAutoModSetAction {
+    RoomAutoModSetAction {
+        version: WireVersion::new(),
+        link_mode: RoomAutoModLinkMode::ALLOW,
+        link_action: RoomAutoModAction::BLOCK,
+        link_exempt_role: Some(RoomOperationId::from_bytes([8; 32])),
+        mention_limit: 5,
+        mention_action: RoomAutoModAction::HOLD,
+        repeat_count: 3,
+        repeat_window_seconds: 30,
+        rate_count: 7,
+        exempt_roles: BoundedVec::new(vec![
+            RoomOperationId::from_bytes([7; 32]),
+            RoomOperationId::from_bytes([9; 32]),
+        ])
+        .unwrap(),
+        ext: Default::default(),
+    }
+}
+
+/// Page 2: two allowed domains.
+fn automod_link_domains_set() -> RoomAutoModLinkDomainsSetAction {
+    RoomAutoModLinkDomainsSetAction {
+        version: WireVersion::new(),
+        page: 2,
+        domains: BoundedVec::new(vec![
+            BoundedString::new("example.com".to_owned()).unwrap(),
+            BoundedString::new("example.org".to_owned()).unwrap(),
+        ])
+        .unwrap(),
+        ext: Default::default(),
+    }
+}
+
 /// Each body assembled field by field matches its golden vector, and its
 /// wrapper is V1 byte, kind, the body's length prefix and the body; a
 /// settings record with both presets, a full page of 64-byte entries and an
@@ -3754,6 +3793,165 @@ fn word_filter_controls_match_their_golden_vectors_at_their_exact_bounds() {
     assert!(decode_canonical_body::<RoomWordFilterSetAction>(&oversized).is_err());
     let oversized = [1; ROOM_MESSAGE_APPROVED_ACTION_BYTES + 1];
     assert!(decode_canonical_body::<RoomMessageApprovedAction>(&oversized).is_err());
+}
+
+/// AutoMod's two records match their golden vectors, round-trip through the
+/// same kinds, and reach their exact bounds with a full page of domains.
+#[test]
+fn automod_controls_match_their_golden_vectors_at_their_exact_bounds() {
+    let cases = [
+        (
+            "automod_set",
+            RoomScopedControlAction::automod_set(&automod_set()).unwrap(),
+            72,
+        ),
+        (
+            "automod_link_domains_set",
+            RoomScopedControlAction::automod_link_domains_set(&automod_link_domains_set()).unwrap(),
+            74,
+        ),
+    ];
+    for (name, action, kind) in cases {
+        assert_eq!(
+            action.body.as_slice(),
+            vector(&format!("{name}.payload")).as_slice(),
+            "{name}"
+        );
+        assert_eq!(action.kind.code(), kind);
+        let mut wrapper = vec![0x01, kind as u8];
+        wrapper.extend(prefixed(action.body.as_slice()));
+        assert_eq!(wrapper, vector(&format!("{name}.wrapper")), "{name}");
+        assert_eq!(encode_canonical_body(&action).unwrap(), wrapper);
+    }
+    assert_eq!(
+        RoomScopedControlAction::automod_set(&automod_set())
+            .unwrap()
+            .decode()
+            .unwrap(),
+        DecodedRoomScopedControlAction::AutoModSet(automod_set())
+    );
+    assert_eq!(
+        RoomScopedControlAction::automod_link_domains_set(&automod_link_domains_set())
+            .unwrap()
+            .decode()
+            .unwrap(),
+        DecodedRoomScopedControlAction::AutoModLinkDomainsSet(automod_link_domains_set())
+    );
+
+    let longest = "a".repeat(ROOM_AUTOMOD_DOMAIN_BYTES);
+    let full_page = RoomAutoModLinkDomainsSetAction {
+        page: 7,
+        domains: BoundedVec::new(
+            (0..ROOM_AUTOMOD_DOMAIN_PAGE_ENTRIES)
+                .map(|_| BoundedString::new(longest.clone()).unwrap())
+                .collect(),
+        )
+        .unwrap(),
+        ..automod_link_domains_set()
+    };
+    // Equal domains are not strictly ascending; one changed byte makes it a
+    // full, valid page at the bound.
+    let mut domains: Vec<BoundedString<ROOM_AUTOMOD_DOMAIN_BYTES>> =
+        full_page.domains.as_slice().to_vec();
+    for (index, domain) in domains.iter_mut().enumerate() {
+        *domain = BoundedString::new(format!("{index:02}{}", "a".repeat(251))).unwrap();
+    }
+    let full_page = RoomAutoModLinkDomainsSetAction {
+        domains: BoundedVec::new(domains).unwrap(),
+        ..full_page
+    };
+    let widest_settings = RoomAutoModSetAction {
+        repeat_window_seconds: 300,
+        exempt_roles: BoundedVec::new(
+            (0..ROOM_AUTOMOD_EXEMPT_ROLES)
+                .map(|index| RoomOperationId::from_bytes([u8::try_from(index).unwrap() + 1; 32]))
+                .collect(),
+        )
+        .unwrap(),
+        ..automod_set()
+    };
+    assert_eq!(
+        encode_canonical_body(&widest_settings).unwrap().len(),
+        ROOM_AUTOMOD_SET_ACTION_BYTES
+    );
+    assert_eq!(
+        encode_canonical_body(&full_page).unwrap().len(),
+        ROOM_AUTOMOD_LINK_DOMAINS_SET_ACTION_BYTES
+    );
+    RoomScopedControlAction::automod_link_domains_set(&full_page).unwrap();
+}
+
+/// AutoMod refuses a padded, uppercase or path-bearing domain, domains out
+/// of order, and a mention, repeat or rate bound past its product limit.
+#[test]
+fn automod_controls_reject_malformed_bodies() {
+    automod_set().validate_shape().unwrap();
+    automod_link_domains_set().validate_shape().unwrap();
+    for domain in [
+        "",
+        " Example.com",
+        "example.com ",
+        "example.com.",
+        "www.example.com",
+        "a/b",
+        "!",
+    ] {
+        let invalid = RoomAutoModLinkDomainsSetAction {
+            domains: BoundedVec::new(vec![BoundedString::new(domain.to_owned()).unwrap()]).unwrap(),
+            ..automod_link_domains_set()
+        };
+        assert_eq!(
+            invalid.validate_shape(),
+            Err(RoomScopedControlShapeError::InvalidAutoModDomain),
+            "{domain:?}"
+        );
+    }
+    let out_of_order = RoomAutoModLinkDomainsSetAction {
+        domains: BoundedVec::new(vec![
+            BoundedString::new("z.example".to_owned()).unwrap(),
+            BoundedString::new("a.example".to_owned()).unwrap(),
+        ])
+        .unwrap(),
+        ..automod_link_domains_set()
+    };
+    assert_eq!(
+        out_of_order.validate_shape(),
+        Err(RoomScopedControlShapeError::InvalidAutoModDomains)
+    );
+    let page_eight = RoomAutoModLinkDomainsSetAction {
+        page: 8,
+        ..automod_link_domains_set()
+    };
+    assert_eq!(
+        page_eight.validate_shape(),
+        Err(RoomScopedControlShapeError::InvalidWordFilterPage)
+    );
+    for settings in [
+        RoomAutoModSetAction {
+            mention_limit: 51,
+            ..automod_set()
+        },
+        RoomAutoModSetAction {
+            repeat_count: 11,
+            ..automod_set()
+        },
+        RoomAutoModSetAction {
+            repeat_window_seconds: 0,
+            ..automod_set()
+        },
+        RoomAutoModSetAction {
+            rate_count: 101,
+            ..automod_set()
+        },
+    ] {
+        assert!(settings.validate_shape().is_err());
+        assert!(RoomScopedControlAction::automod_set(&settings).is_err());
+    }
+    // An unknown extension field is preserved: the forward-compat rule.
+    let mut extended = vector("automod_set.payload");
+    extended.extend([3, 2, 1, 0]);
+    let decoded = decode_canonical_body::<RoomAutoModSetAction>(&extended).unwrap();
+    assert_eq!(encode_canonical_body(&decoded).unwrap(), extended);
 }
 
 /// Presets are strictly ascending by list and a record keeps held messages
@@ -3892,6 +4090,8 @@ fn word_filter_controls_live_in_their_scopes() {
     for action in [
         RoomScopedControlAction::word_filter_set(&word_filter_set()).unwrap(),
         RoomScopedControlAction::word_filter_entries_set(&word_filter_entries_set()).unwrap(),
+        RoomScopedControlAction::automod_set(&automod_set()).unwrap(),
+        RoomScopedControlAction::automod_link_domains_set(&automod_link_domains_set()).unwrap(),
     ] {
         decode_room_scoped_control_action(&envelope(&action, false)).unwrap();
         assert!(matches!(
@@ -3916,11 +4116,14 @@ fn word_filter_kind_codes_are_thirty_six_to_thirty_eight() {
         (36, RoomScopedControlKind::WORD_FILTER_SET),
         (37, RoomScopedControlKind::WORD_FILTER_ENTRIES_SET),
         (38, RoomScopedControlKind::MESSAGE_APPROVED),
+        (72, RoomScopedControlKind::AUTOMOD_SET),
+        (74, RoomScopedControlKind::AUTOMOD_LINK_DOMAINS_SET),
     ] {
         assert_eq!(kind.code(), code);
         assert_eq!(RoomScopedControlKind::from_code(code).unwrap(), kind);
     }
     assert!(RoomScopedControlKind::from_code(39).is_err());
+    assert!(RoomScopedControlKind::from_code(73).is_err());
     for (code, known) in [(1, true), (2, true), (3, false)] {
         assert_eq!(RoomWordFilterMatch::from_code(code).is_ok(), known);
         assert_eq!(RoomWordFilterPresetList::from_code(code).is_ok(), known);

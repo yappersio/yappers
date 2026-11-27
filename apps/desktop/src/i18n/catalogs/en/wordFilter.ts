@@ -115,6 +115,13 @@ export const wordFilterMessages = {
     queueChannel: (name: string): string => `#${name}`,
     queueUnknownChannel: "a channel you can't see",
     queueMatched: (entries: string): string => `Matched: ${entries}`,
+    queueReasons: (reasons: string): string => `Held for: ${reasons}`,
+    reasons: {
+      link: "links",
+      mentions: "mentions",
+      repeat: "repeated text",
+      rate: "message rate",
+    },
     queueNotReadable: "This message can't be read on this device yet.",
     queueCount: (count: number): string => (count === 1 ? "1 message" : `${count} messages`),
     approve: "Approve",

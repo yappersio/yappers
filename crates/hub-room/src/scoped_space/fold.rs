@@ -2934,9 +2934,33 @@ fn fold_to_fixed_point(
     let (mut content, mut governance): (BTreeMap<_, _>, BTreeMap<_, _>) = unadmitted
         .into_iter()
         .partition(|(_, operation)| is_message_kind(operation));
-    // Space red team #3: the evaluator counts every present creation of a device, whatever its
-    // arrival; the fold counts every one it was handed, before any round admits them.
-    for (operation_id, operation) in &governance {
+    note_channel_creations(&mut state, &governance);
+    admit_enforcing(&mut state, &mut governance);
+    admit_to_fixed_point(&mut state, &mut content);
+    let mut unadmitted = governance;
+    unadmitted.append(&mut content);
+    settle_unadmitted(&mut state, &unadmitted);
+
+    ScopedSpaceReduction {
+        state: Arc::new(state),
+        unadmitted,
+    }
+}
+
+/// Evaluates every operation a fold left unadmitted once more against its
+/// final state and records each permanent rejection.
+/// Space red team #3: records every channel creation among `operations` by
+/// its author device. The evaluator counts every present creation of a
+/// device, whatever its arrival, so every fold -- the two-phase one and any
+/// single fixed point over the same operations -- counts every one it was
+/// handed before any round admits them; otherwise the per-device bound
+/// ([`hub_core::limits::ROOM_CHANNEL_CREATIONS_PER_DEVICE`]) would read a
+/// different count, and the state a different bookkeeping, by fold.
+fn note_channel_creations(
+    state: &mut ScopedSpaceState,
+    operations: &BTreeMap<RoomOperationId, Arc<SignedRoomScopedOperation>>,
+) {
+    for (operation_id, operation) in operations {
         if matches!(
             decode_room_scoped_control_action(operation),
             Ok(DecodedRoomScopedControlAction::ChannelCreated(_))
@@ -2953,20 +2977,8 @@ fn fold_to_fixed_point(
                 .insert(*operation_id);
         }
     }
-    admit_enforcing(&mut state, &mut governance);
-    admit_to_fixed_point(&mut state, &mut content);
-    let mut unadmitted = governance;
-    unadmitted.append(&mut content);
-    settle_unadmitted(&mut state, &unadmitted);
-
-    ScopedSpaceReduction {
-        state: Arc::new(state),
-        unadmitted,
-    }
 }
 
-/// Evaluates every operation a fold left unadmitted once more against its
-/// final state and records each permanent rejection.
 fn settle_unadmitted(
     state: &mut ScopedSpaceState,
     unadmitted: &BTreeMap<RoomOperationId, Arc<SignedRoomScopedOperation>>,
@@ -3582,7 +3594,9 @@ fn authorize_governance(
             authorize_ownership_offer_closed(state, operation, &action)
         }
         DecodedRoomScopedControlAction::WordFilterSet(_)
-        | DecodedRoomScopedControlAction::WordFilterEntriesSet(_) => require_permission(
+        | DecodedRoomScopedControlAction::WordFilterEntriesSet(_)
+        | DecodedRoomScopedControlAction::AutoModSet(_)
+        | DecodedRoomScopedControlAction::AutoModLinkDomainsSet(_) => require_permission(
             state,
             operation,
             RoomPermissions::MODERATE_MESSAGES,
@@ -4608,10 +4622,12 @@ fn grant_membership(
 /// `previous_epoch_id` (an opaque [`hub_core::ids::ChannelKeyEpochId`]
 /// hash, not an operation ID) resolves against all of them, not only the
 /// current one:
-/// - No previous named: the channel's first epoch --
+/// - No previous named: an INITIAL --
 ///   `ChannelKeyEpochAnnouncementAction::validate_shape` already forces
-///   `INITIAL` whenever `previous_epoch_id` is absent -- which a channel that
-///   already has an epoch refuses (`ChannelKeyEpochAlreadyInitialized`).
+///   `INITIAL` whenever `previous_epoch_id` is absent. Concurrent INITIALs
+///   both stand (review R1); one that had an effective INITIAL of the line in
+///   its causal past has no effect (`ChannelKeyEpochAlreadyInitialized`), as
+///   the evaluator judges it.
 /// - A previous named: it must stand for this channel as
 ///   [`channel_key_epoch_standing`] decides -- `Pending` until an
 ///   announcement of it is admitted, rejected when it is another channel's
@@ -4622,9 +4638,11 @@ fn grant_membership(
 ///   [`apply_admitted_governance`] keeps the first one admitted current.
 ///
 /// An epoch id already admitted is refused too
-/// (`ChannelKeyEpochAlreadyInitialized`): an epoch is announced once. It
-/// needs `manage_channels` and access to the channel (ADR 0055 plan slice
-/// S34c).
+/// (`ChannelKeyEpochAlreadyInitialized`): an epoch is announced once. A
+/// `manage_channels` holder announces one for any reason and needs access to
+/// the channel (ADR 0055 plan slice S34c). A non-manager cannot announce one:
+/// the deep red-team round removed the reader-authored successor because no
+/// fold-verifiable seal set exists. An initial epoch is a manager's alone.
 fn authorize_channel_key_epoch(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
@@ -4635,13 +4653,22 @@ fn authorize_channel_key_epoch(
     if body.scope.channel_id.is_some() && !state.channels.contains_key(&channel_id) {
         return ScopedAuthorization::Reject(ScopedRejectReason::UnknownChannel);
     }
-    let context_previous = match action.previous_epoch_id {
-        None if state.current_channel_key_epochs.contains_key(&channel_id) => {
-            return ScopedAuthorization::Reject(
-                ScopedRejectReason::ChannelKeyEpochAlreadyInitialized,
-            );
+    let mut initialised_before = false;
+    let context_previous = match action.epoch.previous_epoch_id {
+        None => {
+            let initials: BTreeSet<RoomOperationId> = state
+                .channel_key_epochs
+                .values()
+                .filter(|epoch| {
+                    epoch.epoch_id_body.channel_id == channel_id
+                        && epoch.epoch_id_body.previous_epoch_id.is_none()
+                })
+                .map(|epoch| epoch.operation_id)
+                .collect();
+            initialised_before = !initials.is_empty()
+                && !reached_in_causal_past(state, operation, &initials).is_empty();
+            None
         }
-        None => None,
         Some(previous_id) => match channel_key_epoch_standing(state, channel_id, previous_id) {
             Ok(previous) => Some(&previous.epoch_id_body),
             Err(verdict) => return verdict,
@@ -4650,23 +4677,38 @@ fn authorize_channel_key_epoch(
     if validate_channel_key_epoch_context(operation, context_previous).is_err() {
         return ScopedAuthorization::Reject(ScopedRejectReason::InvalidChannelKeyEpochContext);
     }
+    // Review G1(c), as the evaluator judges it: never dated before the
+    // predecessor's announcement beyond the future-dated slack.
+    let floor = body
+        .created_at_ms
+        .saturating_add(crate::governance::FUTURE_DATED_MS);
+    if action
+        .epoch
+        .previous_epoch_id
+        .and_then(|previous| state.channel_key_epochs.get(&previous))
+        .and_then(|previous| state.admitted.get(&previous.operation_id))
+        .is_some_and(|previous| previous.unsigned.id_body.created_at_ms > floor)
+    {
+        return ScopedAuthorization::Reject(ScopedRejectReason::ClockBeforeParent);
+    }
     let Ok(epoch_id) = derive_channel_key_epoch_id(&action.epoch) else {
         return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload);
     };
     if state.channel_key_epochs.contains_key(&epoch_id) {
         return ScopedAuthorization::Reject(ScopedRejectReason::ChannelKeyEpochAlreadyInitialized);
     }
-    let require = if body.scope.channel_id.is_some() {
-        require_channel_permission
+    let denied = ScopedRejectReason::ChannelKeyEpochPermissionDenied;
+    let allowed = if body.scope.channel_id.is_some() {
+        require_channel_permission(state, operation, RoomPermissions::MANAGE_CHANNELS, denied)
     } else {
-        require_permission
+        require_permission(state, operation, RoomPermissions::MANAGE_CHANNELS, denied)
     };
-    require(
-        state,
-        operation,
-        RoomPermissions::MANAGE_CHANNELS,
-        ScopedRejectReason::ChannelKeyEpochPermissionDenied,
-    )
+    match allowed {
+        ScopedAuthorization::Admit if initialised_before => {
+            ScopedAuthorization::NoEffect(ScopedRejectReason::ChannelKeyEpochAlreadyInitialized)
+        }
+        other => other,
+    }
 }
 
 /// How `epoch_id` stands for an operation of `channel_id` naming it (ADR
@@ -8870,15 +8912,16 @@ fn apply_admitted_governance(
             }
         }
         // Every admitted epoch stays (ADR 0055 plan slice S32). The current
-        // one moves only to a strictly higher number, so of two concurrent
-        // rotations naming the same predecessor, the first one canonical
-        // order admits stays current and the other stays resolvable.
+        // one is the highest number, then the lowest operation id, as the
+        // evaluator's state keeps it: of two concurrent INITIALs or rotations
+        // naming the same predecessor, both stay resolvable (review R1).
         DecodedRoomScopedControlAction::ChannelKeyEpoch(action) => {
             if let Ok(epoch_id) = derive_channel_key_epoch_id(&action.epoch) {
                 let channel_id = action.epoch.channel_id;
-                let supersedes = state
-                    .channel_key_epoch(channel_id)
-                    .is_none_or(|current| action.epoch.epoch > current.epoch);
+                let supersedes = state.channel_key_epoch(channel_id).is_none_or(|current| {
+                    (action.epoch.epoch, std::cmp::Reverse(operation_id))
+                        > (current.epoch, std::cmp::Reverse(current.operation_id))
+                });
                 state.channel_key_epochs.insert(
                     epoch_id,
                     ScopedChannelKeyEpoch {
@@ -8887,7 +8930,8 @@ fn apply_admitted_governance(
                         epoch_id,
                         epoch_id_body: action.epoch,
                         epoch: action.epoch.epoch,
-                        key_commitment: action.key_commitment,
+                        key_commitment: action.epoch.key_commitment,
+                        key_bundle: action.ext.key_bundle,
                         operation_id,
                     },
                 );
@@ -9301,6 +9345,8 @@ fn apply_admitted_governance(
         // it carries the moderation records (P-MODERATION-SCALE).
         DecodedRoomScopedControlAction::WordFilterSet(_)
         | DecodedRoomScopedControlAction::WordFilterEntriesSet(_)
+        | DecodedRoomScopedControlAction::AutoModSet(_)
+        | DecodedRoomScopedControlAction::AutoModLinkDomainsSet(_)
         | DecodedRoomScopedControlAction::MessageApproved(_)
         | DecodedRoomScopedControlAction::MemberPurged(_)
         | DecodedRoomScopedControlAction::ContentPruned(_)

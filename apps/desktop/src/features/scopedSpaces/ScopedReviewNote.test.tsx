@@ -28,6 +28,7 @@ const THEM = "b".repeat(64);
 
 const REVIEW: ScopedMessageReview = {
   revisionOperationId: "r".repeat(64),
+  reasons: [],
   entries: ["casino", "salak*"],
   expiresAtMs: NOW + 6 * DAY + 2 * HOUR,
 };

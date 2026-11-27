@@ -7,8 +7,8 @@ use hub_core::{
     ids::{DeviceId, RoomId},
     key_bundle::{KeyBundleChunk, KeyBundleHeader, header_matches},
     room_scoped_control::{
-        ChannelKeyEpochAnnouncementAction, DecodedRoomScopedControlAction,
-        decode_room_scoped_control_action,
+        ChannelKeyBundleCommitment, ChannelKeyEpochAnnouncementAction,
+        DecodedRoomScopedControlAction, decode_room_scoped_control_action,
     },
 };
 use hub_crypto::{ChannelEpochKey, DeviceKeyBundle, derive_channel_epoch_key_commitment};
@@ -16,9 +16,10 @@ use hub_room::{GovernanceState, ScopedChannelKeyEpoch};
 use hub_store::RoomScopedKeyPart;
 use std::{collections::BTreeMap, sync::Arc};
 
-/// Rollout remains OFF until desktop custody selection and all equivalence
-/// gates land. Tests can exercise the real sealer branch directly.
-pub(super) const BUNDLE_ROTATIONS_ENABLED: bool = false;
+/// Bundle custody is on: a rotation to more than 64 readers publishes one
+/// key bundle, and each reader stores only its own part. A reader whose
+/// authority the sealer lacks stays owed (`epoch_rotation::note_skipped`).
+pub(super) const BUNDLE_ROTATIONS_ENABLED: bool = true;
 
 /// Physical channel bindings select their exact root; independently gated channel
 /// bundles retain their own line even while the public Space has a root.
@@ -63,18 +64,22 @@ pub(super) fn epoch_sealing(
     }
     #[cfg(test)]
     if HIDE_ORIGINALS.with(std::cell::Cell::get) {
-        return Ok(EpochSealing::Inline);
+        return Ok(if epoch.key_bundle.is_some() {
+            EpochSealing::Bundle
+        } else {
+            EpochSealing::Inline
+        });
     }
     let held = governance::held_operation(app, state.room_id(), epoch.operation_id)?;
     match held.as_deref().map(decode_room_scoped_control_action) {
         Some(Ok(DecodedRoomScopedControlAction::ChannelKeyEpoch(action))) => {
-            if action.ext.key_bundle.is_none() {
-                Ok(EpochSealing::Inline)
+            Ok(if action.ext.key_bundle.is_some() {
+                EpochSealing::Bundle
             } else {
-                Err(ScopedRoomError::Pending { missing: 1 })
-            }
+                EpochSealing::Inline
+            })
         }
-        _ if BUNDLE_ROTATIONS_ENABLED => Err(ScopedRoomError::Pending { missing: 1 }),
+        _ if epoch.key_bundle.is_some() => Ok(EpochSealing::Bundle),
         _ => Ok(EpochSealing::Inline),
     }
 }
@@ -128,7 +133,7 @@ pub(super) fn epoch_original(
     else {
         return Ok(None);
     };
-    if action.epoch != epoch.epoch_id_body || action.key_commitment != epoch.key_commitment {
+    if action.epoch != epoch.epoch_id_body || action.epoch.key_commitment != epoch.key_commitment {
         return Ok(None);
     }
     let body = &operation.unsigned.id_body;
@@ -151,19 +156,18 @@ pub(super) fn original(
     Ok(epoch_original(app, state, epoch)?.filter(|(action, _)| action.ext.key_bundle.is_some()))
 }
 
+pub(super) type PendingEpoch = (
+    ScopedChannelKeyEpoch,
+    Option<ChannelKeyEpochAnnouncementAction>,
+    Option<KeyGrantor>,
+);
+
 pub(super) fn pending_epoch(
     app: &HubApp,
     room: RoomId,
     hash: [u8; 32],
     pending: &Pending,
-) -> Result<
-    Option<(
-        ScopedChannelKeyEpoch,
-        ChannelKeyEpochAnnouncementAction,
-        KeyGrantor,
-    )>,
-    ScopedRoomError,
-> {
+) -> Result<Option<PendingEpoch>, ScopedRoomError> {
     let state = governance::state(app, room)?;
     let line = pending.epoch.epoch_id_body.channel_id;
     let Some(epoch) = state.channel_key_epoch_by_id(line, pending.epoch.epoch_id) else {
@@ -174,10 +178,22 @@ pub(super) fn pending_epoch(
             .ext
             .key_bundle
             .is_some_and(|bundle| bundle.hash == hash)
-        && action == pending.action
-        && grantor == pending.grantor
+        && pending
+            .action
+            .as_ref()
+            .is_none_or(|pending| *pending == action)
+        && pending.grantor.is_none_or(|pending| pending == grantor)
     {
-        return Ok(Some((epoch.clone(), action, grantor)));
+        return Ok(Some((epoch.clone(), Some(action), Some(grantor))));
+    }
+    // A checkpoint- or stub-delivered epoch has no ORIGINAL here. Its state
+    // still commits the bundle hash, and the reader's own part opens to the
+    // committed key; the holder only supplies ciphertext.
+    if epoch.key_bundle.is_some_and(|bundle| bundle.hash == hash)
+        && pending.action.is_none()
+        && pending.grantor.is_none()
+    {
+        return Ok(Some((epoch.clone(), None, None)));
     }
     Ok(None)
 }
@@ -192,6 +208,21 @@ pub(super) fn verified_header(
     let Some(commitment) = action.ext.key_bundle else {
         return false;
     };
+    verified_header_for_commitment(header, bytes, epoch, &commitment, Some(grantor))
+}
+
+/// [`verified_header`] against a commitment this device got from trusted
+/// epoch state rather than an ORIGINAL. Without the signed action, the
+/// grantor must still be the epoch's issuer; its manifest is the header's,
+/// but the hash is the state's commitment, so a holder cannot substitute a
+/// bundle.
+pub(super) fn verified_header_for_commitment(
+    header: &KeyBundleHeader,
+    bytes: &[u8],
+    epoch: &ScopedChannelKeyEpoch,
+    commitment: &ChannelKeyBundleCommitment,
+    grantor: Option<KeyGrantor>,
+) -> bool {
     let total = header
         .chunks
         .as_slice()
@@ -199,12 +230,18 @@ pub(super) fn verified_header(
         .fold(bytes.len() as u64, |size, chunk| {
             size + u64::from(chunk.bytes)
         });
-    header_matches(header, bytes, &commitment)
+    let issuer = epoch.epoch_id_body;
+    let header_grantor = header.grantor();
+    header_matches(header, bytes, commitment)
         && total == u64::from(commitment.bytes)
-        && header.room_id == epoch.epoch_id_body.room_id
-        && header.line_id == epoch.epoch_id_body.channel_id
+        && header.room_id == issuer.room_id
+        && header.line_id == issuer.channel_id
         && header.epoch_id == epoch.epoch_id
-        && header.grantor() == grantor
+        && (grantor.is_some_and(|grantor| header_grantor == grantor)
+            || (grantor.is_none()
+                && header_grantor.account_id == issuer.issuer_account_id
+                && header_grantor.device_id == issuer.issuer_device_id
+                && header_grantor.device_generation == issuer.issuer_device_generation))
 }
 
 pub(super) fn own_part(
@@ -247,6 +284,20 @@ pub(super) fn open_part(
     {
         return Ok(None);
     }
+    open_verified_part(app, device, state, epoch, part)
+}
+
+/// Opens `part` against `epoch` and the reader's current membership, without
+/// requiring the signed ORIGINAL. The key commitment still authenticates the
+/// result: a holder cannot substitute another key. The caller has checked the
+/// part's bundle hash and grantor against trusted epoch state.
+fn open_verified_part(
+    app: &HubApp,
+    device: &DeviceKeyBundle,
+    state: &GovernanceState,
+    epoch: &ScopedChannelKeyEpoch,
+    part: &RoomScopedKeyPart,
+) -> Result<Option<ChannelEpochKey>, ScopedRoomError> {
     let local = app.scoped_room_runtime.local_account_id(app.store())?;
     let line = epoch.epoch_id_body.channel_id;
     let membership = if state.is_space_line_epoch(epoch.epoch_id) {
@@ -275,17 +326,37 @@ pub(super) fn open_part(
             return Ok(None);
         };
         let key = key.channel_key(root, &epoch.epoch_id_body)?;
-        return Ok((derive_channel_epoch_key_commitment(epoch.epoch_id, &key)
-            == epoch.key_commitment)
-            .then_some(key));
+        return Ok(
+            (derive_channel_epoch_key_commitment(&key) == epoch.key_commitment).then_some(key),
+        );
     }
     let Ok((key, _)) = hub_crypto::open_compact_key_grant(device, &aad, grant) else {
         return Ok(None);
     };
-    Ok(
-        (derive_channel_epoch_key_commitment(epoch.epoch_id, &key) == epoch.key_commitment)
-            .then_some(key),
-    )
+    Ok((derive_channel_epoch_key_commitment(&key) == epoch.key_commitment).then_some(key))
+}
+
+/// [`open_part`] for an epoch this device got from a checkpoint or stub: the
+/// part must name the epoch's committed bundle and its issuer, then it opens
+/// by the same key commitment.
+pub(super) fn open_part_with_commitment(
+    app: &HubApp,
+    device: &DeviceKeyBundle,
+    state: &GovernanceState,
+    epoch: &ScopedChannelKeyEpoch,
+    part: &RoomScopedKeyPart,
+    commitment: &ChannelKeyBundleCommitment,
+) -> Result<Option<ChannelEpochKey>, ScopedRoomError> {
+    let issuer = epoch.epoch_id_body;
+    if epoch.key_bundle != Some(*commitment)
+        || part.bundle_hash != commitment.hash
+        || part.grantor.account_id != issuer.issuer_account_id
+        || part.grantor.device_id != issuer.issuer_device_id
+        || part.grantor.device_generation != issuer.issuer_device_generation
+    {
+        return Ok(None);
+    }
+    open_verified_part(app, device, state, epoch, part)
 }
 
 pub(super) fn open_saved_part(
@@ -303,9 +374,9 @@ pub(super) fn open_saved_part(
         && let Some(root) = &epoch.audience_root
     {
         let key = root_key.channel_key(root, &epoch.epoch_id_body)?;
-        return Ok((derive_channel_epoch_key_commitment(epoch.epoch_id, &key)
-            == epoch.key_commitment)
-            .then_some(key));
+        return Ok(
+            (derive_channel_epoch_key_commitment(&key) == epoch.key_commitment).then_some(key),
+        );
     }
     let Some(part) = app.store().room_scoped_key_part(
         state.room_id(),
@@ -315,13 +386,22 @@ pub(super) fn open_saved_part(
     else {
         return Ok(None);
     };
-    open_part(app, device, state, epoch, &part)
+    if original(app, state, epoch)?.is_some() {
+        return open_part(app, device, state, epoch, &part);
+    }
+    let Some(commitment) = epoch.key_bundle else {
+        return Ok(None);
+    };
+    open_part_with_commitment(app, device, state, epoch, &part, &commitment)
 }
 
 pub(super) struct Pending {
     pub epoch: ScopedChannelKeyEpoch,
-    pub action: ChannelKeyEpochAnnouncementAction,
-    pub grantor: KeyGrantor,
+    /// The signed announcement, when this device holds its ORIGINAL.
+    pub action: Option<ChannelKeyEpochAnnouncementAction>,
+    /// The bundle hash from the ORIGINAL or from trusted epoch state.
+    pub commitment: ChannelKeyBundleCommitment,
+    pub grantor: Option<KeyGrantor>,
     pub header: Option<KeyBundleHeader>,
 }
 pub(super) type Headers = BTreeMap<[u8; 32], Pending>;
@@ -573,8 +653,12 @@ pub(super) fn note_verified_own_chunk(
     chunk: &KeyBundleChunk,
     bytes: &[u8],
 ) -> Result<(), ScopedRoomError> {
+    // The custody note feeds a manager's exposure proofs from the ORIGINAL.
+    // A checkpoint- or stub-delivered epoch has none here: the reader still
+    // keeps its own part (the key commitment authenticated it), and only
+    // this metadata is skipped. Failing here would drop the part.
     if original(app, state, epoch)?.is_none() {
-        return unavailable();
+        return Ok(());
     }
     let fresh = governance::state(app, state.room_id())?;
     let _ = app

@@ -4,45 +4,34 @@
 //! wherever that batch's author could not.
 //!
 //! A grant of channel access, a role assignment, an Admin appointment and a
-//! loss each carry, in their own batch, the keys and records of every channel
-//! their author reads ([`ScopedRoomUseCases::grant_channel_access`],
-//! `super::roles`, `super::denial`). A loss also rotates the channels it
-//! leaves exposed when its line epoch is old enough; otherwise the send path
-//! and this sweep rotate them, the sweep also for the loss's own author
-//! ([`sweep_trigger`]). A channel its author does not read, or
+//! loss each carry, in their own batch, the keys of every channel their
+//! author reads ([`ScopedRoomUseCases::grant_channel_access`],
+//! `super::roles`, `super::denial`). A loss states nothing in any channel
+//! (ADR 0066): its signed time is the whole boundary. It also rotates the
+//! channels it leaves exposed when its line epoch is old enough; otherwise
+//! the send path and this sweep rotate them, the sweep also for the loss's
+//! own author ([`sweep_trigger`]). A channel its author does not read, or
 //! whose keys its author cannot open, is left behind: a new reader there
-//! holds no key, the subject of a loss keeps its content there waiting for a
-//! record, and a reader that lost access still holds the current key. So a
-//! device that admits such a batch from elsewhere sweeps the channels it
-//! touches -- every channel for a Space-scope role, Admin or denial
+//! holds no key, and a reader that lost access still holds the current key.
+//! So a device that admits such a batch from elsewhere sweeps the channels
+//! it touches -- every channel for a Space-scope role, Admin or denial
 //! operation, its own channel for a channel access grant or revoke
 //! ([`sweep_trigger`]) -- a while later ([`DueSweep`]), and authors, from the
 //! state it reads then, what a device with its standing may:
 //!
-//! 1. **Records**, with `manage_channels` and access: every loss that asked
-//!    for the sweep, and the channel waits on, whose revocation's author
-//!    neither reads the channel nor is the loss's own subject -- the only
-//!    losses whose author's batch could not have carried the record
-//!    ([`unreached_revocations`];
-//!    [`ScopedRoomUseCases::complete_loss_records`]) -- and whose snapshot
-//!    this device took as it first stored the loss was caught up on the
-//!    channel (ADR 0055 plan slice S46d): the record states that snapshot.
-//!    They are found from the channel's governance and the writer lanes
-//!    the content index lists there
-//!    ([`ScopedRoomUseCases::fetch_loss_state`]).
-//! 2. **A rotation**, with `manage_channels` and access, when the channel's
+//! 1. **A rotation**, with `manage_channels` and access, when the channel's
 //!    current epoch reached an account that no longer reads it
 //!    ([`epoch_rotation::epoch_refresh`]).
-//! 3. **A reseal**, with access and the current epoch's key: that epoch to
+//! 2. **A reseal**, with access and the current epoch's key: that epoch to
 //!    every reader holding no key of it ([`epoch_rotation::unsealed_readers`]).
-//! 4. **History**, with access and each epoch's key: every admitted epoch to
+//! 3. **History**, with access and each epoch's key: every admitted epoch to
 //!    every reader of the channel's whole history holding no key of it -- the
 //!    owner, every Admin and, since ADR 0055 plan slice S35, every member
 //!    whose history there is `ALL_RETAINED`
 //!    ([`epoch_rotation::history_readers`],
 //!    [`ScopedRoomUseCases::seal_retained_epochs`]).
 //!
-//! 5. **Devices** (ADR 0055 plan slice S37e): for every account whose
+//! 4. **Devices** (ADR 0055 plan slice S37e): for every account whose
 //!    devices the sweep checks -- one whose authority this device newly
 //!    holds with another current manifest, or this device's own account --
 //!    a rotation, with `manage_channels`, when the current epoch reached one
@@ -51,32 +40,22 @@
 //!    [`ScopedRoomUseCases::seal_account_devices`]; see `super::epoch_rotation`'s
 //!    "Devices").
 //!
-//! A device loss arriving from elsewhere (ADR 0055 plan slice S37g, owner
-//! decision 88) asks for a sweep of every channel too, so step 1 records it
-//! in each channel its device's account no longer reads; the account's own
-//! devices record it everywhere else, each once it caught up on the channel
-//! (`super::denial`'s "Device losses"). So does an ownership transfer (plan
-//! slice S38), its old owner's loss of the ownership: the old owner, who read
-//! every channel, records its own loss in its batch as a leaver does, so step
-//! 1 leaves it be, and step 4 seals every channel's history to the new owner
-//! wherever the transfer's batch could not.
+//! An ownership transfer (plan slice S38) asks for a sweep of every channel
+//! too, so step 3 seals every channel's history to the new owner wherever
+//! the transfer's batch could not.
 //!
-//! A channel this device does not read is skipped: it holds no key there and
-//! could state nothing of it in a record. So is a deleted channel, and every
-//! channel of a deleted Space (ADR 0055 plan slice S41c): nothing is ever
-//! written or read there again, so none of its keys or records is owed.
+//! A channel this device does not read is skipped: it holds no key there.
+//! So is a deleted channel, and every channel of a deleted Space (ADR 0055
+//! plan slice S41c): nothing is ever written or read there again, so none
+//! of its keys is owed.
 //!
 //! # When
 //!
-//! A record states the subject's chains as its author had admitted them, and
-//! concurrent records of one loss intersect, so a sweeper that lags behind
-//! the loss's author would cut what the author's own record keeps (design
-//! risk 1). SEC-1: the watcher also pays the local owed rotations a loss
+//! SEC-1: the watcher also pays the local owed rotations a loss
 //! batch recorded when it skipped its in-batch rotation -- when a row falls
 //! due, and in its first pass after a start for the rows already due -- so
 //! the wait before a pass is the smaller of the sweep's own and the room's
-//! earliest owed row. Beside recording only what the author could not reach, a sweep
-//! therefore waits: [`SCOPED_SYNC_ANTI_ENTROPY_INTERVAL`] -- by which time
+//! earliest owed row. A sweep waits: [`SCOPED_SYNC_ANTI_ENTROPY_INTERVAL`] -- by which time
 //! every session of this device has run a heads round since the trigger and
 //! pulled what its peer held, the originating batch's records, keys and
 //! rotations included -- plus a jitter of one to five seconds, so the devices
@@ -187,7 +166,6 @@ use std::{
 use hub_core::{
     ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomOperationId},
     room_operation::RoomOperationKind,
-    room_permissions::RoomPermissions,
     room_scoped_control::{
         DecodedRoomScopedControlAction, RoomOwnershipOfferClosedAction, RoomScopedControlAction,
         decode_room_scoped_control_action,
@@ -423,10 +401,7 @@ fn eligible_devices(
     Ok(index::counted_key_holders(store, state, current.epoch_id)?
         .into_iter()
         .filter(|(account_id, _, _)| {
-            !managers_only
-                || state
-                    .permission_of(*account_id)
-                    .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS))
+            !managers_only || super::epoch_rotation::may_rotate(state, *account_id)
         })
         .map(|(_, device_id, _)| device_id)
         .collect())
@@ -1510,11 +1485,7 @@ pub(super) fn owe_room_rotation(
     let Ok(state) = governance::state(app, room_id) else {
         return false;
     };
-    if state.is_archived()
-        || !state
-            .permission_of(local_account_id)
-            .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS))
-    {
+    if state.is_archived() || !super::epoch_rotation::may_rotate(&state, local_account_id) {
         return false;
     }
     let line = state.space_line();
@@ -1606,10 +1577,7 @@ async fn note_exposures(app: &Arc<HubApp>, room_id: RoomId, target: &SweepTarget
         let now_ms = current_time_ms()?;
         let local_account_id = app.scoped_rooms().local_account_id().ok()?;
         let state = governance::state(&app, room_id).ok()?;
-        if state
-            .permission_of(local_account_id)
-            .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS))
-        {
+        if super::epoch_rotation::may_rotate(&state, local_account_id) {
             return None;
         }
         let channels = match &target.channels {
@@ -1831,9 +1799,7 @@ impl ScopedRoomUseCases {
                 "scoped sweep: closing an offer to a gone heir failed"
             );
         }
-        let manager = state
-            .permission_of(author.account_id())
-            .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS));
+        let manager = super::epoch_rotation::may_rotate(&state, author.account_id());
         let devices = if !manager {
             // A reader may repair its own devices, never seal for other accounts.
             Some(
@@ -1959,14 +1925,13 @@ impl ScopedRoomUseCases {
         if !reads || state.is_archived() || state.is_channel_archived(channel_id) {
             return Ok(());
         }
-        let manages_channels = state
-            .permission_of(local_account_id)
-            .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS));
+        let manages_channels = super::epoch_rotation::may_rotate(&state, local_account_id);
         let store = self.app.store();
         // A rotation always commits: at least its announcement.
         if manages_channels
             && epoch_rotation::epoch_refresh_with_bundles(&self.app, &state, channel_id)?
                 == EpochRefresh::Rotate
+            && super::denial::line_rotation_due_for(&state, channel_id, now_ms)
             && gate.acts(RankedSteps::ROTATE, || {
                 eligible_devices(store, &state, channel_id, true)
             })?
@@ -2067,9 +2032,7 @@ impl ScopedRoomUseCases {
             return Ok(());
         }
         let room_id = author.room_id();
-        let manages_channels = state
-            .permission_of(author.account_id())
-            .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS));
+        let manages_channels = super::epoch_rotation::may_rotate(&state, author.account_id());
         if !manages_channels && !gate.unranked() {
             return Ok(());
         }
@@ -2114,6 +2077,7 @@ impl ScopedRoomUseCases {
         let store = self.app.store();
         if manages_channels
             && revoked
+            && super::denial::line_rotation_due_for(&state, channel_id, now_ms)
             && gate.acts(RankedSteps::ROTATE, || {
                 eligible_devices(store, &state, channel_id, true)
             })?

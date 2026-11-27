@@ -170,26 +170,32 @@ describe("preview word filter: the composer's check", () => {
   it("names what would refuse and what would hold a text (whole words and starts, folded)", async () => {
     install();
     await scopedSetWordFilter(TOKYO, RULE);
-    expect(await scopedCheckOutgoingText(TOKYO, "hello there")).toEqual({ blocked: [], held: [] });
+    expect(await scopedCheckOutgoingText(TOKYO, "hello there")).toEqual({ blocked: [], held: [], blockedReasons: [], heldReasons: [] });
     expect(await scopedCheckOutgoingText(TOKYO, "buy CASINO now")).toEqual({
       blocked: [],
       held: ["casino"],
+      blockedReasons: [],
+      heldReasons: [],
     });
     expect(await scopedCheckOutgoingText(TOKYO, "sen salaklar\u0131n biri")).toEqual({
       blocked: ["salak*"],
       held: [],
+      blockedReasons: [],
+      heldReasons: [],
     });
     // A word that only contains an entry is not that entry.
-    expect(await scopedCheckOutgoingText(TOKYO, "casinos")).toEqual({ blocked: [], held: [] });
+    expect(await scopedCheckOutgoingText(TOKYO, "casinos")).toEqual({ blocked: [], held: [], blockedReasons: [], heldReasons: [] });
     expect(await scopedCheckOutgoingText(TOKYO, "casino salak")).toEqual({
       blocked: ["salak*"],
       held: ["casino"],
+      blockedReasons: [],
+      heldReasons: [],
     });
   });
 
   it("is open to every member, with or without the permission", async () => {
     install();
-    expect(await scopedCheckOutgoingText(HUB_DEV, "hello")).toEqual({ blocked: [], held: [] });
+    expect(await scopedCheckOutgoingText(HUB_DEV, "hello")).toEqual({ blocked: [], held: [], blockedReasons: [], heldReasons: [] });
   });
 });
 

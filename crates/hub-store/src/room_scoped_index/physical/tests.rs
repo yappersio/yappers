@@ -503,6 +503,7 @@ fn every_logical_table_has_its_own_place() {
         T::AttachmentRefs,
         T::MessagePayloadRefs,
         T::Mentions,
+        T::AutoModFingerprints,
         T::UnreadCounters,
         T::Objectless,
         T::GovRecords,

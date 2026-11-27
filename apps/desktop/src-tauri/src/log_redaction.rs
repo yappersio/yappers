@@ -23,6 +23,10 @@
 //!    eight digits (the ids of a log line stay comparable between two devices), any other run
 //!    with both letters and digits goes whole.
 //!
+//! A seventh pass, [`tag_ids`], runs where lines are kept (ADR 0067): the value of a field that
+//! names an account, a peer, a room, a device, an endpoint or an origin becomes a short salted
+//! tag (`~1a2b3c4d`). Lines of one install stay correlatable; the stored log names no one.
+//!
 //! Message text and recovery words are never written to a log in the first place; that is the
 //! rule, and this pass only catches a slip of it. The result of a pass is stable: redacting
 //! redacted text changes nothing.
@@ -121,6 +125,79 @@ impl<'a> Rewrite<'a> {
         }
         self.out
     }
+}
+
+/// The field names (lowercase, without `_`) whose value is an id or an address of someone.
+const ID_FIELD_NAMES: [&str; 26] = [
+    "account",
+    "accountid",
+    "peer",
+    "peerid",
+    "room",
+    "roomid",
+    "space",
+    "spaceid",
+    "device",
+    "deviceid",
+    "endpoint",
+    "endpointid",
+    "origin",
+    "node",
+    "nodeid",
+    "member",
+    "sender",
+    "owner",
+    "author",
+    "contact",
+    "friend",
+    "holder",
+    "remote",
+    "target",
+    "addr",
+    "address",
+];
+
+/// Whether `name` is the name of an id field ([`ID_FIELD_NAMES`]).
+fn is_id_name(name: &str) -> bool {
+    let plain = name.to_ascii_lowercase().replace('_', "");
+    ID_FIELD_NAMES.contains(&plain.as_str())
+}
+
+/// Replaces the value of every id field in `text` with its salted tag under `salt` (see the
+/// module doc). A value already redacted or tagged stays as it is.
+pub(crate) fn tag_ids(text: &str, salt: &[u8; 32]) -> String {
+    let bytes = text.as_bytes();
+    let mut rewrite = Rewrite::new(text);
+    let mut at = 0;
+    while at < bytes.len() {
+        if !is_ident_byte(bytes[at]) {
+            at += 1;
+            continue;
+        }
+        let name_end = at + run_len(bytes, at, is_ident_byte);
+        let preceded = at > 0 && is_ident_byte(bytes[at - 1]);
+        let start = if !preceded && text.get(at..name_end).is_some_and(is_id_name) {
+            value_start(bytes, name_end)
+        } else {
+            None
+        };
+        at = match start {
+            Some(start) => {
+                let end = value_end(bytes, start);
+                let value = text.get(start..end).unwrap_or("");
+                if !value.is_empty() && !value.starts_with('[') && !value.starts_with('~') {
+                    let tag = format!(
+                        "~{}",
+                        hub_crypto::data_at_rest::log_tag_with(salt, value.as_bytes())
+                    );
+                    rewrite.replace(start, end, &tag);
+                }
+                end.max(name_end)
+            }
+            None => name_end,
+        };
+    }
+    rewrite.finish()
 }
 
 /// How many bytes from `from` on satisfy `keep`.

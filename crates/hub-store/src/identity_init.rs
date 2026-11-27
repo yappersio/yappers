@@ -200,7 +200,7 @@ fn stage_journal(data_dir: &Path, encoded: &[u8]) -> StoreResult<()> {
     let mut file = options
         .open(&temp)
         .map_err(|source| identity_io("create", &temp, source))?;
-    file.write_all(encoded)
+    file.write_all(&seal_identity_file(data_dir, JOURNAL_FILE, encoded)?)
         .map_err(|source| identity_io("write", &temp, source))?;
     file.sync_all()
         .map_err(|source| identity_io("sync", &temp, source))?;
@@ -470,7 +470,45 @@ fn read_optional(path: &Path) -> StoreResult<Option<Vec<u8>>> {
     read_optional_with_limit(path, MAX_JOURNAL_BYTES)
 }
 
+/// What sealing adds to an identity file: the layout tag, the nonce and the tag.
+const SEALING_BYTES: usize = 4 + 24 + 16;
+
+/// The purpose an identity file at `path` is sealed for: its final name (a staged `.tmp` copy
+/// carries the name it is published under).
+fn identity_purpose(path: &Path) -> String {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    name.strip_suffix(".tmp").unwrap_or(name).to_owned()
+}
+
+/// `plaintext` sealed as the identity file `name` of `data_dir` (ADR 0067: the folder's
+/// document key; these files name the account, its device and its endpoint).
+fn seal_identity_file(data_dir: &Path, name: &str, plaintext: &[u8]) -> StoreResult<Vec<u8>> {
+    crate::data_key::for_data_dir(data_dir)?
+        .sealed_files(hub_crypto::DataPurpose::JsonDocs)
+        .seal(name, plaintext, &mut hub_crypto::OsEntropy)
+        .map_err(|_| StoreError::IdentityInitCorrupt("an identity file could not be sealed"))
+}
+
+/// The opened contents of the sealed identity file at `path`, at most `maximum` bytes.
 fn read_optional_with_limit(path: &Path, maximum: usize) -> StoreResult<Option<Vec<u8>>> {
+    let Some(sealed) = read_sealed_optional(path, maximum + SEALING_BYTES)? else {
+        return Ok(None);
+    };
+    let data_dir = path.parent().unwrap_or(Path::new("."));
+    let opened = crate::data_key::for_data_dir(data_dir)?
+        .sealed_files(hub_crypto::DataPurpose::JsonDocs)
+        .open(&identity_purpose(path), &sealed)
+        .map_err(|_| StoreError::IdentityInitCorrupt("an identity file does not open"))?;
+    if opened.len() > maximum {
+        return Err(StoreError::IdentityInitCorrupt("journal exceeds its limit"));
+    }
+    Ok(Some(opened.to_vec()))
+}
+
+fn read_sealed_optional(path: &Path, maximum: usize) -> StoreResult<Option<Vec<u8>>> {
     let file = match File::open(path) {
         Ok(file) => file,
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -520,3 +558,17 @@ fn identity_io(operation: &'static str, path: &Path, source: std::io::Error) -> 
 
 #[cfg(test)]
 mod tests;
+
+/// Test-only: the opened bytes of the sealed identity file at `path`.
+#[cfg(test)]
+pub(crate) fn read_identity_file_for_test(path: &Path) -> Vec<u8> {
+    read_optional_with_limit(path, 1 << 20).unwrap().unwrap()
+}
+
+/// Test-only: writes `plaintext` sealed as the identity file at `path`.
+#[cfg(test)]
+pub(crate) fn write_identity_file_for_test(path: &Path, plaintext: &[u8]) {
+    let data_dir = path.parent().unwrap();
+    let sealed = seal_identity_file(data_dir, &identity_purpose(path), plaintext).unwrap();
+    std::fs::write(path, sealed).unwrap();
+}

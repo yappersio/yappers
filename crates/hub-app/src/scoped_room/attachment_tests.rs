@@ -2647,11 +2647,10 @@ fn rotate_channel_epoch(
             issuer_device_id: owner.device().device_id(),
             issuer_device_generation: owner.device().generation(),
             nonce,
+            previous_epoch_id: Some(derive_channel_key_epoch_id(&current).unwrap()),
+            key_commitment: nonce,
         },
         reason: ChannelKeyEpochReasonKind::ROTATED,
-        previous_epoch_id: Some(derive_channel_key_epoch_id(&current).unwrap()),
-        // No key of the new epoch is ever sealed: any nonzero commitment.
-        key_commitment: nonce,
         ext: Default::default(),
     };
     let control = RoomScopedControlAction::channel_key_epoch(&action).unwrap();

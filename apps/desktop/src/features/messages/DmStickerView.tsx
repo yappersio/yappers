@@ -26,6 +26,8 @@ export function DmStickerView({
   held,
   sticker,
   fallback,
+  sender = null,
+  nameOf,
 }: {
   peerAccountId: string;
   deliveryId: string;
@@ -33,6 +35,10 @@ export function DmStickerView({
   held: boolean;
   sticker: ConversationStickerSnapshot;
   fallback: ReactNode;
+  /** Who sent it: the peer or this account. */
+  sender?: string | null;
+  /** Names this app knows: the peer's and this account's own. */
+  nameOf?(accountId: string): string | undefined;
 }) {
   const view = useStickerBytes(
     `${peerAccountId}:${deliveryId}`,
@@ -40,5 +46,14 @@ export function DmStickerView({
     () => directStickerBytes(peerAccountId, deliveryId),
     (code) => DM_STICKER_REFUSALS.has(code),
   );
-  return <StickerFigure view={view} title={sticker.title} fallback={fallback} />;
+  return (
+    <StickerFigure
+      view={view}
+      title={sticker.title}
+      fallback={fallback}
+      pack={sticker.pack ?? null}
+      sender={sender}
+      nameOf={nameOf}
+    />
+  );
 }

@@ -115,5 +115,6 @@ describe("user-visible copy comes from a catalog", () => {
       violations.push(...jsxViolations(file, source, ast));
     }
     expect(violations).toEqual([]);
-  });
+    // Parses every source file: seconds of work that a loaded machine stretches past the default.
+  }, 60_000);
 });

@@ -47,9 +47,7 @@ use super::{
 const THUMBS_UP: &str = "\u{1f44d}";
 const HEART: &str = "\u{2764}\u{fe0f}";
 
-/// A text long enough that its message's payload could name an attachment,
-/// so the decrypt worker is handed its revision (PERF1,
-/// `derived::may_reference_attachments`); a shorter one is never queued.
+/// A text long enough that its message's payload could name an attachment.
 const LONG_TEXT: &str = "a message long enough that its payload could name an attachment, \
                          so the decrypt worker is handed its revision to derive references";
 
@@ -1392,7 +1390,7 @@ fn a_grant_whose_key_misses_the_commitment_is_skipped_for_the_next() {
         .expect("the epoch is announced")
         .key_commitment;
     assert_eq!(
-        hub_crypto::derive_channel_epoch_key_commitment(epoch_id, &key),
+        hub_crypto::derive_channel_epoch_key_commitment(&key),
         announced
     );
     assert_eq!(

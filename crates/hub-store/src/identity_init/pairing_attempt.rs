@@ -582,7 +582,7 @@ fn save(store: &Store, value: &Attempt, new: bool) -> StoreResult<()> {
     let mut file = options
         .open(&temp)
         .map_err(|error| super::identity_io("create pairing attempt", &temp, error))?;
-    file.write_all(&bytes)
+    file.write_all(&super::seal_identity_file(store.data_dir(), FILE, &bytes)?)
         .and_then(|_| file.sync_all())
         .map_err(|error| super::identity_io("write pairing attempt", &temp, error))?;
     drop(file);

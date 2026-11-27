@@ -4013,7 +4013,7 @@ mod tests {
         )
         .expect("descriptor");
         let revision = encode_current_revision(1).expect("revision");
-        let database = redb::Database::open(path).expect("database");
+        let database = crate::open_database_file(path, false).expect("database");
         let write = database.begin_write().expect("write");
         {
             let mut descriptors = write
@@ -4047,7 +4047,7 @@ mod tests {
 
         let account_id = AccountId::from_bytes([205; 32]);
         let oversized = vec![0_u8; MAX_CURRENT_DESCRIPTOR_BYTES + 1];
-        let database = redb::Database::open(path).expect("database");
+        let database = crate::open_database_file(path, false).expect("database");
         let write = database.begin_write().expect("write");
         {
             let mut descriptors = write

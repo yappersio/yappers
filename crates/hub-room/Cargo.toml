@@ -17,6 +17,7 @@ blake3.workspace = true
 hub-core.workspace = true
 hub-crypto.workspace = true
 hub-viewbase.workspace = true
+postcard.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 

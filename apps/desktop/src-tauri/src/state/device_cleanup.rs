@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     DesktopState, DesktopStateError, StartupAccount, encode_id, now_ms,
     scoped_spaces::{map_scoped_room_error, scoped_stale_binding},
-    settings_file::{read_settings_file, write_settings_file},
+    settings_file::{read_sealed_settings_file, write_sealed_settings_file},
 };
 
 /// The cleanups asked for and not finished yet.
@@ -183,7 +183,7 @@ impl DesktopState {
     }
 
     fn cleanup_intents(&self) -> Vec<CleanupIntent> {
-        read_settings_file(&self.app.store().data_dir().join(INTENT_FILE))
+        read_sealed_settings_file(&self.app.store().data_dir().join(INTENT_FILE))
             .unwrap_or_else(|error| {
                 tracing::warn!(%error, "device cleanup: the unfinished cleanups could not be read");
                 None
@@ -199,7 +199,7 @@ impl DesktopState {
                 result => result,
             }
         } else {
-            write_settings_file(&path, &intents)
+            write_sealed_settings_file(&path, &intents)
         };
         written.map_err(|error| {
             tracing::warn!(%error, "device cleanup: the cleanup intent could not be written");

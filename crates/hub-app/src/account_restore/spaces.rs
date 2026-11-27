@@ -71,7 +71,6 @@ const SHARE_ADDRESSES: usize = SPACE_DIRECTORY_ROOMS * SPACE_DIRECTORY_BOOTSTRAP
 const FRIEND_ADDRESSES: usize = FRIEND_CANDIDATES * SPACE_DIRECTORY_BOOTSTRAP_HINTS;
 /// The candidates file, under the app's data directory: a restart before they verify keeps them.
 const CANDIDATES_FILE: &str = "restore-space-candidates.bin";
-const STAGED_CANDIDATES_FILE: &str = "restore-space-candidates.bin.tmp";
 
 /// Where a restored device learned Spaces from, for its log line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -217,8 +216,7 @@ impl SpaceRecoveryState {
 }
 
 fn load(data_dir: &Path) -> Vec<Candidate> {
-    std::fs::read(data_dir.join(CANDIDATES_FILE))
-        .ok()
+    hub_store::data_key::read_document(data_dir, CANDIDATES_FILE)
         .and_then(|bytes| postcard::from_bytes::<Vec<Candidate>>(&bytes).ok())
         .unwrap_or_default()
         .into_iter()
@@ -233,9 +231,7 @@ fn save(data_dir: &Path, candidates: &[Candidate]) {
             return Ok(());
         }
         let bytes = postcard::to_allocvec(candidates).map_err(std::io::Error::other)?;
-        let staged = data_dir.join(STAGED_CANDIDATES_FILE);
-        std::fs::write(&staged, bytes)?;
-        std::fs::rename(staged, data_dir.join(CANDIDATES_FILE))
+        hub_store::data_key::write_document(data_dir, CANDIDATES_FILE, &bytes)
     })();
     if let Err(error) = saved {
         tracing::debug!(%error, "restore: the Space candidates were not saved");

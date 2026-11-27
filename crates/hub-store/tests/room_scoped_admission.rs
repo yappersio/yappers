@@ -266,7 +266,7 @@ fn poke_operation_row(
     let mut key = Vec::with_capacity(64);
     key.extend_from_slice(scope_id.as_bytes());
     key.extend_from_slice(operation_id.as_bytes());
-    let database = redb::Database::open(dir.join("hub.redb")).unwrap();
+    let database = hub_store::open_database_file(dir.join("hub.redb"), false).unwrap();
     let write = database.begin_write().unwrap();
     write
         .open_table(OPERATIONS)

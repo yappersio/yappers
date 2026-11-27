@@ -52,6 +52,10 @@ pub enum MessageType {
     DmHistoryShare = 0x002d,
     /// Note 33, S7: one mini app realtime frame on a live DM connection.
     DmAppRealtime = 0x002e,
+    /// Stickers: a request for one public sticker pack item by its hash.
+    StickerPackRequest = 0x002f,
+    /// Stickers: the item a holder serves, or none.
+    StickerPackResponse = 0x0030,
 }
 
 impl MessageType {
@@ -118,6 +122,8 @@ impl MessageType {
             0x002c => Some(Self::FriendRecoveryFrame),
             0x002d => Some(Self::DmHistoryShare),
             0x002e => Some(Self::DmAppRealtime),
+            0x002f => Some(Self::StickerPackRequest),
+            0x0030 => Some(Self::StickerPackResponse),
             _ => None,
         }
     }

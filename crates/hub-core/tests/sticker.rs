@@ -1,7 +1,9 @@
 use hub_core::{
-    ids::RoomOperationId,
+    ids::{AccountId, RoomOperationId},
     sticker::{
-        STICKER_MAX_BYTES, STICKER_MAX_DIMENSION, StickerMarker, StickerMarkerError, StickerTitle,
+        STICKER_MAX_BYTES, STICKER_MAX_DIMENSION, STICKER_MAX_DURATION_MS, STICKER_MAX_FRAMES,
+        STICKER_MIN_FRAME_MS, StickerMarker, StickerMarkerError, StickerPackId, StickerPackRef,
+        StickerTitle,
     },
 };
 
@@ -12,6 +14,7 @@ fn marker() -> StickerMarker {
         height: 160,
         sticker_id: [7; 32],
         pack_item: Some(RoomOperationId::from_bytes([8; 32])),
+        ext: Default::default(),
     }
 }
 
@@ -25,6 +28,9 @@ fn a_sticker_marker_keeps_its_identity_and_provenance() {
     );
     assert_eq!(STICKER_MAX_DIMENSION, 320);
     assert_eq!(STICKER_MAX_BYTES, 512 * 1024);
+    assert_eq!(STICKER_MAX_FRAMES, 60);
+    assert_eq!(STICKER_MAX_DURATION_MS, 3_000);
+    assert_eq!(STICKER_MIN_FRAME_MS, 20);
 }
 
 #[test]
@@ -61,7 +67,75 @@ fn a_sticker_title_is_sanitized_and_bounded() {
 fn a_personal_sticker_has_no_pack_item() {
     let personal = StickerMarker {
         pack_item: None,
+        ext: Default::default(),
         ..marker()
     };
     assert_eq!(personal.validate(), Ok(()));
+}
+
+fn pack_ref() -> StickerPackRef {
+    StickerPackRef {
+        author: AccountId::from_bytes([1; 32]),
+        pack_id: StickerPackId([2; 16]),
+        manifest: [3; 32],
+    }
+}
+
+/// Golden vector: a marker with a pack reference in its extension region.
+/// The region is the marker's last field, so an empty one is one zero byte.
+#[test]
+fn a_marker_with_a_pack_reference_has_a_fixed_encoding() {
+    let mut with_pack = marker();
+    with_pack.ext.pack = Some(pack_ref());
+    assert_eq!(with_pack.validate(), Ok(()));
+    let encoded = postcard::to_allocvec(&with_pack).unwrap();
+    let plain = postcard::to_allocvec(&marker()).unwrap();
+    assert_eq!(plain.last(), Some(&0));
+    let mut expected = plain[..plain.len() - 1].to_vec();
+    // Region length 82, field 2, value length 80, then author, pack id, manifest.
+    expected.extend_from_slice(&[82, 2, 80]);
+    expected.extend_from_slice(&[1; 32]);
+    expected.extend_from_slice(&[2; 16]);
+    expected.extend_from_slice(&[3; 32]);
+    assert_eq!(encoded, expected);
+    assert_eq!(
+        postcard::from_bytes::<StickerMarker>(&encoded).unwrap(),
+        with_pack
+    );
+}
+
+#[test]
+fn a_marker_refuses_a_zero_pack_reference_and_an_unknown_critical_field() {
+    for bad in [
+        StickerPackRef {
+            author: AccountId::from_bytes([0; 32]),
+            ..pack_ref()
+        },
+        StickerPackRef {
+            pack_id: StickerPackId([0; 16]),
+            ..pack_ref()
+        },
+        StickerPackRef {
+            manifest: [0; 32],
+            ..pack_ref()
+        },
+    ] {
+        let mut marker = marker();
+        marker.ext.pack = Some(bad);
+        assert_eq!(marker.validate(), Err(StickerMarkerError::PackRef));
+    }
+    // A newer build's critical field: the marker is unusable here, the
+    // message shows its normal attachment, and nothing fails to decode.
+    let mut plain = postcard::to_allocvec(&marker()).unwrap();
+    plain.pop();
+    plain.extend_from_slice(&[3, 3, 1, 9]);
+    let decoded = postcard::from_bytes::<StickerMarker>(&plain).unwrap();
+    assert_eq!(decoded.validate(), Err(StickerMarkerError::Unknown(3)));
+    // An ignorable one is kept and the marker stays usable.
+    let mut plain = postcard::to_allocvec(&marker()).unwrap();
+    plain.pop();
+    plain.extend_from_slice(&[3, 4, 1, 9]);
+    let decoded = postcard::from_bytes::<StickerMarker>(&plain).unwrap();
+    assert_eq!(decoded.validate(), Ok(()));
+    assert_eq!(postcard::to_allocvec(&decoded).unwrap(), plain);
 }

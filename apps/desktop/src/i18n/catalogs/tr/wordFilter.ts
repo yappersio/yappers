@@ -108,6 +108,13 @@ export const wordFilterMessages: MessageCatalog["wordFilter"] = {
     queueChannel: (name: string): string => `#${name}`,
     queueUnknownChannel: "görmediğin bir kanal",
     queueMatched: (entries: string): string => `Eşleşen: ${entries}`,
+    queueReasons: (reasons: string): string => `Şunun için tutuldu: ${reasons}`,
+    reasons: {
+      link: "bağlantılar",
+      mentions: "anmalar",
+      repeat: "tekrarlanan metin",
+      rate: "mesaj hızı",
+    },
     queueNotReadable: "Bu mesaj bu cihazda henüz okunamıyor.",
     queueCount: (count: number): string => `${count} mesaj`,
     approve: "Onayla",

@@ -227,6 +227,11 @@ pub struct ScopedChannelKeyEpoch {
     /// The announcement's commitment to the epoch's key
     /// (`hub_crypto::derive_channel_epoch_key_commitment`).
     pub key_commitment: [u8; 32],
+    /// The announcement's key-bundle commitment, when its seals travel as a
+    /// bundle rather than inline (P-KEY-BUNDLE). Kept in the epoch state so a
+    /// reader that got this epoch from a checkpoint or stub can still request
+    /// its own part by hash.
+    pub key_bundle: Option<hub_core::room_scoped_control::ChannelKeyBundleCommitment>,
     pub operation_id: RoomOperationId,
 }
 

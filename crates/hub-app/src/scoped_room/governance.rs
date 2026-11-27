@@ -699,6 +699,27 @@ pub(super) fn content_clock_ms(app: &HubApp) -> Result<u64, ScopedRoomError> {
     Ok(raw_ms.max(app.message_clock().now_ms(raw_ms)))
 }
 
+/// SEC-1: the clock an owed rotation judges its line's coalescing window by:
+/// this device's clock.
+#[cfg(not(test))]
+pub(super) fn owed_rotation_clock_ms(_app: &HubApp) -> Option<u64> {
+    super::session_runtime::current_time_ms()
+}
+
+/// Test-only: the clock a test set ([`set_admission_clock`]), else this
+/// device's, so a paused-clock test judges the window on its own clock
+/// rather than on how fast the machine ran.
+#[cfg(test)]
+pub(super) fn owed_rotation_clock_ms(app: &HubApp) -> Option<u64> {
+    let clock = *app
+        .scoped_room_runtime
+        .governances()
+        .clock
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    clock.or_else(super::session_runtime::current_time_ms)
+}
+
 /// Test-only: sets the clock this app's admissions judge future-dated
 /// records against, for rooms loaded from now on.
 #[cfg(test)]

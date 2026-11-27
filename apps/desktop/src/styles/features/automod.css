@@ -1,0 +1,85 @@
+/*
+ * The Space AutoMod rules (2026-11-27): Space settings > Moderation, beside the word filter. The link
+ * domain list is chips, each rule its own group, and the bounds/honesty lines sit under the editor.
+ * Imported into hub.features by styles/imports/automod.css; every value is a token.
+ */
+
+.hub-scope-automod.hub-part-editor {
+  display: grid;
+  gap: var(--hub-space-3);
+  min-width: 0;
+}
+
+.hub-scope-automod:is(.hub-part-lead, .hub-part-field-hint),
+.hub-scope-automod.hub-part-limits,
+.hub-scope-automod.hub-part-honesty {
+  margin: 0;
+  color: var(--hub-text-secondary);
+}
+
+.hub-scope-automod.hub-part-group-title {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--hub-space-2);
+  margin: 0;
+  color: var(--hub-text-primary);
+}
+
+.hub-scope-automod.hub-part-group {
+  display: grid;
+  gap: var(--hub-space-2);
+  min-width: 0;
+}
+
+.hub-scope-automod.hub-part-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hub-space-1-5);
+  max-block-size: 9.5rem;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.hub-scope-automod.hub-part-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hub-space-0-5);
+  min-block-size: var(--hub-space-6);
+  padding-inline: var(--hub-space-2) var(--hub-space-0-5);
+  border: var(--hub-line-width, 1px) solid var(--hub-line-subtle);
+  border-radius: var(--hub-radius-pill);
+  background: var(--hub-surface-sunken);
+  color: var(--hub-text-primary);
+}
+
+.hub-scope-automod.hub-part-chip-text {
+  overflow-wrap: anywhere;
+}
+
+.hub-scope-automod.hub-part-roles {
+  display: grid;
+  gap: var(--hub-space-1);
+}
+
+.hub-scope-automod.hub-part-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hub-space-2);
+}
+
+.hub-scope-automod.hub-part-outcome {
+  min-block-size: 1lh;
+  margin: 0;
+}
+
+.hub-scope-automod.hub-part-outcome[data-tone="danger"] {
+  color: var(--hub-danger-ink);
+}
+
+.hub-scope-automod.hub-part-loading {
+  display: grid;
+  gap: var(--hub-space-2);
+}

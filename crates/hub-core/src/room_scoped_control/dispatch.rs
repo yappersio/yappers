@@ -58,6 +58,8 @@ pub enum DecodedRoomScopedControlAction {
     OwnershipOfferClosed(RoomOwnershipOfferClosedAction),
     WordFilterSet(RoomWordFilterSetAction),
     WordFilterEntriesSet(RoomWordFilterEntriesSetAction),
+    AutoModSet(RoomAutoModSetAction),
+    AutoModLinkDomainsSet(RoomAutoModLinkDomainsSetAction),
     MessageApproved(RoomMessageApprovedAction),
     GovernanceCheckpoint(RoomGovernanceCheckpointAction),
     SpaceEveryonePermissionsSet(RoomSpaceEveryonePermissionsSetAction),
@@ -379,6 +381,14 @@ impl RoomScopedControlAction {
     ) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::WORD_FILTER_ENTRIES_SET, body)
     }
+    pub fn automod_set(body: &RoomAutoModSetAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::AUTOMOD_SET, body)
+    }
+    pub fn automod_link_domains_set(
+        body: &RoomAutoModLinkDomainsSetAction,
+    ) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::AUTOMOD_LINK_DOMAINS_SET, body)
+    }
     pub fn message_approved(body: &RoomMessageApprovedAction) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::MESSAGE_APPROVED, body)
     }
@@ -521,6 +531,12 @@ impl RoomScopedControlAction {
             RoomScopedControlKind::WORD_FILTER_ENTRIES_SET => {
                 decode_canonical_body(self.body.as_slice())
                     .map(DecodedRoomScopedControlAction::WordFilterEntriesSet)
+            }
+            RoomScopedControlKind::AUTOMOD_SET => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::AutoModSet),
+            RoomScopedControlKind::AUTOMOD_LINK_DOMAINS_SET => {
+                decode_canonical_body(self.body.as_slice())
+                    .map(DecodedRoomScopedControlAction::AutoModLinkDomainsSet)
             }
             RoomScopedControlKind::MESSAGE_APPROVED => decode_canonical_body(self.body.as_slice())
                 .map(DecodedRoomScopedControlAction::MessageApproved),
@@ -705,6 +721,10 @@ pub fn decode_room_scoped_control_action(
         // and reaches only its readers, as a pin does.
         DecodedRoomScopedControlAction::WordFilterSet(_)
         | DecodedRoomScopedControlAction::WordFilterEntriesSet(_) => public,
+        // AutoMod (2026-11-27): every member enforces it, so it is Space-wide
+        // governance beside the word filter.
+        DecodedRoomScopedControlAction::AutoModSet(_)
+        | DecodedRoomScopedControlAction::AutoModLinkDomainsSet(_) => public,
         DecodedRoomScopedControlAction::MessageApproved(_) => channel,
         // P-MODERATION-SCALE: a purge names an account, never a channel, and
         // the new-member wait is Space-wide; a prune and slow mode reach only

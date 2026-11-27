@@ -10,11 +10,20 @@ const CHILD_DATA_DIR: &str = "HUB_STORE_LOCK_TEST_DATA_DIR";
 const CHILD_READY: &str = "HUB_STORE_LOCK_TEST_READY";
 const CHILD_STOP: &str = "HUB_STORE_LOCK_TEST_STOP";
 
+/// Both processes of a test open the folder under one key: test builds keep keys in memory.
+fn share_test_key(data_dir: &std::path::Path) {
+    hub_store::data_key::use_key_for_test(
+        data_dir,
+        &hub_crypto::DataAtRestKey::from_bytes_for_test([7; 32]),
+    );
+}
+
 #[test]
 fn lock_holder_child() {
     let Some(data_dir) = std::env::var_os(CHILD_DATA_DIR) else {
         return;
     };
+    share_test_key(std::path::Path::new(&data_dir));
     let ready = std::path::PathBuf::from(std::env::var_os(CHILD_READY).expect("ready path"));
     let stop = std::path::PathBuf::from(std::env::var_os(CHILD_STOP).expect("stop path"));
     let _store = Store::open(Some(std::path::Path::new(&data_dir))).expect("child store");
@@ -53,7 +62,8 @@ fn distinct_directories_can_open_together() {
 #[test]
 fn empty_redb_file_from_interrupted_creation_is_initialized_on_reopen() {
     let directory = tempfile::tempdir().expect("temporary data directory");
-    let database = redb::Database::create(directory.path().join("hub.redb")).expect("empty redb");
+    let database = hub_store::open_database_file(directory.path().join("hub.redb"), false)
+        .expect("empty redb");
     drop(database);
 
     let store = Store::open(Some(directory.path())).expect("recover empty database");
@@ -64,7 +74,8 @@ fn empty_redb_file_from_interrupted_creation_is_initialized_on_reopen() {
 fn nonempty_database_without_schema_metadata_still_fails_closed() {
     const ORPHAN: TableDefinition<&str, &str> = TableDefinition::new("orphan_table");
     let directory = tempfile::tempdir().expect("temporary data directory");
-    let database = redb::Database::create(directory.path().join("hub.redb")).expect("redb");
+    let database =
+        hub_store::open_database_file(directory.path().join("hub.redb"), false).expect("redb");
     let write = database.begin_write().expect("write transaction");
     {
         let mut table = write.open_table(ORPHAN).expect("orphan table");
@@ -91,6 +102,7 @@ fn relative_and_absolute_paths_share_one_canonical_lock() {
 #[test]
 fn second_process_cannot_open_the_same_directory() {
     let temp = tempfile::tempdir().expect("tempdir");
+    share_test_key(temp.path());
     let ready = temp.path().join("child.ready");
     let stop = temp.path().join("child.stop");
     let mut child = Command::new(std::env::current_exe().expect("test executable"))

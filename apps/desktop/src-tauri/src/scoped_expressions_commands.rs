@@ -1,10 +1,8 @@
 //! Desktop commands for personal stickers, the Space sticker pack and the
 //! Space's GIPHY rating (test round 1, GIFs, design slices D5, D8 and D2).
-//! Each forwards straight to its `DesktopState` method; `expressions_import`
-//! is the one command here that opens the native file picker. See
+//! Each forwards straight to its `DesktopState` method; a picked picture
+//! arrives as bytes from the WebView's own file input. See
 //! `state/scoped_expressions.rs` for the guards, DTOs and error mapping.
-
-use tauri::AppHandle;
 
 use crate::account_host::Active;
 use crate::commands::CommandError;
@@ -13,54 +11,123 @@ use crate::state::{
     ScopedMessageSentResponse, StickerSendInput,
 };
 
-/// Imports the picture the user picks as a personal sticker. `None` means
-/// the picker was cancelled.
+/// Stores sticker bytes the renderer holds (a built-in, received or linked
+/// pack's sticker) as a personal sticker, through the import pipeline.
 #[tauri::command]
-pub async fn expressions_import(
-    app: AppHandle,
+pub async fn expressions_store_sticker(
+    bytes: Vec<u8>,
     state: Active,
-) -> Result<Option<ExpressionsStickerDto>, CommandError> {
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    {
-        use tauri_plugin_dialog::DialogExt;
-
-        let selected =
-            tokio::task::spawn_blocking(move || app.dialog().file().blocking_pick_file())
-                .await
-                .map_err(|_| {
-                    CommandError::from(crate::state::DesktopStateError::Scoped(
-                        crate::state::ScopedErrorKind::ExpressionsUnavailable,
-                    ))
-                })?;
-        let Some(selected) = selected else {
-            return Ok(None);
-        };
-        let path = selected.into_path().map_err(|_| {
+) -> Result<ExpressionsStickerDto, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || state.expressions_store_sticker(&bytes))
+        .await
+        .map_err(|_| {
             CommandError::from(crate::state::DesktopStateError::Scoped(
                 crate::state::ScopedErrorKind::ExpressionsUnavailable,
             ))
-        })?;
-        // Review M6: the read, bounded decode, resize and lossless encode
-        // run on the blocking pool, never on an async worker.
-        tauri::async_runtime::spawn_blocking(move || state.expressions_import(&path))
-            .await
-            .map_err(|_| {
-                CommandError::from(crate::state::DesktopStateError::Scoped(
-                    crate::state::ScopedErrorKind::ExpressionsUnavailable,
-                ))
-            })?
-            .map(Some)
-            .map_err(Into::into)
-    }
+        })?
+        .map_err(Into::into)
+}
 
-    #[cfg(any(target_os = "android", target_os = "ios"))]
-    {
-        let _ = (app, state);
-        Err(crate::state::DesktopStateError::Scoped(
-            crate::state::ScopedErrorKind::ExpressionsUnavailable,
+/// The manifest of the sticker pack a link names (see `sticker_pack_link.rs`).
+#[tauri::command]
+pub async fn sticker_pack_link_preview(
+    link: String,
+    _state: Active,
+) -> Result<crate::sticker_pack_link::PackLinkPreview, CommandError> {
+    let source = crate::sticker_pack_link::HttpsPackSource::new()
+        .map_err(|error| CommandError::from_code(error.code()))?;
+    crate::sticker_pack_link::fetch_manifest(&source, &link)
+        .await
+        .map(
+            |(url, manifest)| crate::sticker_pack_link::PackLinkPreview {
+                host: url.host_str().unwrap_or_default().to_owned(),
+                manifest,
+            },
         )
-        .into())
-    }
+        .map_err(|error| CommandError::from_code(error.code()))
+}
+
+/// One image of the pack a link names, converted into a canonical sticker.
+#[tauri::command]
+pub async fn sticker_pack_link_sticker(
+    link: String,
+    file: String,
+    _state: Active,
+) -> Result<Vec<u8>, CommandError> {
+    let source = crate::sticker_pack_link::HttpsPackSource::new()
+        .map_err(|error| CommandError::from_code(error.code()))?;
+    crate::sticker_pack_link::fetch_sticker(&source, &link, &file)
+        .await
+        .map(|sticker| sticker.bytes)
+        .map_err(|error| CommandError::from_code(error.code()))
+}
+
+/// Publishes one of this account's packs: signs and stores its manifest.
+#[tauri::command]
+pub async fn sticker_pack_publish(
+    pack_id: String,
+    title: String,
+    stickers: Vec<crate::state::PublishStickerInput>,
+    state: Active,
+) -> Result<crate::state::StickerPackPublishedDto, CommandError> {
+    state
+        .sticker_pack_publish(pack_id, title, stickers)
+        .await
+        .map_err(Into::into)
+}
+
+/// Makes one of this account's packs private: its manifest is deleted.
+#[tauri::command]
+pub async fn sticker_pack_unpublish(pack_id: String, state: Active) -> Result<(), CommandError> {
+    state.sticker_pack_unpublish(&pack_id).map_err(Into::into)
+}
+
+/// The title and size of the public pack a received sticker names, from
+/// its verified manifest alone.
+#[tauri::command]
+pub async fn sticker_pack_preview(
+    source: crate::state::StickerPackSourceInput,
+    state: Active,
+) -> Result<crate::state::StickerPackPreviewDto, CommandError> {
+    state.sticker_pack_preview(source).await.map_err(Into::into)
+}
+
+/// Copies the public pack a received sticker names into this account;
+/// `copy_id` names the copy for its progress and cancel.
+#[tauri::command]
+pub async fn sticker_pack_copy(
+    source: crate::state::StickerPackSourceInput,
+    copy_id: String,
+    state: Active,
+) -> Result<crate::state::CopiedStickerPackDto, CommandError> {
+    state
+        .sticker_pack_copy(source, copy_id)
+        .await
+        .map_err(Into::into)
+}
+
+/// How far the pack copy `copy_id` is: `{ done, total }`, or null once it ended.
+#[tauri::command]
+pub async fn sticker_pack_copy_progress(
+    copy_id: String,
+    state: Active,
+) -> Result<Option<crate::state::StickerPackCopyProgressDto>, CommandError> {
+    Ok(state.sticker_pack_copy_progress(&copy_id))
+}
+
+/// Stops the pack copy `copy_id`, the request in flight included.
+#[tauri::command]
+pub async fn sticker_pack_copy_cancel(copy_id: String, state: Active) -> Result<(), CommandError> {
+    state.sticker_pack_copy_cancel(&copy_id);
+    Ok(())
+}
+
+/// Forgets a copied public pack: this device stops serving it.
+#[tauri::command]
+pub async fn sticker_pack_forget(manifest_hash: String, state: Active) -> Result<(), CommandError> {
+    state
+        .sticker_pack_forget(&manifest_hash)
+        .map_err(Into::into)
 }
 
 #[tauri::command]

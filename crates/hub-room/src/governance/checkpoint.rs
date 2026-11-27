@@ -196,6 +196,12 @@ fn stored_stub(graph: &Graph, id: RoomOperationId) -> Option<GovernanceStub> {
             .values()
             .map(|(subject, clock)| (*subject, clock.clone()))
             .collect(),
+        ext: hub_core::governance_checkpoint::CheckpointStubExtensions {
+            epoch: stub.epoch,
+            root_id: stub.root_id,
+            root_epoch: stub.root_epoch,
+            ..Default::default()
+        },
     })
 }
 
@@ -1801,6 +1807,8 @@ pub(crate) fn replaceable(action: &Action) -> bool {
             | Action::ChannelPlacementSet(_)
             | Action::WordFilterSet(_)
             | Action::WordFilterEntriesSet(_)
+            | Action::AutoModSet(_)
+            | Action::AutoModLinkDomainsSet(_)
     )
 }
 
@@ -2199,6 +2207,7 @@ fn stub_entries(
             depth: record.depth,
             body_bytes,
             write_clocks: stored.write_clocks_digest(),
+            ext: stored.ext.clone(),
         };
         let entry = committed.to_entry();
         pruned.insert(*candidate);
@@ -2257,6 +2266,7 @@ fn stubs_oracle(
                 depth: stub.depth,
                 body_bytes: stub.body_bytes,
                 write_clocks: stored.write_clocks_digest(),
+                ext: stored.ext.clone(),
             };
             entries.push(committed.to_entry());
         }
@@ -2284,16 +2294,18 @@ fn stubs_oracle(
         let Ok(body_bytes) = u32::try_from(record.body().operation_body.as_slice().len()) else {
             continue;
         };
+        let stored = graph.stub_of(node);
         let committed = CheckpointStubCommitment {
             operation: record.id(),
             chain: *graph.chains[record.chain].chain_ref.as_bytes(),
             seq: record.seq(),
             previous: record.body().previous_operation_id,
             newest_losses: graph.newest_loss_ids(node),
-            frontier: graph.stub_of(node).frontier,
+            frontier: stored.frontier.clone(),
             depth: record.depth,
             body_bytes,
-            write_clocks: graph.stub_of(node).write_clocks_digest(),
+            write_clocks: stored.write_clocks_digest(),
+            ext: stored.ext.clone(),
         };
         entries.push(committed.to_entry());
     }

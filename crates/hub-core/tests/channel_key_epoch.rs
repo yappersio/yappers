@@ -84,6 +84,8 @@ fn epoch_id_body(epoch: u32, generation: u32) -> ChannelKeyEpochIdBody {
         issuer_device_id: DeviceId::from_bytes([4; 32]),
         issuer_device_generation: generation,
         nonce: [5; 32],
+        previous_epoch_id: None,
+        key_commitment: [1; 32],
     }
 }
 
@@ -125,7 +127,10 @@ fn epoch_announcement_operation(
 #[test]
 fn channel_key_epoch_id_body_round_trips_and_hits_exact_ceiling() {
     for (epoch, generation) in [(1, 1), (u32::MAX, u32::MAX)] {
-        let body = epoch_id_body(epoch, generation);
+        let mut body = epoch_id_body(epoch, generation);
+        if epoch == u32::MAX {
+            body.previous_epoch_id = Some(ChannelKeyEpochId::from_bytes([9; 32]));
+        }
         let bytes = encode_canonical_body(&body).unwrap();
         assert!(bytes.len() <= CHANNEL_KEY_EPOCH_ID_BODY_BYTES);
         assert_eq!(
@@ -165,16 +170,54 @@ fn channel_key_epoch_id_body_rejects_zero_selectors() {
     let mut zero_nonce = base;
     zero_nonce.nonce = [0; 32];
     assert!(encode_canonical_body(&zero_nonce).is_err());
+    let mut zero_commitment = base;
+    zero_commitment.key_commitment = [0; 32];
+    assert!(encode_canonical_body(&zero_commitment).is_err());
+    let mut zero_previous = base;
+    zero_previous.previous_epoch_id = Some(ChannelKeyEpochId::from_bytes([0; 32]));
+    assert!(encode_canonical_body(&zero_previous).is_err());
+}
+
+/// Deep red-team finding 4: the epoch id commits to everything that defines
+/// the epoch, including the key commitment and the epoch it replaces, so two
+/// different announcements can never share an id. An absent or zero value
+/// cannot stand in for either: shape validation refuses zero, and an absent
+/// previous changes the id.
+#[test]
+fn channel_key_epoch_id_body_commits_to_previous_and_key_commitment() {
+    let base = epoch_id_body(2, 1);
+    let base_id = derive_channel_key_epoch_id(&base).unwrap();
+    let mut other_key = base;
+    other_key.key_commitment = [9; 32];
+    assert_ne!(
+        derive_channel_key_epoch_id(&other_key).unwrap(),
+        base_id,
+        "a different key commitment is a different epoch id"
+    );
+    let mut other_previous = base;
+    other_previous.previous_epoch_id = Some(ChannelKeyEpochId::from_bytes([8; 32]));
+    assert_ne!(
+        derive_channel_key_epoch_id(&other_previous).unwrap(),
+        base_id,
+        "a different previous epoch is a different epoch id"
+    );
+    assert_eq!(
+        derive_channel_key_epoch_id(&base).unwrap(),
+        base_id,
+        "the same body always derives the same id"
+    );
 }
 
 #[test]
 fn channel_key_epoch_announcement_round_trips_and_hits_exact_ceiling() {
     let initial = ChannelKeyEpochAnnouncementAction {
         version: WireVersion::new(),
-        epoch: epoch_id_body(1, 1),
+        epoch: ChannelKeyEpochIdBody {
+            previous_epoch_id: None,
+            key_commitment: [13; 32],
+            ..epoch_id_body(1, 1)
+        },
         reason: ChannelKeyEpochReasonKind::INITIAL,
-        previous_epoch_id: None,
-        key_commitment: [13; 32],
         ext: Default::default(),
     };
     let bytes = encode_canonical_body(&initial).unwrap();
@@ -186,10 +229,12 @@ fn channel_key_epoch_announcement_round_trips_and_hits_exact_ceiling() {
 
     let rotated = ChannelKeyEpochAnnouncementAction {
         version: WireVersion::new(),
-        epoch: epoch_id_body(u32::MAX, u32::MAX),
+        epoch: ChannelKeyEpochIdBody {
+            previous_epoch_id: Some(ChannelKeyEpochId::from_bytes([9; 32])),
+            key_commitment: [13; 32],
+            ..epoch_id_body(u32::MAX, u32::MAX)
+        },
         reason: ChannelKeyEpochReasonKind::ROTATED,
-        previous_epoch_id: Some(ChannelKeyEpochId::from_bytes([9; 32])),
-        key_commitment: [13; 32],
         ext: Default::default(),
     };
     let bytes = encode_canonical_body(&rotated).unwrap();
@@ -204,10 +249,12 @@ fn channel_key_epoch_announcement_round_trips_and_hits_exact_ceiling() {
 fn channel_key_epoch_announcement_rejects_reason_previous_epoch_mismatch() {
     let mut action = ChannelKeyEpochAnnouncementAction {
         version: WireVersion::new(),
-        epoch: epoch_id_body(1, 1),
+        epoch: ChannelKeyEpochIdBody {
+            previous_epoch_id: Some(ChannelKeyEpochId::from_bytes([9; 32])),
+            key_commitment: [13; 32],
+            ..epoch_id_body(1, 1)
+        },
         reason: ChannelKeyEpochReasonKind::INITIAL,
-        previous_epoch_id: Some(ChannelKeyEpochId::from_bytes([9; 32])),
-        key_commitment: [13; 32],
         ext: Default::default(),
     };
     // INITIAL must not name a previous epoch.
@@ -215,18 +262,18 @@ fn channel_key_epoch_announcement_rejects_reason_previous_epoch_mismatch() {
 
     // MEMBERSHIP_CHANGED/ROTATED must name one.
     action.reason = ChannelKeyEpochReasonKind::MEMBERSHIP_CHANGED;
-    action.previous_epoch_id = None;
+    action.epoch.previous_epoch_id = None;
     assert!(encode_canonical_body(&action).is_err());
 
     // A named previous epoch id must be nonzero.
-    action.previous_epoch_id = Some(ChannelKeyEpochId::from_bytes([0; 32]));
+    action.epoch.previous_epoch_id = Some(ChannelKeyEpochId::from_bytes([0; 32]));
     assert!(encode_canonical_body(&action).is_err());
 
-    action.previous_epoch_id = Some(ChannelKeyEpochId::from_bytes([9; 32]));
+    action.epoch.previous_epoch_id = Some(ChannelKeyEpochId::from_bytes([9; 32]));
     assert!(encode_canonical_body(&action).is_ok());
 
     // ADR 0055 plan slice S46a: the key commitment must be nonzero.
-    action.key_commitment = [0; 32];
+    action.epoch.key_commitment = [0; 32];
     assert!(encode_canonical_body(&action).is_err());
 }
 
@@ -257,11 +304,11 @@ fn space_line_epoch_announcement_lives_in_the_space_scope() {
         version: WireVersion::new(),
         epoch: ChannelKeyEpochIdBody {
             channel_id: derive_space_key_line_id(room_id),
+            previous_epoch_id: None,
+            key_commitment: [13; 32],
             ..epoch_id_body(1, 1)
         },
         reason: ChannelKeyEpochReasonKind::INITIAL,
-        previous_epoch_id: None,
-        key_commitment: [13; 32],
         ext: Default::default(),
     };
     let announced = space_epoch_announcement_operation(&space_line);
@@ -285,10 +332,12 @@ fn space_line_epoch_announcement_lives_in_the_space_scope() {
 fn epoch_announcement_requires_matching_channel_scope_and_issuer() {
     let action = ChannelKeyEpochAnnouncementAction {
         version: WireVersion::new(),
-        epoch: epoch_id_body(1, 1),
+        epoch: ChannelKeyEpochIdBody {
+            previous_epoch_id: None,
+            key_commitment: [13; 32],
+            ..epoch_id_body(1, 1)
+        },
         reason: ChannelKeyEpochReasonKind::INITIAL,
-        previous_epoch_id: None,
-        key_commitment: [13; 32],
         ext: Default::default(),
     };
     let room_id = action.epoch.room_id;
@@ -383,11 +432,11 @@ fn rotated_from(
         epoch: ChannelKeyEpochIdBody {
             epoch,
             nonce: [11; 32],
+            previous_epoch_id: Some(previous_id),
+            key_commitment: [13; 32],
             ..previous
         },
         reason: ChannelKeyEpochReasonKind::ROTATED,
-        previous_epoch_id: Some(previous_id),
-        key_commitment: [13; 32],
         ext: Default::default(),
     }
 }
@@ -442,10 +491,12 @@ fn epoch_announcement_steps_by_exactly_one() {
     let initial = |epoch: u32| {
         epoch_announcement_operation(&ChannelKeyEpochAnnouncementAction {
             version: WireVersion::new(),
-            epoch: epoch_id_body(epoch, 1),
+            epoch: ChannelKeyEpochIdBody {
+                previous_epoch_id: None,
+                key_commitment: [13; 32],
+                ..epoch_id_body(epoch, 1)
+            },
             reason: ChannelKeyEpochReasonKind::INITIAL,
-            previous_epoch_id: None,
-            key_commitment: [13; 32],
             ext: Default::default(),
         })
     };
@@ -566,6 +617,8 @@ fn root_carrier() -> ChannelKeyEpochAnnouncementAction {
         issuer_device_id: DeviceId::from_bytes([4; 32]),
         issuer_device_generation: 1,
         nonce: [6; 32],
+        previous_epoch_id: None,
+        key_commitment: [12; 32],
     };
     let carrier_id = derive_channel_key_epoch_id(&epoch).unwrap();
     let root_epoch = AudienceRootEpochIdBody {
@@ -603,8 +656,6 @@ fn root_carrier() -> ChannelKeyEpochAnnouncementAction {
         version: WireVersion::new(),
         epoch,
         reason: ChannelKeyEpochReasonKind::INITIAL,
-        previous_epoch_id: None,
-        key_commitment: [12; 32],
         ext: ChannelKeyEpochExtensions {
             audience: Some(binding),
             audience_root: Some(root),
@@ -635,10 +686,12 @@ fn a_root_carrier_refuses_a_root_context_with_an_unknown_critical_field() {
 fn bound_announcement() -> ChannelKeyEpochAnnouncementAction {
     ChannelKeyEpochAnnouncementAction {
         version: WireVersion::new(),
-        epoch: epoch_id_body(1, 1),
+        epoch: ChannelKeyEpochIdBody {
+            previous_epoch_id: None,
+            key_commitment: [13; 32],
+            ..epoch_id_body(1, 1)
+        },
         reason: ChannelKeyEpochReasonKind::INITIAL,
-        previous_epoch_id: None,
-        key_commitment: [13; 32],
         ext: ChannelKeyEpochExtensions {
             audience: Some(AudienceChannelBinding {
                 root_id: [20; 32],

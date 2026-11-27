@@ -281,6 +281,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ROOM_SCOPED_LANE_ANCHORS)?;
     write.open_table(schema::ROOM_SCOPED_ANCHOR_TIMES)?;
     write.open_table(schema::ROOM_SCOPED_MENTIONS)?;
+    write.open_table(schema::ROOM_SCOPED_AUTOMOD_FINGERPRINTS)?;
     write.open_table(schema::ROOM_SCOPED_OP_ROWS)?;
     write.open_table(schema::ROOM_SCOPED_POSTINGS)?;
     write.open_table(schema::ROOM_SCOPED_GOV_CHECKPOINTS)?;
@@ -482,7 +483,7 @@ mod tests {
             let store = crate::Store::open(Some(directory.path())).unwrap();
             let path = store.database_path();
             drop(store);
-            let database = redb::Database::open(&path).unwrap();
+            let database = crate::open_database_file(&path, false).unwrap();
             let write = database.begin_write().unwrap();
             write.delete_table(table).unwrap();
             write.commit().unwrap();
@@ -504,7 +505,7 @@ mod tests {
         let store = crate::Store::open(Some(directory.path())).unwrap();
         let path = store.database_path();
         drop(store);
-        let database = redb::Database::open(&path).unwrap();
+        let database = crate::open_database_file(&path, false).unwrap();
         let write = database.begin_write().unwrap();
         write
             .open_table(schema::META)

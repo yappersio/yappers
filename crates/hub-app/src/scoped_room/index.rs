@@ -119,7 +119,6 @@ use hub_core::{
     },
     limits::ALLOWED_CLOCK_SKEW_MS,
     room_operation::RoomOperationKind,
-    room_permissions::RoomPermissions,
     room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_control::{DecodedRoomScopedControlAction, decode_room_scoped_control_action},
     room_scoped_operation::RoomScopedAnchor,
@@ -155,8 +154,8 @@ use crate::HubApp;
 pub(super) mod moderation;
 mod own_read;
 pub(super) use moderation::{
-    CoveredRows, author_creates_before, content_created_at, count_covered, covered_objects_page,
-    pacing_exempt,
+    CoveredRows, author_creates_before, author_positions_before, content_created_at, count_covered,
+    covered_objects_page, message_position, pacing_exempt,
 };
 use own_read::bootstrap_own_read;
 pub(super) use own_read::own_read_needs_bootstrap;
@@ -7207,8 +7206,9 @@ fn counted_key_rows(
 /// (P-SPACE-SCALE R-SPACE-1 A). A key counts when its seal has effect, its
 /// recipient incarnation does, and -- review finding 2 -- its sealer may
 /// vouch for it: an account holding `manage_channels` now, or the key's own
-/// account sealing its own devices. A member who seals junk to another
-/// leaves that one unsealed, for a `manage_channels` holder to seal. A seal
+/// account sealing its own devices. A
+/// member who seals junk to another leaves that one unsealed, for a
+/// `manage_channels` holder to seal. A seal
 /// a device said its key does not open (`super::key_wanted`) is left out
 /// for that device.
 pub(super) fn counted_key_holders(
@@ -7236,10 +7236,7 @@ pub(super) fn counted_key_holders_exact(
         seal_holders_key(epoch_id, RoomOperationId::from_bytes(MAX_ID)),
     );
     let vouches = |grantor: AccountId, target: AccountId| {
-        grantor == target
-            || state
-                .permission_of(grantor)
-                .is_some_and(|held| held.contains(RoomPermissions::MANAGE_CHANNELS))
+        grantor == target || super::epoch_rotation::may_rotate(state, grantor)
     };
     let disowned = super::key_wanted::disowned(store, epoch_id)?;
     let mut holders = Vec::new();

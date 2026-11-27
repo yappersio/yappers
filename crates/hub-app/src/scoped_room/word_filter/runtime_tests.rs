@@ -21,14 +21,16 @@ use hub_core::{
     room_permissions::RoomPermissions,
     room_scope::RoomScopeIdBody,
     room_scoped_control::{
-        RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelType, RoomWordFilterAction,
-        RoomWordFilterEntry, RoomWordFilterMatch, RoomWordFilterPreset, RoomWordFilterPresetList,
+        RoomAutoModAction, RoomAutoModLinkMode, RoomChannelAccessGrantee, RoomChannelAccessMode,
+        RoomChannelType, RoomWordFilterAction, RoomWordFilterEntry, RoomWordFilterMatch,
+        RoomWordFilterPreset, RoomWordFilterPresetList,
     },
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
 use hub_room::ScopedRejectReason;
 use hub_store::LocalIdentity;
 
+use super::super::automod::{ScopedAutoModReason, ScopedAutoModRule};
 use super::super::{
     ScopedAdmissionReport, ScopedMessageContent, ScopedMessagePageRequest, ScopedMessageView,
     ScopedRoleLook, ScopedRoomError, ScopedRoomUseCases, authoring,
@@ -106,6 +108,20 @@ impl TestAccount {
     /// The texts of [`Self::page`], newest first.
     fn texts(&self, room_id: RoomId, channel_id: RoomChannelId) -> Vec<String> {
         self.page(room_id, channel_id).iter().map(text_of).collect()
+    }
+
+    /// Closes this account's app and opens it again from its data
+    /// directory, unlocked with `password`: a restart.
+    fn restart(&mut self, password: &str) {
+        // The data directory is locked while its app lives: close it first.
+        let spare = tempfile::tempdir().expect("create a spare directory");
+        let placeholder = Arc::new(HubApp::open(Some(spare.path())).expect("open a spare app"));
+        drop(std::mem::replace(&mut self.app, placeholder));
+        self.app = Arc::new(HubApp::open(Some(self._dir.path())).expect("reopen app"));
+        self.unlocked = self
+            .app
+            .unlock_local_device_password(&VaultPassword::new(password), 1)
+            .expect("unlock device again");
     }
 
     /// The word filter reads `now_ms` as the time from now on.
@@ -1193,4 +1209,467 @@ fn a_gif_title_is_masked_and_a_blocked_one_refused() {
         matches!(refused, Err(ScopedRoomError::WordFilterBlocked { .. })),
         "{refused:?}"
     );
+}
+
+/// Every AutoMod rule off, for the tests to change one at a time.
+fn automod_rule() -> ScopedAutoModRule {
+    ScopedAutoModRule {
+        link_mode: RoomAutoModLinkMode::OFF,
+        link_action: RoomAutoModAction::HOLD,
+        link_exempt_role: None,
+        link_domains: Vec::new(),
+        mention_limit: 0,
+        mention_action: RoomAutoModAction::HOLD,
+        repeat_count: 0,
+        repeat_window_seconds: 0,
+        rate_count: 0,
+        exempt_roles: Vec::new(),
+    }
+}
+
+#[test]
+fn automod_holds_links_and_mentions_but_exempts_the_owner_and_a_role() {
+    let owner = TestAccount::create("owner-password");
+    let member = TestAccount::create("member-password");
+    let base = base_ms();
+    let (room_id, channel_id) = room_with_member(&owner, &member, base);
+    let rule = ScopedAutoModRule {
+        link_mode: RoomAutoModLinkMode::BLOCK_ALL,
+        link_action: RoomAutoModAction::HOLD,
+        mention_limit: 2,
+        ..automod_rule()
+    };
+    owner
+        .rooms()
+        .set_automod(owner.device(), room_id, &rule, base + MINUTE_MS)
+        .expect("set AutoMod");
+    import_scope(&owner, &member, room_id, authoring::space_scope(room_id));
+    let seen = member.rooms().automod(room_id).expect("read AutoMod");
+    assert_eq!(seen.link_mode, RoomAutoModLinkMode::BLOCK_ALL);
+    assert_eq!(seen.mention_limit, 2);
+    assert!(!seen.can_moderate);
+
+    let linked = send(
+        &member,
+        room_id,
+        channel_id,
+        "read https://example.com/x",
+        base + 2 * MINUTE_MS,
+    );
+    let mentioned = send(
+        &member,
+        room_id,
+        channel_id,
+        "@ada @grace @linus hello",
+        base + 2 * MINUTE_MS + 1_000,
+    );
+    catch_up(&member, &owner, room_id, channel_id);
+    let view = view_of(&member, room_id, channel_id, linked).expect("the author sees it");
+    assert_eq!(
+        view.review.expect("held").reasons,
+        [ScopedAutoModReason::Link]
+    );
+    let view = view_of(&member, room_id, channel_id, mentioned).expect("the author sees it");
+    assert_eq!(
+        view.review.expect("held").reasons,
+        [ScopedAutoModReason::Mentions]
+    );
+    let check = member
+        .rooms()
+        .check_outgoing_text(room_id, "https://example.com and @ada @grace @linus")
+        .expect("check a send");
+    assert_eq!(
+        check.held_reasons,
+        [ScopedAutoModReason::Link, ScopedAutoModReason::Mentions]
+    );
+
+    // The owner is exempt from every rule.
+    let owner_link = send(
+        &owner,
+        room_id,
+        channel_id,
+        "https://example.com from the owner",
+        base + 3 * MINUTE_MS,
+    );
+    assert!(
+        view_of(&owner, room_id, channel_id, owner_link)
+            .expect("the owner sees it")
+            .review
+            .is_none()
+    );
+
+    // A configured role exempts the member too.
+    let role_id = owner
+        .rooms()
+        .define_role(
+            owner.device(),
+            room_id,
+            "Trusted",
+            RoomPermissions::NONE,
+            ScopedRoleLook {
+                color: None,
+                badge: None,
+                hoist: false,
+            },
+            base + 4 * MINUTE_MS,
+        )
+        .expect("define the role");
+    owner
+        .rooms()
+        .assign_role(
+            owner.device(),
+            room_id,
+            role_id,
+            member.account_id(),
+            base + 5 * MINUTE_MS,
+        )
+        .expect("assign the role");
+    let exemption = ScopedAutoModRule {
+        exempt_roles: vec![role_id],
+        ..rule.clone()
+    };
+    owner
+        .rooms()
+        .set_automod(owner.device(), room_id, &exemption, base + 6 * MINUTE_MS)
+        .expect("exempt the role");
+    import_scope(&owner, &member, room_id, authoring::space_scope(room_id));
+    let exempt_link = send(
+        &member,
+        room_id,
+        channel_id,
+        "https://example.com from a trusted member",
+        base + 7 * MINUTE_MS,
+    );
+    assert!(
+        view_of(&member, room_id, channel_id, exempt_link)
+            .expect("the member sees it")
+            .review
+            .is_none()
+    );
+}
+
+#[test]
+fn automod_holds_repeated_text() {
+    let owner = TestAccount::create("owner-password");
+    let member = TestAccount::create("member-password");
+    let base = base_ms();
+    let (room_id, channel_id) = room_with_member(&owner, &member, base);
+    let repeat = ScopedAutoModRule {
+        repeat_count: 3,
+        repeat_window_seconds: 60,
+        ..automod_rule()
+    };
+    owner
+        .rooms()
+        .set_automod(owner.device(), room_id, &repeat, base + MINUTE_MS)
+        .expect("set the repeat rule");
+    import_scope(&owner, &member, room_id, authoring::space_scope(room_id));
+    for step in 0..3 {
+        send(
+            &member,
+            room_id,
+            channel_id,
+            "the same text",
+            base + 2 * MINUTE_MS + step * 2_000,
+        );
+        catch_up(&member, &owner, room_id, channel_id);
+        let _ = owner.page(room_id, channel_id);
+    }
+    let held = owner
+        .rooms()
+        .held_messages(owner.device(), room_id)
+        .expect("read the queue");
+    assert_eq!(held.len(), 1, "the third copy waits");
+    assert_eq!(
+        held[0].message.review.as_ref().expect("held").reasons,
+        [ScopedAutoModReason::Repeat]
+    );
+}
+
+#[test]
+fn automod_holds_the_rate_excess() {
+    let owner = TestAccount::create("owner-password");
+    let member = TestAccount::create("member-password");
+    let base = base_ms();
+    let (room_id, channel_id) = room_with_member(&owner, &member, base);
+    let rate = ScopedAutoModRule {
+        rate_count: 2,
+        ..automod_rule()
+    };
+    owner
+        .rooms()
+        .set_automod(owner.device(), room_id, &rate, base + MINUTE_MS)
+        .expect("set the rate rule");
+    import_scope(&owner, &member, room_id, authoring::space_scope(room_id));
+    for step in 0..3 {
+        send(
+            &member,
+            room_id,
+            channel_id,
+            &format!("message {step}"),
+            base + 2 * MINUTE_MS + step * 1_000,
+        );
+        catch_up(&member, &owner, room_id, channel_id);
+        let _ = owner.page(room_id, channel_id);
+    }
+    let held = owner
+        .rooms()
+        .held_messages(owner.device(), room_id)
+        .expect("read the queue");
+    assert_eq!(held.len(), 1, "the third message waits");
+    assert_eq!(
+        held[0].message.review.as_ref().expect("held").reasons,
+        [ScopedAutoModReason::Rate]
+    );
+}
+
+#[test]
+fn automod_blocks_a_link_send_for_an_honest_sender() {
+    let owner = TestAccount::create("owner-password");
+    let member = TestAccount::create("member-password");
+    let base = base_ms();
+    let (room_id, channel_id) = room_with_member(&owner, &member, base);
+    let rule = ScopedAutoModRule {
+        link_mode: RoomAutoModLinkMode::BLOCK_ALL,
+        link_action: RoomAutoModAction::BLOCK,
+        ..automod_rule()
+    };
+    owner
+        .rooms()
+        .set_automod(owner.device(), room_id, &rule, base + MINUTE_MS)
+        .expect("set AutoMod");
+    import_scope(&owner, &member, room_id, authoring::space_scope(room_id));
+
+    let check = member
+        .rooms()
+        .check_outgoing_text(room_id, "read https://example.com")
+        .expect("check the send");
+    assert_eq!(check.blocked_reasons, [ScopedAutoModReason::Link]);
+    let refused = member.rooms().send_text(
+        member.device(),
+        room_id,
+        channel_id,
+        "read https://example.com",
+        base + 2 * MINUTE_MS,
+    );
+    assert!(
+        matches!(
+            refused,
+            Err(ScopedRoomError::WordFilterBlocked { ref entries, .. })
+                if entries.as_slice() == ["link"]
+        ),
+        "{refused:?}"
+    );
+}
+
+/// Every message of `author`'s writer lane in `channel_id`, oldest first,
+/// with the channel object of each one `author` holds.
+fn lane_operations(
+    author: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+) -> Vec<(
+    hub_core::room_scoped_operation::SignedRoomScopedOperation,
+    Vec<hub_store::RoomScopedAdmissionObject>,
+)> {
+    let lanes = authoring::channel_writer_scopes(&author.app, room_id, channel_id)
+        .expect("list the channel's writer lanes");
+    let mut operations = Vec::new();
+    for lane in lanes {
+        if lane.subject_account_id != Some(author.account_id()) {
+            continue;
+        }
+        for operation in
+            authoring::fetch_scope_operations(author.app.store(), lane).expect("read the lane")
+        {
+            let mut objects = Vec::new();
+            if operation.unsigned.id_body.operation_kind == RoomOperationKind::MESSAGE {
+                let publication =
+                    decode_scoped_channel_publication(&operation).expect("decode publication");
+                let object_id = derive_channel_object_commitment_digest(&publication.commitment)
+                    .expect("derive channel object id");
+                objects.extend(
+                    author
+                        .app
+                        .store()
+                        .room_scoped_object(object_id)
+                        .expect("read channel object"),
+                );
+            }
+            operations.push((operation, objects));
+        }
+    }
+    operations.sort_by_key(|(operation, _)| operation.unsigned.id_body.author_seq);
+    operations
+}
+
+/// The AutoMod reasons `account` holds each of `creates` for, in order.
+fn spam_holds(
+    account: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    creates: &[RoomOperationId],
+) -> Vec<Vec<ScopedAutoModReason>> {
+    // Every listed create is indexed and every queued revision derived
+    // first, so each row and hash the rules read is there.
+    super::super::test_support::finish_deferred_index(&account.app, room_id);
+    for _ in 0..8 {
+        let _ = account.page(room_id, channel_id);
+    }
+    let page = account.page(room_id, channel_id);
+    creates
+        .iter()
+        .map(|create| {
+            page.iter()
+                .find(|view| view.create_operation_id == *create)
+                .expect("the message shows")
+                .review
+                .as_ref()
+                .map(|review| review.reasons.clone())
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+/// AutoMod's spam verdicts are a function of the stored messages: the
+/// author's own device, a member that received them in order and one that
+/// received them newest first with a restart in the middle hold exactly the
+/// same messages -- the third copy for repeating, the fourth message in ten
+/// seconds for the rate -- and a later message that breaks the run, or comes
+/// after the window, is held by none.
+#[test]
+fn automod_spam_holds_agree_across_arrival_orders_and_a_restart() {
+    let owner = TestAccount::create("owner-password");
+    let member = TestAccount::create("member-password");
+    let mut reader = TestAccount::create("reader-password");
+    let base = base_ms();
+    let (room_id, channel_id) = room_with_two_members(&owner, &member, &reader, base);
+    let rule = ScopedAutoModRule {
+        repeat_count: 3,
+        repeat_window_seconds: 60,
+        rate_count: 3,
+        ..automod_rule()
+    };
+    owner
+        .rooms()
+        .set_automod(owner.device(), room_id, &rule, base + MINUTE_MS)
+        .expect("set the spam rules");
+    import_scope(&owner, &member, room_id, authoring::space_scope(room_id));
+    import_scope(&owner, &reader, room_id, authoring::space_scope(room_id));
+    let at = base + 2 * MINUTE_MS;
+    let creates: Vec<RoomOperationId> = [
+        ("spam", 0),
+        ("spam", 1_000),
+        ("spam", 2_000),
+        ("other", 3_000),
+        ("spam", 30_000),
+    ]
+    .into_iter()
+    .map(|(text, offset)| send(&member, room_id, channel_id, text, at + offset))
+    .collect();
+    let expected = vec![
+        Vec::new(),
+        Vec::new(),
+        vec![ScopedAutoModReason::Repeat],
+        vec![ScopedAutoModReason::Rate],
+        Vec::new(),
+    ];
+    assert_eq!(spam_holds(&member, room_id, channel_id, &creates), expected);
+
+    // In order.
+    catch_up(&member, &owner, room_id, channel_id);
+    assert_eq!(spam_holds(&owner, room_id, channel_id, &creates), expected);
+
+    // Newest first, one operation at a time, with a restart halfway.
+    let operations = lane_operations(&member, room_id, channel_id);
+    let half = operations.len() / 2;
+    for (index, (operation, objects)) in operations.into_iter().rev().enumerate() {
+        if index == half {
+            reader.restart("reader-password");
+            for other in [&owner, &member] {
+                reader.rooms().register_account_authority(
+                    other
+                        .rooms()
+                        .local_account_authority(room_id)
+                        .expect("peer local authority"),
+                );
+            }
+        }
+        reader
+            .rooms()
+            .import_operations(room_id, vec![operation], objects)
+            .expect("import one operation");
+    }
+    // What waited in memory for its predecessors is gone with the restart:
+    // the sender offers the lane again, as a peer resends what is missing.
+    catch_up(&member, &reader, room_id, channel_id);
+    // A member who does not moderate is not shown a held message at all.
+    super::super::test_support::finish_deferred_index(&reader.app, room_id);
+    for _ in 0..8 {
+        let _ = reader.page(room_id, channel_id);
+    }
+    let page = reader.page(room_id, channel_id);
+    let shown: Vec<bool> = creates
+        .iter()
+        .map(|create| page.iter().any(|view| view.create_operation_id == *create))
+        .collect();
+    let unheld: Vec<bool> = expected.iter().map(Vec::is_empty).collect();
+    assert_eq!(shown, unheld);
+}
+
+/// A Space `owner` created at `at_ms` with `first` and `second` in it, then
+/// one open channel whose key reached all three.
+fn room_with_two_members(
+    owner: &TestAccount,
+    first: &TestAccount,
+    second: &TestAccount,
+    at_ms: u64,
+) -> (RoomId, RoomChannelId) {
+    let owner_rooms = owner.rooms();
+    let room_id = owner_rooms
+        .create_space(owner.device(), "Space", at_ms)
+        .expect("create space")
+        .room_id;
+    let everyone = [owner, first, second];
+    for a in everyone {
+        for b in everyone {
+            if a.account_id() != b.account_id() {
+                a.rooms().register_account_authority(
+                    b.rooms()
+                        .local_account_authority(room_id)
+                        .expect("peer local authority"),
+                );
+            }
+        }
+    }
+    for (step, member) in [first, second].into_iter().enumerate() {
+        let offset = 100 * step as u64;
+        let ticket = owner_rooms
+            .invite(
+                owner.device(),
+                room_id,
+                member.account_id(),
+                at_ms + 10 + offset,
+            )
+            .expect("invite the member");
+        import_scope(owner, member, room_id, authoring::space_scope(room_id));
+        let request = member
+            .rooms()
+            .request_join(member.device(), &ticket, at_ms + 20 + offset)
+            .expect("build join request");
+        let acceptance = member
+            .rooms()
+            .accept_join(member.device(), &ticket, request, at_ms + 30 + offset)
+            .expect("the member accepts the invite");
+        owner_rooms
+            .import_operations(room_id, vec![acceptance], Vec::new())
+            .expect("the owner imports the acceptance");
+    }
+    let channel_id = owner_rooms
+        .create_channel(owner.device(), room_id, "general", at_ms + 300)
+        .expect("create channel");
+    for member in [first, second] {
+        catch_up(owner, member, room_id, channel_id);
+    }
+    (room_id, channel_id)
 }

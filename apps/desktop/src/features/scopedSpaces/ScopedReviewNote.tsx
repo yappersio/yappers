@@ -19,7 +19,7 @@ import { scopedSpaceCapabilities } from "./scopedSpaceCapabilities";
 import { SCOPED_SPACE_LIST_KEY } from "./scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore, type ScopedSpaceQueryState } from "./scopedSpaceQueryStore";
 import { approvalNotice, approveHeldMessageAction } from "./scopedWordFilterActions";
-import { entriesText, timeLeft } from "./wordFilterModel";
+import { entriesText, reviewLabels, timeLeft } from "./wordFilterModel";
 
 /** How often the time left is recomputed. */
 const TICK_MS = 30_000;
@@ -81,7 +81,9 @@ export function ScopedReviewNoteView({
         {own ? text.forAuthor : text.forModerator}
       </p>
       <p data-scope="review-note" data-part="matched" data-type="caption" className="hub-has-scope hub-scope-review-note hub-has-part hub-part-matched">
-        {text.matched(entriesText(review.entries))}
+        {text.matched(
+          entriesText(reviewLabels(review.entries, review.reasons, sectionText.reasons)),
+        )}
       </p>
       {canModerate && (
         <div data-scope="review-note" data-part="actions" className="hub-has-scope hub-scope-review-note hub-has-part hub-part-actions">

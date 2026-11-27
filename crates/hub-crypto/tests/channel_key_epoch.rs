@@ -384,33 +384,25 @@ fn attachment_open_rejects_tampered_ciphertext() {
     assert!(matches!(result, Err(ChannelObjectCryptoError::Content(_))));
 }
 
-/// ADR 0055 plan slice S46a: the key commitment matches an independently
-/// computed vector (blake3-py 1.0.9, `derive_key_context`
-/// "hub.channel-epoch-key-commitment.v1" over epoch id `[7; 32]` then key
-/// `[9; 32]`), and binds both the epoch and the key.
+/// ADR 0055 plan slice S46a, deep red-team finding 4: the key commitment
+/// matches an independently computed vector (blake3-py 1.0.9,
+/// `derive_key_context` "hub.channel-epoch-key-commitment.v1" over key
+/// `[9; 32]` alone), and binds the key. The epoch id commits to it, not the
+/// other way round.
 #[test]
-fn epoch_key_commitment_matches_its_vector_and_binds_epoch_and_key() {
-    let epoch_id = ChannelKeyEpochId::from_bytes([7; 32]);
+fn epoch_key_commitment_matches_its_vector_and_binds_the_key() {
     let key = ChannelEpochKey::try_from_bytes([9; 32]).unwrap();
-    let commitment = derive_channel_epoch_key_commitment(epoch_id, &key);
+    let commitment = derive_channel_epoch_key_commitment(&key);
     let hex: String = commitment
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
     assert_eq!(
         hex,
-        "969d2bfc284434b4f0b37c47ebc8849241f6a4e5d1f44c9be5981436e7df0a8d"
+        "45bac6f7e11adec5c4972c7a261555bdcfe1b6057beb125b5700222a5893f216"
     );
     let other_key = ChannelEpochKey::try_from_bytes([10; 32]).unwrap();
-    assert_ne!(
-        derive_channel_epoch_key_commitment(epoch_id, &other_key),
-        commitment
-    );
-    let other_epoch = ChannelKeyEpochId::from_bytes([8; 32]);
-    assert_ne!(
-        derive_channel_epoch_key_commitment(other_epoch, &key),
-        commitment
-    );
+    assert_ne!(derive_channel_epoch_key_commitment(&other_key), commitment);
 }
 
 fn audience_fixture() -> (
@@ -456,6 +448,8 @@ fn audience_fixture() -> (
         issuer_device_id: epoch.issuer_device_id,
         issuer_device_generation: 1,
         nonce: [10; 32],
+        previous_epoch_id: None,
+        key_commitment: [1; 32],
     };
     (key, history, root, channel)
 }

@@ -861,7 +861,7 @@ fn corrupt_catalog_evidence_fails_startup_audit() {
     let path = store.database_path();
     drop(store);
 
-    let database = redb::Database::open(path).unwrap();
+    let database = hub_store::open_database_file(path, false).unwrap();
     let write = database.begin_write().unwrap();
     write
         .open_table(TableDefinition::<&[u8], &[u8]>::new("pairing_catch_up"))

@@ -1,9 +1,14 @@
 import { create } from "zustand";
 
 import { accountStorage } from "../../shared/storage/scopedStorage";
-import { expressionsDelete } from "../../bridge/scopedExpressionsBridge";
+import {
+  expressionsDelete,
+  stickerPackForget,
+  stickerPackPublish,
+  stickerPackUnpublish,
+} from "../../bridge/scopedExpressionsBridge";
 
-/** The account-scoped personal sticker document (design slice D8). */
+/** The account-scoped personal sticker document: the person's packs (design slice D8). */
 export const EXPRESSIONS_STORAGE_KEY = "hub.expressions.v1";
 
 export interface PersonalSticker {
@@ -13,16 +18,34 @@ export interface PersonalSticker {
   height: number;
   encodedBytes: number;
   createdAtMs: number;
+  /** Emoji the search matches, as the person typed them. */
+  keywords: string[];
+}
+
+/** One of the person's own packs: an ordered list of their stickers. */
+export interface PersonalPack {
+  id: string;
+  /** Empty for the pack stickers land in by default, which shows a localized name. */
+  title: string;
+  /** Whether stickers sent from it may carry a pack reference others can add. */
+  public: boolean;
+  stickerIds: string[];
+  /** The link a pack imported from a link came from. */
+  source?: string;
+  /** The manifest hash of a public pack copied from its peers, which this device then serves. */
+  copiedFrom?: string;
 }
 
 export interface PersonalStickerDocument {
   version: 1;
+  /** In the person's order; a sticker may sit in several packs. */
+  packs: PersonalPack[];
   stickers: PersonalSticker[];
   /** Personal ids and `space:<roomId>:<messageId>` pack keys. */
   favourites: string[];
 }
 
-const EMPTY: PersonalStickerDocument = { version: 1, stickers: [], favourites: [] };
+const EMPTY: PersonalStickerDocument = { version: 1, packs: [], stickers: [], favourites: [] };
 
 function validSticker(value: unknown): value is PersonalSticker {
   if (typeof value !== "object" || value === null) return false;
@@ -34,25 +57,49 @@ function validSticker(value: unknown): value is PersonalSticker {
     typeof sticker.width === "number" &&
     typeof sticker.height === "number" &&
     typeof sticker.encodedBytes === "number" &&
-    typeof sticker.createdAtMs === "number"
+    typeof sticker.createdAtMs === "number" &&
+    Array.isArray(sticker.keywords) &&
+    sticker.keywords.every((keyword) => typeof keyword === "string")
   );
 }
 
-/** Reads the document; any other version or a failed parse starts empty (rule 12). */
+function validPack(value: unknown): value is PersonalPack {
+  if (typeof value !== "object" || value === null) return false;
+  const pack = value as Record<string, unknown>;
+  return (
+    typeof pack.id === "string" &&
+    /^[0-9a-f]{32}$/.test(pack.id) &&
+    typeof pack.title === "string" &&
+    typeof pack.public === "boolean" &&
+    Array.isArray(pack.stickerIds) &&
+    pack.stickerIds.every((id) => typeof id === "string") &&
+    (pack.source === undefined || typeof pack.source === "string") &&
+    (pack.copiedFrom === undefined || (typeof pack.copiedFrom === "string" && /^[0-9a-f]{64}$/.test(pack.copiedFrom)))
+  );
+}
+
+/** Reads the document; any other version, a missing pack list or a failed parse starts empty (rule 12). */
 export function parsePersonalStickerDocument(raw: string | null): PersonalStickerDocument {
-  if (raw === null) return { ...EMPTY };
+  if (raw === null) return structuredClone(EMPTY);
   try {
     const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed !== "object" || parsed === null) return { ...EMPTY };
+    if (typeof parsed !== "object" || parsed === null) return structuredClone(EMPTY);
     const document = parsed as Record<string, unknown>;
-    if (document.version !== 1 || !Array.isArray(document.stickers)) return { ...EMPTY };
+    if (document.version !== 1 || !Array.isArray(document.stickers) || !Array.isArray(document.packs)) {
+      return structuredClone(EMPTY);
+    }
     const stickers = document.stickers.filter(validSticker);
+    const known = new Set(stickers.map((sticker) => sticker.id));
+    const packs = document.packs.filter(validPack).map((pack) => ({
+      ...pack,
+      stickerIds: pack.stickerIds.filter((id) => known.has(id)),
+    }));
     const favourites = Array.isArray(document.favourites)
       ? document.favourites.filter((value): value is string => typeof value === "string")
       : [];
-    return { version: 1, stickers, favourites };
+    return { version: 1, packs, stickers, favourites };
   } catch {
-    return { ...EMPTY };
+    return structuredClone(EMPTY);
   }
 }
 
@@ -61,7 +108,7 @@ export function readPersonalStickers(): PersonalStickerDocument {
   try {
     raw = accountStorage.getItem(EXPRESSIONS_STORAGE_KEY);
   } catch {
-    return { ...EMPTY };
+    return structuredClone(EMPTY);
   }
   return parsePersonalStickerDocument(raw);
 }
@@ -74,70 +121,247 @@ function writePersonalStickers(document: PersonalStickerDocument): void {
   }
 }
 
+/** A fresh random pack id: 16 bytes in lowercase hex. */
+export function newPackId(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/** The stickers of `pack`, in its order. */
+export function packStickers(document: PersonalStickerDocument, pack: PersonalPack): PersonalSticker[] {
+  const byId = new Map(document.stickers.map((sticker) => [sticker.id, sticker]));
+  return pack.stickerIds.flatMap((id) => {
+    const sticker = byId.get(id);
+    return sticker === undefined ? [] : [sticker];
+  });
+}
+
+/** Moves `id` one place up (`-1`) or down (`1`) in `list`; the ends stay put. */
+export function moved<T extends { id: string }>(list: readonly T[], id: string, delta: -1 | 1): T[] {
+  const from = list.findIndex((entry) => entry.id === id);
+  const to = from + delta;
+  if (from < 0 || to < 0 || to >= list.length) return [...list];
+  const next = [...list];
+  const [entry] = next.splice(from, 1);
+  next.splice(to, 0, entry);
+  return next;
+}
+
+/** What a public pack's manifest is signed over: its title and its stickers' ids, titles and emoji. */
+function publishedShape(document: PersonalStickerDocument, pack: PersonalPack): string {
+  return JSON.stringify([
+    pack.title,
+    packStickers(document, pack).map((sticker) => [sticker.id, sticker.title, sticker.keywords]),
+  ]);
+}
+
+/** How long a public pack waits after its last change before it is signed again. */
+export const PUBLISH_DELAY_MS = 1_500;
+const publishTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+/** Signs public pack `packId` again once its edits settle, from the document as it is then. */
+function schedulePublish(packId: string): void {
+  clearTimeout(publishTimers.get(packId));
+  publishTimers.set(packId, setTimeout(() => {
+    publishTimers.delete(packId);
+    const document = usePersonalStickers.getState().document;
+    const pack = document.packs.find((entry) => entry.id === packId);
+    if (pack === undefined || !pack.public || pack.stickerIds.length === 0) return;
+    void stickerPackPublish(
+      pack.id,
+      pack.title,
+      packStickers(document, pack).map((sticker) => ({
+        stickerId: sticker.id,
+        title: sticker.title,
+        keywords: sticker.keywords.join(""),
+      })),
+    ).catch(() => {
+      // The pack stays marked public; its sends carry no reference until a
+      // later change publishes it.
+    });
+  }, PUBLISH_DELAY_MS));
+}
+
+/**
+ * Keeps the host's signed manifests in step with the person's public packs:
+ * a public pack whose title or stickers changed is published again (a new
+ * revision), and one made private or deleted is unpublished, so no later
+ * send carries its reference.
+ */
+export function syncPublishedPacks(previous: PersonalStickerDocument, next: PersonalStickerDocument): void {
+  const before = new Map(previous.packs.map((pack) => [pack.id, pack]));
+  for (const pack of next.packs) {
+    const old = before.get(pack.id);
+    if (pack.public && pack.stickerIds.length > 0) {
+      if (old?.public === true && publishedShape(previous, old) === publishedShape(next, pack)) continue;
+      schedulePublish(pack.id);
+    } else if (old?.public === true) {
+      clearTimeout(publishTimers.get(pack.id));
+      void stickerPackUnpublish(pack.id).catch(() => undefined);
+    }
+  }
+  const kept = new Set(next.packs.map((pack) => pack.id));
+  for (const pack of previous.packs) {
+    if (pack.public && !kept.has(pack.id)) void stickerPackUnpublish(pack.id).catch(() => undefined);
+  }
+}
+
 interface PersonalStickerState {
   document: PersonalStickerDocument;
-  add(sticker: Omit<PersonalSticker, "createdAtMs">): void;
+  /**
+   * Adds a sticker to pack `packId`, or to the default pack (the first one,
+   * made when there is none). A sticker already held keeps its data and only
+   * joins the pack.
+   */
+  add(sticker: Omit<PersonalSticker, "createdAtMs" | "keywords"> & { keywords?: string[] }, packId?: string): void;
+  /** Removes a sticker from every pack and deletes its file. */
   remove(id: string): void;
+  /** Takes a sticker out of one pack; one in no pack any more is removed. */
+  removeFromPack(packId: string, stickerId: string): void;
   /** Names a sticker: the title every send of it carries (review M10). */
   rename(id: string, title: string): void;
+  setKeywords(id: string, keywords: string[]): void;
   toggleFavourite(key: string): void;
+  /** Makes a pack and answers its id. */
+  createPack(title: string, options?: { public?: boolean; source?: string; copiedFrom?: string }): string;
+  renamePack(id: string, title: string): void;
+  movePack(id: string, delta: -1 | 1): void;
+  setPackPublic(id: string, value: boolean): void;
+  /** Deletes a pack; its stickers in no other pack are removed with it. */
+  deletePack(id: string): void;
   reload(): void;
 }
 
-/** The personal pack and favourites, kept in the account's own storage. */
-export const usePersonalStickers = create<PersonalStickerState>((set, get) => ({
-  document: readPersonalStickers(),
-  add(sticker) {
-    const document = get().document;
-    if (document.stickers.some((entry) => entry.id === sticker.id)) return;
-    const next: PersonalStickerDocument = {
+/** The person's own packs and favourites, kept in the account's own storage. */
+export const usePersonalStickers = create<PersonalStickerState>((set, get) => {
+  const commit = (next: PersonalStickerDocument) => {
+    const previous = get().document;
+    writePersonalStickers(next);
+    set({ document: next });
+    syncPublishedPacks(previous, next);
+  };
+  /** Drops stickers no pack holds any more, deleting their files. */
+  const prune = (document: PersonalStickerDocument): PersonalStickerDocument => {
+    const held = new Set(document.packs.flatMap((pack) => pack.stickerIds));
+    const gone = document.stickers.filter((sticker) => !held.has(sticker.id)).map((sticker) => sticker.id);
+    for (const id of gone) {
+      void expressionsDelete(id).catch(() => {
+        // The file stays; a later delete retries and the list is already right.
+      });
+    }
+    return {
       ...document,
-      stickers: [
-        ...document.stickers,
-        { ...sticker, createdAtMs: Date.now() },
-      ],
+      stickers: document.stickers.filter((sticker) => held.has(sticker.id)),
+      favourites: document.favourites.filter((key) => !gone.includes(key)),
     };
-    writePersonalStickers(next);
-    set({ document: next });
-  },
-  remove(id) {
-    const document = get().document;
-    const next: PersonalStickerDocument = {
-      ...document,
-      stickers: document.stickers.filter((entry) => entry.id !== id),
-      favourites: document.favourites.filter((key) => key !== id),
-    };
-    writePersonalStickers(next);
-    set({ document: next });
-    void expressionsDelete(id).catch(() => {
-      // The file stays; a later delete retries and the list is already right.
-    });
-  },
-  rename(id, title) {
-    const document = get().document;
-    const named = stickerTitle(title);
-    const next: PersonalStickerDocument = {
-      ...document,
-      stickers: document.stickers.map((entry) =>
-        entry.id === id ? { ...entry, title: named } : entry,
-      ),
-    };
-    writePersonalStickers(next);
-    set({ document: next });
-  },
-  toggleFavourite(key) {
-    const document = get().document;
-    const favourites = document.favourites.includes(key)
-      ? document.favourites.filter((entry) => entry !== key)
-      : [...document.favourites, key];
-    const next = { ...document, favourites };
-    writePersonalStickers(next);
-    set({ document: next });
-  },
-  reload() {
-    set({ document: readPersonalStickers() });
-  },
-}));
+  };
+  return {
+    document: readPersonalStickers(),
+    add(sticker, packId) {
+      const document = get().document;
+      let packs = document.packs;
+      let target = packs.find((pack) => pack.id === packId);
+      if (target === undefined) {
+        target = packs[0];
+        if (target === undefined) {
+          target = { id: newPackId(), title: "", public: false, stickerIds: [] };
+          packs = [target];
+        }
+      }
+      const targetId = target.id;
+      const stickers = document.stickers.some((entry) => entry.id === sticker.id)
+        ? document.stickers
+        : [...document.stickers, { ...sticker, keywords: sticker.keywords ?? [], createdAtMs: Date.now() }];
+      commit({
+        ...document,
+        stickers,
+        packs: packs.map((pack) =>
+          pack.id === targetId && !pack.stickerIds.includes(sticker.id)
+            ? { ...pack, stickerIds: [...pack.stickerIds, sticker.id] }
+            : pack),
+      });
+    },
+    remove(id) {
+      const document = get().document;
+      commit(prune({
+        ...document,
+        packs: document.packs.map((pack) => ({ ...pack, stickerIds: pack.stickerIds.filter((entry) => entry !== id) })),
+      }));
+    },
+    removeFromPack(packId, stickerId) {
+      const document = get().document;
+      commit(prune({
+        ...document,
+        packs: document.packs.map((pack) =>
+          pack.id === packId ? { ...pack, stickerIds: pack.stickerIds.filter((entry) => entry !== stickerId) } : pack),
+      }));
+    },
+    rename(id, title) {
+      const document = get().document;
+      const named = stickerTitle(title);
+      commit({
+        ...document,
+        stickers: document.stickers.map((entry) => (entry.id === id ? { ...entry, title: named } : entry)),
+      });
+    },
+    setKeywords(id, keywords) {
+      const document = get().document;
+      commit({
+        ...document,
+        stickers: document.stickers.map((entry) => (entry.id === id ? { ...entry, keywords: keywords.slice(0, 8) } : entry)),
+      });
+    },
+    toggleFavourite(key) {
+      const document = get().document;
+      const favourites = document.favourites.includes(key)
+        ? document.favourites.filter((entry) => entry !== key)
+        : [...document.favourites, key];
+      commit({ ...document, favourites });
+    },
+    createPack(title, options) {
+      const document = get().document;
+      const id = newPackId();
+      commit({
+        ...document,
+        packs: [
+          ...document.packs,
+          {
+            id,
+            title: stickerTitle(title),
+            public: options?.public ?? false,
+            stickerIds: [],
+            ...(options?.source === undefined ? {} : { source: options.source }),
+            ...(options?.copiedFrom === undefined ? {} : { copiedFrom: options.copiedFrom }),
+          },
+        ],
+      });
+      return id;
+    },
+    renamePack(id, title) {
+      const document = get().document;
+      commit({ ...document, packs: document.packs.map((pack) => (pack.id === id ? { ...pack, title: stickerTitle(title) } : pack)) });
+    },
+    movePack(id, delta) {
+      const document = get().document;
+      commit({ ...document, packs: moved(document.packs, id, delta) });
+    },
+    setPackPublic(id, value) {
+      const document = get().document;
+      commit({ ...document, packs: document.packs.map((pack) => (pack.id === id ? { ...pack, public: value } : pack)) });
+    },
+    deletePack(id) {
+      const document = get().document;
+      const copiedFrom = document.packs.find((pack) => pack.id === id)?.copiedFrom;
+      if (copiedFrom !== undefined) void stickerPackForget(copiedFrom).catch(() => undefined);
+      commit(prune({ ...document, packs: document.packs.filter((pack) => pack.id !== id) }));
+    },
+    reload() {
+      // A pending publish re-reads the document when it fires, so it skips a
+      // pack another account's document does not hold.
+      set({ document: readPersonalStickers() });
+    },
+  };
+});
 
 /** A sticker title's byte bound, as the wire's `STICKER_TITLE_BYTES`. */
 export const STICKER_TITLE_BYTES = 64;

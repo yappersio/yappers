@@ -34,14 +34,117 @@ export interface ScopedExpressionsList {
 }
 
 export type StickerSendInput =
-  | { kind: "personal"; stickerId: string; title: string }
+  | { kind: "personal"; stickerId: string; title: string; packId?: string | null }
   | { kind: "space"; packItem: string };
 
-/** Imports the picture the user picks; `null` when the picker was cancelled. */
-export function expressionsImport(): Promise<ExpressionsSticker | null> {
-  return invoke<unknown>("expressions_import").then((value) => {
-    if (value === null) return null;
-    return parseSticker(value);
+/**
+ * Stores sticker bytes this renderer holds -- a built-in pack's, a received
+ * sticker's or a linked pack's converted image -- as a personal sticker,
+ * through the host's import pipeline.
+ */
+export function expressionsStoreSticker(bytes: Uint8Array): Promise<ExpressionsSticker> {
+  return invoke<unknown>("expressions_store_sticker", { bytes: Array.from(bytes) }).then((value) =>
+    parseSticker(value, "expressions_store_sticker"));
+}
+
+/** One sticker a public pack is published with. */
+export interface PublishSticker {
+  stickerId: string;
+  title: string;
+  keywords: string;
+}
+
+/** Signs and stores the manifest of one of this account's packs, making it public. */
+export function stickerPackPublish(packId: string, title: string, stickers: PublishSticker[]): Promise<string> {
+  return invoke<{ manifestHash: string }>("sticker_pack_publish", { packId, title, stickers })
+    .then((value) => value.manifestHash);
+}
+
+/** Makes one of this account's packs private again. */
+export function stickerPackUnpublish(packId: string): Promise<void> {
+  return invoke("sticker_pack_unpublish", { packId });
+}
+
+/** A public pack copied into this account: its title, its manifest hash and every sticker. */
+export interface CopiedStickerPack {
+  title: string;
+  manifestHash: string;
+  stickers: { sticker: ExpressionsSticker; keywords: string }[];
+}
+
+/**
+ * Where a received sticker's public pack comes from: its reference, who sent
+ * it (a holder worth asking) and the Space it was seen in (whose governance
+ * knows the author's devices; never sent to any peer).
+ */
+export interface StickerPackSource {
+  author: string;
+  packId: string;
+  manifest: string;
+  sender: string | null;
+  spaceId: string | null;
+}
+
+/** The title and size of a public pack, from its verified manifest alone. */
+export function stickerPackPreview(source: StickerPackSource): Promise<{ title: string; stickerCount: number }> {
+  return invoke("sticker_pack_preview", { source });
+}
+
+/**
+ * Copies the public pack a received sticker names: the host fetches it from
+ * this device, the author's devices or other known holders, and verifies the
+ * signed manifest and every sticker by hash.
+ */
+export function stickerPackCopy(source: StickerPackSource, copyId: string): Promise<CopiedStickerPack> {
+  return invoke<CopiedStickerPack>("sticker_pack_copy", { source, copyId });
+}
+
+/** How far the pack copy `copyId` is; `null` once it ended. */
+export function stickerPackCopyProgress(copyId: string): Promise<{ done: number; total: number } | null> {
+  return invoke("sticker_pack_copy_progress", { copyId });
+}
+
+/** Stops the pack copy `copyId` on the host, the request in flight included. */
+export function stickerPackCopyCancel(copyId: string): Promise<void> {
+  return invoke("sticker_pack_copy_cancel", { copyId });
+}
+
+/** Forgets a copied public pack: this device stops serving it. */
+export function stickerPackForget(manifestHash: string): Promise<void> {
+  return invoke("sticker_pack_forget", { manifestHash });
+}
+
+/** One sticker a linked pack lists. */
+export interface PackLinkSticker {
+  file: string;
+  title: string;
+  emoji: string[];
+}
+
+/** What the import dialog previews: the host contacted and the pack's manifest. */
+export interface PackLinkPreview {
+  host: string;
+  manifest: {
+    id: string;
+    /** `[language, title]` pairs, `en` first when given. */
+    title: [string, string][];
+    author: string;
+    license: string;
+    cover: string | null;
+    stickers: PackLinkSticker[];
+  };
+}
+
+/** Fetches the `pack.json` a link names (the host runs the fetch). */
+export function stickerPackLinkPreview(link: string): Promise<PackLinkPreview> {
+  return invoke<PackLinkPreview>("sticker_pack_link_preview", { link });
+}
+
+/** Fetches one image of a linked pack, converted into a canonical sticker. */
+export function stickerPackLinkSticker(link: string, file: string): Promise<Uint8Array> {
+  return invoke<number[]>("sticker_pack_link_sticker", { link, file }).then((value) => {
+    if (!Array.isArray(value)) throw new BridgeValidationError("sticker_pack_link_sticker");
+    return Uint8Array.from(value);
   });
 }
 
@@ -131,10 +234,10 @@ export function scopedGiphyRatingSet(spaceId: string, rating: "g" | "pg" | "pg-1
   return invoke<string>("scoped_giphy_rating_set", { spaceId, rating });
 }
 
-function parseSticker(value: unknown): ExpressionsSticker {
-  const body = record(value, "expressions_import");
-  exactKeys(body, ["stickerId", "title", "width", "height", "encodedBytes"], "expressions_import");
-  assertScopedId(body.stickerId, "expressions_import.stickerId");
+function parseSticker(value: unknown, command: string): ExpressionsSticker {
+  const body = record(value, command);
+  exactKeys(body, ["stickerId", "title", "width", "height", "encodedBytes"], command);
+  assertScopedId(body.stickerId, `${command}.stickerId`);
   return {
     stickerId: body.stickerId,
     title: typeof body.title === "string" ? body.title : "",

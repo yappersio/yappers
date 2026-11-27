@@ -525,6 +525,7 @@ impl ProtocolLimits {
             HubProtocol::AccountRecoveryPaged => Self::authority_transfer(8, 2, 1, 5, 60, 15, 15),
             HubProtocol::ProfilePhoto => Self::profile_photo(),
             HubProtocol::AccountBackup => Self::account_backup(),
+            HubProtocol::StickerPack => Self::sticker_pack(),
         }
     }
 
@@ -577,6 +578,17 @@ impl ProtocolLimits {
         limits.max_inbound_connections_per_source = Some(4);
         limits.receive_window_bytes = Some(
             (2 * (hub_core::profile_photo::PROFILE_PHOTO_RESPONSE_BODY_BYTES + FRAME_HEADER_LEN))
+                as u32,
+        );
+        limits
+    }
+
+    /// Stickers: one item request a stream, a few connections a peer.
+    const fn sticker_pack() -> Self {
+        let mut limits = Self::new(16, 2, 2, 5, 30, 10, 15);
+        limits.max_inbound_connections_per_source = Some(4);
+        limits.receive_window_bytes = Some(
+            (2 * (hub_core::sticker_pack::STICKER_PACK_RESPONSE_BODY_BYTES + FRAME_HEADER_LEN))
                 as u32,
         );
         limits

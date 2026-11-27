@@ -162,6 +162,7 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "room_scoped_admission_scopes",
     "room_scoped_anchor_times",
     "room_scoped_attachment_refs",
+    "room_scoped_automod_fingerprints",
     "room_scoped_backfill_cursors",
     "room_scoped_chain_rows",
     "room_scoped_chain_touches",
@@ -267,11 +268,7 @@ pub struct ReadOnlyFingerprints {
 /// no migration or table creation runs.
 pub fn read_only_fingerprints(data_dir: &Path) -> Result<ReadOnlyFingerprints, StoreError> {
     let path = data_dir.join("hub.redb");
-    let database =
-        redb::ReadOnlyDatabase::open(&path).map_err(|source| StoreError::DatabaseOpen {
-            path: path.clone(),
-            source,
-        })?;
+    let database = crate::database_handle::open_database_file(&path, true)?;
     let read = database.begin_read()?;
     Ok(ReadOnlyFingerprints {
         full: fingerprint_read(&read, &[])?,
@@ -515,6 +512,7 @@ const USER_DATA_TABLES: &[&str] = &[
     "room_scoped_admission_scopes",
     "room_scoped_anchor_times",
     "room_scoped_attachment_refs",
+    "room_scoped_automod_fingerprints",
     "room_scoped_chain_rows",
     "room_scoped_deletion_rooms",
     "room_scoped_durable_operations",
@@ -827,7 +825,7 @@ mod tests {
         let first = store.persisted_rows_fingerprint().unwrap();
         assert_eq!(
             first.table_count,
-            249 + crate::mailbox::schema::TABLES.len()
+            250 + crate::mailbox::schema::TABLES.len()
         );
         assert_eq!(store.persisted_rows_fingerprint().unwrap(), first);
         let write = store.database().begin_write().unwrap();

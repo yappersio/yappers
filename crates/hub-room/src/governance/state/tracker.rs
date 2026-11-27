@@ -38,7 +38,7 @@ use hub_core::{
         AccountId, ChannelKeyEpochId, DeviceId, RoomCategoryId, RoomChannelId, RoomId,
         RoomOperationId,
     },
-    limits::ROOM_WORD_FILTER_PAGES,
+    limits::{ROOM_AUTOMOD_DOMAIN_PAGES, ROOM_WORD_FILTER_PAGES},
     room_category::derive_room_category_id,
     room_permissions::{RoomHistoryEntitlement, RoomPermissions},
     room_scoped_control::{
@@ -51,9 +51,10 @@ use hub_core::{
 use hub_core::governance_checkpoint::{CheckpointList, CheckpointSet};
 
 use super::{
-    GovernanceDenial, GovernanceJoinLink, GovernanceOwnershipOffer, GovernanceState,
-    GovernanceWordFilterPart, GovernanceWordFilterVersion, KeptRowsCommitment, LiveGrant, Member,
-    SpaceRowKey, conflict_key, current, current_app, effective_of,
+    GovernanceAutoModPart, GovernanceAutoModVersion, GovernanceDenial, GovernanceJoinLink,
+    GovernanceOwnershipOffer, GovernanceState, GovernanceWordFilterPart,
+    GovernanceWordFilterVersion, KeptRowsCommitment, LiveGrant, Member, SpaceRowKey, conflict_key,
+    current, current_app, effective_of,
 };
 use crate::{
     GrantLoss, GrantLosses, ModerationPrune, ModerationPurge, ModerationRecord, ModerationSetting,
@@ -92,6 +93,8 @@ enum Part {
     /// once the records it ranks are in, and only when one of them came,
     /// went or changed, or a record its ranking read did.
     WordFilter,
+    /// AutoMod's records ranked the same way (2026-11-27).
+    AutoMod,
 }
 
 /// What a part read: the evaluator's records and buckets, or what the
@@ -180,6 +183,7 @@ enum Contribution {
     DeviceFix(AccountId, DeviceId, u32, super::DeviceFixRecord),
     Role(ScopedSpaceRole),
     WordFilter(GovernanceWordFilterVersion),
+    AutoMod(GovernanceAutoModVersion),
     Moderation(ModerationRecord),
     JoinedAt(u64),
     /// 6e E1: a join link's creation, a revocation of the link it names, and
@@ -266,6 +270,9 @@ struct Book {
     /// Every effective word-filter record, by (creation time, id).
     word_filter: BTreeMap<(u64, RoomOperationId), GovernanceWordFilterVersion>,
     word_filter_changed: bool,
+    /// Every effective AutoMod record, by (creation time, id).
+    automod: BTreeMap<(u64, RoomOperationId), GovernanceAutoModVersion>,
+    automod_changed: bool,
     /// Every effective moderation record, by id (P-MODERATION-SCALE).
     moderation: BTreeMap<RoomOperationId, ModerationRecord>,
     moderation_changed: bool,
@@ -541,7 +548,7 @@ impl Book {
                 Part::Everyone => 1,
                 Part::Channel(_) | Part::Category(_) => 2,
                 Part::RoleLosses(_) | Part::Incarnation(..) | Part::Account(_) => 3,
-                Part::WordFilter => 4,
+                Part::WordFilter | Part::AutoMod => 4,
             };
             #[cfg(test)]
             {
@@ -565,7 +572,8 @@ impl Book {
                 | Part::Channel(_)
                 | Part::RoleLosses(_)
                 | Part::Incarnation(..)
-                | Part::WordFilter => {}
+                | Part::WordFilter
+                | Part::AutoMod => {}
             }
             match part {
                 Part::Record(operation_id) => self.record(state, &ctx, operation_id),
@@ -607,6 +615,11 @@ impl Book {
                         self.word_filter_changed = true;
                     }
                 }
+                Part::AutoMod => {
+                    if resolve_automod(&ctx, &mut self.automod) {
+                        self.automod_changed = true;
+                    }
+                }
             }
             deps.extend(ctx.into_reads().into_iter().map(Dep::Graph));
             deps.sort_unstable();
@@ -630,6 +643,10 @@ impl Book {
         if self.word_filter_changed {
             self.word_filter_changed = false;
             state.word_filter_versions = Arc::new(self.word_filter.values().cloned().collect());
+        }
+        if self.automod_changed {
+            self.automod_changed = false;
+            state.automod_versions = Arc::new(self.automod.values().cloned().collect());
         }
         if self.moderation_changed {
             self.moderation_changed = false;
@@ -836,6 +853,19 @@ impl Book {
                 .and_then(|node| word_filter_version(ctx, node));
             if let Some(version) = current_page {
                 state.word_filter_pages.insert(page, version);
+            }
+        }
+        state.automod_settings = current(ctx, space_field(SpaceField::AutoMod), |_| true)
+            .and_then(|node| automod_version(ctx, node));
+        state.automod_domain_pages.clear();
+        for page in 0..ROOM_AUTOMOD_DOMAIN_PAGES {
+            let Ok(page) = u8::try_from(page) else {
+                continue;
+            };
+            let current_page = current(ctx, SubjectId::AutoModDomainPage(page), |_| true)
+                .and_then(|node| automod_version(ctx, node));
+            if let Some(version) = current_page {
+                state.automod_domain_pages.insert(page, version);
             }
         }
 
@@ -1151,6 +1181,12 @@ impl Book {
                 keep(&mut self.word_filter, key, version.clone(), add);
                 self.word_filter_changed = true;
                 self.dirty.insert(Part::WordFilter);
+            }
+            Contribution::AutoMod(version) => {
+                let key = (version.created_at_ms, id);
+                keep(&mut self.automod, key, version.clone(), add);
+                self.automod_changed = true;
+                self.dirty.insert(Part::AutoMod);
             }
             Contribution::Moderation(record) => {
                 keep(&mut self.moderation, id, record.clone(), add);
@@ -2133,7 +2169,8 @@ fn contributions(ctx: &Ctx<'_>, node: NodeId) -> Vec<Contribution> {
                         epoch_id,
                         epoch_id_body: announcement.epoch,
                         epoch: announcement.epoch.epoch,
-                        key_commitment: announcement.key_commitment,
+                        key_commitment: announcement.epoch.key_commitment,
+                        key_bundle: announcement.ext.key_bundle,
                         operation_id,
                     }),
                 ));
@@ -2208,6 +2245,11 @@ fn contributions(ctx: &Ctx<'_>, node: NodeId) -> Vec<Contribution> {
         (Action::WordFilterSet(_) | Action::WordFilterEntriesSet(_), _) if effective => {
             if let Some(version) = word_filter_version(ctx, node) {
                 given.push(Contribution::WordFilter(version));
+            }
+        }
+        (Action::AutoModSet(_) | Action::AutoModLinkDomainsSet(_), _) if effective => {
+            if let Some(version) = automod_version(ctx, node) {
+                given.push(Contribution::AutoMod(version));
             }
         }
         (
@@ -2765,6 +2807,77 @@ fn resolve_word_filter(
                 SubjectId::of(&SubjectKey::SpaceField(SpaceField::WordFilter))
             }
             GovernanceWordFilterPart::Page { page, .. } => SubjectId::WordFilterPage(*page),
+        };
+        if let Some(node) = graph.get(version.operation_id) {
+            parts.entry(subject).or_default().push((*key, node));
+        }
+    }
+    let mut moved = false;
+    for (subject, records) in parts {
+        let mut ranked: Vec<_> = records
+            .iter()
+            .map(|(key, node)| (conflict_key(ctx, *node), *key, *node))
+            .collect();
+        ranked.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        for (rank, (_, key, node)) in ranked.iter().enumerate() {
+            let seen_at_ms = records
+                .iter()
+                .filter(|(_, other)| ctx.dominates(*other, subject, *node))
+                .map(|((created_at_ms, _), _)| *created_at_ms)
+                .min();
+            let rank = u32::try_from(rank).unwrap_or(u32::MAX);
+            if let Some(version) = versions.get_mut(key)
+                && (version.seen_at_ms, version.rank) != (seen_at_ms, rank)
+            {
+                version.seen_at_ms = seen_at_ms;
+                version.rank = rank;
+                moved = true;
+            }
+        }
+    }
+    moved
+}
+
+/// The AutoMod record `node` as a version: `None` for a record of another
+/// kind.
+fn automod_version(ctx: &Ctx<'_>, node: NodeId) -> Option<GovernanceAutoModVersion> {
+    let record = ctx.record(node);
+    let part = match &record.action {
+        Action::AutoModSet(set) => GovernanceAutoModPart::Settings(set.clone()),
+        Action::AutoModLinkDomainsSet(set) => GovernanceAutoModPart::LinkDomains {
+            page: set.page,
+            domains: set.domains.as_slice().to_vec(),
+        },
+        _ => return None,
+    };
+    Some(GovernanceAutoModVersion {
+        operation_id: record.id(),
+        created_at_ms: record.body().created_at_ms,
+        part,
+        seen_at_ms: None,
+        rank: 0,
+    })
+}
+
+/// Sets each AutoMod record's [`GovernanceAutoModVersion::seen_at_ms`] and
+/// [`GovernanceAutoModVersion::rank`] among the effective records of its
+/// part, as `current` judges them (R5-D-02). Returns whether any moved.
+#[expect(
+    clippy::type_complexity,
+    reason = "Ranking retains timestamped operation keys alongside graph nodes per subject."
+)]
+fn resolve_automod(
+    ctx: &Ctx<'_>,
+    versions: &mut BTreeMap<(u64, RoomOperationId), GovernanceAutoModVersion>,
+) -> bool {
+    let graph = ctx.graph();
+    let mut parts: BTreeMap<SubjectId, Vec<((u64, RoomOperationId), NodeId)>> = BTreeMap::new();
+    for (key, version) in versions.iter() {
+        let subject = match &version.part {
+            GovernanceAutoModPart::Settings(_) => {
+                SubjectId::of(&SubjectKey::SpaceField(SpaceField::AutoMod))
+            }
+            GovernanceAutoModPart::LinkDomains { page, .. } => SubjectId::AutoModDomainPage(*page),
         };
         if let Some(node) = graph.get(version.operation_id) {
             parts.entry(subject).or_default().push((*key, node));

@@ -463,6 +463,146 @@ impl RoomWordFilterEntriesSetAction {
     }
 }
 
+/// The Space's AutoMod rule (2026-11-27): how the link filter reads links,
+/// what a link, mention or spam violation does, the mention limit, the repeat
+/// and rate thresholds, and the roles whose members are exempt beside the
+/// owner and Admins. The domain list travels apart, a page at a time
+/// ([`RoomAutoModLinkDomainsSetAction`]). A Space with no record reads every
+/// rule as off.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomAutoModSetAction {
+    pub version: WireVersion,
+    pub link_mode: RoomAutoModLinkMode,
+    pub link_action: RoomAutoModAction,
+    /// Members holding this role are exempt from the link rule alone; `None`
+    /// for no such exemption.
+    pub link_exempt_role: Option<RoomOperationId>,
+    /// The most distinct user/role mentions one message may carry; `0` is
+    /// off. A message over the limit is a mass mention, which only a member
+    /// holding `moderate_messages` sends freely.
+    pub mention_limit: u8,
+    pub mention_action: RoomAutoModAction,
+    /// The copies of one text that hold it; `0` is off.
+    pub repeat_count: u8,
+    /// The seconds those copies must fall within.
+    pub repeat_window_seconds: u16,
+    /// The messages per member per ten seconds that hold the excess; `0` is
+    /// off.
+    pub rate_count: u8,
+    /// Roles whose members are exempt from every AutoMod rule, strictly
+    /// ascending and each once.
+    pub exempt_roles: BoundedVec<RoomOperationId, ROOM_AUTOMOD_EXEMPT_ROLES>,
+    pub ext: OpaqueExtensions,
+}
+
+impl RoomAutoModSetAction {
+    /// Every rule off, no role exempt: what a Space with no record reads as.
+    #[must_use]
+    pub fn off() -> Self {
+        Self {
+            version: WireVersion::new(),
+            link_mode: RoomAutoModLinkMode::OFF,
+            link_action: RoomAutoModAction::HOLD,
+            link_exempt_role: None,
+            mention_limit: 0,
+            mention_action: RoomAutoModAction::HOLD,
+            repeat_count: 0,
+            repeat_window_seconds: 0,
+            rate_count: 0,
+            exempt_roles: BoundedVec::new(Vec::new()).expect("an empty list fits"),
+            ext: Default::default(),
+        }
+    }
+
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        self.link_mode.known()?;
+        self.link_action.known()?;
+        self.mention_action.known()?;
+        if let Some(role_id) = self.link_exempt_role
+            && role_id.as_bytes() == &[0; 32]
+        {
+            return Err(RoomScopedControlShapeError::ZeroIdentifier);
+        }
+        if self.mention_limit > ROOM_AUTOMOD_MAX_MENTIONS {
+            return Err(RoomScopedControlShapeError::InvalidAutoModMentionLimit);
+        }
+        if self.repeat_count > ROOM_AUTOMOD_MAX_REPEAT_COUNT
+            || self.repeat_window_seconds > ROOM_AUTOMOD_MAX_REPEAT_WINDOW_SECONDS
+            || (self.repeat_count > 0 && self.repeat_window_seconds == 0)
+        {
+            return Err(RoomScopedControlShapeError::InvalidAutoModRepeat);
+        }
+        if self.rate_count > ROOM_AUTOMOD_MAX_RATE_COUNT {
+            return Err(RoomScopedControlShapeError::InvalidAutoModRate);
+        }
+        let roles = self.exempt_roles.as_slice();
+        if roles.iter().any(|role_id| role_id.as_bytes() == &[0; 32]) {
+            return Err(RoomScopedControlShapeError::ZeroIdentifier);
+        }
+        if roles.windows(2).any(|pair| pair[0] >= pair[1]) {
+            return Err(RoomScopedControlShapeError::InvalidAutoModExemptRoles);
+        }
+        Ok(())
+    }
+}
+
+/// Replaces one page of the Space's AutoMod link-filter domains (2026-11-27),
+/// in `SPACE_GOVERNANCE`: page `page`, below [`ROOM_AUTOMOD_DOMAIN_PAGES`],
+/// and its at most [`ROOM_AUTOMOD_DOMAIN_PAGE_ENTRIES`] normalised domains,
+/// strictly ascending, an empty page clearing it. The whole list is every
+/// page's current record's, in page order, at most 200 domains.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomAutoModLinkDomainsSetAction {
+    pub version: WireVersion,
+    pub page: u8,
+    pub domains:
+        BoundedVec<BoundedString<ROOM_AUTOMOD_DOMAIN_BYTES>, ROOM_AUTOMOD_DOMAIN_PAGE_ENTRIES>,
+    pub ext: OpaqueExtensions,
+}
+
+impl RoomAutoModLinkDomainsSetAction {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        if usize::from(self.page) >= ROOM_AUTOMOD_DOMAIN_PAGES {
+            return Err(RoomScopedControlShapeError::InvalidWordFilterPage);
+        }
+        let domains = self.domains.as_slice();
+        for domain in domains {
+            if !normalised_domain(domain.as_str()) {
+                return Err(RoomScopedControlShapeError::InvalidAutoModDomain);
+            }
+        }
+        if domains
+            .windows(2)
+            .any(|pair| pair[0].as_str() >= pair[1].as_str())
+        {
+            return Err(RoomScopedControlShapeError::InvalidAutoModDomains);
+        }
+        Ok(())
+    }
+}
+
+/// Whether `domain` is a normalised link-filter domain: lowercase ASCII, no
+/// scheme, path, port, whitespace or control character, no `www.` prefix and
+/// no trailing dot, with at least one nonempty label and a letter or digit in
+/// every label.
+#[must_use]
+pub fn normalised_domain(domain: &str) -> bool {
+    domain == domain.to_ascii_lowercase()
+        && !domain.is_empty()
+        && domain.len() <= ROOM_AUTOMOD_DOMAIN_BYTES
+        && !domain.starts_with("www.")
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+        && domain.split('.').all(|label| {
+            !label.is_empty()
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .chars()
+                    .all(|character| character.is_ascii_alphanumeric() || character == '-')
+        })
+}
+
 /// The version of the governance rules and checkpoint row encoding this build
 /// computes a checkpoint's roots with. A checkpoint of another version has no
 /// effect here: its roots were computed by other rules.

@@ -26,6 +26,7 @@ export const productSettingsSections = [
   "language",
   "chat",
   "voice",
+  "stickers",
   "workspaces",
   "notifications",
   "mailbox",

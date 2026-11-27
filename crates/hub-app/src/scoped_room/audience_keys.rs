@@ -24,6 +24,128 @@ use std::sync::Arc;
 
 pub(super) type AudienceRoots = (Arc<AudienceRootKey>, Option<Arc<AudienceHistoryRootKey>>);
 
+/// How long an older Space root's own key part stays after a newer root
+/// covers it (holders review finding 6): long enough for any reader still
+/// catching up on the newer root to open it.
+pub(super) const ROOT_PART_GRACE_MS: u64 = 72 * 60 * 60 * 1_000;
+
+/// Holders review finding 6: deletes this device's own key parts of the
+/// Space-line roots `newest` covers through its history chain, once each is
+/// older than [`ROOT_PART_GRACE_MS`]. A root is covered when every newer
+/// root down to it carries a history link and this device holds `newest`'s
+/// history key, so [`ScopedRoomUseCases::open_audience_roots`] still opens it
+/// by walking the chain. The walk stops at the first root whose part is gone
+/// -- everything older went with an earlier walk -- so each part is read and
+/// deleted once over the Space's life. Nothing is deleted without the
+/// history key: a member whose join gave it no history keeps its parts.
+pub(super) fn prune_covered_root_parts(
+    app: &crate::HubApp,
+    state: &GovernanceState,
+    newest: &ScopedChannelKeyEpoch,
+    now_ms: u64,
+) -> Result<usize, ScopedRoomError> {
+    let line = state.space_line();
+    let Some(newest_root) = newest.audience_root.as_ref() else {
+        return Ok(0);
+    };
+    if newest.epoch_id_body.channel_id != line {
+        return Ok(0);
+    }
+    let history_held = app
+        .scoped_room_runtime
+        .cached_audience_roots(newest_root.root_id)
+        .is_some_and(|(_, history)| history.is_some());
+    let links: std::collections::BTreeMap<[u8; 32], RootLink> = state
+        .channel_key_epochs(line)
+        .filter_map(|candidate| {
+            let root = candidate.audience_root.as_ref()?;
+            Some((
+                root.root_id,
+                RootLink {
+                    epoch_id: candidate.epoch_id,
+                    previous_root_id: root.previous_root_id,
+                    history_link: root.ext.history_link.is_some(),
+                    created_at_ms: state.created_at(candidate.operation_id),
+                },
+            ))
+        })
+        .collect();
+    let store = app.store();
+    let mut failed = None;
+    let covered = covered_root_parts(
+        &links,
+        newest_root.root_id,
+        history_held,
+        now_ms,
+        |epoch_id| match store.room_scoped_key_part(state.room_id(), line, epoch_id) {
+            Ok(part) => part.is_some(),
+            Err(error) => {
+                failed = Some(error);
+                false
+            }
+        },
+    );
+    if let Some(error) = failed {
+        return Err(error.into());
+    }
+    for epoch_id in &covered {
+        store.delete_room_scoped_key_part(state.room_id(), line, *epoch_id)?;
+    }
+    Ok(covered.len())
+}
+
+/// One Space-line root as [`covered_root_parts`] walks it.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct RootLink {
+    pub(super) epoch_id: hub_core::ids::ChannelKeyEpochId,
+    pub(super) previous_root_id: Option<[u8; 32]>,
+    pub(super) history_link: bool,
+    pub(super) created_at_ms: Option<u64>,
+}
+
+/// The epochs whose own parts [`prune_covered_root_parts`] deletes: none
+/// unless this device holds `newest`'s history key (`history_held`); else,
+/// walking from the root `newest` back through each root's history link,
+/// every older root with a part (`has_part`) older than
+/// [`ROOT_PART_GRACE_MS`]. A root without a history link ends the walk, as
+/// does the first older root whose part is already gone, so `has_part` is
+/// asked once per part over the Space's life.
+pub(super) fn covered_root_parts(
+    links: &std::collections::BTreeMap<[u8; 32], RootLink>,
+    newest: [u8; 32],
+    history_held: bool,
+    now_ms: u64,
+    mut has_part: impl FnMut(hub_core::ids::ChannelKeyEpochId) -> bool,
+) -> Vec<hub_core::ids::ChannelKeyEpochId> {
+    let mut covered = Vec::new();
+    if !history_held {
+        return covered;
+    }
+    let mut current = newest;
+    while let Some(link) = links.get(&current) {
+        if !link.history_link {
+            break;
+        }
+        let Some(previous_id) = link.previous_root_id else {
+            break;
+        };
+        let Some(previous) = links.get(&previous_id) else {
+            break;
+        };
+        if !has_part(previous.epoch_id) {
+            break;
+        }
+        if previous
+            .created_at_ms
+            .is_some_and(|created| now_ms.saturating_sub(created) > ROOT_PART_GRACE_MS)
+        {
+            covered.push(previous.epoch_id);
+        }
+        current = previous_id;
+    }
+    covered
+}
+
 pub(super) struct AudienceEpoch {
     pub binding: AudienceChannelBinding,
     pub root: AudienceRootContext,
@@ -400,13 +522,15 @@ impl ScopedRoomUseCases {
         let mut entropy = OsEntropy;
         let key = AudienceRootKey::generate(&mut entropy)?;
         let history = AudienceHistoryRootKey::generate(&mut entropy)?;
-        let root_channel = ChannelKeyEpochIdBody {
+        let mut root_channel = ChannelKeyEpochIdBody {
             channel_id: line,
             epoch: previous.map_or(1, |e| e.epoch.saturating_add(1)),
+            previous_epoch_id: previous.map(|e| e.epoch_id),
+            // A placeholder until the derived key is known; key derivation
+            // ignores the commitment.
+            key_commitment: [1; 32],
             ..*channel
         };
-        let carrier_id = derive_channel_key_epoch_id(&root_channel)?;
-        let nonce = carrier_id.into_bytes();
         let root_epoch = AudienceRootEpochIdBody {
             version: WireVersion::new(),
             room_id: channel.room_id,
@@ -417,7 +541,9 @@ impl ScopedRoomUseCases {
             issuer_account_id: channel.issuer_account_id,
             issuer_device_id: channel.issuer_device_id,
             issuer_device_generation: channel.issuer_device_generation,
-            nonce,
+            // The carrier's own nonce, not its id: the id now commits to the
+            // key and cannot be an input to it.
+            nonce: root_channel.nonce,
         };
         let root_id = derive_audience_root_epoch_id(&root_epoch)?;
         let mut root = AudienceRootContext {
@@ -451,6 +577,9 @@ impl ScopedRoomUseCases {
                 &mut entropy,
             )?);
         }
+        let epoch_key = key.channel_key(&root, &root_channel)?;
+        root_channel.key_commitment = hub_crypto::derive_channel_epoch_key_commitment(&epoch_key);
+        let carrier_id = derive_channel_key_epoch_id(&root_channel)?;
         let binding = AudienceChannelBinding {
             root_id,
             audience_id,
@@ -470,7 +599,6 @@ impl ScopedRoomUseCases {
             history,
             operations: Vec::new(),
         };
-        let epoch_key = material.key.channel_key(&material.root, &root_channel)?;
         let mut action = hub_core::room_scoped_control::ChannelKeyEpochAnnouncementAction {
             version: WireVersion::new(),
             epoch: root_channel,
@@ -479,13 +607,59 @@ impl ScopedRoomUseCases {
             } else {
                 hub_core::room_scoped_control::ChannelKeyEpochReasonKind::INITIAL
             },
-            previous_epoch_id: previous.map(|e| e.epoch_id),
-            key_commitment: hub_crypto::derive_channel_epoch_key_commitment(carrier_id, &epoch_key),
             ext: Default::default(),
         };
         action.ext.audience = Some(binding);
         action.ext.audience_root = Some(material.root.clone());
         let author = self.local_account_authority(state.room_id())?;
+        let mut grants = Vec::new();
+        let mut skipped = Vec::new();
+        for (account, membership) in state.members() {
+            let recipient = match self.resolve_authority(state.room_id(), account) {
+                Ok(recipient) => recipient,
+                Err(ScopedRoomError::AuthorityUnavailable { .. }) => {
+                    skipped.push(account);
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            grants.extend(seal_root_to_account(
+                device, &author, state, &material, &recipient, membership,
+            )?);
+        }
+        // The Space root seals to every member. Above a small bundle, publish
+        // them as one root bundle so each reader stores only its own part.
+        let bundle = if super::key_bundle::BUNDLE_ROTATIONS_ENABLED && grants.len() > 64 {
+            Some(
+                hub_core::key_bundle::KeyBundle::assemble(
+                    hub_core::key_bundle::KeyBundleIdentity {
+                        room_id: state.room_id(),
+                        line_id: line,
+                        epoch_id: material.binding.epoch,
+                        sealer: hub_core::channel_epoch_key_grant::KeyGrantor {
+                            account_id: author.account_id(),
+                            device_id: device.device_id(),
+                            device_generation: device.generation(),
+                            manifest_id: author.current_manifest().manifest_id,
+                        },
+                    },
+                    grants.iter().map(|grant| grant.entry.clone()).collect(),
+                )
+                .map_err(|_| {
+                    ScopedRoomError::Rejected(hub_room::ScopedRejectReason::InvalidPayload)
+                })?,
+            )
+        } else {
+            None
+        };
+        if let Some(bundle) = &bundle {
+            action.ext.key_bundle = Some(bundle.commitment().map_err(|_| {
+                ScopedRoomError::Rejected(hub_room::ScopedRejectReason::InvalidPayload)
+            })?);
+            // Review R5: a member skipped for want of its authority stays
+            // owed the root, never silently a holder.
+            epoch_rotation::note_skipped(self.app.store(), material.binding.epoch, &skipped)?;
+        }
         let control =
             hub_core::room_scoped_control::RoomScopedControlAction::channel_key_epoch(&action)?
                 .anchored(material.root.anchor.clone());
@@ -498,32 +672,52 @@ impl ScopedRoomUseCases {
             pending,
             now_ms,
         )?;
-        let mut batch = pending.to_vec();
-        batch.push(announcement.clone());
-        let mut grants = Vec::new();
-        for (account, membership) in state.members() {
-            let recipient = match self.resolve_authority(state.room_id(), account) {
-                Ok(recipient) => recipient,
-                Err(ScopedRoomError::AuthorityUnavailable { .. }) => continue,
-                Err(error) => return Err(error),
-            };
-            grants.extend(seal_root_to_account(
-                device, &author, state, &material, &recipient, membership,
-            )?);
+        if let Some(bundle) = &bundle {
+            let budget = super::key_bundle_holders::held_bundle_budget(state, line);
+            let _held = self.app.store().put_room_scoped_key_bundle(
+                state.room_id(),
+                line,
+                bundle,
+                u64::from(material.root.epoch.epoch),
+                budget,
+            )?;
+            if let Some(index) = bundle.header.chunk_for(device.device_id()) {
+                let chunk = hub_core::codec::decode_canonical_body::<
+                    hub_core::key_bundle::KeyBundleChunk,
+                >(&bundle.chunks[index])?;
+                if let Some(part) = super::key_bundle::own_part(
+                    &bundle.header,
+                    &chunk,
+                    index,
+                    &bundle.chunks[index],
+                    device.device_id(),
+                ) {
+                    self.app.store().put_room_scoped_key_part(
+                        state.room_id(),
+                        line,
+                        material.binding.epoch,
+                        &part,
+                    )?;
+                }
+            }
+            material.operations.push(announcement.clone());
+        } else {
+            let mut batch = pending.to_vec();
+            batch.push(announcement.clone());
+            let sealed = authoring::author_keys_sealed_operations_with_root(
+                &self.app,
+                device,
+                &author,
+                state,
+                channel.channel_id,
+                &batch,
+                grants,
+                now_ms,
+                Some(material.root.root_id),
+            )?;
+            material.operations.push(announcement.clone());
+            material.operations.extend(sealed);
         }
-        let sealed = authoring::author_keys_sealed_operations_with_root(
-            &self.app,
-            device,
-            &author,
-            state,
-            channel.channel_id,
-            &batch,
-            grants,
-            now_ms,
-            Some(material.root.root_id),
-        )?;
-        material.operations.push(announcement.clone());
-        material.operations.extend(sealed);
         material.binding.operation = Some(announcement.unsigned.operation_id);
         material.binding.policy_stamp = state.channel_policy_stamp(channel.channel_id);
         Ok(Some(material))
@@ -597,4 +791,77 @@ fn note_audience_root_chain_scan() {
 #[cfg(test)]
 pub(super) fn audience_root_chain_scans() -> usize {
     AUDIENCE_ROOT_CHAIN_SCANS.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+mod prune_tests {
+    use super::{ROOT_PART_GRACE_MS, RootLink, covered_root_parts};
+    use hub_core::ids::ChannelKeyEpochId;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    fn root(byte: u8) -> [u8; 32] {
+        [byte; 32]
+    }
+
+    fn epoch(byte: u8) -> ChannelKeyEpochId {
+        ChannelKeyEpochId::from_bytes([byte; 32])
+    }
+
+    /// Roots 1..=n, each linking to the one before it with a history link,
+    /// root `k` created at `k` days.
+    fn chain(n: u8) -> BTreeMap<[u8; 32], RootLink> {
+        (1..=n)
+            .map(|k| {
+                (
+                    root(k),
+                    RootLink {
+                        epoch_id: epoch(k),
+                        previous_root_id: (k > 1).then(|| root(k - 1)),
+                        history_link: k > 1,
+                        created_at_ms: Some(u64::from(k) * 24 * 60 * 60 * 1_000),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    /// Holders review finding 6: nothing goes without the newest root's
+    /// history key; with it, only parts older than the grace go, a young one
+    /// stays while the walk goes on past it, and a root without a history
+    /// link ends the walk.
+    #[test]
+    fn only_covered_parts_past_the_grace_are_pruned() {
+        let mut links = chain(6);
+        let now = 6 * 24 * 60 * 60 * 1_000 + 60 * 60 * 1_000;
+        let held: BTreeSet<ChannelKeyEpochId> = (1..=6).map(epoch).collect();
+        let none = covered_root_parts(&links, root(6), false, now, |e| held.contains(&e));
+        assert!(
+            none.is_empty(),
+            "nothing without the newest root's history key"
+        );
+        let covered = covered_root_parts(&links, root(6), true, now, |e| held.contains(&e));
+        // Roots 5 and 4 are younger than 72 hours; 3, 2 and 1 are older.
+        assert_eq!(covered, vec![epoch(3), epoch(2), epoch(1)]);
+        assert!(now - 4 * 24 * 60 * 60 * 1_000 <= ROOT_PART_GRACE_MS);
+        // Root 3 carries no history link: nothing below it is covered.
+        links.get_mut(&root(3)).unwrap().history_link = false;
+        let covered = covered_root_parts(&links, root(6), true, now, |e| held.contains(&e));
+        assert_eq!(covered, vec![epoch(3)]);
+    }
+
+    /// The walk stops at the first older root whose part is gone, so over a
+    /// Space's life each part is asked about once.
+    #[test]
+    fn the_walk_stops_at_the_first_part_already_gone() {
+        let links = chain(40);
+        let now = 40 * 24 * 60 * 60 * 1_000;
+        let held: BTreeSet<ChannelKeyEpochId> = (35..=40).map(epoch).collect();
+        let mut asked = 0;
+        let covered = covered_root_parts(&links, root(40), true, now, |e| {
+            asked += 1;
+            held.contains(&e)
+        });
+        assert_eq!(covered, vec![epoch(36), epoch(35)]);
+        assert_eq!(asked, 6, "roots 39 down to 34, then it stops");
+    }
 }
