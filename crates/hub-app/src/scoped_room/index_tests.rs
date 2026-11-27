@@ -391,6 +391,8 @@ fn copied_store(account: TestAccount) -> (tempfile::TempDir, Arc<HubApp>) {
     drop(app);
     let directory = tempfile::tempdir().unwrap();
     copy_tree(_dir.path(), directory.path());
+    // ADR 0067: the copy is sealed under the source folder's data key.
+    hub_store::data_key::share_key(_dir.path(), directory.path()).unwrap();
     let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
     (directory, app)
 }
