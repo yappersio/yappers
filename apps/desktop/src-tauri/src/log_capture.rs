@@ -4,7 +4,8 @@
 //!
 //! The files are encrypted at rest (ADR 0067): each line is one append-only record, its length
 //! (u32, little endian) then the line sealed with XChaCha20-Poly1305 under the data folder's log
-//! key. A torn last record ends the read; "Save logs" decrypts the files into its archive.
+//! key. A torn last record ends the read and is cut back at open, so the writer never appends
+//! inside it; "Save logs" decrypts the files into its archive.
 //!
 //! What is kept: the warnings of every crate and the info lines of Hub's own (`hub_app`, this
 //! crate); `RUST_LOG` overrides that. With `HUB_TRACE_LATENCY` set the lines also go to stderr and
@@ -95,10 +96,14 @@ struct RotatingLogs {
     sealer: hub_crypto::data_at_rest::SealedFiles,
 }
 
-/// The lines of the records in `bytes`, in order; a record that is torn or does not open ends
-/// the read (a crash mid-write, or a file of another key).
-fn open_records(sealer: &hub_crypto::data_at_rest::SealedFiles, bytes: &[u8]) -> String {
+/// The lines of the records in `bytes` and how many bytes the last good record ends at; a record
+/// that is torn or does not open ends the read (a crash mid-write, or a file of another key).
+fn open_records_with_len(
+    sealer: &hub_crypto::data_at_rest::SealedFiles,
+    bytes: &[u8],
+) -> (String, usize) {
     let mut text = String::new();
+    let mut read = 0;
     let mut rest = bytes;
     while rest.len() >= 4 {
         let length = u32::from_le_bytes([rest[0], rest[1], rest[2], rest[3]]) as usize;
@@ -109,9 +114,15 @@ fn open_records(sealer: &hub_crypto::data_at_rest::SealedFiles, bytes: &[u8]) ->
             break;
         };
         text.push_str(&String::from_utf8_lossy(&line));
+        read += 4 + length;
         rest = &rest[4 + length..];
     }
-    text
+    (text, read)
+}
+
+/// The lines of the records in `bytes`, in order; a torn tail is not read.
+fn open_records(sealer: &hub_crypto::data_at_rest::SealedFiles, bytes: &[u8]) -> String {
+    open_records_with_len(sealer, bytes).0
 }
 
 impl RotatingLogs {
@@ -127,14 +138,24 @@ impl RotatingLogs {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&folder, fs::Permissions::from_mode(0o700))?;
         }
-        // A log another key or an older plain build wrote is not this install's to keep.
+        // A log another key or an older plain build wrote is not this install's to keep; a torn
+        // tail (a crash or a failed write) is cut back to the last whole record, so the writer
+        // appends after it instead of inside its length field.
         for name in LOG_NAMES {
             let path = folder.join(name);
-            if let Ok(bytes) = fs::read(&path)
-                && !bytes.is_empty()
-                && open_records(&sealer, &bytes).is_empty()
-            {
-                fs::remove_file(&path)?;
+            if let Ok(bytes) = fs::read(&path) {
+                if bytes.is_empty() {
+                    continue;
+                }
+                let (text, good) = open_records_with_len(&sealer, &bytes);
+                if text.is_empty() {
+                    fs::remove_file(&path)?;
+                } else if good < bytes.len() {
+                    OpenOptions::new()
+                        .write(true)
+                        .open(&path)?
+                        .set_len(good as u64)?;
+                }
             }
         }
         let mut logs = Self {
@@ -199,17 +220,28 @@ impl RotatingLogs {
         let Some(file) = self.file.as_mut() else {
             return Err(io::Error::other("log file unavailable"));
         };
+        // A write that fails part-way must not leave a torn record for the next append to land
+        // inside: the file goes back to its length before this record.
+        let before = self.bytes;
         let mut remaining = record.as_slice();
         while !remaining.is_empty() {
             match file.write(remaining) {
-                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(0) => {
+                    let _ = file.set_len(before);
+                    self.bytes = before;
+                    return Err(io::ErrorKind::WriteZero.into());
+                }
                 Ok(written) => {
                     // Also track partial writes, so recovery needs no metadata call.
                     self.bytes += written as u64;
                     remaining = &remaining[written..];
                 }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(error) => return Err(error),
+                Err(error) => {
+                    let _ = file.set_len(before);
+                    self.bytes = before;
+                    return Err(error);
+                }
             }
         }
         Ok(())
