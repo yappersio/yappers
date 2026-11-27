@@ -12203,6 +12203,15 @@ fn keep_own_part(
     app.scoped_room_runtime.note_seal_written(room);
     app.scoped_room_runtime
         .cache_channel_epoch_key(epoch.epoch_id, key);
+    // Holders review finding 6: a newer Space root this device now holds
+    // covers the older roots' own parts once their grace is over.
+    if let Ok(state) = governance::state(app, room)
+        && let Some(now_ms) = super::session_runtime::current_time_ms()
+        && let Err(error) =
+            super::audience_keys::prune_covered_root_parts(app, &state, epoch, now_ms)
+    {
+        tracing::debug!(room = ?room, ?error, "scoped key parts: pruning covered roots failed");
+    }
     let account = app.scoped_rooms().local_account_id()?;
     let _ = app.publish_state_invalidation(
         account,

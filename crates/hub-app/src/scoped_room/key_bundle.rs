@@ -16,8 +16,9 @@ use hub_room::{GovernanceState, ScopedChannelKeyEpoch};
 use hub_store::RoomScopedKeyPart;
 use std::{collections::BTreeMap, sync::Arc};
 
-/// Rollout remains OFF until desktop custody selection and all equivalence
-/// gates land. Tests can exercise the real sealer branch directly.
+/// Bundle custody is on: a rotation to more than 64 readers publishes one
+/// key bundle, and each reader stores only its own part. A reader whose
+/// authority the sealer lacks stays owed (`epoch_rotation::note_skipped`).
 pub(super) const BUNDLE_ROTATIONS_ENABLED: bool = true;
 
 /// Physical channel bindings select their exact root; independently gated channel

@@ -1308,7 +1308,9 @@ fn a_non_manager_cannot_author_a_rotation() {
 
 /// A manager whose device cannot open the current epoch -- a peer's epoch it
 /// never received the key for -- rotates to a fresh epoch it can key before
-/// writing, so the line always recovers.
+/// writing, so the line always recovers; but only once the epoch is older
+/// than the coalescing window, and never for a member's `KeyWanted` (review
+/// R2): a part not fetched yet is no reason to rotate.
 #[test]
 fn a_manager_recovers_a_channel_it_cannot_open() {
     let owner = TestAccount::create("deep-recover-owner");
@@ -1357,7 +1359,24 @@ fn a_manager_recovers_a_channel_it_cannot_open() {
         "carol did not receive the hidden epoch's key"
     );
 
-    send(&carol, room_id, channel_id, "manager recovers", 700_010);
+    let carol_rooms = carol.app.scoped_rooms();
+    carol_rooms
+        .refresh_channel_epoch_under_room_lock(carol.device(), room_id, channel_id, 700_010)
+        .expect("refresh inside the window");
+    assert_eq!(
+        current_epoch(&carol, room_id, channel_id).epoch_id,
+        hidden.epoch_id,
+        "no recovery rotation inside the coalescing window"
+    );
+    carol_rooms
+        .reseal_wanted_under_room_lock(carol.device(), room_id, channel_id, 800_000)
+        .expect("answer a member's KeyWanted");
+    assert_eq!(
+        current_epoch(&carol, room_id, channel_id).epoch_id,
+        hidden.epoch_id,
+        "a KeyWanted never rotates, whatever the epoch's age"
+    );
+    send(&carol, room_id, channel_id, "manager recovers", 800_010);
     let recovered = current_epoch(&carol, room_id, channel_id);
     assert_ne!(
         recovered.epoch_id, hidden.epoch_id,
@@ -3984,5 +4003,34 @@ fn holder_rounds_keep_cycling_past_the_sealer() {
     assert!(
         picks[2..].contains(&carol.account_id()),
         "rounds after the sealer window keep cycling the other managers"
+    );
+}
+
+/// Review R4/R5: a reader a bundle-sealed epoch skipped for want of its
+/// authority stays owed a reseal until a counted seal reaches it; a reader a
+/// seal already reaches is owed nothing.
+#[test]
+fn a_reader_a_bundle_skipped_stays_owed_until_sealed() {
+    let owner = TestAccount::create("r5-skipped-owner");
+    let bob = TestAccount::create("r5-skipped-bob");
+    let (room_id, general) = room_with_members(&owner, &[&bob], 1_000);
+    let epoch = current_epoch(&owner, room_id, general);
+    let state = space_state(&owner, room_id);
+    let stranger = AccountId::from_bytes([0x5a; 32]);
+    super::epoch_rotation::note_skipped(
+        owner.app.store(),
+        epoch.epoch_id,
+        &[bob.account_id(), stranger],
+    )
+    .expect("note the skipped readers");
+    let owed = super::epoch_rotation::skipped_owed(owner.app.store(), &state, epoch.epoch_id)
+        .expect("read the skipped readers");
+    assert!(
+        owed.contains(&stranger),
+        "an unsealed skipped reader is owed"
+    );
+    assert!(
+        !owed.contains(&bob.account_id()),
+        "a reader a counted seal reaches is owed nothing"
     );
 }

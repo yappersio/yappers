@@ -24,6 +24,73 @@ use std::sync::Arc;
 
 pub(super) type AudienceRoots = (Arc<AudienceRootKey>, Option<Arc<AudienceHistoryRootKey>>);
 
+/// How long an older Space root's own key part stays after a newer root
+/// covers it (holders review finding 6): long enough for any reader still
+/// catching up on the newer root to open it.
+pub(super) const ROOT_PART_GRACE_MS: u64 = 72 * 60 * 60 * 1_000;
+
+/// Holders review finding 6: deletes this device's own key parts of the
+/// Space-line roots `newest` covers through its history chain, once each is
+/// older than [`ROOT_PART_GRACE_MS`]. A root is covered when every newer
+/// root down to it carries a history link and this device holds `newest`'s
+/// history key, so [`ScopedRoomUseCases::open_audience_roots`] still opens it
+/// by walking the chain. The walk stops at the first root whose part is gone
+/// -- everything older went with an earlier walk -- so each part is read and
+/// deleted once over the Space's life. Nothing is deleted without the
+/// history key: a member whose join gave it no history keeps its parts.
+pub(super) fn prune_covered_root_parts(
+    app: &crate::HubApp,
+    state: &GovernanceState,
+    newest: &ScopedChannelKeyEpoch,
+    now_ms: u64,
+) -> Result<usize, ScopedRoomError> {
+    let line = state.space_line();
+    let Some(newest_root) = newest.audience_root.as_ref() else {
+        return Ok(0);
+    };
+    if newest.epoch_id_body.channel_id != line
+        || app
+            .scoped_room_runtime
+            .cached_audience_roots(newest_root.root_id)
+            .is_none_or(|(_, history)| history.is_none())
+    {
+        return Ok(0);
+    }
+    let roots: std::collections::BTreeMap<[u8; 32], &ScopedChannelKeyEpoch> = state
+        .channel_key_epochs(line)
+        .filter_map(|candidate| Some((candidate.audience_root.as_ref()?.root_id, candidate)))
+        .collect();
+    let store = app.store();
+    let mut deleted = 0;
+    let mut current = newest;
+    loop {
+        let Some(root) = current.audience_root.as_ref() else {
+            break;
+        };
+        if root.ext.history_link.is_none() {
+            break;
+        }
+        let Some(previous) = root.previous_root_id.and_then(|id| roots.get(&id)) else {
+            break;
+        };
+        if store
+            .room_scoped_key_part(state.room_id(), line, previous.epoch_id)?
+            .is_none()
+        {
+            break;
+        }
+        let aged = state
+            .created_at(previous.operation_id)
+            .is_some_and(|created| now_ms.saturating_sub(created) > ROOT_PART_GRACE_MS);
+        if aged {
+            store.delete_room_scoped_key_part(state.room_id(), line, previous.epoch_id)?;
+            deleted += 1;
+        }
+        current = previous;
+    }
+    Ok(deleted)
+}
+
 pub(super) struct AudienceEpoch {
     pub binding: AudienceChannelBinding,
     pub root: AudienceRootContext,
@@ -491,10 +558,14 @@ impl ScopedRoomUseCases {
         action.ext.audience_root = Some(material.root.clone());
         let author = self.local_account_authority(state.room_id())?;
         let mut grants = Vec::new();
+        let mut skipped = Vec::new();
         for (account, membership) in state.members() {
             let recipient = match self.resolve_authority(state.room_id(), account) {
                 Ok(recipient) => recipient,
-                Err(ScopedRoomError::AuthorityUnavailable { .. }) => continue,
+                Err(ScopedRoomError::AuthorityUnavailable { .. }) => {
+                    skipped.push(account);
+                    continue;
+                }
                 Err(error) => return Err(error),
             };
             grants.extend(seal_root_to_account(
@@ -530,6 +601,9 @@ impl ScopedRoomUseCases {
             action.ext.key_bundle = Some(bundle.commitment().map_err(|_| {
                 ScopedRoomError::Rejected(hub_room::ScopedRejectReason::InvalidPayload)
             })?);
+            // Review R5: a member skipped for want of its authority stays
+            // owed the root, never silently a holder.
+            epoch_rotation::note_skipped(self.app.store(), material.binding.epoch, &skipped)?;
         }
         let control =
             hub_core::room_scoped_control::RoomScopedControlAction::channel_key_epoch(&action)?
