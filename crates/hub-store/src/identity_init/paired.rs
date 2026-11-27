@@ -350,7 +350,7 @@ fn stage(data_dir: &Path, encoded: &[u8], temp_synced: impl FnOnce()) -> StoreRe
     let mut file = options
         .open(&temp)
         .map_err(|source| super::identity_io("create paired marker", &temp, source))?;
-    file.write_all(encoded)
+    file.write_all(&super::seal_identity_file(data_dir, JOURNAL_FILE, encoded)?)
         .map_err(|source| super::identity_io("write paired marker", &temp, source))?;
     file.sync_all()
         .map_err(|source| super::identity_io("sync paired marker", &temp, source))?;

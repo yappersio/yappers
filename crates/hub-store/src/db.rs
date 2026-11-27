@@ -16,6 +16,8 @@ const DATABASE_FILE: &str = "hub.redb";
 
 pub struct Store {
     data_dir: DataDir,
+    /// The folder's data-at-rest key (ADR 0066), for the files beside the database.
+    data_key: hub_crypto::DataAtRestKey,
     /// The redb database, opened again in place after an I/O error (SW-16,
     /// see [`crate::database_handle`]).
     database: crate::database_handle::DatabaseHandle,
@@ -82,6 +84,11 @@ pub struct Store {
 }
 
 impl Store {
+    /// The folder's data-at-rest key (ADR 0066).
+    pub fn data_key(&self) -> &hub_crypto::DataAtRestKey {
+        &self.data_key
+    }
+
     /// P-2: the process-local account-view fold, patched by every row publication.
     pub fn account_view_fold(&self) -> &crate::account_view::AccountViewFold {
         &self.account_view_fold
@@ -147,7 +154,9 @@ impl Store {
         database: crate::database_handle::DatabaseHandle,
         instance_lock: InstanceLock,
     ) -> StoreResult<Self> {
+        let data_key = crate::data_key::for_data_dir(data_dir.path())?;
         let store = Self {
+            data_key,
             data_dir,
             database,
             handled_generation: AtomicU64::new(0),

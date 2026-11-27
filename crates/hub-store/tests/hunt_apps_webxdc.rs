@@ -116,7 +116,7 @@ fn instance_key(instance: &WebxdcInstanceId) -> Vec<u8> {
 }
 
 fn flip_last_byte(path: &std::path::Path, table: TableDefinition<&[u8], &[u8]>, key: &[u8]) {
-    let database = redb::Database::open(path).unwrap();
+    let database = hub_store::open_database_file(path, false).unwrap();
     let write = database.begin_write().unwrap();
     {
         let mut table = write.open_table(table).unwrap();
@@ -239,7 +239,7 @@ fn one_corrupt_instance_row_does_not_hide_the_other_apps() {
     drop(store);
     // The row's version byte no longer matches.
     {
-        let database = redb::Database::open(&path).unwrap();
+        let database = hub_store::open_database_file(&path, false).unwrap();
         let write = database.begin_write().unwrap();
         {
             let mut table = write.open_table(INSTANCES).unwrap();

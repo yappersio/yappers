@@ -483,7 +483,7 @@ mod tests {
             let store = crate::Store::open(Some(directory.path())).unwrap();
             let path = store.database_path();
             drop(store);
-            let database = redb::Database::open(&path).unwrap();
+            let database = crate::open_database_file(&path, false).unwrap();
             let write = database.begin_write().unwrap();
             write.delete_table(table).unwrap();
             write.commit().unwrap();
@@ -505,7 +505,7 @@ mod tests {
         let store = crate::Store::open(Some(directory.path())).unwrap();
         let path = store.database_path();
         drop(store);
-        let database = redb::Database::open(&path).unwrap();
+        let database = crate::open_database_file(&path, false).unwrap();
         let write = database.begin_write().unwrap();
         write
             .open_table(schema::META)

@@ -53,7 +53,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use redb::{StorageBackend, backends::FileBackend};
+use hub_crypto::{DataAtRestKey, DataPurpose, data_at_rest::EncryptedFileBackend};
+use redb::StorageBackend;
 
 use crate::{StoreError, StoreResult, schema_init};
 
@@ -84,6 +85,8 @@ pub(crate) struct DatabaseHandle {
 /// What the handle shares with its reopen thread.
 struct Shared {
     path: PathBuf,
+    /// The folder's data-at-rest key: every generation's sectors are encrypted under it.
+    key: DataAtRestKey,
     current: RwLock<Arc<Generation>>,
     retry: Mutex<Retry>,
     reopens: AtomicU64,
@@ -188,9 +191,11 @@ impl DatabaseHandle {
         progress: Option<&dyn Fn(bool)>,
         #[cfg(any(test, feature = "test-support"))] write_fault: Arc<AtomicBool>,
     ) -> StoreResult<Self> {
+        let key = crate::data_key::for_data_dir(path.parent().unwrap_or(Path::new(".")))?;
         let open = || {
             open_generation(
                 &path,
+                &key,
                 0,
                 #[cfg(any(test, feature = "test-support"))]
                 Arc::clone(&write_fault),
@@ -215,6 +220,7 @@ impl DatabaseHandle {
         Ok(Self {
             shared: Arc::new(Shared {
                 path,
+                key,
                 repaired,
                 #[cfg(test)]
                 opened: Mutex::new(vec![Arc::downgrade(&first)]),
@@ -388,6 +394,7 @@ impl Shared {
         let _ = old.control.release();
         match open_generation(
             &self.path,
+            &self.key,
             failed + 1,
             #[cfg(any(test, feature = "test-support"))]
             Arc::clone(&self.write_fault),
@@ -423,6 +430,7 @@ impl Shared {
 
 fn open_generation(
     path: &Path,
+    key: &DataAtRestKey,
     number: u64,
     #[cfg(any(test, feature = "test-support"))] write_fault: Arc<AtomicBool>,
 ) -> StoreResult<Generation> {
@@ -439,7 +447,7 @@ fn open_generation(
         .open(path)
         .map_err(|error| open_error(error.into()))?;
     let control = Arc::new(BackendControl {
-        file: FileBackend::new(file).map_err(open_error)?,
+        file: EncryptedFileBackend::new(file, database_cipher(key)).map_err(open_error)?,
         operations: RwLock::new(()),
         failed: AtomicBool::new(false),
         released: AtomicBool::new(false),
@@ -467,10 +475,64 @@ fn open_generation(
     })
 }
 
+/// Opens the `hub.redb` at `path` outside a [`crate::Store`], under the key of its folder
+/// (`path`'s parent). A `snapshot` open never changes the file: what redb writes while it opens
+/// stays in memory. A writable one repairs an unclean file as the store's open does.
+pub fn open_database_file(path: impl AsRef<Path>, snapshot: bool) -> StoreResult<redb::Database> {
+    let path = path.as_ref();
+    let open_error = |source: redb::DatabaseError| StoreError::DatabaseOpen {
+        path: path.to_path_buf(),
+        source,
+    };
+    let key = crate::data_key::for_data_dir(path.parent().unwrap_or(Path::new(".")))?;
+    let file = crate::data_dir::private_file_options()
+        .read(true)
+        .write(true)
+        .create(!snapshot)
+        .truncate(false)
+        .open(path)
+        .map_err(|error| open_error(error.into()))?;
+    let builder = redb::Builder::new();
+    if snapshot {
+        builder.create_with_backend(
+            hub_crypto::data_at_rest::SnapshotBackend::new(file, database_cipher(&key))
+                .map_err(open_error)?,
+        )
+    } else {
+        builder.create_with_backend(
+            EncryptedFileBackend::new(file, database_cipher(&key)).map_err(open_error)?,
+        )
+    }
+    .map_err(open_error)
+}
+
+/// Test-only: changes the decrypted bytes of the `hub.redb` at `path` in place, as damage to a
+/// plain file would (the file's own folder key).
+#[cfg(any(test, feature = "test-support"))]
+pub fn patch_database_bytes_for_test(path: &Path, offset: u64, patch: impl FnOnce(&mut [u8])) {
+    let key = crate::data_key::for_data_dir(path.parent().unwrap_or(Path::new("."))).unwrap();
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .unwrap();
+    let backend = EncryptedFileBackend::new(file, database_cipher(&key)).unwrap();
+    let mut bytes = vec![0_u8; hub_crypto::data_at_rest::SECTOR_BYTES];
+    backend.read(offset, &mut bytes).unwrap();
+    patch(&mut bytes);
+    backend.write(offset, &bytes).unwrap();
+    backend.close().unwrap();
+}
+
+/// The sector cipher of `hub.redb`.
+pub(crate) fn database_cipher(key: &DataAtRestKey) -> hub_crypto::data_at_rest::SectorCipher {
+    key.sector_cipher(DataPurpose::DbPages, "hub.redb")
+}
+
 /// A generation's file backend, shared between redb (through
 /// [`WatchedBackend`]) and the handle, which may let its lock go.
 pub(crate) struct BackendControl {
-    file: FileBackend,
+    file: EncryptedFileBackend,
     /// Releasing the file lock joins every operation that already passed
     /// its live check. Later operations see `released` under this same gate.
     operations: RwLock<()>,
@@ -498,7 +560,7 @@ impl BackendControl {
     }
 }
 
-/// redb's file backend, noting its first error (when redb poisons the
+/// The encrypted file backend, noting its first error (when redb poisons the
 /// database) and doing nothing once its lock went to a new generation.
 pub(crate) struct WatchedBackend {
     control: Arc<BackendControl>,
@@ -631,8 +693,9 @@ mod tests {
     fn a_backend_release_waits_for_its_in_flight_write() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("backend.bin");
+        let key = DataAtRestKey::generate(&mut hub_crypto::OsEntropy).unwrap();
         let control = Arc::new(BackendControl {
-            file: FileBackend::new(
+            file: EncryptedFileBackend::new(
                 crate::data_dir::private_file_options()
                     .read(true)
                     .write(true)
@@ -640,6 +703,7 @@ mod tests {
                     .truncate(false)
                     .open(&path)
                     .unwrap(),
+                database_cipher(&key),
             )
             .unwrap(),
             operations: RwLock::new(()),
@@ -697,12 +761,13 @@ mod tests {
             "the old file was unlocked while an admitted write could still touch it"
         );
         assert!(backend.write(0, b"late").is_err());
-        let replacement = FileBackend::new(
+        let replacement = EncryptedFileBackend::new(
             crate::data_dir::private_file_options()
                 .read(true)
                 .write(true)
                 .open(&path)
                 .unwrap(),
+            database_cipher(&key),
         )
         .unwrap();
         replacement.write(0, b"new1").unwrap();

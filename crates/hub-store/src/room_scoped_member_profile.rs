@@ -685,7 +685,7 @@ mod tests {
             .unwrap();
         let path = store.database_path();
         drop(store);
-        let database = redb::Database::open(&path).unwrap();
+        let database = crate::open_database_file(&path, false).unwrap();
         let write = database.begin_write().unwrap();
         {
             let mut table = write

@@ -50,7 +50,7 @@ fn corrupt_row(
     table_definition: TableDefinition<&[u8], &[u8]>,
     key: &[u8],
 ) {
-    let database = redb::Database::open(path).unwrap();
+    let database = hub_store::open_database_file(path, false).unwrap();
     let write = database.begin_write().unwrap();
     let mut table = write.open_table(table_definition).unwrap();
     let mut value = table.get(key).unwrap().unwrap().value().to_vec();

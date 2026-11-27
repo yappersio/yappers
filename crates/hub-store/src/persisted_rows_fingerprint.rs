@@ -268,11 +268,7 @@ pub struct ReadOnlyFingerprints {
 /// no migration or table creation runs.
 pub fn read_only_fingerprints(data_dir: &Path) -> Result<ReadOnlyFingerprints, StoreError> {
     let path = data_dir.join("hub.redb");
-    let database =
-        redb::ReadOnlyDatabase::open(&path).map_err(|source| StoreError::DatabaseOpen {
-            path: path.clone(),
-            source,
-        })?;
+    let database = crate::database_handle::open_database_file(&path, true)?;
     let read = database.begin_read()?;
     Ok(ReadOnlyFingerprints {
         full: fingerprint_read(&read, &[])?,

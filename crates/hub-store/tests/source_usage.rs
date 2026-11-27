@@ -118,7 +118,7 @@ fn deferred_audit_rebuilds_a_wrong_local_usage_row() {
     let path = store.database_path();
     drop(store);
 
-    let database = redb::Database::create(&path).unwrap();
+    let database = hub_store::open_database_file(&path, false).unwrap();
     let write = database.begin_write().unwrap();
     write
         .open_table(LOCAL_USAGE)
@@ -156,7 +156,7 @@ fn deferred_audit_reports_local_log_without_head_and_head_without_log() {
         store.local_sources().append(&operation, None).unwrap();
         let path = store.database_path();
         drop(store);
-        let database = redb::Database::create(&path).unwrap();
+        let database = hub_store::open_database_file(&path, false).unwrap();
         let write = database.begin_write().unwrap();
         if remove_head {
             write
@@ -190,7 +190,7 @@ fn local_source_pages_stop_at_byte_budget_and_continue() {
     drop(store);
     let author = LocalSourceAuthor::new(4);
     let selector = author.selector();
-    let database = redb::Database::create(&path).unwrap();
+    let database = hub_store::open_database_file(&path, false).unwrap();
     let write = database.begin_write().unwrap();
     let mut previous = None;
     let mut stored_bytes = 0_u64;

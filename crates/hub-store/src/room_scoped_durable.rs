@@ -228,9 +228,18 @@ impl Store {
 
         let read = self.database().begin_read()?;
         let file = tempfile::tempfile_in(self.data_dir())?;
+        // The scratch rows reach the disk too: a throwaway key encrypts them (ADR 0066).
+        let scratch_key = hub_crypto::DataAtRestKey::generate(&mut hub_crypto::OsEntropy)
+            .map_err(|_| crate::StoreError::Corrupt("operating-system entropy is unavailable"))?;
         let scratch_database = redb::Database::builder()
             .set_cache_size(16 * 1024 * 1024)
-            .create_file(file)
+            .create_with_backend(
+                hub_crypto::data_at_rest::EncryptedFileBackend::new(
+                    file,
+                    scratch_key.sector_cipher(hub_crypto::DataPurpose::DbPages, "scratch"),
+                )
+                .map_err(redb::Error::from)?,
+            )
             .map_err(redb::Error::from)?;
 
         let mut results: BTreeMap<RoomOperationId, SignedRoomScopedOperation> = BTreeMap::new();
