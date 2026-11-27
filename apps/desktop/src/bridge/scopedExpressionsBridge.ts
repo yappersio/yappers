@@ -65,22 +65,43 @@ export function stickerPackUnpublish(packId: string): Promise<void> {
   return invoke("sticker_pack_unpublish", { packId });
 }
 
-/** A public pack copied into this account: its title and every sticker. */
+/** A public pack copied into this account: its title, its manifest hash and every sticker. */
 export interface CopiedStickerPack {
   title: string;
+  manifestHash: string;
   stickers: { sticker: ExpressionsSticker; keywords: string }[];
 }
 
 /**
- * Copies the public pack a received sticker names: the host verifies its
- * signed manifest and every sticker by hash. `spaceId` is the Space the
- * sticker came from, whose governance knows the author's devices.
+ * Where a received sticker's public pack comes from: its reference, who sent
+ * it (a holder worth asking) and the Space it was seen in (whose governance
+ * knows the author's devices; never sent to any peer).
  */
-export function stickerPackCopy(
-  pack: { author: string; packId: string; manifest: string },
-  spaceId: string | null,
-): Promise<CopiedStickerPack> {
-  return invoke<CopiedStickerPack>("sticker_pack_copy", { ...pack, spaceId });
+export interface StickerPackSource {
+  author: string;
+  packId: string;
+  manifest: string;
+  sender: string | null;
+  spaceId: string | null;
+}
+
+/** The title and size of a public pack, from its verified manifest alone. */
+export function stickerPackPreview(source: StickerPackSource): Promise<{ title: string; stickerCount: number }> {
+  return invoke("sticker_pack_preview", { source });
+}
+
+/**
+ * Copies the public pack a received sticker names: the host fetches it from
+ * this device, the author's devices or other known holders, and verifies the
+ * signed manifest and every sticker by hash.
+ */
+export function stickerPackCopy(source: StickerPackSource): Promise<CopiedStickerPack> {
+  return invoke<CopiedStickerPack>("sticker_pack_copy", { source });
+}
+
+/** Forgets a copied public pack: this device stops serving it. */
+export function stickerPackForget(manifestHash: string): Promise<void> {
+  return invoke("sticker_pack_forget", { manifestHash });
 }
 
 /** One sticker a linked pack lists. */

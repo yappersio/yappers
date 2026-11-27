@@ -3,6 +3,7 @@ import { create } from "zustand";
 import { accountStorage } from "../../shared/storage/scopedStorage";
 import {
   expressionsDelete,
+  stickerPackForget,
   stickerPackPublish,
   stickerPackUnpublish,
 } from "../../bridge/scopedExpressionsBridge";
@@ -31,6 +32,8 @@ export interface PersonalPack {
   stickerIds: string[];
   /** The link a pack imported from a link came from. */
   source?: string;
+  /** The manifest hash of a public pack copied from its peers, which this device then serves. */
+  copiedFrom?: string;
 }
 
 export interface PersonalStickerDocument {
@@ -70,7 +73,8 @@ function validPack(value: unknown): value is PersonalPack {
     typeof pack.public === "boolean" &&
     Array.isArray(pack.stickerIds) &&
     pack.stickerIds.every((id) => typeof id === "string") &&
-    (pack.source === undefined || typeof pack.source === "string")
+    (pack.source === undefined || typeof pack.source === "string") &&
+    (pack.copiedFrom === undefined || (typeof pack.copiedFrom === "string" && /^[0-9a-f]{64}$/.test(pack.copiedFrom)))
   );
 }
 
@@ -219,7 +223,7 @@ interface PersonalStickerState {
   setKeywords(id: string, keywords: string[]): void;
   toggleFavourite(key: string): void;
   /** Makes a pack and answers its id. */
-  createPack(title: string, options?: { public?: boolean; source?: string }): string;
+  createPack(title: string, options?: { public?: boolean; source?: string; copiedFrom?: string }): string;
   renamePack(id: string, title: string): void;
   movePack(id: string, delta: -1 | 1): void;
   setPackPublic(id: string, value: boolean): void;
@@ -321,7 +325,14 @@ export const usePersonalStickers = create<PersonalStickerState>((set, get) => {
         ...document,
         packs: [
           ...document.packs,
-          { id, title: stickerTitle(title), public: options?.public ?? false, stickerIds: [], ...(options?.source === undefined ? {} : { source: options.source }) },
+          {
+            id,
+            title: stickerTitle(title),
+            public: options?.public ?? false,
+            stickerIds: [],
+            ...(options?.source === undefined ? {} : { source: options.source }),
+            ...(options?.copiedFrom === undefined ? {} : { copiedFrom: options.copiedFrom }),
+          },
         ],
       });
       return id;
@@ -340,9 +351,13 @@ export const usePersonalStickers = create<PersonalStickerState>((set, get) => {
     },
     deletePack(id) {
       const document = get().document;
+      const copiedFrom = document.packs.find((pack) => pack.id === id)?.copiedFrom;
+      if (copiedFrom !== undefined) void stickerPackForget(copiedFrom).catch(() => undefined);
       commit(prune({ ...document, packs: document.packs.filter((pack) => pack.id !== id) }));
     },
     reload() {
+      // A pending publish re-reads the document when it fires, so it skips a
+      // pack another account's document does not hold.
       set({ document: readPersonalStickers() });
     },
   };

@@ -1,7 +1,12 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import type { StickerPackRef } from "../../bridge/backend";
-import { expressionsStoreSticker, stickerPackCopy } from "../../bridge/scopedExpressionsBridge";
+import {
+  expressionsStoreSticker,
+  stickerPackCopy,
+  stickerPackPreview,
+  type StickerPackSource,
+} from "../../bridge/scopedExpressionsBridge";
 import { commandErrorCode } from "../../bridge/commandErrors";
 import { useI18n } from "../../i18n/I18nProvider";
 import { commandErrorMessage } from "../../i18n/commandErrors";
@@ -49,13 +54,25 @@ export function packCopyStep(state: PackCopyState, event: PackCopyEvent): PackCo
   }
 }
 
+/** A short form of an account id, for an author this app has no name for. */
+export function shortAccountId(accountId: string): string {
+  return accountId.slice(0, 8);
+}
+
+/** The pack line before the manifest arrives, once it has, or when it cannot be read. */
+export type PackPreviewState =
+  | { kind: "loading" }
+  | { kind: "ready"; title: string; stickerCount: number }
+  | { kind: "failed"; code: string };
+
 /**
- * Copies the public pack `pack` names into a new pack of the person's own:
- * the host verifies the signed manifest and every sticker by hash.
+ * Copies the public pack `source` names into a new pack of the person's own:
+ * the host verifies the signed manifest and every sticker by hash, and keeps
+ * serving the copy to later copiers.
  */
-export async function addPublicPack(pack: StickerPackRef, spaceId: string | null): Promise<string> {
-  const copied = await stickerPackCopy(pack, spaceId);
-  const packId = usePersonalStickers.getState().createPack(copied.title);
+export async function addPublicPack(source: StickerPackSource): Promise<string> {
+  const copied = await stickerPackCopy(source);
+  const packId = usePersonalStickers.getState().createPack(copied.title, { copiedFrom: copied.manifestHash });
   for (const { sticker, keywords } of copied.stickers) {
     usePersonalStickers.getState().add({
       id: sticker.stickerId,
@@ -83,8 +100,11 @@ export function StickerInfoDialog({
   title,
   pack = null,
   spaceId = null,
+  sender = null,
+  authorName,
   portal,
   initialCopy,
+  initialPreview,
 }: {
   open: boolean;
   onClose(): void;
@@ -92,14 +112,39 @@ export function StickerInfoDialog({
   title: string;
   pack?: StickerPackRef | null;
   spaceId?: string | null;
+  /** Who sent the sticker: a holder worth asking for the pack. */
+  sender?: string | null;
+  /** The pack author's name as this app knows it; a short id otherwise. */
+  authorName?: string;
   portal?: boolean;
   initialCopy?: PackCopyState;
+  initialPreview?: PackPreviewState;
 }) {
   const { locale, messages } = useI18n();
   const text = messages.expressions;
   const [adding, setAdding] = useState(false);
   const [copy, setCopy] = useState<PackCopyState>(initialCopy ?? { kind: "idle" });
   const attempt = useRef(0);
+  const [preview, setPreview] = useState<PackPreviewState>(initialPreview ?? { kind: "loading" });
+  const packSource: StickerPackSource | null = pack === null ? null : { ...pack, sender, spaceId };
+  const packKey = pack === null ? null : `${pack.author}:${pack.packId}:${pack.manifest}`;
+  useEffect(() => {
+    if (packSource === null || initialPreview !== undefined || !open) return undefined;
+    let live = true;
+    setPreview({ kind: "loading" });
+    stickerPackPreview(packSource)
+      .then((value) => {
+        if (live) setPreview({ kind: "ready", title: value.title, stickerCount: value.stickerCount });
+      })
+      .catch((error: unknown) => {
+        if (live) setPreview({ kind: "failed", code: commandErrorCode(error) });
+      });
+    return () => {
+      live = false;
+    };
+    // The key names the pack; the source object is rebuilt each render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [packKey, open, initialPreview]);
   const dispatch = (event: PackCopyEvent) => setCopy((current) => packCopyStep(current, event));
   const add = async () => {
     setAdding(true);
@@ -113,10 +158,10 @@ export function StickerInfoDialog({
       setAdding(false);
     }
   };
-  const addPack = (reference: StickerPackRef) => {
+  const addPack = (reference: StickerPackSource) => {
     const current = ++attempt.current;
     dispatch({ kind: "start" });
-    addPublicPack(reference, spaceId)
+    addPublicPack(reference)
       .then(() => {
         if (current !== attempt.current) return;
         dispatch({ kind: "done" });
@@ -146,10 +191,17 @@ export function StickerInfoDialog({
       busy={copy.kind === "copying"}
       footer={
         <>
-          {pack !== null && (copy.kind === "copying" ? (
+          {packSource !== null && (copy.kind === "copying" ? (
             <HubButton type="button" variant="secondary" onClick={cancelCopy}>{text.importLink.cancel}</HubButton>
           ) : (
-            <HubButton type="button" variant="secondary" onClick={() => addPack(pack)}>{text.info.addPack}</HubButton>
+            <HubButton
+              type="button"
+              variant="secondary"
+              disabled={preview.kind === "failed"}
+              onClick={() => addPack(packSource)}
+            >
+              {text.info.addPack}
+            </HubButton>
           ))}
           <HubButton type="button" variant="primary" disabled={adding} onClick={() => void add()}>
             {text.info.add}
@@ -159,7 +211,21 @@ export function StickerInfoDialog({
     >
       <div className="hub-sticker-info">
         <StickerImage source={source} alt={title} />
-        {pack !== null && <p className="hub-sticker-import-note">{text.info.fromPack}</p>}
+        {pack !== null && (
+          <div className="hub-sticker-info-pack">
+            <p data-type="body" className="hub-sticker-import-title">
+              {preview.kind === "ready" ? preview.title : text.info.fromPack}
+            </p>
+            <p className="hub-sticker-import-note">
+              {text.info.packBy(authorName ?? shortAccountId(pack.author))}
+              {preview.kind === "ready" ? ` · ${text.packs.count(preview.stickerCount)}` : ""}
+            </p>
+            {preview.kind === "loading" && <p className="hub-sticker-import-note">{text.info.readingPack}</p>}
+            {preview.kind === "failed" && (
+              <p role="alert" className="hub-sticker-import-error">{commandErrorMessage(locale, preview.code)}</p>
+            )}
+          </div>
+        )}
         {copy.kind === "copying" && <HubProgress label={text.info.addingPack} valueText={text.info.addingPack} />}
         {copy.kind === "failed" && (
           <p role="alert" className="hub-sticker-import-error">{commandErrorMessage(locale, copy.code)}</p>

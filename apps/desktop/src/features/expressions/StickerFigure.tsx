@@ -14,6 +14,8 @@ export function StickerFigure({
   fallback,
   pack = null,
   spaceId = null,
+  sender = null,
+  nameOf,
 }: {
   view: StickerBytesView;
   title: string;
@@ -22,6 +24,10 @@ export function StickerFigure({
   pack?: StickerPackRef | null;
   /** The Space the sticker came from, whose governance knows the pack author's devices. */
   spaceId?: string | null;
+  /** Who sent the sticker. */
+  sender?: string | null;
+  /** A name this app already knows for an account, if any. */
+  nameOf?(accountId: string): string | undefined;
 }) {
   const { messages } = useI18n();
   const [infoOpen, setInfoOpen] = useState(false);
@@ -59,6 +65,8 @@ export function StickerFigure({
           title={title}
           pack={pack}
           spaceId={spaceId}
+          sender={sender}
+          authorName={pack === null ? undefined : nameOf?.(pack.author)}
         />
       )}
     </figure>

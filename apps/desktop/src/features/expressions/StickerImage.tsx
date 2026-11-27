@@ -45,6 +45,11 @@ function watch(element: Element, onChange: (visible: boolean) => void): () => vo
   return () => {
     watched.delete(element);
     observer?.unobserve(element);
+    // The last sticker gone: the observer goes too.
+    if (watched.size === 0) {
+      observer?.disconnect();
+      observer = null;
+    }
   };
 }
 

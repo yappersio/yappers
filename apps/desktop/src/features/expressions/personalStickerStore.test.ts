@@ -4,9 +4,10 @@ vi.mock("../../bridge/scopedExpressionsBridge", () => ({
   expressionsDelete: vi.fn(() => Promise.resolve()),
   stickerPackPublish: vi.fn(() => Promise.resolve("e".repeat(64))),
   stickerPackUnpublish: vi.fn(() => Promise.resolve()),
+  stickerPackForget: vi.fn(() => Promise.resolve()),
 }));
 
-import { expressionsDelete, stickerPackPublish, stickerPackUnpublish } from "../../bridge/scopedExpressionsBridge";
+import { expressionsDelete, stickerPackForget, stickerPackPublish, stickerPackUnpublish } from "../../bridge/scopedExpressionsBridge";
 import { PUBLISH_DELAY_MS, moved, packStickers, parsePersonalStickerDocument, usePersonalStickers } from "./personalStickerStore";
 
 const ID = "a".repeat(64);
@@ -89,6 +90,14 @@ describe("personal packs", () => {
     usePersonalStickers.getState().deletePack(b);
     expect(expressionsDelete).toHaveBeenCalledWith(ID);
     expect(usePersonalStickers.getState().document.stickers).toEqual([]);
+  });
+});
+
+describe("copied public packs", () => {
+  it("stops serving a copied pack when it is deleted", () => {
+    const pack = usePersonalStickers.getState().createPack("Dots", { copiedFrom: "c".repeat(64) });
+    usePersonalStickers.getState().deletePack(pack);
+    expect(stickerPackForget).toHaveBeenCalledWith("c".repeat(64));
   });
 });
 

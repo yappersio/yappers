@@ -222,8 +222,7 @@
 
 .hub-expression-sticker-pick:focus-visible,
 .hub-expression-sticker-star:focus-visible,
-.hub-expression-sticker-remove:focus-visible,
-.hub-expression-sticker-space-add:focus-visible {
+.hub-expression-sticker-remove:focus-visible {
   outline: 2px solid var(--hub-border-focus);
   outline-offset: 2px;
 }
@@ -253,8 +252,7 @@
   color: var(--hub-text-accent, var(--hub-text-primary));
 }
 
-.hub-expression-sticker-remove,
-.hub-expression-sticker-space-add {
+.hub-expression-sticker-remove {
   padding: 0 var(--hub-space-1);
   color: var(--hub-text-secondary);
   background: var(--hub-surface-overlay-solid, var(--hub-surface-content));
@@ -263,21 +261,13 @@
   cursor: pointer;
 }
 
-/* A personal sticker in the manager: its tile, then its Name field and its
-   Space pack button in flow below it, never over the field. */
+/* A sticker in Settings -> Stickers: its tile, then its Name field in flow
+   below it, never over the tile. */
 .hub-expression-sticker-entry {
   display: grid;
   align-content: start;
   gap: var(--hub-space-1);
   min-inline-size: 0;
-}
-
-.hub-expression-sticker-space-add {
-  justify-self: start;
-  max-inline-size: 100%;
-  font-size: var(--hub-font-size-xs);
-  text-align: start;
-  overflow-wrap: anywhere;
 }
 
 .hub-expression-sticker-remove {
@@ -288,22 +278,9 @@
   block-size: 20px;
 }
 
-.hub-expression-sticker-note,
-.hub-expression-sticker-bound {
+.hub-expression-sticker-note {
   color: var(--hub-text-secondary);
   text-align: center;
-}
-
-.hub-expression-sticker-manager {
-  display: grid;
-  gap: var(--hub-space-4);
-  max-block-size: min(60vh, 520px);
-  overflow-y: auto;
-}
-
-.hub-expression-sticker-manager h3 {
-  margin: 0 0 var(--hub-space-2);
-  font: var(--hub-font-title-sm);
 }
 
 @media (max-width: 640px) {
@@ -428,6 +405,18 @@
 .hub-sticker-info {
   display: grid;
   justify-items: center;
+}
+
+.hub-sticker-space-pack {
+  display: grid;
+  gap: var(--hub-space-2);
+}
+
+.hub-sticker-info-pack {
+  display: grid;
+  gap: var(--hub-space-1);
+  justify-items: center;
+  text-align: center;
 }
 
 .hub-sticker-info .hub-sticker-image,

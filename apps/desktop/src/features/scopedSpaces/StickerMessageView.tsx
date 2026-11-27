@@ -21,6 +21,8 @@ export function StickerMessageView({
   attachment,
   sticker,
   fallback,
+  sender = null,
+  nameOf,
 }: {
   spaceId: string;
   channelId: string;
@@ -28,6 +30,10 @@ export function StickerMessageView({
   attachment: ScopedMessageAttachment;
   sticker: ScopedMessageSticker;
   fallback: ReactNode;
+  /** Who sent it. */
+  sender?: string | null;
+  /** A member's name as this Space knows it. */
+  nameOf?(accountId: string): string | undefined;
 }) {
   const resolved = attachment.state !== "pending" && attachment.state !== "invalid";
   const view = useStickerBytes(
@@ -39,6 +45,14 @@ export function StickerMessageView({
   );
   if (!resolved) return <>{fallback}</>;
   return (
-    <StickerFigure view={view} title={sticker.title} fallback={fallback} pack={sticker.pack ?? null} spaceId={spaceId} />
+    <StickerFigure
+      view={view}
+      title={sticker.title}
+      fallback={fallback}
+      pack={sticker.pack ?? null}
+      spaceId={spaceId}
+      sender={sender}
+      nameOf={nameOf}
+    />
   );
 }

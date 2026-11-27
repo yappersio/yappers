@@ -14,8 +14,11 @@ vi.mock("../../bridge/scopedExpressionsBridge", () => ({
   stickerPackLinkPreview: vi.fn(),
   stickerPackPublish: vi.fn(() => Promise.resolve("e".repeat(64))),
   stickerPackUnpublish: vi.fn(() => Promise.resolve()),
+  stickerPackPreview: vi.fn(() => Promise.resolve({ title: "Dots", stickerCount: 3 })),
+  stickerPackForget: vi.fn(() => Promise.resolve()),
   stickerPackCopy: vi.fn(() => Promise.resolve({
     title: "Dots",
+    manifestHash: "c".repeat(64),
     stickers: [{ sticker: { stickerId: "e".repeat(64), title: "Wave", width: 64, height: 64, encodedBytes: 300 }, keywords: "👋🙂" }],
   })),
   stickerPackLinkSticker: vi.fn((_link: string, file: string) => Promise.resolve(new Uint8Array([Number(file[1]) + 1, 0]))),
@@ -79,9 +82,26 @@ describe("a received sticker from a public pack", () => {
   const PACK = { author: "a".repeat(64), packId: "b".repeat(32), manifest: "c".repeat(64) };
   const SOURCE = { url: "blob:wave", animationMs: null, width: 96, height: 96, bytes: new Uint8Array([1]) };
 
+  it("shows the pack's title, size and author once its manifest is read, and a short id for an unknown author", () => {
+    const loading = render(<StickerInfoDialog open portal={false} onClose={() => {}} title="Wave" source={SOURCE} pack={PACK}
+      authorName="Ada" />);
+    expect(loading).toContain("From a public sticker pack");
+    expect(loading).toContain("By Ada");
+    expect(loading).toContain("Reading the pack…");
+    const ready = render(<StickerInfoDialog open portal={false} onClose={() => {}} title="Wave" source={SOURCE} pack={PACK}
+      authorName="Ada" initialPreview={{ kind: "ready", title: "Dots", stickerCount: 3 }} />);
+    expect(ready).toContain("Dots");
+    expect(ready).toContain("By Ada · 3 stickers");
+    const unknown = render(<StickerInfoDialog open portal={false} onClose={() => {}} title="Wave" source={SOURCE} pack={PACK}
+      initialPreview={{ kind: "ready", title: "Dots", stickerCount: 1 }} />, "tr");
+    expect(unknown).toContain("aaaaaaaa tarafından · 1 çıkartma");
+    const offline = render(<StickerInfoDialog open portal={false} onClose={() => {}} title="Wave" source={SOURCE} pack={PACK}
+      initialPreview={{ kind: "failed", code: "sticker_pack_owner_offline" }} />);
+    expect(offline).toContain("The pack&#x27;s owner is offline");
+  });
+
   it("offers Add pack, shows progress with Cancel while copying, and words an offline owner plainly", () => {
     const idle = render(<StickerInfoDialog open portal={false} onClose={() => {}} title="Wave" source={SOURCE} pack={PACK} />);
-    expect(idle).toContain("From a public sticker pack");
     expect(idle).toContain("Add pack");
     const copying = render(<StickerInfoDialog open portal={false} onClose={() => {}} title="Wave" source={SOURCE} pack={PACK}
       initialCopy={{ kind: "copying" }} />);
@@ -99,10 +119,11 @@ describe("a received sticker from a public pack", () => {
     expect(packCopyStep({ kind: "copying" }, { kind: "failed", code: "x_y" })).toEqual({ kind: "failed", code: "x_y" });
     expect(packCopyStep({ kind: "copying" }, { kind: "cancel" })).toEqual({ kind: "idle" });
     expect(packCopyStep({ kind: "idle" }, { kind: "failed", code: "x_y" })).toEqual({ kind: "idle" });
-    const packId = await addPublicPack(PACK, null);
+    const packId = await addPublicPack({ ...PACK, sender: null, spaceId: null });
     const document = usePersonalStickers.getState().document;
     const pack = document.packs.find((entry) => entry.id === packId);
     expect(pack?.title).toBe("Dots");
+    expect(pack?.copiedFrom).toBe("c".repeat(64));
     expect(pack && packStickers(document, pack).map((sticker) => [sticker.title, sticker.keywords])).toEqual([["Wave", ["👋", "🙂"]]]);
   });
 });

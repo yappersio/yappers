@@ -569,6 +569,8 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
           attachment={attachment}
           sticker={sticker}
           fallback={fallback}
+          sender={message.authorAccountId}
+          nameOf={(account) => scopedAuthor(account, naming).name}
         />
       );
     },
