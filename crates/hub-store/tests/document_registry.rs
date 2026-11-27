@@ -208,7 +208,7 @@ fn total_quota_binds_before_one_accounts_count() {
             .unwrap();
     }
     drop(store);
-    let database = redb::Database::create(temp.path().join("hub.redb")).unwrap();
+    let database = hub_store::open_database_file(temp.path().join("hub.redb"), false).unwrap();
     let write = database.begin_write().unwrap();
     let mut table = write
         .open_table(TableDefinition::<&[u8], &[u8]>::new("documents"))
@@ -372,7 +372,7 @@ fn startup_audit_rejects_malformed_document_key() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     drop(store);
-    let database = redb::Database::create(temp.path().join("hub.redb")).unwrap();
+    let database = hub_store::open_database_file(temp.path().join("hub.redb"), false).unwrap();
     let write = database.begin_write().unwrap();
     write
         .open_table(TableDefinition::<&[u8], &[u8]>::new("documents"))
@@ -402,7 +402,7 @@ fn startup_audit_rejects_unsorted_stored_heads() {
         .unwrap();
     drop(store);
 
-    let database = redb::Database::create(temp.path().join("hub.redb")).unwrap();
+    let database = hub_store::open_database_file(temp.path().join("hub.redb"), false).unwrap();
     let write = database.begin_write().unwrap();
     let definition = TableDefinition::<&[u8], &[u8]>::new("documents");
     let mut table = write.open_table(definition).unwrap();
@@ -432,7 +432,7 @@ fn startup_audit_rejects_total_quota_before_decoding_values() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     drop(store);
-    let database = redb::Database::create(temp.path().join("hub.redb")).unwrap();
+    let database = hub_store::open_database_file(temp.path().join("hub.redb"), false).unwrap();
     let write = database.begin_write().unwrap();
     let mut table = write
         .open_table(TableDefinition::<&[u8], &[u8]>::new("documents"))
@@ -460,7 +460,7 @@ fn startup_audit_rejects_per_account_document_quota() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     drop(store);
-    let database = redb::Database::create(temp.path().join("hub.redb")).unwrap();
+    let database = hub_store::open_database_file(temp.path().join("hub.redb"), false).unwrap();
     let write = database.begin_write().unwrap();
     let mut table = write
         .open_table(TableDefinition::<&[u8], &[u8]>::new("documents"))

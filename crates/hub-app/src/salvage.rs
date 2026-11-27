@@ -66,6 +66,8 @@ pub fn build_account_body(
 /// and the vault files. The old folder is not written.
 fn prepare_account_copy(source: &Path, copy_root: &Path) -> std::io::Result<()> {
     fs::create_dir_all(copy_root)?;
+    // The copy opens under the old folder's data-at-rest key (ADR 0067).
+    hub_store::data_key::share_key(source, copy_root).map_err(std::io::Error::other)?;
     let copy_database = copy_root.join("hub.redb");
     if !copy_database.is_file() {
         // Prefer the reader's repaired copy when redb refused the original unmodified.

@@ -61,7 +61,10 @@ impl std::fmt::Debug for PinJournal {
 impl PinJournal {
     /// Opens the journal under `root` (D4, [`super::damage::open_bounded`]): a damaged file, a
     /// panic in redb and an open that outlives its deadline fail as damage.
-    pub(super) async fn load(root: PathBuf) -> std::result::Result<Arc<Self>, BlobStoreError> {
+    pub(super) async fn load(
+        root: PathBuf,
+        key: hub_crypto::DataAtRestKey,
+    ) -> std::result::Result<Arc<Self>, BlobStoreError> {
         super::damage::open_bounded(
             "pin-journal-v1.redb",
             "open pin journal",
@@ -72,11 +75,12 @@ impl PinJournal {
                 let existing_blobs = root.join("blobs.db").exists();
                 // B14: redb's default page cache is 1 GiB; the journal is small and its reads are
                 // rare, so a few MiB hold all of it.
-                let database = Arc::new(
-                    redb::Builder::new()
-                        .set_cache_size(PIN_JOURNAL_CACHE_BYTES)
-                        .create(path)?,
-                );
+                let database = Arc::new(super::open_encrypted_database(
+                    &path,
+                    &key,
+                    "pin-journal-v1.redb",
+                    Some(PIN_JOURNAL_CACHE_BYTES),
+                )?);
                 let write = database.begin_write()?;
                 let was_clean;
                 {

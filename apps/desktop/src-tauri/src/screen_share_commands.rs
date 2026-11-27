@@ -24,6 +24,12 @@
 //!   `screen_share_set_subscription`, `screen_share_request_keyframe`,
 //!   `screen_share_subscription_status`, `screen_share_ack_frames`,
 //!   `screen_share_unsubscribe` and `screen_share_unsubscribe_all` steer it.
+//! - Drawing on a shared screen: a viewer asks with
+//!   `screen_share_request_draw` and sends stroke batches with
+//!   `screen_share_send_stroke`; the sharer answers with
+//!   `screen_share_answer_draw` and takes it back with
+//!   `screen_share_revoke_draw`. The sharer's overlay window is
+//!   `screen_share_overlay.rs`.
 //!   The channel carries `{ subscription, event }` JSON at once and raw frame
 //!   batches shared by every subscription.
 //!
@@ -57,8 +63,8 @@ use crate::state::{
     CodecDto, DecoderQueueInput, EncoderReportInput, MediaErrorInput, MediaStatsInput,
     PushOutcomeDto, ScreenShareSettingsResponse, ScreenShareStartedResponse,
     ScreenShareStateResponse, ScreenShareStreamersResponse, ScreenShareSubscribedResponse,
-    ShareSettingsInput, SharerEventDto, SharerSink, StreamPeerDto, SubscriptionStatusDto, TrackDto,
-    WatchWantInput,
+    ShareSettingsInput, SharerEventDto, SharerSink, StreamPeerDto, StrokeInputDto,
+    SubscriptionStatusDto, TrackDto, WatchWantInput,
 };
 
 pub(crate) const SCREEN_SHARE_CHANGED_EVENT: &str = "screen-share-changed";
@@ -279,6 +285,55 @@ pub async fn screen_share_unsubscribe_all(state: Active) -> Result<(), CommandEr
     state
         .screen_share_unsubscribe_all()
         .await
+        .map_err(Into::into)
+}
+
+/// The sharer allows or declines `viewer`'s request to draw on its screen.
+#[tauri::command]
+pub async fn screen_share_answer_draw(
+    viewer: StreamPeerDto,
+    allow: bool,
+    state: Active,
+) -> Result<(), CommandError> {
+    state
+        .screen_share_answer_draw(viewer, allow)
+        .await
+        .map_err(Into::into)
+}
+
+/// The sharer takes drawing back from `viewer`.
+#[tauri::command]
+pub async fn screen_share_revoke_draw(
+    viewer: StreamPeerDto,
+    state: Active,
+) -> Result<(), CommandError> {
+    state
+        .screen_share_revoke_draw(viewer)
+        .await
+        .map_err(Into::into)
+}
+
+/// Asks the sharer of the watched screen whether this device may draw.
+#[tauri::command]
+pub async fn screen_share_request_draw(
+    subscription: u32,
+    state: Active,
+) -> Result<(), CommandError> {
+    state
+        .screen_share_request_draw(subscription)
+        .await
+        .map_err(Into::into)
+}
+
+/// One batch of a stroke this device draws on the watched screen.
+#[tauri::command]
+pub fn screen_share_send_stroke(
+    subscription: u32,
+    stroke: StrokeInputDto,
+    state: Active,
+) -> Result<(), CommandError> {
+    state
+        .screen_share_send_stroke(subscription, stroke)
         .map_err(Into::into)
 }
 

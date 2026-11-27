@@ -1512,6 +1512,8 @@ async fn import_files(
         ));
     };
     let sent = outgoing_content_ids(&old_store.content_pins().list().unwrap_or_default());
+    // The old content store is encrypted under the old folder's key, which its copy carries.
+    let old_key = old_store.data_key().clone();
     drop(old_store);
     let blobs = salvage_blobs(custody, &sent);
     if blobs.is_empty() {
@@ -1541,7 +1543,7 @@ async fn import_files(
     })
     .await
     .map_err(|_| "salvage_files_unreadable")??;
-    let old_blobs = hub_net::FilesystemBlobStore::load(&blobs_root)
+    let old_blobs = hub_net::FilesystemBlobStore::load_with_key(&blobs_root, &old_key)
         .await
         .map_err(|_| "salvage_files_unreadable")?;
     let temp_root = work.join("files");

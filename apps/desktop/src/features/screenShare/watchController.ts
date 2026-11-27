@@ -45,6 +45,7 @@ import {
   type MediaStats,
   type MediaTrack,
   type ScreenShareCodec,
+  type StrokeBatch,
   type StreamInfo,
   type StreamPeer,
   type ViewerFrame,
@@ -68,6 +69,7 @@ import {
   type StreamDecoderHooks,
 } from "./streamDecoder";
 import { loadedStreamerChannels } from "./streamersStore";
+import { draws } from "./drawStore";
 
 export type MediaPhase = "idle" | "starting" | "watching";
 
@@ -154,6 +156,13 @@ export interface MediaRegistry {
   stageShown(key: string): boolean;
   /** Ends every subscription; a stop by the person is no news. */
   stopAll(): Promise<void>;
+  /**
+   * Asks the publisher of `key`'s screen whether this device may draw on it (`drawStore.ts`
+   * follows the answer). Refused with the host's code, `screen_share_draw_too_soon` among them.
+   */
+  requestDraw(key: string): Promise<void>;
+  /** One batch of a stroke this device draws on `key`'s screen; nothing without a watch. */
+  sendStroke(key: string, batch: StrokeBatch): void;
 }
 
 /** What the registry needs of the webview and the bridge, so a test can stand in for them. */
@@ -405,6 +414,7 @@ export function createMediaRegistry(
   };
 
   const closeSession = (entry: Entry) => {
+    draws.watchEnded(entry.state.key);
     clearHidden(entry);
     stopStats(entry);
     closeDecoder(entry);
@@ -699,6 +709,14 @@ export function createMediaRegistry(
       if (entry.decoder !== null && serving.encoding !== entry.decoderEncoding) {
         void switchDecoder(entry, serving.encoding);
       }
+    },
+    onDraw: (status, color) => {
+      if (attempt !== entry.attempt) return;
+      draws.answered(entry.state.key, status, color);
+    },
+    onStroke: (stroke) => {
+      if (attempt !== entry.attempt) return;
+      draws.remoteStroke(entry.state.key, stroke);
     },
     onEnded: (reason) => {
       if (attempt !== entry.attempt) return;
@@ -1023,6 +1041,15 @@ export function createMediaRegistry(
     },
     stageShown(key) {
       return (entries.get(key)?.holds ?? 0) > 0;
+    },
+    async requestDraw(key) {
+      const handle = entries.get(key)?.handle ?? null;
+      if (handle === null) return;
+      await handle.requestDraw();
+      draws.asked(key);
+    },
+    sendStroke(key, batch) {
+      entries.get(key)?.handle?.sendStroke(batch);
     },
     async stopAll() {
       await Promise.all([...entries.values()].map(stopEntry));

@@ -223,17 +223,16 @@ export function startRowDrag(
   list: HTMLElement,
   channelId: string,
   events: RowDragEvents,
-): void {
-  if (event.button !== 0) return;
-  if (event.target instanceof Element && event.target.closest('[data-part="tool"]') !== null) return;
+): () => void {
+  if (event.button !== 0) return () => undefined;
+  if (event.target instanceof Element && event.target.closest('[data-part="tool"]') !== null) return () => undefined;
   const row = event.currentTarget;
   const down = event.nativeEvent;
   if (event.pointerType !== "touch") {
-    followRowDrag(list, row, channelId, down, events);
-    return;
+    return followRowDrag(list, row, channelId, down, events);
   }
   let dragged = false;
-  holdToDrag(
+  return holdToDrag(
     row,
     down,
     () => dragged,
@@ -304,13 +303,14 @@ function followRowDrag(
   channelId: string,
   down: globalThis.PointerEvent,
   events: RowDragEvents,
-): void {
+): () => void {
   const pointerId = down.pointerId;
   const origin = { x: down.clientX, y: down.clientY };
   const scroller = scrollingAncestor(list);
   const scrollStart = scroller?.scrollTop ?? 0;
   let pointerY = origin.y;
   let dragging = false;
+  let finished = false;
   let target: ScopedChannelDropTarget | null = null;
   let frame = 0;
 
@@ -358,6 +358,8 @@ function followRowDrag(
     finish(false);
   }
   function finish(drop: boolean) {
+    if (finished) return;
+    finished = true;
     window.removeEventListener("pointermove", onMove);
     window.removeEventListener("pointerup", onEnd);
     window.removeEventListener("pointercancel", onEnd);
@@ -377,6 +379,7 @@ function followRowDrag(
   window.addEventListener("pointerup", onEnd);
   window.addEventListener("pointercancel", onEnd);
   window.addEventListener("keydown", onKey, true);
+  return () => finish(false);
 }
 
 /** Opens `row`'s context menu at `point`, by the same event a right click raises, so the row's own handler answers. */
@@ -398,9 +401,11 @@ function holdToDrag(
   row: HTMLElement,
   down: globalThis.PointerEvent,
   dragged: () => boolean,
-  follow: () => void,
-): void {
+  follow: () => () => void,
+): () => void {
   const pointerId = down.pointerId;
+  let following: (() => void) | null = null;
+  let disposed = false;
   const press = createRowLongPress(() => {
     stopWaiting();
     // From now on the finger drags instead of scrolling the list.
@@ -408,7 +413,7 @@ function holdToDrag(
     window.addEventListener("pointerup", release);
     window.addEventListener("pointercancel", release);
     navigator.vibrate?.(12);
-    follow();
+    following = follow();
   });
 
   function onMove(event: globalThis.PointerEvent) {
@@ -442,6 +447,17 @@ function holdToDrag(
   window.addEventListener("pointermove", onMove);
   window.addEventListener("pointerup", onEnd);
   window.addEventListener("pointercancel", onEnd);
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    press.end();
+    stopWaiting();
+    window.removeEventListener("touchmove", keepStill);
+    window.removeEventListener("pointerup", release);
+    window.removeEventListener("pointercancel", release);
+    following?.();
+    following = null;
+  };
 }
 
 /** Focuses a channel row's link (a voice row's first control) in the Space's list, wherever it now sits. */

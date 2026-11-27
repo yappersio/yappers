@@ -235,7 +235,7 @@ fn local_diagnostic_corruption_is_repaired_after_restart() {
     let path = store.database_path();
     drop(store);
 
-    let database = redb::Database::open(path).unwrap();
+    let database = hub_store::open_database_file(path, false).unwrap();
     let write = database.begin_write().unwrap();
     let mut table = write
         .open_table(TableDefinition::<&[u8], &[u8]>::new("local_diagnostics"))
@@ -269,7 +269,7 @@ fn local_diagnostic_gap_is_repaired_after_restart() {
     let path = store.database_path();
     drop(store);
 
-    let database = redb::Database::open(path).unwrap();
+    let database = hub_store::open_database_file(path, false).unwrap();
     let write = database.begin_write().unwrap();
     let mut table = write
         .open_table(TableDefinition::<&[u8], &[u8]>::new("local_diagnostics"))

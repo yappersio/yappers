@@ -14,7 +14,7 @@
 //! by a member who reads the Space's relays; turning it off always works, also after
 //! leaving.
 use super::scoped_spaces::{map_scoped_room_error, parse_scoped_room_id, scoped_invalid_input};
-use super::settings_file::{read_settings_file, write_settings_file};
+use super::settings_file::{read_sealed_settings_file, write_sealed_settings_file};
 use super::{
     DesktopState, DesktopStateError, ScopedErrorKind, ScopedSpaceRelaysResponse, encode_id,
 };
@@ -78,7 +78,7 @@ fn parse_rooms(saved: BTreeMap<String, Vec<String>>) -> BTreeMap<RoomId, Vec<Str
 impl DesktopSpaceRelayTrust {
     pub(super) fn open(data_dir: &Path) -> Self {
         let path = data_dir.join(FILE);
-        let rooms = match read_settings_file::<BTreeMap<String, Vec<String>>>(&path) {
+        let rooms = match read_sealed_settings_file::<BTreeMap<String, Vec<String>>>(&path) {
             Ok(saved) => parse_rooms(saved.unwrap_or_default()),
             Err(error) => {
                 tracing::warn!(%error, "Space relay trust could not be read; trusting none");
@@ -94,7 +94,8 @@ impl DesktopSpaceRelayTrust {
     /// Imports a salvaged file through its typed reader, refusing one with any invalid entry;
     /// writes through the one save path and makes the rooms current.
     pub(super) fn import_salvaged(&self, from: &Path) -> bool {
-        let Ok(Some(saved)) = read_settings_file::<BTreeMap<String, Vec<String>>>(from) else {
+        let Ok(Some(saved)) = read_sealed_settings_file::<BTreeMap<String, Vec<String>>>(from)
+        else {
             return false;
         };
         if saved.len() > MAX_TRUSTED_SPACES {
@@ -109,7 +110,7 @@ impl DesktopSpaceRelayTrust {
             .iter()
             .map(|(room, relays)| (encode_id(room.as_bytes()), relays))
             .collect();
-        if write_settings_file(&self.path, &stored).is_err() {
+        if write_sealed_settings_file(&self.path, &stored).is_err() {
             return false;
         }
         *self.rooms.lock_unpoisoned() = rooms;
@@ -148,7 +149,7 @@ impl DesktopSpaceRelayTrust {
             .iter()
             .map(|(room, relays)| (encode_id(room.as_bytes()), relays))
             .collect();
-        if let Err(error) = write_settings_file(&self.path, &stored) {
+        if let Err(error) = write_sealed_settings_file(&self.path, &stored) {
             tracing::warn!(%error, "Space relay trust was not saved");
             if !trusting {
                 *rooms = next;

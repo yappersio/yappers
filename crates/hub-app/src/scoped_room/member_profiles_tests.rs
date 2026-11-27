@@ -2337,18 +2337,11 @@ async fn a_pending_profile_photo_is_advertised_by_a_real_session_without_a_revis
         .profile
         .expect("owner profile");
     let canonical_before = postcard::to_allocvec(&before).expect("encode frozen profile view");
-    let account_hex = blake3::Hash::from(*owner_id.as_bytes())
-        .to_hex()
-        .to_string();
     let hash_hex = blake3::Hash::from(*reference.hash.as_bytes())
         .to_hex()
         .to_string();
-    let photo_path = owner
-        .app
-        .data_dir()
-        .join("profile-photos")
-        .join(account_hex)
-        .join(&hash_hex);
+    let photo_path =
+        crate::profile_photo::photo_owner_directory(&owner.app, owner_id).join(&hash_hex);
     let owned_root = std::fs::canonicalize(owner._dir.path()).expect("resolve owned test root");
     let canonical_photo = std::fs::canonicalize(&photo_path).expect("resolve owned photo fixture");
     assert!(

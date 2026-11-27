@@ -61,16 +61,8 @@ struct Published {
 fn publish(folders: &StickerPackFolders, pack: u8) -> Published {
     let device = DeviceKeyBundle::generate(1, &mut Entropy(1)).unwrap();
     let stickers = vec![sticker(24, pack), sticker(32, pack.wrapping_add(1))];
-    std::fs::create_dir_all(&folders.stickers).unwrap();
-    std::fs::create_dir_all(&folders.manifests).unwrap();
     for bytes in &stickers {
-        std::fs::write(
-            folders
-                .stickers
-                .join(format!("{}.webp", hex(blake3::hash(bytes).as_bytes()))),
-            bytes,
-        )
-        .unwrap();
+        folders.write_sticker(bytes).unwrap();
     }
     let listed: Vec<_> = stickers
         .iter()
@@ -89,20 +81,94 @@ fn publish(folders: &StickerPackFolders, pack: u8) -> Published {
         &listed,
     )
     .unwrap();
-    std::fs::write(
-        folders.manifests.join(format!(
-            "{}.manifest",
-            data_encoding::HEXLOWER.encode(&[pack; 16])
-        )),
-        &manifest,
-    )
-    .unwrap();
+    folders
+        .write_published_manifest(&[pack; 16], &manifest)
+        .unwrap();
     Published {
         reference: sticker_pack_ref(&signed, hash),
         device,
         stickers,
         manifest,
     }
+}
+
+/// Folders under `root`, sealed with a fresh data folder key.
+fn folders_in(root: &std::path::Path) -> StickerPackFolders {
+    let key = hub_crypto::DataAtRestKey::generate(&mut Entropy(42)).unwrap();
+    StickerPackFolders::with_key(root, &key)
+}
+
+/// At rest, every sticker and manifest is sealed: no file holds a WebP
+/// header or the manifest's plaintext, and the pack still serves and copies.
+#[tokio::test]
+async fn stickers_and_manifests_are_sealed_at_rest_and_still_serve() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = folders_in(root.path());
+    let pack = publish(&folders, 9);
+    folders.keep_copied_manifest(&pack.manifest).unwrap();
+    let mut files = Vec::new();
+    for folder in [
+        folders.stickers.clone(),
+        folders.manifests.clone(),
+        folders.manifests.join(COPIED_PACK_DIRECTORY),
+    ] {
+        for entry in std::fs::read_dir(folder).unwrap().flatten() {
+            if entry.path().is_file() {
+                files.push(std::fs::read(entry.path()).unwrap());
+            }
+        }
+    }
+    assert_eq!(files.len(), 4);
+    let title = b"Dots";
+    for raw in &files {
+        assert!(
+            !raw.windows(4)
+                .any(|window| window == b"RIFF" || window == b"WEBP")
+        );
+        assert!(!raw.windows(title.len()).any(|window| window == title));
+        assert!(
+            !raw.windows(32)
+                .any(|window| window == pack.manifest.get(..32).unwrap())
+        );
+    }
+    // Opened in memory and re-hashed, the pack still serves and copies.
+    assert_eq!(
+        folders.public_item(StickerPackItemKind::MANIFEST, &pack.reference.manifest),
+        Some(pack.manifest.clone())
+    );
+    let holder = address(15);
+    let mut held = HashMap::new();
+    held.insert(
+        pack.reference.manifest,
+        folders
+            .public_item(StickerPackItemKind::MANIFEST, &pack.reference.manifest)
+            .unwrap(),
+    );
+    for bytes in &pack.stickers {
+        held.insert(
+            id(bytes),
+            folders
+                .public_item(StickerPackItemKind::STICKER, &id(bytes))
+                .unwrap(),
+        );
+    }
+    let peers = NetworkStickerPackPeers::new(
+        FakePeers {
+            holdings: HashMap::from([(holder.clone(), held)]),
+            asked: AtomicUsize::new(0),
+        },
+        vec![holder],
+    );
+    let device = &pack.device;
+    let key = |account: AccountId, device_id, generation| -> Option<Ed25519PublicKey> {
+        (account == AUTHOR && device_id == device.device_id() && generation == device.generation())
+            .then(|| device.signing_key().public_key())
+    };
+    let copied = copy_sticker_pack(&peers, &pack.reference, key, |_| false, |_, _| {}, || false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(copied.fetched.len(), 2);
 }
 
 fn id(bytes: &[u8]) -> [u8; 32] {
@@ -116,16 +182,10 @@ fn id(bytes: &[u8]) -> [u8; 32] {
 #[test]
 fn only_public_pack_items_are_served() {
     let root = tempfile::tempdir().unwrap();
-    let folders = StickerPackFolders::of(root.path());
+    let folders = folders_in(root.path());
     let pack = publish(&folders, 5);
     let private = sticker(40, 99);
-    std::fs::write(
-        folders
-            .stickers
-            .join(format!("{}.webp", hex(&id(&private)))),
-        &private,
-    )
-    .unwrap();
+    folders.write_sticker(&private).unwrap();
     let ciphertext = b"an encrypted attachment blob".to_vec();
     std::fs::write(root.path().join("blob.bin"), &ciphertext).unwrap();
 
@@ -179,7 +239,7 @@ fn only_public_pack_items_are_served() {
 #[test]
 fn publishing_copying_and_forgetting_pin_and_unpin_a_pack() {
     let root = tempfile::tempdir().unwrap();
-    let folders = StickerPackFolders::of(root.path());
+    let folders = folders_in(root.path());
     let pack = publish(&folders, 6);
     let sticker_id = id(&pack.stickers[0]);
     assert!(
@@ -187,11 +247,7 @@ fn publishing_copying_and_forgetting_pin_and_unpin_a_pack() {
             .public_item(StickerPackItemKind::STICKER, &sticker_id)
             .is_some()
     );
-    std::fs::remove_file(folders.manifests.join(format!(
-        "{}.manifest",
-        data_encoding::HEXLOWER.encode(&[6; 16])
-    )))
-    .unwrap();
+    folders.remove_published_manifest(&[6; 16]).unwrap();
     assert!(
         folders
             .public_item(StickerPackItemKind::STICKER, &sticker_id)
@@ -270,7 +326,7 @@ fn address(seed: u8) -> IrohEndpointAddr {
 #[tokio::test]
 async fn an_offline_author_is_skipped_and_the_pack_comes_from_another_holder() {
     let root = tempfile::tempdir().unwrap();
-    let folders = StickerPackFolders::of(root.path());
+    let folders = folders_in(root.path());
     let pack = publish(&folders, 7);
     let author = address(10);
     let holder = address(11);
@@ -348,7 +404,7 @@ impl StickerPackPeerDialer for StallingPeer {
 #[tokio::test]
 async fn a_cancel_stops_the_request_in_flight_and_between_stickers() {
     let root = tempfile::tempdir().unwrap();
-    let folders = StickerPackFolders::of(root.path());
+    let folders = folders_in(root.path());
     let pack = publish(&folders, 8);
     let device = &pack.device;
     let key = |account: AccountId, device_id, generation| -> Option<Ed25519PublicKey> {

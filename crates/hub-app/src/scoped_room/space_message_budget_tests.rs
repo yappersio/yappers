@@ -71,7 +71,7 @@ impl TestAccount {
 
 /// Every table's row count in the closed store at `path`, by name.
 fn table_rows(path: &Path) -> BTreeMap<String, u64> {
-    let database = redb::Database::open(path).expect("open the closed store");
+    let database = hub_store::open_database_file(path, false).expect("open the closed store");
     let read = database.begin_read().expect("read the store");
     read.list_tables()
         .expect("list the tables")

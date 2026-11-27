@@ -52,9 +52,11 @@ mod tests {
     async fn lock_indicators_report_content_free_counts_and_the_connection_mode() {
         let directory = tempfile::tempdir().unwrap();
         let room = super::super::encode_id(&[7; 32]);
-        std::fs::write(
-            directory.path().join("mirror-spaces.json"),
-            format!(r#"{{"version":1,"value":{{"{room}":{{"limitBytes":null}}}}}}"#),
+        let mirrors: serde_json::Value =
+            serde_json::from_str(&format!(r#"{{"{room}":{{"limitBytes":null}}}}"#)).unwrap();
+        super::super::settings_file::write_sealed_settings_file(
+            &directory.path().join("mirror-spaces.json"),
+            &mirrors,
         )
         .unwrap();
         let state = DesktopState::open(Some(directory.path())).unwrap();

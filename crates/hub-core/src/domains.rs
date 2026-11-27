@@ -213,6 +213,9 @@ pub enum SignatureDomain {
     TypingSignal,
     CheckpointAttestation,
     VideoFrame,
+    /// A sharer device's signature over one relayed stroke batch drawn on its
+    /// screen, which a relaying viewer forwards but never changes.
+    DrawRelay,
     VoiceFrame,
     /// Soundboard (2026-11-18): a device's signature over one
     /// `SoundboardPlay`, which a forwarder may relay but never change.
@@ -309,6 +312,7 @@ impl SignatureDomain {
             Self::TypingSignal => b"hub.typing-signal-signature.v1",
             Self::CheckpointAttestation => b"hub.checkpoint-attestation-signature.v1",
             Self::VideoFrame => b"hub.video-frame-signature.v1",
+            Self::DrawRelay => b"hub.draw-relay-signature.v1",
             Self::VoiceFrame => b"hub.voice-frame-signature.v1",
             Self::SoundboardPlay => b"hub.soundboard-play-signature.v1",
             Self::AppRealtimeFrame => b"hub.app-realtime-frame-signature.v1",
@@ -385,6 +389,7 @@ impl SignatureDomain {
             | Self::VoiceLinkInitiatorProof
             | Self::VoiceLinkResponderProof
             | Self::VideoFrame
+            | Self::DrawRelay
             | Self::VoiceFrame
             | Self::SoundboardPlay => MessageType::LiveAudio,
             // Its transcript must hold a 128,000-byte payload, which LiveAudio's

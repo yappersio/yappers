@@ -1049,7 +1049,13 @@ async fn corruption_classification_ignores_an_unknown_journal_version() {
         .await
         .unwrap();
     {
-        let database = redb::Database::open(root.join("pin-journal-v1.redb")).unwrap();
+        let database = super::open_encrypted_database(
+            &root.join("pin-journal-v1.redb"),
+            super::test_data_key(),
+            "pin-journal-v1.redb",
+            None,
+        )
+        .unwrap();
         let write = database.begin_write().unwrap();
         write
             .open_table(redb::TableDefinition::<&str, u64>::new("meta"))

@@ -93,6 +93,10 @@ pub enum StoreError {
         #[source]
         source: io::Error,
     },
+    /// The folder's data-at-rest key did not open (ADR 0067): a keystore that refused or is not
+    /// there, or a damaged `data-key` file.
+    #[error("the data-at-rest key did not open: {0}")]
+    DataKey(#[source] hub_crypto::VaultError),
     #[error("salvage I/O failed: {0}")]
     SalvageIo(#[from] io::Error),
 }
@@ -121,6 +125,8 @@ pub enum StoreFailureKind {
     Schema,
     /// Good data a newer app wrote: only updating the app reads it.
     NeedsNewerApp,
+    /// The OS keystore did not release the data-at-rest key: Retry once it is back.
+    KeystoreUnavailable,
     /// Anything else.
     Other,
 }
@@ -150,10 +156,18 @@ impl StoreError {
                 _ => StoreFailureKind::Other,
             },
             Self::UnsupportedSchema { .. } | Self::MissingSchema => StoreFailureKind::Schema,
-            Self::NeedsNewerApp(_) | Self::VaultCodec(hub_crypto::VaultError::NeedsNewerApp(_)) => {
+            Self::DataKey(
+                hub_crypto::VaultError::ProtectorUnavailable
+                | hub_crypto::VaultError::UnlockFailed
+                | hub_crypto::VaultError::EntropyUnavailable,
+            ) => StoreFailureKind::KeystoreUnavailable,
+            Self::NeedsNewerApp(_)
+            | Self::VaultCodec(hub_crypto::VaultError::NeedsNewerApp(_))
+            | Self::DataKey(hub_crypto::VaultError::NeedsNewerApp(_)) => {
                 StoreFailureKind::NeedsNewerApp
             }
             Self::Corrupt(_)
+            | Self::DataKey(_)
             | Self::VaultCodec(_)
             | Self::VaultCorrupt { .. }
             | Self::VaultIdentityMismatch

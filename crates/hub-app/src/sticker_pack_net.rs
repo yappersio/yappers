@@ -51,6 +51,8 @@ use hub_net::{
     ProtocolAcceptError, endpoint_addr_from_id, read_wire_body, write_wire_body,
 };
 
+use hub_crypto::{DataAtRestKey, DataPurpose, data_at_rest::SealedFiles};
+
 use crate::{HubApp, StickerPackError, StickerPackPeers};
 
 /// The account-local folder of canonical sticker WebP files.
@@ -77,24 +79,110 @@ const GLOBAL_BYTES_PER_MINUTE: u64 = 128 * 1024 * 1024;
 const MAX_BUDGET_PEERS: usize = 1024;
 const BUDGET_WINDOW: Duration = Duration::from_secs(60);
 
-/// Where this account keeps public pack data: its sticker folder and its
-/// manifests folder.
-#[derive(Clone, Debug)]
+/// The sealed-file purpose of a personal sticker's canonical WebP.
+pub const STICKER_FILE_PURPOSE: &str = "personal-sticker";
+/// The sealed-file purpose of a public pack's signed manifest.
+pub const PACK_MANIFEST_FILE_PURPOSE: &str = "sticker-pack-manifest";
+
+/// Where this account keeps public pack data -- its sticker folder and its
+/// manifests folder -- and the data folder's sealer of personal files: every
+/// sticker and manifest is sealed at rest (ADR 0067) and opened in memory.
 pub struct StickerPackFolders {
     pub stickers: PathBuf,
     pub manifests: PathBuf,
+    files: SealedFiles,
+}
+
+impl std::fmt::Debug for StickerPackFolders {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("StickerPackFolders")
+            .field("stickers", &self.stickers)
+            .field("manifests", &self.manifests)
+            .finish_non_exhaustive()
+    }
 }
 
 impl StickerPackFolders {
+    /// The folders of the account `store` opens, under its data folder key.
     #[must_use]
-    pub fn of(data_dir: &Path) -> Self {
+    pub fn of(store: &hub_store::Store) -> Self {
+        Self::with_key(store.data_dir(), store.data_key())
+    }
+
+    /// The folders under `data_dir`, sealed with `key`'s personal-file subkey.
+    #[must_use]
+    pub fn with_key(data_dir: &Path, key: &DataAtRestKey) -> Self {
         Self {
             stickers: data_dir.join(STICKER_DIRECTORY),
             manifests: data_dir.join(PACK_MANIFEST_DIRECTORY),
+            files: key.sealed_files(DataPurpose::Avatars),
         }
     }
 
-    /// The manifests this device serves: published ones, then copied ones.
+    /// The opened sticker `id`, re-hashed against it; `None` when absent,
+    /// unreadable or not those bytes.
+    #[must_use]
+    pub fn sticker(&self, id: &[u8; 32], max_bytes: usize) -> Option<Vec<u8>> {
+        let path = self.stickers.join(format!("{}.webp", hex(id)));
+        let bytes = self.files.read(&path, STICKER_FILE_PURPOSE).ok()??.to_vec();
+        (bytes.len() <= max_bytes && blake3::hash(&bytes).as_bytes() == id).then_some(bytes)
+    }
+
+    /// Stores canonical sticker `bytes`, sealed, once per identity; answers
+    /// the sticker id.
+    pub fn write_sticker(&self, bytes: &[u8]) -> std::io::Result<[u8; 32]> {
+        let id = *blake3::hash(bytes).as_bytes();
+        std::fs::create_dir_all(&self.stickers)?;
+        let path = self.stickers.join(format!("{}.webp", hex(&id)));
+        if !path.exists() {
+            // Sealed and replaced atomically: a reader never sees half a
+            // sticker, and one identity is one file.
+            self.files.write(&path, STICKER_FILE_PURPOSE, bytes)?;
+        }
+        Ok(id)
+    }
+
+    fn published_path(&self, pack_id: &[u8; 16]) -> PathBuf {
+        self.manifests.join(format!(
+            "{}.manifest",
+            data_encoding::HEXLOWER.encode(pack_id)
+        ))
+    }
+
+    /// The opened manifest of this account's published pack `pack_id`.
+    #[must_use]
+    pub fn published_manifest(&self, pack_id: &[u8; 16]) -> Option<Vec<u8>> {
+        let bytes = self
+            .files
+            .read(&self.published_path(pack_id), PACK_MANIFEST_FILE_PURPOSE)
+            .ok()??;
+        (!bytes.is_empty() && bytes.len() <= STICKER_PACK_MANIFEST_BYTES).then(|| bytes.to_vec())
+    }
+
+    /// Publishes (or republishes) pack `pack_id` with manifest `bytes`, sealed.
+    pub fn write_published_manifest(
+        &self,
+        pack_id: &[u8; 16],
+        bytes: &[u8],
+    ) -> std::io::Result<()> {
+        std::fs::create_dir_all(&self.manifests)?;
+        self.files.write(
+            &self.published_path(pack_id),
+            PACK_MANIFEST_FILE_PURPOSE,
+            bytes,
+        )
+    }
+
+    /// Unpublishes pack `pack_id`: this device no longer serves it.
+    pub fn remove_published_manifest(&self, pack_id: &[u8; 16]) -> std::io::Result<()> {
+        match std::fs::remove_file(self.published_path(pack_id)) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
+    }
+
+    /// The manifests this device serves, opened: published ones, then copied ones.
     fn manifests(&self) -> Vec<Vec<u8>> {
         let mut found = Vec::new();
         for folder in [
@@ -112,18 +200,19 @@ impl StickerPackFolders {
                 if path.extension().and_then(|value| value.to_str()) != Some("manifest") {
                     continue;
                 }
-                if let Ok(bytes) = std::fs::read(&path)
+                if let Ok(Some(bytes)) = self.files.read(&path, PACK_MANIFEST_FILE_PURPOSE)
                     && !bytes.is_empty()
                     && bytes.len() <= STICKER_PACK_MANIFEST_BYTES
                 {
-                    found.push(bytes);
+                    found.push(bytes.to_vec());
                 }
             }
         }
         found
     }
 
-    /// The public item `kind` / `hash` names, if this device serves it.
+    /// The public item `kind` / `hash` names, if this device serves it:
+    /// opened in memory and re-hashed before it is answered.
     #[must_use]
     pub fn public_item(&self, kind: StickerPackItemKind, hash: &[u8; 32]) -> Option<Vec<u8>> {
         let manifests = self.manifests();
@@ -148,21 +237,20 @@ impl StickerPackFolders {
         if !listed {
             return None;
         }
-        let path = self.stickers.join(format!("{}.webp", hex(hash)));
-        let bytes = std::fs::read(path).ok()?;
-        (blake3::hash(&bytes).as_bytes() == hash && bytes.len() <= STICKER_PACK_ITEM_MAX_BYTES)
-            .then_some(bytes)
+        self.sticker(hash, STICKER_PACK_ITEM_MAX_BYTES)
     }
 
-    /// Keeps a copied public pack's manifest, so this device serves the pack
-    /// to later copiers too.
+    /// Keeps a copied public pack's manifest, sealed, so this device serves
+    /// the pack to later copiers too.
     pub fn keep_copied_manifest(&self, bytes: &[u8]) -> std::io::Result<()> {
         let folder = self.manifests.join(COPIED_PACK_DIRECTORY);
         std::fs::create_dir_all(&folder)?;
         let name = hex(blake3::hash(bytes).as_bytes());
-        let temporary = folder.join(format!("{name}.tmp"));
-        std::fs::write(&temporary, bytes)?;
-        std::fs::rename(temporary, folder.join(format!("{name}.manifest")))
+        self.files.write(
+            &folder.join(format!("{name}.manifest")),
+            PACK_MANIFEST_FILE_PURPOSE,
+            bytes,
+        )
     }
 
     /// Forgets a copied public pack: this device no longer serves it.
@@ -276,7 +364,7 @@ impl StickerPackHandler {
                 .admit(crate::responder_work::ResponderProtocol::StickerPack)
                 .await
                 .ok_or(StickerPackError::OwnerOffline)?;
-            let folders = StickerPackFolders::of(self.app.store().data_dir());
+            let folders = StickerPackFolders::of(self.app.store());
             let item = tokio::task::spawn_blocking(move || {
                 folders.public_item(request.kind, &request.hash)
             })
@@ -469,11 +557,7 @@ impl<D: StickerPackPeerDialer> StickerPackPeers for LocalThenNetwork<D> {
         self.network.manifest(hash, max_bytes).await
     }
     async fn sticker(&self, id: [u8; 32], max_bytes: usize) -> Result<Vec<u8>, StickerPackError> {
-        let path = self.local.stickers.join(format!("{}.webp", hex(&id)));
-        if let Ok(bytes) = std::fs::read(path)
-            && bytes.len() <= max_bytes
-            && blake3::hash(&bytes).as_bytes() == &id
-        {
+        if let Some(bytes) = self.local.sticker(&id, max_bytes) {
             return Ok(bytes);
         }
         self.network.sticker(id, max_bytes).await

@@ -14,6 +14,7 @@ import {
 } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
+import { isImeKey } from "../../shared/ui/composite/sendMorphModel";
 import { useHubFloating } from "../../shared/ui/overlay/useHubFloating";
 import { useLayerRoot } from "../../shared/ui/overlay/useLayerRoot";
 import { HubSearchField } from "../../shared/ui/primitive/HubSearchField";
@@ -149,7 +150,7 @@ export const ScopedChannelSearchField = forwardRef<ScopedChannelSearchFieldHandl
     }
 
     function handleKeyDownCapture(event: KeyboardEvent<HTMLDivElement>) {
-      if (event.nativeEvent.isComposing) return;
+      if (isImeKey(event.nativeEvent)) return;
       if (isMobileRuntime() && event.key === "Enter") {
         event.preventDefault();
         event.stopPropagation();

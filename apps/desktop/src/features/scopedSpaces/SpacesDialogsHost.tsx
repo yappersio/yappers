@@ -10,6 +10,7 @@ import { readSpaceIntent, type SpaceIntent } from "../../app/shell/spaceIntents"
 import { productLocationState } from "../../app/router/routeDescriptors";
 import type { ScopedJoinHistoryChoice } from "../../bridge/scopedHistoryBridge";
 
+import { DiscordTemplateImportDialog } from "./DiscordTemplateImportDialog";
 import { ScopedCreateSpaceDialog } from "./ScopedCreateSpaceDialog";
 import { ScopedJoinWithLinkDialog } from "./ScopedJoinWithLinkDialog";
 
@@ -65,11 +66,28 @@ export function useSpacesDialogs(accountId: string): SpacesDialogs {
   return { open, prefill, prefillHistory, show, close };
 }
 
-/** Renders the two dialogs `useSpacesDialogs` drives. */
+/**
+ * Renders the dialogs `useSpacesDialogs` drives, and Import from a Discord
+ * template, which Create Space hands over to.
+ */
 export function SpacesDialogsHost({ accountId, dialogs }: { accountId: string; dialogs: SpacesDialogs }) {
+  const [importOpen, setImportOpen] = useState(false);
   return (
     <>
-      <ScopedCreateSpaceDialog accountId={accountId} open={dialogs.open === "create"} onClose={dialogs.close} />
+      <ScopedCreateSpaceDialog
+        accountId={accountId}
+        open={dialogs.open === "create"}
+        onClose={dialogs.close}
+        onImportDiscord={() => {
+          dialogs.close();
+          setImportOpen(true);
+        }}
+      />
+      <DiscordTemplateImportDialog
+        accountId={accountId}
+        open={importOpen}
+        onClose={() => setImportOpen(false)}
+      />
       <ScopedJoinWithLinkDialog
         accountId={accountId}
         open={dialogs.open === "join"}

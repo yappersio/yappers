@@ -26,6 +26,13 @@ export interface ToastOptions {
   owner?: string;
   /** Called when the toast is dismissed by the user or by its timer (not by `toast.dismiss`). */
   onDismiss?(): void;
+  /**
+   * Called only when the person closes the toast (its close button, Escape, a swipe), before
+   * `onDismiss`: a request's toast reads that as its No.
+   */
+  onClose?(): void;
+  /** The close button's accessible name when it means more than closing (a request's Decline). */
+  closeLabel?: string;
 }
 
 export interface ToastRecord {

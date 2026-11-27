@@ -31,7 +31,7 @@ use super::scoped_spaces::{
 };
 use super::{DesktopState, DesktopStateError, encode_id, now_ms};
 
-use hub_app::{PACK_MANIFEST_DIRECTORY, STICKER_DIRECTORY};
+use hub_app::STICKER_DIRECTORY;
 
 /// A sticker's public pack, as the webview reads it from a message.
 #[derive(Clone, Debug, Serialize)]
@@ -268,8 +268,10 @@ impl DesktopState {
         self.app.store().data_dir().join(STICKER_DIRECTORY)
     }
 
-    fn pack_manifest_root(&self) -> PathBuf {
-        self.app.store().data_dir().join(PACK_MANIFEST_DIRECTORY)
+    /// This account's stickers and pack manifests, sealed at rest under the
+    /// data folder key (ADR 0067) and opened in memory.
+    fn sticker_folders(&self) -> hub_app::StickerPackFolders {
+        hub_app::StickerPackFolders::of(self.app.store())
     }
 
     /// The reference a sticker sent from this account's pack `pack_id`
@@ -281,10 +283,7 @@ impl DesktopState {
         sticker_id: &[u8; 32],
     ) -> Option<hub_core::sticker::StickerPackRef> {
         let pack_id = parse_pack_id(pack_id?).ok()?;
-        let path = self
-            .pack_manifest_root()
-            .join(format!("{}.manifest", encode_id(&pack_id.0)));
-        let bytes = std::fs::read(path).ok()?;
+        let bytes = self.sticker_folders().published_manifest(&pack_id.0)?;
         let manifest: hub_core::sticker_pack::StickerPackManifest =
             hub_core::codec::decode_canonical_body(&bytes).ok()?;
         if manifest.unsigned.pack_id != pack_id
@@ -343,13 +342,8 @@ impl DesktopState {
         );
         device.lock();
         let (_, bytes, hash) = signed.map_err(sticker_pack_error)?;
-        let root = self.pack_manifest_root();
-        std::fs::create_dir_all(&root)
-            .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
-        let path = root.join(format!("{pack_id}.manifest"));
-        let temporary = root.join(format!("{pack_id}.tmp"));
-        std::fs::write(&temporary, &bytes)
-            .and_then(|()| std::fs::rename(&temporary, &path))
+        self.sticker_folders()
+            .write_published_manifest(&pack.0, &bytes)
             .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
         Ok(StickerPackPublishedDto {
             manifest_hash: encode_id(&hash),
@@ -360,16 +354,9 @@ impl DesktopState {
     /// deleted, so no later send carries a reference to it.
     pub fn sticker_pack_unpublish(&self, pack_id: &str) -> Result<(), DesktopStateError> {
         let pack = parse_pack_id(pack_id)?;
-        let path = self
-            .pack_manifest_root()
-            .join(format!("{}.manifest", encode_id(&pack.0)));
-        match std::fs::remove_file(path) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(_) => Err(DesktopStateError::Scoped(
-                ScopedErrorKind::StorageUnavailable,
-            )),
-        }
+        self.sticker_folders()
+            .remove_published_manifest(&pack.0)
+            .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))
     }
 
     /// The reference and the peers worth asking for the pack `source` names.
@@ -421,7 +408,7 @@ impl DesktopState {
             }
             _ => Vec::new(),
         };
-        let folders = hub_app::StickerPackFolders::of(self.app.store().data_dir());
+        let folders = self.sticker_folders();
         let network = match endpoint {
             Some(endpoint) => {
                 hub_app::NetworkStickerPackPeers::new(hub_app::EndpointDialer(endpoint), peers)
@@ -586,7 +573,7 @@ impl DesktopState {
     /// Forgets a copied public pack: this device stops serving it.
     pub fn sticker_pack_forget(&self, manifest_hash: &str) -> Result<(), DesktopStateError> {
         let hash = decode_hex_32(manifest_hash).ok_or_else(scoped_invalid_input)?;
-        hub_app::StickerPackFolders::of(self.app.store().data_dir())
+        self.sticker_folders()
             .forget_copied_manifest(&hash)
             .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))
     }
@@ -621,26 +608,9 @@ impl DesktopState {
         &self,
         sticker: &hub_app::ImportedSticker,
     ) -> Result<ExpressionsStickerDto, DesktopStateError> {
-        let root = self.sticker_root();
-        std::fs::create_dir_all(&root)
+        self.sticker_folders()
+            .write_sticker(&sticker.bytes)
             .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
-        let path = root.join(format!("{}.webp", encode_id(&sticker.sticker_id)));
-        if !path.exists() {
-            // Write a sibling and rename, so a reader never sees half a
-            // sticker and the same identity is one file.
-            let temporary = root.join(format!("{}.tmp", encode_id(&sticker.sticker_id)));
-            std::fs::write(&temporary, &sticker.bytes)
-                .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
-            if let Err(error) = std::fs::rename(&temporary, &path) {
-                let _ = std::fs::remove_file(&temporary);
-                if !path.exists() {
-                    return Err(DesktopStateError::Scoped(
-                        ScopedErrorKind::StorageUnavailable,
-                    ));
-                }
-                tracing::debug!(?error, "sticker rename raced another import");
-            }
-        }
         Ok(ExpressionsStickerDto {
             sticker_id: encode_id(&sticker.sticker_id),
             title: sticker.title.as_str().to_owned(),
@@ -655,15 +625,14 @@ impl DesktopState {
         &self,
         sticker_id: &str,
     ) -> Result<Vec<u8>, DesktopStateError> {
-        let path = self.sticker_path(sticker_id)?;
-        let bytes = std::fs::read(&path)
-            .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::ExpressionsUnavailable))?;
-        if bytes.is_empty() || bytes.len() as u64 > STICKER_MAX_BYTES {
-            return Err(DesktopStateError::Scoped(
+        let id = parse_sticker_id(sticker_id)?;
+        // Opened in memory and re-hashed against its id.
+        self.sticker_folders()
+            .sticker(&id, STICKER_MAX_BYTES as usize)
+            .filter(|bytes| !bytes.is_empty())
+            .ok_or(DesktopStateError::Scoped(
                 ScopedErrorKind::ExpressionsUnavailable,
-            ));
-        }
-        Ok(bytes)
+            ))
     }
 
     /// Deletes a personal sticker's canonical file. Absent is fine: the
@@ -1125,6 +1094,17 @@ mod tests {
                 assert_eq!(
                     stored.sticker_id,
                     crate::state::encode_id(blake3::hash(&bytes).as_bytes())
+                );
+                // Sealed at rest: the file on disk holds no WebP header.
+                let raw = std::fs::read(
+                    state
+                        .sticker_root()
+                        .join(format!("{}.webp", stored.sticker_id)),
+                )
+                .unwrap();
+                assert!(
+                    !raw.windows(4)
+                        .any(|window| window == b"RIFF" || window == b"WEBP")
                 );
                 assert_eq!(
                     state.expressions_sticker_bytes(&stored.sticker_id).unwrap(),

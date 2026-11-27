@@ -39,6 +39,8 @@ mod connection_privacy_commands;
 mod content_signals;
 mod crash_capture;
 mod deadhand_commands;
+mod discord_template;
+mod discord_template_commands;
 mod dm_attachment_commands;
 mod dm_call_commands;
 mod dm_history_share_commands;
@@ -108,6 +110,8 @@ mod scoped_word_filter_commands;
 mod screen_share_commands;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod screen_share_native_commands;
+#[cfg(desktop)]
+mod screen_share_overlay;
 mod secret_capture;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod seeder_pool;
@@ -847,6 +851,8 @@ pub fn run() {
             scoped_commands::scoped_remove_syncing_space,
             scoped_commands::scoped_spaces_dashboard,
             scoped_commands::scoped_create_space,
+            discord_template_commands::discord_template_preview,
+            discord_template_commands::discord_template_create,
             scoped_commands::scoped_space_channels,
             scoped_commands::scoped_create_channel,
             scoped_commands::scoped_channel_messages,
@@ -1076,6 +1082,16 @@ pub fn run() {
             screen_share_commands::screen_share_unsubscribe,
             screen_share_commands::screen_share_unsubscribe_all,
             screen_share_commands::screen_share_report_stats,
+            screen_share_commands::screen_share_answer_draw,
+            screen_share_commands::screen_share_revoke_draw,
+            screen_share_commands::screen_share_request_draw,
+            screen_share_commands::screen_share_send_stroke,
+            #[cfg(desktop)]
+            screen_share_overlay::screen_share_overlay_show,
+            #[cfg(desktop)]
+            screen_share_overlay::screen_share_overlay_hide,
+            #[cfg(desktop)]
+            screen_share_overlay::screen_share_overlay_draw,
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             screen_share_native_commands::screen_share_start_native,
             #[cfg(any(target_os = "macos", target_os = "windows"))]

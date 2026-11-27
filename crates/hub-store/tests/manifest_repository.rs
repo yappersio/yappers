@@ -236,7 +236,7 @@ fn failed_promotion_keeps_candidate_and_trusted_store_unchanged() {
     let database_path = store.database_path();
     drop(store);
 
-    let database = redb::Database::open(&database_path).expect("raw database");
+    let database = hub_store::open_database_file(&database_path, false).expect("raw database");
     let write = database.begin_write().expect("write");
     let mut stored_bytes = 0_usize;
     {

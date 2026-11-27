@@ -3078,6 +3078,7 @@ dependencies = [
 name = "hub-crypto"
 version = "0.1.0"
 dependencies = [
+ "aes 0.8.4",
  "argon2",
  "bip39",
  "blake3",
@@ -3095,6 +3096,7 @@ dependencies = [
  "objc2-security",
  "postcard",
  "rand_core 0.10.1",
+ "redb",
  "secrecy",
  "secret-service",
  "security-framework",
@@ -3104,6 +3106,7 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "windows 0.62.2",
+ "xts-mode",
  "zeroize",
 ]
 
@@ -3229,6 +3232,7 @@ dependencies = [
  "httpdate",
  "hub-core",
  "hub-crypto",
+ "hub-net",
  "image",
  "iroh",
  "iroh-blobs",
@@ -3337,6 +3341,7 @@ dependencies = [
  "sparse-merkle-tree",
  "tempfile",
  "thiserror 2.0.18",
+ "tokio",
  "tracing",
  "unicode-normalization",
  "windows 0.62.2",
@@ -9816,6 +9821,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d7d8a75eaf6557bb84a65ace8609883db44a29951042ada9b393151532e41fcb"
 dependencies = [
  "xml-rs",
+]
+
+[[package]]
+name = "xts-mode"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "09cbddb7545ca0b9ffa7bdc653e8743303e1712687a6918ced25f2cdbed42520"
+dependencies = [
+ "byteorder",
+ "cipher 0.4.4",
 ]
 
 [[package]]

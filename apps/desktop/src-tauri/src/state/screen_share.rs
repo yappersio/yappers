@@ -96,8 +96,8 @@ pub use dto::{
     CodecDto, DecoderQueueInput, EncoderReportInput, MediaErrorInput, MediaStatsInput,
     PushOutcomeDto, ScreenShareSettingsResponse, ScreenShareStartedResponse,
     ScreenShareStateResponse, ScreenShareStreamersResponse, ScreenShareSubscribedResponse,
-    ShareSettingsInput, SharerEventDto, StreamPeerDto, SubscriptionStatusDto, TrackDto,
-    WatchWantInput,
+    ShareSettingsInput, SharerEventDto, StreamPeerDto, StrokeInputDto, SubscriptionStatusDto,
+    TrackDto, WatchWantInput,
 };
 use forward::{ForwardEnd, FrameAcks, forward_sharer_events, forward_viewer_events};
 pub(crate) use forward::{SharerSink, ViewerMessage, ViewerSink};
@@ -141,6 +141,12 @@ pub(crate) enum ScreenShareErrorKind {
     SoundUnavailable,
     /// A frame that is empty, too large, of another codec, or no frame message.
     InvalidFrame,
+    /// A request to draw came too soon after the last answer.
+    DrawTooSoon,
+    /// That viewer has no request to draw waiting.
+    NoDrawRequest,
+    /// That device does not draw, or the stroke is outside its bounds.
+    NotDrawing,
     /// A page media error whose source, name or code is outside its bounds.
     InvalidMediaReport,
     /// A lifecycle stats line whose numbers or words are outside their bounds.
@@ -177,6 +183,9 @@ impl ScreenShareErrorKind {
             Self::InvalidSettings => "screen_share_invalid_settings",
             Self::SoundUnavailable => "screen_share_sound_unavailable",
             Self::InvalidFrame => "screen_share_invalid_frame",
+            Self::DrawTooSoon => "screen_share_draw_too_soon",
+            Self::NoDrawRequest => "screen_share_no_draw_request",
+            Self::NotDrawing => "screen_share_not_drawing",
             Self::InvalidMediaReport => "screen_share_invalid_media_report",
             Self::InvalidStats => "screen_share_invalid_stats",
             Self::SettingsUnavailable => "screen_share_settings_unavailable",
@@ -206,6 +215,9 @@ pub(super) const fn map_screen_share_error(error: ScreenShareError) -> DesktopSt
         ScreenShareError::OwnStream => ScreenShareErrorKind::OwnStream,
         ScreenShareError::InvalidSettings => ScreenShareErrorKind::InvalidSettings,
         ScreenShareError::InvalidFrame => ScreenShareErrorKind::InvalidFrame,
+        ScreenShareError::DrawTooSoon => ScreenShareErrorKind::DrawTooSoon,
+        ScreenShareError::NoDrawRequest => ScreenShareErrorKind::NoDrawRequest,
+        ScreenShareError::NotDrawing => ScreenShareErrorKind::NotDrawing,
     })
 }
 
@@ -986,6 +998,57 @@ impl DesktopState {
             .request_keyframe(self.screen_share.watch_id(subscription)?)
             .await
             .map_err(map_screen_share_error)
+    }
+
+    /// The sharer allows or declines `viewer`'s request to draw on its
+    /// screen.
+    pub async fn screen_share_answer_draw(
+        &self,
+        viewer: StreamPeerDto,
+        allow: bool,
+    ) -> Result<(), DesktopStateError> {
+        self.app
+            .screen_share()
+            .answer_draw(TrackKind::SCREEN, viewer.into_hub()?, allow)
+            .await
+            .map_err(map_screen_share_error)
+    }
+
+    /// The sharer takes drawing on its screen back from `viewer`.
+    pub async fn screen_share_revoke_draw(
+        &self,
+        viewer: StreamPeerDto,
+    ) -> Result<(), DesktopStateError> {
+        self.app
+            .screen_share()
+            .revoke_draw(TrackKind::SCREEN, viewer.into_hub()?)
+            .await
+            .map_err(map_screen_share_error)
+    }
+
+    /// Asks the sharer of the screen this subscription watches whether this
+    /// device may draw on it.
+    pub async fn screen_share_request_draw(
+        &self,
+        subscription: u32,
+    ) -> Result<(), DesktopStateError> {
+        self.app
+            .screen_share()
+            .request_draw(self.screen_share.watch_id(subscription)?)
+            .await
+            .map_err(map_screen_share_error)
+    }
+
+    /// One batch of a stroke this device draws on the screen this
+    /// subscription watches; dropped unless drawing is allowed.
+    pub fn screen_share_send_stroke(
+        &self,
+        subscription: u32,
+        stroke: StrokeInputDto,
+    ) -> Result<(), DesktopStateError> {
+        let id = self.screen_share.watch_id(subscription)?;
+        self.app.screen_share().send_stroke(id, stroke.into_hub()?);
+        Ok(())
     }
 
     /// The stream this subscription watches, as the host sees it now.

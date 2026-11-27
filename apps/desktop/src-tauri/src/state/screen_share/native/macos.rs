@@ -213,14 +213,23 @@ fn picked_source(filter: &SCContentFilter) -> PickedSource {
             .round()
             .clamp(1.0, f64::from(u32::MAX)) as u32
     };
+    let window = style == SCShareableContentStyle::Window;
     PickedSource {
-        surface: if style == SCShareableContentStyle::Window {
+        surface: if window {
             SurfaceDto::Window
         } else {
             SurfaceDto::Monitor
         },
         width: pixels(rect.size.width),
         height: pixels(rect.size.height),
+        // A display filter names no display: the overlay finds the monitor
+        // of this pixel size and scale.
+        monitor: (!window).then(|| super::MonitorBounds {
+            position: None,
+            width: pixels(rect.size.width),
+            height: pixels(rect.size.height),
+            scale_milli: Some((f64::from(scale) * 1_000.0).round().clamp(1.0, 100_000.0) as u32),
+        }),
         // The filter stays retained as long as the share may capture it.
         content: Arc::new(ContentFilter(filter.retain())),
     }

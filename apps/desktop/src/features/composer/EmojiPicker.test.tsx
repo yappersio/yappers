@@ -114,8 +114,8 @@ describe("the full emoji picker", () => {
 
 describe("emoji search keyboard ownership", () => {
   class SearchInput extends EventTarget { type = "search"; }
-  const event = (target: EventTarget, key = "Enter") => ({ target, key, ctrlKey: false, altKey: false,
-    metaKey: false, nativeEvent: { isComposing: false }, preventDefault: vi.fn() });
+  const event = (target: EventTarget, key = "Enter", nativeEvent = { isComposing: false, keyCode: 13 }) => ({
+    target, key, ctrlKey: false, altKey: false, metaKey: false, nativeEvent, preventDefault: vi.fn() });
 
   it("does not consume Enter bubbling from the native Clear search button", () => {
     vi.stubGlobal("HTMLInputElement", SearchInput);
@@ -134,5 +134,13 @@ describe("emoji search keyboard ownership", () => {
     handleEmojiSearchKey(event(new SearchInput(), "ArrowDown"), first, pick, focus);
     expect(pick).toHaveBeenCalledExactlyOnceWith(first);
     expect(focus).toHaveBeenCalledTimes(1);
+  });
+  it("ignores the Enter WebKit sends for an IME commit", () => {
+    vi.stubGlobal("HTMLInputElement", SearchInput);
+    const pick = vi.fn();
+    const commit = event(new SearchInput(), "Enter", { isComposing: false, keyCode: 229 });
+    handleEmojiSearchKey(commit, stored.catalog!.entries[0], pick, vi.fn());
+    expect(pick).not.toHaveBeenCalled();
+    expect(commit.preventDefault).not.toHaveBeenCalled();
   });
 });

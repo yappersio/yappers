@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Search } from "lucide-react";
 
+import { isImeKey } from "../composite/sendMorphModel";
 import { HubIconButton, type HubButtonShortcut } from "./HubButton";
 import { HubKbd } from "./HubKbd";
 import { HubSpinner } from "./HubSpinner";
@@ -82,6 +83,7 @@ export function HubSearchField({
   }, [value, submitMode]);
 
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (isImeKey(event.nativeEvent)) return;
     if (event.key === "Escape") {
       if (value.length > 0) {
         event.preventDefault();

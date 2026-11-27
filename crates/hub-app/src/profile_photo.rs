@@ -55,6 +55,9 @@ pub enum ProfilePhotoError {
 }
 
 mod custody;
+pub(crate) use custody::clean_staging as clean_profile_photo_staging;
+#[cfg(test)]
+pub(crate) use custody::owner_directory as photo_owner_directory;
 mod protocol;
 mod recovery;
 #[cfg(test)]

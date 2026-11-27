@@ -313,7 +313,7 @@ fn duplicate_lost_receipt() {
         outcome.receipt
     };
 
-    let database = redb::Database::create(temp.path().join("hub.redb")).unwrap();
+    let database = crate::open_database_file(temp.path().join("hub.redb"), false).unwrap();
     let write = database.begin_write().unwrap();
     {
         let mut receipts = write.open_table(INBOX_RECEIPTS).unwrap();
@@ -862,7 +862,7 @@ fn startup_repairs_corrupt_derived_inbox_usage_and_keeps_compaction_usable() {
         fixture.receive(&store, &first);
     }
 
-    let database = redb::Database::create(temp.path().join("hub.redb")).unwrap();
+    let database = crate::open_database_file(temp.path().join("hub.redb"), false).unwrap();
     let write = database.begin_write().unwrap();
     let usage_key = {
         let usage = write.open_table(schema::INBOX_USAGE).unwrap();
@@ -994,7 +994,7 @@ fn startup_rejects_missing_or_orphaned_compacted_delivery_evidence() {
         assert_eq!(store.inbox().compact_processed_payloads(1).unwrap(), 1);
         drop(store);
 
-        let database = redb::Database::create(temp.path().join("hub.redb")).unwrap();
+        let database = crate::open_database_file(temp.path().join("hub.redb"), false).unwrap();
         let write = database.begin_write().unwrap();
         match damage {
             0 => {
@@ -1090,7 +1090,7 @@ fn startup_audits_receipt_allocators_after_compaction() {
         };
         drop(store);
 
-        let database = redb::Database::create(temp.path().join("hub.redb")).unwrap();
+        let database = crate::open_database_file(temp.path().join("hub.redb"), false).unwrap();
         let write = database.begin_write().unwrap();
         let mut allocators = write.open_table(schema::RECEIPT_ALLOCATORS).unwrap();
         match damage {
@@ -1733,7 +1733,7 @@ fn replay_usage_restart_repairs_stray_and_corrupt_singleton_rows() {
         let path = store.database_path();
         drop(store);
 
-        let database = redb::Database::open(&path).unwrap();
+        let database = crate::open_database_file(&path, false).unwrap();
         let write = database.begin_write().unwrap();
         let mut usage = write.open_table(REPLAY_USAGE).unwrap();
         match damage {
@@ -1975,7 +1975,7 @@ fn startup_audit_rejects_missing_replay_binding() {
         fixture.receive(&store, &fixture.packet(1, 51, 0));
     }
 
-    let database = redb::Database::create(temp.path().join("hub.redb")).unwrap();
+    let database = crate::open_database_file(temp.path().join("hub.redb"), false).unwrap();
     let write = database.begin_write().unwrap();
     {
         let mut bindings = write.open_table(REPLAY_BINDINGS).unwrap();
