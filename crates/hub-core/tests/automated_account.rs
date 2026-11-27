@@ -191,7 +191,8 @@ fn the_member_card_carries_the_flag_as_even_field_8() {
     );
 
     // An older reader keeps the card: the entry under a field it does not know is skipped.
-    let older = [vector("card.unsigned").as_slice(), &[3, 10, 1, 1]].concat();
+    // Field 12: the card's fields run to 10 (the command list reference).
+    let older = [vector("card.unsigned").as_slice(), &[3, 12, 1, 1]].concat();
     let decoded = decode_canonical_body::<RoomMemberProfileCardUnsigned>(&older).unwrap();
     assert_eq!(decoded.ext.automated, None);
     assert_eq!(decoded.display_name.as_str(), "Ada");

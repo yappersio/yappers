@@ -135,6 +135,9 @@ extensions! {
         /// shows a BOT badge by its name, because a bot reads the Space's messages as a member.
         /// Self-declared: a modified client can leave it out, and moderators can still kick.
         8 => automated: bool,
+        /// The account's slash commands: the profile's command list reference
+        /// (`hub_core::domain::ProfileSetExt::commands`), which members fetch by hash.
+        10 => commands: crate::bot_commands::BotCommandsRef,
     }
 }
 
@@ -194,6 +197,13 @@ impl RoomMemberProfileCardUnsigned {
         }
         if self.ext.automated == Some(false) {
             return Err(RoomMemberProfileCardShapeError::InvalidAutomatedFlag);
+        }
+        if self
+            .ext
+            .commands
+            .is_some_and(|commands| !commands.is_valid())
+        {
+            return Err(RoomMemberProfileCardShapeError::InvalidCommands);
         }
         // Checked here too, so a card inside a signed one or a frame keeps
         // the bound its own body has.
@@ -302,6 +312,8 @@ pub enum RoomMemberProfileCardShapeError {
     InvalidInvite,
     #[error("room member profile card automated flag is absent when unset, never false")]
     InvalidAutomatedFlag,
+    #[error("room member profile card command list reference is invalid")]
+    InvalidCommands,
     #[error("room member profile card extension region is over its caps")]
     ExtensionTooLarge,
     #[error("room member profile card device signature must not be zero")]

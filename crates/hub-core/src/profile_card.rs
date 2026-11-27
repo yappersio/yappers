@@ -30,6 +30,8 @@ extensions! {
         /// The profile's automated-account flag (`ProfileSetExt::automated`): `Some(true)` for a
         /// bot, absent for a person.
         6 => automated: bool,
+        /// The profile's command list reference (`ProfileSetExt::commands`).
+        8 => commands: crate::bot_commands::BotCommandsRef,
     }
 }
 
@@ -90,6 +92,13 @@ impl ProfileCardUnsigned {
         if self.ext.automated == Some(false) {
             return Err(ProfileCardShapeError::InvalidAutomatedFlag);
         }
+        if self
+            .ext
+            .commands
+            .is_some_and(|commands| !commands.is_valid())
+        {
+            return Err(ProfileCardShapeError::InvalidCommands);
+        }
         Ok(())
     }
 }
@@ -116,6 +125,8 @@ pub enum ProfileCardShapeError {
     InvalidAvatarReference,
     #[error("profile card automated flag is absent when unset, never false")]
     InvalidAutomatedFlag,
+    #[error("profile card command list reference is invalid")]
+    InvalidCommands,
 }
 
 impl private::Sealed for ProfileCardUnsigned {}
