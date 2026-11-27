@@ -64,10 +64,23 @@ fn remove_cache_file(path: &std::path::Path) -> std::io::Result<()> {
     std::fs::remove_file(path)
 }
 
-pub(super) fn owner_directory(app: &HubApp, owner: AccountId) -> PathBuf {
+/// The folder of `owner`'s photos: named by a keyed hash of the account (ADR 0066), so the
+/// folder names do not list the accounts this device keeps photos of.
+pub(crate) fn owner_directory(app: &HubApp, owner: AccountId) -> PathBuf {
     app.data_dir()
         .join("profile-photos")
-        .join(hex(owner.as_bytes()))
+        .join(owner_directory_name(app, owner))
+}
+
+fn owner_directory_name(app: &HubApp, owner: AccountId) -> String {
+    let key = app
+        .store()
+        .data_key()
+        .subkey(hub_crypto::DataPurpose::Avatars);
+    let mut hasher = blake3::Hasher::new_keyed(&key);
+    hasher.update(b"profile photo owner folder\0");
+    hasher.update(owner.as_bytes());
+    hasher.finalize().to_hex().to_string()
 }
 
 type OwnerLocks = BTreeMap<PathBuf, std::sync::Weak<std::sync::Mutex<()>>>;
@@ -141,6 +154,18 @@ pub(super) fn is_owned(app: &HubApp, owner: AccountId) -> bool {
 
 pub(super) fn hex(bytes: &[u8; 32]) -> String {
     blake3::Hash::from(*bytes).to_hex().to_string()
+}
+
+/// A photo file's purpose name, bound into its sealing (ADR 0066).
+const PHOTO_PURPOSE: &str = "profile-photo";
+/// What sealing adds to a photo: the layout tag, the nonce and the tag.
+const SEALING_BYTES: u64 = 4 + 24 + 16;
+
+/// The sealer of profile photos: the data folder's avatar key.
+fn photo_files(app: &HubApp) -> hub_crypto::data_at_rest::SealedFiles {
+    app.store()
+        .data_key()
+        .sealed_files(hub_crypto::DataPurpose::Avatars)
 }
 
 pub(super) fn photo_path(
@@ -225,6 +250,9 @@ pub(crate) fn store_photo(
         hex(reference.hash.as_bytes()),
         hex(&random)
     ));
+    let sealed = photo_files(app)
+        .seal(PHOTO_PURPOSE, avatar.as_slice(), &mut OsEntropy)
+        .map_err(|_| ProfilePhotoError::Invalid)?;
     let mut staging = photo_io(
         "photo_staging_open",
         std::fs::OpenOptions::new()
@@ -232,18 +260,27 @@ pub(crate) fn store_photo(
             .create_new(true)
             .open(&staging_path),
     )?;
-    photo_io("photo_staging_write", staging.write_all(avatar.as_slice()))?;
+    photo_io("photo_staging_write", staging.write_all(&sealed))?;
     photo_io("photo_staging_sync_before_publish", staging.sync_all())?;
-    // Publish an exclusive directory entry only after all bytes reached durable storage.
-    // Existing owned staging twins remain user content. On Android an atomic
-    // move transfers the same durable bytes into the canonical name; collisions
-    // and all other errors retain staging and never overwrite the destination.
+    drop(staging);
+    // Publish an exclusive directory entry only after all bytes reached durable storage. On
+    // Android an atomic move transfers the same durable bytes into the canonical name;
+    // elsewhere a hard link does, and the staging name goes once the photo is published. A
+    // collision or any other error keeps the staging file, which the next start publishes or
+    // removes ([`clean_staging`]); the destination is never overwritten.
     #[cfg(target_os = "android")]
     let publication = persist_staged_noclobber(&staging_path, &path);
     #[cfg(not(target_os = "android"))]
     let publication = std::fs::hard_link(&staging_path, &path);
+    #[cfg(not(target_os = "android"))]
+    if publication.as_ref().map_or_else(
+        |error| error.kind() == std::io::ErrorKind::AlreadyExists,
+        |()| true,
+    ) {
+        let _ = std::fs::remove_file(&staging_path);
+    }
     match publication {
-        Ok(()) => photo_io("photo_staging_sync_after_publish", staging.sync_all())?,
+        Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
             // A concurrent writer may have published the same hash. Trust only verified bytes.
             read_photo(app, account, &reference)?.ok_or(ProfilePhotoError::Invalid)?;
@@ -275,27 +312,16 @@ pub(crate) fn read_photo(
     if reference.bytes == 0 || reference.bytes > PROFILE_SMALL_AVATAR_BYTES as u64 {
         return Err(ProfilePhotoError::Invalid);
     }
-    let result = read_file(&photo_path(app, account, reference), reference);
-    if matches!(result, Ok(Some(_))) || !is_owned(app, account) {
-        return result;
-    }
-    // A retained, newly verified own staging twin can repair availability without deleting
-    // the user's damaged original. Normal healthy reads never scan the directory.
-    let prefix = format!("{}.staging-", hex(reference.hash.as_bytes()));
-    if let Ok(entries) = std::fs::read_dir(owner_directory(app, account)) {
-        for entry in entries
-            .flatten()
-            .filter(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
-        {
-            if let Ok(Some(photo)) = read_file(&entry.path(), reference) {
-                return Ok(Some(photo));
-            }
-        }
-    }
-    result
+    read_file(
+        &photo_files(app),
+        &photo_path(app, account, reference),
+        reference,
+    )
 }
 
+/// The photo sealed at `path`, opened in memory only and verified against `reference`.
 fn read_file(
+    files: &hub_crypto::data_at_rest::SealedFiles,
     path: &std::path::Path,
     reference: &ProfileAvatarBlobRef,
 ) -> Result<Option<ProfileSmallAvatar>, ProfilePhotoError> {
@@ -304,17 +330,55 @@ fn read_file(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
     };
-    if metadata.len() != reference.bytes {
+    if metadata.len() != reference.bytes + SEALING_BYTES {
         return Err(ProfilePhotoError::Invalid);
     }
-    let mut encoded = Vec::with_capacity(reference.bytes as usize);
+    let mut sealed = Vec::with_capacity(metadata.len() as usize);
     std::fs::File::open(path)?
-        .take(reference.bytes + 1)
-        .read_to_end(&mut encoded)?;
+        .take(metadata.len() + 1)
+        .read_to_end(&mut sealed)?;
+    let encoded = files
+        .open(PHOTO_PURPOSE, &sealed)
+        .map_err(|_| ProfilePhotoError::Invalid)?;
     verify(reference, &encoded)?;
-    ProfileSmallAvatar::new(encoded)
+    ProfileSmallAvatar::new(encoded.to_vec())
         .map(Some)
         .map_err(|_| ProfilePhotoError::Invalid)
+}
+
+/// At start: every staging file a crash left behind is published when its photo is missing and
+/// it opens, and removed otherwise, so no second copy of a photo stays on disk.
+pub(crate) fn clean_staging(app: &HubApp) {
+    let Ok(owners) = std::fs::read_dir(app.data_dir().join("profile-photos")) else {
+        return;
+    };
+    let files = photo_files(app);
+    for owner in owners.flatten() {
+        if !owner.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(owner.path()) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some((hash, _)) = name.split_once(".staging-") else {
+                continue;
+            };
+            let canonical = owner.path().join(hash);
+            let opens = std::fs::read(entry.path())
+                .ok()
+                .is_some_and(|sealed| files.open(PHOTO_PURPOSE, &sealed).is_ok());
+            if opens && !canonical.exists() && std::fs::rename(entry.path(), &canonical).is_ok() {
+                continue;
+            }
+            if let Err(error) = std::fs::remove_file(entry.path())
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                log_photo_io("photo_staging_cleanup", &error);
+            }
+        }
+    }
 }
 
 /// Product cache retention. Never enters an own-account user-content namespace, nor follows
@@ -332,40 +396,7 @@ pub(super) fn prune_friend_directory(
     let _guard = lock
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let directory = owner_directory(app, owner);
-    let entries = match std::fs::read_dir(&directory) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return true,
-        Err(_) => return false,
-    };
-    let hash = current.map(|reference| hex(reference.hash.as_bytes()));
-    let mut success = true;
-    for entry in entries {
-        let Ok(entry) = entry else {
-            success = false;
-            continue;
-        };
-        if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
-            continue;
-        }
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if hash
-            .as_ref()
-            .is_some_and(|hash| name == *hash || name.starts_with(&format!("{hash}.staging-")))
-        {
-            continue;
-        }
-        if let Err(error) = remove_cache_file(&entry.path())
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            success = false;
-        }
-    }
-    if current.is_none() {
-        let _ = std::fs::remove_dir(&directory);
-    }
-    success
+    prune_cache_directory(&owner_directory(app, owner), current)
 }
 
 pub(super) fn discard_damaged_friend_photo(
@@ -409,6 +440,10 @@ pub(super) fn prune_former_friend_directories(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return true,
         Err(_) => return false,
     };
+    let kept: std::collections::BTreeSet<String> = std::iter::once(local)
+        .chain(accepted.iter().copied())
+        .map(|owner| owner_directory_name(app, owner))
+        .collect();
     let mut success = true;
     for entry in entries.flatten() {
         if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
@@ -418,17 +453,53 @@ pub(super) fn prune_former_friend_directories(
         if name.len() != 64 || !name.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             continue;
         }
-        let mut bytes = [0_u8; 32];
-        for (i, pair) in name.as_bytes().chunks_exact(2).enumerate() {
-            let Ok(value) = u8::from_str_radix(std::str::from_utf8(pair).unwrap_or(""), 16) else {
-                continue;
-            };
-            bytes[i] = value;
+        // A folder named for no current friend is a former friend's cache, unless it holds
+        // this device's own photos.
+        if kept.contains(&name) || entry.path().join(".owned").is_file() {
+            continue;
         }
-        let owner = AccountId::from_bytes(bytes);
-        if owner != local && !accepted.contains(&owner) {
-            success &= prune_friend_directory(app, local, owner, None);
+        success &= prune_cache_directory(&entry.path(), None);
+    }
+    success
+}
+
+/// Removes the cached photos in `directory`, all but `current`'s; the folder goes too when
+/// nothing is current. Never follows a folder or a link.
+fn prune_cache_directory(
+    directory: &std::path::Path,
+    current: Option<&ProfileAvatarBlobRef>,
+) -> bool {
+    let entries = match std::fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return true,
+        Err(_) => return false,
+    };
+    let hash = current.map(|reference| hex(reference.hash.as_bytes()));
+    let mut success = true;
+    for entry in entries {
+        let Ok(entry) = entry else {
+            success = false;
+            continue;
+        };
+        if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            continue;
         }
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if hash
+            .as_ref()
+            .is_some_and(|hash| name == *hash || name.starts_with(&format!("{hash}.staging-")))
+        {
+            continue;
+        }
+        if let Err(error) = remove_cache_file(&entry.path())
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            success = false;
+        }
+    }
+    if current.is_none() {
+        let _ = std::fs::remove_dir(directory);
     }
     success
 }

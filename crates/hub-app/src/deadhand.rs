@@ -1501,7 +1501,10 @@ fn quarantine_live_store_files(data_dir: &Path) -> Result<(), DeadhandError> {
 /// Deletes every OS keystore credential a vault record in `data_dir` names,
 /// then every vault file.
 async fn destroy_keys(data_dir: &Path) -> Result<(), DeadhandError> {
-    let records = read_vault_records(data_dir).map_err(DeadhandError::Store)?;
+    let mut records = read_vault_records(data_dir).map_err(DeadhandError::Store)?;
+    // The data-at-rest key goes with the vault keys (ADR 0066): without it nothing left in the
+    // folder opens.
+    records.extend(hub_store::data_key::read_data_key_record(data_dir));
     for record in &records {
         let discarded = tokio::time::timeout(
             KEYSTORE_DISCARD_TIMEOUT,
@@ -1517,6 +1520,17 @@ async fn destroy_keys(data_dir: &Path) -> Result<(), DeadhandError> {
     // files.
     if let Err(error) = crate::app_password::discard_reseal_journal(data_dir).await {
         tracing::warn!(%error, "the deadhand wipe left a re-seal journal for the next start");
+    }
+    match std::fs::remove_file(data_dir.join(hub_store::data_key::DATA_KEY_FILE)) {
+        Ok(()) => {}
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
+        Err(source) => {
+            return Err(io_error(
+                "remove the data key",
+                &data_dir.join(hub_store::data_key::DATA_KEY_FILE),
+                source,
+            ));
+        }
     }
     remove_vault_directory(data_dir).map_err(DeadhandError::Store)
 }

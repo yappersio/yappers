@@ -105,7 +105,6 @@
 //! the code is rotated or revoked.
 
 use std::{
-    io::Write,
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
@@ -116,6 +115,7 @@ use hub_core::{
     ids::{AccountId, RoomId, RoomOperationId},
     room_member_profile_card::MemberInvite,
 };
+use hub_crypto::data_at_rest::SealedFiles;
 use hub_crypto::{
     CodeSubject, DeviceKeyBundle, LOOKUP_TICKET_LIFETIME_MS, OsEntropy, PermanentCode,
     SHORT_CODE_CHARS, SHORT_CODE_LABEL_BYTES, SHORT_CODE_MAX_CHUNKS, SHORT_CODE_MAX_TICKET_BYTES,
@@ -184,6 +184,8 @@ const FRIEND_CODE_HELD_FOR_MS: u64 = 24 * 60 * 60 * 1_000;
 /// The file the held friend codes are noted in, in the data directory.
 const HELD_FILE: &str = "short-codes-held.v1";
 const HELD_MAGIC: &[u8; 6] = b"hubsh1";
+/// The held-codes file's purpose name, bound into its sealing (ADR 0066).
+const HELD_PURPOSE: &str = "short-codes-held";
 /// The held-codes file: the magic, then for each friend code -- short,
 /// permanent and member -- a flag, the fingerprint and when it was published.
 const HELD_BYTES: usize = HELD_MAGIC.len() + 3 * (1 + 32 + 8);
@@ -1092,7 +1094,9 @@ impl<'app> ShortCodes<'app> {
             .held
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        *held.get_or_insert_with(|| read_held(&self.app.data_dir().join(HELD_FILE)))
+        *held.get_or_insert_with(|| {
+            read_held(&self.app.data_dir().join(HELD_FILE), &self.sealed_files())
+        })
     }
 
     /// Notes that the registry took `form`'s `records`, on disk too; a
@@ -1104,9 +1108,17 @@ impl<'app> ShortCodes<'app> {
             .held
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let entries = held.get_or_insert_with(|| read_held(&self.app.data_dir().join(HELD_FILE)));
+        let entries = held.get_or_insert_with(|| {
+            read_held(&self.app.data_dir().join(HELD_FILE), &self.sealed_files())
+        });
         entries[form.index()] = Some(records);
-        if write_held(&self.app.data_dir().join(HELD_FILE), entries).is_err() {
+        if write_held(
+            &self.app.data_dir().join(HELD_FILE),
+            &self.sealed_files(),
+            entries,
+        )
+        .is_err()
+        {
             tracing::warn!("short codes: the held friend codes could not be noted on disk");
         }
     }
@@ -1819,7 +1831,7 @@ impl<'app> ShortCodes<'app> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         if book.is_none() {
-            *book = Some(read_book(&self.book_path())?);
+            *book = Some(read_book(&self.book_path(), &self.sealed_files())?);
         }
         Ok(book)
     }
@@ -1830,13 +1842,21 @@ impl<'app> ShortCodes<'app> {
         let mut book = self.book()?;
         let mut changed = book.clone().unwrap_or_default();
         change(&mut changed);
-        write_book(&self.book_path(), &changed)?;
+        write_book(&self.book_path(), &self.sealed_files(), &changed)?;
         *book = Some(changed);
         Ok(())
     }
 
     fn book_path(&self) -> PathBuf {
         self.app.data_dir().join(BOOK_FILE)
+    }
+
+    /// The sealer of the book and the held-codes file: the data folder's short-code key.
+    fn sealed_files(&self) -> SealedFiles {
+        self.app
+            .store()
+            .data_key()
+            .sealed_files(hub_crypto::DataPurpose::ShortCodes)
     }
 }
 
@@ -1969,8 +1989,8 @@ fn friend_fingerprint(
 
 /// The held friend codes noted at `path`; none when it is missing or
 /// unreadable, which only costs a publish.
-fn read_held(path: &std::path::Path) -> [Option<HeldRecords>; 3] {
-    let Ok(bytes) = std::fs::read(path) else {
+fn read_held(path: &std::path::Path, files: &SealedFiles) -> [Option<HeldRecords>; 3] {
+    let Ok(Some(bytes)) = files.read(path, HELD_PURPOSE) else {
         return [None, None, None];
     };
     if bytes.len() != HELD_BYTES || !bytes.starts_with(HELD_MAGIC) {
@@ -1997,6 +2017,7 @@ fn read_held(path: &std::path::Path) -> [Option<HeldRecords>; 3] {
 
 fn write_held(
     path: &std::path::Path,
+    files: &SealedFiles,
     held: &[Option<HeldRecords>; 3],
 ) -> Result<(), ShortCodeUseError> {
     let mut bytes = HELD_MAGIC.to_vec();
@@ -2010,14 +2031,9 @@ fn write_held(
             None => bytes.extend_from_slice(&[0; 1 + 32 + 8]),
         }
     }
-    let directory = path.parent().ok_or(ShortCodeUseError::Storage)?;
-    let mut file =
-        tempfile::NamedTempFile::new_in(directory).map_err(|_| ShortCodeUseError::Storage)?;
-    file.write_all(&bytes)
-        .and_then(|()| file.as_file().sync_all())
-        .map_err(|_| ShortCodeUseError::Storage)?;
-    file.persist(path).map_err(|_| ShortCodeUseError::Storage)?;
-    Ok(())
+    files
+        .write(path, HELD_PURPOSE, &bytes)
+        .map_err(|_| ShortCodeUseError::Storage)
 }
 
 /// Publishes the Space code `kept`, sealed afresh by `publisher` as of the

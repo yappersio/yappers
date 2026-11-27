@@ -1058,6 +1058,8 @@ impl HubApp {
             }
         }
         let app = Self::from_shared_store(Arc::new(store));
+        // A crash mid photo write leaves a staging copy; publish or remove it (ADR 0066).
+        profile_photo::clean_profile_photo_staging(&app);
         // The checks whose cost grows with history run after the open; startup never waits.
         app.store_audits.start(&app.store);
         Ok(app)

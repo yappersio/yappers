@@ -145,13 +145,7 @@ fn custody_failure_does_not_publish_a_reference_or_modify_an_existing_photo() {
     let other = AccountId::from_bytes([16; 32]);
     let photo = avatar();
     let reference = store_photo(&app, owner, &photo).unwrap();
-    std::fs::write(
-        app.data_dir()
-            .join("profile-photos")
-            .join(hex(other.as_bytes())),
-        b"blocked",
-    )
-    .unwrap();
+    std::fs::write(custody::owner_directory(&app, other), b"blocked").unwrap();
     assert!(store_photo(&app, other, &photo).is_err());
     assert_eq!(read_photo(&app, owner, &reference).unwrap(), Some(photo));
 }
@@ -229,10 +223,56 @@ fn own_photos_are_never_deleted() {
         retain_current_photo(&app, local, local, &changed, &mut state),
         PhotoPresence::Present
     );
-    // Own-account photos are user content: every revision and staging twin stays.
+    // Own-account photos are user content: every revision stays. No staging copy outlives its
+    // publication (ADR 0066).
     assert!(photo_path(&app, local, &first).exists());
-    assert!(has_staging_twin(&app, local, &first));
+    assert!(!has_staging_twin(&app, local, &first));
     assert!(photo_path(&app, local, &changed).exists());
+}
+
+#[test]
+fn a_stored_photo_is_sealed_and_a_left_staging_copy_is_settled_at_start() {
+    let directory = tempfile::tempdir().unwrap();
+    let local = AccountId::from_bytes([26; 32]);
+    let photo = avatar();
+    let (reference, path) = {
+        let app = HubApp::open(Some(directory.path())).unwrap();
+        let reference = store_photo(&app, local, &photo).unwrap();
+        let path = photo_path(&app, local, &reference);
+        let raw = std::fs::read(&path).unwrap();
+        // Neither the image header nor its bytes are on disk, and the folder does not name
+        // the account.
+        assert!(
+            !raw.windows(4)
+                .any(|window| window == &photo.as_slice()[..4])
+        );
+        assert!(!path.to_string_lossy().contains(&hex(local.as_bytes())));
+        assert_eq!(
+            read_photo(&app, local, &reference)
+                .unwrap()
+                .unwrap()
+                .as_slice(),
+            photo.as_slice()
+        );
+        // A crash between the staging write and its publication leaves only the staging copy.
+        let staging = path.with_file_name(format!(
+            "{}.staging-{}",
+            hex(reference.hash.as_bytes()),
+            "0".repeat(64)
+        ));
+        std::fs::rename(&path, &staging).unwrap();
+        (reference, path)
+    };
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    assert!(path.exists());
+    assert!(!has_staging_twin(&app, local, &reference));
+    assert_eq!(
+        read_photo(&app, local, &reference)
+            .unwrap()
+            .unwrap()
+            .as_slice(),
+        photo.as_slice()
+    );
 }
 
 #[test]
@@ -246,7 +286,13 @@ fn damaged_friend_photo_is_discarded_and_can_be_refetched_without_rehashing_bad_
     let mut corrupt = photo.as_slice().to_vec();
     let last = corrupt.len() - 1;
     corrupt[last] ^= 1;
-    std::fs::write(photo_path(&app, friend, &reference), &corrupt).unwrap();
+    let sealed = app
+        .store()
+        .data_key()
+        .sealed_files(hub_crypto::DataPurpose::Avatars)
+        .seal("profile-photo", &corrupt, &mut OsEntropy)
+        .unwrap();
+    std::fs::write(photo_path(&app, friend, &reference), &sealed).unwrap();
     let mut state = PhotoRecoveryState::default();
     let before = hash_verifications();
     assert_eq!(

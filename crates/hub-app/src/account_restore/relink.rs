@@ -48,7 +48,6 @@ struct ProvenHolder {
 const HOLDER_LIFETIME_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
 /// The proven holders file, under the app's data directory.
 const PROVEN_HOLDERS_FILE: &str = "restore-proven-holders.bin";
-const STAGED_PROVEN_HOLDERS_FILE: &str = "restore-proven-holders.bin.tmp";
 
 impl ProvenHolders {
     /// Keeps `holder`, reached at `address`; a newer hint for the same holder replaces the
@@ -156,15 +155,12 @@ fn save(data_dir: &Path, holders: &[ProvenHolder]) -> std::io::Result<()> {
         })
         .collect::<Vec<_>>();
     let bytes = postcard::to_allocvec(&rows).map_err(std::io::Error::other)?;
-    let staged = data_dir.join(STAGED_PROVEN_HOLDERS_FILE);
-    std::fs::write(&staged, bytes)?;
-    std::fs::rename(staged, data_dir.join(PROVEN_HOLDERS_FILE))
+    hub_store::data_key::write_document(data_dir, PROVEN_HOLDERS_FILE, &bytes)
 }
 
 /// The saved holders; none when the file is missing or unreadable.
 fn load(data_dir: &Path) -> Vec<ProvenHolder> {
-    std::fs::read(data_dir.join(PROVEN_HOLDERS_FILE))
-        .ok()
+    hub_store::data_key::read_document(data_dir, PROVEN_HOLDERS_FILE)
         .and_then(|bytes| {
             postcard::from_bytes::<Vec<(IrohEndpointAddr, [u8; 32], u64)>>(&bytes).ok()
         })
@@ -180,9 +176,7 @@ fn load(data_dir: &Path) -> Vec<ProvenHolder> {
 }
 
 fn discard(data_dir: &Path) {
-    for file in [PROVEN_HOLDERS_FILE, STAGED_PROVEN_HOLDERS_FILE] {
-        let _ = std::fs::remove_file(data_dir.join(file));
-    }
+    let _ = std::fs::remove_file(data_dir.join(PROVEN_HOLDERS_FILE));
 }
 
 /// What one re-link with a proven friend did.

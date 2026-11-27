@@ -484,7 +484,6 @@ const MAX_REMEMBERED_PROBES: usize = 4_096;
 const MAX_ACTIVE_PROBES: usize = 4;
 const MAX_QUEUED_PROBES: usize = 1_024;
 const PROBES_FILE: &str = "friend-recovery-probes.bin";
-const STAGED_PROBES_FILE: &str = "friend-recovery-probes.bin.tmp";
 /// Version 2 adds each friend's run of empty lookups; a version 1 file reads as empty.
 const PROBES_MAGIC: &[u8; 8] = b"HUBFRP2\0";
 const PROBE_ENTRY_BYTES: usize = 32 + 8 + 1;
@@ -627,25 +626,19 @@ impl ProbeSchedule {
     }
 
     fn load(data_dir: &Path, now_ms: u64) -> Self {
-        let path = data_dir.join(PROBES_FILE);
-        let fits = std::fs::metadata(&path)
-            .is_ok_and(|metadata| metadata.len() <= MAX_PROBES_FILE_BYTES as u64);
+        let fits = std::fs::metadata(data_dir.join(PROBES_FILE))
+            .is_ok_and(|metadata| metadata.len() <= MAX_PROBES_FILE_BYTES as u64 + 64);
         if !fits {
             return Self::default();
         }
-        std::fs::read(&path).map_or_else(|_| Self::default(), |bytes| Self::decode(&bytes, now_ms))
+        hub_store::data_key::read_document(data_dir, PROBES_FILE)
+            .map_or_else(Self::default, |bytes| Self::decode(&bytes, now_ms))
     }
 
-    /// Replaces the file in one rename: a crash leaves the old or the new
+    /// Replaces the sealed file in one rename (ADR 0066): a crash leaves the old or the new
     /// states, never a torn file.
     fn store(&self, data_dir: &Path) -> std::io::Result<()> {
-        use std::io::Write as _;
-        let staged = data_dir.join(STAGED_PROBES_FILE);
-        let mut file = std::fs::File::create(&staged)?;
-        file.write_all(&self.encode())?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&staged, data_dir.join(PROBES_FILE))
+        hub_store::data_key::write_document(data_dir, PROBES_FILE, &self.encode())
     }
 }
 

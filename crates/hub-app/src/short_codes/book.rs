@@ -2,29 +2,32 @@
 
 use super::*;
 
-pub(super) fn read_book(path: &std::path::Path) -> Result<ShortCodeBook, ShortCodeUseError> {
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => Zeroizing::new(bytes),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(ShortCodeBook::default());
-        }
+/// The book's purpose name, bound into its sealing (ADR 0066).
+const BOOK_PURPOSE: &str = "short-codes";
+
+/// The book at `path`, sealed under `files` (the short-code key). A book that does not open is
+/// a storage error, as a damaged one was.
+pub(super) fn read_book(
+    path: &std::path::Path,
+    files: &SealedFiles,
+) -> Result<ShortCodeBook, ShortCodeUseError> {
+    let bytes = match files.read(path, BOOK_PURPOSE) {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return Ok(ShortCodeBook::default()),
         Err(_) => return Err(ShortCodeUseError::Storage),
     };
     decode_book(&bytes).ok_or(ShortCodeUseError::Storage)
 }
 
+/// Seals `book` under `files` and replaces `path` with it atomically.
 pub(super) fn write_book(
     path: &std::path::Path,
+    files: &SealedFiles,
     book: &ShortCodeBook,
 ) -> Result<(), ShortCodeUseError> {
-    let directory = path.parent().ok_or(ShortCodeUseError::Storage)?;
-    let mut file =
-        tempfile::NamedTempFile::new_in(directory).map_err(|_| ShortCodeUseError::Storage)?;
-    file.write_all(&encode_book(book))
-        .and_then(|()| file.as_file().sync_all())
-        .map_err(|_| ShortCodeUseError::Storage)?;
-    file.persist(path).map_err(|_| ShortCodeUseError::Storage)?;
-    Ok(())
+    files
+        .write(path, BOOK_PURPOSE, &Zeroizing::new(encode_book(book)))
+        .map_err(|_| ShortCodeUseError::Storage)
 }
 
 pub(super) const fn kind_code(kind: ShortTicketKind) -> u8 {
