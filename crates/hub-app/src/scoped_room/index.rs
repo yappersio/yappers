@@ -6409,7 +6409,10 @@ impl<'a> IndexBatch<'a> {
         };
         // Space flood #1: a body that does not decode is the worker's to
         // reclaim.
-        let Ok(body) = ChannelMessageBody::decode(&plaintext) else {
+        let Some(body) = ChannelMessageBody::decode(&plaintext)
+            .ok()
+            .filter(derived::within_character_limit)
+        else {
             return Ok(None);
         };
         let planned = derived::plan_revision(self, &item, Some(&body))?;
@@ -9942,7 +9945,33 @@ pub(super) fn reconcile_index_upgrade_chunk(
                     batch.rows.delete(Table::IndexMeta, key);
                 }
                 if rows.is_empty() {
-                    job.phase = 1;
+                    // Space flood #1: the room's budgets start again from
+                    // nothing; storing each publication charges them anew.
+                    let (start, end) = (
+                        hub_store::object_budgets_key(
+                            room,
+                            RoomScopeId::from_bytes(ZERO_ID),
+                            AccountId::from_bytes(ZERO_ID),
+                        ),
+                        hub_store::object_budgets_key(
+                            room,
+                            RoomScopeId::from_bytes(MAX_ID),
+                            AccountId::from_bytes(MAX_ID),
+                        ),
+                    );
+                    let rows = upgrade_rows(
+                        &batch.rows,
+                        Table::ObjectBudgets,
+                        &start,
+                        &end,
+                        PERMISSION_PAIR_CHUNK,
+                    )?;
+                    for (key, _) in &rows {
+                        batch.rows.delete(Table::ObjectBudgets, key);
+                    }
+                    if rows.is_empty() {
+                        job.phase = 1;
+                    }
                 }
             }
         }
@@ -10038,6 +10067,11 @@ pub(super) fn reconcile_index_upgrade_chunk(
                     batch
                         .rows
                         .put(Table::IndexMeta, &upgrade_opened_key(room, &chain), vec![1]);
+                }
+                // Space flood #1: the budgets, cleared in phase 0, are charged
+                // again from the objects held, one per audited publication.
+                if matches!(parsed.kind, ContentKind::Create | ContentKind::Edit) {
+                    batch.recharge_object(id, &content)?;
                 }
                 // ADR 0066: the chain's times are derived from its stored
                 // positions; the chain's header is judged after them.

@@ -635,3 +635,189 @@ fn an_author_past_the_byte_budget_stores_no_more_objects() {
         .count();
     assert_eq!(pending, 5 - stored);
 }
+
+/// Red team finding 8: a received body whose text is past the character
+/// limit -- 4,500 characters, within the byte bound -- is malformed and
+/// reclaimed when the worker derives it, as an invalid object is.
+#[test]
+fn a_text_past_the_character_limit_is_malformed_and_reclaimed() {
+    let owner = TestAccount::create("flood-chars-owner");
+    let member = TestAccount::create("flood-chars-member");
+    let (room_id, channel_id) = room_with_members(&owner, &[&member], 1_000);
+    member.send(room_id, channel_id, "hello", 10_000);
+    let body = hub_core::channel_message_payload::ChannelMessageBody {
+        payload: hub_core::channel_message_payload::ChannelMessagePayload {
+            version: WireVersion::new(),
+            text: Some(hub_core::bounded::BoundedString::new("y".repeat(4_500)).unwrap()),
+            attachments: hub_core::bounded::BoundedVec::new(Vec::new()).unwrap(),
+            ext: Default::default(),
+        },
+        reply_to: None,
+    };
+    let (signed, object) = message_with_raw_plaintext(
+        &member,
+        room_id,
+        channel_id,
+        &body.encode().expect("a body within the byte bound"),
+        20_000,
+    );
+    let digest = object_of(&signed).expect("a publication");
+    let lane = lane_of(&member, room_id, channel_id, member.account_id());
+    import_scope(&member, &owner, room_id, lane);
+    owner
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, vec![signed.clone()], vec![object])
+        .expect("the receiver admits the signed message");
+    let shown = owner
+        .page(room_id, channel_id)
+        .into_iter()
+        .find(|view| view.create_operation_id == signed.unsigned.operation_id)
+        .expect("the message lists");
+    assert_eq!(shown.content, ScopedMessageContent::Malformed);
+    assert!(!owner.app.store().room_scoped_object_exists(digest).unwrap());
+}
+
+/// The Space budget stops a flood spread over channels that each stay
+/// within the channel budget, one counter read and written per object.
+#[test]
+fn the_space_budget_bounds_an_author_across_channels() {
+    let owner = TestAccount::create("flood-space-owner");
+    let (room_id, _) = room_with_members(&owner, &[], 1_000);
+    let author = AccountId::from_bytes([0x5c; 32]);
+    let mut batch = index::IndexBatch::new(&owner.app, room_id);
+    let charge = |channel: u8| flood::ObjectCharge {
+        topic: hub_core::ids::RoomScopeId::from_bytes([channel; 32]),
+        account: author,
+        bytes: 30 * 1_024,
+    };
+    flood::BUDGET_OVERRIDE.with(|limit| limit.set(Some(40 * 1_024)));
+    // A channel budget of 40 KiB and a Space budget of 80 KiB: one object a
+    // channel, until the Space's is spent.
+    let stored: Vec<bool> = (1..=4)
+        .map(|channel| batch.charge_object(charge(channel)).unwrap())
+        .collect();
+    let second_in_one_channel = batch.charge_object(charge(1)).unwrap();
+    flood::BUDGET_OVERRIDE.with(|limit| limit.set(None));
+    assert_eq!(stored, [true, true, false, false]);
+    assert!(!second_in_one_channel);
+    assert_eq!(batch.space_budget(author).unwrap(), 60 * 1_024);
+    batch.credit_object(charge(1)).unwrap();
+    assert_eq!(batch.space_budget(author).unwrap(), 30 * 1_024);
+    assert_eq!(batch.budget(charge(1).topic, author).unwrap(), 0);
+}
+
+/// A purge's background deletion credits both budgets for each object it
+/// deletes, and an index rebuild charges them again from the objects held.
+#[test]
+fn a_purge_credits_and_a_rebuild_recounts_the_budgets() {
+    let owner = TestAccount::create("flood-credit-owner");
+    let member = TestAccount::create("flood-credit-member");
+    let (room_id, channel_id) = room_with_members(&owner, &[&member], 1_000);
+    for index in 0..3 {
+        member.send(
+            room_id,
+            channel_id,
+            &text(index, 2_048),
+            10_000 + index * 60_000,
+        );
+    }
+    let lane = lane_of(&member, room_id, channel_id, member.account_id());
+    import_scope(&member, &owner, room_id, lane);
+    let topic = index::channel_topic(room_id, channel_id).unwrap();
+    let budgets = |account: &TestAccount| {
+        let batch = index::IndexBatch::new(&account.app, room_id);
+        (
+            batch.budget(topic, member.account_id()).unwrap(),
+            batch.space_budget(member.account_id()).unwrap(),
+        )
+    };
+    let charged = budgets(&owner);
+    assert!(
+        charged.0 > 3 * 2_000 && charged.0 == charged.1,
+        "{charged:?}"
+    );
+
+    // A rebuild recounts the same bytes from the objects held.
+    super::test_support::finish_deferred_index(&owner.app, room_id);
+    index::force_stale_for_test(owner.app.store(), room_id).unwrap();
+    let lock = owner.app.scoped_rooms().room_owner(room_id).unwrap();
+    for _ in 0..8_192 {
+        let held = lock.lock().unwrap();
+        let done = index::reconcile_index_upgrade_chunk(&owner.app, room_id).unwrap();
+        drop(held);
+        if done {
+            break;
+        }
+    }
+    assert_eq!(budgets(&owner), charged);
+
+    owner
+        .app
+        .scoped_rooms()
+        .purge_member_messages(
+            owner.device(),
+            room_id,
+            member.account_id(),
+            super::ScopedPurgeWindow::All,
+            500_000,
+        )
+        .expect("purge the member");
+    for _ in 0..4 {
+        super::purge::continue_moderation_deletion(&owner.app, room_id);
+    }
+    assert_eq!(budgets(&owner), (0, 0));
+    assert_eq!(held(&owner, &lane_operations(&member, lane)), 0);
+}
+
+/// A reclaimed edit that is its message's current revision again joins the
+/// objectless list, so sync fetches its object again on its own.
+#[test]
+fn a_released_edit_joins_the_objectless_list() {
+    let owner = TestAccount::create("flood-release-owner");
+    let member = TestAccount::create("flood-release-member");
+    let (room_id, channel_id) = room_with_members(&owner, &[&member], 1_000);
+    let create = member.send(room_id, channel_id, "original", 10_000);
+    let first = member
+        .edit(room_id, channel_id, create, "first", 20_000)
+        .unwrap();
+    let second = member
+        .edit(room_id, channel_id, create, "second", 30_000)
+        .unwrap();
+    let lane = lane_of(&member, room_id, channel_id, member.account_id());
+    import_scope(&member, &owner, room_id, lane);
+    let operations = lane_operations(&member, lane);
+    let first_op = operations
+        .iter()
+        .find(|operation| operation.unsigned.operation_id == first)
+        .unwrap();
+    let digest = object_of(first_op).unwrap();
+    assert!(!owner.app.store().room_scoped_object_exists(digest).unwrap());
+    // The second edit gives way to the first, as when it loses its effect.
+    let mut batch = index::IndexBatch::new(&owner.app, room_id);
+    batch
+        .settle_winner_for_test(Some((30_000, second)), Some((20_000, first)))
+        .unwrap();
+    owner
+        .app
+        .store()
+        .commit_room_scoped_index(&batch.into_delta().unwrap())
+        .unwrap();
+    assert!(
+        owner
+            .app
+            .store()
+            .room_scoped_index_get(
+                hub_store::RoomScopedIndexTable::ObjectReclaims,
+                &hub_store::object_reclaims_key(digest)
+            )
+            .unwrap()
+            .is_none()
+    );
+    let topic = index::channel_topic(room_id, channel_id).unwrap();
+    let wanted = super::objects::objectless_from(owner.app.store(), room_id, topic, 0, 16).unwrap();
+    assert!(
+        wanted.iter().any(|row| row.tip.operation_id == first),
+        "{wanted:?}"
+    );
+}

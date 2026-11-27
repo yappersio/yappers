@@ -2354,9 +2354,12 @@ impl ScopedRoomUseCases {
             let Some(channel_id) = body.scope.channel_id else {
                 continue;
             };
-            let topic = index::channel_topic(room_id, channel_id)?;
-            let bytes = u64::try_from(object.ciphertext.len()).unwrap_or(u64::MAX);
-            if !index_batch.charge_object(topic, body.author_account_id, bytes)? {
+            let charge = index::flood::ObjectCharge {
+                topic: index::channel_topic(room_id, channel_id)?,
+                account: body.author_account_id,
+                bytes: u64::try_from(object.ciphertext.len()).unwrap_or(u64::MAX),
+            };
+            if !index_batch.charge_object(charge)? {
                 moderated_digests.insert(*digest);
             }
         }

@@ -13,20 +13,31 @@
 //!   other edit's object is reclaimed: at once when it arrives below the
 //!   winner, and when a later edit takes its place. One that wins again is
 //!   released and may be stored when it comes again.
+//!   A released edit joins the objectless list, so sync fetches its object
+//!   again on its own (`super::super::objects`).
 //! - **An object that is no message is reclaimed.** The decrypt worker
 //!   (`super::super::derived`) opens each revision it derives; one whose
-//!   object does not open under its epoch's key, or whose plaintext is no
-//!   canonical message body within the body's bounds, is reclaimed. A body
-//!   that decodes is within its declared shape: the container's length is
-//!   the plaintext's plus a fixed overhead, checked when it opens, and the
-//!   body's decoder refuses every byte past its bounded fields.
-//! - **A byte budget per author per channel.** Admission charges each
-//!   object it stores to `OBJECT_BUDGETS` under (channel topic, author),
-//!   one latest-state counter, and stores none past
-//!   [`OBJECT_BUDGET_BYTES`]; a reclaim credits what it frees. The budget
-//!   bounds this device's storage only: an object it does not store is held
-//!   as a publication without its object, which a device may fetch again
-//!   once the budget has room. What shows does not depend on it.
+//!   object does not open under its epoch's key, whose plaintext is no
+//!   canonical message body within the body's bounds, or whose text is over
+//!   [`MESSAGE_TEXT_CHARS`] characters (red team finding 8) is reclaimed and
+//!   shows as malformed. A body that decodes is within its declared shape:
+//!   the container's length is the plaintext's plus a fixed overhead,
+//!   checked when it opens, and the body's decoder refuses every byte past
+//!   its bounded fields.
+//! - **Two byte budgets per author.** Admission charges each object it
+//!   stores to `OBJECT_BUDGETS` twice: under (channel, author), at most
+//!   [`OBJECT_BUDGET_BYTES`] (32 MiB), and under (Space, author), at most
+//!   [`SPACE_OBJECT_BUDGET_BYTES`] (256 MiB), so a flood spread over many
+//!   channels stops too. Each is one latest-state counter; past either, the
+//!   object is not stored. A reclaim, a purge's or prune's deletion and an
+//!   unopened app room's drop credit both for each object the store held;
+//!   an index rebuild charges them again from the objects held, in the pass
+//!   that rebuilds. The budgets bound this device's storage only: an object
+//!   it does not store is held as a publication without its object, which a
+//!   device may fetch again once a budget has room. What shows does not
+//!   depend on them.
+//!
+//! [`MESSAGE_TEXT_CHARS`]: hub_core::limits::MESSAGE_TEXT_CHARS
 //!
 //! A reclaim is one `OBJECT_RECLAIMS` row; applying the delta that writes
 //! it deletes the object in the same write (`hub_store`), and admission
@@ -35,7 +46,7 @@
 use hub_core::{
     channel_object::derive_channel_object_commitment_digest,
     channel_publication::decode_scoped_channel_publication,
-    ids::{AccountId, ChannelObjectCommitmentDigest, RoomOperationId, RoomScopeId},
+    ids::{AccountId, ChannelObjectCommitmentDigest, RoomId, RoomOperationId, RoomScopeId},
 };
 use hub_store::{object_budgets_key, object_reclaims_key};
 
@@ -47,6 +58,31 @@ use super::*;
 /// there per channel, whatever its devices.
 pub(in crate::scoped_room) const OBJECT_BUDGET_BYTES: u64 = 32 * 1_024 * 1_024;
 
+/// The most channel-object bytes one author's messages take across a whole
+/// Space on another member's device: 256 MiB, eight channels' worth at the
+/// channel budget. It stops a flood spread over many channels, which the
+/// channel budget alone multiplies.
+pub(in crate::scoped_room) const SPACE_OBJECT_BUDGET_BYTES: u64 = 256 * 1_024 * 1_024;
+
+/// The derive-key context of the Space budget's pseudo-topic.
+const SPACE_BUDGET_CONTEXT: &str = "hub.room-scoped-space-object-budget.v1";
+
+/// The pseudo-topic the Space-wide budget of `room_id` is kept under, which
+/// no channel topic can equal.
+fn space_budget_topic(room_id: RoomId) -> RoomScopeId {
+    let mut hasher = blake3::Hasher::new_derive_key(SPACE_BUDGET_CONTEXT);
+    hasher.update(room_id.as_bytes());
+    RoomScopeId::from_bytes(*hasher.finalize().as_bytes())
+}
+
+/// One object an author's budgets are charged or credited for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::scoped_room) struct ObjectCharge {
+    pub(in crate::scoped_room) topic: RoomScopeId,
+    pub(in crate::scoped_room) account: AccountId,
+    pub(in crate::scoped_room) bytes: u64,
+}
+
 #[cfg(test)]
 thread_local! {
     /// Test-only: a budget this thread's admissions use in place of
@@ -55,13 +91,15 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
-/// The budget in force: [`OBJECT_BUDGET_BYTES`], or a test's own.
-fn budget_limit() -> u64 {
+/// The budgets in force, channel and Space: [`OBJECT_BUDGET_BYTES`] and
+/// [`SPACE_OBJECT_BUDGET_BYTES`], or a test's own channel budget with a
+/// Space budget twice it.
+fn budget_limits() -> (u64, u64) {
     #[cfg(test)]
     if let Some(limit) = BUDGET_OVERRIDE.with(std::cell::Cell::get) {
-        return limit;
+        return (limit, 2 * limit);
     }
-    OBJECT_BUDGET_BYTES
+    (OBJECT_BUDGET_BYTES, SPACE_OBJECT_BUDGET_BYTES)
 }
 
 /// Why an object was reclaimed (`OBJECT_RECLAIMS`' value).
@@ -71,6 +109,8 @@ pub(in crate::scoped_room) enum Reclaim {
     Superseded = 1,
     /// Its object did not open, or its plaintext is no message body.
     Invalid = 2,
+    /// A purge or prune covers it (P-MODERATION-SCALE).
+    Moderated = 3,
 }
 
 impl IndexBatch<'_> {
@@ -131,9 +171,35 @@ impl IndexBatch<'_> {
             .put(Table::ObjectReclaims, &key, vec![reason as u8]);
         if self.app.store().room_scoped_object_exists(digest)? {
             let topic = channel_topic(self.room_id, row.chain.lane.channel_id)?;
-            self.move_budget(topic, row.chain.lane.account_id, bytes, false)?;
+            self.credit_object(ObjectCharge {
+                topic,
+                account: row.chain.lane.account_id,
+                bytes,
+            })?;
         }
         Ok(())
+    }
+
+    /// Space flood #1, an index rebuild's audit: charges the stored publication
+    /// `operation_id`'s object, when this store holds it, to its author's
+    /// budgets, whatever their bound -- the counters are rebuilt from the
+    /// objects held, in the pass that rebuilds them.
+    pub(super) fn recharge_object(
+        &mut self,
+        operation_id: RoomOperationId,
+        row: &ContentRow,
+    ) -> Result<(), ScopedRoomError> {
+        let Some((digest, bytes)) = self.publication_object(row.chain.lane_scope, operation_id)?
+        else {
+            return Ok(());
+        };
+        if !self.app.store().room_scoped_object_exists(digest)? {
+            return Ok(());
+        }
+        let topic = channel_topic(self.room_id, row.chain.lane.channel_id)?;
+        let account = row.chain.lane.account_id;
+        self.move_budget(topic, account, bytes, true)?;
+        self.move_budget(space_budget_topic(self.room_id), account, bytes, true)
     }
 
     /// Lets the object of `operation_id`, an edit that is its message's
@@ -145,27 +211,60 @@ impl IndexBatch<'_> {
         let Some(row) = self.content(operation_id)? else {
             return Ok(());
         };
+        let Some(operation) = self.operation(row.chain.lane_scope, operation_id)? else {
+            return Ok(());
+        };
         if let Some((digest, _)) = self.publication_object(row.chain.lane_scope, operation_id)? {
             self.rows
                 .delete(Table::ObjectReclaims, &object_reclaims_key(digest));
+            // Fetched again on its own: it joins the objectless list.
+            if !self.app.store().room_scoped_object_exists(digest)?
+                && let Some((key, value)) =
+                    super::super::objects::objectless_row(self.room_id, &operation)?
+            {
+                self.rows.put(Table::Objectless, &key, value);
+            }
         }
         Ok(())
     }
 
-    /// Charges `bytes` of a new object of `account`'s in `topic` to its
-    /// budget: `false`, charging nothing, when they do not fit.
+    /// Charges a new object to its author's channel and Space budgets:
+    /// `false`, charging nothing, when it fits either not.
     pub(in crate::scoped_room) fn charge_object(
         &mut self,
-        topic: RoomScopeId,
-        account: AccountId,
-        bytes: u64,
+        charge: ObjectCharge,
     ) -> Result<bool, ScopedRoomError> {
-        let held = self.budget(topic, account)?;
-        if held.saturating_add(bytes) > budget_limit() {
+        let (channel_limit, space_limit) = budget_limits();
+        let space = space_budget_topic(self.room_id);
+        if self
+            .budget(charge.topic, charge.account)?
+            .saturating_add(charge.bytes)
+            > channel_limit
+            || self
+                .budget(space, charge.account)?
+                .saturating_add(charge.bytes)
+                > space_limit
+        {
             return Ok(false);
         }
-        self.move_budget(topic, account, bytes, true)?;
+        self.move_budget(charge.topic, charge.account, charge.bytes, true)?;
+        self.move_budget(space, charge.account, charge.bytes, true)?;
         Ok(true)
+    }
+
+    /// Credits both budgets of the author of an object this store held and
+    /// no longer holds.
+    pub(in crate::scoped_room) fn credit_object(
+        &mut self,
+        charge: ObjectCharge,
+    ) -> Result<(), ScopedRoomError> {
+        self.move_budget(charge.topic, charge.account, charge.bytes, false)?;
+        self.move_budget(
+            space_budget_topic(self.room_id),
+            charge.account,
+            charge.bytes,
+            false,
+        )
     }
 
     /// The object bytes of `account`'s in `topic` this device retains.
@@ -176,9 +275,22 @@ impl IndexBatch<'_> {
     ) -> Result<u64, ScopedRoomError> {
         Ok(self
             .rows
-            .get(Table::ObjectBudgets, &object_budgets_key(topic, account))?
+            .get(
+                Table::ObjectBudgets,
+                &object_budgets_key(self.room_id, topic, account),
+            )?
             .and_then(|raw| <[u8; 8]>::try_from(raw.as_slice()).ok())
             .map_or(0, u64::from_be_bytes))
+    }
+
+    /// The object bytes of `account`'s across the whole Space this device
+    /// retains.
+    #[cfg(test)]
+    pub(in crate::scoped_room) fn space_budget(
+        &self,
+        account: AccountId,
+    ) -> Result<u64, ScopedRoomError> {
+        self.budget(space_budget_topic(self.room_id), account)
     }
 
     fn move_budget(
@@ -194,7 +306,7 @@ impl IndexBatch<'_> {
         } else {
             held.saturating_sub(bytes)
         };
-        let key = object_budgets_key(topic, account);
+        let key = object_budgets_key(self.room_id, topic, account);
         if next == 0 {
             self.rows.delete(Table::ObjectBudgets, &key);
         } else {
@@ -202,6 +314,16 @@ impl IndexBatch<'_> {
                 .put(Table::ObjectBudgets, &key, next.to_be_bytes().to_vec());
         }
         Ok(())
+    }
+
+    /// [`Self::settle_winner`], for a test that moves a winner by hand.
+    #[cfg(test)]
+    pub(in crate::scoped_room) fn settle_winner_for_test(
+        &mut self,
+        before: Option<(u64, RoomOperationId)>,
+        after: Option<(u64, RoomOperationId)>,
+    ) -> Result<(), ScopedRoomError> {
+        self.settle_winner(before, after)
     }
 
     /// Settles the objects of `target`'s edits when its winning edit moves

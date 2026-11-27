@@ -1146,7 +1146,12 @@ impl Worker<'_> {
         };
         match item.kind {
             DerivedKind::Revision => {
-                let Ok(decoded) = ChannelMessageBody::decode(&plaintext) else {
+                // Red team finding 8: a text past the character limit is
+                // no message an honest client writes.
+                let Some(decoded) = ChannelMessageBody::decode(&plaintext)
+                    .ok()
+                    .filter(within_character_limit)
+                else {
                     self.batch
                         .reclaim_object(operation_id, index::flood::Reclaim::Invalid)?;
                     self.channels.insert(item.channel_id);
@@ -1225,6 +1230,16 @@ impl Worker<'_> {
                 .map(|object| Cow::Owned(object.ciphertext)))
         })
     }
+}
+
+/// Whether `body`'s text keeps the message character limit
+/// ([`hub_core::limits::MESSAGE_TEXT_CHARS`]) an honest sender keeps (red
+/// team finding 8): checked once, when the worker derives it.
+pub(super) fn within_character_limit(body: &ChannelMessageBody) -> bool {
+    body.payload.text.as_ref().is_none_or(|text| {
+        hub_core::bounded::check_characters(text.as_str(), hub_core::limits::MESSAGE_TEXT_CHARS)
+            .is_ok()
+    })
 }
 
 /// The plaintext of the publication `operation` makes, under `epoch_key`,
