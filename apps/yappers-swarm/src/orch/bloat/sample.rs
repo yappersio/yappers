@@ -59,6 +59,7 @@ const CATEGORIES: [(&str, &[&str]); 5] = [
             "room_scoped_durable_",
             "room_scoped_reaction_",
             "room_scoped_mentions",
+            "room_scoped_automod_fingerprints",
             "room_scoped_read_markers",
             "room_scoped_late_unread",
             "room_scoped_decrypt_queue",

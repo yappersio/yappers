@@ -158,6 +158,9 @@ pub(crate) const ROOM_SCOPED_MESSAGE_PAYLOAD_REFS: TableDefinition<&[u8], &[u8]>
 // found.
 pub(crate) const ROOM_SCOPED_MENTIONS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::MENTIONS;
+// AutoMod (2026-11-27): the text hashes the repeat rule compares.
+pub(crate) const ROOM_SCOPED_AUTOMOD_FINGERPRINTS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::AUTOMOD_FINGERPRINTS;
 // Schema 131 (store consolidation): the consolidated index tables. Content and
 // messages by operation; the timeline, unread counters and message ids by topic,
 // and epoch content by epoch (`room_scoped_index::physical`).
