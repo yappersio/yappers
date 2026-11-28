@@ -1091,6 +1091,7 @@ pub(crate) mod fake {
         pub calls: Mutex<Vec<AccountCall>>,
         pub changes: tokio::sync::broadcast::Sender<hub_app::StateInvalidation>,
         pub packets: tokio::sync::broadcast::Sender<hub_app::bot_owner::BotOwnerPacket>,
+        pub yapps: tokio::sync::broadcast::Sender<hub_app::webxdc::WebxdcUpdateNotice>,
         /// Turning a mirror on fails (`forbidden`), as without the Mirror Space role.
         pub fail_mirror: std::sync::atomic::AtomicBool,
     }
@@ -1102,6 +1103,7 @@ pub(crate) mod fake {
                 calls: Mutex::new(Vec::new()),
                 changes: tokio::sync::broadcast::channel(16).0,
                 packets: tokio::sync::broadcast::channel(16).0,
+                yapps: tokio::sync::broadcast::channel(16).0,
                 fail_mirror: std::sync::atomic::AtomicBool::new(false),
             })
         }
@@ -1136,6 +1138,11 @@ pub(crate) mod fake {
             &self,
         ) -> tokio::sync::broadcast::Receiver<hub_app::bot_owner::BotOwnerPacket> {
             self.packets.subscribe()
+        }
+        fn subscribe_yapp_updates(
+            &self,
+        ) -> tokio::sync::broadcast::Receiver<hub_app::webxdc::WebxdcUpdateNotice> {
+            self.yapps.subscribe()
         }
     }
 }

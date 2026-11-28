@@ -2,17 +2,22 @@
 //! It routes the account's events to the script and executes what the script asks as that
 //! account. A bot is a normal member: every action is checked by the Space's roles, pacing,
 //! timeouts and AutoMod, and a refusal comes back as its protocol error.
-use crate::account::{AccountCall, AccountError, BotAccount, BoxFuture};
+use crate::account::{AccountCall, AccountError, BotAccount, BoxFuture, YappSource};
 use crate::events::{EventSource, Routed};
 use crate::kv::{KvError, KvStore};
 use crate::logs::LogRing;
+use crate::package;
 use crate::protocol::{self, ErrorCode, Refusal, SlashCommand};
 use crate::supervisor::{self, Handle, Host, Limits, Spec};
+use hub_core::webxdc::{WEBXDC_MAX_SUMMARY_BYTES, WEBXDC_MAX_UPDATE_BYTES};
 use serde_json::{Value, json};
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, BTreeSet, VecDeque},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -29,8 +34,40 @@ const TIMEOUTS_MS: [u64; 6] = [
 const INVOCATIONS: usize = 1_000;
 const MAX_MEMBERS_PAGE: u64 = 500;
 const MAX_FILES: usize = 10;
+/// The largest `.xdc` a bot may send (the host's reader cap).
+pub const MAX_YAPP_BYTES: u64 = 10 * 1024 * 1024;
+/// Updates read per `yapp_update` pass.
+const MAX_YAPP_UPDATES: usize = 50;
+/// The longest poll a bot may schedule.
+const MAX_POLL_SECONDS: u64 = 365 * 24 * 60 * 60;
 /// Request latencies kept for the percentiles `status` reports.
 const LATENCIES: usize = 4_096;
+
+/// The events and channels a script wants; `None` means everything the bot can read.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Subscription {
+    channels: Option<BTreeSet<String>>,
+    events: Option<BTreeSet<String>>,
+}
+
+impl Subscription {
+    fn allows(&self, event_name: &str, event: &Value) -> bool {
+        if let Some(events) = &self.events
+            && !events.contains(event_name)
+        {
+            return false;
+        }
+        if let Some(channels) = &self.channels {
+            let Some(channel) = event["channel"].as_str() else {
+                return false;
+            };
+            if !channels.contains(channel) {
+                return false;
+            }
+        }
+        true
+    }
+}
 
 struct Running {
     handle: Handle,
@@ -47,6 +84,9 @@ pub struct BotHost {
     commands: Mutex<Vec<SlashCommand>>,
     invocations: Mutex<VecDeque<(String, String)>>,
     latencies: Mutex<VecDeque<Duration>>,
+    subscription: Mutex<Subscription>,
+    /// A script started: its manifest's `listen` must replace the filter.
+    listen_dirty: AtomicBool,
     limits: Limits,
     /// Stopped scripts that could not be killed (`status` shows it).
     stop_failures: std::sync::atomic::AtomicU64,
@@ -102,6 +142,63 @@ pub fn bot_file(dir: &Path, path: &str) -> Result<PathBuf, Refusal> {
     Ok(resolved)
 }
 
+/// `yapp` as the protocol names it: a catalog id, or `package:<path>` for a `.xdc`
+/// inside the bot's own folder, bounded by the reader's bundle cap.
+pub fn yapp_source(dir: &Path, yapp: &str) -> Result<YappSource, Refusal> {
+    let Some(path) = yapp.strip_prefix("package:") else {
+        if yapp.is_empty() || yapp.len() > 200 || yapp.chars().any(char::is_control) {
+            return Err(Refusal::invalid(
+                "yapp is a catalog id or package:<path to a .xdc>",
+            ));
+        }
+        return Ok(YappSource::Catalog {
+            id: yapp.to_owned(),
+        });
+    };
+    let resolved = bot_file(dir, path)?;
+    if !resolved
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("xdc"))
+    {
+        return Err(Refusal::invalid("a Yapp is a .xdc file"));
+    }
+    let size = std::fs::metadata(&resolved)
+        .map_err(|_| Refusal::new(ErrorCode::NotFound, format!("no file {path}")))?
+        .len();
+    if size == 0 || size > MAX_YAPP_BYTES {
+        return Err(Refusal::invalid(format!(
+            "a Yapp is 1 to {MAX_YAPP_BYTES} bytes"
+        )));
+    }
+    Ok(YappSource::Package { path: resolved })
+}
+
+/// The summary line of an update payload: its `summary` string, clipped to the
+/// update bound with control characters made spaces.
+fn update_summary(payload: &Value) -> String {
+    let Some(summary) = payload["summary"].as_str() else {
+        return String::new();
+    };
+    let mut out = String::new();
+    for character in summary.chars() {
+        let character = if character.is_control() {
+            ' '
+        } else {
+            character
+        };
+        if out.len() + character.len_utf8() > WEBXDC_MAX_SUMMARY_BYTES {
+            break;
+        }
+        out.push(character);
+    }
+    out
+}
+
+/// Whether `value` is a 64-character hex id.
+fn hex_id(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 /// The `p`-th percentile of `durations`, in milliseconds.
 fn percentile(durations: &VecDeque<Duration>, p: f64) -> Option<u64> {
     if durations.is_empty() {
@@ -131,6 +228,8 @@ impl BotHost {
             commands: Mutex::new(Vec::new()),
             invocations: Mutex::new(VecDeque::new()),
             latencies: Mutex::new(VecDeque::new()),
+            subscription: Mutex::new(Subscription::default()),
+            listen_dirty: AtomicBool::new(false),
             limits,
             stop_failures: std::sync::atomic::AtomicU64::new(0),
         })
@@ -158,10 +257,15 @@ impl BotHost {
         self.logs.append(&format!("start {}", spec.program));
         let handle =
             supervisor::spawn(spec, self.limits.clone(), Arc::clone(self) as Arc<dyn Host>);
-        if let Some(old) = lock(&self.running).replace(Running { handle, dir }) {
+        if let Some(old) = lock(&self.running).replace(Running {
+            handle,
+            dir: dir.clone(),
+        }) {
             old.handle.stop();
         }
         lock(&self.commands).clear();
+        self.apply_manifest_sync(&dir);
+        self.listen_dirty.store(true, Ordering::Relaxed);
     }
 
     pub fn stop(&self) {
@@ -199,6 +303,7 @@ impl BotHost {
     /// Reads changes and hands their events to the script until the account's changes end.
     pub async fn run_events(self: Arc<Self>) {
         let mut changes = self.account.subscribe();
+        let mut yapp_updates = self.account.subscribe_yapp_updates();
         let mut source = EventSource::new(self.account.account_id());
         let spaces = self
             .account
@@ -216,11 +321,26 @@ impl BotHost {
             })
             .unwrap_or_default();
         source.prime(self.account.as_ref(), &spaces).await;
+        self.refresh_listen().await;
+        let mut yapp_serials = self.prime_yapps().await;
         let mut flush = tokio::time::interval(crate::kv::FLUSH_EVERY);
+        let mut polls = tokio::time::interval(Duration::from_secs(15));
         loop {
+            if self.listen_dirty.swap(false, Ordering::Relaxed) {
+                self.refresh_listen().await;
+            }
             tokio::select! {
                 _ = flush.tick() => {
                     self.kv.flush_if_due();
+                    continue;
+                }
+                _ = polls.tick() => {
+                    if !self.is_running() {
+                        continue;
+                    }
+                    for event in source.close_due_polls(crate::events::now_ms()) {
+                        self.dispatch(event);
+                    }
                     continue;
                 }
                 routed = source.next(self.account.as_ref(), &mut changes, None) => {
@@ -232,8 +352,233 @@ impl BotHost {
                         self.dispatch(event);
                     }
                 }
+                notice = yapp_updates.recv() => {
+                    match notice {
+                        Ok(notice) => {
+                            let instance =
+                                data_encoding::HEXLOWER.encode(&notice.instance);
+                            self.dispatch_yapp(&instance, &mut yapp_serials).await;
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                    }
+                }
             }
         }
+    }
+
+    /// The last local serial of every channel Yapp this device holds: the point a bot's
+    /// `yapp_update` events start from (it sees what happens after it starts).
+    async fn prime_yapps(&self) -> BTreeMap<String, u64> {
+        let mut serials = BTreeMap::new();
+        let Ok(answer) = self.account.call(AccountCall::Yapps).await else {
+            return serials;
+        };
+        for yapp in answer["yapps"].as_array().into_iter().flatten() {
+            if let (Some(instance), Some(serial)) =
+                (yapp["instance"].as_str(), yapp["serial"].as_u64())
+            {
+                serials.insert(instance.to_owned(), serial);
+            }
+        }
+        serials
+    }
+
+    /// Reads the updates of `instance` past what this bot saw and dispatches them.
+    async fn dispatch_yapp(&self, instance: &str, seen: &mut BTreeMap<String, u64>) {
+        if !self.is_running() {
+            return;
+        }
+        let after = seen.get(instance).copied().unwrap_or(0);
+        let answer = match self
+            .call(AccountCall::YappUpdates {
+                instance: instance.to_owned(),
+                after_serial: after,
+                limit: MAX_YAPP_UPDATES,
+            })
+            .await
+        {
+            Ok(answer) => answer,
+            Err(refusal) => {
+                // A DM instance, or one no longer held, is not this bot's to read.
+                if !matches!(refusal.code, ErrorCode::NotFound | ErrorCode::Forbidden) {
+                    self.logs
+                        .append(&format!("yapp {instance}: {}", refusal.message));
+                }
+                return;
+            }
+        };
+        let latest = answer["latest_serial"].as_u64().unwrap_or(after).max(after);
+        seen.insert(instance.to_owned(), latest);
+        let space = answer["space"].as_str().unwrap_or_default().to_owned();
+        for update in answer["updates"].as_array().into_iter().flatten() {
+            let Some(payload) = update.get("payload") else {
+                continue;
+            };
+            if !protocol::safe_json(payload, 0) {
+                self.logs
+                    .append(&format!("yapp {instance}: dropped an unsafe payload"));
+                continue;
+            }
+            let mut event = protocol::event(
+                "yapp_update",
+                json!({
+                    "instance": instance,
+                    "channel": answer["channel"],
+                    "sender": update["sender"],
+                    "payload": payload,
+                    "serial": update["serial"],
+                }),
+            );
+            event["space"] = json!(space);
+            self.dispatch(Routed {
+                space: space.clone(),
+                actor: update["sender"].as_str().map(str::to_owned),
+                text: None,
+                event,
+            });
+        }
+    }
+
+    /// Applies the manifest's `listen` at once for what needs no lookup: its event names and
+    /// channel ids. With channel names the channel set starts empty until [`Self::refresh_listen`]
+    /// resolves them, so an event never leaks through the moment a script starts.
+    fn apply_manifest_sync(&self, dir: &Path) {
+        let Ok(manifest) = package::read_manifest(dir) else {
+            *lock(&self.subscription) = Subscription::default();
+            return;
+        };
+        let Some(listen) = manifest.listen else {
+            *lock(&self.subscription) = Subscription::default();
+            return;
+        };
+        let events = if listen.events.is_empty() {
+            None
+        } else {
+            let mut known = BTreeSet::new();
+            for event in &listen.events {
+                if let Some(event) = protocol::canonical_event(event) {
+                    known.insert(event.to_owned());
+                }
+            }
+            Some(known)
+        };
+        let mut channels = BTreeSet::new();
+        for channel in &listen.channels {
+            if hex_id(channel) {
+                channels.insert(channel.to_ascii_lowercase());
+            }
+        }
+        *lock(&self.subscription) = Subscription {
+            channels: (!listen.channels.is_empty()).then_some(channels),
+            events,
+        };
+    }
+
+    /// Replaces the filter from the running script's manifest (`listen`), when it has one.
+    async fn refresh_listen(&self) {
+        let Some(dir) = self.dir() else {
+            return;
+        };
+        let Ok(manifest) = package::read_manifest(&dir) else {
+            *lock(&self.subscription) = Subscription::default();
+            return;
+        };
+        let Some(listen) = manifest.listen else {
+            *lock(&self.subscription) = Subscription::default();
+            return;
+        };
+        match self
+            .resolve_subscription(&listen.channels, &listen.events, false)
+            .await
+        {
+            Ok(subscription) => *lock(&self.subscription) = subscription,
+            Err(refusal) => self
+                .logs
+                .append(&format!("manifest listen ignored: {}", refusal.message)),
+        }
+    }
+
+    /// The filter a set of channel ids or names and event names names, or why it does not.
+    /// `strict` refuses an unknown channel name (a runtime `subscribe`); a manifest's name
+    /// that no longer exists is skipped instead.
+    async fn resolve_subscription(
+        &self,
+        channels: &[String],
+        events: &[String],
+        strict: bool,
+    ) -> Result<Subscription, Refusal> {
+        let events = if events.is_empty() {
+            None
+        } else {
+            let mut known = BTreeSet::new();
+            for event in events {
+                let Some(event) = protocol::canonical_event(event) else {
+                    return Err(Refusal::invalid(format!("unknown event {event:?}")));
+                };
+                known.insert(event.to_owned());
+            }
+            Some(known)
+        };
+        let channels = if channels.is_empty() {
+            None
+        } else {
+            let mut ids = BTreeSet::new();
+            let mut names = Vec::new();
+            for channel in channels {
+                if hex_id(channel) {
+                    ids.insert(channel.to_ascii_lowercase());
+                } else if package::valid_listen_text(channel) {
+                    names.push(channel.clone());
+                } else {
+                    return Err(Refusal::invalid(format!("bad channel filter {channel:?}")));
+                }
+            }
+            if !names.is_empty() {
+                let resolved = self.channel_names().await?;
+                for name in names {
+                    match resolved.get(&name) {
+                        Some(found) => ids.extend(found.iter().cloned()),
+                        None if strict => {
+                            return Err(Refusal::invalid(format!("no channel named {name:?}")));
+                        }
+                        None => self
+                            .logs
+                            .append(&format!("listen: no channel named {name:?}")),
+                    }
+                }
+            }
+            Some(ids)
+        };
+        Ok(Subscription { channels, events })
+    }
+
+    /// Every readable channel's name, by id, across the Spaces the bot is in.
+    async fn channel_names(&self) -> Result<BTreeMap<String, Vec<String>>, Refusal> {
+        let mut names: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let spaces = self.call(AccountCall::Spaces).await?;
+        for space in spaces["spaces"].as_array().into_iter().flatten() {
+            let Some(space) = space["spaceId"].as_str() else {
+                continue;
+            };
+            let channels = self
+                .call(AccountCall::Channels {
+                    space: space.to_owned(),
+                })
+                .await?;
+            for channel in channels["channels"].as_array().into_iter().flatten() {
+                let (Some(id), Some(name)) =
+                    (channel["channelId"].as_str(), channel["name"].as_str())
+                else {
+                    continue;
+                };
+                names
+                    .entry(name.to_owned())
+                    .or_default()
+                    .push(id.to_owned());
+            }
+        }
+        Ok(names)
     }
 
     /// Hands `routed` to the script: a new message naming a registered slash command arrives
@@ -259,7 +604,9 @@ impl BotHost {
             .as_ref()
             .and_then(|(name, args)| Some((commands.iter().find(|c| &c.name == name)?, args)));
         let Some((registered, args)) = registered else {
-            running.handle.send_event(routed.event);
+            if self.allows(&routed.event) {
+                running.handle.send_event(routed.event);
+            }
             return;
         };
         let mut event = routed.event;
@@ -274,6 +621,9 @@ impl BotHost {
                 event["invalid"] = json!(reason);
             }
         }
+        if !self.allows(&event) {
+            return;
+        }
         if let (Some(id), Some(invoker)) = (
             event["message"]["id"].as_str(),
             event["invoker"]["account"].as_str(),
@@ -285,6 +635,12 @@ impl BotHost {
             invocations.push_back((id.to_owned(), invoker.to_owned()));
         }
         running.handle.send_event(event);
+    }
+
+    /// Whether the running script's filter wants `event`.
+    fn allows(&self, event: &Value) -> bool {
+        let name = event["event"].as_str().unwrap_or_default();
+        lock(&self.subscription).allows(name, event)
     }
 
     fn invoker(&self, message: &str) -> Option<String> {
@@ -430,6 +786,128 @@ impl BotHost {
                     })
                     .await?;
                 Ok(json!({"thread": created["thread"]}))
+            }
+            "send_yapp" => {
+                let dir = self
+                    .dir()
+                    .ok_or_else(|| Refusal::new(ErrorCode::Internal, "the bot is not running"))?;
+                let yapp = yapp_source(&dir, text(&body, "yapp")?)?;
+                let title = optional(&body, "title")
+                    .map(|title| {
+                        if title.chars().count() > 80 || title.chars().any(char::is_control) {
+                            Err(Refusal::invalid("title is at most 80 plain characters"))
+                        } else {
+                            Ok(title)
+                        }
+                    })
+                    .transpose()?;
+                let sent = self
+                    .call(AccountCall::SendYapp {
+                        space: text(&body, "space")?.to_owned(),
+                        channel: text(&body, "channel")?.to_owned(),
+                        yapp,
+                        title,
+                    })
+                    .await?;
+                Ok(json!({"instance": sent["instance"]}))
+            }
+            "update_yapp" => {
+                let payload = body
+                    .get("payload")
+                    .ok_or_else(|| Refusal::invalid("payload is required"))?;
+                if !protocol::safe_json(payload, 0) {
+                    return Err(Refusal::invalid(
+                        "payload holds a forbidden key or is too deep",
+                    ));
+                }
+                let payload = serde_json::to_string(payload)
+                    .map_err(|error| Refusal::invalid(format!("payload: {error}")))?;
+                if payload.len() > WEBXDC_MAX_UPDATE_BYTES {
+                    return Err(Refusal::invalid(format!(
+                        "payload is over {WEBXDC_MAX_UPDATE_BYTES} bytes"
+                    )));
+                }
+                let summary = update_summary(
+                    body.get("payload")
+                        .ok_or_else(|| Refusal::invalid("payload is required"))?,
+                );
+                self.call(AccountCall::UpdateYapp {
+                    instance: text(&body, "instance")?.to_owned(),
+                    payload,
+                    summary,
+                })
+                .await?;
+                Ok(json!({}))
+            }
+            "send_poll" => {
+                let question = text(&body, "question")?;
+                if question.chars().count() > hub_core::direct_message::POLL_QUESTION_CHARS
+                    || question.chars().any(char::is_control)
+                {
+                    return Err(Refusal::invalid("question is too long or not plain text"));
+                }
+                let options = body["options"]
+                    .as_array()
+                    .ok_or_else(|| Refusal::invalid("options is required"))?;
+                if !(hub_core::direct_message::POLL_MIN_OPTIONS
+                    ..=hub_core::direct_message::POLL_OPTIONS)
+                    .contains(&options.len())
+                {
+                    return Err(Refusal::invalid("a poll has 2 to 10 options"));
+                }
+                let mut cleaned = Vec::with_capacity(options.len());
+                for option in options {
+                    let option = option
+                        .as_str()
+                        .filter(|option| {
+                            !option.is_empty()
+                                && option.chars().count()
+                                    <= hub_core::direct_message::POLL_OPTION_CHARS
+                                && !option.chars().any(char::is_control)
+                        })
+                        .ok_or_else(|| Refusal::invalid("bad poll option"))?;
+                    cleaned.push(option.to_owned());
+                }
+                let duration = body["duration_s"]
+                    .as_u64()
+                    .filter(|seconds| (1..=MAX_POLL_SECONDS).contains(seconds))
+                    .ok_or_else(|| Refusal::invalid("duration_s is out of range"))?;
+                let poll = self
+                    .call(AccountCall::SendPoll {
+                        space: text(&body, "space")?.to_owned(),
+                        channel: text(&body, "channel")?.to_owned(),
+                        question: question.to_owned(),
+                        options: cleaned,
+                        multiple: body["multi"].as_bool().unwrap_or(false),
+                        duration_s: duration,
+                    })
+                    .await?;
+                Ok(json!({"poll": poll["poll"], "message_id": poll["message_id"]}))
+            }
+            "subscribe" => {
+                let list = |field: &str| -> Result<Vec<String>, Refusal> {
+                    match body.get(field) {
+                        None | Some(Value::Null) => Ok(Vec::new()),
+                        Some(Value::Array(values)) => values
+                            .iter()
+                            .map(|value| {
+                                value.as_str().map(str::to_owned).ok_or_else(|| {
+                                    Refusal::invalid(format!("{field} must name strings"))
+                                })
+                            })
+                            .collect(),
+                        _ => Err(Refusal::invalid(format!("{field} must be an array"))),
+                    }
+                };
+                let channels = list("channels")?;
+                let events = list("events")?;
+                let subscription = self.resolve_subscription(&channels, &events, true).await?;
+                let answer = json!({
+                    "channels": subscription.channels.as_ref().map(BTreeSet::len),
+                    "events": subscription.events.as_ref().map(BTreeSet::len),
+                });
+                *lock(&self.subscription) = subscription;
+                Ok(answer)
             }
             "timeout" => {
                 let seconds = body["seconds"]
@@ -669,6 +1147,184 @@ mod tests {
         assert_eq!(
             bot_file(&dir, "assets").unwrap_err().code,
             ErrorCode::Forbidden
+        );
+    }
+
+    #[test]
+    fn a_package_yapp_must_be_an_xdc_inside_the_package() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("bot");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("checklist.xdc"), b"PK\x05\x06").unwrap();
+        std::fs::write(dir.join("notes.txt"), b"no").unwrap();
+        std::fs::write(root.path().join("secret.xdc"), b"PK\x05\x06").unwrap();
+        assert_eq!(
+            yapp_source(&dir, "package:checklist.xdc").unwrap(),
+            YappSource::Package {
+                path: dir.join("checklist.xdc").canonicalize().unwrap()
+            }
+        );
+        assert_eq!(
+            yapp_source(&dir, "package:../secret.xdc").unwrap_err().code,
+            ErrorCode::Forbidden
+        );
+        assert_eq!(
+            yapp_source(
+                &dir,
+                &format!("package:{}", root.path().join("secret.xdc").display())
+            )
+            .unwrap_err()
+            .code,
+            ErrorCode::Forbidden
+        );
+        assert_eq!(
+            yapp_source(&dir, "package:notes.txt").unwrap_err().code,
+            ErrorCode::Invalid
+        );
+        assert_eq!(
+            yapp_source(&dir, "package:missing.xdc").unwrap_err().code,
+            ErrorCode::NotFound
+        );
+        assert_eq!(
+            yapp_source(&dir, "catalog-app").unwrap(),
+            YappSource::Catalog {
+                id: "catalog-app".into()
+            }
+        );
+        assert_eq!(yapp_source(&dir, "").unwrap_err().code, ErrorCode::Invalid);
+    }
+
+    async fn host() -> (Arc<BotHost>, Arc<crate::bot::fake::FakeAccount>) {
+        let root = tempfile::tempdir().unwrap().keep();
+        let account = crate::bot::fake::FakeAccount::new(&root);
+        let host = BotHost::new("echo", account.clone(), Limits::default());
+        (host, account)
+    }
+
+    #[tokio::test]
+    async fn poll_requests_are_bounded_before_the_account() {
+        let (host, account) = host().await;
+        let mut body = json!({
+            "space": "s", "channel": "c", "question": "Lunch?",
+            "options": ["Pizza", "Salad"], "duration_s": 60
+        });
+        assert!(host.execute("send_poll", body.clone()).await.is_ok());
+        assert!(matches!(
+            lock(&account.calls).last(),
+            Some(AccountCall::SendPoll {
+                multiple: false,
+                ..
+            })
+        ));
+        body["options"] = json!(["one"]);
+        assert_eq!(
+            host.execute("send_poll", body.clone())
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Invalid
+        );
+        body["options"] = json!(["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k"]);
+        assert_eq!(
+            host.execute("send_poll", body.clone())
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Invalid
+        );
+        body["options"] = json!(["Pizza", "Pizza"]);
+        // Duplicates are the app's refusal, not the host's: the call goes on.
+        assert!(host.execute("send_poll", body.clone()).await.is_ok());
+        body["duration_s"] = json!(0);
+        assert_eq!(
+            host.execute("send_poll", body).await.unwrap_err().code,
+            ErrorCode::Invalid
+        );
+    }
+
+    #[tokio::test]
+    async fn update_payloads_are_plain_and_bounded() {
+        let (host, account) = host().await;
+        let ok = json!({"instance": "i", "payload": {"type": "move", "x": 1}});
+        host.execute("update_yapp", ok).await.unwrap();
+        assert!(matches!(
+            lock(&account.calls).last(),
+            Some(AccountCall::UpdateYapp { payload, .. }) if payload == r#"{"type":"move","x":1}"#
+        ));
+        let unsafe_payload = json!({
+            "instance": "i",
+            "payload": {"type": "move", "__proto__": {"polluted": true}}
+        });
+        assert_eq!(
+            host.execute("update_yapp", unsafe_payload)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Invalid
+        );
+        let mut deep = json!({"leaf": true});
+        for _ in 0..9 {
+            deep = json!({"next": deep});
+        }
+        assert_eq!(
+            host.execute("update_yapp", json!({"instance": "i", "payload": deep}))
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Invalid
+        );
+        let large = json!({"instance": "i", "payload": {"text": "x".repeat(20_000)}});
+        assert_eq!(
+            host.execute("update_yapp", large).await.unwrap_err().code,
+            ErrorCode::Invalid
+        );
+    }
+
+    #[tokio::test]
+    async fn subscriptions_refuse_unknown_events_and_filter_events() {
+        let (host, _) = host().await;
+        assert_eq!(
+            host.execute("subscribe", json!({"events": ["no_such_event"]}))
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Invalid
+        );
+        let answer = host
+            .execute(
+                "subscribe",
+                json!({"channels": ["a".repeat(64)], "events": ["message"]}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(answer["channels"], 1);
+        assert_eq!(answer["events"], 1);
+        let allowed = json!({"event": "message_created", "channel": "a".repeat(64)});
+        assert!(host.allows(&allowed));
+        let other_channel = json!({"event": "message_created", "channel": "b".repeat(64)});
+        assert!(!host.allows(&other_channel));
+        let other_event = json!({"event": "message_edited", "channel": "a".repeat(64)});
+        assert!(!host.allows(&other_event));
+        let member = json!({"event": "member_joined"});
+        assert!(!host.allows(&member));
+        // A new filter replaces the old one; no fields means everything again.
+        host.execute("subscribe", json!({})).await.unwrap();
+        assert!(host.allows(&other_event));
+        assert!(host.allows(&member));
+    }
+
+    #[tokio::test]
+    async fn a_channel_name_filter_resolves_against_the_spaces() {
+        let root = tempfile::tempdir().unwrap().keep();
+        let account = crate::bot::fake::FakeAccount::new(&root);
+        let host = BotHost::new("echo", account, Limits::default());
+        // The fake answers Spaces with no list, so every name is unknown.
+        assert_eq!(
+            host.execute("subscribe", json!({"channels": ["general"]}))
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Invalid
         );
     }
 }

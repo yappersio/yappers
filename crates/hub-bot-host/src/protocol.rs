@@ -12,6 +12,28 @@ pub const MAX_COMMANDS: usize = 50;
 pub const MAX_OPTIONS: usize = 25;
 const MAX_DESCRIPTION: usize = 100;
 
+/// The event a subscription names, canonicalized (`message` is the short alias for
+/// `message_created`), or `None` for one this protocol does not have.
+pub fn canonical_event(name: &str) -> Option<&'static str> {
+    match name {
+        "message" => Some("message_created"),
+        "message_created" => Some("message_created"),
+        "message_edited" => Some("message_edited"),
+        "message_deleted" => Some("message_deleted"),
+        "reaction_added" => Some("reaction_added"),
+        "reaction_removed" => Some("reaction_removed"),
+        "member_joined" => Some("member_joined"),
+        "member_left" => Some("member_left"),
+        "member_kicked" => Some("member_kicked"),
+        "member_banned" => Some("member_banned"),
+        "thread_created" => Some("thread_created"),
+        "command" => Some("command"),
+        "yapp_update" => Some("yapp_update"),
+        "poll_closed" => Some("poll_closed"),
+        _ => None,
+    }
+}
+
 /// The error codes a refused command answers with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorCode {
@@ -332,6 +354,23 @@ pub fn decode(line: &[u8]) -> Result<Incoming, String> {
 }
 
 /// Encodes one line, newline included.
+/// Whether `value` is a plain JSON payload a bot may receive: objects, arrays and
+/// primitives only, at most eight levels deep, with no `__proto__`, `constructor` or
+/// `prototype` key anywhere (they are how a script's object model would be poisoned).
+pub fn safe_json(value: &Value, depth: usize) -> bool {
+    if depth > 8 {
+        return false;
+    }
+    match value {
+        Value::Object(map) => map.iter().all(|(key, value)| {
+            !matches!(key.as_str(), "__proto__" | "constructor" | "prototype")
+                && safe_json(value, depth + 1)
+        }),
+        Value::Array(items) => items.iter().all(|item| safe_json(item, depth + 1)),
+        _ => true,
+    }
+}
+
 pub fn encode(value: &Value) -> Vec<u8> {
     let mut line = serde_json::to_vec(value).unwrap_or_default();
     line.push(b'\n');
@@ -444,6 +483,22 @@ mod tests {
             id.to_ascii_lowercase()
         );
         assert!(parse_invocation(&user, "@someone").is_err());
+    }
+
+    #[test]
+    fn payloads_refuse_prototype_keys_and_excess_depth() {
+        assert!(safe_json(&json!({"type": "move", "nested": [{"x": 1}]}), 0));
+        assert!(!safe_json(&json!({"__proto__": {}}), 0));
+        assert!(!safe_json(&json!({"a": {"constructor": {}}}), 0));
+        assert!(!safe_json(&json!([{"prototype": 1}]), 0));
+        let mut deep = json!(0);
+        for _ in 0..9 {
+            deep = json!([deep]);
+        }
+        assert!(!safe_json(&deep, 0));
+        assert_eq!(canonical_event("message"), Some("message_created"));
+        assert_eq!(canonical_event("poll_closed"), Some("poll_closed"));
+        assert_eq!(canonical_event("future_event"), None);
     }
 
     #[test]

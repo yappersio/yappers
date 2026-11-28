@@ -27,6 +27,14 @@ impl std::fmt::Display for AccountError {
 
 impl std::error::Error for AccountError {}
 
+/// Where a Yapp a bot sends comes from: a signed catalog app id, or a `.xdc`
+/// file the host already resolved inside the bot's package folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum YappSource {
+    Catalog { id: String },
+    Package { path: PathBuf },
+}
+
 /// Which files a mirror fetches; history is kept in every mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -147,6 +155,39 @@ pub enum AccountCall {
         anchor: Option<String>,
         text: String,
     },
+    /// Posts a Yapp into a channel; answers `{"instance": "<hex>"}`.
+    SendYapp {
+        space: String,
+        channel: String,
+        yapp: YappSource,
+        title: Option<String>,
+    },
+    /// Writes one update as the bot into a channel Yapp.
+    UpdateYapp {
+        instance: String,
+        /// Validated JSON text, at most the webxdc update bound.
+        payload: String,
+        summary: String,
+    },
+    /// Creates a native poll; answers `{"poll": "<message id>", "message_id": "<create>"}`.
+    SendPoll {
+        space: String,
+        channel: String,
+        question: String,
+        options: Vec<String>,
+        multiple: bool,
+        duration_s: u64,
+    },
+    /// Every channel Yapp this device holds, with its newest local serial:
+    /// `{"yapps": [{"instance", "space", "channel", "serial"}]}`.
+    Yapps,
+    /// Updates of one channel Yapp after a local serial, oldest first:
+    /// `{"instance", "space", "channel", "latest_serial", "updates": [{"serial", "sender", "payload"}]}`.
+    YappUpdates {
+        instance: String,
+        after_serial: u64,
+        limit: usize,
+    },
     TimeOut {
         space: String,
         account: String,
@@ -224,6 +265,10 @@ pub trait BotAccount: Send + Sync + 'static {
     fn subscribe_owner_packets(
         &self,
     ) -> tokio::sync::broadcast::Receiver<hub_app::bot_owner::BotOwnerPacket>;
+    /// Every channel Yapp update this device stores, after the host subscribed.
+    fn subscribe_yapp_updates(
+        &self,
+    ) -> tokio::sync::broadcast::Receiver<hub_app::webxdc::WebxdcUpdateNotice>;
 }
 
 #[cfg(test)]

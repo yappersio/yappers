@@ -74,6 +74,19 @@ pub struct Manifest {
     pub permissions: Vec<String>,
     #[serde(default)]
     pub homepage: String,
+    /// The events and channels the script wants by default (a runtime `subscribe`
+    /// replaces them). Absent means everything the bot can read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listen: Option<Listen>,
+}
+
+/// A manifest's default event filter: channel ids or names, and event names.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct Listen {
+    #[serde(default)]
+    pub channels: Vec<String>,
+    #[serde(default)]
+    pub events: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -564,7 +577,41 @@ pub fn validate(manifest: &Manifest, dir: &Path) -> Result<(), String> {
             "{MANIFEST}: permissions must be at most {MAX_PERMISSIONS} names"
         ));
     }
+    if let Some(listen) = &manifest.listen {
+        if listen.channels.len() > MAX_LISTEN_CHANNELS {
+            return Err(format!(
+                "{MANIFEST}: listen.channels must be at most {MAX_LISTEN_CHANNELS} entries"
+            ));
+        }
+        if listen.events.len() > MAX_LISTEN_EVENTS {
+            return Err(format!(
+                "{MANIFEST}: listen.events must be at most {MAX_LISTEN_EVENTS} entries"
+            ));
+        }
+        for channel in &listen.channels {
+            if !valid_listen_text(channel) {
+                return Err(format!("{MANIFEST}: listen.channels has an invalid entry"));
+            }
+        }
+        for event in &listen.events {
+            if protocol::canonical_event(event).is_none() {
+                return Err(format!(
+                    "{MANIFEST}: listen.events names unknown event {event:?}"
+                ));
+            }
+        }
+    }
     Ok(())
+}
+
+/// How many channel filters and event filters a manifest may name.
+const MAX_LISTEN_CHANNELS: usize = 200;
+const MAX_LISTEN_EVENTS: usize = 32;
+
+/// A channel id or name a subscription may name: non-empty, at most 100 bytes and no
+/// control characters.
+pub fn valid_listen_text(value: &str) -> bool {
+    (1..=100).contains(&value.len()) && !value.chars().any(char::is_control)
 }
 
 /// What the operator is shown before a package is enabled.
@@ -1019,5 +1066,28 @@ mod tests {
             assert_eq!(contained_in_default_branch(&compare), contained, "{status}");
         }
         assert!(!contained_in_default_branch(&serde_json::json!({})));
+    }
+
+    #[test]
+    fn a_manifest_listen_names_known_events_and_plain_channels() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("bot.mjs"), "").unwrap();
+        let with = |listen: serde_json::Value| {
+            std::fs::write(
+                dir.path().join(MANIFEST),
+                serde_json::json!({"v":1,"name":"echo","runtime":"node","entry":"bot.mjs",
+                    "listen":listen})
+                .to_string(),
+            )
+            .unwrap();
+            read_manifest(dir.path())
+        };
+        assert!(
+            with(serde_json::json!({"channels":["general"],"events":["message","poll_closed"]}))
+                .is_ok()
+        );
+        assert!(with(serde_json::json!({"events":["no_such_event"]})).is_err());
+        assert!(with(serde_json::json!({"channels":["bad\nname"]})).is_err());
+        assert!(with(serde_json::json!({"channels":["x".repeat(101)]})).is_err());
     }
 }

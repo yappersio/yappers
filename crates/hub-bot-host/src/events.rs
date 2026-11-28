@@ -25,6 +25,14 @@ const MAX_NAMES: usize = 20_000;
 const REACTORS: usize = 100;
 const MAX_MEMBER_STATES: usize = 50_000;
 
+/// A poll on one message as last seen: open or closed, and its result card.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PollSeen {
+    message_id: String,
+    closed: bool,
+    results: Value,
+}
+
 /// One message as last seen.
 #[derive(Clone, Debug, PartialEq)]
 struct Seen {
@@ -33,6 +41,7 @@ struct Seen {
     deleted: bool,
     reactions: BTreeMap<String, u64>,
     thread: Option<String>,
+    poll: Option<PollSeen>,
 }
 
 /// What was seen in one channel (or thread) at its last read.
@@ -61,9 +70,41 @@ pub enum Change {
         title: String,
         anchor: String,
     },
+    PollClosed {
+        poll: String,
+        results: Value,
+    },
 }
 
-fn seen(message: &Value) -> Seen {
+/// The poll card on `message` as this read sees it, and whether it is closed now.
+fn poll_seen(message: &Value, now_ms: u64) -> Option<PollSeen> {
+    let poll = &message["poll"];
+    if !poll.is_object() {
+        return None;
+    }
+    let ended_at_ms = poll["endedAtMs"].as_u64();
+    let ends_at_ms = poll["endsAtMs"].as_u64();
+    let closed = ended_at_ms.is_some() || ends_at_ms.is_some_and(|end| now_ms > end);
+    let options: Vec<Value> = poll["options"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|option| json!({"text": option["text"], "count": option["count"]}))
+        .collect();
+    Some(PollSeen {
+        message_id: message["messageId"].as_str().unwrap_or_default().to_owned(),
+        closed,
+        results: json!({
+            "question": poll["question"],
+            "options": options,
+            "multiple": poll["multiple"],
+            "total_votes": poll["totalVotes"],
+            "ended_at_ms": ended_at_ms.or(ends_at_ms),
+        }),
+    })
+}
+
+fn seen(message: &Value, now_ms: u64) -> Seen {
     let content = &message["content"];
     Seen {
         message_id: message["messageId"].as_str().unwrap_or_default().to_owned(),
@@ -76,6 +117,7 @@ fn seen(message: &Value) -> Seen {
             .filter_map(|r| Some((r["emoji"].as_str()?.to_owned(), r["count"].as_u64()?)))
             .collect(),
         thread: message["thread"]["threadId"].as_str().map(str::to_owned),
+        poll: poll_seen(message, now_ms),
     }
 }
 
@@ -90,7 +132,7 @@ impl View {
             let Some(id) = message["createOperationId"].as_str() else {
                 continue;
             };
-            let now = seen(message);
+            let now = seen(message, now_ms);
             if let Some(primed_at) = primed {
                 match self.messages.get(id) {
                     None => {
@@ -128,6 +170,15 @@ impl View {
                                     added: false,
                                 });
                             }
+                        }
+                        if let Some(poll) = &now.poll
+                            && poll.closed
+                            && before.poll.as_ref().is_none_or(|before| !before.closed)
+                        {
+                            changes.push(Change::PollClosed {
+                                poll: poll.message_id.clone(),
+                                results: poll.results.clone(),
+                            });
                         }
                     }
                 }
@@ -195,6 +246,44 @@ pub fn message(dto: &Value, name: &str, own: Option<&str>) -> Value {
     })
 }
 
+/// The message's parsed mentions (`ScopedMessageView::references`, the same data the
+/// app draws): member and role ids, plus the Everyone flag a future host may add.
+pub fn mentions(dto: &Value) -> Value {
+    let mut users = Vec::new();
+    let mut roles = Vec::new();
+    for reference in dto["references"].as_array().into_iter().flatten() {
+        let Some(id) = reference["id"].as_str() else {
+            continue;
+        };
+        match reference["kind"].as_str() {
+            Some("member") if !users.iter().any(|seen| seen == id) => users.push(id.to_owned()),
+            Some("role") if !roles.iter().any(|seen| seen == id) => roles.push(id.to_owned()),
+            _ => {}
+        }
+    }
+    json!({
+        "users": users,
+        "roles": roles,
+        "everyone": dto["mentionsEveryone"].as_bool().unwrap_or(false),
+    })
+}
+
+/// Whether `dto` mentions the bot: by a parsed member reference to its account, or by the
+/// host's own role-mention flag (it resolved the roles this reader holds).
+pub fn mentions_bot(dto: &Value, own: Option<&str>) -> bool {
+    own.is_some_and(|own| {
+        dto["references"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|reference| {
+                reference["kind"].as_str() == Some("member")
+                    && reference["id"].as_str() == Some(own)
+            })
+    }) || dto["roleMention"] == true
+        || dto["mentionsEveryone"] == true
+}
+
 /// An event for the bots of one Space, with what fan-out needs to route it.
 #[derive(Debug, Clone)]
 pub struct Routed {
@@ -214,11 +303,20 @@ enum MemberState {
     Banned,
 }
 
+/// An open poll whose scheduled end has not been seen by a read yet.
+#[derive(Debug)]
+struct PollDue {
+    thread: Option<String>,
+    poll: PollSeen,
+    ends_at_ms: Option<u64>,
+}
+
 /// Reads changes for the watched Spaces and answers their events.
 pub struct EventSource {
     views: HashMap<(String, String, Option<String>), View>,
     members: HashMap<(String, String), MemberState>,
     names: HashMap<(String, String), String>,
+    polls: HashMap<(String, String, String), PollDue>,
     own: Option<String>,
 }
 
@@ -232,8 +330,41 @@ impl EventSource {
             views: HashMap::new(),
             members: HashMap::new(),
             names: HashMap::new(),
+            polls: HashMap::new(),
             own,
         }
+    }
+
+    /// `poll_closed` events whose scheduled end has passed since the last read, answered
+    /// from the poll card the last read stored (no channel read of its own).
+    pub fn close_due_polls(&mut self, now_ms: u64) -> Vec<Routed> {
+        let mut routed = Vec::new();
+        for ((space, channel, _), due) in &mut self.polls {
+            if due.poll.closed {
+                continue;
+            }
+            let Some(end) = due.ends_at_ms else {
+                continue;
+            };
+            if now_ms <= end {
+                continue;
+            }
+            due.poll.closed = true;
+            due.poll.results["ended_at_ms"] = json!(end);
+            let mut event = protocol::event(
+                "poll_closed",
+                json!({"channel": channel, "thread": due.thread, "poll": due.poll.message_id,
+                    "results": due.poll.results}),
+            );
+            event["space"] = json!(space);
+            routed.push(Routed {
+                space: space.clone(),
+                actor: None,
+                text: None,
+                event,
+            });
+        }
+        routed
     }
 
     /// Reads the first page of every text channel of `spaces` without events.
@@ -353,6 +484,28 @@ impl EventSource {
         let key = (space.to_owned(), channel.to_owned(), thread.clone());
         let now_ms = hub_core_now_ms();
         let changes = self.views.entry(key).or_default().diff(&messages, now_ms);
+        for message in &messages {
+            let Some(message_id) = message["messageId"].as_str() else {
+                continue;
+            };
+            let key = (space.to_owned(), channel.to_owned(), message_id.to_owned());
+            let Some(poll) = poll_seen(message, now_ms) else {
+                self.polls.remove(&key);
+                continue;
+            };
+            if poll.closed {
+                self.polls.remove(&key);
+                continue;
+            }
+            self.polls.insert(
+                key,
+                PollDue {
+                    thread: thread.clone(),
+                    poll,
+                    ends_at_ms: message["poll"]["endsAtMs"].as_u64(),
+                },
+            );
+        }
         let mut routed = Vec::new();
         for change in changes {
             let (created, dto) = match change {
@@ -374,6 +527,8 @@ impl EventSource {
                 .to_owned();
             let name = self.name(account, space, &author).await;
             let fields = json!({"channel": channel, "thread": thread,
+                "mentions": mentions(&dto),
+                "mentions_bot": mentions_bot(&dto, self.own.as_deref()),
                 "message": message(&dto, &name, self.own.as_deref())});
             let mut event = protocol::event(
                 if created {
@@ -459,6 +614,12 @@ impl EventSource {
                 } => (
                     "thread_created",
                     json!({"channel": channel, "thread": id, "title": title, "anchor": anchor}),
+                    None,
+                ),
+                Change::PollClosed { poll, results } => (
+                    "poll_closed",
+                    json!({"channel": channel, "thread": thread, "poll": poll,
+                        "results": results}),
                     None,
                 ),
             };
@@ -561,6 +722,11 @@ impl EventSource {
     }
 }
 
+/// The wall clock the event source compares poll ends with.
+pub fn now_ms() -> u64 {
+    hub_core_now_ms()
+}
+
 fn hub_core_now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -627,5 +793,81 @@ mod tests {
         assert_eq!(shaped["attachments"][0]["mime"], "image/png");
         assert_eq!(shaped["reply_to"], Value::Null);
         assert_eq!(shaped["created_at_ms"], 5);
+    }
+
+    #[test]
+    fn mentions_come_from_the_hosts_parsed_references() {
+        let mut mentioned = dto("a", "@Ada @Mods hi", 5);
+        mentioned["references"] = json!([
+            {"kind": "member", "id": "aa"},
+            {"kind": "member", "id": "bb"},
+            {"kind": "member", "id": "aa"},
+            {"kind": "role", "id": "cc"},
+            {"kind": "channel", "id": "dd"}
+        ]);
+        mentioned["mentionsEveryone"] = json!(true);
+        assert_eq!(
+            mentions(&mentioned),
+            json!({"users": ["aa", "bb"], "roles": ["cc"], "everyone": true})
+        );
+        assert!(mentions_bot(&mentioned, Some("bb")));
+        // Everyone mentions the bot too.
+        assert!(mentions_bot(&mentioned, Some("ee")));
+        mentioned["mentionsEveryone"] = json!(false);
+        assert!(!mentions_bot(&mentioned, Some("ee")));
+        // The host's role flag is reader-specific: it is the bot's own role mention.
+        mentioned["roleMention"] = json!(true);
+        assert!(mentions_bot(&mentioned, Some("ee")));
+        // A plain `@Ada` in the text is no mention unless the host parsed it.
+        assert_eq!(
+            mentions(&dto("b", "@Ada", 5)),
+            json!({"users": [], "roles": [], "everyone": false})
+        );
+    }
+
+    #[test]
+    fn a_scheduled_poll_end_needs_no_channel_read() {
+        let mut source = EventSource::new(None);
+        source.polls.insert(
+            ("s".into(), "c".into(), "m".into()),
+            PollDue {
+                thread: None,
+                poll: PollSeen {
+                    message_id: "m".into(),
+                    closed: false,
+                    results: json!({"question": "Lunch?", "total_votes": 2}),
+                },
+                ends_at_ms: Some(100),
+            },
+        );
+        assert!(source.close_due_polls(100).is_empty());
+        let routed = source.close_due_polls(101);
+        assert_eq!(routed.len(), 1);
+        assert_eq!(routed[0].event["event"], "poll_closed");
+        assert_eq!(routed[0].event["poll"], "m");
+        assert!(source.close_due_polls(102).is_empty());
+    }
+
+    #[test]
+    fn a_poll_that_closes_becomes_one_event() {
+        let now = 1_000_000_000;
+        let mut open = dto("a", "Poll: lunch?", now - 5);
+        open["poll"] = json!({
+            "question": "Lunch?",
+            "options": [{"text": "Pizza", "count": 2, "chosen": false}],
+            "multiple": false,
+            "endedAtMs": null,
+            "endsAtMs": now + 60_000,
+            "totalVotes": 2
+        });
+        let mut view = View::default();
+        assert!(view.diff(&[open.clone()], now).is_empty());
+        let mut closed = open.clone();
+        closed["poll"]["endedAtMs"] = json!(now + 1);
+        let changes = view.diff(&[closed.clone()], now + 2);
+        assert_eq!(changes.len(), 1);
+        assert!(matches!(&changes[0], Change::PollClosed { poll, results }
+            if poll == "m-a" && results["total_votes"] == 2 && results["question"] == "Lunch?"));
+        assert!(view.diff(&[closed], now + 3).is_empty());
     }
 }
