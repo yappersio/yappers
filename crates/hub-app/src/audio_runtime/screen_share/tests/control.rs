@@ -178,6 +178,38 @@ async fn a_granted_controller_injects_until_revoked_and_the_share_ends_cleanly()
 }
 
 #[tokio::test(start_paused = true)]
+async fn real_local_input_releases_held_input_without_a_batch() {
+    let (sharer, injector, sharer_idle) = Node::new_controlled_with_idle(0, relay(WIDE_UPLOAD));
+    let (viewer, _) = Node::new_controlled(1, relay(WIDE_UPLOAD));
+    connect(&sharer, &viewer);
+    let (_generation, encoder) = go_live(&sharer, 2_000).await;
+    let mut watch = keeping_up(viewer.watch(&sharer).await);
+    let _ = next_control(&mut watch).await;
+    viewer.runtime.request_control(watch.id).await.unwrap();
+    until_encoder(&encoder, |encoder| {
+        last_controls(encoder).is_some_and(|controls| controls.requests == [viewer.peer])
+    })
+    .await;
+    sharer
+        .runtime
+        .answer_control(TRACK, viewer.peer, true, false)
+        .await
+        .unwrap();
+    let _ = next_control(&mut watch).await;
+    viewer
+        .runtime
+        .send_control_input(watch.id, vec![key_down(ControlKey::CONTROL.0)]);
+    until_injected(&injector, 1).await;
+
+    // No further batch: the platform's real-input signal alone releases.
+    sharer_idle.real_input();
+    until_injected(&injector, 2).await;
+    assert!(injector.released().iter().any(|event| {
+        event.event.kind == ControlEvent::KEY_UP && event.event.code == ControlKey::CONTROL.0
+    }));
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_forged_peer_and_a_replayed_batch_never_inject() {
     let (sharer, injector) = Node::new_controlled(0, relay(WIDE_UPLOAD));
     let raw = RawPeer::new(9);

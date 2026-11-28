@@ -132,6 +132,8 @@ pub enum ControlEnd {
     Replaced,
     /// The emergency hotkey stopped it.
     Hotkey,
+    /// The platform's input hooks stopped reporting while input went on.
+    HookLost,
 }
 
 /// Who asks to control this device's screen and who controls it now.
@@ -153,6 +155,8 @@ pub enum ControlAvailability {
     Accessibility,
     /// Wayland without a remote-desktop portal crate.
     Wayland,
+    /// This platform is not verified for remote control yet.
+    Unverified,
     /// Yappers itself runs elevated; it refuses to inject into the desktop.
     Elevated,
     /// No monitor share, no injection backend, or a mobile build.
@@ -238,6 +242,12 @@ pub trait IdleSource: Send + Sync {
 
     /// Stop watching: every stop path calls this.
     fn end(&self) {}
+
+    /// A wake when the platform saw real input while a grant is live, so the
+    /// hub can release held input at once rather than on the next batch.
+    fn local_input(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        None
+    }
 }
 
 /// What one injected batch did.
@@ -271,6 +281,9 @@ pub struct RemoteControl {
     /// One mutation at a time: an injection and a stop path's release never
     /// interleave their events.
     gate: Mutex<()>,
+    /// How many grants hold the clock; a stop without a grant never ends
+    /// another share's clock.
+    grants: std::sync::atomic::AtomicUsize,
 }
 
 impl std::fmt::Debug for RemoteControl {
@@ -297,6 +310,7 @@ impl RemoteControl {
             held: Mutex::new(HeldInput::default()),
             last_pointer: Mutex::new(None),
             gate: Mutex::new(()),
+            grants: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -361,10 +375,20 @@ impl RemoteControl {
         }
         let platform = self.injector.platform();
         for event in events {
-            let (is_held_up, held_modifiers) = {
+            let (is_held_up, blocked_up, held_modifiers) = {
                 let held = lock(&self.held);
-                (held.is_held_up(event), held.modifiers())
+                (
+                    held.is_held_up(event),
+                    held.is_blocked_up(event),
+                    held.modifiers(),
+                )
             };
+            if blocked_up {
+                // A blocked modifier's up was never injected: drop it and
+                // its modifier bit, so no lone up reaches the system.
+                lock(&self.held).clear_blocked(event.code);
+                continue;
+            }
             if !is_held_up {
                 if self
                     .idle
@@ -386,43 +410,83 @@ impl RemoteControl {
                 ControlEvent::MOVE | ControlEvent::BUTTON_DOWN | ControlEvent::BUTTON_UP
             );
             let wheel = event.kind == ControlEvent::WHEEL;
-            let (x, y) = if moves {
+            let mut point = if moves {
                 clamp_to_monitor(event.x, event.y, monitor)
             } else if wheel {
                 self.last_point(monitor)
             } else {
                 (0, 0)
             };
-            if !is_held_up && (moves || wheel) && self.windows.app_window_at(x, y) {
+            if !is_held_up && (moves || wheel) && self.windows.app_window_at(point.0, point.1) {
                 report.app_window = true;
                 self.release_all_locked();
                 return report;
             }
+            if is_held_up && event.kind == ControlEvent::BUTTON_UP {
+                // Never release a drag over Yappers: the last point that
+                // passed the window check is outside it.
+                if self.windows.app_window_at(point.0, point.1) {
+                    point = self.last_point(monitor);
+                    if self.windows.app_window_at(point.0, point.1) {
+                        // Even the remembered point is covered now: Escape
+                        // first cancels the drag, then the up is harmless.
+                        let empty = BoundedString::new(String::new()).expect("empty control text");
+                        for kind in [ControlEvent::KEY_DOWN, ControlEvent::KEY_UP] {
+                            let _ = self.injector.release(&InjectEvent {
+                                event: ControlEvent {
+                                    kind,
+                                    modifiers: 0,
+                                    x: 0,
+                                    y: 0,
+                                    code: ControlKey::ESCAPE.0,
+                                    text: empty.clone(),
+                                },
+                                x: 0,
+                                y: 0,
+                            });
+                        }
+                    }
+                }
+            }
             if !is_held_up && blocked_shortcut(platform, event, held_modifiers, allow_shortcuts) {
                 report.blocked_shortcut = true;
-                // Track it anyway, so the rest of a chord is blocked too;
-                // its up is harmless and always goes through.
-                lock(&self.held).track(event);
-                if event.kind == ControlEvent::BUTTON_UP {
+                // Keep a blocked key out of the held set, but remember its
+                // modifier bit for the rest of the chord.
+                lock(&self.held).track_blocked(event);
+                if matches!(
+                    event.kind,
+                    ControlEvent::BUTTON_DOWN | ControlEvent::BUTTON_UP
+                ) {
                     break;
                 }
                 continue;
             }
             let inject = InjectEvent {
                 event: event.clone(),
-                x,
-                y,
+                x: point.0,
+                y: point.1,
             };
-            match self.injector.inject(&inject) {
+            // A held up always uses the release path: its tag is never
+            // swallowed, so the key or button cannot stay down in the OS.
+            let result = if is_held_up {
+                self.injector.release(&inject)
+            } else {
+                self.injector.inject(&inject)
+            };
+            match result {
                 Ok(()) => {
                     report.injected = report.injected.saturating_add(1);
                     if moves {
-                        *lock(&self.last_pointer) = Some((x, y));
+                        *lock(&self.last_pointer) = Some(point);
                     }
                     lock(&self.held).track(event);
-                    // One click per batch: whatever follows waits for the
-                    // next one, so a stale target can never receive it.
-                    if event.kind == ControlEvent::BUTTON_UP {
+                    // A press or click ends the batch: the rest waits for the
+                    // next one. The hook swallow remains the real guard; this
+                    // cut is defence in depth.
+                    if matches!(
+                        event.kind,
+                        ControlEvent::BUTTON_DOWN | ControlEvent::BUTTON_UP
+                    ) {
                         break;
                     }
                 }
@@ -456,13 +520,41 @@ impl RemoteControl {
     /// Starts the local-input clock for a new grant. `false` when the platform
     /// cannot tell hardware input from injected input: no grant then.
     pub fn control_started(&self) -> bool {
-        self.idle.begin()
+        use std::sync::atomic::Ordering;
+        let held = self.grants.load(Ordering::Acquire);
+        if held > 0 {
+            self.grants.store(held.saturating_add(1), Ordering::Release);
+            return true;
+        }
+        if self.idle.begin() {
+            self.grants.store(1, Ordering::Release);
+            true
+        } else {
+            false
+        }
     }
 
     /// Ends the local-input clock on every stop path, then releases held input.
+    /// A stop with no grant does not touch another account or share clock.
     pub fn control_ended(&self) {
+        use std::sync::atomic::Ordering;
+        let held = self.grants.load(Ordering::Acquire);
+        if held == 0 {
+            return;
+        }
+        if held > 1 {
+            self.grants.store(held - 1, Ordering::Release);
+            return;
+        }
+        self.grants.store(0, Ordering::Release);
         self.idle.end();
         self.release_all();
+    }
+
+    /// The platform's real-input wake, while a grant is live.
+    #[must_use]
+    pub fn local_input(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        self.idle.local_input()
     }
 
     /// Releases every key and button still held by remote input, in an order
@@ -498,6 +590,7 @@ impl RemoteControl {
 impl Drop for RemoteControl {
     fn drop(&mut self) {
         self.control_ended();
+        self.release_all();
     }
 }
 
@@ -575,6 +668,9 @@ struct HeldInput {
     /// Held keys, with the modifier bit they set.
     keys: BTreeMap<u16, u8>,
     buttons: BTreeSet<u16>,
+    /// Blocked key-downs, kept only for the modifier mask and their ups.
+    blocked: BTreeSet<u16>,
+    blocked_modifiers: u8,
 }
 
 impl HeldInput {
@@ -587,10 +683,30 @@ impl HeldInput {
         }
     }
 
+    /// Whether `event` is the up of a key-down the shortcut filter blocked.
+    fn is_blocked_up(&self, event: &ControlEvent) -> bool {
+        event.kind == ControlEvent::KEY_UP && self.blocked.contains(&event.code)
+    }
+
+    fn clear_blocked(&mut self, code: u16) {
+        if self.blocked.remove(&code) {
+            self.blocked_modifiers &= !modifier_bit(code);
+        }
+    }
+
+    fn track_blocked(&mut self, event: &ControlEvent) {
+        if event.kind == ControlEvent::KEY_DOWN {
+            self.blocked.insert(event.code);
+            self.blocked_modifiers |= modifier_bit(event.code);
+        }
+    }
+
     /// The modifier bits the held keys stand for, whichever byte a controller
     /// claims: a META key-down already held makes a later R a Win+R.
     fn modifiers(&self) -> u8 {
-        self.keys.values().fold(0, |bits, bit| bits | bit)
+        self.keys
+            .values()
+            .fold(self.blocked_modifiers, |bits, bit| bits | bit)
     }
 
     fn track(&mut self, event: &ControlEvent) {
@@ -646,6 +762,8 @@ impl HeldInput {
     fn clear(&mut self) {
         self.keys.clear();
         self.buttons.clear();
+        self.blocked.clear();
+        self.blocked_modifiers = 0;
     }
 }
 
@@ -687,6 +805,8 @@ struct Grant {
     last_sequence: u64,
     last_input: Instant,
     limiter: ControlLimiter,
+    /// The sharer was told this grant hit an elevated surface already.
+    elevated_blocked: bool,
 }
 
 /// The sharer's side of control on one publication.
@@ -780,6 +900,7 @@ impl ControlBoard {
             last_sequence: 0,
             last_input: now,
             limiter: ControlLimiter::default(),
+            elevated_blocked: false,
         });
         self.viewers.remove(&viewer);
         Ok(ControlAnswer {
@@ -912,6 +1033,19 @@ impl ControlBoard {
         }
         grant.last_input = now;
         Some(AcceptedInput::Events(admitted))
+    }
+
+    /// Tell the sharer that this grant hit an elevated surface once, not on
+    /// every batch that keeps hitting it.
+    pub(super) fn note_elevated(&mut self, viewer: StreamPeer) -> bool {
+        let Some(grant) = self.grant.as_mut() else {
+            return false;
+        };
+        if grant.peer != viewer || grant.elevated_blocked {
+            return false;
+        }
+        grant.elevated_blocked = true;
+        true
     }
 
     /// The controller's `ControlRelease`: the grant ends.
@@ -1395,6 +1529,7 @@ impl IdleSource for NoIdle {
 #[derive(Debug)]
 pub struct FakeInjector {
     pub events: Mutex<Vec<InjectEvent>>,
+    pub releases: Mutex<Vec<InjectEvent>>,
     pub availability: Mutex<ControlAvailability>,
     pub platform: Mutex<ControlPlatform>,
     pub fail: Mutex<Option<InjectError>>,
@@ -1413,6 +1548,7 @@ impl FakeInjector {
     pub fn new() -> Self {
         Self {
             events: Mutex::new(Vec::new()),
+            releases: Mutex::new(Vec::new()),
             availability: Mutex::new(ControlAvailability::Ready),
             platform: Mutex::new(ControlPlatform::Windows),
             fail: Mutex::new(None),
@@ -1422,6 +1558,12 @@ impl FakeInjector {
     #[must_use]
     pub fn recorded(&self) -> Vec<InjectEvent> {
         lock(&self.events).clone()
+    }
+
+    /// The events that took the release path.
+    #[must_use]
+    pub fn released(&self) -> Vec<InjectEvent> {
+        lock(&self.releases).clone()
     }
 }
 
@@ -1449,6 +1591,7 @@ impl InputInjector for FakeInjector {
         match *lock(&self.fail) {
             None | Some(InjectError::Elevated) => {
                 lock(&self.events).push(event.clone());
+                lock(&self.releases).push(event.clone());
                 Ok(())
             }
             Some(error) => Err(error),
@@ -1479,7 +1622,7 @@ impl WindowJudge for FakeWindows {
 /// A test fake local-input clock: real input and injected events are kept
 /// apart, as the platform backends must keep them.
 #[cfg(any(test, feature = "swarm-hooks"))]
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct FakeIdle {
     /// Since the last real input; the only age that pauses injection.
     pub since: Mutex<Option<Duration>>,
@@ -1489,10 +1632,32 @@ pub struct FakeIdle {
     pub begins: std::sync::atomic::AtomicU32,
     pub ends: std::sync::atomic::AtomicU32,
     pub fail_begin: std::sync::atomic::AtomicBool,
+    pub local: tokio::sync::watch::Sender<u64>,
+}
+
+#[cfg(any(test, feature = "swarm-hooks"))]
+impl Default for FakeIdle {
+    fn default() -> Self {
+        let (local, _) = tokio::sync::watch::channel(0);
+        Self {
+            since: Mutex::new(None),
+            injected: Mutex::new(None),
+            active: std::sync::atomic::AtomicBool::new(false),
+            begins: std::sync::atomic::AtomicU32::new(0),
+            ends: std::sync::atomic::AtomicU32::new(0),
+            fail_begin: std::sync::atomic::AtomicBool::new(false),
+            local,
+        }
+    }
 }
 
 #[cfg(any(test, feature = "swarm-hooks"))]
 impl FakeIdle {
+    /// Report real input with no batch behind it.
+    pub fn real_input(&self) {
+        self.local.send_modify(|tick| *tick = tick.wrapping_add(1));
+    }
+
     /// Record an injected event without touching the real-input clock.
     pub fn injected_event(&self) {
         *lock(&self.injected) = Some(Duration::ZERO);
@@ -1525,6 +1690,10 @@ impl IdleSource for FakeIdle {
         if self.active.swap(false, Ordering::AcqRel) {
             self.ends.fetch_add(1, Ordering::AcqRel);
         }
+    }
+
+    fn local_input(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        Some(self.local.subscribe())
     }
 }
 
@@ -1733,7 +1902,8 @@ impl ShareHub {
                     super::log::control_injection_blocked(&super::log::short_peer(from), report);
                 }
                 if report.elevated
-                    && let Some(sharer) = self.published.get(&track)
+                    && let Some(sharer) = self.published.get_mut(&track)
+                    && sharer.control.note_elevated(from)
                 {
                     sharer.emit(super::SharerEvent::ControlBlocked(ControlBlocked::Elevated));
                 }
@@ -1793,8 +1963,8 @@ impl ShareHub {
             .published
             .get(&track)
             .and_then(|sharer| sharer.control.controls().controller);
-        self.scope.control.control_ended();
         if let Some(controller) = controller {
+            self.scope.control.control_ended();
             super::log::control_stop(&super::log::short_peer(controller), "share-end");
             self.send_to(
                 controller,
@@ -2104,6 +2274,7 @@ const fn log_reason(reason: ControlEnd) -> &'static str {
         ControlEnd::ShareEnded => "share-end",
         ControlEnd::Replaced => "replaced",
         ControlEnd::Hotkey => "hotkey",
+        ControlEnd::HookLost => "hook-lost",
     }
 }
 
@@ -2708,6 +2879,16 @@ mod tests {
     }
 
     #[test]
+    fn a_stop_without_a_grant_does_not_end_the_clock() {
+        let (control, _, _, idle) = harness();
+        control.control_ended();
+        assert_eq!(idle.ends.load(std::sync::atomic::Ordering::Acquire), 0);
+        assert!(control.control_started());
+        control.control_ended();
+        assert_eq!(idle.ends.load(std::sync::atomic::Ordering::Acquire), 1);
+    }
+
+    #[test]
     fn a_platform_without_a_hardware_clock_refuses_control() {
         let (control, _, _, idle) = harness();
         idle.fail_begin
@@ -2928,7 +3109,7 @@ mod tests {
     }
 
     #[test]
-    fn a_batch_stops_at_its_first_button_up() {
+    fn a_batch_stops_at_its_first_button_down_or_up() {
         let (control, injector, _, _) = harness();
         let report = control.inject(
             &[
@@ -2939,15 +3120,87 @@ mod tests {
             ],
             false,
         );
-        assert_eq!(report.injected, 3);
-        let recorded = injector.recorded();
-        assert_eq!(recorded.len(), 3);
-        assert_eq!(recorded[2].event.kind, ControlEvent::BUTTON_UP);
-        assert!(
-            !recorded
-                .iter()
-                .any(|event| event.event.kind == ControlEvent::KEY_DOWN)
+        assert_eq!(report.injected, 1, "the down ends the batch");
+        assert_eq!(injector.recorded().len(), 1);
+
+        let report = control.inject(
+            &[
+                key_event(ControlEvent::BUTTON_UP, 1, 0),
+                key_event(ControlEvent::KEY_DOWN, ControlKey::R.0, 0),
+            ],
+            false,
         );
+        assert_eq!(report.injected, 1, "the up ends the batch");
+        assert_eq!(
+            injector.recorded().last().unwrap().event.kind,
+            ControlEvent::BUTTON_UP
+        );
+    }
+
+    #[test]
+    fn a_held_ctrl_up_uses_the_release_path_over_yappers() {
+        let (control, injector, windows, _) = harness();
+        control.inject(
+            &[key_event(
+                ControlEvent::KEY_DOWN,
+                ControlKey::CONTROL.0,
+                ControlEvent::CONTROL,
+            )],
+            false,
+        );
+        *lock(&windows.foreground) = true;
+        let report = control.inject(
+            &[key_event(ControlEvent::KEY_UP, ControlKey::CONTROL.0, 0)],
+            false,
+        );
+        assert_eq!(report.injected, 1);
+        assert!(injector.released().iter().any(|event| {
+            event.event.kind == ControlEvent::KEY_UP && event.event.code == ControlKey::CONTROL.0
+        }));
+    }
+
+    #[test]
+    fn a_held_button_up_over_yappers_releases_at_the_last_safe_point() {
+        let (control, injector, windows, _) = harness();
+        control.inject(&[key_event(ControlEvent::BUTTON_DOWN, 1, 0)], false);
+        *lock(&windows.app_point) = Some((1_099, 699));
+        control.inject(
+            &[ControlEvent {
+                kind: ControlEvent::BUTTON_UP,
+                code: 1,
+                x: 65_535,
+                y: 65_535,
+                ..key_event(ControlEvent::BUTTON_UP, 1, 0)
+            }],
+            false,
+        );
+        let released = injector.released();
+        let up = released
+            .iter()
+            .find(|event| event.event.kind == ControlEvent::BUTTON_UP)
+            .expect("the release path");
+        assert_eq!((up.x, up.y), (100, 200), "the last safe point");
+    }
+
+    #[test]
+    fn a_blocked_modifier_is_not_held_and_its_up_is_dropped() {
+        let (control, injector, _, _) = harness();
+        control.inject(
+            &[key_event(ControlEvent::KEY_DOWN, ControlKey::META.0, 0)],
+            false,
+        );
+        let report = control.inject(
+            &[key_event(ControlEvent::KEY_UP, ControlKey::META.0, 0)],
+            false,
+        );
+        assert_eq!(report.injected, 0);
+        control.release_all();
+        assert!(!injector.recorded().iter().any(|event| {
+            event.event.kind == ControlEvent::KEY_UP && event.event.code == ControlKey::META.0
+        }));
+        assert!(!injector.released().iter().any(|event| {
+            event.event.kind == ControlEvent::KEY_UP && event.event.code == ControlKey::META.0
+        }));
     }
 
     #[test]
@@ -3148,6 +3401,19 @@ mod tests {
     }
 
     #[test]
+    fn an_elevated_block_is_told_once_per_grant() {
+        let now = Instant::now();
+        let mut board = ControlBoard::default();
+        let viewer = peer(1);
+        granted(&mut board, viewer, now);
+        assert!(board.note_elevated(viewer));
+        assert!(!board.note_elevated(viewer));
+        assert_eq!(board.revoke(viewer, now), Ok(()));
+        granted(&mut board, viewer, now + ASK_AGAIN_AFTER);
+        assert!(board.note_elevated(viewer), "a new grant tells again");
+    }
+
+    #[test]
     fn an_unsolicited_grant_is_ignored() {
         let now = Instant::now();
         let local = peer(1);
@@ -3333,6 +3599,7 @@ mod tests {
             ControlEnd::ShareEnded,
             ControlEnd::Replaced,
             ControlEnd::Hotkey,
+            ControlEnd::HookLost,
         ] {
             let word = log_reason(reason);
             assert!(

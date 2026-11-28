@@ -434,6 +434,16 @@ pub(super) struct ShareHub {
     pub(super) stream_audio: Arc<StreamAudioOutput>,
 }
 
+/// Resolves when the platform reports real input during a live grant.
+async fn local_input_changed(rx: &mut Option<tokio::sync::watch::Receiver<u64>>) {
+    match rx {
+        Some(rx) => {
+            let _ = rx.changed().await;
+        }
+        None => std::future::pending::<()>().await,
+    }
+}
+
 impl ShareHub {
     fn new(
         scope: ShareScope,
@@ -479,6 +489,7 @@ impl ShareHub {
     ) {
         let mut tick = interval_at(Instant::now() + TICK, TICK);
         tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let mut local_input = self.scope.control.local_input();
         loop {
             let keyframe_due = self
                 .published
@@ -510,6 +521,7 @@ impl ShareHub {
                 Some(frame) = inbound.recv() => self.receive_frame(frame),
                 () = until(keyframe_due) => self.fire_keyframes(),
                 () = until(gap_due) => self.expire_gaps(),
+                _ = local_input_changed(&mut local_input) => self.scope.control.release_all(),
                 _ = tick.tick(), if active => self.tick(),
             }
             self.publish();
