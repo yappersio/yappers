@@ -124,6 +124,15 @@ fn seen(message: &Value, now_ms: u64) -> Seen {
 }
 
 impl View {
+    /// A channel first seen after its Space's prime: it is primed at the Space's prime time,
+    /// so a message that arrived after the bot started is not mistaken for pre-start history.
+    fn at_space_prime(primed_at_ms: Option<u64>) -> Self {
+        Self {
+            primed_at_ms,
+            ..Self::default()
+        }
+    }
+
     /// Compares `page` (newest first, as the app reads it) with the last read, at `now_ms`.
     pub fn diff(&mut self, page: &[Value], now_ms: u64) -> Vec<Change> {
         let primed = self.primed_at_ms;
@@ -316,6 +325,8 @@ struct PollDue {
 /// Reads changes for the watched Spaces and answers their events.
 pub struct EventSource {
     views: HashMap<(String, String, Option<String>), View>,
+    /// When each Space was primed; a channel first seen later starts from it.
+    space_primed_at: BTreeMap<String, u64>,
     members: HashMap<(String, String), MemberState>,
     names: HashMap<(String, String), String>,
     polls: HashMap<(String, String, String), PollDue>,
@@ -330,6 +341,7 @@ impl EventSource {
     pub fn new(own: Option<String>) -> Self {
         Self {
             views: HashMap::new(),
+            space_primed_at: BTreeMap::new(),
             members: HashMap::new(),
             names: HashMap::new(),
             polls: HashMap::new(),
@@ -380,9 +392,11 @@ impl EventSource {
             else {
                 continue;
             };
+            let primed_at = hub_core_now_ms();
+            self.space_primed_at.insert(space.clone(), primed_at);
             for channel in channels["channels"].as_array().into_iter().flatten() {
                 if let Some(channel) = channel["channelId"].as_str() {
-                    let _ = self.read(account, space, channel, None).await;
+                    let _ = self.read(account, space, channel, None, true).await;
                 }
             }
         }
@@ -501,14 +515,17 @@ impl EventSource {
         space: &str,
         channel: &str,
     ) -> Vec<Routed> {
-        let mut routed = self.read(account, space, channel, None).await;
+        let mut routed = self.read(account, space, channel, None, false).await;
         let threads = self
             .views
             .get(&(space.to_owned(), channel.to_owned(), None))
             .map(|view| view.threads().to_vec())
             .unwrap_or_default();
         for anchor in threads {
-            routed.extend(self.read(account, space, channel, Some(anchor)).await);
+            routed.extend(
+                self.read(account, space, channel, Some(anchor), false)
+                    .await,
+            );
         }
         routed
     }
@@ -519,6 +536,7 @@ impl EventSource {
         space: &str,
         channel: &str,
         thread: Option<String>,
+        priming: bool,
     ) -> Vec<Routed> {
         let Ok(page) = account
             .call(AccountCall::Messages {
@@ -534,7 +552,14 @@ impl EventSource {
         let messages = page["messages"].as_array().cloned().unwrap_or_default();
         let key = (space.to_owned(), channel.to_owned(), thread.clone());
         let now_ms = hub_core_now_ms();
-        let changes = self.views.entry(key).or_default().diff(&messages, now_ms);
+        let late_prime = (!priming)
+            .then(|| self.space_primed_at.get(space).copied())
+            .flatten();
+        let view = self
+            .views
+            .entry(key)
+            .or_insert_with(|| View::at_space_prime(late_prime));
+        let changes = view.diff(&messages, now_ms);
         self.track_polls(space, channel, &thread, &messages, now_ms);
         let mut routed = Vec::new();
         for change in changes {
@@ -853,6 +878,42 @@ mod tests {
             mentions(&dto("b", "@Ada", 5)),
             json!({"users": [], "roles": [], "everyone": false})
         );
+    }
+
+    /// A channel created after the bot started starts from the Space's prime, so its first
+    /// fresh message is an event.
+    #[test]
+    fn a_channel_first_seen_after_start_emits_its_first_fresh_message() {
+        let now = 1_000_000_000;
+        let mut source = EventSource::new(None);
+        source.space_primed_at.insert("s".into(), now);
+        let mut late = View::at_space_prime(source.space_primed_at.get("s").copied());
+        let changes = late.diff(&[dto("new", "hello", now + 5)], now + 10);
+        assert!(matches!(&changes[..], [Change::Created(m)] if m["createOperationId"] == "new"));
+    }
+
+    /// A channel present at start still only primes: its recent history is not replayed.
+    #[test]
+    fn a_channel_present_at_start_only_primes() {
+        let now = 1_000_000_000;
+        let mut existing = View::default();
+        assert!(
+            existing
+                .diff(&[dto("old", "recent history", now - 5)], now)
+                .is_empty()
+        );
+        let changes = existing.diff(&[dto("new", "after start", now + 5)], now + 10);
+        assert_eq!(changes.len(), 1);
+        assert!(matches!(&changes[0], Change::Created(m) if m["createOperationId"] == "new"));
+    }
+
+    /// A late channel's pre-start history stays history.
+    #[test]
+    fn an_old_message_in_a_late_channel_is_not_emitted() {
+        let now = 1_000_000_000;
+        let mut late = View::at_space_prime(Some(now));
+        let old = dto("old", "before the bot", now - BACKFILL_MS - 1);
+        assert!(late.diff(&[old], now + 60_000).is_empty());
     }
 
     /// A4: polls outside the read window are dropped, and the map stays capped.
