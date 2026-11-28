@@ -391,6 +391,8 @@ mod scoped_voice;
 mod scoped_word_filter;
 mod screen_share;
 pub(crate) mod settings_file;
+mod sticker_catalog;
+use sticker_catalog::DesktopStickerCatalog;
 mod webxdc_catalog;
 mod webxdc_realtime_live;
 use webxdc_catalog::DesktopWebxdcCatalog;
@@ -797,6 +799,9 @@ pub struct DesktopState {
     /// This account's answer to the mini-app catalog's GitHub IP notice (see
     /// `state/webxdc_catalog.rs`).
     webxdc_catalog: DesktopWebxdcCatalog,
+    /// This account's sticker catalog consent and generation (see
+    /// `state/sticker_catalog.rs`).
+    sticker_catalog: DesktopStickerCatalog,
     /// Backups to trusted friends (P-ACCOUNT-BACKUP; see `state/backup_production.rs`).
     backup_production: backup_production::BackupProduction,
     mirror_spaces: DesktopMirrorSpaces,
@@ -2296,6 +2301,7 @@ impl DesktopState {
         let push_settings =
             DesktopPushSettings::open(app.store().data_dir(), connection_privacy.is_private());
         let webxdc_catalog = DesktopWebxdcCatalog::open(app.store().data_dir());
+        let sticker_catalog = DesktopStickerCatalog::open(app.store().data_dir());
         let mirror_spaces = DesktopMirrorSpaces::open(app.store().data_dir());
         let space_wake_wakers = DesktopSpaceWakers::open(app.store().data_dir());
         let syncing_spaces = DesktopSyncingSpaces::open(app.store().data_dir());
@@ -2416,6 +2422,7 @@ impl DesktopState {
             poke_settings,
             push_settings,
             webxdc_catalog,
+            sticker_catalog,
             backup_production: backup_production::BackupProduction::default(),
             mirror_spaces,
             space_wake_wakers,

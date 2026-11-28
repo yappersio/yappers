@@ -620,6 +620,15 @@ impl DesktopState {
         })
     }
 
+    /// Stores one already-validated canonical sticker (the signed catalog
+    /// install path), without decoding it again.
+    pub(crate) fn store_catalog_sticker(
+        &self,
+        sticker: &hub_app::ImportedSticker,
+    ) -> Result<(), DesktopStateError> {
+        self.store_sticker(sticker).map(|_| ())
+    }
+
     /// Reads a personal sticker's canonical WebP for a picker tile.
     pub fn expressions_sticker_bytes(
         &self,

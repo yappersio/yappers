@@ -9,7 +9,6 @@
 
 mod fetch;
 mod format;
-mod key;
 mod link;
 
 pub(crate) use link::LinkedYapp;
@@ -115,7 +114,7 @@ pub(crate) async fn webxdc_catalog_fetch(
     let account = state
         .event_account_id()
         .ok_or_else(|| CommandError::from_code("account_no_open"))?;
-    if key::pinned_keys().is_empty() {
+    if crate::signed_catalog::pinned_keys().is_empty() {
         return Err(command_error(CatalogError::NotConfigured));
     }
     let confirmed = if request.acknowledge_ip {

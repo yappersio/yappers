@@ -194,6 +194,8 @@ mod seeder_pool;
 mod server_link_commands;
 #[cfg(feature = "gui")]
 mod short_code_commands;
+#[cfg(feature = "gui")]
+mod signed_catalog;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod single_instance;
 #[cfg(feature = "gui")]
@@ -206,6 +208,8 @@ mod space_template_link;
 mod startup_notice_commands;
 mod startup_recovery;
 mod state;
+#[cfg(feature = "gui")]
+mod sticker_catalog;
 mod sticker_pack_link;
 #[cfg(feature = "gui")]
 mod storage_compaction_commands;
@@ -755,6 +759,9 @@ pub fn run() {
             webxdc::webxdc_app_room,
             webxdc::webxdc_set_channel_app,
             webxdc_catalog::webxdc_catalog_fetch,
+            sticker_catalog::sticker_catalog_fetch,
+            sticker_catalog::sticker_catalog_cover,
+            sticker_catalog::sticker_catalog_install,
             #[cfg(feature = "runtime-e2e")]
             webxdc::webxdc_e2e_open_hostile,
             #[cfg(feature = "runtime-e2e")]
