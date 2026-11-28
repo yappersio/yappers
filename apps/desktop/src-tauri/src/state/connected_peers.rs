@@ -4,10 +4,11 @@ use hub_app::{DeviceAuthorityStatus, HubApp, ScopedConnectedPeerIdentity};
 use hub_core::ids::{AccountId, IrohEndpointId, RoomId};
 use hub_core::limits::MAX_JS_SAFE_INTEGER;
 use hub_net::{
-    ConnectedEndpointObservation, ConnectionPurpose, ConnectionPurposeKind, DirectPathClass,
-    EndpointConnectionSnapshot, EndpointHomeRelay, HubTransportPath, endpoint_connection_snapshot,
-    endpoint_home_relays, relay_host_label,
+    BUNDLED_RELAY_URLS, ConnectedEndpointObservation, ConnectionPurpose, ConnectionPurposeKind,
+    DirectPathClass, EndpointConnectionSnapshot, EndpointHomeRelay, HubTransportPath,
+    endpoint_connection_snapshot, endpoint_home_relays, relay_host_label,
 };
+use hub_store::ChatLockTarget;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -307,6 +308,61 @@ fn current_home_relay_host(relays: &[EndpointHomeRelay]) -> Option<String> {
         .and_then(|relay| relay_host_label(&relay.url))
 }
 
+/// The relay hosts this device itself names: its endpoint's relays and the
+/// build's own. A peer's link through any other relay names a host the peer
+/// chose, which may carry an address; it is never shown (H14).
+fn known_relay_hosts(home_relays: &[EndpointHomeRelay]) -> BTreeSet<String> {
+    home_relays
+        .iter()
+        .filter_map(|relay| relay_host_label(&relay.url))
+        .chain(BUNDLED_RELAY_URLS.iter().filter_map(|url| {
+            url::Url::parse(url)
+                .ok()?
+                .host_str()
+                .map(|host| host.trim_end_matches('.').to_ascii_lowercase())
+        }))
+        .collect()
+}
+
+/// H16: whether this peer is known only through a chat the closed Locked
+/// chats session hides: a locked DM's friend, or a locked Space's member or
+/// mirror. Such a peer is listed as an unnamed endpoint.
+fn names_a_locked_chat(
+    identity: Option<&ScopedConnectedPeerIdentity>,
+    purpose: Option<&ConnectionPurpose>,
+    local_account: AccountId,
+    blocked: &BTreeSet<ChatLockTarget>,
+) -> bool {
+    if blocked.is_empty() {
+        return false;
+    }
+    let account_locked = |account: AccountId| {
+        account != local_account && blocked.contains(&ChatLockTarget::dm(account))
+    };
+    let room_locked = |room: RoomId| blocked.contains(&ChatLockTarget::room(room));
+    identity.is_some_and(|identity| {
+        account_locked(identity.account_id) || identity.room_ids.iter().copied().any(room_locked)
+    }) || purpose.is_some_and(|purpose| {
+        purpose.account_id.is_some_and(account_locked) || purpose.room_id.is_some_and(room_locked)
+    })
+}
+
+/// The identity a locked-chat peer keeps: only this account's own device,
+/// without any Space it was met in.
+fn unlocked_identity(
+    identity: Option<&ScopedConnectedPeerIdentity>,
+    local_account: AccountId,
+) -> Option<ScopedConnectedPeerIdentity> {
+    identity
+        .filter(|identity| identity.account_id == local_account)
+        .map(|identity| ScopedConnectedPeerIdentity {
+            display_name: None,
+            mirror_space_name: None,
+            room_ids: Vec::new(),
+            ..identity.clone()
+        })
+}
+
 fn own_endpoint_labels(
     devices: &[hub_app::AccountDevice],
     account: hub_core::ids::AccountId,
@@ -335,6 +391,7 @@ fn own_endpoint_labels(
             device_generation: device.device_generation,
             display_name: None,
             mirror_space_name: None,
+            room_ids: Vec::new(),
         };
         if labels.get(&endpoint).is_some_and(|old| {
             old.device_id != identity.device_id
@@ -408,6 +465,11 @@ impl DesktopState {
                 .map_err(|_| DesktopStateError::DeviceProjection)?
         };
         let known_servers = KnownServerEndpoints::current(self.app.as_ref());
+        let purpose_rooms: BTreeSet<RoomId> = snapshot
+            .peers
+            .iter()
+            .filter_map(|peer| peer.purpose.as_ref()?.room_id)
+            .collect();
         let purpose_pairs: BTreeSet<(RoomId, AccountId)> = snapshot
             .peers
             .iter()
@@ -417,11 +479,13 @@ impl DesktopState {
             })
             .collect();
         let mut purpose_space_names = BTreeMap::<RoomId, String>::new();
+        for room_id in purpose_rooms {
+            if let Some(name) = self.app.scoped_rooms().space_name(room_id) {
+                purpose_space_names.insert(room_id, name);
+            }
+        }
         let mut purpose_member_names = BTreeMap::<(RoomId, AccountId), String>::new();
         for (room_id, account_id) in purpose_pairs {
-            if let Some(name) = self.app.scoped_rooms().space_name(room_id) {
-                purpose_space_names.entry(room_id).or_insert(name);
-            }
             if let Some(name) = self
                 .app
                 .scoped_rooms()
@@ -430,12 +494,16 @@ impl DesktopState {
                 purpose_member_names.insert((room_id, account_id), name);
             }
         }
-        let home_relay_host = self
+        let home_relays = self
             .network
             .try_lock()
             .ok()
             .and_then(|network| network.mailbox_endpoint())
-            .and_then(|endpoint| current_home_relay_host(&endpoint_home_relays(&endpoint)));
+            .map(|endpoint| endpoint_home_relays(&endpoint))
+            .unwrap_or_default();
+        let home_relay_host = current_home_relay_host(&home_relays);
+        let known_relays = known_relay_hosts(&home_relays);
+        let blocked = self.chat_lock_blocked_targets();
         let private_mode = self.connection_privacy.is_private();
         let (own_labels, own_retired) =
             own_endpoint_labels(&devices.devices, identity.account_id());
@@ -449,13 +517,23 @@ impl DesktopState {
         let peers: Vec<ConnectedPeerDto> = snapshot
             .peers
             .into_iter()
-            .filter_map(|peer| {
+            .filter_map(|mut peer| {
                 let endpoint = IrohEndpointId::from_bytes(*peer.endpoint_id.as_bytes());
-                let label = labels.identities.get(&endpoint);
+                let mut label = labels.identities.get(&endpoint).cloned();
                 if labels.revoked_endpoints.contains(&endpoint)
                     || (own_retired.contains(&endpoint) && label.is_none())
                 {
                     return None;
+                }
+                peer.relay_hosts.retain(|host| known_relays.contains(host));
+                if names_a_locked_chat(
+                    label.as_ref(),
+                    peer.purpose.as_ref(),
+                    identity.account_id(),
+                    &blocked,
+                ) {
+                    label = unlocked_identity(label.as_ref(), identity.account_id());
+                    peer.purpose = None;
                 }
                 let purpose_space = peer.purpose.as_ref().and_then(|purpose| purpose.room_id);
                 let purpose_account = peer.purpose.as_ref().and_then(|purpose| purpose.account_id);
@@ -466,7 +544,7 @@ impl DesktopState {
                     .and_then(|key| purpose_member_names.get(&key).cloned());
                 Some(peer_dto(
                     peer,
-                    label,
+                    label.as_ref(),
                     identity.account_id(),
                     &known_servers,
                     purpose_space_name,
@@ -699,6 +777,101 @@ mod tests {
         remote.close().await;
     }
 
+    /// L3 + H16: a Space mirror's link names its Space (a mirror purpose has
+    /// no account), and names nothing once that Space is chat-locked and the
+    /// Locked chats session is closed.
+    #[tokio::test]
+    async fn a_mirror_link_names_its_space_until_the_space_is_chat_locked() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        state
+            .create_account_with_password(Some("gate-pass".to_owned()))
+            .await
+            .unwrap();
+        let created = serde_json::to_value(
+            state
+                .scoped_create_space("Hidden club".to_owned())
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let space_id = created["spaceId"].as_str().unwrap().to_owned();
+        let room = super::super::scoped_spaces::parse_scoped_room_id(&space_id).unwrap();
+        let node = state
+            .app
+            .unlock_local_device_windows()
+            .unwrap()
+            .bind(hub_net::EndpointMode::LocalOnly)
+            .await
+            .unwrap();
+        let remote = hub_net::EndpointConfig::new(
+            hub_net::IrohSecretKey::from_bytes(&[0x9c; 32]),
+            hub_net::EndpointMode::LocalOnly,
+        )
+        .bind()
+        .await
+        .unwrap();
+        remote.set_alpns(vec![b"desktop/mirror-test".to_vec()]);
+        let accept = async { remote.accept().await.unwrap().await.unwrap() };
+        let dial = node
+            .endpoint()
+            .connect(remote.addr(), b"desktop/mirror-test");
+        let (incoming, outgoing) =
+            tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(accept, dial) })
+                .await
+                .unwrap();
+        let outgoing = outgoing.unwrap();
+        hub_net::tag_endpoint_purpose(remote.id(), ConnectionPurpose::mirror(room));
+
+        let response = state.connected_peers().await.unwrap();
+        let peer = &response.peers[0];
+        assert_eq!(peer.purpose, "mirror");
+        assert_eq!(peer.kind, ConnectedPeerKind::Mirror);
+        assert_eq!(peer.purpose_space_name.as_deref(), Some("Hidden club"));
+        assert_eq!(peer.mirror_space_name.as_deref(), Some("Hidden club"));
+
+        let key = crate::state::chat_lock::chat_key(ChatLockTarget::room(room));
+        state
+            .chat_lock_set(
+                &key,
+                true,
+                crate::state::ChatLockGate {
+                    password: Some("gate-pass".to_owned()),
+                    use_password: true,
+                    reason: "mirrorlock".to_owned(),
+                },
+            )
+            .await
+            .unwrap();
+        state.chat_lock_set_session_for_test(false);
+        let response = state.connected_peers().await.unwrap();
+        let peer = &response.peers[0];
+        assert_eq!(peer.purpose, "unknown");
+        assert_eq!(peer.kind, ConnectedPeerKind::Unknown);
+        assert_eq!(peer.purpose_space_id, None);
+        assert_eq!(peer.purpose_space_name, None);
+        assert_eq!(peer.mirror_space_name, None);
+        let json = serde_json::to_string(&response).unwrap();
+        assert!(!json.contains("Hidden club"));
+        assert!(!json.contains(&space_id));
+
+        state.chat_lock_set_session_for_test(true);
+        let response = state.connected_peers().await.unwrap();
+        assert_eq!(
+            response.peers[0].purpose_space_name.as_deref(),
+            Some("Hidden club")
+        );
+
+        outgoing.close(0_u32.into(), b"test closed");
+        tokio::time::timeout(Duration::from_secs(5), incoming.closed())
+            .await
+            .unwrap();
+        hub_net::clear_endpoint_purpose(remote.id());
+        drop((outgoing, incoming));
+        node.endpoint().close().await;
+        remote.close().await;
+    }
+
     #[cfg(feature = "swarm-hooks")]
     #[test]
     fn an_account_label_resolves_to_its_observed_endpoint() {
@@ -836,6 +1009,7 @@ mod tests {
             device_generation: 1,
             display_name: None,
             mirror_space_name: None,
+            room_ids: Vec::new(),
         };
         let mirror_identity = ScopedConnectedPeerIdentity {
             account_id: peer_account,
@@ -843,6 +1017,7 @@ mod tests {
             device_generation: 1,
             display_name: None,
             mirror_space_name: Some("Book club".to_owned()),
+            room_ids: Vec::new(),
         };
         let person_identity = ScopedConnectedPeerIdentity {
             mirror_space_name: None,
@@ -937,6 +1112,63 @@ mod tests {
             classify_peer(&person, None, local, &known, false, Some(&friend)),
             ConnectedPeerKind::Person
         );
+    }
+
+    /// H14: only relays this device names reach the map; a host a peer chose
+    /// (which may spell out an address) is dropped.
+    #[test]
+    fn only_this_devices_own_relays_name_a_relayed_link() {
+        let relay = |text: &str| EndpointHomeRelay {
+            url: text.parse().unwrap(),
+            connected: true,
+            last_error: None,
+        };
+        let known = known_relay_hosts(&[relay("https://relay.example.org:8443/")]);
+        assert!(known.contains("relay.example.org"));
+        assert!(known.contains("eu-1.relay.yappers.io"));
+        assert!(known.contains("us-1.relay.yappers.io"));
+        assert!(!known.contains("203-0-113-5.sslip.io"));
+        assert!(!known.contains("ec2-203-0-113-5.eu-central-1.compute.amazonaws.com"));
+    }
+
+    /// H16: a peer met only through a locked DM or Space is unnamed; this
+    /// account's own device stays itself, without the Space it was met in.
+    #[test]
+    fn a_locked_chat_peer_keeps_no_identity_but_an_own_device_stays() {
+        let local = hub_core::ids::AccountId::from_bytes([0xb1; 32]);
+        let friend = hub_core::ids::AccountId::from_bytes([0xb2; 32]);
+        let room = RoomId::from_bytes([0xb3; 32]);
+        let blocked = BTreeSet::from([ChatLockTarget::dm(friend), ChatLockTarget::room(room)]);
+        let member = ScopedConnectedPeerIdentity {
+            account_id: hub_core::ids::AccountId::from_bytes([0xb4; 32]),
+            device_id: hub_core::ids::DeviceId::from_bytes([0xb5; 32]),
+            device_generation: 1,
+            display_name: Some("Ada".to_owned()),
+            mirror_space_name: None,
+            room_ids: vec![room],
+        };
+        assert!(names_a_locked_chat(Some(&member), None, local, &blocked));
+        assert!(names_a_locked_chat(
+            None,
+            Some(&ConnectionPurpose::friend(friend)),
+            local,
+            &blocked
+        ));
+        assert!(!names_a_locked_chat(
+            Some(&member),
+            None,
+            local,
+            &BTreeSet::new()
+        ));
+        assert_eq!(unlocked_identity(Some(&member), local), None);
+        let own = ScopedConnectedPeerIdentity {
+            account_id: local,
+            ..member.clone()
+        };
+        let kept = unlocked_identity(Some(&own), local).unwrap();
+        assert_eq!(kept.account_id, local);
+        assert_eq!(kept.display_name, None);
+        assert!(kept.room_ids.is_empty());
     }
 
     #[test]
