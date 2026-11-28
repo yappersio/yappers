@@ -25,9 +25,19 @@ function webxdcFrameGuard(prelude) {
   var fragmentQueryAll = DocumentFragment.prototype.querySelectorAll;
   var documentQueryAll = Document.prototype.querySelectorAll;
   var iframeWindow = describe(HTMLIFrameElement.prototype, 'contentWindow').get;
+  var shadowRootDescriptor = describe(ElementProto, 'shadowRoot');
+  var openShadowOf = shadowRootDescriptor && shadowRootDescriptor.get;
+  var attachShadow = ElementProto.attachShadow;
+  // Closed shadow roots, which `shadowRoot` does not show: kept as the app attaches them.
+  var closedRoots = typeof WeakMap === 'function' ? new WeakMap() : null;
+  var rootOf = closedRoots && WeakMap.prototype.get;
+  var keepRoot = closedRoots && WeakMap.prototype.set;
+  var lengthDescriptor = describe(window, 'length');
+  var windowLength = lengthDescriptor && lengthDescriptor.get;
   var indexOf = String.prototype.indexOf;
   var toLower = String.prototype.toLowerCase;
   var FRAMES = 'iframe,frame';
+  var observer = null;
 
   // Run the prelude and this guard in a frame's realm, once. The realm is new
   // and still unreachable by app code, so its own eval is the original.
@@ -47,25 +57,58 @@ function webxdcFrameGuard(prelude) {
     else if (name === 'frame') guardWindow(element.contentWindow);
   }
 
-  // Every frame in `node` (an element, a fragment or a document) and `node` itself.
+  // Every child frame's realm of this window, wherever its element lives (a
+  // shadow tree too): the engine's own list, which no app property hides.
+  function guardChildWindows() {
+    try {
+      var count = windowLength ? apply(windowLength, window, []) : 0;
+      for (var index = 0; index < count; index += 1) guardWindow(window[index]);
+    } catch (_) {
+      // No frame list in this realm: the element walk still guards.
+    }
+  }
+
+  // The shadow root `element` hosts, open or closed, if any.
+  function shadowOf(element) {
+    var root = openShadowOf ? apply(openShadowOf, element, []) : null;
+    if (!root && closedRoots) root = apply(rootOf, closedRoots, [element]);
+    return root || null;
+  }
+
+  // Every frame element in `node` (an element, a fragment, a shadow root or a
+  // document), `node` itself included, through every shadow tree within it.
+  function collectFrames(node, frames) {
+    var type = apply(nodeTypeOf, node, []);
+    var all;
+    if (type === 1) {
+      if (/^i?frame$/.test(apply(localNameOf, node, []))) frames.push(node);
+      var own = shadowOf(node);
+      if (own) collectFrames(own, frames);
+      all = apply(queryAll, node, ['*']);
+    } else if (type === 9) {
+      all = apply(documentQueryAll, node, ['*']);
+    } else if (type === 11) {
+      all = apply(fragmentQueryAll, node, ['*']);
+    } else {
+      return frames;
+    }
+    for (var index = 0; index < all.length; index += 1) {
+      var element = all[index];
+      if (/^i?frame$/.test(apply(localNameOf, element, []))) frames.push(element);
+      var root = shadowOf(element);
+      if (root) collectFrames(root, frames);
+    }
+    return frames;
+  }
+
   function guardTree(node) {
     try {
-      var type = apply(nodeTypeOf, node, []);
-      var found;
-      if (type === 1) {
-        guardFrame(node);
-        found = apply(queryAll, node, [FRAMES]);
-      } else if (type === 9) {
-        found = apply(documentQueryAll, node, [FRAMES]);
-      } else if (type === 11) {
-        found = apply(fragmentQueryAll, node, [FRAMES]);
-      } else {
-        return;
-      }
-      for (var index = 0; index < found.length; index += 1) guardFrame(found[index]);
+      var frames = collectFrames(node, []);
+      for (var index = 0; index < frames.length; index += 1) guardFrame(frames[index]);
     } catch (_) {
       // Not a node: nothing to guard.
     }
+    guardChildWindows();
   }
 
   // Frames among the nodes a call is handed; collected before the call, since
@@ -73,13 +116,8 @@ function webxdcFrameGuard(prelude) {
   function framesIn(values) {
     var frames = [];
     for (var index = 0; index < values.length; index += 1) {
-      var value = values[index];
       try {
-        var type = apply(nodeTypeOf, value, []);
-        if (type === 1 && /^i?frame$/.test(apply(localNameOf, value, []))) frames.push(value);
-        var found = type === 1 ? apply(queryAll, value, [FRAMES])
-          : type === 11 ? apply(fragmentQueryAll, value, [FRAMES]) : [];
-        for (var at = 0; at < found.length; at += 1) frames.push(found[at]);
+        collectFrames(values[index], frames);
       } catch (_) {
         // A string or other value: no frame in it.
       }
@@ -97,6 +135,7 @@ function webxdcFrameGuard(prelude) {
         var frames = framesIn(arguments);
         var result = apply(original, this, arguments);
         for (var index = 0; index < frames.length; index += 1) guardFrame(frames[index]);
+        guardChildWindows();
         return result;
       },
     });
@@ -145,8 +184,23 @@ function webxdcFrameGuard(prelude) {
   function parentOrDocument(node) { return apply(parentOf, node, []) || document; }
   function wholeDocument() { return document; }
 
+  // A shadow root the app attaches: kept when closed, so the walk reaches it,
+  // and observed, as the parser may fill it.
+  if (typeof attachShadow === 'function') {
+    define(ElementProto, 'attachShadow', {
+      configurable: true,
+      writable: true,
+      value: function () {
+        var root = apply(attachShadow, this, arguments);
+        if (closedRoots) apply(keepRoot, closedRoots, [this, root]);
+        observe(root);
+        return root;
+      },
+    });
+  }
+
   ['appendChild', 'insertBefore', 'replaceChild'].forEach(function (name) { wrapNodes(NodeProto, name); });
-  ['append', 'prepend', 'replaceChildren'].forEach(function (name) {
+  ['append', 'prepend', 'replaceChildren', 'moveBefore'].forEach(function (name) {
     wrapNodes(ElementProto, name);
     wrapNodes(Document.prototype, name);
     wrapNodes(DocumentFragment.prototype, name);
@@ -162,21 +216,37 @@ function webxdcFrameGuard(prelude) {
   }
   wrapMarkupSetter(ElementProto, 'innerHTML', self);
   wrapMarkupSetter(ElementProto, 'outerHTML', parentOrDocument);
-  if (typeof ShadowRoot === 'function') wrapMarkupSetter(ShadowRoot.prototype, 'innerHTML', self);
+  if (typeof ShadowRoot === 'function') {
+    wrapMarkupSetter(ShadowRoot.prototype, 'innerHTML', self);
+    wrapMarkup(ShadowRoot.prototype, 'setHTMLUnsafe', 0, self);
+    wrapMarkup(ShadowRoot.prototype, 'setHTML', 0, self);
+  }
   wrapMarkup(ElementProto, 'insertAdjacentHTML', 1, parentOrDocument);
   wrapMarkup(ElementProto, 'setHTMLUnsafe', 0, self);
+  wrapMarkup(ElementProto, 'setHTML', 0, self);
   wrapMarkup(Document.prototype, 'write', 0, wholeDocument);
   wrapMarkup(Document.prototype, 'writeln', 0, wholeDocument);
+  // An editing command inserts markup synchronously, as `insertHTML` does.
+  wrapMarkup(Document.prototype, 'execCommand', 2, wholeDocument);
 
   // Frames the parser inserts: the observer's callback runs at the microtask
-  // checkpoint before the parser runs its next script.
+  // checkpoint before the parser runs its next script. Shadow roots the app
+  // attaches are observed too.
+  function observe(root) {
+    try {
+      if (observer) observer.observe(root, { childList: true, subtree: true });
+    } catch (_) {
+      // Not observable: the wrapped DOM paths still guard.
+    }
+  }
   try {
-    new MutationObserver(function (records) {
+    observer = new MutationObserver(function (records) {
       for (var index = 0; index < records.length; index += 1) {
         var added = records[index].addedNodes;
         for (var at = 0; at < added.length; at += 1) guardTree(added[at]);
       }
-    }).observe(document, { childList: true, subtree: true });
+    });
+    observe(document);
   } catch (_) {
     // No observer in this realm: the wrapped DOM paths still guard.
   }
