@@ -57,6 +57,7 @@ import { chromium, webkit } from "playwright-core";
 import { launchBundledChromium } from "../visual/compare.mjs";
 import { buildContactSheet } from "./contact-sheet.mjs";
 import { collectClippedInk } from "./ink-clip.mjs";
+import { collectTextOverlaps } from "./text-overlap.mjs";
 import {
   catalogueIdsForPackage,
   PREVIEW_SCENARIO_NAMES,
@@ -1053,6 +1054,12 @@ async function capture(browser, group, options, defects, notes) {
         });
         if (regions) await writeFile(path.join(outDir, `${testCase.name}--regions.json`),JSON.stringify(regions));
         await page.screenshot({ path: path.join(outDir, `${testCase.name}.png`), animations: "disabled" });
+      }
+      if (await page.locator(".devices-network-stage").count()) {
+        const overlaps = await page.evaluate(collectTextOverlaps);
+        for (const overlap of overlaps) {
+          errors.push(`Text overlap: ${overlap.a} / ${overlap.b} (${overlap.overlap})`);
+        }
       }
       if (options.keyboard) {
         const client = await context.newCDPSession(page);
