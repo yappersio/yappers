@@ -389,18 +389,22 @@ mod line {
                 () = &mut stop => break,
             }
             // The next instance; while none can be made (all instances busy, say), wait with
-            // backoff rather than ending the control line.
+            // backoff rather than ending the control line. R7-8: a stop ends the wait too.
             let mut wait = std::time::Duration::from_millis(50);
-            let next = loop {
+            let next = 'instance: loop {
                 match create_instance(&address.pipe, false, &acl) {
-                    Ok(next) => break next,
+                    Ok(next) => break Some(next),
                     Err(error) => {
                         tracing::warn!(%error, "a control pipe instance could not be created");
-                        tokio::time::sleep(wait).await;
+                        tokio::select! {
+                            () = tokio::time::sleep(wait) => {}
+                            () = &mut stop => break 'instance None,
+                        }
                         wait = (wait * 2).min(std::time::Duration::from_secs(5));
                     }
                 }
             };
+            let Some(next) = next else { break };
             let stream = std::mem::replace(&mut server, next);
             let execute = Arc::clone(&execute);
             let token = Arc::clone(&token);
@@ -435,6 +439,57 @@ mod tests {
         let sddl = line::owner_only_sddl("S-1-5-21-1-2-3-1001");
         assert_eq!(sddl, "D:P(A;;GA;;;S-1-5-21-1-2-3-1001)(A;;GA;;;SY)");
         assert!(!sddl.contains("WD") && !sddl.contains("BA") && !sddl.contains("AN"));
+    }
+
+    /// R7-8: a stop ends the pipe-instance backoff instead of waiting through its sleep.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_stop_ends_the_pipe_instance_backoff() {
+        use tokio::net::windows::named_pipe::ClientOptions;
+        let root = tempfile::tempdir().unwrap();
+        let paths = paths(root.path());
+        hub_bot_host::files::private_directory(&paths.config).unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let server_paths = paths.clone();
+        let server = tokio::spawn(async move {
+            serve(&server_paths, |_| async { Ok(String::new()) }, async {
+                let _ = stopped.await;
+            })
+            .await
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let pipe = loop {
+            if let Ok(text) = std::fs::read(paths.control_file())
+                && let Ok(address) = serde_json::from_slice::<serde_json::Value>(&text)
+                && let Some(pipe) = address["pipe"].as_str()
+            {
+                break pipe.to_owned();
+            }
+            assert!(std::time::Instant::now() < deadline);
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        };
+        // Hold every instance open with silent clients: the next create keeps failing.
+        let mut clients = Vec::new();
+        for _ in 0..PIPE_INSTANCES {
+            let client = loop {
+                match ClientOptions::new().open(&pipe) {
+                    Ok(client) => break client,
+                    Err(_) => {
+                        assert!(std::time::Instant::now() < deadline);
+                        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    }
+                }
+            };
+            clients.push(client);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        stop.send(()).unwrap();
+        let served = tokio::time::timeout(std::time::Duration::from_secs(2), server)
+            .await
+            .expect("the control line stopped while its pipe backoff slept")
+            .unwrap();
+        assert!(served.is_ok());
+        drop(clients);
     }
 
     #[test]
