@@ -107,6 +107,8 @@ export interface YappUpdateEvent extends EventBase {
   event: "yapp_update";
   instance: string;
   sender: string;
+  /** The sender's per-instance keyed address, the page's `webxdc.selfAddr`. */
+  sender_addr: string;
   payload: Record<string, unknown>;
   /** This device's local arrival serial. */
   serial: number;
@@ -397,6 +399,7 @@ export interface InteractionEvent extends EventBase {
   call_id: string;
   sender: string;
   sender_device: string;
+  sender_addr?: string;
   roles: string[];
   message: string;
   custom_id?: string;
@@ -414,6 +417,7 @@ export interface Interaction {
   readonly channel: string;
   readonly callId: string;
   readonly sender: string;
+  readonly senderAddr?: string;
   readonly senderDevice: string;
   readonly roles: string[];
   readonly message: string;

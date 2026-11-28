@@ -64,7 +64,7 @@ use hub_core::{
     webxdc::WebxdcInstanceId,
     wire::WireVersion,
 };
-use hub_crypto::DeviceKeyBundle;
+use hub_crypto::{DeviceKeyBundle, WebxdcAddressKey};
 use tokio::sync::{broadcast, oneshot};
 
 use crate::HubApp;
@@ -313,6 +313,9 @@ pub enum BotInteractionEventKind {
     YappCall {
         message: RoomOperationId,
         instance: WebxdcInstanceId,
+        /// The caller's address in this instance, the same keyed address the page reads as
+        /// `webxdc.selfAddr` and on every update's `yappers.sender.addr`.
+        sender_addr: String,
         method: String,
         params: HostValue,
     },
@@ -839,13 +842,15 @@ fn admit(
             params,
         } => {
             let created = own_message_create(&scoped, session.device, body, *message, local)?;
-            if created
+            let Some(app) = created
                 .payload
                 .app()
-                .is_none_or(|app| app.instance != *instance)
-            {
+                .filter(|app| app.instance == *instance)
+            else {
                 return Err(Refusal::Silent("not_deployer"));
-            }
+            };
+            let sender_addr =
+                WebxdcAddressKey::for_instance_salt(&app.salt).account_addr(body.sender_account_id);
             let rule = bots
                 .host()
                 .declarations
@@ -900,6 +905,7 @@ fn admit(
             BotInteractionEventKind::YappCall {
                 message: *message,
                 instance: *instance,
+                sender_addr,
                 method: method.as_str().to_owned(),
                 params,
             }

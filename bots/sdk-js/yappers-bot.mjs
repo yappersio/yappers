@@ -616,6 +616,7 @@ class Interaction {
     this.channel = event.channel;
     this.callId = event.call_id;
     this.sender = event.sender;
+    this.senderAddr = event.sender_addr;
     this.senderDevice = event.sender_device;
     this.roles = Array.isArray(event.roles) ? event.roles : [];
     this.message = event.message;

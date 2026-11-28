@@ -436,12 +436,14 @@ fn interaction_event(event: &BotInteractionEvent) -> Value {
         }
         BotInteractionEventKind::YappCall {
             instance,
+            sender_addr,
             method,
             params,
             ..
         } => {
             fields["kind"] = json!("yapp_call");
             fields["instance"] = json!(data_encoding::HEXLOWER.encode(instance));
+            fields["sender_addr"] = json!(sender_addr);
             fields["method"] = json!(method);
             fields["params"] = params.to_json_value();
         }
@@ -917,6 +919,7 @@ impl BotHost {
                         "instance": instance,
                         "channel": channel,
                         "sender": update["sender"],
+                        "sender_addr": update["sender_addr"],
                         "payload": payload,
                         "serial": update["local_serial"],
                         "author_serial": update["serial"],
@@ -1914,6 +1917,7 @@ mod tests {
         BotInteractionEventKind::YappCall {
             message: hub_core::ids::RoomOperationId::from_bytes([1; 32]),
             instance,
+            sender_addr: "dd".repeat(32),
             method: method.to_owned(),
             params: HostValue::Null,
         }
@@ -2147,6 +2151,7 @@ mod tests {
             kind: BotInteractionEventKind::YappCall {
                 message: hub_core::ids::RoomOperationId::from_bytes([7; 32]),
                 instance: [8; 16],
+                sender_addr: "aa".repeat(32),
                 method: "draw".into(),
                 params: HostValue::Map(vec![("n".into(), HostValue::Integer(7))]),
             },
@@ -2162,6 +2167,7 @@ mod tests {
         assert_eq!(value["roles"][0], "06".repeat(32));
         assert_eq!(value["message"], "07".repeat(32));
         assert_eq!(value["instance"], "08".repeat(16));
+        assert_eq!(value["sender_addr"], "aa".repeat(32));
         assert_eq!(value["params"]["n"], 7);
 
         let press = BotInteractionEvent {
@@ -2252,6 +2258,7 @@ mod tests {
                                 "local_serial": serial,
                                 "serial": serial + 1000,
                                 "sender": "bb".repeat(32),
+                                "sender_addr": "cc".repeat(32),
                                 "payload": {"type": "n", "n": serial},
                             })
                         })
@@ -2299,6 +2306,7 @@ mod tests {
             let serial = index as u64 + 1;
             assert_eq!(event.event["serial"], serial);
             assert_eq!(event.event["author_serial"], serial + 1000);
+            assert_eq!(event.event["sender_addr"], "cc".repeat(32));
             assert_eq!(event.event["payload"]["n"], serial);
         }
     }

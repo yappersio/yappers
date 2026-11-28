@@ -832,6 +832,7 @@ class Interaction:
         self.channel = event.get("channel")
         self.call_id = event.get("call_id")
         self.sender = event.get("sender")
+        self.sender_addr = event.get("sender_addr")
         self.sender_device = event.get("sender_device")
         self.roles = event.get("roles") or []
         self.message = event.get("message")

@@ -19,7 +19,7 @@ use hub_bot_host::account::{
     AccountCall, AccountError, BotAccount, BoxFuture, MirrorFiles, YappSource,
 };
 use hub_core::ids::RoomId;
-use hub_crypto::VaultPassword;
+use hub_crypto::{VaultPassword, WebxdcAddressKey};
 use hub_store::WebxdcPlace;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
@@ -643,7 +643,12 @@ impl HeadlessAccount {
             .webxdc_channel_instance(&space_id, &channel_id, &sent.operation_id)
             .await?
             .ok_or_else(|| AccountError::new("webxdc_instance_missing"))?;
-        Ok(json!({"instance": instance.instance_hex(), "message_id": sent.operation_id}))
+        let self_addr =
+            WebxdcAddressKey::for_instance_salt(&instance.salt).account_addr(instance.account);
+        Ok(
+            json!({"instance": instance.instance_hex(), "message_id": sent.operation_id,
+            "self_addr": self_addr}),
+        )
     }
 
     /// Writes one update into a channel Yapp as this account; answers `{}`.
@@ -741,6 +746,7 @@ impl HeadlessAccount {
             .map_err(|_| AccountError::new("internal"))?
             .ok_or_else(|| AccountError::new("not_found"))?;
         let (space, channel) = yapp_place(&record).ok_or_else(|| AccountError::new("not_found"))?;
+        let address_key = WebxdcAddressKey::for_instance_salt(&record.salt);
         let key = self
             .state
             .webxdc_device_key()
@@ -767,6 +773,7 @@ impl HeadlessAccount {
                     "local_serial": update.local_serial,
                     "serial": update.author_serial,
                     "sender": crate::state::encode_id(update.author_account.as_bytes()),
+                    "sender_addr": address_key.account_addr(update.author_account),
                     "payload": serde_json::from_slice::<Value>(&update.payload).ok()?,
                 }))
             })
