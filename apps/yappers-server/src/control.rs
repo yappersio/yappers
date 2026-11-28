@@ -5,10 +5,11 @@
 //!   umask). Each connection's peer is checked with `SO_PEERCRED`: only the server's own user
 //!   is answered. A script running as its own user (`YAPPERS_SERVER_SCRIPT_USER`) cannot reach
 //!   it.
-//! - **Windows:** a local named pipe that refuses remote clients; its default ACL lets only
-//!   the server's user, administrators and SYSTEM write to it. A random token in
-//!   `control.json` (config folder) also travels with each request and is compared in
-//!   constant time.
+//! - **Windows:** a local named pipe that refuses remote clients, with an explicit ACL that
+//!   lets only the server's own user and SYSTEM open it, and at most [`PIPE_INSTANCES`]
+//!   instances. A random token in `control.json` (config folder) also travels with each
+//!   request and is compared in constant time. An instance that cannot be created is tried
+//!   again with backoff; the control line does not end.
 //!
 //! One JSON request line, one JSON reply line; every connection is served in its own task.
 use crate::paths::Paths;
@@ -192,11 +193,138 @@ mod line {
     }
 }
 
+/// Pipe instances served at once (Windows).
+#[cfg(windows)]
+pub const PIPE_INSTANCES: usize = 16;
+
 #[cfg(windows)]
 mod line {
     use super::*;
     use hub_bot_host::files::private_write;
-    use tokio::net::windows::named_pipe::{ClientOptions, ServerOptions};
+    use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeServer, ServerOptions};
+
+    /// An owner-only security descriptor (the current user's SID and SYSTEM, full access;
+    /// nothing inherited), freed on drop.
+    struct OwnerOnly {
+        descriptor: windows_sys::Win32::Security::PSECURITY_DESCRIPTOR,
+    }
+
+    // SAFETY: the descriptor is created once, never written after, and only read by the system
+    // while pipe instances are created; it is freed once, on drop.
+    unsafe impl Send for OwnerOnly {}
+    // SAFETY: as above: shared use only reads it.
+    unsafe impl Sync for OwnerOnly {}
+
+    impl Drop for OwnerOnly {
+        fn drop(&mut self) {
+            // SAFETY: the descriptor came from ConvertStringSecurityDescriptorToSecurityDescriptorW,
+            // which allocates with LocalAlloc; it is freed once.
+            unsafe {
+                windows_sys::Win32::Foundation::LocalFree(self.descriptor);
+            }
+        }
+    }
+
+    /// The SDDL of an owner-only DACL for the user `sid`.
+    pub(super) fn owner_only_sddl(sid: &str) -> String {
+        format!("D:P(A;;GA;;;{sid})(A;;GA;;;SY)")
+    }
+
+    /// The current user's SID as a string.
+    fn current_user_sid() -> Result<String, String> {
+        use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LocalFree};
+        use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+        use windows_sys::Win32::Security::{
+            GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser,
+        };
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+        // SAFETY: each call gets valid pointers to locals or to `buffer`, which outlives the
+        // calls and is sized as GetTokenInformation reports; handles and strings the system
+        // allocates are released once.
+        unsafe {
+            let mut token: HANDLE = std::ptr::null_mut();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+                return Err(std::io::Error::last_os_error().to_string());
+            }
+            let mut needed = 0_u32;
+            GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut needed);
+            let mut buffer = vec![0_u64; (needed as usize).div_ceil(8)];
+            let ok = GetTokenInformation(
+                token,
+                TokenUser,
+                buffer.as_mut_ptr().cast(),
+                needed,
+                &mut needed,
+            );
+            CloseHandle(token);
+            if ok == 0 {
+                return Err(std::io::Error::last_os_error().to_string());
+            }
+            let user = &*(buffer.as_ptr().cast::<TOKEN_USER>());
+            let mut text: windows_sys::core::PWSTR = std::ptr::null_mut();
+            if ConvertSidToStringSidW(user.User.Sid, &mut text) == 0 {
+                return Err(std::io::Error::last_os_error().to_string());
+            }
+            let mut length = 0;
+            while *text.add(length) != 0 {
+                length += 1;
+            }
+            let sid = String::from_utf16_lossy(std::slice::from_raw_parts(text, length));
+            LocalFree(text.cast());
+            Ok(sid)
+        }
+    }
+
+    fn owner_only() -> Result<OwnerOnly, String> {
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+        };
+        let sddl: Vec<u16> = owner_only_sddl(&current_user_sid()?)
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
+        let mut descriptor: windows_sys::Win32::Security::PSECURITY_DESCRIPTOR =
+            std::ptr::null_mut();
+        // SAFETY: `sddl` is NUL-terminated and outlives the call; the descriptor is written
+        // only on success and freed by `OwnerOnly`.
+        let ok = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                SDDL_REVISION_1,
+                &mut descriptor,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        Ok(OwnerOnly { descriptor })
+    }
+
+    /// One pipe instance with the owner-only ACL.
+    fn create_instance(
+        pipe: &str,
+        first: bool,
+        acl: &OwnerOnly,
+    ) -> std::io::Result<NamedPipeServer> {
+        let mut attributes = windows_sys::Win32::Security::SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<windows_sys::Win32::Security::SECURITY_ATTRIBUTES>()
+                as u32,
+            lpSecurityDescriptor: acl.descriptor,
+            bInheritHandle: 0,
+        };
+        // SAFETY: `attributes` points to a valid descriptor that outlives the call.
+        unsafe {
+            ServerOptions::new()
+                .first_pipe_instance(first)
+                .reject_remote_clients(true)
+                .max_instances(PIPE_INSTANCES)
+                .create_with_security_attributes_raw(
+                    pipe,
+                    std::ptr::from_mut(&mut attributes).cast(),
+                )
+        }
+    }
 
     #[derive(Serialize, Deserialize)]
     struct Address {
@@ -241,11 +369,8 @@ mod line {
             pipe: format!(r"\\.\pipe\yappers-server-{}", random_hex()?),
             token: random_hex()?,
         };
-        let mut server = ServerOptions::new()
-            .first_pipe_instance(true)
-            .reject_remote_clients(true)
-            .create(&address.pipe)
-            .map_err(|e| e.to_string())?;
+        let acl = owner_only()?;
+        let mut server = create_instance(&address.pipe, true, &acl).map_err(|e| e.to_string())?;
         let path = paths.control_file();
         private_write(
             &path,
@@ -263,10 +388,19 @@ mod line {
                 }
                 () = &mut stop => break,
             }
-            let next = ServerOptions::new()
-                .reject_remote_clients(true)
-                .create(&address.pipe)
-                .map_err(|e| e.to_string())?;
+            // The next instance; while none can be made (all instances busy, say), wait with
+            // backoff rather than ending the control line.
+            let mut wait = std::time::Duration::from_millis(50);
+            let next = loop {
+                match create_instance(&address.pipe, false, &acl) {
+                    Ok(next) => break next,
+                    Err(error) => {
+                        tracing::warn!(%error, "a control pipe instance could not be created");
+                        tokio::time::sleep(wait).await;
+                        wait = (wait * 2).min(std::time::Duration::from_secs(5));
+                    }
+                }
+            };
             let stream = std::mem::replace(&mut server, next);
             let execute = Arc::clone(&execute);
             let token = Arc::clone(&token);
@@ -292,6 +426,15 @@ mod tests {
             config: root.join("c"),
             data: root.join("d"),
         }
+    }
+
+    /// N4: the pipe's ACL names only the user and SYSTEM, and inherits nothing.
+    #[cfg(windows)]
+    #[test]
+    fn the_control_pipe_acl_is_owner_only() {
+        let sddl = line::owner_only_sddl("S-1-5-21-1-2-3-1001");
+        assert_eq!(sddl, "D:P(A;;GA;;;S-1-5-21-1-2-3-1001)(A;;GA;;;SY)");
+        assert!(!sddl.contains("WD") && !sddl.contains("BA") && !sddl.contains("AN"));
     }
 
     #[test]

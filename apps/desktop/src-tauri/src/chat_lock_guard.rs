@@ -855,6 +855,7 @@ pub(crate) fn refused_while_chats_locked(command: &str, chats_locked: bool) -> b
 /// Every other registered command: it names no chat target.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const FREE: &[&str] = &[
+    "bot_owner_confirm",
     "bot_owner_issue_code",
     "bot_owner_enter_code",
     "bot_owner_bots",

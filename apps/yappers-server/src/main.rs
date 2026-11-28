@@ -14,8 +14,9 @@ mod update;
 use clap::{Args, Parser, Subcommand};
 use control::Request;
 use hub_bot_host::bot::{self, Origin};
-use hub_bot_host::control::ControlCommand;
+use hub_bot_host::control::{ControlCommand, SpaceMode};
 use hub_bot_host::files::private_directory;
+use hub_bot_host::mirrors::HostMirrors;
 use hub_bot_host::package;
 use hub_desktop_lib::headless_account::{LoadedBot, Protector};
 use paths::Paths;
@@ -133,10 +134,17 @@ enum BotCommand {
         #[arg(long)]
         yes: bool,
     },
-    /// Join a Space with an invite or join link.
+    /// Join a Space with an invite or join link. A server bot mirrors it by default (it
+    /// becomes the Space's mirror on this host once the Space gives it the Mirror Space role);
+    /// `--standard` keeps a member's storage from the join on, without files.
+    #[command(group = clap::ArgGroup::new("mode").args(["mirror", "standard"]))]
     Join {
         bot: String,
         invite: String,
+        #[arg(long)]
+        mirror: bool,
+        #[arg(long)]
+        standard: bool,
     },
     Leave {
         bot: String,
@@ -207,6 +215,9 @@ enum OwnerCommand {
     Approve {
         bot: String,
         account: String,
+        /// Approve without asking (the words are still printed).
+        #[arg(long)]
+        yes: bool,
     },
     /// Let owners install code on this bot (`on`), or stop them (`off`, the default).
     /// An owner allowed to install code can run code on this machine.
@@ -340,31 +351,125 @@ fn bot_root(paths: &Paths, name: &str) -> Result<PathBuf, String> {
     Ok(root)
 }
 
-/// The low-privilege user scripts run as, from `YAPPERS_SERVER_SCRIPT_USER` (a user name;
-/// Unix). Unset runs scripts as the server user.
-fn script_user() -> Result<Option<hub_bot_host::supervisor::RunAs>, String> {
-    let Some(name) = std::env::var_os(SCRIPT_USER_ENV).filter(|v| !v.is_empty()) else {
-        return Ok(None);
+/// The pool of users bot scripts run as, one per bot: `<prefix>-1`, `<prefix>-2`, ... for the
+/// `YAPPERS_SERVER_SCRIPT_USER` prefix (Unix), up to the first that does not exist. Empty when
+/// the variable is unset.
+fn script_user_pool() -> Result<Vec<(String, hub_bot_host::supervisor::RunAs)>, String> {
+    let Some(prefix) = std::env::var_os(SCRIPT_USER_ENV).filter(|v| !v.is_empty()) else {
+        return Ok(Vec::new());
     };
     #[cfg(unix)]
     {
-        let name = name
+        let prefix = prefix
             .to_str()
             .ok_or_else(|| format!("{SCRIPT_USER_ENV} is not valid UTF-8"))?;
-        let user = lookup_user(name).ok_or_else(|| format!("{SCRIPT_USER_ENV}: no user {name}"))?;
-        if user.uid == 0 {
-            return Err(format!("{SCRIPT_USER_ENV} must not be root"));
+        let mut pool = Vec::new();
+        for n in 1..=MAX_SCRIPT_USERS {
+            let name = format!("{prefix}-{n}");
+            let Some(user) = lookup_user(&name) else {
+                break;
+            };
+            if user.uid == 0 {
+                return Err(format!("{name} must not be root"));
+            }
+            pool.push((name, user));
         }
-        Ok(Some(user))
+        if pool.is_empty() {
+            return Err(format!(
+                "{SCRIPT_USER_ENV}={prefix}: no user {prefix}-1 (the installer creates {prefix}-1 to -{DEFAULT_SCRIPT_USERS})"
+            ));
+        }
+        Ok(pool)
     }
     #[cfg(not(unix))]
     {
-        let _ = name;
+        let _ = prefix;
         Err(format!("{SCRIPT_USER_ENV} is supported on Unix only"))
     }
 }
 
 const SCRIPT_USER_ENV: &str = "YAPPERS_SERVER_SCRIPT_USER";
+/// Accepts that bots share the server's user (they can then reach each other's scripts).
+const SHARED_SCRIPT_USER_ENV: &str = "YAPPERS_SERVER_SHARED_SCRIPT_USER";
+#[cfg(unix)]
+const MAX_SCRIPT_USERS: usize = 256;
+#[cfg(unix)]
+const DEFAULT_SCRIPT_USERS: usize = 32;
+
+/// Whether `bwrap` (bubblewrap) is on the PATH.
+fn bwrap_available() -> bool {
+    std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join("bwrap").is_file()))
+}
+
+/// How bot `name`'s script is kept apart from the other bots' (N1), and the pool user to record
+/// for it:
+/// - its own user from the pool (kept in its settings);
+/// - otherwise, on Linux with `bwrap`, its own PID namespace;
+/// - otherwise the server's user, which a second bot gets only with
+///   `YAPPERS_SERVER_SHARED_SCRIPT_USER=1`.
+fn isolation(
+    paths: &Paths,
+    name: &str,
+    create: bool,
+) -> Result<(hub_bot_host::supervisor::Limits, Option<String>), String> {
+    use hub_bot_host::supervisor::Limits;
+    let pool = script_user_pool()?;
+    let others: Vec<(String, PathBuf)> = bot::list_roots(&paths.bots_dir())
+        .into_iter()
+        .filter(|(other, _)| other != name)
+        .collect();
+    if !pool.is_empty() {
+        let own = if create {
+            None
+        } else {
+            bot::Settings::load(&paths.bots_dir().join(name))?.script_user
+        };
+        let taken: std::collections::BTreeSet<String> = others
+            .iter()
+            .filter_map(|(_, root)| bot::Settings::load(root).ok()?.script_user)
+            .collect();
+        let names: Vec<String> = pool.iter().map(|(user, _)| user.clone()).collect();
+        let user = own
+            .filter(|user| names.contains(user) && !taken.contains(user))
+            .or_else(|| bot::assign_script_user(&taken, &names))
+            .ok_or_else(|| {
+                format!(
+                    "every script user is taken ({} bots); add {SCRIPT_USER_ENV}-style users to host more",
+                    names.len()
+                )
+            })?;
+        let run_as = pool
+            .iter()
+            .find(|(candidate, _)| *candidate == user)
+            .map(|(_, ids)| *ids);
+        return Ok((
+            Limits {
+                run_as,
+                ..Limits::default()
+            },
+            Some(user),
+        ));
+    }
+    if cfg!(target_os = "linux") && bwrap_available() {
+        return Ok((
+            Limits {
+                sandbox: true,
+                ..Limits::default()
+            },
+            None,
+        ));
+    }
+    let shared_ok = std::env::var(SHARED_SCRIPT_USER_ENV).is_ok_and(|v| v == "1");
+    if create && !others.is_empty() && !shared_ok {
+        return Err(format!(
+            "this host has no per-bot script users, so a second bot's script could reach the \
+             first one's. Set {SCRIPT_USER_ENV} (the installer's yappers-bot users), install \
+             bwrap, or set {SHARED_SCRIPT_USER_ENV}=1 to accept that."
+        ));
+    }
+    Ok((Limits::default(), None))
+}
 
 /// The ids of the user `name` (`getpwnam_r`).
 #[cfg(unix)]
@@ -399,12 +504,14 @@ async fn open_bot(paths: &Paths, name: &str, create: bool) -> Result<LoadedBot, 
         bot_root(paths, name)?;
     }
     let password = password(paths)?;
-    LoadedBot::open(
+    let (limits, script_user) = isolation(paths, name, create)?;
+    let loaded = LoadedBot::open(
         &paths.bots_dir(),
         name,
         Protector::Password(&password),
         create,
-        script_user()?,
+        limits,
+        Arc::clone(&MIRRORS),
     )
     .await
     .map_err(|error| match error.code.as_str() {
@@ -413,7 +520,14 @@ async fn open_bot(paths: &Paths, name: &str, create: bool) -> Result<LoadedBot, 
         }
         code if code.contains(' ') => code.to_owned(),
         code => format!("cannot open bot {name}: {code}"),
-    })
+    })?;
+    if let Some(user) = script_user {
+        loaded
+            .bot
+            .record_script_user(&user)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(loaded)
 }
 
 /// The bots a running server holds.
@@ -453,12 +567,38 @@ impl Bots {
     }
 }
 
-/// Hands `request` to a running server, or opens the bot it names for it alone.
+/// The Spaces this process's bots mirror: one copy per host.
+static MIRRORS: std::sync::LazyLock<Arc<HostMirrors>> = std::sync::LazyLock::new(Arc::default);
+
+/// Whether `request` may move a Space's mirror between bots, so every bot must be open to
+/// keep one copy per host.
+fn moves_a_mirror(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::Control {
+            command: ControlCommand::MirrorSet { on: true, .. } | ControlCommand::JoinSpace { .. },
+            ..
+        }
+    )
+}
+
+/// Hands `request` to a running server, or opens the bot it names for it alone (every bot
+/// when it may move a mirror).
 async fn forward(paths: &Paths, request: Request) -> Result<String, String> {
     if let Some(reply) = control::request(paths, &request).await? {
         return Ok(reply);
     }
     let bots = Bots::default();
+    if moves_a_mirror(&request) {
+        for (name, _) in bot::list_roots(&paths.bots_dir()) {
+            bots.insert(&name, open_bot(paths, &name, false).await?);
+        }
+        let result = execute(paths, &bots, request).await;
+        for loaded in bots.all() {
+            loaded.close().await;
+        }
+        return result;
+    }
     let name = match &request {
         Request::Status | Request::Load { .. } | Request::Unload { .. } => None,
         Request::Control { bot, .. }
@@ -626,6 +766,16 @@ fn read_avatar(path: Option<&Path>) -> Result<Option<String>, String> {
     .transpose()
 }
 
+/// The words of `account`'s pending pairing in an `owner_list` answer.
+fn pending_words(listed: &Value, account: &str) -> Option<String> {
+    listed["pending"]
+        .as_array()?
+        .iter()
+        .find(|p| p["account"] == account)
+        .and_then(|p| p["words"].as_str())
+        .map(str::to_owned)
+}
+
 fn ask(text: &str, yes: bool) -> bool {
     package::confirm(
         text,
@@ -779,8 +929,24 @@ async fn bot_command(paths: &Paths, command: BotCommand) -> Result<String, Strin
             std::fs::remove_dir_all(&root).map_err(|e| format!("{}: {e}", root.display()))?;
             Ok(format!("Deleted {bot}."))
         }
-        BotCommand::Join { bot, invite } => {
-            forward(paths, control(bot, ControlCommand::JoinSpace { invite })).await
+        BotCommand::Join {
+            bot,
+            invite,
+            mirror,
+            standard,
+        } => {
+            let mode = if mirror {
+                Some(SpaceMode::Mirror)
+            } else if standard {
+                Some(SpaceMode::Standard)
+            } else {
+                None
+            };
+            forward(
+                paths,
+                control(bot, ControlCommand::JoinSpace { invite, mode }),
+            )
+            .await
         }
         BotCommand::Leave { bot, space } => {
             forward(paths, control(bot, ControlCommand::LeaveSpace { space }))
@@ -814,7 +980,20 @@ async fn bot_command(paths: &Paths, command: BotCommand) -> Result<String, Strin
                     .await
                     .map(|_| "Removed.".into())
             }
-            OwnerCommand::Approve { bot, account } => {
+            OwnerCommand::Approve { bot, account, yes } => {
+                let listed =
+                    forward(paths, control(bot.clone(), ControlCommand::OwnerList)).await?;
+                let listed: Value = serde_json::from_str(&listed).map_err(|e| e.to_string())?;
+                let words = pending_words(&listed, &account).ok_or_else(|| {
+                    format!("no pairing from {account} waits for approval on {bot}")
+                })?;
+                let text = format!(
+                    "Approve {account} as an owner of {bot}?\nWords of this pairing: {words}\n\
+                     They must match the words the owner's app shows."
+                );
+                if !ask(&text, yes) {
+                    return Ok("Not approved.".into());
+                }
                 forward(paths, Request::OwnerApprove { bot, account }).await
             }
             OwnerCommand::AllowInstall { bot, state } => {
@@ -1040,5 +1219,19 @@ mod tests {
         let dirs = parse(&["--config-dir", "/c", "status", "--data-dir", "/d"]).unwrap();
         assert_eq!(dirs.config_dir, Some("/c".into()));
         assert_eq!(dirs.data_dir, Some("/d".into()));
+    }
+
+    /// The approve prompt shows the words of exactly the account being approved.
+    #[test]
+    fn approve_reads_the_words_of_the_pending_account() {
+        let listed = serde_json::json!({"pending": [
+            {"account": "aa", "words": "one two three four"},
+            {"account": "bb", "words": "five six seven eight"},
+        ]});
+        assert_eq!(
+            pending_words(&listed, "bb").as_deref(),
+            Some("five six seven eight")
+        );
+        assert_eq!(pending_words(&listed, "cc"), None);
     }
 }

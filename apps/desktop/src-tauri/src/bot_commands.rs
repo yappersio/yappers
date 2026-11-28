@@ -305,7 +305,28 @@ pub async fn bot_owner_bots(state: Active) -> BotResult<Value> {
         .into_iter()
         .map(hub_app::bot_owner::account_hex)
         .collect();
-    Ok(json!({ "bots": bots, "pairing": pairing }))
+    let confirm: Vec<Value> = app
+        .bot_owner()
+        .awaiting_confirmation(now_ms())
+        .into_iter()
+        .map(|(bot, words)| json!({ "bot": hub_app::bot_owner::account_hex(bot), "words": words }))
+        .collect();
+    Ok(json!({ "bots": bots, "pairing": pairing, "confirm": confirm }))
+}
+
+/// The owner confirms the words of a bot that entered this account's code
+/// (`yappers-server bot owner add`): only then does the bot's grant count. Compare them with
+/// the words the bot printed.
+#[tauri::command]
+pub async fn bot_owner_confirm(bot: String, state: Active) -> BotResult<Value> {
+    let bot_id = crate::state::parse_account_id(&bot)?;
+    let data_dir = state.app().store().data_dir().to_path_buf();
+    state
+        .app()
+        .bot_owner()
+        .confirm(&data_dir, bot_id, now_ms())
+        .map_err(|e| BotCommandError::new("not_found", e.to_string()))?;
+    Ok(json!({}))
 }
 
 /// One control command to a bot this account owns; answers the bot's result.

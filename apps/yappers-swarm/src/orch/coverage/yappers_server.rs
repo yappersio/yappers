@@ -63,7 +63,8 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
         "giveaway",
         Protector::Password(PASSPHRASE),
         true,
-        None,
+        hub_bot_host::supervisor::Limits::default(),
+        Arc::default(),
     )
     .await
     .map_err(|e| format!("bot create failed: {}", e.code))?;
@@ -122,6 +123,8 @@ async fn exercise(
         loaded,
         ControlCommand::JoinSpace {
             invite: bot_link["linkText"].as_str().ok_or("join link")?.to_owned(),
+            // Standard mode: the lean storage the probe asserts.
+            mode: Some(hub_bot_host::control::SpaceMode::Standard),
         },
     )
     .await?;

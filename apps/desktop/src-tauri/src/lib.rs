@@ -1210,6 +1210,7 @@ pub fn run() {
             bot_commands::bot_owner_bots,
             bot_commands::bot_owner_control,
             bot_commands::bot_owner_unpair,
+            bot_commands::bot_owner_confirm,
             #[cfg(desktop)]
             local_bot_commands::local_bot_create,
             #[cfg(desktop)]

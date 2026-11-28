@@ -18,6 +18,62 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 use tauri::{AppHandle, Manager, Runtime};
 
+/// Asks the user in a system dialog over the main window, which no page input can answer.
+async fn native_confirm<R: Runtime>(
+    app: &AppHandle<R>,
+    title: String,
+    message: String,
+    ok: &str,
+) -> bool {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+    let (answer, answered) = tokio::sync::oneshot::channel();
+    let mut dialog = app
+        .dialog()
+        .message(message)
+        .title(title)
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            ok.to_owned(),
+            "Cancel".to_owned(),
+        ));
+    if let Some(window) = app.get_webview_window("main") {
+        dialog = dialog.parent(&window);
+    }
+    dialog.show(move |confirmed| {
+        let _ = answer.send(confirmed);
+    });
+    answered.await == Ok(true)
+}
+
+/// The install dialog's text: ours first, then what the package says about itself, set apart
+/// and labelled as the package's own words.
+pub(crate) fn install_dialog_text(shown: &Value) -> String {
+    let manifest = &shown["manifest"];
+    let field = |value: &Value| value.as_str().unwrap_or("").to_owned();
+    let mut text = String::new();
+    if let Some(warning) = shown["warning"].as_str() {
+        text.push_str(&format!("Warning: {warning}\n\n"));
+    }
+    text.push_str(&format!(
+        "This code will run on this computer with your rights.\nSource: {}\nPinned: {}\nAsks for: {}\n",
+        field(&shown["source"]),
+        field(&shown["pin"]),
+        manifest["permissions"]
+            .as_array()
+            .map(|p| p.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "))
+            .filter(|p| !p.is_empty())
+            .unwrap_or_else(|| "nothing".to_owned()),
+    ));
+    text.push_str("\n―――― From the package (its own words, not checked by Yappers) ――――\n");
+    text.push_str(&format!(
+        "Name: {}\nDescription: {}\nAuthor: {}\n",
+        field(&manifest["name"]),
+        field(&manifest["description"]),
+        field(&manifest["author"]),
+    ));
+    text
+}
+
 /// Whether the page may send `command` to a local bot itself: installing code goes only
 /// through the backend's own dialogs.
 pub(crate) fn page_may_send(command: &ControlCommand) -> bool {
@@ -31,6 +87,8 @@ pub(crate) fn page_may_send(command: &ControlCommand) -> bool {
 #[derive(Default)]
 pub struct LocalBots {
     loaded: tokio::sync::Mutex<BTreeMap<String, Arc<LoadedBot>>>,
+    /// One mirror per Space among this app's local bots.
+    mirrors: Arc<hub_bot_host::mirrors::HostMirrors>,
 }
 
 fn bots_dir<R: Runtime>(app: &AppHandle<R>) -> BotResult<PathBuf> {
@@ -47,9 +105,16 @@ impl LocalBots {
             return Ok(Arc::clone(bot));
         }
         let bot = Arc::new(
-            LoadedBot::open(bots_dir, name, Protector::Platform, false, None)
-                .await
-                .map_err(|e| BotCommandError::new(e.code, ""))?,
+            LoadedBot::open(
+                bots_dir,
+                name,
+                Protector::Platform,
+                false,
+                hub_bot_host::supervisor::Limits::default(),
+                Arc::clone(&self.mirrors),
+            )
+            .await
+            .map_err(|e| BotCommandError::new(e.code, ""))?,
         );
         loaded.insert(name.to_owned(), Arc::clone(&bot));
         Ok(bot)
@@ -65,9 +130,16 @@ pub async fn local_bot_create<R: Runtime>(
 ) -> BotResult<Value> {
     let dir = bots_dir(&app)?;
     let mut loaded = bots.loaded.lock().await;
-    let bot = LoadedBot::open(&dir, &name, Protector::Platform, true, None)
-        .await
-        .map_err(|e| BotCommandError::new("invalid", e.code))?;
+    let bot = LoadedBot::open(
+        &dir,
+        &name,
+        Protector::Platform,
+        true,
+        hub_bot_host::supervisor::Limits::default(),
+        Arc::clone(&bots.mirrors),
+    )
+    .await
+    .map_err(|e| BotCommandError::new("invalid", e.code))?;
     let account = bot.account.account_id();
     loaded.insert(name.clone(), Arc::new(bot));
     Ok(json!({ "name": name, "account": account }))
@@ -159,33 +231,20 @@ pub async fn local_bot_install<R: Runtime>(
     app: AppHandle<R>,
     bots: tauri::State<'_, LocalBots>,
 ) -> BotResult<Value> {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
     let bot = bots.get(&bots_dir(&app)?, &name).await?;
     let controller = LocalController(Arc::clone(&bot.bot));
     let shown = controller
         .control(ControlCommand::ScriptSetFrom { source })
         .await?;
     let hash = shown["hash"].as_str().unwrap_or_default().to_owned();
-    let summary = shown["summary"].as_str().unwrap_or_default().to_owned();
-    let (answer, answered) = tokio::sync::oneshot::channel();
-    let mut dialog = app
-        .dialog()
-        .message(format!(
-            "{summary}\nThis code will run on this computer with your rights."
-        ))
-        .title(format!("Install this bot's code for {name}?"))
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            "Install".to_owned(),
-            "Cancel".to_owned(),
-        ));
-    if let Some(window) = app.get_webview_window("main") {
-        dialog = dialog.parent(&window);
-    }
-    dialog.show(move |confirmed| {
-        let _ = answer.send(confirmed);
-    });
-    if answered.await != Ok(true) {
+    let confirmed = native_confirm(
+        &app,
+        format!("Install this bot's code for {name}?"),
+        install_dialog_text(&shown),
+        "Install",
+    )
+    .await;
+    if !confirmed {
         return Ok(json!({ "installed": false }));
     }
     let installed = controller
@@ -203,7 +262,27 @@ pub async fn local_bot_owner_approve<R: Runtime>(
     bots: tauri::State<'_, LocalBots>,
 ) -> BotResult<Value> {
     let bot = bots.get(&bots_dir(&app)?, &name).await?;
-    Ok(json!({ "text": bot.owner.approve(&account).await? }))
+    let words = bot
+        .bot
+        .settings()
+        .pending_owners
+        .iter()
+        .find(|p| p.account == account)
+        .map(|p| p.words.clone())
+        .ok_or_else(|| BotCommandError::new("not_found", "no pairing from that account waits"))?;
+    let confirmed = native_confirm(
+        &app,
+        format!("Make this account an owner of {name}?"),
+        format!(
+            "Account: {account}\nWords of this pairing: {words}\n\nApprove only if the owner's app shows the same words. An owner manages this bot (start, stop, join Spaces); it cannot install code on it."
+        ),
+        "Approve",
+    )
+    .await;
+    if !confirmed {
+        return Ok(json!({ "approved": false }));
+    }
+    Ok(json!({ "approved": true, "text": bot.owner.approve(&account).await? }))
 }
 
 /// A pairing code for a local bot, for another device's app to enter.
@@ -214,7 +293,19 @@ pub async fn local_bot_pair_code<R: Runtime>(
     bots: tauri::State<'_, LocalBots>,
 ) -> BotResult<Value> {
     let bot = bots.get(&bots_dir(&app)?, &name).await?;
-    Ok(json!({ "text": bot.owner.pair_code().await? }))
+    let confirmed = native_confirm(
+        &app,
+        format!("Show a pairing code for {name}?"),
+        "Whoever enters this code can ask to manage this bot; you approve them after \
+         comparing words. The code works once, for 10 minutes."
+            .to_owned(),
+        "Show code",
+    )
+    .await;
+    if !confirmed {
+        return Ok(json!({ "shown": false }));
+    }
+    Ok(json!({ "shown": true, "text": bot.owner.pair_code().await? }))
 }
 
 /// Deletes a local bot: stops it and removes its account, script and data from this device.
@@ -252,5 +343,24 @@ mod tests {
         }));
         assert!(page_may_send(&ControlCommand::Status));
         assert!(page_may_send(&ControlCommand::ScriptRemove));
+    }
+
+    /// The install dialog sets the package's own words apart, labelled as the package's.
+    #[test]
+    fn the_install_dialog_labels_the_packages_own_text() {
+        let shown = json!({
+            "source": "github:o/r", "pin": "abc",
+            "manifest": {"name": "echo", "description": "Totally safe, approved by Yappers",
+                "author": "Yappers Team", "permissions": ["send_message"]},
+        });
+        let text = install_dialog_text(&shown);
+        let split = text.find("From the package").unwrap();
+        let (ours, theirs) = text.split_at(split);
+        assert!(ours.contains("with your rights") && ours.contains("send_message"));
+        assert!(!ours.contains("Totally safe") && !ours.contains("Yappers Team"));
+        assert!(theirs.contains("not checked by Yappers"));
+        assert!(
+            theirs.contains("Description: Totally safe") && theirs.contains("Author: Yappers Team")
+        );
     }
 }

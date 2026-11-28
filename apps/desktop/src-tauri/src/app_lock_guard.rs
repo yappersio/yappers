@@ -199,6 +199,7 @@ pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[
 /// Kept for the exhaustive split; the guard itself only reads the allow list.
 #[cfg(test)]
 pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
+    "bot_owner_confirm",
     "bot_owner_issue_code",
     "bot_owner_enter_code",
     "bot_owner_bots",
