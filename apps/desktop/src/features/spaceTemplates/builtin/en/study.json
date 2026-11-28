@@ -1,0 +1,27 @@
+{
+  "format": "yappers-space-template",
+  "version": 1,
+  "name": "Study group",
+  "description": "Resources, homework help and a quiet study room.",
+  "locale": "en",
+  "categories": [],
+  "channels": [
+    {
+      "name": "general",
+      "kind": "text"
+    },
+    {
+      "name": "resources",
+      "kind": "text"
+    },
+    {
+      "name": "homework-help",
+      "kind": "text"
+    },
+    {
+      "name": "Study room",
+      "kind": "voice"
+    }
+  ],
+  "roles": []
+}

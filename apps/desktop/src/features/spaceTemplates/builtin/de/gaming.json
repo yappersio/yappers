@@ -1,0 +1,31 @@
+{
+  "format": "yappers-space-template",
+  "version": 1,
+  "name": "Gaming",
+  "description": "Clips, Trupps und eine Lobby für den Spieleabend.",
+  "locale": "de",
+  "categories": [],
+  "channels": [
+    {
+      "name": "allgemein",
+      "kind": "text"
+    },
+    {
+      "name": "clips",
+      "kind": "text"
+    },
+    {
+      "name": "gruppe-gesucht",
+      "kind": "text"
+    },
+    {
+      "name": "Lobby",
+      "kind": "voice"
+    },
+    {
+      "name": "Trupp",
+      "kind": "voice"
+    }
+  ],
+  "roles": []
+}
