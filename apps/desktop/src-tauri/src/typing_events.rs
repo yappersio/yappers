@@ -6,7 +6,9 @@
 //! until the channel's next event and never ends a typer itself: the app
 //! ends one eight seconds after its last signal and sends that change. A
 //! view shown after a channel's last event reads `scoped_channel_typers`.
-//! With typing indicators off nothing is sent.
+//! With typing indicators off nothing is sent. A chat-locked Space or group
+//! names no typer while the Locked chats session is closed: its change goes
+//! out empty, which also clears a list shown before the lock.
 //!
 //! A subscription that falls behind reads every channel's typers afresh:
 //! each channel that had typers here and has none now gets its empty event,
@@ -59,6 +61,21 @@ fn catch_up(shown: &mut Shown, snapshot: Vec<ScopedTypingChange>) -> Vec<ScopedT
     changes
 }
 
+/// `change` as the UI may see it: empty for a chat-locked room.
+pub(crate) fn typing_change_for_ui(
+    state: &crate::state::DesktopState,
+    change: &ScopedTypingChange,
+) -> ScopedTypingChange {
+    if state.chat_lock_blocks(hub_store::ChatLockTarget::room(change.room_id)) {
+        ScopedTypingChange {
+            account_ids: Vec::new(),
+            ..change.clone()
+        }
+    } else {
+        change.clone()
+    }
+}
+
 /// Starts the task that turns typing changes into the
 /// `scoped-typing-changed` event (see the module doc); it ends once the
 /// app's typing book is gone.
@@ -87,7 +104,7 @@ pub(crate) fn spawn_events(
                     &app,
                     state.event_session_id(),
                     SCOPED_TYPING_EVENT,
-                    &ScopedChannelTypers::from(change),
+                    &ScopedChannelTypers::from(&typing_change_for_ui(&state, change)),
                 );
             }
         }
@@ -110,6 +127,40 @@ mod tests {
                 .map(|byte| AccountId::from_bytes([*byte; AccountId::BYTE_LEN]))
                 .collect(),
         }
+    }
+
+    /// A chat-locked Space's typers reach no UI while the session is closed.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_chat_locked_spaces_typers_reach_no_ui() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = crate::state::DesktopState::open(Some(directory.path())).unwrap();
+        state
+            .create_account_with_password(Some("gate-pass".to_owned()))
+            .await
+            .unwrap();
+        let typed = change(3, 1, &[5, 6]);
+        assert_eq!(typing_change_for_ui(&state, &typed), typed);
+        let key = format!(
+            "group:{}",
+            crate::state::encode_id(typed.room_id.as_bytes())
+        );
+        state
+            .chat_lock_set(
+                &key,
+                true,
+                crate::state::ChatLockGate {
+                    password: Some("gate-pass".to_owned()),
+                    use_password: true,
+                    reason: "typinglock".to_owned(),
+                },
+            )
+            .await
+            .unwrap();
+        state.chat_lock_set_session_for_test(false);
+        assert_eq!(typing_change_for_ui(&state, &typed), change(3, 1, &[]));
+        state.chat_lock_set_session_for_test(true);
+        assert_eq!(typing_change_for_ui(&state, &typed), typed);
     }
 
     /// A lagged task clears every channel it showed that has no typers any
