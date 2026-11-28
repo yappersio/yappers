@@ -1,0 +1,102 @@
+{
+  "version": 1,
+  "id": "yappers-starling",
+  "placeholder": false,
+  "title": {
+    "en": "Starling",
+    "tr": "Sığırcık",
+    "de": "Star",
+    "es": "Estornino",
+    "fr": "Étourneau",
+    "pt-BR": "Estorninho"
+  },
+  "author": "Yappers",
+  "license": "CC0-1.0",
+  "cover": "hi.webp",
+  "stickers": [
+    {
+      "file": "hi.webp",
+      "title": "Hi",
+      "emoji": [
+        "👋"
+      ]
+    },
+    {
+      "file": "singing.webp",
+      "title": "Singing",
+      "emoji": [
+        "🎤"
+      ]
+    },
+    {
+      "file": "yelling.webp",
+      "title": "Yelling",
+      "emoji": [
+        "📢"
+      ]
+    },
+    {
+      "file": "love.webp",
+      "title": "Love",
+      "emoji": [
+        "😍"
+      ]
+    },
+    {
+      "file": "thinking.webp",
+      "title": "Thinking",
+      "emoji": [
+        "🤔"
+      ]
+    },
+    {
+      "file": "sleeping.webp",
+      "title": "Sleeping",
+      "emoji": [
+        "😴"
+      ]
+    },
+    {
+      "file": "typing.webp",
+      "title": "Typing",
+      "emoji": [
+        "⌨️"
+      ]
+    },
+    {
+      "file": "laughing.webp",
+      "title": "Laughing",
+      "emoji": [
+        "😂"
+      ]
+    },
+    {
+      "file": "sad.webp",
+      "title": "Sad",
+      "emoji": [
+        "😢"
+      ]
+    },
+    {
+      "file": "angry.webp",
+      "title": "Angry",
+      "emoji": [
+        "😡"
+      ]
+    },
+    {
+      "file": "bye.webp",
+      "title": "Bye",
+      "emoji": [
+        "👋"
+      ]
+    },
+    {
+      "file": "ok.webp",
+      "title": "OK",
+      "emoji": [
+        "👌"
+      ]
+    }
+  ]
+}
