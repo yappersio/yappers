@@ -155,6 +155,14 @@ enum BridgeMessage {
         #[serde(default)]
         data: String,
     },
+    /// `webxdc.host.call(method, params)`: a call to the bot that deployed this Yapp
+    /// (docs/design/bot-accounts.md, "Yapp host calls"); `params` is the JSON text.
+    HostCall {
+        id: String,
+        method: String,
+        #[serde(default)]
+        params: String,
+    },
     /// Standard webxdc `importFiles`: the system picker, filtered as asked.
     ImportFiles {
         id: String,
@@ -344,6 +352,8 @@ pub(crate) struct BridgeState {
     drafting: bool,
     /// The one open `importFiles` request (its id), if any.
     importing: Option<String>,
+    /// `webxdc.host.call` requests waiting for the bot's answer.
+    host_calls: usize,
 }
 
 impl BridgeState {
@@ -570,6 +580,7 @@ pub(crate) fn handle(scope: &BridgeScope, request: Request<String>) {
             | "replay"
             | "send-to-chat"
             | "import-files"
+            | "host-call"
     ) {
         let mut bridge = lock_bridge(&scope.bridge);
         bridge.drop_message(kind);
@@ -606,6 +617,7 @@ fn has_only_fields(value: &Value, kind: &str) -> bool {
         "replay" => &["type", "after"],
         "send-to-chat" => &["type", "id", "text", "name", "size", "data"],
         "import-files" => &["type", "id", "mimeTypes", "extensions", "multiple"],
+        "host-call" => &["type", "id", "method", "params"],
         _ => return false,
     };
     object.keys().all(|key| allowed.contains(&key.as_str()))
@@ -911,6 +923,21 @@ fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
             deliver_chat_draft(scope, id, target, text, Some(draft));
             Applied::Nothing
         }
+        BridgeMessage::HostCall { id, method, params } => {
+            if !valid_request_id(&id) {
+                bridge.drop_message("invalid-request-id");
+                return Applied::Nothing;
+            }
+            if bridge.host_calls >= MAX_HOST_CALLS {
+                drop(bridge);
+                answer_host_call(scope, &id, Err("rate_limited"));
+                return Applied::Nothing;
+            }
+            bridge.host_calls += 1;
+            drop(bridge);
+            start_host_call(scope, id, method, params);
+            Applied::Nothing
+        }
         BridgeMessage::ImportFiles {
             id,
             mime_types,
@@ -1202,6 +1229,65 @@ fn answer_view(app: &AppHandle, instance: &str, script: String) {
     let instance = instance.to_owned();
     runtime.spawn("webxdc-bridge-answer", async move {
         let _ = crate::webxdc::runner::evaluate_in_view(&app, instance, script).await;
+    });
+}
+
+/// The most `webxdc.host.call` requests one view keeps waiting.
+const MAX_HOST_CALLS: usize = 16;
+
+/// The script that settles one `webxdc.host.call` promise: its JSON result, or a code of the
+/// closed set.
+fn host_call_script(id: &str, answer: Result<&Value, &str>) -> String {
+    let id = js::json_for_script(&id.to_owned());
+    match answer {
+        Ok(value) => format!(
+            "window.__webxdcHostCallResult && window.__webxdcHostCallResult({id}, true, {});",
+            js::json_for_script(value)
+        ),
+        Err(code) => format!(
+            "window.__webxdcHostCallResult && window.__webxdcHostCallResult({id}, false, {});",
+            js::json_for_script(&code.to_owned())
+        ),
+    }
+}
+
+fn answer_host_call(scope: &BridgeScope, id: &str, answer: Result<&Value, &str>) {
+    if let Some(app) = scope.app.as_ref() {
+        answer_view(app, &scope.instance, host_call_script(id, answer));
+    }
+}
+
+/// Runs one host call in the account's runtime and settles the page's promise.
+fn start_host_call(scope: &BridgeScope, id: String, method: String, params: String) {
+    let Some(app) = scope.app.clone() else {
+        lock_bridge(&scope.bridge).host_calls -= 1;
+        return;
+    };
+    let Some(runtime) = account_host::current_runtime(&app) else {
+        lock_bridge(&scope.bridge).host_calls -= 1;
+        return;
+    };
+    let state = Arc::clone(&scope.state);
+    let bridge = Arc::clone(&scope.bridge);
+    let account = scope.account;
+    let instance = scope.instance.clone();
+    let blocked = state.chat_lock_blocks(scope.lock);
+    runtime.spawn("webxdc-host-call", async move {
+        let answer = match hub_app::webxdc::decode_instance_hex(&instance) {
+            Some(_) if blocked => Err("host_unavailable"),
+            Some(decoded) => {
+                state
+                    .webxdc_host_call(account, decoded, method, params)
+                    .await
+            }
+            None => Err("host_unavailable"),
+        };
+        {
+            let mut held = lock_bridge(&bridge);
+            held.host_calls = held.host_calls.saturating_sub(1);
+        }
+        let script = host_call_script(&id, answer.as_ref().map_err(|code| *code));
+        answer_now(&app, instance, script).await;
     });
 }
 

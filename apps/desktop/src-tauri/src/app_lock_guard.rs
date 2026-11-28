@@ -447,6 +447,7 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "scoped_send_gif",
     "scoped_bot_commands",
     "scoped_send_bot_command",
+    "scoped_press_bot_component",
     "scoped_send_message",
     "scoped_send_sticker",
     "scoped_sticker_bytes",

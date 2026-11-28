@@ -670,6 +670,62 @@
     entry.resolve(picked);
   }
 
+  // Yapp host calls: `webxdc.host.call(method, params)` asks the bot that deployed this Yapp
+  // and resolves with its JSON result, or rejects with a HostCallError whose `code` is one of
+  // unknown_method, invalid_params, forbidden, rate_limited, host_unavailable, timeout or
+  // internal. At most sixteen wait at once; the host checks everything again.
+  var MAX_HOST_CALLS = 16;
+  var MAX_HOST_PARAMS_JSON = 65536;
+  var HOST_METHOD = /^[a-z0-9_.-]{1,32}$/;
+  var HOST_CODES = ["unknown_method", "invalid_params", "forbidden", "rate_limited",
+    "host_unavailable", "timeout", "internal"];
+  var pendingHost = Object.create(null);
+  var hostInFlight = 0;
+
+  function hostError(code) {
+    var known = HOST_CODES.indexOf(code) >= 0 ? code : "internal";
+    var error = new Error("webxdc.host.call refused: " + known);
+    error.name = "HostCallError";
+    error.code = known;
+    return error;
+  }
+
+  function hostCall(method, params) {
+    if (typeof method !== "string" || !HOST_METHOD.test(method)) {
+      return Promise.reject(hostError("unknown_method"));
+    }
+    var json;
+    try {
+      json = JSON.stringify(params === undefined ? null : params);
+    } catch (_) {
+      return Promise.reject(hostError("invalid_params"));
+    }
+    if (typeof json !== "string" || json.length > MAX_HOST_PARAMS_JSON) {
+      return Promise.reject(hostError("invalid_params"));
+    }
+    if (hostInFlight >= MAX_HOST_CALLS) {
+      return Promise.reject(hostError("rate_limited"));
+    }
+    var id = requestId();
+    hostInFlight += 1;
+    return new Promise(function (resolve, reject) {
+      pendingHost[id] = { resolve: resolve, reject: reject };
+      post({ type: "host-call", id: id, method: method, params: json });
+    });
+  }
+
+  function settleHostCall(id, ok, value) {
+    var entry = pendingHost[id];
+    if (!entry) return;
+    delete pendingHost[id];
+    hostInFlight -= 1;
+    if (ok === true) {
+      entry.resolve(value);
+    } else {
+      entry.reject(hostError(value));
+    }
+  }
+
   var api = {
     selfAddr: initial.selfAddr,
     selfName: initial.selfName,
@@ -679,7 +735,8 @@
     sendUpdateMaxSize: 16000,
     joinRealtimeChannel: joinRealtimeChannel,
     sendToChat: sendToChat,
-    importFiles: importFiles
+    importFiles: importFiles,
+    host: Object.freeze({ call: hostCall })
   };
   // The host's quota: once the stored updates are full, no new update (the app's own or a
   // peer's) is saved on this device until checkpoints exist. Nothing stored is deleted.
@@ -770,6 +827,7 @@
   }
 
   var importHooks = {
+    __webxdcHostCallResult: settleHostCall,
     __webxdcImportFilesResult: settleImportFiles,
     __webxdcImportBegin: beginImport,
     __webxdcImportChunk: importChunk,

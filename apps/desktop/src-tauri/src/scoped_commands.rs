@@ -259,6 +259,23 @@ pub async fn scoped_send_bot_command(
         .map_err(Into::into)
 }
 
+/// Presses a bot message's button, or chooses from its select menu, and returns the bot's
+/// answer (docs/design/bot-accounts.md, "Interactions").
+#[tauri::command]
+pub async fn scoped_press_bot_component(
+    space_id: String,
+    channel_id: String,
+    create_operation_id: String,
+    custom_id: String,
+    values: Vec<String>,
+    state: Active,
+) -> Result<crate::state::ScopedBotInteractionResponse, CommandError> {
+    state
+        .scoped_press_bot_component(space_id, channel_id, create_operation_id, custom_id, values)
+        .await
+        .map_err(Into::into)
+}
+
 #[tauri::command]
 pub async fn scoped_edit_message(
     space_id: String,

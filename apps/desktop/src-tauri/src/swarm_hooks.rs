@@ -705,6 +705,42 @@ pub async fn send_bot_command(
         .map(|_| ())
 }
 
+/// Sends a bot's message with embeds and components (docs/design/bot-accounts.md, "Embeds and
+/// components"); returns the message's create operation id.
+pub async fn send_bot_message(
+    state: &DesktopState,
+    space_id: String,
+    channel_id: String,
+    text: String,
+    rich: hub_app::ScopedBotRich,
+) -> Result<String, DesktopStateError> {
+    state
+        .swarm_send_bot_message(space_id, channel_id, text, rich)
+        .await
+}
+
+/// Presses a bot message's button or chooses from its menu, as the timeline does, and returns
+/// the bot's answer.
+pub async fn press_bot_component(
+    state: &DesktopState,
+    space_id: String,
+    channel_id: String,
+    create_operation_id: String,
+    custom_id: String,
+    values: Vec<String>,
+) -> Result<crate::state::ScopedBotInteractionResponse, DesktopStateError> {
+    state
+        .scoped_press_bot_component(space_id, channel_id, create_operation_id, custom_id, values)
+        .await
+}
+
+/// The scoped use cases a swarm bot declares its surface through
+/// (`declare_bot_host`), reads its interactions from (`bot_interaction_events`) and answers
+/// them with (`reply_bot_interaction`).
+pub fn bot_use_cases(state: &DesktopState) -> hub_app::ScopedRoomUseCases {
+    state.swarm_bot_use_cases()
+}
+
 /// `scoped_set_mirror_space` for `space_id`, as the settings switch sends it.
 pub async fn set_mirror_space(
     state: &DesktopState,
