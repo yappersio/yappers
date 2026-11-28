@@ -481,6 +481,9 @@ fn isolation(
         return Ok((
             Limits {
                 run_as,
+                // R7-2: a bwrap PID namespace around the per-bot user makes a stop take the
+                // whole tree with it (the uid helper is the backstop when bwrap is absent).
+                sandbox: cfg!(target_os = "linux") && bwrap_available(),
                 config_dir: Some(paths.config.clone()),
                 ..Limits::default()
             },
