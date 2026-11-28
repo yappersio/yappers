@@ -209,6 +209,9 @@ libc.workspace = true
 # accessibility preflight and the HID idle clock. Already in Cargo.lock at
 # this exact version; nothing new is fetched.
 core-graphics = "=0.25.0"
+# The window list's dictionaries (screen_share_control.rs): which process
+# owns the window under a point. Already in Cargo.lock at this exact version.
+core-foundation = "=0.10.1"
 # The frontmost application for the Yappers-window guard (NSWorkspace). The same
 # locked version Tauri's WebKit dependency already builds; one of its features.
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["NSWorkspace", "NSRunningApplication"] }

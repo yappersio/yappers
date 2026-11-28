@@ -11,7 +11,9 @@
 //! Local input is counted by low-level mouse and keyboard hooks on their own
 //! message-loop thread; events flagged `LL*_INJECTED` (including the lower-IL
 //! variants) never move the clock, so a batch's own `SendInput` events do not
-//! pause the next batch.
+//! pause the next batch. The same hooks swallow a tagged event whose target
+//! root is Yappers or elevated, and count the non-injected key-downs of the
+//! emergency hotkey.
 //!
 //! macOS posts `CGEvent`s and needs Accessibility permission;
 //! `CGPreflightPostEventAccess` decides whether a grant may start. Until it
@@ -62,44 +64,119 @@ pub(crate) enum LocalStop {
     ScreenLocked,
 }
 
-/// The emergency hotkey as a small state machine over key states: Shift three
-/// times within a second, or Ctrl+Alt+Shift+S held together. Tested with a
-/// fake key state rather than the real one.
-#[derive(Debug, Default)]
-pub(crate) struct HotkeyWatch {
-    shift: bool,
-    ctrl_alt_shift_s: bool,
-    shift_times: Vec<std::time::Instant>,
+/// The Windows virtual-key codes the emergency hotkey watches.
+pub(crate) const HOTKEY_VK_SHIFT: u32 = 0x10;
+pub(crate) const HOTKEY_VK_CONTROL: u32 = 0x11;
+pub(crate) const HOTKEY_VK_ALT: u32 = 0x12;
+pub(crate) const HOTKEY_VK_S: u32 = 0x53;
+/// The low-level hook names the left and right keys themselves.
+const HOTKEY_VK_LSHIFT: u32 = 0xa0;
+const HOTKEY_VK_RSHIFT: u32 = 0xa1;
+const HOTKEY_VK_LCONTROL: u32 = 0xa2;
+const HOTKEY_VK_RCONTROL: u32 = 0xa3;
+const HOTKEY_VK_LALT: u32 = 0xa4;
+const HOTKEY_VK_RALT: u32 = 0xa5;
+/// Three Shift presses within this window stop control.
+pub(crate) const HOTKEY_SHIFT_WINDOW_MS: u64 = 900;
+
+/// Whether `vk` is either Shift key the low-level hook may report.
+#[must_use]
+pub(crate) const fn is_shift_key(vk: u32) -> bool {
+    matches!(vk, HOTKEY_VK_SHIFT | HOTKEY_VK_LSHIFT | HOTKEY_VK_RSHIFT)
 }
 
-impl HotkeyWatch {
-    /// Takes one reading; answers the stop it saw once per press.
-    pub(crate) fn update(
-        &mut self,
-        shift: bool,
-        ctrl: bool,
-        alt: bool,
-        s: bool,
-        now: std::time::Instant,
-    ) -> Option<LocalStop> {
-        let mut stop = None;
-        let combo = ctrl && alt && shift && s;
-        if combo && !self.ctrl_alt_shift_s {
-            stop = Some(LocalStop::Hotkey);
-        }
-        self.ctrl_alt_shift_s = combo;
-        if shift && !self.shift {
-            self.shift_times
-                .retain(|at| now.duration_since(*at) <= std::time::Duration::from_millis(900));
-            self.shift_times.push(now);
-            if self.shift_times.len() >= 3 {
-                self.shift_times.clear();
-                stop = Some(LocalStop::Hotkey);
-            }
-        }
-        self.shift = shift;
-        stop
+/// The held-key mask after one key transition, and whether this transition
+/// completed Ctrl+Alt+Shift+S. Only a fresh S press fires, so key repeat does
+/// not stop control again.
+#[must_use]
+pub(crate) fn hotkey_press(mask: u32, vk: u32, down: bool) -> (u32, bool) {
+    let bit = match vk {
+        HOTKEY_VK_SHIFT | HOTKEY_VK_LSHIFT | HOTKEY_VK_RSHIFT => 0b0001,
+        HOTKEY_VK_CONTROL | HOTKEY_VK_LCONTROL | HOTKEY_VK_RCONTROL => 0b0010,
+        HOTKEY_VK_ALT | HOTKEY_VK_LALT | HOTKEY_VK_RALT => 0b0100,
+        HOTKEY_VK_S => 0b1000,
+        _ => 0,
+    };
+    if bit == 0 {
+        return (mask, false);
     }
+    let was_down = mask & bit != 0;
+    let next = if down { mask | bit } else { mask & !bit };
+    let combo = next & 0b1111 == 0b1111;
+    let fired = down && !was_down && vk == HOTKEY_VK_S && combo;
+    (next, fired)
+}
+
+/// The third fresh Shift press within [`HOTKEY_SHIFT_WINDOW_MS`] fires and
+/// starts a new streak; a slower press starts over.
+#[must_use]
+pub(crate) fn shift_streak(count: u8, last_ms: u64, now_ms: u64) -> (u8, u64, bool) {
+    let count = if last_ms != 0 && now_ms.saturating_sub(last_ms) <= HOTKEY_SHIFT_WINDOW_MS {
+        count.saturating_add(1)
+    } else {
+        1
+    };
+    if count >= 3 {
+        (0, now_ms, true)
+    } else {
+        (count, now_ms, false)
+    }
+}
+
+/// Whether a window, its root or the root's owner runs in this process.
+/// WebView2's child windows belong to msedgewebview2.exe, so the leaf alone
+/// is never enough.
+#[must_use]
+pub(crate) fn root_belongs_to_app(
+    leaf: Option<u32>,
+    root: Option<u32>,
+    root_owner: Option<u32>,
+    ours: u32,
+) -> bool {
+    [leaf, root, root_owner]
+        .into_iter()
+        .flatten()
+        .any(|pid| pid == ours)
+}
+
+/// A tagged event is swallowed when the target root is ours or elevated: the
+/// queue cannot outrun the check `SendInput` already passed.
+#[must_use]
+pub(crate) fn swallow_tagged(tagged: bool, ours: bool, elevated: bool) -> bool {
+    tagged && (ours || elevated)
+}
+
+/// Elevation, failing closed: a process whose token cannot be read is
+/// treated as elevated.
+#[must_use]
+pub(crate) fn elevation_from_query(opened: bool, elevated: bool) -> bool {
+    elevated || !opened
+}
+
+/// Yappers refuses to inject from an elevated process: the share never
+/// granted the wider desktop.
+#[must_use]
+pub(crate) const fn windows_availability(elevated: bool) -> ControlAvailability {
+    if elevated {
+        ControlAvailability::Elevated
+    } else {
+        ControlAvailability::Ready
+    }
+}
+
+/// Whether a point is inside a window's half-open rectangle. The macOS and
+/// X11 point checks share this decision.
+#[cfg_attr(target_os = "windows", allow(dead_code))]
+#[must_use]
+pub(crate) fn point_in_bounds(
+    x: f64,
+    y: f64,
+    left: f64,
+    top: f64,
+    width: f64,
+    height: f64,
+) -> bool {
+    x >= left && y >= top && x < left + width && y < top + height
 }
 
 mod platform {
@@ -169,14 +246,13 @@ mod platform {
 
     #[cfg(target_os = "windows")]
     pub(super) async fn watch(state: Arc<crate::state::DesktopState>) {
-        let mut hotkey = HotkeyWatch::default();
         let mut locked = false;
         loop {
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-            let now = std::time::Instant::now();
-            let keys = windows::keys_now();
-            if let Some(stop) = hotkey.update(keys.shift, keys.ctrl, keys.alt, keys.s, now) {
-                let _ = stop_control(&state, stop).await;
+            // The keyboard hook itself saw the triple Shift or the combo;
+            // no GetAsyncKeyState polling exists any more.
+            if windows::take_hotkey() {
+                let _ = stop_control(&state, LocalStop::Hotkey).await;
                 continue;
             }
             let screen_locked = windows::screen_locked();
@@ -254,7 +330,7 @@ mod platform {
         use std::{
             sync::{
                 Mutex, MutexGuard, PoisonError,
-                atomic::{AtomicBool, AtomicU64, Ordering},
+                atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering},
                 mpsc,
             },
             thread,
@@ -275,8 +351,8 @@ mod platform {
             },
             UI::{
                 Input::KeyboardAndMouse::{
-                    GetAsyncKeyState, GetLastInputInfo, INPUT, INPUT_0, INPUT_KEYBOARD,
-                    INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
+                    GetLastInputInfo, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE,
+                    KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
                     LASTINPUTINFO, MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN,
                     MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
                     MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
@@ -286,27 +362,29 @@ mod platform {
                     VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP, VK_X,
                 },
                 WindowsAndMessaging::{
-                    CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW,
-                    GetSystemMetrics, GetWindowThreadProcessId, KBDLLHOOKSTRUCT,
-                    KBDLLHOOKSTRUCT_FLAGS, LLKHF_INJECTED, LLKHF_LOWER_IL_INJECTED, LLMHF_INJECTED,
-                    LLMHF_LOWER_IL_INJECTED, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW,
-                    PostThreadMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-                    SM_YVIRTUALSCREEN, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
-                    WH_KEYBOARD_LL, WH_MOUSE_LL, WM_QUIT, WindowFromPoint,
+                    CallNextHookEx, DispatchMessageW, GA_ROOT, GA_ROOTOWNER, GetAncestor,
+                    GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindowThreadProcessId,
+                    KBDLLHOOKSTRUCT, KBDLLHOOKSTRUCT_FLAGS, LLKHF_INJECTED,
+                    LLKHF_LOWER_IL_INJECTED, LLMHF_INJECTED, LLMHF_LOWER_IL_INJECTED, MSG,
+                    MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW, PostThreadMessageW,
+                    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+                    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL,
+                    WH_MOUSE_LL, WM_KEYDOWN, WM_QUIT, WM_SYSKEYDOWN, WindowFromPoint,
                 },
             },
         };
 
         use super::super::{
             ControlAvailability, ControlPlatform, IdleSource, InjectError, InjectEvent,
-            InputInjector, WindowJudge,
+            InputInjector, WindowJudge, elevation_from_query, hotkey_press, root_belongs_to_app,
+            shift_streak, swallow_tagged, windows_availability,
         };
 
         pub(super) struct WindowsInjector;
 
         impl InputInjector for WindowsInjector {
             fn availability(&self) -> ControlAvailability {
-                ControlAvailability::Ready
+                windows_availability(is_elevated(std::process::id()))
             }
 
             fn platform(&self) -> ControlPlatform {
@@ -314,7 +392,14 @@ mod platform {
             }
 
             fn inject(&self, event: &InjectEvent) -> Result<(), InjectError> {
-                if foreground_is_elevated() {
+                let pointer = matches!(
+                    event.event.kind,
+                    ControlEvent::MOVE
+                        | ControlEvent::BUTTON_DOWN
+                        | ControlEvent::BUTTON_UP
+                        | ControlEvent::WHEEL
+                );
+                if foreground_is_elevated() || (pointer && point_is_elevated(event.x, event.y)) {
                     return Err(InjectError::Elevated);
                 }
                 let control = &event.event;
@@ -349,11 +434,13 @@ mod platform {
                         mouse(event.x, event.y, MOUSEEVENTF_MOVE | flag, 0)
                     }
                     ControlEvent::WHEEL => {
+                        // A wheel tick is not a point: keep the pointer where
+                        // it is and check the window at its last position.
                         let delta = control.x.clamp(-10, 10) * 120;
                         mouse(
-                            event.x,
-                            event.y,
-                            MOUSEEVENTF_MOVE | MOUSEEVENTF_WHEEL,
+                            0,
+                            0,
+                            MOUSEEVENTF_WHEEL,
                             u32::from_ne_bytes(i32::to_ne_bytes(delta)),
                         )
                     }
@@ -396,9 +483,48 @@ mod platform {
                 }
                 Ok(())
             }
+
+            fn release(&self, event: &InjectEvent) -> Result<(), InjectError> {
+                // Ups are harmless: no elevation precheck, and no tagged
+                // swallow, so a stop path works while an admin window is in
+                // front and never leaves a key down.
+                let control = &event.event;
+                let sent = match control.kind {
+                    ControlEvent::BUTTON_UP => {
+                        let flag = match control.code {
+                            1 => MOUSEEVENTF_LEFTUP,
+                            2 => MOUSEEVENTF_RIGHTUP,
+                            3 => MOUSEEVENTF_MIDDLEUP,
+                            _ => return Ok(()),
+                        };
+                        mouse_tagged(0, 0, flag, 0, RELEASE_TAG)
+                    }
+                    ControlEvent::KEY_UP => {
+                        let Some(key) = virtual_key(ControlKey(control.code)) else {
+                            return Ok(());
+                        };
+                        key_input_tagged(key, 0, KEYEVENTF_KEYUP, RELEASE_TAG)
+                    }
+                    _ => return Ok(()),
+                };
+                if sent == 0 {
+                    return Err(InjectError::Failed);
+                }
+                Ok(())
+            }
         }
 
+        /// Tags every event this build injects, so its own hooks can tell it
+        /// from real input. Releases carry their own tag: they are injected
+        /// too, but must never be swallowed.
+        const INJECT_TAG: usize = 0x0059_4150_5045_5253;
+        const RELEASE_TAG: usize = 0x0059_4150_5045_5254;
+
         fn mouse(x: i32, y: i32, flags: MOUSE_EVENT_FLAGS, data: u32) -> u32 {
+            mouse_tagged(x, y, flags, data, INJECT_TAG)
+        }
+
+        fn mouse_tagged(x: i32, y: i32, flags: MOUSE_EVENT_FLAGS, data: u32, tag: usize) -> u32 {
             let (left, top) = unsafe {
                 (
                     GetSystemMetrics(SM_XVIRTUALSCREEN),
@@ -415,6 +541,13 @@ mod platform {
                 let offset = (value - from).clamp(0, span - 1);
                 i32::try_from(i64::from(offset) * 65_535 / i64::from(span - 1)).unwrap_or(0)
             };
+            // A button up or a wheel keeps the pointer where it is; only a
+            // move names an absolute virtual-desktop point.
+            let flags = if flags.0 & MOUSEEVENTF_MOVE.0 != 0 {
+                flags | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK
+            } else {
+                flags
+            };
             let input = INPUT {
                 r#type: INPUT_MOUSE,
                 Anonymous: INPUT_0 {
@@ -422,9 +555,9 @@ mod platform {
                         dx: normalised(x, left, width),
                         dy: normalised(y, top, height),
                         mouseData: data,
-                        dwFlags: flags | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                        dwFlags: flags,
                         time: 0,
-                        dwExtraInfo: 0,
+                        dwExtraInfo: tag,
                     },
                 },
             };
@@ -432,6 +565,15 @@ mod platform {
         }
 
         fn key_input(key: VIRTUAL_KEY, scan: u16, flags: KEYBD_EVENT_FLAGS) -> u32 {
+            key_input_tagged(key, scan, flags, INJECT_TAG)
+        }
+
+        fn key_input_tagged(
+            key: VIRTUAL_KEY,
+            scan: u16,
+            flags: KEYBD_EVENT_FLAGS,
+            tag: usize,
+        ) -> u32 {
             let input = INPUT {
                 r#type: INPUT_KEYBOARD,
                 Anonymous: INPUT_0 {
@@ -440,7 +582,7 @@ mod platform {
                         wScan: scan,
                         dwFlags: flags,
                         time: 0,
-                        dwExtraInfo: 0,
+                        dwExtraInfo: tag,
                     },
                 },
             };
@@ -520,50 +662,123 @@ mod platform {
             (pid != 0).then_some(pid)
         }
 
+        fn root_of(hwnd: HWND) -> HWND {
+            unsafe { GetAncestor(hwnd, GA_ROOT) }
+        }
+
+        fn root_owner_of(hwnd: HWND) -> HWND {
+            unsafe { GetAncestor(hwnd, GA_ROOTOWNER) }
+        }
+
+        /// Whether `hwnd`, its root or the root's owner belongs to Yappers.
+        /// WebView2's content is msedgewebview2.exe's process, so the leaf
+        /// pid alone would let a controller act on the app.
+        fn window_is_ours(hwnd: HWND) -> bool {
+            root_belongs_to_app(
+                process_id(hwnd),
+                process_id(root_of(hwnd)),
+                process_id(root_owner_of(hwnd)),
+                std::process::id(),
+            )
+        }
+
+        fn target_pid(hwnd: HWND) -> Option<u32> {
+            process_id(root_of(hwnd)).or_else(|| process_id(hwnd))
+        }
+
         fn is_elevated(pid: u32) -> bool {
-            unsafe {
-                let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
-                    return false;
-                };
-                let mut token = HANDLE::default();
-                let opened = OpenProcessToken(process, TOKEN_QUERY, &mut token).is_ok();
-                let _ = CloseHandle(process);
-                if !opened {
-                    // A token this process may not read is a protected one.
-                    return true;
-                }
-                let mut elevation = TOKEN_ELEVATION::default();
-                let mut length = 0_u32;
-                let read = GetTokenInformation(
+            let opened = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) };
+            let Ok(process) = opened else {
+                // A process this one may not open is treated as elevated.
+                return elevation_from_query(false, false);
+            };
+            let mut token = HANDLE::default();
+            let opened = unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token).is_ok() };
+            let _ = unsafe { CloseHandle(process) };
+            if !opened {
+                // A token this process may not read is a protected one.
+                return elevation_from_query(false, false);
+            }
+            let mut elevation = TOKEN_ELEVATION::default();
+            let mut length = 0_u32;
+            let read = unsafe {
+                GetTokenInformation(
                     token,
                     TokenElevation,
                     Some(&mut elevation as *mut _ as *mut _),
                     std::mem::size_of::<TOKEN_ELEVATION>() as u32,
                     &mut length,
                 )
-                .is_ok();
-                let _ = CloseHandle(token);
-                read && elevation.TokenIsElevated != 0
             }
+            .is_ok();
+            let _ = unsafe { CloseHandle(token) };
+            elevation_from_query(read, read && elevation.TokenIsElevated != 0)
         }
 
         fn foreground_is_elevated() -> bool {
             let hwnd = unsafe { GetForegroundWindow() };
-            process_id(hwnd).is_some_and(is_elevated)
+            target_pid(hwnd).is_some_and(is_elevated)
+        }
+
+        fn point_is_elevated(x: i32, y: i32) -> bool {
+            let hwnd = unsafe { WindowFromPoint(POINT { x, y }) };
+            target_pid(hwnd).is_some_and(is_elevated)
+        }
+
+        fn window_is_elevated(hwnd: HWND) -> bool {
+            target_pid(hwnd).is_some_and(is_elevated)
         }
 
         pub(super) struct WindowsWindows;
 
         impl WindowJudge for WindowsWindows {
             fn app_window_at(&self, x: i32, y: i32) -> bool {
-                let hwnd = unsafe { WindowFromPoint(POINT { x, y }) };
-                process_id(hwnd) == Some(std::process::id())
+                window_is_ours(unsafe { WindowFromPoint(POINT { x, y }) })
             }
 
             fn foreground_is_app(&self) -> bool {
-                let hwnd = unsafe { GetForegroundWindow() };
-                process_id(hwnd) == Some(std::process::id())
+                window_is_ours(unsafe { GetForegroundWindow() })
             }
+        }
+
+        /// The hotkey the keyboard hook saw: SetEvent-free, a flag the
+        /// watcher reads at its next tick.
+        static HOTKEY_FIRED: AtomicBool = AtomicBool::new(false);
+        static HOTKEY_MASK: AtomicU32 = AtomicU32::new(0);
+        static SHIFT_COUNT: AtomicU8 = AtomicU8::new(0);
+        static SHIFT_LAST_MS: AtomicU64 = AtomicU64::new(0);
+
+        pub(super) fn take_hotkey() -> bool {
+            HOTKEY_FIRED.swap(false, Ordering::AcqRel)
+        }
+
+        fn note_key(vk: u32, down: bool, now_ms: u64) {
+            let mask = HOTKEY_MASK.load(Ordering::Acquire);
+            let was_shift = mask & 0b0001 != 0;
+            let (mask, combo) = hotkey_press(mask, vk, down);
+            HOTKEY_MASK.store(mask, Ordering::Release);
+            if combo {
+                HOTKEY_FIRED.store(true, Ordering::Release);
+            }
+            if down && super::super::is_shift_key(vk) && !was_shift {
+                let (count, last, fired) = shift_streak(
+                    SHIFT_COUNT.load(Ordering::Acquire),
+                    SHIFT_LAST_MS.load(Ordering::Acquire),
+                    now_ms,
+                );
+                SHIFT_COUNT.store(count, Ordering::Release);
+                SHIFT_LAST_MS.store(last, Ordering::Release);
+                if fired {
+                    HOTKEY_FIRED.store(true, Ordering::Release);
+                }
+            }
+        }
+
+        fn reset_hotkey() {
+            HOTKEY_FIRED.store(false, Ordering::Release);
+            HOTKEY_MASK.store(0, Ordering::Release);
+            SHIFT_COUNT.store(0, Ordering::Release);
+            SHIFT_LAST_MS.store(0, Ordering::Release);
         }
 
         /// The last input a real device made, in `GetTickCount64` millis. The
@@ -592,8 +807,21 @@ mod platform {
                 // SAFETY: a low-level keyboard hook always passes a
                 // KBDLLHOOKSTRUCT for a non-negative code.
                 let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
-                if !keyboard_injected(info.flags) {
-                    HOOK_LAST_REAL_MS.store(unsafe { GetTickCount64() }, Ordering::Relaxed);
+                if keyboard_injected(info.flags) {
+                    // A tagged event over Yappers or an elevated window is
+                    // dropped here, where the real target is known.
+                    if info.dwExtraInfo == INJECT_TAG {
+                        let target = unsafe { GetForegroundWindow() };
+                        if swallow_tagged(true, window_is_ours(target), window_is_elevated(target))
+                        {
+                            return LRESULT(1);
+                        }
+                    }
+                } else {
+                    let now = unsafe { GetTickCount64() };
+                    HOOK_LAST_REAL_MS.store(now, Ordering::Relaxed);
+                    let down = matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
+                    note_key(info.vkCode, down, now);
                 }
             }
             unsafe { CallNextHookEx(None, code, wparam, lparam) }
@@ -604,7 +832,15 @@ mod platform {
                 // SAFETY: a low-level mouse hook always passes an
                 // MSLLHOOKSTRUCT for a non-negative code.
                 let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
-                if !mouse_injected(info.flags) {
+                if mouse_injected(info.flags) {
+                    if info.dwExtraInfo == INJECT_TAG {
+                        let target = unsafe { WindowFromPoint(info.pt) };
+                        if swallow_tagged(true, window_is_ours(target), window_is_elevated(target))
+                        {
+                            return LRESULT(1);
+                        }
+                    }
+                } else {
                     HOOK_LAST_REAL_MS.store(unsafe { GetTickCount64() }, Ordering::Relaxed);
                 }
             }
@@ -682,6 +918,7 @@ mod platform {
                     let _ = hooks.join.join();
                 }
                 HOOK_LAST_REAL_MS.store(0, Ordering::Release);
+                reset_hotkey();
             }
         }
 
@@ -717,6 +954,7 @@ mod platform {
             let _ = unsafe { UnhookWindowsHookEx(keyboard) };
             let _ = unsafe { UnhookWindowsHookEx(mouse) };
             HOOKS_ACTIVE.store(false, Ordering::Release);
+            reset_hotkey();
         }
 
         impl IdleSource for WindowsIdle {
@@ -749,42 +987,6 @@ mod platform {
             }
         }
 
-        #[cfg(test)]
-        mod tests {
-            use super::*;
-
-            #[test]
-            fn injected_hook_events_never_count_as_local_input() {
-                assert!(!keyboard_injected(KBDLLHOOKSTRUCT_FLAGS(0)));
-                assert!(!keyboard_injected(KBDLLHOOKSTRUCT_FLAGS(0x01)));
-                assert!(keyboard_injected(KBDLLHOOKSTRUCT_FLAGS(LLKHF_INJECTED.0)));
-                assert!(keyboard_injected(KBDLLHOOKSTRUCT_FLAGS(
-                    LLKHF_LOWER_IL_INJECTED.0
-                )));
-                assert!(!mouse_injected(0));
-                assert!(mouse_injected(LLMHF_INJECTED));
-                assert!(mouse_injected(LLMHF_LOWER_IL_INJECTED));
-            }
-        }
-
-        #[derive(Clone, Copy, Debug, Default)]
-        pub(super) struct Keys {
-            pub shift: bool,
-            pub ctrl: bool,
-            pub alt: bool,
-            pub s: bool,
-        }
-
-        pub(super) fn keys_now() -> Keys {
-            let down = |key: VIRTUAL_KEY| unsafe { GetAsyncKeyState(i32::from(key.0)) < 0 };
-            Keys {
-                shift: down(VK_SHIFT),
-                ctrl: down(VK_CONTROL),
-                alt: down(VK_MENU),
-                s: down(VIRTUAL_KEY(0x53)),
-            }
-        }
-
         pub(super) fn screen_locked() -> bool {
             unsafe {
                 match OpenInputDesktop(
@@ -805,13 +1007,48 @@ mod platform {
         fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
             mutex.lock().unwrap_or_else(PoisonError::into_inner)
         }
+
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+
+            #[test]
+            fn injected_and_released_events_carry_distinct_magic_tags() {
+                assert_ne!(INJECT_TAG, 0);
+                assert_ne!(INJECT_TAG, RELEASE_TAG);
+            }
+
+            #[test]
+            fn injected_hook_events_never_count_as_local_input() {
+                assert!(!keyboard_injected(KBDLLHOOKSTRUCT_FLAGS(0)));
+                assert!(!keyboard_injected(KBDLLHOOKSTRUCT_FLAGS(0x01)));
+                assert!(keyboard_injected(KBDLLHOOKSTRUCT_FLAGS(LLKHF_INJECTED.0)));
+                assert!(keyboard_injected(KBDLLHOOKSTRUCT_FLAGS(
+                    LLKHF_LOWER_IL_INJECTED.0
+                )));
+                assert!(!mouse_injected(0));
+                assert!(mouse_injected(LLMHF_INJECTED));
+                assert!(mouse_injected(LLMHF_LOWER_IL_INJECTED));
+            }
+        }
     }
 
     #[cfg(target_os = "macos")]
     mod macos {
+        use core_foundation::{
+            base::TCFType,
+            dictionary::{CFDictionary, CFDictionaryRef},
+            number::{CFNumber, CFNumberRef},
+            string::CFString,
+        };
         use core_graphics::event::{CGEvent, CGEventFlags, CGEventTapLocation, CGEventType};
         use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
-        use core_graphics::geometry::CGPoint;
+        use core_graphics::geometry::{CGPoint, CGRect};
+        use core_graphics::window::{
+            create_description_from_array, create_window_list, kCGWindowBounds,
+            kCGWindowListExcludeDesktopElements, kCGWindowListOptionOnScreenOnly,
+            kCGWindowOwnerPID,
+        };
         use hub_core::video_media::{ControlEvent, ControlKey};
 
         use super::super::{
@@ -1011,13 +1248,59 @@ mod platform {
             })
         }
 
+        /// The pid of the topmost on-screen window containing `(x, y)`.
+        /// `None` when the list cannot be read; callers fail closed.
+        fn window_pid_at(x: i32, y: i32) -> Option<u32> {
+            let descriptions = copy_window_info(
+                kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+                kCGNullWindowID,
+            )?;
+            let point = CGPoint::new(f64::from(x), f64::from(y));
+            for raw in descriptions.iter() {
+                // SAFETY: the array is CFArrayCopyWindowInfo's list of
+                // dictionaries, each retained by the array for this loop.
+                let description: CFDictionary =
+                    unsafe { CFDictionary::wrap_under_get_rule(*raw as CFDictionaryRef) };
+                let bounds_key = unsafe { CFString::wrap_under_get_rule(kCGWindowBounds) };
+                let Some(bounds_ref) = description.find(bounds_key.as_CFTypeRef() as *const _)
+                else {
+                    continue;
+                };
+                // SAFETY: kCGWindowBounds is a CFDictionary.
+                let bounds_dictionary: CFDictionary =
+                    unsafe { CFDictionary::wrap_under_get_rule(*bounds_ref as CFDictionaryRef) };
+                let Some(bounds) = CGRect::from_dict_representation(&bounds_dictionary) else {
+                    continue;
+                };
+                if !super::super::point_in_bounds(
+                    point.x,
+                    point.y,
+                    bounds.origin.x,
+                    bounds.origin.y,
+                    bounds.size.width,
+                    bounds.size.height,
+                ) {
+                    continue;
+                }
+                let pid_key = unsafe { CFString::wrap_under_get_rule(kCGWindowOwnerPID) };
+                let pid_ref = description.find(pid_key.as_CFTypeRef() as *const _);
+                let pid = pid_ref.and_then(|value| {
+                    // SAFETY: kCGWindowOwnerPID's value is a CFNumber.
+                    let number = unsafe { CFNumber::wrap_under_get_rule(*value as CFNumberRef) };
+                    number.to_i64()
+                });
+                return pid.and_then(|pid| u32::try_from(pid).ok());
+            }
+            None
+        }
+
         pub(super) struct MacWindows;
 
         impl WindowJudge for MacWindows {
-            fn app_window_at(&self, _x: i32, _y: i32) -> bool {
-                // The frontmost app is what a click would reach; the list's
-                // first on-screen window is enough to name it.
-                self.foreground_is_app()
+            fn app_window_at(&self, x: i32, y: i32) -> bool {
+                // A list this process cannot read is treated as ours: never
+                // fail open.
+                window_pid_at(x, y).is_none_or(|pid| pid == std::process::id())
             }
 
             fn foreground_is_app(&self) -> bool {
@@ -1027,9 +1310,11 @@ mod platform {
                 // the calling thread; the returned application is retained for
                 // the read only.
                 unsafe {
-                    NSWorkspace::sharedWorkspace()
-                        .frontmostApplication()
-                        .is_some_and(|app| app.processIdentifier() == ours)
+                    match NSWorkspace::sharedWorkspace().frontmostApplication() {
+                        Some(app) => app.processIdentifier() == ours,
+                        // No frontmost application: refuse rather than fail open.
+                        None => true,
+                    }
                 }
             }
         }
@@ -1054,7 +1339,7 @@ mod platform {
         use std::{
             sync::{
                 Arc, Mutex, MutexGuard, PoisonError,
-                atomic::{AtomicBool, AtomicU64, Ordering},
+                atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering},
                 mpsc,
             },
             thread,
@@ -1288,64 +1573,136 @@ mod platform {
                 let root = connection.setup().roots[0].root;
                 action(connection, root)
             }
+        }
 
-            fn is_ours(window: u32, connection: &x11rb::rust_connection::RustConnection) -> bool {
-                use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
-                if window == 0 {
-                    return false;
-                }
-                let Ok(atom) = connection.intern_atom(false, b"_NET_WM_PID") else {
-                    return false;
-                };
-                let Ok(atom) = atom.reply() else {
-                    return false;
-                };
-                let Ok(property) =
-                    connection.get_property(false, window, atom.atom, AtomEnum::CARDINAL, 0, 1)
-                else {
-                    return false;
-                };
-                property
-                    .reply()
-                    .ok()
-                    .and_then(|reply| reply.value32().and_then(|mut values| values.next()))
-                    .is_some_and(|pid| pid == std::process::id())
+        /// The `_NET_WM_PID` of a window itself, if it sets one.
+        fn pid_of(connection: &x11rb::rust_connection::RustConnection, window: u32) -> Option<u32> {
+            use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
+            if window == 0 {
+                return None;
             }
+            let atom = connection
+                .intern_atom(false, b"_NET_WM_PID")
+                .ok()?
+                .reply()
+                .ok()?
+                .atom;
+            connection
+                .get_property(false, window, atom, AtomEnum::CARDINAL, 0, 1)
+                .ok()?
+                .reply()
+                .ok()?
+                .value32()
+                .and_then(|mut values| values.next())
+        }
+
+        /// The nearest ancestor-or-self that names its process. Apps set
+        /// `_NET_WM_PID` on the client window, not on every child.
+        fn client_pid(
+            connection: &x11rb::rust_connection::RustConnection,
+            window: u32,
+        ) -> Option<u32> {
+            use x11rb::protocol::xproto::ConnectionExt as _;
+            let mut current = window;
+            for _ in 0..64 {
+                if let Some(pid) = pid_of(connection, current) {
+                    return Some(pid);
+                }
+                if current == 0 {
+                    return None;
+                }
+                let tree = connection.query_tree(current).ok()?.reply().ok()?;
+                if tree.parent == 0 || tree.parent == current {
+                    return None;
+                }
+                current = tree.parent;
+            }
+            None
+        }
+
+        /// The deepest mapped window under `(x, y)` in the root's coordinate
+        /// space, then its client pid. Fails closed at the callers.
+        fn window_pid_at(
+            connection: &x11rb::rust_connection::RustConnection,
+            root: u32,
+            x: i32,
+            y: i32,
+        ) -> Option<u32> {
+            use x11rb::protocol::xproto::{ConnectionExt as _, MapState};
+            let source_x = i16::try_from(x).ok()?;
+            let source_y = i16::try_from(y).ok()?;
+            let mut window = root;
+            let (mut px, mut py) = (source_x, source_y);
+            for _ in 0..64 {
+                let tree = connection.query_tree(window).ok()?.reply().ok()?;
+                let mut found = None;
+                // QueryTree lists bottom to top: the last containing child
+                // is the one the point actually reaches.
+                for child in tree.children.iter().rev() {
+                    let attributes = connection
+                        .get_window_attributes(*child)
+                        .ok()
+                        .and_then(|cookie| cookie.reply().ok());
+                    if attributes
+                        .is_none_or(|attributes| attributes.map_state != MapState::VIEWABLE)
+                    {
+                        continue;
+                    }
+                    let Some(geometry) = connection
+                        .get_geometry(*child)
+                        .ok()
+                        .and_then(|cookie| cookie.reply().ok())
+                    else {
+                        continue;
+                    };
+                    let Some(point) = connection
+                        .translate_coordinates(window, *child, px, py)
+                        .ok()
+                        .and_then(|cookie| cookie.reply().ok())
+                    else {
+                        continue;
+                    };
+                    if super::super::point_in_bounds(
+                        f64::from(point.dst_x),
+                        f64::from(point.dst_y),
+                        0.0,
+                        0.0,
+                        f64::from(geometry.width),
+                        f64::from(geometry.height),
+                    ) {
+                        found = Some((*child, point.dst_x, point.dst_y));
+                        break;
+                    }
+                }
+                let Some((child, next_x, next_y)) = found else {
+                    break;
+                };
+                window = child;
+                px = next_x;
+                py = next_y;
+            }
+            client_pid(connection, window)
         }
 
         impl WindowJudge for X11Windows {
             fn app_window_at(&self, x: i32, y: i32) -> bool {
-                use x11rb::connection::Connection;
-                use x11rb::protocol::xproto::ConnectionExt as _;
-                self.with(|connection, root| {
-                    let _ = connection;
-                    connection
-                        .query_pointer(root)
-                        .ok()?
-                        .reply()
-                        .ok()
-                        .map(|reply| {
-                            // The pointer's direct child of the root is the app's
-                            // top-level window; a window below it belongs to it.
-                            let _ = (x, y);
-                            Self::is_ours(reply.child, connection)
-                        })
-                })
-                .unwrap_or(false)
+                // A point whose owner cannot be read is treated as ours:
+                // never fail open.
+                self.with(|connection, root| window_pid_at(connection, root, x, y))
+                    .flatten()
+                    .is_none_or(|pid| pid == std::process::id())
             }
 
             fn foreground_is_app(&self) -> bool {
-                use x11rb::connection::Connection;
                 use x11rb::protocol::xproto::ConnectionExt as _;
-                self.with(|connection, _root| {
-                    connection
-                        .get_input_focus()
-                        .ok()?
-                        .reply()
-                        .ok()
-                        .map(|reply| Self::is_ours(reply.focus, connection))
-                })
-                .unwrap_or(false)
+                match self.with(|connection, _root| {
+                    let focus = connection.get_input_focus().ok()?.reply().ok()?.focus;
+                    client_pid(connection, focus)
+                }) {
+                    Some(Some(pid)) => pid == std::process::id(),
+                    // No focus or no owner: refuse rather than fail open.
+                    _ => true,
+                }
             }
         }
 
@@ -1522,49 +1879,24 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, Instant};
 
     #[test]
-    fn three_quick_shifts_stop_and_a_fourth_after_the_window_starts_over() {
-        let now = Instant::now();
-        let mut watch = HotkeyWatch::default();
-        // A press and release is one.
-        assert_eq!(watch.update(true, false, false, false, now), None);
-        assert_eq!(watch.update(false, false, false, false, now), None);
-        assert_eq!(
-            watch.update(true, false, false, false, now + Duration::from_millis(200)),
-            None
-        );
-        assert_eq!(
-            watch.update(false, false, false, false, now + Duration::from_millis(250)),
-            None
-        );
-        assert_eq!(
-            watch.update(true, false, false, false, now + Duration::from_millis(400)),
-            Some(LocalStop::Hotkey)
-        );
-        // Held shift is one press, not three.
-        assert_eq!(
-            watch.update(true, false, false, false, now + Duration::from_millis(500)),
-            None
-        );
-        assert_eq!(
-            watch.update(true, false, false, false, now + Duration::from_millis(600)),
-            None
-        );
-        // After the window passes, a fresh three are needed.
-        assert_eq!(
-            watch.update(false, false, false, false, now + Duration::from_secs(2)),
-            None
-        );
-        assert_eq!(
-            watch.update(true, false, false, false, now + Duration::from_secs(3)),
-            None
-        );
-        assert_eq!(
-            watch.update(false, false, false, false, now + Duration::from_secs(3)),
-            None
-        );
+    fn three_quick_shifts_fire_and_a_held_shift_counts_once() {
+        // A press, a release, then two more presses within the window.
+        let (count, last, fired) = shift_streak(0, 0, 1_000);
+        assert_eq!((count, fired), (1, false));
+        let (count, last, fired) = shift_streak(count, last, 1_200);
+        assert_eq!((count, fired), (2, false));
+        let (count, last, fired) = shift_streak(count, last, 1_400);
+        assert_eq!((count, fired), (0, true));
+        // Key repeat of a held shift is not a new press: note_key only calls
+        // this when the mask's shift bit was clear.
+        let (count, _, fired) = shift_streak(count, last, 1_500);
+        assert_eq!((count, fired), (1, false));
+        // A slow press starts over and never fires.
+        let (count, last, fired) = shift_streak(2, 1_000, 2_000);
+        assert_eq!((count, fired), (1, false));
+        let _ = (count, last);
     }
 
     #[test]
@@ -1578,21 +1910,72 @@ mod tests {
     }
 
     #[test]
-    fn the_ctrl_alt_shift_s_combo_fires_once() {
-        let now = Instant::now();
-        let mut watch = HotkeyWatch::default();
+    fn the_ctrl_alt_shift_s_combo_fires_only_on_a_fresh_s_press() {
+        let (mask, fired) = hotkey_press(0, HOTKEY_VK_CONTROL, true);
+        assert_eq!((mask, fired), (0b0010, false));
+        let (mask, fired) = hotkey_press(mask, HOTKEY_VK_ALT, true);
+        assert_eq!((mask, fired), (0b0110, false));
+        let (mask, fired) = hotkey_press(mask, HOTKEY_VK_SHIFT, true);
+        assert_eq!((mask, fired), (0b0111, false));
+        let (mask, fired) = hotkey_press(mask, HOTKEY_VK_S, true);
+        assert_eq!((mask, fired), (0b1111, true));
+        // Holding S repeats its down: never a second stop.
+        let (mask, fired) = hotkey_press(mask, HOTKEY_VK_S, true);
+        assert_eq!((mask, fired), (0b1111, false));
+        let (mask, _) = hotkey_press(mask, HOTKEY_VK_S, false);
+        let (mask, fired) = hotkey_press(mask, HOTKEY_VK_S, true);
+        assert_eq!((mask, fired), (0b1111, true));
+        // The hook may name the right-hand keys themselves.
+        assert!(is_shift_key(HOTKEY_VK_RSHIFT));
+        let (right, fired) = hotkey_press(0, HOTKEY_VK_RSHIFT, true);
+        assert_eq!((right, fired), (0b0001, false));
+    }
+
+    #[test]
+    fn a_webview_child_belongs_to_the_app_through_its_root_and_owner() {
+        let ours = 42;
+        // The leaf is msedgewebview2.exe; the root is ours.
+        assert!(root_belongs_to_app(Some(7), Some(ours), None, ours));
+        // An owned popup: the leaf and root may differ, the owner is ours.
+        assert!(root_belongs_to_app(Some(7), Some(8), Some(ours), ours));
+        // The leaf alone is never enough.
+        assert!(!root_belongs_to_app(Some(7), Some(8), Some(9), ours));
+        assert!(!root_belongs_to_app(None, None, None, ours));
+    }
+
+    #[test]
+    fn tagged_events_over_ours_or_elevated_are_swallowed() {
+        assert!(swallow_tagged(true, true, false));
+        assert!(swallow_tagged(true, false, true));
+        assert!(!swallow_tagged(true, false, false));
+        assert!(!swallow_tagged(false, true, true));
+    }
+
+    #[test]
+    fn a_point_is_inside_only_the_window_that_contains_it() {
+        assert!(point_in_bounds(5.0, 6.0, 0.0, 0.0, 10.0, 10.0));
+        assert!(point_in_bounds(0.0, 0.0, 0.0, 0.0, 10.0, 10.0));
+        assert!(!point_in_bounds(10.0, 6.0, 0.0, 0.0, 10.0, 10.0));
+        assert!(!point_in_bounds(-1.0, 6.0, 0.0, 0.0, 10.0, 10.0));
+        assert!(!point_in_bounds(5.0, 10.0, 0.0, 0.0, 10.0, 10.0));
+    }
+
+    #[test]
+    fn an_unreadable_process_is_elevated() {
+        assert!(elevation_from_query(false, false));
+        assert!(elevation_from_query(true, true));
+        assert!(!elevation_from_query(true, false));
+    }
+
+    #[test]
+    fn an_elevated_yappers_refuses_control() {
         assert_eq!(
-            watch.update(true, true, true, true, now),
-            Some(LocalStop::Hotkey)
+            windows_availability(true),
+            hub_app::ControlAvailability::Elevated
         );
         assert_eq!(
-            watch.update(true, true, true, true, now + Duration::from_millis(50)),
-            None
-        );
-        assert_eq!(watch.update(false, true, true, true, now), None);
-        assert_eq!(
-            watch.update(true, true, true, true, now),
-            Some(LocalStop::Hotkey)
+            windows_availability(false),
+            hub_app::ControlAvailability::Ready
         );
     }
 }

@@ -3118,6 +3118,7 @@ dependencies = [
  "blake3",
  "block2",
  "cc",
+ "core-foundation",
  "core-graphics",
  "data-encoding",
  "dispatch2",

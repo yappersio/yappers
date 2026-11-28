@@ -1200,6 +1200,8 @@ pub enum ControlAvailabilityDto {
     Accessibility,
     /// Wayland without an accepted portal crate.
     Wayland,
+    /// Yappers runs elevated; it refuses to inject.
+    Elevated,
     Unsupported,
 }
 
@@ -1209,6 +1211,7 @@ impl ControlAvailabilityDto {
             ControlAvailability::Ready => Self::Ready,
             ControlAvailability::Accessibility => Self::Accessibility,
             ControlAvailability::Wayland => Self::Wayland,
+            ControlAvailability::Elevated => Self::Elevated,
             ControlAvailability::Unsupported => Self::Unsupported,
         }
     }
@@ -1475,7 +1478,7 @@ impl ControlEventInput {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScreenShareControlStateResponse {
-    /// `ready`, `accessibility`, `wayland` or `unsupported`.
+    /// `ready`, `accessibility`, `wayland`, `elevated` or `unsupported`.
     pub availability: &'static str,
     /// The share is a monitor and its bounds are known.
     pub monitor: bool,
@@ -1488,6 +1491,7 @@ impl ScreenShareControlStateResponse {
                 hub_app::ControlAvailability::Ready => "ready",
                 hub_app::ControlAvailability::Accessibility => "accessibility",
                 hub_app::ControlAvailability::Wayland => "wayland",
+                hub_app::ControlAvailability::Elevated => "elevated",
                 hub_app::ControlAvailability::Unsupported => "unsupported",
             },
             monitor,

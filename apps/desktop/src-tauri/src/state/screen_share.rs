@@ -237,6 +237,12 @@ pub(super) const fn map_screen_share_error(error: ScreenShareError) -> DesktopSt
     })
 }
 
+/// A chat-lock session refuses a new grant; declining is always allowed.
+#[must_use]
+pub(super) const fn control_answer_blocked(chat_lock_open: bool, allow: bool) -> bool {
+    chat_lock_open && allow
+}
+
 const fn invalid_frame() -> DesktopStateError {
     DesktopStateError::ScreenShare(ScreenShareErrorKind::InvalidFrame)
 }
@@ -1082,7 +1088,8 @@ impl DesktopState {
     }
 
     /// The sharer allows or declines `viewer`'s control request; the
-    /// shortcuts opt-in is per grant and off unless chosen.
+    /// shortcuts opt-in is per grant and off unless chosen. A chat-lock
+    /// session already ends control, so it never starts a new grant.
     pub async fn screen_share_answer_control(
         &self,
         viewer: StreamPeerDto,
@@ -1090,6 +1097,11 @@ impl DesktopState {
         allow_shortcuts: bool,
     ) -> Result<(), DesktopStateError> {
         self.require_app_unlocked()?;
+        if control_answer_blocked(self.chat_lock_session_open(), allow) {
+            return Err(DesktopStateError::ScreenShare(
+                ScreenShareErrorKind::ControlUnavailable,
+            ));
+        }
         self.app
             .screen_share()
             .answer_control(
