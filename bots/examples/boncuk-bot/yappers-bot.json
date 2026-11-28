@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "name": "boncuk-bot",
+  "description": "Post the boncuk bead game, keep its ledger and answer private balances.",
+  "author": "Yappers",
+  "license": "MIT",
+  "runtime": "node",
+  "entry": "boncuk-bot.mjs",
+  "commands": [
+    {
+      "name": "boncuk",
+      "description": "Post the boncuk bead game"
+    }
+  ],
+  "permissions": ["view_channel", "send_message", "attach_files"],
+  "homepage": "https://github.com/yappersio/yappers/tree/main/bots/examples/boncuk-bot"
+}
