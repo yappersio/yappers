@@ -264,7 +264,7 @@ pub(crate) fn is_overlay_window_number(number: i64) -> bool {
 }
 
 /// Yappers's own always-on-top X11 overlays are skipped by the point check.
-#[cfg_attr(target_os = "windows", allow(dead_code))]
+#[cfg(any(target_os = "linux", test))]
 #[must_use]
 pub(crate) fn x11_overlay_window(owner_is_ours: bool, above: bool) -> bool {
     owner_is_ours && above
@@ -320,7 +320,7 @@ mod platform {
         (
             Arc::new(macos::MacInjector),
             Arc::new(macos::MacWindows),
-            Arc::new(macos::MacIdle::default()),
+            Arc::new(macos::MacIdle),
         )
     }
 
@@ -1419,7 +1419,7 @@ mod platform {
         };
 
         use core_foundation::{
-            base::TCFType,
+            base::{CFType, TCFType},
             boolean::CFBoolean,
             dictionary::{CFDictionary, CFDictionaryRef},
             number::{CFNumber, CFNumberRef},
@@ -1541,7 +1541,7 @@ mod platform {
                         event.post(CGEventTapLocation::HID);
                     }
                     ControlEvent::TEXT => {
-                        let down = CGEvent::new_keyboard_event(source, 0, true)
+                        let down = CGEvent::new_keyboard_event(source.clone(), 0, true)
                             .map_err(|()| InjectError::Failed)?;
                         down.set_string(control.text.as_str());
                         down.post(CGEventTapLocation::HID);
@@ -1687,11 +1687,15 @@ mod platform {
                             unsafe { CFNumber::wrap_under_get_rule(*value as CFNumberRef) };
                         number.to_i64()
                     };
-                    if number(kCGWindowNumber).is_some_and(super::super::is_overlay_window_number) {
+                    // SAFETY: kCGWindowNumber is a framework CFString constant.
+                    if number(unsafe { kCGWindowNumber })
+                        .is_some_and(super::super::is_overlay_window_number)
+                    {
                         continue;
                     }
                     // A hidden/transparent own window is not a target.
-                    if number(kCGWindowAlpha).is_some_and(|alpha| alpha == 0) {
+                    // SAFETY: kCGWindowAlpha is a framework CFString constant.
+                    if number(unsafe { kCGWindowAlpha }).is_some_and(|alpha| alpha == 0) {
                         continue;
                     }
                 }
@@ -1712,15 +1716,10 @@ mod platform {
             fn foreground_is_app(&self) -> bool {
                 use objc2_app_kit::NSWorkspace;
                 let ours = i32::try_from(std::process::id()).unwrap_or(0);
-                // SAFETY: NSWorkspace is a process-wide AppKit singleton, read on
-                // the calling thread; the returned application is retained for
-                // the read only.
-                unsafe {
-                    match NSWorkspace::sharedWorkspace().frontmostApplication() {
-                        Some(app) => app.processIdentifier() == ours,
-                        // No frontmost application: refuse rather than fail open.
-                        None => true,
-                    }
+                match NSWorkspace::sharedWorkspace().frontmostApplication() {
+                    Some(app) => app.processIdentifier() == ours,
+                    // No frontmost application: refuse rather than fail open.
+                    None => true,
                 }
             }
         }
@@ -1907,7 +1906,11 @@ mod platform {
                 let key = CFString::from_static_string("CGSSessionScreenIsLocked");
                 dictionary
                     .find(key.as_CFTypeRef() as *const _)
-                    .and_then(|value| value.downcast::<CFBoolean>())
+                    .and_then(|value| {
+                        // SAFETY: find returns a value owned by the live dictionary; wrapping
+                        // retains it for the downcast.
+                        CFType::wrap_under_get_rule(*value).downcast::<CFBoolean>()
+                    })
                     .is_some_and(bool::from)
             }
         }

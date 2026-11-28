@@ -275,6 +275,7 @@ pub(super) trait CaptureSink: Send + Sync {
     fn video(&self, frame: NativeFrame) -> FrameVerdict;
     fn ended(&self, end: CaptureEnd);
     /// The capture's numbers of the last stats window.
+    #[cfg(target_os = "windows")]
     fn stats(&self, _stats: NativeStats) {}
 }
 
@@ -313,6 +314,7 @@ pub(super) trait ShareLink: Send + Sync {
     /// The share's sound looks blocked: the webview hears it.
     fn sound_blocked(&self);
     /// The capture's numbers: the webview's Stats show them.
+    #[cfg(target_os = "windows")]
     fn stats(&self, _stats: NativeStats) {}
 }
 
@@ -388,6 +390,7 @@ impl CaptureSink for SerialSink {
         }
     }
 
+    #[cfg(target_os = "windows")]
     fn stats(&self, stats: NativeStats) {
         if let Some(share) = self.current() {
             share.link.stats(stats);
@@ -889,6 +892,7 @@ impl ShareLink for DesktopLink {
         }
     }
 
+    #[cfg(target_os = "windows")]
     fn stats(&self, stats: NativeStats) {
         if self.with_slot(|_| ()).is_some() {
             let _ = (self.sink)(SharerEventDto::native_stats(stats));

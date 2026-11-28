@@ -570,6 +570,9 @@ fn unregister_overlay_number(window: &tauri::WebviewWindow) {
             let window = &*(ns_window as *const objc2_app_kit::NSWindow);
             window.windowNumber()
         };
+        let Ok(number) = i64::try_from(number) else {
+            return;
+        };
         crate::screen_share_control::unregister_overlay_window_number(number);
     }
 }
@@ -584,6 +587,9 @@ fn register_overlay_number(window: &tauri::WebviewWindow) {
     let number = unsafe {
         let window = &*(ns_window as *const objc2_app_kit::NSWindow);
         window.windowNumber()
+    };
+    let Ok(number) = i64::try_from(number) else {
+        return;
     };
     crate::screen_share_control::register_overlay_window_number(number);
 }

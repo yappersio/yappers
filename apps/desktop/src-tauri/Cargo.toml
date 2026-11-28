@@ -240,13 +240,13 @@ libc.workspace = true
 # Remote control on macOS (screen_share_control.rs): CGEvent posting, the
 # accessibility preflight and the HID idle clock. Already in Cargo.lock at
 # this exact version; nothing new is fetched.
-core-graphics = "=0.25.0"
+core-graphics = { version = "=0.25.0", features = ["highsierra"] }
 # The window list's dictionaries (screen_share_control.rs): which process
 # owns the window under a point. Already in Cargo.lock at this exact version.
 core-foundation = "=0.10.1"
 # The frontmost application for the Yappers-window guard (NSWorkspace). The same
 # locked version Tauri's WebKit dependency already builds; one of its features.
-objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["NSWorkspace", "NSRunningApplication", "NSWindow"] }
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["libc", "NSWorkspace", "NSRunningApplication", "NSWindow"] }
 # T13 SS8: the native screen capture (`state/screen_share/native/`). The three
 # crates the owner approved for one fetch on 2026-09-30 -- ScreenCaptureKit's
 # system picker and stream, VideoToolbox's hardware H.264 encoder, Core Media's
