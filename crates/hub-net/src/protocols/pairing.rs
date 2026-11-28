@@ -357,6 +357,10 @@ impl<S> PairingHandler<S> {
 
 impl<S: PairingBootstrapService> HubProtocolHandler for PairingHandler<S> {
     async fn accept(&self, connection: HubConnection) -> Result<(), AcceptError> {
+        crate::connection_observer::tag_endpoint_purpose(
+            connection.remote_id(),
+            crate::connection_observer::ConnectionPurpose::pairing(),
+        );
         match handle_pairing(
             &connection,
             &self.service,
@@ -1100,6 +1104,7 @@ impl PairingClient {
             return Err(PairingClientError::EndpointMismatch);
         }
 
+        let destination_id = destination.id;
         let connection = self.dialer.connect(endpoint, destination).await?;
         if connection.remote_id() != expected_initiator {
             connection.close(1u8.into(), b"pairing failed");
@@ -1126,6 +1131,12 @@ impl PairingClient {
             Err(_) => Err(PairingClientError::Timeout),
         };
         let result = result.map_err(map_session_finished);
+        if result.is_ok() {
+            crate::connection_observer::tag_endpoint_purpose(
+                destination_id,
+                crate::connection_observer::ConnectionPurpose::pairing(),
+            );
+        }
         close_pairing_result(&connection, result, b"pairing confirmation complete").await
     }
 

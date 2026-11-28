@@ -5,17 +5,20 @@ import { I18nProvider } from "../../i18n/I18nProvider";
 import { byRole } from "../../test/markup";
 import { deviceMessages as en } from "../../i18n/catalogs/en/devices";
 import { deviceMessages as tr } from "../../i18n/catalogs/tr/devices";
-import { summariseLinkMap } from "../../shared/theme/linkMapModel";
 import { ConnectedPeersView } from "./ConnectedPeers";
-import { connectedPeerNames, connectedPeersMap } from "./connectedPeersModel";
+import { connectedPeerGroups, connectedPeerNames } from "./connectedPeersModel";
 import type { ConnectedPeersQueryState } from "./connectedPeersQuery";
 
-const peer = (id: string, paths: ConnectedPeer["paths"]): ConnectedPeer => ({ endpointId: id.repeat(64),
-  accountId: null, deviceId: null, deviceGeneration: null, isSibling: false, displayName: null,
-  paths, connectionCount: paths.length, rttMs: null });
+const peer = (id: string, paths: ConnectedPeer["paths"], extra: Partial<ConnectedPeer> = {}): ConnectedPeer => ({
+  endpointId: id.repeat(64), accountId: null, deviceId: null, deviceGeneration: null, isSibling: false,
+  kind: "unknown", mirrorSpaceName: null, displayName: null, paths, relayHosts: [], directPaths: [],
+  connectedSinceMs: null, purpose: "unknown", purposeAccountId: null, purposeDeviceId: null,
+  purposeDeviceGeneration: null, purposeSpaceId: null, purposeSpaceName: null, purposeDisplayName: null,
+  connectionCount: paths.length, rttMs: null, ...extra });
 const snapshot = (overrides: Partial<ConnectedPeersSnapshot> = {}): ConnectedPeersSnapshot => ({
   accountId: "a".repeat(64), localDeviceId: "b".repeat(64), localDeviceGeneration: 1,
-  capturedAtMs: 123, available: true, partial: false, peers: [], deviceConnections: [], ...overrides });
+  capturedAtMs: 123, available: true, partial: false, homeRelayHost: "eu-1.relay.yappers.io",
+  privateMode: false, peers: [], deviceConnections: [], ...overrides });
 function render(data: ConnectedPeersSnapshot | null, locale: "en" | "tr" = "en",
   overrides: Partial<ConnectedPeersQueryState> = {}) {
   return renderToStaticMarkup(<I18nProvider initialPreference={locale} systemLanguages={[locale]}>
@@ -58,30 +61,52 @@ describe("Connected peers presentation", () => {
       expect(render(null, locale)).toContain(text.connectedLoading);
     },
   );
-  it("shows mixed/unknown as connected with neutral geometry, keeps same-account devices distinct", () => {
-    const data = snapshot({ partial: true, peers: [peer("c", ["direct", "relayed"]), peer("d", ["unknown"])] });
-    const map = connectedPeersMap(data, en, connectedPeerNames(data, en, () => null));
-    expect(map.edges.every(edge => edge.path === null && edge.connected && !edge.live)).toBe(true);
-    expect(map.nodes).toHaveLength(3);
-    expect(summariseLinkMap(map.nodes, map.edges).status).toEqual({ kind: "live", links: 2 });
-    const html = render(data);
-    expect(html).toContain("At least 2 connected");
-    expect(html).toContain("Direct · Relayed"); expect(html).toContain("Path unknown");
-    expect(html).not.toContain("online, no live link");
-    expect(html).not.toContain('data-part="pulse"');
+  it("shows the real direct-path class and relay host, never an address", () => {
+    const lan = peer("c", ["direct"], { directPaths: ["direct_lan"], purpose: "friend", kind: "person" });
+    const internet = peer("d", ["direct"], { directPaths: ["direct_internet"], purpose: "friend", kind: "person" });
+    const relayed = peer("e", ["relayed"], { relayHosts: ["eu-1.relay.yappers.io"], purpose: "friend", kind: "person" });
+    const html = render(snapshot({ peers: [lan, internet, relayed] }));
+    expect(html).toContain(en.connectedDirectLan);
+    expect(html).toContain(en.connectedDirectInternet);
+    expect(html).toContain(en.connectedRelayHost("eu-1"));
+    expect(html).not.toContain("127.0.0.1");
+    expect(html).toContain(en.networkLinksValue(2, 1));
   });
-  it("renders Turkish and shortest-RTT wording without address secrets", () => {
-    const html = render(snapshot({ peers: [{ ...peer("c", ["direct"]), rttMs: 0, connectionCount: 2 }] }), "tr");
+  it("renders Turkish and shortest-RTT wording", () => {
+    const html = render(snapshot({ peers: [{ ...peer("c", ["direct"]), rttMs: 3, connectionCount: 2 }] }), "tr");
     expect(html).toContain("Bağlantılar"); expect(html).toContain("Doğrudan");
-    expect(html).toContain("En kısa gecikme"); expect(html).not.toContain("127.0.0.1");
+    expect(html).toContain(tr.orbitRtt(3));
   });
-  it("names a friend by their name and numbers the peers it cannot name, so labels fit", () => {
-    const friend = { ...peer("e", ["direct"]), accountId: "f".repeat(64) };
-    const data = snapshot({ peers: [peer("c", ["direct"]), friend, peer("d", ["relayed"])] });
-    const names = connectedPeerNames(data, en,
-      (accountId) => accountId === "f".repeat(64) ? "sam" : null);
-    expect([...names.values()]).toEqual(["Other 1", "sam", "Other 2"]);
-    expect(connectedPeersMap(data, en, names).nodes.map((node) => node.label))
-      .toEqual(["This device", "Other 1", "sam", "Other 2"]);
+  it("names servers by role, separates them from people and counts only people", () => {
+    const friend = peer("c", ["direct"], { accountId: "f".repeat(64), kind: "person", purpose: "friend",
+      purposeAccountId: "f".repeat(64), displayName: "sam" });
+    const mailbox = peer("d", ["relayed"], { kind: "mailbox", purpose: "mailbox",
+      relayHosts: ["eu-1.relay.yappers.io"] });
+    const mirror = peer("e", ["relayed"], { kind: "mirror", purpose: "mirror",
+      purposeSpaceId: "9".repeat(64), purposeSpaceName: "Book club" });
+    const unknown = peer("b", ["direct"], { kind: "unknown" });
+    const data = snapshot({ peers: [friend, mailbox, mirror, unknown] });
+    const groups = connectedPeerGroups(data);
+    expect(groups.people.map((row) => row.kind)).toEqual(["person"]);
+    expect(groups.servers.map((row) => row.kind)).toEqual(["mailbox", "mirror"]);
+    expect(groups.other.map((row) => row.kind)).toEqual(["unknown"]);
+    const names = connectedPeerNames(data, en, (accountId) => accountId === "f".repeat(64) ? "sam" : null);
+    expect([...names.values()]).toEqual(["sam", en.connectedServerMailbox,
+      en.connectedServerMirror("Book club"), en.connectedUnknown]);
+    const html = render(data);
+    expect(html).toContain(en.connectedCount(1, false));
+    expect(html).toContain(en.connectedServersTitle);
+    expect(html).toContain(en.connectedOtherTitle);
+    expect(html).toContain(en.connectedServerMirror("Book club"));
+    expect(html).not.toContain(en.connectedOtherPeer(1));
+  });
+  it("shows a Space member's Space and connected-since time in the row", () => {
+    const member = peer("e", ["direct"], { accountId: "f".repeat(64), kind: "person", purpose: "space_member",
+      purposeAccountId: "f".repeat(64), purposeSpaceId: "9".repeat(64), purposeSpaceName: "Book club",
+      purposeDisplayName: "Ada", connectedSinceMs: 1_700_000_000_000 });
+    const html = render(snapshot({ peers: [member] }));
+    expect(html).toContain("Ada");
+    expect(html).toContain("Book club");
+    expect(html).toContain(en.connectedSince);
   });
 });

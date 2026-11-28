@@ -23,6 +23,7 @@ async fn friends_with_account_core() -> Friends {
                 status: None,
                 avatar: crate::ProfileAvatarUpdate::Keep,
                 banner: crate::ProfileBannerUpdate::Keep,
+                automated: None,
             },
             1_900,
         )

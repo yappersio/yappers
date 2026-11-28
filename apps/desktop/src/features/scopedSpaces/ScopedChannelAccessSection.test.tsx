@@ -28,6 +28,7 @@ const LOCAL: ScopedSpaceMember = {
   hasAvatar: false,
   photoHash: null,
   profileRevision: null,
+  automated: false,
 };
 const ALICE: ScopedSpaceMember = {
   accountId: "2".repeat(64),
@@ -40,6 +41,7 @@ const ALICE: ScopedSpaceMember = {
   hasAvatar: false,
   photoHash: null,
   profileRevision: null,
+  automated: false,
 };
 const BOB: ScopedSpaceMember = { ...ALICE, accountId: "4".repeat(64) };
 const MEMBERS = [LOCAL, ALICE, BOB];

@@ -2,8 +2,14 @@
 //! endpoint, destination and protocol, reused while it idles less than the pool's quiet
 //! period and closed once it idled that long with no request on it. The
 //! handlers on the other side close a connection that carried no request for
-//! [`CONNECTION_IDLE_TIMEOUT`], so a reused connection never meets that close
+//! their idle timeout, so a reused connection never meets that close
 //! mid-request.
+//!
+//! Mailbox stores are infrastructure that periodic work visits: their links
+//! keep a longer quiet period than person-to-person protocols, so a check
+//! every 10-30 seconds reuses the authenticated QUIC connection instead of
+//! paying a new handshake each time. A destination no configured work names
+//! still uses the short period; the kind, never latency, chooses it.
 
 use std::{
     collections::HashMap,
@@ -19,6 +25,10 @@ use std::ops::Deref;
 /// How long a pooled connection may sit unused and still carry the next
 /// request: well inside the handlers' idle close.
 const MAX_REUSE_IDLE: Duration = Duration::from_secs(15);
+/// How long a mailbox link may sit unused. Periodic mailbox checks run inside
+/// this window, and the mailbox handler keeps its side for
+/// `hub-net`'s mailbox idle close.
+const MAILBOX_REUSE_IDLE: Duration = Duration::from_secs(40);
 /// How long a handler keeps a connection that carries no request before it
 /// closes it.
 pub const CONNECTION_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -40,6 +50,7 @@ pub struct ConnectionPool(Arc<PoolState>);
 #[derive(Debug)]
 struct PoolState {
     max_idle: Duration,
+    mailbox_max_idle: Duration,
     connections: Mutex<HashMap<PoolKey, PooledConnection>>,
     dials: Mutex<HashMap<PoolKey, Weak<DialSlot>>>,
     dial_capacity: Arc<tokio::sync::Semaphore>,
@@ -50,6 +61,14 @@ impl PoolState {
         self.connections
             .lock()
             .unwrap_or_else(|error| error.into_inner())
+    }
+
+    /// The quiet period of a pooled link by the protocol it carries.
+    fn idle_for(&self, protocol: HubProtocol) -> Duration {
+        match protocol {
+            HubProtocol::Mailbox => self.mailbox_max_idle,
+            _ => self.max_idle,
+        }
     }
 }
 
@@ -115,21 +134,32 @@ impl Drop for PooledRequest {
 
 impl Default for ConnectionPool {
     fn default() -> Self {
-        Self::with_max_idle(MAX_REUSE_IDLE)
+        Self::with_idle(MAX_REUSE_IDLE, MAILBOX_REUSE_IDLE)
     }
 }
 
 impl ConnectionPool {
     /// A pool whose connections close after `max_idle` without a request.
-    /// Tests shorten it; every client uses [`MAX_REUSE_IDLE`].
+    /// Tests shorten it, every protocol included; production pools use
+    /// [`Self::default`]'s per-protocol periods.
     #[must_use]
     pub fn with_max_idle(max_idle: Duration) -> Self {
+        Self::with_idle(max_idle, max_idle)
+    }
+
+    fn with_idle(max_idle: Duration, mailbox_max_idle: Duration) -> Self {
         Self(Arc::new(PoolState {
             max_idle,
+            mailbox_max_idle,
             connections: Mutex::new(HashMap::new()),
             dials: Mutex::new(HashMap::new()),
             dial_capacity: Arc::new(tokio::sync::Semaphore::new(MAX_POOLED_CONNECTIONS)),
         }))
+    }
+
+    #[cfg(test)]
+    fn with_idle_for_test(max_idle: Duration, mailbox_max_idle: Duration) -> Self {
+        Self::with_idle(max_idle, mailbox_max_idle)
     }
 
     /// How many connections the pool holds.
@@ -214,12 +244,11 @@ impl ConnectionPool {
         protocol: HubProtocol,
     ) -> Option<PooledRequest> {
         let now = Instant::now();
-        let max_idle = self.0.max_idle;
         let mut pooled = self.lock();
-        pooled.retain(|_, entry| {
+        pooled.retain(|key, entry| {
             !entry.connection.is_closed()
                 && (entry.in_flight > 0
-                    || now.saturating_duration_since(entry.last_used) < max_idle)
+                    || now.saturating_duration_since(entry.last_used) < self.0.idle_for(key.2))
         });
         let entry = pooled.get_mut(&(local, destination, protocol))?;
         entry.last_used = now;
@@ -338,11 +367,12 @@ async fn close_when_idle(pool: Weak<PoolState>, key: PoolKey, watched: Weak<HubC
                 return;
             };
             let now = Instant::now();
-            let idle_until = entry.last_used + pool.max_idle;
+            let idle = pool.idle_for(key.2);
+            let idle_until = entry.last_used + idle;
             if entry.in_flight > 0 {
                 // A request in flight keeps the connection; its settle restarts
                 // the quiet period.
-                now + pool.max_idle
+                now + idle
             } else if idle_until > now {
                 idle_until
             } else {
@@ -353,5 +383,85 @@ async fn close_when_idle(pool: Weak<PoolState>, key: PoolKey, watched: Weak<HubC
             }
         };
         tokio::time::sleep_until(wake_at).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use crate::{EndpointConfig, EndpointMode, HubDialer, IrohEndpoint};
+    use iroh::{SecretKey, endpoint::Connection};
+
+    async fn endpoint(marker: u8) -> IrohEndpoint {
+        EndpointConfig::new(
+            SecretKey::from_bytes(&[marker; 32]),
+            EndpointMode::LocalOnly,
+        )
+        .bind()
+        .await
+        .unwrap()
+    }
+
+    async fn dial(
+        client: &IrohEndpoint,
+        server: &IrohEndpoint,
+        protocol: HubProtocol,
+    ) -> (Arc<HubConnection>, Connection) {
+        let accept = async { server.accept().await.unwrap().await.unwrap() };
+        let dialer = HubDialer::new(protocol);
+        let connect = dialer.connect(client, server.addr());
+        let (incoming, outgoing) = tokio::join!(accept, connect);
+        (Arc::new(outgoing.unwrap()), incoming)
+    }
+
+    #[test]
+    fn the_default_pool_keeps_mailbox_links_longer_than_other_protocols() {
+        let pool = ConnectionPool::default();
+        assert_eq!(pool.0.idle_for(HubProtocol::Mailbox), MAILBOX_REUSE_IDLE);
+        assert_eq!(pool.0.idle_for(HubProtocol::FriendPacket), MAX_REUSE_IDLE);
+    }
+
+    #[tokio::test]
+    async fn a_periodic_mailbox_use_reuses_its_link_while_a_stranger_protocol_drops() {
+        let client = endpoint(0xb1).await;
+        let server = endpoint(0xb2).await;
+        server.set_alpns(vec![
+            HubProtocol::Mailbox.alpn().to_vec(),
+            HubProtocol::FriendPacket.alpn().to_vec(),
+        ]);
+        // The ordinary quiet period is 60 ms here; only the mailbox protocol
+        // gets the longer one, as it does in production.
+        let pool = ConnectionPool::with_idle_for_test(
+            Duration::from_millis(60),
+            Duration::from_millis(240),
+        );
+        let (mailbox, _mailbox_incoming) = dial(&client, &server, HubProtocol::Mailbox).await;
+        let (stranger, _stranger_incoming) =
+            dial(&client, &server, HubProtocol::FriendPacket).await;
+        pool.insert(client.id(), HubProtocol::Mailbox, mailbox)
+            .finish(true);
+        pool.insert(client.id(), HubProtocol::FriendPacket, stranger)
+            .finish(true);
+        assert_eq!(pool.len(), 2);
+
+        // A check inside the long quiet period reuses the authenticated link.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let lease = pool
+            .checkout(client.id(), server.id(), HubProtocol::Mailbox)
+            .expect("a mailbox link survives between periodic checks");
+        lease.finish(true);
+        assert_eq!(pool.len(), 1, "the stranger protocol link has expired");
+
+        // Past the long period the mailbox link closes like any other.
+        tokio::time::sleep(Duration::from_millis(280)).await;
+        assert!(
+            pool.checkout(client.id(), server.id(), HubProtocol::Mailbox)
+                .is_none()
+        );
+        assert!(pool.is_empty());
+
+        client.close().await;
+        server.close().await;
     }
 }

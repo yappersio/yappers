@@ -24,6 +24,7 @@ const MEMBER: ScopedSpaceMember = {
   hasAvatar: false,
   photoHash: null,
   profileRevision: null,
+  automated: false,
 };
 
 /** The local account holds `manage_roles` and the moderation bits, but not `manage_channels`. */

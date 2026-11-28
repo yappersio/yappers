@@ -668,7 +668,9 @@ fn scoped_space_avatar_fetch_error_kind(error: &ScopedSpaceAvatarFetchError) -> 
     match error {
         E::ContentUnavailable => ScopedErrorKind::NetworkUnavailable,
         E::Room(inner) => scoped_room_error_kind(inner),
-        E::NoAvatar(_) | E::NoMemberPhoto { .. } => ScopedErrorKind::NotFound,
+        E::NoAvatar(_) | E::NoMemberPhoto { .. } | E::NoBotCommands { .. } => {
+            ScopedErrorKind::NotFound
+        }
         E::NoSound { .. } => ScopedErrorKind::SoundNotFound,
         E::AlreadyAvailable => ScopedErrorKind::Internal,
         E::NoConnectedPeer

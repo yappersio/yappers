@@ -22,7 +22,7 @@ function contact(accountId: string, state: ContactSnapshot["state"], displayName
     accountId,
     state,
     requestId: null,
-    profile: { displayName, about: null, status: null, hasAvatar: false, photoHash: null, banner: null, revision: 1 },
+    profile: { displayName, about: null, status: null, hasAvatar: false, photoHash: null, banner: null, revision: 1, automated: false },
     canAccept: false,
     canIgnore: false,
     canBlock: true,
@@ -41,6 +41,7 @@ function member(accountId: string, displayName: string | null): ScopedSpaceMembe
     hasAvatar: false,
     profileRevision: null,
     photoHash: null,
+    automated: false,
   };
 }
 

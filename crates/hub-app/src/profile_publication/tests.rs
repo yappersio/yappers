@@ -162,6 +162,7 @@ fn set_profile(account: &LocalAccount, name: &str, avatar: ProfileAvatarUpdate, 
                 status: None,
                 avatar,
                 banner: crate::ProfileBannerUpdate::Keep,
+                automated: None,
             },
             at_ms,
         )

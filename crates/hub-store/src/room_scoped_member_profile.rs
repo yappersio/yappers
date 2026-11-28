@@ -36,6 +36,7 @@
 //! full only when a full pass is due (`store_health`).
 
 use hub_core::{
+    bot_commands::BotCommandsRef,
     codec::{decode_canonical_body, encode_canonical_body},
     ids::{AccountId, CiphertextBlobHash, RoomId},
     room_member_profile_card::{
@@ -57,12 +58,14 @@ const VALUE_FIXED_BYTES: usize = size_of::<u16>();
 const NAME_VALUE_VERSION: u16 = 1;
 /// A names row's version, manifest generation, profile revision and photo
 /// flag; the photo's hash and length follow when the photo flag is set, then
-/// the invite flag, its seal time and code when set, then the display name's
-/// UTF-8.
+/// the invite flag, its seal time and code when set, then the automated flag
+/// (0 or 1), then the command list flag, its hash and length when set, then
+/// the display name's UTF-8.
 const NAME_FIXED_BYTES: usize = size_of::<u16>() + size_of::<u32>() + size_of::<u64>() + 1;
 const NAME_PHOTO_BYTES: usize = 32 + size_of::<u32>();
 const NAME_INVITE_BYTES: usize = size_of::<u64>() + 16;
-const NAME_MIN_BYTES: usize = NAME_FIXED_BYTES + 1;
+const NAME_COMMANDS_BYTES: usize = 32 + size_of::<u32>();
+const NAME_MIN_BYTES: usize = NAME_FIXED_BYTES + 3;
 
 /// The member cards this store keeps before it evicts the oldest (see the
 /// module doc): the members of every Space it holds cards of, together.
@@ -106,6 +109,10 @@ pub struct RoomScopedMemberName {
     pub photo: Option<MemberPhoto>,
     /// #150: the member code on the stored card, if it carries one.
     pub invite: Option<MemberInvite>,
+    /// The card declares the account automated (a bot).
+    pub automated: bool,
+    /// The bot's command list the card names, which members fetch by hash.
+    pub commands: Option<BotCommandsRef>,
 }
 
 impl RoomScopedMemberName {
@@ -119,6 +126,8 @@ impl RoomScopedMemberName {
             display_name: card.display_name.as_str().to_owned(),
             photo: card.ext.photo,
             invite: card.ext.invite,
+            automated: card.ext.automated == Some(true),
+            commands: card.ext.commands,
         }
     }
 }
@@ -505,6 +514,15 @@ fn encode_name(name: &RoomScopedMemberName) -> Vec<u8> {
         }
         None => value.push(0),
     }
+    value.push(u8::from(name.automated));
+    match &name.commands {
+        Some(commands) => {
+            value.push(1);
+            value.extend_from_slice(commands.hash.as_bytes());
+            value.extend_from_slice(&commands.bytes.to_be_bytes());
+        }
+        None => value.push(0),
+    }
     value.extend_from_slice(name.display_name.as_bytes());
     value
 }
@@ -551,6 +569,26 @@ fn decode_name(
         }
         _ => return Err(corrupt()),
     };
+    let (automated, rest) = match rest.split_first() {
+        Some((0, rest)) => (false, rest),
+        Some((1, rest)) => (true, rest),
+        _ => return Err(corrupt()),
+    };
+    let (commands, rest) = match rest.split_first() {
+        Some((0, rest)) => (None, rest),
+        Some((1, rest)) if rest.len() > NAME_COMMANDS_BYTES => {
+            let hash: [u8; 32] = rest[..32].try_into().map_err(|_| corrupt())?;
+            let bytes = u32::from_be_bytes(rest[32..36].try_into().map_err(|_| corrupt())?);
+            (
+                Some(BotCommandsRef {
+                    hash: CiphertextBlobHash::from_bytes(hash),
+                    bytes,
+                }),
+                &rest[NAME_COMMANDS_BYTES..],
+            )
+        }
+        _ => return Err(corrupt()),
+    };
     let display_name = std::str::from_utf8(rest).map_err(|_| corrupt())?.to_owned();
     let account: [u8; 32] = key[RoomId::BYTE_LEN..].try_into().map_err(|_| corrupt())?;
     Ok(RoomScopedMemberName {
@@ -560,6 +598,8 @@ fn decode_name(
         display_name,
         photo,
         invite,
+        automated,
+        commands,
     })
 }
 
@@ -937,6 +977,8 @@ mod tests {
                 display_name: "Grace".to_owned(),
                 photo: Some(photo),
                 invite: None,
+                automated: false,
+                commands: None,
             }
         );
         drop(store);

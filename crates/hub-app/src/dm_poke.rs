@@ -1456,6 +1456,69 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn forged_claims_from_one_endpoint_stop_after_five_authority_failures() {
+        use hub_core::{
+            dm_poke::{DmPokeNotice, DmPokeUnsigned},
+            wire::WireVersion,
+        };
+        use hub_net::{FriendPacketService, LiveNoticeKind};
+
+        let fixture = crate::friend_private_decision::lifecycle_tests::AcceptedFixture::new();
+        own_owner(&fixture);
+        let identity = fixture.app.store().local_identity().unwrap().unwrap();
+        let friend = fixture.peer.account_id();
+        let ingress = crate::FriendPacketIngress::new_with_authority(
+            Arc::clone(&fixture.app),
+            fixture.local.device(0),
+            fixture
+                .app
+                .current_manifest_authority(identity.account_id())
+                .unwrap(),
+        )
+        .unwrap();
+        let forged_endpoint = hub_core::ids::IrohEndpointId::from_bytes([0x55; 32]);
+        let peer = hub_net::AuthenticatedTransportPeer::from_endpoint_id(forged_endpoint);
+        let notice = DmPokeNotice {
+            connection_proof: [1; 32],
+            unsigned: DmPokeUnsigned {
+                version: WireVersion::new(),
+                from_account: friend,
+                to_account: identity.account_id(),
+                from_device: fixture.peer.device(0).device_id(),
+                device_generation: 1,
+                sequence: 1,
+                at_ms: 1_000,
+                ext: Default::default(),
+            },
+        };
+        for _ in 0..30 {
+            if !ingress.admit_live_notice(peer, LiveNoticeKind::Poke) {
+                continue;
+            }
+            let _ = ingress.handle_poke(peer, notice.clone()).await;
+        }
+        assert_eq!(
+            fixture.app.live_sender_checks_for_test(),
+            crate::friend_packet_ingress::POKE_AUTH_FAILURES as usize,
+            "only five forged claims reach the authority check"
+        );
+        assert!(!ingress.admit_live_notice(peer, LiveNoticeKind::Poke));
+
+        let other = hub_net::AuthenticatedTransportPeer::from_endpoint_id(
+            hub_core::ids::IrohEndpointId::from_bytes([0x66; 32]),
+        );
+        assert!(
+            ingress.admit_live_notice(other, LiveNoticeKind::Poke),
+            "another endpoint is unaffected"
+        );
+        let _ = ingress.handle_poke(other, notice).await;
+        assert_eq!(
+            fixture.app.live_sender_checks_for_test(),
+            crate::friend_packet_ingress::POKE_AUTH_FAILURES as usize + 1
+        );
+    }
+
     #[test]
     fn an_unfriended_peer_loses_all_receiver_state_and_its_mute() {
         let fixture = crate::friend_private_decision::lifecycle_tests::AcceptedFixture::new();

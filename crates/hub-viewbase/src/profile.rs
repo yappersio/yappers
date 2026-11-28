@@ -55,6 +55,12 @@ pub struct ProfileReduction {
     pub banner: Option<hub_core::domain::ProfileBannerKey>,
     /// The selected photo reference, kept outside the frozen stored ProfileView shape.
     pub small_avatar_ref: Option<hub_core::profile_avatar::ProfileAvatarBlobRef>,
+    /// Whether `profile`'s operation declares the account automated (a bot), kept outside the
+    /// stored ProfileView shape like the banner.
+    pub automated: bool,
+    /// The command list `profile`'s operation names (a bot's slash commands), kept outside the
+    /// stored ProfileView shape like the banner.
+    pub commands: Option<hub_core::bot_commands::BotCommandsRef>,
     /// Whether the selected profile accepts friend pokes; absent means false.
     pub accepts_pokes: bool,
     pub heads: Vec<OperationId>,
@@ -374,6 +380,12 @@ fn reduce_profile_iter<'a>(
             .ext
             .small_avatar_ref
     });
+    let automated = profile.as_ref().is_some_and(|selected| {
+        profile_body(selected.operation_id, &indexed).ext.automated == Some(true)
+    });
+    let commands = profile
+        .as_ref()
+        .and_then(|selected| profile_body(selected.operation_id, &indexed).ext.commands);
     let accepts_pokes = profile
         .as_ref()
         .and_then(|selected| {
@@ -388,6 +400,8 @@ fn reduce_profile_iter<'a>(
         profile,
         banner,
         small_avatar_ref,
+        automated,
+        commands,
         accepts_pokes,
         heads,
         accepted,

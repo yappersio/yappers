@@ -258,6 +258,7 @@ mod join_tests;
 // Plan slice S47b (ADR 0039): the display name each member shows the others
 // of a Space -- redacted, device-signed member profile cards exchanged over
 // the Space's sessions and kept per Space.
+mod bot_commands;
 #[cfg(test)]
 mod flood_tests;
 mod member_moderation;
@@ -510,6 +511,8 @@ pub use blueprint::{
     BlueprintChannelPermissions, BlueprintMissing, BlueprintOverride, BlueprintPart, BlueprintRole,
     BlueprintTarget, SpaceBlueprint,
 };
+pub use bot_commands::ScopedBotCommands;
+pub(crate) use bot_commands::{ScopedBotCommandsReference, custody_own_bot_commands};
 pub use denial::{ScopedMassDenial, ScopedMassDenialReport, ScopedMassSkip};
 pub(crate) use join_preview::{ScopedJoinPreviewCache, attach_join_preview_server};
 pub use join_request::{
@@ -1163,6 +1166,10 @@ pub enum ScopedRoomError {
         channel_id: RoomChannelId,
         target_operation_id: RoomOperationId,
     },
+    /// A slash command names a bot that is no current member of the Space, its text does not
+    /// start with `/<name>`, or its invocation is malformed (docs/design/bot-accounts.md).
+    #[error("the bot command is invalid")]
+    InvalidBotCommand,
     /// ADR 0055 plan slice S42c: a reaction's, pin's or unpin's own refusal
     /// for a `message_id` naming no message the local account's history of
     /// `channel_id` shows here -- the message-id counterpart of
@@ -4219,6 +4226,52 @@ impl ScopedRoomUseCases {
         payload.ext.thread = thread.map(Some);
         self.author_message(
             device, room_id, channel_id, &text, payload, reply_to, completes, now_ms, true, poll,
+        )
+    }
+
+    /// Runs a bot's slash command in `channel_id` of `room_id` (docs/design/bot-accounts.md,
+    /// "Commands"), in the thread `thread` when one is named: one `MESSAGE_CREATED` whose payload
+    /// carries `invocation` and whose text is `fallback_text`, the readable `/<name> …` line an
+    /// older build shows, signed by `device`. The bot must be a current member of the Space and
+    /// the text must start with `/<name>`. Space pacing, timeouts and the word filter apply as
+    /// to any message.
+    #[allow(clippy::too_many_arguments)]
+    pub fn send_bot_command(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        thread: Option<RoomOperationId>,
+        invocation: hub_core::bot_commands::BotInvocation,
+        fallback_text: &str,
+        now_ms: u64,
+    ) -> Result<ScopedMessageSent, ScopedRoomError> {
+        let state = governance::state(&self.app, room_id)?;
+        let prefix = format!("/{}", invocation.name.as_str());
+        let fallback_names = fallback_text == prefix
+            || fallback_text
+                .strip_prefix(&prefix)
+                .is_some_and(|rest| rest.starts_with(' '));
+        if !state.is_member(invocation.bot)
+            || !fallback_names
+            || invocation.validate_shape().is_err()
+        {
+            return Err(ScopedRoomError::InvalidBotCommand);
+        }
+        let mut payload = channel_message_payload(fallback_text, &[])?;
+        payload.ext.bot_command = Some(invocation);
+        payload.ext.thread = thread.map(Some);
+        self.author_message(
+            device,
+            room_id,
+            channel_id,
+            fallback_text,
+            payload,
+            None,
+            None,
+            now_ms,
+            true,
+            None,
         )
     }
 

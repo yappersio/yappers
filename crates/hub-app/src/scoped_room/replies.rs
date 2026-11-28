@@ -65,6 +65,7 @@ enum ReplyTarget {
         excerpt: String,
         has_attachments: bool,
         expression: Option<ScopedMessageExpression>,
+        command: Option<String>,
     },
     Deleted {
         author_account_id: AccountId,
@@ -182,6 +183,10 @@ impl ScopedRoomUseCases {
                 ReplyTarget::Available { expression, .. } => *expression,
                 ReplyTarget::Deleted { .. } | ReplyTarget::Missing => None,
             };
+            reply.command = match &targets[&target_operation_id] {
+                ReplyTarget::Available { command, .. } => command.clone(),
+                ReplyTarget::Deleted { .. } | ReplyTarget::Missing => None,
+            };
             reply.state = match &targets[&target_operation_id] {
                 ReplyTarget::Available {
                     author_account_id,
@@ -290,7 +295,15 @@ impl ScopedRoomUseCases {
         } else {
             None
         };
+        let command = body
+            .payload
+            .ext
+            .bot_command
+            .as_ref()
+            .filter(|invocation| invocation.validate_shape().is_ok())
+            .map(|invocation| invocation.name.as_str().to_owned());
         Ok(ReplyTarget::Available {
+            command,
             author_account_id,
             excerpt: filtered
                 .text

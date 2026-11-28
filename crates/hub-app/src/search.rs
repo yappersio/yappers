@@ -30,6 +30,8 @@ pub struct KnownProfile {
     pub small_avatar_ref: Option<hub_core::profile_avatar::ProfileAvatarBlobRef>,
     /// C25: the built-in backdrop key the profile names as its banner.
     pub banner: Option<String>,
+    /// The signed card declares the account automated (a bot).
+    pub automated: bool,
     pub profile_revision: u64,
     pub cached_at_ms: u64,
 }
@@ -71,6 +73,10 @@ impl<'app> ProfileSearchUseCases<'app> {
             .app
             .profile_banner(identity.account_id(), profile.operation_id)?
             .ok_or(ProfileSearchError::ProfileUnavailable)?;
+        let automated = self
+            .app
+            .profile_automated(identity.account_id(), profile.operation_id)?
+            .ok_or(ProfileSearchError::ProfileUnavailable)?;
         let manifest = view.manifest().clone();
         let selected_reference = self
             .app
@@ -80,6 +86,10 @@ impl<'app> ProfileSearchUseCases<'app> {
         let accepts_pokes = self
             .app
             .profile_accepts_pokes(identity.account_id(), profile.operation_id)?
+            .ok_or(ProfileSearchError::ProfileUnavailable)?;
+        let commands = self
+            .app
+            .profile_commands(identity.account_id(), profile.operation_id)?
             .ok_or(ProfileSearchError::ProfileUnavailable)?;
         let unsigned = ProfileCardUnsigned {
             version: WireVersion::new(),
@@ -97,6 +107,8 @@ impl<'app> ProfileSearchUseCases<'app> {
             ext: ProfileCardExt {
                 banner,
                 small_avatar_ref,
+                automated: automated.then_some(true),
+                commands,
                 accepts_pokes: accepts_pokes.then_some(true),
                 ..ProfileCardExt::default()
             },
@@ -277,6 +289,7 @@ fn known_profile(snapshot: ProfileCacheSnapshot) -> Result<KnownProfile, Profile
             .banner
             .as_ref()
             .map(|key| key.as_str().to_owned()),
+        automated: card.unsigned.ext.automated == Some(true),
         profile_revision: card.unsigned.profile_revision,
         cached_at_ms: snapshot.cached_at_ms(),
     })

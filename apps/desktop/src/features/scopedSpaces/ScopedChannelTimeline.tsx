@@ -21,6 +21,7 @@ import { MentionEnvironmentProvider, ChannelMentionProvider } from "../messageBo
 import { impersonatedFriendInLists, memberNameIndex, sameNameElsewhere } from "../people/nameMatch";
 
 import { ScopedBlockedRun, createRevealedStore } from "./ScopedBlockedNotice";
+import { BotBadge } from "../people/BotBadge";
 import { publishAuthorFacts, releaseAuthorFacts, useAuthorFacts, type AuthorFacts } from "./scopedAuthorFacts";
 import { ScopedMessageRow, type ScopedMessageRowProps } from "./ScopedMessageRow";
 import { ScopedRoleBadge } from "./ScopedRoleName";
@@ -242,7 +243,7 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
       const sameNameMember = author.kind === "member"
         && sameNameElsewhere(memberNameLookup, accountId, author.name) !== null;
       entries.push([accountId, { name: author.name, roleLabel, roleIsUserText, color, badge,
-        copiedName: copied?.name ?? null, sameNameMember }]);
+        copiedName: copied?.name ?? null, sameNameMember, bot: memberIndex?.get(accountId)?.automated === true }]);
     }
     return entries;
   }, [backgrounds, contacts, effective.look, memberIndex, memberLooks, memberNameLookup, naming, newestFirst, ownerAccountId, roleLabels, roles]);
@@ -469,8 +470,9 @@ const AuthorGroup = memo(function AuthorGroup({
   if (facts === undefined) return null;
   const own = group.author === localAccountId;
   const badge =
-    facts.badge === null && facts.copiedName === null && !facts.sameNameMember ? undefined : (
+    facts.badge === null && facts.copiedName === null && !facts.sameNameMember && !facts.bot ? undefined : (
       <>
+        {facts.bot && <BotBadge />}
         {facts.copiedName !== null && <NotFriendMark friendName={facts.copiedName} />}
         {facts.copiedName === null && facts.sameNameMember && <SameNameMemberMark />}
         {facts.badge !== null && (

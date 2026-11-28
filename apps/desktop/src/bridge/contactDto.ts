@@ -7,7 +7,10 @@ import {
 
 export function parseContactProfile(value: unknown): ContactProfileSnapshot {
   const profile = record(value, "Contact profile");
-  const keys = ["displayName", "about", "status", "hasAvatar", "photoHash", "banner", "revision"];
+  const keys = [
+    "displayName", "about", "status", "hasAvatar", "photoHash", "banner",
+    "automated", "revision",
+  ];
   exactKeys(
     profile,
     Object.hasOwn(profile, "acceptsPokes") ? [...keys, "acceptsPokes"] : keys,
@@ -18,6 +21,7 @@ export function parseContactProfile(value: unknown): ContactProfileSnapshot {
   }
   for (const key of ["about", "status", "banner"]) assertOptionalString(profile[key], key);
   assertBoolean(profile.hasAvatar, "Profile avatar");
+  assertBoolean(profile.automated, "Profile automated");
   assertOptionalScopedId(profile.photoHash, "Profile photo");
   if (profile.revision !== null) assertSafeCount(profile.revision, "Profile revision");
   if (profile.acceptsPokes !== undefined) assertBoolean(profile.acceptsPokes, "Profile pokes");

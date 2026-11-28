@@ -299,6 +299,8 @@ export function buildSpaceState(spec, localKey) {
       ...(spec.memberNames?.[person] === undefined ? {} : { searchName: spec.memberNames[person] }),
       membershipOperationId: membershipId(key, person),
       isAdmin: spec.admins.includes(person),
+      automated: spec.bots?.includes(person) === true,
+      ...(spec.botCommands?.[person] === undefined ? {} : { commands: spec.botCommands[person] }),
       roleIds: spec.roles
         .filter((role) => role.members.includes(person))
         .map((role) => roleId(key, role.key)),
@@ -473,6 +475,8 @@ export function memberView(space, member, account, photos = {}) {
     hasAvatar: photo !== undefined,
     photoHash: null,
     profileRevision: photo === undefined ? null : photo.revision,
+    // A preview member may run as a bot (docs/design/bot-accounts.md).
+    automated: member.automated === true,
   };
 }
 

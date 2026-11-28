@@ -76,12 +76,20 @@ import {
 import { scopedSendKey, scopedSendQueue } from "./scopedSendQueue";
 import { editScopedMessageAction } from "./scopedSpaceActions";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
-import { scopedMemberNames, type ScopedAuthorNaming } from "./scopedTimelineAdapter";
+import { scopedAuthor, scopedMemberNames, type ScopedAuthorNaming } from "./scopedTimelineAdapter";
 import { ScopedTypingLine } from "./ScopedTypingLine";
 import { useScopedSendPacing } from "./useScopedSendPacing";
 import { useScopedTypingSender } from "./useScopedTypingSender";
 import { useWordFilterGate } from "./useWordFilterGate";
 import { threadScopeId } from "./threads/threadModel";
+import { BotCommandDialog } from "./botCommands/BotCommandDialog";
+import type { SlashBot, SlashItem } from "./botCommands/botCommandModel";
+import { runnable } from "./botCommands/botCommandModel";
+import { useBotCommands } from "./botCommands/botCommandsStore";
+import { useSlashCommands } from "./botCommands/useSlashCommands";
+import { scopedSendBotCommand } from "../../bridge/scopedBotCommandsBridge";
+import { scopedRolesKey } from "./scopedSpaceQueryRuntime";
+import { useStore } from "zustand";
 import { composerPaceLine, newcomerBlock, newcomerLeftParts, paceLocksComposer } from "./scopedPacingModel";
 
 /** The channel message limit in characters (design-system 10.2); the counter shows from 3,600. */
@@ -495,6 +503,56 @@ export function ScopedComposer({
     contextKey: `${accountId}:${spaceId}:${scopeId}`,
   });
   followRef.current = mention.follow;
+
+  // docs/design/bot-accounts.md, "Commands": the Space's bots and the commands they answer. A "/"
+  // that opens the draft lists them; a picked command with options opens its form.
+  const botMembers = useMemo(
+    () => (members ?? []).filter((member) => member.automated && !member.isLocal),
+    [members],
+  );
+  const botIds = useMemo(() => botMembers.map((member) => member.accountId), [botMembers]);
+  const botEntries = useBotCommands(spaceId, readOnly ? [] : botIds);
+  const slashBots = useMemo<SlashBot[]>(
+    () => botMembers.flatMap((member, index) => {
+      const entry = botEntries[index];
+      const commands = entry?.status === "ready" ? entry.commands.filter(runnable) : [];
+      return commands.length === 0 ? [] : [{
+        accountId: member.accountId,
+        name: scopedAuthor(member.accountId, naming).name,
+        commands,
+      }];
+    }),
+    [botEntries, botMembers, naming],
+  );
+  const rolesEntry = useStore(scopedSpaceQueryStore, (state) => state.entries[scopedRolesKey(spaceId)]);
+  const roles = rolesEntry?.kind === "roles" ? rolesEntry.roles : null;
+  const [commandForm, setCommandForm] = useState<SlashItem | null>(null);
+  const runPicked = useCallback((item: SlashItem) => {
+    setValue("");
+    if (item.command.options.length > 0) {
+      setCommandForm(item);
+      return;
+    }
+    // A command with no options runs at once, as Discord runs one.
+    void scopedSendBotCommand({
+      spaceId,
+      channelId,
+      thread: thread ?? null,
+      botAccountId: item.bot.accountId,
+      name: item.command.name,
+      options: [],
+      text: `/${item.command.name}`,
+    }).catch((error: unknown) => {
+      toast.show({ tone: "danger", title: text.errorMessage(commandErrorCode(error)) });
+    });
+  }, [channelId, spaceId, text, thread]);
+  const slash = useSlashCommands({
+    enabled: !readOnly && editing === null,
+    value,
+    anchor: input.current,
+    bots: slashBots,
+    onPick: runPicked,
+  });
 
   // Files that join the tray without the picker: a paste, a drop. One piece of tray work at a time.
   const adopt = useCallback<Adopt>(
@@ -940,9 +998,11 @@ export function ScopedComposer({
             space={{ spaceId, canManageExpressions, canManageChannels }} />
         </>}
         onPaste={onPaste}
-        onInputKeyDown={mention.onKeyDown}
+        onInputKeyDown={(event) => {
+          if (!slash.onKeyDown(event)) mention.onKeyDown(event);
+        }}
         onInputSelect={mention.onSelect}
-        inputAria={mention.inputAria}
+        inputAria={slash.open ? slash.inputAria : mention.inputAria}
         labels={{
           send: text.send,
           saveEdit: text.saveEdit,
@@ -983,6 +1043,20 @@ export function ScopedComposer({
         }}
       />
       {mention.list}
+      {slash.list}
+      {commandForm !== null && (
+        <BotCommandDialog
+          open
+          bot={commandForm.bot}
+          command={commandForm.command}
+          target={{ spaceId, channelId, thread: thread ?? null }}
+          members={members}
+          channels={channels}
+          roles={roles}
+          naming={naming}
+          onClose={() => setCommandForm(null)}
+        />
+      )}
       {drop.over && editing === null && attachAllowed && drop.rect !== null && (
         <DropOverlay rect={drop.rect} count={drop.count} />
       )}

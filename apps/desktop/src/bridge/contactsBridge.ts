@@ -24,6 +24,8 @@ export interface ContactProfileSnapshot {
   photoHash: string | null;
   /** C25: the built-in backdrop key the contact's signed card names as its banner. */
   banner: string | null;
+  /** The contact's signed card declares the account automated (a bot): a BOT badge by its name. */
+  automated: boolean;
   revision: number | null;
   /** Whether the signed card says this friend accepts pokes; absent means off. */
   acceptsPokes?: boolean;

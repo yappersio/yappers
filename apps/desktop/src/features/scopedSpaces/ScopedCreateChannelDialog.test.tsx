@@ -34,6 +34,7 @@ function member(byte: string, overrides: Partial<ScopedSpaceMember> = {}): Scope
     hasAvatar: false,
     photoHash: null,
     profileRevision: null,
+    automated: false,
     ...overrides,
   };
 }

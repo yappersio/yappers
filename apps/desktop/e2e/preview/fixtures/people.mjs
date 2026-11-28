@@ -145,6 +145,7 @@ function contactFor(key) {
           hasAvatar: Object.hasOwn(pending ? REQUEST_PREVIEW_SPECS : PHOTO_SPECS, key),
           photoHash: null,
           banner: person.banner ?? null,
+          automated: person.automated === true,
           revision: pending ? null : 2,
         };
   return {
@@ -221,6 +222,7 @@ export function previewProfile() {
     hasAvatar: false,
     photoHash: null,
     banner: "generative-05",
+    automated: false,
     revision: 3,
   };
 }

@@ -255,10 +255,14 @@ impl From<AccountViewPublicationError> for PrepareAcceptedArtifactIngressError {
 }
 
 /// What a profile shows beside its stored view, which keeps its shape without them: its banner
-/// (C25) and whether it accepts friend pokes.
+/// (C25), whether it declares the account automated (a bot), its command list, and whether it
+/// accepts friend pokes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ProfileFacts {
     pub(crate) banner: Option<ProfileBannerKey>,
+    pub(crate) automated: bool,
+    /// The command list the profile names (a bot's slash commands).
+    pub(crate) commands: Option<hub_core::bot_commands::BotCommandsRef>,
     pub(crate) accepts_pokes: bool,
 }
 
@@ -606,7 +610,7 @@ impl HubApp {
         Ok(prepared)
     }
 
-    fn remember_profile_facts(&self, reduction: &hub_viewbase::AccountReduction) {
+    pub(crate) fn remember_profile_facts(&self, reduction: &hub_viewbase::AccountReduction) {
         let account_id = reduction.snapshot().id_body.account_id;
         let profile = reduction.profile();
         let mut facts = self
@@ -617,13 +621,7 @@ impl HubApp {
             Some(selected) => {
                 facts.insert(
                     account_id,
-                    (
-                        selected.operation_id,
-                        ProfileFacts {
-                            banner: profile.banner.clone(),
-                            accepts_pokes: profile.accepts_pokes,
-                        },
-                    ),
+                    (selected.operation_id, profile_facts_of(profile)),
                 );
             }
             None => {
@@ -633,10 +631,7 @@ impl HubApp {
     }
 
     /// C25: the banner of `account_id`'s profile operation `operation_id`, which a view the
-    /// caller read selected. The stored view keeps its shape without the banner, so the banner of
-    /// each published view's profile is kept in memory, and read here; a cold app rebuilds the
-    /// view once. `None` when a newer profile replaced that operation: the caller reads the view
-    /// again.
+    /// caller read selected ([`Self::profile_facts`]).
     pub(crate) fn profile_banner(
         &self,
         account_id: AccountId,
@@ -645,6 +640,31 @@ impl HubApp {
         Ok(self
             .profile_facts(account_id, operation_id)?
             .map(|facts| facts.banner))
+    }
+
+    /// The command list `account_id`'s profile operation `operation_id` names, read like
+    /// [`Self::profile_banner`]: `Some(None)` for a profile that names none.
+    pub(crate) fn profile_commands(
+        &self,
+        account_id: AccountId,
+        operation_id: OperationId,
+    ) -> Result<Option<Option<hub_core::bot_commands::BotCommandsRef>>, RebuildAccountViewError>
+    {
+        Ok(self
+            .profile_facts(account_id, operation_id)?
+            .map(|facts| facts.commands))
+    }
+
+    /// Whether `account_id`'s profile operation `operation_id`, which a view the caller read
+    /// selected, declares the account automated (a bot); read like [`Self::profile_banner`].
+    pub(crate) fn profile_automated(
+        &self,
+        account_id: AccountId,
+        operation_id: OperationId,
+    ) -> Result<Option<bool>, RebuildAccountViewError> {
+        Ok(self
+            .profile_facts(account_id, operation_id)?
+            .map(|facts| facts.automated))
     }
 
     /// Whether `account_id`'s profile operation `operation_id`, which a view the caller read
@@ -684,10 +704,7 @@ impl HubApp {
             .profile
             .as_ref()
             .filter(|selected| selected.operation_id == operation_id)
-            .map(|_| ProfileFacts {
-                banner: profile.banner.clone(),
-                accepts_pokes: profile.accepts_pokes,
-            }))
+            .map(|_| profile_facts_of(profile)))
     }
 
     pub fn complete_pairing_catch_up(
@@ -1924,6 +1941,15 @@ pub enum RebuildAccountViewError {
 impl From<AccountViewPublicationError> for RebuildAccountViewError {
     fn from(error: AccountViewPublicationError) -> Self {
         Self::Prepare(Box::new(error))
+    }
+}
+
+fn profile_facts_of(profile: &hub_viewbase::ProfileReduction) -> ProfileFacts {
+    ProfileFacts {
+        banner: profile.banner.clone(),
+        automated: profile.automated,
+        commands: profile.commands,
+        accepts_pokes: profile.accepts_pokes,
     }
 }
 

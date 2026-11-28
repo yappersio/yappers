@@ -1,0 +1,272 @@
+// The three.js fallback's recognisable galaxy backdrops. They are deliberately simpler than the
+// WebGPU passes: rings and a sweep, a glyph-rain point field, nebula/bokeh sprites, a gradient sky
+// with cloud sprites, a horizon and its reflection, and chunky pixel stars. Every colour comes
+// from the look's palette tokens.
+
+import * as THREE from "three";
+import type { OrbitPalette } from "./orbitScene";
+import { ORBIT_FAMILY, type OrbitFamily } from "../../../shared/theme/orbitStyle";
+
+export interface GalaxyBackdrop {
+  group: THREE.Group;
+  update(time: number, reducedMotion: boolean): void;
+  setStyle(style: OrbitFamily, palette: OrbitPalette): void;
+  destroy(): void;
+}
+
+function radialTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 128;
+  const context = canvas.getContext("2d")!;
+  const gradient = context.createRadialGradient(64, 64, 0, 64, 64, 64);
+  gradient.addColorStop(0, "rgba(255,255,255,1)");
+  gradient.addColorStop(0.45, "rgba(255,255,255,0.35)");
+  gradient.addColorStop(1, "rgba(255,255,255,0)");
+  context.fillStyle = gradient;
+  context.fillRect(0, 0, 128, 128);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+function gradientTexture(top: string, bottom: string): THREE.CanvasTexture {
+  const canvas = document.createElement("canvas");
+  canvas.width = 8;
+  canvas.height = 256;
+  const context = canvas.getContext("2d")!;
+  const gradient = context.createLinearGradient(0, 0, 0, 256);
+  gradient.addColorStop(0, top);
+  gradient.addColorStop(1, bottom);
+  context.fillStyle = gradient;
+  context.fillRect(0, 0, 8, 256);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+/** A 5×7-ish glyph stamped in white so PointsMaterial can tint it with the theme ink. */
+function glyphTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 64;
+  const context = canvas.getContext("2d")!;
+  context.fillStyle = "#ffffff";
+  context.fillRect(10, 6, 8, 20);
+  context.fillRect(22, 10, 30, 6);
+  context.fillRect(22, 24, 22, 6);
+  context.fillRect(22, 42, 30, 8);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+export function createGalaxyBackdrop(style: OrbitFamily, palette: OrbitPalette, reducedMotion: boolean): GalaxyBackdrop {
+  const group = new THREE.Group();
+  group.position.z = -3;
+  const glow = radialTexture();
+  const owned: { dispose(): void }[] = [glow];
+  let animated: THREE.Object3D[] = [];
+  let spins: { object: THREE.Object3D; speed: number }[] = [];
+  let drifts: { object: THREE.Object3D; baseX: number; speed: number; phase: number }[] = [];
+  let waves: { object: THREE.Object3D; baseX: number; speed: number; phase: number }[] = [];
+  let rain: { points: THREE.Points; base: Float32Array; speed: number } | null = null;
+
+  function clear() {
+    for (const child of [...group.children]) {
+      group.remove(child);
+      const object = child as THREE.Mesh | THREE.Points | THREE.Sprite;
+      object.geometry?.dispose?.();
+      const materials = Array.isArray(object.material) ? object.material : [object.material];
+      for (const material of materials) material?.dispose?.();
+    }
+    animated = [];
+    spins = [];
+    drifts = [];
+    waves = [];
+    rain = null;
+  }
+
+  function sprite(color: string, size: number, opacity: number): THREE.Sprite {
+    const material = new THREE.SpriteMaterial({ map: glow, color, transparent: true, opacity,
+      depthWrite: false, blending: THREE.AdditiveBlending });
+    owned.push(material);
+    const item = new THREE.Sprite(material);
+    item.scale.setScalar(size);
+    return item;
+  }
+
+  function line(points: THREE.Vector3[], color: string, opacity: number): THREE.Line {
+    const geometry = new THREE.BufferGeometry().setFromPoints(points);
+    const material = new THREE.LineBasicMaterial({ color, transparent: true, opacity });
+    owned.push(geometry, material);
+    return new THREE.Line(geometry, material);
+  }
+
+  function build(next: OrbitFamily, colors: OrbitPalette) {
+    clear();
+    const accent = colors.accent, info = colors.info, warning = colors.warning;
+    const paper = colors.paper;
+    if (next === ORBIT_FAMILY.relay) {
+      for (const radius of [1.5, 2.8, 4.1]) {
+        const points = Array.from({ length: 129 }, (_, i) => {
+          const angle = i / 128 * Math.PI * 2;
+          return new THREE.Vector3(Math.cos(angle) * radius, 0, Math.sin(angle) * radius);
+        });
+        group.add(line(points, colors.text, 0.18));
+      }
+      const sweep = line([new THREE.Vector3(0, 0, 0), new THREE.Vector3(4.2, 0, 0)], accent, 0.55);
+      group.add(sweep);
+      spins.push({ object: sweep, speed: 0.7 });
+      group.add(line([new THREE.Vector3(-4.2, 0, 0), new THREE.Vector3(4.2, 0, 0)], colors.text, 0.12));
+      group.add(line([new THREE.Vector3(0, 0, -4.2), new THREE.Vector3(0, 0, 4.2)], colors.text, 0.12));
+    } else if (next === ORBIT_FAMILY.terminal) {
+      // Paper behind the rain and an ink cursor: the same two colours as the WebGPU field.
+      const paperPlane = new THREE.Mesh(new THREE.PlaneGeometry(22, 14),
+        new THREE.MeshBasicMaterial({ color: paper }));
+      paperPlane.position.set(0, 0, -1);
+      group.add(paperPlane);
+      owned.push(paperPlane.geometry, paperPlane.material);
+      const count = 300;
+      const positions = new Float32Array(count * 3);
+      for (let index = 0; index < count; index += 1) {
+        const column = index % 18;
+        positions[index * 3] = -4.25 + column * 0.5;
+        positions[index * 3 + 1] = (Math.random() - 0.5) * 6;
+        positions[index * 3 + 2] = (Math.random() - 0.5) * 1.5;
+      }
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+      const stamp = glyphTexture();
+      owned.push(stamp);
+      const material = new THREE.PointsMaterial({ color: accent, size: 0.2, map: stamp,
+        transparent: true, alphaTest: 0.2, opacity: 0.85, depthWrite: false });
+      owned.push(geometry, material);
+      const points = new THREE.Points(geometry, material);
+      group.add(points);
+      rain = { points, base: positions.slice(), speed: 0.5 };
+      const cursor = new THREE.Mesh(new THREE.PlaneGeometry(0.28, 0.4),
+        new THREE.MeshBasicMaterial({ color: accent, transparent: true, opacity: 0.85 }));
+      owned.push(cursor.geometry, cursor.material);
+      cursor.position.set(0, 0, 0.2);
+      group.add(cursor);
+      animated.push(cursor);
+    } else if (next === ORBIT_FAMILY.night) {
+      [[-2.2, 1.1, 3.8, accent, 0.25], [1.8, -1.2, 4.6, info, 0.22], [0.4, 1.9, 3.4, warning, 0.18]]
+        .forEach(([x, y, size, color, opacity]) => {
+          const nebula = sprite(color as string, size as number, opacity as number);
+          nebula.position.set(x as number, y as number, 0);
+          group.add(nebula);
+        });
+      for (let index = 0; index < 45; index += 1) {
+        const star = sprite(info, 0.08 + Math.random() * 0.16, 0.35);
+        star.position.set((Math.random() - 0.5) * 10, (Math.random() - 0.5) * 6, (Math.random() - 0.5) * 3);
+        group.add(star);
+      }
+    } else if (next === ORBIT_FAMILY.lens) {
+      for (let index = 0; index < 6; index += 1) {
+        const disc = sprite(index % 2 === 0 ? accent : info, 0.9 + Math.random() * 1.4, 0.08);
+        disc.position.set((Math.random() - 0.5) * 9, (Math.random() - 0.5) * 5, (Math.random() - 0.5) * 2);
+        group.add(disc);
+      }
+      const ring = line(Array.from({ length: 97 }, (_, i) => {
+        const angle = i / 96 * Math.PI * 2;
+        return new THREE.Vector3(Math.cos(angle) * 1.25, Math.sin(angle) * 1.25, 0);
+      }), info, 0.28);
+      group.add(ring);
+    } else if (next === ORBIT_FAMILY.sky) {
+      const texture = gradientTexture(info, warning);
+      owned.push(texture);
+      const plane = new THREE.Mesh(new THREE.PlaneGeometry(22, 14), new THREE.MeshBasicMaterial({ map: texture }));
+      plane.position.set(0, 0, -1);
+      group.add(plane);
+      for (let index = 0; index < 8; index += 1) {
+        const cloud = sprite(paper, 1.8 + Math.random() * 1.8, 0.08);
+        cloud.position.set((Math.random() - 0.5) * 10, (Math.random() - 0.2) * 5, -0.5);
+        group.add(cloud);
+        drifts.push({ object: cloud, baseX: cloud.position.x, speed: 0.05 + Math.random() * 0.05,
+          phase: Math.random() * Math.PI * 2 });
+      }
+      const sun = sprite(warning, 2.4, 0.85);
+      sun.position.set(0, -1.2, 0.4);
+      group.add(sun);
+    } else if (next === ORBIT_FAMILY.horizon) {
+      const texture = gradientTexture(paper, warning);
+      owned.push(texture);
+      const plane = new THREE.Mesh(new THREE.PlaneGeometry(22, 14), new THREE.MeshBasicMaterial({ map: texture }));
+      plane.position.set(0, 0, -1);
+      group.add(plane);
+      const water = new THREE.Mesh(new THREE.PlaneGeometry(22, 6.6),
+        new THREE.MeshBasicMaterial({ color: paper }));
+      water.position.set(0, -4, -0.95);
+      group.add(water);
+      owned.push(water.geometry, water.material);
+      group.add(line([new THREE.Vector3(-10, -0.7, 0), new THREE.Vector3(10, -0.7, 0)], warning, 0.35));
+      const sun = sprite(warning, 0.8, 0.7);
+      sun.position.set(0, -0.7, 0.4);
+      group.add(sun);
+      for (let index = 0; index < 9; index += 1) {
+        const wave = line([new THREE.Vector3(-5, -1 - index * 0.25, 0), new THREE.Vector3(5, -1 - index * 0.25, 0)],
+          warning, 0.1 - index * 0.007);
+        group.add(wave);
+        waves.push({ object: wave, baseX: 0, speed: 0.4 + index * 0.04, phase: index * 0.7 });
+      }
+      const reflection = sprite(warning, 0.5, 0.3);
+      reflection.position.set(0, -1.5, 0.5);
+      reflection.scale.set(0.5, 2.0, 1);
+      group.add(reflection);
+    } else if (next === ORBIT_FAMILY.pixel) {
+      for (let index = 0; index < 35; index += 1) {
+        const star = new THREE.Mesh(new THREE.PlaneGeometry(0.08, 0.08),
+          new THREE.MeshBasicMaterial({ color: index % 5 === 0 ? warning : index % 3 === 0 ? info : accent }));
+        star.position.set((Math.random() - 0.5) * 10, (Math.random() - 0.5) * 6, (Math.random() - 0.5) * 2);
+        group.add(star);
+      }
+      const sun = new THREE.Mesh(new THREE.PlaneGeometry(0.7, 0.7),
+        new THREE.MeshBasicMaterial({ color: warning }));
+      sun.position.set(0, 0, 0.3);
+      group.add(sun);
+    }
+    group.visible = true;
+    if (reducedMotion) {
+      for (const item of animated) item.rotation.z = 0;
+    }
+  }
+
+  build(style, palette);
+  return {
+    group,
+    update(time, reduced) {
+      const t = reduced ? 0 : time;
+      for (const spin of spins) spin.object.rotation.y = -t * spin.speed;
+      for (const drift of drifts) {
+        drift.object.position.x = drift.baseX + Math.sin(t * drift.speed + drift.phase) * 0.5;
+      }
+      for (const wave of waves) {
+        wave.object.position.x = wave.baseX + Math.sin(t * wave.speed + wave.phase) * 0.18;
+      }
+      if (rain !== null && !reduced) {
+        const positions = rain.points.geometry.getAttribute("position") as THREE.BufferAttribute;
+        const array = positions.array as Float32Array;
+        for (let index = 1; index < array.length; index += 3) {
+          array[index] = ((rain.base[index]! - t * rain.speed + 3) % 6) - 3;
+        }
+        positions.needsUpdate = true;
+      }
+      for (const [index, item] of animated.entries()) {
+        if (reduced) {
+          item.visible = true;
+          continue;
+        }
+        item.visible = Math.floor(t * 2) % 2 === 0;
+        item.position.y = Math.sin(t * 0.9 + index) * 0.1;
+      }
+    },
+    setStyle(next, colors) {
+      build(next, colors);
+    },
+    destroy() {
+      clear();
+      for (const item of owned) item.dispose();
+      glow.dispose();
+    },
+  };
+}

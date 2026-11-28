@@ -15,6 +15,7 @@ import {
 import { clearSystemNotifications } from "../../bridge/notificationBridge";
 import { conversationRowsStale } from "./conversationWindow";
 import { dmPlaceholderStore, loadDmPlaceholders } from "./dmPlaceholderStore";
+import { reportReadReceipt } from "../../state/deviceActivity";
 
 export interface ConversationBridge {
   getAround?(peerAccountId: string, deliveryId: string): Promise<ConversationAroundResponse>;
@@ -469,6 +470,7 @@ export class ConversationQueryAdapter {
         .getState()
         .applyRead(key, generation, archiveSeq, response);
       if (applied && this.store.getState().entries[key]?.readThroughSeq !== beforeRead) {
+        reportReadReceipt(peerAccountId);
         void clearSystemNotifications({ accountId, target: { kind: "direct", peerAccountId } })
           .catch(() => undefined);
       }

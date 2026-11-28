@@ -142,6 +142,7 @@ async fn sibling_wake_real_deadline_gateway_read_and_live_cancellation() {
                 status: None,
                 avatar: crate::ProfileAvatarUpdate::Keep,
                 banner: crate::ProfileBannerUpdate::Keep,
+                automated: None,
             },
             at,
         )

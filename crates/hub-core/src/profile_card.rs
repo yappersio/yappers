@@ -27,6 +27,11 @@ extensions! {
         2 => banner: ProfileBannerKey,
         /// The immutable profile photo, fetched by authorized siblings and friends.
         4 => small_avatar_ref: ProfileAvatarBlobRef,
+        /// The profile's automated-account flag (`ProfileSetExt::automated`): `Some(true)` for a
+        /// bot, absent for a person.
+        6 => automated: bool,
+        /// The profile's command list reference (`ProfileSetExt::commands`).
+        8 => commands: crate::bot_commands::BotCommandsRef,
         /// Whether friends may send this account ephemeral pokes. Absent means false.
         10 => accepts_pokes: bool,
     }
@@ -86,6 +91,16 @@ impl ProfileCardUnsigned {
                 .validate_shape()
                 .map_err(|_| ProfileCardShapeError::InvalidAvatarReference)?;
         }
+        if self.ext.automated == Some(false) {
+            return Err(ProfileCardShapeError::InvalidAutomatedFlag);
+        }
+        if self
+            .ext
+            .commands
+            .is_some_and(|commands| !commands.is_valid())
+        {
+            return Err(ProfileCardShapeError::InvalidCommands);
+        }
         if self.ext.accepts_pokes == Some(false) {
             return Err(ProfileCardShapeError::InvalidPokesFlag);
         }
@@ -113,6 +128,10 @@ pub enum ProfileCardShapeError {
     InvalidBannerKey,
     #[error("profile card avatar reference is invalid")]
     InvalidAvatarReference,
+    #[error("profile card automated flag is absent when unset, never false")]
+    InvalidAutomatedFlag,
+    #[error("profile card command list reference is invalid")]
+    InvalidCommands,
     #[error("profile card poke flag is absent when unset, never false")]
     InvalidPokesFlag,
 }

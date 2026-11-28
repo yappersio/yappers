@@ -69,6 +69,8 @@ pub struct AccountProfile {
     pub photo_hash: Option<[u8; 32]>,
     /// C25: the built-in backdrop key the profile names as its banner.
     pub banner: Option<String>,
+    /// The account declares itself automated (a bot).
+    pub automated: bool,
     pub revision: u64,
     /// Whether friends may send this account ephemeral pokes.
     pub accepts_pokes: bool,
@@ -85,6 +87,8 @@ pub struct AccountPeerProfile {
     pub photo_hash: Option<[u8; 32]>,
     /// C25: the built-in backdrop key the contact's signed card names as its banner.
     pub banner: Option<String>,
+    /// The contact's signed card declares the account automated (a bot).
+    pub automated: bool,
     pub revision: Option<u64>,
     /// Whether the contact's signed card says it accepts pokes.
     pub accepts_pokes: bool,
@@ -377,6 +381,10 @@ impl HubApp {
                 profile,
                 self.projected_banner(account_id, profile),
                 avatar.map(|reference| reference.hash.into_bytes()),
+                self.profile_automated(account_id, profile.operation_id)
+                    .ok()
+                    .flatten()
+                    .unwrap_or(false),
                 self.profile_accepts_pokes(account_id, profile.operation_id)
                     .ok()
                     .flatten()
@@ -573,6 +581,7 @@ fn account_profile(
     profile: &ProfileView,
     banner: Option<String>,
     photo_hash: Option<[u8; 32]>,
+    automated: bool,
     accepts_pokes: bool,
 ) -> AccountProfile {
     AccountProfile {
@@ -588,6 +597,7 @@ fn account_profile(
         has_avatar: photo_hash.is_some(),
         photo_hash,
         banner,
+        automated,
         revision: profile.revision,
         accepts_pokes,
     }
@@ -603,6 +613,7 @@ fn last_known_profile(display_name: String) -> AccountPeerProfile {
         has_avatar: false,
         photo_hash: None,
         banner: None,
+        automated: false,
         revision: None,
         accepts_pokes: false,
     }
@@ -630,6 +641,7 @@ fn account_peer_profile(snapshot: hub_store::ProfileCacheSnapshot) -> AccountPee
             .banner
             .as_ref()
             .map(|key| key.as_str().to_owned()),
+        automated: profile.ext.automated == Some(true),
         revision: Some(profile.profile_revision),
         accepts_pokes: profile.ext.accepts_pokes.unwrap_or(false),
     }

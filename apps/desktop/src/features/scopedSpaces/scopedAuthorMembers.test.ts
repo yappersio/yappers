@@ -9,6 +9,7 @@ import { createScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 const member = (accountId: string, displayName = `name ${accountId}`): ScopedSpaceMember => ({
   accountId, isOwner: false, isLocal: false, displayName, membershipOperationId: `op-${accountId}`,
   isAdmin: false, roleIds: [], hasAvatar: false, profileRevision: null, photoHash: null,
+  automated: false,
 });
 
 function setup(members: (spaceId: string, ids: readonly string[]) => ScopedSpaceMember[] = (_, ids) => ids.map((id) => member(id))) {

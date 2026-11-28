@@ -6,6 +6,7 @@ extern crate self as hub_app;
 mod account_attachment_fetcher;
 mod account_backup;
 mod account_state_export;
+mod bot_command_files;
 #[cfg(any(test, feature = "scale-lab"))]
 #[doc(hidden)]
 pub mod friend_test_support;
@@ -630,27 +631,28 @@ pub use scoped_room::{
     SCOPED_SYNC_ANTI_ENTROPY_INTERVAL, SCOPED_SYNC_BUSY_RETRY_AFTER_MS,
     SCOPED_SYNC_MAX_UNKNOWN_REFERENCE_ROUNDS, ScopedAttachmentExportOutcome,
     ScopedAttachmentInspection, ScopedAttachmentPermitGrant, ScopedAttachmentPermitRequestError,
-    ScopedAttachmentPinRepair, ScopedAttachmentState, ScopedAttachmentWait, ScopedCategorySummary,
-    ScopedChannelNeighbors, ScopedChannelSummary, ScopedConnectedPeerIdentities,
-    ScopedConnectedPeerIdentity, ScopedDashboardChannel, ScopedDashboardParticipant,
-    ScopedEndpointHint, ScopedEndpointHintError, ScopedGroupApprovalRequest, ScopedGroupCall,
-    ScopedGroupCreated, ScopedGroupInfo, ScopedGroupPreviewMember, ScopedInviteRedemptionError,
-    ScopedInviteTicket, ScopedJoinError, ScopedJoinGuard, ScopedJoinGuardStatus,
-    ScopedJoinLinkCreateError, ScopedJoinLinkOptions, ScopedJoinLinkRedemption,
-    ScopedJoinLinkRedemptionError, ScopedJoinLinkSummary, ScopedJoinRequestError,
-    ScopedJoinRequestRecorded, ScopedJoinRequestSummary, ScopedLeaveOutcome, ScopedMassDenial,
-    ScopedMassDenialReport, ScopedMassSkip, ScopedMemberPhoto, ScopedMemberPresence,
-    ScopedMessageAfterCursor, ScopedMessageAroundPage, ScopedMessageAttachmentReference,
-    ScopedMessageContent, ScopedMessageCursor, ScopedMessageDelivery, ScopedMessageExpression,
-    ScopedMessagePage, ScopedMessagePageRequest, ScopedMessageReply, ScopedMessageSearchCursor,
-    ScopedMessageSearchError, ScopedMessageSearchPage, ScopedMessageSent, ScopedMessageView,
-    ScopedModerationLogCursor, ScopedModerationLogPage, ScopedModerationLogRow,
-    ScopedNewcomerRestriction, ScopedOutgoingAttachment, ScopedOwnershipOfferSummary,
-    ScopedPeerLink, ScopedPendingJoin, ScopedPinnedPage, ScopedPollOption, ScopedPollView,
-    ScopedPollVotersPage, ScopedProjectionError, ScopedPrunePreview, ScopedPurgePreview,
-    ScopedPurgeWindow, ScopedReactionSummary, ScopedReadMarkerError, ScopedReplyState,
-    ScopedRequestSent, ScopedRoleLook, ScopedRoleSummary, ScopedRoomError, ScopedRoomUseCases,
-    ScopedSendPace, ScopedSendPacing, ScopedSendWait, ScopedSessionError, ScopedSessionVisibility,
+    ScopedAttachmentPinRepair, ScopedAttachmentState, ScopedAttachmentWait, ScopedBotCommands,
+    ScopedCategorySummary, ScopedChannelNeighbors, ScopedChannelSummary,
+    ScopedConnectedPeerIdentities, ScopedConnectedPeerIdentity, ScopedDashboardChannel,
+    ScopedDashboardParticipant, ScopedEndpointHint, ScopedEndpointHintError,
+    ScopedGroupApprovalRequest, ScopedGroupCall, ScopedGroupCreated, ScopedGroupInfo,
+    ScopedGroupPreviewMember, ScopedInviteRedemptionError, ScopedInviteTicket, ScopedJoinError,
+    ScopedJoinGuard, ScopedJoinGuardStatus, ScopedJoinLinkCreateError, ScopedJoinLinkOptions,
+    ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError, ScopedJoinLinkSummary,
+    ScopedJoinRequestError, ScopedJoinRequestRecorded, ScopedJoinRequestSummary,
+    ScopedLeaveOutcome, ScopedMassDenial, ScopedMassDenialReport, ScopedMassSkip,
+    ScopedMemberPhoto, ScopedMemberPresence, ScopedMessageAfterCursor, ScopedMessageAroundPage,
+    ScopedMessageAttachmentReference, ScopedMessageContent, ScopedMessageCursor,
+    ScopedMessageDelivery, ScopedMessageExpression, ScopedMessagePage, ScopedMessagePageRequest,
+    ScopedMessageReply, ScopedMessageSearchCursor, ScopedMessageSearchError,
+    ScopedMessageSearchPage, ScopedMessageSent, ScopedMessageView, ScopedModerationLogCursor,
+    ScopedModerationLogPage, ScopedModerationLogRow, ScopedNewcomerRestriction,
+    ScopedOutgoingAttachment, ScopedOwnershipOfferSummary, ScopedPeerLink, ScopedPendingJoin,
+    ScopedPinnedPage, ScopedPollOption, ScopedPollView, ScopedPollVotersPage,
+    ScopedProjectionError, ScopedPrunePreview, ScopedPurgePreview, ScopedPurgeWindow,
+    ScopedReactionSummary, ScopedReadMarkerError, ScopedReplyState, ScopedRequestSent,
+    ScopedRoleLook, ScopedRoleSummary, ScopedRoomError, ScopedRoomUseCases, ScopedSendPace,
+    ScopedSendPacing, ScopedSendWait, ScopedSessionError, ScopedSessionVisibility,
     ScopedSpaceAvatarImage, ScopedSpaceAvatarSummary, ScopedSpaceBan, ScopedSpaceCreated,
     ScopedSpaceDashboard, ScopedSpaceMember, ScopedSpaceMemberPage, ScopedSpaceMemberSearchPage,
     ScopedSpaceModeration, ScopedSpaceSummary, ScopedStagedAttachments, ScopedStickerPackItem,
@@ -968,8 +970,8 @@ pub struct HubApp {
     /// P-ACCOUNT-LOG AL6: per account, the account-core generation this device writes to and
     /// the evidence revision it was found at ([`Self::account_core_target_generation`]).
     account_core_targets: Mutex<BTreeMap<hub_core::ids::AccountId, (u64, u32)>>,
-    /// C25 and poke opt-in: per account, its last published view's profile operation and that
-    /// profile's facts ([`Self::profile_banner`], [`Self::profile_accepts_pokes`]).
+    /// Per account, its last published view's profile operation and that profile's facts beside
+    /// the stored view: its banner, automated flag, command list and poke opt-in.
     profile_facts: Mutex<account_view_publication::ProfileFactsByAccount>,
     /// 0.0.1 test #117: per account, the last source its projection read, which serves while its
     /// view can be neither rebuilt nor folded (`HubApp::project_account`).

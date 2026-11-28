@@ -221,6 +221,8 @@ export interface ProfileSnapshot {
   photoHash: string | null;
   /** C25: the built-in backdrop key the profile names as its banner; none shows the default. */
   banner: string | null;
+  /** The account declares itself automated (a bot). */
+  automated: boolean;
   revision: number;
   /** Whether friends may poke this account; absent means off. */
   acceptsPokes?: boolean;

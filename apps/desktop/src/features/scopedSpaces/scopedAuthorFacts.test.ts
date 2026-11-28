@@ -20,6 +20,7 @@ function facts(name: string, roleLabel: string | null = null): AuthorFacts {
     badge: null,
     copiedName: null,
     sameNameMember: false,
+    bot: false,
   };
 }
 

@@ -33,8 +33,9 @@ fn profile_bytes_stay_exact_and_the_avatar_ref_roundtrips_beside_unknown_fields(
 
     let mut referenced = profile();
     referenced.ext.small_avatar_ref = ProfileAvatarBlobRef::of(&[9; 400]);
-    // An unknown even field must survive alongside the newly understood photo reference.
-    let opaque: OpaqueExtensions = postcard::from_bytes(&[3, 6, 1, 9]).unwrap();
+    // An unknown even field must survive alongside the newly understood photo reference. Field 10:
+    // the profile's fields run to 8 (the poke opt-in).
+    let opaque: OpaqueExtensions = postcard::from_bytes(&[3, 10, 1, 9]).unwrap();
     referenced.ext.unknown = opaque.unknown;
     let encoded = encode_canonical_body(&referenced).unwrap();
     assert_eq!(
@@ -156,16 +157,16 @@ fn poke_opt_in_is_absent_by_default_and_roundtrips_in_both_profiles() {
 }
 
 #[test]
-fn profile_ext_fields_four_and_six_are_kept_as_unknown_and_reencode_byte_equal() {
-    // Empty-ext core profile, then ext entries: field 4 -> [1], field 6 -> [9, 9].
+fn profile_ext_fields_ten_and_twelve_are_kept_as_unknown_and_reencode_byte_equal() {
+    // Empty-ext core profile, then ext entries: field 10 -> [1], field 12 -> [9, 9].
     let bytes = [
-        1, 1, 0, 3, b'A', b'd', b'a', 0, 0, 0, 7, 4, 1, 1, 6, 2, 9, 9,
+        1, 1, 0, 3, b'A', b'd', b'a', 0, 0, 0, 7, 10, 1, 1, 12, 2, 9, 9,
     ];
     let decoded = decode_canonical_body::<ProfileSet>(&bytes).unwrap();
     assert_eq!(decoded.ext.accepts_pokes, None);
     assert_eq!(
         decoded.ext.unknown.iter().collect::<Vec<_>>(),
-        [(4, &[1_u8][..]), (6, &[9_u8, 9][..])]
+        [(10, &[1_u8][..]), (12, &[9_u8, 9][..])]
     );
     assert_eq!(encode_canonical_body(&decoded).unwrap(), bytes);
     // Both fields stay ignorable: a profile that knows the poke field still reads them.
@@ -197,30 +198,17 @@ fn an_unset_poke_flag_is_absent_never_false() {
     assert!(encode_canonical_body(&card).is_err());
 }
 
-/// The bot lane's fields (ProfileSet 4/6, card 6/8) fit the one region beside every poke and photo field.
+/// Every extension field (ProfileSet 2/4/6/8, card 2/4/6/8/10) fits the one region.
 #[test]
 fn all_profile_and_card_extension_fields_fit_the_cap() {
     let reference = ProfileAvatarBlobRef::of(&[9; 55_138]).unwrap();
-    let bot_commands = {
-        let mut value = vec![0xAA; 32];
-        value.extend([0xD0, 0x03]);
-        value
-    };
-    let mut entries = vec![4, 1, 1, 6, 34];
-    entries.extend(bot_commands.clone());
-    let mut region = vec![u8::try_from(entries.len()).unwrap()];
-    region.extend(entries);
-    let opaque: OpaqueExtensions = postcard::from_bytes(&region).unwrap();
-    let mut card_entries = vec![6, 1, 1, 8, 34];
-    card_entries.extend(bot_commands);
-    let mut card_region = vec![u8::try_from(card_entries.len()).unwrap()];
-    card_region.extend(card_entries);
-    let card_opaque: OpaqueExtensions = postcard::from_bytes(&card_region).unwrap();
+    let bot_commands = hub_core::bot_commands::BotCommandsRef::of(&[0xAA; 464]).unwrap();
 
     let mut profile = profile();
     profile.ext.small_avatar_ref = Some(reference);
+    profile.ext.automated = Some(true);
+    profile.ext.commands = Some(bot_commands);
     profile.ext.accepts_pokes = Some(true);
-    profile.ext.unknown = opaque.unknown.clone();
     let encoded = encode_canonical_body(&profile).unwrap();
     assert!(encoded.len() <= PROFILE_CARD_BYTES);
     assert_eq!(
@@ -234,8 +222,10 @@ fn all_profile_and_card_extension_fields_fit_the_cap() {
                 hub_core::domain::ProfileBannerKey::new("region-anatolia".to_owned()).unwrap(),
             ),
             small_avatar_ref: Some(reference),
+            automated: Some(true),
+            commands: Some(bot_commands),
             accepts_pokes: Some(true),
-            unknown: card_opaque.unknown,
+            unknown: Default::default(),
         },
         ..unsigned_card()
     };

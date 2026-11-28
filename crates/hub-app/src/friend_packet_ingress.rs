@@ -38,10 +38,30 @@ const MAX_RECEIPT_SEQUENCE_PREPARE_ATTEMPTS: usize = 8;
 /// minute. Realtime frames keep their own byte bucket.
 const LIVE_NOTICE_MAX_PER_MINUTE: u32 = 60;
 const LIVE_NOTICE_PEERS: usize = 1_024;
+pub(crate) const POKE_AUTH_FAILURES: u32 = 5;
+const POKE_FAILURE_WINDOW: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+const POKE_FAILURE_BLOCK: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
 /// A cheap per-account and per-endpoint cap on typing or poke notices, before
 /// any authority work or decode of the body. The book evicts its oldest peer,
 /// never refuses a new one, so one busy endpoint cannot shut the door.
+#[derive(Clone, Copy)]
+struct PokeFailures {
+    window_start: std::time::Instant,
+    count: u32,
+    blocked_until: Option<std::time::Instant>,
+}
+
+impl Default for PokeFailures {
+    fn default() -> Self {
+        Self {
+            window_start: std::time::Instant::now(),
+            count: 0,
+            blocked_until: None,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct LiveNoticeIngress {
     peers: std::sync::Mutex<
@@ -50,6 +70,8 @@ pub(crate) struct LiveNoticeIngress {
     accounts: std::sync::Mutex<
         std::collections::BTreeMap<hub_core::ids::AccountId, (std::time::Instant, u32)>,
     >,
+    poke_failures:
+        std::sync::Mutex<std::collections::BTreeMap<hub_core::ids::IrohEndpointId, PokeFailures>>,
 }
 
 impl LiveNoticeIngress {
@@ -97,6 +119,57 @@ impl LiveNoticeIngress {
         now: std::time::Instant,
     ) -> bool {
         Self::admit_in(&self.accounts, account, now, LIVE_NOTICE_PEERS)
+    }
+
+    /// Whether this authenticated endpoint may send poke notices at all.
+    pub(crate) fn poke_endpoint_admitted(
+        &self,
+        peer: hub_core::ids::IrohEndpointId,
+        now: std::time::Instant,
+    ) -> bool {
+        self.poke_failures
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&peer)
+            .and_then(|entry| entry.blocked_until)
+            .is_none_or(|until| until <= now)
+    }
+
+    /// One failed authority check on a claimed poke, counted per transport endpoint.
+    /// Five inside ten minutes block that endpoint's pokes for an hour.
+    pub(crate) fn record_poke_authority_failure(
+        &self,
+        peer: hub_core::ids::IrohEndpointId,
+        now: std::time::Instant,
+    ) {
+        let mut failures = self
+            .poke_failures
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !failures.contains_key(&peer)
+            && failures.len() >= LIVE_NOTICE_PEERS
+            && let Some(oldest) = failures
+                .iter()
+                .min_by_key(|(_, entry)| entry.window_start)
+                .map(|(peer, _)| *peer)
+        {
+            failures.remove(&oldest);
+        }
+        let entry = failures.entry(peer).or_insert(PokeFailures {
+            window_start: now,
+            ..PokeFailures::default()
+        });
+        if now.saturating_duration_since(entry.window_start) >= POKE_FAILURE_WINDOW {
+            *entry = PokeFailures {
+                window_start: now,
+                ..PokeFailures::default()
+            };
+        }
+        entry.count = entry.count.saturating_add(1);
+        if entry.count >= POKE_AUTH_FAILURES {
+            entry.blocked_until = Some(now + POKE_FAILURE_BLOCK);
+            entry.count = 0;
+        }
     }
 }
 
@@ -195,6 +268,12 @@ impl FriendPacketIngress {
         match &result {
             // An accepted friend's packet over a live link: its app runs now (#3).
             Ok(_) => {
+                if let Ok(remote) = iroh::EndpointId::from_bytes(peer.endpoint_id().as_bytes()) {
+                    hub_net::tag_endpoint_purpose(
+                        remote,
+                        hub_net::ConnectionPurpose::friend(sender),
+                    );
+                }
                 self.app.note_direct_contact(local, sender, now_ms);
                 self.app.note_device_reached(peer.endpoint_id());
             }
@@ -1008,6 +1087,14 @@ impl FriendPacketService for FriendPacketIngress {
         if kind == LiveNoticeKind::AppRealtime {
             return true;
         }
+        if kind == LiveNoticeKind::Poke
+            && !self
+                .app
+                .live_notices
+                .poke_endpoint_admitted(peer.endpoint_id(), std::time::Instant::now())
+        {
+            return false;
+        }
         if !self
             .app
             .live_notices
@@ -1080,7 +1167,7 @@ impl FriendPacketService for FriendPacketIngress {
         let device = crate::dm_typing::LocalTypingBinding::from_device(&self.recipient);
         let epoch = self.poke_epoch;
         let now_ms = (self.clock)();
-        admission
+        let result = admission
             .run_until(deadline, move || {
                 if std::time::Instant::now() >= deadline {
                     return Err(crate::DmPokeError::Closed);
@@ -1090,10 +1177,24 @@ impl FriendPacketService for FriendPacketIngress {
             .await
             .map_err(|_| {
                 FriendPacketServiceError::Rejected("poke authority work did not complete")
-            })?
-            .map_err(|_| {
-                FriendPacketServiceError::Rejected("poke contact or owner is no longer current")
-            })
+            })?;
+        match result {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                if matches!(
+                    error,
+                    crate::DmPokeError::Typing(_) | crate::DmPokeError::Authority
+                ) {
+                    self.app.live_notices.record_poke_authority_failure(
+                        peer.endpoint_id(),
+                        std::time::Instant::now(),
+                    );
+                }
+                Err(FriendPacketServiceError::Rejected(
+                    "poke contact or owner is no longer current",
+                ))
+            }
+        }
     }
 
     async fn handle_app_realtime(

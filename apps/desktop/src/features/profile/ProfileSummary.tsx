@@ -1,4 +1,5 @@
 import { BackupBuddyProfile } from "../../shared/backup/BackupBuddyProfile";
+import { BotBadge } from "../people/BotBadge";
 import type { ReactNode } from "react";
 
 import { ProfileAvatar } from "./ProfilePhotoZoom";
@@ -20,6 +21,7 @@ export function ProfileSummary({
   about,
   aboutLabel,
   banner,
+  bot = false,
   fields,
 }: {
   scope: "person-card" | "messages-profile";
@@ -31,6 +33,8 @@ export function ProfileSummary({
   about: string | null;
   aboutLabel: string;
   banner: string | null | undefined;
+  /** The account declares itself automated: a BOT badge after the name. */
+  bot?: boolean;
   fields?: ReactNode;
 }) {
   const part = (partName: string) =>
@@ -46,6 +50,7 @@ export function ProfileSummary({
           data-user-text="" className={part("name")}
         >
           {name}
+          {bot && <> <BotBadge /></>}
         </h3>
         {statusText.length > 0 && (
           <p data-scope={scope} data-part="status" data-type="caption" dir="auto"

@@ -47,6 +47,7 @@ fn set_profile(app: &HubApp, password: &VaultPassword, name: &str, now_ms: u64) 
                 status: None,
                 avatar: crate::ProfileAvatarUpdate::Remove,
                 banner: crate::ProfileBannerUpdate::Remove,
+                automated: None,
             },
             now_ms,
         )

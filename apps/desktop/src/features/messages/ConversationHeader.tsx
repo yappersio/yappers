@@ -1,4 +1,5 @@
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
+import { BotBadge } from "../people/BotBadge";
 import { Bell, BellOff, Hand, Images, MoreHorizontal, Pin } from "lucide-react";
 import type { Ref } from "react";
 import { MobileChatHeader } from "../../mobile/MobileChatHeader";
@@ -69,6 +70,7 @@ export function ConversationHeader({
   const pokeActions = !poke.gate.allowed && poke.gate.reason === "self_off"
     ? [muteItem]
     : [pokeItem, muteItem];
+  const bot = contact.profile?.automated === true;
 
   const callButtons = [false, ...(cameraAvailable ? [true] : [])].map((video) => (
     <span key={String(video)} data-scope="channel-header" data-part="tool"
@@ -79,7 +81,7 @@ export function ConversationHeader({
   ));
   return (
     <>
-    <MobileChatHeader name={name} subtitle={status} label={text.openProfile(name)}
+    <MobileChatHeader name={name} badge={bot ? <BotBadge /> : null} subtitle={status} label={text.openProfile(name)}
       avatar={<HubAvatar seed={contact.accountId} name={name} presence={shown.dot}
         size="md" standalone={false} />} onOpen={onShowProfile} calls={callButtons} />
     <div data-scope="messages-header" data-part="root" data-view="classic"
@@ -117,6 +119,7 @@ export function ConversationHeader({
           >
             {name}
           </span>
+          {bot && <BotBadge />}
           {status !== null && status.length > 0 && (
             <span
               data-scope="messages-header"

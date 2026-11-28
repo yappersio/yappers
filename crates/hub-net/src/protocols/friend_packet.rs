@@ -122,6 +122,7 @@ impl FriendPacketClient {
     ) -> Result<FriendReceipt, FriendPacketClientError> {
         let outbound = OutboundArtifactAuthority::new(&body.authority, authority_plan)?;
         let request_wire_bytes = encoded_packet_request_bytes(body, outbound.exact_framed_bytes())?;
+        let destination_id = destination.id;
         let (connection, stream) = self.open_stream(endpoint, destination).await?;
         let mut authority_admission = connection.begin_authority_transfer();
         let result = match AuthorityExchangeDeadline::start(self.deadline_policy) {
@@ -139,6 +140,12 @@ impl FriendPacketClient {
             Err(error) => Err(error.into()),
         };
         drop(authority_admission);
+        if result.is_ok() {
+            crate::connection_observer::tag_endpoint_purpose(
+                destination_id,
+                crate::connection_observer::ConnectionPurpose::friend(body.packet.to_account),
+            );
+        }
         // Every request on a pooled connection settles, so the pool can close it once idle.
         connection
             .finish(result.is_ok() || matches!(&result, Err(FriendPacketClientError::NoReceipt)));

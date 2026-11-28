@@ -74,6 +74,10 @@ where
     I: PairingInvitationService,
 {
     async fn accept(&self, connection: HubConnection) -> Result<(), AcceptError> {
+        crate::connection_observer::tag_endpoint_purpose(
+            connection.remote_id(),
+            crate::connection_observer::ConnectionPurpose::pairing(),
+        );
         let peer = AuthenticatedTransportPeer::from_connection(&connection);
         let (stream, first) = tokio::time::timeout(self.limits.connection_timeout, async {
             let mut stream = connection
@@ -168,6 +172,10 @@ where
     R: PairingRecoveryService,
 {
     async fn accept(&self, connection: HubConnection) -> Result<(), AcceptError> {
+        crate::connection_observer::tag_endpoint_purpose(
+            connection.remote_id(),
+            crate::connection_observer::ConnectionPurpose::pairing(),
+        );
         let peer = AuthenticatedTransportPeer::from_connection(&connection);
         let (stream, first) = tokio::time::timeout(self.limits.connection_timeout, async {
             let mut stream = accept_pairing_stream(&connection, peer, &self.pairing_service)

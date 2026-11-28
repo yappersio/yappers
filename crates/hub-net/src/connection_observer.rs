@@ -6,17 +6,155 @@ use std::{
     sync::{Arc, Mutex, OnceLock, PoisonError, Weak},
 };
 
+use hub_core::ids::{AccountId, DeviceId, RoomId};
 use iroh::{
     EndpointId,
     endpoint::{AfterHandshakeOutcome, Connection, EndpointHooks, WeakConnectionHandle},
 };
 
-use crate::resources::HubTransportPath;
+use crate::{HubProtocol, resources::HubTransportPath};
 
 const MAX_ENDPOINT_REGISTRIES: usize = 512;
 const MAX_OBSERVED_CONNECTIONS: usize = 1024;
 type Registries = BTreeMap<EndpointId, Weak<ConnectionObserver>>;
 static REGISTRIES: OnceLock<Mutex<Registries>> = OnceLock::new();
+type Purposes = BTreeMap<EndpointId, ConnectionPurpose>;
+static PURPOSES: OnceLock<Mutex<Purposes>> = OnceLock::new();
+
+/// What authenticated this connection, attached locally when that protocol
+/// had verified the peer. It is never persisted, sent, or inferred from a
+/// route.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectionPurposeKind {
+    Friend,
+    SpaceMember,
+    Mailbox,
+    PushGateway,
+    Mirror,
+    Bot,
+    Pairing,
+    FriendRequest,
+    JoinRequest,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConnectionPurpose {
+    pub kind: ConnectionPurposeKind,
+    pub account_id: Option<AccountId>,
+    pub device_id: Option<DeviceId>,
+    pub device_generation: Option<u32>,
+    pub room_id: Option<RoomId>,
+}
+
+impl ConnectionPurpose {
+    const fn base(kind: ConnectionPurposeKind) -> Self {
+        Self {
+            kind,
+            account_id: None,
+            device_id: None,
+            device_generation: None,
+            room_id: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn friend(account_id: AccountId) -> Self {
+        Self {
+            account_id: Some(account_id),
+            ..Self::base(ConnectionPurposeKind::Friend)
+        }
+    }
+
+    #[must_use]
+    pub const fn space_member(
+        room_id: RoomId,
+        account_id: AccountId,
+        device_id: DeviceId,
+        device_generation: u32,
+    ) -> Self {
+        Self {
+            account_id: Some(account_id),
+            device_id: Some(device_id),
+            device_generation: Some(device_generation),
+            room_id: Some(room_id),
+            ..Self::base(ConnectionPurposeKind::SpaceMember)
+        }
+    }
+
+    #[must_use]
+    pub const fn mailbox() -> Self {
+        Self::base(ConnectionPurposeKind::Mailbox)
+    }
+
+    #[must_use]
+    pub const fn push_gateway() -> Self {
+        Self::base(ConnectionPurposeKind::PushGateway)
+    }
+
+    #[must_use]
+    pub const fn mirror(room_id: RoomId) -> Self {
+        Self {
+            room_id: Some(room_id),
+            ..Self::base(ConnectionPurposeKind::Mirror)
+        }
+    }
+
+    #[must_use]
+    pub const fn bot(account_id: AccountId) -> Self {
+        Self {
+            account_id: Some(account_id),
+            ..Self::base(ConnectionPurposeKind::Bot)
+        }
+    }
+
+    #[must_use]
+    pub const fn pairing() -> Self {
+        Self::base(ConnectionPurposeKind::Pairing)
+    }
+
+    #[must_use]
+    pub const fn friend_request() -> Self {
+        Self::base(ConnectionPurposeKind::FriendRequest)
+    }
+
+    #[must_use]
+    pub const fn join_request() -> Self {
+        Self::base(ConnectionPurposeKind::JoinRequest)
+    }
+}
+
+/// Attaches the local purpose of an authenticated peer endpoint. Bounded and
+/// overwritten in place; no wire format and no persistence.
+pub fn tag_endpoint_purpose(remote: EndpointId, purpose: ConnectionPurpose) {
+    let mut purposes = PURPOSES
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if purposes.len() >= MAX_OBSERVED_CONNECTIONS && !purposes.contains_key(&remote) {
+        return;
+    }
+    purposes.insert(remote, purpose);
+}
+
+/// The local purpose attached to `remote`, if its protocol authenticated it.
+#[must_use]
+pub fn endpoint_purpose(remote: EndpointId) -> Option<ConnectionPurpose> {
+    PURPOSES
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&remote)
+        .cloned()
+}
+
+/// Drops a purpose when its connection is gone.
+pub fn clear_endpoint_purpose(remote: EndpointId) {
+    PURPOSES
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(&remote);
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConnectedEndpointObservation {
@@ -24,6 +162,50 @@ pub struct ConnectedEndpointObservation {
     pub paths: Vec<HubTransportPath>,
     pub connection_count: u16,
     pub rtt_ms: Option<u32>,
+    /// Any live connection to this endpoint carries the mailbox protocol. A
+    /// held fact, not a route or latency guess.
+    pub mailbox: bool,
+    /// Relay hosts selected by live connections, without a scheme or port.
+    pub relay_hosts: Vec<String>,
+    /// The classes of this endpoint's selected direct paths.
+    pub direct_paths: Vec<DirectPathClass>,
+    /// First observation of a still-live connection, in Unix milliseconds.
+    pub connected_since_ms: Option<u64>,
+    /// The local-only purpose the authenticating protocol attached.
+    pub purpose: Option<ConnectionPurpose>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DirectPathClass {
+    Lan,
+    Internet,
+}
+
+fn is_lan(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(ip) => {
+            ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified()
+        }
+        std::net::IpAddr::V6(ip) => {
+            ip.is_loopback()
+                || ip.is_unspecified()
+                || (ip.segments()[0] & 0xfe00) == 0xfc00
+                || (ip.segments()[0] & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+/// A relay URL's display host, lowercase and without a port; `None` for an
+/// IP literal so a configured address never reaches the snapshot.
+#[must_use]
+pub fn relay_host_label(url: &iroh::RelayUrl) -> Option<String> {
+    match url.host()? {
+        url::Host::Domain(domain) => {
+            let host = domain.trim_end_matches('.').to_ascii_lowercase();
+            (!host.is_empty()).then_some(host)
+        }
+        url::Host::Ipv4(_) | url::Host::Ipv6(_) => None,
+    }
 }
 
 /// The selected route of the live connections to one peer: direct, relayed,
@@ -41,7 +223,6 @@ pub struct EndpointConnectionRoute {
 }
 
 /// One relay the endpoint names as a home relay, with its current state.
-#[cfg(feature = "swarm-hooks")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EndpointHomeRelay {
     pub url: iroh::RelayUrl,
@@ -61,6 +242,7 @@ struct Entry {
     ordinal: u64,
     stable_id: usize,
     connection: WeakConnectionHandle,
+    observed_at_ms: u64,
 }
 
 #[derive(Debug, Default)]
@@ -138,6 +320,7 @@ impl ConnectionObserver {
             ordinal,
             stable_id: connection.stable_id(),
             connection: connection.weak_handle(),
+            observed_at_ms: hub_core::time::unix_now_ms_saturating(),
         });
     }
 
@@ -148,7 +331,13 @@ impl ConnectionObserver {
                 state
                     .entries
                     .iter()
-                    .map(|entry| (entry.ordinal, entry.connection.clone()))
+                    .map(|entry| {
+                        (
+                            entry.ordinal,
+                            entry.observed_at_ms,
+                            entry.connection.clone(),
+                        )
+                    })
                     .collect::<Vec<_>>(),
                 state.partial,
             )
@@ -156,7 +345,7 @@ impl ConnectionObserver {
         // The registry lock is released before reading live transport paths.
         let mut peers: BTreeMap<EndpointId, ConnectedEndpointObservation> = BTreeMap::new();
         let mut dead = BTreeSet::new();
-        for (ordinal, handle) in entries {
+        for (ordinal, observed_at_ms, handle) in entries {
             let Some(connection) = handle
                 .upgrade()
                 .filter(|connection| connection.close_reason().is_none())
@@ -172,30 +361,75 @@ impl ConnectionObserver {
                 _ => HubTransportPath::Unknown,
             };
             let rtt_ms = selected
+                .as_ref()
                 .and_then(|path| connection.rtt(path.id()))
                 .map(|rtt| u32::try_from(rtt.as_millis()).unwrap_or(u32::MAX));
-            let peer = peers.entry(connection.remote_id()).or_insert_with(|| {
-                ConnectedEndpointObservation {
-                    endpoint_id: connection.remote_id(),
+            let remote = connection.remote_id();
+            let peer = peers
+                .entry(remote)
+                .or_insert_with(|| ConnectedEndpointObservation {
+                    endpoint_id: remote,
                     paths: Vec::new(),
                     connection_count: 0,
                     rtt_ms: None,
-                }
-            });
+                    mailbox: false,
+                    relay_hosts: Vec::new(),
+                    direct_paths: Vec::new(),
+                    connected_since_ms: Some(observed_at_ms),
+                    purpose: None,
+                });
             if !peer.paths.contains(&path) {
                 peer.paths.push(path);
+            }
+            peer.mailbox |= connection.alpn() == HubProtocol::Mailbox.alpn();
+            if let Some(selected) = &selected {
+                match selected.remote_addr() {
+                    iroh::TransportAddr::Relay(url) => {
+                        if let Some(host) = relay_host_label(url)
+                            && peer.relay_hosts.len() < 4
+                            && !peer.relay_hosts.contains(&host)
+                        {
+                            peer.relay_hosts.push(host);
+                        }
+                    }
+                    iroh::TransportAddr::Ip(address) => {
+                        let class = if is_lan(address.ip()) {
+                            DirectPathClass::Lan
+                        } else {
+                            DirectPathClass::Internet
+                        };
+                        if peer.direct_paths.len() < 2 && !peer.direct_paths.contains(&class) {
+                            peer.direct_paths.push(class);
+                        }
+                    }
+                    _ => {}
+                }
             }
             peer.connection_count = peer.connection_count.saturating_add(1);
             peer.rtt_ms = match (peer.rtt_ms, rtt_ms) {
                 (Some(left), Some(right)) => Some(left.min(right)),
                 (left, right) => left.or(right),
             };
+            peer.connected_since_ms = Some(
+                peer.connected_since_ms
+                    .map_or(observed_at_ms, |at| at.min(observed_at_ms)),
+            );
         }
         if !dead.is_empty() {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             // Ordinals distinguish a newly registered connection from a dead
             // observation even if the transport allocator reuses its stable id.
             state.entries.retain(|entry| !dead.contains(&entry.ordinal));
+        }
+        // A purpose lives only while its peer has a live connection here.
+        let live: BTreeSet<EndpointId> = peers.keys().copied().collect();
+        let mut purposes = PURPOSES
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        purposes.retain(|remote, _| live.contains(remote));
+        for (remote, peer) in peers.iter_mut() {
+            peer.purpose = purposes.get(remote).cloned();
         }
         EndpointConnectionSnapshot {
             peers: peers.into_values().collect(),
@@ -294,7 +528,6 @@ pub fn endpoint_connection_route_to(
 }
 
 /// The home relays the endpoint currently names, connected or not.
-#[cfg(feature = "swarm-hooks")]
 #[must_use]
 pub fn endpoint_home_relays(endpoint: &iroh::Endpoint) -> Vec<EndpointHomeRelay> {
     use iroh::Watcher;
@@ -427,6 +660,15 @@ mod tests {
         let (outgoing, incoming) = connect(&client, &server, b"route/direct").await;
         let route = endpoint_connection_route(client.id(), server.id())
             .expect("the direct connection is observed");
+        let peer = endpoint_connection_snapshot(client.id())
+            .unwrap()
+            .peers
+            .into_iter()
+            .find(|peer| peer.endpoint_id == server.id())
+            .unwrap();
+        assert_eq!(peer.direct_paths, vec![DirectPathClass::Lan]);
+        assert!(peer.relay_hosts.is_empty());
+        assert!(peer.connected_since_ms.is_some_and(|at| at > 0));
         assert!(route.direct);
         assert!(!route.relay);
         assert!(route.any_direct);
@@ -496,6 +738,16 @@ mod tests {
                 endpoint_connection_snapshot(client.id())
             ),
         };
+        let peer = endpoint_connection_snapshot(client.id())
+            .unwrap()
+            .peers
+            .into_iter()
+            .find(|peer| peer.endpoint_id == server.id())
+            .unwrap();
+        assert!(
+            peer.relay_hosts.is_empty(),
+            "the test relay is an IP literal"
+        );
         assert!(route.relay, "selected path is relay: {route:?}");
         assert!(!route.direct, "selected path is not direct: {route:?}");
         assert!(!route.any_direct, "relay-only has no IP path: {route:?}");
@@ -514,6 +766,81 @@ mod tests {
         client.close().await;
         server.close().await;
         relay_server.shutdown().await.expect("stop the test relay");
+    }
+
+    #[test]
+    fn relay_hosts_are_domains_without_a_scheme_or_port() {
+        let domain = "https://eu-1.relay.yappers.io:8443/"
+            .parse::<iroh::RelayUrl>()
+            .unwrap();
+        assert_eq!(
+            relay_host_label(&domain),
+            Some("eu-1.relay.yappers.io".to_owned())
+        );
+        let ip = "https://192.0.2.7:8443/".parse::<iroh::RelayUrl>().unwrap();
+        assert_eq!(relay_host_label(&ip), None);
+    }
+
+    #[tokio::test]
+    async fn a_purpose_tag_names_the_authenticated_peer_and_clears_with_its_connection() {
+        let client = endpoint(0x92).await;
+        let server = endpoint(0x93).await;
+        server.set_alpns(vec![HubProtocol::FriendPacket.alpn().to_vec()]);
+        let (outgoing, incoming) =
+            connect(&client, &server, HubProtocol::FriendPacket.alpn()).await;
+        let account = hub_core::ids::AccountId::from_bytes([0x94; 32]);
+        tag_endpoint_purpose(server.id(), ConnectionPurpose::friend(account));
+        let peer = endpoint_connection_snapshot(client.id())
+            .unwrap()
+            .peers
+            .into_iter()
+            .find(|peer| peer.endpoint_id == server.id())
+            .unwrap();
+        assert_eq!(peer.purpose, Some(ConnectionPurpose::friend(account)));
+        outgoing.close(iroh::endpoint::VarInt::from_u32(0), b"done");
+        tokio::time::timeout(Duration::from_secs(5), incoming.closed())
+            .await
+            .unwrap();
+        assert!(
+            endpoint_connection_snapshot(client.id())
+                .unwrap()
+                .peers
+                .is_empty()
+        );
+        assert_eq!(endpoint_purpose(server.id()), None);
+        clear_endpoint_purpose(server.id());
+        client.close().await;
+        server.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_mailbox_connection_is_marked_without_guessing_from_its_route() {
+        let client = endpoint(0x8f).await;
+        let server = endpoint(0x90).await;
+        let other = endpoint(0x91).await;
+        server.set_alpns(vec![HubProtocol::Mailbox.alpn().to_vec()]);
+        other.set_alpns(vec![HubProtocol::FriendPacket.alpn().to_vec()]);
+        let (mailbox_link, mailbox_inbound) =
+            connect(&client, &server, HubProtocol::Mailbox.alpn()).await;
+        let (person_link, person_inbound) =
+            connect(&client, &other, HubProtocol::FriendPacket.alpn()).await;
+        let snapshot = endpoint_connection_snapshot(client.id()).unwrap();
+        let mailbox = snapshot
+            .peers
+            .iter()
+            .find(|peer| peer.endpoint_id == server.id())
+            .unwrap();
+        let person = snapshot
+            .peers
+            .iter()
+            .find(|peer| peer.endpoint_id == other.id())
+            .unwrap();
+        assert!(mailbox.mailbox);
+        assert!(!person.mailbox);
+        drop((mailbox_link, mailbox_inbound, person_link, person_inbound));
+        client.close().await;
+        server.close().await;
+        other.close().await;
     }
 
     #[tokio::test]

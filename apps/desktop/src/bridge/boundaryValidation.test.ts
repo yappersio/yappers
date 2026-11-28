@@ -57,7 +57,7 @@ it("drops malformed invalidations while delivering valid events and preserving u
 
 const contact = { accountId: "d".repeat(64), state: "pending", requestId: "e".repeat(32),
   profile: { displayName: "", about: null, status: null, hasAvatar: false, photoHash: null,
-    banner: null, revision: null }, canAccept: true, canIgnore: true, canBlock: true };
+    banner: null, automated: false, revision: null }, canAccept: true, canIgnore: true, canBlock: true };
 
 it("accepts native contact request ids and nullable profile fields", () => {
   expect(parseContact(contact)).toEqual(contact);
@@ -82,6 +82,8 @@ it("rejects fields native never sends and accepts the ones it leaves out", () =>
   }
   expect(() => parseContact({ ...contact, extra: 1 })).toThrow();
   expect(() => parseContact({ ...contact, profile: { ...contact.profile, extra: 1 } })).toThrow();
+  expect(() => parseContact({ ...contact, profile: { ...contact.profile, automated: undefined } })).toThrow();
+  expect(() => parseContact({ ...contact, profile: { ...contact.profile, automated: "yes" } })).toThrow();
 });
 
 it("validates nested ready-account data and optional device flags", () => {

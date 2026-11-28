@@ -109,6 +109,7 @@ import {
   type DirectTimelineGroup,
 } from "./calls/callTimeline";
 import { DeliveryIndicator, useDeliveryActions, type DeliveryActions } from "./DeliveryIndicator";
+import { BotBadge } from "../people/BotBadge";
 import { WebxdcCard } from "../webxdc/WebxdcCard";
 import { instanceForMessage, useWebxdcConversation, useWebxdcStore } from "../webxdc/webxdcStore";
 import {
@@ -138,8 +139,11 @@ export interface MessageTimelineProps {
   accountId: string;
   /** The reader's own name, as their messages are signed. */
   selfName: string;
-  /** `friend`: the peer is an accepted friend (the photo auto-download policy). */
-  peer: { accountId: string; name: string; friend?: boolean };
+  /**
+   * `friend`: the peer is an accepted friend (the photo auto-download policy). `bot`: the peer's
+   * card declares it automated, so its messages carry a BOT badge by its name.
+   */
+  peer: { accountId: string; name: string; friend?: boolean; bot?: boolean };
   /** Newest first, as the conversation store holds them. */
   messages: readonly ConversationMessageSnapshot[];
   /** The reader's sends the conversation does not hold yet, oldest first (`pendingDirectMessage`). */
@@ -337,7 +341,7 @@ export function MessageTimeline({
           className="hub-has-scope hub-scope-messages-timeline hub-has-part hub-part-group"
         >
           <HubMessageGroup
-            author={{ name, seed }}
+            author={{ name, seed, badge: !group.own && peer.bot === true ? <BotBadge /> : undefined }}
             time={{
               label: timeFormat.format(group.startedAtMs),
               dateTime: new Date(group.startedAtMs).toISOString(),

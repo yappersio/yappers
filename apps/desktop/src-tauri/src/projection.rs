@@ -75,6 +75,8 @@ pub struct ProfileSnapshot {
     /// R4-C-02: the photo's hash (hex), what a view keys its photo read by.
     photo_hash: Option<String>,
     banner: Option<String>,
+    /// The account declares itself automated (a bot); the snapshot reads it like a contact's.
+    automated: bool,
     revision: u64,
     accepts_pokes: bool,
 }
@@ -101,6 +103,8 @@ pub struct ContactProfileSnapshot {
     /// R4-C-02: the card photo's hash (hex); `null` for a request's preview.
     photo_hash: Option<String>,
     banner: Option<String>,
+    /// The contact's card declares the account automated (a bot): a BOT badge by its name.
+    automated: bool,
     revision: Option<u64>,
     accepts_pokes: bool,
 }
@@ -274,6 +278,7 @@ fn map_projection(
             has_avatar: profile.has_avatar,
             photo_hash: profile.photo_hash.map(|hash| encode_id(&hash)),
             banner: profile.banner,
+            automated: profile.automated,
             revision: profile.revision,
             accepts_pokes: profile.accepts_pokes,
         }),
@@ -301,6 +306,7 @@ fn map_projection(
                     has_avatar: profile.has_avatar,
                     photo_hash: profile.photo_hash.map(|hash| encode_id(&hash)),
                     banner: profile.banner,
+                    automated: profile.automated,
                     revision: profile.revision,
                     accepts_pokes: profile.accepts_pokes,
                 }),

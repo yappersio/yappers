@@ -86,6 +86,7 @@ function member(accountId: string, overrides: Partial<ScopedSpaceMember> = {}): 
     hasAvatar: false,
     photoHash: null,
     profileRevision: null,
+    automated: false,
     ...overrides,
   };
 }
