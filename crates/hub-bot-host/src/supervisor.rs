@@ -150,6 +150,8 @@ pub struct Handle {
     /// The running script's process id, 0 while none runs.
     pub pid: Arc<std::sync::atomic::AtomicU32>,
     stop: watch::Sender<bool>,
+    /// C3: true once the supervisor task has confirmed the child is dead (or failed to stop it).
+    finished: watch::Receiver<bool>,
 }
 
 impl Handle {
@@ -162,6 +164,17 @@ impl Handle {
 
     pub fn stop(&self) {
         let _ = self.stop.send(true);
+    }
+
+    /// C3: the supervisor's confirmation that its child is gone; false while one may run.
+    pub fn finished(&self) -> watch::Receiver<bool> {
+        self.finished.clone()
+    }
+
+    /// C3: waits for [`Self::finished`] without holding a lock.
+    pub async fn wait_stopped(&self) {
+        let mut finished = self.finished.clone();
+        let _ = finished.wait_for(|done| *done).await;
     }
 
     /// How many times the bot was started, and how many events it missed.
@@ -183,6 +196,7 @@ impl Drop for Handle {
 pub fn spawn(spec: Spec, limits: Limits, host: Arc<dyn Host>) -> Handle {
     let (events, mut queue) = mpsc::channel(limits.event_queue.max(1));
     let (stop, mut stopped) = watch::channel(false);
+    let (finished, finished_rx) = watch::channel(false);
     let starts = Arc::new(AtomicU64::new(0));
     let pid = Arc::new(std::sync::atomic::AtomicU32::new(0));
     let handle = Handle {
@@ -191,8 +205,13 @@ pub fn spawn(spec: Spec, limits: Limits, host: Arc<dyn Host>) -> Handle {
         starts: Arc::clone(&starts),
         pid: Arc::clone(&pid),
         stop,
+        finished: finished_rx,
     };
+    // C3: the guard is created before the task can be dropped unpolled, so every exit path,
+    // including an abort, confirms the supervisor is done.
+    let finished = FinishedGuard(finished);
     tokio::spawn(async move {
+        let _finished = finished;
         let mut backoff = Backoff::default();
         loop {
             if *stopped.borrow() {
@@ -226,6 +245,15 @@ pub fn spawn(spec: Spec, limits: Limits, host: Arc<dyn Host>) -> Handle {
         }
     });
     handle
+}
+
+/// C3: sends the supervisor's completion flag however its task ends.
+struct FinishedGuard(watch::Sender<bool>);
+
+impl Drop for FinishedGuard {
+    fn drop(&mut self) {
+        let _ = self.0.send(true);
+    }
 }
 
 /// The whole environment a script starts with, from the server's (`lookup`): the allowlist,
@@ -439,6 +467,8 @@ fn remove_uid_paths_blocking(run_as: RunAs, paths: Vec<std::ffi::CString>) -> Re
 
 #[cfg(target_os = "linux")]
 fn remove_uid_paths_blocking(run_as: RunAs, paths: Vec<std::ffi::CString>) -> Result<(), String> {
+    // C1: the names are unpredictable for this run, and the seed is drawn before the fork.
+    let seed = tree_clear_seed()?;
     // SAFETY: the child only calls libc/openat/unlinkat on strings allocated before the fork.
     let pid = unsafe { libc::fork() };
     if pid < 0 {

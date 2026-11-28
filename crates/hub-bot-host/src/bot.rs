@@ -635,7 +635,10 @@ impl Bot {
     }
 
     /// Stops the script and the event follower, and seals the kv store and log.
-    pub fn shutdown(&self) {
+    pub async fn shutdown(&self) {
+        // C3: the supervisor first confirms its child is dead; only then may tmp be cleared.
+        self.host.request_stop();
+        self.host.wait_stopped().await;
         self.host.stop();
         let _ = crate::files::clear_bot_tmp(&self.root.join(TMP_DIR), self.host.limits().run_as);
         if let Some(events) = lock(&self.events).take() {
@@ -1356,7 +1359,7 @@ mod tests {
         assert_eq!(mirror_calls(&plain_account, "s1"), [true, false]);
         assert_eq!(mirror_calls(&bot_account, "s1"), [true]);
         // Reopened, a bot whose settings still name a Space another bot mirrors drops it.
-        plain.shutdown();
+        plain.shutdown().await;
         let mut stale = Settings::load(plain.root()).unwrap();
         stale.mirrors.insert("s1".into(), MirrorFiles::All);
         stale.save(plain.root()).unwrap();
@@ -1364,8 +1367,8 @@ mod tests {
         assert!(reopened.settings().mirrors.is_empty());
         assert!(mirror_calls(&reopened_account, "s1").is_empty());
         assert_eq!(mirrors.holder("s1").as_deref(), Some("giveaway"));
-        reopened.shutdown();
-        bot.shutdown();
+        reopened.shutdown().await;
+        bot.shutdown().await;
     }
 
     #[tokio::test]
@@ -1392,7 +1395,7 @@ mod tests {
         bot.execute(on, &Origin::Local).await.unwrap();
         assert_eq!(mirrors.holder("s1").as_deref(), Some("b"));
         assert_eq!(mirror_calls(&account, "s1"), [true, false, true]);
-        bot.shutdown();
+        bot.shutdown().await;
     }
 
     /// R7-1: a takeover that cannot turn its own mirror on leaves the old holder mirroring.
@@ -1429,8 +1432,8 @@ mod tests {
         // The taker waits for its role; only the old holder is active.
         assert!(taker.settings().mirrors.contains_key("s1"));
         assert!(!lock(&taker.active_mirrors).contains("s1"));
-        holder.shutdown();
-        taker.shutdown();
+        holder.shutdown().await;
+        taker.shutdown().await;
     }
 
     /// R7-4 residue: mirror_off tells a pending displaced holder to hand over, never leaving
@@ -1455,8 +1458,8 @@ mod tests {
         assert!(holder.settings().mirrors.is_empty());
         assert_eq!(mirror_calls(&holder_account, "s1"), [true, false]);
         assert_eq!(mirrors.holder("s1"), None);
-        holder.shutdown();
-        pending.shutdown();
+        holder.shutdown().await;
+        pending.shutdown().await;
     }
 
     /// R7-1: an owner of only the taker may not take another bot's Space; an owner of both may.
@@ -1503,8 +1506,8 @@ mod tests {
         assert_eq!(on["mirror"], "on");
         assert_eq!(mirrors.holder("s1").as_deref(), Some("taker"));
         assert!(holder.settings().mirrors.is_empty());
-        holder.shutdown();
-        taker.shutdown();
+        holder.shutdown().await;
+        taker.shutdown().await;
     }
 
     /// R7-1: an owner's join defaults to standard when another bot already mirrors the Space.
@@ -1534,8 +1537,8 @@ mod tests {
         assert_eq!(joined["mode"], "standard");
         assert_eq!(mirrors.holder("s1").as_deref(), Some("holder"));
         assert!(!joiner.settings().mirrors.contains_key("s1"));
-        holder.shutdown();
-        joiner.shutdown();
+        holder.shutdown().await;
+        joiner.shutdown().await;
     }
 
     #[tokio::test]
@@ -1581,8 +1584,8 @@ mod tests {
             .unwrap();
         assert_eq!(joined["mode"], "standard");
         assert!(mirror_calls(&local_account, "s3").is_empty());
-        server.shutdown();
-        local.shutdown();
+        server.shutdown().await;
+        local.shutdown().await;
     }
 
     /// A mirror the account cannot turn on yet (no Mirror Space role) waits and is tried again.
@@ -1613,7 +1616,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(status["mirrorModes"]["s1"], "on");
-        bot.shutdown();
+        bot.shutdown().await;
     }
 
     #[tokio::test]
@@ -1687,7 +1690,7 @@ mod tests {
             ScriptSource::Package { .. }
         ));
         assert!(bot.root.join(PACKAGE_DIR).join("bot.mjs").is_file());
-        bot.shutdown();
+        bot.shutdown().await;
     }
 
     #[tokio::test]
@@ -1701,7 +1704,7 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(refused.code, "forbidden");
-        bot.shutdown();
+        bot.shutdown().await;
     }
 
     #[tokio::test]
@@ -1730,7 +1733,7 @@ mod tests {
                 .code,
             "no_script"
         );
-        bot.shutdown();
+        bot.shutdown().await;
     }
 
     #[tokio::test]
@@ -1772,7 +1775,7 @@ mod tests {
             .unwrap();
         assert_eq!(status["name"], "echo");
         assert!(status["storage"]["kvBytes"].is_u64());
-        bot.shutdown();
+        bot.shutdown().await;
     }
 
     /// N1: every bot of a host gets its own script user, and keeps it.

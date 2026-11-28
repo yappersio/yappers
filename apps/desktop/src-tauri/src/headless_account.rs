@@ -115,7 +115,7 @@ impl LoadedBot {
     /// Stops the owner service, the script and the account.
     pub async fn close(&self) {
         self.owner.stop();
-        self.bot.shutdown();
+        self.bot.shutdown().await;
         self.account.shutdown().await;
     }
 }

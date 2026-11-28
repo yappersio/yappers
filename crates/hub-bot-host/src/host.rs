@@ -320,6 +320,24 @@ impl BotHost {
         let _ = self.logs.flush();
     }
 
+    /// C3: signals the running script's supervisor to stop, without taking its handle or
+    /// clearing its temporary folder yet.
+    pub fn request_stop(&self) {
+        if let Some(running) = lock(&self.running).as_ref() {
+            running.handle.stop();
+        }
+    }
+
+    /// C3: waits until the running supervisor confirms its child is dead (or failed to stop).
+    pub async fn wait_stopped(&self) {
+        let finished = lock(&self.running)
+            .as_ref()
+            .map(|running| running.handle.finished());
+        if let Some(mut finished) = finished {
+            let _ = finished.wait_for(|done| *done).await;
+        }
+    }
+
     pub fn is_running(&self) -> bool {
         lock(&self.running).is_some()
     }
