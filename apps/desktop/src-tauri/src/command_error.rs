@@ -251,6 +251,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::ReceiptSettingsUnavailable => "receipt_settings_unavailable",
             DesktopStateError::Scoped(kind) => kind.code(),
             DesktopStateError::SoundboardRateLimited { .. } => "soundboard_rate_limited",
+            DesktopStateError::PokeSettingsUnavailable => "poke_settings_unavailable",
             DesktopStateError::DmCall(kind) => kind.code(),
             DesktopStateError::DmAttachment(kind) => kind.code(),
             DesktopStateError::AppLock(kind) => kind.code(),

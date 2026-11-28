@@ -289,6 +289,7 @@ pub use dm_attachments::{
     DmFetchAttachmentResponse, DmSharedContentResponse, ScopedSharedContentResponse,
 };
 mod dm_calls;
+#[cfg(feature = "gui")]
 mod dm_poke;
 pub(crate) mod mailbox_settings;
 mod poke_settings;
@@ -309,7 +310,9 @@ pub use sync_status::SyncStatusResponse;
 #[cfg(feature = "gui")]
 pub(crate) use sync_status::spawn_sync_status_forwarder;
 mod sync_uploads;
+#[cfg(feature = "gui")]
 pub(crate) use dm_poke::spawn_poke_forwarder;
+#[cfg(feature = "gui")]
 pub use dm_poke::{DmPokeResponse, DmPokeStateResponse, DmPokeStatsResponse, PokeSettingsResponse};
 use mirror_spaces::DesktopMirrorSpaces;
 use poke_settings::DesktopPokeSettings;
@@ -2421,6 +2424,7 @@ impl DesktopState {
             screen_share,
         };
         state.apply_presence_settings();
+        #[cfg(feature = "gui")]
         state.apply_poke_settings();
         state.apply_receipt_settings();
         state.apply_mirror_spaces();
