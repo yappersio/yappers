@@ -761,12 +761,21 @@ impl DrawRelayOrigin {
     }
 }
 
+extensions! {
+    /// Control permission extension fields. Field 2 (even) is the grant's
+    /// identity: a grant is one answer, so a batch naming another grant can
+    /// never act on this one.
+    pub struct ControlPermissionExtensions {
+        2 => grant_id: u64,
+    }
+}
+
 /// Remote control: what the sharer tells a viewer about whether its screen
 /// may be controlled and, when it may, who controls it now. Sent to the
 /// requester as the answer and to every watcher whenever the holder changes,
 /// so every participant sees who controls. An open code: a state this build
 /// does not know reads as not granted.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ControlPermission {
     pub generation: u64,
     pub state: u8,
@@ -775,6 +784,8 @@ pub struct ControlPermission {
     pub allow_shortcuts: bool,
     /// The controller now, on `GRANTED`; no one otherwise.
     pub controller: Option<StreamPeer>,
+    /// The grant's identity on `GRANTED`; absent otherwise.
+    pub ext: ControlPermissionExtensions,
 }
 
 impl ControlPermission {
@@ -802,6 +813,12 @@ impl ControlPermission {
             Some(controller) if self.granted() => controller.validate_shape()?,
             None if !self.granted() => {}
             _ => return Err(VideoShapeError::InvalidControl),
+        }
+        if self.ext.unknown_critical().is_some() {
+            return Err(VideoShapeError::InvalidControl);
+        }
+        if self.granted() && self.ext.grant_id.is_none_or(|id| id == 0) {
+            return Err(VideoShapeError::InvalidControl);
         }
         Ok(())
     }
@@ -910,6 +927,15 @@ impl ControlKey {
     }
 }
 
+extensions! {
+    /// Control input extension fields. Field 2 (even) names the grant whose
+    /// held input this batch continues; the sharer accepts it only for the
+    /// grant it holds now.
+    pub struct ControlInputExtensions {
+        2 => grant_id: u64,
+    }
+}
+
 /// One batch of remote input events from a controller to the sharer: the
 /// grant generation it belongs to and a sequence that only grows.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -917,12 +943,17 @@ pub struct ControlInput {
     pub generation: u64,
     pub sequence: u64,
     pub events: BoundedVec<ControlEvent, CONTROL_BATCH_MAX_EVENTS>,
+    /// The grant this batch was built for; absent only from an older build.
+    pub ext: ControlInputExtensions,
 }
 
 impl ControlInput {
     pub fn validate_shape(&self) -> Result<(), VideoShapeError> {
         nonzero_generation(self.generation)?;
         if self.sequence == 0 || self.events.as_slice().is_empty() {
+            return Err(VideoShapeError::InvalidControl);
+        }
+        if self.ext.unknown_critical().is_some() {
             return Err(VideoShapeError::InvalidControl);
         }
         let mut chars = 0_usize;
@@ -1789,6 +1820,16 @@ impl CanonicalBody for StreamControl {
                 &serving.ext,
                 SMALL_EXTENSION_BYTES,
                 "stream-serving-v1",
+            ),
+            Self::ControlPermission { permission, .. } => crate::codec::validate_nested_region(
+                &permission.ext,
+                SMALL_EXTENSION_BYTES,
+                "control-permission-v1",
+            ),
+            Self::ControlInput { input, .. } => crate::codec::validate_nested_region(
+                &input.ext,
+                SMALL_EXTENSION_BYTES,
+                "control-input-v1",
             ),
             Self::Unknown { tag } => Err(CanonicalWireError::Unknown(UnknownPart::Kind(
                 u16::from(*tag),

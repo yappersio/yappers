@@ -49,8 +49,8 @@ use hub_core::{
         CONTROL_TEXT_MAX_CHARS,
     },
     video_media::{
-        ControlEvent, ControlInput, ControlKey, ControlPermission, StreamControl, StreamPeer,
-        TrackKind,
+        ControlEvent, ControlInput, ControlInputExtensions, ControlKey, ControlPermission,
+        ControlPermissionExtensions, StreamControl, StreamPeer, TrackKind,
     },
 };
 use tokio::time::Instant;
@@ -140,6 +140,8 @@ pub struct Controls {
     pub requests: Vec<StreamPeer>,
     pub controller: Option<StreamPeer>,
     pub allow_shortcuts: bool,
+    /// The current grant's identity, for the permission every watcher gets.
+    pub grant_id: Option<u64>,
 }
 
 /// Whether this device can inject input at all, and if not, what the sharer
@@ -151,6 +153,8 @@ pub enum ControlAvailability {
     Accessibility,
     /// Wayland without a remote-desktop portal crate.
     Wayland,
+    /// Yappers itself runs elevated; it refuses to inject into the desktop.
+    Elevated,
     /// No monitor share, no injection backend, or a mobile build.
     Unsupported,
 }
@@ -200,6 +204,13 @@ pub trait InputInjector: Send + Sync {
     fn availability(&self) -> ControlAvailability;
     fn platform(&self) -> ControlPlatform;
     fn inject(&self, event: &InjectEvent) -> Result<(), InjectError>;
+
+    /// Sends an up for held input. Ups are harmless, so a platform need not
+    /// repeat its elevation precheck: a stop path works while an admin window
+    /// is in front. The default is the ordinary injection.
+    fn release(&self, event: &InjectEvent) -> Result<(), InjectError> {
+        self.inject(event)
+    }
 }
 
 /// Which windows belong to Yappers, so the controller can never act on the
@@ -254,6 +265,12 @@ pub struct RemoteControl {
     idle: Arc<dyn IdleSource>,
     monitor: Mutex<Option<MonitorRect>>,
     held: Mutex<HeldInput>,
+    /// Where the pointer last went, for a wheel's window check and released
+    /// buttons; a wheel's tick count is never a position.
+    last_pointer: Mutex<Option<(i32, i32)>>,
+    /// One mutation at a time: an injection and a stop path's release never
+    /// interleave their events.
+    gate: Mutex<()>,
 }
 
 impl std::fmt::Debug for RemoteControl {
@@ -278,6 +295,8 @@ impl RemoteControl {
             idle,
             monitor: Mutex::new(None),
             held: Mutex::new(HeldInput::default()),
+            last_pointer: Mutex::new(None),
+            gate: Mutex::new(()),
         }
     }
 
@@ -307,8 +326,10 @@ impl RemoteControl {
     /// bounds.
     pub fn set_monitor(&self, monitor: Option<MonitorRect>) {
         if *lock(&self.monitor) != monitor {
-            self.release_all();
+            let _gate = lock(&self.gate);
+            self.release_all_locked();
             *lock(&self.monitor) = monitor;
+            *lock(&self.last_pointer) = None;
         }
     }
 
@@ -325,6 +346,11 @@ impl RemoteControl {
 
     /// Injects one accepted batch (see the module doc).
     pub fn inject(&self, events: &[ControlEvent], allow_shortcuts: bool) -> InjectReport {
+        let _gate = lock(&self.gate);
+        self.inject_locked(events, allow_shortcuts)
+    }
+
+    fn inject_locked(&self, events: &[ControlEvent], allow_shortcuts: bool) -> InjectReport {
         let mut report = InjectReport::default();
         let Some(monitor) = self.monitor() else {
             return report;
@@ -335,36 +361,51 @@ impl RemoteControl {
         }
         let platform = self.injector.platform();
         for event in events {
-            if self
-                .idle
-                .since_local_input()
-                .is_some_and(|idle| idle < LOCAL_INPUT_WINS)
-            {
-                report.local_input = true;
-                return report;
+            let (is_held_up, held_modifiers) = {
+                let held = lock(&self.held);
+                (held.is_held_up(event), held.modifiers())
+            };
+            if !is_held_up {
+                if self
+                    .idle
+                    .since_local_input()
+                    .is_some_and(|idle| idle < LOCAL_INPUT_WINS)
+                {
+                    report.local_input = true;
+                    self.release_all_locked();
+                    return report;
+                }
+                if self.windows.foreground_is_app() {
+                    report.app_window = true;
+                    self.release_all_locked();
+                    return report;
+                }
             }
-            if self.windows.foreground_is_app() {
-                report.app_window = true;
-                return report;
-            }
-            let pointer = matches!(
+            let moves = matches!(
                 event.kind,
-                ControlEvent::MOVE
-                    | ControlEvent::BUTTON_DOWN
-                    | ControlEvent::BUTTON_UP
-                    | ControlEvent::WHEEL
+                ControlEvent::MOVE | ControlEvent::BUTTON_DOWN | ControlEvent::BUTTON_UP
             );
-            let (x, y) = if pointer {
+            let wheel = event.kind == ControlEvent::WHEEL;
+            let (x, y) = if moves {
                 clamp_to_monitor(event.x, event.y, monitor)
+            } else if wheel {
+                self.last_point(monitor)
             } else {
                 (0, 0)
             };
-            if pointer && self.windows.app_window_at(x, y) {
+            if !is_held_up && (moves || wheel) && self.windows.app_window_at(x, y) {
                 report.app_window = true;
-                continue;
+                self.release_all_locked();
+                return report;
             }
-            if blocked_shortcut(platform, event, allow_shortcuts) {
+            if !is_held_up && blocked_shortcut(platform, event, held_modifiers, allow_shortcuts) {
                 report.blocked_shortcut = true;
+                // Track it anyway, so the rest of a chord is blocked too;
+                // its up is harmless and always goes through.
+                lock(&self.held).track(event);
+                if event.kind == ControlEvent::BUTTON_UP {
+                    break;
+                }
                 continue;
             }
             let inject = InjectEvent {
@@ -375,21 +416,41 @@ impl RemoteControl {
             match self.injector.inject(&inject) {
                 Ok(()) => {
                     report.injected = report.injected.saturating_add(1);
+                    if moves {
+                        *lock(&self.last_pointer) = Some((x, y));
+                    }
                     lock(&self.held).track(event);
+                    // One click per batch: whatever follows waits for the
+                    // next one, so a stale target can never receive it.
+                    if event.kind == ControlEvent::BUTTON_UP {
+                        break;
+                    }
                 }
                 Err(InjectError::Elevated) => {
                     report.elevated = true;
-                    self.release_all();
+                    self.release_all_locked();
                     return report;
                 }
                 Err(InjectError::Failed | InjectError::Unavailable) => {
                     report.failed = true;
-                    self.release_all();
+                    self.release_all_locked();
                     return report;
                 }
             }
         }
         report
+    }
+
+    fn last_point(&self, monitor: MonitorRect) -> (i32, i32) {
+        let last = *lock(&self.last_pointer);
+        last.unwrap_or((
+            monitor
+                .x
+                .saturating_add(i32::try_from(monitor.width / 2).unwrap_or(i32::MAX / 2)),
+            monitor
+                .y
+                .saturating_add(i32::try_from(monitor.height / 2).unwrap_or(i32::MAX / 2)),
+        ))
     }
 
     /// Starts the local-input clock for a new grant. `false` when the platform
@@ -407,14 +468,21 @@ impl RemoteControl {
     /// Releases every key and button still held by remote input, in an order
     /// that leaves no modifier down: keys, then modifiers, then buttons.
     pub fn release_all(&self) {
+        let _gate = lock(&self.gate);
+        self.release_all_locked();
+    }
+
+    fn release_all_locked(&self) {
+        let point = (*lock(&self.last_pointer)).unwrap_or((0, 0));
         let released = lock(&self.held).releases();
         let mut released_all = true;
         for event in released {
-            if self
-                .injector
-                .inject(&InjectEvent { event, x: 0, y: 0 })
-                .is_err()
-            {
+            let (x, y) = if event.kind == ControlEvent::BUTTON_UP {
+                point
+            } else {
+                (0, 0)
+            };
+            if self.injector.release(&InjectEvent { event, x, y }).is_err() {
                 released_all = false;
                 break;
             }
@@ -453,22 +521,33 @@ pub fn clamp_to_monitor(x: i32, y: i32, monitor: MonitorRect) -> (i32, i32) {
 }
 
 /// Whether a key event is an OS-level shortcut this grant may not send.
+/// `held` is the modifier state the sharer knows its own held keys set; it is
+/// ORed with the controller's claimed byte, so separate key-downs that spell
+/// a chord cannot slip through with `modifiers = 0`. Ups are never blocked.
 /// Ctrl+Alt+Del cannot be injected by any platform; the control dialog says
 /// so.
 #[must_use]
-pub fn blocked_shortcut(platform: ControlPlatform, event: &ControlEvent, allowed: bool) -> bool {
-    if allowed || !matches!(event.kind, ControlEvent::KEY_DOWN | ControlEvent::KEY_UP) {
+pub fn blocked_shortcut(
+    platform: ControlPlatform,
+    event: &ControlEvent,
+    held: u8,
+    allowed: bool,
+) -> bool {
+    if allowed || event.kind != ControlEvent::KEY_DOWN {
         return false;
     }
-    let modifiers = event.modifiers;
+    let modifiers = event.modifiers | held;
     let alt = modifiers & ControlEvent::ALT != 0;
     let control = modifiers & ControlEvent::CONTROL != 0;
     let meta = modifiers & ControlEvent::META != 0;
     let key = ControlKey(event.code);
     match platform {
         ControlPlatform::Windows => {
-            // Win+anything; Alt+Tab; Ctrl+Esc (with or without Shift).
-            meta || (alt && key == ControlKey::TAB) || (control && key == ControlKey::ESCAPE)
+            // Win+anything and a Win tap; Alt+Tab; Ctrl+Esc (with or without
+            // Shift).
+            meta || key == ControlKey::META
+                || (alt && key == ControlKey::TAB)
+                || (control && key == ControlKey::ESCAPE)
         }
         ControlPlatform::MacOs => {
             // Cmd+Space/Tab/Q; Cmd+Option+Esc. Cmd+Q also covers Ctrl+Cmd+Q.
@@ -477,8 +556,17 @@ pub fn blocked_shortcut(platform: ControlPlatform, event: &ControlEvent, allowed
                 || key == ControlKey::Q
                 || (alt && key == ControlKey::ESCAPE))
         }
-        ControlPlatform::Linux => meta,
+        // A Super tap opens the desktop's own launcher; Super combinations do
+        // the rest.
+        ControlPlatform::Linux => meta || key == ControlKey::META,
         ControlPlatform::Other => false,
+    }
+}
+
+fn permission_ext(grant_id: Option<u64>) -> ControlPermissionExtensions {
+    ControlPermissionExtensions {
+        grant_id,
+        ..ControlPermissionExtensions::default()
     }
 }
 
@@ -490,6 +578,21 @@ struct HeldInput {
 }
 
 impl HeldInput {
+    /// Whether `event` is the up of something this device injected down.
+    fn is_held_up(&self, event: &ControlEvent) -> bool {
+        match event.kind {
+            ControlEvent::KEY_UP => self.keys.contains_key(&event.code),
+            ControlEvent::BUTTON_UP => self.buttons.contains(&event.code),
+            _ => false,
+        }
+    }
+
+    /// The modifier bits the held keys stand for, whichever byte a controller
+    /// claims: a META key-down already held makes a later R a Win+R.
+    fn modifiers(&self) -> u8 {
+        self.keys.values().fold(0, |bits, bit| bits | bit)
+    }
+
     fn track(&mut self, event: &ControlEvent) {
         match event.kind {
             ControlEvent::KEY_DOWN => {
@@ -578,6 +681,8 @@ enum Holder {
 struct Grant {
     peer: StreamPeer,
     generation: u64,
+    /// This grant's identity: every input batch must name it.
+    id: u64,
     allow_shortcuts: bool,
     last_sequence: u64,
     last_input: Instant,
@@ -589,6 +694,8 @@ struct Grant {
 pub(super) struct ControlBoard {
     viewers: BTreeMap<StreamPeer, Holder>,
     grant: Option<Grant>,
+    /// The next grant id, one per answer; never zero.
+    next_grant: u64,
 }
 
 /// The answer to a request, and the controller it replaced if any.
@@ -650,6 +757,7 @@ impl ControlBoard {
                     state: ControlPermission::DECLINED,
                     allow_shortcuts: false,
                     controller: None,
+                    ext: ControlPermissionExtensions::default(),
                 },
                 ended: None,
             });
@@ -659,9 +767,15 @@ impl ControlBoard {
                 .insert(grant.peer, Holder::Resting { since: now });
             grant.peer
         });
+        self.next_grant = self.next_grant.wrapping_add(1);
+        if self.next_grant == 0 {
+            self.next_grant = 1;
+        }
+        let id = self.next_grant;
         self.grant = Some(Grant {
             peer: viewer,
             generation,
+            id,
             allow_shortcuts,
             last_sequence: 0,
             last_input: now,
@@ -674,6 +788,10 @@ impl ControlBoard {
                 state: ControlPermission::GRANTED,
                 allow_shortcuts,
                 controller: Some(viewer),
+                ext: ControlPermissionExtensions {
+                    grant_id: Some(id),
+                    ..ControlPermissionExtensions::default()
+                },
             },
             ended,
         })
@@ -751,12 +869,16 @@ impl ControlBoard {
         &mut self,
         viewer: StreamPeer,
         generation: u64,
+        grant_id: u64,
         sequence: u64,
         events: &[ControlEvent],
         now: Instant,
     ) -> Option<AcceptedInput> {
         let grant = self.grant.as_mut()?;
-        if grant.peer != viewer || grant.generation != generation || sequence <= grant.last_sequence
+        if grant.peer != viewer
+            || grant.generation != generation
+            || grant.id != grant_id
+            || sequence <= grant.last_sequence
         {
             return None;
         }
@@ -821,6 +943,7 @@ impl ControlBoard {
                 .grant
                 .as_ref()
                 .is_some_and(|grant| grant.allow_shortcuts),
+            grant_id: self.grant.as_ref().map(|grant| grant.id),
         }
     }
 }
@@ -843,6 +966,10 @@ struct ControlLimiter {
     strikes: u8,
     /// This window already counted its flood strike.
     struck: bool,
+    /// Keys and buttons this grant sent down: their ups always pass, so a
+    /// spent budget never leaves one stuck.
+    held_keys: BTreeSet<u16>,
+    held_buttons: BTreeSet<u16>,
 }
 
 impl ControlLimiter {
@@ -857,15 +984,32 @@ impl ControlLimiter {
                     Admit::Yes
                 }
             }
-            ControlEvent::BUTTON_DOWN
-            | ControlEvent::BUTTON_UP
-            | ControlEvent::KEY_DOWN
-            | ControlEvent::KEY_UP
-            | ControlEvent::WHEEL => {
+            ControlEvent::BUTTON_UP | ControlEvent::KEY_UP => {
+                let held = if event.kind == ControlEvent::KEY_UP {
+                    self.held_keys.remove(&event.code)
+                } else {
+                    self.held_buttons.remove(&event.code)
+                };
+                if held {
+                    self.actions = self.actions.saturating_add(1);
+                    Admit::Yes
+                } else if self.actions >= CONTROL_ACTIONS_PER_SECOND {
+                    Admit::Drop
+                } else {
+                    self.actions += 1;
+                    Admit::Yes
+                }
+            }
+            ControlEvent::BUTTON_DOWN | ControlEvent::KEY_DOWN | ControlEvent::WHEEL => {
                 if self.actions >= CONTROL_ACTIONS_PER_SECOND {
                     Admit::Drop
                 } else {
                     self.actions += 1;
+                    if event.kind == ControlEvent::KEY_DOWN {
+                        self.held_keys.insert(event.code);
+                    } else if event.kind == ControlEvent::BUTTON_DOWN {
+                        self.held_buttons.insert(event.code);
+                    }
                     Admit::Yes
                 }
             }
@@ -932,6 +1076,7 @@ enum AskState {
         sent: bool,
     },
     Controlling {
+        grant_id: u64,
         sequence: u64,
         limiter: ClientLimiter,
     },
@@ -983,13 +1128,22 @@ impl ControlAsk {
                 ControlStatus::Unavailable
             }
             ControlPermission::GRANTED => match permission.controller {
-                Some(controller) if controller == local => {
+                Some(controller)
+                    if controller == local
+                        && permission.ext.grant_id.is_some_and(|id| id != 0)
+                        && matches!(
+                            self.state,
+                            AskState::Asked { .. } | AskState::Controlling { .. }
+                        ) =>
+                {
                     let allow_shortcuts = permission.allow_shortcuts;
+                    let grant_id = permission.ext.grant_id.expect("checked above");
                     // A broadcast of the grant this device already holds must
                     // not reset its sequence: the sharer still expects the
                     // next number above the last.
                     if !matches!(self.state, AskState::Controlling { .. }) {
                         self.state = AskState::Controlling {
+                            grant_id,
                             sequence: 0,
                             limiter: ClientLimiter::default(),
                         };
@@ -1094,7 +1248,9 @@ impl ControlAsk {
     /// limits take and the next sequence; `None` when nothing is left.
     pub(super) fn batch(&mut self, events: &[ControlEvent], now: Instant) -> Option<ControlInput> {
         let AskState::Controlling {
-            sequence, limiter, ..
+            grant_id,
+            sequence,
+            limiter,
         } = &mut self.state
         else {
             return None;
@@ -1108,6 +1264,10 @@ impl ControlAsk {
             generation: 0,
             sequence: *sequence,
             events: BoundedVec::new(admitted).ok()?,
+            ext: ControlInputExtensions {
+                grant_id: Some(*grant_id),
+                ..ControlInputExtensions::default()
+            },
         })
     }
 
@@ -1128,6 +1288,8 @@ struct ClientLimiter {
     moves: u16,
     actions: u8,
     chars: u16,
+    held_keys: BTreeSet<u16>,
+    held_buttons: BTreeSet<u16>,
 }
 
 impl ClientLimiter {
@@ -1150,13 +1312,25 @@ impl ClientLimiter {
                         admitted.push(event.clone());
                     }
                 }
-                ControlEvent::BUTTON_DOWN
-                | ControlEvent::BUTTON_UP
-                | ControlEvent::KEY_DOWN
-                | ControlEvent::KEY_UP
-                | ControlEvent::WHEEL => {
+                ControlEvent::BUTTON_UP | ControlEvent::KEY_UP => {
+                    let held = if event.kind == ControlEvent::KEY_UP {
+                        self.held_keys.remove(&event.code)
+                    } else {
+                        self.held_buttons.remove(&event.code)
+                    };
+                    if held || self.actions < CONTROL_ACTIONS_PER_SECOND {
+                        self.actions = self.actions.saturating_add(1);
+                        admitted.push(event.clone());
+                    }
+                }
+                ControlEvent::BUTTON_DOWN | ControlEvent::KEY_DOWN | ControlEvent::WHEEL => {
                     if self.actions < CONTROL_ACTIONS_PER_SECOND {
                         self.actions += 1;
+                        if event.kind == ControlEvent::KEY_DOWN {
+                            self.held_keys.insert(event.code);
+                        } else if event.kind == ControlEvent::BUTTON_DOWN {
+                            self.held_buttons.insert(event.code);
+                        }
                         admitted.push(event.clone());
                     }
                 }
@@ -1268,6 +1442,18 @@ impl InputInjector for FakeInjector {
         lock(&self.events).push(event.clone());
         Ok(())
     }
+
+    fn release(&self, event: &InjectEvent) -> Result<(), InjectError> {
+        // Ups need no elevation precheck: a stop path works while an admin
+        // window is in front.
+        match *lock(&self.fail) {
+            None | Some(InjectError::Elevated) => {
+                lock(&self.events).push(event.clone());
+                Ok(())
+            }
+            Some(error) => Err(error),
+        }
+    }
 }
 
 /// A test fake window resolver: the point or the foreground belongs to
@@ -1367,6 +1553,7 @@ impl ShareHub {
                         state: ControlPermission::UNAVAILABLE,
                         allow_shortcuts: false,
                         controller: None,
+                        ext: ControlPermissionExtensions::default(),
                     },
                 ),
             );
@@ -1440,6 +1627,7 @@ impl ShareHub {
                         state: ControlPermission::UNAVAILABLE,
                         allow_shortcuts: false,
                         controller: None,
+                        ext: ControlPermissionExtensions::default(),
                     },
                 ),
             );
@@ -1525,6 +1713,7 @@ impl ShareHub {
             sharer.control.input(
                 from,
                 generation,
+                input.ext.grant_id.unwrap_or(0),
                 input.sequence,
                 input.events.as_slice(),
                 Instant::now(),
@@ -1581,6 +1770,7 @@ impl ShareHub {
                         state: ControlPermission::EXPIRED,
                         allow_shortcuts: false,
                         controller: None,
+                        ext: ControlPermissionExtensions::default(),
                     },
                 ),
             );
@@ -1615,6 +1805,7 @@ impl ShareHub {
                         state: ControlPermission::REVOKED,
                         allow_shortcuts: false,
                         controller: None,
+                        ext: ControlPermissionExtensions::default(),
                     },
                 ),
             );
@@ -1643,6 +1834,7 @@ impl ShareHub {
                     state: ControlPermission::REVOKED,
                     allow_shortcuts: false,
                     controller: None,
+                    ext: ControlPermissionExtensions::default(),
                 },
             ),
         );
@@ -1678,6 +1870,7 @@ impl ShareHub {
                     },
                     allow_shortcuts: controls.allow_shortcuts,
                     controller: controls.controller,
+                    ext: permission_ext(controls.grant_id),
                 }
             } else {
                 ControlPermission {
@@ -1685,6 +1878,7 @@ impl ShareHub {
                     state: ControlPermission::UNAVAILABLE,
                     allow_shortcuts: false,
                     controller: None,
+                    ext: ControlPermissionExtensions::default(),
                 }
             }
         }) else {
@@ -1720,6 +1914,7 @@ impl ShareHub {
                 },
                 allow_shortcuts: controls.allow_shortcuts,
                 controller: controls.controller,
+                ext: permission_ext(controls.grant_id),
             }
         }) else {
             return;
@@ -1735,7 +1930,10 @@ impl ShareHub {
             if Some(viewer) == except {
                 continue;
             }
-            self.send_to(viewer, super::hub::control_permission(track, permission));
+            self.send_to(
+                viewer,
+                super::hub::control_permission(track, permission.clone()),
+            );
         }
     }
 
@@ -1948,7 +2146,14 @@ pub fn swarm_probe() -> Result<serde_json::Value, String> {
         y: 32_767,
         ..key.clone()
     };
-    let Some(AcceptedInput::Events(events)) = board.input(peer, 7, 1, &[key, movement], now) else {
+    let grant_id = answer
+        .permission
+        .ext
+        .grant_id
+        .ok_or("the grant has no id")?;
+    let Some(AcceptedInput::Events(events)) =
+        board.input(peer, 7, grant_id, 1, &[key, movement], now)
+    else {
         return Err("the batch was not taken".into());
     };
     let injector = Arc::new(FakeInjector::new());
@@ -2027,6 +2232,19 @@ mod tests {
         board.answer(viewer, true, false, 1, now).unwrap();
     }
 
+    /// One batch under the board's current grant id.
+    fn board_input(
+        board: &mut ControlBoard,
+        viewer: StreamPeer,
+        generation: u64,
+        sequence: u64,
+        events: &[ControlEvent],
+        now: Instant,
+    ) -> Option<AcceptedInput> {
+        let id = board.controls().grant_id.unwrap_or(0);
+        board.input(viewer, generation, id, sequence, events, now)
+    }
+
     #[test]
     fn a_request_waits_until_allowed_and_an_answer_without_one_is_refused() {
         let now = Instant::now();
@@ -2089,14 +2307,10 @@ mod tests {
         assert_eq!(board.controls().controller, Some(second));
         assert!(board.controls().allow_shortcuts);
         assert_eq!(
-            board.input(first, 1, 1, &[event(ControlEvent::MOVE)], now),
+            board_input(&mut board, first, 1, 1, &[event(ControlEvent::MOVE)], now),
             None
         );
-        assert!(
-            board
-                .input(second, 1, 1, &[event(ControlEvent::MOVE)], now)
-                .is_some()
-        );
+        assert!(board_input(&mut board, second, 1, 1, &[event(ControlEvent::MOVE)], now).is_some());
         // The replaced controller rests before asking again.
         assert!(!board.request(first, now + Duration::from_secs(5)));
     }
@@ -2114,7 +2328,7 @@ mod tests {
             Err(ScreenShareError::NotControlling)
         );
         assert_eq!(
-            board.input(viewer, 1, 1, &[event(ControlEvent::MOVE)], now),
+            board_input(&mut board, viewer, 1, 1, &[event(ControlEvent::MOVE)], now),
             None
         );
 
@@ -2133,32 +2347,31 @@ mod tests {
         let mut board = ControlBoard::default();
         let viewer = peer(1);
         granted(&mut board, viewer, now);
-        assert!(
-            board
-                .input(viewer, 1, 2, &[event(ControlEvent::MOVE)], now)
-                .is_some()
-        );
+        assert!(board_input(&mut board, viewer, 1, 2, &[event(ControlEvent::MOVE)], now).is_some());
         assert_eq!(
-            board.input(viewer, 1, 2, &[event(ControlEvent::MOVE)], now),
+            board_input(&mut board, viewer, 1, 2, &[event(ControlEvent::MOVE)], now),
             None
         );
         assert_eq!(
-            board.input(viewer, 1, 1, &[event(ControlEvent::MOVE)], now),
+            board_input(&mut board, viewer, 1, 1, &[event(ControlEvent::MOVE)], now),
             None
         );
         assert_eq!(
-            board.input(viewer, 2, 3, &[event(ControlEvent::MOVE)], now),
+            board_input(&mut board, viewer, 2, 3, &[event(ControlEvent::MOVE)], now),
             None
         );
         // A gap is fine: a lost batch never blocks the next.
-        assert!(
-            board
-                .input(viewer, 1, 9, &[event(ControlEvent::MOVE)], now)
-                .is_some()
-        );
+        assert!(board_input(&mut board, viewer, 1, 9, &[event(ControlEvent::MOVE)], now).is_some());
         // A forged peer never acts, even with the right generation.
         assert_eq!(
-            board.input(peer(9), 1, 10, &[event(ControlEvent::MOVE)], now),
+            board_input(
+                &mut board,
+                peer(9),
+                1,
+                10,
+                &[event(ControlEvent::MOVE)],
+                now
+            ),
             None
         );
     }
@@ -2173,7 +2386,7 @@ mod tests {
         let mut admitted = 0;
         for sequence in 1..=4_u64 {
             let Some(AcceptedInput::Events(accepted)) =
-                board.input(viewer, 1, sequence, &moves, now)
+                board_input(&mut board, viewer, 1, sequence, &moves, now)
             else {
                 panic!("the move batches are taken");
             };
@@ -2182,7 +2395,8 @@ mod tests {
         assert_eq!(admitted, usize::from(CONTROL_MOVES_PER_SECOND));
         // One more move this second is dropped, never past the 120 budget.
         assert_eq!(
-            board.input(
+            board_input(
+                &mut board,
                 viewer,
                 1,
                 5,
@@ -2201,7 +2415,8 @@ mod tests {
             None
         );
         // The next second takes moves again.
-        let Some(AcceptedInput::Events(accepted)) = board.input(
+        let Some(AcceptedInput::Events(accepted)) = board_input(
+            &mut board,
             viewer,
             1,
             6,
@@ -2218,14 +2433,15 @@ mod tests {
         // Buttons and keys have their own budget, and the same second counts them.
         let actions = vec![event(ControlEvent::KEY_DOWN); 32];
         let Some(AcceptedInput::Events(accepted)) =
-            board.input(viewer, 1, 7, &actions, now + RATE_WINDOW)
+            board_input(&mut board, viewer, 1, 7, &actions, now + RATE_WINDOW)
         else {
             panic!("the first action batch is taken");
         };
         assert_eq!(accepted.len(), usize::from(CONTROL_ACTIONS_PER_SECOND));
 
         // Text is counted by characters.
-        let Some(AcceptedInput::Events(accepted)) = board.input(
+        let Some(AcceptedInput::Events(accepted)) = board_input(
+            &mut board,
             viewer,
             1,
             8,
@@ -2236,10 +2452,40 @@ mod tests {
         };
         assert_eq!(accepted.len(), 2);
         assert_eq!(
-            board.input(viewer, 1, 9, &[text("c")], now + RATE_WINDOW),
+            board_input(&mut board, viewer, 1, 9, &[text("c")], now + RATE_WINDOW),
             None,
             "the text budget is spent for this second"
         );
+    }
+
+    #[test]
+    fn a_spent_action_budget_still_lets_a_held_key_up_through() {
+        let now = Instant::now();
+        let mut board = ControlBoard::default();
+        let viewer = peer(1);
+        granted(&mut board, viewer, now);
+        let downs: Vec<ControlEvent> = (1..=CONTROL_ACTIONS_PER_SECOND)
+            .map(|code| key_event(ControlEvent::KEY_DOWN, u16::from(code), 0))
+            .collect();
+        let Some(AcceptedInput::Events(accepted)) =
+            board_input(&mut board, viewer, 1, 1, &downs, now)
+        else {
+            panic!("the key downs are taken");
+        };
+        assert_eq!(accepted.len(), usize::from(CONTROL_ACTIONS_PER_SECOND));
+        // The budget is spent, yet the up of a key this grant sent down is
+        // never dropped.
+        let Some(AcceptedInput::Events(accepted)) = board_input(
+            &mut board,
+            viewer,
+            1,
+            2,
+            &[key_event(ControlEvent::KEY_UP, 1, 0)],
+            now,
+        ) else {
+            panic!("a held key's up always goes through");
+        };
+        assert_eq!(accepted.len(), 1);
     }
 
     #[test]
@@ -2258,7 +2504,7 @@ mod tests {
             let mut flooded = false;
             for _ in 0..3 {
                 sequence += 1;
-                match board.input(viewer, 1, sequence, &flood, at) {
+                match board_input(&mut board, viewer, 1, sequence, &flood, at) {
                     Some(AcceptedInput::Flood) => flooded = true,
                     Some(AcceptedInput::Events(_)) => {}
                     None => {}
@@ -2299,6 +2545,7 @@ mod tests {
             state: ControlPermission::DECLINED,
             allow_shortcuts: false,
             controller: None,
+            ext: ControlPermissionExtensions::default(),
         };
         assert_eq!(
             ask.answered(declined, peer(1), now),
@@ -2330,9 +2577,10 @@ mod tests {
             state: ControlPermission::GRANTED,
             allow_shortcuts: true,
             controller: Some(local),
+            ext: permission_ext(Some(1)),
         };
         assert_eq!(
-            ask.answered(granted, local, now),
+            ask.answered(granted.clone(), local, now),
             ControlStatus::Granted {
                 allow_shortcuts: true
             }
@@ -2343,7 +2591,7 @@ mod tests {
         assert_eq!(ask.controlling_for(), Some(1));
         // A later broadcast of the same grant keeps the sequence moving.
         assert_eq!(
-            ask.answered(granted, local, now),
+            ask.answered(granted.clone(), local, now),
             ControlStatus::Granted {
                 allow_shortcuts: true
             }
@@ -2379,6 +2627,7 @@ mod tests {
             state: ControlPermission::GRANTED,
             allow_shortcuts: false,
             controller: Some(other),
+            ext: permission_ext(Some(1)),
         };
         assert_eq!(
             ask.answered(permission, local, now),
@@ -2495,8 +2744,8 @@ mod tests {
             false,
         );
         assert!(report.app_window);
-        assert_eq!(report.injected, 1);
-        assert_eq!(injector.recorded()[0].x, 1_099);
+        assert_eq!(report.injected, 0, "the whole batch stops at our window");
+        assert!(injector.recorded().is_empty());
     }
 
     #[test]
@@ -2521,12 +2770,23 @@ mod tests {
             ..event(ControlEvent::KEY_DOWN)
         };
         for blocked in [&win_r, &alt_tab, &ctrl_esc] {
-            assert!(blocked_shortcut(ControlPlatform::Windows, blocked, false));
-            assert!(!blocked_shortcut(ControlPlatform::Windows, blocked, true));
+            assert!(blocked_shortcut(
+                ControlPlatform::Windows,
+                blocked,
+                0,
+                false
+            ));
+            assert!(!blocked_shortcut(
+                ControlPlatform::Windows,
+                blocked,
+                0,
+                true
+            ));
         }
         assert!(!blocked_shortcut(
             ControlPlatform::Windows,
             &event(ControlEvent::MOVE),
+            0,
             false
         ));
 
@@ -2540,15 +2800,20 @@ mod tests {
             code: ControlKey::Q.0,
             ..event(ControlEvent::KEY_DOWN)
         };
-        assert!(blocked_shortcut(ControlPlatform::MacOs, &cmd_space, false));
-        assert!(blocked_shortcut(ControlPlatform::MacOs, &cmd_q, false));
-        assert!(!blocked_shortcut(ControlPlatform::MacOs, &cmd_q, true));
+        assert!(blocked_shortcut(
+            ControlPlatform::MacOs,
+            &cmd_space,
+            0,
+            false
+        ));
+        assert!(blocked_shortcut(ControlPlatform::MacOs, &cmd_q, 0, false));
+        assert!(!blocked_shortcut(ControlPlatform::MacOs, &cmd_q, 0, true));
         let super_q = ControlEvent {
             modifiers: ControlEvent::META,
             code: ControlKey::Q.0,
             ..event(ControlEvent::KEY_DOWN)
         };
-        assert!(blocked_shortcut(ControlPlatform::Linux, &super_q, false));
+        assert!(blocked_shortcut(ControlPlatform::Linux, &super_q, 0, false));
 
         let (control, injector, _, _) = harness();
         let report = control.inject(std::slice::from_ref(&win_r), false);
@@ -2651,6 +2916,363 @@ mod tests {
         );
     }
 
+    fn key_event(kind: u8, code: u16, modifiers: u8) -> ControlEvent {
+        ControlEvent {
+            kind,
+            modifiers,
+            x: 0,
+            y: 0,
+            code,
+            text: BoundedString::new(String::new()).unwrap(),
+        }
+    }
+
+    #[test]
+    fn a_batch_stops_at_its_first_button_up() {
+        let (control, injector, _, _) = harness();
+        let report = control.inject(
+            &[
+                key_event(ControlEvent::BUTTON_DOWN, 1, 0),
+                key_event(ControlEvent::MOVE, 0, 0),
+                key_event(ControlEvent::BUTTON_UP, 1, 0),
+                key_event(ControlEvent::KEY_DOWN, ControlKey::R.0, 0),
+            ],
+            false,
+        );
+        assert_eq!(report.injected, 3);
+        let recorded = injector.recorded();
+        assert_eq!(recorded.len(), 3);
+        assert_eq!(recorded[2].event.kind, ControlEvent::BUTTON_UP);
+        assert!(
+            !recorded
+                .iter()
+                .any(|event| event.event.kind == ControlEvent::KEY_DOWN)
+        );
+    }
+
+    #[test]
+    fn a_local_stop_releases_held_input_and_an_up_is_never_blocked() {
+        let (control, injector, windows, idle) = harness();
+        control.inject(
+            &[
+                key_event(
+                    ControlEvent::KEY_DOWN,
+                    ControlKey::SHIFT.0,
+                    ControlEvent::SHIFT,
+                ),
+                key_event(ControlEvent::BUTTON_DOWN, 1, 0),
+            ],
+            false,
+        );
+        *lock(&idle.since) = Some(Duration::ZERO);
+        let report = control.inject(&[key_event(ControlEvent::MOVE, 0, 0)], false);
+        assert!(report.local_input);
+        let recorded = injector.recorded();
+        assert!(recorded.iter().any(|event| {
+            event.event.kind == ControlEvent::KEY_UP && event.event.code == ControlKey::SHIFT.0
+        }));
+        assert!(
+            recorded.iter().any(|event| {
+                event.event.kind == ControlEvent::BUTTON_UP && event.event.code == 1
+            })
+        );
+
+        // A held key's up goes through even while a Yappers window is in
+        // front: the release must never be blocked.
+        *lock(&idle.since) = Some(Duration::from_secs(5));
+        control.inject(
+            &[key_event(
+                ControlEvent::KEY_DOWN,
+                ControlKey::CONTROL.0,
+                ControlEvent::CONTROL,
+            )],
+            false,
+        );
+        *lock(&windows.foreground) = true;
+        let before = injector.recorded().len();
+        let report = control.inject(
+            &[key_event(ControlEvent::KEY_UP, ControlKey::CONTROL.0, 0)],
+            false,
+        );
+        assert!(!report.app_window);
+        assert_eq!(report.injected, 1);
+        let recorded = injector.recorded();
+        assert_eq!(recorded.len(), before + 1);
+        assert_eq!(recorded.last().unwrap().event.kind, ControlEvent::KEY_UP);
+    }
+
+    #[test]
+    fn separate_key_downs_spell_a_chord_only_with_the_held_byte() {
+        let (control, injector, _, _) = harness();
+        // Win+R as two events with modifiers = 0 on Windows.
+        let meta = key_event(ControlEvent::KEY_DOWN, ControlKey::META.0, 0);
+        let r = key_event(ControlEvent::KEY_DOWN, ControlKey::R.0, 0);
+        assert!(blocked_shortcut(ControlPlatform::Windows, &meta, 0, false));
+        let report = control.inject(&[meta, r], false);
+        assert!(report.blocked_shortcut);
+        assert_eq!(report.injected, 0);
+        assert!(injector.recorded().is_empty());
+
+        // Ctrl+Esc as two events.
+        let (control, injector, _, _) = harness();
+        let ctrl = key_event(
+            ControlEvent::KEY_DOWN,
+            ControlKey::CONTROL.0,
+            ControlEvent::CONTROL,
+        );
+        let esc = key_event(ControlEvent::KEY_DOWN, ControlKey::ESCAPE.0, 0);
+        let report = control.inject(&[ctrl, esc], false);
+        assert!(report.blocked_shortcut);
+        assert_eq!(report.injected, 1);
+        assert_eq!(injector.recorded().len(), 1);
+
+        // Alt+Tab as two events.
+        let (control, injector, _, _) = harness();
+        let alt = key_event(ControlEvent::KEY_DOWN, ControlKey::ALT.0, ControlEvent::ALT);
+        let tab = key_event(ControlEvent::KEY_DOWN, ControlKey::TAB.0, 0);
+        let report = control.inject(&[alt, tab], false);
+        assert!(report.blocked_shortcut);
+        assert_eq!(report.injected, 1);
+        assert_eq!(injector.recorded().len(), 1);
+
+        // macOS Cmd+Q and Linux Super+R as separate key-downs.
+        let cmd = key_event(
+            ControlEvent::KEY_DOWN,
+            ControlKey::META.0,
+            ControlEvent::META,
+        );
+        let q = key_event(ControlEvent::KEY_DOWN, ControlKey::Q.0, 0);
+        assert!(blocked_shortcut(
+            ControlPlatform::MacOs,
+            &q,
+            ControlEvent::META,
+            false
+        ));
+        let super_r = key_event(ControlEvent::KEY_DOWN, ControlKey::R.0, 0);
+        assert!(blocked_shortcut(
+            ControlPlatform::Linux,
+            &super_r,
+            ControlEvent::META,
+            false
+        ));
+        assert!(!blocked_shortcut(
+            ControlPlatform::MacOs,
+            &q,
+            ControlEvent::META,
+            true
+        ));
+        let _ = cmd;
+    }
+
+    #[test]
+    fn a_wheel_uses_the_last_pointer_and_never_moves_it() {
+        let (control, injector, windows, _) = harness();
+        control.inject(
+            &[ControlEvent {
+                x: 32_767,
+                y: 32_767,
+                ..event(ControlEvent::MOVE)
+            }],
+            false,
+        );
+        // The clamped last point, not the wheel's tick count.
+        *lock(&windows.app_point) = Some((599, 449));
+        let before = injector.recorded().len();
+        let report = control.inject(
+            &[ControlEvent {
+                kind: ControlEvent::WHEEL,
+                x: 3,
+                y: 0,
+                ..event(ControlEvent::WHEEL)
+            }],
+            false,
+        );
+        assert!(report.app_window);
+        assert_eq!(report.injected, 0);
+        assert_eq!(injector.recorded().len(), before);
+    }
+
+    #[test]
+    fn a_batch_for_another_grant_is_dropped() {
+        let now = Instant::now();
+        let mut board = ControlBoard::default();
+        let viewer = peer(1);
+        granted(&mut board, viewer, now);
+        let id = board.controls().grant_id.unwrap();
+        assert!(id != 0);
+        assert!(
+            board
+                .input(viewer, 1, id, 1, &[event(ControlEvent::MOVE)], now)
+                .is_some()
+        );
+        assert_eq!(
+            board.input(
+                viewer,
+                1,
+                id.wrapping_add(1),
+                2,
+                &[event(ControlEvent::MOVE)],
+                now
+            ),
+            None
+        );
+        // The next grant is a different identity, so a late batch from the
+        // old one never acts.
+        assert_eq!(board.revoke(viewer, now), Ok(()));
+        granted(&mut board, viewer, now + ASK_AGAIN_AFTER);
+        let next = board.controls().grant_id.unwrap();
+        assert_ne!(next, id);
+        assert_eq!(
+            board.input(
+                viewer,
+                1,
+                id,
+                3,
+                &[event(ControlEvent::MOVE)],
+                now + ASK_AGAIN_AFTER
+            ),
+            None
+        );
+        assert!(
+            board
+                .input(
+                    viewer,
+                    1,
+                    next,
+                    4,
+                    &[event(ControlEvent::MOVE)],
+                    now + ASK_AGAIN_AFTER
+                )
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn an_unsolicited_grant_is_ignored() {
+        let now = Instant::now();
+        let local = peer(1);
+        let mut ask = ControlAsk::default();
+        let granted = ControlPermission {
+            generation: 1,
+            state: ControlPermission::GRANTED,
+            allow_shortcuts: false,
+            controller: Some(local),
+            ext: permission_ext(Some(7)),
+        };
+        assert_eq!(
+            ask.answered(granted.clone(), local, now),
+            ControlStatus::Activity {
+                controller: Some(local)
+            }
+        );
+        assert!(!ask.controlling());
+        assert!(ask.batch(&[event(ControlEvent::MOVE)], now).is_none());
+
+        ask.ask(now).unwrap();
+        assert_eq!(
+            ask.answered(granted, local, now),
+            ControlStatus::Granted {
+                allow_shortcuts: false
+            }
+        );
+        assert!(ask.controlling());
+    }
+
+    #[test]
+    fn a_release_works_while_an_admin_window_is_in_front() {
+        let (control, injector, _, _) = harness();
+        control.inject(
+            &[key_event(
+                ControlEvent::KEY_DOWN,
+                ControlKey::SHIFT.0,
+                ControlEvent::SHIFT,
+            )],
+            false,
+        );
+        *lock(&injector.fail) = Some(InjectError::Elevated);
+        control.release_all();
+        assert!(injector.recorded().iter().any(|event| {
+            event.event.kind == ControlEvent::KEY_UP && event.event.code == ControlKey::SHIFT.0
+        }));
+    }
+
+    #[test]
+    fn inject_and_release_never_overlap() {
+        let injector = Arc::new(OverlapInjector::default());
+        let control = Arc::new(RemoteControl::new(
+            Arc::clone(&injector) as Arc<dyn InputInjector>,
+            Arc::new(FakeWindows::default()) as Arc<dyn WindowJudge>,
+            Arc::new(FakeIdle::default()) as Arc<dyn IdleSource>,
+        ));
+        control.set_monitor(Some(MonitorRect {
+            x: 0,
+            y: 0,
+            width: 1_000,
+            height: 1_000,
+        }));
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                let control = Arc::clone(&control);
+                scope.spawn(move || {
+                    for _ in 0..40 {
+                        control.inject(&[event(ControlEvent::MOVE)], false);
+                    }
+                });
+            }
+            for _ in 0..4 {
+                let control = Arc::clone(&control);
+                scope.spawn(move || {
+                    for _ in 0..40 {
+                        control.release_all();
+                    }
+                });
+            }
+        });
+        assert!(
+            !injector
+                .overlapped
+                .load(std::sync::atomic::Ordering::Acquire),
+            "an injection and a release were in the platform at once"
+        );
+    }
+
+    #[derive(Default)]
+    struct OverlapInjector {
+        inside: std::sync::atomic::AtomicUsize,
+        overlapped: std::sync::atomic::AtomicBool,
+    }
+
+    impl OverlapInjector {
+        fn enter(&self) {
+            use std::sync::atomic::Ordering;
+            if self.inside.fetch_add(1, Ordering::AcqRel) > 0 {
+                self.overlapped.store(true, Ordering::Release);
+            }
+            std::thread::sleep(Duration::from_millis(1));
+            self.inside.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+
+    impl InputInjector for OverlapInjector {
+        fn availability(&self) -> ControlAvailability {
+            ControlAvailability::Ready
+        }
+
+        fn platform(&self) -> ControlPlatform {
+            ControlPlatform::Windows
+        }
+
+        fn inject(&self, _event: &InjectEvent) -> Result<(), InjectError> {
+            self.enter();
+            Ok(())
+        }
+
+        fn release(&self, _event: &InjectEvent) -> Result<(), InjectError> {
+            self.enter();
+            Ok(())
+        }
+    }
+
     #[test]
     fn an_elevated_target_stops_the_batch_and_never_retries() {
         let (control, injector, _, _) = harness();
@@ -2731,6 +3353,7 @@ mod tests {
                     state: ControlPermission::UNAVAILABLE,
                     allow_shortcuts: false,
                     controller: None,
+                    ext: ControlPermissionExtensions::default(),
                 },
                 peer(1),
                 now
@@ -2745,6 +3368,7 @@ mod tests {
                     state: 0x7f,
                     allow_shortcuts: false,
                     controller: None,
+                    ext: ControlPermissionExtensions::default(),
                 },
                 peer(1),
                 now

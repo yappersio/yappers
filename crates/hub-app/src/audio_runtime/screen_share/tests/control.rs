@@ -4,7 +4,7 @@
 
 use hub_core::{
     bounded::BoundedString,
-    video_media::{ControlEvent, ControlInput, ControlKey},
+    video_media::{ControlEvent, ControlInput, ControlInputExtensions, ControlKey},
 };
 
 use super::super::{ControlBlocked, ControlEnd, ControlStatus};
@@ -37,6 +37,12 @@ fn batch(generation: u64, sequence: u64, events: Vec<ControlEvent>) -> ControlIn
         generation,
         sequence,
         events: hub_core::bounded::BoundedVec::new(events).unwrap(),
+        // The first grant on a fresh board; tests that need another id pass
+        // it through the running controller instead.
+        ext: ControlInputExtensions {
+            grant_id: Some(1),
+            ..ControlInputExtensions::default()
+        },
     }
 }
 
@@ -233,6 +239,54 @@ async fn a_forged_peer_and_a_replayed_batch_never_inject() {
     });
     sleep(Duration::from_secs(1)).await;
     assert_eq!(injector.recorded().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_second_peer_cannot_inject_after_another_peer_controls() {
+    let (sharer, injector) = Node::new_controlled(0, relay(WIDE_UPLOAD));
+    let (viewer, _) = Node::new_controlled(1, relay(WIDE_UPLOAD));
+    connect(&sharer, &viewer);
+    let (generation, encoder) = go_live(&sharer, 2_000).await;
+    let mut watch = keeping_up(viewer.watch(&sharer).await);
+    let _ = next_control(&mut watch).await;
+    viewer.runtime.request_control(watch.id).await.unwrap();
+    until_encoder(&encoder, |encoder| {
+        last_controls(encoder).is_some_and(|controls| controls.requests == [viewer.peer])
+    })
+    .await;
+    sharer
+        .runtime
+        .answer_control(TRACK, viewer.peer, true, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        next_control(&mut watch).await,
+        ControlStatus::Granted {
+            allow_shortcuts: false
+        }
+    );
+    let grant_id = last_controls(&encoder)
+        .and_then(|controls| controls.grant_id)
+        .unwrap();
+
+    // Another verified peer, with the right generation, sequence and grant
+    // id, still never acts: only the granted peer's own link does.
+    let raw = RawPeer::new(9);
+    let link = connect_raw(&sharer, &raw);
+    let mut input = batch(generation, 1, vec![move_event(10, 10)]);
+    input.ext.grant_id = Some(grant_id);
+    link.inbox.deliver(StreamControl::ControlInput {
+        track: TRACK,
+        input,
+    });
+    sleep(Duration::from_secs(1)).await;
+    assert!(injector.recorded().is_empty());
+
+    // The granted controller's own batch does go through.
+    viewer
+        .runtime
+        .send_control_input(watch.id, vec![move_event(20, 20)]);
+    until_injected(&injector, 1).await;
 }
 
 #[tokio::test(start_paused = true)]

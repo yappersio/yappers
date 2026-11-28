@@ -26,6 +26,21 @@ use hub_core::{
 };
 
 const GENERATION: u64 = 0x0102_0304_0506_0708;
+const GRANT_ID: u64 = 0x1112_1314_1516_1718;
+
+fn grant_ext() -> ControlPermissionExtensions {
+    ControlPermissionExtensions {
+        grant_id: Some(GRANT_ID),
+        ..ControlPermissionExtensions::default()
+    }
+}
+
+fn input_grant_ext() -> ControlInputExtensions {
+    ControlInputExtensions {
+        grant_id: Some(GRANT_ID),
+        ..ControlInputExtensions::default()
+    }
+}
 
 fn peer(seed: u8) -> StreamPeer {
     StreamPeer {
@@ -230,6 +245,7 @@ fn controls() -> Vec<StreamControl> {
                 state: ControlPermission::GRANTED,
                 allow_shortcuts: false,
                 controller: Some(peer(0x61)),
+                ext: grant_ext(),
             },
         },
         StreamControl::ControlInput {
@@ -284,6 +300,7 @@ fn control_input(sequence: u64) -> ControlInput {
             },
         ])
         .unwrap(),
+        ext: input_grant_ext(),
     }
 }
 
@@ -377,16 +394,21 @@ fn remote_control_controls_keep_their_golden_bytes() {
                     text: BoundedString::new(String::new()).unwrap(),
                 }])
                 .unwrap(),
+                ext: input_grant_ext(),
             },
         })
         .unwrap(),
-        [22, 2, 1, 1, 1, 1, 0, 2, 4, 0, 0]
+        [
+            22, 2, 1, 1, 1, 1, 0, 2, 4, 0, 0, 11, 2, 9, 152, 174, 216, 168, 193, 226, 132, 137, 17,
+        ]
     );
     // A granted permission names its controller, and only a granted one may.
+    // The trailing region's even field 2 is the grant id.
     let peer = peer(1);
     let mut golden = vec![21, 2, 1, ControlPermission::GRANTED, 0, 1];
     golden.extend_from_slice(peer.account_id.as_bytes());
     golden.extend_from_slice(peer.device_id.as_bytes());
+    golden.extend_from_slice(&[11, 2, 9, 152, 174, 216, 168, 193, 226, 132, 137, 17]);
     assert_eq!(
         encode_canonical_body(&StreamControl::ControlPermission {
             track: TrackKind::SCREEN,
@@ -395,6 +417,7 @@ fn remote_control_controls_keep_their_golden_bytes() {
                 state: ControlPermission::GRANTED,
                 allow_shortcuts: false,
                 controller: Some(peer),
+                ext: grant_ext(),
             },
         })
         .unwrap(),
@@ -412,13 +435,14 @@ fn remote_control_controls_keep_their_golden_bytes() {
             state,
             allow_shortcuts: false,
             controller: None,
+            ext: ControlPermissionExtensions::default(),
         };
         permission.validate_shape().unwrap();
         assert_eq!(
             decode_canonical_body::<StreamControl>(
                 &encode_canonical_body(&StreamControl::ControlPermission {
                     track: TrackKind::SCREEN,
-                    permission,
+                    permission: permission.clone(),
                 })
                 .unwrap()
             )
@@ -472,6 +496,7 @@ fn remote_control_controls_keep_their_golden_bytes() {
                 .collect(),
         )
         .unwrap(),
+        ext: input_grant_ext(),
     };
     let encoded = encode_canonical_body(&StreamControl::ControlInput {
         track: TrackKind::SCREEN,
@@ -1022,6 +1047,7 @@ fn stream_controls_reject_what_does_not_fit_the_encoding() {
                 state: 0,
                 allow_shortcuts: false,
                 controller: None,
+                ext: ControlPermissionExtensions::default(),
             },
         },
         StreamControl::ControlPermission {
@@ -1031,6 +1057,7 @@ fn stream_controls_reject_what_does_not_fit_the_encoding() {
                 state: ControlPermission::GRANTED,
                 allow_shortcuts: false,
                 controller: None,
+                ext: ControlPermissionExtensions::default(),
             },
         },
         StreamControl::ControlInput {
@@ -1039,6 +1066,7 @@ fn stream_controls_reject_what_does_not_fit_the_encoding() {
                 generation: GENERATION,
                 sequence: 0,
                 events: control_input(1).events,
+                ext: input_grant_ext(),
             },
         },
         StreamControl::ControlInput {
@@ -1055,6 +1083,7 @@ fn stream_controls_reject_what_does_not_fit_the_encoding() {
                     text: BoundedString::new(String::new()).unwrap(),
                 }])
                 .unwrap(),
+                ext: input_grant_ext(),
             },
         },
     ];
