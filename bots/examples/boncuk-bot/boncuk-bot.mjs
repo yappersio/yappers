@@ -1,13 +1,20 @@
 #!/usr/bin/env node
 // /boncuk — post the boncuk Yapp, keep its bead ledger, answer private balances.
+//
+// Published state never carries an account id: a claim is attributed only by
+// its per-instance keyed `sender_addr`, and the ledger publishes totals only.
+// A member's balance and cooldown live in that member's own kv key, so a
+// thousand members never grow one value past the 64 KiB limit.
 
 import { createBot } from "../../sdk-js/yappers-bot.mjs";
 
 const CLAIM_COOLDOWN_MS = 15_000;
-const SEEN_LIMIT = 500;
+const SEEN_LIMIT = 32;
+const OP_LIMIT = 32;
 
 const bot = createBot();
 const games = new Map();
+const locks = new Map();
 
 const command = {
   name: "boncuk",
@@ -16,6 +23,7 @@ const command = {
 
 bot.on("hello", async () => {
   await bot.registerCommands([command]);
+  await resume();
 });
 
 bot.on("command", async (event) => {
@@ -27,7 +35,7 @@ bot.on("command", async (event) => {
       yapp: "package:boncuk.xdc",
       title: "Boncuk",
     });
-    await game(event.space, event.channel, sent.instance, sent.message_id ?? null);
+    await game(event.space, event.channel, sent);
     await bot.reply(event, "Boncuk is ready. Claim a bead in the card.");
   } catch (error) {
     if (error.code === "rate_limited") return;
@@ -35,32 +43,49 @@ bot.on("command", async (event) => {
   }
 });
 
-async function game(space, channel, instance, messageId) {
-  const existing = games.get(instance);
+async function resume() {
+  for (const key of await keys("boncuk:")) {
+    if (key.split(":").length !== 2) continue;
+    const record = await bot.kv.get(key);
+    if (!record || record.v !== 1 || typeof record.instance !== "string") continue;
+    games.set(record.instance, record);
+    register(record);
+  }
+}
+
+async function game(space, channel, sent) {
+  const existing = games.get(sent.instance);
   if (existing) return existing;
   const record = {
     v: 1,
-    instance,
+    instance: sent.instance,
     space,
     channel,
-    message_id: messageId,
+    message_id: sent.message_id ?? null,
+    self_addr: sent.self_addr ?? null,
     total: 0,
     claims: 0,
-    balances: {},
     seen: [],
     last_serial: 0,
-    cooldowns: {},
+    updated_at: Date.now(),
   };
-  games.set(instance, record);
-  await bot.kv.set(key(instance), record);
+  games.set(record.instance, record);
+  await save(record);
   await publish(record);
-  bot.yapp(instance).on("claim", (payload, update) => claim(record, payload, update));
-  bot.yapp(instance).handle(
+  register(record);
+  return record;
+}
+
+function register(record) {
+  bot.yapp(record.instance).on("claim", (payload, update) =>
+    claim(record, payload, update)
+  );
+  bot.yapp(record.instance).handle(
     "balance",
     async (interaction) => {
       // The caller comes from the verified interaction, never from params.
-      const balance = record.balances[interaction.sender] ?? 0;
-      await interaction.result({ balance });
+      const member = await memberState(record, interaction.sender);
+      await interaction.result({ balance: member.balance });
     },
     {
       params: {
@@ -72,51 +97,102 @@ async function game(space, channel, instance, messageId) {
       cooldownMs: 1_000,
     }
   );
-  await publish(record);
-  return record;
+}
+
+function withLock(instance, work) {
+  const previous = locks.get(instance) ?? Promise.resolve();
+  const next = previous.catch(() => {}).then(work);
+  locks.set(instance, next);
+  next.finally(() => {
+    if (locks.get(instance) === next) locks.delete(instance);
+  }).catch(() => {});
+  return next;
 }
 
 async function claim(record, payload, update) {
-  const sender = update.sender;
-  if (typeof sender !== "string" || !sender) return;
+  return withLock(record.instance, () => applyClaim(record, payload, update));
+}
+
+async function applyClaim(record, payload, update) {
+  const account = update.sender;
+  if (typeof account !== "string" || !account) return;
   if (payload?.v !== 1 || (payload.type ?? payload.kind) !== "claim") return;
-  if (typeof update.serial === "number" && update.serial <= record.last_serial) return;
-  const op = typeof payload.op === "string" ? payload.op.slice(0, 128) : "";
-  if (op && record.seen.includes(op)) return;
-  record.last_serial = Math.max(record.last_serial, update.serial ?? 0);
+  if (typeof update.serial === "number") {
+    record.last_serial = Math.max(record.last_serial, update.serial);
+  }
+  const op = typeof payload.op === "string" ? payload.op.slice(0, OP_LIMIT) : "";
+  if (op && record.seen.includes(op)) {
+    await save(record);
+    return;
+  }
+  const member = await memberState(record, account);
   const now = Date.now();
-  if ((record.cooldowns[sender] ?? 0) > now) return;
-  record.cooldowns[sender] = now + CLAIM_COOLDOWN_MS;
-  record.balances[sender] = (record.balances[sender] ?? 0) + 1;
+  if (member.cooldown_until > now) {
+    await save(record);
+    return;
+  }
+  member.balance += 1;
+  member.cooldown_until = now + CLAIM_COOLDOWN_MS;
+  member.last_op = op;
+  await bot.kv.set(memberKey(record.instance, account), member);
   record.total += 1;
   record.claims += 1;
   if (op) {
     record.seen.push(op);
-    if (record.seen.length > SEEN_LIMIT) record.seen.splice(0, record.seen.length - SEEN_LIMIT);
+    if (record.seen.length > SEEN_LIMIT) {
+      record.seen.splice(0, record.seen.length - SEEN_LIMIT);
+    }
   }
-  await bot.kv.set(key(record.instance), record);
+  await save(record);
   await publish(record);
 }
 
 async function publish(record) {
-  const last = Object.entries(record.balances).reduce(
-    (best, [account, count]) => (count > best.count ? { account, count } : best),
-    { account: "", count: 0 }
-  );
   await bot.updateYapp(record.instance, {
     v: 1,
     type: "ledger",
     kind: "ledger",
     total: record.total,
     claims: record.claims,
-    // The ledger is the bot's; the app only needs the aggregate and the leader.
-    last:
-      last.count > 0
-        ? { addr: last.account.slice(0, 8), name: "a member", amount: last.count }
-        : null,
+    // Totals only: nothing derived from an account id is published.
+    last: { amount: 1 },
   });
+}
+
+async function memberState(record, account) {
+  const key = memberKey(record.instance, account);
+  const held = await bot.kv.get(key);
+  if (held && held.v === 1) {
+    return {
+      v: 1,
+      balance: Number.isInteger(held.balance) && held.balance >= 0 ? held.balance : 0,
+      cooldown_until: Number.isFinite(held.cooldown_until) ? held.cooldown_until : 0,
+      last_op: typeof held.last_op === "string" ? held.last_op.slice(0, OP_LIMIT) : "",
+    };
+  }
+  return { v: 1, balance: 0, cooldown_until: 0, last_op: "" };
+}
+
+function save(record) {
+  record.updated_at = Date.now();
+  return bot.kv.set(key(record.instance), record);
+}
+
+async function keys(prefix) {
+  const found = [];
+  let after;
+  for (;;) {
+    const page = await bot.kv.list({ prefix, after, limit: 200 });
+    found.push(...page.keys);
+    if (!page.next) return found;
+    after = page.next;
+  }
 }
 
 function key(instance) {
   return `boncuk:${instance}`;
+}
+
+function memberKey(instance, account) {
+  return `boncuk:${instance}:m:${account}`;
 }

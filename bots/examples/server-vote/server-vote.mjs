@@ -1,13 +1,19 @@
 #!/usr/bin/env node
-// /vote — post the poll Yapp (or a native poll), tally votes, close and report.
+// /vote — post the poll Yapp (or a native poll), tally secret ballots, close and report.
+//
+// A ballot is a private `webxdc.host.call("vote", {option})`: the page never
+// publishes a choice, and the bot publishes only counts. Raw voter accounts
+// stay in per-member kv keys; no account id reaches a public update.
 
 import { createBot } from "../../sdk-js/yappers-bot.mjs";
 
 const CLOSE_MS = Math.max(1_000, Number(process.env.VOTE_CLOSE_MS ?? 60_000));
 const DEFAULT_QUESTION = "Your question";
+const MAX_OPTIONS = 10;
 
 const bot = createBot();
 const polls = new Map();
+const locks = new Map();
 
 const command = {
   name: "vote",
@@ -34,6 +40,7 @@ const command = {
 
 bot.on("hello", async () => {
   await bot.registerCommands([command]);
+  await resume();
 });
 
 // Every result card's button: only the caller sees the detail.
@@ -88,11 +95,12 @@ bot.on("command", async (event) => {
         options,
         counts: {},
         total: 0,
-        voters: {},
         closes_at: Date.now() + duration,
+        finished: false,
+        result_message_id: null,
       };
       polls.set(sent.poll, record);
-      await bot.kv.set(`vote:${sent.poll}`, plain(record));
+      await save(record);
       setTimeout(() => finish(sent.poll), duration);
       await bot.reply(event, "The native poll is open. Vote on its card.");
       return;
@@ -116,14 +124,13 @@ bot.on("command", async (event) => {
       options,
       counts: Object.fromEntries(options.map((option) => [option.id, 0])),
       total: 0,
-      voters: {},
       closes_at: Date.now() + duration,
+      finished: false,
+      result_message_id: null,
     };
     polls.set(record.id, record);
-    await bot.kv.set(`vote:${record.id}`, plain(record));
-    bot.yapp(record.instance).on("vote", (payload, update) =>
-      vote(record, payload, update)
-    );
+    await save(record);
+    register(record);
     await publish(record);
     setTimeout(() => finish(record.id), duration);
     await bot.reply(event, "The vote is open in the poll card.");
@@ -133,25 +140,96 @@ bot.on("command", async (event) => {
   }
 });
 
+async function resume() {
+  for (const key of await keys("vote:")) {
+    if (key.split(":").length !== 2) continue;
+    const record = await bot.kv.get(key);
+    if (!record || record.v !== 1 || typeof record.id !== "string") continue;
+    polls.set(record.id, record);
+    if (record.finished) continue;
+    if (record.native) {
+      // A native poll's card is the host's; only re-arm its close.
+    } else {
+      register(record);
+    }
+    const delay = Math.max(0, record.closes_at - Date.now());
+    setTimeout(() => finish(record.id), delay);
+  }
+}
+
+function register(record) {
+  bot.yapp(record.instance).handle(
+    "vote",
+    async (interaction) => {
+      if (record.finished || Date.now() >= record.closes_at) {
+        await interaction.error("forbidden");
+        return;
+      }
+      const option = interaction.params?.option;
+      if (typeof option !== "string" || !record.options.some((entry) => entry.id === option)) {
+        await interaction.error("invalid_params");
+        return;
+      }
+      const account = interaction.sender;
+      if (typeof account !== "string" || !account) {
+        await interaction.error("forbidden");
+        return;
+      }
+      await withLock(record.id, async () => {
+        const previous = await voter(record, account);
+        if (previous && previous !== option) {
+          record.counts[previous] = Math.max(0, (record.counts[previous] ?? 0) - 1);
+        }
+        if (!previous) record.total += 1;
+        record.counts[option] = (record.counts[option] ?? 0) + 1;
+        await bot.kv.set(voterKey(record.id, account), { v: 1, option });
+        await save(record);
+        await publish(record);
+      });
+      await interaction.result({ option });
+    },
+    {
+      params: {
+        type: "object",
+        properties: { option: { type: "string" } },
+        required: ["option"],
+        additionalProperties: false,
+      },
+    }
+  );
+}
+
+function withLock(id, work) {
+  const previous = locks.get(id) ?? Promise.resolve();
+  const next = previous.catch(() => {}).then(work);
+  locks.set(id, next);
+  next.finally(() => {
+    if (locks.get(id) === next) locks.delete(id);
+  }).catch(() => {});
+  return next;
+}
+
 function parse(event) {
   const raw = ((event.args ?? "").trim() || (event.options?.question ?? "").trim());
   const durationMatch = raw.match(/(?:^|\s)duration(?:_s)?[=:]\s*(\d+)\b/);
   const nativeFlag = /\s--native\b/.test(` ${raw}`);
-  const cleaned = raw.replace(/(?:^|\s)duration(?:_s)?[=:]\s*\d+\b/, "").replace(/\s--native\b/, "").trim();
+  const cleaned = raw
+    .replace(/(?:^|\s)duration(?:_s)?[=:]\s*\d+\b/, "")
+    .replace(/\s--native\b/, "")
+    .trim();
   const [head, ...rest] = cleaned.split("|").map((part) => part.trim()).filter(Boolean);
   if (!head) return null;
   const labels = rest.length > 0 ? rest : ["Yes", "No"];
-  if (labels.length < 2 || labels.length > 10) return null;
+  if (labels.length < 2 || labels.length > MAX_OPTIONS) return null;
   const options = labels.map((text, index) => ({
     id: `o${index}`,
     text: text.slice(0, 120),
   }));
-  const durationSeconds = Number(
-    durationMatch?.[1] ?? event.options?.duration_s ?? 0
-  );
-  const duration = Number.isFinite(durationSeconds) && durationSeconds > 0
-    ? Math.min(durationSeconds * 1_000, 7 * 24 * 60 * 60 * 1_000)
-    : CLOSE_MS;
+  const durationSeconds = Number(durationMatch?.[1] ?? event.options?.duration_s ?? 0);
+  const duration =
+    Number.isFinite(durationSeconds) && durationSeconds > 0
+      ? Math.min(durationSeconds * 1_000, 7 * 24 * 60 * 60 * 1_000)
+      : CLOSE_MS;
   return {
     question: head.slice(0, 300) || DEFAULT_QUESTION,
     options,
@@ -160,24 +238,11 @@ function parse(event) {
   };
 }
 
-async function vote(record, payload, update) {
-  if (payload?.v !== 1 || (payload.type ?? payload.kind) !== "vote") return;
-  const sender = update.sender;
-  if (typeof sender !== "string" || !sender) return;
-  if (record.voters[sender]) return;
-  const option = record.options.find((entry) => entry.id === payload.option);
-  if (!option) return;
-  record.voters[sender] = option.id;
-  record.counts[option.id] = (record.counts[option.id] ?? 0) + 1;
-  record.total += 1;
-  await bot.kv.set(`vote:${record.id}`, plain(record));
-  await publish(record);
-}
-
 async function finish(id) {
   const record = polls.get(id);
   if (!record || record.finished) return;
   record.finished = true;
+  await save(record);
   if (!record.native) await publish(record, true);
   const lines = record.options.map(
     (option) => `${option.text}: ${record.counts[option.id] ?? 0}`
@@ -211,7 +276,7 @@ async function finish(id) {
   } catch (error) {
     if (error.code !== "forbidden") console.error(`vote: result card failed: ${error.code}`);
   }
-  await bot.kv.set(`vote:${record.id}`, plain(record));
+  await save(record);
 }
 
 async function publish(record, closed = false) {
@@ -232,6 +297,30 @@ async function publish(record, closed = false) {
   });
 }
 
-function plain(record) {
-  return { ...record, voters: { ...record.voters } };
+async function voter(record, account) {
+  const held = await bot.kv.get(voterKey(record.id, account));
+  return held && typeof held.option === "string" ? held.option : null;
+}
+
+async function save(record) {
+  await bot.kv.set(key(record.id), record);
+}
+
+async function keys(prefix) {
+  const found = [];
+  let after;
+  for (;;) {
+    const page = await bot.kv.list({ prefix, after, limit: 200 });
+    found.push(...page.keys);
+    if (!page.next) return found;
+    after = page.next;
+  }
+}
+
+function key(id) {
+  return `vote:${id}`;
+}
+
+function voterKey(id, account) {
+  return `vote:${id}:v:${account}`;
 }

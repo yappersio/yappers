@@ -1,5 +1,9 @@
 #!/usr/bin/env node
 // /xox — post xox-arena and referee every game; the bot takes the other seat.
+//
+// Seats and published state use the players' per-instance keyed addresses
+// (`sender_addr`, the page's `webxdc.selfAddr`). Raw account ids stay only in
+// this bot's sealed bookkeeping.
 
 import { createBot } from "../../sdk-js/yappers-bot.mjs";
 
@@ -20,6 +24,7 @@ const command = {
 
 bot.on("hello", async () => {
   await bot.registerCommands([command]);
+  await resume();
 });
 
 bot.on("command", async (event) => {
@@ -35,14 +40,15 @@ bot.on("command", async (event) => {
     const record = await game(
       event.space,
       event.channel,
-      sent.instance,
-      sent.message_id ?? null,
+      sent,
       typeof opponent === "string" ? opponent : null,
-      event.invoker?.account
+      event.invoker?.account ?? null
     );
     await bot.reply(
       event,
-      record.opponent ? "XOX is ready. You are X against the bot." : "XOX is ready. Join in the card."
+      record.opponent_account
+        ? "XOX is ready. Each player joins in the card; the bot referees."
+        : "XOX is ready. Join in the card to play the bot."
     );
   } catch (error) {
     if (error.code === "rate_limited") return;
@@ -50,78 +56,111 @@ bot.on("command", async (event) => {
   }
 });
 
-async function game(space, channel, instance, messageId, opponent, invoker) {
-  const existing = games.get(instance);
+async function resume() {
+  for (const key of await keys("xox:")) {
+    if (key.split(":").length !== 2) continue;
+    const record = await bot.kv.get(key);
+    if (!record || record.v !== 1 || typeof record.instance !== "string") continue;
+    games.set(record.instance, record);
+    register(record);
+  }
+}
+
+async function game(space, channel, sent, opponentAccount, invokerAccount) {
+  const existing = games.get(sent.instance);
   if (existing) return existing;
-  const botAddress = bot.account;
-  const withOpponent = Boolean(opponent);
   const record = {
     v: 1,
-    instance,
+    instance: sent.instance,
     space,
     channel,
-    message_id: messageId,
+    message_id: sent.message_id ?? null,
+    self_addr: sent.self_addr ?? null,
     board: Array(9).fill(null),
     seats: {
-      x: withOpponent ? opponent : null,
-      o: withOpponent ? (invoker ?? botAddress) : botAddress,
+      x: null,
+      o: opponentAccount ? null : sent.self_addr ?? null,
     },
     turn: "x",
     result: null,
     round: 0,
-    opponent: withOpponent,
+    // Private: the accounts a challenge names, never published.
+    opponent_account: opponentAccount,
+    invoker_account: invokerAccount,
+    last_serial: 0,
     updated_at: Date.now(),
   };
-  games.set(instance, record);
-  await bot.kv.set(key(instance), record);
-  bot.yapp(instance).on("join", (payload, update) => joined(instance, update));
-  bot.yapp(instance).on("move", (payload, update) => moved(instance, payload, update));
-  // A member who asked for the bot can start at once; otherwise waits for a join.
-  if (record.seats.x) {
-    if (invoker && record.seats.x === invoker) record.seats.x = invoker;
-    await publish(record);
-  } else {
-    await publish(record);
-  }
+  games.set(record.instance, record);
+  await save(record);
+  await publish(record);
+  register(record);
   return record;
 }
 
-async function joined(instance, update) {
-  const record = games.get(instance);
-  if (!record || record.seats.x || record.opponent) return;
-  const sender = update.sender;
-  if (typeof sender !== "string" || !sender || sender === record.seats.o) return;
-  record.seats.x = sender;
+function register(record) {
+  bot.yapp(record.instance).on("join", (payload, update) =>
+    joined(record, update)
+  );
+  bot.yapp(record.instance).on("move", (payload, update) =>
+    moved(record, payload, update)
+  );
+}
+
+async function joined(record, update) {
+  const account = update.sender;
+  const addr = update.sender_addr;
+  if (typeof account !== "string" || typeof addr !== "string" || !addr) return;
+  record.last_serial = Math.max(record.last_serial, update.serial ?? 0);
+  if (record.opponent_account) {
+    if (account === record.opponent_account && !record.seats.x) record.seats.x = addr;
+    if (account === record.invoker_account && !record.seats.o) record.seats.o = addr;
+  } else if (!record.seats.x && account !== bot.account) {
+    record.seats.x = addr;
+  }
+  await save(record);
   await publish(record);
 }
 
-async function moved(instance, payload, update) {
-  const record = games.get(instance);
+async function moved(record, payload, update) {
   if (!record || record.result) return;
-  const sender = update.sender;
-  if (typeof sender !== "string" || sender !== record.seats[record.turn]) return;
+  record.last_serial = Math.max(record.last_serial, update.serial ?? 0);
+  const addr = update.sender_addr;
+  if (typeof addr !== "string" || addr !== record.seats[record.turn]) {
+    await save(record);
+    return;
+  }
   const cell = payload?.cell;
   const round = payload?.round;
-  if (!Number.isInteger(cell) || cell < 0 || cell > 8 || record.board[cell]) return;
-  if (Number.isInteger(round) && round !== record.round) return;
+  if (!Number.isInteger(cell) || cell < 0 || cell > 8 || record.board[cell]) {
+    await save(record);
+    return;
+  }
+  if (Number.isInteger(round) && round !== record.round) {
+    await save(record);
+    return;
+  }
   record.board[cell] = record.turn;
   record.turn = record.turn === "x" ? "o" : "x";
   record.result = winnerOf(record.board);
-  if (!record.result && record.turn === "o" && record.seats.o === bot.account) {
+  if (!record.result && record.turn === "o" && record.seats.o === record.self_addr) {
     botMove(record);
   }
+  await save(record);
   await publish(record);
 }
 
 function botMove(record) {
   if (record.result || record.turn !== "o") return;
-  const empty = record.board.map((cell, index) => (cell ? -1 : index)).filter((index) => index >= 0);
+  const empty = record.board
+    .map((cell, index) => (cell ? -1 : index))
+    .filter((index) => index >= 0);
   if (empty.length === 0) return;
-  // Finish a line, block one, take the centre, then a corner before a side.
   const pick =
     winningCell(record.board, "o") ??
     winningCell(record.board, "x") ??
-    (record.board[4] === null ? 4 : empty.find((cell) => [0, 2, 6, 8].includes(cell)) ?? empty[0]);
+    (record.board[4] === null
+      ? 4
+      : empty.find((cell) => [0, 2, 6, 8].includes(cell)) ?? empty[0]);
   record.board[pick] = "o";
   record.turn = "x";
   record.result = winnerOf(record.board);
@@ -146,7 +185,7 @@ function winnerOf(board) {
 
 async function publish(record) {
   record.updated_at = Date.now();
-  await bot.kv.set(key(record.instance), record);
+  await save(record);
   await bot.updateYapp(record.instance, {
     v: 1,
     type: "board",
@@ -157,6 +196,21 @@ async function publish(record) {
     result: record.result,
     round: record.round,
   });
+}
+
+async function save(record) {
+  await bot.kv.set(key(record.instance), record);
+}
+
+async function keys(prefix) {
+  const found = [];
+  let after;
+  for (;;) {
+    const page = await bot.kv.list({ prefix, after, limit: 200 });
+    found.push(...page.keys);
+    if (!page.next) return found;
+    after = page.next;
+  }
 }
 
 const LINES = [
