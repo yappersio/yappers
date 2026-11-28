@@ -186,7 +186,6 @@ function BotSelectMenu({ select, blocked, busy, onChoose }: BotSelectMenuProps) 
         size="sm"
         variant="primary"
         state={busy ? "busy" : "idle"}
-        busyLabel={text.waiting}
         disabled={select.disabled || blocked || !selectReady(select, chosen)}
         onClick={() => onChoose(chosen)}
       >
@@ -230,7 +229,6 @@ export function BotComponents({ rows, botName, accountId, live, onPress, state }
                 variant={BUTTON_VARIANT[button.style] ?? "secondary"}
                 data-bot-style={button.style}
                 state={button.customId !== undefined && state.pending === button.customId ? "busy" : "idle"}
-                busyLabel={text.waiting}
                 disabled={button.disabled || (button.style !== "link" && blocked)}
                 aria-label={button.style === "link" && button.url !== undefined ? text.openLink(button.url) : undefined}
                 onClick={() => {
@@ -311,6 +309,7 @@ export function BotRichView({
         />
       )}
       <div {...part("status")} role="status" aria-live="polite">
+        {state.pending !== null && <p {...part("failure")}>{text.waiting}</p>}
         {failure !== null && <p {...part("failure")}>{failure}</p>}
       </div>
       {state.ephemerals.map((note) => (
