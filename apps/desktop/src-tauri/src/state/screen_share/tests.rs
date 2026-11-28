@@ -1032,3 +1032,29 @@ fn a_pushed_frame_past_the_video_bound_is_refused_whole() {
         ScreenShareErrorKind::InvalidFrame
     );
 }
+
+#[tokio::test]
+async fn a_locked_app_still_takes_control_away() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+    state
+        .create_account_with_password(Some("control lock password".to_owned()))
+        .await
+        .unwrap();
+    let status = serde_json::to_value(state.app_lock().unwrap()).unwrap();
+    assert_eq!(status["locked"], json!(true));
+    // Both only take power away; the lock list allows them, so the lock
+    // itself never refuses them. What they meet next is another matter.
+    for result in [
+        state.screen_share_revoke_control(peer()).await,
+        state.screen_share_release_control(0).await,
+    ] {
+        assert!(
+            !matches!(
+                result,
+                Err(DesktopStateError::AppLock(AppLockErrorKind::Locked))
+            ),
+            "{result:?}"
+        );
+    }
+}
