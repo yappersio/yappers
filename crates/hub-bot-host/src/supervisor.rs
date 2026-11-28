@@ -336,15 +336,20 @@ pub fn command_line(spec: &Spec, sandbox: bool) -> (String, Vec<String>) {
 
 /// R7-2: every process of `run_as` is killed, including a script's double-forked children.
 ///
-/// The work runs in a forked child that becomes the user and sends `SIGKILL` to every process
-/// it may signal until none is left (`kill(-1)` answers `ESRCH`). Only async-signal-safe
-/// calls run after the fork; the child exits at once.
+/// The work runs in a forked child that becomes the user, drops and verifies its capabilities,
+/// and only then sends `SIGKILL` to every process it may signal until none is left. Only
+/// async-signal-safe calls run after the fork. The blocking `waitpid` runs off the tokio worker.
 #[cfg(unix)]
 pub fn kill_uid_processes(run_as: RunAs) -> Result<(), String> {
     // SAFETY: `geteuid` has no preconditions.
     if unsafe { libc::geteuid() } == run_as.uid {
         return Err("refusing to kill every process of the server's own user".into());
     }
+    run_off_worker(move || kill_uid_processes_blocking(run_as))?
+}
+
+#[cfg(unix)]
+fn kill_uid_processes_blocking(run_as: RunAs) -> Result<(), String> {
     // SAFETY: the child makes only async-signal-safe libc calls and `_exit`s.
     let pid = unsafe { libc::fork() };
     if pid < 0 {
@@ -354,48 +359,8 @@ pub fn kill_uid_processes(run_as: RunAs) -> Result<(), String> {
         // SAFETY: see the function contract; no allocation or Rust runtime call after fork.
         unsafe {
             libc::alarm(10);
-            if libc::setgroups(0, std::ptr::null()) != 0
-                || libc::setgid(run_as.gid) != 0
-                || libc::setuid(run_as.uid) != 0
-            {
+            if drop_privileges_and_verify(run_as).is_err() {
                 libc::_exit(10);
-            }
-            #[cfg(target_os = "linux")]
-            {
-                // The systemd unit's ambient CAP_KILL must not survive into this child, or it
-                // could signal another user's processes.
-                libc::prctl(
-                    libc::PR_CAP_AMBIENT,
-                    libc::PR_CAP_AMBIENT_CLEAR_ALL,
-                    0,
-                    0,
-                    0,
-                );
-                #[repr(C)]
-                struct CapHeader {
-                    version: u32,
-                    pid: i32,
-                }
-                #[repr(C)]
-                struct CapData {
-                    effective: u32,
-                    permitted: u32,
-                    inheritable: u32,
-                }
-                let mut header = CapHeader {
-                    version: 0x2008_0522, // _LINUX_CAPABILITY_VERSION_3
-                    pid: 0,
-                };
-                let mut data = [CapData {
-                    effective: 0,
-                    permitted: 0,
-                    inheritable: 0,
-                }; 2];
-                libc::syscall(
-                    libc::SYS_capset,
-                    std::ptr::from_mut(&mut header),
-                    data.as_mut_ptr(),
-                );
             }
             loop {
                 if libc::kill(-1, libc::SIGKILL) == 0 {
@@ -411,29 +376,16 @@ pub fn kill_uid_processes(run_as: RunAs) -> Result<(), String> {
             }
         }
     }
-    let mut status = 0;
-    // SAFETY: `pid` is this function's child and `status` is a valid out pointer.
-    let waited = unsafe { libc::waitpid(pid, &mut status, 0) };
-    if waited < 0 {
-        return Err(std::io::Error::last_os_error().to_string());
-    }
-    if libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0 {
-        Ok(())
-    } else {
-        Err(format!(
-            "the script user's processes could not all be killed (status {status})"
-        ))
-    }
+    wait_uid_child(pid, "the script user's processes could not all be killed")
 }
 
 /// R7-2/R7-5: removes `/dev/shm`, `/tmp` and `/var/tmp` entries owned by `run_as` on delete,
-/// never following a symlink. Only non-directory entries (and empty directories) are removed.
+/// never following a symlink. Directories are removed recursively by the same forked helper.
 #[cfg(unix)]
 pub fn remove_uid_temp_files(run_as: RunAs, dirs: &[&std::path::Path]) -> Result<(), String> {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::MetadataExt;
-    let mut files: Vec<std::ffi::CString> = Vec::new();
-    let mut empty_dirs: Vec<std::ffi::CString> = Vec::new();
+    let mut paths: Vec<std::ffi::CString> = Vec::new();
     for dir in dirs {
         let Ok(entries) = std::fs::read_dir(dir) else {
             continue;
@@ -445,20 +397,20 @@ pub fn remove_uid_temp_files(run_as: RunAs, dirs: &[&std::path::Path]) -> Result
             if meta.uid() != run_as.uid {
                 continue;
             }
-            let Ok(path) = std::ffi::CString::new(entry.path().as_os_str().as_bytes()) else {
-                continue;
-            };
-            if meta.is_dir() {
-                empty_dirs.push(path);
-            } else {
-                files.push(path);
+            if let Ok(path) = std::ffi::CString::new(entry.path().as_os_str().as_bytes()) {
+                paths.push(path);
             }
         }
     }
-    if files.is_empty() && empty_dirs.is_empty() {
+    if paths.is_empty() {
         return Ok(());
     }
-    // SAFETY: the child only calls unlink/rmdir on strings allocated before the fork.
+    run_off_worker(move || remove_uid_paths_blocking(run_as, paths))?
+}
+
+#[cfg(unix)]
+fn remove_uid_paths_blocking(run_as: RunAs, paths: Vec<std::ffi::CString>) -> Result<(), String> {
+    // SAFETY: the child only calls libc/openat/unlinkat on strings allocated before the fork.
     let pid = unsafe { libc::fork() };
     if pid < 0 {
         return Err(std::io::Error::last_os_error().to_string());
@@ -467,23 +419,58 @@ pub fn remove_uid_temp_files(run_as: RunAs, dirs: &[&std::path::Path]) -> Result
         // SAFETY: see above; paths outlive the child's copy-on-write view.
         unsafe {
             libc::alarm(10);
-            if libc::setgroups(0, std::ptr::null()) != 0
-                || libc::setgid(run_as.gid) != 0
-                || libc::setuid(run_as.uid) != 0
-            {
+            if drop_privileges_and_verify(run_as).is_err() {
                 libc::_exit(10);
             }
-            for path in &files {
-                libc::unlink(path.as_ptr());
-            }
-            for path in &empty_dirs {
-                libc::rmdir(path.as_ptr());
+            for path in &paths {
+                if !remove_path_at(libc::AT_FDCWD, path.as_ptr()) {
+                    libc::_exit(11);
+                }
             }
             libc::_exit(0);
         }
     }
+    wait_uid_child(
+        pid,
+        "the script user's temporary files could not all be removed",
+    )
+}
+
+/// R7-5/N2: clears `path`'s contents as the bot's uid, recursively and without following a
+/// symlink. The folder itself stays for the server to remove or reuse.
+#[cfg(target_os = "linux")]
+pub fn clear_uid_tree(run_as: RunAs, path: &std::path::Path) -> Result<(), String> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| "the temporary folder path holds a NUL".to_owned())?;
+    run_off_worker(move || {
+        // SAFETY: the child only calls libc/openat/unlinkat on a string allocated before fork.
+        let pid = unsafe { libc::fork() };
+        if pid < 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        if pid == 0 {
+            // SAFETY: see above.
+            unsafe {
+                libc::alarm(10);
+                if drop_privileges_and_verify(run_as).is_err() {
+                    libc::_exit(10);
+                }
+                libc::_exit(if clear_path_at(libc::AT_FDCWD, path.as_ptr()) {
+                    0
+                } else {
+                    11
+                });
+            }
+        }
+        wait_uid_child(pid, "the script's temporary files could not all be removed")
+    })?
+}
+
+#[cfg(unix)]
+fn wait_uid_child(pid: libc::pid_t, message: &str) -> Result<(), String> {
     let mut status = 0;
-    // SAFETY: `pid` is this function's child and `status` is a valid out pointer.
+    // SAFETY: `pid` is this helper's child and `status` is a valid out pointer.
     let waited = unsafe { libc::waitpid(pid, &mut status, 0) };
     if waited < 0 {
         return Err(std::io::Error::last_os_error().to_string());
@@ -491,7 +478,226 @@ pub fn remove_uid_temp_files(run_as: RunAs, dirs: &[&std::path::Path]) -> Result
     if libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0 {
         Ok(())
     } else {
-        Err("the script user's temporary files could not all be removed".into())
+        Err(format!("{message} (status {status})"))
+    }
+}
+
+/// Runs a blocking job on the tokio blocking pool when there is one; the fork, capability
+/// drop, unlinkat walk and `waitpid` never run on a tokio worker.
+#[cfg(unix)]
+fn run_off_worker<T, F>(job: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    if let Ok(handle) = tokio::runtime::Handle::try_current()
+        && handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread
+    {
+        return tokio::task::block_in_place(|| handle.block_on(tokio::task::spawn_blocking(job)))
+            .map_err(|error| error.to_string());
+    }
+    std::thread::spawn(job)
+        .join()
+        .map_err(|_| "the script-user helper thread panicked".to_owned())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+static FAIL_PRIVILEGE_DROP: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Test seam: makes the forked helper fail its privilege drop before it can signal anything.
+#[cfg(all(test, target_os = "linux"))]
+pub fn fail_privilege_drop_for_test(fail: bool) {
+    FAIL_PRIVILEGE_DROP.store(fail, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg(target_os = "linux")]
+#[repr(C)]
+struct CapHeader {
+    version: u32,
+    pid: i32,
+}
+
+#[cfg(target_os = "linux")]
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CapData {
+    effective: u32,
+    permitted: u32,
+    inheritable: u32,
+}
+
+#[cfg(target_os = "linux")]
+const CAP_VERSION_3: u32 = 0x2008_0522;
+
+#[cfg(target_os = "linux")]
+fn capability_sets_are_empty(data: &[CapData; 2]) -> bool {
+    data.iter()
+        .all(|set| set.effective == 0 && set.permitted == 0)
+}
+
+/// N1: becomes `run_as`, drops every capability, and refuses to return unless both the
+/// effective and permitted sets are empty and all real/effective ids are the target's.
+#[cfg(target_os = "linux")]
+unsafe fn drop_privileges_and_verify(run_as: RunAs) -> Result<(), i32> {
+    #[cfg(test)]
+    if FAIL_PRIVILEGE_DROP.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(90);
+    }
+    if libc::setgroups(0, std::ptr::null()) != 0 {
+        return Err(10);
+    }
+    if libc::setgid(run_as.gid) != 0
+        || libc::getgid() != run_as.gid
+        || libc::getegid() != run_as.gid
+    {
+        return Err(11);
+    }
+    if libc::setuid(run_as.uid) != 0
+        || libc::getuid() != run_as.uid
+        || libc::geteuid() != run_as.uid
+    {
+        return Err(12);
+    }
+    if libc::prctl(
+        libc::PR_CAP_AMBIENT,
+        libc::PR_CAP_AMBIENT_CLEAR_ALL,
+        0,
+        0,
+        0,
+    ) != 0
+        && *libc::__errno_location() != libc::EINVAL
+    {
+        return Err(13);
+    }
+    let mut header = CapHeader {
+        version: CAP_VERSION_3,
+        pid: 0,
+    };
+    let empty = [CapData {
+        effective: 0,
+        permitted: 0,
+        inheritable: 0,
+    }; 2];
+    if libc::syscall(
+        libc::SYS_capset,
+        std::ptr::from_mut(&mut header),
+        empty.as_ptr(),
+    ) != 0
+    {
+        return Err(14);
+    }
+    let mut read = [CapData {
+        effective: 0,
+        permitted: 0,
+        inheritable: 0,
+    }; 2];
+    let mut header = CapHeader {
+        version: CAP_VERSION_3,
+        pid: 0,
+    };
+    if libc::syscall(
+        libc::SYS_capget,
+        std::ptr::from_mut(&mut header),
+        read.as_mut_ptr(),
+    ) != 0
+    {
+        return Err(15);
+    }
+    if !capability_sets_are_empty(&read) {
+        return Err(16);
+    }
+    Ok(())
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+unsafe fn drop_privileges_and_verify(run_as: RunAs) -> Result<(), i32> {
+    if libc::setgroups(0, std::ptr::null()) != 0 || libc::setgid(run_as.gid) != 0 {
+        return Err(10);
+    }
+    if libc::setuid(run_as.uid) != 0
+        || libc::getuid() != run_as.uid
+        || libc::geteuid() != run_as.uid
+    {
+        return Err(11);
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[repr(C)]
+struct LinuxDirent64 {
+    d_ino: u64,
+    d_off: i64,
+    d_reclen: u16,
+    d_type: u8,
+    d_name: [libc::c_char; 1],
+}
+
+/// Opens `name` under `parent` as a directory without following a symlink; a file or symlink
+/// is unlinked, a real directory is emptied recursively and then removed.
+#[cfg(target_os = "linux")]
+unsafe fn remove_path_at(parent: libc::c_int, name: *const libc::c_char) -> bool {
+    let fd = libc::openat(
+        parent,
+        name,
+        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+    );
+    if fd < 0 {
+        return libc::unlinkat(parent, name, 0) == 0;
+    }
+    let cleared = clear_dir_fd(fd);
+    libc::close(fd);
+    cleared && libc::unlinkat(parent, name, libc::AT_REMOVEDIR) == 0
+}
+
+/// Empties the directory `name` under `parent`, keeping the directory itself.
+#[cfg(target_os = "linux")]
+unsafe fn clear_path_at(parent: libc::c_int, name: *const libc::c_char) -> bool {
+    let fd = libc::openat(
+        parent,
+        name,
+        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+    );
+    if fd < 0 {
+        return false;
+    }
+    let cleared = clear_dir_fd(fd);
+    libc::close(fd);
+    cleared
+}
+
+#[cfg(target_os = "linux")]
+unsafe fn clear_dir_fd(fd: libc::c_int) -> bool {
+    let mut buffer = [0_u8; 8192];
+    loop {
+        let count = libc::syscall(libc::SYS_getdents64, fd, buffer.as_mut_ptr(), buffer.len());
+        if count < 0 {
+            return false;
+        }
+        if count == 0 {
+            return true;
+        }
+        let mut offset = 0_usize;
+        while offset < count as usize {
+            let entry = buffer.as_ptr().add(offset) as *const LinuxDirent64;
+            let length = (*entry).d_reclen as usize;
+            if length == 0 || offset + length > count as usize {
+                return false;
+            }
+            let name = (*entry).d_name.as_ptr();
+            let first = *name as u8;
+            let second = *name.add(1) as u8;
+            let dot = first == b'.' && (second == 0 || (second == b'.' && *name.add(2) == 0));
+            if !dot && !remove_path_at(fd, name) {
+                return false;
+            }
+            offset += length;
+        }
+        // Entries removed while reading shift the offsets; start this directory over.
+        if libc::lseek(fd, 0, libc::SEEK_SET) < 0 {
+            return false;
+        }
     }
 }
 
@@ -967,6 +1173,86 @@ mod tests {
         );
         let split = args.iter().position(|a| a == "--").unwrap();
         assert_eq!(args[split + 1], spec("x").program);
+    }
+
+    /// N1: capability verification is strict about both effective and permitted sets.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn capability_verification_rejects_any_effective_or_permitted_bit() {
+        let empty = [CapData {
+            effective: 0,
+            permitted: 0,
+            inheritable: 0,
+        }; 2];
+        assert!(capability_sets_are_empty(&empty));
+        let mut effective = empty;
+        effective[0].effective = 1;
+        assert!(!capability_sets_are_empty(&effective));
+        let mut permitted = empty;
+        permitted[1].permitted = 1;
+        assert!(!capability_sets_are_empty(&permitted));
+    }
+
+    /// N1: a failed capability drop exits non-zero and never reaches `kill(-1)`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_failed_capability_drop_signals_nothing() {
+        use std::os::unix::process::CommandExt;
+        let uid = 60_000 + (std::process::id() % 1_000);
+        let run_as = RunAs { uid, gid: uid };
+        let Ok(mut sentinel) = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg("sleep 60")
+            .uid(uid)
+            .gid(uid)
+            .spawn()
+        else {
+            eprintln!("skipped: no CAP_SETUID to start a sentinel as uid {uid}");
+            return;
+        };
+        fail_privilege_drop_for_test(true);
+        let result = kill_uid_processes(run_as);
+        fail_privilege_drop_for_test(false);
+        assert!(result.is_err(), "a failed drop must not report success");
+        assert!(
+            sentinel.try_wait().unwrap().is_none(),
+            "the helper signalled a process after its capability drop failed"
+        );
+        let _ = sentinel.kill();
+        let _ = sentinel.wait();
+    }
+
+    /// N2 (Linux, root or CAP_SETUID): the uid helper empties a 0700 bot subfolder recursively.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn clear_uid_tree_removes_a_private_bot_subfolder() {
+        use std::os::unix::process::CommandExt;
+        let root = tempfile::tempdir().unwrap();
+        let uid = 60_000 + (std::process::id() % 1_000);
+        let run_as = RunAs { uid, gid: uid };
+        let script = "mkdir -m 700 \"$1\" && printf x > \"$1/f\"";
+        let Ok(status) = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(script)
+            .arg("sh")
+            .arg(root.path().join("d"))
+            .uid(uid)
+            .gid(uid)
+            .status()
+        else {
+            eprintln!("skipped: no CAP_SETUID to create a private subfolder as uid {uid}");
+            return;
+        };
+        if !status.success() {
+            eprintln!("skipped: the private subfolder could not be created");
+            return;
+        }
+        clear_uid_tree(run_as, root.path()).expect("clear the bot's temporary folder");
+        assert_eq!(
+            std::fs::read_dir(root.path()).unwrap().count(),
+            0,
+            "the private subfolder and its file are gone"
+        );
     }
 
     /// R7-2 (Linux, root or CAP_SETUID): a double-forked sleeper is killed by the uid helper,

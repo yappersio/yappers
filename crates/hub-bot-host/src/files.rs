@@ -131,7 +131,12 @@ pub fn clear_bot_tmp(path: &Path, run_as: Option<crate::supervisor::RunAs>) -> R
     if meta.file_type().is_symlink() || !meta.is_dir() {
         return Err(format!("{} must be a folder", path.display()));
     }
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
+    if let Some(run_as) = run_as {
+        // N2: a 0700 subfolder full of files is removed by the bot's own uid, recursively.
+        return crate::supervisor::clear_uid_tree(run_as, path);
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
     if run_as.is_some() {
         use std::os::unix::fs::PermissionsExt;
         // SAFETY: `geteuid`/`getegid` have no preconditions.
