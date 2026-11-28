@@ -5,7 +5,7 @@ import { supportedLocales } from "./locale";
 // Source text is an input fixture, not a native build or a component test. Check the actual
 // IPC serializers so adding a Rust code without copy or an explicit coarse bucket fails here.
 const sources = import.meta.glob<string>([
-  "../../src-tauri/src/*commands*.rs", "../../src-tauri/src/state.rs",
+  "../../src-tauri/src/*commands*.rs", "../../src-tauri/src/command_error.rs", "../../src-tauri/src/state.rs",
   "../../src-tauri/src/state/app_lock.rs", "../../src-tauri/src/state/deadhand.rs",
   "../../src-tauri/src/state/dm_calls.rs", "../../src-tauri/src/state/dm_attachments.rs",
   "../../src-tauri/src/state/scoped_spaces.rs", "../../src-tauri/src/state/screen_share.rs",
@@ -41,7 +41,7 @@ it("covers every current command error serializer in every locale, without chang
   for (const [file, text] of Object.entries(sources)) {
     const source = text.split("#[cfg(test)]")[0]!;
     const chunks = serializers.map(name => block(source, `impl ${name} {`));
-    if (file.endsWith("/commands.rs")) {
+    if (file.endsWith("/commands.rs") || file.endsWith("/command_error.rs")) {
       chunks.push(block(source, "impl From<DesktopStateError>"), block(source, "const fn relay_urls_code"), block(source, "const fn profile_avatar_code"));
     }
     for (const chunk of chunks) for (const code of literals(chunk)) codes.add(code);

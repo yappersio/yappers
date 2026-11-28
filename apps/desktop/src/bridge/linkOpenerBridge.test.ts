@@ -58,7 +58,8 @@ describe("openExternalUrl", () => {
 
 it("mobile grants only scoped web URLs, without automatic link opening", () => {
   const sharedDependencies = manifest.split("[dependencies]")[1]?.split("\n[")[0];
-  expect(sharedDependencies).toContain('tauri-plugin-opener = "=2.5.5"');
+  // Shared by desktop and mobile; optional only so the headless server build (no `gui`) skips it.
+  expect(sharedDependencies).toContain('tauri-plugin-opener = { version = "=2.5.5", optional = true }');
   const capability = JSON.parse(mobileCapability);
   expect(capability.permissions.filter((permission: string | { identifier: string }) =>
     (typeof permission === "string" ? permission : permission.identifier).startsWith("opener:"),
