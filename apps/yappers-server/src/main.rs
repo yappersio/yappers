@@ -504,6 +504,16 @@ fn release_reserved_script_user(paths: &Paths, bot: &str, user: &str) -> Result<
     write_reserved_script_users(paths, &reserved)
 }
 
+/// C2: whether another bot's settings already name `user`; checked again under the lock just
+/// before recording, so an expired reservation cannot give two bots one uid.
+fn script_user_taken_by_another_bot(paths: &Paths, name: &str, user: &str) -> bool {
+    bot::list_roots(&paths.bots_dir())
+        .into_iter()
+        .filter(|(other, _)| other != name)
+        .filter_map(|(_, root)| bot::Settings::load(&root).ok()?.script_user)
+        .any(|recorded| recorded == user)
+}
+
 /// How bot `name`'s script is kept apart from the other bots' (N1), and the pool user to record
 /// for it:
 /// - its own user from the pool (kept in its settings);
@@ -740,22 +750,36 @@ async fn open_bot(paths: &Paths, name: &str, create: bool) -> Result<LoadedBot, 
         }
     };
     if let Some(user) = script_user {
-        let _gate = SCRIPT_USER_GATE.lock().await;
-        let _file_lock = lock_script_users(paths).await?;
-        let recorded = loaded
-            .bot
-            .record_script_user(&user)
-            .map_err(|e| e.to_string());
-        if let Err(error) = recorded {
-            let _ = release_reserved_script_user(paths, name, &user);
-            return Err(error);
+        let taken = {
+            let _gate = SCRIPT_USER_GATE.lock().await;
+            let _file_lock = lock_script_users(paths).await?;
+            if script_user_taken_by_another_bot(paths, name, &user) {
+                let _ = release_reserved_script_user(paths, name, &user);
+                true
+            } else {
+                let recorded = loaded
+                    .bot
+                    .record_script_user(&user)
+                    .map_err(|e| e.to_string());
+                if let Err(error) = recorded {
+                    let _ = release_reserved_script_user(paths, name, &user);
+                    return Err(error);
+                }
+                if create {
+                    let mut freed = read_freed_script_users(paths);
+                    freed.remove(&user);
+                    write_freed_script_users(paths, &freed)?;
+                }
+                release_reserved_script_user(paths, name, &user)?;
+                false
+            }
+        };
+        if taken {
+            loaded.close().await;
+            return Err(format!(
+                "the script user {user} was taken by another bot while this one opened"
+            ));
         }
-        if create {
-            let mut freed = read_freed_script_users(paths);
-            freed.remove(&user);
-            write_freed_script_users(paths, &freed)?;
-        }
-        release_reserved_script_user(paths, name, &user)?;
     }
     Ok(loaded)
 }
@@ -1439,6 +1463,36 @@ mod tests {
         };
         let _lock = lock_script_users(&paths).await.unwrap();
         assert!(paths.config.join(SCRIPT_USERS_LOCK_FILE).is_file());
+    }
+
+    /// C2: a user another bot already recorded is taken, while the same bot's own is not.
+    #[test]
+    fn a_script_user_recorded_by_another_bot_is_taken() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            config: root.path().join("config"),
+            data: root.path().join("data"),
+        };
+        let one = bot::create_root(&paths.bots_dir(), "one").unwrap();
+        bot::create_root(&paths.bots_dir(), "two").unwrap();
+        let mut settings = bot::Settings::load(&one).unwrap();
+        settings.script_user = Some("yappers-bot-1".into());
+        settings.save(&one).unwrap();
+        assert!(script_user_taken_by_another_bot(
+            &paths,
+            "two",
+            "yappers-bot-1"
+        ));
+        assert!(!script_user_taken_by_another_bot(
+            &paths,
+            "one",
+            "yappers-bot-1"
+        ));
+        assert!(!script_user_taken_by_another_bot(
+            &paths,
+            "two",
+            "yappers-bot-2"
+        ));
     }
 
     /// B2: a reservation names its bot, so a concurrent open of that bot keeps its user and a
