@@ -964,30 +964,27 @@ export function ScopedComposer({
         label={text.composerLabel(channelName)}
         onEditLast={editing === null && selection === null ? onEditLast : undefined}
         hint={
-          <>
-            {newcomer !== null && (
-              <span data-scope="space-composer" data-part="newcomer" role="status"
-                data-tone={newcomerBlocked !== null ? "warning" : undefined}
-                className="hub-has-scope hub-scope-space-composer hub-has-part hub-part-newcomer"
-              >
-                {newcomerBlocked === "link" ? text.composerNewcomerLink(newcomer)
-                  : newcomerBlocked === "mentions" ? text.composerNewcomerMentions(newcomer)
-                    : text.composerNewcomer(newcomer)}
-              </span>
-            )}
-            {pacing.slowModeSeconds > 0 && (
-              <span data-scope="space-composer" data-part="slow-mode"
-                className="hub-has-scope hub-scope-space-composer hub-has-part hub-part-slow-mode"
-              >
-                {text.composerSlowModeOn(text.slowModeChoice(pacing.slowModeSeconds))}
-              </span>
-            )}
-            <span data-scope="space-composer" data-part="enter-hint"
-              className="hub-has-scope hub-scope-space-composer hub-has-part hub-part-enter-hint"
-            >
-              {text.enterToSend}
-            </span>
-          </>
+          newcomer === null && pacing.slowModeSeconds <= 0 ? undefined : (
+            <>
+              {newcomer !== null && (
+                <span data-scope="space-composer" data-part="newcomer" role="status"
+                  data-tone={newcomerBlocked !== null ? "warning" : undefined}
+                  className="hub-has-scope hub-scope-space-composer hub-has-part hub-part-newcomer"
+                >
+                  {newcomerBlocked === "link" ? text.composerNewcomerLink(newcomer)
+                    : newcomerBlocked === "mentions" ? text.composerNewcomerMentions(newcomer)
+                      : text.composerNewcomer(newcomer)}
+                </span>
+              )}
+              {pacing.slowModeSeconds > 0 && (
+                <span data-scope="space-composer" data-part="slow-mode"
+                  className="hub-has-scope hub-scope-space-composer hub-has-part hub-part-slow-mode"
+                >
+                  {text.composerSlowModeOn(text.slowModeChoice(pacing.slowModeSeconds))}
+                </span>
+              )}
+            </>
+          )
         }
         inputRef={mergedInput}
         attachIcon={glyphs?.attach}

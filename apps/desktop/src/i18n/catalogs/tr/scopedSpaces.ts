@@ -889,7 +889,6 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   editHintSave: "kaydetmek için",
   editedMessageDeleted: "Bu mesaj silindi",
   composerLabel: (channelName: string) => `#${channelName} kanalına mesaj`,
-  enterToSend: "Göndermek için Enter",
   searchClear: "Temizle",
   searchResultsTitle: (channelName: string) => `#${channelName} sonuçları`,
   searchResultCount: (count: number) => `${count} sonuç`,

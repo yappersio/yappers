@@ -159,6 +159,7 @@ describe("ScopedComposer", () => {
     expect(html).not.toMatch(/maxlength=/i);
     expect(byRole(html, "button", "Attach files")).not.toBeNull();
     expect(byRole(html, "button", "Send")).not.toBeNull();
+    expect(html).not.toContain("Enter to send");
     expect(html).not.toContain("data-read-only");
   });
 

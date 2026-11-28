@@ -327,9 +327,6 @@
       background: var(--hub-action-idle-bg);
     }
 
-    .hub-scope-composer.hub-part-footer {
-      min-block-size: 18px;
-    }
   }
 }
 
@@ -828,10 +825,6 @@
       box-shadow: var(--night-send-ring, var(--hub-rim));
     }
 
-    .hub-scope-composer.hub-part-footer {
-      min-block-size: 16px;
-    }
-
     /* The empty channel: the pack's ChannelStart draws the mockup's .empty block, centred in the log */
     .hub-scope-space-channel.hub-part-empty {
       align-content: center;
@@ -1259,9 +1252,6 @@
       background: var(--hub-action-idle-bg);
     }
 
-    .hub-scope-composer.hub-part-footer {
-      min-block-size: 16px;
-    }
   }
 }
 
@@ -1708,9 +1698,6 @@
       block-size: 18px;
     }
 
-    .hub-scope-composer.hub-part-footer {
-      min-block-size: 16px;
-    }
   }
 }
 
@@ -2198,9 +2185,6 @@
       background: var(--hub-action-primary-bg);
     }
 
-    .hub-scope-composer.hub-part-footer {
-      min-block-size: 18px;
-    }
   }
 }
 
@@ -2706,10 +2690,9 @@
       margin-inline-start: 4px;
     }
 
-    /* .cmp-foot.micro: 22 px, "ENTER TO SEND" at the end */
+    /* .cmp-foot.micro: the counter and a status line */
     .hub-scope-composer.hub-part-footer {
       align-items: flex-end;
-      min-block-size: 22px;
       padding-inline: 0;
       font: var(--hub-type-micro);
       font-stretch: var(--hub-type-micro-stretch);
@@ -2718,18 +2701,13 @@
       font-variant-ligatures: none;
     }
 
-    /* .cmp-foot: "ENTER TO SEND" at the end */
+    /* .cmp-foot: a status line at the end */
     .hub-scope-composer.hub-part-hint {
       display: flex;
       flex: 1;
       align-items: flex-end;
       justify-content: flex-end;
       gap: 12px;
-    }
-
-    .hub-scope-space-composer.hub-part-enter-hint {
-      display: inline;
-      flex: none;
     }
   }
 }

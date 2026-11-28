@@ -146,7 +146,7 @@ export interface HubComposerProps {
   /** Up in an empty composer (Spaces: edit the last own message). */
   onEditLast?(): void;
   labels: HubComposerLabels;
-  /** A hint in the footer line (Relay's "Enter to send"). */
+  /** A status line in the footer (a newcomer's wait, a channel's slow mode). */
   hint?: ReactNode;
   inputRef?: Ref<HTMLTextAreaElement>;
   /** The attach button's glyph (default: a paperclip), where a concept draws another. */
