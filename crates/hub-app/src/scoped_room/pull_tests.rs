@@ -7880,10 +7880,18 @@ async fn a_segment_on_a_fork_switches_to_another_peers_branch_and_ends_whole() {
         room_id,
         lane_scope(&owner, room_id, channel_id, owner.account_id()),
     );
+    // Pick the highest-id position below the floor. A fixed position made
+    // this a random-hash lottery: when that position's id was low, none of
+    // the 512 resignings could order below it.
+    let floor = lane_floor(&member, &chain).expect("held from day two's anchor");
     let honest = chain
         .iter()
-        .find(|operation| operation.unsigned.id_body.author_seq == 40)
-        .unwrap();
+        .filter(|operation| {
+            let seq = operation.unsigned.id_body.author_seq;
+            seq > 1 && seq < floor.seq
+        })
+        .max_by_key(|operation| operation.unsigned.operation_id)
+        .expect("a position below the floor");
     let fork = (1..=512)
         .map(|later| resigned(&owner, honest, later))
         .find(|fork| fork.unsigned.operation_id < honest.unsigned.operation_id)
