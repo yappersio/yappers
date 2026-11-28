@@ -146,6 +146,9 @@ struct State {
     last_wrong_at: Option<Instant>,
     /// The unread count of the last full status read, so a cheap status stays well formed.
     entry_unread: u32,
+    /// Grows with every close and account change: a gate that was still asking when one
+    /// happened opens nothing (an app lock during a platform prompt or a code check).
+    epoch: u64,
 }
 
 impl State {
@@ -159,6 +162,7 @@ impl State {
             last_activity: Instant::now(),
             last_wrong_at: None,
             entry_unread: 0,
+            epoch: 0,
         }
     }
 }
@@ -174,6 +178,9 @@ pub(super) struct DesktopChatLock {
     seq: AtomicU64,
     /// The one task that closes an idle session, so a touch replaces it instead of adding one.
     idle_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Held across a code attempt's throttle read, check and write, so concurrent attempts are
+    /// counted one by one and none tries a code on a count another is about to raise.
+    code_attempt: tokio::sync::Mutex<()>,
 }
 
 impl DesktopChatLock {
@@ -183,6 +190,7 @@ impl DesktopChatLock {
             state: Mutex::new(State::empty()),
             seq: AtomicU64::new(0),
             idle_task: Mutex::new(None),
+            code_attempt: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -237,6 +245,7 @@ impl DesktopChatLock {
                         return;
                     }
                 };
+                let epoch = state.epoch.wrapping_add(1);
                 *state = State {
                     account: Some(account),
                     targets,
@@ -246,9 +255,16 @@ impl DesktopChatLock {
                     last_activity: Instant::now(),
                     last_wrong_at: None,
                     entry_unread: 0,
+                    epoch,
                 };
             }
-            None => *state = State::empty(),
+            None => {
+                let epoch = state.epoch.wrapping_add(1);
+                *state = State {
+                    epoch,
+                    ..State::empty()
+                };
+            }
         }
     }
 
@@ -415,13 +431,22 @@ impl DesktopChatLock {
         self.state().settings
     }
 
+    /// The current close epoch: a gate started at it opens the session only while no close or
+    /// account change came after. A caller reads it before checking that the app is unlocked.
+    pub(crate) fn epoch(&self, app: &HubApp) -> u64 {
+        self.sync(app);
+        self.state().epoch
+    }
+
     /// Opens the session through the gate: a fresh platform prompt when this device has one and
     /// the user did not pick the password, else a fresh app password entry under its throttle.
+    /// A close or account change while the gate asks (`epoch` moved) opens nothing.
     pub(crate) async fn open_session(
         &self,
         app: &HubApp,
         gate: ChatLockGate,
         now_ms: u64,
+        epoch: u64,
     ) -> Result<(), CommandError> {
         self.sync(app);
         if self.is_open(app) {
@@ -429,8 +454,7 @@ impl DesktopChatLock {
             return Ok(());
         }
         self.authorize_gate(app, gate, now_ms).await?;
-        self.begin_session();
-        Ok(())
+        self.begin_session(epoch)
     }
 
     /// The gate alone, always fresh: the app password never counts as "already open", and a
@@ -465,13 +489,16 @@ impl DesktopChatLock {
 
     /// Opens the session with the secret code; every miss answers `chat_lock_no_match`. The
     /// Argon2id check runs on a blocking worker, never under the state lock every guard check
-    /// needs.
+    /// needs; attempts run one at a time, so each miss counts. A close or account change during
+    /// the check (`epoch` moved) opens nothing.
     pub(crate) async fn open_with_code(
         &self,
         app: &HubApp,
         code: &str,
         now_ms: u64,
+        epoch: u64,
     ) -> Result<(), CommandError> {
+        let _attempt = self.code_attempt.lock().await;
         self.sync(app);
         let (stored, account) = {
             let state = self.state();
@@ -502,7 +529,7 @@ impl DesktopChatLock {
         if !may_try {
             return Err(CommandError::from_code("chat_lock_no_match"));
         }
-        let candidate = code.to_owned();
+        let candidate = zeroize::Zeroizing::new(code.to_owned());
         let matches =
             tokio::task::spawn_blocking(move || HubApp::chat_lock_code_matches(&candidate, stored))
                 .await
@@ -512,12 +539,7 @@ impl DesktopChatLock {
             repository
                 .set_attempts(account, hub_store::ChatLockAttempts::default())
                 .map_err(|_| CommandError::from_code("chat_lock_failed"))?;
-            let mut state = self.state();
-            state.session_open = true;
-            state.last_activity = Instant::now();
-            drop(state);
-            self.bump();
-            return Ok(());
+            return self.begin_session(epoch);
         }
         attempts.wrong = attempts.wrong.saturating_add(1);
         attempts.last_wrong_ms = now_ms;
@@ -535,17 +557,24 @@ impl DesktopChatLock {
         self.state().last_wrong_at = Instant::now().checked_sub(Duration::from_millis(ms));
     }
 
-    fn begin_session(&self) {
+    /// Opens the session unless a close or account change came since `epoch`.
+    fn begin_session(&self, epoch: u64) -> Result<(), CommandError> {
         let mut state = self.state();
+        if state.epoch != epoch {
+            return Err(CommandError::from_code("chat_lock_cancelled"));
+        }
         state.session_open = true;
         state.last_activity = Instant::now();
         drop(state);
         self.bump();
+        Ok(())
     }
 
     /// Closes the session; the view's Lock, the app lock and leaving the view all use this.
+    /// Every call ends the epoch, open or not, so a gate still asking opens nothing.
     pub(crate) fn close(&self) -> bool {
         let mut state = self.state();
+        state.epoch = state.epoch.wrapping_add(1);
         if !state.session_open {
             return false;
         }
@@ -887,8 +916,14 @@ impl DesktopState {
         &self,
         gate: ChatLockGate,
     ) -> Result<ChatLockSession, CommandError> {
+        let epoch = self.chat_lock_epoch_while_unlocked()?;
         self.chat_lock
-            .open_session(&self.app, gate, now_ms().map_err(CommandError::from)?)
+            .open_session(
+                &self.app,
+                gate,
+                now_ms().map_err(CommandError::from)?,
+                epoch,
+            )
             .await?;
         self.chat_lock_session()
             .await?
@@ -900,12 +935,31 @@ impl DesktopState {
         &self,
         code: &str,
     ) -> Result<ChatLockSession, CommandError> {
+        let epoch = self.chat_lock_epoch_while_unlocked()?;
         self.chat_lock
-            .open_with_code(&self.app, code, now_ms().map_err(CommandError::from)?)
+            .open_with_code(
+                &self.app,
+                code,
+                now_ms().map_err(CommandError::from)?,
+                epoch,
+            )
             .await?;
         self.chat_lock_session()
             .await?
             .ok_or_else(|| CommandError::from_code("state_unavailable"))
+    }
+
+    /// The epoch a gate opens the session at, read before the app lock: an app lock after this
+    /// read closes the chat lock and ends the epoch, so the gate opens nothing; one before it
+    /// is refused here.
+    fn chat_lock_epoch_while_unlocked(&self) -> Result<u64, CommandError> {
+        let epoch = self.chat_lock.epoch(&self.app);
+        if self.app_ui_locked() {
+            return Err(CommandError::from(DesktopStateError::AppLock(
+                super::AppLockErrorKind::Locked,
+            )));
+        }
+        Ok(epoch)
     }
 
     /// Closes the session; the buttons, a route change and the app lock all come here.
@@ -1467,7 +1521,12 @@ mod tests {
                 code(
                     state
                         .chat_lock
-                        .open_with_code(&state.app, "wrong", 1_000)
+                        .open_with_code(
+                            &state.app,
+                            "wrong",
+                            1_000,
+                            state.chat_lock.epoch(&state.app)
+                        )
                         .await
                         .unwrap_err()
                 ),
@@ -1479,7 +1538,12 @@ mod tests {
             code(
                 state
                     .chat_lock
-                    .open_with_code(&state.app, "kilit-1234", 2_000)
+                    .open_with_code(
+                        &state.app,
+                        "kilit-1234",
+                        2_000,
+                        state.chat_lock.epoch(&state.app)
+                    )
                     .await
                     .unwrap_err()
             ),
@@ -1492,7 +1556,12 @@ mod tests {
             code(
                 reopened
                     .chat_lock
-                    .open_with_code(&reopened.app, "kilit-1234", 30_999)
+                    .open_with_code(
+                        &reopened.app,
+                        "kilit-1234",
+                        30_999,
+                        reopened.chat_lock.epoch(&reopened.app)
+                    )
                     .await
                     .unwrap_err()
             ),
@@ -1503,7 +1572,12 @@ mod tests {
             code(
                 reopened
                     .chat_lock
-                    .open_with_code(&reopened.app, "wrong", 31_000)
+                    .open_with_code(
+                        &reopened.app,
+                        "wrong",
+                        31_000,
+                        reopened.chat_lock.epoch(&reopened.app)
+                    )
                     .await
                     .unwrap_err()
             ),
@@ -1513,7 +1587,12 @@ mod tests {
             code(
                 reopened
                     .chat_lock
-                    .open_with_code(&reopened.app, "kilit-1234", 31_001)
+                    .open_with_code(
+                        &reopened.app,
+                        "kilit-1234",
+                        31_001,
+                        reopened.chat_lock.epoch(&reopened.app)
+                    )
                     .await
                     .unwrap_err()
             ),
@@ -1523,10 +1602,95 @@ mod tests {
         reopened.chat_lock.backdate_last_wrong_for_test(60_000);
         reopened
             .chat_lock
-            .open_with_code(&reopened.app, "kilit-1234", 91_000)
+            .open_with_code(
+                &reopened.app,
+                "kilit-1234",
+                91_000,
+                reopened.chat_lock.epoch(&reopened.app),
+            )
             .await
             .expect("the right code opens after the doubled pause");
         assert!(reopened.chat_lock.is_open(&reopened.app));
+    }
+
+    /// Concurrent code attempts are counted one by one: none tries a code on a miss count
+    /// another attempt is about to raise, so the free misses and the pause hold under a burst.
+    #[tokio::test]
+    async fn concurrent_code_attempts_each_count() {
+        let (_directory, state) = ready_state(Some("gate-pass")).await;
+        state.chat_lock_open(gate("gate-pass")).await.unwrap();
+        state.chat_lock_set_code(Some("kilit-1234")).await.unwrap();
+        state.chat_lock_close();
+        let epoch = state.chat_lock.epoch(&state.app);
+        let attempt = || {
+            state
+                .chat_lock
+                .open_with_code(&state.app, "wrong", 1_000, epoch)
+        };
+        let results = tokio::join!(
+            attempt(),
+            attempt(),
+            attempt(),
+            attempt(),
+            attempt(),
+            attempt(),
+            attempt(),
+            attempt(),
+            attempt(),
+            attempt()
+        );
+        for result in [
+            results.0, results.1, results.2, results.3, results.4, results.5, results.6, results.7,
+            results.8, results.9,
+        ] {
+            assert_eq!(code(result.unwrap_err()), "chat_lock_no_match");
+        }
+        let account = state
+            .app
+            .store()
+            .local_identity()
+            .unwrap()
+            .unwrap()
+            .account_id();
+        let stored = state.app.store().chat_locks().attempts(account).unwrap();
+        // Five free misses, the sixth counted, the rest refused by its pause.
+        assert_eq!(stored.wrong, 6);
+    }
+
+    /// An app lock (or any close) while a gate is still checking opens nothing: the right code
+    /// that finishes after it leaves the session closed.
+    #[tokio::test]
+    async fn a_close_during_a_gate_opens_nothing() {
+        let (_directory, state) = ready_state(Some("gate-pass")).await;
+        state.chat_lock_open(gate("gate-pass")).await.unwrap();
+        state.chat_lock_set_code(Some("kilit-1234")).await.unwrap();
+        state.chat_lock_close();
+        let epoch = state.chat_lock.epoch(&state.app);
+        // The app lock lands while the code is being checked.
+        state.chat_lock_close();
+        assert_eq!(
+            code(
+                state
+                    .chat_lock
+                    .open_with_code(&state.app, "kilit-1234", 1_000, epoch)
+                    .await
+                    .unwrap_err()
+            ),
+            "chat_lock_cancelled"
+        );
+        assert!(!state.chat_lock.is_open(&state.app));
+        // A locked app refuses a gate before it starts.
+        state.app_lock().unwrap();
+        assert_eq!(
+            code(
+                state
+                    .chat_lock_open_with_code("kilit-1234")
+                    .await
+                    .unwrap_err()
+            ),
+            "app_locked"
+        );
+        assert!(!state.chat_lock.is_open(&state.app));
     }
 
     /// #173 test 8: hiding needs a code, and a reset keeps the chats while bringing the entry back.
