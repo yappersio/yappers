@@ -8,12 +8,14 @@
 import { createBot } from "../../sdk-js/yappers-bot.mjs";
 
 const CLOSE_MS = Math.max(1_000, Number(process.env.VOTE_CLOSE_MS ?? 60_000));
+const PUBLISH_EVERY_MS = Math.max(1, Number(process.env.VOTE_BATCH_MS ?? 10_000));
 const DEFAULT_QUESTION = "Your question";
 const MAX_OPTIONS = 10;
 
 const bot = createBot();
 const polls = new Map();
 const locks = new Map();
+const publishTimers = new Map();
 
 const command = {
   name: "vote",
@@ -98,6 +100,7 @@ bot.on("command", async (event) => {
         closes_at: Date.now() + duration,
         finished: false,
         result_message_id: null,
+        last_publish_ms: 0,
       };
       polls.set(sent.poll, record);
       await save(record);
@@ -127,6 +130,7 @@ bot.on("command", async (event) => {
       closes_at: Date.now() + duration,
       finished: false,
       result_message_id: null,
+      last_publish_ms: 0,
     };
     polls.set(record.id, record);
     await save(record);
@@ -145,6 +149,7 @@ async function resume() {
     if (key.split(":").length !== 2) continue;
     const record = await bot.kv.get(key);
     if (!record || record.v !== 1 || typeof record.id !== "string") continue;
+    record.last_publish_ms = 0;
     polls.set(record.id, record);
     if (record.finished) continue;
     if (record.native) {
@@ -161,10 +166,6 @@ function register(record) {
   bot.yapp(record.instance).handle(
     "vote",
     async (interaction) => {
-      if (record.finished || Date.now() >= record.closes_at) {
-        await interaction.error("forbidden");
-        return;
-      }
       const option = interaction.params?.option;
       if (typeof option !== "string" || !record.options.some((entry) => entry.id === option)) {
         await interaction.error("invalid_params");
@@ -175,7 +176,9 @@ function register(record) {
         await interaction.error("forbidden");
         return;
       }
-      await withLock(record.id, async () => {
+      const outcome = await withLock(record.id, async () => {
+        // Re-check under the same lock as finish: a vote never lands after it.
+        if (record.finished || Date.now() >= record.closes_at) return "closed";
         const previous = await voter(record, account);
         if (previous && previous !== option) {
           record.counts[previous] = Math.max(0, (record.counts[previous] ?? 0) - 1);
@@ -184,8 +187,13 @@ function register(record) {
         record.counts[option] = (record.counts[option] ?? 0) + 1;
         await bot.kv.set(voterKey(record.id, account), { v: 1, option });
         await save(record);
-        await publish(record);
+        await schedulePublish(record);
+        return "ok";
       });
+      if (outcome !== "ok") {
+        await interaction.error("forbidden");
+        return;
+      }
       await interaction.result({ option });
     },
     {
@@ -240,46 +248,78 @@ function parse(event) {
 
 async function finish(id) {
   const record = polls.get(id);
-  if (!record || record.finished) return;
-  record.finished = true;
-  await save(record);
-  if (!record.native) await publish(record, true);
-  const lines = record.options.map(
-    (option) => `${option.text}: ${record.counts[option.id] ?? 0}`
-  );
-  const summary = `${record.question}\n${lines.join(" · ")} · ${record.total} total`;
-  try {
-    const card = await bot.send({
-      space: record.space,
-      channel: record.channel,
-      text: summary,
-      embeds: [
-        {
-          title: record.native ? "Poll closed" : "Vote closed",
-          description: summary,
-          color: 3,
-        },
-      ],
-      components: [
-        {
-          buttons: [
-            {
-              label: "Show details",
-              style: "secondary",
-              custom_id: `vote:details:${record.id}`,
-            },
-          ],
-        },
-      ],
-    });
-    record.result_message_id = card?.message_id ?? null;
-  } catch (error) {
-    if (error.code !== "forbidden") console.error(`vote: result card failed: ${error.code}`);
+  if (!record) return;
+  // The same per-poll lock as a vote: either the vote is counted first, or it
+  // sees `finished` and is refused. The final closed publish is the last word.
+  await withLock(id, async () => {
+    if (record.finished) return;
+    record.finished = true;
+    const timer = publishTimers.get(id);
+    if (timer) {
+      clearTimeout(timer);
+      publishTimers.delete(id);
+    }
+    await save(record);
+    if (!record.native) await publish(record, true);
+    const lines = record.options.map(
+      (option) => `${option.text}: ${record.counts[option.id] ?? 0}`
+    );
+    const summary = `${record.question}\n${lines.join(" · ")} · ${record.total} total`;
+    try {
+      const card = await bot.send({
+        space: record.space,
+        channel: record.channel,
+        text: summary,
+        embeds: [
+          {
+            title: record.native ? "Poll closed" : "Vote closed",
+            description: summary,
+            color: 3,
+          },
+        ],
+        components: [
+          {
+            buttons: [
+              {
+                label: "Show details",
+                style: "secondary",
+                custom_id: `vote:details:${record.id}`,
+              },
+            ],
+          },
+        ],
+      });
+      record.result_message_id = card?.message_id ?? null;
+    } catch (error) {
+      if (error.code !== "forbidden") console.error(`vote: result card failed: ${error.code}`);
+    }
+    await save(record);
+  });
+}
+
+/// Publishes counts at most once per batch while the poll is open; a close
+/// publishes immediately and cancels the pending batch.
+async function schedulePublish(record) {
+  if (record.finished) return;
+  const now = Date.now();
+  const wait = Math.max(0, (record.last_publish_ms ?? 0) + PUBLISH_EVERY_MS - now);
+  if (wait === 0) {
+    await publish(record);
+    return;
   }
-  await save(record);
+  if (publishTimers.has(record.id)) return;
+  const timer = setTimeout(() => {
+    publishTimers.delete(record.id);
+    withLock(record.id, async () => {
+      if (record.finished) return;
+      await publish(record);
+    }).catch(() => {});
+  }, wait);
+  publishTimers.set(record.id, timer);
 }
 
 async function publish(record, closed = false) {
+  record.last_publish_ms = Date.now();
   await bot.updateYapp(record.instance, {
     v: 1,
     type: "poll",

@@ -22,7 +22,7 @@ class FakeServer {
     this.child = spawn(process.execPath, [script], {
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
-      env: { ...process.env, VOTE_CLOSE_MS: "80", ...env },
+      env: { ...process.env, VOTE_CLOSE_MS: "80", VOTE_BATCH_MS: "20", ...env },
     });
     createInterface({ input: this.child.stdout }).on("line", (line) => this._line(line));
     this.child.stderr.on("data", (chunk) => { this.stderr += chunk; });
@@ -163,6 +163,43 @@ test("secret ballots count, change and close; a late ballot is refused", async (
     assert.equal(published.includes(account), false, "no raw account id");
     assert.equal(published.includes(account.slice(0, 8)), false, "no account prefix");
   }
+});
+
+test("votes batch their count updates while the poll is open", async (t) => {
+  const server = new FakeServer({ env: { VOTE_BATCH_MS: "1000", VOTE_CLOSE_MS: "30000" } });
+  t.after(() => server.close());
+  await startPoll(server, 30);
+  for (let index = 0; index < 5; index += 1) {
+    const sender = index.toString(16).padStart(64, "0");
+    server.send(ballot(sender, index % 2 === 0 ? "o0" : "o1", `${index + 1}`.repeat(32)));
+    const answer = await server.next("interaction_reply", (r) => r.sender === sender);
+    server.reply(answer);
+  }
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  const published = server.updates.filter(
+    (request) => request.payload.kind === "poll" && (request.payload.total ?? 0) > 0
+  );
+  assert.equal(published.length, 1);
+  assert.equal(published[0].payload.total, 5);
+});
+
+test("a close never lets a racing vote republish an open card", async (t) => {
+  const server = new FakeServer({ env: { VOTE_CLOSE_MS: "300", VOTE_BATCH_MS: "10" } });
+  t.after(() => server.close());
+  await startPoll(server);
+  await new Promise((resolve) => setTimeout(resolve, 280));
+  server.send(ballot(EMRE, "o0", "9".repeat(32)));
+  const card = await server.next("send_message", (r) => Boolean(r.components), 5000);
+  server.reply(card, { message_id: "card1" });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const states = server.updates.filter((request) => request.payload.kind === "poll");
+  const closedAt = states.findIndex((request) => request.payload.closed === true);
+  assert.ok(closedAt >= 0, "a closed publish exists");
+  assert.equal(
+    states.slice(closedAt + 1).some((request) => request.payload.closed === false),
+    false,
+    "nothing reopened the card"
+  );
 });
 
 test("a restarted bot resumes the poll and keeps its ballots", async (t) => {

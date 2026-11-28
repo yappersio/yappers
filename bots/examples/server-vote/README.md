@@ -5,8 +5,10 @@ question and counts: a ballot is the private host call
 `webxdc.host.call("vote", {option})`, never a public update, so other members
 see only counts (the bot operator sees the sealed ballots). A member may
 change the one ballot until the close; a ballot after `closes_at` is refused.
-The bot closes on the duration (or `duration_s`), posts an embed with the
-counts, and the **Show details** button answers through `onComponent` with an
+Counts are published at most once every 10 seconds while the poll is open, so
+a burst of ballots does not spam the card; closing publishes the final counts
+immediately. The bot closes on the duration (or `duration_s`), posts an embed
+with the counts, and the **Show details** button answers through `onComponent` with an
 ephemeral result for the caller. Per-member ballots and vote keys are separate
 kv values, so a large poll never grows one value past 64 KiB.
 
