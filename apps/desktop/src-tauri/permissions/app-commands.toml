@@ -346,6 +346,7 @@ permissions = [
   "allow-scoped-pin-message",
   "allow-scoped-pinned-messages",
   "allow-scoped-poll-voters",
+  "allow-scoped-press-bot-component",
   "allow-scoped-preview-attachment",
   "allow-scoped-preview-join",
   "allow-scoped-prune-content",
