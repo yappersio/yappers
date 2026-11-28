@@ -147,7 +147,7 @@ async fn a_pack_imports_from_a_fake_server_and_unsafe_or_large_images_are_refuse
     let base = "https://raw.githubusercontent.com/someone/dots/HEAD";
     let bounce = std::fs::read(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../src/assets/stickers/yappers-test/bounce.webp"),
+            .join("../src/assets/stickers/yappers-mascot/hi.webp"),
     )
     .unwrap();
     let server = FakeServer(HashMap::from([

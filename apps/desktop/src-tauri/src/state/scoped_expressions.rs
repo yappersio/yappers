@@ -1121,7 +1121,7 @@ mod tests {
             }
         }
         assert!(seen > 0, "no bundled stickers under {}", packs.display());
-        let mut metadata = std::fs::read(packs.join("yappers-test/bounce.webp")).unwrap();
+        let mut metadata = std::fs::read(packs.join("yappers-mascot/hi.webp")).unwrap();
         metadata.extend_from_slice(b"EXIF\x04\0\0\0meta");
         let riff = u32::try_from(metadata.len() - 8).unwrap();
         metadata[4..8].copy_from_slice(&riff.to_le_bytes());
