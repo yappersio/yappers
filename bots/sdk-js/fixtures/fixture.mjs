@@ -23,6 +23,18 @@ bot.on("message", async (event) => {
   await bot.setProfile({ about: `sent:${result.message_id}` });
 });
 
+bot.yapp("app-1").on("move", async (payload, event) => {
+  await bot.setProfile({ about: `yapp:${payload.x}:${event.serial}` });
+});
+
+bot.yapp("app-2").on("move", async (payload) => {
+  await bot.setProfile({ about: `unsafe:${payload.x}` });
+});
+
+bot.on("poll_closed", async (event) => {
+  await bot.setProfile({ about: `poll:${event.poll}:${event.results.total_votes}` });
+});
+
 bot.on("command", async (event) => {
   if (event.name === "kv") {
     try {
@@ -62,5 +74,31 @@ bot.on("command", async (event) => {
     } catch (error) {
       await bot.setProfile({ about: `oversize:${error.code}` });
     }
+    return;
+  }
+
+  if (event.name === "yapps") {
+    const sent = await bot.sendYapp({
+      space: event.space,
+      channel: event.channel,
+      yapp: "catalog-1",
+      title: "Checklist",
+    });
+    await bot.updateYapp("a".repeat(64), { type: "move", x: 1 });
+    const poll = await bot.sendPoll({
+      space: event.space,
+      channel: event.channel,
+      question: "Lunch?",
+      options: ["Pizza", "Salad"],
+      duration_s: 60,
+      multi: true,
+    });
+    const filter = await bot.subscribe({
+      channels: ["c".repeat(64)],
+      events: ["message_created"],
+    });
+    await bot.setProfile({
+      about: `yapps:${sent.instance}:${poll.poll}:${filter.events}`,
+    });
   }
 });

@@ -38,6 +38,25 @@ async def on_message(event):
     await bot.set_profile(about=f"sent:{result['message_id']}")
 
 
+async def on_yapp_move(payload, event):
+    await bot.set_profile(about=f"yapp:{payload['x']}:{event['serial']}")
+
+
+async def on_unsafe_move(payload, _event):
+    await bot.set_profile(about=f"unsafe:{payload['x']}")
+
+
+async def on_poll_closed(event):
+    await bot.set_profile(
+        about=f"poll:{event['poll']}:{event['results']['total_votes']}"
+    )
+
+
+bot.yapp("app-1").on("move", on_yapp_move)
+bot.yapp("app-2").on("move", on_unsafe_move)
+bot.on("poll_closed", on_poll_closed)
+
+
 async def on_command(event):
     if event["name"] == "kv":
         try:
@@ -73,6 +92,30 @@ async def on_command(event):
             await bot.set_profile(about="oversize:accepted")
         except Exception as error:
             await bot.set_profile(about=f"oversize:{error.code}")
+        return
+
+    if event["name"] == "yapps":
+        sent = await bot.send_yapp(
+            space=event["space"],
+            channel=event["channel"],
+            yapp="catalog-1",
+            title="Checklist",
+        )
+        await bot.update_yapp("a" * 64, {"type": "move", "x": 1})
+        poll = await bot.send_poll(
+            space=event["space"],
+            channel=event["channel"],
+            question="Lunch?",
+            options=["Pizza", "Salad"],
+            duration_s=60,
+            multi=True,
+        )
+        filter_result = await bot.subscribe(
+            channels=["c" * 64], events=["message_created"]
+        )
+        await bot.set_profile(
+            about=f"yapps:{sent['instance']}:{poll['poll']}:{filter_result['events']}"
+        )
 
 
 bot.on("hello", on_hello)

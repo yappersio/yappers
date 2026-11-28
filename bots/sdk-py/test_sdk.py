@@ -320,6 +320,132 @@ class SDKTests(unittest.TestCase):
         self.assertEqual(follow_up["about"], "oversize:line_too_large")
         self.server.expect_no_line()
 
+    def _answer(self, request: dict[str, Any], result: Any) -> None:
+        self.server.send(
+            {"v": 1, "type": "reply", "id": request["id"], "ok": True, "result": result}
+        )
+
+    def test_yapp_poll_and_subscription_requests_use_their_wire_fields(self) -> None:
+        self.handshake()
+        self.server.send(command_event("yapps"))
+
+        yapp = self.server.next_json()
+        self.assertEqual(yapp["type"], "send_yapp")
+        self.assertEqual(yapp["space"], "space-1")
+        self.assertEqual(yapp["channel"], "channel-1")
+        self.assertEqual(yapp["yapp"], "catalog-1")
+        self.assertEqual(yapp["title"], "Checklist")
+        self._answer(yapp, {"instance": "instance-1"})
+
+        update = self.server.next_json()
+        self.assertEqual(update["type"], "update_yapp")
+        self.assertEqual(update["instance"], "a" * 64)
+        self.assertEqual(update["payload"], {"type": "move", "x": 1})
+        self._answer(update, {})
+
+        poll = self.server.next_json()
+        self.assertEqual(poll["type"], "send_poll")
+        self.assertEqual(poll["options"], ["Pizza", "Salad"])
+        self.assertEqual(poll["duration_s"], 60)
+        self.assertTrue(poll["multi"])
+        self._answer(poll, {"poll": "poll-1", "message_id": "create-1"})
+
+        subscription = self.server.next_json()
+        self.assertEqual(subscription["type"], "subscribe")
+        self.assertEqual(subscription["channels"], ["c" * 64])
+        self.assertEqual(subscription["events"], ["message_created"])
+        self._answer(subscription, {"channels": 1, "events": 1})
+
+        follow_up = self.server.next_json()
+        self.assertEqual(follow_up["type"], "set_profile")
+        self.assertEqual(follow_up["about"], "yapps:instance-1:poll-1:1")
+
+    def test_yapp_sugar_dispatches_on_payload_type(self) -> None:
+        self.handshake()
+        self.server.send(
+            {
+                "v": 1,
+                "type": "event",
+                "event": "yapp_update",
+                "space": "space-1",
+                "channel": "channel-1",
+                "thread": None,
+                "instance": "app-1",
+                "sender": "b" * 64,
+                "payload": {"type": "move", "x": 7},
+                "serial": 3,
+            }
+        )
+        reply = self.server.next_json()
+        self.assertEqual(reply["type"], "set_profile")
+        self.assertEqual(reply["about"], "yapp:7:3")
+
+        self.server.send(
+            {
+                "v": 1,
+                "type": "event",
+                "event": "yapp_update",
+                "space": "space-1",
+                "channel": "channel-1",
+                "thread": None,
+                "instance": "app-2",
+                "sender": "b" * 64,
+                "payload": {"type": "other", "x": 9},
+                "serial": 1,
+            }
+        )
+        self.server.expect_no_line()
+
+    def test_a_prototype_or_deep_yapp_payload_is_ignored(self) -> None:
+        self.handshake()
+        for payload in (
+            {"type": "move", "x": 5, "__proto__": {"polluted": True}},
+            {"type": "move", "x": 6, "nested": {"constructor": {"x": 1}}},
+        ):
+            self.server.send(
+                {
+                    "v": 1,
+                    "type": "event",
+                    "event": "yapp_update",
+                    "space": "space-1",
+                    "channel": "channel-1",
+                    "thread": None,
+                    "instance": "app-2",
+                    "sender": "b" * 64,
+                    "payload": payload,
+                    "serial": 1,
+                }
+            )
+        self.server.expect_no_line()
+
+        self.server.send({"v": 1, "type": "ping", "t": 9})
+        pong = self.server.next_json()
+        self.assertEqual(pong, {"v": 1, "type": "pong", "t": 9})
+
+    def test_poll_closed_reaches_its_handler_with_the_results(self) -> None:
+        self.handshake()
+        self.server.send(
+            {
+                "v": 1,
+                "type": "event",
+                "event": "poll_closed",
+                "space": "space-1",
+                "channel": "channel-1",
+                "thread": None,
+                "poll": "poll-1",
+                "results": {
+                    "question": "Lunch?",
+                    "options": [{"text": "Pizza", "count": 4}],
+                    "multiple": False,
+                    "total_votes": 4,
+                    "ended_at_ms": 5,
+                },
+            }
+        )
+        reply = self.server.next_json()
+        self.assertEqual(reply["type"], "set_profile")
+        self.assertEqual(reply["about"], "poll:poll-1:4")
+
 
 if __name__ == "__main__":
     unittest.main()
