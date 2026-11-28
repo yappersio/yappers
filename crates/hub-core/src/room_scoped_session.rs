@@ -77,6 +77,7 @@ use serde::{
 
 use crate::{
     app_realtime::AppRealtimeFrame,
+    bot_interaction::{BotInteraction, BotInteractionReply},
     bounded::{BoundedBytes, BoundedString, BoundedVec},
     channel_object::ChannelObjectCommitment,
     codec::{
@@ -823,6 +824,8 @@ pub enum RoomScopedSessionShapeError {
     InvalidViewingChannel,
     #[error("room scoped app live frame names a zero channel, instance or live session")]
     InvalidAppLive,
+    #[error("room scoped bot interaction or reply is invalid")]
+    InvalidBotInteraction,
     #[error("room scoped topic pull part code is unknown")]
     UnknownTopicPullPart,
     #[error("room scoped topic pull window must be 1 to 256 operations")]
@@ -1446,6 +1449,12 @@ impl RoomScopedFrameKind {
                 }
             }
             Self::AppLiveData(nested_field_0) => {
+                crate::codec::validate_nested_body(nested_field_0)?;
+            }
+            Self::BotInteraction(nested_field_0) => {
+                crate::codec::validate_nested_body(nested_field_0)?;
+            }
+            Self::BotInteractionReply(nested_field_0) => {
                 crate::codec::validate_nested_body(nested_field_0)?;
             }
             _ => {}

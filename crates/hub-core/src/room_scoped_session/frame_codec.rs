@@ -185,6 +185,9 @@ frame_kinds! {
     73 => AppLiveQuery { channel, instance },
     74 => AppLivePeers { channel, instance, accounts },
     75 => AppLiveData (frame),
+    // Bot interactions: a member's press, choice or Yapp call, and the bot's reply.
+    76 => BotInteraction (interaction),
+    77 => BotInteractionReply (reply),
 }
 
 #[cfg(test)]

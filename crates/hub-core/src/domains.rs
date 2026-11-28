@@ -223,6 +223,9 @@ pub enum SignatureDomain {
     /// Note 33, S7r2: a device's signature over one app realtime frame,
     /// which a forwarder may relay but never change.
     AppRealtimeFrame,
+    /// A member device's signature over one bot interaction: a button press, a select choice
+    /// or a Yapp host call (docs/design/bot-accounts.md).
+    BotInteraction,
     /// 6e E1: a join link key's signature over one session's possession body.
     RoomJoinLinkPossession,
     /// TH-36: a join-link requester's device signature over its request.
@@ -316,6 +319,7 @@ impl SignatureDomain {
             Self::VoiceFrame => b"hub.voice-frame-signature.v1",
             Self::SoundboardPlay => b"hub.soundboard-play-signature.v1",
             Self::AppRealtimeFrame => b"hub.app-realtime-frame-signature.v1",
+            Self::BotInteraction => b"hub.bot-interaction-signature.v1",
             Self::RoomJoinLinkPossession => b"hub.room-join-link-possession-signature.v1",
             Self::RoomJoinLinkRequest => b"hub.room-join-link-request-signature.v1",
             Self::PushWakeBatch => b"hub.push-wake-batch-signature.v1",
@@ -395,6 +399,9 @@ impl SignatureDomain {
             // Its transcript must hold a 128,000-byte payload, which LiveAudio's
             // body bound does not: the app realtime message type's does.
             Self::AppRealtimeFrame => MessageType::DmAppRealtime,
+            // Its transcript must hold a Yapp call's 8 KiB params, which the app realtime
+            // message type's body bound does.
+            Self::BotInteraction => MessageType::DmAppRealtime,
             Self::ManifestAuthorityBinding => MessageType::ManifestAuthority,
             // A pack manifest is content metadata; its transcript must hold
             // up to `STICKER_PACK_MANIFEST_UNSIGNED_BYTES`.

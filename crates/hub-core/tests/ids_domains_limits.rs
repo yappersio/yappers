@@ -326,6 +326,7 @@ fn signature_domain_registry_is_exact() {
         SignatureDomain::VoiceFrame,
         SignatureDomain::SoundboardPlay,
         SignatureDomain::AppRealtimeFrame,
+        SignatureDomain::BotInteraction,
         SignatureDomain::RoomJoinLinkPossession,
         SignatureDomain::RoomJoinLinkRequest,
         SignatureDomain::PushWakeBatch,
@@ -634,6 +635,11 @@ fn signature_domain_registry_is_exact() {
         (
             SignatureDomain::AppRealtimeFrame,
             b"hub.app-realtime-frame-signature.v1".as_slice(),
+            MessageType::DmAppRealtime,
+        ),
+        (
+            SignatureDomain::BotInteraction,
+            b"hub.bot-interaction-signature.v1".as_slice(),
             MessageType::DmAppRealtime,
         ),
         (
@@ -1193,6 +1199,7 @@ fn reserved_domains_are_never_reused() {
         SignatureDomain::VoiceFrame,
         SignatureDomain::SoundboardPlay,
         SignatureDomain::AppRealtimeFrame,
+        SignatureDomain::BotInteraction,
         SignatureDomain::RoomJoinLinkPossession,
         SignatureDomain::RoomJoinLinkRequest,
         SignatureDomain::PushWakeBatch,
