@@ -12,7 +12,7 @@
 //! the official-yapps tests). Scale and kind mirror rank 66's local bot host;
 //! the coordinator runs the real network.
 
-use super::{call, pair, poll, refused, spaces::space_pair};
+use super::{call, pair, poll, refused, spaces::space_pair_with};
 use crate::orch::exec::Exec;
 use hub_bot_host::bot::LocalController;
 use hub_bot_host::control::{BotController, ControlCommand};
@@ -41,7 +41,16 @@ async fn control(bot: &LoadedBot, command: ControlCommand) -> Result<Value, Stri
 
 pub(super) async fn run(exec: &Exec) -> Result<(), String> {
     let (owner, member, owner_id, member_id) = pair(exec)?;
-    let (space, channel) = space_pair(exec, &owner, &member, &member_id).await?;
+    // The sample bots join by join link, which a Space admits only under the open policy (the
+    // default is invite-only: `ScopedJoinLinkCreateError::PolicyIsInviteOnly`).
+    let (space, channel) = space_pair_with(
+        exec,
+        &owner,
+        &member,
+        &member_id,
+        json!({"name":"coverage", "joinPolicy":"open"}),
+    )
+    .await?;
     let space_id = space.as_str().ok_or("space id")?.to_owned();
     let channel_id = channel.as_str().ok_or("channel id")?.to_owned();
     let bots_dir = exec

@@ -13,7 +13,7 @@
 //! coverage log. Scale: `HUB_SWARM_BOT_LOAD_MEMBERS` (default 12, at most the plan's accounts)
 //! and `HUB_SWARM_BOT_LOAD_GIVEAWAYS` (default 3). The bot account is on the product network
 //! like a server's; `node` must be on the PATH.
-use super::{call, pair, poll, spaces::space_pair};
+use super::{call, pair, poll, spaces::space_pair_with};
 use crate::orch::exec::Exec;
 use hub_bot_host::bot::LocalController;
 use hub_bot_host::control::{BotController, ControlCommand};
@@ -44,7 +44,16 @@ fn giveaway_example() -> PathBuf {
 
 pub(super) async fn run(exec: &Exec) -> Result<(), String> {
     let (owner, member, _, member_id) = pair(exec)?;
-    let (space, channel) = space_pair(exec, &owner, &member, &member_id).await?;
+    // Everyone else joins by join link, which a Space admits only under the open policy (the
+    // default is invite-only: `ScopedJoinLinkCreateError::PolicyIsInviteOnly`).
+    let (space, channel) = space_pair_with(
+        exec,
+        &owner,
+        &member,
+        &member_id,
+        json!({"name":"coverage", "joinPolicy":"open"}),
+    )
+    .await?;
     let space_id = space.as_str().ok_or("space id")?.to_owned();
     let channel_id = channel.as_str().ok_or("channel id")?.to_owned();
     let root = exec
@@ -193,14 +202,27 @@ async fn exercise(
             continue;
         };
         for (index, record) in records.iter().enumerate() {
-            call(
-                exec,
-                &person.devices[0],
-                "react_space_id",
-                json!({"spaceId": space, "channelId": channel,
-                    "messageId": record["message_id"], "emoji": EMOJI}),
-            )
-            .await?;
+            // The bot's store names its announcement as soon as the bot sent it; a member
+            // reacts once the announcement reached it (a reaction to a message this device
+            // does not hold yet is `scoped_not_found`), as a person reacts to what it sees.
+            let deadline = Instant::now() + WAIT;
+            loop {
+                match call(
+                    exec,
+                    &person.devices[0],
+                    "react_space_id",
+                    json!({"spaceId": space, "channelId": channel,
+                        "messageId": record["message_id"], "emoji": EMOJI}),
+                )
+                .await
+                {
+                    Ok(_) => break,
+                    Err(code) if code == "scoped_not_found" && Instant::now() < deadline => {
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                    }
+                    Err(code) => return Err(code),
+                }
+            }
             expected[index].insert(account.clone());
         }
     }
