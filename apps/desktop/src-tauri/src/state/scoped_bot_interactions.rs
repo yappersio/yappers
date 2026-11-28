@@ -5,7 +5,7 @@
 
 use hub_app::{BotInteractionOutcome, ScopedBotRich};
 use hub_core::{
-    bot_host_value::{HostValue, HostValueError},
+    bot_host_value::HostValue,
     bot_interaction::{BotEphemeral, BotReplyError, YAPP_PARAMS_BYTES, YAPP_RESULT_BYTES},
     bot_messages::{BotButtonStyle, BotEmbed, BotEmbedColor},
     ids::{AccountId, RoomChannelId, RoomOperationId},
@@ -236,36 +236,80 @@ fn ephemeral_response(message: &BotEphemeral) -> ScopedBotInteractionResponse {
     }
 }
 
-/// A JSON value as a canonical host value: integers that fit 64 bits stay integers, other
-/// numbers are floats; map keys in byte order. The value's own bounds (depth, keys, forbidden
-/// keys) are checked when it is encoded.
-fn host_value(json: &Value, depth: usize) -> Result<HostValue, HostValueError> {
-    if depth > hub_core::bot_host_value::HOST_VALUE_DEPTH {
-        return Err(HostValueError::TooDeep);
+/// A Yapp's JSON params read straight into a host value: integers that fit 64 bits stay
+/// integers, other numbers are floats, map keys go in byte order, and a key written twice is
+/// refused (serde_json would keep the last one silently). The value's own bounds (depth, keys,
+/// forbidden keys) are checked when it is encoded.
+struct StrictJson(HostValue);
+
+impl<'de> serde::Deserialize<'de> for StrictJson {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer
+            .deserialize_any(StrictJsonVisitor)
+            .map(StrictJson)
     }
-    Ok(match json {
-        Value::Null => HostValue::Null,
-        Value::Bool(value) => HostValue::Bool(*value),
-        Value::Number(number) => match number.as_i64() {
-            Some(integer) => HostValue::Integer(integer),
-            None => HostValue::Float(number.as_f64().ok_or(HostValueError::NotFinite)?),
-        },
-        Value::String(text) => HostValue::String(text.clone()),
-        Value::Array(items) => HostValue::List(
-            items
-                .iter()
-                .map(|item| host_value(item, depth + 1))
-                .collect::<Result<_, _>>()?,
-        ),
-        Value::Object(entries) => {
-            let mut sorted: Vec<(String, HostValue)> = entries
-                .iter()
-                .map(|(key, value)| Ok((key.clone(), host_value(value, depth + 1)?)))
-                .collect::<Result<_, HostValueError>>()?;
-            sorted.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
-            HostValue::Map(sorted)
+}
+
+struct StrictJsonVisitor;
+
+impl<'de> serde::de::Visitor<'de> for StrictJsonVisitor {
+    type Value = HostValue;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a JSON value")
+    }
+
+    fn visit_unit<E>(self) -> Result<HostValue, E> {
+        Ok(HostValue::Null)
+    }
+
+    fn visit_bool<E>(self, value: bool) -> Result<HostValue, E> {
+        Ok(HostValue::Bool(value))
+    }
+
+    fn visit_i64<E>(self, value: i64) -> Result<HostValue, E> {
+        Ok(HostValue::Integer(value))
+    }
+
+    fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<HostValue, E> {
+        Ok(i64::try_from(value).map_or(HostValue::Float(value as f64), HostValue::Integer))
+    }
+
+    fn visit_f64<E: serde::de::Error>(self, value: f64) -> Result<HostValue, E> {
+        if value.is_finite() {
+            Ok(HostValue::Float(value))
+        } else {
+            Err(E::custom("a number is not finite"))
         }
-    })
+    }
+
+    fn visit_str<E>(self, value: &str) -> Result<HostValue, E> {
+        Ok(HostValue::String(value.to_owned()))
+    }
+
+    fn visit_string<E>(self, value: String) -> Result<HostValue, E> {
+        Ok(HostValue::String(value))
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<HostValue, A::Error> {
+        let mut items = Vec::new();
+        while let Some(StrictJson(item)) = seq.next_element()? {
+            items.push(item);
+        }
+        Ok(HostValue::List(items))
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<HostValue, A::Error> {
+        let mut entries = std::collections::BTreeMap::new();
+        while let Some(key) = map.next_key::<String>()? {
+            let StrictJson(value) = map.next_value()?;
+            if entries.insert(key, value).is_some() {
+                return Err(serde::de::Error::custom("a key is written twice"));
+            }
+        }
+        // A `String` map orders by bytes: the canonical order.
+        Ok(HostValue::Map(entries.into_iter().collect()))
+    }
 }
 
 /// A host value as JSON. A float JSON cannot hold (none: every float is finite) reads as null.
@@ -296,9 +340,9 @@ pub(crate) fn canonical_params(json: &str) -> Result<Vec<u8>, &'static str> {
     if json.len() > MAX_PARAMS_JSON_BYTES {
         return Err("invalid_params");
     }
-    let parsed: Value = serde_json::from_str(json).map_err(|_| "invalid_params")?;
-    host_value(&parsed, 0)
-        .and_then(|value| value.encode(YAPP_PARAMS_BYTES))
+    let StrictJson(value) = serde_json::from_str(json).map_err(|_| "invalid_params")?;
+    value
+        .encode(YAPP_PARAMS_BYTES)
         .map_err(|_| "invalid_params")
 }
 
@@ -498,6 +542,8 @@ mod tests {
             r#"{"constructor": {}}"#,
             "[[[[[[[[[1]]]]]]]]]",
             "not json",
+            r#"{"a": 1, "a": 2}"#,
+            r#"{"b": {"x": 1, "x": 1}}"#,
         ] {
             assert_eq!(
                 canonical_params(hostile),

@@ -928,6 +928,13 @@ fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
                 bridge.drop_message("invalid-request-id");
                 return Applied::Nothing;
             }
+            if !super::view_visible(&scope.instance) {
+                // A hidden view never calls: no background call loops.
+                bridge.drop_message("host-call-hidden");
+                drop(bridge);
+                answer_host_call(scope, &id, Err("host_unavailable"));
+                return Applied::Nothing;
+            }
             if bridge.host_calls >= MAX_HOST_CALLS {
                 drop(bridge);
                 answer_host_call(scope, &id, Err("rate_limited"));
@@ -1782,6 +1789,29 @@ mod tests {
 
     fn apply_at(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
         apply(scope, message, now)
+    }
+
+    /// A view nobody can see (here: none is open) starts no host call, however many it asks.
+    #[test]
+    fn a_hidden_view_starts_no_host_call() {
+        let bridge = Arc::new(Mutex::new(BridgeState::default()));
+        let (scope, _directory) = scope(Arc::clone(&bridge), true);
+        for index in 0..100_u32 {
+            let applied = apply_at(
+                &scope,
+                BridgeMessage::HostCall {
+                    id: format!("{index:032x}"),
+                    method: "score.get".to_owned(),
+                    params: "null".to_owned(),
+                },
+                Instant::now(),
+            );
+            assert_eq!(applied, Applied::Nothing);
+        }
+        let held = lock_bridge(&bridge);
+        assert_eq!(held.host_calls, 0);
+        assert_eq!(held.dropped, 100);
+        assert_eq!(held.last_dropped, "host-call-hidden");
     }
 
     fn update(payload: &str) -> BridgeMessage {

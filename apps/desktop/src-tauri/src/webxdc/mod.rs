@@ -209,6 +209,15 @@ fn status_slot() -> &'static StatusSlot {
     })
 }
 
+/// Whether the open view shows `instance` and is visible now; false for a hidden, closed or other
+/// view (fail closed): a Yapp's host calls run only while the person can see it.
+pub(crate) fn view_visible(instance: &str) -> bool {
+    status_slot()
+        .runner
+        .watch(instance)
+        .is_some_and(|watch| watch.visible)
+}
+
 /// The open view's page asked for the updates after `after` (its app's first
 /// `setUpdateListener`): start delivering that tail, in pages, on the account's
 /// runtime. A second ask, or one from a view no longer open, does nothing.

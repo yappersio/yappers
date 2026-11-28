@@ -681,6 +681,21 @@
     "host_unavailable", "timeout", "internal"];
   var pendingHost = Object.create(null);
   var hostInFlight = 0;
+  // The page's own visibility, through the getter taken before the app's code runs, so the app
+  // cannot pretend to be shown. Unknown reads as hidden.
+  var visibilityGetter = null;
+  try {
+    var visibilityDescriptor = Object.getOwnPropertyDescriptor(Document.prototype, "visibilityState");
+    visibilityGetter = visibilityDescriptor && visibilityDescriptor.get;
+  } catch (_) {}
+
+  function pageVisible() {
+    try {
+      return typeof visibilityGetter === "function" && visibilityGetter.call(document) === "visible";
+    } catch (_) {
+      return false;
+    }
+  }
 
   function hostError(code) {
     var known = HOST_CODES.indexOf(code) >= 0 ? code : "internal";
@@ -702,6 +717,9 @@
     }
     if (typeof json !== "string" || json.length > MAX_HOST_PARAMS_JSON) {
       return Promise.reject(hostError("invalid_params"));
+    }
+    if (!pageVisible()) {
+      return Promise.reject(hostError("host_unavailable"));
     }
     if (hostInFlight >= MAX_HOST_CALLS) {
       return Promise.reject(hostError("rate_limited"));

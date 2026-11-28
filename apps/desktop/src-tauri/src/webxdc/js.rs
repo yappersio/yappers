@@ -243,6 +243,8 @@ mod tests {
             "type: \"host-call\"",
             "__webxdcHostCallResult",
             "MAX_HOST_CALLS = 16",
+            "if (!pageVisible())",
+            "getOwnPropertyDescriptor(Document.prototype, \"visibilityState\")",
             "MAX_CHAT_FILE_BYTES = 32 * 1024 * 1024",
             "REALTIME_MAX_BYTES = 128000",
             "type: \"realtime-send\"",
