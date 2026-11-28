@@ -49,6 +49,7 @@ async function resume() {
     const record = await bot.kv.get(key);
     if (!record || record.v !== 1 || typeof record.instance !== "string") continue;
     games.set(record.instance, record);
+    await recount(record);
     register(record);
   }
 }
@@ -132,6 +133,7 @@ async function applyClaim(record, payload, update) {
     return;
   }
   member.balance += 1;
+  member.claims = (member.claims ?? 0) + 1;
   member.cooldown_until = now + CLAIM_COOLDOWN_MS;
   member.last_op = op;
   await bot.kv.set(memberKey(record.instance, account), member);
@@ -166,16 +168,34 @@ async function memberState(record, account) {
     return {
       v: 1,
       balance: Number.isInteger(held.balance) && held.balance >= 0 ? held.balance : 0,
+      claims: Number.isInteger(held.claims) && held.claims >= 0 ? held.claims : 0,
       cooldown_until: Number.isFinite(held.cooldown_until) ? held.cooldown_until : 0,
       last_op: typeof held.last_op === "string" ? held.last_op.slice(0, OP_LIMIT) : "",
     };
   }
-  return { v: 1, balance: 0, cooldown_until: 0, last_op: "" };
+  return { v: 1, balance: 0, claims: 0, cooldown_until: 0, last_op: "" };
 }
 
 function save(record) {
   record.updated_at = Date.now();
   return bot.kv.set(key(record.instance), record);
+}
+
+/// A crash may land between a member's balance save and the game record's
+/// totals save. The members' keys are the ledger, so a restart derives the
+/// totals from them instead of trusting the stale record.
+async function recount(record) {
+  let total = 0;
+  let claims = 0;
+  for (const memberKeyName of await keys(`boncuk:${record.instance}:m:`)) {
+    const held = await bot.kv.get(memberKeyName);
+    if (!held || held.v !== 1) continue;
+    total += Number.isInteger(held.balance) && held.balance > 0 ? held.balance : 0;
+    claims += Number.isInteger(held.claims) && held.claims > 0 ? held.claims : 0;
+  }
+  record.total = total;
+  record.claims = claims;
+  await save(record);
 }
 
 async function keys(prefix) {

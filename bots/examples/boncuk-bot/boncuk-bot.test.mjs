@@ -178,6 +178,27 @@ test("a thousand claimers stay one small value each", async (t) => {
   }
 });
 
+test("a restart derives the totals from the member keys", async (t) => {
+  const kv = new Map();
+  kv.set("boncuk:i1", {
+    v: 1, instance: "i1", space: "s", channel: "c", message_id: "m1",
+    self_addr: "s".repeat(32), total: 0, claims: 0, seen: [], last_serial: 0,
+    updated_at: 1,
+  });
+  kv.set(`boncuk:i1:m:${ADA}`, {
+    v: 1, balance: 3, claims: 3, cooldown_until: 0, last_op: "old",
+  });
+  const server = new FakeServer({ kv });
+  t.after(() => server.close());
+  server.send(hello());
+  server.reply(await server.next("register_commands"));
+  const record = await until(() => {
+    const held = kv.get("boncuk:i1");
+    return held?.total === 3 ? held : null;
+  });
+  assert.equal(record.claims, 3);
+});
+
 test("a restarted bot resumes the game and its balances", async (t) => {
   const kv = new Map();
   const first = new FakeServer({ kv });
