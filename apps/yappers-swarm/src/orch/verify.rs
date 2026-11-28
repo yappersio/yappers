@@ -640,6 +640,7 @@ pub fn verify(
             .iter()
             .filter(|contact| contact["state"] == "accepted")
             .filter_map(|contact| contact["accountId"].as_str().map(str::to_owned))
+            .filter(|account_id| !ledger.allow_outside_accounts || ledger.knows_account(account_id))
             .collect();
         let expected = if ledger.life {
             ledger
@@ -835,12 +836,15 @@ pub fn verify(
             };
             // Members.
             result.check("space_members");
-            let members: BTreeSet<String> = detail["members"]
+            let mut members: BTreeSet<String> = detail["members"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .filter_map(|member| member["accountId"].as_str().map(str::to_owned))
                 .collect();
+            if ledger.allow_outside_accounts {
+                members.retain(|account_id| ledger.knows_account(account_id));
+            }
             let expected_members: BTreeSet<String> = std::iter::once(space.owner.clone())
                 .chain(space.members.keys().cloned())
                 .filter(|member| membership(space, member) == Membership::Member)

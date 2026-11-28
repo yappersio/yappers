@@ -44,7 +44,7 @@ use self::{
     resources::SharedResources,
     verify::{AttachmentResults, Finding, Verification},
 };
-use crate::{config::Config, now_ms};
+use crate::{config::Config, now_ms, share_links::ShareLinks};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -196,6 +196,17 @@ pub struct SwarmArgs {
     /// default) or `public` (the operator's).
     #[arg(long, value_parser = ["local", "public"])]
     pub pkarr: Option<String>,
+    /// After setup (and whenever life mode creates a Space), the Space's
+    /// owner bot makes a reusable join link that needs no approval and
+    /// appends `{"space","link","owner","atS"}` to this JSON-lines file; also
+    /// printed as `SHARE-LINK <space> <link>`. Opens each Space's join policy
+    /// so the link works.
+    #[arg(long, value_name = "PATH")]
+    pub share_links: Option<PathBuf>,
+    /// Makes three random bots send a friend request to this code at setup,
+    /// so the operator can accept them in the app and DM the swarm.
+    #[arg(long, value_name = "CODE")]
+    pub friend_code: Option<String>,
     /// Where run directories go; defaults to `target/swarm` beside the binary.
     #[arg(long)]
     pub out: Option<PathBuf>,
@@ -729,6 +740,13 @@ async fn run(args: SwarmArgs) -> ExitCode {
     } else {
         (plan::generate(&config), None)
     };
+    // A shared link needs a join policy other than invite-only; the owner
+    // opens the Space for the run, as a person sharing a link would.
+    if args.share_links.is_some() {
+        for space in &mut plan.spaces {
+            space.join_policy = "open".to_owned();
+        }
+    }
     let fault_plan = config.faults.enabled.then(|| {
         let fault_plan = faults::plan::generate(&config, &plan);
         let adjusted = faults::plan::adjust_main_plan(&mut plan, &fault_plan);
@@ -736,10 +754,21 @@ async fn run(args: SwarmArgs) -> ExitCode {
     });
     // The life schedule adds its unpaired spares and runs the social loop
     // after the ordinary setup; its actions stay in the life ledger.
-    let life_plan = config
+    let mut life_plan = config
         .life
         .enabled
         .then(|| life::plan::generate(&config, &mut plan));
+    if args.share_links.is_some()
+        && let Some(life_plan) = &mut life_plan
+    {
+        // Every Space the life loop creates is shared with the operator, so
+        // the product must admit a join link to it.
+        for action in &mut life_plan.actions {
+            if action.kind == "create_space" {
+                action.method = "open".to_owned();
+            }
+        }
+    }
     // The chaos schedule writes its actions into the main plan.
     let chaos_plan = config
         .chaos
@@ -823,6 +852,16 @@ async fn run(args: SwarmArgs) -> ExitCode {
         eprintln!("yappers-swarm: {}: {error}", run_dir.display());
         return ExitCode::from(2);
     }
+    let share_links = match &args.share_links {
+        Some(path) => match ShareLinks::open(path, started) {
+            Ok(links) => Some(links),
+            Err(error) => {
+                eprintln!("yappers-swarm: --share-links {error}");
+                return ExitCode::from(2);
+            }
+        },
+        None => None,
+    };
     if args.infra_off {
         let bot_exe = args.bot_exe.clone().unwrap_or_else(|| {
             exe_dir().join(if cfg!(windows) {
@@ -1256,6 +1295,7 @@ async fn run(args: SwarmArgs) -> ExitCode {
     };
     let ledger: SharedLedger = Arc::new(Mutex::new(Ledger {
         started_at: started,
+        allow_outside_accounts: args.share_links.is_some() || args.friend_code.is_some(),
         ..Ledger::default()
     }));
     ledger::spawn_recorder(Arc::clone(&ledger), events, log.clone());
@@ -1332,6 +1372,12 @@ async fn run(args: SwarmArgs) -> ExitCode {
         life: life_step,
     });
     let exec = Exec::new(config, plan, Arc::clone(&fleet), Arc::clone(&ledger), log);
+    if let Some(links) = share_links {
+        exec.install_share_links(links);
+    }
+    if let Some(code) = &args.friend_code {
+        exec.install_friend_code(code.trim().to_owned());
+    }
     let interrupted = tokio::select! {
         () = flow(&run, &exec) => false,
         _ = tokio::signal::ctrl_c() => {
@@ -1437,6 +1483,7 @@ async fn flow(run: &Arc<Run>, exec: &Arc<Exec>) {
     exec.friends_setup().await;
     phase("spaces");
     exec.spaces_setup().await;
+    exec.share_plan_spaces().await;
     phase("activity");
     // The fault schedule runs beside the activity, on its own clock from
     // the same start, and may outlast it.
@@ -2470,6 +2517,22 @@ mod tests {
         }
         let error = parse(&["--pkarr", "n0"]).expect_err("refused");
         assert_eq!(error.kind(), clap::error::ErrorKind::InvalidValue);
+    }
+
+    #[test]
+    fn share_links_and_friend_code_take_their_values() {
+        let args = parse(&[
+            "--share-links",
+            "C:/runs/links.jsonl",
+            "--friend-code",
+            "YAPPERS:ABC",
+        ])
+        .unwrap();
+        assert_eq!(
+            args.share_links.as_deref(),
+            Some(std::path::Path::new("C:/runs/links.jsonl"))
+        );
+        assert_eq!(args.friend_code.as_deref(), Some("YAPPERS:ABC"));
     }
 
     #[test]

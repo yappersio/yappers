@@ -24,7 +24,7 @@
 //!   or not without shipping whole channels.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -444,6 +444,19 @@ async fn space_digest(bot: &Bot, args: &Value) -> CmdResult {
         .and_then(Value::as_u64)
         .and_then(|pages| usize::try_from(pages).ok())
         .unwrap_or(DIGEST_PAGES);
+    // `knownAccounts` is the swarm's own account ids: an account it did not
+    // create (a person who joined from the real app) is an outside member and
+    // stays out of the governance digest, which every device must match.
+    let known: Option<BTreeSet<String>> =
+        args.get("knownAccounts")
+            .and_then(Value::as_array)
+            .map(|accounts| {
+                accounts
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            });
     let spaces = to_json(&bot.state.scoped_list_spaces().await?)?;
     let listed = spaces["spaces"]
         .as_array()
@@ -498,6 +511,7 @@ async fn space_digest(bot: &Bot, args: &Value) -> CmdResult {
         }
     }
     let mut members = Vec::new();
+    let mut outside = BTreeSet::new();
     if is_member {
         let mut after = None;
         for _ in 0..100 {
@@ -507,9 +521,16 @@ async fn space_digest(bot: &Bot, args: &Value) -> CmdResult {
                     .await?,
             )?;
             for member in page["members"].as_array().into_iter().flatten() {
+                let account_id = member["accountId"].as_str().unwrap_or_default();
+                if let Some(known) = &known
+                    && !known.contains(account_id)
+                {
+                    outside.insert(account_id.to_owned());
+                    continue;
+                }
                 members.push(format!(
                     "{}|{}|{}|{}",
-                    member["accountId"].as_str().unwrap_or_default(),
+                    account_id,
                     member["isOwner"].as_bool().unwrap_or(false),
                     member["isAdmin"].as_bool().unwrap_or(false),
                     member["roleIds"]
@@ -547,6 +568,7 @@ async fn space_digest(bot: &Bot, args: &Value) -> CmdResult {
             .iter()
             .filter_map(|line| line.split('|').next())
             .collect::<Vec<_>>(),
+        "outsideMembers": outside,
         "governanceDigest": sha_hex(governance.as_bytes()),
         "ms": crate::now_ms().saturating_sub(started),
     }))

@@ -29,7 +29,7 @@ use super::{
     },
     procs::{Answer, BotSlot, CallError, Fleet},
 };
-use crate::{config::Config, now_ms};
+use crate::{config::Config, now_ms, prng::Rng, share_links::ShareLinks};
 
 /// Files of a departing author that members open before it leaves or is
 /// kicked ([`Exec::prefetch_before_removal`]), and how many members do.
@@ -126,6 +126,14 @@ fn pairing_retry_is_one_narrow_retry_inside_the_remaining_bound() {
     let disabled = Config::load(true, Some(json!({ "pairing_approval_retry": false }))).unwrap();
     assert!(!disabled.pairing_approval_retry);
     assert!(Config::default().pairing_approval_retry);
+}
+
+#[cfg(test)]
+#[test]
+fn friend_codes_are_recognized_by_their_prefix() {
+    assert_eq!(friend_code_kind("YAPPERS:ABC"), "permanent");
+    assert_eq!(friend_code_kind("hubfriend1:ABC"), "invite");
+    assert_eq!(friend_code_kind("7KQ2M9"), "short");
 }
 
 #[cfg(test)]
@@ -234,6 +242,18 @@ fn transient_before_send(code: &str) -> bool {
         || code == "scoped_storage_unavailable"
 }
 
+/// Which friend-code kind `--friend-code` names: the permanent `YAPPERS:`
+/// code, the long `hubfriend1:` invite, else a short code.
+fn friend_code_kind(code: &str) -> &'static str {
+    if code.starts_with(hub_core::friend_code::PERMANENT_CODE_PREFIX) {
+        "permanent"
+    } else if code.starts_with(hub_core::friend_invite::FRIEND_INVITE_PREFIX) {
+        "invite"
+    } else {
+        "short"
+    }
+}
+
 pub struct Exec {
     pub config: Config,
     pub plan: Plan,
@@ -243,6 +263,10 @@ pub struct Exec {
     slots: Semaphore,
     t0: OnceLock<Instant>,
     join_links: tokio::sync::Mutex<HashMap<(String, bool), (String, String)>>,
+    /// The `--share-links` file, when the operator wants to join the run.
+    share_links: OnceLock<ShareLinks>,
+    /// The `--friend-code` the setup bots request.
+    friend_code: OnceLock<String>,
     me: Weak<Exec>,
     probes: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
@@ -304,9 +328,26 @@ impl Exec {
             slots: Semaphore::new(permits),
             t0: OnceLock::new(),
             join_links: tokio::sync::Mutex::new(HashMap::new()),
+            share_links: OnceLock::new(),
+            friend_code: OnceLock::new(),
             me: me.clone(),
             probes: Mutex::new(Vec::new()),
         })
+    }
+
+    /// Turns on `--share-links` for this run.
+    pub fn install_share_links(&self, links: ShareLinks) {
+        let _ = self.share_links.set(links);
+    }
+
+    /// Turns on `--friend-code` for this run.
+    pub fn install_friend_code(&self, code: String) {
+        let _ = self.friend_code.set(code);
+    }
+
+    #[must_use]
+    pub fn share_links_enabled(&self) -> bool {
+        self.share_links.get().is_some()
     }
 
     /// Watches `devices` until each shows `shows` (every 2 s, up to 10
@@ -1003,26 +1044,88 @@ impl Exec {
             tasks.spawn(async move { exec.befriend(&decline, "decline").await });
         }
         while tasks.join_next().await.is_some() {}
-        let ledger = ledger::lock(&self.ledger);
-        let accepted = ledger
-            .friends
-            .iter()
-            .filter(|f| f.outcome == "accepted")
-            .count();
-        let declined = ledger
-            .friends
-            .iter()
-            .filter(|f| f.outcome == "declined")
-            .count();
-        let failed = ledger
-            .friends
-            .iter()
-            .filter(|f| f.outcome == "failed")
-            .count();
-        drop(ledger);
+        let (accepted, declined, failed) = {
+            let ledger = ledger::lock(&self.ledger);
+            let accepted = ledger
+                .friends
+                .iter()
+                .filter(|f| f.outcome == "accepted")
+                .count();
+            let declined = ledger
+                .friends
+                .iter()
+                .filter(|f| f.outcome == "declined")
+                .count();
+            let failed = ledger
+                .friends
+                .iter()
+                .filter(|f| f.outcome == "failed")
+                .count();
+            (accepted, declined, failed)
+        };
         self.progress(&format!(
             "friends: {accepted} accepted, {declined} declined, {failed} failed"
         ));
+        self.friend_code_setup().await;
+    }
+
+    /// `--friend-code`: three random bots request the operator's code, so the
+    /// operator can accept them in the app and DM the swarm.
+    pub async fn friend_code_setup(self: &Arc<Self>) {
+        let Some(code) = self.friend_code.get().cloned() else {
+            return;
+        };
+        let kind = friend_code_kind(&code);
+        let deferred: BTreeSet<&String> = self.plan.deferred_accounts.iter().collect();
+        let mut accounts: Vec<&PlanAccount> = self
+            .plan
+            .accounts
+            .iter()
+            .filter(|account| !deferred.contains(&account.id))
+            .collect();
+        Rng::stream(self.config.seed, "friend-code").shuffle(&mut accounts);
+        let chosen: Vec<PlanAccount> = accounts.into_iter().take(3).cloned().collect();
+        if chosen.is_empty() {
+            return;
+        }
+        self.progress(&format!(
+            "friend code: {} bot(s) request it ({kind})",
+            chosen.len()
+        ));
+        let mut tasks = tokio::task::JoinSet::new();
+        for account in chosen {
+            let exec = Arc::clone(self);
+            let code = code.clone();
+            tasks.spawn(async move {
+                let key = account.id.clone();
+                let display_name = account.display_name;
+                let result = exec
+                    .act(Act {
+                        kind: "friend_code_request",
+                        key: &key,
+                        account: &key,
+                        pref: 0,
+                        device: None,
+                        cmd: "request_friend",
+                        args: json!({
+                            "kind": kind,
+                            "code": code,
+                            "displayName": display_name,
+                        }),
+                        timeout: exec.command_timeout(),
+                        retry: Retry::Safe,
+                    })
+                    .await;
+                match result {
+                    Ok(done) => exec.progress(&format!(
+                        "friend code: {key} requested it (delivery {})",
+                        done.answer.result["deliveryPath"].as_str().unwrap_or("?")
+                    )),
+                    Err(failed) => eprintln!("friend-code {key}: {}", failed.error.code()),
+                }
+            });
+        }
+        while tasks.join_next().await.is_some() {}
     }
 
     /// A friend request carried out of band the way a person would: the
@@ -1371,13 +1474,29 @@ impl Exec {
             return Ok(link.clone());
         }
         let space_id = self.space_id(&space.id).ok_or("space_missing")?;
+        let link = self
+            .make_join_link(&space.id, &space.owner, 0, None, &space_id, approval)
+            .await?;
+        links.insert(key, link.clone());
+        Ok(link)
+    }
+
+    async fn make_join_link(
+        &self,
+        key: &str,
+        account: &str,
+        pref: u32,
+        device: Option<&str>,
+        space_id: &str,
+        approval: bool,
+    ) -> Result<(String, String), String> {
         let made = self
             .act(Act {
                 kind: "join_link",
-                key: &space.id,
-                account: &space.owner,
-                pref: 0,
-                device: None,
+                key,
+                account,
+                pref,
+                device,
                 cmd: "join_link",
                 args: json!({ "spaceId": space_id, "requiresApproval": approval }),
                 timeout: self.command_timeout(),
@@ -1385,15 +1504,72 @@ impl Exec {
             })
             .await
             .map_err(|failed| format!("join_link: {}", failed.error.code()))?;
-        let link = (
-            made.answer.result["linkText"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned(),
-            made.device,
-        );
-        links.insert(key, link.clone());
-        Ok(link)
+        let link = made.answer.result["linkText"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        if link.is_empty() {
+            return Err("join_link: no linkText".to_owned());
+        }
+        Ok((link, made.device))
+    }
+
+    /// Writes the reusable join link of every plan Space to the
+    /// `--share-links` file and prints it as `SHARE-LINK <space> <link>`.
+    pub async fn share_plan_spaces(&self) {
+        if !self.share_links_enabled() {
+            return;
+        }
+        for space in self.plan.spaces.clone() {
+            if self.space_id(&space.id).is_none() {
+                continue;
+            }
+            match self.join_link(&space, false).await {
+                Ok((link, device)) => self.publish_share_link(&space.name, &link, &device),
+                Err(error) => eprintln!("share-link {}: {error}", space.name),
+            }
+        }
+    }
+
+    /// Writes one Space's link, as the life loop makes a Space during the
+    /// run. `key` and `device` are the creating action's and owner's.
+    pub async fn share_link_for(
+        &self,
+        key: &str,
+        owner: &str,
+        device: Option<&str>,
+        space_id: &str,
+        name: &str,
+    ) {
+        if !self.share_links_enabled() {
+            return;
+        }
+        match self
+            .make_join_link(key, owner, 0, device, space_id, false)
+            .await
+        {
+            Ok((link, owner_device)) => self.publish_share_link(name, &link, &owner_device),
+            Err(error) => eprintln!("share-link {name}: {error}"),
+        }
+    }
+
+    fn publish_share_link(&self, name: &str, link: &str, owner_device: &str) {
+        let Some(links) = self.share_links.get() else {
+            return;
+        };
+        match links.write(name, link, owner_device) {
+            Ok(at) => {
+                println!("SHARE-LINK {name} {link}");
+                self.log.write(&json!({
+                    "at": now_ms(),
+                    "event": "share_link",
+                    "space": name,
+                    "owner": owner_device,
+                    "atS": at,
+                }));
+            }
+            Err(error) => eprintln!("share-link {name}: {error}"),
+        }
     }
 
     pub async fn join(&self, space: &PlanSpace, member: &PlanMember) {
