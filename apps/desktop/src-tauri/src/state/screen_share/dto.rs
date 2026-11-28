@@ -1200,6 +1200,8 @@ pub enum ControlAvailabilityDto {
     Accessibility,
     /// Wayland without an accepted portal crate.
     Wayland,
+    /// Not verified on this platform yet.
+    Unverified,
     /// Yappers runs elevated; it refuses to inject.
     Elevated,
     Unsupported,
@@ -1211,6 +1213,7 @@ impl ControlAvailabilityDto {
             ControlAvailability::Ready => Self::Ready,
             ControlAvailability::Accessibility => Self::Accessibility,
             ControlAvailability::Wayland => Self::Wayland,
+            ControlAvailability::Unverified => Self::Unverified,
             ControlAvailability::Elevated => Self::Elevated,
             ControlAvailability::Unsupported => Self::Unsupported,
         }
@@ -1232,6 +1235,7 @@ pub enum ControlEndDto {
     ShareEnded,
     Replaced,
     Hotkey,
+    HookLost,
 }
 
 /// Why remote input was refused locally.
@@ -1264,6 +1268,7 @@ impl ControlEndDto {
             ControlEnd::ShareEnded => Self::ShareEnded,
             ControlEnd::Replaced => Self::Replaced,
             ControlEnd::Hotkey => Self::Hotkey,
+            ControlEnd::HookLost => Self::HookLost,
         }
     }
 }
@@ -1491,6 +1496,7 @@ impl ScreenShareControlStateResponse {
                 hub_app::ControlAvailability::Ready => "ready",
                 hub_app::ControlAvailability::Accessibility => "accessibility",
                 hub_app::ControlAvailability::Wayland => "wayland",
+                hub_app::ControlAvailability::Unverified => "unverified",
                 hub_app::ControlAvailability::Elevated => "elevated",
                 hub_app::ControlAvailability::Unsupported => "unsupported",
             },

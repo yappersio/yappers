@@ -50,6 +50,8 @@ pub(crate) fn spawn_watch(
     app: tauri::AppHandle,
     runtime: &Arc<crate::account_host::AccountRuntime>,
 ) {
+    #[cfg(target_os = "windows")]
+    register_webview2_browser_ids(&app);
     let state = Arc::clone(runtime.state());
     runtime.spawn("screen-share-control-watch", async move {
         let _ = app;
@@ -57,11 +59,36 @@ pub(crate) fn spawn_watch(
     });
 }
 
+/// Treat the WebView2 browser process as Yappers content: an unowned
+/// dropdown or context menu belongs to it, not to a stranger.
+#[cfg(target_os = "windows")]
+fn register_webview2_browser_ids(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    for label in ["main", "draw-overlay", "control-glow", "control-pill"] {
+        let Some(window) = app.get_webview_window(label) else {
+            continue;
+        };
+        let _ = window.with_webview(|webview| {
+            // SAFETY: WebView2 COM calls on the controller Tauri hands over,
+            // on the thread that owns it.
+            unsafe {
+                if let Ok(core) = webview.controller().CoreWebView2() {
+                    let mut pid = 0_u32;
+                    if core.BrowserProcessId(&mut pid).is_ok() {
+                        platform::register_browser_pid(pid);
+                    }
+                }
+            }
+        });
+    }
+}
+
 /// A local stop the watcher saw.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LocalStop {
     Hotkey,
     ScreenLocked,
+    HookLost,
 }
 
 /// The Windows virtual-key codes the emergency hotkey watches.
@@ -123,20 +150,22 @@ pub(crate) fn shift_streak(count: u8, last_ms: u64, now_ms: u64) -> (u8, u64, bo
     }
 }
 
-/// Whether a window, its root or the root's owner runs in this process.
-/// WebView2's child windows belong to msedgewebview2.exe, so the leaf alone
-/// is never enough.
+/// Whether a window, its root or the root's owner runs in this process or
+/// the WebView2 browser process that hosts its content. WebView2's child
+/// windows belong to msedgewebview2.exe, so the leaf alone is never enough;
+/// an unowned WebView2 popup belongs to the browser process instead.
 #[must_use]
 pub(crate) fn root_belongs_to_app(
     leaf: Option<u32>,
     root: Option<u32>,
     root_owner: Option<u32>,
     ours: u32,
+    browser: Option<u32>,
 ) -> bool {
     [leaf, root, root_owner]
         .into_iter()
         .flatten()
-        .any(|pid| pid == ours)
+        .any(|pid| pid == ours || Some(pid) == browser)
 }
 
 /// A tagged event is swallowed when the target root is ours or elevated: the
@@ -164,6 +193,38 @@ pub(crate) const fn windows_availability(elevated: bool) -> ControlAvailability 
     }
 }
 
+/// A hook watchdog: real input at or after the hook's last event, by more
+/// than about a second, means the hooks stopped receiving events while the
+/// input stream went on.
+#[must_use]
+pub(crate) fn hook_stalled(last_event_ms: u32, last_input_ms: u32) -> bool {
+    let after = last_input_ms.wrapping_sub(last_event_ms);
+    (1_000..60_000).contains(&after)
+}
+
+/// The build flag that enables remote control on platforms the coordinator
+/// has not verified on real hardware yet.
+#[cfg_attr(target_os = "windows", allow(dead_code))]
+#[must_use]
+pub(crate) fn unverified_platform_allowed(value: Option<&str>) -> bool {
+    value == Some("1")
+}
+
+/// Yappers's own glow, draw overlay and Stop pill are floating windows. The
+/// macOS point check skips them so they do not hide the app underneath.
+#[cfg_attr(target_os = "windows", allow(dead_code))]
+#[must_use]
+pub(crate) fn mac_overlay_window(owner_is_ours: bool, layer: f64, alpha: f64) -> bool {
+    owner_is_ours && (layer > 0.0 || alpha <= 0.001)
+}
+
+/// Yappers's own always-on-top X11 overlays are skipped by the point check.
+#[cfg_attr(target_os = "windows", allow(dead_code))]
+#[must_use]
+pub(crate) fn x11_overlay_window(owner_is_ours: bool, above: bool) -> bool {
+    owner_is_ours && above
+}
+
 /// Whether a point is inside a window's half-open rectangle. The macOS and
 /// X11 point checks share this decision.
 #[cfg_attr(target_os = "windows", allow(dead_code))]
@@ -181,6 +242,9 @@ pub(crate) fn point_in_bounds(
 
 mod platform {
     use super::*;
+
+    #[cfg(target_os = "windows")]
+    pub(super) use windows::register_browser_pid;
 
     #[cfg(target_os = "windows")]
     pub(super) fn backend() -> (
@@ -201,10 +265,21 @@ mod platform {
         Arc<dyn WindowJudge>,
         Arc<dyn IdleSource>,
     ) {
+        if !unverified_platform_allowed(
+            std::env::var("HUB_REMOTE_CONTROL_UNVERIFIED_PLATFORMS")
+                .ok()
+                .as_deref(),
+        ) {
+            return (
+                Arc::new(Unsupported(ControlAvailability::Unverified)),
+                Arc::new(NoWindows),
+                Arc::new(NoIdle),
+            );
+        }
         (
             Arc::new(macos::MacInjector),
             Arc::new(macos::MacWindows),
-            Arc::new(macos::MacIdle),
+            Arc::new(macos::MacIdle::default()),
         )
     }
 
@@ -219,6 +294,17 @@ mod platform {
         if wayland {
             return (
                 Arc::new(Unsupported(ControlAvailability::Wayland)),
+                Arc::new(NoWindows),
+                Arc::new(NoIdle),
+            );
+        }
+        if !unverified_platform_allowed(
+            std::env::var("HUB_REMOTE_CONTROL_UNVERIFIED_PLATFORMS")
+                .ok()
+                .as_deref(),
+        ) {
+            return (
+                Arc::new(Unsupported(ControlAvailability::Unverified)),
                 Arc::new(NoWindows),
                 Arc::new(NoIdle),
             );
@@ -255,6 +341,10 @@ mod platform {
                 let _ = stop_control(&state, LocalStop::Hotkey).await;
                 continue;
             }
+            if windows::hooks_stalled() {
+                let _ = stop_control(&state, LocalStop::HookLost).await;
+                continue;
+            }
             let screen_locked = windows::screen_locked();
             if screen_locked && !locked {
                 let _ = stop_control(&state, LocalStop::ScreenLocked).await;
@@ -263,11 +353,38 @@ mod platform {
         }
     }
 
-    #[cfg(not(target_os = "windows"))]
-    pub(super) async fn watch(_state: Arc<crate::state::DesktopState>) {
-        // macOS and X11 expose the same stops through their own session and
-        // input APIs; this slice compiles them but does not run them here.
-        std::future::pending::<()>().await;
+    #[cfg(target_os = "macos")]
+    pub(super) async fn watch(state: Arc<crate::state::DesktopState>) {
+        let mut locked = false;
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            if macos::take_stop() {
+                let _ = stop_control(&state, LocalStop::Hotkey).await;
+                continue;
+            }
+            let screen_locked = macos::screen_locked();
+            if screen_locked && !locked {
+                let _ = stop_control(&state, LocalStop::ScreenLocked).await;
+            }
+            locked = screen_locked;
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) async fn watch(state: Arc<crate::state::DesktopState>) {
+        let mut locked = false;
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            if linux::take_hotkey() {
+                let _ = stop_control(&state, LocalStop::Hotkey).await;
+                continue;
+            }
+            let screen_locked = linux::screen_locked();
+            if screen_locked && !locked {
+                let _ = stop_control(&state, LocalStop::ScreenLocked).await;
+            }
+            locked = screen_locked;
+        }
     }
 
     async fn stop_control(state: &crate::state::DesktopState, stop: LocalStop) -> bool {
@@ -282,6 +399,7 @@ mod platform {
         match stop {
             LocalStop::Hotkey => ControlEnd::Hotkey,
             LocalStop::ScreenLocked => ControlEnd::ScreenLocked,
+            LocalStop::HookLost => ControlEnd::HookLost,
         }
     }
 
@@ -345,8 +463,9 @@ mod platform {
                 StationsAndDesktops::{CloseDesktop, DESKTOP_SWITCHDESKTOP, OpenInputDesktop},
                 SystemInformation::GetTickCount64,
                 Threading::{
-                    GetCurrentThreadId, OpenProcess, OpenProcessToken,
-                    PROCESS_QUERY_LIMITED_INFORMATION,
+                    GetCurrentThread, GetCurrentThreadId, OpenProcess, OpenProcessToken,
+                    PROCESS_QUERY_LIMITED_INFORMATION, SetThreadPriority,
+                    THREAD_PRIORITY_TIME_CRITICAL,
                 },
             },
             UI::{
@@ -363,13 +482,14 @@ mod platform {
                 },
                 WindowsAndMessaging::{
                     CallNextHookEx, DispatchMessageW, GA_ROOT, GA_ROOTOWNER, GetAncestor,
-                    GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindowThreadProcessId,
-                    KBDLLHOOKSTRUCT, KBDLLHOOKSTRUCT_FLAGS, LLKHF_INJECTED,
-                    LLKHF_LOWER_IL_INJECTED, LLMHF_INJECTED, LLMHF_LOWER_IL_INJECTED, MSG,
-                    MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW, PostThreadMessageW,
-                    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-                    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL,
-                    WH_MOUSE_LL, WM_KEYDOWN, WM_QUIT, WM_SYSKEYDOWN, WindowFromPoint,
+                    GetCursorPos, GetForegroundWindow, GetMessageW, GetSystemMetrics,
+                    GetWindowThreadProcessId, KBDLLHOOKSTRUCT, KBDLLHOOKSTRUCT_FLAGS,
+                    LLKHF_INJECTED, LLKHF_LOWER_IL_INJECTED, LLMHF_INJECTED,
+                    LLMHF_LOWER_IL_INJECTED, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW,
+                    PostThreadMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+                    SM_YVIRTUALSCREEN, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
+                    WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_QUIT, WM_SYSKEYDOWN,
+                    WindowFromPoint,
                 },
             },
         };
@@ -673,17 +793,91 @@ mod platform {
         /// Whether `hwnd`, its root or the root's owner belongs to Yappers.
         /// WebView2's content is msedgewebview2.exe's process, so the leaf
         /// pid alone would let a controller act on the app.
+        static BROWSER_PIDS: [AtomicU32; 8] = [const { AtomicU32::new(0) }; 8];
+
+        /// Record a WebView2 browser process id as Yappers's content, so an
+        /// unowned WebView2 popup (a select or context menu) reads as ours.
+        pub(crate) fn register_browser_pid(pid: u32) {
+            if pid == 0 {
+                return;
+            }
+            for slot in &BROWSER_PIDS {
+                if slot.load(Ordering::Acquire) == pid {
+                    return;
+                }
+            }
+            for slot in &BROWSER_PIDS {
+                if slot
+                    .compare_exchange(0, pid, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+                {
+                    return;
+                }
+            }
+        }
+
+        fn browser_pid() -> Option<u32> {
+            BROWSER_PIDS
+                .iter()
+                .map(|slot| slot.load(Ordering::Acquire))
+                .find(|pid| *pid != 0)
+        }
+
         fn window_is_ours(hwnd: HWND) -> bool {
             root_belongs_to_app(
                 process_id(hwnd),
                 process_id(root_of(hwnd)),
                 process_id(root_owner_of(hwnd)),
                 std::process::id(),
+                browser_pid(),
             )
         }
 
         fn target_pid(hwnd: HWND) -> Option<u32> {
             process_id(root_of(hwnd)).or_else(|| process_id(hwnd))
+        }
+
+        /// A pid-to-elevation snapshot, refreshed off the hook thread. The
+        /// hook never opens a process or token.
+        const CACHE_SLOTS: usize = 64;
+        static CACHED_PIDS: [AtomicU32; CACHE_SLOTS] = [const { AtomicU32::new(0) }; CACHE_SLOTS];
+        static CACHED_ELEVATED: [AtomicBool; CACHE_SLOTS] =
+            [const { AtomicBool::new(false) }; CACHE_SLOTS];
+        static CACHE_NEXT: AtomicU32 = AtomicU32::new(0);
+
+        fn cache_window(hwnd: HWND) {
+            let Some(pid) = target_pid(hwnd) else {
+                return;
+            };
+            let elevated = is_elevated(pid);
+            for index in 0..CACHE_SLOTS {
+                if CACHED_PIDS[index].load(Ordering::Acquire) == pid {
+                    CACHED_ELEVATED[index].store(elevated, Ordering::Release);
+                    return;
+                }
+            }
+            let index = usize::try_from(CACHE_NEXT.fetch_add(1, Ordering::AcqRel)).unwrap_or(0)
+                % CACHE_SLOTS;
+            CACHED_PIDS[index].store(pid, Ordering::Release);
+            CACHED_ELEVATED[index].store(elevated, Ordering::Release);
+        }
+
+        fn refresh_window_cache() {
+            cache_window(unsafe { GetForegroundWindow() });
+            let mut point = POINT::default();
+            if unsafe { GetCursorPos(&mut point) }.is_ok() {
+                cache_window(unsafe { WindowFromPoint(point) });
+            }
+        }
+
+        fn cached_elevated(pid: u32) -> bool {
+            for index in 0..CACHE_SLOTS {
+                if CACHED_PIDS[index].load(Ordering::Acquire) == pid {
+                    return CACHED_ELEVATED[index].load(Ordering::Acquire);
+                }
+            }
+            // An unknown window is treated as elevated: fail closed.
+            true
         }
 
         fn is_elevated(pid: u32) -> bool {
@@ -726,7 +920,7 @@ mod platform {
         }
 
         fn window_is_elevated(hwnd: HWND) -> bool {
-            target_pid(hwnd).is_some_and(is_elevated)
+            target_pid(hwnd).is_some_and(cached_elevated)
         }
 
         pub(super) struct WindowsWindows;
@@ -784,7 +978,38 @@ mod platform {
         /// The last input a real device made, in `GetTickCount64` millis. The
         /// low-level hooks write it; injected events never do.
         static HOOK_LAST_REAL_MS: AtomicU64 = AtomicU64::new(0);
+        /// The last event either hook saw, injected included, for the
+        /// watchdog.
+        static HOOK_LAST_EVENT_MS: AtomicU64 = AtomicU64::new(0);
         static HOOKS_ACTIVE: AtomicBool = AtomicBool::new(false);
+        static LOCAL_INPUT: std::sync::OnceLock<tokio::sync::watch::Sender<u64>> =
+            std::sync::OnceLock::new();
+
+        fn local_input_sender() -> &'static tokio::sync::watch::Sender<u64> {
+            LOCAL_INPUT.get_or_init(|| tokio::sync::watch::channel(0).0)
+        }
+
+        fn notify_local_input() {
+            local_input_sender().send_modify(|tick| *tick = tick.wrapping_add(1));
+        }
+
+        /// The watcher's fail-closed check: real input moved after the hooks'
+        /// last stamp by more than a second, so the hooks are gone.
+        pub(super) fn hooks_stalled() -> bool {
+            if !HOOKS_ACTIVE.load(Ordering::Acquire) {
+                return false;
+            }
+            let last = HOOK_LAST_EVENT_MS.load(Ordering::Acquire);
+            if last == 0 {
+                return false;
+            }
+            let mut info = LASTINPUTINFO {
+                cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+                dwTime: 0,
+            };
+            unsafe { GetLastInputInfo(&mut info) }.as_bool()
+                && super::super::hook_stalled(last as u32, info.dwTime)
+        }
 
         /// A keyboard hook's `flags` is injected, at either integrity.
         #[must_use]
@@ -804,6 +1029,7 @@ mod platform {
             lparam: LPARAM,
         ) -> LRESULT {
             if code >= 0 {
+                HOOK_LAST_EVENT_MS.store(unsafe { GetTickCount64() }, Ordering::Relaxed);
                 // SAFETY: a low-level keyboard hook always passes a
                 // KBDLLHOOKSTRUCT for a non-negative code.
                 let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
@@ -820,6 +1046,7 @@ mod platform {
                 } else {
                     let now = unsafe { GetTickCount64() };
                     HOOK_LAST_REAL_MS.store(now, Ordering::Relaxed);
+                    notify_local_input();
                     let down = matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
                     note_key(info.vkCode, down, now);
                 }
@@ -829,6 +1056,7 @@ mod platform {
 
         unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             if code >= 0 {
+                HOOK_LAST_EVENT_MS.store(unsafe { GetTickCount64() }, Ordering::Relaxed);
                 // SAFETY: a low-level mouse hook always passes an
                 // MSLLHOOKSTRUCT for a non-negative code.
                 let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
@@ -842,6 +1070,7 @@ mod platform {
                     }
                 } else {
                     HOOK_LAST_REAL_MS.store(unsafe { GetTickCount64() }, Ordering::Relaxed);
+                    notify_local_input();
                 }
             }
             unsafe { CallNextHookEx(None, code, wparam, lparam) }
@@ -863,27 +1092,43 @@ mod platform {
         struct HookThread {
             thread_id: u32,
             join: thread::JoinHandle<()>,
+            cache_stop: std::sync::Arc<AtomicBool>,
+            cache_join: thread::JoinHandle<()>,
         }
 
+        #[derive(Default)]
+        struct HookState {
+            users: usize,
+            hook: Option<HookThread>,
+        }
+
+        /// One hook set for the whole desktop, reference-counted across
+        /// accounts: one account's share ending never stops another's clock.
+        static HOOKS: Mutex<HookState> = Mutex::new(HookState {
+            users: 0,
+            hook: None,
+        });
+
         /// The Windows hardware-input clock: low-level mouse and keyboard hooks
-        /// on their own message-loop thread, installed only while a grant is
+        /// on their own message-loop thread, installed while any grant is
         /// live. Injected events (`LL*_INJECTED`) never move the clock.
         pub(super) struct WindowsIdle {
-            hooks: Mutex<Option<HookThread>>,
+            started: AtomicBool,
         }
 
         impl Default for WindowsIdle {
             fn default() -> Self {
                 Self {
-                    hooks: Mutex::new(None),
+                    started: AtomicBool::new(false),
                 }
             }
         }
 
         impl WindowsIdle {
-            fn start(&self) -> bool {
-                let mut held = lock(&self.hooks);
-                if held.is_some() {
+            fn start() -> bool {
+                let mut state = lock(&HOOKS);
+                if state.users > 0 {
+                    state.users += 1;
                     return true;
                 }
                 let (ready, installed) = mpsc::sync_channel(1);
@@ -894,35 +1139,74 @@ mod platform {
                     Ok(join) => join,
                     Err(_) => return false,
                 };
-                match installed.recv() {
-                    Ok(Ok(thread_id)) => {
-                        HOOKS_ACTIVE.store(true, Ordering::Release);
-                        *held = Some(HookThread { thread_id, join });
-                        true
-                    }
+                let thread_id = match installed.recv() {
+                    Ok(Ok(thread_id)) => thread_id,
                     _ => {
                         HOOKS_ACTIVE.store(false, Ordering::Release);
                         let _ = join.join();
-                        false
+                        return false;
                     }
-                }
+                };
+                let cache_stop = std::sync::Arc::new(AtomicBool::new(false));
+                let stop = std::sync::Arc::clone(&cache_stop);
+                let cache_join = match thread::Builder::new()
+                    .name("screen-share-window-cache".to_owned())
+                    .spawn(move || run_window_cache(stop))
+                {
+                    Ok(join) => join,
+                    Err(_) => {
+                        let _ =
+                            unsafe { PostThreadMessageW(thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) };
+                        let _ = join.join();
+                        HOOKS_ACTIVE.store(false, Ordering::Release);
+                        return false;
+                    }
+                };
+                HOOKS_ACTIVE.store(true, Ordering::Release);
+                state.users = 1;
+                state.hook = Some(HookThread {
+                    thread_id,
+                    join,
+                    cache_stop,
+                    cache_join,
+                });
+                true
             }
 
-            fn stop(&self) {
-                let hooks = lock(&self.hooks).take();
+            fn stop() {
+                let mut state = lock(&HOOKS);
+                if state.users == 0 {
+                    return;
+                }
+                state.users -= 1;
+                if state.users > 0 {
+                    return;
+                }
+                let hook = state.hook.take();
                 HOOKS_ACTIVE.store(false, Ordering::Release);
-                if let Some(hooks) = hooks {
+                if let Some(hook) = hook {
                     let _ = unsafe {
-                        PostThreadMessageW(hooks.thread_id, WM_QUIT, WPARAM(0), LPARAM(0))
+                        PostThreadMessageW(hook.thread_id, WM_QUIT, WPARAM(0), LPARAM(0))
                     };
-                    let _ = hooks.join.join();
+                    let _ = hook.join.join();
+                    hook.cache_stop.store(true, Ordering::Release);
+                    let _ = hook.cache_join.join();
                 }
                 HOOK_LAST_REAL_MS.store(0, Ordering::Release);
+                HOOK_LAST_EVENT_MS.store(0, Ordering::Release);
                 reset_hotkey();
             }
         }
 
+        fn run_window_cache(stop: std::sync::Arc<AtomicBool>) {
+            while !stop.load(Ordering::Acquire) {
+                refresh_window_cache();
+                thread::sleep(Duration::from_millis(50));
+            }
+        }
+
         fn run_hooks(ready: mpsc::SyncSender<Result<u32, ()>>) {
+            let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
             let mouse = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), None, 0) };
             let keyboard =
                 unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), None, 0) };
@@ -940,6 +1224,7 @@ mod platform {
                 }
             };
             seed_last_real();
+            refresh_window_cache();
             let mut message = MSG::default();
             // Create this thread's message queue before the parent may post
             // WM_QUIT to it.
@@ -973,17 +1258,23 @@ mod platform {
             }
 
             fn begin(&self) -> bool {
-                self.start()
+                Self::start()
             }
 
             fn end(&self) {
-                self.stop();
+                Self::stop();
+            }
+
+            fn local_input(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+                Some(local_input_sender().subscribe())
             }
         }
 
         impl Drop for WindowsIdle {
             fn drop(&mut self) {
-                self.stop();
+                if self.started.swap(false, Ordering::AcqRel) {
+                    Self::stop();
+                }
             }
         }
 
@@ -1035,17 +1326,26 @@ mod platform {
 
     #[cfg(target_os = "macos")]
     mod macos {
+        use std::sync::{
+            OnceLock,
+            atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
+        };
+
         use core_foundation::{
             base::TCFType,
+            boolean::CFBoolean,
             dictionary::{CFDictionary, CFDictionaryRef},
             number::{CFNumber, CFNumberRef},
             string::CFString,
         };
-        use core_graphics::event::{CGEvent, CGEventFlags, CGEventTapLocation, CGEventType};
+        use core_graphics::event::{
+            CGEvent, CGEventFlags, CGEventTap, CGEventTapLocation, CGEventTapOptions,
+            CGEventTapPlacement, CGEventType, CallbackResult, EventField,
+        };
         use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
         use core_graphics::geometry::{CGPoint, CGRect};
         use core_graphics::window::{
-            create_description_from_array, create_window_list, kCGWindowBounds,
+            copy_window_info, kCGNullWindowID, kCGWindowAlpha, kCGWindowBounds, kCGWindowLayer,
             kCGWindowListExcludeDesktopElements, kCGWindowListOptionOnScreenOnly,
             kCGWindowOwnerPID,
         };
@@ -1059,7 +1359,6 @@ mod platform {
         #[link(name = "CoreGraphics", kind = "framework")]
         unsafe extern "C" {
             fn CGPreflightPostEventAccess() -> bool;
-            fn CGEventSourceSecondsSinceLastEventType(state: u32, event_type: u32) -> f64;
         }
 
         pub(super) struct MacInjector;
@@ -1078,7 +1377,7 @@ mod platform {
             }
 
             fn inject(&self, event: &InjectEvent) -> Result<(), InjectError> {
-                let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
+                let source = CGEventSource::new(CGEventSourceStateID::Private)
                     .map_err(|()| InjectError::Failed)?;
                 let control = &event.event;
                 let point = CGPoint {
@@ -1289,7 +1588,25 @@ mod platform {
                     let number = unsafe { CFNumber::wrap_under_get_rule(*value as CFNumberRef) };
                     number.to_i64()
                 });
-                return pid.and_then(|pid| u32::try_from(pid).ok());
+                let Some(pid) = pid.and_then(|pid| u32::try_from(pid).ok()) else {
+                    continue;
+                };
+                if pid == std::process::id() {
+                    let number = |key| {
+                        let key = unsafe { CFString::wrap_under_get_rule(key) };
+                        let value = description.find(key.as_CFTypeRef() as *const _)?;
+                        // SAFETY: kCGWindowLayer and kCGWindowAlpha are numbers.
+                        let number =
+                            unsafe { CFNumber::wrap_under_get_rule(*value as CFNumberRef) };
+                        number.to_f64()
+                    };
+                    let layer = number(kCGWindowLayer).unwrap_or(0.0);
+                    let alpha = number(kCGWindowAlpha).unwrap_or(1.0);
+                    if super::super::mac_overlay_window(true, layer, alpha) {
+                        continue;
+                    }
+                }
+                return Some(pid);
             }
             None
         }
@@ -1319,17 +1636,166 @@ mod platform {
             }
         }
 
-        /// `kCGEventSourceStateHIDSystemState`: hardware input only, never
-        /// the combined session state (which counts posted events too).
-        const HID_SYSTEM_STATE: u32 = 1;
+        static TAP_READY: OnceLock<bool> = OnceLock::new();
+        static TAP_USERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        static TAP_LAST_REAL_MS: AtomicU64 = AtomicU64::new(0);
+        static TAP_SHIFT: AtomicBool = AtomicBool::new(false);
+        static TAP_SHIFT_COUNT: AtomicU8 = AtomicU8::new(0);
+        static TAP_SHIFT_LAST: AtomicU64 = AtomicU64::new(0);
+        static TAP_STOP: AtomicBool = AtomicBool::new(false);
+        static TAP_LOCAL: OnceLock<tokio::sync::watch::Sender<u64>> = OnceLock::new();
 
+        fn local_sender() -> &'static tokio::sync::watch::Sender<u64> {
+            TAP_LOCAL.get_or_init(|| tokio::sync::watch::channel(0).0)
+        }
+
+        fn now_ms() -> u64 {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
+                .unwrap_or(0)
+        }
+
+        fn tap_event(ty: CGEventType, event: &CGEvent) {
+            if TAP_USERS.load(Ordering::Acquire) == 0 {
+                return;
+            }
+            let ours = i64::from(std::process::id());
+            if event.get_integer_value_field(EventField::EVENT_SOURCE_UNIX_PROCESS_ID) == ours {
+                return;
+            }
+            let now = now_ms();
+            TAP_LAST_REAL_MS.store(now, Ordering::Release);
+            local_sender().send_modify(|tick| *tick = tick.wrapping_add(1));
+            let flags = event.get_flags();
+            match ty {
+                CGEventType::FlagsChanged => {
+                    let shift = flags.contains(CGEventFlags::CGEventFlagShift);
+                    let was = TAP_SHIFT.swap(shift, Ordering::AcqRel);
+                    if shift && !was {
+                        let (count, last, fired) = super::super::shift_streak(
+                            TAP_SHIFT_COUNT.load(Ordering::Acquire),
+                            TAP_SHIFT_LAST.load(Ordering::Acquire),
+                            now,
+                        );
+                        TAP_SHIFT_COUNT.store(count, Ordering::Release);
+                        TAP_SHIFT_LAST.store(last, Ordering::Release);
+                        if fired {
+                            TAP_STOP.store(true, Ordering::Release);
+                        }
+                    }
+                }
+                CGEventType::KeyDown => {
+                    let key = event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE);
+                    if key == 1
+                        && flags.contains(CGEventFlags::CGEventFlagControl)
+                        && flags.contains(CGEventFlags::CGEventFlagAlternate)
+                        && flags.contains(CGEventFlags::CGEventFlagShift)
+                    {
+                        TAP_STOP.store(true, Ordering::Release);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        /// A session event tap judges real input by its source process: our
+        /// own posted events never count. A missing tap refuses control.
+        fn ensure_tap() -> bool {
+            if let Some(ready) = TAP_READY.get() {
+                return *ready;
+            }
+            let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+            let installed = sender.clone();
+            std::thread::Builder::new()
+                .name("screen-share-mac-input-tap".to_owned())
+                .spawn(move || {
+                    let result = CGEventTap::with_enabled(
+                        CGEventTapLocation::Session,
+                        CGEventTapPlacement::HeadInsertEventTap,
+                        CGEventTapOptions::ListenOnly,
+                        vec![
+                            CGEventType::KeyDown,
+                            CGEventType::KeyUp,
+                            CGEventType::FlagsChanged,
+                        ],
+                        |_proxy, ty, event| {
+                            tap_event(ty, event);
+                            CallbackResult::Keep
+                        },
+                        || {
+                            let _ = installed.send(true);
+                            core_foundation::runloop::CFRunLoop::run_current();
+                        },
+                    );
+                    if result.is_err() {
+                        let _ = sender.send(false);
+                    }
+                })
+                .ok();
+            let ready = receiver.recv().unwrap_or(false);
+            let _ = TAP_READY.set(ready);
+            ready
+        }
+
+        pub(super) fn take_stop() -> bool {
+            TAP_STOP.swap(false, Ordering::AcqRel)
+        }
+
+        #[link(name = "CoreGraphics", kind = "framework")]
+        unsafe extern "C" {
+            fn CGSessionCopyCurrentDictionary() -> CFDictionaryRef;
+        }
+
+        pub(super) fn screen_locked() -> bool {
+            // SAFETY: the session dictionary is a create-rule CFDictionary.
+            unsafe {
+                let dictionary = CGSessionCopyCurrentDictionary();
+                if dictionary.is_null() {
+                    return true;
+                }
+                let dictionary: CFDictionary = TCFType::wrap_under_create_rule(dictionary);
+                let key = CFString::from_static_string("CGSSessionScreenIsLocked");
+                dictionary
+                    .find(key.as_CFTypeRef() as *const _)
+                    .and_then(|value| value.downcast::<CFBoolean>())
+                    .is_some_and(bool::from)
+            }
+        }
+
+        #[derive(Default)]
         pub(super) struct MacIdle;
 
         impl IdleSource for MacIdle {
             fn since_local_input(&self) -> Option<std::time::Duration> {
-                let seconds =
-                    unsafe { CGEventSourceSecondsSinceLastEventType(HID_SYSTEM_STATE, u32::MAX) };
-                (seconds >= 0.0).then(|| std::time::Duration::from_secs_f64(seconds))
+                if TAP_USERS.load(Ordering::Acquire) == 0 {
+                    return Some(std::time::Duration::ZERO);
+                }
+                let last = TAP_LAST_REAL_MS.load(Ordering::Acquire);
+                if last == 0 {
+                    return None;
+                }
+                Some(std::time::Duration::from_millis(
+                    now_ms().saturating_sub(last),
+                ))
+            }
+
+            fn begin(&self) -> bool {
+                if !ensure_tap() {
+                    return false;
+                }
+                TAP_USERS.fetch_add(1, Ordering::AcqRel);
+                true
+            }
+
+            fn end(&self) {
+                let _ = TAP_USERS.fetch_update(Ordering::AcqRel, Ordering::Acquire, |users| {
+                    users.checked_sub(1)
+                });
+            }
+
+            fn local_input(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+                Some(local_sender().subscribe())
             }
         }
     }
@@ -1337,6 +1803,7 @@ mod platform {
     #[cfg(target_os = "linux")]
     mod linux {
         use std::{
+            collections::BTreeSet,
             sync::{
                 Arc, Mutex, MutexGuard, PoisonError,
                 atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering},
@@ -1598,6 +2065,57 @@ mod platform {
 
         /// The nearest ancestor-or-self that names its process. Apps set
         /// `_NET_WM_PID` on the client window, not on every child.
+        fn has_property(
+            connection: &x11rb::rust_connection::RustConnection,
+            window: u32,
+            name: &[u8],
+        ) -> bool {
+            use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
+            let Ok(atom) = connection.intern_atom(false, name) else {
+                return false;
+            };
+            let Ok(atom) = atom.reply() else {
+                return false;
+            };
+            connection
+                .get_property(false, window, atom.atom, AtomEnum::ANY, 0, 1)
+                .ok()
+                .and_then(|cookie| cookie.reply().ok())
+                .is_some_and(|reply| reply.format != 0)
+        }
+
+        fn is_own_overlay(
+            connection: &x11rb::rust_connection::RustConnection,
+            window: u32,
+        ) -> bool {
+            let ours = pid_of(connection, window).is_some_and(|pid| pid == std::process::id());
+            super::super::x11_overlay_window(
+                ours,
+                has_property(connection, window, b"_NET_WM_STATE_ABOVE"),
+            )
+        }
+
+        fn client_with_wm_state(
+            connection: &x11rb::rust_connection::RustConnection,
+            mut window: u32,
+        ) -> Option<u32> {
+            use x11rb::protocol::xproto::ConnectionExt as _;
+            for _ in 0..64 {
+                if has_property(connection, window, b"WM_STATE") {
+                    return Some(window);
+                }
+                if window == 0 {
+                    return None;
+                }
+                let tree = connection.query_tree(window).ok()?.reply().ok()?;
+                if tree.parent == 0 || tree.parent == window {
+                    return None;
+                }
+                window = tree.parent;
+            }
+            None
+        }
+
         fn client_pid(
             connection: &x11rb::rust_connection::RustConnection,
             window: u32,
@@ -1639,6 +2157,9 @@ mod platform {
                 // QueryTree lists bottom to top: the last containing child
                 // is the one the point actually reaches.
                 for child in tree.children.iter().rev() {
+                    if is_own_overlay(connection, *child) {
+                        continue;
+                    }
                     let attributes = connection
                         .get_window_attributes(*child)
                         .ok()
@@ -1681,7 +2202,8 @@ mod platform {
                 px = next_x;
                 py = next_y;
             }
-            client_pid(connection, window)
+            let client = client_with_wm_state(connection, window)?;
+            pid_of(connection, client)
         }
 
         impl WindowJudge for X11Windows {
@@ -1710,6 +2232,11 @@ mod platform {
             active: AtomicBool,
             last_real_ms: AtomicU64,
             epoch: std::time::Instant,
+            /// The XTEST slave device ids: their raw events are ours.
+            xtest: Mutex<BTreeSet<u16>>,
+            hotkey_mask: AtomicU32,
+            shift_count: AtomicU8,
+            shift_last_ms: AtomicU64,
         }
 
         /// The X11 hardware-input clock: XInput2 raw events from real devices,
@@ -1718,6 +2245,8 @@ mod platform {
         pub(super) struct X11Raw {
             state: Arc<X11RawState>,
             worker: Mutex<Option<thread::JoinHandle<()>>>,
+            available: AtomicU8,
+            users: AtomicU8,
         }
 
         impl Default for X11Raw {
@@ -1727,27 +2256,42 @@ mod platform {
                         active: AtomicBool::new(false),
                         last_real_ms: AtomicU64::new(0),
                         epoch: std::time::Instant::now(),
+                        xtest: Mutex::new(BTreeSet::new()),
+                        hotkey_mask: AtomicU32::new(0),
+                        shift_count: AtomicU8::new(0),
+                        shift_last_ms: AtomicU64::new(0),
                     }),
                     worker: Mutex::new(None),
+                    available: AtomicU8::new(0),
+                    users: AtomicU8::new(0),
                 }
             }
         }
 
         impl X11Raw {
             fn available(&self) -> bool {
-                let Ok((connection, _)) = x11rb::connect(None) else {
-                    return false;
-                };
-                connection
-                    .extension_information(x11rb::protocol::xinput::X11_EXTENSION_NAME)
-                    .ok()
-                    .flatten()
-                    .is_some()
+                match self.available.load(Ordering::Acquire) {
+                    1 => return true,
+                    2 => return false,
+                    _ => {}
+                }
+                let ready = x11rb::connect(None).is_ok_and(|(connection, _)| {
+                    connection
+                        .extension_information(x11rb::protocol::xinput::X11_EXTENSION_NAME)
+                        .ok()
+                        .flatten()
+                        .is_some()
+                });
+                self.available
+                    .store(if ready { 1 } else { 2 }, Ordering::Release);
+                ready
             }
 
             fn start(&self) -> bool {
                 let mut held = lock(&self.worker);
-                if held.is_some() {
+                let users = self.users.load(Ordering::Acquire);
+                if users > 0 {
+                    self.users.store(users.saturating_add(1), Ordering::Release);
                     return true;
                 }
                 let (ready, installed) = mpsc::sync_channel(1);
@@ -1761,6 +2305,7 @@ mod platform {
                 };
                 match installed.recv() {
                     Ok(true) => {
+                        self.users.store(1, Ordering::Release);
                         *held = Some(join);
                         true
                     }
@@ -1773,12 +2318,91 @@ mod platform {
             }
 
             fn stop(&self) {
+                let users = self.users.load(Ordering::Acquire);
+                if users == 0 {
+                    return;
+                }
+                if users > 1 {
+                    self.users.store(users - 1, Ordering::Release);
+                    return;
+                }
+                self.users.store(0, Ordering::Release);
                 self.state.active.store(false, Ordering::Release);
                 if let Some(worker) = lock(&self.worker).take() {
                     let _ = worker.join();
                 }
                 self.state.last_real_ms.store(0, Ordering::Release);
             }
+        }
+
+        fn xtest_device_ids(connection: &x11rb::rust_connection::RustConnection) -> BTreeSet<u16> {
+            let Ok(reply) = connection.xi_query_device(0_u16) else {
+                return BTreeSet::new();
+            };
+            let Ok(reply) = reply.reply() else {
+                return BTreeSet::new();
+            };
+            reply
+                .infos
+                .into_iter()
+                .filter(|device| {
+                    device
+                        .name
+                        .windows(b"XTEST".len())
+                        .any(|window| window == b"XTEST".as_slice())
+                })
+                .map(|device| device.deviceid)
+                .collect()
+        }
+
+        fn note_x11_key(state: &X11RawState, keycode: u16, down: bool) {
+            let (bit, vk, shift) = match keycode {
+                50 | 62 => (1_u32, 0x10_u32, true),
+                37 | 105 => (2, 0x11, false),
+                64 | 108 => (4, 0x12, false),
+                39 => (8, 0x53, false),
+                _ => return,
+            };
+            let mask = state.hotkey_mask.load(Ordering::Acquire);
+            let was_down = mask & bit != 0;
+            let next = if down { mask | bit } else { mask & !bit };
+            state.hotkey_mask.store(next, Ordering::Release);
+            let now = u64::try_from(state.epoch.elapsed().as_millis()).unwrap_or(u64::MAX);
+            if down && vk == 0x53 && !was_down && next & 0b1111 == 0b1111 {
+                HOTKEY_FIRED.store(true, Ordering::Release);
+            }
+            if down && shift && !was_down {
+                let (count, last, fired) = super::super::shift_streak(
+                    state.shift_count.load(Ordering::Acquire),
+                    state.shift_last_ms.load(Ordering::Acquire),
+                    now,
+                );
+                state.shift_count.store(count, Ordering::Release);
+                state.shift_last_ms.store(last, Ordering::Release);
+                if fired {
+                    HOTKEY_FIRED.store(true, Ordering::Release);
+                }
+            }
+        }
+
+        static HOTKEY_FIRED: AtomicBool = AtomicBool::new(false);
+
+        pub(super) fn take_hotkey() -> bool {
+            HOTKEY_FIRED.swap(false, Ordering::AcqRel)
+        }
+
+        pub(super) fn screen_locked() -> bool {
+            use x11rb::connection::Connection;
+            use x11rb::protocol::screensaver::ConnectionExt as _;
+            let Ok((connection, screen)) = x11rb::connect(None) else {
+                return true;
+            };
+            let root = connection.setup().roots[screen].root;
+            connection
+                .screensaver_query_info(root)
+                .ok()
+                .and_then(|cookie| cookie.reply().ok())
+                .is_none_or(|reply| reply.state != 0)
         }
 
         fn run_raw_input(state: Arc<X11RawState>, ready: mpsc::SyncSender<bool>) {
@@ -1808,17 +2432,46 @@ mod platform {
                 let _ = ready.send(false);
                 return;
             }
+            *lock(&state.xtest) = xtest_device_ids(&connection);
             state.active.store(true, Ordering::Release);
             let _ = ready.send(true);
             while state.active.load(Ordering::Acquire) {
                 match connection.poll_for_event() {
                     Ok(Some(event)) => match event {
-                        Event::XinputRawMotion(_)
-                        | Event::XinputRawKeyPress(_)
-                        | Event::XinputRawButtonPress(_) => {
-                            let elapsed = u64::try_from(state.epoch.elapsed().as_millis())
-                                .unwrap_or(u64::MAX);
-                            state.last_real_ms.store(elapsed, Ordering::Release);
+                        Event::XinputRawMotion(event) => {
+                            if !lock(&state.xtest).contains(&event.sourceid) {
+                                let elapsed = u64::try_from(state.epoch.elapsed().as_millis())
+                                    .unwrap_or(u64::MAX);
+                                state.last_real_ms.store(elapsed, Ordering::Release);
+                            }
+                        }
+                        Event::XinputRawKeyPress(event) => {
+                            if !lock(&state.xtest).contains(&event.sourceid) {
+                                let elapsed = u64::try_from(state.epoch.elapsed().as_millis())
+                                    .unwrap_or(u64::MAX);
+                                state.last_real_ms.store(elapsed, Ordering::Release);
+                                note_x11_key(
+                                    &state,
+                                    u16::try_from(event.detail).unwrap_or(0),
+                                    true,
+                                );
+                            }
+                        }
+                        Event::XinputRawKeyRelease(event) => {
+                            if !lock(&state.xtest).contains(&event.sourceid) {
+                                note_x11_key(
+                                    &state,
+                                    u16::try_from(event.detail).unwrap_or(0),
+                                    false,
+                                );
+                            }
+                        }
+                        Event::XinputRawButtonPress(event) => {
+                            if !lock(&state.xtest).contains(&event.sourceid) {
+                                let elapsed = u64::try_from(state.epoch.elapsed().as_millis())
+                                    .unwrap_or(u64::MAX);
+                                state.last_real_ms.store(elapsed, Ordering::Release);
+                            }
                         }
                         _ => {}
                     },
@@ -1861,6 +2514,10 @@ mod platform {
 
             fn end(&self) {
                 self.raw.stop();
+            }
+
+            fn local_input(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+                None
             }
         }
 
@@ -1907,6 +2564,25 @@ mod tests {
             ControlEnd::ScreenLocked
         );
         assert_eq!(platform::reason_of(LocalStop::Hotkey), ControlEnd::Hotkey);
+        assert_eq!(
+            platform::reason_of(LocalStop::HookLost),
+            ControlEnd::HookLost
+        );
+    }
+
+    #[test]
+    fn a_dead_hook_is_seen_when_input_moves_but_stamps_do_not() {
+        assert!(hook_stalled(10_000, 12_500));
+        assert!(!hook_stalled(10_000, 10_500));
+        assert!(!hook_stalled(10_000, 9_000));
+        assert!(hook_stalled(0xffff_ff00, 0x0000_0400));
+    }
+
+    #[test]
+    fn the_unverified_platform_flag_is_exact() {
+        assert!(unverified_platform_allowed(Some("1")));
+        assert!(!unverified_platform_allowed(Some("true")));
+        assert!(!unverified_platform_allowed(None));
     }
 
     #[test]
@@ -1935,12 +2611,20 @@ mod tests {
     fn a_webview_child_belongs_to_the_app_through_its_root_and_owner() {
         let ours = 42;
         // The leaf is msedgewebview2.exe; the root is ours.
-        assert!(root_belongs_to_app(Some(7), Some(ours), None, ours));
+        assert!(root_belongs_to_app(Some(7), Some(ours), None, ours, None));
         // An owned popup: the leaf and root may differ, the owner is ours.
-        assert!(root_belongs_to_app(Some(7), Some(8), Some(ours), ours));
+        assert!(root_belongs_to_app(
+            Some(7),
+            Some(8),
+            Some(ours),
+            ours,
+            None
+        ));
         // The leaf alone is never enough.
-        assert!(!root_belongs_to_app(Some(7), Some(8), Some(9), ours));
-        assert!(!root_belongs_to_app(None, None, None, ours));
+        assert!(!root_belongs_to_app(Some(7), Some(8), Some(9), ours, None));
+        assert!(!root_belongs_to_app(None, None, None, ours, None));
+        // An unowned WebView2 popup belongs to the browser process.
+        assert!(root_belongs_to_app(Some(7), Some(7), None, ours, Some(7)));
     }
 
     #[test]
@@ -1958,6 +2642,17 @@ mod tests {
         assert!(!point_in_bounds(10.0, 6.0, 0.0, 0.0, 10.0, 10.0));
         assert!(!point_in_bounds(-1.0, 6.0, 0.0, 0.0, 10.0, 10.0));
         assert!(!point_in_bounds(5.0, 10.0, 0.0, 0.0, 10.0, 10.0));
+    }
+
+    #[test]
+    fn own_floating_overlays_are_skipped_but_the_main_window_is_not() {
+        assert!(mac_overlay_window(true, 3.0, 1.0));
+        assert!(mac_overlay_window(true, 0.0, 0.0));
+        assert!(!mac_overlay_window(true, 0.0, 1.0));
+        assert!(!mac_overlay_window(false, 3.0, 1.0));
+        assert!(x11_overlay_window(true, true));
+        assert!(!x11_overlay_window(true, false));
+        assert!(!x11_overlay_window(false, true));
     }
 
     #[test]
