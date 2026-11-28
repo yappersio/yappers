@@ -1331,7 +1331,7 @@
 .hub-exp-relay .hub-scope-link-map.hub-part-root {
   position: relative;
   flex: none;
-  width: 240px;
+  inline-size: 100%;
   height: 158px;
   margin: 14px 16px 2px;
   background: var(--hub-surface-reading-solid);
@@ -1358,8 +1358,17 @@
   inset-block-start: 1px;
   inset-inline-start: 1px;
   display: block;
-  width: 238px;
+  inline-size: calc(100% - 2px);
   height: 156px;
+}
+
+/* Home's devices keep the design height inside their fixed track (home.css stretches the SVG). */
+.hub-exp-relay .hub-scope-home-devices.hub-part-map
+  > .hub-scope-link-map.hub-part-root
+  > .hub-part-drawing {
+  inline-size: calc(100% - 2px);
+  max-inline-size: calc(100% - 2px);
+  block-size: 156px;
 }
 
 .hub-exp-relay .hub-scope-link-map.hub-part-packets {
