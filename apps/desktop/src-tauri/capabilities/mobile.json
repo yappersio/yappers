@@ -5,6 +5,7 @@
   "windows": ["main"],
   "platforms": ["android", "iOS"],
   "permissions": [
+    "app-commands",
     "core:event:allow-listen",
     "core:event:allow-unlisten",
     "core:image:allow-new",

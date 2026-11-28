@@ -2626,6 +2626,25 @@ mod tests {
     }
 
     #[test]
+    fn every_main_window_capability_grants_app_commands() {
+        for (name, source) in [
+            ("main", include_str!("../capabilities/main.json")),
+            ("mobile", include_str!("../capabilities/mobile.json")),
+        ] {
+            let capability: serde_json::Value = serde_json::from_str(source).unwrap();
+            assert_eq!(capability["windows"], serde_json::json!(["main"]), "{name}");
+            assert!(
+                capability["permissions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|entry| entry == "app-commands"),
+                "{name} main window cannot invoke app commands"
+            );
+        }
+    }
+
+    #[test]
     fn the_opener_allow_list_holds_only_web_links_and_the_fixed_privacy_pages() {
         let capability: serde_json::Value =
             serde_json::from_str(include_str!("../capabilities/main.json")).unwrap();
