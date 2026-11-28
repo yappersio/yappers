@@ -9,8 +9,8 @@ use reqwest::{Client, Response, Url};
 
 use crate::signed_catalog::{MAX_SIGNATURE_BYTES, sha256_hex};
 use crate::sticker_catalog::format::{
-    self, CatalogPack, CatalogSticker, DownloadedFile, MAX_CATALOG_BYTES, MAX_FILE_BYTES,
-    StickerCatalogError, VerifiedCatalog, check_file, is_catalog_asset,
+    self, CatalogPack, CatalogSticker, DownloadedFile, MAX_CATALOG_BYTES, StickerCatalogError,
+    VerifiedCatalog, check_file, is_catalog_asset,
 };
 
 /// The catalog on our own domain; no renderer input can change either URL.
@@ -204,7 +204,7 @@ mod tests {
 
     use super::*;
     use crate::signed_catalog::{STICKER_CATALOG_DOMAIN, domain_message};
-    use crate::sticker_catalog::format::{CatalogPack, MAX_PACK_STICKERS};
+    use crate::sticker_catalog::format::{CatalogPack, MAX_FILE_BYTES, MAX_PACK_STICKERS};
 
     /// A source that records every URL and answers from a fixed map.
     #[derive(Default)]

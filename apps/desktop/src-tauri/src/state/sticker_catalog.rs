@@ -27,7 +27,12 @@ use super::DesktopState;
 use super::settings_file::{read_settings_file, write_settings_file};
 
 const STICKER_CATALOG_SETTINGS_FILE: &str = "sticker-catalog.json";
-const STICKER_CATALOG_FLOOR_FILE: &str = "sticker-catalog-floor.json";
+pub(crate) const STICKER_CATALOG_FLOOR_FILE: &str = "sticker-catalog-floor.json";
+
+/// One process writes one floor: serialize the read/raise/write across the
+/// account states that can be open at once, so an older value never lands on
+/// a newer one.
+static FLOOR_WRITE: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -107,6 +112,7 @@ impl DesktopStickerCatalog {
     /// generation is never treated as accepted when the rollback guard did
     /// not move.
     pub(super) fn accept_generation(&self, generation: u64) -> std::io::Result<()> {
+        let _guard = FLOOR_WRITE.lock_unpoisoned();
         let effective = self.generation()?;
         if generation <= effective {
             return Ok(());

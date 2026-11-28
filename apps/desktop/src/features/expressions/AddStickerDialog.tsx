@@ -16,7 +16,11 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubFileTrigger } from "../../shared/ui/primitive/HubFileTrigger";
 import { HubRadioGroup } from "../../shared/ui/primitive/HubRadioGroup";
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
-import { stickerTitle, usePersonalStickers, type PersonalPack } from "./personalStickerStore";
+import {
+  packDisplayTitle,
+  stickerTitle,
+  usePersonalStickers,
+} from "./personalStickerStore";
 import { StickerImage, stickerSource, type StickerSource } from "./StickerImage";
 import {
   STICKER_ACCEPT,
@@ -35,11 +39,6 @@ export function emojiKeywords(text: string): string[] {
     .map((segment) => segment.segment)
     .filter((segment) => /\p{Extended_Pictographic}/u.test(segment))
     .slice(0, 8);
-}
-
-/** A pack's shown name: the default pack's is localized. */
-export function packTitle(pack: PersonalPack, defaultTitle: string): string {
-  return pack.title === "" ? defaultTitle : pack.title;
 }
 
 /**
@@ -182,7 +181,7 @@ export function AddStickerDialog({
     onClose();
   };
   const options = [
-    ...packs.map((entry) => ({ value: entry.id, label: packTitle(entry, text.packs.defaultTitle) })),
+    ...packs.map((entry) => ({ value: entry.id, label: packDisplayTitle(entry, locale, text.packs.defaultTitle) })),
     { value: NEW_PACK, label: text.addFlow.newPack },
   ];
   return (

@@ -5,6 +5,9 @@
 //! Spaces with invite links, can mirror Spaces it holds the `mirror_space` role in, and can be
 //! paired to an owner who manages it from the app. See `deploy/server/README.md` and
 //! `docs/bots.md`.
+// Linux: the netlink types under the network stack nest deep enough that the
+// bot futures' Send checks pass rustc's default recursion limit of 128 (E0275).
+#![recursion_limit = "256"]
 mod control;
 
 mod paths;

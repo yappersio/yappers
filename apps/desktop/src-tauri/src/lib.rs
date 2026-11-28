@@ -4,6 +4,10 @@
 // Without the app (the headless server's build) the commands and windows that use most of the
 // state layer are not compiled, so much of it is unused there; the app's build still checks it.
 #![cfg_attr(not(feature = "gui"), allow(dead_code, unused_imports))]
+// Linux: the netlink types under the network stack nest deep enough that the
+// headless bot account and rebind futures pass rustc's default Send-check
+// recursion limit of 128 (E0275).
+#![recursion_limit = "256"]
 #[cfg(feature = "gui")]
 mod account_backup_commands;
 #[cfg(feature = "gui")]

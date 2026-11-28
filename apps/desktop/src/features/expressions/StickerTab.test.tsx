@@ -1,8 +1,13 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
+import { enCatalog } from "../../i18n/catalogs/en";
 import { I18nProvider } from "../../i18n/I18nProvider";
+import { STICKER_GUIDE_URL } from "../../shared/links/externalLinks";
+import type { Confirm, ConfirmRequest, ConfirmResult } from "../../shared/ui/overlay/useConfirm";
+import { createLinkOpener } from "../messageBody/linkOpen";
+import { AddPackDialog } from "./AddPackDialog";
 import { StickerTab } from "./StickerTab";
 
 function render(): string {
@@ -19,15 +24,93 @@ describe("StickerTab", () => {
   it("offers adding and managing stickers, with the built-in packs before any of the person's own", () => {
     const html = render();
     expect(html).toContain("Add sticker");
+    // The pack row ends with a tile that opens the person's own pack flow.
+    expect(html).toContain("Add your pack");
     // "Manage stickers" links to Settings -> Stickers; the old in-picker manager is gone.
     expect(html).toContain("Manage stickers");
     expect(html).not.toContain('role="dialog"');
     expect(html).toContain("role=\"grid\"");
     // The bundled packs fill an empty tab: no "No stickers yet." and no empty personal grid.
-    expect(html).toContain("Test dots (placeholder)");
-    expect(html).toContain('aria-label="Bounce, Sticker"');
+    expect(html).toContain("Yapper");
+    expect(html).toContain('aria-label="Angry, Sticker"');
     expect(html).not.toContain("No stickers yet.");
     expect(html).not.toContain('data-part="sticker-grid"');
+  });
+});
+
+describe("Add your pack", () => {
+  it("offers the two existing personal-pack flows", () => {
+    const html = renderToStaticMarkup(
+      <I18nProvider initialPreference="en" systemLanguages={["en"]}>
+        <AddPackDialog
+          open
+          portal={false}
+          onClose={() => {}}
+          onAddSticker={() => {}}
+          onImport={() => {}}
+        />
+      </I18nProvider>,
+    );
+    expect(html).toContain("Add your pack");
+    expect(html).toContain("Make a pack with your own stickers, or import one from a link.");
+    expect(html).toContain("Add sticker");
+    expect(html).toContain("Import pack from link");
+  });
+
+  it("puts Browse packs beside the two personal-pack flows when the catalog is offered", () => {
+    const html = renderToStaticMarkup(
+      <I18nProvider initialPreference="en" systemLanguages={["en"]}>
+        <AddPackDialog
+          open
+          portal={false}
+          onClose={() => {}}
+          onAddSticker={() => {}}
+          onImport={() => {}}
+          onBrowsePacks={() => {}}
+        />
+      </I18nProvider>,
+    );
+    expect(html).toContain("Browse packs");
+    expect(html).toContain("Add sticker");
+    expect(html).toContain("Import pack from link");
+  });
+});
+
+describe("Sticker guide", () => {
+  it("opens the guide through the external-link confirmation", async () => {
+    const asked: ConfirmRequest<unknown>[] = [];
+    const confirm = (async (request: ConfirmRequest<unknown>) => {
+      asked.push(request);
+      await request.action?.(new AbortController().signal);
+      return { status: "confirmed" } as ConfirmResult<unknown>;
+    }) as Confirm;
+    const open = vi.fn(async () => {});
+    const opener = createLinkOpener({
+      accountId: "a".repeat(64),
+      isTrusted: () => false,
+      trust: () => {},
+      open,
+      confirm,
+      text: enCatalog.messageBody.link,
+      failed: () => {},
+    });
+    await expect(opener(STICKER_GUIDE_URL, STICKER_GUIDE_URL)).resolves.toBe("opened");
+    expect(asked[0]?.title).toBe("Open this link?");
+    expect(open).toHaveBeenCalledWith("https://yappers.io/stickers");
+  });
+});
+
+describe("Settings -> Stickers", () => {
+  it("offers the same sticker-pack guide entry", async () => {
+    const { SettingsStickersSection } = await import("../settings/SettingsStickersSection");
+    const html = renderToStaticMarkup(
+      <MemoryRouter initialEntries={[{ pathname: "/settings", state: { accountId: "a".repeat(64) } }]}>
+        <I18nProvider initialPreference="en" systemLanguages={["en"]}>
+          <SettingsStickersSection />
+        </I18nProvider>
+      </MemoryRouter>,
+    );
+    expect(html).toContain("How to make a sticker pack");
   });
 });
 

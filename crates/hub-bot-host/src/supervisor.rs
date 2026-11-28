@@ -1943,7 +1943,8 @@ mod tests {
             libc::close(root_fd);
         }
         assert!(moved, "the entry is moved");
-        assert_eq!(counter, 1, "the taken name is skipped");
+        // The counter is the next name to try: name 0 was taken, name 1 was used.
+        assert_eq!(counter, 2, "the taken name is skipped");
         assert!(root.path().join(clear_name(seed, 1)).is_file());
         assert!(
             root.path().join(&bait).join("keep").is_file(),
@@ -1987,7 +1988,8 @@ mod tests {
             libc::close(root_fd);
         }
         assert!(moved, "the entry is moved");
-        assert_eq!(counter, 1, "the emptied folder's name is skipped");
+        // The counter is the next name to try: name 0 is the emptied folder, name 1 was used.
+        assert_eq!(counter, 2, "the emptied folder's name is skipped");
         assert!(!root.path().join(&avoid_name).exists());
         assert!(root.path().join(clear_name(seed, 1)).is_file());
     }

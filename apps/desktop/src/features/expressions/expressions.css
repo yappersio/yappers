@@ -11,12 +11,17 @@
   position: sticky;
   inset-block-start: 0;
   z-index: var(--hub-layer-local-raised);
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
   padding-block-end: var(--hub-space-2);
   background: var(--hub-surface-overlay-solid, var(--hub-surface-content));
   border-block-end: 1px solid var(--hub-border-subtle);
 }
 
 .hub-scope-expression-picker.hub-part-tabs .hub-scope-segmented {
+  flex: 1 1 auto;
+  min-inline-size: 0;
   inline-size: 100%;
 }
 
@@ -227,6 +232,38 @@
   outline-offset: 2px;
 }
 
+/* The picker's last pack tile: the way into the person's own pack flow. */
+.hub-expression-sticker-add {
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: var(--hub-space-1);
+  inline-size: 100%;
+  block-size: 100%;
+  padding: var(--hub-space-2);
+  color: var(--hub-text-secondary);
+  text-align: center;
+  background: var(--hub-surface-content-muted);
+  border: 1px dashed var(--hub-border-subtle);
+  border-radius: var(--hub-radius-control);
+  cursor: pointer;
+}
+
+.hub-expression-sticker-add span {
+  font-size: var(--hub-font-size-xs);
+  line-height: 1.2;
+}
+
+.hub-expression-sticker-add:hover {
+  color: var(--hub-text-primary);
+  border-color: var(--hub-border-strong, var(--hub-border-subtle));
+}
+
+.hub-expression-sticker-add:focus-visible {
+  outline: 2px solid var(--hub-border-focus);
+  outline-offset: 2px;
+}
+
 .hub-expression-sticker-broken {
   color: var(--hub-text-secondary);
   font-size: var(--hub-font-size-xs);
@@ -290,6 +327,7 @@
 }
 
 @media (forced-colors: active) {
+  .hub-expression-sticker-add,
   .hub-expression-sticker-pick,
   .hub-expression-sticker-star,
   .hub-expression-sticker-remove {
@@ -424,8 +462,10 @@
   max-inline-size: 200px;
 }
 
-/* Add sticker and Import pack: one column on the dialog's readable surface. */
+/* Add sticker, Import pack and the picker's Add your pack step: one column on
+   the dialog's readable surface. */
 .hub-sticker-add,
+.hub-sticker-add-pack,
 .hub-sticker-import {
   display: grid;
   gap: var(--hub-space-3);

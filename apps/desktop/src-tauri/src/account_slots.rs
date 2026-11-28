@@ -81,6 +81,8 @@ const ROOT_FILES: &[&str] = &[
     // Slots whose page storage a wipe still owes a purge; the page reads it at boot.
     crate::web_storage_purge::WEB_STORAGE_PURGE_FILE,
     "web-storage-purge.json.tmp",
+    // The device-wide signed-catalog rollback floor, beside the accounts it covers.
+    crate::state::STICKER_CATALOG_FLOOR_FILE,
 ];
 
 /// What an accounts root holds before any store opens.
@@ -1354,6 +1356,17 @@ mod tests {
             "a pending page storage purge is a known root file, not old data"
         );
         fs::remove_file(root.path().join("web-storage-purge.json")).unwrap();
+        fs::write(
+            root.path().join(crate::state::STICKER_CATALOG_FLOOR_FILE),
+            b"{}",
+        )
+        .unwrap();
+        assert_eq!(
+            inspect_layout(root.path()).unwrap(),
+            AccountLayout::Fresh,
+            "the sticker catalog floor is a known root file, not old data"
+        );
+        fs::remove_file(root.path().join(crate::state::STICKER_CATALOG_FLOOR_FILE)).unwrap();
         fs::write(root.path().join("hub.redb"), b"old store").unwrap();
         assert_eq!(inspect_layout(root.path()).unwrap(), AccountLayout::Legacy);
         fs::remove_file(root.path().join("hub.redb")).unwrap();

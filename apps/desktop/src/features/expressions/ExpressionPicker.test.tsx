@@ -84,8 +84,13 @@ describe("the expressions picker", () => {
   });
 
   it("shows the built-in sticker packs on the sticker tab, in the reader's language", () => {
-    expect(render("en", "sticker")).toContain("Test dots (placeholder)");
-    expect(render("tr", "sticker")).toContain("Test noktaları (geçici)");
+    expect(render("en", "sticker")).toContain("Yapper");
+    expect(render("tr", "sticker")).toContain("Yapper");
+  });
+
+  it("puts the sticker-pack guide help button in the picker header on the sticker tab", () => {
+    expect(render("en", "sticker")).toContain('aria-label="How to make a sticker pack"');
+    expect(render("en", "emoji")).not.toContain('aria-label="How to make a sticker pack"');
   });
 });
 

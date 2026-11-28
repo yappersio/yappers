@@ -16,6 +16,7 @@ import {
   type PersonalSticker,
 } from "../expressions/personalStickerStore";
 import { StickerCatalogDialog } from "../expressions/StickerCatalogDialog";
+import { StickerGuideButton } from "../expressions/StickerGuideButton";
 import { useStickerCatalogSettings } from "../expressions/stickerCatalogSettings";
 import { StickerImage } from "../expressions/StickerImage";
 import { useStickerSource } from "../expressions/StickerTab";
@@ -66,6 +67,7 @@ export function SettingsStickersSection() {
           >
             {text.packs.create}
           </HubButton>
+          <StickerGuideButton />
         </>
       }
     >
