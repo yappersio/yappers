@@ -3,7 +3,10 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex, OnceLock, PoisonError, Weak},
+    sync::{
+        Arc, Mutex, OnceLock, PoisonError, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use hub_core::ids::{AccountId, DeviceId, RoomId};
@@ -18,8 +21,9 @@ const MAX_ENDPOINT_REGISTRIES: usize = 512;
 const MAX_OBSERVED_CONNECTIONS: usize = 1024;
 type Registries = BTreeMap<EndpointId, Weak<ConnectionObserver>>;
 static REGISTRIES: OnceLock<Mutex<Registries>> = OnceLock::new();
-type Purposes = BTreeMap<EndpointId, ConnectionPurpose>;
+type Purposes = BTreeMap<EndpointId, (u64, ConnectionPurpose)>;
 static PURPOSES: OnceLock<Mutex<Purposes>> = OnceLock::new();
+static NEXT_PURPOSE_TAG: AtomicU64 = AtomicU64::new(0);
 
 /// What authenticated this connection, attached locally when that protocol
 /// had verified the peer. It is never persisted, sent, or inferred from a
@@ -126,16 +130,32 @@ impl ConnectionPurpose {
 /// Attaches the local purpose of an authenticated peer endpoint. Bounded and
 /// overwritten in place; no wire format and no persistence.
 pub fn tag_endpoint_purpose(remote: EndpointId, purpose: ConnectionPurpose) {
+    let sequence = NEXT_PURPOSE_TAG.fetch_add(1, Ordering::Relaxed);
     let mut purposes = PURPOSES
         .get_or_init(Default::default)
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
+    insert_purpose(&mut purposes, remote, purpose, sequence);
+}
+
+fn insert_purpose(
+    purposes: &mut Purposes,
+    remote: EndpointId,
+    purpose: ConnectionPurpose,
+    sequence: u64,
+) {
     if purposes.len() >= MAX_OBSERVED_CONNECTIONS && !purposes.contains_key(&remote) {
         // A full map of old endpoints must not hide every new authenticated
-        // connection: keep the newest purpose, bound the map by evicting one.
-        purposes.pop_first();
+        // connection: keep live labels by replacing the least recently tagged.
+        if let Some(oldest) = purposes
+            .iter()
+            .min_by_key(|(_, (tagged, _))| *tagged)
+            .map(|(remote, _)| *remote)
+        {
+            purposes.remove(&oldest);
+        }
     }
-    purposes.insert(remote, purpose);
+    purposes.insert(remote, (sequence, purpose));
 }
 
 /// The local purpose attached to `remote`, if its protocol authenticated it.
@@ -146,7 +166,7 @@ pub fn endpoint_purpose(remote: EndpointId) -> Option<ConnectionPurpose> {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .get(&remote)
-        .cloned()
+        .map(|(_, purpose)| purpose.clone())
 }
 
 /// Drops a purpose when its connection is gone.
@@ -431,7 +451,7 @@ impl ConnectionObserver {
             .unwrap_or_else(PoisonError::into_inner);
         purposes.retain(|remote, _| live.contains(remote));
         for (remote, peer) in peers.iter_mut() {
-            peer.purpose = purposes.get(remote).cloned();
+            peer.purpose = purposes.get(remote).map(|(_, purpose)| purpose.clone());
         }
         EndpointConnectionSnapshot {
             peers: peers.into_values().collect(),
@@ -781,6 +801,50 @@ mod tests {
         );
         let ip = "https://192.0.2.7:8443/".parse::<iroh::RelayUrl>().unwrap();
         assert_eq!(relay_host_label(&ip), None);
+    }
+
+    #[test]
+    fn a_full_purpose_map_evicts_the_least_recently_tagged_endpoint() {
+        fn endpoint_id(index: u64) -> EndpointId {
+            let mut bytes = [0_u8; 32];
+            bytes[..8].copy_from_slice(&index.to_be_bytes());
+            SecretKey::from_bytes(&bytes).public()
+        }
+
+        let mut purposes = Purposes::new();
+        let ids = (0..MAX_OBSERVED_CONNECTIONS)
+            .map(|index| endpoint_id(u64::try_from(index).unwrap()))
+            .collect::<Vec<_>>();
+        for (sequence, remote) in ids.iter().enumerate() {
+            insert_purpose(
+                &mut purposes,
+                *remote,
+                ConnectionPurpose::mailbox(),
+                u64::try_from(sequence).unwrap(),
+            );
+        }
+        let renewed = ids[0];
+        insert_purpose(
+            &mut purposes,
+            renewed,
+            ConnectionPurpose::mailbox(),
+            u64::try_from(MAX_OBSERVED_CONNECTIONS).unwrap() + 1,
+        );
+        let newest = endpoint_id(u64::try_from(MAX_OBSERVED_CONNECTIONS).unwrap());
+        insert_purpose(
+            &mut purposes,
+            newest,
+            ConnectionPurpose::mailbox(),
+            u64::try_from(MAX_OBSERVED_CONNECTIONS).unwrap() + 2,
+        );
+
+        assert_eq!(purposes.len(), MAX_OBSERVED_CONNECTIONS);
+        assert!(purposes.contains_key(&renewed), "the renewed label stays");
+        assert!(purposes.contains_key(&newest), "the newest label arrives");
+        assert!(
+            !purposes.contains_key(&ids[1]),
+            "the least recently tagged entry is replaced"
+        );
     }
 
     #[tokio::test]
