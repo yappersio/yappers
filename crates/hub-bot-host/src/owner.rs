@@ -224,6 +224,23 @@ impl OwnerService {
             .bot
             .take_stale_pairing_accepts(now.saturating_sub(BOT_PAIR_CODE_LIFETIME_MS))
             .unwrap_or_default();
+        // A pairing nobody approved within its window expires, and its friendship goes.
+        let expired = self
+            .bot
+            .take_expired_pending_owners(now.saturating_sub(crate::bot::PENDING_OWNER_FOR_MS))
+            .unwrap_or_default();
+        for account in expired {
+            if !self.bot.is_owner(&account) {
+                self.bot.host().logs().append(&format!(
+                    "[host] the pairing of {} expired unapproved",
+                    short(&account)
+                ));
+                let _ = self
+                    .account
+                    .call(AccountCall::FriendRemove { account })
+                    .await;
+            }
+        }
         for account in stale {
             if !self.bot.is_owner(&account) && !self.bot.is_pending_owner(&account) {
                 tracing::info!(bot = %self.bot.name(), "a friend accepted for pairing never proved; removed");
@@ -513,6 +530,7 @@ mod tests {
             account.clone(),
             Limits::default(),
             local,
+            Arc::default(),
         )
         .unwrap();
         let service = Arc::new(OwnerService {
@@ -771,6 +789,22 @@ mod tests {
             .find(|l| l.starts_with("yappers-bot-pair:"))
             .unwrap();
         BotPairCode::decode(line).unwrap()
+    }
+
+    /// A pairing nobody approves expires after its window, and its friendship is removed.
+    #[tokio::test]
+    async fn an_unapproved_pairing_expires_and_its_friendship_goes() {
+        let (_root, bot, fake, service) = setup().await;
+        let stranger = hex(id(9));
+        bot.add_pending_owner(PendingOwner {
+            account: stranger.clone(),
+            words: "a b c d".into(),
+            requested_at_ms: now_ms() - crate::bot::PENDING_OWNER_FOR_MS - 1,
+        })
+        .unwrap();
+        service.tend().await;
+        assert!(!bot.is_pending_owner(&stranger));
+        assert!(lock(&fake.calls).contains(&AccountCall::FriendRemove { account: stranger }));
     }
 
     /// M1: a proof makes a pending owner with the redeemer's words; only approve grants.

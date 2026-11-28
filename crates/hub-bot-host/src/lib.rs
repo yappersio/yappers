@@ -20,6 +20,8 @@ pub mod kv;
 #[cfg(feature = "host")]
 pub mod logs;
 #[cfg(feature = "host")]
+pub mod mirrors;
+#[cfg(feature = "host")]
 pub mod owner;
 #[cfg(feature = "host")]
 pub mod package;

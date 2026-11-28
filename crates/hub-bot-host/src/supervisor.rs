@@ -13,9 +13,12 @@
 //!   [`Limits::flood_seconds`] seconds in a row restarts the bot.
 //! - **Isolation:** its environment is cleared to a short allowlist, so no server secret
 //!   (key file path, passphrase) reaches it, and its folder is its package. With
-//!   [`Limits::run_as`] (a server's `YAPPERS_SERVER_SCRIPT_USER`, Unix) it runs as that
-//!   low-privilege user, which cannot read the server key, the control socket or the accounts;
-//!   without it, it runs with the server user's rights. docs/bots.md ("Security") says what
+//!   [`Limits::run_as`] (a server assigns each bot its own `yappers-bot-<n>` user, Unix) it
+//!   runs as that low-privilege user, which cannot read the server key, the control socket,
+//!   the accounts or another bot's script and files; with [`Limits::sandbox`] (Linux, `bwrap`)
+//!   it runs in its own PID namespace, unable to see or signal other processes; without
+//!   either, it runs with the server user's rights. Its temporary files go to its own folder
+//!   ([`Spec::tmp`]). docs/bots.md ("Security") says what
 //!   is and is not isolated.
 use crate::protocol::{self, ErrorCode, Incoming, Refusal};
 use crate::rate::{Backoff, FloodMeter, TokenBucket};
@@ -58,6 +61,10 @@ pub trait Host: Send + Sync + 'static {
     /// Executes one request of `kind`; the answer is the reply's `result` or its refusal.
     /// One line of the bot's own log (its stderr, the supervisor's notes).
     fn log(&self, _line: &str) {}
+    /// A stopped script could not be killed (logged, and counted for `status`).
+    fn stop_failed(&self, line: &str) {
+        self.log(line);
+    }
     fn handle<'a>(
         &'a self,
         bot: &'a str,
@@ -76,6 +83,9 @@ pub struct Limits {
     pub event_queue: usize,
     /// Run the script as this user (Unix); `None` runs it as the server user.
     pub run_as: Option<RunAs>,
+    /// Run the script in its own PID namespace with `bwrap` (Linux), when no user of its own
+    /// is available.
+    pub sandbox: bool,
 }
 
 impl Default for Limits {
@@ -88,6 +98,7 @@ impl Default for Limits {
             ping_interval: Duration::from_secs(30),
             event_queue: 1024,
             run_as: None,
+            sandbox: false,
         }
     }
 }
@@ -101,6 +112,8 @@ pub struct Spec {
     pub dir: std::path::PathBuf,
     /// Extra environment beside the allowlist (tests only set it).
     pub env: Vec<(String, String)>,
+    /// The script's own temporary folder (`TMPDIR`, `TMP`, `TEMP`), instead of the server's.
+    pub tmp: Option<std::path::PathBuf>,
 }
 
 /// The environment a bot keeps from the server's: enough to find its runtime, nothing else.
@@ -127,6 +140,8 @@ pub struct Handle {
     events: mpsc::Sender<Value>,
     pub dropped_events: Arc<AtomicU64>,
     pub starts: Arc<AtomicU64>,
+    /// The running script's process id, 0 while none runs.
+    pub pid: Arc<std::sync::atomic::AtomicU32>,
     stop: watch::Sender<bool>,
 }
 
@@ -162,10 +177,12 @@ pub fn spawn(spec: Spec, limits: Limits, host: Arc<dyn Host>) -> Handle {
     let (events, mut queue) = mpsc::channel(limits.event_queue.max(1));
     let (stop, mut stopped) = watch::channel(false);
     let starts = Arc::new(AtomicU64::new(0));
+    let pid = Arc::new(std::sync::atomic::AtomicU32::new(0));
     let handle = Handle {
         events,
         dropped_events: Arc::new(AtomicU64::new(0)),
         starts: Arc::clone(&starts),
+        pid: Arc::clone(&pid),
         stop,
     };
     tokio::spawn(async move {
@@ -176,8 +193,15 @@ pub fn spawn(spec: Spec, limits: Limits, host: Arc<dyn Host>) -> Handle {
             }
             let started = Instant::now();
             starts.fetch_add(1, Ordering::Relaxed);
-            let ended = match start(&spec, limits.run_as) {
-                Ok(child) => run(&spec, &limits, &host, child, &mut queue, &mut stopped).await,
+            let ended = match start(&spec, &limits) {
+                Ok(mut child) => {
+                    pid.store(child.id().unwrap_or(0), Ordering::Relaxed);
+                    let ended =
+                        run(&spec, &limits, &host, &mut child, &mut queue, &mut stopped).await;
+                    stop_child(child, &host).await;
+                    pid.store(0, Ordering::Relaxed);
+                    ended
+                }
                 Err(error) => Ended::Failed(format!("cannot start: {error}")),
             };
             match ended {
@@ -203,10 +227,17 @@ pub fn script_env(
     spec: &Spec,
     lookup: impl Fn(&str) -> Option<std::ffi::OsString>,
 ) -> Vec<(String, std::ffi::OsString)> {
+    let temp = ["TMPDIR", "TMP", "TEMP"];
     let mut env: Vec<(String, std::ffi::OsString)> = ENV_ALLOW
         .iter()
+        .filter(|name| spec.tmp.is_none() || !temp.contains(name))
         .filter_map(|name| lookup(name).map(|value| ((*name).to_owned(), value)))
         .collect();
+    if let Some(tmp) = &spec.tmp {
+        for name in temp {
+            env.push((name.to_owned(), tmp.clone().into_os_string()));
+        }
+    }
     env.push(("YAPPERS_BOT_NAME".to_owned(), spec.name.clone().into()));
     for (name, value) in &spec.env {
         env.push((name.clone(), value.into()));
@@ -214,10 +245,37 @@ pub fn script_env(
     env
 }
 
-fn start(spec: &Spec, run_as: Option<RunAs>) -> std::io::Result<Child> {
-    let mut command = Command::new(&spec.program);
+/// The program and arguments that start `spec`: as is, or inside `bwrap` with its own PID
+/// namespace and `/proc` (the rest of the file system as the server sees it).
+pub fn command_line(spec: &Spec, sandbox: bool) -> (String, Vec<String>) {
+    if !sandbox {
+        return (spec.program.clone(), spec.args.clone());
+    }
+    let mut args: Vec<String> = [
+        "--dev-bind",
+        "/",
+        "/",
+        "--proc",
+        "/proc",
+        "--unshare-pid",
+        "--die-with-parent",
+        "--new-session",
+        "--",
+    ]
+    .iter()
+    .map(|a| (*a).to_owned())
+    .collect();
+    args.push(spec.program.clone());
+    args.extend(spec.args.iter().cloned());
+    ("bwrap".to_owned(), args)
+}
+
+fn start(spec: &Spec, limits: &Limits) -> std::io::Result<Child> {
+    let run_as = limits.run_as;
+    let (program, args) = command_line(spec, limits.sandbox);
+    let mut command = Command::new(program);
     command
-        .args(&spec.args)
+        .args(&args)
         .current_dir(&spec.dir)
         .env_clear()
         .envs(script_env(spec, |name| std::env::var_os(name)))
@@ -311,12 +369,42 @@ enum Ended {
     Failed(String),
 }
 
-/// One run of the child, until it exits, misbehaves or the bot is stopped.
+/// How long a killed script may take to exit before the kill counts as failed.
+const KILL_WAIT: Duration = Duration::from_secs(5);
+
+/// Kills `child` unless it exited, and makes sure it is gone: a kill the system refused (the
+/// server lacking CAP_KILL for a script running as another user) or a process still there
+/// after [`KILL_WAIT`] is logged and counted, never ignored.
+async fn stop_child(mut child: Child, host: &Arc<dyn Host>) {
+    if matches!(child.try_wait(), Ok(Some(_))) {
+        return;
+    }
+    let pid = child.id().unwrap_or(0);
+    if let Err(error) = child.start_kill() {
+        tracing::error!(pid, %error, "a bot script could not be stopped");
+        host.stop_failed(&format!(
+            "[host] could not stop the script (pid {pid}): {error}"
+        ));
+        return;
+    }
+    match tokio::time::timeout(KILL_WAIT, child.wait()).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => host.stop_failed(&format!(
+            "[host] could not confirm the script stopped (pid {pid}): {error}"
+        )),
+        Err(_) => host.stop_failed(&format!(
+            "[host] the script (pid {pid}) is still running after being stopped"
+        )),
+    }
+}
+
+/// One run of the child, until it exits, misbehaves or the bot is stopped; the caller stops
+/// the child after ([`stop_child`]).
 async fn run(
     spec: &Spec,
     limits: &Limits,
     host: &Arc<dyn Host>,
-    mut child: Child,
+    child: &mut Child,
     queue: &mut mpsc::Receiver<Value>,
     stopped: &mut watch::Receiver<bool>,
 ) -> Ended {
@@ -345,7 +433,6 @@ async fn run(
     let mut ping_counter = 0_u64;
     loop {
         tokio::select! {
-            // Returning drops the child, which kills it (`kill_on_drop`).
             _ = stopped.changed() => return Ended::Stopped,
             status = child.wait() => {
                 return Ended::Failed(format!("exited: {}", status.map_or_else(|e| e.to_string(), |s| s.to_string())));
@@ -582,6 +669,7 @@ mod tests {
             ],
             dir: std::env::temp_dir(),
             env: vec![(MODE.into(), mode.into())],
+            tmp: None,
         }
     }
 
@@ -590,6 +678,55 @@ mod tests {
         while !check() {
             assert!(Instant::now() < deadline, "timed out waiting for {what}");
             tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// N2: a stopped script's process is gone, not left running (Linux, where its pid can be
+    /// looked up in /proc).
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_stopped_scripts_process_is_gone() {
+        let host = Arc::new(Recorder::default());
+        let handle = spawn(spec("silent"), Limits::default(), host.clone());
+        until("the script to start", || {
+            handle.pid.load(Ordering::Relaxed) != 0
+        })
+        .await;
+        let pid = handle.pid.load(Ordering::Relaxed);
+        let proc_dir = std::path::PathBuf::from(format!("/proc/{pid}"));
+        assert!(proc_dir.exists());
+        handle.stop();
+        until("the stopped script to be gone", || {
+            !proc_dir.exists()
+                || std::fs::read_to_string(proc_dir.join("stat"))
+                    .is_ok_and(|stat| stat.contains(") Z "))
+        })
+        .await;
+    }
+
+    /// N1: a script without a user of its own runs in its own PID namespace through bwrap.
+    #[test]
+    fn a_sandboxed_script_starts_inside_bwrap() {
+        let plain = command_line(&spec("x"), false);
+        assert_eq!(plain.0, spec("x").program);
+        let (program, args) = command_line(&spec("x"), true);
+        assert_eq!(program, "bwrap");
+        assert!(args.windows(2).any(|w| w == ["--proc", "/proc"]));
+        assert!(args.contains(&"--unshare-pid".to_owned()));
+        let split = args.iter().position(|a| a == "--").unwrap();
+        assert_eq!(args[split + 1], spec("x").program);
+    }
+
+    /// N1: a script's temporary files go to its own folder, not the server's.
+    #[test]
+    fn a_script_gets_its_own_temporary_folder() {
+        let mut with_tmp = spec("x");
+        with_tmp.tmp = Some(std::path::PathBuf::from("/bots/x/tmp"));
+        let env = script_env(&with_tmp, |name| Some(format!("/server/{name}").into()));
+        for name in ["TMPDIR", "TMP", "TEMP"] {
+            let values: Vec<_> = env.iter().filter(|(n, _)| n == name).collect();
+            assert_eq!(values.len(), 1, "{name}");
+            assert_eq!(values[0].1, std::ffi::OsString::from("/bots/x/tmp"));
         }
     }
 

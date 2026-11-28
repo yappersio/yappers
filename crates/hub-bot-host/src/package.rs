@@ -298,8 +298,12 @@ pub async fn fetch(source: &Source, staging: &Path) -> Result<Fetched, String> {
             let zip = bounded_body(response, MAX_ZIP_BYTES).await?;
             // The codeload zip holds one top folder, `<repo>-<sha>/`.
             unpack(&zip, staging, Some(path))?;
+            // A commit named by its sha may come from any fork: unless GitHub says the default
+            // branch contains it (one bounded request), the preview says so.
+            let on_default_branch =
+                named_sha && on_default_branch(&client, owner, repo, &sha).await;
             let mut fetched = finish(staging, sha)?;
-            fetched.commit_from_any_fork = named_sha;
+            fetched.commit_from_any_fork = named_sha && !on_default_branch;
             Ok(fetched)
         }
         Source::ZipUrl(url) => {
@@ -326,6 +330,35 @@ pub async fn fetch(source: &Source, staging: &Path) -> Result<Fetched, String> {
             finish(staging, pin)
         }
     }
+}
+
+/// Whether a GitHub compare of the default branch with a commit (`HEAD...<sha>`) says the
+/// branch contains the commit.
+fn contained_in_default_branch(compare: &serde_json::Value) -> bool {
+    matches!(compare["status"].as_str(), Some("behind" | "identical"))
+}
+
+/// Asks GitHub once whether `owner/repo`'s default branch contains `sha`; any failure answers
+/// no (the preview then keeps its fork warning).
+async fn on_default_branch(client: &reqwest::Client, owner: &str, repo: &str, sha: &str) -> bool {
+    let Ok(response) = client
+        .get(format!(
+            "https://api.github.com/repos/{owner}/{repo}/compare/HEAD...{sha}?per_page=1"
+        ))
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+    else {
+        return false;
+    };
+    if !response.status().is_success() {
+        return false;
+    }
+    bounded_body(response, 256 * 1024)
+        .await
+        .ok()
+        .and_then(|body| serde_json::from_slice::<serde_json::Value>(&body).ok())
+        .is_some_and(|compare| contained_in_default_branch(&compare))
 }
 
 fn finish(staging: &Path, pin: String) -> Result<Fetched, String> {
@@ -645,8 +678,7 @@ pub fn install(staging: &Path, target: &Path) -> Result<(), String> {
         return Err(error.to_string());
     }
     let _ = std::fs::remove_dir_all(&old);
-    // A script running as its own user reads its package, and only that.
-    crate::files::readable_tree(target)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -971,5 +1003,21 @@ mod tests {
         let manifest = read_manifest(dir.path()).unwrap();
         assert_eq!(manifest.author, "Adaevil");
         assert_eq!(manifest.description, "hithere");
+    }
+
+    /// L9: a pinned sha counts as the repository's own only when its default branch contains
+    /// it; anything else keeps the fork warning.
+    #[test]
+    fn a_pinned_commit_on_the_default_branch_loses_the_fork_warning() {
+        for (status, contained) in [
+            ("behind", true),
+            ("identical", true),
+            ("ahead", false),
+            ("diverged", false),
+        ] {
+            let compare = serde_json::json!({ "status": status });
+            assert_eq!(contained_in_default_branch(&compare), contained, "{status}");
+        }
+        assert!(!contained_in_default_branch(&serde_json::json!({})));
     }
 }

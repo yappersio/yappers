@@ -48,6 +48,8 @@ pub struct BotHost {
     invocations: Mutex<VecDeque<(String, String)>>,
     latencies: Mutex<VecDeque<Duration>>,
     limits: Limits,
+    /// Stopped scripts that could not be killed (`status` shows it).
+    stop_failures: std::sync::atomic::AtomicU64,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -112,6 +114,11 @@ fn percentile(durations: &VecDeque<Duration>, p: f64) -> Option<u64> {
 }
 
 impl BotHost {
+    /// The limits its script runs under (the run-as user among them).
+    pub fn limits(&self) -> &Limits {
+        &self.limits
+    }
+
     /// The host of `account`'s bot; its kv store and log live sealed in the account's folder.
     pub fn new(name: &str, account: Arc<dyn BotAccount>, limits: Limits) -> Arc<Self> {
         let dir = account.data_dir();
@@ -125,6 +132,7 @@ impl BotHost {
             invocations: Mutex::new(VecDeque::new()),
             latencies: Mutex::new(VecDeque::new()),
             limits,
+            stop_failures: std::sync::atomic::AtomicU64::new(0),
         })
     }
 
@@ -183,6 +191,7 @@ impl BotHost {
             "requests": latencies.len(),
             "p50Ms": percentile(&latencies, 0.50),
             "p95Ms": percentile(&latencies, 0.95),
+            "stopFailures": self.stop_failures.load(std::sync::atomic::Ordering::Relaxed),
             "commands": lock(&self.commands).iter().map(|c| c.name.clone()).collect::<Vec<_>>(),
         })
     }
@@ -601,6 +610,12 @@ impl Host for BotHost {
     }
 
     fn log(&self, line: &str) {
+        self.logs.append(line);
+    }
+
+    fn stop_failed(&self, line: &str) {
+        self.stop_failures
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.logs.append(line);
     }
 }

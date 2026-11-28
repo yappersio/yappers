@@ -59,6 +59,66 @@ pub fn readable_tree(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Makes the tree at `path` (a bot's package) readable by the user its script runs as and by
+/// no other bot's user: kept the server's, with the script user's own group (folders 0750,
+/// files 0640), so the server still replaces and removes it. Without a user of its own the
+/// script runs as the server user and the tree stays private (0700/0600). Links are not
+/// followed. Changing the group needs CAP_CHOWN (the systemd unit and the Docker image give
+/// it).
+pub fn bot_readable_tree(
+    path: &Path,
+    run_as: Option<crate::supervisor::RunAs>,
+) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir_mode, file_mode) = if run_as.is_some() {
+            (0o750, 0o640)
+        } else {
+            (0o700, 0o600)
+        };
+        let mut pending = vec![path.to_path_buf()];
+        while let Some(next) = pending.pop() {
+            let meta = std::fs::symlink_metadata(&next).map_err(|e| e.to_string())?;
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if let Some(run_as) = run_as {
+                std::os::unix::fs::lchown(&next, None, Some(run_as.gid))
+                    .map_err(|e| format!("{}: {e}", next.display()))?;
+            }
+            let mode = if meta.is_dir() { dir_mode } else { file_mode };
+            std::fs::set_permissions(&next, std::fs::Permissions::from_mode(mode))
+                .map_err(|e| format!("{}: {e}", next.display()))?;
+            if meta.is_dir() {
+                for entry in std::fs::read_dir(&next).map_err(|e| e.to_string())? {
+                    pending.push(entry.map_err(|e| e.to_string())?.path());
+                }
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (path, run_as);
+    Ok(())
+}
+
+/// Gives the folder `path` (a script's temporary folder) to the user its script runs as:
+/// owned by it, 0700. Without one it stays the server user's, 0700.
+pub fn bot_owned_directory(
+    path: &Path,
+    run_as: Option<crate::supervisor::RunAs>,
+) -> Result<(), String> {
+    private_directory(path)?;
+    #[cfg(unix)]
+    if let Some(run_as) = run_as {
+        std::os::unix::fs::lchown(path, Some(run_as.uid), Some(run_as.gid))
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    #[cfg(not(unix))]
+    let _ = run_as;
+    Ok(())
+}
+
 /// Writes `bytes` to `path` atomically, private to the server user (0600 on Unix).
 pub fn private_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;

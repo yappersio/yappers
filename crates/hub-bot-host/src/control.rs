@@ -37,6 +37,10 @@ pub enum ControlCommand {
     },
     JoinSpace {
         invite: String,
+        /// The Space's mode for this bot; the bot's default when absent (a server bot mirrors,
+        /// a local bot is standard).
+        #[serde(default)]
+        mode: Option<SpaceMode>,
     },
     LeaveSpace {
         space: String,
@@ -69,6 +73,21 @@ pub enum ControlCommand {
         #[serde(default)]
         limit: Option<String>,
     },
+}
+
+/// How a bot holds one Space it is in.
+///
+/// - `mirror`: the bot is the Space's mirror on its host (full history, files by its file
+///   mode, mirror standing); one bot per host per Space.
+/// - `standard`: a member's storage from the join on, no backfill beyond the newest week, no
+///   file downloads.
+///
+/// New modes are new values: an older bot refuses a mode it does not know.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpaceMode {
+    Mirror,
+    Standard,
 }
 
 impl ControlCommand {
@@ -313,7 +332,10 @@ mod tests {
                 about: None,
                 avatar_png: None,
             },
-            ControlCommand::JoinSpace { invite: "x".into() },
+            ControlCommand::JoinSpace {
+                invite: "x".into(),
+                mode: Some(SpaceMode::Mirror),
+            },
             ControlCommand::LeaveSpace { space: "aa".into() },
             ControlCommand::FriendAdd { code: "c".into() },
             ControlCommand::FriendRemove {

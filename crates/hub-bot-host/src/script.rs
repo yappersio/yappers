@@ -35,6 +35,7 @@ impl ScriptConfig {
             args: self.args.clone(),
             dir: PathBuf::from(&self.dir),
             env: Vec::new(),
+            tmp: None,
         }
     }
 }
