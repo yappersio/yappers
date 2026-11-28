@@ -453,7 +453,7 @@ fn remove_uid_paths_blocking(run_as: RunAs, paths: Vec<std::ffi::CString>) -> Re
                 libc::_exit(10);
             }
             for path in &paths {
-                if !remove_path_at(libc::AT_FDCWD, path.as_ptr()) {
+                if !remove_path_at(libc::AT_FDCWD, path.as_ptr(), seed) {
                     libc::_exit(11);
                 }
                 libc::alarm(TREE_STALL_SECS);
@@ -475,6 +475,8 @@ pub fn clear_uid_tree(run_as: RunAs, path: &std::path::Path) -> Result<(), Strin
     let path = std::ffi::CString::new(path.as_os_str().as_bytes())
         .map_err(|_| "the temporary folder path holds a NUL".to_owned())?;
     run_off_worker(move || {
+        // C1: the names are unpredictable for this run, and the seed is drawn before the fork.
+        let seed = tree_clear_seed()?;
         // SAFETY: the child only calls libc/openat/unlinkat on a string allocated before fork.
         let pid = unsafe { libc::fork() };
         if pid < 0 {
@@ -488,7 +490,7 @@ pub fn clear_uid_tree(run_as: RunAs, path: &std::path::Path) -> Result<(), Strin
                 if drop_privileges_and_verify(run_as).is_err() {
                     libc::_exit(10);
                 }
-                libc::_exit(if clear_path_at(libc::AT_FDCWD, path.as_ptr()) {
+                libc::_exit(if clear_path_at(libc::AT_FDCWD, path.as_ptr(), seed) {
                     0
                 } else {
                     11
@@ -682,6 +684,35 @@ unsafe fn monotonic_ms() -> u64 {
         .saturating_add(u64::try_from(time.tv_nsec / 1_000_000).unwrap_or(0))
 }
 
+/// C1: the per-run part of every flattened entry name, drawn before the fork.
+#[cfg(target_os = "linux")]
+fn tree_clear_seed() -> Result<u64, String> {
+    let mut bytes = [0_u8; 8];
+    let mut filled = 0_usize;
+    while filled < bytes.len() {
+        // SAFETY: the buffer and its remaining length are valid.
+        let count = unsafe {
+            libc::syscall(
+                libc::SYS_getrandom,
+                bytes[filled..].as_mut_ptr(),
+                bytes.len() - filled,
+                0_u32,
+            )
+        };
+        if count < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(format!(
+                "cannot name the temporary folder's entries: {error}"
+            ));
+        }
+        filled = filled.saturating_add(usize::try_from(count).unwrap_or(0));
+    }
+    Ok(u64::from_ne_bytes(bytes))
+}
+
 /// B1: resets the forked helper's stall alarm at most once a second while entries go.
 #[cfg(target_os = "linux")]
 unsafe fn note_tree_progress(last_alarm_ms: &mut u64) {
@@ -708,45 +739,124 @@ unsafe fn dot_entry(name: *const libc::c_char) -> bool {
         && (*name.add(1) == 0 || (*name.add(1) == b'.' as libc::c_char && *name.add(2) == 0))
 }
 
+/// B1/C1: writes `.yappers-clear-<seeded hex>-<counter>` into `scratch` (64 bytes).
+#[cfg(target_os = "linux")]
+unsafe fn write_move_name(scratch: *mut libc::c_char, seed: u64, counter: u64) {
+    const PREFIX: &[u8] = b".yappers-clear-";
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut at = 0_usize;
+    for byte in PREFIX {
+        *scratch.add(at) = *byte as libc::c_char;
+        at += 1;
+    }
+    for byte in seed.to_be_bytes() {
+        *scratch.add(at) = HEX[usize::from(byte >> 4)] as libc::c_char;
+        *scratch.add(at + 1) = HEX[usize::from(byte & 0x0f)] as libc::c_char;
+        at += 2;
+    }
+    *scratch.add(at) = b'-' as libc::c_char;
+    at += 1;
+    let mut value = counter;
+    let mut digits = [0_u8; 20];
+    let mut count = 0_usize;
+    loop {
+        digits[count] = b'0' + (value % 10) as u8;
+        value /= 10;
+        count += 1;
+        if value == 0 {
+            break;
+        }
+    }
+    for index in (0..count).rev() {
+        *scratch.add(at) = digits[index] as libc::c_char;
+        at += 1;
+    }
+    *scratch.add(at) = 0;
+}
+
+#[cfg(target_os = "linux")]
+enum RenameOutcome {
+    Done,
+    Collision,
+    Failed,
+}
+
+/// C1: renames without replacing anything, with a pre-checked `renameat` only on kernels that
+/// do not know `renameat2`.
+#[cfg(target_os = "linux")]
+unsafe fn rename_entry(
+    source: libc::c_int,
+    name: *const libc::c_char,
+    destination: libc::c_int,
+    target: *const libc::c_char,
+) -> RenameOutcome {
+    if libc::syscall(
+        libc::SYS_renameat2,
+        source,
+        name,
+        destination,
+        target,
+        libc::RENAME_NOREPLACE as libc::c_uint,
+    ) == 0
+    {
+        return RenameOutcome::Done;
+    }
+    match *libc::__errno_location() {
+        libc::EEXIST => RenameOutcome::Collision,
+        libc::ENOSYS | libc::EINVAL => {
+            rename_entry_with_precheck(source, name, destination, target)
+        }
+        _ => RenameOutcome::Failed,
+    }
+}
+
+#[cfg(target_os = "linux")]
+unsafe fn rename_entry_with_precheck(
+    source: libc::c_int,
+    name: *const libc::c_char,
+    destination: libc::c_int,
+    target: *const libc::c_char,
+) -> RenameOutcome {
+    let mut stat: libc::stat = std::mem::zeroed();
+    if libc::fstatat(destination, target, &mut stat, libc::AT_SYMLINK_NOFOLLOW) == 0 {
+        return RenameOutcome::Collision;
+    }
+    if *libc::__errno_location() != libc::ENOENT {
+        return RenameOutcome::Failed;
+    }
+    if libc::renameat(source, name, destination, target) == 0 {
+        return RenameOutcome::Done;
+    }
+    match *libc::__errno_location() {
+        libc::EEXIST | libc::ENOTEMPTY | libc::EISDIR | libc::ENOTDIR => RenameOutcome::Collision,
+        _ => RenameOutcome::Failed,
+    }
+}
+
 /// Moves `name` under `destination` as a unique hidden entry, so a deep subtree is flattened
-/// into the root one level at a time instead of keeping one file descriptor per depth.
+/// into the root one level at a time instead of keeping one file descriptor per depth. The
+/// name carries a per-run random seed and skips the folder currently being emptied.
 #[cfg(target_os = "linux")]
 unsafe fn move_entry_unique(
     source: libc::c_int,
     name: *const libc::c_char,
     destination: libc::c_int,
+    seed: u64,
     counter: &mut u64,
+    avoid: *const libc::c_char,
     scratch: *mut libc::c_char,
 ) -> bool {
-    const PREFIX: &[u8] = b".yappers-clear-";
     for _ in 0..1_024 {
-        let mut value = *counter;
+        let value = *counter;
         *counter = counter.saturating_add(1);
-        let mut at = 0_usize;
-        for byte in PREFIX {
-            *scratch.add(at) = *byte as libc::c_char;
-            at += 1;
+        write_move_name(scratch, seed, value);
+        if !avoid.is_null() && libc::strcmp(scratch, avoid) == 0 {
+            continue;
         }
-        let mut digits = [0_u8; 20];
-        let mut count = 0_usize;
-        loop {
-            digits[count] = b'0' + (value % 10) as u8;
-            value /= 10;
-            count += 1;
-            if value == 0 {
-                break;
-            }
-        }
-        for index in (0..count).rev() {
-            *scratch.add(at) = digits[index] as libc::c_char;
-            at += 1;
-        }
-        *scratch.add(at) = 0;
-        if libc::renameat(source, name, destination, scratch) == 0 {
-            return true;
-        }
-        if *libc::__errno_location() != libc::EEXIST {
-            return false;
+        match rename_entry(source, name, destination, scratch) {
+            RenameOutcome::Done => return true,
+            RenameOutcome::Collision => continue,
+            RenameOutcome::Failed => return false,
         }
     }
     false
@@ -756,7 +866,7 @@ unsafe fn move_entry_unique(
 /// root and processed there; one child descriptor at a time suffices at any depth. Callers in
 /// the forked helper arm a stall alarm, which this resets after every removal.
 #[cfg(target_os = "linux")]
-unsafe fn clear_tree_fd(fd: libc::c_int) -> bool {
+unsafe fn clear_tree_fd(fd: libc::c_int, seed: u64) -> bool {
     let mut entries = [0_u64; 1024];
     let mut child_entries = [0_u64; 1024];
     let mut scratch = [0 as libc::c_char; 64];
@@ -835,7 +945,9 @@ unsafe fn clear_tree_fd(fd: libc::c_int) -> bool {
                             child,
                             child_name,
                             fd,
+                            seed,
                             &mut counter,
+                            name,
                             scratch.as_mut_ptr(),
                         ) {
                             libc::close(child);
@@ -868,7 +980,7 @@ unsafe fn clear_tree_fd(fd: libc::c_int) -> bool {
 /// Opens `name` under `parent` as a directory without following a symlink; a file or symlink
 /// is unlinked, a real directory is emptied iteratively and then removed.
 #[cfg(target_os = "linux")]
-unsafe fn remove_path_at(parent: libc::c_int, name: *const libc::c_char) -> bool {
+unsafe fn remove_path_at(parent: libc::c_int, name: *const libc::c_char, seed: u64) -> bool {
     let fd = libc::openat(
         parent,
         name,
@@ -877,14 +989,14 @@ unsafe fn remove_path_at(parent: libc::c_int, name: *const libc::c_char) -> bool
     if fd < 0 {
         return libc::unlinkat(parent, name, 0) == 0;
     }
-    let cleared = clear_tree_fd(fd);
+    let cleared = clear_tree_fd(fd, seed);
     libc::close(fd);
     cleared && libc::unlinkat(parent, name, libc::AT_REMOVEDIR) == 0
 }
 
 /// Empties the directory `name` under `parent`, keeping the directory itself.
 #[cfg(target_os = "linux")]
-unsafe fn clear_path_at(parent: libc::c_int, name: *const libc::c_char) -> bool {
+unsafe fn clear_path_at(parent: libc::c_int, name: *const libc::c_char, seed: u64) -> bool {
     let fd = libc::openat(
         parent,
         name,
@@ -893,7 +1005,7 @@ unsafe fn clear_path_at(parent: libc::c_int, name: *const libc::c_char) -> bool 
     if fd < 0 {
         return false;
     }
-    let cleared = clear_tree_fd(fd);
+    let cleared = clear_tree_fd(fd, seed);
     libc::close(fd);
     cleared
 }
@@ -1334,6 +1446,24 @@ mod tests {
         .await;
     }
 
+    /// C3: `wait_stopped` returns only after the supervisor reaped its child.
+    #[tokio::test]
+    async fn wait_stopped_confirms_the_child_is_gone() {
+        let host = Arc::new(Recorder::default());
+        let handle = spawn(spec("silent"), Limits::default(), host);
+        until("the script to start", || {
+            handle.pid.load(Ordering::Relaxed) != 0
+        })
+        .await;
+        handle.stop();
+        handle.wait_stopped().await;
+        assert_eq!(
+            handle.pid.load(Ordering::Relaxed),
+            0,
+            "the supervisor confirmed the child is gone"
+        );
+    }
+
     /// N1/R7-3: a sandboxed script has an empty root, hides the config and data folders, and
     /// sees only its package read-only, the SDKs and its own temporary folder.
     #[test]
@@ -1467,6 +1597,179 @@ mod tests {
             0,
             "the deep tree and its files are gone"
         );
+    }
+
+    /// C1 (Linux, root or CAP_SETUID): a pre-made clear name cannot stop the walk.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn clear_uid_tree_steps_over_bait_names() {
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::process::CommandExt;
+        let root = tempfile::tempdir().unwrap();
+        let uid = 60_000 + (std::process::id() % 1_000);
+        let run_as = RunAs { uid, gid: uid };
+        let Ok(path) = std::ffi::CString::new(root.path().as_os_str().as_bytes()) else {
+            return;
+        };
+        // SAFETY: the path is a valid NUL-terminated string.
+        if unsafe { libc::chown(path.as_ptr(), uid, uid) } != 0 {
+            eprintln!("skipped: cannot give the test folder to uid {uid}");
+            return;
+        }
+        let script = r#"
+            cd "$1"
+            mkdir -p .yappers-clear-0 a/b/c
+            : > .yappers-clear-0/x
+            : > a/b/c/file
+        "#;
+        let status = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(script)
+            .arg("sh")
+            .arg(root.path())
+            .uid(uid)
+            .gid(uid)
+            .status();
+        let Ok(status) = status else {
+            eprintln!("skipped: no CAP_SETUID to build the baited tree as uid {uid}");
+            return;
+        };
+        if !status.success() {
+            eprintln!("skipped: the baited tree could not be built");
+            return;
+        }
+        clear_uid_tree(run_as, root.path()).expect("clear the baited tree");
+        assert_eq!(
+            std::fs::read_dir(root.path()).unwrap().count(),
+            0,
+            "the bait and the nested tree are gone"
+        );
+    }
+
+    /// C1: the flattening name carries the run seed and a step.
+    #[cfg(target_os = "linux")]
+    fn clear_name(seed: u64, counter: u64) -> String {
+        use std::ffi::CStr;
+        let mut scratch = [0 as libc::c_char; 64];
+        // SAFETY: the buffer is 64 bytes, enough for the fixed name.
+        unsafe {
+            write_move_name(scratch.as_mut_ptr(), seed, counter);
+            CStr::from_ptr(scratch.as_ptr())
+                .to_string_lossy()
+                .into_owned()
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn open_test_dir(path: &std::path::Path) -> libc::c_int {
+        use std::os::unix::ffi::OsStrExt;
+        let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+            return -1;
+        };
+        // SAFETY: the path is a valid NUL-terminated string.
+        unsafe {
+            libc::open(
+                path.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            )
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn clear_names_carry_the_run_seed_and_a_step() {
+        let first = clear_name(0x0123_4567_89ab_cdef, 0);
+        let second = clear_name(0x0123_4567_89ab_cdef, 1);
+        let other = clear_name(0xfedc_ba98_7654_3210, 0);
+        assert_eq!(first, ".yappers-clear-0123456789abcdef-0");
+        assert_ne!(first, second);
+        assert_ne!(first, other);
+        assert!(first.len() < 64);
+    }
+
+    /// C1: a pre-made destination name moves the entry to the next step and leaves the bait.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_taken_clear_name_moves_to_the_next_step() {
+        let root = tempfile::tempdir().unwrap();
+        let child = root.path().join("child");
+        std::fs::create_dir(&child).unwrap();
+        std::fs::write(child.join("x"), b"x").unwrap();
+        let seed = 0x0123_4567_89ab_cdef;
+        let bait = clear_name(seed, 0);
+        std::fs::create_dir(root.path().join(&bait)).unwrap();
+        std::fs::write(root.path().join(&bait).join("keep"), b"keep").unwrap();
+        let source = std::ffi::CString::new("x").unwrap();
+        let root_fd = open_test_dir(root.path());
+        let child_fd = open_test_dir(&child);
+        assert!(root_fd >= 0 && child_fd >= 0);
+        let mut counter = 0_u64;
+        let mut scratch = [0 as libc::c_char; 64];
+        // SAFETY: both descriptors are open directories and the name is NUL-terminated.
+        let moved = unsafe {
+            move_entry_unique(
+                child_fd,
+                source.as_ptr(),
+                root_fd,
+                seed,
+                &mut counter,
+                std::ptr::null(),
+                scratch.as_mut_ptr(),
+            )
+        };
+        // SAFETY: the descriptors were opened above and are not used again.
+        unsafe {
+            libc::close(child_fd);
+            libc::close(root_fd);
+        }
+        assert!(moved, "the entry is moved");
+        assert_eq!(counter, 1, "the taken name is skipped");
+        assert!(root.path().join(clear_name(seed, 1)).is_file());
+        assert!(
+            root.path().join(&bait).join("keep").is_file(),
+            "the bait is untouched"
+        );
+        assert!(!child.join("x").exists());
+    }
+
+    /// C1: the name of the folder being emptied is never used for its child.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_emptied_folders_name_is_never_used() {
+        let root = tempfile::tempdir().unwrap();
+        let child = root.path().join("child");
+        std::fs::create_dir(&child).unwrap();
+        std::fs::write(child.join("y"), b"y").unwrap();
+        let seed = 0x0123_4567_89ab_cdef;
+        let avoid_name = clear_name(seed, 0);
+        let avoid = std::ffi::CString::new(avoid_name.clone()).unwrap();
+        let source = std::ffi::CString::new("y").unwrap();
+        let root_fd = open_test_dir(root.path());
+        let child_fd = open_test_dir(&child);
+        assert!(root_fd >= 0 && child_fd >= 0);
+        let mut counter = 0_u64;
+        let mut scratch = [0 as libc::c_char; 64];
+        // SAFETY: both descriptors are open directories and both names are NUL-terminated.
+        let moved = unsafe {
+            move_entry_unique(
+                child_fd,
+                source.as_ptr(),
+                root_fd,
+                seed,
+                &mut counter,
+                avoid.as_ptr(),
+                scratch.as_mut_ptr(),
+            )
+        };
+        // SAFETY: the descriptors were opened above and are not used again.
+        unsafe {
+            libc::close(child_fd);
+            libc::close(root_fd);
+        }
+        assert!(moved, "the entry is moved");
+        assert_eq!(counter, 1, "the emptied folder's name is skipped");
+        assert!(!root.path().join(&avoid_name).exists());
+        assert!(root.path().join(clear_name(seed, 1)).is_file());
     }
 
     /// N2 (Linux, root or CAP_SETUID): the uid helper empties a 0700 bot subfolder recursively.
