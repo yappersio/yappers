@@ -1,8 +1,11 @@
 //! Labels for locally held authenticated sessions. Transport observation is
 //! separate and never depends on presence sharing or advertisements.
 
-use super::{ScopedRoomError, ScopedRoomUseCases, governance, member_profiles};
-use hub_core::ids::{AccountId, DeviceId, IrohEndpointId};
+use super::{
+    ScopedRoomError, ScopedRoomUseCases, governance, member_profiles,
+    voice_presence::presence_now_ms,
+};
+use hub_core::ids::{AccountId, DeviceId, IrohEndpointId, RoomId};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -11,6 +14,10 @@ pub struct ScopedConnectedPeerIdentity {
     pub device_id: DeviceId,
     pub device_generation: u32,
     pub display_name: Option<String>,
+    /// The Space whose fresh signed presence says this account is a mirror.
+    /// A display label only; membership and mirror authority were checked
+    /// against the same current governance state as the identity.
+    pub mirror_space_name: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -20,6 +27,24 @@ pub struct ScopedConnectedPeerIdentities {
 }
 
 impl ScopedRoomUseCases {
+    /// A Space's current display name, for a local purpose label. Read-only
+    /// local state; no membership or authority is inferred from the name.
+    #[must_use]
+    pub fn space_name(&self, room_id: RoomId) -> Option<String> {
+        governance::state(&self.app, room_id)
+            .ok()?
+            .name()
+            .map(|name| name.as_str().to_owned())
+    }
+
+    /// A current member's display name in one Space, for the same local label.
+    #[must_use]
+    pub fn member_display_name(&self, room_id: RoomId, account_id: AccountId) -> Option<String> {
+        let state = governance::state(&self.app, room_id).ok()?;
+        let local = self.local_account_id().ok()?;
+        member_profiles::member_display_name(&self.app, room_id, &state, local, account_id)
+    }
+
     /// Optional current identity for an endpoint already observed by this device.
     /// A live authenticated scoped session proves the account binding; current
     /// authority proves its device. Route hints are never identity evidence.
@@ -34,6 +59,7 @@ impl ScopedRoomUseCases {
         let mut names = BTreeMap::new();
         let mut states = BTreeMap::new();
         let local = self.local_account_id()?;
+        let now_ms = presence_now_ms();
         for (room, account, endpoint) in self
             .app
             .scoped_room_runtime
@@ -100,11 +126,24 @@ impl ScopedRoomUseCases {
             let name = names.entry((room, account)).or_insert_with(|| {
                 member_profiles::member_display_name(&self.app, room, state, local, account)
             });
+            // The mirror hint is display-only, but it must agree with the
+            // current Space standing before it can name a server node.
+            let mirror_space_name = now_ms
+                .filter(|_| state.may_mirror(account))
+                .filter(|now| {
+                    self.app
+                        .scoped_room_runtime
+                        .space_presence()
+                        .mirrored_accounts(room, *now)
+                        .contains(&account)
+                })
+                .and_then(|_| state.name().map(|name| name.as_str().to_owned()));
             let identity = ScopedConnectedPeerIdentity {
                 account_id: account,
                 device_id: device.device_id,
                 device_generation: device.device_generation,
                 display_name: name.clone(),
+                mirror_space_name,
             };
             if result.identities.get(&endpoint).is_some_and(|old| {
                 old.account_id != account
@@ -113,7 +152,21 @@ impl ScopedRoomUseCases {
             }) {
                 ambiguous.insert(endpoint);
             } else {
-                result.identities.insert(endpoint, identity);
+                // One endpoint may be seen in several Spaces; keep a mirror
+                // label found in any of them.
+                let mirror_space_name = identity.mirror_space_name.clone().or_else(|| {
+                    result
+                        .identities
+                        .get(&endpoint)
+                        .and_then(|old| old.mirror_space_name.clone())
+                });
+                result.identities.insert(
+                    endpoint,
+                    ScopedConnectedPeerIdentity {
+                        mirror_space_name,
+                        ..identity
+                    },
+                );
             }
         }
         for endpoint in ambiguous {

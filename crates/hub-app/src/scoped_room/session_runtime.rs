@@ -7757,6 +7757,11 @@ async fn run_inbound_accept_inner(
             return None;
         }
     };
+    if session.visibility == ScopedSessionVisibility::Requester
+        && let Ok(remote) = iroh::EndpointId::from_bytes(link.remote().endpoint_id().as_bytes())
+    {
+        hub_net::tag_endpoint_purpose(remote, hub_net::ConnectionPurpose::join_request());
+    }
     // Once authenticated, cancellation is a terminal service close, never a startup marker.
     if session.visibility == ScopedSessionVisibility::Removed {
         pending.served(RoomScopedCloseCode::UNAUTHORIZED, b"removed from room");

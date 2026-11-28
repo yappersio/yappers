@@ -1299,6 +1299,7 @@
   stroke-width: 2;
 }
 
+
 .hub-scope-link-map.hub-part-node text {
   fill: var(--hub-text-secondary);
   font: var(--hub-type-micro);
