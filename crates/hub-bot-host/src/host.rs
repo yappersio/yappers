@@ -1330,6 +1330,35 @@ mod tests {
         assert!(host.allows(&member));
     }
 
+    /// R7-5: a stop clears the script's own temporary folder, without DAC override.
+    #[tokio::test]
+    async fn stopping_a_bot_clears_its_temporary_folder() {
+        let root = tempfile::tempdir().unwrap().keep();
+        let account = crate::bot::fake::FakeAccount::new(&root);
+        let host = BotHost::new("tmp", account, Limits::default());
+        let tmp = root.join("tmp");
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::write(tmp.join("leftover"), b"x").unwrap();
+        std::fs::create_dir_all(tmp.join("sub")).unwrap();
+        std::fs::write(tmp.join("sub/leftover"), b"x").unwrap();
+        host.start(supervisor::Spec {
+            name: "tmp".into(),
+            program: "/nonexistent/yappers-test-program".into(),
+            args: Vec::new(),
+            dir: root.clone(),
+            env: Vec::new(),
+            tmp: Some(tmp.clone()),
+            bots_dir: None,
+            config_dir: None,
+        });
+        host.stop();
+        assert_eq!(
+            std::fs::read_dir(&tmp).unwrap().count(),
+            0,
+            "the script's temporary folder is empty"
+        );
+    }
+
     /// R7-2 (Linux, root or CAP_SETUID): stopping a bot kills every process of its user, not
     /// only the shell that forked the sleeper.
     #[cfg(target_os = "linux")]
