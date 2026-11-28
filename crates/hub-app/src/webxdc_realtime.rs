@@ -238,6 +238,7 @@ impl HubApp {
                 from_device: body.from_device,
                 device_generation: body.device_generation,
             },
+            crate::dm_typing::LiveOwner::Typing,
         )?;
         Ok(self.webxdc_realtime.deliver(
             identity.account_id(),

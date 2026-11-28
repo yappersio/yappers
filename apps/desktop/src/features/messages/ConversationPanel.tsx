@@ -50,6 +50,7 @@ import {
 import { useDmHistorySync } from "./dmHistorySyncStore";
 import { endDmHighlight, useDmHighlight } from "./dmJump";
 import { MessageComposer } from "./MessageComposer";
+import { DmPokeLine } from "./DmPokeLine";
 import { HistoryApprovalCard } from "./historyRequest/HistoryApprovalCard";
 import { HistoryRestoreHint } from "./historyRequest/HistoryRestoreHint";
 import { compareDecimalStrings } from "./messagesModel";
@@ -387,6 +388,7 @@ export const ConversationPanel = memo(function ConversationPanel({
       data-scope="messages-conversation"
       data-part="root"
       data-placement={placement}
+      data-dm-peer={contact.accountId}
       data-chat-surface=""
       data-empty={
         entry.messages.length === 0 && entry.nextBeforeSeq === null ? "" : undefined
@@ -453,6 +455,7 @@ export const ConversationPanel = memo(function ConversationPanel({
         peerAccountId={contact.accountId}
         name={peerName}
       />
+      <DmPokeLine peerAccountId={contact.accountId} peerName={peerName} />
       <MessageComposer
         accountId={accountId}
         peerAccountId={contact.accountId}

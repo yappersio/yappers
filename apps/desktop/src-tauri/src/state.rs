@@ -289,7 +289,9 @@ pub use dm_attachments::{
     DmFetchAttachmentResponse, DmSharedContentResponse, ScopedSharedContentResponse,
 };
 mod dm_calls;
+mod dm_poke;
 pub(crate) mod mailbox_settings;
+mod poke_settings;
 use mailbox_settings::DesktopMailboxSettings;
 pub use mailbox_settings::{MailboxSetting, MailboxSettingsResponse, MailboxTestResponse};
 mod gif_provider;
@@ -307,7 +309,10 @@ pub use sync_status::SyncStatusResponse;
 #[cfg(feature = "gui")]
 pub(crate) use sync_status::spawn_sync_status_forwarder;
 mod sync_uploads;
+pub(crate) use dm_poke::spawn_poke_forwarder;
+pub use dm_poke::{DmPokeResponse, DmPokeStateResponse, DmPokeStatsResponse, PokeSettingsResponse};
 use mirror_spaces::DesktopMirrorSpaces;
+use poke_settings::DesktopPokeSettings;
 use presence_settings::DesktopPresenceSettings;
 pub use presence_settings::{
     ContactPresenceResponse, PresenceSettings, ScopedChannelTypers, ScopedSpacePresenceResponse,
@@ -780,6 +785,8 @@ pub struct DesktopState {
     /// Status sharing and typing indicators (plan slices S44f and S45c; see
     /// `state/presence_settings.rs`).
     presence_settings: DesktopPresenceSettings,
+    /// This device's per-friend poke mutes (see `state/poke_settings.rs`).
+    poke_settings: DesktopPokeSettings,
     push_settings: DesktopPushSettings,
     /// This account's answer to the mini-app catalog's GitHub IP notice (see
     /// `state/webxdc_catalog.rs`).
@@ -1310,6 +1317,8 @@ pub enum DesktopStateError {
     },
     /// The presence settings could not be saved (plan slice S44f).
     PresenceSettingsUnavailable,
+    /// The local per-friend poke mutes could not be saved.
+    PokeSettingsUnavailable,
     /// This account's receipt choice could not be read or saved.
     ReceiptSettingsUnavailable,
     Scoped(ScopedErrorKind),
@@ -1419,6 +1428,7 @@ fn map_profile_authoring_error(error: ProfileAuthoringError) -> DesktopStateErro
     }
     let reason = match &error {
         ProfileAuthoringError::AccountNotInitialized => "account_not_initialized",
+        ProfileAuthoringError::ProfileUnavailable => "profile_unavailable",
         ProfileAuthoringError::NoProfile => "no_profile",
         ProfileAuthoringError::CommandFile(_) => "bot_commands_unavailable",
         ProfileAuthoringError::InvalidAvatar(_) => "invalid_avatar",
@@ -2276,6 +2286,7 @@ impl DesktopState {
         let link_previews = DesktopLinkPreviews::open(app.store().data_dir());
         let relay_settings = DesktopRelaySettings::open(app.store().data_dir());
         let presence_settings = DesktopPresenceSettings::open(app.store().data_dir());
+        let poke_settings = DesktopPokeSettings::open(app.store().data_dir());
         let push_settings =
             DesktopPushSettings::open(app.store().data_dir(), connection_privacy.is_private());
         let webxdc_catalog = DesktopWebxdcCatalog::open(app.store().data_dir());
@@ -2394,6 +2405,7 @@ impl DesktopState {
             link_previews,
             relay_status: RelayStatusPublisher::default(),
             presence_settings,
+            poke_settings,
             push_settings,
             webxdc_catalog,
             backup_production: backup_production::BackupProduction::default(),
@@ -2409,6 +2421,7 @@ impl DesktopState {
             screen_share,
         };
         state.apply_presence_settings();
+        state.apply_poke_settings();
         state.apply_receipt_settings();
         state.apply_mirror_spaces();
         state.apply_space_wake_wakers();

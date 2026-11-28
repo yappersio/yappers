@@ -230,6 +230,8 @@ extensions! {
         /// reference to its canonical command list, fetched by hash. Even: an older reader
         /// keeps the profile.
         6 => commands: crate::bot_commands::BotCommandsRef,
+        /// Whether friends may send this account ephemeral pokes. Absent means false.
+        8 => accepts_pokes: bool,
     }
 }
 
@@ -471,6 +473,11 @@ impl CanonicalBody for ProfileSet {
         {
             return Err(CanonicalShapeError::new(
                 "profile command list reference is invalid",
+            ));
+        }
+        if self.ext.accepts_pokes == Some(false) {
+            return Err(CanonicalShapeError::new(
+                "an unset poke flag is absent, never false",
             ));
         }
         Ok(())

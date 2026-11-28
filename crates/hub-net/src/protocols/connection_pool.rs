@@ -262,6 +262,22 @@ impl ConnectionPool {
         })
     }
 
+    /// Whether a live pooled connection to `destination` exists, counting the
+    /// check as one request and returning it to the pool at once.
+    #[must_use]
+    pub fn has_live_connection(
+        &self,
+        local: IrohEndpointId,
+        destination: IrohEndpointId,
+        protocol: HubProtocol,
+    ) -> bool {
+        let Some(request) = self.checkout(local, destination, protocol) else {
+            return false;
+        };
+        request.finish(true);
+        true
+    }
+
     /// Pools a new connection carrying one request, dropping the least
     /// recently used one past [`MAX_POOLED_CONNECTIONS`], and closes it once
     /// it idles. A connection already closed, as one whose endpoint stopped

@@ -409,6 +409,20 @@ impl AccountNetworkSupervisor {
             .ok()
             .map(AccountNetworkRuntime::dm_typing_sender)
     }
+    pub fn dm_poke_sender(&self) -> Option<crate::DmPokeSender> {
+        self.active_runtime()
+            .ok()
+            .map(AccountNetworkRuntime::dm_poke_sender)
+    }
+    pub async fn send_dm_poke(
+        &self,
+        peer: hub_core::ids::AccountId,
+    ) -> Result<crate::DmPokeSendOutcome, crate::DmPokeError> {
+        self.active_runtime()
+            .map_err(|_| crate::DmPokeError::Closed)?
+            .send_dm_poke(peer)
+            .await
+    }
     pub fn dm_history_snapshot(&self) -> Option<crate::dm_history::DmHistoryRuntimeSnapshot> {
         self.active_runtime()
             .ok()

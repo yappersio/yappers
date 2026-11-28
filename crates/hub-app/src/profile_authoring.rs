@@ -67,6 +67,12 @@ pub enum ProfileBannerUpdate {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PokeAcceptanceUpdate {
+    Keep,
+    Set(bool),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProfileWrite {
     Inserted,
     AlreadyApplied,
@@ -100,7 +106,56 @@ impl<'app> ProfileAuthoring<'app> {
             inspect_small_avatar(avatar.as_slice())
                 .map_err(ProfileAuthoringError::InvalidAvatar)?;
         }
-        self.write(device, &update, None, None, created_at_ms)
+        self.write(
+            device,
+            &update,
+            None,
+            PokeAcceptanceUpdate::Keep,
+            None,
+            created_at_ms,
+        )
+    }
+
+    /// Publishes whether friends may send this account ephemeral pokes, keeping
+    /// the profile's text, photo, banner, bot flag and commands. A changed flag
+    /// is one new revision, so the profile card friends already fetch carries it.
+    pub fn set_accepts_pokes(
+        &self,
+        device: &DeviceKeyBundle,
+        accepts: bool,
+        created_at_ms: u64,
+    ) -> Result<ProfileWriteOutcome, ProfileAuthoringError> {
+        let identity = self
+            .app
+            .store()
+            .local_identity()?
+            .ok_or(ProfileAuthoringError::AccountNotInitialized)?;
+        let prepared = self.app.prepare_account_authoring(identity.account_id())?;
+        let profile = prepared
+            .reduction()
+            .profile()
+            .profile
+            .clone()
+            .ok_or(ProfileAuthoringError::ProfileUnavailable)?;
+        let update = ProfileUpdate {
+            display_name: profile.display_name,
+            about: profile.about,
+            status: profile.status,
+            avatar: ProfileAvatarUpdate::Keep,
+            banner: ProfileBannerUpdate::Keep,
+            automated: None,
+        };
+        let outcome = self.write(
+            device,
+            &update,
+            None,
+            PokeAcceptanceUpdate::Set(accepts),
+            None,
+            created_at_ms,
+        )?;
+        self.app
+            .set_dm_poke_acceptance(identity.account_id(), accepts);
+        Ok(outcome)
     }
 
     /// Declares the local account automated (a bot, `automated` true) or a person: the next
@@ -129,7 +184,14 @@ impl<'app> ProfileAuthoring<'app> {
             banner: ProfileBannerUpdate::Keep,
             automated: Some(automated),
         };
-        self.write(device, &update, None, None, created_at_ms)
+        self.write(
+            device,
+            &update,
+            None,
+            PokeAcceptanceUpdate::Keep,
+            None,
+            created_at_ms,
+        )
     }
 
     /// Publishes the local account's slash commands (docs/design/bot-accounts.md, "Commands"):
@@ -168,7 +230,14 @@ impl<'app> ProfileAuthoring<'app> {
             banner: ProfileBannerUpdate::Keep,
             automated: None,
         };
-        self.write(device, &update, None, Some(reference), created_at_ms)
+        self.write(
+            device,
+            &update,
+            None,
+            PokeAcceptanceUpdate::Keep,
+            Some(reference),
+            created_at_ms,
+        )
     }
 
     /// P-ACCOUNT-LOG AL6 B2: writes `lost`, an edit of this device that lost to a concurrent
@@ -200,6 +269,7 @@ impl<'app> ProfileAuthoring<'app> {
             device,
             &update,
             reference,
+            PokeAcceptanceUpdate::Set(lost.ext.accepts_pokes.unwrap_or(false)),
             Some(lost.ext.commands),
             created_at_ms,
         )
@@ -212,6 +282,7 @@ impl<'app> ProfileAuthoring<'app> {
         device: &DeviceKeyBundle,
         update: &ProfileUpdate,
         reference: Option<Option<ProfileAvatarBlobRef>>,
+        pokes: PokeAcceptanceUpdate,
         commands: Option<Option<BotCommandsRef>>,
         created_at_ms: u64,
     ) -> Result<ProfileWriteOutcome, ProfileAuthoringError> {
@@ -264,10 +335,12 @@ impl<'app> ProfileAuthoring<'app> {
                 && profile_matches(
                     profile,
                     reduction.profile().banner.as_ref(),
+                    reduction.profile().accepts_pokes,
                     reduction.profile().small_avatar_ref,
                     small_avatar_ref,
                     reduction.profile().automated,
                     update,
+                    pokes,
                 )
             {
                 return Ok(ProfileWriteOutcome {
@@ -285,6 +358,7 @@ impl<'app> ProfileAuthoring<'app> {
                 expected_head,
                 reduction.profile(),
                 update,
+                pokes,
                 small_avatar_ref,
                 commands,
                 created_at_ms,
@@ -411,19 +485,29 @@ fn finish_committed(
     Ok((view, profile.banner.clone()))
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "One profile comparison binds the selected text, banner, photo, bot flag and poke flag to the requested update."
+)]
 fn profile_matches(
     profile: &ProfileView,
     banner: Option<&ProfileBannerKey>,
+    current_accepts_pokes: bool,
     current_avatar_ref: Option<ProfileAvatarBlobRef>,
     next_avatar_ref: Option<ProfileAvatarBlobRef>,
     automated: bool,
     update: &ProfileUpdate,
+    pokes: PokeAcceptanceUpdate,
 ) -> bool {
     update.automated.is_none_or(|next| next == automated)
         && profile.display_name == update.display_name
         && profile.about == update.about
         && profile.status == update.status
         && current_avatar_ref == next_avatar_ref
+        && match pokes {
+            PokeAcceptanceUpdate::Keep => true,
+            PokeAcceptanceUpdate::Set(accepts) => current_accepts_pokes == accepts,
+        }
         && match &update.banner {
             ProfileBannerUpdate::Keep => true,
             ProfileBannerUpdate::Set(key) => banner == Some(key),
@@ -463,6 +547,7 @@ fn build_operation(
     expected_head: Option<SourceHead>,
     reduction: &hub_viewbase::ProfileReduction,
     update: &ProfileUpdate,
+    pokes: PokeAcceptanceUpdate,
     small_avatar_ref: Option<ProfileAvatarBlobRef>,
     commands: Option<BotCommandsRef>,
     created_at_ms: u64,
@@ -498,6 +583,11 @@ fn build_operation(
                 .unwrap_or(reduction.automated)
                 .then_some(true),
             commands,
+            accepts_pokes: match pokes {
+                PokeAcceptanceUpdate::Keep => reduction.accepts_pokes,
+                PokeAcceptanceUpdate::Set(accepts) => accepts,
+            }
+            .then_some(true),
             ..ProfileSetExt::default()
         },
     };
@@ -539,6 +629,8 @@ fn build_operation(
 pub enum ProfileAuthoringError {
     #[error("local account is not initialized")]
     AccountNotInitialized,
+    #[error("the local profile is unavailable")]
+    ProfileUnavailable,
     #[error("the local account has no profile yet")]
     NoProfile,
     #[error("the command list could not be kept on this device")]

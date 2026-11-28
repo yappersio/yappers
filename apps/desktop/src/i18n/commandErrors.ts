@@ -471,7 +471,7 @@ export const unclassifiedCommandCodes: ReadonlySet<string> = new Set([
   "scoped_attachment_content_unavailable", "space_authority_unavailable", "space_attachment_picker_unavailable",
   "space_attachment_staging_unavailable", "dm_attachment_invalid_input", "dm_attachment_internal", "dm_attachment_storage_unavailable",
   "dm_call_unavailable", "app_password_failed", "deadhand_failed", "mailbox_settings_unavailable", "relay_settings_unavailable",
-  "presence_settings_unavailable", "screen_share_sound_unavailable", "screen_share_settings_unavailable", "screen_share_capture_failed",
+  "presence_settings_unavailable", "poke_settings_unavailable", "screen_share_sound_unavailable", "screen_share_settings_unavailable", "screen_share_capture_failed",
   // Export's "waiting unlock" also covers a throttled/wrong root password and a failed clock read.
   "account_export_waiting_unlock", "account_export_write_failed", "account_export_authority", "account_export_unlock_unavailable", "account_export_preferences_invalid",
   "account_export_preferences_unavailable", "account_import_failed", "backup_buddy_failed", "backup_status_unavailable",

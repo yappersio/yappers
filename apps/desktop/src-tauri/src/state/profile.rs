@@ -293,6 +293,35 @@ mod tests {
         assert_eq!(encoded["account"]["profile"]["revision"], 1);
     }
 
+    /// The Settings toggle publishes the opt-in in the signed profile and the
+    /// snapshot shows it; turning it back off publishes false again.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn desktop_profile_poke_opt_in_round_trips() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        state.create_account().await.unwrap();
+        state
+            .update_profile("Ada".to_owned(), String::new(), String::new(), None, None)
+            .await
+            .unwrap();
+        let snapshot = state.set_poke_receive(true).await.unwrap();
+        let encoded = serde_json::to_value(snapshot).unwrap();
+        assert_eq!(encoded["account"]["profile"]["acceptsPokes"], true);
+        let account = encoded["account"]["accountId"].as_str().unwrap().to_owned();
+        assert!(
+            state
+                .app
+                .project_account(parse_account_id(&account).unwrap(), 1)
+                .unwrap()
+                .profile
+                .is_some_and(|profile| profile.accepts_pokes)
+        );
+        let snapshot = state.set_poke_receive(false).await.unwrap();
+        let encoded = serde_json::to_value(snapshot).unwrap();
+        assert_eq!(encoded["account"]["profile"]["acceptsPokes"], false);
+    }
+
     /// The mobile failure was a successful password reseal followed by
     /// `profile_update_failed`. Exercise the production state binding and
     /// authoring path, including a reopened password vault, before changing it.

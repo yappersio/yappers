@@ -143,6 +143,20 @@ export const messagesMessages = {
   reactionError: (code: string) => commandErrorMessage("en", code, "messages.reactionError"),
 
   // Composer.
+  pokes: {
+    action: "Dar un toque",
+    menu: (name: string) => `Acciones de toque para ${name}`,
+    mute: "No aceptar toques de esta persona",
+    unmute: "Aceptar toques de esta persona",
+    received: (name: string) => `👋 ${name} te dio un toque`,
+    peerOff: (name: string) => `${name} no acepta toques`,
+    offline: "No está en línea",
+    muted: (name: string) => `No aceptas toques de ${name}`,
+    wait: (seconds: number) => `Espera ${seconds} s`,
+    unavailable: "Dar toques no está disponible aquí",
+    selfOff: "Activa «Recibir toques» para dar toques a amigos que también lo tengan activado.",
+  },
+
   composerPlaceholder: (name: string) => `Escribe a ${name}`,
   mobileComposerPlaceholder: "Escribe…",
   composerLabel: (name: string) => `Mensaje para ${name}`,

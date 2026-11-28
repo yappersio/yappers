@@ -164,6 +164,7 @@ pub(crate) fn spawn(app: AppHandle, runtime: &std::sync::Arc<crate::account_host
     crate::webxdc::spawn_update_forwarder(app.clone(), runtime);
     crate::state::spawn_status_forwarder(app.clone(), runtime);
     crate::state::spawn_typing_forwarder(app.clone(), runtime);
+    crate::state::spawn_poke_forwarder(app.clone(), runtime);
     crate::state::spawn_sync_status_forwarder(app.clone(), runtime);
     spawn_device_revocations(app.clone(), runtime);
     let mut invalidations = state.subscribe_state_invalidations();
@@ -226,6 +227,7 @@ pub(crate) fn spawn(app: AppHandle, runtime: &std::sync::Arc<crate::account_host
             else {
                 continue;
             };
+            state.prune_poke_mutes();
             if let Some(trace) = trace {
                 trace.emitted(revision, &prepared, applying);
             }

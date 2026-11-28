@@ -224,6 +224,8 @@ export interface ProfileSnapshot {
   /** The account declares itself automated (a bot). */
   automated: boolean;
   revision: number;
+  /** Whether friends may poke this account; absent means off. */
+  acceptsPokes?: boolean;
 }
 
 export interface DeviceListSnapshot {

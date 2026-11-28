@@ -33,9 +33,9 @@ fn profile_bytes_stay_exact_and_the_avatar_ref_roundtrips_beside_unknown_fields(
 
     let mut referenced = profile();
     referenced.ext.small_avatar_ref = ProfileAvatarBlobRef::of(&[9; 400]);
-    // An unknown even field must survive alongside the newly understood photo reference. Field 8:
-    // the profile's fields run to 6 (the bot command list reference).
-    let opaque: OpaqueExtensions = postcard::from_bytes(&[3, 8, 1, 9]).unwrap();
+    // An unknown even field must survive alongside the newly understood photo reference. Field 10:
+    // the profile's fields run to 8 (the poke opt-in).
+    let opaque: OpaqueExtensions = postcard::from_bytes(&[3, 10, 1, 9]).unwrap();
     referenced.ext.unknown = opaque.unknown;
     let encoded = encode_canonical_body(&referenced).unwrap();
     assert_eq!(
@@ -98,6 +98,139 @@ fn card_photo_reference_roundtrips() {
         ..unsigned_card()
     };
     let encoded = encode_canonical_body(&card).unwrap();
+    assert_eq!(
+        decode_canonical_body::<ProfileCardUnsigned>(&encoded).unwrap(),
+        card
+    );
+}
+
+#[test]
+fn poke_opt_in_is_absent_by_default_and_roundtrips_in_both_profiles() {
+    assert_eq!(profile().ext.accepts_pokes, None);
+    assert_eq!(unsigned_card().ext.accepts_pokes, None);
+
+    let mut accepting = profile();
+    accepting.ext.accepts_pokes = Some(true);
+    // Core profile bytes, then ext: field 8, one value byte, true.
+    let golden = [1, 1, 0, 3, b'A', b'd', b'a', 0, 0, 0, 3, 8, 1, 1];
+    assert_eq!(encode_canonical_body(&accepting).unwrap(), golden);
+    assert_eq!(
+        decode_canonical_body::<ProfileSet>(&golden).unwrap(),
+        accepting
+    );
+    assert_eq!(
+        decode_canonical_body::<ProfileSet>(&golden)
+            .unwrap()
+            .ext
+            .accepts_pokes,
+        Some(true)
+    );
+
+    let card = ProfileCardUnsigned {
+        ext: ProfileCardExt {
+            accepts_pokes: Some(true),
+            ..ProfileCardExt::default()
+        },
+        ..unsigned_card()
+    };
+    let encoded = encode_canonical_body(&card).unwrap();
+    let mut card_golden = vec![1];
+    card_golden.extend([1; 32]);
+    card_golden.extend([2; 32]);
+    card_golden.push(1);
+    card_golden.extend([3; 32]);
+    card_golden.push(1);
+    card_golden.extend([4; 32]);
+    card_golden.push(1);
+    card_golden.extend([3, b'A', b'd', b'a']);
+    card_golden.extend([0, 0]);
+    card_golden.push(1);
+    card_golden.extend([3, 10, 1, 1]);
+    assert_eq!(encoded, card_golden);
+    assert_eq!(
+        decode_canonical_body::<ProfileCardUnsigned>(&encoded)
+            .unwrap()
+            .ext
+            .accepts_pokes,
+        Some(true)
+    );
+}
+
+#[test]
+fn profile_ext_fields_ten_and_twelve_are_kept_as_unknown_and_reencode_byte_equal() {
+    // Empty-ext core profile, then ext entries: field 10 -> [1], field 12 -> [9, 9].
+    let bytes = [
+        1, 1, 0, 3, b'A', b'd', b'a', 0, 0, 0, 7, 10, 1, 1, 12, 2, 9, 9,
+    ];
+    let decoded = decode_canonical_body::<ProfileSet>(&bytes).unwrap();
+    assert_eq!(decoded.ext.accepts_pokes, None);
+    assert_eq!(
+        decoded.ext.unknown.iter().collect::<Vec<_>>(),
+        [(10, &[1_u8][..]), (12, &[9_u8, 9][..])]
+    );
+    assert_eq!(encode_canonical_body(&decoded).unwrap(), bytes);
+    // Both fields stay ignorable: a profile that knows the poke field still reads them.
+    let mut knowing = decoded;
+    knowing.ext.accepts_pokes = Some(true);
+    let encoded = encode_canonical_body(&knowing).unwrap();
+    let read = decode_canonical_body::<ProfileSet>(&encoded).unwrap();
+    assert_eq!(read.ext.accepts_pokes, Some(true));
+    assert_eq!(read.ext.unknown.len(), 2);
+}
+
+#[test]
+fn an_unset_poke_flag_is_absent_never_false() {
+    let mut profile = profile();
+    profile.ext.accepts_pokes = Some(false);
+    assert!(encode_canonical_body(&profile).is_err());
+
+    let card = ProfileCardUnsigned {
+        ext: ProfileCardExt {
+            accepts_pokes: Some(false),
+            ..ProfileCardExt::default()
+        },
+        ..unsigned_card()
+    };
+    assert_eq!(
+        card.validate_shape(),
+        Err(ProfileCardShapeError::InvalidPokesFlag)
+    );
+    assert!(encode_canonical_body(&card).is_err());
+}
+
+/// Every extension field (ProfileSet 2/4/6/8, card 2/4/6/8/10) fits the one region.
+#[test]
+fn all_profile_and_card_extension_fields_fit_the_cap() {
+    let reference = ProfileAvatarBlobRef::of(&[9; 55_138]).unwrap();
+    let bot_commands = hub_core::bot_commands::BotCommandsRef::of(&[0xAA; 464]).unwrap();
+
+    let mut profile = profile();
+    profile.ext.small_avatar_ref = Some(reference);
+    profile.ext.automated = Some(true);
+    profile.ext.commands = Some(bot_commands);
+    profile.ext.accepts_pokes = Some(true);
+    let encoded = encode_canonical_body(&profile).unwrap();
+    assert!(encoded.len() <= PROFILE_CARD_BYTES);
+    assert_eq!(
+        decode_canonical_body::<ProfileSet>(&encoded).unwrap(),
+        profile
+    );
+
+    let card = ProfileCardUnsigned {
+        ext: ProfileCardExt {
+            banner: Some(
+                hub_core::domain::ProfileBannerKey::new("region-anatolia".to_owned()).unwrap(),
+            ),
+            small_avatar_ref: Some(reference),
+            automated: Some(true),
+            commands: Some(bot_commands),
+            accepts_pokes: Some(true),
+            unknown: Default::default(),
+        },
+        ..unsigned_card()
+    };
+    let encoded = encode_canonical_body(&card).unwrap();
+    assert!(encoded.len() <= PROFILE_CARD_BYTES);
     assert_eq!(
         decode_canonical_body::<ProfileCardUnsigned>(&encoded).unwrap(),
         card

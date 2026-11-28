@@ -78,6 +78,7 @@ pub struct ProfileSnapshot {
     /// The account declares itself automated (a bot); the snapshot reads it like a contact's.
     automated: bool,
     revision: u64,
+    accepts_pokes: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -105,6 +106,7 @@ pub struct ContactProfileSnapshot {
     /// The contact's card declares the account automated (a bot): a BOT badge by its name.
     automated: bool,
     revision: Option<u64>,
+    accepts_pokes: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -278,6 +280,7 @@ fn map_projection(
             banner: profile.banner,
             automated: profile.automated,
             revision: profile.revision,
+            accepts_pokes: profile.accepts_pokes,
         }),
         friend_invite,
         restored_at_ms: None,
@@ -305,6 +308,7 @@ fn map_projection(
                     banner: profile.banner,
                     automated: profile.automated,
                     revision: profile.revision,
+                    accepts_pokes: profile.accepts_pokes,
                 }),
                 can_accept: contact.can_accept,
                 can_ignore: contact.can_ignore,

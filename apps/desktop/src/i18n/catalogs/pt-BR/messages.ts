@@ -143,6 +143,20 @@ export const messagesMessages = {
   reactionError: (code: string) => commandErrorMessage("pt-BR", code, "messages.reactionError"),
 
   // Composer.
+  pokes: {
+    action: "Cutucar",
+    menu: (name: string) => `Ações de cutucada para ${name}`,
+    mute: "Não aceitar cutucadas desta pessoa",
+    unmute: "Aceitar cutucadas desta pessoa",
+    received: (name: string) => `👋 ${name} te cutucou`,
+    peerOff: (name: string) => `${name} não aceita cutucadas`,
+    offline: "Não está online",
+    muted: (name: string) => `Você não aceita cutucadas de ${name}`,
+    wait: (seconds: number) => `Aguarde ${seconds} s`,
+    unavailable: "Cutucar não está disponível aqui",
+    selfOff: "Ative “Receber cutucadas” para cutucar amigos que também ativaram.",
+  },
+
   composerPlaceholder: (name: string) => `Mensagem para ${name}`,
   mobileComposerPlaceholder: "Mensagem…",
   composerLabel: (name: string) => `Mensagem para ${name}`,

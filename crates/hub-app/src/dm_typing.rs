@@ -608,6 +608,14 @@ pub(crate) struct LiveSender {
     pub(crate) device_generation: u32,
 }
 
+/// The local live-only owner that admitted a notice. Typing and mini app
+/// realtime share the typing epoch; an opt-in poke has its own.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LiveOwner {
+    Typing,
+    Poke,
+}
+
 /// A sender's current devices: id, generation and stable endpoint.
 pub(crate) type LiveRoster = Vec<(hub_core::ids::DeviceId, u32, IrohEndpointId)>;
 
@@ -617,7 +625,7 @@ pub(crate) type LiveRoster = Vec<(hub_core::ids::DeviceId, u32, IrohEndpointId)>
 /// view's contact while neither the account's evidence nor the pair's has
 /// changed since (MEDIUM-4): anything else is no contact at once, never a
 /// wait for the view's rebuild or a rebuild run here.
-fn require_typing_contact(
+pub(crate) fn require_typing_contact(
     app: &HubApp,
     local_account: AccountId,
     peer_account: AccountId,
@@ -627,18 +635,30 @@ fn require_typing_contact(
     })
     .map_err(|_| DmTypingError::Authority)
 }
-fn validate_local(
+pub(crate) fn validate_local(
     app: &HubApp,
     epoch: u64,
     device: LocalTypingBinding,
     identity: LocalIdentity,
 ) -> Result<(), DmTypingError> {
-    if !app.dm_typing.current(epoch, identity)
-        || app
-            .store()
-            .local_identity()
-            .map_err(|_| DmTypingError::Authority)?
-            != Some(identity)
+    if !app.dm_typing.current(epoch, identity) {
+        return Err(DmTypingError::Closed);
+    }
+    validate_local_authority(app, device, identity)
+}
+
+/// The manifest, frontier and device checks of a live-only owner, without
+/// which owner (typing, poke, realtime) admitted the notice.
+pub(crate) fn validate_local_authority(
+    app: &HubApp,
+    device: LocalTypingBinding,
+    identity: LocalIdentity,
+) -> Result<(), DmTypingError> {
+    if app
+        .store()
+        .local_identity()
+        .map_err(|_| DmTypingError::Authority)?
+        != Some(identity)
     {
         return Err(DmTypingError::Closed);
     }
@@ -784,6 +804,7 @@ impl HubApp {
                 from_device: body.from_device,
                 device_generation: body.device_generation,
             },
+            LiveOwner::Typing,
         )?;
         self.dm_typing.receive(
             epoch,
@@ -810,7 +831,11 @@ impl HubApp {
         device: LocalTypingBinding,
         endpoint: IrohEndpointId,
         sender: LiveSender,
+        owner: LiveOwner,
     ) -> Result<(LocalIdentity, LiveRoster), DmTypingError> {
+        #[cfg(test)]
+        self.live_sender_checks
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         let identity = self
             .store()
             .local_identity()
@@ -819,7 +844,18 @@ impl HubApp {
         if sender.to_account != identity.account_id() {
             return Err(DmTypingError::Authority);
         }
-        validate_local(self, epoch, device, identity)?;
+        let validate = || -> Result<(), DmTypingError> {
+            match owner {
+                LiveOwner::Typing => validate_local(self, epoch, device, identity),
+                LiveOwner::Poke => {
+                    if !self.dm_poke.current(epoch, identity) {
+                        return Err(DmTypingError::Closed);
+                    }
+                    validate_local_authority(self, device, identity)
+                }
+            }
+        };
+        validate()?;
         require_typing_contact(self, identity.account_id(), sender.from_account)?;
         let authority = self
             .store()
@@ -851,7 +887,7 @@ impl HubApp {
             .peer_destinations()
             .revalidate(&authority)
             .map_err(|_| DmTypingError::Authority)?;
-        validate_local(self, epoch, device, identity)?;
+        validate()?;
         require_typing_contact(self, identity.account_id(), sender.from_account)?;
         let roster = authority
             .manifest()
@@ -862,6 +898,12 @@ impl HubApp {
             .map(|d| (d.device_id, d.device_generation, d.iroh_endpoint_id))
             .collect::<Vec<_>>();
         Ok((identity, roster))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn live_sender_checks_for_test(&self) -> usize {
+        self.live_sender_checks
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 }
 
@@ -1034,7 +1076,7 @@ async fn send_app_realtime(
 /// and revalidated read-only against current peer authority: the current card's signer
 /// first, then the manifest's other active devices. Another device whose authority does not
 /// prepare is left out; the signer's is [`DmTypingError::Authority`].
-fn current_typing_destinations(
+pub(crate) fn current_typing_destinations(
     app: &HubApp,
     identity: LocalIdentity,
     peer: AccountId,

@@ -20,6 +20,7 @@ mod clock_skew;
 mod demotion;
 mod device_remove;
 mod dm_history;
+mod dm_poke;
 mod download_lifecycle;
 mod enrollment;
 mod expressions;
@@ -504,6 +505,7 @@ coverage_ranks! {
     63 => moderation_pack::run(exec).await,
     65 => space_flood::run(exec).await,
     66 => yappers_server::run(exec).await,
+    67 => dm_poke::run(exec).await,
 }
 
 #[cfg(test)]

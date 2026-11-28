@@ -1,6 +1,6 @@
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
 import { BotBadge } from "../people/BotBadge";
-import { Images, Pin } from "lucide-react";
+import { Bell, BellOff, Hand, Images, MoreHorizontal, Pin } from "lucide-react";
 import type { Ref } from "react";
 import { MobileChatHeader } from "../../mobile/MobileChatHeader";
 import { MobileConversationActions } from "../../mobile/MobileConversationActions";
@@ -11,8 +11,11 @@ import { friendName } from "../people/personName";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
+import { HubMenu, type HubMenuEntry } from "../../shared/ui/primitive/HubMenu";
 import { useCamera } from "../calls/cameraHooks";
 import { DmCallButton } from "./calls/DmCallButton";
+import { useDmPoke } from "./useDmPoke";
+import { pokeCooldownSeconds, pokeReasonMessage } from "./pokeModel";
 
 /** Conversation identity and actions; the hidden heading receives keyboard navigation focus. */
 export function ConversationHeader({
@@ -41,6 +44,32 @@ export function ConversationHeader({
   const presenceOf = usePersonPresenceLookup(accountId);
   const shown = presenceOf(contact.accountId, contact.profile?.status ?? null);
   const status = shown.label;
+  const poke = useDmPoke(accountId, contact.accountId);
+  const pokeText = messages.messages.pokes;
+  const cooldownSeconds = pokeCooldownSeconds(poke.cooldownMs);
+  const pokeReason = pokeReasonMessage(pokeText, poke.gate, name, poke.cooldownMs);
+  const pokeItem: HubMenuEntry = {
+    id: "poke",
+    label:
+      cooldownSeconds > 0 ? pokeText.wait(cooldownSeconds) : pokeText.action,
+    icon: <Hand size={16} aria-hidden="true" />,
+    description: pokeReason ?? undefined,
+    disabled: !poke.gate.allowed,
+    onSelect: () => void poke.send(),
+  };
+  const muteItem: HubMenuEntry = {
+    id: "poke-mute",
+    label: poke.muted ? pokeText.unmute : pokeText.mute,
+    icon: poke.muted ? (
+      <Bell size={16} aria-hidden="true" />
+    ) : (
+      <BellOff size={16} aria-hidden="true" />
+    ),
+    onSelect: () => void poke.toggleMute(),
+  };
+  const pokeActions = !poke.gate.allowed && poke.gate.reason === "self_off"
+    ? [muteItem]
+    : [pokeItem, muteItem];
   const bot = contact.profile?.automated === true;
 
   const callButtons = [false, ...(cameraAvailable ? [true] : [])].map((video) => (
@@ -111,6 +140,13 @@ export function ConversationHeader({
             run: () => onTogglePins() },
           { id: "shared", label: messages.sharedContent.title, icon: <Images size={20} />,
             run: () => onToggleShared() },
+          ...(!poke.gate.allowed && poke.gate.reason === "self_off" ? [] : [
+            { id: "poke", label: pokeItem.label, icon: <Hand size={20} />,
+              disabled: pokeItem.disabled, run: () => void poke.send() },
+          ]),
+          { id: "poke-mute", label: muteItem.label,
+            icon: poke.muted ? <Bell size={20} /> : <BellOff size={20} />,
+            run: () => void poke.toggleMute() },
         ]} />
       ) : (
       <div data-scope="messages-header" data-part="actions"
@@ -140,6 +176,15 @@ export function ConversationHeader({
           />
         </span>
         {callButtons}
+        <HubMenu
+          label={pokeText.menu(name)}
+          items={pokeActions}
+          trigger={{
+            kind: "icon",
+            icon: <MoreHorizontal size={18} aria-hidden="true" />,
+            size: "md",
+          }}
+        />
       </div>
       )}
     </div>
