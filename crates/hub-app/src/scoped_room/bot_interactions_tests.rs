@@ -491,7 +491,7 @@ async fn bot_space(bot: &TestAccount, members: &[&TestAccount]) -> BotSpace {
         "score.set".to_owned(),
         YappMethodRule {
             roles: vec![RoomOperationId::from_bytes([0x77; 32])],
-            params: None,
+            ..YappMethodRule::default()
         },
     );
     methods.insert(
@@ -504,6 +504,14 @@ async fn bot_space(bot: &TestAccount, members: &[&TestAccount]) -> BotSpace {
                     .collect(),
                 allow_other_keys: false,
             }),
+            ..YappMethodRule::default()
+        },
+    );
+    methods.insert(
+        "daily.claim".to_owned(),
+        YappMethodRule {
+            cooldown_ms: 60_000,
+            ..YappMethodRule::default()
         },
     );
     rooms.declare_bot_host(BotHostDeclarations {
@@ -971,6 +979,37 @@ async fn yapp_calls_are_checked_against_the_declared_surface_and_answered_privat
         ),
         other => panic!("unexpected reply {other:?}"),
     }
+
+    // A method with a cooldown: the second claim within it is rate limited before the script.
+    let mut claims = Vec::new();
+    for _ in 0..2 {
+        refill(&bot);
+        let claim = signed(
+            &member,
+            &bot,
+            &space,
+            call(&space, "daily.claim", null()),
+            |_| {},
+        );
+        claims.push(claim.unsigned.call_id);
+        peer.write(RoomScopedFrameKind::BotInteraction(claim)).await;
+    }
+    assert_eq!(
+        peer.reply(claims[1], LIVE_BOUND).await,
+        Some(BotReplyBody::Error(BotReplyError::RATE_LIMITED))
+    );
+    // The status counts each declared method's calls, refusals and rate limits.
+    let status = bot.app.scoped_rooms().bot_host_status();
+    let counts = |method: &str| status.methods.get(method).copied().unwrap_or_default();
+    assert_eq!(counts("daily.claim").calls, 1);
+    assert_eq!(counts("daily.claim").rate_limited, 1);
+    assert_eq!(counts("score.set").refused, 1);
+    assert!(counts("score.add").refused >= 3);
+    assert!(counts("score.get").calls >= 1);
+    assert!(
+        !status.methods.contains_key("score.nope"),
+        "undeclared methods are not tabled"
+    );
     peer.stop().await;
 }
 

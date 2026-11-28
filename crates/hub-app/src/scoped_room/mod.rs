@@ -519,8 +519,8 @@ pub use bot_commands::ScopedBotCommands;
 pub(crate) use bot_commands::{ScopedBotCommandsReference, custody_own_bot_commands};
 pub use bot_interactions::{
     BOT_INTERACTION_TIMEOUT_MS, BotCallWaiter, BotHostDeclarations, BotHostStatus,
-    BotInteractionEvent, BotInteractionEventKind, BotInteractionOutcome, BotReplyAnswer,
-    HostValueKind, YappMethodRule, YappParamSpec,
+    BotInteractionEvent, BotInteractionEventKind, BotInteractionOutcome, BotMethodCounts,
+    BotReplyAnswer, HostValueKind, YappMethodRule, YappParamSpec,
 };
 pub use denial::{ScopedMassDenial, ScopedMassDenialReport, ScopedMassSkip};
 pub(crate) use join_preview::{ScopedJoinPreviewCache, attach_join_preview_server};

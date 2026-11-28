@@ -225,6 +225,9 @@ pub struct YappMethodRule {
     pub roles: Vec<RoomOperationId>,
     /// The params' shape, when declared.
     pub params: Option<YappParamSpec>,
+    /// The least time between two calls of one caller to this method of one instance; 0 for
+    /// none. A sooner call is `rate_limited` (claim and balance spam).
+    pub cooldown_ms: u64,
 }
 
 /// The shape a method's params must have: a map whose named keys have these kinds.
@@ -349,6 +352,16 @@ pub struct BotHostStatus {
     pub timed_out: u64,
     /// Refusals by reason.
     pub refused: BTreeMap<&'static str, u64>,
+    /// Per declared Yapp method: its calls, refusals and rate limits.
+    pub methods: BTreeMap<String, BotMethodCounts>,
+}
+
+/// One declared method's counters.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BotMethodCounts {
+    pub calls: u64,
+    pub refused: u64,
+    pub rate_limited: u64,
 }
 
 /// A call the script holds.
@@ -395,6 +408,8 @@ struct BotHost {
     replay: BTreeMap<(AccountId, BotCallId), u64>,
     replay_order: VecDeque<(u64, AccountId, BotCallId)>,
     held: HashMap<(RoomId, BotCallId), HeldCall>,
+    /// Each caller's last call of a method with a cooldown, per instance.
+    cooldowns: HashMap<(AccountId, WebxdcInstanceId, String), u64>,
     status: BotHostStatus,
 }
 
@@ -410,6 +425,7 @@ impl BotHost {
             replay: BTreeMap::new(),
             replay_order: VecDeque::new(),
             held: HashMap::new(),
+            cooldowns: HashMap::new(),
             status: BotHostStatus::default(),
         }
     }
@@ -587,7 +603,9 @@ pub(super) fn received(
 ) {
     let bots = app.scoped_room_runtime.bot_interactions();
     let call_id = interaction.unsigned.call_id;
-    match admit(app, session, &interaction) {
+    let admitted = admit(app, session, &interaction);
+    count_method(bots, &interaction, &admitted);
+    match admitted {
         Ok(event) => {
             let delivered = bots.events.send(event).is_ok();
             let mut host = bots.host();
@@ -638,16 +656,17 @@ fn admit(
     let local = scoped
         .local_account_id()
         .map_err(|_| Refusal::Silent("no_account"))?;
-    // 1. Bot only, this bot, this Space, the session's own peer and device.
-    if !member_profiles::local_automated(app, local) {
-        return Err(Refusal::Silent("not_a_bot"));
-    }
+    // 1. This bot, this Space, the session's own peer and device (compared first: no read), and
+    // a bot only.
     if body.bot_account_id != local
         || body.room_id != session.room_id
         || body.sender_account_id != session.peer
         || (body.sender_device_id, body.sender_device_generation) != session.peer_device
     {
         return Err(Refusal::Silent("misdirected"));
+    }
+    if !member_profiles::local_automated(app, local) {
+        return Err(Refusal::Silent("not_a_bot"));
     }
     // 2. Fresh: the signed time in the window, the call id new from this sender.
     if body.sent_at_ms.abs_diff(now_ms) > BOT_INTERACTION_SKEW_MS {
@@ -810,6 +829,31 @@ fn admit(
                     BotReplyError::INVALID_PARAMS,
                 ));
             }
+            if rule.cooldown_ms > 0 {
+                let mut host = bots.host();
+                let key = (
+                    body.sender_account_id,
+                    *instance,
+                    method.as_str().to_owned(),
+                );
+                if host
+                    .cooldowns
+                    .get(&key)
+                    .is_some_and(|last| now_ms < last.saturating_add(rule.cooldown_ms))
+                {
+                    return Err(Refusal::Answer("cooldown", BotReplyError::RATE_LIMITED));
+                }
+                if host.cooldowns.len() >= BUCKETS {
+                    // Forget the calls whose cooldowns are long over; a full table refuses.
+                    let cooldown = rule.cooldown_ms;
+                    host.cooldowns
+                        .retain(|_, last| now_ms < last.saturating_add(cooldown));
+                    if host.cooldowns.len() >= BUCKETS {
+                        return Err(Refusal::Answer("cooldown", BotReplyError::RATE_LIMITED));
+                    }
+                }
+                host.cooldowns.insert(key, now_ms);
+            }
             BotInteractionEventKind::YappCall {
                 message: *message,
                 instance: *instance,
@@ -852,6 +896,40 @@ fn admit(
         roles,
         kind,
     })
+}
+
+/// Counts a call of a declared Yapp method by its outcome; an undeclared method counts only by
+/// its refusal's reason, so the table never outgrows the declaration.
+fn count_method(
+    bots: &ScopedBotInteractions,
+    interaction: &BotInteraction,
+    admitted: &Result<BotInteractionEvent, Refusal>,
+) {
+    let BotInteractionTarget::YappCall {
+        instance, method, ..
+    } = &interaction.unsigned.target
+    else {
+        return;
+    };
+    let mut host = bots.host();
+    let declared = host
+        .declarations
+        .yapp_methods
+        .get(instance)
+        .is_some_and(|methods| methods.contains_key(method.as_str()));
+    if !declared {
+        return;
+    }
+    let counts = host
+        .status
+        .methods
+        .entry(method.as_str().to_owned())
+        .or_default();
+    match admitted {
+        Ok(_) => counts.calls += 1,
+        Err(Refusal::Answer("rate_limited" | "cooldown", _)) => counts.rate_limited += 1,
+        Err(_) => counts.refused += 1,
+    }
 }
 
 /// Whether `custom_id` names an enabled, non-link component of `components` and `values` fit

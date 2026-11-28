@@ -388,7 +388,7 @@ fn a_full_message_body_with_embeds_and_components_fits_one_channel_object() {
     ))
     .unwrap();
     assert!(full_payload.len() <= hub_core::limits::CHANNEL_OBJECT_PLAINTEXT_BYTES);
-    assert!(
+    const _: () = assert!(
         BOT_EMBEDS_BYTES + BOT_COMPONENTS_BYTES < hub_core::limits::CHANNEL_MESSAGE_EXTENSION_BYTES
     );
 }

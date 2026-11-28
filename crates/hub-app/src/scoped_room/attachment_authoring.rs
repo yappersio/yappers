@@ -1340,6 +1340,7 @@ impl StagedAttachment {
 /// [`ChannelMessageBody::encode`] refuses it. The one builder of that body,
 /// so the check before the first origin (audit BE-04) and the body finally
 /// encrypted cannot disagree.
+#[allow(clippy::too_many_arguments)]
 fn attachment_message_body(
     caption: Option<ChannelMessageText>,
     references: Vec<ChannelMessageAttachmentReference>,
