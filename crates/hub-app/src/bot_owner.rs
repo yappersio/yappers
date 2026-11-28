@@ -136,7 +136,8 @@ struct AwaitingConfirm {
 pub struct OwnerBook {
     codes: PairingCodes,
     expected: Mutex<Vec<Expected>>,
-    /// A grant that came before the proof that makes its bot expected.
+    /// A grant that came before the proof that makes its bot expected, and the time until
+    /// which it is kept (the owner's confirmation window, when one is open).
     early: Mutex<Vec<(BotOwnerGrant, u64)>>,
     /// Bot codes entered here whose proof waits for the bot to accept the friend request.
     proofs_due: Mutex<Vec<BotPairCode>>,
@@ -255,14 +256,24 @@ impl OwnerBook {
                     return;
                 }
                 // The owner compares these words with the bot's before the bot is added.
+                let confirm_until = now.saturating_add(BOT_PAIR_CODE_LIFETIME_MS);
                 let mut awaiting = guard(&self.awaiting_confirm);
                 awaiting.retain(|a| a.until_ms > now && a.bot != packet.peer_account);
                 if awaiting.len() < MAX_OPEN_CODES {
                     awaiting.push(AwaitingConfirm {
                         bot: packet.peer_account,
                         words: redeemer_words(&code, packet.peer_account),
-                        until_ms: now.saturating_add(BOT_PAIR_CODE_LIFETIME_MS),
+                        until_ms: confirm_until,
                     });
+                }
+                drop(awaiting);
+                // R7-7: a grant that arrived before this proof stays while the owner can
+                // still confirm it, not merely for its own receipt window.
+                let mut early = guard(&self.early);
+                for (held, until) in &mut *early {
+                    if held.bot == packet.peer_account {
+                        *until = (*until).max(confirm_until);
+                    }
                 }
             }
             BotOwnerPacketKind::Grant => {
@@ -308,11 +319,16 @@ impl OwnerBook {
     ) -> Result<(), PairingError> {
         {
             let mut awaiting = guard(&self.awaiting_confirm);
-            let index = awaiting
+            let known = awaiting
                 .iter()
-                .position(|a| a.bot == bot && a.until_ms > now_ms)
-                .ok_or(PairingError::Unknown)?;
-            awaiting.remove(index);
+                .position(|a| a.bot == bot && a.until_ms > now_ms);
+            if let Some(index) = known {
+                awaiting.remove(index);
+            } else if !guard(&self.early).iter().any(|(held, _)| held.bot == bot) {
+                // A late confirm still counts while its early grant is held; otherwise the
+                // pairing is unknown.
+                return Err(PairingError::Unknown);
+            }
         }
         self.expect(bot, now_ms.saturating_add(BOT_PAIR_CODE_LIFETIME_MS));
         let early: Vec<(BotOwnerGrant, u64)> = {
@@ -322,13 +338,13 @@ impl OwnerBook {
             *early = rest;
             mine
         };
-        for (grant, received_at_ms) in early {
-            self.take_grant(data_dir, received_at_ms, &grant, now_ms);
+        for (grant, until_ms) in early {
+            self.take_grant(data_dir, until_ms, &grant, now_ms);
         }
         Ok(())
     }
 
-    fn take_grant(&self, data_dir: &Path, received_at_ms: u64, grant: &BotOwnerGrant, now: u64) {
+    fn take_grant(&self, data_dir: &Path, until_ms: u64, grant: &BotOwnerGrant, now: u64) {
         let bot = account_hex(grant.bot);
         let paired = self.paired(data_dir);
         let expected = self
@@ -336,14 +352,18 @@ impl OwnerBook {
             .into_iter()
             .any(|expected| expected == grant.bot);
         if !expected && !paired.list().contains_key(&bot) {
-            // Possibly ahead of its proof: held a while, never applied without one.
+            // Possibly ahead of its proof: held while its receipt window, or the owner's
+            // open confirmation for this bot, still allows it.
             if !grant.revoked {
+                let confirm_until = guard(&self.awaiting_confirm)
+                    .iter()
+                    .find(|awaiting| awaiting.bot == grant.bot)
+                    .map_or(0, |awaiting| awaiting.until_ms);
+                let until_ms = until_ms.max(confirm_until);
                 let mut early = guard(&self.early);
-                early.retain(|(held, at)| {
-                    held.bot != grant.bot && at.saturating_add(BOT_PAIR_CODE_LIFETIME_MS) > now
-                });
+                early.retain(|(held, until)| held.bot != grant.bot && *until > now);
                 if early.len() < MAX_EARLY_GRANTS {
-                    early.push((grant.clone(), received_at_ms));
+                    early.push((grant.clone(), until_ms));
                 }
             }
             return;
@@ -820,6 +840,86 @@ mod tests {
         assert_eq!(
             book.confirm(dir.path(), bot, NOW + 7).unwrap_err(),
             PairingError::Unknown
+        );
+    }
+
+    /// R7-7: an early grant is kept while the owner's confirmation is open, even after the
+    /// grant's own receipt window passed; a late confirm still applies it.
+    #[test]
+    fn an_early_grant_survives_until_the_owners_confirmation_closes() {
+        let dir = tempfile::tempdir().unwrap();
+        let book = OwnerBook::default();
+        let (owner, bot, other) = (account(2), account(1), account(3));
+        let code = book.issue_code(owner, String::new(), NOW).unwrap();
+        // The grant arrives before the bot's proof, then another bot's grant later makes the
+        // store prune its early list.
+        book.observe(
+            dir.path(),
+            &packet(
+                BotOwnerPacketKind::Grant,
+                bot,
+                owner,
+                &grant(bot, owner, NOW, false),
+            ),
+        );
+        let mut proof_packet = packet(
+            BotOwnerPacketKind::Pair,
+            bot,
+            owner,
+            &prove(&code, bot, NOW + 9 * 60 * 1000),
+        );
+        proof_packet.received_at_ms = NOW + 9 * 60 * 1000;
+        book.observe(dir.path(), &proof_packet);
+        let mut later = packet(
+            BotOwnerPacketKind::Grant,
+            other,
+            owner,
+            &grant(other, owner, NOW + 11 * 60 * 1000, false),
+        );
+        later.received_at_ms = NOW + 11 * 60 * 1000;
+        book.observe(dir.path(), &later);
+        // Still inside the owner's confirmation window.
+        book.confirm(dir.path(), bot, NOW + 12 * 60 * 1000).unwrap();
+        assert!(
+            book.paired(dir.path())
+                .list()
+                .contains_key(&account_hex(bot))
+        );
+    }
+
+    /// R7-7: a confirm after the confirmation window still applies a held early grant instead
+    /// of failing silently.
+    #[test]
+    fn a_late_confirm_applies_a_held_early_grant() {
+        let dir = tempfile::tempdir().unwrap();
+        let book = OwnerBook::default();
+        let (owner, bot) = (account(2), account(1));
+        let code = book.issue_code(owner, String::new(), NOW).unwrap();
+        book.observe(
+            dir.path(),
+            &packet(
+                BotOwnerPacketKind::Grant,
+                bot,
+                owner,
+                &grant(bot, owner, NOW, false),
+            ),
+        );
+        book.observe(
+            dir.path(),
+            &packet(
+                BotOwnerPacketKind::Pair,
+                bot,
+                owner,
+                &prove(&code, bot, NOW + 5),
+            ),
+        );
+        // Long past both the proof window and the grant's receipt window.
+        book.confirm(dir.path(), bot, NOW + 2 * BOT_PAIR_CODE_LIFETIME_MS)
+            .unwrap();
+        assert!(
+            book.paired(dir.path())
+                .list()
+                .contains_key(&account_hex(bot))
         );
     }
 
