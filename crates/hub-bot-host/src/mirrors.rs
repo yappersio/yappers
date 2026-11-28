@@ -17,11 +17,23 @@ use std::{
 #[derive(Default)]
 pub struct HostMirrors {
     holders: Mutex<BTreeMap<String, (String, Weak<Bot>)>>,
+    /// One async lock per Space: a takeover, a release and a retry never interleave for it.
+    gates: Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl HostMirrors {
     fn holders(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, (String, Weak<Bot>)>> {
         self.holders.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The one lock guarding changes to `space`'s mirror.
+    pub(crate) fn gate(&self, space: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut gates = self.gates.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(
+            gates
+                .entry(space.to_owned())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+        )
     }
 
     /// The bot that mirrors `space` on this host, if one does.

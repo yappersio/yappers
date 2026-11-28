@@ -118,14 +118,19 @@ pub struct Settings {
     pub script_user: Option<String>,
 }
 
-/// The user a bot gets from `pool`: the first one no other bot has (`taken`). Every bot of a
-/// host thus runs its script as its own user; `None` when the pool is used up.
+/// The user a bot gets from `pool`: a never-used one first, then the one freed longest ago
+/// (`freed_at`), never one another bot has (`taken`). Every bot of a host thus runs its script
+/// as its own user; `None` when the pool is used up.
 #[must_use]
 pub fn assign_script_user(
     taken: &std::collections::BTreeSet<String>,
     pool: &[String],
+    freed_at: &std::collections::BTreeMap<String, u64>,
 ) -> Option<String> {
-    pool.iter().find(|user| !taken.contains(*user)).cloned()
+    pool.iter()
+        .filter(|user| !taken.contains(*user))
+        .min_by_key(|user| freed_at.get(*user).map_or((0, 0), |freed| (1, *freed)))
+        .cloned()
 }
 
 impl Settings {
@@ -218,6 +223,9 @@ pub struct Bot {
     /// The mirrors turned on in the account; the rest of `settings.mirrors` waits (for the
     /// Mirror Space role, say) and is tried again every [`MIRROR_RETRY`].
     active_mirrors: Mutex<BTreeSet<String>>,
+    /// A bot that held a Space this one claimed while opening: it keeps mirroring until this
+    /// bot's own mirror is on, then hands over.
+    pending_handover: Mutex<BTreeMap<String, Arc<Bot>>>,
     mirror_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     me: Weak<Bot>,
 }
@@ -297,11 +305,16 @@ impl Bot {
             events: Mutex::new(None),
             mirrors: Arc::clone(&mirrors),
             active_mirrors: Mutex::new(BTreeSet::new()),
+            pending_handover: Mutex::new(BTreeMap::new()),
             mirror_task: Mutex::new(None),
             me: me.clone(),
         });
         for space in &wanted {
-            mirrors.claim(space, name, Arc::downgrade(&bot));
+            if let Some(previous) = mirrors.claim(space, name, Arc::downgrade(&bot)) {
+                // The old holder keeps mirroring until this bot's own SetMirror succeeds;
+                // `apply_mirrors` then asks it to hand over.
+                lock(&bot.pending_handover).insert(space.clone(), previous);
+            }
         }
         *lock(&bot.events) = Some(tokio::spawn(Arc::clone(&host).run_events()));
         let weak = Arc::downgrade(&bot);
@@ -340,7 +353,30 @@ impl Bot {
                 .collect()
         };
         for (space, limit) in waiting {
-            self.enable_mirror(&space, limit).await.ok();
+            let gate = self.mirrors.gate(&space);
+            let _gate = gate.lock().await;
+            // Another bot holds the Space: a background retry never takes it away from it.
+            if self
+                .mirrors
+                .holder(&space)
+                .is_some_and(|holder| holder != self.name)
+            {
+                continue;
+            }
+            if !lock(&self.settings).mirrors.contains_key(&space) {
+                continue;
+            }
+            if self.enable_mirror(&space, limit).await.is_ok() {
+                if self.mirrors.holder(&space).is_none() {
+                    self.mirrors.claim(&space, &self.name, self.me.clone());
+                }
+                let previous = lock(&self.pending_handover).remove(&space);
+                if self.mirrors.holder(&space).as_deref() == Some(self.name.as_str())
+                    && let Some(previous) = previous
+                {
+                    previous.hand_over(&space).await;
+                }
+            }
         }
     }
 
@@ -362,6 +398,26 @@ impl Bot {
         Ok(())
     }
 
+    /// Whether `origin` may take `space` from the bot that holds it: the operator always; an
+    /// owner only when it owns both bots.
+    fn may_take_mirror(&self, space: &str, origin: &Origin) -> bool {
+        let Some(holder) = self.mirrors.holder(space) else {
+            return true;
+        };
+        if holder == self.name {
+            return true;
+        }
+        match origin {
+            Origin::Local => true,
+            Origin::Owner(owner) => {
+                self.is_owner(owner)
+                    && Settings::load(&self.bots_dir.join(&holder)).is_ok_and(|settings| {
+                        settings.owners.iter().any(|held| held.account == *owner)
+                    })
+            }
+        }
+    }
+
     /// Mirror mode for `space`: this bot becomes the Space's mirror on this host. A bot that
     /// mirrored it hands over. Answers `{"mirror": "on"}`, or `"waiting"` with the reason
     /// while the account cannot mirror yet (the Space has not given it the Mirror Space role);
@@ -371,9 +427,15 @@ impl Bot {
         space: &str,
         files: Option<MirrorFiles>,
         limit: Option<Option<u64>>,
+        origin: &Origin,
     ) -> Result<Value, ControlError> {
-        if let Some(previous) = self.mirrors.claim(space, &self.name, self.me.clone()) {
-            previous.hand_over(space).await;
+        let gate = self.mirrors.gate(space);
+        let _gate = gate.lock().await;
+        if !self.may_take_mirror(space, origin) {
+            return Err(forbidden(
+                "another bot of this host mirrors this Space; only the operator, or an owner \
+                 of both bots, may take it over",
+            ));
         }
         self.update(|s| {
             let entry = s
@@ -391,20 +453,46 @@ impl Bot {
             .account()
             .set_mirror_file_modes(&lock(&self.settings).mirrors);
         let limit = lock(&self.settings).mirror_limits.get(space).copied();
-        Ok(match self.enable_mirror(space, limit).await {
-            Ok(()) => json!({"mirror": "on"}),
-            Err(error) => json!({"mirror": "waiting", "reason": error.code}),
-        })
+        match self.enable_mirror(space, limit).await {
+            Ok(()) => {
+                // Only a bot whose own mirror is on takes the Space; until this line the old
+                // holder kept mirroring it.
+                if let Some(previous) = self.mirrors.claim(space, &self.name, self.me.clone()) {
+                    previous.hand_over(space).await;
+                }
+                if self.mirrors.holder(space).as_deref() != Some(self.name.as_str()) {
+                    lock(&self.active_mirrors).remove(space);
+                    let _ = self
+                        .host
+                        .account()
+                        .call(AccountCall::SetMirror {
+                            space: space.to_owned(),
+                            enabled: false,
+                            limit_bytes: None,
+                        })
+                        .await;
+                    return Ok(json!({
+                        "mirror": "waiting",
+                        "reason": "another bot of this host took the Space",
+                    }));
+                }
+                Ok(json!({"mirror": "on"}))
+            }
+            Err(error) => Ok(json!({"mirror": "waiting", "reason": error.code})),
+        }
     }
 
     /// Standard mode for `space`: this bot stops mirroring it.
     pub async fn mirror_off(&self, space: &str) -> Result<Value, ControlError> {
+        let gate = self.mirrors.gate(space);
+        let _gate = gate.lock().await;
         let was_active = lock(&self.active_mirrors).remove(space);
         self.update(|s| {
             s.mirrors.remove(space);
             s.mirror_limits.remove(space);
         })?;
         self.mirrors.release(space, &self.name);
+        lock(&self.pending_handover).remove(space);
         self.host
             .account()
             .set_mirror_file_modes(&lock(&self.settings).mirrors);
@@ -527,6 +615,8 @@ impl Bot {
                 }
                 let mut spec = script.spec(&self.name);
                 spec.tmp = Some(tmp);
+                spec.bots_dir = Some(self.bots_dir.clone());
+                spec.config_dir = self.host.limits().config_dir.clone();
                 self.host.start(spec);
             }
             _ => self.host.stop(),
@@ -536,6 +626,7 @@ impl Bot {
     /// Stops the script and the event follower, and seals the kv store and log.
     pub fn shutdown(&self) {
         self.host.stop();
+        let _ = crate::files::clear_bot_tmp(&self.root.join(TMP_DIR), self.host.limits().run_as);
         if let Some(events) = lock(&self.events).take() {
             events.abort();
         }
@@ -927,9 +1018,20 @@ impl Bot {
             ControlCommand::JoinSpace { invite, mode } => {
                 let joined = call(AccountCall::Join { link: invite }).await?;
                 let space = joined["space"].as_str().unwrap_or_default().to_owned();
-                let mode = mode.unwrap_or_else(|| self.default_space_mode());
+                let held_elsewhere = !space.is_empty()
+                    && self
+                        .mirrors
+                        .holder(&space)
+                        .is_some_and(|holder| holder != self.name);
+                let mode = mode.unwrap_or_else(|| {
+                    if held_elsewhere && matches!(origin, Origin::Owner(_)) {
+                        SpaceMode::Standard
+                    } else {
+                        self.default_space_mode()
+                    }
+                });
                 if mode == SpaceMode::Mirror && !space.is_empty() {
-                    let mirror = self.mirror_on(&space, None, None).await?;
+                    let mirror = self.mirror_on(&space, None, None, origin).await?;
                     return Ok(json!({"space": space, "mode": mode, "mirror": mirror["mirror"]}));
                 }
                 Ok(json!({"space": space, "mode": mode}))
@@ -1001,7 +1103,7 @@ impl Bot {
                     .transpose()
                     .map_err(ControlError::invalid)?;
                 if on {
-                    self.mirror_on(&space, files, limit).await
+                    self.mirror_on(&space, files, limit, origin).await
                 } else {
                     self.mirror_off(&space).await
                 }
@@ -1227,9 +1329,15 @@ mod tests {
         let mirrors = Arc::new(HostMirrors::default());
         let (plain, plain_account) = open_host_bot(&bots, "mirror", false, &mirrors);
         let (bot, bot_account) = open_host_bot(&bots, "giveaway", false, &mirrors);
-        plain.mirror_on("s1", None, None).await.unwrap();
+        plain
+            .mirror_on("s1", None, None, &Origin::Local)
+            .await
+            .unwrap();
         assert_eq!(mirrors.holder("s1").as_deref(), Some("mirror"));
-        let answer = bot.mirror_on("s1", None, None).await.unwrap();
+        let answer = bot
+            .mirror_on("s1", None, None, &Origin::Local)
+            .await
+            .unwrap();
         assert_eq!(answer["mirror"], "on");
         assert_eq!(mirrors.holder("s1").as_deref(), Some("giveaway"));
         // The plain mirror handed over: it stopped, and only one account mirrors the Space.
@@ -1274,6 +1382,123 @@ mod tests {
         assert_eq!(mirrors.holder("s1").as_deref(), Some("b"));
         assert_eq!(mirror_calls(&account, "s1"), [true, false, true]);
         bot.shutdown();
+    }
+
+    /// R7-1: a takeover that cannot turn its own mirror on leaves the old holder mirroring.
+    #[tokio::test]
+    async fn a_failed_takeover_keeps_the_old_holder_mirroring() {
+        let root = tempfile::tempdir().unwrap();
+        let bots = root.path().join("bots");
+        let mirrors = Arc::new(HostMirrors::default());
+        let (holder, _) = open_host_bot(&bots, "holder", false, &mirrors);
+        let (taker, taker_account) = open_host_bot(&bots, "taker", false, &mirrors);
+        holder
+            .mirror_on("s1", None, None, &Origin::Local)
+            .await
+            .unwrap();
+        assert_eq!(mirrors.holder("s1").as_deref(), Some("holder"));
+        taker_account
+            .fail_mirror
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let answer = taker
+            .execute(
+                ControlCommand::MirrorSet {
+                    space: "s1".into(),
+                    on: true,
+                    files: None,
+                    limit: None,
+                },
+                &Origin::Local,
+            )
+            .await
+            .unwrap();
+        assert_eq!(answer["mirror"], "waiting");
+        assert_eq!(mirrors.holder("s1").as_deref(), Some("holder"));
+        assert!(holder.settings().mirrors.contains_key("s1"));
+        // The taker waits for its role; only the old holder is active.
+        assert!(taker.settings().mirrors.contains_key("s1"));
+        assert!(!lock(&taker.active_mirrors).contains("s1"));
+        holder.shutdown();
+        taker.shutdown();
+    }
+
+    /// R7-1: an owner of only the taker may not take another bot's Space; an owner of both may.
+    #[tokio::test]
+    async fn only_the_operator_or_an_owner_of_both_bots_takes_a_mirror() {
+        let root = tempfile::tempdir().unwrap();
+        let bots = root.path().join("bots");
+        let mirrors = Arc::new(HostMirrors::default());
+        let (holder, _) = open_host_bot(&bots, "holder", false, &mirrors);
+        let (taker, taker_account) = open_host_bot(&bots, "taker", false, &mirrors);
+        holder
+            .mirror_on("s1", None, None, &Origin::Local)
+            .await
+            .unwrap();
+        let owner = "cc".repeat(32);
+        taker.add_owner(Owner::new(&owner, 1)).unwrap();
+        let mirror = ControlCommand::MirrorSet {
+            space: "s1".into(),
+            on: true,
+            files: None,
+            limit: None,
+        };
+        let refused = taker
+            .execute(mirror.clone(), &Origin::Owner(owner.clone()))
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, "forbidden");
+        assert_eq!(mirrors.holder("s1").as_deref(), Some("holder"));
+        // Told that the owner owns the holder too, the takeover is allowed (and needs the role).
+        holder.add_owner(Owner::new(&owner, 2)).unwrap();
+        taker_account
+            .fail_mirror
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let waiting = taker
+            .execute(mirror.clone(), &Origin::Owner(owner.clone()))
+            .await
+            .unwrap();
+        assert_eq!(waiting["mirror"], "waiting");
+        assert_eq!(mirrors.holder("s1").as_deref(), Some("holder"));
+        taker_account
+            .fail_mirror
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        let on = taker.execute(mirror, &Origin::Owner(owner)).await.unwrap();
+        assert_eq!(on["mirror"], "on");
+        assert_eq!(mirrors.holder("s1").as_deref(), Some("taker"));
+        assert!(holder.settings().mirrors.is_empty());
+        holder.shutdown();
+        taker.shutdown();
+    }
+
+    /// R7-1: an owner's join defaults to standard when another bot already mirrors the Space.
+    #[tokio::test]
+    async fn an_owners_join_defaults_to_standard_for_a_held_space() {
+        let root = tempfile::tempdir().unwrap();
+        let bots = root.path().join("bots");
+        let mirrors = Arc::new(HostMirrors::default());
+        let (holder, _) = open_host_bot(&bots, "holder", false, &mirrors);
+        let (joiner, _) = open_host_bot(&bots, "joiner", false, &mirrors);
+        holder
+            .mirror_on("s1", None, None, &Origin::Local)
+            .await
+            .unwrap();
+        let owner = "dd".repeat(32);
+        joiner.add_owner(Owner::new(&owner, 1)).unwrap();
+        let joined = joiner
+            .execute(
+                ControlCommand::JoinSpace {
+                    invite: "s1".into(),
+                    mode: None,
+                },
+                &Origin::Owner(owner),
+            )
+            .await
+            .unwrap();
+        assert_eq!(joined["mode"], "standard");
+        assert_eq!(mirrors.holder("s1").as_deref(), Some("holder"));
+        assert!(!joiner.settings().mirrors.contains_key("s1"));
+        holder.shutdown();
+        joiner.shutdown();
     }
 
     #[tokio::test]
@@ -1332,7 +1557,10 @@ mod tests {
         account
             .fail_mirror
             .store(true, std::sync::atomic::Ordering::Relaxed);
-        let answer = bot.mirror_on("s1", None, None).await.unwrap();
+        let answer = bot
+            .mirror_on("s1", None, None, &Origin::Local)
+            .await
+            .unwrap();
         assert_eq!(answer["mirror"], "waiting");
         let status = bot
             .execute(ControlCommand::Status, &Origin::Local)
@@ -1515,20 +1743,47 @@ mod tests {
     fn two_bots_get_different_script_users() {
         let pool: Vec<String> = (1..=3).map(|n| format!("yappers-bot-{n}")).collect();
         let mut taken = BTreeSet::new();
-        let first = assign_script_user(&taken, &pool).unwrap();
+        let freed = BTreeMap::new();
+        let first = assign_script_user(&taken, &pool, &freed).unwrap();
         taken.insert(first.clone());
-        let second = assign_script_user(&taken, &pool).unwrap();
+        let second = assign_script_user(&taken, &pool, &freed).unwrap();
         assert_ne!(first, second);
         taken.insert(second);
         taken.insert(pool[2].clone());
         assert_eq!(
-            assign_script_user(&taken, &pool),
+            assign_script_user(&taken, &pool, &freed),
             None,
             "the pool is used up"
         );
         // A bot that left frees its user for the next one.
         taken.remove(&first);
-        assert_eq!(assign_script_user(&taken, &pool), Some(first));
+        assert_eq!(assign_script_user(&taken, &pool, &freed), Some(first));
+    }
+
+    /// R7-2: a freed user is picked least-recently-freed, after never-used users.
+    #[test]
+    fn the_least_recently_freed_script_user_is_chosen() {
+        let pool: Vec<String> = (1..=4).map(|n| format!("yappers-bot-{n}")).collect();
+        let taken = BTreeSet::from([pool[0].clone()]);
+        let mut freed = BTreeMap::new();
+        freed.insert(pool[1].clone(), 30);
+        freed.insert(pool[2].clone(), 10);
+        assert_eq!(
+            assign_script_user(&taken, &pool, &freed),
+            Some(pool[3].clone()),
+            "a never-used user comes first"
+        );
+        freed.insert(pool[3].clone(), 5);
+        assert_eq!(
+            assign_script_user(&taken, &pool, &freed),
+            Some(pool[3].clone()),
+            "the oldest freed user comes next"
+        );
+        freed.insert(pool[3].clone(), 40);
+        assert_eq!(
+            assign_script_user(&taken, &pool, &freed),
+            Some(pool[2].clone())
+        );
     }
 
     /// N1: a package is readable by its bot's group only; its temporary folder is private.
