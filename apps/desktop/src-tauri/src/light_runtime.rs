@@ -460,7 +460,7 @@ impl InactiveRuntime {
     }
 
     /// Whether this runtime seeds.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(crate) fn seeds(&self) -> bool {
         matches!(self.serving, Some(Serving::Seeder(_)))
     }
@@ -479,7 +479,7 @@ impl InactiveRuntime {
     }
 
     /// The slot's store, for the host test's read after delivery and the swarm's seeder probe.
-    #[cfg(any(test, feature = "swarm-hooks"))]
+    #[cfg(any(all(test, windows), feature = "swarm-hooks"))]
     pub(crate) fn state(&self) -> &Arc<DesktopState> {
         &self.state
     }
