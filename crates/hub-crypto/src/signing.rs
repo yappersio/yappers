@@ -150,6 +150,15 @@ signed_body! {
 }
 
 signed_body! {
+    hub_core::bot_interaction::BotInteraction,
+    hub_core::bot_interaction::BotInteractionUnsigned,
+    BotInteraction,
+    device_signature;
+    validate_shape, InvalidProtocolBody; pub verify_bot_interaction_signature;
+    [] []
+}
+
+signed_body! {
     hub_core::soundboard::SoundboardPlay,
     hub_core::soundboard::SoundboardPlayUnsigned,
     SoundboardPlay,

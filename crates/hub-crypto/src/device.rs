@@ -405,6 +405,23 @@ impl DeviceKeyBundle {
         sign(&self.signing_key.0, unsigned)
     }
 
+    /// Signs one bot interaction as the device its member pressed, chose or called from; the
+    /// interaction must be well formed and name this device and generation.
+    pub fn sign_bot_interaction(
+        &self,
+        unsigned: hub_core::bot_interaction::BotInteractionUnsigned,
+    ) -> Result<hub_core::bot_interaction::BotInteraction, CryptoError> {
+        unsigned
+            .validate_shape()
+            .map_err(|_| CryptoError::InvalidProtocolBody)?;
+        if unsigned.sender_device_id != self.device_id
+            || unsigned.sender_device_generation != self.generation
+        {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        sign(&self.signing_key.0, unsigned)
+    }
+
     /// Signs one soundboard play as the device its person pressed from; the
     /// play must be well formed and name this device and generation.
     pub fn sign_soundboard_play(
