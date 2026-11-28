@@ -3,12 +3,17 @@
 //! the timeline's card and button shapes, a press or choice sent to the bot and its answer, and
 //! a Yapp's host call with its JSON params turned into the canonical host value and back.
 
-use hub_app::{BotInteractionOutcome, ScopedBotRich};
+use hub_app::{
+    BotHostDeclarations, BotHostStatus, BotInteractionEvent, BotInteractionOutcome, BotReplyAnswer,
+    ScopedBotRich,
+};
 use hub_core::{
     bot_host_value::HostValue,
-    bot_interaction::{BotEphemeral, BotReplyError, YAPP_PARAMS_BYTES, YAPP_RESULT_BYTES},
+    bot_interaction::{
+        BotCallId, BotEphemeral, BotReplyError, YAPP_PARAMS_BYTES, YAPP_RESULT_BYTES,
+    },
     bot_messages::{BotButtonStyle, BotEmbed, BotEmbedColor},
-    ids::{AccountId, RoomChannelId, RoomOperationId},
+    ids::{AccountId, RoomChannelId, RoomId, RoomOperationId},
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -236,102 +241,6 @@ fn ephemeral_response(message: &BotEphemeral) -> ScopedBotInteractionResponse {
     }
 }
 
-/// A Yapp's JSON params read straight into a host value: integers that fit 64 bits stay
-/// integers, other numbers are floats, map keys go in byte order, and a key written twice is
-/// refused (serde_json would keep the last one silently). The value's own bounds (depth, keys,
-/// forbidden keys) are checked when it is encoded.
-struct StrictJson(HostValue);
-
-impl<'de> serde::Deserialize<'de> for StrictJson {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer
-            .deserialize_any(StrictJsonVisitor)
-            .map(StrictJson)
-    }
-}
-
-struct StrictJsonVisitor;
-
-impl<'de> serde::de::Visitor<'de> for StrictJsonVisitor {
-    type Value = HostValue;
-
-    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("a JSON value")
-    }
-
-    fn visit_unit<E>(self) -> Result<HostValue, E> {
-        Ok(HostValue::Null)
-    }
-
-    fn visit_bool<E>(self, value: bool) -> Result<HostValue, E> {
-        Ok(HostValue::Bool(value))
-    }
-
-    fn visit_i64<E>(self, value: i64) -> Result<HostValue, E> {
-        Ok(HostValue::Integer(value))
-    }
-
-    fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<HostValue, E> {
-        Ok(i64::try_from(value).map_or(HostValue::Float(value as f64), HostValue::Integer))
-    }
-
-    fn visit_f64<E: serde::de::Error>(self, value: f64) -> Result<HostValue, E> {
-        if value.is_finite() {
-            Ok(HostValue::Float(value))
-        } else {
-            Err(E::custom("a number is not finite"))
-        }
-    }
-
-    fn visit_str<E>(self, value: &str) -> Result<HostValue, E> {
-        Ok(HostValue::String(value.to_owned()))
-    }
-
-    fn visit_string<E>(self, value: String) -> Result<HostValue, E> {
-        Ok(HostValue::String(value))
-    }
-
-    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<HostValue, A::Error> {
-        let mut items = Vec::new();
-        while let Some(StrictJson(item)) = seq.next_element()? {
-            items.push(item);
-        }
-        Ok(HostValue::List(items))
-    }
-
-    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<HostValue, A::Error> {
-        let mut entries = std::collections::BTreeMap::new();
-        while let Some(key) = map.next_key::<String>()? {
-            let StrictJson(value) = map.next_value()?;
-            if entries.insert(key, value).is_some() {
-                return Err(serde::de::Error::custom("a key is written twice"));
-            }
-        }
-        // A `String` map orders by bytes: the canonical order.
-        Ok(HostValue::Map(entries.into_iter().collect()))
-    }
-}
-
-/// A host value as JSON. A float JSON cannot hold (none: every float is finite) reads as null.
-fn json_value(value: &HostValue) -> Value {
-    match value {
-        HostValue::Null => Value::Null,
-        HostValue::Bool(value) => Value::Bool(*value),
-        HostValue::Integer(integer) => Value::from(*integer),
-        HostValue::Float(float) => {
-            serde_json::Number::from_f64(*float).map_or(Value::Null, Value::Number)
-        }
-        HostValue::String(text) => Value::String(text.clone()),
-        HostValue::List(items) => Value::Array(items.iter().map(json_value).collect()),
-        HostValue::Map(entries) => Value::Object(
-            entries
-                .iter()
-                .map(|(key, value)| (key.clone(), json_value(value)))
-                .collect(),
-        ),
-    }
-}
-
 /// The most JSON bytes a Yapp may hand the host for one call's params before conversion.
 const MAX_PARAMS_JSON_BYTES: usize = 64 * 1024;
 
@@ -340,9 +249,8 @@ pub(crate) fn canonical_params(json: &str) -> Result<Vec<u8>, &'static str> {
     if json.len() > MAX_PARAMS_JSON_BYTES {
         return Err("invalid_params");
     }
-    let StrictJson(value) = serde_json::from_str(json).map_err(|_| "invalid_params")?;
-    value
-        .encode(YAPP_PARAMS_BYTES)
+    HostValue::from_json_str(json)
+        .and_then(|value| value.encode(YAPP_PARAMS_BYTES))
         .map_err(|_| "invalid_params")
 }
 
@@ -397,18 +305,27 @@ impl DesktopState {
         })
     }
 
-    /// Sends a bot's message with embeds and components in `channel_id` of `space_id`, as the bot
-    /// runtime does through `hub_app::ScopedRoomUseCases::send_bot_message`; returns its create.
-    #[cfg(feature = "swarm-hooks")]
-    pub async fn swarm_send_bot_message(
+    /// Sends a bot's message with embeds and components in `channel_id` of `space_id`; returns
+    /// its create. Space pacing, timeouts and AutoMod apply as to any message.
+    pub async fn scoped_send_bot_message(
         &self,
         space_id: String,
         channel_id: String,
+        thread: Option<String>,
+        reply_to: Option<String>,
         text: String,
         rich: ScopedBotRich,
     ) -> Result<String, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id: RoomChannelId = parse_scoped_channel_id(&channel_id)?;
+        let thread = thread
+            .as_deref()
+            .map(parse_scoped_operation_id)
+            .transpose()?;
+        let reply_to = reply_to
+            .as_deref()
+            .map(parse_scoped_operation_id)
+            .transpose()?;
         let now = super::now_ms()?;
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
@@ -420,8 +337,8 @@ impl DesktopState {
                 device.signing_device(),
                 room_id,
                 channel_id,
-                None,
-                None,
+                thread,
+                reply_to,
                 &text,
                 rich,
                 now,
@@ -429,6 +346,67 @@ impl DesktopState {
         })
         .map_err(map_scoped_room_error)?;
         Ok(super::encode_id(sent.operation_id.as_bytes()))
+    }
+
+    /// Edits a bot's own message `create_operation_id`, replacing its text, embeds and
+    /// components.
+    pub async fn scoped_edit_bot_message(
+        &self,
+        space_id: String,
+        channel_id: String,
+        create_operation_id: String,
+        text: String,
+        rich: ScopedBotRich,
+    ) -> Result<(), DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let channel_id: RoomChannelId = parse_scoped_channel_id(&channel_id)?;
+        let create_operation_id = parse_scoped_operation_id(&create_operation_id)?;
+        let now = super::now_ms()?;
+        let device = self
+            .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
+            .await?;
+        hub_app::run_store_work(|| {
+            self.app.scoped_rooms().edit_bot_message(
+                device.signing_device(),
+                room_id,
+                channel_id,
+                create_operation_id,
+                &text,
+                rich,
+                now,
+            )
+        })
+        .map_err(map_scoped_room_error)?;
+        Ok(())
+    }
+
+    /// Declares what this bot accepts ([`hub_app::ScopedRoomUseCases::declare_bot_host`]).
+    pub fn declare_bot_host(&self, declarations: BotHostDeclarations) {
+        self.app.scoped_rooms().declare_bot_host(declarations);
+    }
+
+    /// This bot's verified interactions.
+    pub fn bot_interaction_events(&self) -> tokio::sync::broadcast::Receiver<BotInteractionEvent> {
+        self.app.scoped_rooms().bot_interaction_events()
+    }
+
+    /// Answers one interaction on the session it came in on.
+    pub fn reply_bot_interaction(
+        &self,
+        room_id: RoomId,
+        sender: AccountId,
+        call_id: BotCallId,
+        answer: BotReplyAnswer,
+    ) -> Result<(), DesktopStateError> {
+        self.app
+            .scoped_rooms()
+            .reply_bot_interaction(room_id, sender, call_id, answer)
+            .map_err(map_scoped_room_error)
+    }
+
+    /// The app's content-free interaction counters.
+    pub fn bot_host_status(&self) -> BotHostStatus {
+        self.app.scoped_rooms().bot_host_status()
     }
 
     /// The scoped use cases a swarm bot declares its surface, reads its interactions and
@@ -495,7 +473,7 @@ impl DesktopState {
         match waiter.outcome().await {
             BotInteractionOutcome::YappResult(bytes) => {
                 HostValue::decode(&bytes, YAPP_RESULT_BYTES)
-                    .map(|value| json_value(&value))
+                    .map(|value| value.to_json_value())
                     .map_err(|_| BotReplyError::INTERNAL.name())
             }
             BotInteractionOutcome::Failed(code) => Err(code.name()),
@@ -562,10 +540,11 @@ mod tests {
         let large = format!("\"{}\"", "x".repeat(9_000));
         assert_eq!(canonical_params(&large), Err("invalid_params"));
         assert_eq!(
-            json_value(&HostValue::Map(vec![(
+            HostValue::Map(vec![(
                 "n".to_owned(),
                 HostValue::List(vec![HostValue::Float(0.5), HostValue::Integer(i64::MIN)])
-            )])),
+            )])
+            .to_json_value(),
             serde_json::json!({"n": [0.5, i64::MIN]})
         );
     }

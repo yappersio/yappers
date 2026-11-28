@@ -652,7 +652,7 @@ pub async fn send_bot_message(
     rich: hub_app::ScopedBotRich,
 ) -> Result<String, DesktopStateError> {
     state
-        .swarm_send_bot_message(space_id, channel_id, text, rich)
+        .scoped_send_bot_message(space_id, channel_id, None, None, text, rich)
         .await
 }
 

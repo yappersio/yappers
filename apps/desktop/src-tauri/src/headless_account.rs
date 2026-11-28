@@ -14,7 +14,7 @@ use crate::headless_runtime;
 use crate::state::{
     DesktopState, DesktopStateError, ScopedAttachmentSelectionRef, StickerSendInput,
 };
-use hub_app::StateInvalidation;
+use hub_app::{ScopedBotRich, StateInvalidation};
 use hub_bot_host::account::{
     AccountCall, AccountError, BotAccount, BoxFuture, MirrorFiles, YappSource,
 };
@@ -473,7 +473,8 @@ impl HeadlessAccount {
         value(self.state.scoped_space_bans(space_id).await?)
     }
 
-    /// Sends text (with a reply, in a thread), files by path, or a Space sticker.
+    /// Sends text (with a reply, in a thread), files by path, or a Space sticker, with a bot's
+    /// embeds and components.
     #[allow(clippy::too_many_arguments)]
     pub async fn send(
         &self,
@@ -484,7 +485,9 @@ impl HeadlessAccount {
         reply_to: Option<String>,
         files: Vec<PathBuf>,
         sticker: Option<String>,
+        rich: ScopedBotRich,
     ) -> Result<Value, AccountError> {
+        let bot_rich = rich.embeds.is_some() || rich.components.is_some();
         let sent = if let Some(pack_item) = sticker {
             self.state
                 .scoped_send_sticker(
@@ -512,20 +515,33 @@ impl HeadlessAccount {
             }))
             .map_err(|_| AccountError::new("internal"))?;
             let text = (!text.is_empty()).then_some(text);
-            match self
-                .state
-                .scoped_send_attachments(
-                    space_id.clone(),
-                    channel_id.clone(),
-                    text,
-                    reply_to,
-                    thread,
-                    Vec::new(),
-                    None,
-                    selection,
-                )
-                .await
-            {
+            let result = if bot_rich {
+                self.state
+                    .scoped_send_bot_attachments(
+                        space_id.clone(),
+                        channel_id.clone(),
+                        text,
+                        reply_to,
+                        thread,
+                        rich,
+                        selection,
+                    )
+                    .await
+            } else {
+                self.state
+                    .scoped_send_attachments(
+                        space_id.clone(),
+                        channel_id.clone(),
+                        text,
+                        reply_to,
+                        thread,
+                        Vec::new(),
+                        None,
+                        selection,
+                    )
+                    .await
+            };
+            match result {
                 Ok(sent) => value(sent)?,
                 Err(error) => {
                     let _ = self
@@ -534,6 +550,12 @@ impl HeadlessAccount {
                     return Err(error.into());
                 }
             }
+        } else if bot_rich {
+            let operation = self
+                .state
+                .scoped_send_bot_message(space_id, channel_id, thread, reply_to, text, rich)
+                .await?;
+            json!({"operationId": operation})
         } else {
             self.state
                 .scoped_send_text_for_request(
@@ -766,9 +788,10 @@ impl HeadlessAccount {
         channel_id: String,
         create_operation_id: String,
         text: String,
+        rich: ScopedBotRich,
     ) -> Result<(), AccountError> {
         self.state
-            .scoped_edit_message(space_id, channel_id, create_operation_id, text, None)
+            .scoped_edit_bot_message(space_id, channel_id, create_operation_id, text, rich)
             .await?;
         Ok(())
     }
@@ -828,6 +851,7 @@ impl HeadlessAccount {
                         None,
                         Vec::new(),
                         None,
+                        ScopedBotRich::default(),
                     )
                     .await?;
                 }
@@ -986,6 +1010,30 @@ impl BotAccount for HeadlessAccount {
         self.state.app().subscribe_webxdc_updates()
     }
 
+    fn subscribe_bot_interactions(&self) -> broadcast::Receiver<hub_app::BotInteractionEvent> {
+        self.state.bot_interaction_events()
+    }
+
+    fn declare_bot_host(&self, declarations: hub_app::BotHostDeclarations) {
+        self.state.declare_bot_host(declarations);
+    }
+
+    fn reply_bot_interaction(
+        &self,
+        room_id: hub_core::ids::RoomId,
+        sender: hub_core::ids::AccountId,
+        call_id: hub_core::bot_interaction::BotCallId,
+        answer: hub_app::BotReplyAnswer,
+    ) -> Result<(), AccountError> {
+        self.state
+            .reply_bot_interaction(room_id, sender, call_id, answer)
+            .map_err(AccountError::from)
+    }
+
+    fn bot_host_status(&self) -> hub_app::BotHostStatus {
+        self.state.bot_host_status()
+    }
+
     fn call(&self, call: AccountCall) -> BoxFuture<'_, Result<Value, AccountError>> {
         Box::pin(async move {
             let done = json!({});
@@ -1028,8 +1076,9 @@ impl BotAccount for HeadlessAccount {
                     reply_to,
                     files,
                     sticker,
+                    rich,
                 } => {
-                    self.send(space, channel, thread, text, reply_to, files, sticker)
+                    self.send(space, channel, thread, text, reply_to, files, sticker, rich)
                         .await
                 }
                 AccountCall::Edit {
@@ -1037,7 +1086,11 @@ impl BotAccount for HeadlessAccount {
                     channel,
                     id,
                     text,
-                } => self.edit(space, channel, id, text).await.map(|()| done),
+                    rich,
+                } => self
+                    .edit(space, channel, id, text, rich)
+                    .await
+                    .map(|()| done),
                 AccountCall::Delete { space, channel, id } => {
                     self.delete(space, channel, id).await.map(|()| done)
                 }
@@ -1243,6 +1296,30 @@ mod tests {
             account.call(AccountCall::Yapps).await.unwrap()["yapps"],
             json!([])
         );
+        account.shutdown().await;
+    }
+
+    /// The bot account exposes hub-app's interaction surface: a receiver, declarations, the
+    /// counters, and a refusal for a call that is not waiting.
+    #[tokio::test]
+    async fn a_bot_account_exposes_its_interaction_surface() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().to_path_buf();
+        let account = HeadlessAccount::open(path, Protector::Password("server secret"), true)
+            .await
+            .unwrap();
+        let _events = account.subscribe_bot_interactions();
+        assert_eq!(account.bot_host_status(), hub_app::BotHostStatus::default());
+        account.declare_bot_host(hub_app::BotHostDeclarations::default());
+        let refused = account
+            .reply_bot_interaction(
+                hub_core::ids::RoomId::from_bytes([1; 32]),
+                hub_core::ids::AccountId::from_bytes([2; 32]),
+                [3; 16],
+                hub_app::BotReplyAnswer::Ack,
+            )
+            .unwrap_err();
+        assert!(!refused.code.is_empty());
         account.shutdown().await;
     }
 }

@@ -4,12 +4,26 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use hub_core::{
+    bot_messages::{
+        BotButton, BotButtonExt, BotButtonStyle, BotComponentRow, BotComponentRowExt, BotEmbed,
+        BotEmbedColor, BotEmbedExt, BotEmbedField, BotSelect, BotSelectExt, BotSelectOption,
+    },
+    bounded::{BoundedString, BoundedVec},
+};
+
 pub const VERSION: u64 = 1;
 /// The longest line either side sends; a longer one is dropped and logged.
 pub const MAX_LINE: usize = 256 * 1024;
 /// At most this many commands a bot registers, each with at most [`MAX_OPTIONS`] options.
 pub const MAX_COMMANDS: usize = 50;
 pub const MAX_OPTIONS: usize = 25;
+/// At most this many component custom-id prefixes and Yapp methods one script declares.
+pub const MAX_COMPONENT_PREFIXES: usize = 64;
+pub const MAX_YAPP_METHODS: usize = 256;
+pub const MAX_METHOD_ROLES: usize = 16;
+/// The longest custom-id prefix a bot declares.
+pub const MAX_PREFIX_BYTES: usize = 64;
 const MAX_DESCRIPTION: usize = 100;
 
 /// The event a subscription names, canonicalized (`message` is the short alias for
@@ -30,6 +44,7 @@ pub fn canonical_event(name: &str) -> Option<&'static str> {
         "command" => Some("command"),
         "yapp_update" => Some("yapp_update"),
         "poll_closed" => Some("poll_closed"),
+        "interaction" => Some("interaction"),
         _ => None,
     }
 }
@@ -158,6 +173,324 @@ pub fn valid_name(name: &str) -> bool {
         && name
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+
+/// One embed a bot sends (`docs/bots.md`, "Embeds and components"). Its fields are the
+/// friendly wire shape; [`Self::into_embed`] builds the hub-core carrier.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct MessageEmbed {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub color: Option<EmbedColor>,
+    #[serde(default)]
+    pub fields: Vec<MessageEmbedField>,
+    #[serde(default)]
+    pub footer: Option<String>,
+    #[serde(default)]
+    pub thumbnail: Option<u8>,
+    #[serde(default)]
+    pub timestamp_ms: Option<u64>,
+}
+
+/// An embed's colour: an accent index 0 to 7, `#rrggbb`, or `0xRRGGBB`.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(untagged)]
+pub enum EmbedColor {
+    Number(u32),
+    Hex(String),
+}
+
+impl EmbedColor {
+    fn into_color(self) -> Result<BotEmbedColor, String> {
+        let (kind, value) = match self {
+            Self::Number(value) if value < 8 => (BotEmbedColor::ACCENT, value),
+            Self::Number(value) if value <= 0x00ff_ffff => (BotEmbedColor::RGB, value),
+            Self::Number(_) => return Err("a colour is an accent 0 to 7 or 0xRRGGBB".into()),
+            Self::Hex(text) => {
+                let digits = text.strip_prefix('#').unwrap_or(&text);
+                let value = u32::from_str_radix(digits, 16)
+                    .ok()
+                    .filter(|_| digits.len() == 6)
+                    .ok_or("a colour is an accent 0 to 7, #rrggbb or 0xRRGGBB")?;
+                (BotEmbedColor::RGB, value)
+            }
+        };
+        Ok(BotEmbedColor { kind, value })
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct MessageEmbedField {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub value: String,
+    #[serde(default)]
+    pub inline: bool,
+}
+
+fn bounded<const N: usize>(
+    field: &str,
+    value: Option<String>,
+) -> Result<Option<BoundedString<N>>, String> {
+    value
+        .map(|value| {
+            BoundedString::new(value).map_err(|_| format!("{field} is longer than {N} bytes"))
+        })
+        .transpose()
+}
+
+impl MessageEmbed {
+    /// The hub-core embed, with every text at its own bound.
+    pub fn into_embed(self) -> Result<BotEmbed, String> {
+        let fields = self
+            .fields
+            .into_iter()
+            .map(|field| {
+                Ok(BotEmbedField {
+                    name: BoundedString::new(field.name).map_err(|_| "a field name is too long")?,
+                    value: BoundedString::new(field.value)
+                        .map_err(|_| "a field value is too long")?,
+                    inline: field.inline,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        Ok(BotEmbed {
+            title: bounded("title", self.title)?,
+            description: bounded("description", self.description)?,
+            url: bounded("url", self.url)?,
+            color: self.color.map(EmbedColor::into_color).transpose()?,
+            fields: BoundedVec::new(fields).map_err(|_| "an embed has at most 10 fields")?,
+            footer: bounded("footer", self.footer)?,
+            thumbnail: self.thumbnail,
+            timestamp_ms: self.timestamp_ms,
+            ext: BotEmbedExt::default(),
+        })
+    }
+}
+
+/// One row of components: up to five buttons, or exactly one select menu.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct ComponentRow {
+    #[serde(default)]
+    pub buttons: Vec<ComponentButton>,
+    #[serde(default)]
+    pub select: Option<ComponentSelect>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct ComponentButton {
+    #[serde(default)]
+    pub style: Option<ButtonStyle>,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub custom_id: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub disabled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(untagged)]
+pub enum ButtonStyle {
+    Name(String),
+    Number(u8),
+}
+
+impl ButtonStyle {
+    fn into_style(self) -> Result<BotButtonStyle, String> {
+        let value = match self {
+            Self::Number(value) => value,
+            Self::Name(name) => match name.as_str() {
+                "primary" => 1,
+                "secondary" => 2,
+                "success" => 3,
+                "danger" => 4,
+                "link" => 5,
+                _ => return Err(format!("unknown button style {name:?}")),
+            },
+        };
+        if (1..=5).contains(&value) {
+            Ok(BotButtonStyle(value))
+        } else {
+            Err("a button style is primary, secondary, success, danger or link".into())
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct ComponentSelect {
+    #[serde(default)]
+    pub custom_id: String,
+    #[serde(default)]
+    pub placeholder: Option<String>,
+    #[serde(default)]
+    pub options: Vec<SelectOption>,
+    #[serde(default)]
+    pub min: Option<u8>,
+    #[serde(default)]
+    pub max: Option<u8>,
+    #[serde(default)]
+    pub disabled: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct SelectOption {
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub value: String,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+impl ComponentRow {
+    pub fn into_row(self) -> Result<BotComponentRow, String> {
+        let buttons = self
+            .buttons
+            .into_iter()
+            .map(|button| {
+                Ok(BotButton {
+                    style: button
+                        .style
+                        .map(ButtonStyle::into_style)
+                        .transpose()?
+                        .unwrap_or(BotButtonStyle::SECONDARY),
+                    label: BoundedString::new(button.label)
+                        .map_err(|_| "a button label is at most 40 bytes")?,
+                    custom_id: bounded("custom_id", button.custom_id)?,
+                    url: bounded("url", button.url)?,
+                    disabled: button.disabled,
+                    ext: BotButtonExt::default(),
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let select = self
+            .select
+            .map(|select| {
+                let min = select.min.unwrap_or(1);
+                let max = select.max.unwrap_or(min);
+                Ok::<_, String>(BotSelect {
+                    custom_id: BoundedString::new(select.custom_id)
+                        .map_err(|_| "a select custom id is at most 64 bytes")?,
+                    placeholder: bounded("placeholder", select.placeholder)?,
+                    options: BoundedVec::new(
+                        select
+                            .options
+                            .into_iter()
+                            .map(|option| {
+                                Ok(BotSelectOption {
+                                    label: BoundedString::new(option.label).map_err(
+                                        |_| "a select option label is at most 100 bytes",
+                                    )?,
+                                    value: BoundedString::new(option.value).map_err(
+                                        |_| "a select option value is at most 100 bytes",
+                                    )?,
+                                    description: bounded("description", option.description)?,
+                                })
+                            })
+                            .collect::<Result<Vec<_>, String>>()?,
+                    )
+                    .map_err(|_| "a select menu offers at most 25 options")?,
+                    min,
+                    max,
+                    disabled: select.disabled,
+                    ext: BotSelectExt::default(),
+                })
+            })
+            .transpose()?;
+        Ok(BotComponentRow {
+            buttons: BoundedVec::new(buttons).map_err(|_| "a row holds at most five buttons")?,
+            select,
+            ext: BotComponentRowExt::default(),
+        })
+    }
+}
+
+/// What a script registers for hub interactions (`bot.onComponent` and
+/// `bot.yapp(id).handle`). The host turns it into the hub-app declarations.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct HostDeclaration {
+    #[serde(default)]
+    pub components: Vec<String>,
+    #[serde(default)]
+    pub yapp: Vec<YappMethodDeclaration>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct YappMethodDeclaration {
+    #[serde(default)]
+    pub instance: String,
+    #[serde(default)]
+    pub method: String,
+    #[serde(default)]
+    pub roles: Vec<String>,
+    #[serde(default)]
+    pub params: Option<Value>,
+    #[serde(default)]
+    pub cooldown_ms: u64,
+}
+
+/// The embeds of a `send_message` or `edit_message` body, or `None`; `attachments` is how many
+/// files that message has (a thumbnail names one by index). Bounds and text are checked here,
+/// before anything reaches the account.
+pub fn parse_embeds(
+    body: &Value,
+    field: &str,
+    attachments: usize,
+) -> Result<Option<hub_core::bot_messages::BotEmbeds>, String> {
+    let value = match body.get(field) {
+        None | Some(Value::Null) => return Ok(None),
+        Some(value) => value,
+    };
+    if !safe_keys(value) {
+        return Err(format!("{field}: a forbidden key"));
+    }
+    let input: Vec<MessageEmbed> =
+        serde_json::from_value(value.clone()).map_err(|error| format!("{field}: {error}"))?;
+    let embeds = BoundedVec::new(
+        input
+            .into_iter()
+            .map(MessageEmbed::into_embed)
+            .collect::<Result<Vec<_>, String>>()?,
+    )
+    .map_err(|_| format!("{field}: at most 3 embeds"))?;
+    hub_core::bot_messages::validate_embeds(&embeds, attachments)
+        .map_err(|error| format!("{field}: {error}"))?;
+    Ok(Some(embeds))
+}
+
+/// The component rows of a body, or `None`, checked against the hub-core bounds.
+pub fn parse_components(
+    body: &Value,
+    field: &str,
+) -> Result<Option<hub_core::bot_messages::BotComponents>, String> {
+    let value = match body.get(field) {
+        None | Some(Value::Null) => return Ok(None),
+        Some(value) => value,
+    };
+    if !safe_keys(value) {
+        return Err(format!("{field}: a forbidden key"));
+    }
+    let input: Vec<ComponentRow> =
+        serde_json::from_value(value.clone()).map_err(|error| format!("{field}: {error}"))?;
+    let components = BoundedVec::new(
+        input
+            .into_iter()
+            .map(ComponentRow::into_row)
+            .collect::<Result<Vec<_>, String>>()?,
+    )
+    .map_err(|_| format!("{field}: at most 3 rows"))?;
+    hub_core::bot_messages::validate_components(&components)
+        .map_err(|error| format!("{field}: {error}"))?;
+    Ok(Some(components))
 }
 
 /// Checks a registration: names, counts, unique names, choice values of the option's type.
@@ -323,10 +656,24 @@ pub enum Incoming {
     Ignored,
 }
 
+/// Whether a JSON value holds no `__proto__`, `constructor` or `prototype` key anywhere.
+pub fn safe_keys(value: &Value) -> bool {
+    match value {
+        Value::Object(map) => map.iter().all(|(key, value)| {
+            !matches!(key.as_str(), "__proto__" | "constructor" | "prototype") && safe_keys(value)
+        }),
+        Value::Array(items) => items.iter().all(safe_keys),
+        _ => true,
+    }
+}
+
 /// Reads one line; an object of another version, or one that is not JSON, is an error the
-/// caller logs and drops.
+/// caller logs and drops. A key written twice anywhere in the line is refused, never silently
+/// read as the last one.
 pub fn decode(line: &[u8]) -> Result<Incoming, String> {
-    let value: Value = serde_json::from_slice(line).map_err(|e| format!("not JSON: {e}"))?;
+    let value: Value = serde_json::from_slice::<StrictValue>(line)
+        .map_err(|e| format!("not JSON: {e}"))?
+        .0;
     let Some(object) = value.as_object() else {
         return Err("not a JSON object".into());
     };
@@ -350,6 +697,84 @@ pub fn decode(line: &[u8]) -> Result<Incoming, String> {
             body: value,
         }),
         _ => Ok(Incoming::Ignored),
+    }
+}
+
+/// A line's JSON read strictly: a key written twice is an error, not a silent overwrite.
+struct StrictValue(Value);
+
+impl<'de> serde::Deserialize<'de> for StrictValue {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer
+            .deserialize_any(StrictValueVisitor)
+            .map(StrictValue)
+    }
+}
+
+struct StrictValueVisitor;
+
+impl<'de> serde::de::Visitor<'de> for StrictValueVisitor {
+    type Value = Value;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a JSON value")
+    }
+
+    fn visit_unit<E>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+
+    fn visit_none<E>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+
+    fn visit_some<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<Value, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+
+    fn visit_bool<E>(self, value: bool) -> Result<Value, E> {
+        Ok(Value::Bool(value))
+    }
+
+    fn visit_i64<E>(self, value: i64) -> Result<Value, E> {
+        Ok(Value::from(value))
+    }
+
+    fn visit_u64<E>(self, value: u64) -> Result<Value, E> {
+        Ok(Value::from(value))
+    }
+
+    fn visit_f64<E: serde::de::Error>(self, value: f64) -> Result<Value, E> {
+        serde_json::Number::from_f64(value)
+            .map(Value::Number)
+            .ok_or_else(|| E::custom("a number is not finite"))
+    }
+
+    fn visit_str<E>(self, value: &str) -> Result<Value, E> {
+        Ok(Value::String(value.to_owned()))
+    }
+
+    fn visit_string<E>(self, value: String) -> Result<Value, E> {
+        Ok(Value::String(value))
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
+        let mut items = Vec::new();
+        while let Some(StrictValue(item)) = seq.next_element()? {
+            items.push(item);
+        }
+        Ok(Value::Array(items))
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+        let mut entries = serde_json::Map::new();
+        while let Some(key) = map.next_key::<String>()? {
+            let StrictValue(value) = map.next_value()?;
+            if entries.insert(key, value).is_some() {
+                return Err(serde::de::Error::custom("a key is written twice"));
+            }
+        }
+        Ok(Value::Object(entries))
     }
 }
 
@@ -498,7 +923,91 @@ mod tests {
         assert!(!safe_json(&deep, 0));
         assert_eq!(canonical_event("message"), Some("message_created"));
         assert_eq!(canonical_event("poll_closed"), Some("poll_closed"));
+        assert_eq!(canonical_event("interaction"), Some("interaction"));
         assert_eq!(canonical_event("future_event"), None);
+    }
+
+    #[test]
+    fn a_line_with_a_duplicate_key_is_refused() {
+        assert!(
+            decode(br#"{"v":1,"type":"kv_set","id":"a","key":"k","value":{"a":1,"a":2}}"#).is_err()
+        );
+        assert!(
+            decode(br#"{"v":1,"type":"kv_set","id":"a","key":"k","value":[{"a":1,"a":1}]}"#)
+                .is_err()
+        );
+        assert!(
+            decode(br#"{"v":1,"type":"kv_set","id":"a","key":"k","value":{"b":2,"a":1}}"#).is_ok()
+        );
+    }
+
+    #[test]
+    fn rich_messages_parse_into_the_hub_core_carriers() {
+        let body = json!({
+            "embeds": [{
+                "title": "Poll",
+                "description": "Pick one",
+                "url": "https://example.com",
+                "color": "#00abcc",
+                "fields": [{"name": "A", "value": "1", "inline": true}],
+                "footer": "end",
+                "thumbnail": 0,
+                "timestamp_ms": 5
+            }],
+            "components": [
+                {"buttons": [
+                    {"label": "Yes", "custom_id": "vote:yes", "style": "success"},
+                    {"label": "Docs", "style": "link", "url": "https://example.com"}
+                ]},
+                {"select": {"custom_id": "vote:menu", "options": [
+                    {"label": "One", "value": "1"}
+                ], "min": 1, "max": 1}}
+            ]
+        });
+        let embeds = parse_embeds(&body, "embeds", 1).unwrap().unwrap();
+        assert_eq!(embeds.len(), 1);
+        let components = parse_components(&body, "components").unwrap().unwrap();
+        assert_eq!(components.len(), 2);
+        assert_eq!(components.as_slice()[0].buttons.len(), 2);
+        assert!(components.as_slice()[1].select.is_some());
+
+        // A thumbnail must name one of the message's attachments.
+        assert!(parse_embeds(&body, "embeds", 0).is_err());
+        // Prototype keys and unknown styles are refused.
+        assert!(
+            parse_components(
+                &json!({"components": [{"buttons": [
+            {"label": "x", "custom_id": "a", "style": "glowing"}]}]}),
+                "components"
+            )
+            .is_err()
+        );
+        assert!(
+            parse_embeds(
+                &json!({"embeds": [{"title": "x", "__proto__": {}}]}),
+                "embeds",
+                0
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn declarations_read_their_friendly_shape() {
+        let declaration: HostDeclaration = serde_json::from_value(json!({
+            "components": ["vote:", "poll:"],
+            "yapp": [{
+                "instance": "a".repeat(32),
+                "method": "draw",
+                "roles": ["b".repeat(64)],
+                "params": {"type": "object", "properties": {"n": {"type": "integer"}}},
+                "cooldown_ms": 1000
+            }]
+        }))
+        .unwrap();
+        assert_eq!(declaration.components.len(), 2);
+        assert_eq!(declaration.yapp[0].method, "draw");
+        assert_eq!(declaration.yapp[0].cooldown_ms, 1000);
     }
 
     #[test]
