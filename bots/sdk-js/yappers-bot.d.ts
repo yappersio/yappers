@@ -331,6 +331,8 @@ export interface SendYappOptions {
 
 export interface SendYappResult {
   instance: string;
+  /** The create operation id of the message that carries the Yapp. */
+  message_id?: string;
 }
 
 export interface SendPollOptions {

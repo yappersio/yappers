@@ -14,6 +14,19 @@ const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 // The most call ids the SDK remembers for `dedupe`.
 const DEDUPE_CAPACITY = 1024;
 
+// A handler failure logged without its message or stack (content-free by design).
+function errorSummary(error) {
+  const name =
+    error && typeof error.name === "string" && error.name
+      ? error.name
+      : typeof error;
+  const code =
+    error && typeof error.code === "string" && error.code
+      ? ` ${error.code.slice(0, 40)}`
+      : "";
+  return `${name}${code}`;
+}
+
 // A Yapp payload is data, never code: plain objects only, at most eight levels
 // deep, and no key that could reach an object's prototype.
 function safePayload(value, depth = 0) {
@@ -343,7 +356,7 @@ class Bot {
       components: [...this._componentHandlers.keys()],
       yapp: this._methodDeclarations,
     }).catch((error) => {
-      this._log(`could not declare handlers: ${error?.message || String(error)}`);
+      this._log(`could not declare handlers: ${errorSummary(error)}`);
     });
   }
 
@@ -370,6 +383,7 @@ class Bot {
 
     if (handlers.length === 0) {
       this._log(`interaction ${event.kind} reached no registered handler`);
+      interaction.error("unknown_method").catch(() => {});
       return;
     }
     for (const handler of handlers.slice()) {
@@ -377,14 +391,12 @@ class Bot {
         const result = handler(interaction);
         if (result && typeof result.then === "function") {
           result.catch((error) => {
-            this._log(
-              `interaction handler failed: ${error?.stack || String(error)}`
-            );
+            this._log(`interaction handler failed: ${errorSummary(error)}`);
             interaction.error("internal").catch(() => {});
           });
         }
       } catch (error) {
-        this._log(`interaction handler failed: ${error?.stack || String(error)}`);
+        this._log(`interaction handler failed: ${errorSummary(error)}`);
         interaction.error("internal").catch(() => {});
       }
     }
@@ -419,13 +431,11 @@ class Bot {
         const result = handler(payload, event);
         if (result && typeof result.then === "function") {
           result.catch((error) => {
-            this._log(
-              `Yapp handler for ${type} failed: ${error?.stack || String(error)}`
-            );
+            this._log(`Yapp handler for ${type} failed: ${errorSummary(error)}`);
           });
         }
       } catch (error) {
-        this._log(`Yapp handler for ${type} failed: ${error?.stack || String(error)}`);
+        this._log(`Yapp handler for ${type} failed: ${errorSummary(error)}`);
       }
     }
   }
@@ -549,13 +559,11 @@ class Bot {
         const result = handler(event);
         if (result && typeof result.then === "function") {
           result.catch((error) => {
-            this._log(
-              `handler for ${eventName} failed: ${error?.stack || String(error)}`
-            );
+            this._log(`handler for ${eventName} failed: ${errorSummary(error)}`);
           });
         }
       } catch (error) {
-        this._log(`handler for ${eventName} failed: ${error?.stack || String(error)}`);
+        this._log(`handler for ${eventName} failed: ${errorSummary(error)}`);
       }
     }
   }

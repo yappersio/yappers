@@ -578,12 +578,21 @@ test("onComponent declares its prefixes and answers component interactions", asy
   assert.equal(refused.error, "forbidden");
   server.send({ v: 1, type: "reply", id: refused.id, ok: true, result: {} });
 
-  // A handler that throws answers the call `internal`.
+  // A handler that throws answers the call `internal`, and its log is content-free.
   server.send(interaction("boom:now"));
   const internal = await nextJson(server);
   assert.equal(internal.type, "interaction_reply");
   assert.equal(internal.error, "internal");
   server.send({ v: 1, type: "reply", id: internal.id, ok: true, result: {} });
+  assert.equal(server.stderr.includes("handler broke"), false);
+  assert.match(server.stderr, /interaction handler failed: Error/);
+
+  // No registered handler answers `unknown_method` at once.
+  server.send(interaction("nobody:1"));
+  const unknown = await nextJson(server);
+  assert.equal(unknown.type, "interaction_reply");
+  assert.equal(unknown.error, "unknown_method");
+  server.send({ v: 1, type: "reply", id: unknown.id, ok: true, result: {} });
 });
 
 test("yapp().handle declares a method and dispatches its calls with dedupe", async (t) => {

@@ -564,6 +564,14 @@ class SDKTests(unittest.TestCase):
         self.assertEqual(internal["type"], "interaction_reply")
         self.assertEqual(internal["error"], "internal")
         self.answer(internal)
+        self.assertNotIn("handler broke", self.server.stderr_text())
+        self.assertIn("interaction handler failed: RuntimeError", self.server.stderr_text())
+
+        self.server.send(interaction("nobody:1"))
+        unknown = self.server.next_json()
+        self.assertEqual(unknown["type"], "interaction_reply")
+        self.assertEqual(unknown["error"], "unknown_method")
+        self.answer(unknown)
 
     def test_yapp_handle_declares_and_dispatches_with_dedupe(self) -> None:
         self.handshake()

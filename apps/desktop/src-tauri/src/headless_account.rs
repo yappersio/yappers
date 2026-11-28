@@ -643,7 +643,7 @@ impl HeadlessAccount {
             .webxdc_channel_instance(&space_id, &channel_id, &sent.operation_id)
             .await?
             .ok_or_else(|| AccountError::new("webxdc_instance_missing"))?;
-        Ok(json!({"instance": instance.instance_hex()}))
+        Ok(json!({"instance": instance.instance_hex(), "message_id": sent.operation_id}))
     }
 
     /// Writes one update into a channel Yapp as this account; answers `{}`.

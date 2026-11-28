@@ -619,12 +619,19 @@ impl BotHost {
 
     /// Hands one verified interaction to the script, when its handler is registered.
     fn dispatch_interaction(&self, event: BotInteractionEvent) {
-        if !self.is_running() {
-            return;
-        }
         if !declared(&lock(&self.declarations), &event.kind) {
             self.logs
                 .append("[host] an interaction for a handler the script did not declare");
+            // Answer at once instead of leaving the caller to time out.
+            let _ = self.account.reply_bot_interaction(
+                event.room_id,
+                event.sender,
+                event.call_id,
+                BotReplyAnswer::Error(BotReplyError::UNKNOWN_METHOD),
+            );
+            return;
+        }
+        if !self.is_running() {
             return;
         }
         let event = interaction_event(&event);
@@ -1343,7 +1350,7 @@ impl BotHost {
                         title,
                     })
                     .await?;
-                Ok(json!({"instance": sent["instance"]}))
+                Ok(json!({"instance": sent["instance"], "message_id": sent["message_id"]}))
             }
             "update_yapp" => {
                 let payload = body
@@ -1989,6 +1996,28 @@ mod tests {
         }
         // A refused declaration leaves the last good one in place.
         assert_eq!(lock(&account.declarations).custom_id_prefixes, ["vote:"]);
+    }
+
+    #[tokio::test]
+    async fn an_undeclared_interaction_answers_unknown_method_at_once() {
+        let (host, account) = host().await;
+        let event = BotInteractionEvent {
+            room_id: RoomId::from_bytes([1; 32]),
+            channel_id: hub_core::ids::RoomChannelId::from_bytes([2; 32]),
+            call_id: [9; 16],
+            sender: AccountId::from_bytes([3; 32]),
+            sender_device: hub_core::ids::DeviceId::from_bytes([4; 32]),
+            roles: Vec::new(),
+            kind: declared_component("vote:yes"),
+        };
+        host.dispatch_interaction(event);
+        let replies = lock(&account.replies);
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0].2, [9; 16]);
+        assert_eq!(
+            replies[0].3,
+            BotReplyAnswer::Error(BotReplyError::UNKNOWN_METHOD)
+        );
     }
 
     #[tokio::test]

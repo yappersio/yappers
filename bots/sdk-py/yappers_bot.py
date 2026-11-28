@@ -27,7 +27,6 @@ import inspect
 import json
 import os
 import sys
-import traceback
 from typing import Any, Awaitable, Callable
 
 MAX_LINE_BYTES = 256 * 1024
@@ -40,6 +39,13 @@ _FORBIDDEN_KEYS = {"__proto__", "constructor", "prototype"}
 _DEDUPE_CAPACITY = 1024
 
 Handler = Callable[[Any], Any]
+
+
+def _error_summary(error: BaseException) -> str:
+    """A handler failure without its message or stack (content-free by design)."""
+    name = type(error).__name__
+    code = getattr(error, "code", None)
+    return f"{name} {code}"[:80] if isinstance(code, str) and code else name
 
 
 def _plain(value: Any) -> Any:
@@ -441,7 +447,7 @@ class Bot:
                 },
             )
         except BotError as error:
-            self._log(f"could not declare handlers: {error}")
+            self._log(f"could not declare handlers: {_error_summary(error)}")
 
     def _dispatch_interaction(self, event: dict[str, Any]) -> None:
         interaction = Interaction(self, event)
@@ -472,14 +478,13 @@ class Bot:
             self._log(
                 f"interaction {event.get('kind')!r} reached no registered handler"
             )
+            asyncio.ensure_future(interaction.error("unknown_method"))
             return
         for handler in list(handlers):
             try:
                 result = handler(interaction)
-            except Exception:
-                self._log(
-                    "interaction handler failed:\n" + traceback.format_exc()
-                )
+            except Exception as error:
+                self._log(f"interaction handler failed: {_error_summary(error)}")
                 asyncio.ensure_future(interaction.error("internal"))
                 continue
             if inspect.isawaitable(result):
@@ -497,10 +502,7 @@ class Bot:
                 return
             error = finished.exception()
             if error is not None:
-                text = "".join(
-                    traceback.format_exception(type(error), error, error.__traceback__)
-                )
-                self._log(f"interaction handler failed:\n{text}")
+                self._log(f"interaction handler failed: {_error_summary(error)}")
                 asyncio.ensure_future(interaction.error("internal"))
 
         task.add_done_callback(done)
@@ -679,10 +681,8 @@ class Bot:
         for handler in list(self._handlers.get(event_name, ())):
             try:
                 result = handler(event)
-            except Exception:
-                self._log(
-                    f"handler for {event_name} failed:\n{traceback.format_exc()}"
-                )
+            except Exception as error:
+                self._log(f"handler for {event_name} failed: {_error_summary(error)}")
                 continue
 
             if inspect.isawaitable(result):
@@ -705,9 +705,9 @@ class Bot:
         for handler in list(handlers):
             try:
                 result = handler(payload, event)
-            except Exception:
+            except Exception as error:
                 self._log(
-                    f"Yapp handler for {update_type} failed:\n{traceback.format_exc()}"
+                    f"Yapp handler for {update_type} failed: {_error_summary(error)}"
                 )
                 continue
             if inspect.isawaitable(result):
@@ -726,10 +726,7 @@ class Bot:
             return
         error = task.exception()
         if error is not None:
-            text = "".join(
-                traceback.format_exception(type(error), error, error.__traceback__)
-            )
-            self._log(f"handler for {event_name} failed:\n{text}")
+            self._log(f"handler for {event_name} failed: {_error_summary(error)}")
 
     def _encode(self, message: dict[str, Any]) -> bytes:
         try:
