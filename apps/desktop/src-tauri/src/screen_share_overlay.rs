@@ -438,6 +438,8 @@ pub(crate) fn close_control(app: &AppHandle) {
 
 fn close_window(app: &AppHandle, label: &str) {
     if let Some(window) = app.get_webview_window(label) {
+        #[cfg(target_os = "macos")]
+        unregister_overlay_number(&window);
         let _ = window.destroy();
     }
 }
@@ -556,6 +558,19 @@ fn build_named(
 }
 
 /// The macOS point guard skips exactly Yappers's own overlay windows.
+#[cfg(target_os = "macos")]
+fn unregister_overlay_number(window: &tauri::WebviewWindow) {
+    if let Ok(ns_window) = window.ns_window() {
+        // SAFETY: Tauri returns the window's NSWindow; the number is read
+        // before destroy.
+        let number = unsafe {
+            let window = &*(ns_window as *const objc2_app_kit::NSWindow);
+            window.windowNumber()
+        };
+        crate::screen_share_control::unregister_overlay_window_number(number);
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn register_overlay_number(window: &tauri::WebviewWindow) {
     let Ok(ns_window) = window.ns_window() else {

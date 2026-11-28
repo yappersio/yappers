@@ -225,6 +225,15 @@ pub(crate) fn register_overlay_window_number(number: i64) {
     }
 }
 
+/// Forget a glow/pill window number when its window is destroyed.
+#[cfg_attr(target_os = "windows", allow(dead_code))]
+pub(crate) fn unregister_overlay_window_number(number: i64) {
+    OVERLAY_WINDOWS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(&number);
+}
+
 /// Whether `number` is one of Yappers's registered glow/pill windows.
 #[cfg_attr(target_os = "windows", allow(dead_code))]
 #[must_use]
@@ -272,7 +281,7 @@ mod platform {
         (
             Arc::new(windows::WindowsInjector),
             Arc::new(windows::WindowsWindows),
-            Arc::new(windows::WindowsIdle::default()),
+            Arc::new(windows::WindowsIdle),
         )
     }
 
@@ -1164,15 +1173,11 @@ mod platform {
         /// The Windows hardware-input clock: low-level mouse and keyboard hooks
         /// on their own message-loop thread, installed while any grant is
         /// live. Injected events (`LL*_INJECTED`) never move the clock.
-        pub(super) struct WindowsIdle {
-            started: AtomicBool,
-        }
+        pub(super) struct WindowsIdle;
 
         impl Default for WindowsIdle {
             fn default() -> Self {
-                Self {
-                    started: AtomicBool::new(false),
-                }
+                Self
             }
         }
 
@@ -1320,14 +1325,6 @@ mod platform {
 
             fn local_input(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
                 Some(local_input_sender().subscribe())
-            }
-        }
-
-        impl Drop for WindowsIdle {
-            fn drop(&mut self) {
-                if self.started.swap(false, Ordering::AcqRel) {
-                    Self::stop();
-                }
             }
         }
 
@@ -1712,6 +1709,9 @@ mod platform {
         /// the next begin rather than cached for the process lifetime.
         static TAP_STATE: AtomicU8 = AtomicU8::new(0);
         static TAP_FAILED: AtomicBool = AtomicBool::new(false);
+        static TAP_RUNLOOP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        static TAP_THREAD: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> =
+            std::sync::Mutex::new(None);
         static TAP_EPOCH: OnceLock<std::time::Instant> = OnceLock::new();
         static TAP_USERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         static TAP_LAST_REAL_MS: AtomicU64 = AtomicU64::new(0);
@@ -1788,13 +1788,31 @@ mod platform {
 
         /// A session event tap judges real input by its source process: our
         /// own posted events never count. A missing tap refuses control.
+        fn stop_old_tap() {
+            let run_loop = TAP_RUNLOOP.swap(0, Ordering::AcqRel) as *mut std::ffi::c_void;
+            if !run_loop.is_null() {
+                // SAFETY: the pointer is the run loop the tap thread stored.
+                let run_loop: core_foundation::runloop::CFRunLoop =
+                    unsafe { TCFType::wrap_under_get_rule(run_loop as *mut _) };
+                run_loop.stop();
+            }
+            if let Some(thread) = TAP_THREAD
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+            {
+                let _ = thread.join();
+            }
+        }
+
         fn ensure_tap() -> bool {
             if TAP_STATE.load(Ordering::Acquire) == 1 {
                 return true;
             }
+            stop_old_tap();
             let (sender, receiver) = std::sync::mpsc::sync_channel(1);
             let installed = sender.clone();
-            std::thread::Builder::new()
+            if let Ok(thread) = std::thread::Builder::new()
                 .name("screen-share-mac-input-tap".to_owned())
                 .spawn(move || {
                     let result = CGEventTap::with_enabled(
@@ -1822,6 +1840,9 @@ mod platform {
                             CallbackResult::Keep
                         },
                         || {
+                            let run_loop = core_foundation::runloop::CFRunLoop::get_current();
+                            TAP_RUNLOOP
+                                .store(run_loop.as_concrete_TypeRef() as usize, Ordering::Release);
                             let _ = installed.send(true);
                             core_foundation::runloop::CFRunLoop::run_current();
                         },
@@ -1830,7 +1851,11 @@ mod platform {
                         let _ = sender.send(false);
                     }
                 })
-                .ok();
+            {
+                *TAP_THREAD
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(thread);
+            }
             let ready = receiver.recv().unwrap_or(false);
             TAP_STATE.store(if ready { 1 } else { 2 }, Ordering::Release);
             ready
@@ -2214,8 +2239,14 @@ mod platform {
             connection: &x11rb::rust_connection::RustConnection,
             window: u32,
         ) -> bool {
-            let ours = pid_of(connection, window).is_some_and(|pid| pid == std::process::id());
-            super::super::x11_overlay_window(ours, state_above(connection, window))
+            // A reparenting WM owns the frame: resolve its client first, so
+            // the glow/pill are recognised by the client's pid and state.
+            let client = client_with_wm_state(connection, window).unwrap_or(window);
+            let ours = pid_of(connection, client).is_some_and(|pid| pid == std::process::id());
+            super::super::x11_overlay_window(
+                ours,
+                state_above(connection, client) || state_above(connection, window),
+            )
         }
 
         fn client_with_wm_state(
@@ -2790,6 +2821,8 @@ mod tests {
         assert!(is_overlay_window_number(9_001));
         assert!(is_overlay_window_number(9_002));
         assert!(!is_overlay_window_number(9_003));
+        unregister_overlay_window_number(9_001);
+        assert!(!is_overlay_window_number(9_001));
         assert!(x11_overlay_window(true, true));
         assert!(!x11_overlay_window(true, false));
         assert!(!x11_overlay_window(false, true));
