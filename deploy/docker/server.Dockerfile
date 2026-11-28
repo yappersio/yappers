@@ -20,7 +20,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates nodejs python3 \
  && rm -rf /var/lib/apt/lists/*
 # The server runs as root inside the container with every capability dropped but SETUID,
-# SETGID, CHOWN, DAC_OVERRIDE and KILL (docker-compose.yml, README), so each bot's script runs
+# SETGID, CHOWN and KILL (docker-compose.yml, README), so each bot's script runs
 # as its own yappers-bot-<n> (uids 10002 to 10033): that user cannot read the key secret, the
 # control socket, the accounts or another bot's script and files.
 RUN for n in $(seq 1 32); do \

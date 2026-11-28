@@ -95,8 +95,8 @@ installer refuses to overwrite an old copy of it still named `yappers-server`.
 | `YAPPERS_SERVER_DATA_DIR` | each bot's folder `bots/<name>/` (its encrypted account, package, settings), `bots/sdk-*` | Linux `$XDG_DATA_HOME/yappers-server` (`~/.local/share/yappers-server`), macOS `.../yappers-server/data`, Windows `%LOCALAPPDATA%\yappers-server\data` |
 | `YAPPERS_SERVER_KEY_FILE` | the server key file (a Docker or systemd secret) | `server.key` in the config folder |
 | `YAPPERS_SERVER_PASSPHRASE` | a passphrase (at least 12 characters) used instead of a key file | unset |
-| `YAPPERS_SERVER_SCRIPT_USER` | the prefix of the per-bot script users `<prefix>-1`, `<prefix>-2`, ... (Unix); each bot gets its own. The server needs CAP_SETUID, CAP_SETGID, CAP_CHOWN, CAP_DAC_OVERRIDE and CAP_KILL | `yappers-bot` in the systemd unit and the Docker image; unset elsewhere |
-| `YAPPERS_SERVER_SHARED_SCRIPT_USER` | `1` lets a second bot be created on a host without per-bot users or `bwrap`, accepting that bots can then reach each other's scripts | unset |
+| `YAPPERS_SERVER_SCRIPT_USER` | the prefix of the per-bot script users `<prefix>-1`, `<prefix>-2`, ... (Unix); each bot gets its own. The server needs CAP_SETUID, CAP_SETGID, CAP_CHOWN and CAP_KILL | `yappers-bot` in the systemd unit and the Docker image; unset elsewhere |
+| `YAPPERS_SERVER_SHARED_SCRIPT_USER` | `1` lets a second bot be created on a host without per-bot users, accepting that bots can then reach each other's scripts. The hardened `bwrap` jail also needs it: it hides the config and data folders but still runs as the server user | unset |
 | `YAPPERS_SERVER_LOG` | log filter, `tracing` syntax | `warn,yappers_server=info` |
 | `YAPPERS_SERVER_RELEASES_URL` | another release API for `update` (a mirror); signatures are still checked | GitHub's latest release |
 
@@ -150,7 +150,7 @@ docker build --build-arg SOURCE_COMMIT=$(git rev-parse HEAD)   -f deploy/docker/
 
 The image has no GUI libraries; it carries `node` and `python3` for bots. Create the key on
 the host, readable by root only. The container runs the server as root with every capability
-dropped but SETUID, SETGID, CHOWN, DAC_OVERRIDE and KILL, and each bot's script as its own
+dropped but SETUID, SETGID, CHOWN and KILL, and each bot's script as its own
 `yappers-bot-<n>` (uids 10002 to 10033), which cannot read the key, the control socket, the
 accounts or another bot's files.
 
@@ -162,7 +162,7 @@ give it to root once: `docker run --rm -v yappers-server:/v debian:bookworm-slim
 mkdir -p secrets && openssl rand -hex 32 > secrets/yappers-server-key
 sudo chown 0:0 secrets/yappers-server-key && sudo chmod 600 secrets/yappers-server-key
 docker volume create yappers-server
-caps="--cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add KILL --security-opt no-new-privileges:true"
+caps="--cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add CHOWN --cap-add KILL --security-opt no-new-privileges:true"
 run() { docker run --rm -it $caps -v yappers-server:/var/lib/yappers-server   -v "$PWD/secrets/yappers-server-key:/run/secrets/yappers-server-key:ro" yappers/server "$@"; }
 run init
 run bot create mirror

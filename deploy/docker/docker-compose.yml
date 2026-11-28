@@ -88,7 +88,7 @@ services:
     # Root in the container with only what running each bot's script as its own yappers-bot-<n>
     # needs: switching users, giving a bot its folders, removing them, and stopping scripts.
     cap_drop: [ALL]
-    cap_add: [SETUID, SETGID, CHOWN, DAC_OVERRIDE, KILL]
+    cap_add: [SETUID, SETGID, CHOWN, KILL]
     security_opt: ["no-new-privileges:true"]
     environment:
       YAPPERS_SERVER_CONFIG_DIR: /var/lib/yappers-server/config

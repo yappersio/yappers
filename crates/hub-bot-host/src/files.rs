@@ -119,6 +119,48 @@ pub fn bot_owned_directory(
     Ok(())
 }
 
+/// R7-5: clears a script's temporary folder without CAP_DAC_OVERRIDE. The folder is given
+/// back to the server user (CAP_CHOWN, which stays), its entries are removed without
+/// following symlinks, and the next start gives it to the script user again.
+pub fn clear_bot_tmp(path: &Path, run_as: Option<crate::supervisor::RunAs>) -> Result<(), String> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(format!("{} must be a folder", path.display()));
+    }
+    #[cfg(unix)]
+    if run_as.is_some() {
+        use std::os::unix::fs::PermissionsExt;
+        // SAFETY: `geteuid`/`getegid` have no preconditions.
+        let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+        std::os::unix::fs::lchown(path, Some(uid), Some(gid))
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    #[cfg(not(unix))]
+    let _ = run_as;
+    for entry in std::fs::read_dir(path).map_err(|e| format!("{}: {e}", path.display()))? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let entry_path = entry.path();
+        let meta = entry
+            .path()
+            .symlink_metadata()
+            .map_err(|e| format!("{}: {e}", entry_path.display()))?;
+        if meta.is_dir() && !meta.file_type().is_symlink() {
+            std::fs::remove_dir_all(&entry_path)
+                .map_err(|e| format!("{}: {e}", entry_path.display()))?;
+        } else {
+            std::fs::remove_file(&entry_path)
+                .map_err(|e| format!("{}: {e}", entry_path.display()))?;
+        }
+    }
+    Ok(())
+}
+
 /// Writes `bytes` to `path` atomically, private to the server user (0600 on Unix).
 pub fn private_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;

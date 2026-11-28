@@ -36,6 +36,8 @@ impl ScriptConfig {
             dir: PathBuf::from(&self.dir),
             env: Vec::new(),
             tmp: None,
+            bots_dir: None,
+            config_dir: None,
         }
     }
 }

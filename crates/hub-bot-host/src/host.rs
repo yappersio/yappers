@@ -72,6 +72,7 @@ impl Subscription {
 struct Running {
     handle: Handle,
     dir: PathBuf,
+    tmp: Option<PathBuf>,
 }
 
 /// One bot account and its script.
@@ -254,12 +255,14 @@ impl BotHost {
     /// Starts (or restarts) the script `spec`.
     pub fn start(self: &Arc<Self>, spec: Spec) {
         let dir = spec.dir.clone();
+        let tmp = spec.tmp.clone();
         self.logs.append(&format!("start {}", spec.program));
         let handle =
             supervisor::spawn(spec, self.limits.clone(), Arc::clone(self) as Arc<dyn Host>);
         if let Some(old) = lock(&self.running).replace(Running {
             handle,
             dir: dir.clone(),
+            tmp,
         }) {
             old.handle.stop();
         }
@@ -269,9 +272,23 @@ impl BotHost {
     }
 
     pub fn stop(&self) {
-        if let Some(running) = lock(&self.running).take() {
+        let running = lock(&self.running).take();
+        if let Some(running) = &running {
             running.handle.stop();
             self.logs.append("stop");
+        }
+        #[cfg(unix)]
+        if let Some(run_as) = self.limits.run_as
+            && let Err(error) = supervisor::kill_uid_processes(run_as)
+        {
+            self.logs
+                .append(&format!("[host] the script user's processes: {error}"));
+        }
+        if let Some(tmp) = running.as_ref().and_then(|running| running.tmp.as_ref())
+            && let Err(error) = crate::files::clear_bot_tmp(tmp, self.limits.run_as)
+        {
+            self.logs
+                .append(&format!("[host] the script's temporary files: {error}"));
         }
         lock(&self.commands).clear();
         let _ = self.kv.flush();
@@ -1311,6 +1328,74 @@ mod tests {
         host.execute("subscribe", json!({})).await.unwrap();
         assert!(host.allows(&other_event));
         assert!(host.allows(&member));
+    }
+
+    /// R7-2 (Linux, root or CAP_SETUID): stopping a bot kills every process of its user, not
+    /// only the shell that forked the sleeper.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stopping_a_bot_kills_every_process_of_its_script_user() {
+        use std::os::unix::process::CommandExt;
+        fn processes_of_uid(uid: u32) -> Vec<u32> {
+            let Ok(entries) = std::fs::read_dir("/proc") else {
+                return Vec::new();
+            };
+            entries
+                .flatten()
+                .filter_map(|entry| {
+                    let pid = entry.file_name().to_str()?.parse::<u32>().ok()?;
+                    let status = std::fs::read_to_string(entry.path().join("status")).ok()?;
+                    let line = status.lines().find(|line| line.starts_with("Uid:"))?;
+                    (line.split_whitespace().nth(1)?.parse::<u32>().ok()? == uid).then_some(pid)
+                })
+                .collect()
+        }
+        let uid = 60_000 + (std::process::id() % 1_000);
+        let run_as = supervisor::RunAs { uid, gid: uid };
+        if std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg("true")
+            .uid(uid)
+            .gid(uid)
+            .status()
+            .is_err()
+        {
+            eprintln!("skipped: no CAP_SETUID to start a process as uid {uid}");
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let account = crate::bot::fake::FakeAccount::new(root.path());
+        let host = BotHost::new(
+            "sleeper",
+            account,
+            supervisor::Limits {
+                run_as: Some(run_as),
+                ..supervisor::Limits::default()
+            },
+        );
+        host.start(supervisor::Spec {
+            name: "sleeper".into(),
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), "(sleep 300 &)".into()],
+            dir: root.path().to_path_buf(),
+            env: Vec::new(),
+            tmp: None,
+            bots_dir: None,
+            config_dir: None,
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while processes_of_uid(uid).is_empty() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(
+            !processes_of_uid(uid).is_empty(),
+            "the sleeper should run as uid {uid}"
+        );
+        host.stop();
+        assert!(
+            processes_of_uid(uid).is_empty(),
+            "a process of uid {uid} survived stop"
+        );
     }
 
     #[tokio::test]

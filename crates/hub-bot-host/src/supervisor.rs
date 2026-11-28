@@ -86,6 +86,8 @@ pub struct Limits {
     /// Run the script in its own PID namespace with `bwrap` (Linux), when no user of its own
     /// is available.
     pub sandbox: bool,
+    /// The server's config folder, hidden by the sandbox (`control.sock`, `server.key`).
+    pub config_dir: Option<std::path::PathBuf>,
 }
 
 impl Default for Limits {
@@ -99,6 +101,7 @@ impl Default for Limits {
             event_queue: 1024,
             run_as: None,
             sandbox: false,
+            config_dir: None,
         }
     }
 }
@@ -114,6 +117,10 @@ pub struct Spec {
     pub env: Vec<(String, String)>,
     /// The script's own temporary folder (`TMPDIR`, `TMP`, `TEMP`), instead of the server's.
     pub tmp: Option<std::path::PathBuf>,
+    /// The data folder's `bots` directory, whose SDKs a sandbox binds read-only.
+    pub bots_dir: Option<std::path::PathBuf>,
+    /// The server's config folder, which a sandbox hides.
+    pub config_dir: Option<std::path::PathBuf>,
 }
 
 /// The environment a bot keeps from the server's: enough to find its runtime, nothing else.
@@ -245,29 +252,247 @@ pub fn script_env(
     env
 }
 
-/// The program and arguments that start `spec`: as is, or inside `bwrap` with its own PID
-/// namespace and `/proc` (the rest of the file system as the server sees it).
+/// The program and arguments that start `spec`: as is, or inside `bwrap` with an empty root
+/// that holds only this bot's package, the SDKs, its own temporary folder and the runtimes.
+/// The config folder (the key, the control socket) and the data folder with every other bot
+/// are hidden behind `--tmpfs`; the package is bound back read-only.
 pub fn command_line(spec: &Spec, sandbox: bool) -> (String, Vec<String>) {
     if !sandbox {
         return (spec.program.clone(), spec.args.clone());
     }
+    let push_bind = |args: &mut Vec<String>, flag: &str, path: &std::path::Path| {
+        if path.exists() {
+            args.push(flag.to_owned());
+            args.push(path.display().to_string());
+            args.push(path.display().to_string());
+        }
+    };
     let mut args: Vec<String> = [
-        "--dev-bind",
-        "/",
-        "/",
-        "--proc",
-        "/proc",
-        "--unshare-pid",
         "--die-with-parent",
         "--new-session",
-        "--",
+        "--unshare-pid",
+        "--unshare-ipc",
+        "--proc",
+        "/proc",
+        "--dev",
+        "/dev",
+        "--tmpfs",
+        "/tmp",
+        "--tmpfs",
+        "/var/tmp",
+        "--tmpfs",
+        "/dev/shm",
     ]
     .iter()
     .map(|a| (*a).to_owned())
     .collect();
+    if let Some(config) = &spec.config_dir
+        && config.exists()
+    {
+        args.push("--tmpfs".to_owned());
+        args.push(config.display().to_string());
+    }
+    if let Some(bots) = &spec.bots_dir {
+        if let Some(data) = bots.parent()
+            && data.exists()
+        {
+            args.push("--tmpfs".to_owned());
+            args.push(data.display().to_string());
+        }
+        for sdk in ["sdk-js", "sdk-py"] {
+            push_bind(&mut args, "--ro-bind", &bots.join(sdk));
+        }
+    }
+    push_bind(&mut args, "--ro-bind", &spec.dir);
+    if let Some(tmp) = &spec.tmp {
+        push_bind(&mut args, "--bind", tmp);
+    }
+    for runtime in [
+        "/usr",
+        "/bin",
+        "/sbin",
+        "/lib",
+        "/lib64",
+        "/etc/ld.so.cache",
+        "/etc/ld.so.conf",
+        "/etc/ld.so.conf.d",
+        "/etc/resolv.conf",
+        "/etc/hosts",
+        "/etc/nsswitch.conf",
+        "/etc/passwd",
+        "/etc/group",
+        "/etc/ssl",
+        "/etc/ca-certificates",
+    ] {
+        push_bind(&mut args, "--ro-bind", std::path::Path::new(runtime));
+    }
+    args.push("--chdir".to_owned());
+    args.push(spec.dir.display().to_string());
+    args.push("--".to_owned());
     args.push(spec.program.clone());
     args.extend(spec.args.iter().cloned());
     ("bwrap".to_owned(), args)
+}
+
+/// R7-2: every process of `run_as` is killed, including a script's double-forked children.
+///
+/// The work runs in a forked child that becomes the user and sends `SIGKILL` to every process
+/// it may signal until none is left (`kill(-1)` answers `ESRCH`). Only async-signal-safe
+/// calls run after the fork; the child exits at once.
+#[cfg(unix)]
+pub fn kill_uid_processes(run_as: RunAs) -> Result<(), String> {
+    // SAFETY: `geteuid` has no preconditions.
+    if unsafe { libc::geteuid() } == run_as.uid {
+        return Err("refusing to kill every process of the server's own user".into());
+    }
+    // SAFETY: the child makes only async-signal-safe libc calls and `_exit`s.
+    let pid = unsafe { libc::fork() };
+    if pid < 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    if pid == 0 {
+        // SAFETY: see the function contract; no allocation or Rust runtime call after fork.
+        unsafe {
+            libc::alarm(10);
+            if libc::setgroups(0, std::ptr::null()) != 0
+                || libc::setgid(run_as.gid) != 0
+                || libc::setuid(run_as.uid) != 0
+            {
+                libc::_exit(10);
+            }
+            #[cfg(target_os = "linux")]
+            {
+                // The systemd unit's ambient CAP_KILL must not survive into this child, or it
+                // could signal another user's processes.
+                libc::prctl(
+                    libc::PR_CAP_AMBIENT,
+                    libc::PR_CAP_AMBIENT_CLEAR_ALL,
+                    0,
+                    0,
+                    0,
+                );
+                #[repr(C)]
+                struct CapHeader {
+                    version: u32,
+                    pid: i32,
+                }
+                #[repr(C)]
+                struct CapData {
+                    effective: u32,
+                    permitted: u32,
+                    inheritable: u32,
+                }
+                let mut header = CapHeader {
+                    version: 0x2008_0522, // _LINUX_CAPABILITY_VERSION_3
+                    pid: 0,
+                };
+                let mut data = [CapData {
+                    effective: 0,
+                    permitted: 0,
+                    inheritable: 0,
+                }; 2];
+                libc::syscall(
+                    libc::SYS_capset,
+                    std::ptr::from_mut(&mut header),
+                    data.as_mut_ptr(),
+                );
+            }
+            loop {
+                if libc::kill(-1, libc::SIGKILL) == 0 {
+                    continue;
+                }
+                let error = *libc::__errno_location();
+                // No process of this user is left; EPERM means only other users' processes
+                // remain, which this helper must never touch.
+                if error == libc::ESRCH || error == libc::EPERM {
+                    libc::_exit(0);
+                }
+                libc::_exit(11);
+            }
+        }
+    }
+    let mut status = 0;
+    // SAFETY: `pid` is this function's child and `status` is a valid out pointer.
+    let waited = unsafe { libc::waitpid(pid, &mut status, 0) };
+    if waited < 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    if libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0 {
+        Ok(())
+    } else {
+        Err(format!(
+            "the script user's processes could not all be killed (status {status})"
+        ))
+    }
+}
+
+/// R7-2/R7-5: removes `/dev/shm`, `/tmp` and `/var/tmp` entries owned by `run_as` on delete,
+/// never following a symlink. Only non-directory entries (and empty directories) are removed.
+#[cfg(unix)]
+pub fn remove_uid_temp_files(run_as: RunAs, dirs: &[&std::path::Path]) -> Result<(), String> {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::MetadataExt;
+    let mut files: Vec<std::ffi::CString> = Vec::new();
+    let mut empty_dirs: Vec<std::ffi::CString> = Vec::new();
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.path().symlink_metadata() else {
+                continue;
+            };
+            if meta.uid() != run_as.uid {
+                continue;
+            }
+            let Ok(path) = std::ffi::CString::new(entry.path().as_os_str().as_bytes()) else {
+                continue;
+            };
+            if meta.is_dir() {
+                empty_dirs.push(path);
+            } else {
+                files.push(path);
+            }
+        }
+    }
+    if files.is_empty() && empty_dirs.is_empty() {
+        return Ok(());
+    }
+    // SAFETY: the child only calls unlink/rmdir on strings allocated before the fork.
+    let pid = unsafe { libc::fork() };
+    if pid < 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    if pid == 0 {
+        // SAFETY: see above; paths outlive the child's copy-on-write view.
+        unsafe {
+            libc::alarm(10);
+            if libc::setgroups(0, std::ptr::null()) != 0
+                || libc::setgid(run_as.gid) != 0
+                || libc::setuid(run_as.uid) != 0
+            {
+                libc::_exit(10);
+            }
+            for path in &files {
+                libc::unlink(path.as_ptr());
+            }
+            for path in &empty_dirs {
+                libc::rmdir(path.as_ptr());
+            }
+            libc::_exit(0);
+        }
+    }
+    let mut status = 0;
+    // SAFETY: `pid` is this function's child and `status` is a valid out pointer.
+    let waited = unsafe { libc::waitpid(pid, &mut status, 0) };
+    if waited < 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    if libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0 {
+        Ok(())
+    } else {
+        Err("the script user's temporary files could not all be removed".into())
+    }
 }
 
 fn start(spec: &Spec, limits: &Limits) -> std::io::Result<Child> {
@@ -670,6 +895,8 @@ mod tests {
             dir: std::env::temp_dir(),
             env: vec![(MODE.into(), mode.into())],
             tmp: None,
+            bots_dir: None,
+            config_dir: None,
         }
     }
 
@@ -704,17 +931,90 @@ mod tests {
         .await;
     }
 
-    /// N1: a script without a user of its own runs in its own PID namespace through bwrap.
+    /// N1/R7-3: a sandboxed script has an empty root, hides the config and data folders, and
+    /// sees only its package read-only, the SDKs and its own temporary folder.
     #[test]
     fn a_sandboxed_script_starts_inside_bwrap() {
+        let root = tempfile::tempdir().unwrap();
+        let bots = root.path().join("data/bots");
+        let package = bots.join("x/package");
+        let config = root.path().join("config");
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::create_dir_all(bots.join("sdk-js")).unwrap();
+        std::fs::create_dir_all(&config).unwrap();
         let plain = command_line(&spec("x"), false);
         assert_eq!(plain.0, spec("x").program);
-        let (program, args) = command_line(&spec("x"), true);
+
+        let mut sandboxed = spec("x");
+        sandboxed.dir = package.clone();
+        sandboxed.bots_dir = Some(bots.clone());
+        sandboxed.config_dir = Some(config.clone());
+        let (program, args) = command_line(&sandboxed, true);
         assert_eq!(program, "bwrap");
         assert!(args.windows(2).any(|w| w == ["--proc", "/proc"]));
         assert!(args.contains(&"--unshare-pid".to_owned()));
+        assert!(args.contains(&"--unshare-ipc".to_owned()));
+        let config = config.display().to_string();
+        assert!(
+            args.windows(2).any(|w| w == ["--tmpfs", config.as_str()]),
+            "the config folder is hidden"
+        );
+        let package = package.display().to_string();
+        assert!(
+            args.windows(3)
+                .any(|w| w == ["--ro-bind", package.as_str(), package.as_str()]),
+            "the package is bound read-only"
+        );
         let split = args.iter().position(|a| a == "--").unwrap();
         assert_eq!(args[split + 1], spec("x").program);
+    }
+
+    /// R7-2 (Linux, root or CAP_SETUID): a double-forked sleeper is killed by the uid helper,
+    /// so a freed uid has no process left before another bot may get it.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_uid_helper_kills_a_double_forked_sleeper() {
+        use std::os::unix::process::CommandExt;
+        fn processes_of_uid(uid: u32) -> Vec<u32> {
+            let Ok(entries) = std::fs::read_dir("/proc") else {
+                return Vec::new();
+            };
+            entries
+                .flatten()
+                .filter_map(|entry| {
+                    let pid = entry.file_name().to_str()?.parse::<u32>().ok()?;
+                    let status = std::fs::read_to_string(entry.path().join("status")).ok()?;
+                    let line = status.lines().find(|line| line.starts_with("Uid:"))?;
+                    (line.split_whitespace().nth(1)?.parse::<u32>().ok()? == uid).then_some(pid)
+                })
+                .collect()
+        }
+        let uid = 60_000 + (std::process::id() % 1_000);
+        let run_as = RunAs { uid, gid: uid };
+        let spawned = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg("(sleep 300 >/dev/null 2>&1 &)")
+            .uid(uid)
+            .gid(uid)
+            .spawn();
+        let Ok(mut child) = spawned else {
+            eprintln!("skipped: no CAP_SETUID to start a process as uid {uid}");
+            return;
+        };
+        let _ = child.wait();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while processes_of_uid(uid).is_empty() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        if processes_of_uid(uid).is_empty() {
+            eprintln!("skipped: the sleeper did not start as uid {uid}");
+            return;
+        }
+        kill_uid_processes(run_as).expect("kill the script user's processes");
+        assert!(
+            processes_of_uid(uid).is_empty(),
+            "a process of uid {uid} survived"
+        );
     }
 
     /// N1: a script's temporary files go to its own folder, not the server's.

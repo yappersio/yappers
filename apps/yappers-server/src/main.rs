@@ -402,16 +402,42 @@ fn bwrap_available() -> bool {
         .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join("bwrap").is_file()))
 }
 
+/// The users whose bots were deleted, with the time each was freed: the next bot picks the
+/// least recently freed one.
+const SCRIPT_USERS_FILE: &str = ".script-users.json";
+
+fn read_freed_script_users(paths: &Paths) -> BTreeMap<String, u64> {
+    std::fs::read(paths.bots_dir().join(SCRIPT_USERS_FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn write_freed_script_users(paths: &Paths, freed: &BTreeMap<String, u64>) -> Result<(), String> {
+    let bytes = serde_json::to_vec(freed).map_err(|e| e.to_string())?;
+    hub_bot_host::files::traversable_directory(&paths.bots_dir())?;
+    hub_bot_host::files::private_write(&paths.bots_dir().join(SCRIPT_USERS_FILE), &bytes)
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| {
+            u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+        })
+}
+
 /// How bot `name`'s script is kept apart from the other bots' (N1), and the pool user to record
 /// for it:
 /// - its own user from the pool (kept in its settings);
-/// - otherwise, on Linux with `bwrap`, its own PID namespace;
+/// - otherwise, on Linux with `bwrap`, its own hardened namespace;
 /// - otherwise the server's user, which a second bot gets only with
 ///   `YAPPERS_SERVER_SHARED_SCRIPT_USER=1`.
 fn isolation(
     paths: &Paths,
     name: &str,
     create: bool,
+    freed: &mut BTreeMap<String, u64>,
 ) -> Result<(hub_bot_host::supervisor::Limits, Option<String>), String> {
     use hub_bot_host::supervisor::Limits;
     let pool = script_user_pool()?;
@@ -432,7 +458,11 @@ fn isolation(
         let names: Vec<String> = pool.iter().map(|(user, _)| user.clone()).collect();
         let user = own
             .filter(|user| names.contains(user) && !taken.contains(user))
-            .or_else(|| bot::assign_script_user(&taken, &names))
+            .or_else(|| {
+                let user = bot::assign_script_user(&taken, &names, freed)?;
+                freed.remove(&user);
+                Some(user)
+            })
             .ok_or_else(|| {
                 format!(
                     "every script user is taken ({} bots); add {SCRIPT_USER_ENV}-style users to host more",
@@ -443,24 +473,40 @@ fn isolation(
             .iter()
             .find(|(candidate, _)| *candidate == user)
             .map(|(_, ids)| *ids);
+        // R7-2: a reused user starts with no process of its own from the deleted bot.
+        #[cfg(unix)]
+        if let Some(run_as) = run_as {
+            hub_bot_host::supervisor::kill_uid_processes(run_as)?;
+        }
         return Ok((
             Limits {
                 run_as,
+                config_dir: Some(paths.config.clone()),
                 ..Limits::default()
             },
             Some(user),
         ));
     }
+    let shared_ok = std::env::var(SHARED_SCRIPT_USER_ENV).is_ok_and(|v| v == "1");
     if cfg!(target_os = "linux") && bwrap_available() {
+        // The jail hides the config and data folders, but the script still has the server
+        // user's rights outside it; creating a bot there needs the operator's acceptance.
+        if create && !shared_ok {
+            return Err(format!(
+                "bwrap alone leaves a script with the server user's rights outside its jail. Set \
+                 {SCRIPT_USER_ENV} (the installer's yappers-bot users) or {SHARED_SCRIPT_USER_ENV}=1 \
+                 to accept that."
+            ));
+        }
         return Ok((
             Limits {
                 sandbox: true,
+                config_dir: Some(paths.config.clone()),
                 ..Limits::default()
             },
             None,
         ));
     }
-    let shared_ok = std::env::var(SHARED_SCRIPT_USER_ENV).is_ok_and(|v| v == "1");
     if create && !others.is_empty() && !shared_ok {
         return Err(format!(
             "this host has no per-bot script users, so a second bot's script could reach the \
@@ -468,7 +514,26 @@ fn isolation(
              bwrap, or set {SHARED_SCRIPT_USER_ENV}=1 to accept that."
         ));
     }
-    Ok((Limits::default(), None))
+    Ok((
+        Limits {
+            config_dir: Some(paths.config.clone()),
+            ..Limits::default()
+        },
+        None,
+    ))
+}
+
+/// The ids of a bot's script user, where per-bot users exist.
+fn script_user_ids(name: &str) -> Option<hub_bot_host::supervisor::RunAs> {
+    #[cfg(unix)]
+    {
+        lookup_user(name)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = name;
+        None
+    }
 }
 
 /// The ids of the user `name` (`getpwnam_r`).
@@ -498,13 +563,19 @@ fn lookup_user(name: &str) -> Option<hub_bot_host::supervisor::RunAs> {
     }
 }
 
+/// R7-6: one process-wide lock covers choosing a script user and recording it, so concurrent
+/// creates can never share one.
+static SCRIPT_USER_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Opens one bot's account and host.
 async fn open_bot(paths: &Paths, name: &str, create: bool) -> Result<LoadedBot, String> {
     if !create {
         bot_root(paths, name)?;
     }
     let password = password(paths)?;
-    let (limits, script_user) = isolation(paths, name, create)?;
+    let _gate = SCRIPT_USER_GATE.lock().await;
+    let mut freed = read_freed_script_users(paths);
+    let (limits, script_user) = isolation(paths, name, create, &mut freed)?;
     let loaded = LoadedBot::open(
         &paths.bots_dir(),
         name,
@@ -526,6 +597,9 @@ async fn open_bot(paths: &Paths, name: &str, create: bool) -> Result<LoadedBot, 
             .bot
             .record_script_user(&user)
             .map_err(|e| e.to_string())?;
+        if create {
+            write_freed_script_users(paths, &freed)?;
+        }
     }
     Ok(loaded)
 }
@@ -925,7 +999,35 @@ async fn bot_command(paths: &Paths, command: BotCommand) -> Result<String, Strin
             if !ask(&text, yes) {
                 return Ok("Not deleted.".into());
             }
+            let settings = bot::Settings::load(&root).unwrap_or_default();
+            let _gate = SCRIPT_USER_GATE.lock().await;
             let _ = control::request(paths, &Request::Unload { bot: bot.clone() }).await?;
+            let run_as = settings.script_user.as_deref().and_then(script_user_ids);
+            if let Some(user) = &settings.script_user {
+                // R7-2/R7-5: nothing of the deleted bot survives under the user it may be
+                // handed to next. Kill first, then clear what it wrote.
+                #[cfg(unix)]
+                if let Some(run_as) = run_as {
+                    hub_bot_host::supervisor::kill_uid_processes(run_as)?;
+                }
+                hub_bot_host::files::clear_bot_tmp(&root.join(bot::TMP_DIR), run_as)?;
+                #[cfg(unix)]
+                if let Some(run_as) = run_as {
+                    hub_bot_host::supervisor::remove_uid_temp_files(
+                        run_as,
+                        &[
+                            Path::new("/dev/shm"),
+                            Path::new("/tmp"),
+                            Path::new("/var/tmp"),
+                        ],
+                    )?;
+                }
+                let mut freed = read_freed_script_users(paths);
+                freed.insert(user.clone(), now_ms());
+                write_freed_script_users(paths, &freed)?;
+            } else {
+                hub_bot_host::files::clear_bot_tmp(&root.join(bot::TMP_DIR), None)?;
+            }
             std::fs::remove_dir_all(&root).map_err(|e| format!("{}: {e}", root.display()))?;
             Ok(format!("Deleted {bot}."))
         }
@@ -1116,6 +1218,27 @@ mod tests {
             Command::Bot { command } => command,
             other => panic!("{other:?}"),
         }
+    }
+
+    /// R7-6: a create holds the one process-wide gate while it chooses and records its user.
+    #[tokio::test]
+    async fn script_user_assignment_is_process_wide_serial() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let active = Arc::new(AtomicUsize::new(0));
+        let most = Arc::new(AtomicUsize::new(0));
+        let task = |active: Arc<AtomicUsize>, most: Arc<AtomicUsize>| async move {
+            let _gate = SCRIPT_USER_GATE.lock().await;
+            let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+            most.fetch_max(now, Ordering::SeqCst);
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            active.fetch_sub(1, Ordering::SeqCst);
+        };
+        tokio::join!(
+            task(active.clone(), most.clone()),
+            task(active.clone(), most.clone()),
+            task(active.clone(), most.clone()),
+        );
+        assert_eq!(most.load(Ordering::SeqCst), 1);
     }
 
     #[test]
