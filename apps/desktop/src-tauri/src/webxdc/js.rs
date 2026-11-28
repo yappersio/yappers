@@ -244,6 +244,8 @@ mod tests {
             "__webxdcHostCallResult",
             "MAX_HOST_CALLS = 16",
             "if (!pageVisible())",
+            "var reflectApply = typeof Reflect === \"object\" && Reflect !== null ? Reflect.apply : null;",
+            "reflectApply(visibilityGetter, document, [])",
             "getOwnPropertyDescriptor(Document.prototype, \"visibilityState\")",
             "MAX_CHAT_FILE_BYTES = 32 * 1024 * 1024",
             "REALTIME_MAX_BYTES = 128000",

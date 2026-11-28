@@ -928,7 +928,10 @@ fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
                 bridge.drop_message("invalid-request-id");
                 return Applied::Nothing;
             }
-            if !super::view_visible(&scope.instance) {
+            if !super::view_visible(
+                &scope.instance,
+                super::main_window_state(scope.app.as_ref()),
+            ) {
                 // A hidden view never calls: no background call loops.
                 bridge.drop_message("host-call-hidden");
                 drop(bridge);
@@ -1789,6 +1792,23 @@ mod tests {
 
     fn apply_at(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
         apply(scope, message, now)
+    }
+
+    /// A view in a hidden or minimized main window, or one whose window state cannot be read,
+    /// never counts as visible.
+    #[test]
+    fn a_minimized_or_hidden_main_window_hides_its_view() {
+        let instance = "00".repeat(16);
+        assert!(super::super::window_shown(Some((true, false))));
+        for window in [
+            None,
+            Some((false, false)),
+            Some((true, true)),
+            Some((false, true)),
+        ] {
+            assert!(!super::super::window_shown(window), "{window:?}");
+            assert!(!super::super::view_visible(&instance, window), "{window:?}");
+        }
     }
 
     /// A view nobody can see (here: none is open) starts no host call, however many it asks.

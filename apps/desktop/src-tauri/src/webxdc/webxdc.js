@@ -684,6 +684,7 @@
   // The page's own visibility, through the getter taken before the app's code runs, so the app
   // cannot pretend to be shown. Unknown reads as hidden.
   var visibilityGetter = null;
+  var reflectApply = typeof Reflect === "object" && Reflect !== null ? Reflect.apply : null;
   try {
     var visibilityDescriptor = Object.getOwnPropertyDescriptor(Document.prototype, "visibilityState");
     visibilityGetter = visibilityDescriptor && visibilityDescriptor.get;
@@ -691,7 +692,8 @@
 
   function pageVisible() {
     try {
-      return typeof visibilityGetter === "function" && visibilityGetter.call(document) === "visible";
+      return typeof visibilityGetter === "function" && typeof reflectApply === "function" &&
+        reflectApply(visibilityGetter, document, []) === "visible";
     } catch (_) {
       return false;
     }
