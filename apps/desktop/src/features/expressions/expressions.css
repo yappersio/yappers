@@ -483,3 +483,113 @@
     border: 1px solid CanvasText;
   }
 }
+
+/* The signed pack catalog: a list of packs on the dialog's readable surface,
+   one column on a phone and two text columns beside each cover on desktop. */
+.hub-sticker-catalog-list {
+  display: grid;
+  gap: var(--hub-space-2);
+  padding: 0;
+  margin: 0;
+  list-style: none;
+  max-block-size: min(520px, var(--hub-available-height, 600px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.hub-sticker-catalog-row {
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--hub-space-2);
+  padding: var(--hub-space-2);
+  min-inline-size: 0;
+  background: var(--hub-surface-content-muted);
+  border: 1px solid var(--hub-border-subtle);
+  border-radius: var(--hub-radius-control);
+}
+
+.hub-sticker-catalog-cover {
+  display: grid;
+  place-items: center;
+  inline-size: 56px;
+  block-size: 56px;
+  overflow: hidden;
+  background: var(--hub-surface-content);
+  border: 1px solid var(--hub-border-subtle);
+  border-radius: var(--hub-radius-control);
+}
+
+.hub-sticker-catalog-cover .hub-sticker-image,
+.hub-sticker-catalog-cover img {
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: contain;
+}
+
+.hub-sticker-catalog-text {
+  display: grid;
+  gap: var(--hub-space-0-5);
+  min-inline-size: 0;
+  color: var(--hub-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.hub-sticker-catalog-text > [data-type="label"] {
+  color: var(--hub-text-primary);
+}
+
+.hub-sticker-catalog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--hub-space-1-5);
+}
+
+.hub-sticker-catalog-privacy,
+.hub-sticker-catalog-note,
+.hub-sticker-catalog-credit {
+  color: var(--hub-text-secondary);
+}
+
+.hub-sticker-catalog-note {
+  padding: var(--hub-space-3);
+  text-align: center;
+  background: var(--hub-surface-content-muted);
+  border-radius: var(--hub-radius-control);
+}
+
+@media (max-width: 560px) {
+  .hub-sticker-catalog-row {
+    grid-template-columns: 48px minmax(0, 1fr);
+  }
+
+  .hub-sticker-catalog-cover {
+    inline-size: 48px;
+    block-size: 48px;
+  }
+
+  .hub-sticker-catalog-actions {
+    grid-column: 1 / -1;
+    justify-content: stretch;
+  }
+
+  .hub-sticker-catalog-actions > * {
+    flex: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hub-sticker-catalog-list * {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+
+@media (forced-colors: active) {
+  .hub-sticker-catalog-row,
+  .hub-sticker-catalog-cover {
+    border: 1px solid CanvasText;
+  }
+}

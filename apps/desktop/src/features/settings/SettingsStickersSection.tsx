@@ -6,9 +6,17 @@ import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
-import { AddStickerDialog, packTitle } from "../expressions/AddStickerDialog";
+import { AddStickerDialog } from "../expressions/AddStickerDialog";
 import { ImportPackDialog } from "../expressions/ImportPackDialog";
-import { packStickers, usePersonalStickers, type PersonalPack, type PersonalSticker } from "../expressions/personalStickerStore";
+import {
+  packDisplayTitle,
+  packStickers,
+  usePersonalStickers,
+  type PersonalPack,
+  type PersonalSticker,
+} from "../expressions/personalStickerStore";
+import { StickerCatalogDialog } from "../expressions/StickerCatalogDialog";
+import { useStickerCatalogSettings } from "../expressions/stickerCatalogSettings";
 import { StickerImage } from "../expressions/StickerImage";
 import { useStickerSource } from "../expressions/StickerTab";
 import { SettingsGroup, SettingsPage } from "./SettingsPage";
@@ -24,10 +32,13 @@ export function SettingsStickersSection() {
   const { messages } = useI18n();
   const text = messages.expressions;
   const document = usePersonalStickers((state) => state.document);
+  const autoUpdate = useStickerCatalogSettings((state) => state.preferences.autoUpdate);
   const [adding, setAdding] = useState<{ packId?: string } | null>(null);
   const [importing, setImporting] = useState(false);
+  const [cataloging, setCataloging] = useState(false);
   useEffect(() => {
     usePersonalStickers.getState().reload();
+    useStickerCatalogSettings.getState().reload();
   }, []);
   return (
     <SettingsPage
@@ -37,6 +48,12 @@ export function SettingsStickersSection() {
         <>
           <HubButton type="button" variant="secondary" size="sm" onClick={() => setAdding({})}>
             <Plus aria-hidden="true" size={14} /> {text.sticker.add}
+          </HubButton>
+          <HubButton type="button" variant="ghost" size="sm" onClick={() => setCataloging(true)}>
+            {text.catalog.open}
+          </HubButton>
+          <HubButton type="button" variant="ghost" size="sm" onClick={() => setCataloging(true)}>
+            {text.catalog.check}
           </HubButton>
           <HubButton type="button" variant="ghost" size="sm" onClick={() => setImporting(true)}>
             {text.importLink.open}
@@ -52,24 +69,100 @@ export function SettingsStickersSection() {
         </>
       }
     >
+      <SettingsGroup>
+        <HubSwitch
+          checked={autoUpdate}
+          onCheckedChange={(value) => useStickerCatalogSettings.getState().setAutoUpdate(value)}
+          label={text.catalog.autoUpdate}
+          description={text.catalog.autoUpdateHint}
+        />
+      </SettingsGroup>
       {document.packs.length === 0 && (
         <SettingsGroup>
           <p data-type="body" className="hub-sticker-settings-empty">{text.packs.empty}</p>
         </SettingsGroup>
       )}
       {document.packs.map((pack, index) => (
-        <PackGroup
-          key={pack.id}
-          pack={pack}
-          stickers={packStickers(document, pack)}
-          first={index === 0}
-          last={index === document.packs.length - 1}
-          onAdd={() => setAdding({ packId: pack.id })}
-        />
+        pack.catalog !== undefined ? (
+          <CatalogPackGroup key={pack.id} pack={pack} stickers={packStickers(document, pack)} />
+        ) : (
+          <PackGroup
+            key={pack.id}
+            pack={pack}
+            stickers={packStickers(document, pack)}
+            first={index === 0}
+            last={index === document.packs.length - 1}
+            onAdd={() => setAdding({ packId: pack.id })}
+          />
+        )
       ))}
-      {adding !== null && <AddStickerDialog open onClose={() => setAdding(null)} initialPackId={adding.packId} />}
+      {adding !== null && (
+        <AddStickerDialog
+          open
+          onClose={() => setAdding(null)}
+          initialPackId={adding.packId}
+          onBrowsePacks={() => {
+            setAdding(null);
+            setCataloging(true);
+          }}
+        />
+      )}
       {importing && <ImportPackDialog open onClose={() => setImporting(false)} />}
+      {cataloging && <StickerCatalogDialog open onClose={() => setCataloging(false)} />}
     </SettingsPage>
+  );
+}
+
+/** One downloaded catalog pack: its signed credit, its stickers and Remove. Update lives in the catalog list. */
+function CatalogPackGroup({ pack, stickers }: { pack: PersonalPack; stickers: PersonalSticker[] }) {
+  const { locale, messages } = useI18n();
+  const text = messages.expressions;
+  const confirm = useConfirm();
+  const name = packDisplayTitle(pack, locale, text.packs.defaultTitle);
+  return (
+    <SettingsGroup title={name}>
+      {pack.catalog !== undefined && (
+        <p data-type="caption" className="hub-sticker-catalog-credit">
+          {text.catalog.byline(pack.catalog.author, pack.catalog.license)} · {text.catalog.installed(pack.catalog.version)}
+        </p>
+      )}
+      <div className="hub-expression-sticker-grid">
+        {stickers.map((sticker) => (
+          <CatalogPackSticker key={sticker.id} sticker={sticker} />
+        ))}
+      </div>
+      <HubButton
+        type="button"
+        variant="ghost"
+        size="sm"
+        onClick={() => {
+          void confirm({
+            title: text.catalog.removeConfirmTitle(name),
+            description: text.catalog.removeConfirmBody,
+            confirmLabel: text.catalog.remove,
+            tone: "danger",
+          }).then((answer) => {
+            if (answer.status === "confirmed") usePersonalStickers.getState().deletePack(pack.id);
+          });
+        }}
+      >
+        {text.catalog.remove}
+      </HubButton>
+    </SettingsGroup>
+  );
+}
+
+function CatalogPackSticker({ sticker }: { sticker: PersonalSticker }) {
+  const { picture, sentinel } = useStickerSource({ kind: "personal", stickerId: sticker.id });
+  return (
+    <div className="hub-expression-sticker-entry">
+      <div className="hub-expression-sticker-tile">
+        <span ref={sentinel} aria-hidden="true" />
+        <div className="hub-expression-sticker-pick">
+          {picture === null ? null : <StickerImage source={picture} alt={sticker.title} />}
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -86,11 +179,11 @@ function PackGroup({
   last: boolean;
   onAdd(): void;
 }) {
-  const { messages } = useI18n();
+  const { locale, messages } = useI18n();
   const text = messages.expressions;
   const confirm = useConfirm();
   const store = usePersonalStickers.getState;
-  const name = packTitle(pack, text.packs.defaultTitle);
+  const name = packDisplayTitle(pack, locale, text.packs.defaultTitle);
   return (
     <SettingsGroup title={name}>
       <div className="hub-sticker-settings-pack">

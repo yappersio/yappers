@@ -78,10 +78,16 @@ export function AddStickerDialog({
   open,
   onClose,
   initialPackId,
+  onBrowsePacks,
+  portal = true,
 }: {
   open: boolean;
   onClose(): void;
   initialPackId?: string;
+  /** Opens the signed catalog from the picker's add flow, when the owner offers it. */
+  onBrowsePacks?: () => void;
+  /** Tests render the dialog inline; the product keeps the portal. */
+  portal?: boolean;
 }) {
   const { locale, messages } = useI18n();
   const text = messages.expressions;
@@ -186,6 +192,7 @@ export function AddStickerDialog({
       title={text.addFlow.title}
       closeLabel={messages.common.close}
       size="sm"
+      portal={portal}
       footer={
         <>
           <HubButton type="button" variant="secondary" onClick={cancel}>{text.addFlow.cancel}</HubButton>
@@ -223,6 +230,11 @@ export function AddStickerDialog({
           onChange={(event) => setKeywords(event.target.value)}
         />
         <HubRadioGroup legend={text.addFlow.pack} options={options} value={pack} onValueChange={setPack} />
+        {onBrowsePacks !== undefined && (
+          <HubButton type="button" variant="ghost" size="sm" onClick={onBrowsePacks}>
+            {text.catalog.browse}
+          </HubButton>
+        )}
         {pack === NEW_PACK && (
           <HubTextField
             aria-label={text.addFlow.newPackName}
