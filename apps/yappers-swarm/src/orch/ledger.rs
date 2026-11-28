@@ -325,6 +325,11 @@ pub struct Ledger {
     /// unless paired), and the expected accepted friends as app ids.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub life_devices: BTreeMap<String, BTreeSet<String>>,
+    /// A run that lets a person join (`--share-links` or `--friend-code`)
+    /// ignores account ids the swarm did not create in its convergence
+    /// checks; they are listed as outside members.
+    #[serde(default)]
+    pub allow_outside_accounts: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub life_friends: BTreeMap<String, BTreeSet<String>>,
     /// Planned spare plan-device ids that never paired.
@@ -376,6 +381,23 @@ impl Ledger {
         self.accounts
             .get(account)
             .and_then(|record| record.account_id.clone())
+    }
+
+    /// Whether `account_id` is one of the accounts the swarm created.
+    #[must_use]
+    pub fn knows_account(&self, account_id: &str) -> bool {
+        self.accounts
+            .values()
+            .any(|record| record.account_id.as_deref() == Some(account_id))
+    }
+
+    /// Every account id the swarm created so far.
+    #[must_use]
+    pub fn known_account_ids(&self) -> BTreeSet<String> {
+        self.accounts
+            .values()
+            .filter_map(|record| record.account_id.clone())
+            .collect()
     }
 
     /// Whether `device`'s process was ready at `at`.

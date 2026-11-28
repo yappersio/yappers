@@ -22,6 +22,7 @@ pub mod orch;
 pub mod prng;
 pub mod protocol;
 pub(crate) mod push;
+pub mod share_links;
 pub mod store_stamp;
 
 use std::time::{SystemTime, UNIX_EPOCH};

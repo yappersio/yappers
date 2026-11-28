@@ -186,6 +186,9 @@ pub struct BloatReport {
     pub profile: String,
     pub live_devices: usize,
     pub equal_devices: usize,
+    /// Accounts the swarm did not create that a digest showed; membership
+    /// checks ignore them.
+    pub outside_members: BTreeSet<String>,
     pub converged_after_ms: Option<u64>,
     pub mismatches: BTreeMap<String, Vec<String>>,
     pub reference_channels: Vec<Value>,
@@ -523,6 +526,7 @@ pub fn analyze(bloat: &Bloat, ledger: &Ledger) -> BloatReport {
     let mut report = BloatReport {
         profile: config.profile.clone(),
         converged_after_ms: records.converged_after_ms,
+        outside_members: records.outside_members.clone(),
         estimate_total: plan.estimate.total_bytes,
         guard: records.guard.clone(),
         read_markers: records.read_markers,
@@ -1427,6 +1431,16 @@ impl BloatReport {
                 channel["byKind"]
             );
         }
+        let outside = if self.outside_members.is_empty() {
+            "none".to_owned()
+        } else {
+            self.outside_members
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let _ = writeln!(md, "\nOutside members (ignored by convergence): {outside}");
         for (device, differences) in &self.mismatches {
             let _ = writeln!(md, "- `{device}`: {}", differences.join("; "));
         }
