@@ -1943,7 +1943,7 @@ mod platform {
         };
 
         use hub_core::video_media::{ControlEvent, ControlKey};
-        use x11rb::connection::Connection;
+        use x11rb::connection::{Connection, RequestConnection};
         use x11rb::protocol::{
             Event,
             xinput::{ConnectionExt as XinputConnectionExt, EventMask, XIEventMask},
@@ -2375,7 +2375,6 @@ mod platform {
                 // A point whose owner cannot be read is treated as ours:
                 // never fail open.
                 self.with(|connection, root| window_pid_at(connection, root, x, y))
-                    .flatten()
                     .is_none_or(|pid| pid == std::process::id())
             }
 
@@ -2385,7 +2384,7 @@ mod platform {
                     let focus = connection.get_input_focus().ok()?.reply().ok()?.focus;
                     client_pid(connection, focus)
                 }) {
-                    Some(Some(pid)) => pid == std::process::id(),
+                    Some(pid) => pid == std::process::id(),
                     // No focus or no owner: refuse rather than fail open.
                     _ => true,
                 }
@@ -2500,7 +2499,7 @@ mod platform {
         }
 
         fn xtest_device_ids(connection: &x11rb::rust_connection::RustConnection) -> BTreeSet<u16> {
-            let Ok(reply) = connection.xi_query_device(0_u16) else {
+            let Ok(reply) = connection.xinput_xi_query_device(0_u16) else {
                 return BTreeSet::new();
             };
             let Ok(reply) = reply.reply() else {
@@ -2600,7 +2599,9 @@ mod platform {
                         | XIEventMask::RAW_BUTTON_PRESS,
                 ],
             }];
-            if connection.xi_select_events(root, &mask).is_err() || connection.flush().is_err() {
+            if connection.xinput_xi_select_events(root, &mask).is_err()
+                || connection.flush().is_err()
+            {
                 let _ = ready.send(false);
                 return;
             }
