@@ -242,3 +242,66 @@ async fn a_peer_serving_other_bytes_an_unreachable_owner_or_a_cancel_copies_noth
         .is_none()
     );
 }
+
+/// A fresh account with its own device, as the product creates one.
+fn account() -> (std::sync::Arc<crate::HubApp>, tempfile::TempDir) {
+    let directory = tempfile::tempdir().unwrap();
+    let app = std::sync::Arc::new(crate::HubApp::open(Some(directory.path())).unwrap());
+    app.create_account(crate::InitialVaultProtector::Password(
+        &hub_crypto::VaultPassword::new("sticker-pack-test"),
+    ))
+    .unwrap();
+    (app, directory)
+}
+
+/// Rank 62: a friend's pack manifest verifies against the friend's device from the peer
+/// governance this account holds for it (its own governance store holds only this account's),
+/// with no Space shared; a device the friend's manifest does not list stays unknown.
+#[test]
+fn a_friends_signing_device_is_found_in_its_peer_governance() {
+    let (owner, _owner_dir) = account();
+    let (member, _member_dir) = account();
+    let owner_account = owner
+        .store()
+        .local_identity()
+        .unwrap()
+        .unwrap()
+        .account_id();
+    let entry = owner
+        .current_manifest_authority(owner_account)
+        .unwrap()
+        .manifest()
+        .id_body
+        .active_devices
+        .as_slice()[0]
+        .clone();
+    assert_eq!(
+        member.sticker_pack_signer_key(
+            owner_account,
+            entry.device_id,
+            entry.device_generation,
+            None
+        ),
+        None,
+        "a stranger's device is unknown"
+    );
+    crate::friend_test_support::know_peer(&member, &owner);
+    assert_eq!(
+        member.sticker_pack_signer_key(
+            owner_account,
+            entry.device_id,
+            entry.device_generation,
+            None
+        ),
+        Some(entry.signing_public_key)
+    );
+    assert_eq!(
+        member.sticker_pack_signer_key(
+            owner_account,
+            entry.device_id,
+            entry.device_generation + 1,
+            None
+        ),
+        None
+    );
+}
