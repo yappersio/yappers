@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     bounded::{BoundedString, BoundedVec},
-    codec::{CanonicalBody, CanonicalShapeError, CanonicalWireError, extensions, private},
+    codec::{CanonicalBody, CanonicalShapeError, CanonicalWireError, private},
     domain::{SpaceDirectoryBootstrap, validate_space_directory_bootstrap},
     domains::IdentifierDomain,
     ids::{
@@ -34,14 +34,6 @@ pub struct TrustedSourceHead {
     pub operation_id: OperationId,
 }
 
-extensions! {
-    /// The profile projection's extension region (P-FORWARD-COMPAT).
-    pub struct ProfileViewExt {
-        /// Whether friends may send this account ephemeral pokes. Absent means false.
-        2 => accepts_pokes: bool,
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProfileView {
     pub operation_id: OperationId,
@@ -49,7 +41,6 @@ pub struct ProfileView {
     pub display_name: BoundedString<DISPLAY_NAME_BYTES>,
     pub about: Option<BoundedString<ABOUT_STATUS_BYTES>>,
     pub status: Option<BoundedString<ABOUT_STATUS_BYTES>>,
-    pub ext: ProfileViewExt,
 }
 
 /// One live incarnation of the account's Space directory (ADR 0055 plan

@@ -908,10 +908,6 @@ fn select_profile(
         display_name: profile.display_name.clone(),
         about: profile.about.clone(),
         status: profile.status.clone(),
-        ext: hub_core::view::ProfileViewExt {
-            accepts_pokes: profile.ext.accepts_pokes,
-            ..hub_core::view::ProfileViewExt::default()
-        },
     })
 }
 

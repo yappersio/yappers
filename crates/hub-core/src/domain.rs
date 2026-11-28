@@ -452,6 +452,11 @@ impl CanonicalBody for ProfileSet {
         if let Some(reference) = &self.ext.small_avatar_ref {
             reference.validate_shape()?;
         }
+        if self.ext.accepts_pokes == Some(false) {
+            return Err(CanonicalShapeError::new(
+                "an unset poke flag is absent, never false",
+            ));
+        }
         Ok(())
     }
 }

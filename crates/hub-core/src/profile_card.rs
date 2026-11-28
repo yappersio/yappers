@@ -86,6 +86,9 @@ impl ProfileCardUnsigned {
                 .validate_shape()
                 .map_err(|_| ProfileCardShapeError::InvalidAvatarReference)?;
         }
+        if self.ext.accepts_pokes == Some(false) {
+            return Err(ProfileCardShapeError::InvalidPokesFlag);
+        }
         Ok(())
     }
 }
@@ -110,6 +113,8 @@ pub enum ProfileCardShapeError {
     InvalidBannerKey,
     #[error("profile card avatar reference is invalid")]
     InvalidAvatarReference,
+    #[error("profile card poke flag is absent when unset, never false")]
+    InvalidPokesFlag,
 }
 
 impl private::Sealed for ProfileCardUnsigned {}

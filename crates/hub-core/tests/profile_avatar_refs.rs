@@ -177,6 +177,76 @@ fn profile_ext_fields_four_and_six_are_kept_as_unknown_and_reencode_byte_equal()
     assert_eq!(read.ext.unknown.len(), 2);
 }
 
+#[test]
+fn an_unset_poke_flag_is_absent_never_false() {
+    let mut profile = profile();
+    profile.ext.accepts_pokes = Some(false);
+    assert!(encode_canonical_body(&profile).is_err());
+
+    let card = ProfileCardUnsigned {
+        ext: ProfileCardExt {
+            accepts_pokes: Some(false),
+            ..ProfileCardExt::default()
+        },
+        ..unsigned_card()
+    };
+    assert_eq!(
+        card.validate_shape(),
+        Err(ProfileCardShapeError::InvalidPokesFlag)
+    );
+    assert!(encode_canonical_body(&card).is_err());
+}
+
+/// The bot lane's fields (ProfileSet 4/6, card 6/8) fit the one region beside every poke and photo field.
+#[test]
+fn all_profile_and_card_extension_fields_fit_the_cap() {
+    let reference = ProfileAvatarBlobRef::of(&[9; 55_138]).unwrap();
+    let bot_commands = {
+        let mut value = vec![0xAA; 32];
+        value.extend([0xD0, 0x03]);
+        value
+    };
+    let mut entries = vec![4, 1, 1, 6, 34];
+    entries.extend(bot_commands.clone());
+    let mut region = vec![u8::try_from(entries.len()).unwrap()];
+    region.extend(entries);
+    let opaque: OpaqueExtensions = postcard::from_bytes(&region).unwrap();
+    let mut card_entries = vec![6, 1, 1, 8, 34];
+    card_entries.extend(bot_commands);
+    let mut card_region = vec![u8::try_from(card_entries.len()).unwrap()];
+    card_region.extend(card_entries);
+    let card_opaque: OpaqueExtensions = postcard::from_bytes(&card_region).unwrap();
+
+    let mut profile = profile();
+    profile.ext.small_avatar_ref = Some(reference);
+    profile.ext.accepts_pokes = Some(true);
+    profile.ext.unknown = opaque.unknown.clone();
+    let encoded = encode_canonical_body(&profile).unwrap();
+    assert!(encoded.len() <= PROFILE_CARD_BYTES);
+    assert_eq!(
+        decode_canonical_body::<ProfileSet>(&encoded).unwrap(),
+        profile
+    );
+
+    let card = ProfileCardUnsigned {
+        ext: ProfileCardExt {
+            banner: Some(
+                hub_core::domain::ProfileBannerKey::new("region-anatolia".to_owned()).unwrap(),
+            ),
+            small_avatar_ref: Some(reference),
+            accepts_pokes: Some(true),
+            unknown: card_opaque.unknown,
+        },
+        ..unsigned_card()
+    };
+    let encoded = encode_canonical_body(&card).unwrap();
+    assert!(encoded.len() <= PROFILE_CARD_BYTES);
+    assert_eq!(
+        decode_canonical_body::<ProfileCardUnsigned>(&encoded).unwrap(),
+        card
+    );
+}
+
 /// A friend's card names a revision from 1 to `MAX_JS_SAFE_INTEGER`, so the app's webview reads
 /// every revision it keeps exactly.
 #[test]
