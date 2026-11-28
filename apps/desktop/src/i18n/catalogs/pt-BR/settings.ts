@@ -13,6 +13,7 @@ export const settingsMessages = {
     toggle: "Receber cutucadas",
     toggleDescription:
       "Seus amigos poderão te cutucar enquanto vocês dois estiverem online. Desativado por padrão.",
+    selfOffHint: "Ative para cutucar amigos que também ativaram.",
     failedTitle: "Não foi possível salvar.",
     failed: "A opção não mudou. Tente de novo.",
   },

@@ -28,6 +28,7 @@ export type DmPokeOutcome = (typeof DM_POKE_OUTCOMES)[number];
 export interface DmPokeState {
   accountId: string;
   peerAccountId: string;
+  selfAcceptsPokes: boolean;
   accepted: boolean;
   peerAcceptsPokes: boolean;
   online: boolean;
@@ -78,6 +79,7 @@ function parseDmPokeState(value: unknown): DmPokeState {
     [
       "accountId",
       "peerAccountId",
+      "selfAcceptsPokes",
       "accepted",
       "peerAcceptsPokes",
       "online",
@@ -88,6 +90,7 @@ function parseDmPokeState(value: unknown): DmPokeState {
   );
   assertScopedId(state.accountId, `${context} accountId`);
   assertScopedId(state.peerAccountId, `${context} peerAccountId`);
+  assertBoolean(state.selfAcceptsPokes, `${context} selfAcceptsPokes`);
   assertBoolean(state.accepted, `${context} accepted`);
   assertBoolean(state.peerAcceptsPokes, `${context} peerAcceptsPokes`);
   assertBoolean(state.online, `${context} online`);
@@ -96,6 +99,7 @@ function parseDmPokeState(value: unknown): DmPokeState {
   return {
     accountId: state.accountId,
     peerAccountId: state.peerAccountId,
+    selfAcceptsPokes: state.selfAcceptsPokes,
     accepted: state.accepted,
     peerAcceptsPokes: state.peerAcceptsPokes,
     online: state.online,

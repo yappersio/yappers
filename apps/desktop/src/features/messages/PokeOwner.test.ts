@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { flashShell } from "./PokeOwner";
+import { flashShell, POKE_FLASH_SELECTOR } from "./PokeOwner";
 
 function shell(): HTMLElement {
   const attributes = new Map<string, string>();
@@ -30,6 +30,10 @@ afterEach(() => {
 });
 
 describe("the received-poke window effect", () => {
+  it("animates the inner layout, never the shell root that holds fixed overlays", () => {
+    expect(POKE_FLASH_SELECTOR).toBe('[data-scope="shell"][data-part="layout"]');
+  });
+
   it("shakes the app root for 400 ms and removes the state", () => {
     const root = shell();
     flashShell("shake", root);

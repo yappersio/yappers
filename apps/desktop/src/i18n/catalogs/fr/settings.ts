@@ -13,6 +13,7 @@ export const settingsMessages = {
     toggle: "Recevoir des pics",
     toggleDescription:
       "Tes amis pourront alors t'envoyer un pic quand vous êtes tous les deux en ligne. Désactivé par défaut.",
+    selfOffHint: "Active-le pour piquer les amis qui l’ont aussi activé.",
     failedTitle: "Enregistrement impossible.",
     failed: "Le choix n'a pas changé. Réessaie.",
   },

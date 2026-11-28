@@ -66,7 +66,9 @@ export function ConversationHeader({
     ),
     onSelect: () => void poke.toggleMute(),
   };
-  const pokeActions = [pokeItem, muteItem];
+  const pokeActions = !poke.gate.allowed && poke.gate.reason === "self_off"
+    ? [muteItem]
+    : [pokeItem, muteItem];
 
   const callButtons = [false, ...(cameraAvailable ? [true] : [])].map((video) => (
     <span key={String(video)} data-scope="channel-header" data-part="tool"
@@ -135,8 +137,10 @@ export function ConversationHeader({
             run: () => onTogglePins() },
           { id: "shared", label: messages.sharedContent.title, icon: <Images size={20} />,
             run: () => onToggleShared() },
-          { id: "poke", label: pokeItem.label, icon: <Hand size={20} />,
-            disabled: pokeItem.disabled, run: () => void poke.send() },
+          ...(!poke.gate.allowed && poke.gate.reason === "self_off" ? [] : [
+            { id: "poke", label: pokeItem.label, icon: <Hand size={20} />,
+              disabled: pokeItem.disabled, run: () => void poke.send() },
+          ]),
           { id: "poke-mute", label: muteItem.label,
             icon: poke.muted ? <Bell size={20} /> : <BellOff size={20} />,
             run: () => void poke.toggleMute() },

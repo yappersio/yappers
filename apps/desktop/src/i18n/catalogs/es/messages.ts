@@ -154,6 +154,7 @@ export const messagesMessages = {
     muted: (name: string) => `No aceptas toques de ${name}`,
     wait: (seconds: number) => `Espera ${seconds} s`,
     unavailable: "Dar toques no está disponible aquí",
+    selfOff: "Activa «Recibir toques» para dar toques a amigos que también lo tengan activado.",
   },
 
   composerPlaceholder: (name: string) => `Escribe a ${name}`,

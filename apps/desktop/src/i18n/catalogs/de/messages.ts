@@ -157,6 +157,7 @@ export const messagesMessages = {
     muted: (name: string) => `Du nimmst keine Anstupser von ${name} an`,
     wait: (seconds: number) => `Noch ${seconds} s`,
     unavailable: "Anstupsen ist hier nicht verfügbar",
+    selfOff: "Aktiviere „Pokes empfangen“, um Freunde anzustupsen, die es ebenfalls aktiviert haben.",
   },
 
   composerPlaceholder: (name: string) => `Nachricht an ${name}`,

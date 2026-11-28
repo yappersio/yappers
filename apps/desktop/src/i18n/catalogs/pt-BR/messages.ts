@@ -154,6 +154,7 @@ export const messagesMessages = {
     muted: (name: string) => `Você não aceita cutucadas de ${name}`,
     wait: (seconds: number) => `Aguarde ${seconds} s`,
     unavailable: "Cutucar não está disponível aqui",
+    selfOff: "Ative “Receber cutucadas” para cutucar amigos que também ativaram.",
   },
 
   composerPlaceholder: (name: string) => `Mensagem para ${name}`,

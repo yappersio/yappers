@@ -31,6 +31,7 @@ const received = {
 const state = {
   accountId: ACCOUNT,
   peerAccountId: PEER,
+  selfAcceptsPokes: true,
   accepted: true,
   peerAcceptsPokes: true,
   online: true,

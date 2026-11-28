@@ -4,6 +4,7 @@
 import type { ContactSnapshot } from "../../bridge/contactsBridge";
 
 export type PokeReason =
+  | "self_off"
   | "not_friend"
   | "peer_off"
   | "offline"
@@ -16,10 +17,14 @@ export type PokeGate =
 
 export function pokeGate(input: {
   contact: ContactSnapshot | null;
+  selfAcceptsPokes: boolean;
   online: boolean;
   muted: boolean;
   cooldownMs: number;
 }): PokeGate {
+  if (!input.selfAcceptsPokes) {
+    return { allowed: false, reason: "self_off" };
+  }
   if (input.contact === null || input.contact.state !== "accepted") {
     return { allowed: false, reason: "not_friend" };
   }
@@ -33,6 +38,7 @@ export function pokeGate(input: {
 }
 
 export interface PokeReasonCopy {
+  selfOff: string;
   peerOff(name: string): string;
   offline: string;
   muted(name: string): string;
@@ -48,6 +54,8 @@ export function pokeReasonMessage(
 ): string | null {
   if (gate.allowed) return null;
   switch (gate.reason) {
+    case "self_off":
+      return copy.selfOff;
     case "peer_off":
       return copy.peerOff(name);
     case "offline":

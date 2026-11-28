@@ -153,6 +153,7 @@ export const messagesMessages: MessageCatalog["messages"] = {
     muted: (name: string) => `${name} kişisinden dürtme almıyorsun`,
     wait: (seconds: number) => `${seconds} sn bekle`,
     unavailable: "Dürtme burada kullanılamıyor",
+    selfOff: "Aynı seçeneği açan arkadaşları dürtmek için “Dürtme al”ı aç.",
   },
 
   composerPlaceholder: (name: string) => `${name} kişisine mesaj`,

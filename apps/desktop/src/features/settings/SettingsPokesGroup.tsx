@@ -43,8 +43,7 @@ export function SettingsPokesGroup() {
           disabled={!loaded}
           label={text.toggle}
           description={text.toggleDescription}
-          onCheckedChange={(next) => {
-            if (busy) return;
+          onCheckedChange={(next) => {            if (busy) return;
             setBusy(true);
             setError(null);
             const previous = checked;
@@ -62,6 +61,11 @@ export function SettingsPokesGroup() {
               .finally(() => setBusy(false));
           }}
         />
+        {!checked && (
+          <p data-type="caption" data-settings-note="poke-self-off">
+            {text.selfOffHint}
+          </p>
+        )}
       </SettingsGroup>
       {error !== null && (
         <SettingsResult tone="error">

@@ -154,6 +154,7 @@ export const messagesMessages = {
     muted: (name: string) => `Tu n'acceptes pas les pics de ${name}`,
     wait: (seconds: number) => `Attends ${seconds} s`,
     unavailable: "Les pics ne sont pas disponibles ici",
+    selfOff: "Active « Recevoir des pokes » pour piquer les amis qui l’ont aussi activé.",
   },
 
   composerPlaceholder: (name: string) => `Écrire à ${name}`,

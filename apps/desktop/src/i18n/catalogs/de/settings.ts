@@ -13,6 +13,7 @@ export const settingsMessages = {
     toggle: "Anstupser empfangen",
     toggleDescription:
       "Freunde können dich dann anstupsen, während ihr beide online seid. Standardmäßig aus.",
+    selfOffHint: "Aktiviere es, um Freunde anzustupsen, die es ebenfalls aktiviert haben.",
     failedTitle: "Speichern fehlgeschlagen.",
     failed: "Die Auswahl wurde nicht geändert. Versuch es erneut.",
   },

@@ -13,6 +13,7 @@ export const settingsMessages = {
     toggle: "Receive pokes",
     toggleDescription:
       "Friends can then nudge you while you are both online. Off by default.",
+    selfOffHint: "Turn on to poke friends who have it on too.",
     failedTitle: "Couldn't save.",
     failed: "The choice was not changed. Try again.",
   },

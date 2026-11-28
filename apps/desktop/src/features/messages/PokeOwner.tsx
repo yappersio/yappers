@@ -23,10 +23,12 @@ function reducedMotion(): boolean {
   );
 }
 
+export const POKE_FLASH_SELECTOR = '[data-scope="shell"][data-part="layout"]';
+
 export function flashShell(kind: "shake" | "glow", target?: HTMLElement): () => void {
   const shell =
     target ??
-    document.querySelector<HTMLElement>('[data-scope="shell"][data-part="root"]') ??
+    document.querySelector<HTMLElement>(POKE_FLASH_SELECTOR) ??
     document.body;
   const previous = flashTimers.get(shell);
   if (previous !== undefined) clearTimeout(previous);

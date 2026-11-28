@@ -14,16 +14,16 @@
   35% { box-shadow: inset 0 0 0 2px var(--hub-border-accent); }
 }
 
-[data-scope="shell"][data-part="root"][data-poke-flash="shake"] {
+[data-scope="shell"][data-part="layout"][data-poke-flash="shake"] {
   animation: hub-poke-shake 400ms var(--hub-ease-standard, ease-out) both;
 }
 
-[data-scope="shell"][data-part="root"][data-poke-flash="glow"] {
+[data-scope="shell"][data-part="layout"][data-poke-flash="glow"] {
   animation: hub-poke-glow 400ms var(--hub-ease-standard, ease-out) both;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  [data-scope="shell"][data-part="root"][data-poke-flash="shake"] {
+  [data-scope="shell"][data-part="layout"][data-poke-flash="shake"] {
     animation-name: hub-poke-glow;
   }
 }

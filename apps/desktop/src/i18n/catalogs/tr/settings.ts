@@ -14,6 +14,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
     toggle: "Dürtme al",
     toggleDescription:
       "Arkadaşların ikiniz de çevrimiçiyken seni dürtebilir. Varsayılan olarak kapalı.",
+    selfOffHint: "Aynı seçeneği açan arkadaşları dürtmek için aç.",
     failedTitle: "Kaydedilemedi.",
     failed: "Seçim değişmedi. Tekrar dene.",
   },

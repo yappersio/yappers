@@ -30,6 +30,12 @@ export function useDmPoke(accountId: string, peerAccountId: string) {
   const presenceOf = usePersonPresenceLookup(accountId);
   const presence = presenceOf(peerAccountId).presence;
   const presenceOnline = presence?.state === "online" && !presence.hidden;
+  const selfAcceptsPokes = useCanonicalStore((state) => {
+    const load = state.loadState;
+    if (load.kind !== "ready" || load.snapshot.account.state !== "ready") return false;
+    const account = load.snapshot.account;
+    return account.accountId === accountId && account.profile?.acceptsPokes === true;
+  });
   const key = pokeCooldownKey(accountId, peerAccountId);
   const localCooldown = usePokeCooldown(key);
   const [remote, setRemote] = useState<DmPokeState | null>(null);
@@ -63,6 +69,7 @@ export function useDmPoke(accountId: string, peerAccountId: string) {
   const online = remote?.online === true;
   const gate: PokeGate = pokeGate({
     contact,
+    selfAcceptsPokes,
     online,
     muted: remote?.muted ?? false,
     cooldownMs,
