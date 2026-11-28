@@ -19,7 +19,7 @@ import type { StickerCatalog } from "../../bridge/stickerCatalogBridge";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { AddStickerDialog } from "./AddStickerDialog";
 import { usePersonalStickers, type CatalogPackInstall, type PersonalPack } from "./personalStickerStore";
-import { StickerCatalogList } from "./StickerCatalogDialog";
+import { installCatalogPack, StickerCatalogList } from "./StickerCatalogDialog";
 import {
   autoUpdateDue,
   parseStickerCatalogPreferences,
@@ -168,6 +168,18 @@ describe("downloaded catalog packs", () => {
     expect(expressionsDelete).toHaveBeenCalledWith(STICKER_A);
   });
 
+  it("adds no pack when the host's install fails", async () => {
+    const upsert = vi.fn();
+    await expect(
+      installCatalogPack("example", {
+        install: () => Promise.reject({ code: "sticker_catalog_storage" }),
+        upsert,
+      }),
+    ).rejects.toEqual({ code: "sticker_catalog_storage" });
+    expect(upsert).not.toHaveBeenCalled();
+    expect(usePersonalStickers.getState().document.packs).toEqual([]);
+  });
+
   it("removes the pack and its files without touching anything else", () => {
     const id = usePersonalStickers.getState().upsertCatalogPack(installPack("1.0.0", [STICKER_A]));
     usePersonalStickers.getState().deletePack(id);
@@ -196,6 +208,27 @@ describe("automatic updates", () => {
         1_000 + 24 * 60 * 60 * 1000,
       ),
     ).toBe(true);
+  });
+
+  it("skips the fetch when no installed pack came from the catalog", async () => {
+    useStickerCatalogSettings.setState({
+      preferences: { version: 1, autoUpdate: true, lastCheckedAt: null },
+    });
+    const fetchCatalog = vi.fn(() => Promise.resolve(catalog()));
+    const deps: CatalogUpdateDeps = {
+      fetchCatalog,
+      install: () => Promise.resolve(installPack("2.0.0", [STICKER_B])),
+      installed: () => [{
+        id: "2".repeat(32),
+        title: "Mine",
+        public: false,
+        stickerIds: [],
+      }],
+      upsert: vi.fn(),
+      now: () => 5_000,
+    };
+    expect(await runStickerCatalogAutoUpdate(deps)).toEqual([]);
+    expect(fetchCatalog).not.toHaveBeenCalled();
   });
 
   it("does not fetch while the switch is off, and updates only newer installed packs once on", async () => {

@@ -161,8 +161,10 @@ async fn download_sticker<S: StickerCatalogSource>(
     sticker: &CatalogSticker,
 ) -> Result<Vec<u8>, StickerCatalogError> {
     let url = Url::parse(&sticker.url).map_err(|_| StickerCatalogError::InvalidJson)?;
+    // The signed size is the cap, not the generic file bound: a server that
+    // sends even one more byte is refused before the body is kept.
     let bytes = source
-        .get(&url, MAX_FILE_BYTES as usize)
+        .get(&url, sticker.size as usize)
         .await
         .map_err(|error| match error {
             StickerCatalogError::OversizeCatalog => StickerCatalogError::TooLarge,
@@ -208,6 +210,7 @@ mod tests {
     #[derive(Default)]
     struct FakeSource {
         calls: Mutex<Vec<String>>,
+        limits: Mutex<Vec<usize>>,
         responses: BTreeMap<String, Vec<u8>>,
     }
 
@@ -220,15 +223,25 @@ mod tests {
         fn calls(&self) -> Vec<String> {
             self.calls.lock().unwrap().clone()
         }
+
+        fn limits(&self) -> Vec<usize> {
+            self.limits.lock().unwrap().clone()
+        }
     }
 
     impl StickerCatalogSource for FakeSource {
-        async fn get(&self, url: &Url, _limit: usize) -> Result<Vec<u8>, StickerCatalogError> {
+        async fn get(&self, url: &Url, limit: usize) -> Result<Vec<u8>, StickerCatalogError> {
             self.calls.lock().unwrap().push(url.to_string());
-            self.responses
+            self.limits.lock().unwrap().push(limit);
+            let bytes = self
+                .responses
                 .get(url.as_str())
                 .cloned()
-                .ok_or(StickerCatalogError::Offline)
+                .ok_or(StickerCatalogError::Offline)?;
+            if bytes.len() > limit {
+                return Err(StickerCatalogError::TooLarge);
+            }
+            Ok(bytes)
         }
     }
 
@@ -321,6 +334,17 @@ mod tests {
             download_pack(&source, &pack).await,
             Err(StickerCatalogError::HashMismatch)
         );
+    }
+
+    #[tokio::test]
+    async fn a_file_over_its_signed_size_is_refused_before_it_is_kept() {
+        let (pack, _bytes, _signature) = file_pack(b"abc");
+        let source = FakeSource::default().with(&pack.stickers[0].url, b"abcd".to_vec());
+        assert_eq!(
+            download_pack(&source, &pack).await,
+            Err(StickerCatalogError::TooLarge)
+        );
+        assert_eq!(source.limits(), [3]);
     }
 
     #[tokio::test]

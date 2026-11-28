@@ -93,6 +93,10 @@ export async function runStickerCatalogAutoUpdate(
   const preferences = useStickerCatalogSettings.getState().preferences;
   const now = deps.now();
   if (running || !autoUpdateDue(preferences, now)) return [];
+  // Nothing installed from the catalog means nothing this check could update;
+  // do not touch the network for an account that only has personal packs.
+  const installed = deps.installed();
+  if (!installed.some((pack) => pack.catalog !== undefined)) return [];
   running = true;
   try {
     let catalog;
@@ -103,7 +107,7 @@ export async function runStickerCatalogAutoUpdate(
       return [];
     }
     const updated: string[] = [];
-    for (const pack of catalogUpdateCandidates(catalog.packs, deps.installed())) {
+    for (const pack of catalogUpdateCandidates(catalog.packs, installed)) {
       try {
         const install = await deps.install(pack.id);
         deps.upsert(install);

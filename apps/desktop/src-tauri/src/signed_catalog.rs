@@ -83,6 +83,14 @@ pub(crate) fn domain_message(domain: &str, bytes: &[u8]) -> Vec<u8> {
 /// Verify `signature` (128 lowercase hex, optionally newline-terminated) over
 /// `bytes` under any pinned key. `Some(domain)` verifies the domain-separated
 /// message; `None` verifies the raw bytes (the Yapps catalog's shipped rule).
+///
+/// The separation is deliberately one-sided. The Yapps verifier must keep
+/// checking its published raw signatures, so changing it to a domain would
+/// invalidate the shipped catalog. A sticker signature therefore never
+/// verifies as Yapps, but a raw Yapps signature over `domain\0<payload>` would
+/// verify as stickers. That input is unreachable because every signer signs a
+/// JSON object (`{"generation":…`), and no JSON object can begin with the
+/// domain prefix; the test below pins that fact.
 pub(crate) fn verify_signature(
     bytes: &[u8],
     signature: &[u8],
@@ -326,6 +334,27 @@ mod tests {
         assert_eq!(
             verify_signature(bytes, &stickered, &keys, None),
             Err(TrustError::BadSignature)
+        );
+    }
+
+    #[test]
+    fn the_one_sided_separation_needs_a_yapps_payload_that_is_not_json() {
+        // A Yapps signature is over raw bytes. It could only pass the sticker
+        // domain check if those raw bytes were `domain\0<sticker payload>`,
+        // which starts with the domain, not with the `{` every signed catalog
+        // object starts with.
+        let payload = b"{\"generation\":1,\"packs\":[]}";
+        let disguised = domain_message(STICKER_CATALOG_DOMAIN, payload);
+        assert!(!disguised.starts_with(b"{"));
+        assert!(serde_json::from_slice::<serde_json::Value>(&disguised).is_err());
+        let signature = signing_key(7).sign(&disguised);
+        let signature = data_encoding::HEXLOWER
+            .encode(signature.to_bytes().as_ref())
+            .into_bytes();
+        let keys = [signing_key(7).verifying_key()];
+        assert!(
+            verify_signature(payload, &signature, &keys, Some(STICKER_CATALOG_DOMAIN)).is_ok(),
+            "the caveat is real, and only the JSON-object rule closes it"
         );
     }
 

@@ -17,11 +17,34 @@ import { toast } from "../../shared/ui/overlay/toast";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubLoading } from "../../shared/ui/primitive/HubLoading";
-import { usePersonalStickers, type PersonalPack } from "./personalStickerStore";
+import {
+  usePersonalStickers,
+  type CatalogPackInstall,
+  type PersonalPack,
+} from "./personalStickerStore";
 import { installedCatalogPack, compareCatalogVersions } from "./stickerCatalogUpdates";
 import { StickerImage, stickerSource, useNearView, type StickerSource } from "./StickerImage";
 
 const PRIVACY_REQUIRED = "sticker_catalog_privacy_required";
+
+/**
+ * The renderer side of an install: the pack joins the document only after the
+ * host stored every blob. A failure here (including the host's batch
+ * rollback) leaves the person's existing packs and stickers untouched.
+ */
+export async function installCatalogPack(
+  id: string,
+  deps: {
+    install(id: string): Promise<CatalogPackInstall>;
+    upsert(pack: CatalogPackInstall): void;
+  } = {
+    install: stickerCatalogInstall,
+    upsert: (pack) => usePersonalStickers.getState().upsertCatalogPack(pack),
+  },
+): Promise<void> {
+  const installed = await deps.install(id);
+  deps.upsert(installed);
+}
 
 type Step =
   | { kind: "loading" }
@@ -73,8 +96,7 @@ export function StickerCatalogDialog({ open, onClose }: { open: boolean; onClose
     setBusy(pack.id);
     setError(null);
     try {
-      const installed = await stickerCatalogInstall(pack.id);
-      usePersonalStickers.getState().upsertCatalogPack(installed);
+      await installCatalogPack(pack.id);
       toast.show({
         tone: "positive",
         title: update ? text.updated(catalogTitle(pack)) : text.added(catalogTitle(pack)),

@@ -140,13 +140,17 @@ pub(crate) async fn sticker_catalog_fetch(
     if !confirmed {
         return Err(command_error(StickerCatalogError::PrivacyRequired));
     }
-    let min_generation = state.sticker_catalog_generation();
+    let min_generation = state
+        .sticker_catalog_generation()
+        .map_err(|_| command_error(StickerCatalogError::Storage))?;
     let source = HttpsStickerSource::new().map_err(command_error)?;
     let (verified, catalog_sha256, key_fingerprint) =
         fetch::load_catalog(&source, true, min_generation)
             .await
             .map_err(command_error)?;
-    state.accept_sticker_catalog_generation(verified.generation);
+    state
+        .accept_sticker_catalog_generation(verified.generation)
+        .map_err(|_| command_error(StickerCatalogError::Storage))?;
     let packs = verified.packs;
     let view = StickerCatalog {
         packs: packs.iter().map(CatalogPack::view).collect(),
@@ -219,11 +223,13 @@ pub(crate) async fn sticker_catalog_install(
     .map_err(|_| command_error(StickerCatalogError::Storage))?
     .map_err(command_error)?;
 
-    for (_, sticker) in &prepared {
-        state
-            .store_catalog_sticker(sticker)
-            .map_err(|_| command_error(StickerCatalogError::Storage))?;
-    }
+    let imported: Vec<_> = prepared
+        .iter()
+        .map(|(_, sticker)| sticker.clone())
+        .collect();
+    state
+        .store_catalog_stickers(&imported)
+        .map_err(|_| command_error(StickerCatalogError::Storage))?;
 
     Ok(StickerCatalogInstall {
         id: pack.id,

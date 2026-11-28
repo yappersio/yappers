@@ -620,13 +620,71 @@ impl DesktopState {
         })
     }
 
-    /// Stores one already-validated canonical sticker (the signed catalog
-    /// install path), without decoding it again.
-    pub(crate) fn store_catalog_sticker(
+    /// Stores a whole verified catalog pack or none of it: every new blob is
+    /// written sealed into a staging folder first, then renamed into the
+    /// sticker folder only after all of them succeeded. A failure deletes the
+    /// blobs this attempt moved, so a retry never finds half a pack.
+    pub(crate) fn store_catalog_stickers(
         &self,
-        sticker: &hub_app::ImportedSticker,
+        stickers: &[hub_app::ImportedSticker],
     ) -> Result<(), DesktopStateError> {
-        self.store_sticker(sticker).map(|_| ())
+        self.store_catalog_stickers_with(stickers, |folders, sticker| {
+            folders.write_sticker(&sticker.bytes)
+        })
+        .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))
+    }
+
+    fn store_catalog_stickers_with<F>(
+        &self,
+        stickers: &[hub_app::ImportedSticker],
+        mut stage: F,
+    ) -> std::io::Result<()>
+    where
+        F: FnMut(
+            &hub_app::StickerPackFolders,
+            &hub_app::ImportedSticker,
+        ) -> std::io::Result<[u8; 32]>,
+    {
+        let folders = self.sticker_folders();
+        let staging_root = self
+            .app
+            .store()
+            .data_dir()
+            .join("expressions")
+            .join("catalog-staging");
+        let _ = std::fs::remove_dir_all(&staging_root);
+        std::fs::create_dir_all(&folders.stickers)?;
+        let staging =
+            hub_app::StickerPackFolders::with_key(&staging_root, self.app.store().data_key());
+        let mut pending = Vec::new();
+        let mut queued = std::collections::BTreeSet::new();
+        let outcome = (|| {
+            for sticker in stickers {
+                let name = format!("{}.webp", encode_id(&sticker.sticker_id));
+                let destination = folders.stickers.join(&name);
+                if destination.exists() || !queued.insert(sticker.sticker_id) {
+                    continue;
+                }
+                let staged_id = stage(&staging, sticker)?;
+                if staged_id != sticker.sticker_id {
+                    return Err(std::io::Error::other("the staged sticker id changed"));
+                }
+                pending.push((staging.stickers.join(name), destination));
+            }
+            let mut moved = Vec::new();
+            for (from, to) in &pending {
+                if let Err(error) = std::fs::rename(from, to) {
+                    for path in moved {
+                        let _ = std::fs::remove_file(path);
+                    }
+                    return Err(error);
+                }
+                moved.push(to.clone());
+            }
+            Ok(())
+        })();
+        let _ = std::fs::remove_dir_all(&staging_root);
+        outcome
     }
 
     /// Reads a personal sticker's canonical WebP for a picker tile.
@@ -1075,6 +1133,54 @@ mod tests {
         0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 218, 99, 100, 96, 248, 95, 15,
         0, 2, 135, 1, 128, 235, 71, 186, 146, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
     ];
+
+    /// Three distinct bundled canonical stickers, for the catalog batch.
+    fn bundled_stickers(count: usize) -> Vec<hub_app::ImportedSticker> {
+        let packs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/assets/stickers");
+        let mut paths = Vec::new();
+        for pack in std::fs::read_dir(&packs).unwrap() {
+            for file in std::fs::read_dir(pack.unwrap().path()).unwrap() {
+                let path = file.unwrap().path();
+                if path.extension().and_then(|value| value.to_str()) == Some("webp") {
+                    paths.push(path);
+                }
+            }
+        }
+        paths.sort();
+        paths
+            .into_iter()
+            .take(count)
+            .map(|path| hub_app::import_sticker(&std::fs::read(&path).unwrap(), "test").unwrap())
+            .collect()
+    }
+
+    /// A catalog install is all-or-nothing: a failure on the third file
+    /// leaves none of the new blobs, so the renderer never adopts a pack.
+    #[test]
+    fn a_failed_catalog_batch_leaves_no_new_sticker_blobs() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = crate::state::DesktopState::open(Some(directory.path())).unwrap();
+        let stickers = bundled_stickers(3);
+        assert_eq!(stickers.len(), 3);
+        let mut writes = 0;
+        let result = state.store_catalog_stickers_with(&stickers, |folders, sticker| {
+            writes += 1;
+            if writes == 3 {
+                return Err(std::io::Error::other("injected store failure"));
+            }
+            folders.write_sticker(&sticker.bytes)
+        });
+        assert!(result.is_err());
+        let blobs = std::fs::read_dir(state.sticker_root()).unwrap().count();
+        assert_eq!(blobs, 0, "a failed batch must leave no new blobs");
+
+        // The same batch succeeds whole when every write does.
+        state.store_catalog_stickers(&stickers).unwrap();
+        assert_eq!(
+            std::fs::read_dir(state.sticker_root()).unwrap().count(),
+            stickers.len()
+        );
+    }
 
     /// Review M10: a stored sticker's name starts empty and the person
     /// gives one.
