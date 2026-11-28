@@ -139,7 +139,8 @@ export type BotEvent =
   | ThreadCreatedEvent
   | CommandEvent
   | YappUpdateEvent
-  | PollClosedEvent;
+  | PollClosedEvent
+  | InteractionEvent;
 
 export type BotEventHandler<T> = (event: T) => void | Promise<void>;
 
@@ -164,6 +165,64 @@ export interface Sticker {
   id: string;
 }
 
+/** An embed's colour: an accent index 0 to 7, `#rrggbb`, or a 0xRRGGBB number. */
+export type EmbedColor = number | string;
+
+export interface EmbedField {
+  name: string;
+  value: string;
+  inline?: boolean;
+}
+
+/** One embed card. A thumbnail names one of the message's own attachments by index. */
+export interface Embed {
+  title?: string;
+  description?: string;
+  url?: string;
+  color?: EmbedColor;
+  fields?: EmbedField[];
+  footer?: string;
+  thumbnail?: number;
+  timestamp_ms?: number;
+}
+
+export type ButtonStyle =
+  | "primary"
+  | "secondary"
+  | "success"
+  | "danger"
+  | "link"
+  | number;
+
+export interface Button {
+  style?: ButtonStyle;
+  label: string;
+  custom_id?: string;
+  url?: string;
+  disabled?: boolean;
+}
+
+export interface SelectOption {
+  label: string;
+  value: string;
+  description?: string;
+}
+
+export interface Select {
+  custom_id: string;
+  placeholder?: string;
+  options: SelectOption[];
+  min?: number;
+  max?: number;
+  disabled?: boolean;
+}
+
+/** A row holds up to five buttons, or exactly one select menu. */
+export interface ComponentRow {
+  buttons?: Button[];
+  select?: Select;
+}
+
 export interface SendOptions {
   space: string;
   channel: string;
@@ -172,10 +231,20 @@ export interface SendOptions {
   replyTo?: string | null;
   files?: string[];
   sticker?: Sticker;
+  embeds?: Embed[];
+  components?: ComponentRow[];
+}
+
+export interface EditOptions {
+  text: string;
+  embeds?: Embed[];
+  components?: ComponentRow[];
 }
 
 export interface SendResult {
   message_id: string;
+  /** Edits this message, replacing its text and rich parts. */
+  edit(changes: EditOptions): Promise<unknown>;
 }
 
 export interface ReplyTarget {
@@ -294,9 +363,95 @@ export interface SubscriptionResult {
   events: number | null;
 }
 
-/** One Yapp instance's handlers, dispatched on `payload.type`. */
+/** One Yapp instance's handlers, dispatched on `payload.type`, and its host methods. */
 export interface YappHandle {
   on(type: string, handler: (payload: Record<string, unknown>, event: YappUpdateEvent) => void | Promise<void>): this;
+  /** Answers `webxdc.host.call(method, params)` for this instance. */
+  handle(
+    method: string,
+    handler: (interaction: Interaction) => void | Promise<void>,
+    options?: YappMethodOptions
+  ): this;
+}
+
+/** The optional params schema of a Yapp method: JSON-schema-like and closed by default. */
+export interface YappParamSchema {
+  type?: "object";
+  properties?: Record<string, { type: string }>;
+  required?: string[];
+  additionalProperties?: boolean;
+}
+
+export interface YappMethodOptions {
+  /** Role ids any one of which the caller must hold. */
+  roles?: string[];
+  params?: YappParamSchema;
+  cooldownMs?: number;
+}
+
+export interface InteractionEvent extends EventBase {
+  event: "interaction";
+  kind: "component" | "yapp_call";
+  call_id: string;
+  sender: string;
+  sender_device: string;
+  roles: string[];
+  message: string;
+  custom_id?: string;
+  values?: string[];
+  instance?: string;
+  method?: string;
+  params?: unknown;
+}
+
+/** One verified interaction; answer once with ack, reply, result or error. */
+export interface Interaction {
+  readonly event: InteractionEvent;
+  readonly kind: "component" | "yapp_call";
+  readonly space: string;
+  readonly channel: string;
+  readonly callId: string;
+  readonly sender: string;
+  readonly senderDevice: string;
+  readonly roles: string[];
+  readonly message: string;
+  readonly customId?: string;
+  readonly values?: string[];
+  readonly instance?: string;
+  readonly method?: string;
+  readonly params?: unknown;
+  ack(): Promise<unknown>;
+  reply(options: { ephemeral?: string | { text?: string; embeds?: Embed[] } }): Promise<unknown>;
+  result(value: unknown): Promise<unknown>;
+  error(code: string): Promise<unknown>;
+}
+
+export interface BotMethodCounts {
+  calls: number;
+  refused: number;
+  rate_limited: number;
+}
+
+export interface BotInteractionStatus {
+  received: number;
+  delivered: number;
+  replied: number;
+  timed_out: number;
+  refused: Record<string, number>;
+  methods: Record<string, BotMethodCounts>;
+}
+
+export interface BotStatus {
+  running: boolean;
+  starts: number;
+  droppedEvents: number;
+  requests: number;
+  p50Ms: number | null;
+  p95Ms: number | null;
+  stopFailures: number;
+  commands: string[];
+  interactions: BotInteractionStatus;
+  [field: string]: unknown;
 }
 
 export interface Bot {
@@ -324,9 +479,25 @@ export interface Bot {
   on(event: "command", handler: BotEventHandler<CommandEvent>): this;
   on(event: "yapp_update", handler: BotEventHandler<YappUpdateEvent>): this;
   on(event: "poll_closed", handler: BotEventHandler<PollClosedEvent>): this;
+  on(event: "interaction", handler: (interaction: Interaction) => void | Promise<void>): this;
   on(event: string, handler: BotEventHandler<BotEvent | Hello>): this;
 
   send(options: SendOptions): Promise<SendResult>;
+  /** Edits a message by its ids. */
+  editMessage(options: {
+    space: string;
+    channel: string;
+    messageId: string;
+    text: string;
+    embeds?: Embed[];
+    components?: ComponentRow[];
+  }): Promise<unknown>;
+  /** Handles a component whose custom id starts with `prefix`. */
+  onComponent(prefix: string, handler: (interaction: Interaction) => void | Promise<void>): this;
+  /** True the first time this call id is seen within the last 1024, false after. */
+  dedupe(callId: string): boolean;
+  /** The host's counters: received, delivered, replied, timed out, refusals and methods. */
+  status(): Promise<BotStatus>;
   reply(target: ReplyTarget, text: string): Promise<SendResult>;
   react(options: ReactOptions): Promise<unknown>;
   createThread(options: CreateThreadOptions): Promise<unknown>;

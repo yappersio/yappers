@@ -446,6 +446,185 @@ class SDKTests(unittest.TestCase):
         self.assertEqual(reply["type"], "set_profile")
         self.assertEqual(reply["about"], "poll:poll-1:4")
 
+    def answer(self, request: dict[str, Any], result: Any = None) -> None:
+        self.server.send(
+            {
+                "v": 1,
+                "type": "reply",
+                "id": request["id"],
+                "ok": True,
+                "result": {} if result is None else result,
+            }
+        )
+
+    def registration(self) -> list[dict[str, Any]]:
+        """Answers a declaration and the profile line that follows, in either order."""
+        declarations: list[dict[str, Any]] = []
+        profile = False
+        for _ in range(4):
+            request = self.server.next_json()
+            if request["type"] == "declare_host":
+                declarations.append(request)
+                self.answer(request, {"components": 0, "methods": 0})
+                if profile and declarations:
+                    return declarations
+                continue
+            self.assertEqual(request["type"], "set_profile")
+            self.answer(request)
+            profile = True
+            if declarations:
+                return declarations
+        raise AssertionError("no registration declaration and profile")
+
+    def drain_declarations(self) -> None:
+        """Answers any further declaration (registrations may coalesce or follow the profile)."""
+        while True:
+            try:
+                request = self.server.next_json(timeout=0.3)
+            except AssertionError:
+                return
+            self.assertEqual(request["type"], "declare_host")
+            self.answer(request, {"components": 0, "methods": 0})
+
+    def test_send_carries_embeds_and_components_and_the_message_edits(self) -> None:
+        self.handshake()
+        self.server.send(command_event("rich"))
+
+        sent = self.server.next_json()
+        self.assertEqual(sent["type"], "send_message")
+        self.assertEqual(sent["text"], "cards")
+        self.assertEqual(sent["embeds"][0]["title"], "Poll")
+        self.assertEqual(sent["embeds"][0]["color"], 3)
+        self.assertEqual(sent["embeds"][0]["fields"][0]["inline"], True)
+        self.assertEqual(sent["components"][0]["buttons"][0]["custom_id"], "vote:yes")
+        self.assertEqual(sent["components"][1]["select"]["options"][1]["value"], "2")
+        self.answer(sent, {"message_id": "message-9"})
+
+        edit = self.server.next_json()
+        self.assertEqual(edit["type"], "edit_message")
+        self.assertEqual(edit["message_id"], "message-9")
+        self.assertEqual(edit["text"], "edited")
+        self.assertEqual(edit["embeds"][0]["description"], "new card")
+        self.assertEqual(edit["components"][0]["buttons"][0]["style"], "danger")
+        self.answer(edit)
+
+        follow_up = self.server.next_json()
+        self.assertEqual(follow_up["type"], "set_profile")
+        self.assertEqual(follow_up["about"], "rich:message-9")
+
+    def test_on_component_declares_and_answers_its_interactions(self) -> None:
+        self.handshake()
+        self.server.send(command_event("component"))
+        declarations = self.registration()
+        self.drain_declarations()
+        self.assertTrue(declarations)
+        self.assertEqual(declarations[-1]["components"], ["vote:", "boom:"])
+        self.assertEqual(declarations[-1]["yapp"], [])
+
+        def interaction(custom_id: str, values: list[str] | None = None) -> dict[str, Any]:
+            return {
+                "v": 1,
+                "type": "event",
+                "event": "interaction",
+                "kind": "component",
+                "space": "space-1",
+                "channel": "channel-1",
+                "thread": None,
+                "call_id": "c" * 32,
+                "sender": "b" * 64,
+                "sender_device": "d" * 64,
+                "roles": ["e" * 64],
+                "message": "m1",
+                "custom_id": custom_id,
+                "values": values or [],
+            }
+
+        self.server.send(interaction("vote:yes", ["2"]))
+        reply = self.server.next_json()
+        self.assertEqual(reply["type"], "interaction_reply")
+        self.assertEqual(reply["space"], "space-1")
+        self.assertEqual(reply["sender"], "b" * 64)
+        self.assertEqual(reply["call_id"], "c" * 32)
+        self.assertEqual(reply["ephemeral"], {"text": "yes:2"})
+        self.answer(reply)
+
+        self.server.send(interaction("vote:ack"))
+        ack = self.server.next_json()
+        self.assertEqual(ack["type"], "interaction_reply")
+        self.assertEqual(ack["ack"], True)
+        self.answer(ack)
+
+        self.server.send(interaction("vote:quit"))
+        refused = self.server.next_json()
+        self.assertEqual(refused["error"], "forbidden")
+        self.answer(refused)
+
+        self.server.send(interaction("boom:now"))
+        internal = self.server.next_json()
+        self.assertEqual(internal["type"], "interaction_reply")
+        self.assertEqual(internal["error"], "internal")
+        self.answer(internal)
+
+    def test_yapp_handle_declares_and_dispatches_with_dedupe(self) -> None:
+        self.handshake()
+        self.server.send(command_event("method"))
+        declarations = self.registration()
+        self.drain_declarations()
+        self.assertEqual(len(declarations), 1)
+        declaration = declarations[0]
+        self.assertEqual(declaration["yapp"][0]["instance"], "a" * 32)
+        self.assertEqual(declaration["yapp"][0]["method"], "draw")
+        self.assertEqual(declaration["yapp"][0]["roles"], ["c" * 64])
+        self.assertEqual(declaration["yapp"][0]["cooldown_ms"], 1000)
+        self.assertEqual(
+            declaration["yapp"][0]["params"]["properties"]["n"]["type"],
+            "integer",
+        )
+
+        call = {
+            "v": 1,
+            "type": "event",
+            "event": "interaction",
+            "kind": "yapp_call",
+            "space": "space-1",
+            "channel": "channel-1",
+            "thread": None,
+            "call_id": "1" * 32,
+            "sender": "b" * 64,
+            "sender_device": "d" * 64,
+            "roles": ["c" * 64],
+            "message": "m1",
+            "instance": "a" * 32,
+            "method": "draw",
+            "params": {"n": 7},
+        }
+        self.server.send(call)
+        result = self.server.next_json()
+        self.assertEqual(result["type"], "interaction_reply")
+        self.assertEqual(result["result"], {"points": 14})
+        self.answer(result)
+
+        self.server.send(call)
+        duplicate = self.server.next_json()
+        self.assertEqual(duplicate["error"], "rate_limited")
+        self.answer(duplicate)
+
+    def test_status_reads_the_host_counters(self) -> None:
+        self.handshake()
+        self.server.send(command_event("status"))
+        status = self.server.next_json()
+        self.assertEqual(status["type"], "status")
+        self.answer(
+            status,
+            {
+                "running": True,
+                "interactions": {"received": 5, "delivered": 4},
+            },
+        )
+        follow_up = self.server.next_json()
+        self.assertEqual(follow_up["type"], "set_profile")
+        self.assertEqual(follow_up["about"], "status:5")
+
 
 if __name__ == "__main__":
     unittest.main()
