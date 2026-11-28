@@ -617,7 +617,9 @@ pub use scoped_room::{
     ScopedWordFilterRule, normalize_domain_input,
 };
 pub use scoped_room::{
-    AppCarryRequest, ChannelAppPin, ChannelAppPinRequest, ChannelAppSync, EstablishedScopedSession,
+    AppCarryRequest, BOT_INTERACTION_TIMEOUT_MS, BotCallWaiter, BotHostDeclarations, BotHostStatus,
+    BotInteractionEvent, BotInteractionEventKind, BotInteractionOutcome, BotReplyAnswer,
+    ChannelAppPin, ChannelAppPinRequest, ChannelAppSync, EstablishedScopedSession, HostValueKind,
     JoinWorkError, MAX_SCOPED_CHANNEL_UNREAD_COUNT, MAX_SCOPED_MESSAGE_PAGE_MESSAGES,
     MAX_SCOPED_MESSAGE_REACTORS, MAX_SCOPED_MESSAGE_SEARCH_PAGE_RESULTS,
     MAX_SCOPED_PINNED_PAGE_MESSAGES, MAX_SCOPED_POLL_VOTERS, MAX_SCOPED_REACTION_CHIPS,
@@ -628,7 +630,7 @@ pub use scoped_room::{
     SCOPED_SYNC_MAX_UNKNOWN_REFERENCE_ROUNDS, ScopedAttachmentExportOutcome,
     ScopedAttachmentInspection, ScopedAttachmentPermitGrant, ScopedAttachmentPermitRequestError,
     ScopedAttachmentPinRepair, ScopedAttachmentState, ScopedAttachmentWait, ScopedBotCommands,
-    ScopedCategorySummary, ScopedChannelNeighbors, ScopedChannelSummary,
+    ScopedBotRich, ScopedCategorySummary, ScopedChannelNeighbors, ScopedChannelSummary,
     ScopedConnectedPeerIdentities, ScopedConnectedPeerIdentity, ScopedDashboardChannel,
     ScopedDashboardParticipant, ScopedEndpointHint, ScopedEndpointHintError,
     ScopedGroupApprovalRequest, ScopedGroupCall, ScopedGroupCreated, ScopedGroupInfo,
@@ -654,9 +656,9 @@ pub use scoped_room::{
     ScopedSpaceModeration, ScopedSpaceSummary, ScopedStagedAttachments, ScopedStickerPackItem,
     ScopedSyncError, ScopedSyncHandle, ScopedSyncingSpace, ScopedSyncingState, ScopedTextReference,
     ScopedTextReferenceTarget, ScopedTypingChange, ScopedVoiceLinkRetry, ScopedVoiceLinkState,
-    ScopedVoiceLinkStatus, ScopedVoiceMediaError, ScopedVoiceParticipant,
-    establish_and_join_scoped_session, scoped_attachment_caption, scoped_session_accept,
-    scoped_session_initiate, spawn_scoped_sync,
+    ScopedVoiceLinkStatus, ScopedVoiceMediaError, ScopedVoiceParticipant, YappMethodRule,
+    YappParamSpec, establish_and_join_scoped_session, scoped_attachment_caption,
+    scoped_session_accept, scoped_session_initiate, spawn_scoped_sync,
 };
 pub use scoped_room::{
     BlueprintBuilt, BlueprintCategory, BlueprintChannel, BlueprintChannelKind,

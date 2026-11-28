@@ -1023,6 +1023,10 @@ pub struct ScopedMessageView {
     /// ordinary message. The bot reads its invocations here; members show the message's
     /// text, and a bot's reply to it a "used /name" line.
     pub bot_command: Option<Box<hub_core::bot_commands::BotInvocation>>,
+    /// The embeds and components of the shown revision (docs/design/bot-accounts.md, "Embeds
+    /// and components"); `None` when it carries neither. A reader draws them only for an
+    /// author whose card marks it automated; an edit replaces them for everyone.
+    pub bot_rich: Option<Box<super::ScopedBotRich>>,
 }
 
 /// One live item of a Space's sticker pack (test round 1, GIFs, design
@@ -2951,6 +2955,7 @@ impl ScopedRoomUseCases {
                 thread_id,
                 thread: None,
                 bot_command: None,
+                bot_rich: None,
             });
         }
         let Some(current) = &message.current else {
@@ -2977,6 +2982,7 @@ impl ScopedRoomUseCases {
                 thread_id: None,
                 thread: None,
                 bot_command: None,
+                bot_rich: None,
             });
         };
         let edited = current.unsigned.operation_id != create_operation_id;
@@ -3040,6 +3046,12 @@ impl ScopedRoomUseCases {
                 .clone()
                 .filter(|invocation| invocation.validate_shape().is_ok())
                 .map(Box::new),
+            bot_rich: (ext.embeds.is_some() || ext.components.is_some()).then(|| {
+                Box::new(super::ScopedBotRich {
+                    embeds: ext.embeds.clone(),
+                    components: ext.components.clone(),
+                })
+            }),
         })
     }
 

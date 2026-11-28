@@ -2269,6 +2269,7 @@ async fn run_scoped_sync_loop_body(
     // Soundboard: the Space sound clips this device holds.
     holders.tell_sounds(queue);
     mention_notice::session_started(app, room_id, peer_account_id, queue)?;
+    super::bot_interactions::session_started(app, room_id, peer_account_id, queue);
     join_request_relay::session_started(app, room_id, peer_account_id, queue);
     super::reporting::session_changed(app, room_id, peer_account_id, queue, true);
     // ADR 0055 plan slice S46g: the channel objects this device reads and
@@ -3385,6 +3386,26 @@ async fn handle_inbound_frame(
         }
         RoomScopedFrameKind::AppLiveData(data) => {
             app_live.data(data);
+            Ok(LoopControl::Continue)
+        }
+        // Bot interactions: a member's press, choice or Yapp call for this bot, and a bot's
+        // reply to this device (`bot_interactions`' module doc).
+        RoomScopedFrameKind::BotInteraction(interaction) => {
+            super::bot_interactions::received(
+                app,
+                &super::bot_interactions::InteractionSession {
+                    room_id,
+                    peer: peer_account_id,
+                    peer_device,
+                    queue,
+                    device,
+                },
+                interaction,
+            );
+            Ok(LoopControl::Continue)
+        }
+        RoomScopedFrameKind::BotInteractionReply(reply) => {
+            super::bot_interactions::reply_received(app, room_id, peer_account_id, reply);
             Ok(LoopControl::Continue)
         }
         // Plan slice S47b: member names (see the module doc's step 10).
