@@ -1,8 +1,11 @@
 //! Rank 67 (`--coverage dm-poke`): the opt-in, live-only poke between real
 //! clients.
 //!
-//! 1. Off (the default): the sender's Poke is refused locally and the receiver
-//!    sees nothing.
+//! 1. Off (the default): the opt-in is symmetric (a sender pokes only while its
+//!    own profile accepts pokes too), so the sender's Poke is refused locally as
+//!    `self_off`, writes no frame, and the receiver sees nothing. With the
+//!    sender's own opt-in on and the receiver still off it is refused as
+//!    `peer_does_not_accept`, again with nothing sent.
 //! 2. The receiver republishes its profile with pokes on. The sender learns the
 //!    flag from the profile card it already fetches; one poke arrives as an
 //!    event.
@@ -22,10 +25,18 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
     let sender = &a.devices[0];
     let receiver = &b.devices[0];
 
-    // 1. Off means no poke at all.
-    let off = call(exec, sender, "send_poke", json!({"peer": bid})).await;
-    if off.is_ok() {
-        return Err(format!("a poke was sent while the friend was off: {off:?}"));
+    // 1. Off means no poke at all: refused before any frame, first for the sender's own
+    // opt-in, then, with it on, for the receiver's.
+    let off = call(exec, sender, "send_poke", json!({"peer": bid})).await?;
+    if off["outcome"] != "self_off" {
+        return Err(format!("a poke was sent while both were off: {off}"));
+    }
+    call(exec, sender, "poke_accept", json!({"enabled": true})).await?;
+    let peer_off = call(exec, sender, "send_poke", json!({"peer": bid})).await?;
+    if peer_off["outcome"] != "peer_does_not_accept" {
+        return Err(format!(
+            "a poke was sent while the friend was off: {peer_off}"
+        ));
     }
     let stats = stats_of(exec, receiver, &aid).await?;
     if stats["delivered"].as_u64().unwrap_or(0) != 0 {
@@ -44,6 +55,11 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
         })
     })
     .await?;
+    // A poke rides a live DM connection only, and the friend channel closes after 30 s
+    // idle (`CONNECTION_IDLE_TIMEOUT`), longer than the card took to arrive: the sender
+    // writes to its friend first, as a person pokes from a chat in use, until its Poke is
+    // offered (`poke_state.online`).
+    live_channel(exec, sender, &bid, "accepted").await?;
     let sent = call(exec, sender, "send_poke", json!({"peer": bid})).await?;
     if sent["outcome"] != "written" {
         return Err(format!("the first accepted poke did not go out: {sent}"));
@@ -59,6 +75,7 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
     }
 
     // 3. A modified client's burst: delivered once, dropped often, then muted.
+    live_channel(exec, sender, &bid, "flood").await?;
     let flood = call(
         exec,
         sender,
@@ -125,6 +142,24 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// Opens `device`'s live DM connection to `peer` with an ordinary message and waits until
+/// its Poke action sees it (`poke_state.online`).
+async fn live_channel(exec: &Exec, device: &str, peer: &str, step: &str) -> Result<(), String> {
+    let nonce = crate::nonce::item_nonce(exec.config.seed, &format!("dm-poke-live-{step}"));
+    call(
+        exec,
+        device,
+        "send_dm",
+        json!({"peer": peer, "text": crate::nonce::item_marker(&nonce)}),
+    )
+    .await?;
+    poll(exec, device, "poke_state", json!({"peer": peer}), |v| {
+        v["online"] == true
+    })
+    .await
+    .map(|_| ())
 }
 
 async fn stats_of(exec: &Exec, device: &str, peer: &str) -> Result<Value, String> {
