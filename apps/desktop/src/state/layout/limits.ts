@@ -11,6 +11,8 @@ export const UI_LAYOUT_MAX_FOLDER_LABEL_BYTES = 256;
 
 export const UI_LAYOUT_MAX_LOCAL_ID_BYTES = 96;
 export const UI_LAYOUT_MAX_MANAGED_ASSETS = 64;
+/** Canvases (30) times the windows one canvas may hold (12): the most per-chat layers an account can have. */
+export const UI_LAYOUT_MAX_CANVAS_CHATS = 360;
 
 export const MANAGED_IMAGE_MAX_SOURCE_BYTES = 12 * 1024 * 1024;
 export const MANAGED_IMAGE_MAX_SOURCE_DIMENSION = 8_192;

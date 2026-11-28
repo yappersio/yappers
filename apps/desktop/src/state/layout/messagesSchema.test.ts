@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { createDefaultAppearance } from "./appearanceSchema";
 import { createDefaultMessagesLayout } from "./messagesSchema";
 import { createDefaultUiLayout, parseUiLayoutDocument } from "./schema";
 
@@ -8,17 +9,22 @@ describe("Messages layout after Workspace cutover", () => {
     expect(messages.lastDestination).toEqual({ type: "classic" });
     expect(messages.classic.lastAccountId).toBeNull();
   });
-  it("round trips Classic preferences and the Canvas appearance", () => {
+  it("round trips Classic preferences and one layer per Canvas chat", () => {
     const document = createDefaultUiLayout("account-a");
     document.messages.classic.lastAccountId = "peer-a";
-    document.messages.canvas.appearance.incomingBubbleSurface = "soft";
+    document.messages.canvas.chats["dm:peer-a"] = {
+      ...createDefaultAppearance(),
+      incomingBubbleSurface: "soft",
+    };
     expect(parseUiLayoutDocument(document, "account-a")).toEqual(document);
   });
   it.each([
     { extra: true },
     { classic: { lastAccountId: "../peer" } },
-    { classic: { lastAccountId: null, appearance: createDefaultMessagesLayout().canvas.appearance } },
-    { canvas: { appearance: { ...createDefaultMessagesLayout().canvas.appearance, frameTint: "accent" } } },
+    { classic: { lastAccountId: null, appearance: createDefaultAppearance() } },
+    { canvas: { appearance: createDefaultAppearance() } },
+    { canvas: { chats: { "dm:peer-a": { ...createDefaultAppearance(), frameTint: "accent" } } } },
+    { canvas: { chats: { "dm/peer-a": createDefaultAppearance() } } },
     { lastDestination: { type: "unknown" } },
     { lastDestination: { type: "canvas", canvasId: "old" } },
     { canvasOrder: ["old"] },

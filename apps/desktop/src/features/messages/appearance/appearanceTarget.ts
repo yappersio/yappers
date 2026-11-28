@@ -14,10 +14,7 @@ export function readAppearanceLayer(
   if (target.scope === "defaults") {
     return document.messages.defaults.appearance;
   }
-  if (target.scope === "canvas") {
-    return document.messages.canvas.appearance;
-  }
-  return null;
+  return document.messages.canvas.chats[target.chatId] ?? document.messages.defaults.appearance;
 }
 
 export function resolveAppearanceTarget(

@@ -166,7 +166,6 @@
   :root[data-mobile-runtime] :is(.hub-scope-composer.hub-part-footer, .hub-scope-composer.hub-part-counter) {
     min-block-size: 0;
   }
-  :root[data-mobile-runtime] .hub-scope-space-composer.hub-part-enter-hint { display: none; }
   /* One 12 px inset to the screen's edge, also where a skin floats the composer (Horizon's).
      m41: the safe inset is the composer's own bottom padding, so its plate ends on the inset
      boundary instead of above a second gap. */

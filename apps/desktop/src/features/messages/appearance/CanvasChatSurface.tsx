@@ -14,27 +14,32 @@ import { ManagedBackgroundLayer } from "./ManagedBackgroundLayer";
 const PLAIN = createDefaultAppearance();
 
 /**
- * A chat in a Workspace window (the Canvas): the one place a chat takes the
- * reader's appearance (design-system 10.9). Its background lies behind the
- * chat, its bubbles and their corner are attributes and variables the chat's
- * rows read, and it registers for the inspector's live preview. Every other
- * chat view draws the look's own style.
+ * A conversation in a Workspace window (the Canvas): its own appearance layer
+ * (design-system 10.9), keyed by the conversation so side-by-side chats never
+ * share a background. Its background lies behind the chat, its bubbles and
+ * their corner are attributes and variables the chat's rows read, and it
+ * registers for the inspector's live preview. Every other chat view draws the
+ * look's own style.
  */
 export function CanvasChatSurface({
   accountId,
+  chatId,
   children,
 }: {
   accountId: string;
+  /** The conversation's stable key in the Workspace (`sourceKey`). */
+  chatId: string;
   children: ReactNode;
 }) {
   const document = useUiLayoutStore((state) => state.document);
   const commitAppearance = useUiLayoutStore((state) => state.commitAppearance);
+  const target = { scope: "chat" as const, accountId, chatId };
   const layer =
     document !== null && document.accountId === accountId
-      ? document.messages.canvas.appearance
+      ? document.messages.canvas.chats[chatId] ?? document.messages.defaults.appearance
       : null;
   const appearance = layer === null ? PLAIN : resolveAppearance(layer);
-  const surface = useAppearanceSurface({ scope: "canvas", accountId }, appearance);
+  const surface = useAppearanceSurface(target, appearance);
   return (
     <div
       ref={surface.ref}
@@ -50,10 +55,7 @@ export function CanvasChatSurface({
           background={appearance.background}
           onRemove={() => {
             if (layer === null) return;
-            void commitAppearance(
-              { scope: "canvas", accountId },
-              { ...layer, background: { kind: "none" } },
-            );
+            void commitAppearance(target, { ...layer, background: { kind: "none" } });
           }}
         />
       </AppearanceSurfaceProvider>

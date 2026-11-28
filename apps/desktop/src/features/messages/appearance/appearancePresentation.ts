@@ -41,7 +41,7 @@ export function appearanceAttributes(appearance: AppearanceConfig) {
 // only on release. No React render runs per input. Discrete choices
 // (selects) commit at once and render normally.
 
-export type AppearanceSurfaceScope = { scope: "canvas"; accountId: string };
+export type AppearanceSurfaceScope = { scope: "chat"; accountId: string; chatId: string };
 
 /** A managed background's preview hooks (`ManagedBackgroundLayer`). */
 export interface BackgroundPreviewHandle {
@@ -76,12 +76,8 @@ function derivedAppearance(
 ): AppearanceConfig | null {
   const scope = entry.scope;
   if (scope.accountId !== target.accountId) return null;
-  switch (target.scope) {
-    case "defaults":
-      return null;
-    case "canvas":
-      return resolveAppearance(appearance);
-  }
+  if (target.scope === "defaults") return null;
+  return scope.chatId === target.chatId ? resolveAppearance(appearance) : null;
 }
 
 function writeSurface(entry: SurfaceEntry, appearance: AppearanceConfig) {
@@ -117,7 +113,9 @@ function previewReaches(entry: SurfaceEntry): boolean {
 
 /** The inspector opened on `target` (or its surface gained an image): its surfaces get ready (the Blur levels bake). */
 export function beginAppearancePreview(target: MessagesAppearanceTarget): void {
-  previewTargets.add(target);
+  if (![...previewTargets].some(open => sameMessagesAppearanceTarget(open, target))) {
+    previewTargets.add(target);
+  }
   for (const entry of surfaces) {
     if (derivedAppearance(entry, target, entry.committed) !== null) {
       entry.background?.prepare();

@@ -26,13 +26,6 @@
   --_line: var(--_callout-line);
   box-shadow: none;
 }
-.hub-exp-relay .workspace-material {
-  /* The feature layer owns neutral/focused colours; do not reset them here. */
-  --_line-w: var(--hub-line-width);
-  --hub-cut-tl: var(--hub-cut-m);
-  --hub-cut-br: var(--hub-cut-m);
-  --hub-cut-tr: 0px;
-}
 .hub-exp-relay .hub-scope-voice-tile.hub-part-root {
   --hub-cut-tr: var(--hub-cut-l);
   --hub-cut-bl: var(--hub-cut-l);
@@ -48,7 +41,6 @@
 }
 .hub-exp-relay
   :is(
-    .workspace-material,
     .hub-scope-drop-overlay.hub-part-card,
     .hub-scope-callout.hub-part-root,
     .hub-scope-surface.hub-part-root[data-material="raised"],
@@ -110,34 +102,91 @@
   }
 }
 
-.hub-exp-relay .workspace-material {
-  --hub-cut-frame-inset: var(--hub-line-width);
-}
+/* A Canvas window's ring is one SVG stroke (RelayCutRing), so the material keeps no rim or
+   focus pseudo-element of its own: the old even-odd fill stepped at fractional scales. */
+.hub-exp-relay .workspace-material::before,
 .hub-exp-relay .workspace-material::after {
-  inset: calc(-1 * var(--hub-cut-frame-inset));
+  display: none;
 }
-/* The focused window's strong frame: the same cut ring in the focus colour, over the faint one; it
-   only fades in and out (workspaces.css, 0.0.1 test #152). */
-.hub-exp-relay .workspace-material::before {
-  inset: calc(-1 * var(--hub-cut-frame-inset));
+.hub-exp-relay .workspace-window {
+  --_line: var(--hub-line-default);
+  --_line-w: var(--hub-line-width);
+}
+.hub-exp-relay .hub-scope-relay-cut-ring.hub-part-root {
+  position: absolute;
+  inset: 0;
   z-index: var(--hub-layer-local-overlay);
-  background: color-mix(in srgb, var(--hub-focus-ring) 70%, var(--hub-line-default));
-  clip-path: var(--hub-cut-ring);
+  overflow: visible;
+  pointer-events: none;
+  forced-color-adjust: none;
+}
+.hub-exp-relay .hub-scope-relay-cut-ring.hub-part-root [data-ring] {
+  fill: none;
+  stroke-linejoin: miter;
+  stroke-linecap: butt;
+}
+.hub-exp-relay .hub-scope-relay-cut-ring.hub-part-root [data-ring="base"] {
+  stroke: var(--_line);
+  stroke-width: var(--_line-w);
+}
+/* The focus line is its own layer over the grey frame, never a recolour of it. */
+.hub-exp-relay .hub-scope-relay-cut-ring.hub-part-root [data-ring="focus"] {
+  stroke: var(--hub-focus-ring);
+  stroke-width: var(--hub-focus-width);
+  opacity: 0;
+  transition: opacity var(--hub-motion-control) var(--hub-ease-standard);
+}
+.hub-exp-relay .workspace-window.is-focused .hub-scope-relay-cut-ring.hub-part-root [data-ring="focus"] {
+  opacity: 1;
+}
+.hub-exp-relay .workspace-seam {
+  display: block;
+  position: absolute;
+  z-index: 1;
+  padding: 0;
+  border: 0;
+  background: var(--hub-line-default);
+  pointer-events: none;
+  forced-color-adjust: none;
+}
+.hub-exp-relay .workspace-seam.is-x {
+  inline-size: var(--hub-line-width);
+  block-size: var(--workspace-seam-length);
+  transform: translateX(-50%);
+}
+.hub-exp-relay .workspace-seam.is-y {
+  block-size: var(--hub-line-width);
+  inline-size: var(--workspace-seam-length);
+  transform: translateY(-50%);
+}
+/* The seam beside the focused pane takes the focus line, so its shared edges are lime too,
+   without either neighbour recolouring the other's frame. */
+.hub-exp-relay .workspace-seam[data-focused] {
+  background: var(--hub-focus-ring);
+}
+.hub-exp-relay .workspace-seam.is-x[data-focused] {
+  inline-size: var(--hub-focus-width);
+}
+.hub-exp-relay .workspace-seam.is-y[data-focused] {
+  block-size: var(--hub-focus-width);
 }
 .hub-exp-relay .hub-scope-voice-chip.hub-part-root {
   box-shadow: none;
   --_line: color-mix(in srgb, var(--hub-voice-panel-live) 30%, transparent);
 }
 @media (forced-colors: active) {
-  .hub-exp-relay .workspace-material {
+  .hub-exp-relay .workspace-window {
     --_line: CanvasText;
     --_line-w: 1px;
-    --hub-cut-frame-inset: 1px;
   }
-  .hub-exp-relay .workspace-material.is-focused {
-    --_line: Highlight;
-    --_line-w: var(--hub-focus-width);
-    --hub-cut-frame-inset: 2px;
+  .hub-exp-relay .workspace-window.is-focused .hub-scope-relay-cut-ring.hub-part-root [data-ring="focus"] {
+    stroke: Highlight;
+  }
+  .hub-exp-relay .workspace-seam {
+    background: CanvasText;
+  }
+  .hub-exp-relay .workspace-seam[data-focused] {
+    background: Highlight;
   }
 }
 

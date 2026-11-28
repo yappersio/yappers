@@ -1402,12 +1402,11 @@ button.hub-scope-message-group.hub-part-author:hover {
     visibility 0s linear var(--hub-motion-micro);
 }
 
-/* The reserved footer line: hints at the start, the counter at the end. */
+/* The footer appears only for a status line or a visible counter; an empty footer takes no room. */
 .hub-scope-composer.hub-part-footer {
   display: flex;
   justify-content: space-between;
   gap: var(--hub-space-3);
-  min-block-size: 1lh;
   padding-inline: var(--hub-space-3);
   color: var(--hub-text-tertiary);
 }
@@ -1421,11 +1420,11 @@ button.hub-scope-message-group.hub-part-author:hover {
 
 .hub-scope-composer.hub-part-counter {
   flex: none;
-  visibility: hidden;
+  display: none;
 }
 
 .hub-scope-composer.hub-part-counter[data-visible] {
-  visibility: visible;
+  display: inline;
 }
 
 .hub-scope-composer.hub-part-counter[data-invalid] {

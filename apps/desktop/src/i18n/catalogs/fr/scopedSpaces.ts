@@ -1006,7 +1006,6 @@ export const scopedSpacesMessages = {
   editHintSave: "pour enregistrer",
   editedMessageDeleted: "Ce message a été supprimé",
   composerLabel: (channelName: string) => `Message pour #${channelName}`,
-  enterToSend: "Entrée pour envoyer",
   searchClear: "Effacer la recherche",
   searchResultsTitle: (channelName: string) => `Résultats dans #${channelName}`,
   searchResultCount: (count: number) => {
