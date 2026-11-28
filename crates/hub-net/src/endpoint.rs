@@ -8,7 +8,7 @@ use unpublished::{DiscoveryMode, trusted_relay_map};
 use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6},
     num::NonZeroU16,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{Arc, atomic::AtomicBool},
     time::Duration,
 };
 
@@ -58,26 +58,6 @@ pub(crate) const TRANSPORT_DATAGRAM_SEND_BUFFER_BYTES: usize = 16 * 1024;
 /// a new home relay, still goes out at the relay's next turn.
 pub const ADDRESS_RECORD_REPUBLISH_EVERY: Duration = Duration::from_secs(15 * 60);
 
-/// Whether the process shares its status (PRIV-5). With sharing off, an
-/// unchanged address record is republished as the exact packet it already
-/// was, so its signed timestamp does not move every
-/// [`ADDRESS_RECORD_REPUBLISH_EVERY`] and last-online does not leak. A
-/// changed record still needs a fresh timestamp: pkarr relays replace only a
-/// strictly newer packet.
-static COARSE_ADDRESS_TIMESTAMPS: AtomicBool = AtomicBool::new(false);
-
-/// Sets whether unchanged address records keep their signed timestamp
-/// (PRIV-5); the desktop applies its "share status" setting here.
-pub fn set_coarse_address_timestamps(coarse: bool) {
-    COARSE_ADDRESS_TIMESTAMPS.store(coarse, Ordering::Relaxed);
-}
-
-/// Whether unchanged address records keep their signed timestamp (PRIV-5).
-#[must_use]
-pub fn coarse_address_timestamps() -> bool {
-    COARSE_ADDRESS_TIMESTAMPS.load(Ordering::Relaxed)
-}
-
 /// Discovery and relay policy applied when binding a Hub endpoint. The
 /// public modes use the operator's own services alone: its relays
 /// ([`crate::relays::default_relay_map`]) unless custom ones are chosen, and
@@ -107,6 +87,8 @@ pub struct EndpointConfig {
     bind_port: Option<NonZeroU16>,
     relays: RelayChoice,
     tls: RelayTls,
+    /// PRIV-5: whether an unchanged address record keeps its signed timestamp.
+    coarse_address_timestamps: Option<Arc<AtomicBool>>,
     /// The DHT node the endpoint publishes to and resolves on, in place of
     /// the process's installed one (`crate::dht`).
     dht: Option<std::sync::Arc<crate::dht::DhtNode>>,
@@ -143,6 +125,7 @@ impl EndpointConfig {
             bind_port: None,
             relays: RelayChoice::Default,
             tls: RelayTls::PLATFORM,
+            coarse_address_timestamps: None,
             dht: None,
             #[cfg(any(test, feature = "test-support"))]
             pkarr_relays: None,
@@ -178,6 +161,15 @@ impl EndpointConfig {
     #[must_use]
     pub fn relays(mut self, relays: RelayChoice) -> Self {
         self.relays = relays;
+        self
+    }
+
+    /// PRIV-5: whether an unchanged address record keeps its signed timestamp.
+    /// The flag belongs to this endpoint's owning account, so two accounts in
+    /// one process never share it.
+    #[must_use]
+    pub fn coarse_address_timestamps(mut self, coarse: Arc<AtomicBool>) -> Self {
+        self.coarse_address_timestamps = Some(coarse);
         self
     }
 
@@ -307,6 +299,7 @@ impl EndpointConfig {
                 Some(RelayMode::Custom(map)) => Some(map.clone()),
                 _ => None,
             },
+            coarse_address_timestamps: self.coarse_address_timestamps,
             // R7-1: privacy mode sends nothing to the DHT.
             dht,
         };
@@ -458,6 +451,8 @@ struct AddressLookupConfig {
     /// The relays the endpoint uses itself, where a peer most likely homes
     /// ([`HomeRelayHint`]).
     home_relays: Option<RelayMap>,
+    /// The account's PRIV-5 flag, shared with its endpoint publisher.
+    coarse_address_timestamps: Option<Arc<AtomicBool>>,
     /// The process's DHT node, when the app installed one (`crate::dht`) and
     /// the mode allows it (`crate::dht::allowed`): the same record goes there
     /// too. A lookup asks it only for a peer no pkarr relay returned a record
@@ -472,6 +467,7 @@ impl AddressLookupConfig {
             builder = builder
                 .address_lookup(paced_pkarr::PacedPkarrPublisherBuilder {
                     relay: relay.clone(),
+                    coarse_address_timestamps: self.coarse_address_timestamps.clone(),
                 })
                 .address_lookup(ReachableLookupBuilder {
                     inner: PkarrResolver::builder(relay),

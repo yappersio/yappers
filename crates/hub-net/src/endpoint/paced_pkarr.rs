@@ -11,7 +11,10 @@
 //! write waits out the relay's refill, twice as long each time up to a minute; after
 //! [`MAX_FAILED_ATTEMPTS`] it waits for a changed record or the next republish instead.
 
-use std::time::Duration;
+use std::{
+    sync::{Arc, atomic::AtomicBool},
+    time::Duration,
+};
 
 use iroh::{
     Endpoint, SecretKey,
@@ -40,6 +43,7 @@ const MAX_FAILED_ATTEMPTS: u32 = 8;
 #[derive(Debug)]
 pub(super) struct PacedPkarrPublisherBuilder {
     pub(super) relay: Url,
+    pub(super) coarse_address_timestamps: Option<Arc<AtomicBool>>,
 }
 
 impl AddressLookupBuilder for PacedPkarrPublisherBuilder {
@@ -56,6 +60,7 @@ impl AddressLookupBuilder for PacedPkarrPublisherBuilder {
             endpoint.secret_key().clone(),
             self.relay,
             client,
+            self.coarse_address_timestamps,
         ))
     }
 }
@@ -69,10 +74,23 @@ pub(super) struct PacedPkarrPublisher {
 }
 
 impl PacedPkarrPublisher {
-    pub(super) fn new(secret_key: SecretKey, relay: Url, client: PkarrRelayClient) -> Self {
+    pub(super) fn new(
+        secret_key: SecretKey,
+        relay: Url,
+        client: PkarrRelayClient,
+        coarse_address_timestamps: Option<Arc<AtomicBool>>,
+    ) -> Self {
         let (latest, records) = watch::channel(None);
         let secret_key_id = secret_key.public();
-        let task = tokio::spawn(publish_latest(secret_key, relay, client, records));
+        let coarse_address_timestamps =
+            coarse_address_timestamps.unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+        let task = tokio::spawn(publish_latest(
+            secret_key,
+            relay,
+            client,
+            records,
+            coarse_address_timestamps,
+        ));
         Self {
             secret_key_id,
             latest,
@@ -128,6 +146,7 @@ async fn publish_latest(
     relay: Url,
     client: PkarrRelayClient,
     mut records: watch::Receiver<Option<EndpointInfo>>,
+    coarse_address_timestamps: Arc<AtomicBool>,
 ) {
     if records.wait_for(Option::is_some).await.is_err() {
         return;
@@ -152,7 +171,7 @@ async fn publish_latest(
             return;
         };
         let packet = if let Some(packet) = unchanged_packet(
-            super::coarse_address_timestamps(),
+            coarse_address_timestamps.load(std::sync::atomic::Ordering::Relaxed),
             last.as_ref(),
             &info,
             iroh_dns::pkarr::Timestamp::now(),
@@ -354,6 +373,7 @@ mod tests {
                 endpoint.tls_config().clone(),
                 endpoint.dns_resolver().unwrap().clone(),
             ),
+            None,
         );
         let started = tokio::time::Instant::now();
         publisher.publish(&EndpointData::new(vec![iroh::TransportAddr::Relay(

@@ -777,6 +777,8 @@ pub(crate) fn wake_spacing_elapsed(
 
 pub struct HubApp {
     store: Arc<Store>,
+    /// PRIV-5: this account's endpoint keeps unchanged address-record timestamps.
+    coarse_address_timestamps: Arc<std::sync::atomic::AtomicBool>,
     /// Explicit installed/user-approved service trust, replaced by the settings owner.
     mailbox_catalog: Mutex<mailbox::configuration::MailboxConfiguration>,
     mailbox_resources: mailbox::resources::AccountResourceRegistry,
@@ -1061,6 +1063,24 @@ pub(crate) fn validated_sync_frontier_shared(
 }
 
 impl HubApp {
+    /// PRIV-5: whether this account's endpoint keeps an unchanged address
+    /// record's signed timestamp instead of republishing it as new.
+    pub fn set_coarse_address_timestamps(&self, coarse: bool) {
+        self.coarse_address_timestamps
+            .store(coarse, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether this account's endpoint keeps unchanged address-record timestamps.
+    #[must_use]
+    pub fn coarse_address_timestamps(&self) -> bool {
+        self.coarse_address_timestamps
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub(crate) fn coarse_address_timestamps_handle(&self) -> Arc<std::sync::atomic::AtomicBool> {
+        Arc::clone(&self.coarse_address_timestamps)
+    }
+
     /// A person asked for an attachment download: an automatic fetch waiting
     /// for a neighbour stops waiting, so the person's slot is not held.
     pub fn note_manual_attachment_fetch(&self) {
@@ -1126,6 +1146,7 @@ impl HubApp {
         let mailbox_resources = mailbox::resources::AccountResourceRegistry::new(&store);
         Self {
             store,
+            coarse_address_timestamps: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             account_authority: Arc::new(Mutex::new(BTreeMap::new())),
             document_recovery_validations: Mutex::new(BTreeMap::new()),
             local_device_route_operations: Mutex::new(()),

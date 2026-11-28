@@ -102,7 +102,7 @@ impl UnlockedLocalDevice {
 
     /// Binds on the default relays for callers without a saved relay choice.
     pub async fn bind(self, mode: EndpointMode) -> Result<LocalDeviceNode, LocalDeviceBindError> {
-        self.bind_with_local_port(mode, &RelayChoice::Default, None)
+        self.bind_with_local_port(mode, &RelayChoice::Default, None, None)
             .await
     }
 
@@ -114,7 +114,13 @@ impl UnlockedLocalDevice {
         relays: &RelayChoice,
     ) -> Result<LocalDeviceNode, LocalDeviceBindError> {
         let local_port = app.local_restart_port(self.identity, mode)?;
-        self.bind_with_local_port(mode, relays, local_port).await
+        self.bind_with_local_port(
+            mode,
+            relays,
+            local_port,
+            Some(app.coarse_address_timestamps_handle()),
+        )
+        .await
     }
 
     pub(crate) async fn bind_with_local_port(
@@ -122,10 +128,13 @@ impl UnlockedLocalDevice {
         mode: EndpointMode,
         relays: &RelayChoice,
         local_port: Option<NonZeroU16>,
+        coarse_address_timestamps: Option<Arc<std::sync::atomic::AtomicBool>>,
     ) -> Result<LocalDeviceNode, LocalDeviceBindError> {
         let (device, endpoint_secret) = self.vault.into_parts();
         let secret = iroh_secret(&endpoint_secret);
-        let endpoint = bind_local_endpoint(secret, mode, relays, local_port).await?;
+        let endpoint =
+            bind_local_endpoint(secret, mode, relays, local_port, coarse_address_timestamps)
+                .await?;
         let actual = IrohEndpointId::from_bytes(*endpoint.id().as_bytes());
         if actual != self.identity.iroh_endpoint_id() {
             endpoint.close().await;
@@ -148,6 +157,7 @@ async fn bind_local_endpoint(
     mode: EndpointMode,
     relays: &RelayChoice,
     local_port: Option<NonZeroU16>,
+    coarse_address_timestamps: Option<Arc<std::sync::atomic::AtomicBool>>,
 ) -> Result<IrohEndpoint, LocalDeviceBindError> {
     let attempts = if local_port.is_some() {
         LOCAL_PORT_REBIND_RETRY_ATTEMPTS
@@ -158,6 +168,9 @@ async fn bind_local_endpoint(
         let mut config = EndpointConfig::new(secret.clone(), mode).relays(relays.clone());
         if let Some(port) = local_port {
             config = config.local_port(port);
+        }
+        if let Some(coarse) = coarse_address_timestamps.clone() {
+            config = config.coarse_address_timestamps(coarse);
         }
         match config.bind().await {
             Ok(endpoint) => return Ok(endpoint),

@@ -178,6 +178,7 @@ async fn local_endpoint_rebind_retries_past_a_lingering_endpoint_clone() {
         EndpointMode::LocalOnly,
         &RelayChoice::Default,
         Some(port),
+        None,
     )
     .await
     .expect("bounded retry should recover once the lingering clone drops");
@@ -203,6 +204,7 @@ async fn local_endpoint_rebind_fails_typed_when_the_port_stays_occupied() {
         EndpointMode::LocalOnly,
         &RelayChoice::Default,
         Some(port),
+        None,
     )
     .await
     .expect_err("a port held by an unrelated, still-open socket must not bind");
