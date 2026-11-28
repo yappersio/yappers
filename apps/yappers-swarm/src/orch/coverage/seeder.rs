@@ -50,6 +50,13 @@ const THREAD_SLACK: i64 = 2;
 /// Threads the host may keep after a step's seeders stopped and the hook waited past tokio's
 /// blocking-thread keep-alive: only what other bot work started meanwhile.
 const STOPPED_SLACK: i64 = 8;
+/// A line's rotation coalescing window (hub-app `denial::IN_BATCH_ROTATION_WINDOW_MS`).
+const ROTATION_WINDOW: Duration = Duration::from_secs(10 * 60);
+/// How long a still-owed row waits for its watcher's next pass at most (hub-app
+/// `SCOPED_SYNC_ANTI_ENTROPY_INTERVAL` plus the sweep's largest jitter).
+const OWED_PASS_INTERVAL: Duration = Duration::from_secs(30 + 6);
+/// The rotation's own commit and the probe's poll step.
+const OWED_SLACK: Duration = Duration::from_secs(30);
 /// How often A2's presence is sampled once L converged.
 const PRESENCE_SAMPLES: usize = 3;
 /// How far eight seeders' memory may grow beyond twice four seeders'. One seeder's growth is
@@ -85,6 +92,7 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
     let a = host.devices[0].as_str();
 
     // 1. The Space, its members, and A2's mirror with its status hidden.
+    let space_created = tokio::time::Instant::now();
     let created = call(exec, w, "create_space", json!({"name":"seeder"})).await?;
     let space = created["spaceId"].clone();
     let channel = created["channels"][0]["channelId"].clone();
@@ -292,16 +300,36 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
         "stopMs":stopped["stopMs"], "openMs":stopped["openMs"], "restFetched":fetched.is_ok(),
         "restError":fetched.as_ref().err()}));
     fetched.map_err(|error| format!("the rest of the files after the handover: {error}"))?;
-    // A2's own full open pays what it owed while it seeded.
-    poll(
-        exec,
-        &seeding.devices[0],
-        "owed_rotation",
-        json!({"spaceId":space}),
-        |value| value["dueAtMs"].is_null(),
-    )
-    .await
-    .map_err(|error| format!("the full open did not pay the owed rotation: {error}"))?;
+    // A2's own full open pays what it owed while it seeded. Every rotation path, the owed
+    // one included, keeps the line's coalescing window (hub-app `denial`'s
+    // `IN_BATCH_ROTATION_WINDOW_MS`, "coalesce every rotation" since 2026-11-25): a loss
+    // inside ten minutes of the line's current epoch, here the Space's own first epoch,
+    // rotates once that epoch is older. Its watcher passes the row again every sync interval
+    // plus jitter, so the row is paid within one such interval of the window's end.
+    let paid_by = space_created + ROTATION_WINDOW + OWED_PASS_INTERVAL + OWED_SLACK;
+    let paid = loop {
+        let owed = call(
+            exec,
+            &seeding.devices[0],
+            "owed_rotation",
+            json!({"spaceId":space}),
+        )
+        .await;
+        if owed.as_ref().is_ok_and(|value| value["dueAtMs"].is_null()) {
+            break Ok(());
+        }
+        if tokio::time::Instant::now() >= paid_by {
+            break Err(format!(
+                "the full open did not pay the owed rotation {}s after the Space's first \
+                 epoch: {owed:?}",
+                (tokio::time::Instant::now() - space_created).as_secs()
+            ));
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    };
+    paid?;
+    exec.log.write(&json!({"event":"coverage_seeder_owed_paid",
+        "afterEpochMs": u64::try_from(space_created.elapsed().as_millis()).unwrap_or(u64::MAX)}));
 
     // 6. The cost of 1, 4 and 8 seeders on one host.
     scale(exec, a).await
