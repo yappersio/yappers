@@ -669,18 +669,26 @@ unsafe fn clear_path_at(parent: libc::c_int, name: *const libc::c_char) -> bool 
 
 #[cfg(target_os = "linux")]
 unsafe fn clear_dir_fd(fd: libc::c_int) -> bool {
-    let mut buffer = [0_u8; 8192];
+    // Aligned for the directory entries; getdents64 writes them as `LinuxDirent64`.
+    let mut buffer = [0_u64; 1024];
+    let bytes = std::mem::size_of_val(&buffer);
     loop {
-        let count = libc::syscall(libc::SYS_getdents64, fd, buffer.as_mut_ptr(), buffer.len());
+        let count = libc::syscall(
+            libc::SYS_getdents64,
+            fd,
+            buffer.as_mut_ptr().cast::<u8>(),
+            bytes,
+        );
         if count < 0 {
             return false;
         }
         if count == 0 {
             return true;
         }
+        let base = buffer.as_ptr().cast::<u8>();
         let mut offset = 0_usize;
         while offset < count as usize {
-            let entry = buffer.as_ptr().add(offset) as *const LinuxDirent64;
+            let entry = base.add(offset) as *const LinuxDirent64;
             let length = (*entry).d_reclen as usize;
             if length == 0 || offset + length > count as usize {
                 return false;
