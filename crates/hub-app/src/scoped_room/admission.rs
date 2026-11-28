@@ -2312,23 +2312,22 @@ impl ScopedRoomUseCases {
         // more than once -- under the flood this slice measured, about nine
         // times at fifty members -- and re-storing its object made each
         // duplicate a full write transaction. A batch of nothing but
-        // duplicates now commits nothing at all. PERF1: the object of a
-        // publication this batch newly stores is new to the store -- short of
-        // another publication naming the same commitment, whose identical row
-        // the store keeps as it is -- so only a duplicate's is looked up.
-        let newly_stored: BTreeSet<ChannelObjectCommitmentDigest> = newly_admitted
+        // duplicates now commits nothing at all. Whether the store holds each
+        // is one read transaction for the batch (PERF1); a newly admitted
+        // publication's object is looked up too, as another publication may
+        // have named the same commitment, and an object held is neither
+        // stored nor charged again.
+        let carried: Vec<ChannelObjectCommitmentDigest> = admitted_object_digests
             .iter()
-            .filter_map(|operation| publication_digests.get(&operation.unsigned.operation_id))
+            .filter(|digest| carried_objects.contains_key(digest))
             .copied()
             .collect();
+        let held = store.room_scoped_objects_held(carried.iter().copied())?;
         let mut objects_to_store = BTreeSet::new();
-        for digest in &admitted_object_digests {
+        for digest in carried {
             // Space flood #1: no object a reclaim names is stored again.
-            if carried_objects.contains_key(digest)
-                && (newly_stored.contains(digest) || !store.room_scoped_object_exists(*digest)?)
-                && !index_batch.object_reclaimed(*digest)?
-            {
-                objects_to_store.insert(*digest);
+            if !held.contains(&digest) && !index_batch.object_reclaimed(digest)? {
+                objects_to_store.insert(digest);
             }
         }
         // P-MODERATION-SCALE: no object is kept of content a purge, a prune
@@ -2340,9 +2339,17 @@ impl ScopedRoomUseCases {
             }
         }
         // Space flood #1: each object stored is charged to its author's byte
-        // budget in its channel; one past it is held without its object.
+        // budget in its channel; one past it is held without its object. An
+        // object two publications name is charged once. No caps on self
+        // actions: the local account's own objects -- a sibling device's
+        // messages arriving here -- are never charged, as a rebuild never
+        // charges them (`index::flood`).
+        let mut charged_digests = BTreeSet::new();
         for (operation_id, digest) in &publication_digests {
-            if !objects_to_store.contains(digest) || moderated_digests.contains(digest) {
+            if !objects_to_store.contains(digest)
+                || moderated_digests.contains(digest)
+                || !charged_digests.insert(*digest)
+            {
                 continue;
             }
             let (Some(operation), Some(object)) =
@@ -2351,6 +2358,9 @@ impl ScopedRoomUseCases {
                 continue;
             };
             let body = &operation.unsigned.id_body;
+            if Some(body.author_account_id) == local_account_id {
+                continue;
+            }
             let Some(channel_id) = body.scope.channel_id else {
                 continue;
             };
