@@ -249,6 +249,9 @@ export function createNativeShareController(
       }
       candidate.handle = handle;
       session = candidate;
+      // The handlers above named the monitor before Rust knew it: now the capture runs, the host
+      // can map control points to it. Without this a native share never offers control.
+      if (running(candidate)) screenShareControl.retarget();
       if (current.cancelRequested) {
         await teardown(candidate, "stopped", true);
         return { ok: false, reason: "cancelled" };

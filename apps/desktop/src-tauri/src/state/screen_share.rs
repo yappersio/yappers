@@ -1114,12 +1114,12 @@ impl DesktopState {
             .map_err(map_screen_share_error)
     }
 
-    /// The sharer takes control back from `viewer`.
+    /// The sharer takes control back from `viewer`. It only takes power
+    /// away, so the app lock never refuses it (`ALLOWED_WHILE_LOCKED`).
     pub async fn screen_share_revoke_control(
         &self,
         viewer: StreamPeerDto,
     ) -> Result<(), DesktopStateError> {
-        self.require_app_unlocked()?;
         self.app
             .screen_share()
             .revoke_control(TrackKind::SCREEN, viewer.into_hub()?)
@@ -1155,12 +1155,11 @@ impl DesktopState {
     }
 
     /// This device gives control of the screen this subscription watches
-    /// back.
+    /// back. Like a revoke, the app lock never refuses it.
     pub async fn screen_share_release_control(
         &self,
         subscription: u32,
     ) -> Result<(), DesktopStateError> {
-        self.require_app_unlocked()?;
         self.app
             .screen_share()
             .release_control(self.screen_share.watch_id(subscription)?)

@@ -9,4 +9,6 @@
     root.style.setProperty("--control-color", color);
     if (glow !== null) glow.hidden = false;
   };
+  // A window the host just built carries its first state from before this script ran.
+  if (window.__yappersOverlayState !== undefined) window.yappersControl(window.__yappersOverlayState);
 })();

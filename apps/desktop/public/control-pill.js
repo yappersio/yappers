@@ -22,4 +22,6 @@
       void invoke("screen_share_stop_control", {}).catch(() => undefined);
     }
   });
+  // A window the host just built carries its first state from before this script ran.
+  if (window.__yappersOverlayState !== undefined) window.yappersPill(window.__yappersOverlayState);
 })();

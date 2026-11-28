@@ -378,6 +378,15 @@ impl RemoteControl {
         }
         let platform = self.injector.platform();
         for event in events {
+            if matches!(
+                event.kind,
+                ControlEvent::BUTTON_DOWN | ControlEvent::BUTTON_UP
+            ) && !(1..=3).contains(&event.code)
+            {
+                // Only left, right and middle exist; another code is never
+                // injected nor held.
+                continue;
+            }
             let (is_held_up, blocked_up, held_modifiers) = {
                 let held = lock(&self.held);
                 (
@@ -577,13 +586,20 @@ impl RemoteControl {
             } else {
                 (0, 0)
             };
-            if self.injector.release(&InjectEvent { event, x, y }).is_err() {
+            let up = InjectEvent {
+                event: event.clone(),
+                x,
+                y,
+            };
+            // One refused up never stops the rest: each one that went out
+            // leaves the held set, and only the refused ones stay for the
+            // next stop path to retry.
+            if self.injector.release(&up).is_ok() {
+                lock(&self.held).track(&event);
+            } else {
                 released_all = false;
-                break;
             }
         }
-        // A platform that refused keeps the held set, so the next stop path
-        // retries the release rather than forgetting a stuck key.
         if released_all {
             lock(&self.held).clear();
         }
@@ -819,6 +835,9 @@ pub(super) struct ControlBoard {
     grant: Option<Grant>,
     /// The next grant id, one per answer; never zero.
     next_grant: u64,
+    /// The availability the sharer's page last heard from the tick, so a
+    /// permission given meanwhile (macOS Accessibility) reaches the page.
+    told: Option<ControlAvailability>,
 }
 
 /// The answer to a request, and the controller it replaced if any.
@@ -963,8 +982,11 @@ impl ControlBoard {
     }
 
     /// `viewer` left the publication: its request or grant ends with it.
-    /// Returns whether this was the controller.
-    pub(super) fn remove(&mut self, viewer: StreamPeer) -> bool {
+    /// Returns whether this was the controller. Leaving never clears a rest:
+    /// a waiting request or a grant rests the viewer like a no, and a rest
+    /// already running stays until [`Self::expire`] forgets it, so an
+    /// unsubscribe and a new subscribe cannot skip the cooldown.
+    pub(super) fn remove(&mut self, viewer: StreamPeer, now: Instant) -> bool {
         let was_controller = self
             .grant
             .as_ref()
@@ -972,7 +994,16 @@ impl ControlBoard {
         if was_controller {
             self.grant = None;
         }
-        self.viewers.remove(&viewer);
+        match self.viewers.get(&viewer) {
+            Some(Holder::Resting { .. }) => {}
+            Some(Holder::Asking { .. }) => {
+                self.viewers.insert(viewer, Holder::Resting { since: now });
+            }
+            None if was_controller => {
+                self.viewers.insert(viewer, Holder::Resting { since: now });
+            }
+            None => {}
+        }
         was_controller
     }
 
@@ -1536,6 +1567,8 @@ pub struct FakeInjector {
     pub availability: Mutex<ControlAvailability>,
     pub platform: Mutex<ControlPlatform>,
     pub fail: Mutex<Option<InjectError>>,
+    /// A key or button code whose release the platform refuses.
+    pub refuse_release: Mutex<Option<u16>>,
 }
 
 #[cfg(any(test, feature = "swarm-hooks"))]
@@ -1555,6 +1588,7 @@ impl FakeInjector {
             availability: Mutex::new(ControlAvailability::Ready),
             platform: Mutex::new(ControlPlatform::Windows),
             fail: Mutex::new(None),
+            refuse_release: Mutex::new(None),
         }
     }
 
@@ -1591,6 +1625,9 @@ impl InputInjector for FakeInjector {
     fn release(&self, event: &InjectEvent) -> Result<(), InjectError> {
         // Ups need no elevation precheck: a stop path works while an admin
         // window is in front.
+        if *lock(&self.refuse_release) == Some(event.event.code) {
+            return Err(InjectError::Failed);
+        }
         match *lock(&self.fail) {
             None | Some(InjectError::Elevated) => {
                 // A button release moves to its safe point first.
@@ -1931,15 +1968,19 @@ impl ShareHub {
     /// Every publication's unanswered request expires, and control with no
     /// input for ten minutes ends.
     pub(super) fn control_tick(&mut self, track: TrackKind) {
-        let Some((generation, expired, idle)) = self.with_publication_ref(track, |sharer| {
-            let now = Instant::now();
-            let expired = sharer.control.expire(now);
-            let idle = sharer.control.idle_ended(now);
-            (sharer.generation, expired, idle)
-        }) else {
+        let availability = self.control_availability();
+        let Some((generation, expired, idle, changed)) =
+            self.with_publication_ref(track, |sharer| {
+                let now = Instant::now();
+                let expired = sharer.control.expire(now);
+                let idle = sharer.control.idle_ended(now);
+                let changed = sharer.control.told.replace(availability) != Some(availability);
+                (sharer.generation, expired, idle, changed)
+            })
+        else {
             return;
         };
-        let expired_any = !expired.is_empty();
+        let expired_any = !expired.is_empty() || changed;
         for viewer in expired {
             self.send_to(
                 viewer,
@@ -2518,8 +2559,31 @@ mod tests {
         assert_eq!(board.controls().controller, None);
 
         granted(&mut board, viewer, now + 2 * ASK_AGAIN_AFTER);
-        assert!(board.remove(viewer));
+        assert!(board.remove(viewer, now + 2 * ASK_AGAIN_AFTER));
         assert_eq!(board.controls().controller, None);
+    }
+
+    #[test]
+    fn leaving_and_coming_back_never_skips_the_rest() {
+        let now = Instant::now();
+        let mut board = ControlBoard::default();
+        let viewer = peer(1);
+        // A no rests the viewer; an unsubscribe and a new subscribe keep it.
+        assert!(board.request(viewer, now));
+        assert!(board.answer(viewer, false, false, 1, now).is_ok());
+        assert!(!board.remove(viewer, now));
+        assert!(!board.request(viewer, now + Duration::from_secs(1)));
+        // A waiting request that leaves rests too: no new toast at once.
+        let other = peer(2);
+        assert!(board.request(other, now));
+        assert!(!board.remove(other, now));
+        assert!(board.controls().requests.is_empty());
+        assert!(!board.request(other, now + Duration::from_secs(1)));
+        // The rest is over: asking works again.
+        let later = now + ASK_AGAIN_AFTER;
+        assert!(board.expire(later).is_empty());
+        assert!(board.request(viewer, later));
+        assert!(board.request(other, later));
     }
 
     #[test]
@@ -3014,6 +3078,59 @@ mod tests {
         let report = control.inject(&[win_r], true);
         assert!(!report.blocked_shortcut);
         assert_eq!(report.injected, 1);
+    }
+
+    #[test]
+    fn one_refused_release_never_keeps_the_others_down() {
+        let (control, injector, _, _) = harness();
+        let key = |code| ControlEvent {
+            code,
+            ..event(ControlEvent::KEY_DOWN)
+        };
+        control.inject(
+            &[
+                key(ControlKey::A.0),
+                key(ControlKey::CONTROL.0),
+                key(ControlKey::SHIFT.0),
+            ],
+            false,
+        );
+        *lock(&injector.refuse_release) = Some(ControlKey::A.0);
+        control.release_all();
+        let ups = |injector: &FakeInjector, code: u16| {
+            injector
+                .released()
+                .iter()
+                .filter(|event| {
+                    event.event.kind == ControlEvent::KEY_UP && event.event.code == code
+                })
+                .count()
+        };
+        // A's up was refused; Ctrl and Shift still went up.
+        assert_eq!(ups(&injector, ControlKey::CONTROL.0), 1);
+        assert_eq!(ups(&injector, ControlKey::SHIFT.0), 1);
+        // The next stop path retries only what is still down.
+        *lock(&injector.refuse_release) = None;
+        control.release_all();
+        assert_eq!(ups(&injector, ControlKey::A.0), 1);
+        assert_eq!(ups(&injector, ControlKey::CONTROL.0), 1);
+        assert_eq!(ups(&injector, ControlKey::SHIFT.0), 1);
+    }
+
+    #[test]
+    fn an_unknown_button_is_never_injected_nor_held() {
+        let (control, injector, _, _) = harness();
+        let report = control.inject(
+            &[ControlEvent {
+                code: 9,
+                ..event(ControlEvent::BUTTON_DOWN)
+            }],
+            false,
+        );
+        assert_eq!(report.injected, 0);
+        assert!(injector.recorded().is_empty());
+        control.release_all();
+        assert!(injector.released().is_empty(), "nothing was held");
     }
 
     #[test]
