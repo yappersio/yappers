@@ -671,6 +671,19 @@ pub async fn press_bot_component(
         .await
 }
 
+/// A member's `webxdc.host.call` against a Yapp's deployer bot, as the open view makes it.
+pub async fn yapp_host_call(
+    state: &DesktopState,
+    instance: String,
+    method: String,
+    params: String,
+) -> Result<serde_json::Value, String> {
+    state
+        .yapp_host_call_for_probe(&instance, &method, &params)
+        .await
+        .map_err(str::to_owned)
+}
+
 /// The scoped use cases a swarm bot declares its surface through
 /// (`declare_bot_host`), reads its interactions from (`bot_interaction_events`) and answers
 /// them with (`reply_bot_interaction`).

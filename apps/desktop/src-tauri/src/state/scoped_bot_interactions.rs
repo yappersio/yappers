@@ -409,6 +409,23 @@ impl DesktopState {
         self.app.scoped_rooms().bot_host_status()
     }
 
+    /// A swarm probe's `webxdc.host.call`: the open member calls the Yapp's deployer bot.
+    #[cfg(feature = "swarm-hooks")]
+    pub(crate) async fn yapp_host_call_for_probe(
+        &self,
+        instance: &str,
+        method: &str,
+        params: &str,
+    ) -> Result<Value, &'static str> {
+        let account = self
+            .event_account_id()
+            .ok_or(BotReplyError::HOST_UNAVAILABLE.name())?;
+        let instance = hub_app::webxdc::decode_instance_hex(instance)
+            .ok_or(BotReplyError::HOST_UNAVAILABLE.name())?;
+        self.webxdc_host_call(account, instance, method.to_owned(), params.to_owned())
+            .await
+    }
+
     /// The scoped use cases a swarm bot declares its surface, reads its interactions and
     /// answers them through.
     #[cfg(feature = "swarm-hooks")]

@@ -443,6 +443,25 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
             .await?;
             Ok(json!({}))
         }
+        "press_bot_component" => Ok(to_json(
+            &swarm_hooks::press_bot_component(
+                &bot.state,
+                a.str("spaceId")?,
+                a.str("channelId")?,
+                a.str("operationId")?,
+                a.str("customId")?,
+                a.strings("values"),
+            )
+            .await?,
+        )?),
+        "yapp_host_call" => Ok(swarm_hooks::yapp_host_call(
+            &bot.state,
+            a.str("instance")?,
+            a.str("method")?,
+            a.str("params")?,
+        )
+        .await
+        .map_err(|e| CmdError::new("yapp_host_call", e))?),
         "webxdc_create_app_room" => Ok(json!({
             "channelId": swarm_hooks::webxdc_create_app_room(
                 &bot.state,
