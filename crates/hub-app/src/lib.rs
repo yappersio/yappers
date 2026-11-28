@@ -6,8 +6,8 @@ extern crate self as hub_app;
 mod account_attachment_fetcher;
 mod account_backup;
 mod account_state_export;
-pub mod bot_owner;
 mod bot_command_files;
+pub mod bot_owner;
 #[cfg(any(test, feature = "scale-lab"))]
 #[doc(hidden)]
 pub mod friend_test_support;

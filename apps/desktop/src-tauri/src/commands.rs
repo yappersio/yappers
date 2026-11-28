@@ -1,5 +1,5 @@
 use crate::account_host::Active;
-use crate::command_error::CommandError;
+pub(crate) use crate::command_error::CommandError;
 use crate::invalidation::InvalidationScope;
 use serde::{Deserialize, Serialize};
 use std::{future::Future, pin::Pin};

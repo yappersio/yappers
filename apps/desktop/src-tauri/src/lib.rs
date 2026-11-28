@@ -196,6 +196,7 @@ mod single_instance;
 #[cfg(feature = "gui")]
 mod soundboard_commands;
 mod soundboard_pack;
+#[cfg(feature = "gui")]
 mod space_template_commands;
 mod space_template_link;
 #[cfg(feature = "gui")]
