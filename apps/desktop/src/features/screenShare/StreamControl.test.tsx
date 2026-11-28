@@ -1,5 +1,6 @@
+import type { KeyboardEvent, ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { ControlTextArea } from "./StreamControl";
 
@@ -24,5 +25,30 @@ describe("the controller's text field", () => {
     expect(textArea(true).toLowerCase()).not.toContain("autofocus");
     expect(textArea(false)).toContain('aria-hidden="true"');
     expect(textArea(true)).toContain('aria-hidden="false"');
+  });
+
+  it("handles each key once, never again in the layer around it", () => {
+    const onKeyDown = vi.fn();
+    const onKeyUp = vi.fn();
+    const field = ControlTextArea({
+      inputRef: { current: null },
+      phone: false,
+      onChange: () => undefined,
+      onCompositionEnd: () => undefined,
+      onKeyDown,
+      onKeyUp,
+    }) as ReactElement<{
+      onKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
+      onKeyUp: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
+    }>;
+    for (const kind of ["onKeyDown", "onKeyUp"] as const) {
+      const stopPropagation = vi.fn();
+      const event = { key: "Escape", stopPropagation } as unknown as KeyboardEvent<HTMLTextAreaElement>;
+      field.props[kind](event);
+      // A bubbling Escape would reach the layer's own handler as a second press and release control.
+      expect(stopPropagation).toHaveBeenCalledOnce();
+    }
+    expect(onKeyDown).toHaveBeenCalledOnce();
+    expect(onKeyUp).toHaveBeenCalledOnce();
   });
 });

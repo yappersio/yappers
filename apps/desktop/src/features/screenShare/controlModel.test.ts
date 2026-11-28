@@ -11,6 +11,7 @@ import {
   controlAnswered,
   controlButton,
   controlKeyOf,
+  controlKeyUpOf,
   controlModifiers,
   controlPoint,
   isTextKey,
@@ -98,6 +99,21 @@ describe("input mapping", () => {
     expect(controlKeyOf("a", CONTROL_MODIFIER.control)).toBe(CONTROL_KEY.a);
     expect(controlKeyOf("V", CONTROL_MODIFIER.control)).toBe(CONTROL_KEY.v);
     expect(controlKeyOf("ArrowLeft")).toBe(CONTROL_KEY.arrowLeft);
+  });
+
+  it("releases a chord's letter even after its modifier went up first", () => {
+    const batch = new ControlBatcher();
+    batch.key(true, CONTROL_KEY.control, CONTROL_MODIFIER.control);
+    batch.key(true, CONTROL_KEY.c, CONTROL_MODIFIER.control);
+    batch.key(false, CONTROL_KEY.control, 0);
+    // Ctrl is already up: the C up has no modifier, and must still go out as C.
+    const up = controlKeyUpOf("c", 0, (code) => batch.holds(code));
+    expect(up).toBe(CONTROL_KEY.c);
+    if (up !== null) batch.key(false, up, 0);
+    expect(batch.holds(CONTROL_KEY.c)).toBe(false);
+    // A letter that never went down as a chord stays text.
+    expect(controlKeyUpOf("c", 0, (code) => batch.holds(code))).toBeNull();
+    expect(controlKeyUpOf("Enter", 0, () => false)).toBe(CONTROL_KEY.enter);
   });
 
   it("sends printable keys as Unicode text and shortcuts as codes", () => {

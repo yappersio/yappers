@@ -175,6 +175,20 @@ export function controlKeyOf(key: string, modifiers = 0): number | null {
 }
 
 /**
+ * The key a key-up releases. A letter sent as a chord (Ctrl+C) is still held after its modifier
+ * went up first, so its up travels as the same code even with no modifier left; a letter that was
+ * never sent down stays text.
+ */
+export function controlKeyUpOf(key: string, modifiers: number, held: (code: number) => boolean): number | null {
+  const code = controlKeyOf(key, modifiers);
+  if (code !== null) return code;
+  const letter = /^[a-z]$/i.exec(key)?.[0].toLowerCase();
+  if (letter === undefined) return null;
+  const chord = CONTROL_KEY[letter as keyof typeof CONTROL_KEY];
+  return held(chord) ? chord : null;
+}
+
+/**
  * The text an input event commits, or `null` while an IME composition is still open. A controller
  * never sends half a composed character: the host's text input would see the candidate, not the
  * person's word.
@@ -209,6 +223,11 @@ export class ControlBatcher {
 
   get empty(): boolean {
     return this.pending.length === 0 && this.move === null;
+  }
+
+  /** Whether this layer sent `code` down and not up yet. */
+  holds(code: number): boolean {
+    return this.heldKeys.has(code);
   }
 
   /** The last pointer point sent, for a wheel's window check and a cancelled button. */
