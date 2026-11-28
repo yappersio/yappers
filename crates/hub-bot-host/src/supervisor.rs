@@ -171,10 +171,16 @@ impl Handle {
         self.finished.clone()
     }
 
-    /// C3: waits for [`Self::finished`] without holding a lock.
-    pub async fn wait_stopped(&self) {
+    /// C3/C3a: waits for [`Self::finished`] without holding a lock, up to `timeout`.
+    pub async fn wait_stopped(&self, timeout: Duration) -> bool {
         let mut finished = self.finished.clone();
-        let _ = finished.wait_for(|done| *done).await;
+        if *finished.borrow() {
+            return true;
+        }
+        matches!(
+            tokio::time::timeout(timeout, finished.wait_for(|done| *done)).await,
+            Ok(Ok(_))
+        )
     }
 
     /// How many times the bot was started, and how many events it missed.
@@ -360,6 +366,42 @@ pub fn command_line(spec: &Spec, sandbox: bool) -> (String, Vec<String>) {
     args.push(spec.program.clone());
     args.extend(spec.args.iter().cloned());
     ("bwrap".to_owned(), args)
+}
+
+/// C3a: kills one script by pid when a shutdown wait timed out and no uid helper covers it.
+#[cfg(unix)]
+pub fn force_kill(pid: u32) -> std::io::Result<()> {
+    // SAFETY: `kill` only needs a valid pid and signal.
+    if unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) == 0 } {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(windows)]
+pub fn force_kill(pid: u32) -> std::io::Result<()> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
+    // SAFETY: the handle is checked before use and closed once.
+    unsafe {
+        let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
+        if handle.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        let killed = TerminateProcess(handle, 1);
+        let error = (killed == 0).then(std::io::Error::last_os_error);
+        let _ = CloseHandle(handle);
+        match error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+pub fn force_kill(_pid: u32) -> std::io::Result<()> {
+    Ok(())
 }
 
 /// R7-2: every process of `run_as` is killed, including a script's double-forked children.
@@ -1142,6 +1184,47 @@ enum Ended {
 /// How long a killed script may take to exit before the kill counts as failed.
 const KILL_WAIT: Duration = Duration::from_secs(5);
 
+/// C3a: a script that stops reading its stdin must not hold the host forever.
+const STDIN_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+
+enum StdinWrite {
+    Written,
+    Stopped,
+    TimedOut,
+    Closed,
+}
+
+/// C3a: writes one protocol line, bounded by [`STDIN_WRITE_TIMEOUT`] and by a stop request.
+async fn write_message(
+    stdin: &mut tokio::process::ChildStdin,
+    bytes: &[u8],
+    stopped: &watch::Receiver<bool>,
+) -> StdinWrite {
+    let mut stopped = stopped.clone();
+    if *stopped.borrow() {
+        return StdinWrite::Stopped;
+    }
+    tokio::select! {
+        _ = stopped.changed() => StdinWrite::Stopped,
+        result = tokio::time::timeout(STDIN_WRITE_TIMEOUT, stdin.write_all(bytes)) => {
+            match result {
+                Ok(Ok(())) => StdinWrite::Written,
+                Ok(Err(_)) => StdinWrite::Closed,
+                Err(_) => StdinWrite::TimedOut,
+            }
+        }
+    }
+}
+
+fn write_end(result: StdinWrite) -> Option<Ended> {
+    match result {
+        StdinWrite::Written => None,
+        StdinWrite::Stopped => Some(Ended::Stopped),
+        StdinWrite::TimedOut => Some(Ended::Failed("stdin write timed out".into())),
+        StdinWrite::Closed => Some(Ended::Failed("stdin closed".into())),
+    }
+}
+
 /// Kills `child` unless it exited, and makes sure it is gone: a kill the system refused (the
 /// server lacking CAP_KILL for a script running as another user) or a process still there
 /// after [`KILL_WAIT`] is logged and counted, never ignored.
@@ -1192,9 +1275,24 @@ async fn run(
     let reader = tokio::spawn(read_lines(stdout, reader_limits, reader_name, lines_tx));
     let _reader = AbortOnDrop(reader);
 
-    let hello = host.hello(&spec.name).await;
-    if stdin.write_all(&protocol::encode(&hello)).await.is_err() {
-        return Ended::Failed("stdin closed".into());
+    let stop_watch = stopped.clone();
+    if *stop_watch.borrow() {
+        return Ended::Stopped;
+    }
+    let hello = {
+        let mut waiter = stop_watch.clone();
+        if *waiter.borrow() {
+            return Ended::Stopped;
+        }
+        tokio::select! {
+            _ = waiter.changed() => return Ended::Stopped,
+            hello = host.hello(&spec.name) => hello,
+        }
+    };
+    if let Some(end) =
+        write_end(write_message(&mut stdin, &protocol::encode(&hello), &stop_watch).await)
+    {
+        return end;
     }
     let mut bucket = TokenBucket::new(limits.rate, Instant::now());
     let mut ping = tokio::time::interval(limits.ping_interval);
@@ -1202,6 +1300,9 @@ async fn run(
     let mut awaiting_pong: Option<u64> = None;
     let mut ping_counter = 0_u64;
     loop {
+        if *stopped.borrow() {
+            return Ended::Stopped;
+        }
         tokio::select! {
             _ = stopped.changed() => return Ended::Stopped,
             status = child.wait() => {
@@ -1213,14 +1314,23 @@ async fn run(
                 }
                 ping_counter += 1;
                 awaiting_pong = Some(ping_counter);
-                if stdin.write_all(&protocol::encode(&protocol::ping(ping_counter))).await.is_err() {
-                    return Ended::Failed("stdin closed".into());
+                if let Some(end) = write_end(
+                    write_message(
+                        &mut stdin,
+                        &protocol::encode(&protocol::ping(ping_counter)),
+                        &stop_watch,
+                    )
+                    .await,
+                ) {
+                    return end;
                 }
             }
             event = queue.recv() => {
                 let Some(event) = event else { return Ended::Stopped };
-                if stdin.write_all(&protocol::encode(&event)).await.is_err() {
-                    return Ended::Failed("stdin closed".into());
+                if let Some(end) = write_end(
+                    write_message(&mut stdin, &protocol::encode(&event), &stop_watch).await,
+                ) {
+                    return end;
                 }
             }
             line = lines.recv() => {
@@ -1243,7 +1353,20 @@ async fn run(
                     }
                     Ok(Incoming::Request { id, kind, body }) => {
                         if bucket.take(Instant::now()) {
-                            match tokio::time::timeout(REQUEST_DEADLINE, host.handle(&spec.name, &kind, body)).await {
+                            let handled = {
+                                let mut waiter = stop_watch.clone();
+                                if *waiter.borrow() {
+                                    return Ended::Stopped;
+                                }
+                                tokio::select! {
+                                    _ = waiter.changed() => return Ended::Stopped,
+                                    result = tokio::time::timeout(
+                                        REQUEST_DEADLINE,
+                                        host.handle(&spec.name, &kind, body),
+                                    ) => result,
+                                }
+                            };
+                            match handled {
                                 Ok(Ok(result)) => protocol::ok(&id, result),
                                 Ok(Err(refusal)) => protocol::error(&id, &refusal),
                                 Err(_) => protocol::error(&id, &Refusal::new(ErrorCode::TimedOut, "the request took too long")),
@@ -1253,8 +1376,10 @@ async fn run(
                         }
                     }
                 };
-                if stdin.write_all(&protocol::encode(&reply)).await.is_err() {
-                    return Ended::Failed("stdin closed".into());
+                if let Some(end) = write_end(
+                    write_message(&mut stdin, &protocol::encode(&reply), &stop_watch).await,
+                ) {
+                    return end;
                 }
             }
         }
@@ -1359,6 +1484,10 @@ mod tests {
                     std::process::exit(0);
                 }
             },
+            "blocked" => loop {
+                // C3a: never reads stdin, so a full pipe stalls a host write.
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            },
             "overlong" => {
                 say(json!({"v":1,"type":"send_message","id":"big","text":"y".repeat(2048)}));
                 say(json!({"v":1,"type":"done","id":"after"}));
@@ -1401,6 +1530,29 @@ mod tests {
             }
         }
         std::process::exit(0);
+    }
+
+    struct SlowHost {
+        started: Arc<tokio::sync::Notify>,
+    }
+
+    impl Host for SlowHost {
+        fn hello(&self, bot: &str) -> BoxFuture<'_, Value> {
+            let hello = protocol::hello(bot, "00", json!([]));
+            Box::pin(async move { hello })
+        }
+        fn handle<'a>(
+            &'a self,
+            _bot: &'a str,
+            _kind: &'a str,
+            _body: Value,
+        ) -> BoxFuture<'a, Result<Value, Refusal>> {
+            self.started.notify_one();
+            Box::pin(async move {
+                tokio::time::sleep(Duration::from_secs(120)).await;
+                Ok(json!({}))
+            })
+        }
     }
 
     #[derive(Default)]
@@ -1486,12 +1638,50 @@ mod tests {
         })
         .await;
         handle.stop();
-        handle.wait_stopped().await;
+        assert!(handle.wait_stopped(Duration::from_secs(10)).await);
         assert_eq!(
             handle.pid.load(Ordering::Relaxed),
             0,
             "the supervisor confirmed the child is gone"
         );
+    }
+
+    /// C3a: a stop is seen while a request is pending, instead of after its 120 s deadline.
+    #[tokio::test]
+    async fn a_stop_ends_a_pending_request_promptly() {
+        let started = Arc::new(tokio::sync::Notify::new());
+        let host = Arc::new(SlowHost {
+            started: Arc::clone(&started),
+        });
+        let handle = spawn(spec("x"), Limits::default(), host);
+        started.notified().await;
+        handle.stop();
+        let stopped = tokio::time::timeout(
+            Duration::from_secs(2),
+            handle.wait_stopped(Duration::from_secs(10)),
+        )
+        .await
+        .expect("the stop was seen promptly");
+        assert!(stopped);
+    }
+
+    /// C3a: the shutdown wait itself gives up at its deadline.
+    #[tokio::test]
+    async fn wait_stopped_gives_up_at_its_deadline() {
+        let (_finished, finished) = watch::channel(false);
+        let (events, _queue) = mpsc::channel(1);
+        let (stop, _stopped) = watch::channel(false);
+        let handle = Handle {
+            events,
+            dropped_events: Arc::new(AtomicU64::new(0)),
+            starts: Arc::new(AtomicU64::new(0)),
+            pid: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+            stop,
+            finished,
+        };
+        let started = Instant::now();
+        assert!(!handle.wait_stopped(Duration::from_millis(100)).await);
+        assert!(started.elapsed() >= Duration::from_millis(90));
     }
 
     /// N1/R7-3: a sandboxed script has an empty root, hides the config and data folders, and

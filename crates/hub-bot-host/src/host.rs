@@ -297,6 +297,15 @@ impl BotHost {
     }
 
     pub fn stop(&self) {
+        self.finish_stop(true);
+    }
+
+    /// C3a: a timed-out shutdown keeps the script's temporary folder for the operator.
+    pub(crate) fn stop_without_tmp(&self) {
+        self.finish_stop(false);
+    }
+
+    fn finish_stop(&self, clear_tmp: bool) {
         let running = lock(&self.running).take();
         if let Some(running) = &running {
             running.handle.stop();
@@ -309,7 +318,8 @@ impl BotHost {
             self.logs
                 .append(&format!("[host] the script user's processes: {error}"));
         }
-        if let Some(tmp) = running.as_ref().and_then(|running| running.tmp.as_ref())
+        if clear_tmp
+            && let Some(tmp) = running.as_ref().and_then(|running| running.tmp.as_ref())
             && let Err(error) = crate::files::clear_bot_tmp(tmp, self.limits.run_as)
         {
             self.logs
@@ -320,6 +330,28 @@ impl BotHost {
         let _ = self.logs.flush();
     }
 
+    /// C3a: last-resort kill after a shutdown wait timed out.
+    pub fn force_kill_script(&self) {
+        #[cfg(unix)]
+        if let Some(run_as) = self.limits.run_as {
+            if let Err(error) = supervisor::kill_uid_processes(run_as) {
+                self.logs
+                    .append(&format!("[host] the script user's processes: {error}"));
+            }
+            return;
+        }
+        let pid = lock(&self.running)
+            .as_ref()
+            .map_or(0, |running| running.handle.pid.load(Ordering::Relaxed));
+        if pid != 0
+            && let Err(error) = supervisor::force_kill(pid)
+        {
+            self.logs.append(&format!(
+                "[host] could not kill the script (pid {pid}): {error}"
+            ));
+        }
+    }
+
     /// C3: signals the running script's supervisor to stop, without taking its handle or
     /// clearing its temporary folder yet.
     pub fn request_stop(&self) {
@@ -328,13 +360,23 @@ impl BotHost {
         }
     }
 
-    /// C3: waits until the running supervisor confirms its child is dead (or failed to stop).
-    pub async fn wait_stopped(&self) {
+    /// C3a: waits until the running supervisor confirms its child is dead, up to `timeout`.
+    /// True when nothing is running or the confirmation arrived.
+    pub async fn wait_stopped(&self, timeout: Duration) -> bool {
         let finished = lock(&self.running)
             .as_ref()
             .map(|running| running.handle.finished());
-        if let Some(mut finished) = finished {
-            let _ = finished.wait_for(|done| *done).await;
+        match finished {
+            Some(mut finished) => {
+                if *finished.borrow() {
+                    return true;
+                }
+                matches!(
+                    tokio::time::timeout(timeout, finished.wait_for(|done| *done)).await,
+                    Ok(Ok(_))
+                )
+            }
+            None => true,
         }
     }
 

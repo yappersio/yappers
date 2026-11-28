@@ -48,6 +48,13 @@ zip = { version = "=9.0.0", default-features = false, features = ["deflate-flate
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true, optional = true }
 
+# C3a: the last-resort TerminateProcess when a shutdown wait times out on Windows.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+] }
+
 [dev-dependencies]
 # Test folders keep their data-at-rest key in memory.
 hub-store = { workspace = true, features = ["test-support"] }

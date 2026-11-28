@@ -38,6 +38,8 @@ pub const TMP_DIR: &str = "tmp";
 const STAGING_PREFIX: &str = ".staging-";
 /// How long a fetched package waits for its `script_confirm`.
 pub const CONFIRM_WITHIN: Duration = Duration::from_secs(10 * 60);
+/// C3a: the longest shutdown waits for the supervisor before force-killing.
+const SHUTDOWN_WAIT: Duration = Duration::from_secs(10);
 /// Owners one bot may have.
 pub const MAX_OWNERS: usize = 8;
 /// How often a mirror waiting for its role (or for the network) is tried again.
@@ -636,11 +638,20 @@ impl Bot {
 
     /// Stops the script and the event follower, and seals the kv store and log.
     pub async fn shutdown(&self) {
-        // C3: the supervisor first confirms its child is dead; only then may tmp be cleared.
+        // C3/C3a: wait for the supervisor's confirmation, but never forever; a timed-out
+        // shutdown kills the child and keeps its temporary files for the operator.
         self.host.request_stop();
-        self.host.wait_stopped().await;
-        self.host.stop();
-        let _ = crate::files::clear_bot_tmp(&self.root.join(TMP_DIR), self.host.limits().run_as);
+        if self.host.wait_stopped(SHUTDOWN_WAIT).await {
+            self.host.stop();
+            let _ =
+                crate::files::clear_bot_tmp(&self.root.join(TMP_DIR), self.host.limits().run_as);
+        } else {
+            self.host.force_kill_script();
+            self.host.stop_without_tmp();
+            self.host.logs().append(
+                "[host] shutdown timed out; the script was killed and its temporary files are kept",
+            );
+        }
         if let Some(events) = lock(&self.events).take() {
             events.abort();
         }
@@ -1323,6 +1334,26 @@ mod tests {
         (bot, account)
     }
 
+    /// C3a: a script that never reads stdin, run from this test binary.
+    fn blocked_spec(bot: &Bot) -> crate::supervisor::Spec {
+        crate::supervisor::Spec {
+            name: bot.name().to_owned(),
+            program: std::env::current_exe().unwrap().display().to_string(),
+            args: vec![
+                "--exact".into(),
+                "supervisor::tests::fake_bot".into(),
+                "--nocapture".into(),
+                "--test-threads".into(),
+                "1".into(),
+            ],
+            dir: bot.root().to_path_buf(),
+            env: vec![("YAPPERS_FAKE_BOT_MODE".into(), "blocked".into())],
+            tmp: Some(bot.root().join(TMP_DIR)),
+            bots_dir: None,
+            config_dir: None,
+        }
+    }
+
     fn mirror_calls(account: &fake::FakeAccount, space: &str) -> Vec<bool> {
         lock(&account.calls)
             .iter()
@@ -1333,6 +1364,41 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// C3a: a script that never reads stdin cannot keep shutdown waiting forever.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn shutdown_returns_when_the_script_stops_reading_stdin() {
+        let root = tempfile::tempdir().unwrap();
+        let (bot, _) = open_bot(root.path()).await;
+        let tmp = bot.root().join(TMP_DIR);
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::write(tmp.join("leftover"), b"x").unwrap();
+        bot.host().start(blocked_spec(&bot));
+        for n in 0..1_000 {
+            bot.host().dispatch(crate::events::Routed {
+                space: "s".into(),
+                actor: None,
+                text: None,
+                event: json!({
+                    "event": "message",
+                    "channel": "c",
+                    "pad": "x".repeat(8192),
+                    "n": n,
+                }),
+            });
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let started = Instant::now();
+        tokio::time::timeout(Duration::from_secs(10), bot.shutdown())
+            .await
+            .expect("shutdown returns within its deadline");
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert_eq!(
+            std::fs::read_dir(&tmp).unwrap().count(),
+            0,
+            "a settled shutdown clears the temporary folder"
+        );
     }
 
     /// One copy per host: a second bot turning a Space's mirror on takes it over.
