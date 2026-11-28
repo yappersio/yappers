@@ -92,6 +92,7 @@ pub use connection_observer::{
     ConnectedEndpointObservation, ConnectionPurpose, ConnectionPurposeKind, DirectPathClass,
     EndpointConnectionSnapshot, clear_endpoint_purpose, direct_live_connections,
     endpoint_connection_snapshot, endpoint_purpose, relay_host_label, tag_endpoint_purpose,
+    tag_unverified_endpoint_purpose,
 };
 #[cfg(feature = "swarm-hooks")]
 pub use connection_observer::{

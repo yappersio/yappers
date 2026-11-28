@@ -251,7 +251,7 @@ impl<S: MailboxService> MailboxHandler<S> {
 }
 impl<S: MailboxService> HubProtocolHandler for MailboxHandler<S> {
     async fn accept(&self, connection: HubConnection) -> Result<(), iroh::protocol::AcceptError> {
-        crate::connection_observer::tag_endpoint_purpose(
+        crate::connection_observer::tag_unverified_endpoint_purpose(
             connection.remote_id(),
             crate::connection_observer::ConnectionPurpose::mailbox(),
         );
