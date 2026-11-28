@@ -411,6 +411,18 @@ pub async fn webxdc_channel_payloads(
         .await
 }
 
+/// Webxdc S5: the channel app's stored updates with their keyed authors, oldest first.
+pub async fn webxdc_channel_update_log(
+    state: &DesktopState,
+    space_id: &str,
+    channel_id: &str,
+    operation_id: &str,
+) -> Result<Option<serde_json::Value>, DesktopStateError> {
+    state
+        .webxdc_channel_update_log(space_id, channel_id, operation_id)
+        .await
+}
+
 /// Webxdc S5: write one update into the channel app of message `operation_id`.
 pub async fn webxdc_channel_update(
     state: &DesktopState,

@@ -217,6 +217,31 @@ async fn exercise(
     if forged != "invalid_params" {
         return Err(format!("a forged balance param was {forged}"));
     }
+    update(
+        exec,
+        &member.devices[0],
+        space,
+        channel,
+        &boncuk_message,
+        json!({"v":1,"type":"ledger","kind":"ledger","total":999,"forged":"cov69-boncuk"}),
+    )
+    .await?;
+    wait_logged(
+        exec,
+        &owner.devices[0],
+        space,
+        channel,
+        &boncuk_message,
+        "cov69-boncuk",
+    )
+    .await?;
+    let boncuk_log = update_log(exec, &owner.devices[0], space, channel, &boncuk_message).await?;
+    let deployer = boncuk_log["deployer"].as_str().ok_or("boncuk deployer")?;
+    let folded_total = fold_ledger(&boncuk_log["updates"], deployer);
+    if folded_total != 1 {
+        return Err(format!("the folded ledger accepted {folded_total}"));
+    }
+    no_raw_account(&boncuk_log["updates"], &[owner_id, member_id])?;
 
     // XOX: two members play, the bot referees; a forged board is ignored.
     send(
@@ -236,6 +261,7 @@ async fn exercise(
         .ok_or("xox message")?
         .to_owned();
     wait_app(exec, &owner.devices[0], space, channel, &xox_message).await?;
+    wait_app(exec, &member.devices[0], space, channel, &xox_message).await?;
     update(
         exec,
         &member.devices[0],
@@ -245,6 +271,23 @@ async fn exercise(
         json!({"v":1,"type":"join","kind":"join"}),
     )
     .await?;
+    update(
+        exec,
+        &owner.devices[0],
+        space,
+        channel,
+        &xox_message,
+        json!({"v":1,"type":"join","kind":"join"}),
+    )
+    .await?;
+    let seated = wait_record(xox.bot.host().kv(), "xox:", |record| {
+        record["seats"]["x"].is_string() && record["seats"]["o"].is_string()
+    })
+    .await?;
+    if seated["seats"]["x"] == json!(member_id) || seated["seats"]["o"] == json!(owner_id) {
+        return Err(format!("a raw account id became a seat: {seated}"));
+    }
+    // The player whose keyed seat is X moves; a raw-seat implementation would ignore it.
     update(
         exec,
         &member.devices[0],
@@ -271,14 +314,24 @@ async fn exercise(
         record["board"][4].as_str() == Some("o")
     })
     .await?;
+    let deployer = before["self_addr"].as_str().ok_or("xox self address")?;
     update(
+        exec,
+        &member.devices[0],
+        space,
+        channel,
+        &xox_message,
+        json!({"v":1,"type":"board","kind":"board","forged":"cov69-xox",
+            "board":["x","x","x",null,null,null,null,null,null]}),
+    )
+    .await?;
+    wait_logged(
         exec,
         &owner.devices[0],
         space,
         channel,
         &xox_message,
-        json!({"v":1,"type":"board","kind":"board",
-            "board":["x","x","x",null,null,null,null,null,null]}),
+        "cov69-xox",
     )
     .await?;
     let after = record(xox.bot.host().kv(), "xox:").ok_or("xox record")?;
@@ -287,6 +340,34 @@ async fn exercise(
             "a forged board changed the referee's state: {after}"
         ));
     }
+    let xox_log = update_log(exec, &owner.devices[0], space, channel, &xox_message).await?;
+    let folded_board = fold_board(&xox_log["updates"], deployer);
+    if folded_board != before["board"] {
+        return Err(format!(
+            "the folded board {} differs from the referee's {}",
+            folded_board, before["board"]
+        ));
+    }
+    let seat_x = before["seats"]["x"].as_str().ok_or("seat x")?;
+    let joined_x = xox_log["updates"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|update| update["payload"]["kind"] == "join" && update["payload"]["forged"].is_null())
+        .and_then(|update| update["sender_addr"].as_str())
+        .ok_or("the first join's keyed sender")?;
+    if joined_x != seat_x {
+        return Err(format!(
+            "the page seat {seat_x} is not the joining player's keyed {joined_x}"
+        ));
+    }
+    if before["seats"]["o"].as_str() == Some(owner_id) {
+        return Err(format!(
+            "the second seat is a raw account id: {}",
+            before["seats"]
+        ));
+    }
+    no_raw_account(&xox_log["updates"], &[owner_id, member_id])?;
 
     // Vote: two votes, close, and the result card's button answers only its caller.
     send(
@@ -310,22 +391,20 @@ async fn exercise(
         .ok_or("vote message")?
         .to_owned();
     wait_app(exec, &owner.devices[0], space, channel, &vote_message).await?;
-    update(
+    wait_host_call(
         exec,
         &owner.devices[0],
-        space,
-        channel,
-        &vote_message,
-        json!({"v":1,"type":"vote","kind":"vote","option":"o0"}),
+        &vote_instance,
+        "vote",
+        "{\"option\":\"o0\"}",
     )
     .await?;
-    update(
+    wait_host_call(
         exec,
         &member.devices[0],
-        space,
-        channel,
-        &vote_message,
-        json!({"v":1,"type":"vote","kind":"vote","option":"o1"}),
+        &vote_instance,
+        "vote",
+        "{\"option\":\"o1\"}",
     )
     .await?;
     let closed = wait_record(vote.bot.host().kv(), "vote:", |record| {
@@ -430,6 +509,96 @@ async fn wait_app(
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
+}
+
+async fn update_log(
+    exec: &Exec,
+    device: &str,
+    space: &str,
+    channel: &str,
+    message: &str,
+) -> Result<Value, String> {
+    let value = call(
+        exec,
+        device,
+        "webxdc_channel_update_log",
+        json!({"spaceId": space, "channelId": channel, "operationId": message}),
+    )
+    .await?;
+    value["log"]
+        .as_object()
+        .cloned()
+        .map(Value::Object)
+        .ok_or_else(|| "no update log".into())
+}
+
+async fn wait_logged(
+    exec: &Exec,
+    device: &str,
+    space: &str,
+    channel: &str,
+    message: &str,
+    marker: &str,
+) -> Result<(), String> {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        if let Ok(log) = update_log(exec, device, space, channel, message).await
+            && log["updates"].as_array().is_some_and(|updates| {
+                updates
+                    .iter()
+                    .any(|update| update["payload"]["forged"].as_str() == Some(marker))
+            })
+        {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("the forged update {marker} never reached the log"));
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+}
+
+/// The board a page computes: only the deployer's `board` updates count.
+fn fold_board(updates: &Value, deployer: &str) -> Value {
+    let mut board = Value::Null;
+    for update in updates.as_array().into_iter().flatten() {
+        if update["sender_addr"].as_str() != Some(deployer) {
+            continue;
+        }
+        let payload = &update["payload"];
+        if payload["kind"] == "board" {
+            board = payload["board"].clone();
+        }
+    }
+    board
+}
+
+/// The total a page computes: only the deployer's `ledger` updates count.
+fn fold_ledger(updates: &Value, deployer: &str) -> u64 {
+    let mut total = 0;
+    for update in updates.as_array().into_iter().flatten() {
+        if update["sender_addr"].as_str() != Some(deployer) {
+            continue;
+        }
+        let payload = &update["payload"];
+        if payload["kind"] == "ledger" {
+            total = payload["total"].as_u64().unwrap_or(total);
+        }
+    }
+    total
+}
+
+/// Nothing published under a Yapp carries a raw account id or a prefix of one.
+fn no_raw_account(updates: &Value, accounts: &[&str]) -> Result<(), String> {
+    let published = updates.to_string();
+    for account in accounts {
+        if !account.is_empty()
+            && (published.contains(account) || published.contains(&account[..account.len().min(8)]))
+        {
+            return Err(format!("a published update carries account {account}"));
+        }
+    }
+    Ok(())
 }
 
 async fn wait_commands(loaded: &LoadedBot, bot: &str) -> Result<(), String> {

@@ -443,6 +443,15 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
             .await?;
             Ok(json!({}))
         }
+        "webxdc_channel_update_log" => Ok(json!({
+            "log": swarm_hooks::webxdc_channel_update_log(
+                &bot.state,
+                &a.str("spaceId")?,
+                &a.str("channelId")?,
+                &a.str("operationId")?,
+            )
+            .await?
+        })),
         "press_bot_component" => Ok(to_json(
             &swarm_hooks::press_bot_component(
                 &bot.state,
