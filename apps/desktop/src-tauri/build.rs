@@ -16,6 +16,7 @@ const FRONTEND_DIST_HASH_DOMAIN: &[u8] = b"hub.desktop-frontend-dist.v1\0";
 
 /// Every command in `src/lib.rs`'s `generate_handler!`, as a static list for
 /// the app ACL, plus the one permission set the main capability names.
+#[cfg(feature = "gui")]
 fn app_commands(manifest_dir: &Path) -> &'static [&'static str] {
     println!("cargo:rerun-if-changed=src/lib.rs");
     println!("cargo:rerun-if-changed=permissions/app-commands.toml");
@@ -137,19 +138,21 @@ fn main() {
         "cargo:rustc-env=HUB_DESKTOP_BUILD_FEATURES={}",
         features.join(",")
     );
-    // Every application command gets an ACL permission, so the main window
-    // can name them as one set and the overlays get none of them.
-    let commands = app_commands(&manifest_dir);
     // Tauri's default Windows manifest (Common Controls v6) plus the segment heap
     // (Windows 10 2004+): the NT/LFH process heap kept far more committed than allocated.
     #[cfg(feature = "gui")]
-    if let Err(error) = tauri_build::try_build(
-        tauri_build::Attributes::new()
-            .windows_attributes(tauri_build::WindowsAttributes::new_without_app_manifest())
-            .app_manifest(tauri_build::AppManifest::new().commands(commands)),
-    ) {
-        println!("{error:#}");
-        std::process::exit(1);
+    {
+        // Every application command gets an ACL permission, so the main window
+        // can name them as one set and the overlays get none of them.
+        let commands = app_commands(&manifest_dir);
+        if let Err(error) = tauri_build::try_build(
+            tauri_build::Attributes::new()
+                .windows_attributes(tauri_build::WindowsAttributes::new_without_app_manifest())
+                .app_manifest(tauri_build::AppManifest::new().commands(commands)),
+        ) {
+            println!("{error:#}");
+            std::process::exit(1);
+        }
     }
     // Without the app (the headless server), the `desktop`/`mobile` cfgs tauri-build sets.
     #[cfg(not(feature = "gui"))]

@@ -457,6 +457,7 @@ pub(crate) fn spawn_poke_forwarder(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
     use super::*;
 
     #[cfg(windows)]

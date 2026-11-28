@@ -1417,6 +1417,10 @@ async fn set_initial_profile(
 mod tests {
     use super::*;
 
+    /// The tests that touch the process-wide script-user gate run one at a time; otherwise a
+    /// `try_lock` here would see another test's legitimate short hold.
+    static GATE_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
         Cli::try_parse_from(std::iter::once("yappers-server").chain(args.iter().copied()))
     }
@@ -1525,6 +1529,7 @@ mod tests {
     /// B2: while one open waits in its slow account step, another create still gets the lock.
     #[tokio::test]
     async fn a_slow_open_does_not_block_another_create() {
+        let _serial = GATE_TESTS.lock().await;
         // A configured user pool changes the host path this seam watches; the lock scope is the
         // same either way, and the installer's users need not exist in a test.
         if std::env::var_os(SCRIPT_USER_ENV).is_some() {
@@ -1570,6 +1575,7 @@ mod tests {
     /// R7-6: a create holds the one process-wide gate while it chooses and records its user.
     #[tokio::test]
     async fn script_user_assignment_is_process_wide_serial() {
+        let _serial = GATE_TESTS.lock().await;
         use std::sync::atomic::{AtomicUsize, Ordering};
         let active = Arc::new(AtomicUsize::new(0));
         let most = Arc::new(AtomicUsize::new(0));

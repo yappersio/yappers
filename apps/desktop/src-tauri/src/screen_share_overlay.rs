@@ -123,6 +123,7 @@ enum Shared {
     /// The webview's capture: only its size.
     Size(u32, u32),
     /// A native capture: its size, and its place or scale where known.
+    #[cfg(any(target_os = "macos", target_os = "windows", test))]
     Native {
         position: Option<(i32, i32)>,
         width: u32,
@@ -150,6 +151,7 @@ fn pick_area(screens: &[Screen], shared: Shared) -> Option<Area> {
                 .copied()
                 .filter(|screen| (screen.area.width, screen.area.height) == (width, height)),
         ),
+        #[cfg(any(target_os = "macos", target_os = "windows", test))]
         Shared::Native {
             position: Some((x, y)),
             width,
@@ -169,6 +171,7 @@ fn pick_area(screens: &[Screen], shared: Shared) -> Option<Area> {
                     |screen| screen.area,
                 ),
         ),
+        #[cfg(any(target_os = "macos", target_os = "windows", test))]
         Shared::Native {
             position: None,
             width,
@@ -567,6 +570,9 @@ fn unregister_overlay_number(window: &tauri::WebviewWindow) {
             let window = &*(ns_window as *const objc2_app_kit::NSWindow);
             window.windowNumber()
         };
+        let Ok(number) = i64::try_from(number) else {
+            return;
+        };
         crate::screen_share_control::unregister_overlay_window_number(number);
     }
 }
@@ -581,6 +587,9 @@ fn register_overlay_number(window: &tauri::WebviewWindow) {
     let number = unsafe {
         let window = &*(ns_window as *const objc2_app_kit::NSWindow);
         window.windowNumber()
+    };
+    let Ok(number) = i64::try_from(number) else {
+        return;
     };
     crate::screen_share_control::register_overlay_window_number(number);
 }

@@ -45,6 +45,26 @@ const STDERR_LINE_BYTES: usize = 8 * 1024;
 /// stderr lines kept per second; the rest of the second is counted in one `[host]` line.
 pub const STDERR_LINES_PER_SECOND: u32 = 100;
 
+/// The calling thread's `errno`, for the forked helper: no allocation, so it is safe to call
+/// between `fork` and `_exit`.
+#[cfg(unix)]
+fn errno() -> libc::c_int {
+    #[cfg(target_os = "linux")]
+    // SAFETY: `__errno_location` returns this thread's valid errno pointer.
+    unsafe {
+        *libc::__errno_location()
+    }
+    #[cfg(target_vendor = "apple")]
+    // SAFETY: `__error` returns this thread's valid errno pointer.
+    unsafe {
+        *libc::__error()
+    }
+    #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
+    {
+        std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
+    }
+}
+
 /// A low-privilege user a script runs as (Unix): numeric ids, resolved by the server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RunAs {
@@ -436,7 +456,7 @@ fn kill_uid_processes_blocking(run_as: RunAs) -> Result<(), String> {
                 if libc::kill(-1, libc::SIGKILL) == 0 {
                     continue;
                 }
-                let error = *libc::__errno_location();
+                let error = errno();
                 // No process of this user is left; EPERM means only other users' processes
                 // remain, which this helper must never touch.
                 if error == libc::ESRCH || error == libc::EPERM {
@@ -650,84 +670,92 @@ unsafe fn drop_privileges_and_verify(run_as: RunAs) -> Result<(), i32> {
     if FAIL_PRIVILEGE_DROP.load(std::sync::atomic::Ordering::SeqCst) {
         return Err(90);
     }
-    if libc::setgroups(0, std::ptr::null()) != 0 {
-        return Err(10);
+    // SAFETY: the caller forked a helper that is the only thread in its process; the ids were
+    // resolved by the server and every pointer below is valid for the call.
+    unsafe {
+        if libc::setgroups(0, std::ptr::null()) != 0 {
+            return Err(10);
+        }
+        if libc::setgid(run_as.gid) != 0
+            || libc::getgid() != run_as.gid
+            || libc::getegid() != run_as.gid
+        {
+            return Err(11);
+        }
+        if libc::setuid(run_as.uid) != 0
+            || libc::getuid() != run_as.uid
+            || libc::geteuid() != run_as.uid
+        {
+            return Err(12);
+        }
+        if libc::prctl(
+            libc::PR_CAP_AMBIENT,
+            libc::PR_CAP_AMBIENT_CLEAR_ALL,
+            0,
+            0,
+            0,
+        ) != 0
+            && errno() != libc::EINVAL
+        {
+            return Err(13);
+        }
+        let mut header = CapHeader {
+            version: CAP_VERSION_3,
+            pid: 0,
+        };
+        let empty = [CapData {
+            effective: 0,
+            permitted: 0,
+            inheritable: 0,
+        }; 2];
+        if libc::syscall(
+            libc::SYS_capset,
+            std::ptr::from_mut(&mut header),
+            empty.as_ptr(),
+        ) != 0
+        {
+            return Err(14);
+        }
+        let mut read = [CapData {
+            effective: 0,
+            permitted: 0,
+            inheritable: 0,
+        }; 2];
+        let mut header = CapHeader {
+            version: CAP_VERSION_3,
+            pid: 0,
+        };
+        if libc::syscall(
+            libc::SYS_capget,
+            std::ptr::from_mut(&mut header),
+            read.as_mut_ptr(),
+        ) != 0
+        {
+            return Err(15);
+        }
+        if !capability_sets_are_empty(&read) {
+            return Err(16);
+        }
+        Ok(())
     }
-    if libc::setgid(run_as.gid) != 0
-        || libc::getgid() != run_as.gid
-        || libc::getegid() != run_as.gid
-    {
-        return Err(11);
-    }
-    if libc::setuid(run_as.uid) != 0
-        || libc::getuid() != run_as.uid
-        || libc::geteuid() != run_as.uid
-    {
-        return Err(12);
-    }
-    if libc::prctl(
-        libc::PR_CAP_AMBIENT,
-        libc::PR_CAP_AMBIENT_CLEAR_ALL,
-        0,
-        0,
-        0,
-    ) != 0
-        && *libc::__errno_location() != libc::EINVAL
-    {
-        return Err(13);
-    }
-    let mut header = CapHeader {
-        version: CAP_VERSION_3,
-        pid: 0,
-    };
-    let empty = [CapData {
-        effective: 0,
-        permitted: 0,
-        inheritable: 0,
-    }; 2];
-    if libc::syscall(
-        libc::SYS_capset,
-        std::ptr::from_mut(&mut header),
-        empty.as_ptr(),
-    ) != 0
-    {
-        return Err(14);
-    }
-    let mut read = [CapData {
-        effective: 0,
-        permitted: 0,
-        inheritable: 0,
-    }; 2];
-    let mut header = CapHeader {
-        version: CAP_VERSION_3,
-        pid: 0,
-    };
-    if libc::syscall(
-        libc::SYS_capget,
-        std::ptr::from_mut(&mut header),
-        read.as_mut_ptr(),
-    ) != 0
-    {
-        return Err(15);
-    }
-    if !capability_sets_are_empty(&read) {
-        return Err(16);
-    }
-    Ok(())
 }
 
 #[cfg(all(unix, not(target_os = "linux")))]
 unsafe fn drop_privileges_and_verify(run_as: RunAs) -> Result<(), i32> {
-    if libc::setgroups(0, std::ptr::null()) != 0 || libc::setgid(run_as.gid) != 0 {
-        return Err(10);
+    // SAFETY: the caller forked a helper that is the only thread in its process; the ids were
+    // resolved by the server.
+    unsafe {
+        if libc::setgroups(0, std::ptr::null()) != 0 || libc::setgid(run_as.gid) != 0 {
+            return Err(10);
+        }
+        if libc::setuid(run_as.uid) != 0
+            || libc::getuid() != run_as.uid
+            || libc::geteuid() != run_as.uid
+        {
+            return Err(11);
+        }
+        Ok(())
     }
-    if libc::setuid(run_as.uid) != 0
-        || libc::getuid() != run_as.uid
-        || libc::geteuid() != run_as.uid
-    {
-        return Err(11);
-    }
-    Ok(())
 }
 
 #[cfg(target_os = "linux")]
@@ -746,14 +774,17 @@ const TREE_STALL_SECS: libc::c_uint = 10;
 
 #[cfg(target_os = "linux")]
 unsafe fn monotonic_ms() -> u64 {
-    let mut time: libc::timespec = std::mem::zeroed();
-    if libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut time) != 0 {
-        return 0;
+    // SAFETY: `time` is a valid out pointer and the clock has no preconditions.
+    unsafe {
+        let mut time: libc::timespec = std::mem::zeroed();
+        if libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut time) != 0 {
+            return 0;
+        }
+        u64::try_from(time.tv_sec)
+            .unwrap_or(0)
+            .saturating_mul(1_000)
+            .saturating_add(u64::try_from(time.tv_nsec / 1_000_000).unwrap_or(0))
     }
-    u64::try_from(time.tv_sec)
-        .unwrap_or(0)
-        .saturating_mul(1_000)
-        .saturating_add(u64::try_from(time.tv_nsec / 1_000_000).unwrap_or(0))
 }
 
 /// C1: the per-run part of every flattened entry name, drawn before the fork.
@@ -788,62 +819,75 @@ fn tree_clear_seed() -> Result<u64, String> {
 /// B1: resets the forked helper's stall alarm at most once a second while entries go.
 #[cfg(target_os = "linux")]
 unsafe fn note_tree_progress(last_alarm_ms: &mut u64) {
-    let now = monotonic_ms();
-    if now.saturating_sub(*last_alarm_ms) >= 1_000 {
-        *last_alarm_ms = now;
-        libc::alarm(TREE_STALL_SECS);
+    // SAFETY: the forked helper is the only thread in its process; the alarm only needs this
+    // process.
+    unsafe {
+        let now = monotonic_ms();
+        if now.saturating_sub(*last_alarm_ms) >= 1_000 {
+            *last_alarm_ms = now;
+            libc::alarm(TREE_STALL_SECS);
+        }
     }
 }
 
 #[cfg(target_os = "linux")]
 unsafe fn directory_entries(fd: libc::c_int, buffer: &mut [u64; 1024]) -> isize {
-    libc::syscall(
-        libc::SYS_getdents64,
-        fd,
-        buffer.as_mut_ptr().cast::<u8>(),
-        std::mem::size_of_val(buffer),
-    ) as isize
+    // SAFETY: `fd` is an open directory and `buffer` is a valid writable buffer of its size.
+    unsafe {
+        libc::syscall(
+            libc::SYS_getdents64,
+            fd,
+            buffer.as_mut_ptr().cast::<u8>(),
+            std::mem::size_of_val(buffer),
+        ) as isize
+    }
 }
 
 #[cfg(target_os = "linux")]
 unsafe fn dot_entry(name: *const libc::c_char) -> bool {
-    *name == b'.' as libc::c_char
-        && (*name.add(1) == 0 || (*name.add(1) == b'.' as libc::c_char && *name.add(2) == 0))
+    // SAFETY: `name` points at a NUL-terminated entry name from `getdents64`.
+    unsafe {
+        *name == b'.' as libc::c_char
+            && (*name.add(1) == 0 || (*name.add(1) == b'.' as libc::c_char && *name.add(2) == 0))
+    }
 }
 
 /// B1/C1: writes `.yappers-clear-<seeded hex>-<counter>` into `scratch` (64 bytes).
 #[cfg(target_os = "linux")]
 unsafe fn write_move_name(scratch: *mut libc::c_char, seed: u64, counter: u64) {
-    const PREFIX: &[u8] = b".yappers-clear-";
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut at = 0_usize;
-    for byte in PREFIX {
-        *scratch.add(at) = *byte as libc::c_char;
-        at += 1;
-    }
-    for byte in seed.to_be_bytes() {
-        *scratch.add(at) = HEX[usize::from(byte >> 4)] as libc::c_char;
-        *scratch.add(at + 1) = HEX[usize::from(byte & 0x0f)] as libc::c_char;
-        at += 2;
-    }
-    *scratch.add(at) = b'-' as libc::c_char;
-    at += 1;
-    let mut value = counter;
-    let mut digits = [0_u8; 20];
-    let mut count = 0_usize;
-    loop {
-        digits[count] = b'0' + (value % 10) as u8;
-        value /= 10;
-        count += 1;
-        if value == 0 {
-            break;
+    // SAFETY: the caller passes a writable 64-byte buffer, enough for the fixed name.
+    unsafe {
+        const PREFIX: &[u8] = b".yappers-clear-";
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut at = 0_usize;
+        for byte in PREFIX {
+            *scratch.add(at) = *byte as libc::c_char;
+            at += 1;
         }
-    }
-    for index in (0..count).rev() {
-        *scratch.add(at) = digits[index] as libc::c_char;
+        for byte in seed.to_be_bytes() {
+            *scratch.add(at) = HEX[usize::from(byte >> 4)] as libc::c_char;
+            *scratch.add(at + 1) = HEX[usize::from(byte & 0x0f)] as libc::c_char;
+            at += 2;
+        }
+        *scratch.add(at) = b'-' as libc::c_char;
         at += 1;
+        let mut value = counter;
+        let mut digits = [0_u8; 20];
+        let mut count = 0_usize;
+        loop {
+            digits[count] = b'0' + (value % 10) as u8;
+            value /= 10;
+            count += 1;
+            if value == 0 {
+                break;
+            }
+        }
+        for index in (0..count).rev() {
+            *scratch.add(at) = digits[index] as libc::c_char;
+            at += 1;
+        }
+        *scratch.add(at) = 0;
     }
-    *scratch.add(at) = 0;
 }
 
 #[cfg(target_os = "linux")]
@@ -862,23 +906,27 @@ unsafe fn rename_entry(
     destination: libc::c_int,
     target: *const libc::c_char,
 ) -> RenameOutcome {
-    if libc::syscall(
-        libc::SYS_renameat2,
-        source,
-        name,
-        destination,
-        target,
-        libc::RENAME_NOREPLACE as libc::c_uint,
-    ) == 0
-    {
-        return RenameOutcome::Done;
-    }
-    match *libc::__errno_location() {
-        libc::EEXIST => RenameOutcome::Collision,
-        libc::ENOSYS | libc::EINVAL => {
-            rename_entry_with_precheck(source, name, destination, target)
+    // SAFETY: both descriptors are open directories and both names are NUL-terminated strings
+    // that outlive the call.
+    unsafe {
+        if libc::syscall(
+            libc::SYS_renameat2,
+            source,
+            name,
+            destination,
+            target,
+            libc::RENAME_NOREPLACE as libc::c_uint,
+        ) == 0
+        {
+            return RenameOutcome::Done;
         }
-        _ => RenameOutcome::Failed,
+        match errno() {
+            libc::EEXIST => RenameOutcome::Collision,
+            libc::ENOSYS | libc::EINVAL => {
+                rename_entry_with_precheck(source, name, destination, target)
+            }
+            _ => RenameOutcome::Failed,
+        }
     }
 }
 
@@ -889,19 +937,25 @@ unsafe fn rename_entry_with_precheck(
     destination: libc::c_int,
     target: *const libc::c_char,
 ) -> RenameOutcome {
-    let mut stat: libc::stat = std::mem::zeroed();
-    if libc::fstatat(destination, target, &mut stat, libc::AT_SYMLINK_NOFOLLOW) == 0 {
-        return RenameOutcome::Collision;
-    }
-    if *libc::__errno_location() != libc::ENOENT {
-        return RenameOutcome::Failed;
-    }
-    if libc::renameat(source, name, destination, target) == 0 {
-        return RenameOutcome::Done;
-    }
-    match *libc::__errno_location() {
-        libc::EEXIST | libc::ENOTEMPTY | libc::EISDIR | libc::ENOTDIR => RenameOutcome::Collision,
-        _ => RenameOutcome::Failed,
+    // SAFETY: both descriptors are open directories, both names are NUL-terminated, and `stat`
+    // is a valid out pointer.
+    unsafe {
+        let mut stat: libc::stat = std::mem::zeroed();
+        if libc::fstatat(destination, target, &mut stat, libc::AT_SYMLINK_NOFOLLOW) == 0 {
+            return RenameOutcome::Collision;
+        }
+        if errno() != libc::ENOENT {
+            return RenameOutcome::Failed;
+        }
+        if libc::renameat(source, name, destination, target) == 0 {
+            return RenameOutcome::Done;
+        }
+        match errno() {
+            libc::EEXIST | libc::ENOTEMPTY | libc::EISDIR | libc::ENOTDIR => {
+                RenameOutcome::Collision
+            }
+            _ => RenameOutcome::Failed,
+        }
     }
 }
 
@@ -918,20 +972,24 @@ unsafe fn move_entry_unique(
     avoid: *const libc::c_char,
     scratch: *mut libc::c_char,
 ) -> bool {
-    for _ in 0..1_024 {
-        let value = *counter;
-        *counter = counter.saturating_add(1);
-        write_move_name(scratch, seed, value);
-        if !avoid.is_null() && libc::strcmp(scratch, avoid) == 0 {
-            continue;
+    // SAFETY: both descriptors are open directories, the names are NUL-terminated, and
+    // `scratch` is a writable 64-byte buffer.
+    unsafe {
+        for _ in 0..1_024 {
+            let value = *counter;
+            *counter = counter.saturating_add(1);
+            write_move_name(scratch, seed, value);
+            if !avoid.is_null() && libc::strcmp(scratch, avoid) == 0 {
+                continue;
+            }
+            match rename_entry(source, name, destination, scratch) {
+                RenameOutcome::Done => return true,
+                RenameOutcome::Collision => continue,
+                RenameOutcome::Failed => return false,
+            }
         }
-        match rename_entry(source, name, destination, scratch) {
-            RenameOutcome::Done => return true,
-            RenameOutcome::Collision => continue,
-            RenameOutcome::Failed => return false,
-        }
+        false
     }
-    false
 }
 
 /// B1: empties `fd` iteratively. Non-empty subdirectories are moved entry by entry into the
@@ -939,112 +997,115 @@ unsafe fn move_entry_unique(
 /// the forked helper arm a stall alarm, which this resets after every removal.
 #[cfg(target_os = "linux")]
 unsafe fn clear_tree_fd(fd: libc::c_int, seed: u64) -> bool {
-    let mut entries = [0_u64; 1024];
-    let mut child_entries = [0_u64; 1024];
-    let mut scratch = [0 as libc::c_char; 64];
-    let mut counter = 0_u64;
-    let mut last_alarm_ms = monotonic_ms();
-    loop {
-        if libc::lseek(fd, 0, libc::SEEK_SET) < 0 {
-            return false;
-        }
-        let mut removed = false;
-        let mut restart = false;
+    // SAFETY: `fd` is an open directory; every entry pointer comes from a `getdents64` buffer
+    // that is still alive, and the names it yields are NUL-terminated within that record.
+    unsafe {
+        let mut entries = [0_u64; 1024];
+        let mut child_entries = [0_u64; 1024];
+        let mut scratch = [0 as libc::c_char; 64];
+        let mut counter = 0_u64;
+        let mut last_alarm_ms = monotonic_ms();
         loop {
-            let count = directory_entries(fd, &mut entries);
-            if count < 0 {
+            if libc::lseek(fd, 0, libc::SEEK_SET) < 0 {
                 return false;
             }
-            if count == 0 {
-                break;
-            }
-            let base = entries.as_ptr().cast::<u8>();
-            let mut offset = 0_usize;
-            while offset < count as usize {
-                let entry = base.add(offset) as *const LinuxDirent64;
-                let length = (*entry).d_reclen as usize;
-                if length == 0 || offset + length > count as usize {
+            let mut removed = false;
+            let mut restart = false;
+            loop {
+                let count = directory_entries(fd, &mut entries);
+                if count < 0 {
                     return false;
                 }
-                let name = (*entry).d_name.as_ptr();
-                offset += length;
-                if dot_entry(name) {
-                    continue;
+                if count == 0 {
+                    break;
                 }
-                if libc::unlinkat(fd, name, 0) == 0
-                    || libc::unlinkat(fd, name, libc::AT_REMOVEDIR) == 0
-                {
-                    removed = true;
-                    note_tree_progress(&mut last_alarm_ms);
-                    continue;
-                }
-                let child = libc::openat(
-                    fd,
-                    name,
-                    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-                );
-                if child < 0 {
-                    return false;
-                }
-                loop {
-                    if libc::lseek(child, 0, libc::SEEK_SET) < 0 {
-                        libc::close(child);
+                let base = entries.as_ptr().cast::<u8>();
+                let mut offset = 0_usize;
+                while offset < count as usize {
+                    let entry = base.add(offset) as *const LinuxDirent64;
+                    let length = (*entry).d_reclen as usize;
+                    if length == 0 || offset + length > count as usize {
                         return false;
                     }
-                    let child_count = directory_entries(child, &mut child_entries);
-                    if child_count < 0 {
-                        libc::close(child);
-                        return false;
+                    let name = (*entry).d_name.as_ptr();
+                    offset += length;
+                    if dot_entry(name) {
+                        continue;
                     }
-                    if child_count == 0 {
-                        break;
-                    }
-                    let child_base = child_entries.as_ptr().cast::<u8>();
-                    let mut child_offset = 0_usize;
-                    while child_offset < child_count as usize {
-                        let entry = child_base.add(child_offset) as *const LinuxDirent64;
-                        let length = (*entry).d_reclen as usize;
-                        if length == 0 || child_offset + length > child_count as usize {
-                            libc::close(child);
-                            return false;
-                        }
-                        let child_name = (*entry).d_name.as_ptr();
-                        child_offset += length;
-                        if dot_entry(child_name) {
-                            continue;
-                        }
-                        if !move_entry_unique(
-                            child,
-                            child_name,
-                            fd,
-                            seed,
-                            &mut counter,
-                            name,
-                            scratch.as_mut_ptr(),
-                        ) {
-                            libc::close(child);
-                            return false;
-                        }
+                    if libc::unlinkat(fd, name, 0) == 0
+                        || libc::unlinkat(fd, name, libc::AT_REMOVEDIR) == 0
+                    {
                         removed = true;
                         note_tree_progress(&mut last_alarm_ms);
+                        continue;
                     }
+                    let child = libc::openat(
+                        fd,
+                        name,
+                        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                    );
+                    if child < 0 {
+                        return false;
+                    }
+                    loop {
+                        if libc::lseek(child, 0, libc::SEEK_SET) < 0 {
+                            libc::close(child);
+                            return false;
+                        }
+                        let child_count = directory_entries(child, &mut child_entries);
+                        if child_count < 0 {
+                            libc::close(child);
+                            return false;
+                        }
+                        if child_count == 0 {
+                            break;
+                        }
+                        let child_base = child_entries.as_ptr().cast::<u8>();
+                        let mut child_offset = 0_usize;
+                        while child_offset < child_count as usize {
+                            let entry = child_base.add(child_offset) as *const LinuxDirent64;
+                            let length = (*entry).d_reclen as usize;
+                            if length == 0 || child_offset + length > child_count as usize {
+                                libc::close(child);
+                                return false;
+                            }
+                            let child_name = (*entry).d_name.as_ptr();
+                            child_offset += length;
+                            if dot_entry(child_name) {
+                                continue;
+                            }
+                            if !move_entry_unique(
+                                child,
+                                child_name,
+                                fd,
+                                seed,
+                                &mut counter,
+                                name,
+                                scratch.as_mut_ptr(),
+                            ) {
+                                libc::close(child);
+                                return false;
+                            }
+                            note_tree_progress(&mut last_alarm_ms);
+                        }
+                    }
+                    libc::close(child);
+                    if libc::unlinkat(fd, name, libc::AT_REMOVEDIR) != 0 {
+                        return false;
+                    }
+                    removed = true;
+                    note_tree_progress(&mut last_alarm_ms);
+                    // Root offsets moved: start its scan again.
+                    restart = true;
+                    break;
                 }
-                libc::close(child);
-                if libc::unlinkat(fd, name, libc::AT_REMOVEDIR) != 0 {
-                    return false;
+                if restart {
+                    break;
                 }
-                removed = true;
-                note_tree_progress(&mut last_alarm_ms);
-                // Root offsets moved: start its scan again.
-                restart = true;
-                break;
             }
-            if restart {
-                break;
+            if !removed {
+                return true;
             }
-        }
-        if !removed {
-            return true;
         }
     }
 }
@@ -1053,33 +1114,39 @@ unsafe fn clear_tree_fd(fd: libc::c_int, seed: u64) -> bool {
 /// is unlinked, a real directory is emptied iteratively and then removed.
 #[cfg(target_os = "linux")]
 unsafe fn remove_path_at(parent: libc::c_int, name: *const libc::c_char, seed: u64) -> bool {
-    let fd = libc::openat(
-        parent,
-        name,
-        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-    );
-    if fd < 0 {
-        return libc::unlinkat(parent, name, 0) == 0;
+    // SAFETY: `parent` is an open directory and `name` is a NUL-terminated string.
+    unsafe {
+        let fd = libc::openat(
+            parent,
+            name,
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        );
+        if fd < 0 {
+            return libc::unlinkat(parent, name, 0) == 0;
+        }
+        let cleared = clear_tree_fd(fd, seed);
+        libc::close(fd);
+        cleared && libc::unlinkat(parent, name, libc::AT_REMOVEDIR) == 0
     }
-    let cleared = clear_tree_fd(fd, seed);
-    libc::close(fd);
-    cleared && libc::unlinkat(parent, name, libc::AT_REMOVEDIR) == 0
 }
 
 /// Empties the directory `name` under `parent`, keeping the directory itself.
 #[cfg(target_os = "linux")]
 unsafe fn clear_path_at(parent: libc::c_int, name: *const libc::c_char, seed: u64) -> bool {
-    let fd = libc::openat(
-        parent,
-        name,
-        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-    );
-    if fd < 0 {
-        return false;
+    // SAFETY: `parent` is an open directory and `name` is a NUL-terminated string.
+    unsafe {
+        let fd = libc::openat(
+            parent,
+            name,
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        );
+        if fd < 0 {
+            return false;
+        }
+        let cleared = clear_tree_fd(fd, seed);
+        libc::close(fd);
+        cleared
     }
-    let cleared = clear_tree_fd(fd, seed);
-    libc::close(fd);
-    cleared
 }
 
 fn start(spec: &Spec, limits: &Limits) -> std::io::Result<Child> {
