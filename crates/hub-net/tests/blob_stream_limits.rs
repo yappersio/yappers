@@ -75,6 +75,8 @@ impl Fixture {
         let mask = EventMask {
             connected: ConnectMode::Intercept,
             get: RequestMode::Intercept,
+            // Push requests are disabled by default; this fixture holds them open.
+            push: RequestMode::Intercept,
             throttle: ThrottleMode::Intercept,
             ..EventMask::DEFAULT
         };
