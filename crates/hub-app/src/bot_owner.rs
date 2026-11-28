@@ -256,10 +256,10 @@ impl OwnerBook {
                 if code.role != BotPairRole::OWNER {
                     return;
                 }
-                // The owner compares these words with the bot's before the bot is added. N3:
-                // the proved bot stays here until its confirmation, so a grant alone can never
-                // be confirmed by an account that never proved a code.
-                let confirm_until = u64::MAX;
+                // The owner compares these words with the bot's before the bot is added. B3:
+                // the proved bot stays here until its code's own window ends, so an old proof
+                // cannot block pairing forever and a grant alone is never confirmable.
+                let confirm_until = code.expires_at_ms;
                 let mut awaiting = guard(&self.awaiting_confirm);
                 awaiting.retain(|a| a.until_ms > now && a.bot != packet.peer_account);
                 if awaiting.len() < MAX_OPEN_CODES {
@@ -311,6 +311,12 @@ impl OwnerBook {
         let mut awaiting = guard(&self.awaiting_confirm);
         awaiting.retain(|a| a.until_ms > now_ms);
         awaiting.iter().map(|a| (a.bot, a.words)).collect()
+    }
+
+    /// B3: the owner dismisses a proved pairing without confirming it; its held grant goes too.
+    pub fn dismiss(&self, bot: AccountId) {
+        guard(&self.awaiting_confirm).retain(|a| a.bot != bot);
+        guard(&self.early).retain(|(grant, _)| grant.bot != bot);
     }
 
     /// The owner confirmed `bot`'s words: its grant (held, or still to come) now counts.
@@ -864,20 +870,20 @@ mod tests {
             BotOwnerPacketKind::Pair,
             bot,
             owner,
-            &prove(&code, bot, NOW + 9 * 60 * 1000),
+            &prove(&code, bot, NOW + 5 * 60 * 1000),
         );
-        proof_packet.received_at_ms = NOW + 9 * 60 * 1000;
+        proof_packet.received_at_ms = NOW + 5 * 60 * 1000;
         book.observe(dir.path(), &proof_packet);
         let mut later = packet(
             BotOwnerPacketKind::Grant,
             other,
             owner,
-            &grant(other, owner, NOW + 11 * 60 * 1000, false),
+            &grant(other, owner, NOW + 6 * 60 * 1000, false),
         );
-        later.received_at_ms = NOW + 11 * 60 * 1000;
+        later.received_at_ms = NOW + 6 * 60 * 1000;
         book.observe(dir.path(), &later);
-        // Still inside the owner's confirmation window.
-        book.confirm(dir.path(), bot, NOW + 12 * 60 * 1000).unwrap();
+        // Still inside the code's confirmation window.
+        book.confirm(dir.path(), bot, NOW + 7 * 60 * 1000).unwrap();
         assert!(
             book.paired(dir.path())
                 .list()
@@ -907,10 +913,9 @@ mod tests {
         assert!(book.paired(dir.path()).list().is_empty());
     }
 
-    /// R7-7: a confirm after the confirmation window still applies a held early grant instead
-    /// of failing silently.
+    /// B3: after the code's own window a proved pairing is gone and cannot be confirmed.
     #[test]
-    fn a_late_confirm_applies_a_held_early_grant() {
+    fn a_confirm_after_the_code_window_is_unknown() {
         let dir = tempfile::tempdir().unwrap();
         let book = OwnerBook::default();
         let (owner, bot) = (account(2), account(1));
@@ -933,13 +938,71 @@ mod tests {
                 &prove(&code, bot, NOW + 5),
             ),
         );
-        // Long past both the proof window and the grant's receipt window.
-        book.confirm(dir.path(), bot, NOW + 2 * BOT_PAIR_CODE_LIFETIME_MS)
-            .unwrap();
-        assert!(
-            book.paired(dir.path())
-                .list()
-                .contains_key(&account_hex(bot))
+        assert_eq!(
+            book.confirm(dir.path(), bot, NOW + 2 * BOT_PAIR_CODE_LIFETIME_MS)
+                .unwrap_err(),
+            PairingError::Unknown
+        );
+        assert!(book.paired(dir.path()).list().is_empty());
+    }
+
+    /// B3: expired proved pairings no longer fill the pending list, so a new one is accepted.
+    #[test]
+    fn expired_proofs_do_not_block_a_new_pairing() {
+        let dir = tempfile::tempdir().unwrap();
+        let book = OwnerBook::default();
+        let owner = account(2);
+        for index in 0..MAX_OPEN_CODES {
+            let bot = account(10 + index as u8);
+            let code = book.issue_code(owner, String::new(), NOW).unwrap();
+            book.observe(
+                dir.path(),
+                &packet(
+                    BotOwnerPacketKind::Pair,
+                    bot,
+                    owner,
+                    &prove(&code, bot, NOW),
+                ),
+            );
+        }
+        assert_eq!(book.awaiting_confirmation(NOW).len(), MAX_OPEN_CODES);
+        let late = NOW + BOT_PAIR_CODE_LIFETIME_MS + 1;
+        let bot = account(40);
+        let code = book.issue_code(owner, String::new(), late).unwrap();
+        let mut proof = packet(
+            BotOwnerPacketKind::Pair,
+            bot,
+            owner,
+            &prove(&code, bot, late),
+        );
+        proof.received_at_ms = late;
+        book.observe(dir.path(), &proof);
+        let waiting = book.awaiting_confirmation(late);
+        assert!(waiting.iter().any(|(account, _)| *account == bot));
+        assert_eq!(waiting.len(), 1);
+    }
+
+    /// B3: the owner can dismiss a proved pairing; it never becomes an owner.
+    #[test]
+    fn an_owner_can_dismiss_a_pending_pairing() {
+        let dir = tempfile::tempdir().unwrap();
+        let book = OwnerBook::default();
+        let (owner, bot) = (account(2), account(1));
+        let code = book.issue_code(owner, String::new(), NOW).unwrap();
+        book.observe(
+            dir.path(),
+            &packet(
+                BotOwnerPacketKind::Pair,
+                bot,
+                owner,
+                &prove(&code, bot, NOW),
+            ),
+        );
+        book.dismiss(bot);
+        assert!(book.awaiting_confirmation(NOW).is_empty());
+        assert_eq!(
+            book.confirm(dir.path(), bot, NOW + 1).unwrap_err(),
+            PairingError::Unknown
         );
     }
 
