@@ -683,7 +683,13 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
   if (message.threadId !== undefined) assertScopedId(message.threadId, "threadId");
   const thread = message.thread === undefined ? undefined : parseScopedThreadSummary(message.thread);
   const botCommand = message.botCommand === undefined ? undefined : parseScopedBotCommandRef(message.botCommand);
-  const botRich = message.botRich === undefined ? undefined : parseBotRich(message.botRich);
+  // A bot's cards and buttons that do not read are left out; the message itself stays.
+  let botRich: BotRich | undefined;
+  try {
+    botRich = message.botRich === undefined ? undefined : parseBotRich(message.botRich);
+  } catch {
+    botRich = undefined;
+  }
   return {
     messageId: message.messageId,
     createOperationId: message.createOperationId,

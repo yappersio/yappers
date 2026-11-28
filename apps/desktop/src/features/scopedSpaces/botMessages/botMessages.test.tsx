@@ -31,7 +31,7 @@ import {
   selectReady,
   startPress,
 } from "./botInteractionModel";
-import { BotRichView } from "./BotRichView";
+import { BotCardBoundary, BotEmbedCard, BotRichView, SafeBotRichView } from "./BotRichView";
 
 function render(node: React.ReactNode): string {
   return renderToStaticMarkup(
@@ -90,9 +90,6 @@ describe("bot message shapes", () => {
     expect(rich.rows[1].select?.max).toBe(2);
     const bad: unknown[] = [
       { ...RICH, extra: 1 },
-      { ...RICH, embeds: [{ ...RICH.embeds[0], url: "javascript:alert(1)" }] },
-      { ...RICH, embeds: [{ ...RICH.embeds[0], color: { kind: "accent", index: 8 } }] },
-      { ...RICH, embeds: [{ ...RICH.embeds[0], color: { kind: "rgb", hex: "red" } }] },
       { ...RICH, rows: [{ buttons: [{ style: "link", label: "x", url: "file:///etc", disabled: false }] }] },
       { ...RICH, rows: [{ buttons: [{ style: "primary", label: "x", disabled: false }] }] },
       { ...RICH, rows: [{ buttons: [{ style: "rainbow", label: "x", customId: "x", disabled: false }] }] },
@@ -100,6 +97,16 @@ describe("bot message shapes", () => {
       { ...RICH, rows: [{ buttons: [], select: { ...RICH.rows[1].select, min: 3 } }] },
     ];
     for (const shape of bad) expect(() => parseBotRich(shape)).toThrow();
+    // A hostile card is left out; its message and other parts stay.
+    for (const embed of [
+      { ...RICH.embeds[0], url: "javascript:alert(1)" },
+      { ...RICH.embeds[0], color: { kind: "accent", index: 8 } },
+      { ...RICH.embeds[0], color: { kind: "rgb", hex: "red" } },
+    ]) {
+      const parsed = parseBotRich({ ...RICH, embeds: [embed] });
+      expect(parsed.embeds).toEqual([]);
+      expect(parsed.rows).toHaveLength(2);
+    }
   });
 
   it("parses each answer and only the closed codes", () => {
@@ -167,6 +174,81 @@ describe("bot interaction state", () => {
     expect(embedEdge({ kind: "rgb", hex: "#abcdef" })).toBe("#abcdef");
     expect(embedEdge({ kind: "accent", index: 2 })).toBe("var(--hub-state-success)");
     expect(embedEdge(undefined)).toBeUndefined();
+  });
+});
+
+describe("a bad embed time", () => {
+  const late = [8.7e15, 18_446_744_073_709_551_615];
+
+  it("drops only that card and keeps the message and its page", () => {
+    for (const timestampMs of late) {
+      const rich = parseBotRich({
+        ...RICH,
+        embeds: [{ ...RICH.embeds[0], timestampMs }, { title: "Kept", fields: [] }],
+      });
+      expect(rich.embeds.map((embed) => embed.title)).toEqual(["Kept"]);
+      expect(rich.rows).toHaveLength(2);
+      const message = parseScopedMessage({
+        messageId: "11".repeat(32),
+        createOperationId: "22".repeat(32),
+        authorAccountId: "33".repeat(32),
+        authorDeviceId: "44".repeat(32),
+        createdAtMs: 1,
+        edited: false,
+        content: { kind: "available", text: "Poll", attachments: [], gif: null, gifInvalid: false, sticker: null },
+        delivery: null,
+        reactions: [],
+        pinned: false,
+        blockedAuthor: false,
+        replyTo: null,
+        review: null,
+        newcomer: false,
+        roleMention: false,
+        botRich: { ...RICH, embeds: [{ ...RICH.embeds[0], timestampMs }] },
+      });
+      expect(message.content.kind).toBe("available");
+      expect(message.botRich?.embeds).toEqual([]);
+      // Even a whole card set that does not read leaves the message.
+      const broken = parseScopedMessage({
+        ...{
+          messageId: "11".repeat(32),
+          createOperationId: "22".repeat(32),
+          authorAccountId: "33".repeat(32),
+          authorDeviceId: "44".repeat(32),
+          createdAtMs: 1,
+          edited: false,
+          content: { kind: "available", text: "Poll", attachments: [], gif: null, gifInvalid: false, sticker: null },
+          delivery: null,
+          reactions: [],
+          pinned: false,
+          blockedAuthor: false,
+          replyTo: null,
+          review: null,
+          newcomer: false,
+          roleMention: false,
+        },
+        botRich: { embeds: "nope", rows: [] },
+      });
+      expect(broken.botRich).toBeUndefined();
+    }
+  });
+
+  it("never throws while drawing, and a card that does throw shows one line", () => {
+    for (const timestampMs of late) {
+      const html = render(
+        <BotEmbedCard embed={{ title: "Late", fields: [], timestampMs }} accountId={"55".repeat(32)} />,
+      );
+      expect(html).toContain("Late");
+      expect(html).not.toContain("<time");
+    }
+    // A render error inside a card turns that card into one line (a static render has no
+    // boundaries, so the boundary's two steps run by hand).
+    expect(BotCardBoundary.getDerivedStateFromError()).toEqual({ failed: true });
+    const boundary = new BotCardBoundary({ fallback: "Couldn't show this card.", children: null });
+    boundary.state = { failed: true };
+    const broken = render(<>{boundary.render()}</>);
+    expect(render(<SafeBotRichView rich={{ embeds: [], rows: [] }} botName="B" accountId={"55".repeat(32)} spaceId={"66".repeat(32)} channelId={"77".repeat(32)} createOperationId={"22".repeat(32)} live />)).toContain('data-part="rich"');
+    expect(broken).toContain("Couldn&#x27;t show this card.");
   });
 });
 

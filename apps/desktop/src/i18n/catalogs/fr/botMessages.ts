@@ -25,5 +25,6 @@ export const botMessagesMessages: MessageCatalog["botMessages"] = {
   pickOne: "Choisis-en un",
   openLink: (url: string): string => `Ouvrir le lien : ${url}`,
   fields: "Détails",
+  cardFailed: "Impossible d'afficher cette carte.",
   thumbnail: "Image",
 };

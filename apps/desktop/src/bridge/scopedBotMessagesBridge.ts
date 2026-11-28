@@ -101,6 +101,9 @@ function small(value: unknown, context: string, max: number): number {
   return value;
 }
 
+/** The latest time a JavaScript `Date` holds; a later embed time is no time at all. */
+export const LATEST_EMBED_TIME_MS = 8_640_000_000_000_000;
+
 const OPTIONAL_EMBED_KEYS = ["title", "description", "url", "color", "footer", "thumbnail", "timestampMs"];
 
 function parseColor(value: unknown): BotEmbedColor {
@@ -147,7 +150,7 @@ function parseEmbed(value: unknown): BotEmbed {
     ...(embed.thumbnail === undefined ? {} : { thumbnail: small(embed.thumbnail, "Bot embed thumbnail", 255) }),
     ...(embed.timestampMs === undefined
       ? {}
-      : { timestampMs: small(embed.timestampMs, "Bot embed time", Number.MAX_SAFE_INTEGER) }),
+      : { timestampMs: small(embed.timestampMs, "Bot embed time", LATEST_EMBED_TIME_MS) }),
   };
 }
 
@@ -201,8 +204,18 @@ function parseSelect(value: unknown): BotSelect {
   };
 }
 
+/**
+ * A message's embeds: one that does not read (a time past what a reader can show, a hostile
+ * shape) is left out and the others stay, so one bad card never costs its message.
+ */
 export function parseBotEmbeds(value: unknown): BotEmbed[] {
-  return array(value, "Bot embeds").map(parseEmbed);
+  return array(value, "Bot embeds").flatMap((embed) => {
+    try {
+      return [parseEmbed(embed)];
+    } catch {
+      return [];
+    }
+  });
 }
 
 export function parseBotRich(value: unknown): BotRich {

@@ -23,5 +23,6 @@ export const botMessagesMessages = {
   pickOne: "Pick one",
   openLink: (url: string): string => `Open link: ${url}`,
   fields: "Details",
+  cardFailed: "Couldn't show this card.",
   thumbnail: "Picture",
 } as const;

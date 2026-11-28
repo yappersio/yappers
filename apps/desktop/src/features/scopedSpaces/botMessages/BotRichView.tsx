@@ -7,7 +7,7 @@
 // message, shown busy while it waits; the bot's private answer shows only to this reader, and a
 // bot that does not answer within five seconds reads "<bot> didn't respond".
 
-import { useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { Component, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 
 import {
   scopedPressBotComponent,
@@ -70,9 +70,10 @@ export function BotEmbedCard({ embed, accountId, renderThumbnail }: BotEmbedCard
   const openLink = useLinkOpener(accountId);
   const edge = embedEdge(embed.color);
   const thumbnail = embed.thumbnail === undefined ? null : renderThumbnail?.(embed.thumbnail) ?? null;
-  const time = embed.timestampMs === undefined
+  const at = embed.timestampMs === undefined ? null : new Date(embed.timestampMs);
+  const time = at === null || !Number.isFinite(at.getTime())
     ? null
-    : new Intl.DateTimeFormat(localeTag, { dateStyle: "medium", timeStyle: "short" }).format(embed.timestampMs);
+    : new Intl.DateTimeFormat(localeTag, { dateStyle: "medium", timeStyle: "short" }).format(at);
   return (
     <section
       {...part("embed", { "data-edge": edge === undefined ? undefined : "" })}
@@ -121,7 +122,7 @@ export function BotEmbedCard({ embed, accountId, renderThumbnail }: BotEmbedCard
           <p {...part("embed-footer")} data-type="micro">
             {embed.footer}
             {embed.footer !== undefined && time !== null && " · "}
-            {time !== null && <time dateTime={new Date(embed.timestampMs as number).toISOString()}>{time}</time>}
+            {time !== null && at !== null && <time dateTime={at.toISOString()}>{time}</time>}
           </p>
         )}
       </div>
@@ -249,6 +250,32 @@ export function BotComponents({ rows, botName, accountId, live, onPress, state }
   );
 }
 
+/** Keeps one card's render failure to that card: a short line stands in for it. */
+export class BotCardBoundary extends Component<{ fallback: string; children: ReactNode }, { failed: boolean }> {
+  override state = { failed: false };
+
+  static getDerivedStateFromError(): { failed: boolean } {
+    return { failed: true };
+  }
+
+  override render(): ReactNode {
+    if (this.state.failed) {
+      return <p {...part("failure")}>{this.props.fallback}</p>;
+    }
+    return this.props.children;
+  }
+}
+
+/** A bot's cards and buttons, each card behind its own boundary so one can never break the channel. */
+export function SafeBotRichView(props: BotRichViewProps) {
+  const { messages } = useI18n();
+  return (
+    <BotCardBoundary fallback={messages.botMessages.cardFailed}>
+      <BotRichView {...props} />
+    </BotCardBoundary>
+  );
+}
+
 export interface BotRichViewProps {
   rich: BotRich;
   botName: string;
@@ -296,7 +323,9 @@ export function BotRichView({
   return (
     <div {...part("rich")}>
       {rich.embeds.map((embed, index) => (
-        <BotEmbedCard key={index} embed={embed} accountId={accountId} renderThumbnail={renderThumbnail} />
+        <BotCardBoundary key={index} fallback={text.cardFailed}>
+          <BotEmbedCard embed={embed} accountId={accountId} renderThumbnail={renderThumbnail} />
+        </BotCardBoundary>
       ))}
       {rich.rows.length > 0 && (
         <BotComponents

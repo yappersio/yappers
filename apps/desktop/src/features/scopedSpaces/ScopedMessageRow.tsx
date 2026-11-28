@@ -58,7 +58,7 @@ import {
   type ScopedAuthorNaming,
 } from "./scopedTimelineAdapter";
 import { ScopedThreadSummaryBox } from "./threads/ScopedThreadSummaryBox";
-import { BotRichView } from "./botMessages/BotRichView";
+import { SafeBotRichView } from "./botMessages/BotRichView";
 import { useAuthorFacts } from "./scopedAuthorFacts";
 import { useThreadActions } from "./threads/ThreadActionsContext";
 import { threadScopeId } from "./threads/threadModel";
@@ -607,7 +607,7 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
         embeds: (
           <>
             {bodyWithPoll.embeds}
-            <BotRichView
+            <SafeBotRichView
               rich={botRich}
               botName={scopedAuthor(message.authorAccountId, naming).name}
               accountId={localAccountId}
