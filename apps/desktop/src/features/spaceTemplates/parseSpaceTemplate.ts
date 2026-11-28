@@ -60,6 +60,13 @@ const ACCENT_PATTERN = /^#[0-9a-fA-F]{6}$/u;
 const LOCALE_PATTERN = /^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$/u;
 const ICON_PATTERN = /^data:image\/(png|webp);base64,([A-Za-z0-9+/]+={0,2})$/u;
 const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
+/** The Space avatar's bounds: each side and the pixel count. */
+const ICON_MAX_SIDE = 1024;
+const ICON_MAX_PIXELS = 1_048_576;
+/** C0 and C1 control characters, which the authoring calls refuse in a name. */
+const CONTROL = /\p{Cc}/u;
+/** The reserved access name; never a role definition. */
+const EVERYONE = "@everyone";
 
 type Parsed<T> = { ok: true; value: T } | { ok: false; code: SpaceTemplateErrorCode };
 
@@ -91,7 +98,7 @@ function readString(
   if (typeof value !== "string") return null;
   const text = trimmed(value);
   if (!allowEmpty && text.length === 0) return null;
-  if (bytesLength(text) > maxBytes) return null;
+  if (bytesLength(text) > maxBytes || CONTROL.test(text)) return null;
   return text;
 }
 
@@ -103,7 +110,7 @@ function stringArray(value: unknown, max: number): Parsed<string[]> {
   for (const item of value) {
     if (typeof item !== "string") return bad("invalid");
     const text = trimmed(item);
-    if (text.length === 0 || bytesLength(text) > 255) return bad("name");
+    if (text.length === 0 || bytesLength(text) > 255 || CONTROL.test(text)) return bad("name");
     if (result.includes(text)) return bad("duplicate");
     result.push(text);
   }
@@ -119,6 +126,33 @@ function decodeBase64(value: string): Uint8Array | null {
   } catch {
     return null;
   }
+}
+
+/** The image's width and height from its PNG IHDR or WebP VP8/VP8L/VP8X header. */
+function iconSize(bytes: Uint8Array, mediaType: "image/png" | "image/webp"): [number, number] | null {
+  const ascii = (from: number, to: number) => String.fromCharCode(...bytes.subarray(from, to));
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (mediaType === "image/png") {
+    if (bytes.length < 24 || view.getUint32(8) !== 13 || ascii(12, 16) !== "IHDR") return null;
+    return [view.getUint32(16), view.getUint32(20)];
+  }
+  if (bytes.length < 30) return null;
+  const chunk = ascii(12, 16);
+  if (chunk === "VP8 ") {
+    if (bytes[23] !== 0x9d || bytes[24] !== 0x01 || bytes[25] !== 0x2a) return null;
+    return [view.getUint16(26, true) & 0x3fff, view.getUint16(28, true) & 0x3fff];
+  }
+  if (chunk === "VP8L") {
+    if (bytes[20] !== 0x2f) return null;
+    const bits = view.getUint32(21, true);
+    return [(bits & 0x3fff) + 1, ((bits >>> 14) & 0x3fff) + 1];
+  }
+  if (chunk === "VP8X") {
+    const width = (bytes[24]! | (bytes[25]! << 8) | (bytes[26]! << 16)) + 1;
+    const height = (bytes[27]! | (bytes[28]! << 8) | (bytes[29]! << 16)) + 1;
+    return [width, height];
+  }
+  return null;
 }
 
 function parseIcon(value: unknown): Parsed<SpaceTemplateIcon | null> {
@@ -138,6 +172,13 @@ function parseIcon(value: unknown): Parsed<SpaceTemplateIcon | null> {
     }
   } else if (bytes.length < 12 || String.fromCharCode(...bytes.subarray(0, 4)) !== "RIFF"
     || String.fromCharCode(...bytes.subarray(8, 12)) !== "WEBP") {
+    return bad("icon");
+  }
+  const size = iconSize(bytes, mediaType);
+  if (size === null) return bad("icon");
+  const [width, height] = size;
+  if (width < 1 || height < 1 || width > ICON_MAX_SIDE || height > ICON_MAX_SIDE
+    || width * height > ICON_MAX_PIXELS) {
     return bad("icon");
   }
   return ok({ mediaType, base64 });
@@ -165,7 +206,7 @@ function parseRoles(value: unknown): Parsed<SpaceTemplateRole[]> {
   for (const item of value) {
     if (!isRecord(item)) return bad("invalid");
     const name = readString(item.name, ROLE_NAME_MAX_BYTES, false);
-    if (name === null) return bad("name");
+    if (name === null || name.toLowerCase() === EVERYONE) return bad("name");
     if (roles.some((role) => role.name === name)) return bad("duplicate");
     let color: number | null = null;
     if (item.color !== undefined && item.color !== null) {
@@ -228,7 +269,7 @@ function parseChannel(
     for (const tag of value.forum_tags) {
       if (typeof tag !== "string") return bad("invalid");
       const text = trimmed(tag);
-      if (text.length === 0 || [...text].length > 20) return bad("invalid");
+      if (text.length === 0 || [...text].length > 20 || CONTROL.test(text)) return bad("invalid");
       if (forumTags.includes(text)) return bad("duplicate");
       forumTags.push(text);
     }
@@ -237,11 +278,11 @@ function parseChannel(
   if (!readOnly.ok) return bad(readOnly.code);
   const privateTo = stringArray(value.private_to, SPACE_TEMPLATE_MAX_ROLES);
   if (!privateTo.ok) return bad(privateTo.code);
-  if (privateTo.value.includes("@everyone")) return bad("invalid");
-  if (readOnly.value.includes("@everyone") && privateTo.value.length > 0) return bad("invalid");
+  if (privateTo.value.includes(EVERYONE)) return bad("invalid");
+  if (readOnly.value.includes(EVERYONE) && privateTo.value.length > 0) return bad("invalid");
   if (readOnly.value.some((role) => privateTo.value.includes(role))) return bad("invalid");
   for (const role of readOnly.value) {
-    if (role !== "@everyone" && !roleNames.includes(role)) return bad("reference");
+    if (role !== EVERYONE && !roleNames.includes(role)) return bad("reference");
   }
   for (const role of privateTo.value) {
     if (!roleNames.includes(role)) return bad("reference");
@@ -297,7 +338,9 @@ function roleName(value: unknown, roles: readonly string[], allowNull: boolean):
 function parseAutoMod(value: unknown, roleNames: readonly string[]): SpaceTemplateAutoMod | null | false {
   if (value === undefined || value === null) return null;
   if (!isRecord(value)) return false;
-  const linkMode = value.link_mode === undefined ? "off" : LINK_MODES[String(value.link_mode)];
+  const linkMode = value.link_mode === undefined ? "off"
+    : typeof value.link_mode === "string" && Object.hasOwn(LINK_MODES, value.link_mode)
+      ? LINK_MODES[value.link_mode] : undefined;
   if (linkMode === undefined) return false;
   const linkAction = action(value.link_action, "hold");
   const mentionAction = action(value.mention_action, "hold");

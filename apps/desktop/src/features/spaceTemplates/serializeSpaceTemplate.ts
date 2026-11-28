@@ -124,11 +124,17 @@ export function encodeSpaceTemplateLink(plan: SpaceTemplatePlan): string | null 
   return `${SPACE_TEMPLATE_LINK_PREFIX}${encoded}`;
 }
 
+/** The longest base64url payload a link to the largest linkable JSON has. */
+const SPACE_TEMPLATE_LINK_MAX_PAYLOAD = Math.ceil((SPACE_TEMPLATE_LINK_MAX_JSON_BYTES * 4) / 3);
+
 /** The JSON a `yappers-template:` link carries, or `null` for anything else. */
 export function decodeSpaceTemplateLink(value: string): string | null {
   const trimmed = value.trim();
   if (!trimmed.startsWith(SPACE_TEMPLATE_LINK_PREFIX)) return null;
-  return base64UrlDecode(trimmed.slice(SPACE_TEMPLATE_LINK_PREFIX.length));
+  const payload = trimmed.slice(SPACE_TEMPLATE_LINK_PREFIX.length);
+  // An over-long link is refused before anything is decoded.
+  if (payload.length === 0 || payload.length > SPACE_TEMPLATE_LINK_MAX_PAYLOAD) return null;
+  return base64UrlDecode(payload);
 }
 
 export function isSpaceTemplateLink(value: string): boolean {

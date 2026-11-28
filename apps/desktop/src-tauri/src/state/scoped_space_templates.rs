@@ -1,9 +1,12 @@
 //! Space templates: build a Space from a validated v1 plan through the same
 //! `SpaceBlueprint` applier the Discord import uses. The renderer's parser
-//! owns the file bounds and named permissions; this layer re-checks the plan's
-//! references and turns it into ordinary role, category and channel authoring
-//! calls. Icon, AutoMod, join guard, slow mode, forum tags and welcome are
-//! applied by the renderer's applier through their existing commands.
+//! reads the file; this layer checks the plan again against the v1 bounds and
+//! the names the authoring calls accept (counts, byte lengths, control
+//! characters, references, grants) before the Space is made, so a plan the
+//! applier would half-build creates nothing. It then turns the plan into
+//! ordinary role, category and channel authoring calls. Icon, AutoMod, join
+//! guard, slow mode, forum tags and welcome are applied by the renderer's
+//! applier through their existing commands.
 
 use std::collections::HashMap;
 
@@ -11,6 +14,7 @@ use hub_app::{
     BlueprintCategory, BlueprintChannel, BlueprintChannelKind, BlueprintChannelPermissions,
     BlueprintOverride, BlueprintRole, BlueprintTarget, ScopedRoleLook, SpaceBlueprint,
 };
+use hub_core::limits::{ROOM_CHANNEL_NAME_BYTES, ROOM_CHANNEL_TOPIC_BYTES, ROOM_NAME_BYTES};
 use hub_core::room_permissions::RoomPermissions;
 use hub_core::room_scoped_control::RoomRoleColor;
 use serde::{Deserialize, Serialize};
@@ -63,8 +67,34 @@ pub struct SpaceTemplateCreated {
     pub missing: Vec<SpaceTemplateMissing>,
 }
 
+/// The v1 list bounds (`docs/space-templates.md`).
+const MAX_ROLES: usize = 100;
+const MAX_CATEGORIES: usize = 50;
+const MAX_CHANNELS: usize = 200;
+/// The reserved access name; never a role definition.
+const EVERYONE: &str = "@everyone";
+
 fn plan_invalid<T>() -> Result<T, DesktopStateError> {
     Err(scoped_invalid_input())
+}
+
+/// `value` trimmed, when the authoring calls accept it as a display name:
+/// nonempty, at most `max_bytes` UTF-8 bytes and free of control characters.
+fn display_name(value: &str, max_bytes: usize) -> Result<String, DesktopStateError> {
+    let name = value.trim();
+    if name.is_empty() || name.len() > max_bytes || name.chars().any(char::is_control) {
+        return plan_invalid();
+    }
+    Ok(name.to_owned())
+}
+
+/// A normalized topic as the channel edit call accepts it.
+fn valid_topic(topic: &str) -> bool {
+    topic.len() <= ROOM_CHANNEL_TOPIC_BYTES
+        && topic.trim() == topic
+        && !topic
+            .chars()
+            .any(|character| character.is_control() && character != '\n')
 }
 
 fn channel_kind(value: &str) -> Option<BlueprintChannelKind> {
@@ -89,15 +119,18 @@ fn read_only_deny(kind: BlueprintChannelKind) -> RoomPermissions {
 /// The plan as the applier's blueprint, or `scoped_invalid_input` for a
 /// missing reference, a duplicate name or a bad permission list.
 fn blueprint_of(plan: SpaceTemplatePlan) -> Result<SpaceBlueprint, DesktopStateError> {
-    let name = plan.name.trim().to_owned();
-    if name.is_empty() {
+    let name = display_name(&plan.name, ROOM_NAME_BYTES)?;
+    if plan.roles.len() > MAX_ROLES
+        || plan.categories.len() > MAX_CATEGORIES
+        || plan.channels.len() > MAX_CHANNELS
+    {
         return plan_invalid();
     }
     let mut role_index = HashMap::new();
     let mut roles = Vec::with_capacity(plan.roles.len());
     for role in plan.roles {
-        let role_name = role.name.trim().to_owned();
-        if role_name.is_empty() || role_index.contains_key(&role_name) {
+        let role_name = display_name(&role.name, ROOM_CHANNEL_NAME_BYTES)?;
+        if role_name.eq_ignore_ascii_case(EVERYONE) || role_index.contains_key(&role_name) {
             return plan_invalid();
         }
         let permissions = parse_scoped_permissions(&role.permissions)?;
@@ -119,8 +152,8 @@ fn blueprint_of(plan: SpaceTemplatePlan) -> Result<SpaceBlueprint, DesktopStateE
     let mut category_index = HashMap::new();
     let mut categories = Vec::with_capacity(plan.categories.len());
     for category in plan.categories {
-        let category_name = category.trim().to_owned();
-        if category_name.is_empty() || category_index.contains_key(&category_name) {
+        let category_name = display_name(&category, ROOM_CHANNEL_NAME_BYTES)?;
+        if category_index.contains_key(&category_name) {
             return plan_invalid();
         }
         category_index.insert(category_name.clone(), categories.len());
@@ -141,11 +174,36 @@ fn blueprint_of(plan: SpaceTemplatePlan) -> Result<SpaceBlueprint, DesktopStateE
     let mut channels = Vec::with_capacity(plan.channels.len());
     let mut channel_names = std::collections::HashSet::new();
     for channel in plan.channels {
-        let channel_name = channel.name.trim().to_owned();
-        if channel_name.is_empty() || !channel_names.insert(channel_name.clone()) {
+        let channel_name = display_name(&channel.name, ROOM_CHANNEL_NAME_BYTES)?;
+        if !channel_names.insert(channel_name.clone()) {
             return plan_invalid();
         }
         let kind = channel_kind(channel.kind.as_str()).ok_or_else(scoped_invalid_input)?;
+        if channel
+            .topic
+            .as_deref()
+            .is_some_and(|topic| !valid_topic(topic))
+        {
+            return plan_invalid();
+        }
+        // Each grant list names a role once, no role is in both, every named
+        // role exists, and "@everyone" is only a read-only grant of an open
+        // channel.
+        let mut granted = std::collections::HashSet::new();
+        for role in channel.private_to.iter().chain(&channel.read_only_for) {
+            if !granted.insert(role.as_str()) {
+                return plan_invalid();
+            }
+            if role != EVERYONE {
+                role_target(role)?;
+            }
+        }
+        if channel.private_to.iter().any(|role| role == EVERYONE)
+            || (!channel.private_to.is_empty()
+                && channel.read_only_for.iter().any(|role| role == EVERYONE))
+        {
+            return plan_invalid();
+        }
         let category = match channel.category {
             None => None,
             Some(name) => {
@@ -157,24 +215,18 @@ fn blueprint_of(plan: SpaceTemplatePlan) -> Result<SpaceBlueprint, DesktopStateE
         let mut overrides = Vec::new();
         if !channel.private_to.is_empty() {
             for role in &channel.private_to {
-                if role == "@everyone" {
-                    return plan_invalid();
-                }
                 access.push((
                     role_target(role)?,
                     hub_core::room_scoped_control::RoomChannelAccessMode::READ_WRITE,
                 ));
             }
             for role in &channel.read_only_for {
-                if role == "@everyone" {
-                    return plan_invalid();
-                }
                 access.push((
                     role_target(role)?,
                     hub_core::room_scoped_control::RoomChannelAccessMode::READ_ONLY,
                 ));
             }
-        } else if channel.read_only_for.iter().any(|role| role == "@everyone") {
+        } else if channel.read_only_for.iter().any(|role| role == EVERYONE) {
             access.push((
                 BlueprintTarget::Everyone,
                 hub_core::room_scoped_control::RoomChannelAccessMode::READ_ONLY,
@@ -399,5 +451,93 @@ mod tests {
         let mut duplicate = plan();
         duplicate.channels[1].name = "welcome".to_owned();
         assert!(blueprint_of(duplicate).is_err());
+    }
+
+    /// C7: a name the authoring calls refuse (a control character) refuses
+    /// the plan before any Space exists, instead of leaving a half-built one.
+    #[test]
+    fn refuses_control_characters_in_every_name_and_topic() {
+        let mut space = plan();
+        space.name = "Book\u{7}club".to_owned();
+        assert!(blueprint_of(space).is_err());
+
+        let mut role = plan();
+        role.roles[0].name = "Mod\u{7}".to_owned();
+        role.channels[1].private_to = vec!["Mod\u{7}".to_owned()];
+        role.channels[2].read_only_for = vec!["Mod\u{7}".to_owned()];
+        assert!(blueprint_of(role).is_err());
+
+        let mut category = plan();
+        category.categories = vec!["Info\u{0}".to_owned()];
+        category.channels[0].category = Some("Info\u{0}".to_owned());
+        assert!(blueprint_of(category).is_err());
+
+        let mut channel = plan();
+        channel.channels[0].name = "bad\u{0}chan".to_owned();
+        assert!(blueprint_of(channel).is_err());
+
+        let mut topic = plan();
+        topic.channels[0].topic = Some("Start\u{1b}here.".to_owned());
+        assert!(blueprint_of(topic).is_err());
+    }
+
+    /// H17: the v1 count and byte bounds, and every grant, are checked here too.
+    #[test]
+    fn refuses_over_bound_lists_names_and_bad_grants() {
+        let mut channels = plan();
+        channels.channels = (0..=MAX_CHANNELS)
+            .map(|index| SpaceTemplatePlanChannel {
+                name: format!("c{index}"),
+                ..plan().channels[1].clone()
+            })
+            .collect();
+        assert!(blueprint_of(channels).is_err());
+
+        let mut roles = plan();
+        roles.roles = (0..=MAX_ROLES)
+            .map(|index| SpaceTemplatePlanRole {
+                name: format!("r{index}"),
+                ..plan().roles[0].clone()
+            })
+            .collect();
+        assert!(blueprint_of(roles).is_err());
+
+        let mut categories = plan();
+        categories.categories = (0..=MAX_CATEGORIES)
+            .map(|index| format!("k{index}"))
+            .collect();
+        assert!(blueprint_of(categories).is_err());
+
+        let mut long_name = plan();
+        long_name.channels[0].name = "x".repeat(ROOM_CHANNEL_NAME_BYTES + 1);
+        assert!(blueprint_of(long_name).is_err());
+
+        let mut long_space = plan();
+        long_space.name = "x".repeat(ROOM_NAME_BYTES + 1);
+        assert!(blueprint_of(long_space).is_err());
+
+        let mut both = plan();
+        both.channels[1].read_only_for = vec!["Host".to_owned()];
+        assert!(blueprint_of(both).is_err());
+
+        let mut twice = plan();
+        twice.channels[1].private_to = vec!["Host".to_owned(), "Host".to_owned()];
+        assert!(blueprint_of(twice).is_err());
+
+        let mut ghost = plan();
+        ghost.channels[0].read_only_for = vec!["@everyone".to_owned(), "Ghost".to_owned()];
+        assert!(blueprint_of(ghost).is_err());
+    }
+
+    /// M11: "@everyone" is the reserved access name, never a role.
+    #[test]
+    fn refuses_a_role_named_everyone() {
+        for name in ["@everyone", "@Everyone"] {
+            let mut everyone = plan();
+            everyone.roles[0].name = name.to_owned();
+            everyone.channels[1].private_to = vec![];
+            everyone.channels[2].read_only_for = vec![];
+            assert!(blueprint_of(everyone).is_err(), "{name}");
+        }
     }
 }
