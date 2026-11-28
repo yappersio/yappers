@@ -10,6 +10,9 @@
 /* Polls: the card in a message body and its create dialog. */
 @import url("../features/polls.css") layer(hub.features);
 @import url("../skins/spaces-polls.css") layer(hub.skins);
+/* A bot's embed cards and components (docs/design/bot-accounts.md). */
+@import url("../features/bot-messages.css") layer(hub.features);
+@import url("../skins/spaces-bot-messages.css") layer(hub.skins);
 /* Test round 1 (T29a to T29c, T40): managing a Space and its channels, and the unread circle. */
 @import url("../features/space-manage.css") layer(hub.features);
 @import url("../skins/space-manage.css") layer(hub.skins);

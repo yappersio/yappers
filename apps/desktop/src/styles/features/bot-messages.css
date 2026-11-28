@@ -1,0 +1,187 @@
+/* A bot's embeds and components under its message (docs/design/bot-accounts.md). One token
+   consumer: every colour, radius, type and motion value comes from the active look. Structure
+   only; the look recipes live in `styles/skins/spaces-bot-messages.css`. */
+
+.hub-scope-bot-message.hub-part-rich {
+  display: grid;
+  gap: var(--hub-space-2);
+  margin-block: var(--hub-space-2) var(--hub-space-1);
+  max-inline-size: 36rem;
+  min-inline-size: 0;
+}
+
+.hub-scope-bot-message.hub-part-embed {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--hub-space-3);
+  padding: var(--hub-space-3);
+  padding-inline-start: calc(var(--hub-space-3) + 3px);
+  border: 1px solid var(--hub-line-default);
+  border-radius: var(--hub-radius-panel);
+  background: var(--hub-surface-raised);
+  color: var(--hub-text-primary);
+  /* The bot's colour is only ever a thin edge, so any value reads in any look. */
+  box-shadow: inset 4px 0 0 var(--bot-embed-edge, var(--hub-line-subtle));
+  min-inline-size: 0;
+}
+
+.hub-scope-bot-message.hub-part-embed-main {
+  display: grid;
+  gap: var(--hub-space-1);
+  min-inline-size: 0;
+}
+
+.hub-scope-bot-message.hub-part-embed-title {
+  margin: 0;
+  font: var(--hub-type-body);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.hub-scope-bot-message.hub-part-embed-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--hub-accent);
+  font: inherit;
+  text-align: start;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.hub-scope-bot-message.hub-part-embed-link:focus-visible {
+  outline: var(--hub-focus-width) var(--hub-focus-style) var(--hub-focus-ring);
+  outline-offset: 2px;
+}
+
+.hub-scope-bot-message.hub-part-embed-description,
+.hub-scope-bot-message.hub-part-ephemeral-text {
+  font: var(--hub-type-body);
+  color: var(--hub-text-secondary);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.hub-scope-bot-message.hub-part-embed-fields {
+  display: grid;
+  gap: var(--hub-space-2);
+  margin: var(--hub-space-1) 0 0;
+}
+
+.hub-scope-bot-message.hub-part-embed-field-row {
+  display: grid;
+  grid-template-columns: repeat(var(--bot-embed-columns, 1), minmax(0, 1fr));
+  gap: var(--hub-space-2);
+}
+
+.hub-scope-bot-message.hub-part-embed-field-row[data-columns="2"] {
+  --bot-embed-columns: 2;
+}
+
+.hub-scope-bot-message.hub-part-embed-field-row[data-columns="3"] {
+  --bot-embed-columns: 3;
+}
+
+.hub-scope-bot-message.hub-part-embed-field {
+  min-inline-size: 0;
+}
+
+.hub-scope-bot-message.hub-part-embed-field-name {
+  font: var(--hub-type-meta);
+  color: var(--hub-text-primary);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.hub-scope-bot-message.hub-part-embed-field-value {
+  margin: 0;
+  font: var(--hub-type-body);
+  color: var(--hub-text-secondary);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.hub-scope-bot-message.hub-part-embed-footer,
+.hub-scope-bot-message.hub-part-ephemeral-label {
+  margin: 0;
+  font: var(--hub-type-meta);
+  color: var(--hub-text-tertiary);
+}
+
+.hub-scope-bot-message.hub-part-embed-thumbnail {
+  margin: 0;
+  inline-size: 80px;
+  max-block-size: 80px;
+  overflow: hidden;
+  border-radius: var(--hub-radius-control);
+}
+
+.hub-scope-bot-message.hub-part-components {
+  display: grid;
+  gap: var(--hub-space-1);
+}
+
+.hub-scope-bot-message.hub-part-component-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hub-space-1);
+  min-inline-size: 0;
+}
+
+.hub-scope-bot-message.hub-part-select-group {
+  display: grid;
+  gap: var(--hub-space-1);
+  margin: 0;
+  padding: var(--hub-space-2);
+  border: 1px solid var(--hub-line-subtle);
+  border-radius: var(--hub-radius-control);
+  min-inline-size: 0;
+}
+
+.hub-scope-bot-message.hub-part-select-legend {
+  font: var(--hub-type-meta);
+  color: var(--hub-text-secondary);
+}
+
+.hub-scope-bot-message.hub-part-failure {
+  margin: 0;
+  font: var(--hub-type-meta);
+  color: var(--hub-text-secondary);
+}
+
+.hub-scope-bot-message.hub-part-status:empty {
+  display: none;
+}
+
+.hub-scope-bot-message.hub-part-ephemeral {
+  display: grid;
+  gap: var(--hub-space-1);
+  justify-items: start;
+  padding: var(--hub-space-2) var(--hub-space-3);
+  border: 1px dashed var(--hub-line-default);
+  border-radius: var(--hub-radius-panel);
+  background: var(--hub-surface-sunken);
+}
+
+/* A phone: the thumbnail goes under the text, fields stack, buttons take full rows. */
+@media (max-width: 560px) {
+  .hub-scope-bot-message.hub-part-embed {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .hub-scope-bot-message.hub-part-embed-field-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .hub-scope-bot-message.hub-part-component-row > * {
+    flex: 1 1 auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hub-scope-bot-message.hub-part-embed-link {
+    transition: none;
+  }
+}

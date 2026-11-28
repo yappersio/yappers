@@ -16,6 +16,7 @@ import type { StickerPackRef } from "./backend";
 // `ScopedMessageReplyDto` (test round 1, T20), and why a message waits for
 // review, `ScopedMessageReviewDto` (test round 1, T34).
 
+import { parseBotRich, type BotRich } from "./scopedBotMessagesBridge";
 import { parseScopedThreadSummary, type ScopedThreadSummary } from "./scopedThreadDto";
 import {
   array,
@@ -336,6 +337,8 @@ export interface ScopedMessage {
   thread?: ScopedThreadSummary;
   /** The slash command this message runs: the bot it is for and the command; absent otherwise. */
   botCommand?: ScopedBotCommandRef;
+  /** A bot's embeds and component rows; drawn only for an author whose card marks it a bot. */
+  botRich?: BotRich;
 }
 
 /** A slash command a message runs (docs/design/bot-accounts.md). */
@@ -644,6 +647,7 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
       ...(Object.prototype.hasOwnProperty.call(message, "threadId") ? ["threadId"] : []),
       ...(Object.prototype.hasOwnProperty.call(message, "thread") ? ["thread"] : []),
       ...(Object.prototype.hasOwnProperty.call(message, "botCommand") ? ["botCommand"] : []),
+      ...(Object.prototype.hasOwnProperty.call(message, "botRich") ? ["botRich"] : []),
     ],
     "Scoped message",
   );
@@ -679,6 +683,7 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
   if (message.threadId !== undefined) assertScopedId(message.threadId, "threadId");
   const thread = message.thread === undefined ? undefined : parseScopedThreadSummary(message.thread);
   const botCommand = message.botCommand === undefined ? undefined : parseScopedBotCommandRef(message.botCommand);
+  const botRich = message.botRich === undefined ? undefined : parseBotRich(message.botRich);
   return {
     messageId: message.messageId,
     createOperationId: message.createOperationId,
@@ -704,6 +709,7 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
     ...(message.threadId === undefined ? {} : { threadId: message.threadId as string }),
     ...(thread === undefined ? {} : { thread }),
     ...(botCommand === undefined ? {} : { botCommand }),
+    ...(botRich === undefined ? {} : { botRich }),
   };
 }
 

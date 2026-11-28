@@ -238,6 +238,50 @@ export function messageHandlers(context) {
     return args.name === "ping" ? "pong" : `Done: /${args.name}`;
   }
 
+  /** The card the preview's bot answers with: one embed, a row of buttons and a select menu. */
+  function botCard(args) {
+    return {
+      embeds: [{
+        title: `/${args.name}`,
+        description: "The bot **answered**. Try its buttons.",
+        url: "https://example.com/bot",
+        color: { kind: "accent", index: 2 },
+        fields: [
+          { name: "Asked by", value: "you", inline: true },
+          { name: "Command", value: args.name, inline: true },
+          { name: "Note", value: "Ignore me never answers, so it reads as no response.", inline: false },
+        ],
+        footer: "Preview bot",
+        timestampMs: Date.now(),
+      }],
+      rows: [
+        {
+          buttons: [
+            { style: "primary", label: "Again", customId: "bot:again", disabled: false },
+            { style: "secondary", label: "Ignore me", customId: "bot:ignore", disabled: false },
+            { style: "danger", label: "Closed", customId: "bot:closed", disabled: true },
+            { style: "link", label: "Docs", url: "https://example.com/docs", disabled: false },
+          ],
+        },
+        {
+          buttons: [],
+          select: {
+            customId: "bot:pick",
+            placeholder: "Pick a colour",
+            options: [
+              { label: "Red", value: "red" },
+              { label: "Green", value: "green", description: "The calm one" },
+              { label: "Blue", value: "blue" },
+            ],
+            min: 1,
+            max: 1,
+            disabled: false,
+          },
+        },
+      ],
+    };
+  }
+
   function findSelection(args) {
     const selection = state.selections.get(args.selectionToken);
     if (
@@ -396,10 +440,25 @@ export function messageHandlers(context) {
         const answer = channel.messages.find((message) => message.createOperationId === answered.operationId);
         if (answer !== undefined) {
           answer.authorAccountId = args.botAccountId;
+          answer.botRich = botCard(args);
           context.invalidate(scope.channel(space.spaceId, channel.channelId));
         }
       }, 600);
       return sent;
+    },
+    // docs/design/bot-accounts.md, "Interactions": the preview's bot answers privately, except
+    // "Ignore me", which waits out the five seconds as a bot that does not answer.
+    scoped_press_bot_component(args) {
+      return new Promise((resolve) => {
+        if (args.customId === "bot:ignore") {
+          setTimeout(() => resolve({ kind: "failed", code: "timeout" }), 5_000);
+          return;
+        }
+        const text = args.customId === "bot:pick"
+          ? `You picked ${args.values.join(", ")}.`
+          : `You rolled ${1 + Math.floor(Math.random() * 6)}.`;
+        setTimeout(() => resolve({ kind: "ephemeral", text, embeds: [] }), 700);
+      });
     },
     scoped_edit_message(args) {
       const { space, channel } = writableTextChannel(args);
