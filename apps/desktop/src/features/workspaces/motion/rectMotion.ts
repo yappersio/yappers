@@ -42,6 +42,25 @@ const painted = new WeakMap<HTMLElement, string>();
 const morphing = new WeakSet<HTMLElement>();
 const paintKey = (rect: WorkspaceRect, followPosition: boolean) => `${followPosition ? "follow" : "place"}:${rect.x}:${rect.y}:${rect.width}:${rect.height}`;
 
+/**
+ * The pane's edges on whole device pixels, so two neighbours never paint a
+ * fractional stroke and the Relay cuts stay crisp at 125%/150%.
+ */
+export function snapWorkspaceRect(
+  rect: WorkspaceRect,
+  dpr = typeof window === "undefined" ? 1 : window.devicePixelRatio || 1,
+): WorkspaceRect {
+  const ratio = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
+  const snap = (value: number) => Math.round(value * ratio) / ratio;
+  const x = snap(rect.x), y = snap(rect.y);
+  return {
+    x,
+    y,
+    width: Math.max(0, snap(rect.x + rect.width) - x),
+    height: Math.max(0, snap(rect.y + rect.height) - y),
+  };
+}
+
 /** How far a live resize may move a window's frame before its content lays out again. */
 export const LIVE_CONTENT_STEP = 48;
 /**
@@ -61,10 +80,11 @@ export function heldContentWidth(held: number, frame: number): number {
  * whether anything was written: a layer that already shows `rect` is left alone.
  */
 export function paintWorkspaceRect(element: HTMLElement, rect: WorkspaceRect, followPosition: boolean): boolean {
-  const key = paintKey(rect, followPosition);
+  const target = snapWorkspaceRect(rect);
+  const key = paintKey(target, followPosition);
   if (painted.get(element) === key && !morphing.has(element)) return false;
   if (followPosition) {
-    element.style.translate = `${rect.x}px ${rect.y}px`;
+    element.style.translate = `${target.x}px ${target.y}px`;
     if (morphing.has(element) && element.getAnimations().some(animation => animation.playState === "running" || animation.playState === "paused" || animation.pending)) {
       painted.delete(element);
       return true;
@@ -75,10 +95,10 @@ export function paintWorkspaceRect(element: HTMLElement, rect: WorkspaceRect, fo
     if (morphing.has(element)) element.getAnimations().forEach(animation => { animation.onfinish = null; animation.cancel(); });
     morphing.delete(element);
     element.style.translate = "";
-    element.style.transform = `translate(${rect.x}px, ${rect.y}px)`;
+    element.style.transform = `translate(${target.x}px, ${target.y}px)`;
   }
-  element.style.width = `${rect.width}px`;
-  element.style.height = `${rect.height}px`;
+  element.style.width = `${target.width}px`;
+  element.style.height = `${target.height}px`;
   element.style.clipPath = "";
   painted.set(element, key);
   return true;
@@ -86,23 +106,24 @@ export function paintWorkspaceRect(element: HTMLElement, rect: WorkspaceRect, fo
 
 /** Glass never scales or fades: its own sampling layer moves in a clipped envelope. */
 export function animateWorkspaceRect(element: HTMLElement, previous: WorkspaceRect | null, rect: WorkspaceRect, material: boolean, duration: number, followPosition: boolean, settings: WorkspaceRectMotionSettings): () => void {
-  element.style.translate = followPosition ? `${rect.x}px ${rect.y}px` : "";
+  const target = snapWorkspaceRect(rect);
+  element.style.translate = followPosition ? `${target.x}px ${target.y}px` : "";
   const commit = () => {
-    element.style.width = `${rect.width}px`;
-    element.style.height = `${rect.height}px`;
-    element.style.transform = followPosition ? "" : `translate(${rect.x}px, ${rect.y}px)`;
+    element.style.width = `${target.width}px`;
+    element.style.height = `${target.height}px`;
+    element.style.transform = followPosition ? "" : `translate(${target.x}px, ${target.y}px)`;
     element.style.clipPath = "";
-    painted.set(element, paintKey(rect, followPosition));
+    painted.set(element, paintKey(target, followPosition));
   };
   commit();
   // Direct manipulation may move beyond this first committed rectangle. Cleanup
   // must not write it back before the next layout effect captures the live geometry.
-  if (!previous || duration === 0 || workspaceMotionReduced() || rect.width <= 0 || rect.height <= 0
-    || (previous.x === rect.x && previous.y === rect.y && previous.width === rect.width && previous.height === rect.height)
-    || (followPosition && previous.width === rect.width && previous.height === rect.height)) return () => undefined;
+  if (!previous || duration === 0 || workspaceMotionReduced() || target.width <= 0 || target.height <= 0
+    || (previous.x === target.x && previous.y === target.y && previous.width === target.width && previous.height === target.height)
+    || (followPosition && previous.width === target.width && previous.height === target.height)) return () => undefined;
   const plan = rectMotionPlan(
-    followPosition ? { ...previous, x: previous.x - rect.x, y: previous.y - rect.y } : previous,
-    followPosition ? { ...rect, x: 0, y: 0 } : rect,
+    followPosition ? { ...previous, x: previous.x - target.x, y: previous.y - target.y } : previous,
+    followPosition ? { ...target, x: 0, y: 0 } : target,
     settings.radius, material,
   );
   element.style.width = `${plan.width}px`;

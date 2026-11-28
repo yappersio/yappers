@@ -4,6 +4,7 @@ import { memo, useCallback, useLayoutEffect, useRef, useState, type CSSPropertie
 import { File, Hash, Headphones, MessageCircle, MoreHorizontal, PanelsTopLeft, PanelTop, Pin, Search, Users, Video, X } from "lucide-react";
 import type { AppSnapshot, ContactSnapshot } from "../../../bridge/backend";
 import { HubIconButton } from "../../../shared/ui/primitive/HubButton";
+import { RelayCutRing } from "../../../shared/ui/geometry/RelayCutRing";
 import type { ConversationSource, WorkspaceWindow as WindowModel } from "../model/types";
 import { WorkspaceSourceContent } from "../sources/WorkspaceSourceContent";
 import { WorkspaceRecipient } from "../sources/WorkspaceProfileContext";
@@ -21,6 +22,8 @@ interface Props {
   floating: boolean;
   floatingLayer?: number;
   moving: boolean;
+  /** Sides shared with a neighbouring pane: their line belongs to the gap's seam. */
+  hiddenCutSides?: string;
   accountId: string;
   contacts: ContactSnapshot[];
   canonicalRevision: number;
@@ -62,6 +65,7 @@ export const WorkspaceWindow = memo(function WorkspaceWindow(props: Props) {
         if (event.defaultPrevented || (event.target instanceof Element && event.target.closest("input,textarea,[contenteditable=true]"))) return;
         event.preventDefault(); event.stopPropagation(); props.onMenu(window.id, event);
       }}>
+      <RelayCutRing hiddenSides={props.hiddenCutSides} />
       <header className="workspace-window-header" data-workspace-grip={window.id} tabIndex={props.focused ? 0 : -1} aria-label={props.title} aria-haspopup="menu"
         onPointerDown={event => props.onMove(window.id, event)}
         onDoubleClick={event => { if (event.target instanceof Element && !event.target.closest("button,input")) props.onPromote(window.id); }}

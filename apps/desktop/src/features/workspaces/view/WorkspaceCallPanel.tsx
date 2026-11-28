@@ -17,6 +17,7 @@ import {
 
 import { useI18n } from "../../../i18n/I18nProvider";
 import { HubIconButton } from "../../../shared/ui/primitive/HubButton";
+import { RelayCutRing } from "../../../shared/ui/geometry/RelayCutRing";
 import { HubTooltip } from "../../../shared/ui/primitive/HubTooltip";
 import { CallSurface } from "../../calls/CallSurface";
 import { registerCanvasCallOpener } from "../../calls/callPresentation";
@@ -253,6 +254,7 @@ export function WorkspaceCallPanel({ accountId, bounds, hidden, raised, aboveLay
     <div className="workspace-material is-floating" aria-hidden="true" />
     <section className="workspace-window is-floating" role="region" aria-label={title}
       data-workspace-call-window="">
+      <RelayCutRing />
       <header className="workspace-window-header" data-workspace-grip="call-panel" tabIndex={0}
         aria-label={title} onPointerDown={event => begin("move", event)}
         onKeyDown={event => {
