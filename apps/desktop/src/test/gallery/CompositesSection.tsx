@@ -74,7 +74,6 @@ interface GalleryCopy {
   editing: string;
   cancelEdit: string;
   editDeleted: string;
-  enterHint: string;
   editHint: string;
   controls: { arrive: string; burst: string; jumpOld: string; fill: string; readOnly: string; failNext: string };
   sections: { timeline: string; ticks: string; rows: string; attachments: string; composer: string };
@@ -128,7 +127,6 @@ const COPY: Record<GalleryLocale, GalleryCopy> = {
     editing: "Editing message",
     cancelEdit: "Cancel editing",
     editDeleted: "This message was deleted",
-    enterHint: "Enter to send, Shift+Enter for a new line",
     editHint: "Esc to cancel, Enter to save",
     controls: {
       arrive: "Message from Aiko",
@@ -202,7 +200,6 @@ const COPY: Record<GalleryLocale, GalleryCopy> = {
     editing: "Mesaj d\u00fczenleniyor",
     cancelEdit: "D\u00fczenlemeyi iptal et",
     editDeleted: "Bu mesaj silindi",
-    enterHint: "G\u00f6ndermek i\u00e7in Enter, yeni sat\u0131r i\u00e7in Shift+Enter",
     editHint: "\u0130ptal i\u00e7in Esc, kaydetmek i\u00e7in Enter",
     controls: {
       arrive: "Aiko'dan mesaj",
@@ -797,7 +794,6 @@ function LiveTimeline({ copy, locale }: { copy: GalleryCopy; locale: Locale }) {
             label={copy.placeholder}
             onEditLast={editLast}
             labels={copy.composer}
-            hint={copy.enterHint}
           />
         </div>
       </div>

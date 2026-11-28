@@ -707,18 +707,20 @@ function backgroundChoice(appearance: AppearanceConfig): string {
 }
 
 function appearanceTargetKey(target: MessagesAppearanceTarget): string {
-  return `${target.accountId}:${target.scope}`;
+  return target.scope === "defaults"
+    ? `${target.accountId}:defaults`
+    : `${target.accountId}:chat:${target.chatId}`;
 }
 
 function appearanceTargetLabel(
   target: MessagesAppearanceTarget,
   copy: {
     appearanceDefaultsTarget: string;
-    appearanceCanvasTarget: string;
+    appearanceChatTarget: string;
   },
 ): string {
   if (target.scope === "defaults") return copy.appearanceDefaultsTarget;
-  return copy.appearanceCanvasTarget;
+  return copy.appearanceChatTarget;
 }
 
 function bubbleOptions(copy: {

@@ -747,11 +747,7 @@
   padding: 0 var(--space-skeleton-x, var(--hub-space-5)) var(--hub-space-5);
 }
 
-.hub-scope-space-composer.hub-part-enter-hint {
-  display: none;
-}
-
-/* P-MODERATION-SCALE: the channel's slow mode, beside the composer's hints. */
+/* P-MODERATION-SCALE: the channel's slow mode, beside the composer's status line. */
 .hub-scope-space-composer.hub-part-slow-mode {
   color: var(--hub-text-secondary);
   font: var(--hub-type-caption);

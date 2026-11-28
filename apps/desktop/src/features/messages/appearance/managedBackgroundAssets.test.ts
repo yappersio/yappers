@@ -8,6 +8,7 @@ import {
   type ManagedBackgroundStorage,
   type ProcessedManagedBackground,
 } from "./managedBackgroundAssets";
+import { createDefaultAppearance } from "../../../state/layout/appearanceSchema";
 import { createDefaultUiLayout } from "../../../state/layout/schema";
 
 describe("managed background assets", () => {
@@ -120,15 +121,18 @@ describe("managed background assets", () => {
 
   it("collects references without paths, bytes, or object URLs", () => {
     const document = createDefaultUiLayout("account-a");
-    document.messages.canvas.appearance.background = {
-      kind: "managed-image",
-      assetId: `asset-${"a".repeat(48)}`,
-      fit: "cover",
-      positionX: 0.5,
-      positionY: 0.5,
-      dim: 0.25,
-      blur: 0,
-      tint: "dark",
+    document.messages.canvas.chats["dm:peer-a"] = {
+      ...createDefaultAppearance(),
+      background: {
+        kind: "managed-image",
+        assetId: `asset-${"a".repeat(48)}`,
+        fit: "cover",
+        positionX: 0.5,
+        positionY: 0.5,
+        dim: 0.25,
+        blur: 0,
+        tint: "dark",
+      },
     };
     expect(collectManagedBackgroundAssetIds(document)).toEqual(
       new Set([`asset-${"a".repeat(48)}`]),

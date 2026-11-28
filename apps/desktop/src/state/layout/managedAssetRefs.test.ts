@@ -12,8 +12,10 @@ describe("managed background references", () => {
     const document = createDefaultUiLayout("account-a");
     document.messages.defaults.appearance.background =
       managedBackground("defaults");
-    document.messages.canvas.appearance.background =
-      managedBackground("canvas");
+    document.messages.canvas.chats["dm:peer-a"] = {
+      ...createDefaultAppearance(),
+      background: managedBackground("canvas"),
+    };
 
     expect(collectManagedBackgroundAssetIds(document)).toEqual(
       new Set([

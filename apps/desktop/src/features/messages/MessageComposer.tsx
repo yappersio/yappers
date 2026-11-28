@@ -465,13 +465,6 @@ export function MessageComposer({
         onInputKeyDown={mention.onKeyDown}
         onInputSelect={mention.onSelect}
         inputAria={mention.inputAria}
-        hint={
-          <span data-scope="space-composer" data-part="enter-hint"
-            className="hub-has-scope hub-scope-space-composer hub-has-part hub-part-enter-hint"
-          >
-            {text.enterToSend}
-          </span>
-        }
         labels={{
           send: text.send,
           saveEdit: text.send,

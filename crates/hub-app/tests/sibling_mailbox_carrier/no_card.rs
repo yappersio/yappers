@@ -7,7 +7,8 @@ async fn a_current_peer_without_a_live_card_keeps_its_mailbox_delivery_route() {
     let _serial = SERIAL.lock().await;
     tokio::time::timeout(Duration::from_secs(180), async {
         let mailbox = Mailbox::start().await;
-        let [mut d1, mut d2, mut d3, mut friend] = three_siblings_and_a_friend(&mailbox).await;
+        let (mailbox, [mut d1, mut d2, mut d3, mut friend]) =
+            three_siblings_and_a_friend_on_task(mailbox).await;
         let account = d1.account();
         let peer = friend.account();
         until(

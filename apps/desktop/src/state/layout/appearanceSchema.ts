@@ -41,10 +41,13 @@ const APPEARANCE_KEYS = [
   "bubbleRadius",
 ] as const;
 
-/** `canvas`: the layer every chat window of the Workspaces shows. */
-export type MessagesAppearanceTarget = { scope: "defaults" | "canvas"; accountId: string };
+/** `chat`: one conversation's own layer in the Workspaces (the Canvas); `defaults` is the base. */
+export type MessagesAppearanceTarget =
+  | { scope: "defaults"; accountId: string }
+  | { scope: "chat"; accountId: string; chatId: string };
 export function sameMessagesAppearanceTarget(current: MessagesAppearanceTarget, next: MessagesAppearanceTarget): boolean {
-  return current.scope === next.scope && current.accountId === next.accountId;
+  return current.scope === next.scope && current.accountId === next.accountId
+    && (current.scope === "defaults" || (next.scope === "chat" && current.chatId === next.chatId));
 }
 
 export function createDefaultAppearance(): AppearanceConfig {

@@ -212,7 +212,9 @@ impl DesktopState {
         let settings = self.presence_settings.current();
         // PRIV-5: with sharing off an unchanged pkarr record keeps its signed
         // timestamp, so its republish does not say "online now" every 15 min.
-        hub_net::set_coarse_address_timestamps(!settings.share_status);
+        // The flag belongs to this account's app/endpoint, not the process.
+        self.app
+            .set_coarse_address_timestamps(!settings.share_status);
         let scoped = self.app.scoped_rooms();
         let hidden_since_ms = self.presence_settings.hidden_since_ms();
         if let Err(error) = scoped.set_presence_sharing(hidden_since_ms) {
@@ -767,17 +769,23 @@ mod tests {
     async fn share_status_off_coarsens_the_address_record_timestamp() {
         let directory = tempfile::tempdir().unwrap();
         let state = DesktopState::open(Some(directory.path())).unwrap();
+        let other_directory = tempfile::tempdir().unwrap();
+        let other = DesktopState::open(Some(other_directory.path())).unwrap();
         let hidden = PresenceSettings {
             share_status: false,
             typing_indicators: true,
         };
         state.set_presence_settings(hidden).await.unwrap();
-        assert!(hub_net::coarse_address_timestamps());
+        assert!(state.app.coarse_address_timestamps());
+        assert!(
+            !other.app.coarse_address_timestamps(),
+            "another account's endpoint must keep its own flag"
+        );
         state
             .set_presence_settings(PresenceSettings::default())
             .await
             .unwrap();
-        assert!(!hub_net::coarse_address_timestamps());
+        assert!(!state.app.coarse_address_timestamps());
     }
 
     #[tokio::test]

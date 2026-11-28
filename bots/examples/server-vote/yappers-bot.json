@@ -1,0 +1,35 @@
+{
+  "v": 1,
+  "name": "server-vote",
+  "description": "Run a server-wide vote with the poll Yapp or a native poll.",
+  "author": "Yappers",
+  "license": "MIT",
+  "runtime": "node",
+  "entry": "server-vote.mjs",
+  "commands": [
+    {
+      "name": "vote",
+      "description": "Run a server-wide vote",
+      "options": [
+        {
+          "name": "question",
+          "description": "The question, then | separated options",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "duration_s",
+          "description": "How long the vote runs, in seconds",
+          "type": "integer"
+        },
+        {
+          "name": "native",
+          "description": "Use a native poll instead of the Yapp",
+          "type": "boolean"
+        }
+      ]
+    }
+  ],
+  "permissions": ["view_channel", "send_message", "attach_files"],
+  "homepage": "https://github.com/yappersio/yappers/tree/main/bots/examples/server-vote"
+}

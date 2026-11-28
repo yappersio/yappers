@@ -258,16 +258,19 @@ fn a_late_kick_retracts_a_tombstone_without_losing_existing_reactions() {
     );
 
     // The owner knows the original, but not the later self-delete: its kick keeps the former
-    // and cuts the latter. The disconnected author has not learned the kick yet.
+    // and cuts the latter. The denial boundary allows ALLOWED_CLOCK_SKEW_MS, so the delete
+    // must lie beyond that window to be cut. The disconnected author has not learned the
+    // kick yet.
     owner
         .app
         .scoped_rooms()
         .kick_member(owner.device(), room, author.id, 9_000)
         .unwrap();
+    let delete_at = 9_000 + hub_core::limits::ALLOWED_CLOCK_SKEW_MS + 1;
     author
         .app
         .scoped_rooms()
-        .delete_message(author.device(), room, channel, sent.operation_id, 10_000)
+        .delete_message(author.device(), room, channel, sent.operation_id, delete_at)
         .unwrap();
     let after_delete = operations(&author, room, RoomScopeKind::WRITER_LANE, Some(author.id));
     import(&author, &observer, room, after_delete.clone());

@@ -21,7 +21,7 @@ import { scopedSearchStore, searchScopedChannelMessages, useScopedSearchQuery } 
 import { jumpToScopedMessage, type ScopedJumpTarget } from "../../scopedSpaces/scopedSearchJump";
 import { scopedMemberNames } from "../../scopedSpaces/scopedTimelineAdapter";
 import { showOnScreen, leaveOnScreen } from "../../scopedSpaces/scopedOnScreen";
-import type { ConversationSource, WorkspaceSource } from "../model/types";
+import { sourceKey, type ConversationSource, type WorkspaceSource } from "../model/types";
 import { sourceAvailability, scopedSourceIds } from "./sourceModel";
 import { useWorkspaceScopedData } from "./useWorkspaceScopedData";
 import { WorkspaceVoiceContent, WorkspaceShareContent } from "./WorkspaceVoiceContent";
@@ -63,8 +63,8 @@ export function WorkspaceSourceContent(props: WorkspaceSourceContentProps) {
   const policy = useMemo(() => ({ windowing: "always" as const, announce: props.focused }), [props.focused]);
   const { source } = props;
   return <HubTimelinePolicyContext.Provider value={policy}>
-    {source.kind === "dm" ? <CanvasChatSurface accountId={props.accountId}><DirectContent {...props} peerId={source.peerId} /></CanvasChatSurface>
-      : source.kind === "channel" || source.kind === "group" ? <CanvasChatSurface accountId={props.accountId}><ChannelContent {...props} /></CanvasChatSurface>
+    {source.kind === "dm" ? <CanvasChatSurface accountId={props.accountId} chatId={sourceKey(source)}><DirectContent {...props} peerId={source.peerId} /></CanvasChatSurface>
+      : source.kind === "channel" || source.kind === "group" ? <CanvasChatSurface accountId={props.accountId} chatId={sourceKey(source)}><ChannelContent {...props} /></CanvasChatSurface>
       : source.kind === "voice" || source.kind === "stage" ? <WorkspaceVoiceContent {...props} />
       : source.kind === "share" ? <WorkspaceShareContent {...props} />
       : <WorkspaceSourceInspector {...props} source={source.source} kind={source.kind} />}

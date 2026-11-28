@@ -38,7 +38,12 @@ impl PairingApproverServer {
             .unlock_local_device_platform_user()
             .await?
             // Attended, with no fallback task: the default relays stand beside custom ones.
-            .bind_with_local_port(mode, &relays.with_default_relays(), None)
+            .bind_with_local_port(
+                mode,
+                &relays.with_default_relays(),
+                None,
+                Some(app.coarse_address_timestamps_handle()),
+            )
             .await?;
         let already_approved = match app
             .pairing_approval()

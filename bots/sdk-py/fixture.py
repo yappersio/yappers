@@ -6,7 +6,15 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from yappers_bot import create_bot
+from yappers_bot import (
+    Button,
+    ComponentRow,
+    Embed,
+    EmbedField,
+    Select,
+    SelectOption,
+    create_bot,
+)
 
 bot = create_bot()
 
@@ -58,6 +66,106 @@ bot.on("poll_closed", on_poll_closed)
 
 
 async def on_command(event):
+    if event["name"] == "rich":
+        sent = await bot.send(
+            space=event["space"],
+            channel=event["channel"],
+            text="cards",
+            embeds=[
+                Embed(
+                    title="Poll",
+                    description="Pick one",
+                    color=3,
+                    fields=[EmbedField(name="A", value="1", inline=True)],
+                )
+            ],
+            components=[
+                ComponentRow(
+                    buttons=[
+                        Button(label="Yes", custom_id="vote:yes", style="success"),
+                        Button(
+                            label="Docs", style="link", url="https://example.com"
+                        ),
+                    ]
+                ),
+                ComponentRow(
+                    select=Select(
+                        custom_id="vote:menu",
+                        placeholder="Pick",
+                        options=[
+                            SelectOption(label="One", value="1"),
+                            SelectOption(
+                                label="Two", value="2", description="the second"
+                            ),
+                        ],
+                        min=1,
+                        max=1,
+                    )
+                ),
+            ],
+        )
+        await sent.edit(
+            text="edited",
+            embeds=[Embed(description="new card")],
+            components=[
+                ComponentRow(
+                    buttons=[
+                        Button(label="Stop", custom_id="vote:stop", style="danger")
+                    ]
+                )
+            ],
+        )
+        await bot.set_profile(about=f"rich:{sent['message_id']}")
+        return
+
+    if event["name"] == "component":
+        async def on_vote(interaction):
+            if interaction.custom_id == "vote:ack":
+                await interaction.ack()
+                return
+            if interaction.custom_id == "vote:quit":
+                await interaction.error("forbidden")
+                return
+            values = interaction.values or [""]
+            await interaction.reply(ephemeral=f"yes:{values[0]}")
+
+        async def on_boom(_interaction):
+            raise RuntimeError("handler broke")
+
+        bot.on_component("vote:", on_vote)
+        bot.on_component("boom:", on_boom)
+        await bot.set_profile(about="component:registered")
+        return
+
+    if event["name"] == "method":
+        async def on_draw(interaction):
+            if not bot.dedupe(interaction.callId):
+                await interaction.error("rate_limited")
+                return
+            await interaction.result({"points": interaction.params["n"] * 2})
+
+        bot.yapp("a" * 32).handle(
+            "draw",
+            on_draw,
+            roles=["c" * 64],
+            params={
+                "type": "object",
+                "properties": {"n": {"type": "integer"}},
+                "required": ["n"],
+                "additionalProperties": False,
+            },
+            cooldown_ms=1000,
+        )
+        await bot.set_profile(about="method:registered")
+        return
+
+    if event["name"] == "status":
+        status = await bot.status()
+        await bot.set_profile(
+            about=f"status:{status['interactions']['received']}"
+        )
+        return
+
     if event["name"] == "kv":
         try:
             await bot.kv.set("score:ada", {"points": 3})

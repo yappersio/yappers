@@ -54,6 +54,8 @@ describe("the DM composer's attachments (test round 1, T29h)", () => {
     const html = render();
     expect(byRole(html, "button", "Attach files")).not.toBeNull();
     expect(hasPart(html, "attachment-tray", "root")).toBe(false);
+    // The send shortcut is known; no visible line restates it.
+    expect(html).not.toContain("Enter to send");
     // A text DM counts characters, as in Spaces: the counter shows only near 4,000.
     expect(html).not.toContain(" / 4,000");
   });

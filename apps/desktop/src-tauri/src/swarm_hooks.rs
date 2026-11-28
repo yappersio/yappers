@@ -411,6 +411,18 @@ pub async fn webxdc_channel_payloads(
         .await
 }
 
+/// Webxdc S5: the channel app's stored updates with their keyed authors, oldest first.
+pub async fn webxdc_channel_update_log(
+    state: &DesktopState,
+    space_id: &str,
+    channel_id: &str,
+    operation_id: &str,
+) -> Result<Option<serde_json::Value>, DesktopStateError> {
+    state
+        .webxdc_channel_update_log(space_id, channel_id, operation_id)
+        .await
+}
+
 /// Webxdc S5: write one update into the channel app of message `operation_id`.
 pub async fn webxdc_channel_update(
     state: &DesktopState,
@@ -652,7 +664,7 @@ pub async fn send_bot_message(
     rich: hub_app::ScopedBotRich,
 ) -> Result<String, DesktopStateError> {
     state
-        .swarm_send_bot_message(space_id, channel_id, text, rich)
+        .scoped_send_bot_message(space_id, channel_id, None, None, text, rich)
         .await
 }
 
@@ -669,6 +681,19 @@ pub async fn press_bot_component(
     state
         .scoped_press_bot_component(space_id, channel_id, create_operation_id, custom_id, values)
         .await
+}
+
+/// A member's `webxdc.host.call` against a Yapp's deployer bot, as the open view makes it.
+pub async fn yapp_host_call(
+    state: &DesktopState,
+    instance: String,
+    method: String,
+    params: String,
+) -> Result<serde_json::Value, String> {
+    state
+        .yapp_host_call_for_probe(&instance, &method, &params)
+        .await
+        .map_err(str::to_owned)
 }
 
 /// The scoped use cases a swarm bot declares its surface through

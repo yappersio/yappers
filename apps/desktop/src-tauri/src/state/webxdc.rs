@@ -1030,6 +1030,58 @@ impl DesktopState {
         ))
     }
 
+    /// Webxdc S5: the channel app's stored updates with their keyed authors, oldest first.
+    /// A probe folds these exactly as the page's update listener would. `None` when the
+    /// message is not here or starts no app.
+    #[cfg(feature = "swarm-hooks")]
+    pub(crate) async fn webxdc_channel_update_log(
+        &self,
+        room_id: &str,
+        channel_id: &str,
+        create: &str,
+    ) -> Result<Option<serde_json::Value>, DesktopStateError> {
+        let Some(record) = self
+            .webxdc_channel_instance(room_id, channel_id, create)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.read().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(DesktopStateError::Webxdc("webxdc_unavailable"));
+        }
+        let key = WebxdcStorageKey::for_device(device.signing_device());
+        let synced = self
+            .app
+            .scoped_rooms()
+            .sync_channel_app(device.signing_device(), &record);
+        device.lock();
+        synced.map_err(super::scoped_spaces::map_scoped_room_error)?;
+        let updates = self
+            .app
+            .webxdc()
+            .updates(&key, &record, 0, hub_core::webxdc::WEBXDC_UPDATE_PAGE)
+            .map_err(super::map_webxdc_error)?;
+        Ok(Some(serde_json::json!({
+            "deployer": hub_crypto::WebxdcAddressKey::for_instance_salt(&record.salt)
+                .account_addr(record.created_by),
+            "updates": updates
+                .into_iter()
+                .filter_map(|update| {
+                    Some(serde_json::json!({
+                        "serial": update.serial,
+                        "sender_addr": update.sender.addr,
+                        "payload": serde_json::from_slice::<serde_json::Value>(&update.payload).ok()?,
+                    }))
+                })
+                .collect::<Vec<_>>()
+        })))
+    }
+
     /// Webxdc S6: the app room's state epoch and the payloads its app holds here, after
     /// materializing what reached the room, in local serial order; `None` while it runs no
     /// app here. What the swarm probe compares across devices.

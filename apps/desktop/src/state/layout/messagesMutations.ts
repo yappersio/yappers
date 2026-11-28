@@ -8,7 +8,10 @@ export function commitMessagesAppearance(document: UiLayoutDocument, target: Mes
   if (parsed === null) return document;
   const messages = target.scope === "defaults"
     ? { ...document.messages, defaults: { appearance: parsed } }
-    : { ...document.messages, canvas: { appearance: parsed } };
+    : {
+        ...document.messages,
+        canvas: { chats: { ...document.messages.canvas.chats, [target.chatId]: parsed } },
+      };
   return JSON.stringify(messages) === JSON.stringify(document.messages) ? document : commitMessages(document, messages);
 }
 export function selectMessagesDestination(document: UiLayoutDocument, _destination: MessagesDestination): UiLayoutDocument { return document; }

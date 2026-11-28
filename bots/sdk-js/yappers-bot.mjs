@@ -11,6 +11,22 @@ const EVENT_ALIASES = {
 
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
+// The most call ids the SDK remembers for `dedupe`.
+const DEDUPE_CAPACITY = 1024;
+
+// A handler failure logged without its message or stack (content-free by design).
+function errorSummary(error) {
+  const name =
+    error && typeof error.name === "string" && error.name
+      ? error.name
+      : typeof error;
+  const code =
+    error && typeof error.code === "string" && error.code
+      ? ` ${error.code.slice(0, 40)}`
+      : "";
+  return `${name}${code}`;
+}
+
 // A Yapp payload is data, never code: plain objects only, at most eight levels
 // deep, and no key that could reach an object's prototype.
 function safePayload(value, depth = 0) {
@@ -51,6 +67,11 @@ class Bot {
     this._handlers = new Map();
     // Yapp update handlers: instance -> Map(payload.type -> handlers).
     this._yappHandlers = new Map();
+    // Component handlers: custom-id prefix -> handlers; Yapp host methods per instance.
+    this._componentHandlers = new Map();
+    this._methodHandlers = new Map();
+    this._methodDeclarations = [];
+    this._dedupe = new Set();
     this._closed = false;
     this.hello = null;
     this.name = null;
@@ -84,8 +105,10 @@ class Bot {
     return this;
   }
 
-  send({ space, channel, text, thread, replyTo, files, sticker } = {}) {
-    return this._request("send_message", {
+  // Sends a message: text with optional embeds and components. The result also
+  // carries `edit({text, embeds, components})`.
+  async send({ space, channel, text, thread, replyTo, files, sticker, embeds, components } = {}) {
+    const result = await this._request("send_message", {
       space,
       channel,
       thread: thread ?? undefined,
@@ -93,7 +116,34 @@ class Bot {
       reply_to: replyTo ?? undefined,
       files: files ?? undefined,
       sticker: sticker ?? undefined,
+      embeds: embeds ?? undefined,
+      components: components ?? undefined,
     });
+    return this._messageHandle(space, channel, result);
+  }
+
+  // Edits the message a send answered, replacing its text and rich parts.
+  editMessage({ space, channel, messageId, text, embeds, components } = {}) {
+    return this._request("edit_message", {
+      space,
+      channel,
+      message_id: messageId,
+      text,
+      embeds: embeds ?? undefined,
+      components: components ?? undefined,
+    });
+  }
+
+  _messageHandle(space, channel, result) {
+    const handle = { ...result };
+    handle.edit = (changes = {}) =>
+      this.editMessage({
+        space,
+        channel,
+        messageId: result.message_id,
+        ...changes,
+      });
+    return handle;
   }
 
   // Reply to the event (or command) you received from a handler.
@@ -217,7 +267,7 @@ class Bot {
     });
   }
 
-  // One Yapp's updates, dispatched on `payload.type`.
+  // One Yapp's updates, dispatched on `payload.type`, and its host methods.
   yapp(instance) {
     const handle = {
       on: (type, handler) => {
@@ -234,8 +284,131 @@ class Bot {
         this._yappHandlers.set(instance, byType);
         return handle;
       },
+      // Answers `webxdc.host.call(method, params)` for this instance.
+      handle: (method, handler, { roles, params, cooldownMs } = {}) => {
+        if (typeof method !== "string" || method.length === 0) {
+          throw new BotError("invalid", "a Yapp method is required");
+        }
+        if (typeof handler !== "function") {
+          throw new BotError("invalid", "a Yapp method handler must be a function");
+        }
+        const byMethod = this._methodHandlers.get(instance) || new Map();
+        byMethod.set(method, handler);
+        this._methodHandlers.set(instance, byMethod);
+        this._methodDeclarations = this._methodDeclarations.filter(
+          (declaration) =>
+            !(declaration.instance === instance && declaration.method === method)
+        );
+        const declaration = {
+          instance,
+          method,
+          roles: roles ?? undefined,
+          params: params ?? undefined,
+          cooldown_ms: cooldownMs ?? undefined,
+        };
+        this._methodDeclarations.push(declaration);
+        this._declare();
+        return handle;
+      },
     };
     return handle;
+  }
+
+  // Handles a component whose custom id starts with `prefix`.
+  onComponent(prefix, handler) {
+    if (typeof prefix !== "string" || prefix.length === 0) {
+      throw new BotError("invalid", "a custom-id prefix is required");
+    }
+    if (typeof handler !== "function") {
+      throw new BotError("invalid", "a component handler must be a function");
+    }
+    const handlers = this._componentHandlers.get(prefix) || [];
+    handlers.push(handler);
+    this._componentHandlers.set(prefix, handlers);
+    this._declare();
+    return this;
+  }
+
+  // True the first time this call id is seen within the last 1024, false after.
+  dedupe(callId) {
+    if (typeof callId !== "string" || callId.length === 0) return false;
+    if (this._dedupe.has(callId)) {
+      this._dedupe.delete(callId);
+      this._dedupe.add(callId);
+      return false;
+    }
+    this._dedupe.add(callId);
+    if (this._dedupe.size > DEDUPE_CAPACITY) {
+      this._dedupe.delete(this._dedupe.values().next().value);
+    }
+    return true;
+  }
+
+  // The bot host's counters: interactions received, delivered, answered, timed out, refused
+  // and per method.
+  status() {
+    return this._request("status", {});
+  }
+
+  // Tells the host what this script registered; called on every change.
+  _declare() {
+    this._request("declare_host", {
+      components: [...this._componentHandlers.keys()],
+      yapp: this._methodDeclarations,
+    }).catch((error) => {
+      this._log(`could not declare handlers: ${errorSummary(error)}`);
+    });
+  }
+
+  _dispatchInteraction(event) {
+    const interaction = new Interaction(this, event);
+    if (event.kind === "yapp_call" && !safePayload(event.params)) {
+      this._log("ignored a Yapp call whose params are not plain data");
+      interaction.error("invalid_params").catch(() => {});
+      return;
+    }
+    const handlers = [];
+    if (event.kind === "component") {
+      for (const [prefix, registered] of this._componentHandlers) {
+        const customId = event.custom_id;
+        if (typeof customId === "string" && customId.startsWith(prefix)) {
+          handlers.push(...registered);
+        }
+      }
+    } else if (event.kind === "yapp_call") {
+      const handler = this._methodHandlers.get(event.instance)?.get(event.method);
+      if (handler) handlers.push(handler);
+    }
+    handlers.push(...(this._handlers.get("interaction") || []));
+
+    if (handlers.length === 0) {
+      this._log(`interaction ${event.kind} reached no registered handler`);
+      interaction.error("unknown_method").catch(() => {});
+      return;
+    }
+    for (const handler of handlers.slice()) {
+      try {
+        const result = handler(interaction);
+        if (result && typeof result.then === "function") {
+          result.catch((error) => {
+            this._log(`interaction handler failed: ${errorSummary(error)}`);
+            interaction.error("internal").catch(() => {});
+          });
+        }
+      } catch (error) {
+        this._log(`interaction handler failed: ${errorSummary(error)}`);
+        interaction.error("internal").catch(() => {});
+      }
+    }
+  }
+
+  _interactionReply(interaction, answer) {
+    return this._request("interaction_reply", {
+      space: interaction.space,
+      sender: interaction.sender,
+      call_id: interaction.callId,
+      ...answer,
+    });
   }
 
   _dispatchYapp(event) {
@@ -258,13 +431,11 @@ class Bot {
         const result = handler(payload, event);
         if (result && typeof result.then === "function") {
           result.catch((error) => {
-            this._log(
-              `Yapp handler for ${type} failed: ${error?.stack || String(error)}`
-            );
+            this._log(`Yapp handler for ${type} failed: ${errorSummary(error)}`);
           });
         }
       } catch (error) {
-        this._log(`Yapp handler for ${type} failed: ${error?.stack || String(error)}`);
+        this._log(`Yapp handler for ${type} failed: ${errorSummary(error)}`);
       }
     }
   }
@@ -342,12 +513,20 @@ class Bot {
         this.account = message.account ?? null;
         this.spaces = Array.isArray(message.spaces) ? message.spaces : [];
         this._emit("hello", message);
+        // The host forgets declarations when a script starts; register them again.
+        if (this._componentHandlers.size > 0 || this._methodDeclarations.length > 0) {
+          this._declare();
+        }
         return;
       case "reply":
         this._handleReply(message);
         return;
       case "event":
         if (typeof message.event === "string" && message.event) {
+          if (message.event === "interaction") {
+            this._dispatchInteraction(message);
+            return;
+          }
           this._emit(message.event, message);
           if (message.event === "message_created") this._emit("message", message);
           if (message.event === "yapp_update") this._dispatchYapp(message);
@@ -380,13 +559,11 @@ class Bot {
         const result = handler(event);
         if (result && typeof result.then === "function") {
           result.catch((error) => {
-            this._log(
-              `handler for ${eventName} failed: ${error?.stack || String(error)}`
-            );
+            this._log(`handler for ${eventName} failed: ${errorSummary(error)}`);
           });
         }
       } catch (error) {
-        this._log(`handler for ${eventName} failed: ${error?.stack || String(error)}`);
+        this._log(`handler for ${eventName} failed: ${errorSummary(error)}`);
       }
     }
   }
@@ -426,6 +603,52 @@ class Bot {
     } catch {
       // Logging must never take the bot down.
     }
+  }
+}
+
+// One verified interaction: a button press, a select choice or a Yapp host call.
+class Interaction {
+  constructor(bot, event) {
+    this._bot = bot;
+    this.event = event;
+    this.kind = event.kind;
+    this.space = event.space;
+    this.channel = event.channel;
+    this.callId = event.call_id;
+    this.sender = event.sender;
+    this.senderAddr = event.sender_addr;
+    this.senderDevice = event.sender_device;
+    this.roles = Array.isArray(event.roles) ? event.roles : [];
+    this.message = event.message;
+    this.customId = event.custom_id;
+    this.values = event.values;
+    this.instance = event.instance;
+    this.method = event.method;
+    this.params = event.params;
+  }
+
+  // Takes the interaction; answer through an edit or a reply if there is one.
+  ack() {
+    return this._bot._interactionReply(this, { ack: true });
+  }
+
+  // A message only the caller sees: `{ephemeral: "text"}` or
+  // `{ephemeral: {text, embeds}}`.
+  reply({ ephemeral } = {}) {
+    if (ephemeral === undefined) return this.ack();
+    const value =
+      typeof ephemeral === "string" ? { text: ephemeral } : ephemeral;
+    return this._bot._interactionReply(this, { ephemeral: value });
+  }
+
+  // A Yapp call's result (a plain JSON value, at most 64 KiB).
+  result(value) {
+    return this._bot._interactionReply(this, { result: value });
+  }
+
+  // One code of the closed set.
+  error(code) {
+    return this._bot._interactionReply(this, { error: code });
   }
 }
 

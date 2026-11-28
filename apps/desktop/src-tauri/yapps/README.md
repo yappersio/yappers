@@ -10,3 +10,6 @@ Current files, built from yappers-official-yapps:
 - `checklist.xdc` (`b9ba6ca`)
 - `tictactoe.xdc` (`3a0a91b`)
 - `watch-together.xdc` (`41f8156`)
+- `poll.xdc` (`5736a84`)
+- `xox-arena.xdc` (`65fc9eb`)
+- `boncuk.xdc` (`65fc9eb`)

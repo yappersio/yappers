@@ -415,7 +415,7 @@ async fn post_app(
     room_id: RoomId,
     channel_id: RoomChannelId,
     now_ms: u64,
-) -> (RoomOperationId, WebxdcInstanceId) {
+) -> (RoomOperationId, WebxdcInstanceId, [u8; 32]) {
     let bytes = b"PK a scoreboard Yapp".to_vec();
     let dir = tempfile::tempdir().expect("create blob directory");
     let blobs = hub_net::FilesystemBlobStore::load(dir.path().join("blobs"))
@@ -450,7 +450,7 @@ async fn post_app(
         .commit_staged_attachments(&author.device, &mut staged, "", &[], None, now_ms + 1)
         .expect("post the bundle")
         .operation_id;
-    (create, app.instance)
+    (create, app.instance, app.salt)
 }
 
 /// A bot Space: the owner is the bot, `members` its members, a channel "general" with one poll
@@ -461,6 +461,7 @@ struct BotSpace {
     card: RoomOperationId,
     app_message: RoomOperationId,
     instance: WebxdcInstanceId,
+    salt: [u8; 32],
     script: broadcast::Receiver<BotInteractionEvent>,
 }
 
@@ -484,7 +485,7 @@ async fn bot_space(bot: &TestAccount, members: &[&TestAccount]) -> BotSpace {
         )
         .expect("the bot posts its card")
         .operation_id;
-    let (app_message, instance) = post_app(bot, room_id, channel_id, now_ms()).await;
+    let (app_message, instance, salt) = post_app(bot, room_id, channel_id, now_ms()).await;
     let mut methods = std::collections::BTreeMap::new();
     methods.insert("score.get".to_owned(), YappMethodRule::default());
     methods.insert(
@@ -524,6 +525,7 @@ async fn bot_space(bot: &TestAccount, members: &[&TestAccount]) -> BotSpace {
         card,
         app_message,
         instance,
+        salt,
         script: rooms.bot_interaction_events(),
     }
 }
@@ -941,6 +943,8 @@ async fn yapp_calls_are_checked_against_the_declared_surface_and_answered_privat
         BotInteractionEventKind::YappCall {
             message: space.app_message,
             instance: space.instance,
+            sender_addr: hub_crypto::WebxdcAddressKey::for_instance_salt(&space.salt)
+                .account_addr(member.account_id()),
             method: "score.add".to_owned(),
             params: points(HostValue::Integer(3)),
         }
@@ -1347,7 +1351,7 @@ async fn the_member_s_device_presses_calls_and_sees_the_edit_end_to_end() {
         "the member never held the bot's card and flag"
     );
     // A Yapp the member, no bot, posts: calls to it refuse.
-    let (person_app, _) = post_app(&member, space.room_id, space.channel_id, now_ms()).await;
+    let (person_app, _, _) = post_app(&member, space.room_id, space.channel_id, now_ms()).await;
     let messages_before = member_rooms
         .messages(
             &member.device,

@@ -60,6 +60,7 @@ mod threads;
 mod webxdc_lane;
 mod yapp_gate;
 mod yappers_server;
+mod yappers_server_samples;
 
 pub(super) async fn call(
     exec: &Exec,
@@ -198,7 +199,8 @@ async fn poll(
                     | 44..=48
                     | 50..=57
                     | 61
-                    | 64,
+                    | 64
+                    | 69,
                 ]
             ) {
                 180
@@ -508,6 +510,7 @@ coverage_ranks! {
     66 => yappers_server::run(exec).await,
     67 => dm_poke::run(exec).await,
     68 => remote_control::run(exec).await,
+    69 => yappers_server_samples::run(exec).await,
 }
 
 #[cfg(test)]

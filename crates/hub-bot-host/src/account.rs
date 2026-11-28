@@ -5,6 +5,12 @@
 use serde_json::Value;
 use std::{collections::BTreeMap, future::Future, path::PathBuf, pin::Pin};
 
+use hub_app::{BotHostDeclarations, BotHostStatus, BotInteractionEvent, BotReplyAnswer};
+use hub_core::{
+    bot_interaction::BotCallId,
+    ids::{AccountId, RoomId},
+};
+
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// A refusal with the app's stable command code (`scoped_send_paced`, ...).
@@ -128,12 +134,16 @@ pub enum AccountCall {
         reply_to: Option<String>,
         files: Vec<PathBuf>,
         sticker: Option<String>,
+        /// The message's embeds and components (a thumbnail names one of `files`).
+        rich: hub_app::ScopedBotRich,
     },
     Edit {
         space: String,
         channel: String,
         id: String,
         text: String,
+        /// The embeds and components that replace the message's; empty removes them.
+        rich: hub_app::ScopedBotRich,
     },
     Delete {
         space: String,
@@ -269,6 +279,23 @@ pub trait BotAccount: Send + Sync + 'static {
     fn subscribe_yapp_updates(
         &self,
     ) -> tokio::sync::broadcast::Receiver<hub_app::webxdc::WebxdcUpdateNotice>;
+    /// The bot's verified interactions (button presses, select choices, Yapp calls). Holding a
+    /// receiver is what tells the app a script listens; it is dropped while the script stops.
+    fn subscribe_bot_interactions(&self) -> tokio::sync::broadcast::Receiver<BotInteractionEvent>;
+    /// Declares what this bot accepts ([`hub_app::ScopedRoomUseCases::declare_bot_host`]);
+    /// replaces the declaration before.
+    fn declare_bot_host(&self, declarations: BotHostDeclarations);
+    /// Answers one interaction on the session it came in on
+    /// ([`hub_app::ScopedRoomUseCases::reply_bot_interaction`]).
+    fn reply_bot_interaction(
+        &self,
+        room_id: RoomId,
+        sender: AccountId,
+        call_id: BotCallId,
+        answer: BotReplyAnswer,
+    ) -> Result<(), AccountError>;
+    /// The app's content-free interaction counters ([`hub_app::ScopedRoomUseCases::bot_host_status`]).
+    fn bot_host_status(&self) -> BotHostStatus;
 }
 
 #[cfg(test)]

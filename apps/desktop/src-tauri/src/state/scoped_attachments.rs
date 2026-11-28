@@ -637,6 +637,60 @@ impl DesktopState {
         references: Option<Vec<super::ScopedTextReferenceInput>>,
         attachment_selection: ScopedAttachmentSelectionRef,
     ) -> Result<ScopedSendAttachmentsResponse, DesktopStateError> {
+        self.scoped_send_attachments_with_rich(
+            space_id,
+            channel_id,
+            text,
+            reply_to,
+            thread,
+            mentions,
+            references,
+            attachment_selection,
+            None,
+        )
+        .await
+    }
+
+    /// [`Self::scoped_send_attachments`] for a bot's message: `rich`'s embeds and components
+    /// ride with the files, an embed thumbnail naming one by index.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn scoped_send_bot_attachments(
+        &self,
+        space_id: String,
+        channel_id: String,
+        text: Option<String>,
+        reply_to: Option<String>,
+        thread: Option<String>,
+        rich: hub_app::ScopedBotRich,
+        attachment_selection: ScopedAttachmentSelectionRef,
+    ) -> Result<ScopedSendAttachmentsResponse, DesktopStateError> {
+        self.scoped_send_attachments_with_rich(
+            space_id,
+            channel_id,
+            text,
+            reply_to,
+            thread,
+            Vec::new(),
+            None,
+            attachment_selection,
+            Some(rich),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn scoped_send_attachments_with_rich(
+        &self,
+        space_id: String,
+        channel_id: String,
+        text: Option<String>,
+        reply_to: Option<String>,
+        thread: Option<String>,
+        mentions: Vec<String>,
+        references: Option<Vec<super::ScopedTextReferenceInput>>,
+        attachment_selection: ScopedAttachmentSelectionRef,
+        rich: Option<hub_app::ScopedBotRich>,
+    ) -> Result<ScopedSendAttachmentsResponse, DesktopStateError> {
         let thread = thread
             .as_deref()
             .map(parse_scoped_operation_id)
@@ -683,6 +737,7 @@ impl DesktopState {
                 thread,
                 &lease,
                 attachment_selection.allow_unstripped,
+                rich.as_ref(),
                 now,
             )
             .await;
@@ -737,6 +792,7 @@ impl DesktopState {
         thread: Option<RoomOperationId>,
         lease: &AttachmentSelectionLease,
         allow_unstripped: bool,
+        rich: Option<&hub_app::ScopedBotRich>,
         now: u64,
     ) -> Result<ScopedMessageSent, DesktopStateError> {
         // Lease first, matching `scoped_set_space_avatar`'s own order
@@ -790,6 +846,7 @@ impl DesktopState {
                 reply_to,
                 app: None,
                 thread,
+                rich: rich.cloned(),
             },
             outgoing,
             &blobs,
@@ -861,6 +918,7 @@ impl DesktopState {
                     reply_to: None,
                     app,
                     thread: None,
+                    rich: None,
                 },
                 outgoing,
                 &blobs,
@@ -902,6 +960,7 @@ impl DesktopState {
             reply_to,
             app,
             thread,
+            rich,
         } = message;
         let started = std::time::Instant::now();
         let files = outgoing.len();
@@ -949,6 +1008,7 @@ impl DesktopState {
             return Err(map_scoped_room_error(error));
         }
         staged.set_thread(thread);
+        staged.set_bot_rich(rich);
         let _operation = self.operations.write().await;
         if !self.device_binding_is_current(&binding, &device) {
             device.lock();
@@ -2017,6 +2077,8 @@ struct ScopedAttachmentMessage<'a> {
     app: Option<(String, Option<[u8; 32]>, [u8; 32])>,
     /// docs/design/threads.md: the thread the message goes into.
     thread: Option<RoomOperationId>,
+    /// A bot's embeds and components; a thumbnail names one of `outgoing` by index.
+    rich: Option<hub_app::ScopedBotRich>,
 }
 
 #[cfg(test)]

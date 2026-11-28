@@ -15,7 +15,7 @@ async fn offline_peer_catchup(sender: usize, returning: &[usize]) {
     let _serial = SERIAL.lock().await;
     tokio::time::timeout(Duration::from_secs(180), async {
         let mailbox = Mailbox::start().await;
-        let mut devices = three_siblings_and_a_friend(&mailbox).await;
+        let (mailbox, mut devices) = three_siblings_and_a_friend_on_task(mailbox).await;
         let account = devices[sender].account();
         let peer = devices[returning[0]].account();
         for index in returning {
@@ -117,7 +117,8 @@ async fn a_future_stamped_dm_gets_mailbox_custody_on_its_first_wake() {
     let _serial = SERIAL.lock().await;
     tokio::time::timeout(Duration::from_secs(180), async {
         let mailbox = Mailbox::start().await;
-        let [mut d1, mut d2, mut d3, mut friend] = three_siblings_and_a_friend(&mailbox).await;
+        let (mailbox, [mut d1, mut d2, mut d3, mut friend]) =
+            three_siblings_and_a_friend_on_task(mailbox).await;
         let peer = friend.account();
         d1.network().prepare_friend_invite(now_ms()).await.unwrap();
         assert!(

@@ -13,6 +13,12 @@
 //! `4` float (8 bytes, little-endian IEEE 754, finite),
 //! `5` string (varint length, UTF-8), `6` list (varint count, items), `7` map (varint count,
 //! then key string and value pairs, keys strictly ascending).
+//!
+//! JSON text (a Yapp host call's params, a bot's result) is read by a strict parser: a key
+//! written twice is refused rather than silently keeping the last one, and the value's own
+//! bounds are checked as its canonical bytes are.
+
+use serde_json::Value;
 
 /// The deepest a value nests: a list or map at the top is depth 1.
 pub const HOST_VALUE_DEPTH: usize = 8;
@@ -203,6 +209,64 @@ impl HostValue {
         Ok(value)
     }
 
+    /// Reads one JSON value, strict about duplicate keys: `{"a":1,"a":2}` is refused, never
+    /// silently read as the last one. The value's depth, key count, forbidden keys and number
+    /// finiteness are checked as [`Self::encode`] checks them.
+    pub fn from_json_str(text: &str) -> Result<Self, HostValueError> {
+        let value: StrictJson =
+            serde_json::from_str(text).map_err(|_| HostValueError::Malformed)?;
+        Self::checked(value.0)
+    }
+
+    /// Reads an already parsed JSON value. A duplicate key is already gone from a
+    /// [`Value`], so only text read through [`Self::from_json_str`] refuses one.
+    pub fn from_json_value(value: &Value) -> Result<Self, HostValueError> {
+        fn convert(value: &Value) -> HostValue {
+            match value {
+                Value::Null => HostValue::Null,
+                Value::Bool(value) => HostValue::Bool(*value),
+                Value::Number(number) => match number.as_i64() {
+                    Some(integer) => HostValue::Integer(integer),
+                    None => HostValue::Float(number.as_f64().unwrap_or_default()),
+                },
+                Value::String(text) => HostValue::String(text.clone()),
+                Value::Array(items) => HostValue::List(items.iter().map(convert).collect()),
+                Value::Object(map) => HostValue::Map(
+                    map.iter()
+                        .map(|(key, value)| (key.clone(), convert(value)))
+                        .collect(),
+                ),
+            }
+        }
+        Self::checked(convert(value))
+    }
+
+    /// This value as JSON. Every float is finite and every map is ordered by bytes already.
+    pub fn to_json_value(&self) -> Value {
+        match self {
+            Self::Null => Value::Null,
+            Self::Bool(value) => Value::Bool(*value),
+            Self::Integer(integer) => Value::from(*integer),
+            Self::Float(float) => {
+                serde_json::Number::from_f64(*float).map_or(Value::Null, Value::Number)
+            }
+            Self::String(text) => Value::String(text.clone()),
+            Self::List(items) => Value::Array(items.iter().map(Self::to_json_value).collect()),
+            Self::Map(entries) => Value::Object(
+                entries
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.to_json_value()))
+                    .collect(),
+            ),
+        }
+    }
+
+    /// The same checks the canonical encoding applies to a value built in memory.
+    fn checked(value: HostValue) -> Result<Self, HostValueError> {
+        value.encode(usize::MAX)?;
+        Ok(value)
+    }
+
     /// The canonical bytes of this value, checked as [`Self::decode`] checks them.
     pub fn encode(&self, bound: usize) -> Result<Vec<u8>, HostValueError> {
         let mut out = Vec::new();
@@ -260,5 +324,148 @@ impl HostValue {
                 }
             }
         }
+    }
+}
+
+/// A JSON value read strictly: a key written twice is an error, not a silent overwrite.
+struct StrictJson(HostValue);
+
+impl<'de> serde::Deserialize<'de> for StrictJson {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer
+            .deserialize_any(StrictJsonVisitor)
+            .map(StrictJson)
+    }
+}
+
+struct StrictJsonVisitor;
+
+impl<'de> serde::de::Visitor<'de> for StrictJsonVisitor {
+    type Value = HostValue;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a JSON value")
+    }
+
+    fn visit_unit<E>(self) -> Result<HostValue, E> {
+        Ok(HostValue::Null)
+    }
+
+    fn visit_none<E>(self) -> Result<HostValue, E> {
+        Ok(HostValue::Null)
+    }
+
+    fn visit_some<D: serde::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<HostValue, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+
+    fn visit_bool<E>(self, value: bool) -> Result<HostValue, E> {
+        Ok(HostValue::Bool(value))
+    }
+
+    fn visit_i64<E>(self, value: i64) -> Result<HostValue, E> {
+        Ok(HostValue::Integer(value))
+    }
+
+    fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<HostValue, E> {
+        Ok(i64::try_from(value).map_or(HostValue::Float(value as f64), HostValue::Integer))
+    }
+
+    fn visit_f64<E: serde::de::Error>(self, value: f64) -> Result<HostValue, E> {
+        if value.is_finite() {
+            Ok(HostValue::Float(value))
+        } else {
+            Err(E::custom("a number is not finite"))
+        }
+    }
+
+    fn visit_str<E>(self, value: &str) -> Result<HostValue, E> {
+        Ok(HostValue::String(value.to_owned()))
+    }
+
+    fn visit_string<E>(self, value: String) -> Result<HostValue, E> {
+        Ok(HostValue::String(value))
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<HostValue, A::Error> {
+        let mut items = Vec::new();
+        while let Some(StrictJson(item)) = seq.next_element()? {
+            items.push(item);
+        }
+        Ok(HostValue::List(items))
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<HostValue, A::Error> {
+        let mut entries = std::collections::BTreeMap::new();
+        while let Some(key) = map.next_key::<String>()? {
+            let StrictJson(value) = map.next_value()?;
+            if entries.insert(key, value).is_some() {
+                return Err(serde::de::Error::custom("a key is written twice"));
+            }
+        }
+        Ok(HostValue::Map(entries.into_iter().collect()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_reads_into_canonical_values_and_back() {
+        let value =
+            HostValue::from_json_str(r#"{"b": [1, 2.5, "x", null, true], "a": -3}"#).unwrap();
+        assert_eq!(
+            value,
+            HostValue::Map(vec![
+                ("a".to_owned(), HostValue::Integer(-3)),
+                (
+                    "b".to_owned(),
+                    HostValue::List(vec![
+                        HostValue::Integer(1),
+                        HostValue::Float(2.5),
+                        HostValue::String("x".to_owned()),
+                        HostValue::Null,
+                        HostValue::Bool(true),
+                    ])
+                ),
+            ])
+        );
+        assert_eq!(
+            value.to_json_value(),
+            serde_json::json!({"a": -3, "b": [1, 2.5, "x", null, true]})
+        );
+        let json = serde_json::json!({"n": [0.5, [-1, {"k": false}]]});
+        assert_eq!(
+            HostValue::from_json_value(&json).unwrap().to_json_value(),
+            json
+        );
+    }
+
+    #[test]
+    fn strict_json_refuses_duplicates_forbidden_keys_and_bounds() {
+        for hostile in [
+            r#"{"a": 1, "a": 2}"#,
+            r#"{"b": {"x": 1, "x": 1}}"#,
+            r#"{"__proto__": 1}"#,
+            r#"{"constructor": {}}"#,
+            r#"{"prototype": {}}"#,
+            "[[[[[[[[[1]]]]]]]]]",
+            "not json",
+        ] {
+            assert!(HostValue::from_json_str(hostile).is_err(), "{hostile}");
+        }
+        let many = format!(
+            "{{{}}}",
+            (0..65)
+                .map(|index| format!("\"k{index:02}\": 0"))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        assert!(HostValue::from_json_str(&many).is_err());
+        assert!(HostValue::from_json_str("\"x\"").is_ok());
     }
 }
