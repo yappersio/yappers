@@ -13,6 +13,14 @@ import { getThemePack } from "../../shared/theme/packRegistry";
 
 import { MeshFoot, ScopedMemberPanel } from "./ScopedMemberPanel";
 import { ScopedMemberSections } from "./ScopedMemberSections";
+import type { ScopedMemberPaging } from "./scopedMemberPaging";
+
+// A static render reads a store's initial state, so the paging the panel reads is set here.
+const paging = vi.hoisted(() => ({ current: null as ScopedMemberPaging | null }));
+vi.mock("./scopedMemberPaging", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./scopedMemberPaging")>()),
+  useScopedMemberPaging: () => paging.current,
+}));
 import {
   memberItemOffsets,
   memberListItems,
@@ -101,6 +109,7 @@ const readyEntry: ScopedSpaceMembersEntry = {
       hasAvatar: false,
       photoHash: null,
       profileRevision: null,
+      automated: false,
     },
     {
       accountId: LOCAL_ACCOUNT_ID,
@@ -113,6 +122,7 @@ const readyEntry: ScopedSpaceMembersEntry = {
       hasAvatar: false,
       photoHash: null,
       profileRevision: null,
+      automated: false,
     },
     {
       accountId: OTHER_ACCOUNT_ID,
@@ -125,6 +135,7 @@ const readyEntry: ScopedSpaceMembersEntry = {
       hasAvatar: false,
       photoHash: null,
       profileRevision: null,
+      automated: false,
     },
   ],
 };
@@ -420,6 +431,7 @@ describe("ScopedMemberPanel roles and Admins", () => {
       hasAvatar: false,
       photoHash: null,
       profileRevision: null,
+      automated: false,
     });
     return {
       ...readyEntry,
@@ -781,6 +793,7 @@ describe("ScopedMemberSections windowing", () => {
     hasAvatar: false,
     photoHash: null,
     profileRevision: null,
+    automated: false,
   }));
   const naming = {
     localAccountId: LOCAL_ACCOUNT_ID,
@@ -861,5 +874,46 @@ describe("ScopedMemberSections windowing", () => {
         if (index > 0) expect(offset).toBeGreaterThan(placed[index - 1] ?? Infinity);
       });
     }
+  });
+});
+
+describe("bots in the member list (docs/design/bot-accounts.md)", () => {
+  afterEach(() => {
+    paging.current = null;
+  });
+
+  /** The ready list with the owner's account declared automated. */
+  const withBot: ScopedSpaceMembersEntry = {
+    ...readyEntry,
+    members: readyEntry.members.map((row) =>
+      row.accountId === OWNER_ACCOUNT_ID ? { ...row, automated: true } : row,
+    ),
+  };
+
+  it("draws the BOT badge in the bot's row alone, on its name line", () => {
+    const html = render(false, withBot);
+    const bot = rowOf(html, nameOf(OWNER_ACCOUNT_ID, LOCAL_ACCOUNT_ID));
+    expect(bot).toContain('data-scope="bot-badge"');
+    const name = bot.indexOf('data-part="name"');
+    expect(name).toBeGreaterThan(-1);
+    expect(bot.indexOf('data-scope="bot-badge"')).toBeGreaterThan(name);
+    for (const row of withBot.members.filter((one) => one.accountId !== OWNER_ACCOUNT_ID)) {
+      expect(rowOf(html, nameOf(row.accountId, LOCAL_ACCOUNT_ID))).not.toContain('data-scope="bot-badge"');
+    }
+    expect(render(false)).not.toContain('data-scope="bot-badge"');
+  });
+
+  it("says under its header how many bots the Space has, and nothing without one", () => {
+    paging.current = { next: null, total: withBot.members.length, bots: 1 };
+    const html = render(false, withBot);
+    // A row of its own right after the header: the heading keeps its count whole in every look.
+    const header = html.slice(html.indexOf('data-part="header"'), html.indexOf("</header>"));
+    expect(header).not.toContain('data-part="bots"');
+    const after = html.slice(html.indexOf("</header>"));
+    expect(after.indexOf('data-part="bots-row"')).toBeGreaterThan(-1);
+    expect(after.indexOf('data-part="bots-row"')).toBeLessThan(after.indexOf('data-part="row"'));
+    expect(after).toContain("1 bot");
+    paging.current = { next: null, total: readyEntry.members.length, bots: 0 };
+    expect(render(false)).not.toContain('data-part="bots"');
   });
 });

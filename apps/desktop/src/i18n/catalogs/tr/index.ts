@@ -26,6 +26,7 @@ import { experiencePixelMessages } from "./experiencePixel";
 import { experienceRelayMessages } from "./experienceRelay";
 import { experienceSkyMessages } from "./experienceSky";
 import { feedbackMessages } from "./feedback";
+import { firstSpaceMessages } from "./firstSpace";
 import { expressionsMessages } from "./expressions";
 import { friendSafetyMessages } from "./friendSafety";
 import { groupsMessages } from "./groups";
@@ -49,10 +50,12 @@ import { recoveryMessages } from "./recovery";
 import { salvageMessages } from "./salvage";
 import { roleLooksMessages } from "./roleLooks";
 import { scopedSpacesMessages } from "./scopedSpaces";
+import { botCommandsMessages } from "./botCommands";
 import { threadsMessages } from "./threads";
 import { screenShareMessages } from "./screenShare";
 import { settingsMessages } from "./settings";
 import { sharedContentMessages } from "./sharedContent";
+import { spaceTemplatesMessages } from "./spaceTemplates";
 import { shellMessages } from "./shell";
 import { syncStatusMessages } from "./syncStatus";
 import { shortCodesMessages } from "./shortCodes";
@@ -86,6 +89,7 @@ export const trCatalog: MessageCatalog = isolateCatalog({
   diagnostics: diagnosticsMessages,
   dock: dockMessages,
   feedback: feedbackMessages,
+  firstSpace: firstSpaceMessages,
   expressions: expressionsMessages,
   groups: groupsMessages,
   home: homeMessages,
@@ -93,6 +97,7 @@ export const trCatalog: MessageCatalog = isolateCatalog({
   mobile: mobileMessages,
   messageBody: messageBodyMessages,
   scopedSpaces: scopedSpacesMessages,
+  botCommands: botCommandsMessages,
   threads: threadsMessages,
   dmFiles: dmFilesMessages,
   downloads: downloadsMessages,
@@ -122,6 +127,7 @@ export const trCatalog: MessageCatalog = isolateCatalog({
   iconPicker: iconPickerMessages,
   inviteFlow: inviteFlowMessages,
   viewer: viewerMessages,
+  spaceTemplates: spaceTemplatesMessages,
   shell: shellMessages,
   syncStatus: syncStatusMessages,
   spaceAdmin: spaceAdminMessages,

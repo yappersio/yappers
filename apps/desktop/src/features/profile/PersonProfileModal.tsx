@@ -23,8 +23,10 @@ import { useAccountHints } from "../people/useAccountHints";
 import { utilityStore } from "../../state/utility/utilityStore";
 import { AccountIdentity } from "../../shared/ui/identity/AccountIdentity";
 import { contactDisplayName, unnamedContactName, useKnownMemberNames } from "../people/personName";
+import { isBotAccount, useKnownBots } from "../people/automatedAccounts";
 import { FriendSafetyEntry, VerifiedFriendTag } from "../friendSafety/FriendSafetyWords";
 import { ProfileSummary } from "./ProfileSummary";
+import { BotProfileCommands } from "../scopedSpaces/botCommands/BotProfileCommands";
 import { TrustedFriendTag } from "../../shared/backup/BackupBuddyProfile";
 
 /**
@@ -56,6 +58,7 @@ export function usePersonProfileDetails(
   const { messages } = useI18n();
   const text = messages.people;
   const memberNames = useKnownMemberNames();
+  const knownBots = useKnownBots();
   const presenceOf = usePersonPresenceLookup(accountId);
   const friend = contact?.state === "accepted" ? contact : null;
   const name =
@@ -64,7 +67,8 @@ export function usePersonProfileDetails(
       : (memberNames.get(peerAccountId) ??
         unnamedContactName({ accountId: peerAccountId, state: "pending" }, messages));
   const shown = presenceOf(peerAccountId, friend?.profile?.status ?? null);
-  return { messages, text, friend, name, shown };
+  const bot = isBotAccount(peerAccountId, contact, knownBots);
+  return { messages, text, friend, name, shown, bot };
 }
 
 /**
@@ -79,15 +83,18 @@ export function PersonProfileCard({
   contact,
   titleId,
   placement = "dialog",
+  spaceId,
 }: {
   accountId: string;
   peerAccountId: string;
   contact: ContactSnapshot | null;
+  /** The Space the card opened in: a bot's card there lists its commands and what it can do. */
+  spaceId?: string;
   /** The profile name's id, for a host that names its dialog from it. */
   titleId?: string;
   placement?: "dialog" | "popover";
 }) {
-  const { text, friend, name, shown } = usePersonProfileDetails(
+  const { text, friend, name, shown, bot } = usePersonProfileDetails(
     accountId,
     peerAccountId,
     contact,
@@ -107,6 +114,7 @@ export function PersonProfileCard({
         about={friend?.profile?.about ?? null}
         aboutLabel={text.aboutLabel}
         banner={friend?.profile?.banner}
+        bot={bot}
         fields={
           <div data-scope="person-card" data-part="field" data-field="account"
             className="hub-has-scope hub-scope-person-card hub-has-part hub-part-field"
@@ -131,6 +139,9 @@ export function PersonProfileCard({
         name={name}
         friend={friend !== null}
       />
+      {bot && spaceId !== undefined && (
+        <BotProfileCommands accountId={accountId} spaceId={spaceId} botAccountId={peerAccountId} botName={name} />
+      )}
     </section>
   );
 }
@@ -225,7 +236,7 @@ export function PersonProfileModal({
   onClose(): void;
 }) {
   const { messages } = useI18n();
-  const { friend, name, shown } = usePersonProfileDetails(accountId, peerAccountId, contact);
+  const { friend, name, shown, bot } = usePersonProfileDetails(accountId, peerAccountId, contact);
   const [origin] = useState(() => recentPress()?.getBoundingClientRect() ?? null);
   const actions = usePersonProfileActions({ accountId, peerAccountId, name, contact, spaceId, onClose });
 
@@ -238,8 +249,11 @@ export function PersonProfileModal({
           key={peerAccountId} accountId={peerAccountId} name={name}
           presence={friend === null ? null : shown.dot}
           status={friend === null ? null : shown.label}
-          about={friend?.profile?.about ?? null} banner={friend?.profile?.banner}
+          about={friend?.profile?.about ?? null} banner={friend?.profile?.banner} bot={bot}
         />
+        {bot && spaceId !== undefined && (
+          <BotProfileCommands accountId={accountId} spaceId={spaceId} botAccountId={peerAccountId} botName={name} />
+        )}
       </HubDialog>
     );
   }
@@ -261,6 +275,7 @@ export function PersonProfileModal({
         peerAccountId={peerAccountId}
         contact={contact}
         placement="dialog"
+        spaceId={spaceId}
       />
     </HubDialog>
   );

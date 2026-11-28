@@ -2133,6 +2133,7 @@ fn a_fold_matches_the_local_accounts_current_name() {
                 status: None,
                 avatar: crate::ProfileAvatarUpdate::Keep,
                 banner: crate::ProfileBannerUpdate::Keep,
+                automated: None,
             },
             500,
         )
@@ -2183,6 +2184,7 @@ fn a_held_name_mention_does_not_raise_the_flag_again() {
                 status: None,
                 avatar: crate::ProfileAvatarUpdate::Keep,
                 banner: crate::ProfileBannerUpdate::Keep,
+                automated: None,
             },
             1_100,
         )

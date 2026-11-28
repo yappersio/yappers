@@ -8,12 +8,13 @@ import {
 export function parseContactProfile(value: unknown): ContactProfileSnapshot {
   const profile = record(value, "Contact profile");
   exactKeys(profile, ["displayName", "about", "status", "hasAvatar", "photoHash", "banner",
-    "revision"], "Contact profile");
+    "automated", "revision"], "Contact profile");
   if (typeof profile.displayName !== "string") {
     throw new BridgeValidationError("Profile name is invalid");
   }
   for (const key of ["about", "status", "banner"]) assertOptionalString(profile[key], key);
   assertBoolean(profile.hasAvatar, "Profile avatar");
+  assertBoolean(profile.automated, "Profile automated");
   assertOptionalScopedId(profile.photoHash, "Profile photo");
   if (profile.revision !== null) assertSafeCount(profile.revision, "Profile revision");
   return profile as unknown as ContactProfileSnapshot;

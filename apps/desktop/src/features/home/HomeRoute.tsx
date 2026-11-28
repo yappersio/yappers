@@ -25,6 +25,7 @@ import { MobileHome } from "../../mobile/MobileHome";
 import { HomePanel } from "./HomePanel";
 import { HomeRecent } from "./HomeRecent";
 import { HomeContext } from "./HomeContext";
+import { HomeFirstSpaceWelcome } from "../onboarding/firstSpace/HomeFirstSpaceWelcome";
 import { deriveHomeAttention } from "./homeModel";
 
 /** The local time of day, for the hero's greeting (design-system 10.10). */
@@ -83,10 +84,18 @@ export const HomeRoute = memo(function HomeRoute({
   const editProfile = () =>
     void openModal({ kind: "profile-edit", target: { accountId }, origin: "profile-trigger" });
 
-  if (mobile) return <MobileHome key={accountId} accountId={accountId} profile={profile} contacts={contacts} backend={backend} refreshState={refreshState} />;
+  if (mobile) {
+    return (
+      <>
+        <HomeFirstSpaceWelcome accountId={accountId} />
+        <MobileHome key={accountId} accountId={accountId} profile={profile} contacts={contacts} backend={backend} refreshState={refreshState} />
+      </>
+    );
+  }
 
   return (
     <>
+      <HomeFirstSpaceWelcome accountId={accountId} />
       <HomeNav accountId={accountId} contacts={contacts} />
       <section data-scope="home" data-part="root" aria-labelledby="home-title"
         className="hub-has-scope hub-scope-home hub-has-part hub-part-root"

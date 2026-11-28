@@ -1,0 +1,6 @@
+@layer hub.mobile {
+  :root[data-mobile-runtime] .hub-first-space-join.hub-scope-button .hub-part-label {
+    white-space: normal;
+    text-align: start;
+  }
+}

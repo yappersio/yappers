@@ -171,6 +171,7 @@ function contact(
       status: null,
       hasAvatar: false, photoHash: null, banner: null,
       revision: 1,
+      automated: false,
     },
     canAccept: state === "pending",
     canIgnore: state === "pending",

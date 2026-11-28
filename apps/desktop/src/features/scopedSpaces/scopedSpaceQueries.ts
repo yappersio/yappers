@@ -273,17 +273,19 @@ async function fetchMembersOnce(store: ScopedSpaceQueryStore, spaceId: string): 
     let after: string | null = null;
     let pages = 0;
     let total = 0;
+    let bots = 0;
     do {
       const page = await scopedSpaceMembersPage(spaceId, after, MEMBER_PAGE);
       if (!isLatestGeneration(store, key, generation)) return;
       loaded.push(...page.members);
       after = page.next;
       total = page.total;
+      bots = page.bots;
       pages += 1;
     } while (after !== null && pages < pagesWanted);
     // Every avatar of these people learns whether, and at which revision, a photo is held.
     publishPhotoMarks(marksOfMembers(spaceId, loaded));
-    setScopedMemberPaging(spaceId, { next: after, total });
+    setScopedMemberPaging(spaceId, { next: after, total, bots });
     store.getState().replace(key, {
       kind: "members",
       spaceId,
@@ -331,7 +333,7 @@ export async function loadMoreScopedSpaceMembers(
     const known = new Set(current.members.map((member) => member.accountId));
     const fresh = page.members.filter((member) => !known.has(member.accountId));
     publishPhotoMarks(marksOfMembers(spaceId, fresh));
-    setScopedMemberPaging(spaceId, { next: page.next, total: page.total });
+    setScopedMemberPaging(spaceId, { next: page.next, total: page.total, bots: page.bots });
     store.getState().replace(key, { ...current, members: [...current.members, ...fresh] });
   } catch {
     // The next time the last rows come on screen asks again.

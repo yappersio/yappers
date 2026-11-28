@@ -20,7 +20,7 @@ function contact(state: ContactSnapshot["state"], displayName: string | null, ac
     state,
     requestId: state === "pending" ? "request-1" : null,
     profile: displayName === null ? null : {
-      displayName, about: null, status: null, hasAvatar: false, photoHash: null, banner: null,
+      displayName, about: null, status: null, hasAvatar: false, photoHash: null, banner: null, automated: false,
       revision: state === "pending" ? null : 3,
     },
     canAccept: false,

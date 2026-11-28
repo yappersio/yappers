@@ -263,6 +263,10 @@ extensions! {
         /// Even: an older build shows the message inline in the channel.
         /// Read through [`ChannelMessagePayload::thread_of`].
         24 => thread: Option<RoomOperationId>,
+        /// A slash command a member runs (docs/design/bot-accounts.md, "Commands"): the bot,
+        /// the command and its typed options. The message's text is the readable fallback
+        /// `/<name> <option>:<value> …`. Even: an older build shows the text.
+        26 => bot_command: crate::bot_commands::BotInvocation,
     }
 }
 
@@ -589,6 +593,12 @@ impl ChannelMessagePayload {
         {
             return Err(ChannelMessagePayloadError::InvalidPollMarker);
         }
+        // A command message always carries its readable fallback, which an older build shows.
+        if let Some(invocation) = &self.ext.bot_command
+            && (self.text.is_none() || invocation.validate_shape().is_err())
+        {
+            return Err(ChannelMessagePayloadError::InvalidBotInvocation);
+        }
         Ok(())
     }
 }
@@ -762,4 +772,6 @@ pub enum ChannelMessagePayloadError {
     InvalidReplyReference,
     #[error("channel message poll marker is invalid")]
     InvalidPollMarker,
+    #[error("channel message bot command invocation is invalid")]
+    InvalidBotInvocation,
 }

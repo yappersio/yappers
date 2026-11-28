@@ -69,6 +69,8 @@ pub struct AccountProfile {
     pub photo_hash: Option<[u8; 32]>,
     /// C25: the built-in backdrop key the profile names as its banner.
     pub banner: Option<String>,
+    /// The account declares itself automated (a bot).
+    pub automated: bool,
     pub revision: u64,
 }
 
@@ -83,6 +85,8 @@ pub struct AccountPeerProfile {
     pub photo_hash: Option<[u8; 32]>,
     /// C25: the built-in backdrop key the contact's signed card names as its banner.
     pub banner: Option<String>,
+    /// The contact's signed card declares the account automated (a bot).
+    pub automated: bool,
     pub revision: Option<u64>,
 }
 
@@ -373,6 +377,10 @@ impl HubApp {
                 profile,
                 self.projected_banner(account_id, profile),
                 avatar.map(|reference| reference.hash.into_bytes()),
+                self.profile_automated(account_id, profile.operation_id)
+                    .ok()
+                    .flatten()
+                    .unwrap_or(false),
             )
         });
         // G7-02: every accepted contact's card in one read, not one checkpoint load each.
@@ -565,6 +573,7 @@ fn account_profile(
     profile: &ProfileView,
     banner: Option<String>,
     photo_hash: Option<[u8; 32]>,
+    automated: bool,
 ) -> AccountProfile {
     AccountProfile {
         display_name: profile.display_name.as_str().to_owned(),
@@ -579,6 +588,7 @@ fn account_profile(
         has_avatar: photo_hash.is_some(),
         photo_hash,
         banner,
+        automated,
         revision: profile.revision,
     }
 }
@@ -593,6 +603,7 @@ fn last_known_profile(display_name: String) -> AccountPeerProfile {
         has_avatar: false,
         photo_hash: None,
         banner: None,
+        automated: false,
         revision: None,
     }
 }
@@ -619,6 +630,7 @@ fn account_peer_profile(snapshot: hub_store::ProfileCacheSnapshot) -> AccountPee
             .banner
             .as_ref()
             .map(|key| key.as_str().to_owned()),
+        automated: profile.ext.automated == Some(true),
         revision: Some(profile.profile_revision),
     }
 }

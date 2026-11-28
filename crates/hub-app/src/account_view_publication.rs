@@ -254,8 +254,18 @@ impl From<AccountViewPublicationError> for PrepareAcceptedArtifactIngressError {
     }
 }
 
-/// C25: per account, its last published view's profile operation and that profile's banner.
-pub(crate) type ProfileBanners = BTreeMap<AccountId, (OperationId, Option<ProfileBannerKey>)>;
+/// What a profile shows beside its stored view, which keeps its shape without them: its banner
+/// (C25) and whether it declares the account automated (a bot).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ProfileFacts {
+    pub(crate) banner: Option<ProfileBannerKey>,
+    pub(crate) automated: bool,
+    /// The command list the profile names (a bot's slash commands).
+    pub(crate) commands: Option<hub_core::bot_commands::BotCommandsRef>,
+}
+
+/// Per account, its last published view's profile operation and that profile's facts.
+pub(crate) type ProfileFactsByAccount = BTreeMap<AccountId, (OperationId, ProfileFacts)>;
 
 impl HubApp {
     pub(crate) fn prepare_accepted_artifact_ingress(
@@ -592,41 +602,87 @@ impl HubApp {
             .account_views()
             .publish_rebuilt_checkpoint_with_receipt(&prepared.evidence, &prepared.checkpoint)?;
         self.remember_network_route_projection(Arc::clone(&prepared.checkpoint), receipt);
-        self.remember_profile_banner(&prepared.base);
+        self.remember_profile_facts(&prepared.base);
         #[cfg(test)]
         assert_rows_match_oracle(self.store(), prepared.evidence.account_id());
         Ok(prepared)
     }
 
-    fn remember_profile_banner(&self, reduction: &hub_viewbase::AccountReduction) {
+    pub(crate) fn remember_profile_facts(&self, reduction: &hub_viewbase::AccountReduction) {
         let account_id = reduction.snapshot().id_body.account_id;
         let profile = reduction.profile();
-        let mut banners = self
-            .profile_banners
+        let mut facts = self
+            .profile_facts
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         match &profile.profile {
             Some(selected) => {
-                banners.insert(account_id, (selected.operation_id, profile.banner.clone()));
+                facts.insert(
+                    account_id,
+                    (selected.operation_id, profile_facts_of(profile)),
+                );
             }
             None => {
-                banners.remove(&account_id);
+                facts.remove(&account_id);
             }
         }
     }
 
     /// C25: the banner of `account_id`'s profile operation `operation_id`, which a view the
-    /// caller read selected. The stored view keeps its shape without the banner, so the banner of
-    /// each published view's profile is kept in memory, and read here; a cold app rebuilds the
-    /// view once. `None` when a newer profile replaced that operation: the caller reads the view
-    /// again.
+    /// caller read selected ([`Self::profile_facts`]).
     pub(crate) fn profile_banner(
         &self,
         account_id: AccountId,
         operation_id: OperationId,
     ) -> Result<Option<Option<ProfileBannerKey>>, RebuildAccountViewError> {
-        if let Some(banner) = self.remembered_profile_banner(account_id, operation_id) {
-            return Ok(Some(banner));
+        Ok(self
+            .profile_facts(account_id, operation_id)?
+            .map(|facts| facts.banner))
+    }
+
+    /// The command list `account_id`'s profile operation `operation_id` names, read like
+    /// [`Self::profile_banner`]: `Some(None)` for a profile that names none.
+    pub(crate) fn profile_commands(
+        &self,
+        account_id: AccountId,
+        operation_id: OperationId,
+    ) -> Result<Option<Option<hub_core::bot_commands::BotCommandsRef>>, RebuildAccountViewError>
+    {
+        Ok(self
+            .profile_facts(account_id, operation_id)?
+            .map(|facts| facts.commands))
+    }
+
+    /// Whether `account_id`'s profile operation `operation_id`, which a view the caller read
+    /// selected, declares the account automated (a bot); read like [`Self::profile_banner`].
+    pub(crate) fn profile_automated(
+        &self,
+        account_id: AccountId,
+        operation_id: OperationId,
+    ) -> Result<Option<bool>, RebuildAccountViewError> {
+        Ok(self
+            .profile_facts(account_id, operation_id)?
+            .map(|facts| facts.automated))
+    }
+
+    /// The facts of `account_id`'s profile operation `operation_id` the stored view does not
+    /// carry: kept in memory for each published view's profile, and read here; a cold app
+    /// rebuilds the view once. `None` when a newer profile replaced that operation: the caller
+    /// reads the view again.
+    fn profile_facts(
+        &self,
+        account_id: AccountId,
+        operation_id: OperationId,
+    ) -> Result<Option<ProfileFacts>, RebuildAccountViewError> {
+        if let Some(facts) = self
+            .profile_facts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&account_id)
+            .filter(|(selected, _)| *selected == operation_id)
+            .map(|(_, facts)| facts.clone())
+        {
+            return Ok(Some(facts));
         }
         let reduction = retry_view_publication(|| self.rebuild_account_reduction(account_id))?;
         let profile = reduction.profile();
@@ -634,20 +690,7 @@ impl HubApp {
             .profile
             .as_ref()
             .filter(|selected| selected.operation_id == operation_id)
-            .map(|_| profile.banner.clone()))
-    }
-
-    fn remembered_profile_banner(
-        &self,
-        account_id: AccountId,
-        operation_id: OperationId,
-    ) -> Option<Option<ProfileBannerKey>> {
-        self.profile_banners
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&account_id)
-            .filter(|(selected, _)| *selected == operation_id)
-            .map(|(_, banner)| banner.clone())
+            .map(|_| profile_facts_of(profile)))
     }
 
     pub fn complete_pairing_catch_up(
@@ -1884,6 +1927,14 @@ pub enum RebuildAccountViewError {
 impl From<AccountViewPublicationError> for RebuildAccountViewError {
     fn from(error: AccountViewPublicationError) -> Self {
         Self::Prepare(Box::new(error))
+    }
+}
+
+fn profile_facts_of(profile: &hub_viewbase::ProfileReduction) -> ProfileFacts {
+    ProfileFacts {
+        banner: profile.banner.clone(),
+        automated: profile.automated,
+        commands: profile.commands,
     }
 }
 

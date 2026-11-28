@@ -63,6 +63,23 @@ export async function saveLogs(diagnostics: string, filterName: string): Promise
 }
 
 /**
+ * Saves a Space template JSON file under `filterName` to a file the user picks. The content is at
+ * most 1 MiB; `null`: the user cancelled.
+ */
+export async function saveSpaceTemplate(
+  content: string,
+  filterName: string,
+): Promise<SavedFile | null> {
+  assertNonEmptyString(content, "content");
+  const stage = () => invoke<unknown>("save_space_template", { content, filterName }).then(parseSavedFile);
+  if (isMobileRuntime()) {
+    const saved = await saveViaAndroidPicker("space-template.json", "application/json", stage);
+    return saved === null ? null : { destination: saved.name };
+  }
+  return stage();
+}
+
+/**
  * Saves the recovery `words` (12 or 24, separated by blanks) under `header` (the warning, in the
  * reader's language) to a file the user picks. The desktop checks that the words are a recovery
  * phrase before it asks where to save. `null`: the user cancelled.

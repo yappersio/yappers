@@ -14,6 +14,10 @@ const primitives = new Set([
   "features/scopedSpaces/RolePills.tsx",
   // A mirrored Space's mark is one leaf on its dock tile and list row, phone and desktop (#171).
   "features/scopedSpaces/SpaceMirrorBadge.tsx",
+  // An automated account's BOT badge and a Space's "N bots" are one leaf mark each, on every
+  // surface that names a bot, phone and desktop (docs/design/bot-accounts.md).
+  "features/people/BotBadge.tsx",
+  "features/scopedSpaces/ScopedBotsCount.tsx",
   "features/dock/FolderArt.tsx",
   "features/profile/ProfileBannerArt.tsx",
   // A profile photo that opens larger is one presentation on every profile (#144).

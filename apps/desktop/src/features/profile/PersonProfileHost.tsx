@@ -197,6 +197,7 @@ function PersonProfilePopover({
           contact={contact}
           titleId={titleId}
           placement="popover"
+          spaceId={spaceId}
         />
         {actions}
       </section>

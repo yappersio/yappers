@@ -175,6 +175,7 @@ describe("the looks a Space scene hands its rows", () => {
       hasAvatar: false,
       photoHash: null,
       profileRevision: null,
+      automated: false,
     };
   }
 

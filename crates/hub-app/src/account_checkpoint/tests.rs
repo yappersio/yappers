@@ -180,6 +180,7 @@ impl Fixture {
                     status: None,
                     avatar: ProfileAvatarUpdate::Keep,
                     banner: ProfileBannerUpdate::Keep,
+                    automated: None,
                 },
                 NOW,
             )

@@ -236,6 +236,8 @@ export interface ScopedSpaceMember {
   profileRevision: number | null;
   /** R4-C-02: the photo's hash (hex), what its read is keyed by; `null` without a photo. */
   photoHash: string | null;
+  /** The member's account declares itself automated (a bot): a BOT badge by its name. */
+  automated: boolean;
 }
 
 function parseScopedSpaceAvatarSummary(value: unknown): ScopedSpaceAvatarSummary {
@@ -467,6 +469,7 @@ function parseScopedSpaceMember(value: unknown): ScopedSpaceMember {
       "hasAvatar",
       "profileRevision",
       "photoHash",
+      "automated",
     ],
     "Scoped space member",
   );
@@ -486,6 +489,7 @@ function parseScopedSpaceMember(value: unknown): ScopedSpaceMember {
     assertSafeCount(member.profileRevision, "Scoped space member profileRevision");
   }
   if (member.photoHash !== null) assertScopedId(member.photoHash, "Scoped space member photoHash");
+  assertBoolean(member.automated, "Scoped space member automated");
   return {
     accountId: member.accountId,
     isOwner: member.isOwner,
@@ -497,6 +501,7 @@ function parseScopedSpaceMember(value: unknown): ScopedSpaceMember {
     hasAvatar: member.hasAvatar,
     profileRevision: member.profileRevision as number | null,
     photoHash: member.photoHash as string | null,
+    automated: member.automated,
   };
 }
 
@@ -507,6 +512,8 @@ export interface ScopedSpaceMembersPage {
   next: string | null;
   /** How many members the Space has. */
   total: number;
+  /** How many of them declare themselves automated (bots). */
+  bots: number;
 }
 
 /** The most members one `scopedSpaceMembersPage` returns (`MAX_MEMBER_PAGE` in `scoped_presence_scale.rs`). */
@@ -517,13 +524,14 @@ export const SCOPED_MEMBER_CARDS_PER_REQUEST = 64;
 
 export function parseScopedSpaceMembersPage(value: unknown): ScopedSpaceMembersPage {
   const page = record(value, "Scoped space members page");
-  exactKeys(page, ["members", "next", "total"], "Scoped space members page");
+  exactKeys(page, ["members", "next", "total", "bots"], "Scoped space members page");
   const members = array(page.members, "Scoped space members page members").map(
     parseScopedSpaceMember,
   );
   assertOptionalScopedId(page.next, "next");
   assertSafeCount(page.total, "Scoped space members page total");
-  return { members, next: page.next, total: page.total };
+  assertSafeCount(page.bots, "Scoped space members page bots");
+  return { members, next: page.next, total: page.total, bots: page.bots };
 }
 
 /** At most `limit` members of `spaceId` after the cursor `after` (`null` for the first page). */

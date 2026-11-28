@@ -290,7 +290,7 @@ describe("scopedAuthor", () => {
       accountId,
       state,
       requestId: null,
-      profile: { displayName, about: null, status: null, hasAvatar: false, photoHash: null, banner: null, revision: null },
+      profile: { displayName, about: null, status: null, hasAvatar: false, photoHash: null, banner: null, automated: false, revision: null },
       canAccept: false,
       canIgnore: false,
       canBlock: false,
@@ -382,6 +382,7 @@ describe("scopedRoleLabel", () => {
       hasAvatar: false,
       photoHash: null,
       profileRevision: null,
+      automated: false,
       ...overrides,
     };
   }

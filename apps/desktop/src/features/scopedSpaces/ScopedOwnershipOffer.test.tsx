@@ -45,6 +45,7 @@ function member(accountId: string, overrides: Partial<ScopedSpaceMember> = {}): 
     hasAvatar: false,
     photoHash: null,
     profileRevision: null,
+    automated: false,
     ...overrides,
   };
 }
@@ -166,7 +167,7 @@ describe("scopedOfferStillPossible", () => {
   });
 
   function seed(isOwner: boolean, members: ScopedSpaceMember[], complete = true) {
-    setScopedMemberPaging(SPACE_ID, { next: complete ? null : LENA, total: 900 });
+    setScopedMemberPaging(SPACE_ID, { next: complete ? null : LENA, total: 900, bots: 0 });
     scopedSpaceQueryStore.getState().replace(SCOPED_SPACE_LIST_KEY, {
       kind: "spaceList",
       status: "ready",

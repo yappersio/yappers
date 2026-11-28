@@ -1,0 +1,31 @@
+{
+  "format": "yappers-space-template",
+  "version": 1,
+  "name": "Games",
+  "description": "Clipes, esquadrões e um lobby para a noite de jogos.",
+  "locale": "pt-BR",
+  "categories": [],
+  "channels": [
+    {
+      "name": "geral",
+      "kind": "text"
+    },
+    {
+      "name": "clipes",
+      "kind": "text"
+    },
+    {
+      "name": "procurar-grupo",
+      "kind": "text"
+    },
+    {
+      "name": "Lobby",
+      "kind": "voice"
+    },
+    {
+      "name": "Esquadrão",
+      "kind": "voice"
+    }
+  ],
+  "roles": []
+}

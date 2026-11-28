@@ -31,6 +31,7 @@ import { SCOPED_SPACE_LIST_KEY } from "../../features/scopedSpaces/scopedSpaceQu
 import { useScopedSpaceQuery } from "../../features/scopedSpaces/scopedSpaceQueryStore";
 import { useScopedDeletedSpaces } from "../../features/scopedSpaces/useScopedDeletedSpaces";
 import { useScopedSpaceListOwner } from "../../features/scopedSpaces/useScopedSpaceListOwner";
+import { FirstRunHintHost } from "../../features/onboarding/firstSpace/FirstRunHintHost";
 import { clearForumThumbCache } from "../../features/scopedSpaces/threads/ScopedForumThumb";
 import {
   useScopedSpacesInvalidationOwner,
@@ -190,6 +191,7 @@ function ReadyDesktopShell({ backend, account, revision }: ReadyDesktopShellProp
           spaces={spaceList.spaces}
           listStatus={listStatus}
         />
+        <FirstRunHintHost accountId={account.accountId} />
       </PersonProfileProvider>
       <WebxdcHost accountId={account.accountId} profileName={account.profile?.displayName ?? null} />
       <UtilityLayer />

@@ -139,6 +139,8 @@ export const spaceAdminMessages = {
     return plural.select(total) === "one" ? "Mostrar o membro" : `Mostrar todos os ${total} membros`;
   },
   showHereNow: "Mostrar quem está aqui",
+  botsCount: (count: number) => (count === 1 ? "1 bot" : `${count} bots`),
+  botsCountHelp: "Os bots leem as mensagens deste Space como os membros.",
   spaceIdLabel: "ID do Space",
   linkedPeers: (count: number) => {
     const plural = new Intl.PluralRules("pt-BR");

@@ -181,6 +181,7 @@ async fn a_revoked_local_device_refuses_to_author_and_writes_nothing() {
             status: None,
             avatar: ProfileAvatarUpdate::Keep,
             banner: ProfileBannerUpdate::Keep,
+            automated: None,
         },
         now_ms(),
     );

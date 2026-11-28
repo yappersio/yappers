@@ -74,6 +74,7 @@ function view(person: Person): MemberView {
       hasAvatar: false,
       photoHash: null,
       profileRevision: null,
+      automated: false,
     },
   };
 }

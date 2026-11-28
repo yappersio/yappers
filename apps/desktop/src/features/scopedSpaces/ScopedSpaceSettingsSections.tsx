@@ -1,6 +1,7 @@
 import {
   ChevronRight,
   Crown,
+  FileDown,
   FolderTree,
   History,
   Pencil,
@@ -47,6 +48,7 @@ import { ScopedSpaceMembersSection } from "./ScopedSpaceMembersSettings";
 import { ScopedNewMemberWaitSetting } from "./ScopedPacingSettings";
 import { ScopedRolesSection } from "./ScopedRolesSection";
 import { ScopedSafetySettings } from "./ScopedSafetySettings";
+import { SaveSpaceTemplateDialog } from "../spaceTemplates/SaveSpaceTemplateDialog";
 import { ScopedSpaceAvatarEditor } from "./ScopedSpaceAvatarEditor";
 import { ScopedSpaceDeleteZone } from "./ScopedSpaceDeleteZone";
 import { ScopedSpaceNameField } from "./ScopedSpaceNameField";
@@ -188,6 +190,8 @@ export function ScopedSpaceSettingsSections({
   const [categoriesOpen, setCategoriesOpen] = useState(false);
   const [backdropOpen, setBackdropOpen] = useState(false);
   const [shortSetting, setShortSetting] = useState<"name" | "history" | "joining" | null>(null);
+  const [saveTemplateOpen, setSaveTemplateOpen] = useState(false);
+  const templateText = messages.spaceTemplates;
 
   const content: Record<SpaceSettingsSectionId, ReactNode> = {
     space: (
@@ -196,6 +200,21 @@ export function ScopedSpaceSettingsSections({
       >
         {can.manageSpace && <ScopedSpaceNameField spaceId={spaceId} spaceName={spaceName} />}
         {can.manageSpace && <ScopedSpaceAvatarEditor spaceId={spaceId} spaceName={spaceName} avatar={avatar} />}
+        {can.manageSpace && (
+          <div data-scope="space-settings" data-part="setting"
+            className="hub-has-scope hub-scope-space-settings hub-has-part hub-part-setting"
+          >
+            <span data-scope="space-settings" data-part="setting-text"
+              className="hub-has-scope hub-scope-space-settings hub-has-part hub-part-setting-text"
+            >
+              <b>{templateText.saveRow}</b>
+              <span>{templateText.saveRowHint}</span>
+            </span>
+            <HubButton type="button" variant="secondary" size="sm" onClick={() => setSaveTemplateOpen(true)}>
+              {templateText.saveRow}
+            </HubButton>
+          </div>
+        )}
         {scopedMayMirror({ isOwner, permissions }) && <ScopedMirrorControl spaceId={spaceId} />}
         <ScopedSpaceRelayControls spaceId={spaceId} spaceName={spaceName} canEdit={can.manageSpace} />
         <div data-scope="space-settings" data-part="setting"
@@ -305,6 +324,14 @@ export function ScopedSpaceSettingsSections({
         {shortSetting === "history" || shortSetting === "joining" ? content[shortSetting] : null}
       </HubDialog>
       <SpaceBackdropDialog spaceId={spaceId} spaceName={spaceName} open={backdropOpen} onClose={() => setBackdropOpen(false)} />
+      {can.manageSpace && (
+        <SaveSpaceTemplateDialog
+          spaceId={spaceId}
+          spaceName={spaceName}
+          open={saveTemplateOpen}
+          onClose={() => setSaveTemplateOpen(false)}
+        />
+      )}
     </>
   );
 
@@ -332,6 +359,7 @@ export function ScopedSpaceSettingsSections({
         <div className="mobile-settings-index">
           <section>
             {can.manageSpace && row("name", <Pencil size={22} aria-hidden="true" />, text.spaceNameLabel, () => setShortSetting("name"), spaceName)}
+            {can.manageSpace && row("template", <FileDown size={22} aria-hidden="true" />, templateText.saveRow, () => setSaveTemplateOpen(true))}
             {row("backdrop", SECTION_ICONS.space, admin.backdropLabel, () => setBackdropOpen(true))}
             <ScopedSpaceRelayControls spaceId={spaceId} spaceName={spaceName} canEdit={can.manageSpace} mobile />
           </section>

@@ -221,6 +221,15 @@ extensions! {
     pub struct ProfileSetExt {
         /// The photo's immutable blob reference; old readers ignore this optional field.
         2 => small_avatar_ref: ProfileAvatarBlobRef,
+        /// The account declares itself automated (a bot, docs/design/bot-accounts.md):
+        /// `Some(true)`, or absent for a person. Self-declared and signed by the account, so a
+        /// modified client can leave it out; members still see what the account does, and
+        /// moderators can kick it. Field 4 is even: an older reader keeps the profile.
+        4 => automated: bool,
+        /// The account's slash commands (docs/design/bot-accounts.md, "Commands"): the
+        /// reference to its canonical command list, fetched by hash. Even: an older reader
+        /// keeps the profile.
+        6 => commands: crate::bot_commands::BotCommandsRef,
     }
 }
 
@@ -449,6 +458,20 @@ impl CanonicalBody for ProfileSet {
         }
         if let Some(reference) = &self.ext.small_avatar_ref {
             reference.validate_shape()?;
+        }
+        if self.ext.automated == Some(false) {
+            return Err(CanonicalShapeError::new(
+                "an unset automated flag is absent, never false",
+            ));
+        }
+        if self
+            .ext
+            .commands
+            .is_some_and(|commands| !commands.is_valid())
+        {
+            return Err(CanonicalShapeError::new(
+                "profile command list reference is invalid",
+            ));
         }
         Ok(())
     }

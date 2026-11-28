@@ -951,6 +951,7 @@ mod tests {
                     status: None,
                     avatar: crate::ProfileAvatarUpdate::Remove,
                     banner: crate::ProfileBannerUpdate::Remove,
+                    automated: None,
                 },
                 1002,
             )

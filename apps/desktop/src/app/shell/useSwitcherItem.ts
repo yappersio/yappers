@@ -45,6 +45,10 @@ export interface SwitcherItemBindings {
   "data-dragging"?: "";
   /** A group item's focus-return target (`dock-folder:<id>`): the rename dialog returns focus to it. */
   "data-focus-target"?: string;
+  /** The first-run hint this task is: its ring and the card beside the dock. */
+  "data-first-run-hint"?: "spaces" | "friends";
+  /** Where the first-run card opens, written by the shell that knows the dock's axis. */
+  "data-first-run-placement"?: string;
   onClick(event: MouseEvent<HTMLElement>): void;
   onKeyDown(event: KeyboardEvent<HTMLElement>): void;
   onFocus(): void;
@@ -79,6 +83,8 @@ export interface SwitcherProps {
   itemProps(index: number): SwitcherItemBindings;
   /** The signed-in account. */
   accountId: string;
+  /** The create tile carries the first-run hint: its own label tooltip stays shut. */
+  firstRunHint?: "spaces";
 }
 
 /** Bindings for item `index`; call it once per item from the item's own component. */

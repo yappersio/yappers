@@ -14,7 +14,7 @@ import { base64UrlFromHex, hexCursor, hexId, parseHexCursor } from "./ids.mjs";
 import { previewBoundedImage, previewFileBytes, previewSafety, previewThumbnail } from "./preview-files.mjs";
 import { previewFetchMs, trackPreviewDownload } from "./download-progress.mjs";
 import { refuse, scope } from "./scoped-context.mjs";
-import { CIPHERTEXT_OVERHEAD_BYTES, channelModeFor, expressionOf } from "./scoped-state.mjs";
+import { CIPHERTEXT_OVERHEAD_BYTES, channelModeFor, expressionOf, findMember } from "./scoped-state.mjs";
 import { threadHandlers } from "./scoped-threads.mjs";
 
 /** Past this size a preview Space fetch takes its time (test 0.0.1 #10-#12). */
@@ -188,6 +188,8 @@ export function messageHandlers(context) {
       mentionsReader: false,
       // A quoted GIF or sticker shows as its kind, never as its text.
       expression: deleted ? null : expressionOf(target.content),
+      // A bot's answer to a slash command names the command (docs/design/bot-accounts.md).
+      ...(!deleted && target.botCommand !== undefined ? { command: target.botCommand.name } : {}),
     };
   }
 
@@ -225,6 +227,15 @@ export function messageHandlers(context) {
       }, DELIVERY_DELAY_MS);
     }
     return { messageId: message.messageId, operationId: message.createOperationId };
+  }
+
+  /** What the preview's bot answers to a command: a roll's result, else a plain acknowledgement. */
+  function botAnswer(args) {
+    if (args.name === "roll") {
+      const sides = Number(args.options?.find((option) => option.name === "sides")?.value ?? 6);
+      return `You rolled ${1 + Math.floor(Math.random() * Math.max(1, sides))}`;
+    }
+    return args.name === "ping" ? "pong" : `Done: /${args.name}`;
   }
 
   function findSelection(args) {
@@ -370,6 +381,25 @@ export function messageHandlers(context) {
       }
       if (args.thread) threads.admitSend(space, channel, args.thread);
       return appendMessage(space, channel, args.text, [], args.replyTo, args.thread ?? null);
+    },
+    // docs/design/bot-accounts.md: a member runs a bot's slash command; the preview's bot answers.
+    scoped_send_bot_command(args) {
+      const { space, channel } = writableTextChannel(args);
+      if (typeof args.text !== "string" || !args.text.startsWith(`/${args.name}`)) refuse("scoped_invalid_bot_command");
+      const bot = findMember(space, args.botAccountId);
+      if (bot === null || bot.automated !== true) refuse("scoped_invalid_bot_command");
+      const sent = appendMessage(space, channel, args.text, [], null, args.thread ?? null);
+      const command = channel.messages.find((message) => message.createOperationId === sent.operationId);
+      if (command !== undefined) command.botCommand = { bot: args.botAccountId, name: args.name };
+      context.later(() => {
+        const answered = appendMessage(space, channel, botAnswer(args), [], sent.operationId, args.thread ?? null);
+        const answer = channel.messages.find((message) => message.createOperationId === answered.operationId);
+        if (answer !== undefined) {
+          answer.authorAccountId = args.botAccountId;
+          context.invalidate(scope.channel(space.spaceId, channel.channelId));
+        }
+      }, 600);
+      return sent;
     },
     scoped_edit_message(args) {
       const { space, channel } = writableTextChannel(args);

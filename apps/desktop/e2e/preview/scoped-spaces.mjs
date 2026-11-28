@@ -349,6 +349,7 @@ export function spaceHandlers(context) {
         members: page.map((member) => memberView(space, member, local, context.world.photos)),
         next: after.length > page.length && page.length > 0 ? page[page.length - 1].accountId : null,
         total: sorted.length,
+        bots: sorted.filter((member) => member.automated === true).length,
       };
     },
     // Which of the reader's Spaces list each asked account, in the order asked (owner, 2026-10-24).
@@ -385,6 +386,14 @@ export function spaceHandlers(context) {
         refuse("scoped_invalid_input");
       }
       return null;
+    },
+    // docs/design/bot-accounts.md: the slash commands a member answers, from the fixture.
+    scoped_bot_commands(args) {
+      const space = context.memberSpace(args.spaceId);
+      const member = findMember(space, args.accountId);
+      if (member === null) refuse("scoped_not_found");
+      const commands = member.commands ?? [];
+      return { status: commands.length > 0 ? "ready" : "none", commands };
     },
     // The photo a member shows in a Space: the world's profile photo, raw; empty for none.
     scoped_member_photo(args) {

@@ -48,6 +48,8 @@ pub struct ScopedSpaceMembersPageResponse {
     members: Vec<ScopedSpaceMemberDto>,
     next: Option<String>,
     total: usize,
+    /// How many members declare themselves automated (bots): the member list says so.
+    bots: usize,
 }
 
 /// G7-01: the member rows `scoped_space_members_by_id` read, current members only.
@@ -183,6 +185,7 @@ impl DesktopState {
                 .collect(),
             next: page.next.map(|account_id| encode_id(account_id.as_bytes())),
             total: page.total,
+            bots: page.bots,
         })
     }
 
