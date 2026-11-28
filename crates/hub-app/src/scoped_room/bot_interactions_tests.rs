@@ -668,6 +668,7 @@ async fn a_press_reaches_the_script_verified_and_an_ephemeral_reply_reaches_only
         .scoped_rooms()
         .reply_bot_interaction(
             space.room_id,
+            member.account_id(),
             call_id,
             BotReplyAnswer::Ephemeral {
                 text: Some("Only you voted yes".to_owned()),
@@ -683,9 +684,12 @@ async fn a_press_reaches_the_script_verified_and_an_ephemeral_reply_reaches_only
     }
     // Once answered, the call takes no second answer.
     assert!(matches!(
-        bot.app
-            .scoped_rooms()
-            .reply_bot_interaction(space.room_id, call_id, BotReplyAnswer::Ack),
+        bot.app.scoped_rooms().reply_bot_interaction(
+            space.room_id,
+            member.account_id(),
+            call_id,
+            BotReplyAnswer::Ack
+        ),
         Err(ScopedRoomError::BotInteractionGone)
     ));
     // A select choice carries its values; values outside the menu or over its maximum drop.
@@ -943,9 +947,12 @@ async fn yapp_calls_are_checked_against_the_declared_surface_and_answered_privat
     );
     // A component answer to a Yapp call is refused; the caller hears `internal`.
     assert!(matches!(
-        bot.app
-            .scoped_rooms()
-            .reply_bot_interaction(space.room_id, call_id, BotReplyAnswer::Ack),
+        bot.app.scoped_rooms().reply_bot_interaction(
+            space.room_id,
+            member.account_id(),
+            call_id,
+            BotReplyAnswer::Ack
+        ),
         Err(ScopedRoomError::InvalidBotInteraction)
     ));
     assert_eq!(
@@ -968,6 +975,7 @@ async fn yapp_calls_are_checked_against_the_declared_surface_and_answered_privat
         .scoped_rooms()
         .reply_bot_interaction(
             space.room_id,
+            member.account_id(),
             call_id,
             BotReplyAnswer::YappResult(HostValue::Integer(42)),
         )
@@ -1112,7 +1120,8 @@ async fn timed_out_members_absent_or_slow_scripts_and_non_bots_are_refused() {
     let network = MemoryNetwork::new();
     let mut peer = ManualPeer::connect(&network, &member, &bot, space.room_id).await;
 
-    // A slow script: the call is aged past its time; the next interaction sweeps it.
+    // A slow script: past its five seconds the host answers `timeout` on its own, with no other
+    // traffic to sweep it.
     let slow = signed(
         &member,
         &bot,
@@ -1123,21 +1132,17 @@ async fn timed_out_members_absent_or_slow_scripts_and_non_bots_are_refused() {
     let slow_id = slow.unsigned.call_id;
     peer.write(RoomScopedFrameKind::BotInteraction(slow)).await;
     assert!(eventually(LIVE_BOUND, || !drain(&mut space.script).is_empty()).await);
-    bot.app
-        .scoped_room_runtime
-        .bot_interactions()
-        .age_held_calls();
-    refill(&bot);
-    let next = signed(&member, &bot, &space, press(&space, "vote:no", &[]), |_| {});
-    peer.write(RoomScopedFrameKind::BotInteraction(next)).await;
     assert_eq!(
         peer.reply(slow_id, LIVE_BOUND).await,
         Some(BotReplyBody::Error(BotReplyError::TIMEOUT))
     );
     assert!(matches!(
-        bot.app
-            .scoped_rooms()
-            .reply_bot_interaction(space.room_id, slow_id, BotReplyAnswer::Ack),
+        bot.app.scoped_rooms().reply_bot_interaction(
+            space.room_id,
+            member.account_id(),
+            slow_id,
+            BotReplyAnswer::Ack
+        ),
         Err(ScopedRoomError::BotInteractionGone)
     ));
 
@@ -1261,7 +1266,12 @@ async fn non_readers_are_dropped_and_interactions_stay_between_caller_and_bot() 
     peer.write(RoomScopedFrameKind::BotInteraction(seen)).await;
     assert!(eventually(LIVE_BOUND, || !drain(&mut space.script).is_empty()).await);
     rooms
-        .reply_bot_interaction(space.room_id, seen_id, BotReplyAnswer::Ack)
+        .reply_bot_interaction(
+            space.room_id,
+            member.account_id(),
+            seen_id,
+            BotReplyAnswer::Ack,
+        )
         .expect("the bot answers");
     assert_eq!(
         peer.reply(seen_id, LIVE_BOUND).await,
@@ -1375,6 +1385,7 @@ async fn the_member_s_device_presses_calls_and_sees_the_edit_end_to_end() {
         .scoped_rooms()
         .reply_bot_interaction(
             space.room_id,
+            seen[0].sender,
             seen[0].call_id,
             BotReplyAnswer::Ephemeral {
                 text: Some("Thanks".to_owned()),
@@ -1412,6 +1423,7 @@ async fn the_member_s_device_presses_calls_and_sees_the_edit_end_to_end() {
         .scoped_rooms()
         .reply_bot_interaction(
             space.room_id,
+            seen[0].sender,
             seen[0].call_id,
             BotReplyAnswer::YappResult(HostValue::String("7".to_owned())),
         )
@@ -1511,7 +1523,36 @@ async fn the_member_s_device_presses_calls_and_sees_the_edit_end_to_end() {
         0
     );
 
-    // At most sixteen calls wait per message.
+    // The caller's own pace: a hundred calls in a burst send at most the bucket's ten and what
+    // refills in the time they take; the rest are refused here, with no frame.
+    let mut sent = 0;
+    for _ in 0..100 {
+        match member_rooms.yapp_host_call(
+            &member.device,
+            space.room_id,
+            space.channel_id,
+            space.app_message,
+            "score.get",
+            &null(),
+        ) {
+            Ok(_) => sent += 1,
+            Err(ScopedRoomError::BotCall(BotReplyError::RATE_LIMITED)) => {}
+            Err(other) => panic!("unexpected {other:?}"),
+        }
+    }
+    assert!((5..=15).contains(&sent), "{sent} calls went out");
+    tokio::time::sleep(Duration::from_secs(6)).await;
+
+    // At most sixteen calls wait per message, whatever the pace allows.
+    let loose = super::bot_interactions::BotRate {
+        per_second: 1_000.0,
+        burst: 1_000.0,
+    };
+    member
+        .app
+        .scoped_room_runtime
+        .bot_interactions()
+        .set_caller_rates(loose, loose);
     let mut waiters = Vec::new();
     for _ in 0..16 {
         waiters.push(
@@ -1573,6 +1614,97 @@ async fn the_member_s_device_presses_calls_and_sees_the_edit_end_to_end() {
 
     let _ = member_session.stop().await;
     let _ = bot_session.stop().await;
+}
+
+/// Two callers may pick the same call id: each holds its own call and hears its own answer.
+#[tokio::test(start_paused = true)]
+async fn two_callers_with_one_call_id_each_get_their_own_reply() {
+    let bot = TestAccount::create("bi-same-id-bot", "Bot").await;
+    let member = TestAccount::create("bi-same-id-member", "Member").await;
+    let other = TestAccount::create("bi-same-id-other", "Other").await;
+    let mut space = bot_space(&bot, &[&member, &other]).await;
+    let network = MemoryNetwork::new();
+    let mut first = ManualPeer::connect(&network, &member, &bot, space.room_id).await;
+    let mut second = ManualPeer::connect(&network, &other, &bot, space.room_id).await;
+    let call_id = [0x42; 16];
+    let mine = signed(
+        &member,
+        &bot,
+        &space,
+        press(&space, "vote:yes", &[]),
+        |body| {
+            body.call_id = call_id;
+        },
+    );
+    let theirs = signed(
+        &other,
+        &bot,
+        &space,
+        press(&space, "vote:no", &[]),
+        |body| {
+            body.call_id = call_id;
+        },
+    );
+    first.write(RoomScopedFrameKind::BotInteraction(mine)).await;
+    second
+        .write(RoomScopedFrameKind::BotInteraction(theirs))
+        .await;
+    let mut seen = Vec::new();
+    assert!(
+        eventually(LIVE_BOUND, || {
+            seen.extend(drain(&mut space.script));
+            seen.len() == 2
+        })
+        .await,
+        "both calls reached the script"
+    );
+    let rooms = bot.app.scoped_rooms();
+    for (sender, text) in [
+        (member.account_id(), "for member"),
+        (other.account_id(), "for other"),
+    ] {
+        rooms
+            .reply_bot_interaction(
+                space.room_id,
+                sender,
+                call_id,
+                BotReplyAnswer::Ephemeral {
+                    text: Some(text.to_owned()),
+                    embeds: BoundedVec::default(),
+                },
+            )
+            .expect("each caller's call waits");
+    }
+    for (peer, text) in [(&mut first, "for member"), (&mut second, "for other")] {
+        match peer.reply(call_id, LIVE_BOUND).await {
+            Some(BotReplyBody::Ephemeral(message)) => {
+                assert_eq!(message.text.unwrap().as_str(), text);
+            }
+            other => panic!("unexpected reply {other:?}"),
+        }
+    }
+    first.stop().await;
+    second.stop().await;
+}
+
+/// Calls waiting for a session with one bot ask for one introduction, not one each.
+#[tokio::test(start_paused = true)]
+async fn held_calls_for_one_bot_ask_for_one_introduction() {
+    let account = TestAccount::create("bi-intro", "Member").await;
+    let bots = account.app.scoped_room_runtime.bot_interactions();
+    let room = RoomId::from_bytes([1; 32]);
+    let bot = AccountId::from_bytes([2; 32]);
+    let frame = RoomScopedFrame {
+        version: WireVersion::new(),
+        kind: RoomScopedFrameKind::PresenceRequest {
+            topic: space_topic(room),
+            with_last_seen: false,
+            after: None,
+        },
+    };
+    assert!(bots.hold_send_for_test(room, bot, frame.clone()));
+    assert!(!bots.hold_send_for_test(room, bot, frame.clone()));
+    assert!(bots.hold_send_for_test(room, AccountId::from_bytes([3; 32]), frame));
 }
 
 /// Only an automated account sends or edits embeds and components.

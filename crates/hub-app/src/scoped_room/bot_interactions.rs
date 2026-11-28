@@ -364,13 +364,14 @@ pub struct BotMethodCounts {
     pub rate_limited: u64,
 }
 
-/// A call the script holds.
+/// A call the script holds, until it answers or its timer ends it.
 struct HeldCall {
     queue: WeakWriterQueue,
-    caller: AccountId,
     yapp: bool,
-    until_ms: u64,
 }
+
+/// A held call's key: two callers may pick the same call id; each holds its own call.
+type HeldKey = (RoomId, AccountId, BotCallId);
 
 /// A call the caller's device waits on.
 struct Outstanding {
@@ -407,7 +408,7 @@ struct BotHost {
     global_rate: BotRate,
     replay: BTreeMap<(AccountId, BotCallId), u64>,
     replay_order: VecDeque<(u64, AccountId, BotCallId)>,
-    held: HashMap<(RoomId, BotCallId), HeldCall>,
+    held: HashMap<HeldKey, HeldCall>,
     /// Each caller's last call of a method with a cooldown, per instance.
     cooldowns: HashMap<(AccountId, WebxdcInstanceId, String), u64>,
     status: BotHostStatus,
@@ -443,19 +444,6 @@ impl BotHost {
             self.replay.remove(&(caller, call));
         }
     }
-
-    /// The calls past their time, taken.
-    fn expired(&mut self, now_ms: u64) -> Vec<((RoomId, BotCallId), HeldCall)> {
-        let keys: Vec<(RoomId, BotCallId)> = self
-            .held
-            .iter()
-            .filter(|(_, call)| call.until_ms <= now_ms)
-            .map(|(key, _)| *key)
-            .collect();
-        keys.into_iter()
-            .filter_map(|key| self.held.remove(&key).map(|call| (key, call)))
-            .collect()
-    }
 }
 
 /// Bot interactions on this device: both sides (see the module doc). Held by the registry, in
@@ -465,7 +453,24 @@ pub(super) struct ScopedBotInteractions {
     events: broadcast::Sender<BotInteractionEvent>,
     outstanding: Mutex<HashMap<BotCallId, Outstanding>>,
     replies: Mutex<Buckets<AccountId>>,
+    /// The caller's own pace per message and per instance, before anything is signed or sent.
+    calls: Mutex<CallerBuckets>,
     held_sends: Mutex<Vec<HeldSend>>,
+}
+
+/// The caller's own buckets: a press per message, a call per instance.
+struct CallerBuckets {
+    components: Buckets<OutstandingTarget>,
+    yapps: Buckets<OutstandingTarget>,
+}
+
+impl CallerBuckets {
+    fn take(&mut self, target: OutstandingTarget, now_ms: u64) -> bool {
+        match target {
+            OutstandingTarget::Message(_) => self.components.take(&target, now_ms),
+            OutstandingTarget::Instance(_) => self.yapps.take(&target, now_ms),
+        }
+    }
 }
 
 impl Default for ScopedBotInteractions {
@@ -475,6 +480,10 @@ impl Default for ScopedBotInteractions {
             events: broadcast::channel(EVENT_CAPACITY).0,
             outstanding: Mutex::default(),
             replies: Mutex::new(Buckets::new(REPLY_RATE)),
+            calls: Mutex::new(CallerBuckets {
+                components: Buckets::new(COMPONENT_RATE),
+                yapps: Buckets::new(YAPP_CALL_RATE),
+            }),
             held_sends: Mutex::default(),
         }
     }
@@ -511,18 +520,30 @@ impl ScopedBotInteractions {
         taken
     }
 
-    fn hold_send(&self, room_id: RoomId, bot: AccountId, frame: RoomScopedFrame, now_ms: u64) {
+    /// Holds `frame` until a session with `bot` starts; whether it is the first waiting for that
+    /// bot, so the caller asks for one introduction, not one per call.
+    fn hold_send(
+        &self,
+        room_id: RoomId,
+        bot: AccountId,
+        frame: RoomScopedFrame,
+        now_ms: u64,
+    ) -> bool {
         let mut held = lock(&self.held_sends);
         held.retain(|send| send.until_ms > now_ms);
         if held.len() >= BOT_HOST_QUEUE {
             held.remove(0);
         }
+        let first = !held
+            .iter()
+            .any(|send| send.room_id == room_id && send.bot == bot);
         held.push(HeldSend {
             room_id,
             bot,
             frame,
             until_ms: now_ms + BOT_INTERACTION_TIMEOUT_MS,
         });
+        first
     }
 
     /// Ends every call waiting past its time as `timeout`.
@@ -595,6 +616,28 @@ enum Refusal {
     Answer(&'static str, BotReplyError),
 }
 
+/// Ends the held call `key` as `timeout` once the script's time is up, whatever else arrives:
+/// the caller hears the bot's own `timeout` without waiting for more traffic.
+fn expire_later(app: &Arc<HubApp>, key: HeldKey) {
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    let app = Arc::clone(app);
+    runtime.spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(BOT_INTERACTION_TIMEOUT_MS)).await;
+        let bots = app.scoped_room_runtime.bot_interactions();
+        let mut host = bots.host();
+        let Some(call) = host.held.remove(&key) else {
+            return;
+        };
+        host.status.timed_out += 1;
+        drop(host);
+        if let Some(queue) = call.queue.upgrade() {
+            send_reply(&queue, key.2, BotReplyBody::Error(BotReplyError::TIMEOUT));
+        }
+    });
+}
+
 /// Takes the peer's `BotInteraction` (see the module doc's "Bot side").
 pub(super) fn received(
     app: &Arc<HubApp>,
@@ -603,6 +646,11 @@ pub(super) fn received(
 ) {
     let bots = app.scoped_room_runtime.bot_interactions();
     let call_id = interaction.unsigned.call_id;
+    let key = (
+        session.room_id,
+        interaction.unsigned.sender_account_id,
+        call_id,
+    );
     let admitted = admit(app, session, &interaction);
     count_method(bots, &interaction, &admitted);
     match admitted {
@@ -611,9 +659,11 @@ pub(super) fn received(
             let mut host = bots.host();
             if delivered {
                 host.status.delivered += 1;
+                drop(host);
+                expire_later(app, key);
             } else {
                 // The script stopped listening between the check and the send.
-                host.held.remove(&(session.room_id, call_id));
+                host.held.remove(&key);
                 host.refuse("no_script");
                 drop(host);
                 send_reply(
@@ -643,14 +693,7 @@ fn admit(
         return Err(Refusal::Answer("clock", BotReplyError::HOST_UNAVAILABLE));
     };
     {
-        let mut host = bots.host();
-        host.status.received += 1;
-        for (key, call) in host.expired(now_ms) {
-            host.status.timed_out += 1;
-            if let Some(queue) = call.queue.upgrade() {
-                send_reply(&queue, key.1, BotReplyBody::Error(BotReplyError::TIMEOUT));
-            }
-        }
+        bots.host().status.received += 1;
     }
     let scoped = app.scoped_rooms();
     let local = scoped
@@ -877,13 +920,15 @@ fn admit(
                 BotReplyError::HOST_UNAVAILABLE,
             ));
         }
+        let key = (body.room_id, body.sender_account_id, body.call_id);
+        if host.held.contains_key(&key) {
+            return Err(Refusal::Silent("replay"));
+        }
         host.held.insert(
-            (body.room_id, body.call_id),
+            key,
             HeldCall {
                 queue: session.queue.downgrade(),
-                caller: body.sender_account_id,
                 yapp,
-                until_ms: now_ms + BOT_INTERACTION_TIMEOUT_MS,
             },
         );
     }
@@ -1236,6 +1281,11 @@ impl ScopedRoomUseCases {
         }
         let bots = self.app.scoped_room_runtime.bot_interactions();
         bots.expire_outstanding(now_ms);
+        // The caller's own pace: a Yapp looping on host calls, or a held-down button, sends
+        // nothing past it.
+        if !lock(&bots.calls).take(outstanding_target, now_ms) {
+            return Err(ScopedRoomError::BotCall(BotReplyError::RATE_LIMITED));
+        }
         let call_id = random_call_id()?;
         let interaction = device
             .sign_bot_interaction(BotInteractionUnsigned {
@@ -1291,8 +1341,9 @@ impl ScopedRoomUseCases {
                 }
             }
             None => {
-                bots.hold_send(room_id, bot, frame, now_ms);
-                runtime.introductions().request(local, room_id, vec![bot]);
+                if bots.hold_send(room_id, bot, frame, now_ms) {
+                    runtime.introductions().request(local, room_id, vec![bot]);
+                }
             }
         }
         Ok(BotCallWaiter {
@@ -1323,23 +1374,20 @@ impl ScopedRoomUseCases {
             .subscribe()
     }
 
-    /// Answers the call `call_id` in `room_id` once: an acknowledgement or an ephemeral message
-    /// for a component, a result for a Yapp call, an error for either. Refused for a call that
-    /// is not waiting (answered, timed out, unknown) or an answer of the wrong kind or size.
+    /// Answers `sender`'s call `call_id` in `room_id` once (the event's `room_id`, `sender` and
+    /// `call_id`): an acknowledgement or an ephemeral message for a component, a result for a
+    /// Yapp call, an error for either. Refused for a call that is not waiting (answered, timed
+    /// out, unknown) or an answer of the wrong kind or size.
     pub fn reply_bot_interaction(
         &self,
         room_id: RoomId,
+        sender: AccountId,
         call_id: BotCallId,
         answer: BotReplyAnswer,
     ) -> Result<(), ScopedRoomError> {
-        let now_ms = presence_now_ms().ok_or(ScopedRoomError::ClockUnavailable)?;
         let bots = self.app.scoped_room_runtime.bot_interactions();
         let mut host = bots.host();
-        let call = host
-            .held
-            .remove(&(room_id, call_id))
-            .filter(|call| call.until_ms > now_ms);
-        let Some(call) = call else {
+        let Some(call) = host.held.remove(&(room_id, sender, call_id)) else {
             return Err(ScopedRoomError::BotInteractionGone);
         };
         let body = match answer {
@@ -1384,7 +1432,6 @@ impl ScopedRoomUseCases {
             host.refuse("bad_answer");
             return Err(ScopedRoomError::InvalidBotInteraction);
         };
-        let _ = call.caller;
         host.status.replied += 1;
         drop(host);
         let queue = call
@@ -1438,10 +1485,21 @@ impl ScopedBotInteractions {
         host.global = Bucket::full(rate, 0);
     }
 
-    /// Ages every call the script holds past its time, as if five seconds went by.
-    pub(super) fn age_held_calls(&self) {
-        for call in self.host().held.values_mut() {
-            call.until_ms = 0;
-        }
+    /// Sets the caller's own per-message and per-instance rates.
+    pub(super) fn set_caller_rates(&self, component: BotRate, yapp: BotRate) {
+        *lock(&self.calls) = CallerBuckets {
+            components: Buckets::new(component),
+            yapps: Buckets::new(yapp),
+        };
+    }
+
+    /// Whether a second held send for `bot` would ask for another introduction.
+    pub(super) fn hold_send_for_test(
+        &self,
+        room_id: RoomId,
+        bot: AccountId,
+        frame: RoomScopedFrame,
+    ) -> bool {
+        self.hold_send(room_id, bot, frame, presence_now_ms().unwrap_or_default())
     }
 }
