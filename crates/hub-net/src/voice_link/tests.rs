@@ -48,6 +48,8 @@ use crate::{
 
 const NOW_MS: u64 = 1_790_000_000_000;
 const FRAME_DEADLINE: Duration = Duration::from_secs(5);
+/// Tag 8 is the retired screen-share key grant: no build assigns it again.
+const UNKNOWN_STREAM_CONTROL_TAG: u8 = 8;
 
 struct MarkerEntropy(u8);
 
@@ -611,6 +613,21 @@ async fn an_unknown_control_tag_is_answered_unsupported_and_the_link_goes_on() {
     initiator.transport.close(0, b"");
 }
 
+#[test]
+fn the_unknown_stream_control_tag_is_never_a_known_kind() {
+    let mut encoded = encode_canonical_body(&StreamControl::Unsubscribe {
+        track: TrackKind::SCREEN,
+    })
+    .unwrap();
+    encoded[0] = UNKNOWN_STREAM_CONTROL_TAG;
+    assert!(matches!(
+        decode_canonical_body::<StreamControl>(&encoded),
+        Err(hub_core::codec::CanonicalWireError::Unknown(
+            hub_core::codec::UnknownPart::Kind(tag)
+        )) if tag == u16::from(UNKNOWN_STREAM_CONTROL_TAG)
+    ));
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_known_frame_holding_an_unknown_part_is_skipped_and_the_link_goes_on() {
     let fixture = Fixture::new();
@@ -627,13 +644,14 @@ async fn a_known_frame_holding_an_unknown_part_is_skipped_and_the_link_goes_on()
         })
         .unwrap()
     };
-    // A screen-share control of tag 16 with a body this build cannot read:
-    // the unsubscribe's tag replaced, its unit slot being zero bytes.
+    // A screen-share control of the retired tag 8 with a body this build
+    // cannot read: the unsubscribe's tag replaced, its unit slot being zero
+    // bytes. Tag 16 is a known draw request now, so it cannot stand in.
     let mut nested = stream(StreamControl::Unsubscribe {
         track: TrackKind::SCREEN,
     });
     assert_eq!(nested.pop(), Some(TrackKind::SCREEN.code()));
-    nested[2] = 16;
+    nested[2] = UNKNOWN_STREAM_CONTROL_TAG;
     nested.push(0x2a);
     write_body(&mut initiator.send, &nested).await;
     // A stream info holding critical field 5.

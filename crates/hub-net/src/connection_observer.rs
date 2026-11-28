@@ -131,7 +131,9 @@ pub fn tag_endpoint_purpose(remote: EndpointId, purpose: ConnectionPurpose) {
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
     if purposes.len() >= MAX_OBSERVED_CONNECTIONS && !purposes.contains_key(&remote) {
-        return;
+        // A full map of old endpoints must not hide every new authenticated
+        // connection: keep the newest purpose, bound the map by evicting one.
+        purposes.pop_first();
     }
     purposes.insert(remote, purpose);
 }

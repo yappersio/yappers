@@ -9,7 +9,7 @@ async fn mailbox_light_runtime_stores_an_incoming_dm_and_updates_the_badge() {
     use hub_net::EndpointMode;
 
     use crate::account_host::AccountHost;
-    use crate::light_runtime::{InactiveRuntime, LightNoticeSink};
+    use crate::light_runtime::{InactiveRuntime, InactiveRuntimeError, LightNoticeSink};
 
     const ACCOUNT_A: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
     const ACCOUNT_B: &str =
@@ -19,6 +19,7 @@ async fn mailbox_light_runtime_stores_an_incoming_dm_and_updates_the_badge() {
         host: Arc<AccountHost>,
         hidden: AtomicBool,
         notices: Mutex<Vec<(String, String)>>,
+        notices_changed: tokio::sync::Notify,
         activity: Mutex<Vec<u32>>,
     }
 
@@ -36,6 +37,7 @@ async fn mailbox_light_runtime_stores_an_incoming_dm_and_updates_the_badge() {
                 .lock()
                 .unwrap()
                 .push((title.to_owned(), body.to_owned()));
+            self.notices_changed.notify_waiters();
         }
 
         fn activity(&self, slot: &crate::account_slots::SlotId, count: u32) {
@@ -158,19 +160,36 @@ async fn mailbox_light_runtime_stores_an_incoming_dm_and_updates_the_badge() {
             host: Arc::clone(&host),
             hidden: AtomicBool::new(false),
             notices: Mutex::new(Vec::new()),
+            notices_changed: tokio::sync::Notify::new(),
             activity: Mutex::new(Vec::new()),
         });
-        let light = InactiveRuntime::start_with_sink(
-            slot.clone(),
-            directory_b.path(),
-            None,
-            Some(EndpointMode::LocalOnly),
-            hub_core::time::unix_now_ms_saturating(),
-            sink.clone(),
-            None,
-        )
+        let light = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            loop {
+                match InactiveRuntime::start_with_sink(
+                    slot.clone(),
+                    directory_b.path(),
+                    None,
+                    Some(EndpointMode::LocalOnly),
+                    hub_core::time::unix_now_ms_saturating(),
+                    sink.clone(),
+                    None,
+                )
+                .await
+                {
+                    Ok(light) => break light,
+                    Err(InactiveRuntimeError::Start(error))
+                        if error.contains("already owned by another process") =>
+                    {
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    }
+                    Err(error) => {
+                        panic!("the light runtime starts once account B's store is free: {error:?}")
+                    }
+                }
+            }
+        })
         .await
-        .unwrap();
+        .expect("the full runtime releases account B's store");
 
         let packet = state_a
             .send_packet(
@@ -224,12 +243,15 @@ async fn mailbox_light_runtime_stores_an_incoming_dm_and_updates_the_badge() {
         assert_eq!(page["messages"].as_array().unwrap().len(), 1);
         assert_eq!(page["messages"][0]["text"], "hello light runtime");
         assert_eq!(page["messages"][0]["direction"], "incoming");
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
             loop {
+                let changed = sink.notices_changed.notified();
+                tokio::pin!(changed);
+                changed.as_mut().enable();
                 if !sink.notices.lock().unwrap().is_empty() {
                     break;
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                changed.await;
             }
         })
         .await

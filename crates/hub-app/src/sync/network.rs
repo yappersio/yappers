@@ -576,6 +576,14 @@ impl DeviceSyncClient {
         let expected_endpoint =
             hub_core::ids::IrohEndpointId::from_bytes(*target.destination.id.as_bytes());
         let account_id = selected.account_id();
+        // A standalone relationship sync knows the one peer it moved; the managed
+        // connection path collects the peers its sessions changed.
+        let invalidation_peers = match &selected {
+            SelectedDocument::Relationship(descriptor) => {
+                vec![descriptor.id_body.peer_account]
+            }
+            SelectedDocument::Account(_) => Vec::new(),
+        };
         let invalidation = (!managed)
             .then(|| SyncInvalidationBaseline::capture(app, &selected))
             .transpose()?;
@@ -637,8 +645,9 @@ impl DeviceSyncClient {
             pass.close_after_transport_error(error);
         }
         outbound(&result, report.total_bytes());
-        let finalization = invalidation
-            .map(|invalidation| invalidation.finalize(app, account_id, None, &[], &mut report));
+        let finalization = invalidation.map(|invalidation| {
+            invalidation.finalize(app, account_id, None, &invalidation_peers, &mut report)
+        });
         if result.is_ok()
             && let Some(finalization) = finalization
         {
