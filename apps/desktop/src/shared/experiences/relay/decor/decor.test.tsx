@@ -15,9 +15,10 @@ import { trCatalog } from "../../../../i18n/catalogs/tr";
 import { defaultSpacePlace } from "../../../../state/appearance/spaceArtStore";
 import { byRole, countRole, hasPart, parseMarkup, textContent, type MarkupNode } from "../../../../test/markup";
 import type { LinkEdge, LinkNode } from "../../../theme/decorSlots";
+import { layoutLinkMap } from "../../../theme/linkMapLayout";
 import { buildRouteLine, type JumpGeometry, type JumpText } from "../portal/layers";
 import { ChannelStart } from "./ChannelStart";
-import { LinkMap, relaySpots } from "./LinkMap";
+import { LinkMap, relayFrame, relaySpots } from "./LinkMap";
 import { SpaceHeader } from "./SpaceHeader";
 import { SpacePeek } from "./SpacePeek";
 import { SpaceSwitcher } from "./SpaceSwitcher";
@@ -455,6 +456,26 @@ describe("Relay link map", () => {
     const self = { x: 119, y: 78 };
     for (const peer of [{ x: 200, y: 120 }, { x: 30, y: 30 }, { x: 119, y: 10 }]) {
       const relay = relaySpots(self, [peer])[0];
+      const towards = (relay.x - self.x) * (peer.x - self.x) + (relay.y - self.y) * (peer.y - self.y);
+      expect(towards).toBeGreaterThan(0);
+    }
+  });
+
+  it("keeps the map centred and the relay diamond inside it at two widths", () => {
+    expect(relayFrame(480).labelChars).toBeGreaterThan(relayFrame(238).labelChars);
+    for (const width of [238, 480]) {
+      const frame = relayFrame(width);
+      if (frame.field === undefined) throw new Error("Relay's frame has no field");
+      const placed = layoutLinkMap(nodes, frame).nodes;
+      const self = placed.find((node) => node.id === "me");
+      const peer = placed.find((node) => node.id === "b");
+      if (self === undefined || peer === undefined) throw new Error("the map did not place you and Mika");
+      expect(self.x).toBe(width / 2);
+      const [relay] = relaySpots({ x: self.x, y: self.y }, [{ x: peer.x, y: peer.y }]);
+      expect(relay.x).toBeGreaterThanOrEqual(0);
+      expect(relay.x).toBeLessThanOrEqual(width);
+      expect(relay.y).toBeGreaterThanOrEqual(frame.field.y);
+      expect(relay.y).toBeLessThanOrEqual(frame.field.y + frame.field.h);
       const towards = (relay.x - self.x) * (peer.x - self.x) + (relay.y - self.y) * (peer.y - self.y);
       expect(towards).toBeGreaterThan(0);
     }
