@@ -85,10 +85,10 @@ services:
     image: yappers/server:local
     restart: unless-stopped
     profiles: ["server"]
-    # Root in the container with only SETUID/SETGID: enough to run bot scripts as yappers-bot,
-    # which cannot read the key or the accounts.
+    # Root in the container with only what running each bot's script as its own yappers-bot-<n>
+    # needs: switching users, giving a bot its folders, removing them, and stopping scripts.
     cap_drop: [ALL]
-    cap_add: [SETUID, SETGID]
+    cap_add: [SETUID, SETGID, CHOWN, DAC_OVERRIDE, KILL]
     security_opt: ["no-new-privileges:true"]
     environment:
       YAPPERS_SERVER_CONFIG_DIR: /var/lib/yappers-server/config

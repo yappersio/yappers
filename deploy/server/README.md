@@ -95,7 +95,8 @@ installer refuses to overwrite an old copy of it still named `yappers-server`.
 | `YAPPERS_SERVER_DATA_DIR` | each bot's folder `bots/<name>/` (its encrypted account, package, settings), `bots/sdk-*` | Linux `$XDG_DATA_HOME/yappers-server` (`~/.local/share/yappers-server`), macOS `.../yappers-server/data`, Windows `%LOCALAPPDATA%\yappers-server\data` |
 | `YAPPERS_SERVER_KEY_FILE` | the server key file (a Docker or systemd secret) | `server.key` in the config folder |
 | `YAPPERS_SERVER_PASSPHRASE` | a passphrase (at least 12 characters) used instead of a key file | unset |
-| `YAPPERS_SERVER_SCRIPT_USER` | the user bot scripts run as (Unix); the server needs CAP_SETUID/CAP_SETGID | `yappers-bot` in the systemd unit and the Docker image; unset elsewhere (scripts run as the server user) |
+| `YAPPERS_SERVER_SCRIPT_USER` | the prefix of the per-bot script users `<prefix>-1`, `<prefix>-2`, ... (Unix); each bot gets its own. The server needs CAP_SETUID, CAP_SETGID, CAP_CHOWN, CAP_DAC_OVERRIDE and CAP_KILL | `yappers-bot` in the systemd unit and the Docker image; unset elsewhere |
+| `YAPPERS_SERVER_SHARED_SCRIPT_USER` | `1` lets a second bot be created on a host without per-bot users or `bwrap`, accepting that bots can then reach each other's scripts | unset |
 | `YAPPERS_SERVER_LOG` | log filter, `tracing` syntax | `warn,yappers_server=info` |
 | `YAPPERS_SERVER_RELEASES_URL` | another release API for `update` (a mirror); signatures are still checked | GitHub's latest release |
 
@@ -115,7 +116,7 @@ yappers-server init                                  # create the key and folder
 yappers-server bot create <name> [--about ..] [--avatar <png>]
 yappers-server bot script set <name> ./bot.mjs       # a script you manage
 yappers-server bot script set <name> --from github:<owner>/<repo>/bots/examples/echo [--yes]
-yappers-server bot join <name> <invite-link>
+yappers-server bot join <name> <invite-link> [--mirror|--standard]   # mirror is the default
 yappers-server bot leave <name> <space>
 yappers-server bot mirror on <name> <space> [--files all|none|recent|recent:<days>] [--limit 25G|unlimited]
 yappers-server bot mirror off <name> <space>
@@ -132,8 +133,10 @@ yappers-server version
 ```
 
 While `run` is going, the other commands reach it over a private local control line; when it is
-not running they open the bot themselves. Mirroring needs the Space to give the bot's account
-the Mirror Space role (or Manage Space): ask a Space admin after `bot join`. A mirror keeps the
+not running they open the bot themselves. A server bot joins a Space in mirror mode by default:
+it becomes that Space's one mirror on this server (another bot that mirrored it hands over).
+Mirroring needs the Space to give the bot's account the Mirror Space role (or Manage Space): ask
+a Space admin after `bot join`; until then the mirror waits and is retried. A mirror keeps the
 whole history it can read in every file mode; `--files` only limits which files it fetches.
 Bots and packages are described in `docs/bots.md`.
 
@@ -147,14 +150,19 @@ docker build --build-arg SOURCE_COMMIT=$(git rev-parse HEAD)   -f deploy/docker/
 
 The image has no GUI libraries; it carries `node` and `python3` for bots. Create the key on
 the host, readable by root only. The container runs the server as root with every capability
-dropped but SETUID/SETGID, and bot scripts as `yappers-bot` (uid 10002), which cannot read the
-key, the control socket or the accounts:
+dropped but SETUID, SETGID, CHOWN, DAC_OVERRIDE and KILL, and each bot's script as its own
+`yappers-bot-<n>` (uids 10002 to 10033), which cannot read the key, the control socket, the
+accounts or another bot's files.
+
+**Upgrading from an earlier image**, which ran as uid 10001: the volume's files belong to that
+uid. Recreate the volume (`docker volume rm yappers-server`, then `init` and the bots again), or
+give it to root once: `docker run --rm -v yappers-server:/v debian:bookworm-slim chown -R 0:0 /v`.
 
 ```sh
 mkdir -p secrets && openssl rand -hex 32 > secrets/yappers-server-key
 sudo chown 0:0 secrets/yappers-server-key && sudo chmod 600 secrets/yappers-server-key
 docker volume create yappers-server
-caps="--cap-drop ALL --cap-add SETUID --cap-add SETGID --security-opt no-new-privileges:true"
+caps="--cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add KILL --security-opt no-new-privileges:true"
 run() { docker run --rm -it $caps -v yappers-server:/var/lib/yappers-server   -v "$PWD/secrets/yappers-server-key:/run/secrets/yappers-server-key:ro" yappers/server "$@"; }
 run init
 run bot create mirror

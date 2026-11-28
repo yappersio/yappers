@@ -19,12 +19,15 @@ FROM debian:bookworm-slim
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates nodejs python3 \
  && rm -rf /var/lib/apt/lists/*
-# The server runs as root inside the container with every capability dropped but
-# SETUID/SETGID (docker-compose.yml, README), so bot scripts run as yappers-bot (10002): that
-# user cannot read the key secret, the control socket or the accounts.
-RUN groupadd --system --gid 10002 yappers-bot \
- && useradd --system --uid 10002 --gid yappers-bot \
-      --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin yappers-bot \
+# The server runs as root inside the container with every capability dropped but SETUID,
+# SETGID, CHOWN, DAC_OVERRIDE and KILL (docker-compose.yml, README), so each bot's script runs
+# as its own yappers-bot-<n> (uids 10002 to 10033): that user cannot read the key secret, the
+# control socket, the accounts or another bot's script and files.
+RUN for n in $(seq 1 32); do \
+      groupadd --system --gid $((10001 + n)) "yappers-bot-$n" \
+      && useradd --system --uid $((10001 + n)) --gid "yappers-bot-$n" \
+           --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "yappers-bot-$n"; \
+    done \
  && install -d -m 0711 /var/lib/yappers-server
 COPY --from=build /src/target/release/yappers-server /usr/local/bin/yappers-server
 RUN chmod 0755 /usr/local/bin/yappers-server
