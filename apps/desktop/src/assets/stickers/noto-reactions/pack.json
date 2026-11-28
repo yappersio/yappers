@@ -1,0 +1,242 @@
+{
+  "version": 1,
+  "id": "noto-reactions",
+  "placeholder": false,
+  "title": {
+    "en": "Noto reactions",
+    "tr": "Noto tepkileri",
+    "de": "Noto-Reaktionen",
+    "es": "Reacciones Noto",
+    "fr": "Réactions Noto",
+    "pt-BR": "Reações Noto"
+  },
+  "author": "Google (Noto Emoji Animation), converted by Yappers",
+  "license": "CC-BY-4.0",
+  "cover": "joy.webp",
+  "stickers": [
+    {
+      "file": "joy.webp",
+      "title": "Tears of joy",
+      "emoji": [
+        "😂"
+      ]
+    },
+    {
+      "file": "rofl.webp",
+      "title": "Rolling laughing",
+      "emoji": [
+        "🤣"
+      ]
+    },
+    {
+      "file": "smile.webp",
+      "title": "Smile",
+      "emoji": [
+        "😊"
+      ]
+    },
+    {
+      "file": "wink.webp",
+      "title": "Wink",
+      "emoji": [
+        "😉"
+      ]
+    },
+    {
+      "file": "heart-eyes.webp",
+      "title": "Heart eyes",
+      "emoji": [
+        "😍"
+      ]
+    },
+    {
+      "file": "kiss.webp",
+      "title": "Blowing a kiss",
+      "emoji": [
+        "😘"
+      ]
+    },
+    {
+      "file": "thinking.webp",
+      "title": "Thinking",
+      "emoji": [
+        "🤔"
+      ]
+    },
+    {
+      "file": "shushing.webp",
+      "title": "Shushing",
+      "emoji": [
+        "🤫"
+      ]
+    },
+    {
+      "file": "eye-roll.webp",
+      "title": "Eye roll",
+      "emoji": [
+        "🙄"
+      ]
+    },
+    {
+      "file": "sweat-smile.webp",
+      "title": "Sweat smile",
+      "emoji": [
+        "😅"
+      ]
+    },
+    {
+      "file": "grimace.webp",
+      "title": "Grimace",
+      "emoji": [
+        "😬"
+      ]
+    },
+    {
+      "file": "sob.webp",
+      "title": "Sobbing",
+      "emoji": [
+        "😭"
+      ]
+    },
+    {
+      "file": "angry.webp",
+      "title": "Angry",
+      "emoji": [
+        "😡"
+      ]
+    },
+    {
+      "file": "mind-blown.webp",
+      "title": "Mind blown",
+      "emoji": [
+        "🤯"
+      ]
+    },
+    {
+      "file": "party-popper.webp",
+      "title": "Party popper",
+      "emoji": [
+        "🎉"
+      ]
+    },
+    {
+      "file": "partying.webp",
+      "title": "Partying",
+      "emoji": [
+        "🥳"
+      ]
+    },
+    {
+      "file": "fire.webp",
+      "title": "Fire",
+      "emoji": [
+        "🔥"
+      ]
+    },
+    {
+      "file": "hundred.webp",
+      "title": "Hundred",
+      "emoji": [
+        "💯"
+      ]
+    },
+    {
+      "file": "thumbs-up.webp",
+      "title": "Thumbs up",
+      "emoji": [
+        "👍"
+      ]
+    },
+    {
+      "file": "clap.webp",
+      "title": "Clap",
+      "emoji": [
+        "👏"
+      ]
+    },
+    {
+      "file": "pray.webp",
+      "title": "Pray",
+      "emoji": [
+        "🙏"
+      ]
+    },
+    {
+      "file": "wave.webp",
+      "title": "Wave",
+      "emoji": [
+        "👋"
+      ]
+    },
+    {
+      "file": "ok-hand.webp",
+      "title": "OK hand",
+      "emoji": [
+        "👌"
+      ]
+    },
+    {
+      "file": "muscle.webp",
+      "title": "Muscle",
+      "emoji": [
+        "💪"
+      ]
+    },
+    {
+      "file": "red-heart.webp",
+      "title": "Red heart",
+      "emoji": [
+        "❤️"
+      ]
+    },
+    {
+      "file": "broken-heart.webp",
+      "title": "Broken heart",
+      "emoji": [
+        "💔"
+      ]
+    },
+    {
+      "file": "sparkles.webp",
+      "title": "Sparkles",
+      "emoji": [
+        "✨"
+      ]
+    },
+    {
+      "file": "skull.webp",
+      "title": "Skull",
+      "emoji": [
+        "💀"
+      ]
+    },
+    {
+      "file": "ghost.webp",
+      "title": "Ghost",
+      "emoji": [
+        "👻"
+      ]
+    },
+    {
+      "file": "poop.webp",
+      "title": "Poop",
+      "emoji": [
+        "💩"
+      ]
+    },
+    {
+      "file": "eyes.webp",
+      "title": "Eyes",
+      "emoji": [
+        "👀"
+      ]
+    },
+    {
+      "file": "melting.webp",
+      "title": "Melting",
+      "emoji": [
+        "🫠"
+      ]
+    }
+  ]
+}
