@@ -437,8 +437,12 @@ pub(super) struct ShareHub {
 /// Resolves when the platform reports real input during a live grant.
 async fn local_input_changed(rx: &mut Option<tokio::sync::watch::Receiver<u64>>) {
     match rx {
-        Some(rx) => {
-            let _ = rx.changed().await;
+        Some(watch) => {
+            if watch.changed().await.is_err() {
+                // The sender is gone: stop selecting rather than spinning.
+                *rx = None;
+                std::future::pending::<()>().await;
+            }
         }
         None => std::future::pending::<()>().await,
     }

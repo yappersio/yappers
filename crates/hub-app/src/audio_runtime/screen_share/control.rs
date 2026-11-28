@@ -354,7 +354,10 @@ impl RemoteControl {
         self.monitor().is_some()
             && !matches!(
                 self.availability(),
-                ControlAvailability::Unsupported | ControlAvailability::Wayland
+                ControlAvailability::Unsupported
+                    | ControlAvailability::Wayland
+                    | ControlAvailability::Unverified
+                    | ControlAvailability::Elevated
             )
     }
 
@@ -1590,6 +1593,13 @@ impl InputInjector for FakeInjector {
         // window is in front.
         match *lock(&self.fail) {
             None | Some(InjectError::Elevated) => {
+                // A button release moves to its safe point first.
+                if event.event.kind == ControlEvent::BUTTON_UP {
+                    let mut moved = event.clone();
+                    moved.event.kind = ControlEvent::MOVE;
+                    lock(&self.events).push(moved.clone());
+                    lock(&self.releases).push(moved);
+                }
                 lock(&self.events).push(event.clone());
                 lock(&self.releases).push(event.clone());
                 Ok(())
@@ -3175,11 +3185,9 @@ mod tests {
             false,
         );
         let released = injector.released();
-        let up = released
-            .iter()
-            .find(|event| event.event.kind == ControlEvent::BUTTON_UP)
-            .expect("the release path");
-        assert_eq!((up.x, up.y), (100, 200), "the last safe point");
+        assert_eq!(released[0].event.kind, ControlEvent::MOVE);
+        assert_eq!((released[0].x, released[0].y), (100, 200));
+        assert_eq!(released[1].event.kind, ControlEvent::BUTTON_UP);
     }
 
     #[test]
@@ -3568,6 +3576,8 @@ mod tests {
         for (availability, possible) in [
             (ControlAvailability::Accessibility, true),
             (ControlAvailability::Wayland, false),
+            (ControlAvailability::Unverified, false),
+            (ControlAvailability::Elevated, false),
             (ControlAvailability::Unsupported, false),
         ] {
             let (control, injector, _, _) = harness();

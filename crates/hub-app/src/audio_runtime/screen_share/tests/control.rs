@@ -7,7 +7,7 @@ use hub_core::{
     video_media::{ControlEvent, ControlInput, ControlInputExtensions, ControlKey},
 };
 
-use super::super::{ControlBlocked, ControlEnd, ControlStatus};
+use super::super::{ControlAvailability, ControlBlocked, ControlEnd, ControlStatus};
 use super::*;
 
 fn move_event(x: i32, y: i32) -> ControlEvent {
@@ -319,6 +319,17 @@ async fn a_second_peer_cannot_inject_after_another_peer_controls() {
         .runtime
         .send_control_input(watch.id, vec![move_event(20, 20)]);
     until_injected(&injector, 1).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_gated_platform_announces_no_control() {
+    let (sharer, injector) = Node::new_controlled(0, relay(WIDE_UPLOAD));
+    *lock(&injector.availability) = ControlAvailability::Unverified;
+    let (viewer, _) = Node::new_controlled(1, relay(WIDE_UPLOAD));
+    connect(&sharer, &viewer);
+    let (_generation, _encoder) = go_live(&sharer, 2_000).await;
+    let mut watch = keeping_up(viewer.watch(&sharer).await);
+    assert_eq!(next_control(&mut watch).await, ControlStatus::Unavailable);
 }
 
 #[tokio::test(start_paused = true)]
