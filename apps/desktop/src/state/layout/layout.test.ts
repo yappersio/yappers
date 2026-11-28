@@ -159,7 +159,7 @@ describe("account-scoped layout store", () => {
     expect(store.getState().getManagedAssetProtection("account-a")).toBeNull();
     await store.getState().hydrate("account-a");
     await store.getState().commitAppearance(
-      { scope: "canvas", accountId: "account-a" },
+      { scope: "chat", accountId: "account-a", chatId: "channel:space-a:general" },
       {
         ...createDefaultAppearance(),
         background: managedBackground("current"),
@@ -204,7 +204,7 @@ describe("account-scoped layout store", () => {
     const store = createUiLayoutStore(storage);
     await store.getState().hydrate("account-a");
     await store.getState().commitAppearance(
-      { scope: "canvas", accountId: "account-a" },
+      { scope: "chat", accountId: "account-a", chatId: "channel:space-a:general" },
       {
         ...createDefaultAppearance(),
         background: managedBackground("current"),
@@ -212,7 +212,7 @@ describe("account-scoped layout store", () => {
     );
     storage.failNextReplacement = true;
     const failure = await store.getState().commitAppearance(
-      { scope: "canvas", accountId: "account-a" },
+      { scope: "chat", accountId: "account-a", chatId: "channel:space-a:general" },
       {
         ...createDefaultAppearance(),
         background: managedBackground("pending"),
@@ -478,7 +478,7 @@ describe("account-scoped layout store", () => {
       .rememberClassicAccount("peer-a");
     await writeStarted.promise;
     const appearance = store.getState().commitAppearance(
-      { scope: "canvas", accountId: "account-a" },
+      { scope: "chat", accountId: "account-a", chatId: "channel:space-a:general" },
       {
         ...createDefaultAppearance(),
         outgoingBubbleSurface: "accent",
@@ -505,7 +505,7 @@ describe("account-scoped layout store", () => {
     });
     await expect(
       store.getState().commitAppearance(
-        { scope: "canvas", accountId: "account-a" },
+        { scope: "chat", accountId: "account-a", chatId: "channel:space-a:general" },
         {
           ...createDefaultAppearance(),
           outgoingBubbleSurface: "accent",
@@ -525,7 +525,7 @@ describe("account-scoped layout store", () => {
 
     await expect(
       store.getState().commitAppearance(
-        { scope: "canvas", accountId: "account-a" },
+        { scope: "chat", accountId: "account-a", chatId: "channel:space-a:general" },
         appearance,
       ),
     ).resolves.toEqual({ status: "committed" });
@@ -539,7 +539,7 @@ describe("account-scoped layout store", () => {
       ),
     ).resolves.toEqual({ status: "committed" });
     expect(store.getState().document?.messages).toMatchObject({
-      canvas: { appearance },
+      canvas: { chats: { "channel:space-a:general": appearance } },
       defaults: { appearance },
     });
   });

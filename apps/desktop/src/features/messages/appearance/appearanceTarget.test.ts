@@ -8,12 +8,18 @@ import {
 import { readAppearanceLayer, resolveAppearanceTarget } from "./appearanceTarget";
 
 describe("appearance targets", () => {
-  it("resolves the Canvas and defaults only for the matching account", () => {
+  it("resolves one Canvas chat and defaults only for the matching account", () => {
     const document = createDefaultUiLayout("account-a");
-    document.messages.canvas.appearance.outgoingBubbleSurface = "accent";
-    const target = { scope: "canvas" as const, accountId: "account-a" };
-    expect(readAppearanceLayer(document, target)).toEqual(document.messages.canvas.appearance);
+    const first = { ...createDefaultAppearance(), outgoingBubbleSurface: "accent" as const };
+    const second = { ...createDefaultAppearance(), incomingBubbleSurface: "soft" as const };
+    document.messages.canvas.chats["dm:peer-a"] = first;
+    document.messages.canvas.chats["dm:peer-b"] = second;
+    const target = { scope: "chat" as const, accountId: "account-a", chatId: "dm:peer-a" };
+    expect(readAppearanceLayer(document, target)).toEqual(first);
     expect(resolveAppearanceTarget(document, target)?.outgoingBubbleSurface).toBe("accent");
+    // A chat without its own layer reads the defaults; its neighbour's layer never leaks in.
+    expect(readAppearanceLayer(document, { ...target, chatId: "dm:peer-c" })).toEqual(document.messages.defaults.appearance);
+    expect(resolveAppearanceTarget(document, { ...target, chatId: "dm:peer-b" })?.incomingBubbleSurface).toBe("soft");
     expect(readAppearanceLayer(document, { scope: "defaults", accountId: "account-a" })).toEqual(document.messages.defaults.appearance);
     expect(resolveAppearanceTarget(document, { ...target, accountId: "other" })).toBeNull();
   });

@@ -354,32 +354,75 @@ function idle(): Promise<void> {
   });
 }
 
-/**
- * The picture decoded once for all its bakes (decoded on first use, so a
- * remount decodes again rather than reusing a closed bitmap); released when
- * the picture changes or the layer goes.
- */
-function useDecodedSource(blob: Blob): () => Promise<ImageBitmap> {
-  const decoded = useRef<{ blob: Blob; bitmap: Promise<ImageBitmap> } | null>(null);
-  useEffect(
-    () => () => {
-      closeDecoded(decoded.current);
-      decoded.current = null;
-    },
-    [],
-  );
-  return useCallback(() => {
-    const current = decoded.current;
-    if (current !== null && current.blob === blob) return current.bitmap;
-    closeDecoded(current);
-    const bitmap = createImageBitmap(blob);
-    decoded.current = { blob, bitmap };
-    return bitmap;
-  }, [blob]);
+interface SharedDecoded {
+  bitmap: Promise<ImageBitmap>;
+  users: number;
 }
 
-function closeDecoded(decoded: { bitmap: Promise<ImageBitmap> } | null) {
-  void decoded?.bitmap.then((bitmap) => bitmap.close(), () => undefined);
+/**
+ * One decoded picture per blob, shared by every pane that shows the same
+ * image. Bakes copy it (`createImageBitmap` with a resize), so closing it
+ * when the last pane lets go never pulls a picture from under another pane.
+ */
+const decodedSources = new Map<Blob, SharedDecoded>();
+
+function acquireDecoded(blob: Blob): SharedDecoded {
+  let entry = decodedSources.get(blob);
+  if (entry === undefined) {
+    entry = { bitmap: createImageBitmap(blob), users: 0 };
+    decodedSources.set(blob, entry);
+  }
+  entry.users += 1;
+  return entry;
+}
+
+function releaseDecoded(blob: Blob, entry: SharedDecoded): void {
+  entry.users -= 1;
+  if (entry.users > 0) return;
+  decodedSources.delete(blob);
+  void entry.bitmap.then((bitmap) => bitmap.close(), () => undefined);
+}
+
+/**
+ * The picture decoded once for all its bakes and panes; released when the
+ * last layer showing it goes. The acquisition is an effect, so a bake (also
+ * an effect, declared after this one) never starts without its source.
+ */
+function useDecodedSource(blob: Blob): () => Promise<ImageBitmap> {
+  const decoded = useRef<SharedDecoded | null>(null);
+  useEffect(() => {
+    const entry = acquireDecoded(blob);
+    decoded.current = entry;
+    return () => {
+      if (decoded.current === entry) decoded.current = null;
+      releaseDecoded(blob, entry);
+    };
+  }, [blob]);
+  return useCallback(() => decoded.current?.bitmap ?? createImageBitmap(blob), [blob]);
+}
+
+interface SharedSource {
+  users: number;
+  promise: ReturnType<typeof readManagedBackground>;
+}
+
+/** One IndexedDB read and blob per asset, shared by every pane that shows it. */
+const managedSources = new Map<string, SharedSource>();
+
+function acquireSource(accountId: string, assetId: string): { key: string; entry: SharedSource } {
+  const key = `${accountId}\u0000${assetId}`;
+  let entry = managedSources.get(key);
+  if (entry === undefined) {
+    entry = { users: 0, promise: readManagedBackground(accountId, assetId) };
+    managedSources.set(key, entry);
+  }
+  entry.users += 1;
+  return { key, entry };
+}
+
+function releaseSource(key: string, entry: SharedSource): void {
+  entry.users -= 1;
+  if (entry.users === 0) managedSources.delete(key);
 }
 
 /** The two levels a radius falls between, and how far towards the upper one (0 to 1). */
@@ -443,7 +486,8 @@ function useManagedBackgroundSource(accountId: string, assetId: string | null): 
       return () => undefined;
     }
     setState({ status: "loading" });
-    void readManagedBackground(accountId, assetId).then((result) => {
+    const { key, entry } = acquireSource(accountId, assetId);
+    void entry.promise.then((result) => {
       if (!active) return;
       setState(
         result.status === "ready"
@@ -453,6 +497,7 @@ function useManagedBackgroundSource(accountId: string, assetId: string | null): 
     });
     return () => {
       active = false;
+      releaseSource(key, entry);
     };
   }, [accountId, assetId]);
 
