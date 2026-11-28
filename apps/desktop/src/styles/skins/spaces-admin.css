@@ -672,6 +672,12 @@
   /* .linkmap: the pack's link map carries its own 14 16 2 margin and 158 px height */
   .hub-scope-space-members.hub-part-map {
     display: flex;
+    padding-inline: 16px;
+  }
+
+  /* The map spans the panel's content width, its edges on the rows' 16 px line. */
+  .hub-scope-space-members.hub-part-map > .hub-scope-link-map.hub-part-root {
+    margin: 14px 0 2px;
   }
 
   .hub-scope-space-members.hub-part-note {
