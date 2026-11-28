@@ -764,3 +764,75 @@
   flex: none;
   padding: 0 var(--hub-space-4) var(--hub-space-2);
 }
+
+/* ------------------------------------------------------------------------------------------ */
+/* A bot's profile card in a Space (features/scopedSpaces/botCommands/BotProfileCommands.tsx):  */
+/* its commands, each with Run, and what it can do there; and a command's option form.         */
+
+.hub-scope-bot-card.hub-part-root {
+  display: grid;
+  gap: var(--hub-space-2);
+  padding-block-start: var(--hub-space-3);
+  border-block-start: var(--hub-line-width) solid var(--hub-line-subtle);
+}
+
+.hub-scope-bot-card:is(.hub-part-title, .hub-part-status) {
+  margin: 0;
+}
+
+.hub-scope-bot-card.hub-part-status {
+  color: var(--hub-text-tertiary);
+}
+
+.hub-scope-bot-card:is(.hub-part-commands, .hub-part-permissions) {
+  display: grid;
+  gap: var(--hub-space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.hub-scope-bot-card.hub-part-permissions {
+  color: var(--hub-text-secondary);
+}
+
+.hub-scope-bot-card.hub-part-command {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  min-width: 0;
+}
+
+.hub-scope-bot-card.hub-part-command-text {
+  display: grid;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.hub-scope-bot-card.hub-part-command-name {
+  overflow: hidden;
+  color: var(--hub-text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hub-scope-bot-card.hub-part-command-description {
+  overflow: hidden;
+  color: var(--hub-text-tertiary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hub-scope-bot-card.hub-part-command > :last-child {
+  flex: none;
+}
+
+.hub-scope-bot-command.hub-part-form {
+  display: grid;
+  gap: var(--hub-space-1);
+}
+
+.hub-scope-bot-command.hub-part-for {
+  margin: 0 0 var(--hub-space-2);
+  color: var(--hub-text-tertiary);
+}

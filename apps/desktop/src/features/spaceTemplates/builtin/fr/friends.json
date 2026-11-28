@@ -1,0 +1,27 @@
+{
+  "format": "yappers-space-template",
+  "version": 1,
+  "name": "Amis",
+  "description": "Memes, plans et un endroit où se retrouver.",
+  "locale": "fr",
+  "categories": [],
+  "channels": [
+    {
+      "name": "général",
+      "kind": "text"
+    },
+    {
+      "name": "memes",
+      "kind": "text"
+    },
+    {
+      "name": "plans",
+      "kind": "text"
+    },
+    {
+      "name": "Rendez-vous",
+      "kind": "voice"
+    }
+  ],
+  "roles": []
+}

@@ -112,6 +112,33 @@ impl DesktopState {
         Ok(())
     }
 
+    /// Swarm hooks: publishes the local account's slash commands, as the bot runtime does
+    /// through `hub_app::ProfileAuthoring::set_bot_commands`.
+    #[cfg(feature = "swarm-hooks")]
+    pub async fn swarm_set_bot_commands(
+        &self,
+        commands: Option<hub_core::bot_commands::BotCommandList>,
+    ) -> Result<(), DesktopStateError> {
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.write().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(DesktopStateError::ProfileUpdate);
+        }
+        let result = self.app.profile_authoring().set_bot_commands(
+            device.signing_device(),
+            commands.as_ref(),
+            now_ms()?,
+        );
+        device.lock();
+        result.map_err(map_profile_authoring_error)?;
+        self.revision
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        Ok(())
+    }
+
     /// Test round 1, T9: the small profile photo this device holds of
     /// `account_id` -- the local account's, a friend's or a Space member's,
     /// or the preview a waiting friend request carried

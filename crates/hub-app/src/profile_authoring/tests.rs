@@ -241,6 +241,7 @@ fn account_activation_repairs_missing_document_record() {
         reduction.profile(),
         &update,
         None,
+        None,
         3,
     )
     .unwrap();
@@ -426,6 +427,7 @@ fn advertised_photo_without_local_blob_is_pending_while_projection_stays_usable(
         reduction.profile(),
         &update("Ada", None, None),
         Some(reference),
+        None,
         2,
     )
     .unwrap();

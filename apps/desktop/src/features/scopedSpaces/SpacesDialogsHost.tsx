@@ -10,8 +10,12 @@ import { readSpaceIntent, type SpaceIntent } from "../../app/shell/spaceIntents"
 import { productLocationState } from "../../app/router/routeDescriptors";
 import type { ScopedJoinHistoryChoice } from "../../bridge/scopedHistoryBridge";
 
+import { FirstSpaceDialog } from "../onboarding/firstSpace/FirstSpaceDialog";
+import { firstRunPreferencesStore } from "../onboarding/firstSpace/firstRunPreferences";
+import { useFirstRunFacts } from "../onboarding/firstSpace/useFirstRun";
+import { ImportSpaceTemplateDialog } from "../spaceTemplates/ImportSpaceTemplateDialog";
+
 import { DiscordTemplateImportDialog } from "./DiscordTemplateImportDialog";
-import { ScopedCreateSpaceDialog } from "./ScopedCreateSpaceDialog";
 import { ScopedJoinWithLinkDialog } from "./ScopedJoinWithLinkDialog";
 
 export interface SpacesDialogs {
@@ -68,17 +72,35 @@ export function useSpacesDialogs(accountId: string): SpacesDialogs {
 
 /**
  * Renders the dialogs `useSpacesDialogs` drives, and Import from a Discord
- * template, which Create Space hands over to.
+ * template, which Create Space hands over to. Create opens the shared
+ * first-Space window, with its templates and "Make my own", not the bare
+ * create form.
  */
 export function SpacesDialogsHost({ accountId, dialogs }: { accountId: string; dialogs: SpacesDialogs }) {
   const [importOpen, setImportOpen] = useState(false);
+  const [templateOpen, setTemplateOpen] = useState(false);
+  const facts = useFirstRunFacts(accountId);
   return (
     <>
-      <ScopedCreateSpaceDialog
+      <FirstSpaceDialog
         accountId={accountId}
         open={dialogs.open === "create"}
-        onClose={dialogs.close}
+        firstRun={facts.listReady && facts.spaceCount === 0}
+        onClose={() => {
+          firstRunPreferencesStore.getState().dismissWelcome();
+          dialogs.close();
+        }}
+        onJoin={() => {
+          firstRunPreferencesStore.getState().dismissWelcome();
+          dialogs.show("join");
+        }}
+        onImportTemplate={() => {
+          firstRunPreferencesStore.getState().dismissWelcome();
+          dialogs.close();
+          setTemplateOpen(true);
+        }}
         onImportDiscord={() => {
+          firstRunPreferencesStore.getState().dismissWelcome();
           dialogs.close();
           setImportOpen(true);
         }}
@@ -87,6 +109,11 @@ export function SpacesDialogsHost({ accountId, dialogs }: { accountId: string; d
         accountId={accountId}
         open={importOpen}
         onClose={() => setImportOpen(false)}
+      />
+      <ImportSpaceTemplateDialog
+        accountId={accountId}
+        open={templateOpen}
+        onClose={() => setTemplateOpen(false)}
       />
       <ScopedJoinWithLinkDialog
         accountId={accountId}

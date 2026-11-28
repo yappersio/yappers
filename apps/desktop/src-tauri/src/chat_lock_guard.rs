@@ -179,6 +179,10 @@ pub(crate) const TARGETS: &[(&str, TargetSpec)] = &[
     ),
     ("scoped_send_message", TargetSpec::Field("spaceId", ROOM)),
     ("scoped_send_gif", TargetSpec::Field("spaceId", ROOM)),
+    (
+        "scoped_send_bot_command",
+        TargetSpec::Field("spaceId", ROOM),
+    ),
     ("scoped_send_sticker", TargetSpec::Field("spaceId", ROOM)),
     ("scoped_sticker_bytes", TargetSpec::Field("spaceId", ROOM)),
     (
@@ -522,6 +526,10 @@ pub(crate) const METADATA_ONLY: &[(&str, &str)] = &[
     (
         "scoped_member_photo",
         "profile or Space image metadata only; no message content.",
+    ),
+    (
+        "scoped_bot_commands",
+        "a member's slash commands: names, descriptions and options; no message content.",
     ),
     (
         "scoped_move_channel",
@@ -1029,6 +1037,7 @@ pub(crate) const FREE: &[&str] = &[
     "salvage_status",
     "save_logs",
     "save_recovery_words",
+    "save_space_template",
     "scoped_accept_ownership",
     "scoped_add_space_sound",
     "scoped_appoint_admin",
@@ -1052,6 +1061,8 @@ pub(crate) const FREE: &[&str] = &[
     "scoped_create_invite_link",
     "scoped_create_join_link",
     "scoped_create_space",
+    "scoped_create_space_from_template_plan",
+    "space_template_link_fetch",
     "discord_template_preview",
     "discord_template_create",
     "scoped_define_role",
@@ -1073,6 +1084,7 @@ pub(crate) const FREE: &[&str] = &[
     "scoped_leave_space",
     "scoped_list_spaces",
     "scoped_member_photo",
+    "scoped_bot_commands",
     "scoped_mirror_spaces",
     "scoped_move_channel",
     "scoped_move_channel_and_sync",

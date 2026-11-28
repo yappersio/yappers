@@ -387,6 +387,14 @@ export function spaceHandlers(context) {
       }
       return null;
     },
+    // docs/design/bot-accounts.md: the slash commands a member answers, from the fixture.
+    scoped_bot_commands(args) {
+      const space = context.memberSpace(args.spaceId);
+      const member = findMember(space, args.accountId);
+      if (member === null) refuse("scoped_not_found");
+      const commands = member.commands ?? [];
+      return { status: commands.length > 0 ? "ready" : "none", commands };
+    },
     // The photo a member shows in a Space: the world's profile photo, raw; empty for none.
     scoped_member_photo(args) {
       const space = context.memberSpace(args.spaceId);

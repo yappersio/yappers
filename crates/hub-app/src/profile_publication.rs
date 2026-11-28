@@ -473,14 +473,18 @@ async fn publish_prepared(
     }
 }
 
-/// Keeps the profile photo in `blobs` for the Spaces, best effort (see the
-/// module doc's "The runtime").
+/// Keeps the profile photo and, for a bot, its command list in `blobs` for the Spaces, best
+/// effort (see the module doc's "The runtime").
 async fn keep_member_photo(app: &Arc<HubApp>, blobs: Option<&FilesystemBlobStore>) {
     let Some(blobs) = blobs else {
         return;
     };
     if let Err(error) = crate::scoped_room::custody_own_member_photo(app, blobs).await {
         tracing::debug!(?error, "profile publication: the member photo was not kept");
+    }
+    // A bot's command list is served the same way (docs/design/bot-accounts.md).
+    if let Err(error) = crate::scoped_room::custody_own_bot_commands(app, blobs).await {
+        tracing::debug!(?error, "profile publication: the command list was not kept");
     }
 }
 

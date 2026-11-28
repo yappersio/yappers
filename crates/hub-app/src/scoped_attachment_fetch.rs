@@ -344,6 +344,13 @@ pub enum ScopedSpaceAvatarFetchError {
         room_id: RoomId,
         account_id: AccountId,
     },
+    /// [`fetch_scoped_bot_commands_ciphertext`]: the member's card names no command list, or
+    /// this device holds no card of it.
+    #[error("room {room_id:?} member {account_id:?} names no command list")]
+    NoBotCommands {
+        room_id: RoomId,
+        account_id: AccountId,
+    },
     /// Soundboard, [`fetch_space_sound_clip`]: `sound_id` names no live
     /// sound of the Space.
     #[error("room {room_id:?} has no live sound {sound_id:?}")]
@@ -1068,6 +1075,74 @@ fn resolve_undownloaded_space_sound(
 }
 
 /// The member photo counterpart of [`resolve_undownloaded_space_avatar`].
+/// Downloads the command list the member `account_id`'s card in `room_id` names
+/// (docs/design/bot-accounts.md), as [`fetch_scoped_member_photo_ciphertext`] downloads its
+/// photo: resolved from local state alone, asked of the member's own devices first, its bytes
+/// verified against the hash the card names, and kept as a copy this device serves in turn.
+pub(crate) async fn fetch_scoped_bot_commands_ciphertext(
+    app: Arc<HubApp>,
+    endpoint: &IrohEndpoint,
+    blobs: &FilesystemBlobStore,
+    scoped_room_sessions: &ScopedRoomSessionClient,
+    guards: &ScopedAttachmentFetchGuards,
+    room_id: RoomId,
+    account_id: AccountId,
+) -> Result<(), ScopedSpaceAvatarFetchError> {
+    let reference =
+        crate::run_store_work(|| resolve_undownloaded_bot_commands(&app, room_id, account_id))?;
+    let _guard = guards.acquire(reference.content_id).await;
+    // Re-resolved after the wait, as for the Space avatar.
+    let reference =
+        crate::run_store_work(|| resolve_undownloaded_bot_commands(&app, room_id, account_id))?;
+    let expected = ExpectedScopedCiphertext {
+        content_id: reference.content_id,
+        ciphertext_blob_hash: reference.commands.hash,
+        ciphertext_bytes: u64::from(reference.commands.bytes),
+    };
+    fetch_and_keep(
+        &app,
+        endpoint,
+        blobs,
+        scoped_room_sessions,
+        room_id,
+        reference.origin_operation_id(),
+        &expected,
+        Some(account_id),
+        || None,
+        false,
+    )
+    .await?;
+    if let Ok(Some(identity)) = app.store().local_identity() {
+        let _ = app.publish_state_invalidation(
+            identity.account_id(),
+            [StateInvalidationScope::SpaceMemberProfile {
+                room_id,
+                account_id,
+            }],
+        );
+    }
+    Ok(())
+}
+
+/// The command list counterpart of [`resolve_undownloaded_member_photo`].
+fn resolve_undownloaded_bot_commands(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    account_id: AccountId,
+) -> Result<crate::scoped_room::ScopedBotCommandsReference, ScopedSpaceAvatarFetchError> {
+    let reference = app
+        .scoped_rooms()
+        .bot_commands_reference(room_id, account_id)?
+        .ok_or(ScopedSpaceAvatarFetchError::NoBotCommands {
+            room_id,
+            account_id,
+        })?;
+    if reference.available {
+        return Err(ScopedSpaceAvatarFetchError::AlreadyAvailable);
+    }
+    Ok(reference)
+}
+
 fn resolve_undownloaded_member_photo(
     app: &Arc<HubApp>,
     room_id: RoomId,

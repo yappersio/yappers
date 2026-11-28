@@ -1018,6 +1018,11 @@ pub struct ScopedMessageView {
     /// The thread started on this message, as the summary under it shows
     /// it, `None` when there is none or the reader may not see it.
     pub thread: Option<Box<super::ScopedThreadSummary>>,
+    /// The slash command this message runs (docs/design/bot-accounts.md, "Commands"): the
+    /// bot, the command and its typed options, as its create carries them; `None` for an
+    /// ordinary message. The bot reads its invocations here; members show the message's
+    /// text, and a bot's reply to it a "used /name" line.
+    pub bot_command: Option<Box<hub_core::bot_commands::BotInvocation>>,
 }
 
 /// One live item of a Space's sticker pack (test round 1, GIFs, design
@@ -1063,6 +1068,9 @@ pub struct ScopedMessageReply {
     /// `Some` when the answered message is an expression: the reply strip
     /// shows the localized word instead of a third-party title.
     pub expression: Option<ScopedMessageExpression>,
+    /// The command the answered message runs, when it is a slash command: a bot's reply
+    /// to it shows "<invoker> used /<command>" above itself.
+    pub command: Option<String>,
 }
 
 /// What an expression reply quotes instead of text.
@@ -2942,6 +2950,7 @@ impl ScopedRoomUseCases {
                 references: Vec::new(),
                 thread_id,
                 thread: None,
+                bot_command: None,
             });
         }
         let Some(current) = &message.current else {
@@ -2967,6 +2976,7 @@ impl ScopedRoomUseCases {
                 references: Vec::new(),
                 thread_id: None,
                 thread: None,
+                bot_command: None,
             });
         };
         let edited = current.unsigned.operation_id != create_operation_id;
@@ -3017,6 +3027,7 @@ impl ScopedRoomUseCases {
                 target_operation_id,
                 state: ScopedReplyState::Missing,
                 expression: None,
+                command: None,
             }),
             review,
             newcomer: message.newcomer,
@@ -3024,6 +3035,11 @@ impl ScopedRoomUseCases {
             references: shown.references,
             thread_id: thread_of_ext(&ext, create_operation_id),
             thread: None,
+            bot_command: ext
+                .bot_command
+                .clone()
+                .filter(|invocation| invocation.validate_shape().is_ok())
+                .map(Box::new),
         })
     }
 
@@ -3527,8 +3543,9 @@ pub(super) fn shown_revision(
 ) -> ChannelMessageBody {
     let mut ext = edit.payload.ext;
     // docs/design/threads.md: only the create says which thread a message
-    // is in.
+    // is in, and which command it runs.
     ext.thread = create.payload.ext.thread;
+    ext.bot_command = create.payload.ext.bot_command;
     ChannelMessageBody {
         payload: ChannelMessagePayload {
             ext,

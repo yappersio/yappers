@@ -40,6 +40,21 @@ const TOKYO_CREW = {
   admins: ["deniz"],
   // Noah runs as a bot here: its rows, messages and card show the BOT badge.
   bots: ["noah"],
+  botCommands: {
+    noah: [
+      { name: "roll", description: "Roll a die", options: [
+        { name: "sides", description: "How many sides the die has", kind: "integer", required: true, choices: [] },
+      ] },
+      { name: "ping", description: "Check the bot answers", options: [] },
+      { name: "remind", description: "Remind someone later", options: [
+        { name: "who", description: "Whom to remind", kind: "user", required: true, choices: [] },
+        { name: "when", description: "When", kind: "string", required: true, choices: [
+          { name: "In an hour", value: "1h" }, { name: "Tomorrow", value: "1d" },
+        ] },
+        { name: "note", description: "What about", kind: "string", required: false, choices: [] },
+      ] },
+    ],
+  },
   avatar: { from: "#ff5f6d", to: "#ffc371", glyph: "TC", available: true },
   joinPolicy: "approval",
   historyPolicy: "all_retained",

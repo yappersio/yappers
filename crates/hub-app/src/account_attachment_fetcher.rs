@@ -280,6 +280,31 @@ impl AccountAttachmentFetcher {
         .await
     }
 
+    /// Downloads the command list the member `account_id`'s card in `room_id` names
+    /// (docs/design/bot-accounts.md), so [`crate::ScopedRoomUseCases::bot_commands`] reads it.
+    /// Needs no signing device: the list's hash comes from the member's card.
+    pub async fn fetch_scoped_bot_commands(
+        &self,
+        room_id: RoomId,
+        account_id: AccountId,
+    ) -> Result<(), ScopedSpaceAvatarFetchError> {
+        let _foreground = self.guards.foreground.begin();
+        let blobs = self
+            .blobs
+            .as_ref()
+            .ok_or(ScopedSpaceAvatarFetchError::ContentUnavailable)?;
+        crate::scoped_attachment_fetch::fetch_scoped_bot_commands_ciphertext(
+            Arc::clone(&self.app),
+            &self.endpoint,
+            blobs,
+            &self.sessions,
+            &self.guards,
+            room_id,
+            account_id,
+        )
+        .await
+    }
+
     /// Soundboard: downloads the clip of live sound `sound_id` of `room_id`
     /// (`crate::scoped_attachment_fetch`'s Space sound fetch), so
     /// [`crate::ScopedRoomUseCases::space_sound_clip`] reads it. Needs no

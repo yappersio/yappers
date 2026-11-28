@@ -9,6 +9,7 @@ import { pixelMeta } from "../experiences/pixel/meta";
 import { relayMeta } from "../experiences/relay/meta";
 import { skyMeta } from "../experiences/sky/meta";
 import { terminalMeta } from "../experiences/terminal/meta";
+import type { OrbitFamily } from "./orbitStyle";
 import type { Scheme } from "./packMeta";
 
 /** Every pack, in picker order; the one table a new pack adds itself to. */
@@ -38,6 +39,15 @@ export const LOOKS = Object.fromEntries(
     { id: look.id, experience: pack.id, scheme: look.scheme, native: look.native },
   ])),
 ) as Record<LookId, LookInfo>;
+
+const ORBIT_FAMILY_BY_LOOK = Object.fromEntries(
+  PACK_CATALOGS.flatMap((pack) => pack.looks.map((look) => [look.id, pack.orbit])),
+) as Record<LookId, OrbitFamily>;
+
+/** The orbit family the pack declares for this look. */
+export function orbitFamilyForLook(look: LookId): OrbitFamily {
+  return ORBIT_FAMILY_BY_LOOK[look];
+}
 
 const SCHEMES = Object.fromEntries(
   PACK_CATALOGS.map((pack) => [pack.id, pack.looks.map((look) => look.scheme)]),

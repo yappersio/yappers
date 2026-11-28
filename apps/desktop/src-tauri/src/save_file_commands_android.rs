@@ -63,6 +63,27 @@ pub async fn save_recovery_words(
     .map_err(Into::into)
 }
 
+/// Stages a Space template JSON file for the system save picker.
+#[tauri::command]
+pub async fn save_space_template(
+    content: String,
+    filter_name: String,
+    app: AppHandle,
+) -> Result<Option<SavedFile>, SaveFileCommandError> {
+    let _ = filter_name;
+    if content.is_empty() || content.len() > 1024 * 1024 {
+        return Err(SaveFileError::SpaceTemplateTooLarge.into());
+    }
+    let path = staged(&app, "space-template.json")?;
+    tokio::task::spawn_blocking(move || {
+        write_private_file(&path, &content)?;
+        Ok::<_, SaveFileError>(Some(SavedFile::at(&path)))
+    })
+    .await
+    .map_err(|_| SaveFileError::WriteFailed)?
+    .map_err(Into::into)
+}
+
 /// Stages the account backup file; `durable` is the staged write's, the copy is the picker's.
 #[tauri::command]
 pub async fn export_account_backup(

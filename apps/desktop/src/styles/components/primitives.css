@@ -1661,7 +1661,7 @@
 .hub-scope-avatar.hub-part-root[data-size="3xl"] { inline-size: 80px; block-size: 80px; }
 .hub-scope-avatar.hub-part-root[data-size="stage"] { inline-size: 120px; block-size: 120px; }
 /* Legacy sizes keep their pre-rebuild boxes. */
-.hub-scope-avatar..hub-scope-avatar..hub-scope-avatar..hub-scope-avatar.hub-part-image,
+.hub-scope-avatar.hub-scope-avatar.hub-scope-avatar.hub-scope-avatar.hub-part-image,
 .hub-scope-avatar.hub-part-fallback {
   grid-area: 1 / 1;
   inline-size: 100%;

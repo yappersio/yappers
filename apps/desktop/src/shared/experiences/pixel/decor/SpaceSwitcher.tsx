@@ -300,7 +300,8 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
     case "create":
     case "join":
       return (
-        <HubTooltip content={bindings["aria-label"]}>
+        <HubTooltip content={bindings["aria-label"]}
+          disabled={item.kind === "create" && props.firstRunHint === "spaces"}>
           <button type="button" {...anatomyProps("button", {
 "data-scope": "switcher",
 "data-part": "item",

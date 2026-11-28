@@ -1,0 +1,334 @@
+/*
+ * First run (owner 2026-11-27): the Home "Create your first Space" window and
+ * the two dock hints. The window's art is each look's own picker miniature and
+ * wordmark; the right pane uses the shared list-row vocabulary. The ring is
+ * drawn outside layout on the two hint anchors only, and turns into a static
+ * dot under reduced motion.
+ */
+
+/* -------------------------------------------------------------------------- */
+/* The window                                                                  */
+
+.hub-scope-dialog.hub-part-content[data-first-space] {
+  grid-template-columns: minmax(0, 0.82fr) minmax(0, 1.18fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  overflow: hidden;
+}
+
+.hub-scope-dialog.hub-part-content[data-first-space] > .hub-part-header {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+.hub-scope-dialog.hub-part-content[data-first-space] > .hub-part-body {
+  display: contents;
+}
+
+.hub-scope-dialog.hub-part-content[data-first-space] > .hub-part-footer {
+  grid-column: 2;
+  grid-row: 3;
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+
+.hub-scope-first-space.hub-part-art {
+  position: relative;
+  grid-column: 1;
+  grid-row: 1 / -1;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  min-width: 0;
+  padding: var(--hub-space-8);
+  overflow: hidden;
+  border-inline-end: 1px solid var(--hub-line-default);
+  background:
+    linear-gradient(155deg, var(--hub-bg-window) 0%, var(--hub-surface-raised) 100%);
+}
+
+.hub-scope-first-space.hub-part-glow {
+  position: absolute;
+  inset: 12% 8% auto;
+  aspect-ratio: 1;
+  border-radius: var(--hub-radius-pill);
+  background: radial-gradient(circle at 50% 50%, var(--hub-accent-soft), transparent 68%);
+  opacity: 0.9;
+  pointer-events: none;
+}
+
+.hub-scope-first-space.hub-part-art-frame {
+  position: relative;
+  display: block;
+  width: 100%;
+  overflow: hidden;
+  border: 1px solid var(--hub-line-default);
+  border-radius: var(--hub-radius-xl);
+  background: var(--hub-surface-overlay);
+  box-shadow: var(--hub-shadow-float);
+}
+
+.hub-scope-first-space.hub-part-art-frame .hub-scope-preview-art.hub-part-root {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.hub-scope-first-space.hub-part-art-mark {
+  position: relative;
+  margin-block-start: var(--hub-space-6);
+  color: var(--hub-text-primary);
+}
+
+.hub-scope-first-space.hub-part-panel {
+  grid-column: 2;
+  grid-row: 2;
+  min-height: 0;
+  padding: var(--hub-space-2) var(--hub-dialog-inset) var(--hub-space-3);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.hub-scope-first-space.hub-part-chooser,
+.hub-scope-first-space.hub-part-details {
+  display: grid;
+  gap: var(--hub-space-3);
+  align-content: start;
+}
+
+.hub-scope-first-space.hub-part-rows {
+  display: grid;
+  gap: var(--hub-space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.hub-scope-first-space.hub-part-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--hub-space-2);
+  width: 100%;
+  min-height: var(--hub-layout-row-h);
+  padding: var(--hub-space-2) var(--hub-space-2);
+  border: 0;
+  border-radius: var(--hub-radius-row);
+  text-align: start;
+  white-space: normal;
+  color: var(--hub-text-secondary);
+  background: none;
+  cursor: pointer;
+}
+
+.hub-scope-first-space.hub-part-row:hover {
+  background: var(--hub-surface-nav-hover);
+  color: var(--hub-text-primary);
+}
+
+.hub-scope-first-space.hub-part-row:focus-visible {
+  outline: var(--hub-focus-width) var(--hub-focus-style) var(--hub-focus-ring);
+  outline-offset: var(--hub-focus-offset);
+}
+
+.hub-scope-first-space.hub-part-row-icon {
+  display: grid;
+  place-items: center;
+  inline-size: var(--hub-icon-lg);
+  block-size: var(--hub-icon-lg);
+  border-radius: var(--hub-radius-control);
+  color: var(--hub-text-secondary);
+  background: var(--hub-surface-raised);
+}
+
+.hub-scope-first-space.hub-part-row-text {
+  display: grid;
+  min-width: 0;
+  gap: var(--hub-space-0-5);
+}
+
+.hub-scope-first-space.hub-part-row-title,
+.hub-scope-first-space.hub-part-row-note {
+  display: block;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.hub-scope-first-space.hub-part-row-title {
+  color: var(--hub-text-primary);
+}
+
+.hub-scope-first-space.hub-part-row-note {
+  color: var(--hub-text-tertiary);
+}
+
+/* The footer's invite link is prose: a narrow phone may wrap it cleanly instead of cutting it. */
+.hub-first-space-join.hub-scope-button {
+  white-space: normal;
+}
+
+.hub-first-space-join.hub-scope-button .hub-part-label {
+  white-space: normal;
+  text-align: start;
+}
+
+.hub-scope-first-space.hub-part-row-chevron {
+  color: var(--hub-text-tertiary);
+}
+
+.hub-scope-first-space.hub-part-section {
+  margin: var(--hub-space-2) 0 0;
+  padding-inline: var(--hub-space-2);
+  color: var(--hub-text-tertiary);
+}
+
+.hub-scope-first-space.hub-part-channels {
+  display: grid;
+  gap: var(--hub-space-2);
+  padding: var(--hub-space-3);
+  border-radius: var(--hub-radius-panel);
+  background: var(--hub-surface-sunken, var(--hub-surface-raised));
+}
+
+.hub-scope-first-space.hub-part-channel-list {
+  display: grid;
+  gap: var(--hub-space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.hub-scope-first-space.hub-part-channel {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  min-width: 0;
+  color: var(--hub-text-secondary);
+}
+
+.hub-scope-first-space.hub-part-channel > span:first-of-type {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.hub-scope-first-space.hub-part-channel > [data-type="meta"] {
+  margin-inline-start: auto;
+  color: var(--hub-text-tertiary);
+}
+
+/* A phone: one column, the art a short header; the panel keeps its own scroll. */
+@media (max-width: 720px) {
+  .hub-scope-dialog.hub-part-content[data-first-space] {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
+  }
+
+  .hub-scope-dialog.hub-part-content[data-first-space] .hub-scope-first-space.hub-part-art {
+    grid-column: 1;
+    grid-row: 1;
+    block-size: 9rem;
+    padding: var(--hub-space-3);
+    border-inline-end: 0;
+    border-block-end: 1px solid var(--hub-line-default);
+  }
+
+  .hub-scope-dialog.hub-part-content[data-first-space] .hub-scope-first-space.hub-part-art-frame {
+    inline-size: 52%;
+  }
+
+  .hub-scope-dialog.hub-part-content[data-first-space] .hub-scope-first-space.hub-part-art-mark {
+    display: none;
+  }
+
+  .hub-scope-dialog.hub-part-content[data-first-space] > .hub-part-header {
+    grid-column: 1;
+    grid-row: 2;
+  }
+
+  .hub-scope-dialog.hub-part-content[data-first-space] .hub-scope-first-space.hub-part-panel {
+    grid-column: 1;
+    grid-row: 3;
+    padding-inline: var(--hub-dialog-inset);
+  }
+
+  .hub-scope-dialog.hub-part-content[data-first-space] > .hub-part-footer {
+    grid-column: 1;
+    grid-row: 4;
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* The two hints                                                               */
+
+[data-first-run-hint] {
+  position: relative;
+}
+
+[data-first-run-hint]::after {
+  content: "";
+  position: absolute;
+  inset: calc(var(--hub-space-0-5));
+  border: 2px solid var(--hub-accent);
+  border-radius: inherit;
+  opacity: 0.35;
+  pointer-events: none;
+  animation: hub-first-run-pulse var(--hub-motion-breathe) var(--hub-ease-standard) infinite;
+}
+
+@keyframes hub-first-run-pulse {
+  0%, 100% {
+    opacity: 0.16;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.48;
+    transform: scale(1.015);
+  }
+}
+
+.hub-scope-first-run-hint.hub-part-content {
+  display: grid;
+  gap: var(--hub-space-1);
+  padding: var(--hub-space-3);
+}
+
+.hub-scope-first-run-hint.hub-part-title {
+  color: var(--hub-text-primary);
+}
+
+.hub-scope-first-run-hint.hub-part-line {
+  color: var(--hub-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+/* Reduced motion: a static accent dot at the tile's top-end, outside its layout. */
+:root[data-hub-motion="reduced"] [data-first-run-hint]::after {
+  inset-block-start: var(--hub-space-0-5);
+  inset-block-end: auto;
+  inset-inline-start: auto;
+  inset-inline-end: var(--hub-space-0-5);
+  width: var(--hub-space-2);
+  height: var(--hub-space-2);
+  border: 0;
+  border-radius: var(--hub-radius-pill);
+  background: var(--hub-accent);
+  opacity: 1;
+  animation: none;
+  transform: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-first-run-hint]::after {
+    inset-block-start: var(--hub-space-0-5);
+    inset-block-end: auto;
+    inset-inline-start: auto;
+    inset-inline-end: var(--hub-space-0-5);
+    width: var(--hub-space-2);
+    height: var(--hub-space-2);
+    border: 0;
+    border-radius: var(--hub-radius-pill);
+    background: var(--hub-accent);
+    opacity: 1;
+    animation: none;
+    transform: none;
+  }
+}

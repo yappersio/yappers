@@ -107,6 +107,8 @@ pub(crate) enum ScopedErrorKind {
     /// A reply named a message this device holds in another channel, or
     /// holds as no message at all (test round 1, T20).
     ReplyTargetOutsideChannel,
+    /// A slash command names no current member as its bot, or is malformed.
+    InvalidBotCommand,
     /// The picture cannot be a sticker (not PNG/JPEG/still WebP, or no
     /// bounded decode).
     StickerInvalid,
@@ -248,6 +250,7 @@ impl ScopedErrorKind {
             Self::AttachmentFetchCancelled => "attachment_fetch_cancelled",
             Self::PeerNeedsUpdate => "peer_needs_update",
             Self::ReplyTargetOutsideChannel => "scoped_reply_target_outside_channel",
+            Self::InvalidBotCommand => "scoped_invalid_bot_command",
             Self::StickerInvalid => "sticker_invalid",
             Self::StickerTooLarge => "sticker_too_large",
             Self::StickerAnimated => "sticker_animated",
@@ -797,6 +800,10 @@ pub(super) struct ScopedMessageDto {
     /// The thread started on this message, as the summary under it shows it.
     #[serde(skip_serializing_if = "Option::is_none")]
     thread: Option<super::scoped_threads::ScopedThreadSummaryDto>,
+    /// The slash command this message runs (docs/design/bot-accounts.md); omitted for an
+    /// ordinary message.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bot_command: Option<super::scoped_bot_commands::ScopedBotCommandRefDto>,
 }
 
 /// Polls: one option of a poll card.
@@ -899,6 +906,10 @@ struct ScopedMessageReplyDto {
     mentions_reader: bool,
     /// `gif` or `sticker` when the answered message is an expression.
     expression: Option<ScopedExpressionDto>,
+    /// The command the answered message runs, when it is a slash command: a bot's reply shows
+    /// "<invoker> used /<command>". Omitted otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    command: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1217,6 +1228,9 @@ pub(super) fn scoped_message_dto(view: ScopedMessageView) -> ScopedMessageDto {
         thread: view
             .thread
             .map(|thread| super::scoped_threads::scoped_thread_summary_dto(*thread)),
+        bot_command: view
+            .bot_command
+            .map(|invocation| super::scoped_bot_commands::scoped_bot_command_ref_dto(&invocation)),
     }
 }
 
@@ -1262,6 +1276,7 @@ fn scoped_message_locked_dto(view: ScopedMessageView, plain_mention: bool) -> Sc
         references: Vec::new(),
         thread_id: view.thread_id.map(|thread| encode_id(thread.as_bytes())),
         thread: None,
+        bot_command: None,
     }
 }
 
@@ -1296,6 +1311,7 @@ fn scoped_message_reply_dto(reply: ScopedMessageReply) -> ScopedMessageReplyDto 
             has_attachments,
             mentions_reader,
             expression: reply.expression.map(scoped_expression_dto),
+            command: reply.command,
         },
         ScopedReplyState::Deleted {
             author_account_id,
@@ -1310,6 +1326,7 @@ fn scoped_message_reply_dto(reply: ScopedMessageReply) -> ScopedMessageReplyDto 
             has_attachments: false,
             mentions_reader,
             expression: None,
+            command: None,
         },
         ScopedReplyState::Missing => ScopedMessageReplyDto {
             target_operation_id,
@@ -1320,6 +1337,7 @@ fn scoped_message_reply_dto(reply: ScopedMessageReply) -> ScopedMessageReplyDto 
             has_attachments: false,
             mentions_reader: false,
             expression: None,
+            command: None,
         },
     }
 }
@@ -1714,6 +1732,7 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         E::AttachmentPreviewTooLarge { .. } => ScopedErrorKind::AttachmentPreviewTooLarge,
         E::AttachmentSourceChanged => ScopedErrorKind::AttachmentSourceChanged,
         E::ReplyTargetOutsideChannel { .. } => ScopedErrorKind::ReplyTargetOutsideChannel,
+        E::InvalidBotCommand => ScopedErrorKind::InvalidBotCommand,
         E::InvalidGif => ScopedErrorKind::InvalidInput,
         E::InvalidSticker => ScopedErrorKind::StickerInvalid,
         E::StickerTooLarge => ScopedErrorKind::StickerTooLarge,
@@ -4147,6 +4166,7 @@ mod tests {
                 references: Vec::new(),
                 thread_id: None,
                 thread: None,
+                bot_command: None,
             }
         }
 
@@ -4194,6 +4214,7 @@ mod tests {
             references: Vec::new(),
             thread_id: None,
             thread: None,
+            bot_command: None,
         };
 
         let blocked = serde_json::to_value(scoped_message_dto(view(true))).unwrap();
@@ -4270,6 +4291,7 @@ mod tests {
                     mentions_reader: true,
                 },
                 expression: None,
+                command: None,
             }),
             review: None,
             newcomer: false,
@@ -4277,6 +4299,7 @@ mod tests {
             references: Vec::new(),
             thread_id: None,
             thread: None,
+            bot_command: None,
         };
         let json = serde_json::to_value(scoped_message_locked_dto(view.clone(), false)).unwrap();
         assert_eq!(json["content"]["kind"], "locked");
@@ -4326,6 +4349,7 @@ mod tests {
             references: Vec::new(),
             thread_id: None,
             thread: None,
+            bot_command: None,
         };
 
         let held = serde_json::to_value(scoped_message_dto(view(Some(ScopedMessageReview {
@@ -4382,6 +4406,7 @@ mod tests {
                 target_operation_id: RoomOperationId::from_bytes([5; 32]),
                 state,
                 expression: None,
+                command: None,
             }),
             review: None,
             newcomer: false,
@@ -4389,6 +4414,7 @@ mod tests {
             references: Vec::new(),
             thread_id: None,
             thread: None,
+            bot_command: None,
         };
         let reply_of = |state| {
             serde_json::to_value(scoped_message_dto(view(state))).unwrap()["replyTo"].clone()

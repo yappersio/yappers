@@ -133,6 +133,7 @@ impl FriendRequestClient {
         let outbound = OutboundArtifactAuthority::new(carrier, authority_plan)?;
         let request_wire_bytes =
             encoded_friend_control_request_bytes(body, outbound.exact_framed_bytes())?;
+        let destination_id = destination.id;
         let (connection, stream) = timeout(self.dialer.limits().post_alpn_accept_timeout, async {
             let connection = self.dialer.connect(endpoint, destination).await?;
             let stream = connection.open_bi().await?;
@@ -153,6 +154,12 @@ impl FriendRequestClient {
         )
         .await;
         drop(authority_admission);
+        if result.is_ok() {
+            crate::connection_observer::tag_endpoint_purpose(
+                destination_id,
+                crate::connection_observer::ConnectionPurpose::friend_request(),
+            );
+        }
         connection.close(0u8.into(), b"friend control complete");
         result
     }
@@ -307,6 +314,10 @@ impl<S> FriendRequestHandler<S> {
 impl<S: FriendRequestService> HubProtocolHandler for FriendRequestHandler<S> {
     async fn accept(&self, connection: HubConnection) -> Result<(), AcceptError> {
         let peer = AuthenticatedTransportPeer::from_connection(&connection);
+        crate::connection_observer::tag_endpoint_purpose(
+            connection.remote_id(),
+            crate::connection_observer::ConnectionPurpose::friend_request(),
+        );
         let stream = match tokio::time::timeout(
             self.limits.frame_read_timeout,
             connection.accept_bi(),

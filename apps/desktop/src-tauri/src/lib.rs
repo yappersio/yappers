@@ -196,6 +196,8 @@ mod single_instance;
 #[cfg(feature = "gui")]
 mod soundboard_commands;
 mod soundboard_pack;
+mod space_template_commands;
+mod space_template_link;
 #[cfg(feature = "gui")]
 mod startup_notice_commands;
 mod startup_recovery;
@@ -905,6 +907,8 @@ pub fn run() {
             android_logs::save_logs,
             log_archive::diagnostics_archive,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            save_file_commands::save_space_template,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             save_file_commands::save_recovery_words,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             save_file_commands::export_account_backup,
@@ -913,6 +917,8 @@ pub fn run() {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             save_file_commands::stage_restore_account_backup,
             // Android picks through the system document picker (`save_file_commands_android.rs`).
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            save_file_commands::android::save_space_template,
             #[cfg(any(target_os = "android", target_os = "ios"))]
             save_file_commands::android::save_recovery_words,
             #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -954,6 +960,8 @@ pub fn run() {
             scoped_commands::scoped_create_space,
             discord_template_commands::discord_template_preview,
             discord_template_commands::discord_template_create,
+            space_template_commands::space_template_link_fetch,
+            space_template_commands::scoped_create_space_from_template_plan,
             scoped_commands::scoped_space_channels,
             scoped_commands::scoped_create_channel,
             scoped_commands::scoped_channel_messages,
@@ -991,6 +999,8 @@ pub fn run() {
             scoped_commands::scoped_search_space_members,
             scoped_commands::scoped_request_member_cards,
             scoped_commands::scoped_member_photo,
+            scoped_commands::scoped_bot_commands,
+            scoped_commands::scoped_send_bot_command,
             scoped_commands::scoped_set_on_screen,
             state::scoped_session_priority::scoped_update_session_priorities,
             scoped_commands::scoped_create_invite_link,

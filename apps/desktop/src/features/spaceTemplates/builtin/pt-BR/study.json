@@ -1,0 +1,27 @@
+{
+  "format": "yappers-space-template",
+  "version": 1,
+  "name": "Grupo de estudos",
+  "description": "Recursos, ajuda com tarefas e uma sala de estudo tranquila.",
+  "locale": "pt-BR",
+  "categories": [],
+  "channels": [
+    {
+      "name": "geral",
+      "kind": "text"
+    },
+    {
+      "name": "recursos",
+      "kind": "text"
+    },
+    {
+      "name": "ajuda-tarefas",
+      "kind": "text"
+    },
+    {
+      "name": "Sala de estudo",
+      "kind": "voice"
+    }
+  ],
+  "roles": []
+}

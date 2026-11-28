@@ -40,6 +40,8 @@ const MAX_DIAGNOSTICS_BYTES: usize = 64 * 1024;
 /// The longest header (the localized warning) and the longest phrase `save_recovery_words` takes.
 const MAX_HEADER_BYTES: usize = 2 * 1024;
 const MAX_WORDS_BYTES: usize = 1024;
+/// The largest Space template file Save as template writes.
+const MAX_SPACE_TEMPLATE_BYTES: usize = 1024 * 1024;
 /// The header of a recovery words file whose caller sent none.
 const DEFAULT_HEADER: &str = "Yappers recovery words. Keep this file safe and never share it: \
                               anyone who has these words can take over your account.";
@@ -62,6 +64,8 @@ pub(crate) enum SaveFileError {
     DiagnosticsTooLarge,
     #[error("the recovery words are not a valid phrase")]
     InvalidRecoveryWords,
+    #[error("the Space template is too large")]
+    SpaceTemplateTooLarge,
     #[error("the file could not be written")]
     WriteFailed,
 }
@@ -74,6 +78,7 @@ impl SaveFileError {
             Self::Busy => "save_file_busy",
             Self::DiagnosticsTooLarge => "save_logs_diagnostics_too_large",
             Self::InvalidRecoveryWords => "recovery_words_invalid",
+            Self::SpaceTemplateTooLarge => "space_template_too_large",
             Self::WriteFailed => "save_file_write_failed",
         }
     }
@@ -288,6 +293,8 @@ async fn pick_destination(
     let picked = tokio::task::spawn_blocking(move || {
         let (filter, extension) = if file_name.ends_with(".zip") {
             (filter_name.as_str(), "zip")
+        } else if file_name.ends_with(".json") {
+            (filter_name.as_str(), "json")
         } else {
             (filter_name.as_str(), "txt")
         };
@@ -369,6 +376,32 @@ async fn save_logs_to_picked_file(
     })
     .await
     .map_err(|_| SaveFileError::WriteFailed)?
+}
+
+/// Saves a Space template JSON file the user picked. The content is bounded before the dialog
+/// opens; the file is UTF-8 and carries no secrets.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[tauri::command]
+pub async fn save_space_template(
+    content: String,
+    filter_name: String,
+    app: AppHandle,
+) -> Result<Option<SavedFile>, SaveFileCommandError> {
+    if content.is_empty() || content.len() > MAX_SPACE_TEMPLATE_BYTES {
+        return Err(SaveFileError::SpaceTemplateTooLarge.into());
+    }
+    let _dialog = DialogGuard::take()?;
+    let Some(path) = pick_destination(app, "space-template.json".to_owned(), filter_name).await?
+    else {
+        return Ok(None);
+    };
+    tokio::task::spawn_blocking(move || {
+        write_private_file(&path, &content)?;
+        Ok::<_, SaveFileError>(Some(SavedFile::at(&path)))
+    })
+    .await
+    .map_err(|_| SaveFileError::WriteFailed)?
+    .map_err(Into::into)
 }
 
 /// Saves the recovery `words` under `header` (the localized warning) to a file the user picks. The

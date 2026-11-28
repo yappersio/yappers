@@ -23,11 +23,11 @@ use hub_crypto::{
 };
 use hub_net::{
     AUTHORITY_TRANSFER_MIN_RATE_BYTES_PER_SECOND, AuthenticatedTransportPeer,
-    AuthorityExchangePolicy, ConnectionPool, EndpointConfig, EndpointMode, FrameIoError,
-    FriendPacketClient, FriendPacketClientError, FriendPacketHandler, FriendPacketService,
-    FriendPacketServiceError, HubConnection, HubConnectionEvent, HubConnectionEvents, HubDialer,
-    HubProtocol, HubProtocolHandler, HubRouterBuilder, PreparedFriendReceipt, read_wire_body,
-    write_wire_body,
+    AuthorityExchangePolicy, ConnectionPool, ConnectionPurpose, EndpointConfig, EndpointMode,
+    FrameIoError, FriendPacketClient, FriendPacketClientError, FriendPacketHandler,
+    FriendPacketService, FriendPacketServiceError, HubConnection, HubConnectionEvent,
+    HubConnectionEvents, HubDialer, HubProtocol, HubProtocolHandler, HubRouterBuilder,
+    PreparedFriendReceipt, endpoint_connection_snapshot, read_wire_body, write_wire_body,
 };
 use iroh::{SecretKey, protocol::AcceptError};
 
@@ -657,6 +657,17 @@ async fn consecutive_packets_to_one_device_share_one_connection() {
     }
     assert_eq!(dialed_connections(&mut dialed), 1);
     assert_eq!(connections.len(), 1);
+    let peer = endpoint_connection_snapshot(client.id())
+        .unwrap()
+        .peers
+        .into_iter()
+        .find(|peer| peer.endpoint_id == router.endpoint().id())
+        .unwrap();
+    assert_eq!(
+        peer.purpose,
+        Some(ConnectionPurpose::friend(packet.packet.to_account)),
+        "an authenticated friend packet names its connection"
+    );
     client.close().await;
     router.shutdown().await.unwrap();
 }

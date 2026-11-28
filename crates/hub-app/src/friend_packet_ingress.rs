@@ -126,6 +126,12 @@ impl FriendPacketIngress {
         match &result {
             // An accepted friend's packet over a live link: its app runs now (#3).
             Ok(_) => {
+                if let Ok(remote) = iroh::EndpointId::from_bytes(peer.endpoint_id().as_bytes()) {
+                    hub_net::tag_endpoint_purpose(
+                        remote,
+                        hub_net::ConnectionPurpose::friend(sender),
+                    );
+                }
                 self.app.note_direct_contact(local, sender, now_ms);
                 self.app.note_device_reached(peer.endpoint_id());
             }

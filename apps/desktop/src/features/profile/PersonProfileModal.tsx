@@ -26,6 +26,7 @@ import { contactDisplayName, unnamedContactName, useKnownMemberNames } from "../
 import { isBotAccount, useKnownBots } from "../people/automatedAccounts";
 import { FriendSafetyEntry, VerifiedFriendTag } from "../friendSafety/FriendSafetyWords";
 import { ProfileSummary } from "./ProfileSummary";
+import { BotProfileCommands } from "../scopedSpaces/botCommands/BotProfileCommands";
 import { TrustedFriendTag } from "../../shared/backup/BackupBuddyProfile";
 
 /**
@@ -82,10 +83,13 @@ export function PersonProfileCard({
   contact,
   titleId,
   placement = "dialog",
+  spaceId,
 }: {
   accountId: string;
   peerAccountId: string;
   contact: ContactSnapshot | null;
+  /** The Space the card opened in: a bot's card there lists its commands and what it can do. */
+  spaceId?: string;
   /** The profile name's id, for a host that names its dialog from it. */
   titleId?: string;
   placement?: "dialog" | "popover";
@@ -135,6 +139,9 @@ export function PersonProfileCard({
         name={name}
         friend={friend !== null}
       />
+      {bot && spaceId !== undefined && (
+        <BotProfileCommands accountId={accountId} spaceId={spaceId} botAccountId={peerAccountId} botName={name} />
+      )}
     </section>
   );
 }
@@ -244,6 +251,9 @@ export function PersonProfileModal({
           status={friend === null ? null : shown.label}
           about={friend?.profile?.about ?? null} banner={friend?.profile?.banner} bot={bot}
         />
+        {bot && spaceId !== undefined && (
+          <BotProfileCommands accountId={accountId} spaceId={spaceId} botAccountId={peerAccountId} botName={name} />
+        )}
       </HubDialog>
     );
   }
@@ -265,6 +275,7 @@ export function PersonProfileModal({
         peerAccountId={peerAccountId}
         contact={contact}
         placement="dialog"
+        spaceId={spaceId}
       />
     </HubDialog>
   );

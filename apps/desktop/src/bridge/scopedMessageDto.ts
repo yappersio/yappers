@@ -171,6 +171,8 @@ export interface ScopedMessageReply {
   mentionsReader: boolean;
   /** `gif` or `sticker` when the answered message is an expression. */
   expression?: "gif" | "sticker" | null;
+  /** The command the answered message runs: a bot's reply shows "<invoker> used /<command>". */
+  command?: string;
 }
 
 /**
@@ -332,6 +334,27 @@ export interface ScopedMessage {
   threadId?: string;
   /** Present on an anchor message that has a thread, and on a standalone thread's first message. */
   thread?: ScopedThreadSummary;
+  /** The slash command this message runs: the bot it is for and the command; absent otherwise. */
+  botCommand?: ScopedBotCommandRef;
+}
+
+/** A slash command a message runs (docs/design/bot-accounts.md). */
+export interface ScopedBotCommandRef {
+  bot: string;
+  name: string;
+}
+
+/** A command or option name: 1 to 32 of `[a-z0-9_-]`. */
+export const BOT_COMMAND_NAME = /^[a-z0-9_-]{1,32}$/u;
+
+function parseScopedBotCommandRef(value: unknown): ScopedBotCommandRef {
+  const command = record(value, "Scoped bot command");
+  exactKeys(command, ["bot", "name"], "Scoped bot command");
+  assertScopedId(command.bot, "botCommand bot");
+  if (typeof command.name !== "string" || !BOT_COMMAND_NAME.test(command.name)) {
+    throw new BridgeValidationError("Scoped bot command name is invalid");
+  }
+  return { bot: command.bot, name: command.name };
 }
 
 export interface ScopedMessageReference {
@@ -521,9 +544,14 @@ function parseScopedMessageReply(value: unknown): ScopedMessageReply {
       "hasAttachments",
       "mentionsReader",
       "expression",
+      ...(Object.prototype.hasOwnProperty.call(reply, "command") ? ["command"] : []),
     ],
     "Scoped message reply",
   );
+  if (reply.command !== undefined
+    && (typeof reply.command !== "string" || !BOT_COMMAND_NAME.test(reply.command))) {
+    throw new BridgeValidationError("Scoped message reply command is invalid");
+  }
   assertScopedId(reply.targetOperationId, "replyTo targetOperationId");
   assertClosedValue(reply.state, SCOPED_REPLY_STATES, "replyTo state");
   assertOptionalScopedId(reply.authorAccountId, "replyTo authorAccountId");
@@ -554,6 +582,7 @@ function parseScopedMessageReply(value: unknown): ScopedMessageReply {
     hasAttachments: reply.hasAttachments,
     mentionsReader: reply.mentionsReader,
     expression: reply.expression as "gif" | "sticker" | null,
+    ...(reply.command === undefined ? {} : { command: reply.command as string }),
   };
 }
 
@@ -614,6 +643,7 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
       ...(Object.prototype.hasOwnProperty.call(message, "references") ? ["references"] : []),
       ...(Object.prototype.hasOwnProperty.call(message, "threadId") ? ["threadId"] : []),
       ...(Object.prototype.hasOwnProperty.call(message, "thread") ? ["thread"] : []),
+      ...(Object.prototype.hasOwnProperty.call(message, "botCommand") ? ["botCommand"] : []),
     ],
     "Scoped message",
   );
@@ -648,6 +678,7 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
   const review = message.review === null ? null : parseScopedMessageReview(message.review);
   if (message.threadId !== undefined) assertScopedId(message.threadId, "threadId");
   const thread = message.thread === undefined ? undefined : parseScopedThreadSummary(message.thread);
+  const botCommand = message.botCommand === undefined ? undefined : parseScopedBotCommandRef(message.botCommand);
   return {
     messageId: message.messageId,
     createOperationId: message.createOperationId,
@@ -672,6 +703,7 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
     ...(references.length > 0 ? { references } : {}),
     ...(message.threadId === undefined ? {} : { threadId: message.threadId as string }),
     ...(thread === undefined ? {} : { thread }),
+    ...(botCommand === undefined ? {} : { botCommand }),
   };
 }
 
