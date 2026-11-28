@@ -88,25 +88,37 @@ fn register_webview2_browser_ids(app: &tauri::AppHandle) {
 pub(crate) enum LocalStop {
     Hotkey,
     ScreenLocked,
+    #[cfg(any(target_os = "windows", target_os = "macos", test))]
     HookLost,
 }
 
 /// The Windows virtual-key codes the emergency hotkey watches.
+#[cfg(any(target_os = "windows", test))]
 pub(crate) const HOTKEY_VK_SHIFT: u32 = 0x10;
+#[cfg(any(target_os = "windows", test))]
 pub(crate) const HOTKEY_VK_CONTROL: u32 = 0x11;
+#[cfg(any(target_os = "windows", test))]
 pub(crate) const HOTKEY_VK_ALT: u32 = 0x12;
+#[cfg(any(target_os = "windows", test))]
 pub(crate) const HOTKEY_VK_S: u32 = 0x53;
 /// The low-level hook names the left and right keys themselves.
+#[cfg(any(target_os = "windows", test))]
 const HOTKEY_VK_LSHIFT: u32 = 0xa0;
+#[cfg(any(target_os = "windows", test))]
 const HOTKEY_VK_RSHIFT: u32 = 0xa1;
+#[cfg(any(target_os = "windows", test))]
 const HOTKEY_VK_LCONTROL: u32 = 0xa2;
+#[cfg(any(target_os = "windows", test))]
 const HOTKEY_VK_RCONTROL: u32 = 0xa3;
+#[cfg(any(target_os = "windows", test))]
 const HOTKEY_VK_LALT: u32 = 0xa4;
+#[cfg(any(target_os = "windows", test))]
 const HOTKEY_VK_RALT: u32 = 0xa5;
 /// Three Shift presses within this window stop control.
 pub(crate) const HOTKEY_SHIFT_WINDOW_MS: u64 = 900;
 
 /// Whether `vk` is either Shift key the low-level hook may report.
+#[cfg(any(target_os = "windows", test))]
 #[must_use]
 pub(crate) const fn is_shift_key(vk: u32) -> bool {
     matches!(vk, HOTKEY_VK_SHIFT | HOTKEY_VK_LSHIFT | HOTKEY_VK_RSHIFT)
@@ -115,6 +127,7 @@ pub(crate) const fn is_shift_key(vk: u32) -> bool {
 /// The held-key mask after one key transition, and whether this transition
 /// completed Ctrl+Alt+Shift+S. Only a fresh S press fires, so key repeat does
 /// not stop control again.
+#[cfg(any(target_os = "windows", test))]
 #[must_use]
 pub(crate) fn hotkey_press(mask: u32, vk: u32, down: bool) -> (u32, bool) {
     let bit = match vk {
@@ -154,6 +167,7 @@ pub(crate) fn shift_streak(count: u8, last_ms: u64, now_ms: u64) -> (u8, u64, bo
 /// the WebView2 browser process that hosts its content. WebView2's child
 /// windows belong to msedgewebview2.exe, so the leaf alone is never enough;
 /// an unowned WebView2 popup belongs to the browser process instead.
+#[cfg(any(target_os = "windows", test))]
 #[must_use]
 pub(crate) fn root_belongs_to_app(
     leaf: Option<u32>,
@@ -170,6 +184,7 @@ pub(crate) fn root_belongs_to_app(
 
 /// A tagged event is swallowed when the target root is ours or elevated: the
 /// queue cannot outrun the check `SendInput` already passed.
+#[cfg(any(target_os = "windows", test))]
 #[must_use]
 pub(crate) fn swallow_tagged(tagged: bool, ours: bool, elevated: bool) -> bool {
     tagged && (ours || elevated)
@@ -177,6 +192,7 @@ pub(crate) fn swallow_tagged(tagged: bool, ours: bool, elevated: bool) -> bool {
 
 /// Elevation, failing closed: a process whose token cannot be read is
 /// treated as elevated.
+#[cfg(any(target_os = "windows", test))]
 #[must_use]
 pub(crate) fn elevation_from_query(opened: bool, elevated: bool) -> bool {
     elevated || !opened
@@ -184,6 +200,7 @@ pub(crate) fn elevation_from_query(opened: bool, elevated: bool) -> bool {
 
 /// Yappers refuses to inject from an elevated process: the share never
 /// granted the wider desktop.
+#[cfg(any(target_os = "windows", test))]
 #[must_use]
 pub(crate) const fn windows_availability(elevated: bool) -> ControlAvailability {
     if elevated {
@@ -196,6 +213,7 @@ pub(crate) const fn windows_availability(elevated: bool) -> ControlAvailability 
 /// A hook watchdog: real input at or after the hook's last event, by more
 /// than about a second, means the hooks stopped receiving events while the
 /// input stream went on.
+#[cfg(any(target_os = "windows", test))]
 #[must_use]
 pub(crate) fn hook_stalled(last_event_ms: u64, last_input_ms: u64) -> bool {
     last_input_ms > last_event_ms.saturating_add(1_000)
@@ -210,12 +228,13 @@ pub(crate) fn unverified_platform_allowed(value: Option<&str>) -> bool {
 }
 
 /// The macOS window numbers of Yappers's own glow and Stop pill.
+#[cfg(any(target_os = "macos", test))]
 static OVERLAY_WINDOWS: std::sync::Mutex<std::collections::BTreeSet<i64>> =
     std::sync::Mutex::new(std::collections::BTreeSet::new());
 
 /// Record a glow/pill window number so the macOS point check skips exactly
 /// those windows, not every floating window.
-#[cfg_attr(target_os = "windows", allow(dead_code))]
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn register_overlay_window_number(number: i64) {
     if number != 0 {
         OVERLAY_WINDOWS
@@ -226,7 +245,7 @@ pub(crate) fn register_overlay_window_number(number: i64) {
 }
 
 /// Forget a glow/pill window number when its window is destroyed.
-#[cfg_attr(target_os = "windows", allow(dead_code))]
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn unregister_overlay_window_number(number: i64) {
     OVERLAY_WINDOWS
         .lock()
@@ -235,7 +254,7 @@ pub(crate) fn unregister_overlay_window_number(number: i64) {
 }
 
 /// Whether `number` is one of Yappers's registered glow/pill windows.
-#[cfg_attr(target_os = "windows", allow(dead_code))]
+#[cfg(any(target_os = "macos", test))]
 #[must_use]
 pub(crate) fn is_overlay_window_number(number: i64) -> bool {
     OVERLAY_WINDOWS
@@ -421,6 +440,7 @@ mod platform {
         match stop {
             LocalStop::Hotkey => ControlEnd::Hotkey,
             LocalStop::ScreenLocked => ControlEnd::ScreenLocked,
+            #[cfg(any(target_os = "windows", target_os = "macos", test))]
             LocalStop::HookLost => ControlEnd::HookLost,
         }
     }
@@ -2146,7 +2166,7 @@ mod platform {
             mapping
                 .keysyms
                 .chunks(per)
-                .position(|symbols| symbols.iter().any(|value| *value == keysym))
+                .position(|symbols| symbols.contains(&keysym))
                 .and_then(|index| u8::try_from(usize::from(min) + index).ok())
         }
 
