@@ -492,7 +492,7 @@ impl Bot {
             s.mirror_limits.remove(space);
         })?;
         self.mirrors.release(space, &self.name);
-        lock(&self.pending_handover).remove(space);
+        let pending = lock(&self.pending_handover).remove(space);
         self.host
             .account()
             .set_mirror_file_modes(&lock(&self.settings).mirrors);
@@ -506,6 +506,11 @@ impl Bot {
                 })
                 .await
                 .map_err(account_error)?;
+        }
+        // R7-4 residue: a bot this one displaced keeps mirroring until it is told to hand over;
+        // never drop that notice and leave two mirrors.
+        if let Some(previous) = pending {
+            previous.hand_over(space).await;
         }
         Ok(json!({"mirror": "off"}))
     }
@@ -530,6 +535,12 @@ impl Bot {
                     limit_bytes: None,
                 })
                 .await;
+        }
+        // If this bot had itself displaced another one while opening, that one is still the
+        // real mirror until it is told too.
+        let previous = lock(&self.pending_handover).remove(space);
+        if let Some(previous) = previous {
+            Box::pin(previous.hand_over(space)).await;
         }
         self.host.logs().append(&format!(
             "[host] another bot of this host now mirrors {space}; this one stopped"
@@ -1420,6 +1431,32 @@ mod tests {
         assert!(!lock(&taker.active_mirrors).contains("s1"));
         holder.shutdown();
         taker.shutdown();
+    }
+
+    /// R7-4 residue: mirror_off tells a pending displaced holder to hand over, never leaving
+    /// two mirrors behind.
+    #[tokio::test]
+    async fn mirror_off_hands_over_a_pending_previous_holder() {
+        let root = tempfile::tempdir().unwrap();
+        let bots = root.path().join("bots");
+        let mirrors = Arc::new(HostMirrors::default());
+        let (holder, holder_account) = open_host_bot(&bots, "holder", false, &mirrors);
+        let (pending, _) = open_host_bot(&bots, "pending", false, &mirrors);
+        holder
+            .mirror_on("s1", None, None, &Origin::Local)
+            .await
+            .unwrap();
+        let previous = mirrors
+            .claim("s1", "pending", Arc::downgrade(&pending))
+            .unwrap();
+        assert!(Arc::ptr_eq(&previous, &holder));
+        lock(&pending.pending_handover).insert("s1".into(), previous);
+        pending.mirror_off("s1").await.unwrap();
+        assert!(holder.settings().mirrors.is_empty());
+        assert_eq!(mirror_calls(&holder_account, "s1"), [true, false]);
+        assert_eq!(mirrors.holder("s1"), None);
+        holder.shutdown();
+        pending.shutdown();
     }
 
     /// R7-1: an owner of only the taker may not take another bot's Space; an owner of both may.
