@@ -518,7 +518,7 @@ pub(super) fn refresh_account_view(
         if header_missing {
             // The header carries the profile this refresh publishes; the banner of that profile
             // is kept beside it as a whole-view publication keeps it.
-            app.remember_profile_banner(&part.base);
+            app.remember_profile_facts(&part.base);
         }
         let accepted = part
             .sources

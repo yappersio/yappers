@@ -377,6 +377,10 @@ impl HubApp {
                 profile,
                 self.projected_banner(account_id, profile),
                 avatar.map(|reference| reference.hash.into_bytes()),
+                self.profile_accepts_pokes(account_id, profile.operation_id)
+                    .ok()
+                    .flatten()
+                    .unwrap_or(false),
             )
         });
         // G7-02: every accepted contact's card in one read, not one checkpoint load each.
@@ -569,6 +573,7 @@ fn account_profile(
     profile: &ProfileView,
     banner: Option<String>,
     photo_hash: Option<[u8; 32]>,
+    accepts_pokes: bool,
 ) -> AccountProfile {
     AccountProfile {
         display_name: profile.display_name.as_str().to_owned(),
@@ -584,7 +589,7 @@ fn account_profile(
         photo_hash,
         banner,
         revision: profile.revision,
-        accepts_pokes: profile.ext.accepts_pokes.unwrap_or(false),
+        accepts_pokes,
     }
 }
 

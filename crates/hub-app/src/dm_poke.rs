@@ -7,7 +7,7 @@
 use crate::{HubApp, StateInvalidationScope};
 use hub_core::{
     dm_poke::DmPokeUnsigned,
-    ids::{AccountId, IrohEndpointId},
+    ids::{AccountId, DeviceId, IrohEndpointId},
     limits::ALLOWED_CLOCK_SKEW_MS,
     wire::WireVersion,
 };
@@ -74,6 +74,7 @@ pub struct DmPokeStats {
 pub enum DmPokeSendOutcome {
     Written,
     NoLiveConnection,
+    SelfOff,
     PeerDoesNotAccept,
     Cooldown { retry_after_ms: u64 },
 }
@@ -82,6 +83,8 @@ pub enum DmPokeSendOutcome {
 /// network owner sees them. The receiver's own mute is deliberately unknowable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DmPokeState {
+    /// The sender's own signed profile accepts pokes.
+    pub self_accepts_pokes: bool,
     /// The peer is a current accepted contact.
     pub accepted: bool,
     /// The peer's fetched signed card says it accepts pokes.
@@ -109,7 +112,8 @@ pub enum DmPokeError {
 #[derive(Default)]
 struct FriendState {
     last_sent: Option<Instant>,
-    last_accepted_at_ms: Option<u64>,
+    /// The last accepted `at_ms` ordering stamp of each current device.
+    last_accepted_at_ms: BTreeMap<DeviceId, u64>,
     accepted: VecDeque<Instant>,
     dropped: VecDeque<Instant>,
     auto_muted_until: Option<Instant>,
@@ -293,15 +297,61 @@ impl DmPokeRegistry {
         self.changed.notify_one();
     }
 
+    /// A read-only cheap judgment on a claimed sender before any authority
+    /// work or CPU-lane admission. It never creates a row and never moves a
+    /// counter; `true` means the expensive checks may run.
+    pub(crate) fn precheck(
+        &self,
+        account: AccountId,
+        peer: AccountId,
+        muted: bool,
+        now: Instant,
+    ) -> bool {
+        if muted {
+            return false;
+        }
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(owner) = state
+            .owner
+            .as_ref()
+            .filter(|o| o.identity.account_id() == account)
+        else {
+            return false;
+        };
+        if owner
+            .global_accepted
+            .iter()
+            .filter(|at| **at + GLOBAL_WINDOW > now)
+            .count()
+            >= GLOBAL_WINDOW_MAX
+        {
+            return false;
+        }
+        let Some(friend) = owner.friends.get(&peer) else {
+            return true;
+        };
+        if friend.auto_muted_until.is_some_and(|until| until > now) {
+            return false;
+        }
+        friend
+            .accepted
+            .back()
+            .is_none_or(|last| now.saturating_duration_since(*last) >= SEND_COOLDOWN)
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "One poke judgment binds the authenticated peer, its signed time, both clocks and the local opt-in and mute."
     )]
-    fn receive(
+    fn receive_from(
         &self,
         epoch: u64,
         identity: LocalIdentity,
         peer: AccountId,
+        device: DeviceId,
         at_ms: u64,
         now: Instant,
         now_ms: u64,
@@ -351,17 +401,52 @@ impl DmPokeRegistry {
             friend.drop_one(now);
             return Ok(PokeVerdict::Stale);
         }
-        if friend.last_accepted_at_ms.is_some_and(|last| at_ms <= last) {
+        if friend
+            .last_accepted_at_ms
+            .get(&device)
+            .is_some_and(|last| at_ms.min(now_ms.saturating_add(5_000)) <= *last)
+        {
             friend.drop_one(now);
             return Ok(PokeVerdict::Replay);
         }
-        friend.last_accepted_at_ms = Some(at_ms);
+        friend
+            .last_accepted_at_ms
+            .insert(device, at_ms.min(now_ms.saturating_add(5_000)));
         friend.delivered = friend.delivered.saturating_add(1);
         friend.accepted.push_back(now);
         owner.global_accepted.push_back(now);
         Self::emit(owner, peer, at_ms);
         self.changed.notify_one();
         Ok(PokeVerdict::Accepted)
+    }
+
+    #[cfg(test)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The test wrapper keeps the pre-device call shape while supplying one fixed device."
+    )]
+    fn receive(
+        &self,
+        epoch: u64,
+        identity: LocalIdentity,
+        peer: AccountId,
+        at_ms: u64,
+        now: Instant,
+        now_ms: u64,
+        local_accepts: bool,
+        muted: bool,
+    ) -> Result<PokeVerdict, DmPokeError> {
+        self.receive_from(
+            epoch,
+            identity,
+            peer,
+            DeviceId::from_bytes([0xD1; 32]),
+            at_ms,
+            now,
+            now_ms,
+            local_accepts,
+            muted,
+        )
     }
 
     fn reserve_send(
@@ -452,7 +537,7 @@ impl DmPokeRegistry {
             && friend.last_sent == Some(at)
         {
             friend.last_sent = None;
-            if friend.last_accepted_at_ms.is_none()
+            if friend.last_accepted_at_ms.is_empty()
                 && friend.accepted.is_empty()
                 && friend.dropped.is_empty()
                 && friend.auto_muted_until.is_none()
@@ -585,6 +670,7 @@ impl DmPokeSender {
                     return Err(DmPokeError::Closed);
                 }
                 validate_poke_local(&app_job, epoch, binding, identity)?;
+                let self_accepts_pokes = app_job.dm_poke.accepts_pokes(epoch);
                 if crate::dm_typing::require_typing_contact(
                     &app_job,
                     identity.account_id(),
@@ -593,6 +679,7 @@ impl DmPokeSender {
                 .is_err()
                 {
                     return Ok(DmPokeState {
+                        self_accepts_pokes,
                         accepted: false,
                         peer_accepts_pokes: false,
                         online: false,
@@ -608,6 +695,7 @@ impl DmPokeSender {
                     .dm_poke
                     .cooldown(epoch, identity, peer, Instant::now())?;
                 Ok(DmPokeState {
+                    self_accepts_pokes,
                     accepted: true,
                     peer_accepts_pokes,
                     online,
@@ -733,12 +821,19 @@ impl Drop for DmPokeRuntime {
 impl HubApp {
     /// Whether this account's stored signed profile accepts pokes (absent means false).
     pub fn stored_accepts_pokes(&self, account: AccountId) -> bool {
-        self.store()
+        let Some(profile) = self
+            .store()
             .account_views()
             .current_view(account)
             .ok()
             .flatten()
-            .and_then(|view| view.profile().and_then(|profile| profile.ext.accepts_pokes))
+            .and_then(|view| view.profile().cloned())
+        else {
+            return false;
+        };
+        self.profile_accepts_pokes(account, profile.operation_id)
+            .ok()
+            .flatten()
             .unwrap_or(false)
     }
 
@@ -816,6 +911,20 @@ impl HubApp {
         self.dm_poke.set_accepts_pokes(account, accepts);
     }
 
+    pub(crate) fn precheck_dm_poke(
+        &self,
+        account: AccountId,
+        peer: AccountId,
+        now: Instant,
+    ) -> bool {
+        self.dm_poke.precheck(
+            account,
+            peer,
+            self.dm_poke_mutes.is_muted(account, peer),
+            now,
+        )
+    }
+
     pub(crate) fn receive_dm_poke(
         &self,
         epoch: u64,
@@ -839,11 +948,18 @@ impl HubApp {
             crate::dm_typing::LiveOwner::Poke,
         )?;
         let account = identity.account_id();
+        if !self
+            .live_notices
+            .admit_account(body.from_account, std::time::Instant::now())
+        {
+            return Ok(());
+        }
         let muted = self.dm_poke_mutes.is_muted(account, body.from_account);
-        let _ = self.dm_poke.receive(
+        let _ = self.dm_poke.receive_from(
             epoch,
             identity,
             body.from_account,
+            body.from_device,
             body.at_ms,
             at,
             now_ms,
@@ -907,6 +1023,9 @@ pub(crate) async fn send(
             }
             validate_poke_local(&app_job, epoch, binding, identity)?;
             crate::dm_typing::require_typing_contact(&app_job, identity.account_id(), peer)?;
+            if !app_job.dm_poke.accepts_pokes(epoch) {
+                return Ok(Err(DmPokeSendOutcome::SelfOff));
+            }
             if !app_job.peer_accepts_pokes(identity.account_id(), peer) {
                 return Ok(Err(DmPokeSendOutcome::PeerDoesNotAccept));
             }
@@ -1144,6 +1263,24 @@ mod tests {
             .unwrap()
             .len();
 
+        // The sender's own opt-in is off: no frame is even built.
+        fixture
+            .app
+            .dm_poke
+            .set_accepts_pokes(identity.account_id(), false);
+        let self_off = send(&fixture.app, 1, &device, identity, &endpoint, friend)
+            .await
+            .unwrap();
+        assert_eq!(self_off, DmPokeSendOutcome::SelfOff);
+        assert!(
+            fixture.app.friend_packet_connections.is_empty(),
+            "self-off produced no friend connection or packet"
+        );
+        fixture
+            .app
+            .dm_poke
+            .set_accepts_pokes(identity.account_id(), true);
+
         // The peer's signed card is absent: off means no packet is built at all.
         let off = send(&fixture.app, 1, &device, identity, &endpoint, friend)
             .await
@@ -1211,6 +1348,111 @@ mod tests {
                 .unwrap()
                 .len()
                 == outbox_before
+        );
+    }
+
+    #[tokio::test]
+    async fn a_muted_friend_costs_no_authority_work_and_no_lane_slot() {
+        use hub_core::{
+            dm_poke::{DmPokeNotice, DmPokeUnsigned},
+            wire::WireVersion,
+        };
+        use hub_net::FriendPacketService;
+
+        let fixture = crate::friend_private_decision::lifecycle_tests::AcceptedFixture::new();
+        own_owner(&fixture);
+        let identity = fixture.app.store().local_identity().unwrap().unwrap();
+        let friend = fixture.peer.account_id();
+        fixture
+            .app
+            .set_dm_poke_muted(identity.account_id(), friend, true);
+        let ingress = crate::FriendPacketIngress::new_with_authority(
+            Arc::clone(&fixture.app),
+            fixture.local.device(0),
+            fixture
+                .app
+                .current_manifest_authority(identity.account_id())
+                .unwrap(),
+        )
+        .unwrap();
+        let peer =
+            hub_net::AuthenticatedTransportPeer::from_endpoint_id(fixture.peer.endpoint_id(0));
+        let notice = DmPokeNotice {
+            connection_proof: [1; 32],
+            unsigned: DmPokeUnsigned {
+                version: WireVersion::new(),
+                from_account: friend,
+                to_account: identity.account_id(),
+                from_device: fixture.peer.device(0).device_id(),
+                device_generation: 1,
+                sequence: 1,
+                at_ms: 1_000,
+                ext: Default::default(),
+            },
+        };
+        for _ in 0..10 {
+            ingress.handle_poke(peer, notice.clone()).await.unwrap();
+        }
+        assert_eq!(fixture.app.live_sender_checks_for_test(), 0);
+        assert_eq!(fixture.app.typing_cpu_lane.admissions_for_test(), 0);
+    }
+
+    #[test]
+    fn precheck_rejects_a_muted_auto_muted_cooling_or_globally_full_peer_without_state() {
+        let identity = identity();
+        let registry = registry_with(identity);
+        let account = identity.account_id();
+        let now = Instant::now();
+        let friend = peer(1);
+        assert!(!registry.precheck(account, friend, true, now), "muted");
+        let state = registry.state.lock().unwrap();
+        let owner = state.owner.as_ref().unwrap();
+        assert!(
+            owner.friends.is_empty(),
+            "no unauthenticated row was created"
+        );
+        drop(state);
+
+        registry
+            .state
+            .lock()
+            .unwrap()
+            .owner
+            .as_mut()
+            .unwrap()
+            .friends
+            .entry(friend)
+            .or_default()
+            .accepted
+            .push_back(now);
+        assert!(!registry.precheck(account, friend, false, now), "cooldown");
+
+        registry
+            .state
+            .lock()
+            .unwrap()
+            .owner
+            .as_mut()
+            .unwrap()
+            .friends
+            .entry(friend)
+            .or_default()
+            .auto_muted_until = Some(now + Duration::from_secs(60));
+        assert!(
+            !registry.precheck(account, friend, false, now),
+            "auto-muted"
+        );
+
+        let mut state = registry.state.lock().unwrap();
+        let owner = state.owner.as_mut().unwrap();
+        owner.friends.clear();
+        for _ in 0..GLOBAL_WINDOW_MAX {
+            owner.global_accepted.push_back(now);
+        }
+        drop(state);
+        assert!(
+            !registry.precheck(account, self::peer(2), false, now),
+            "global window"
         );
     }
 
@@ -1387,6 +1629,41 @@ mod tests {
             }
         }
         assert!(accepted <= 5);
+    }
+
+    #[test]
+    fn two_devices_with_a_five_second_clock_difference_are_both_accepted() {
+        let identity = identity();
+        let registry = registry_with(identity);
+        let start = Instant::now();
+        let friend = peer(1);
+        let d1 = DeviceId::from_bytes([0x11; 32]);
+        let d2 = DeviceId::from_bytes([0x22; 32]);
+        assert_eq!(
+            registry
+                .receive_from(
+                    1, identity, friend, d1, 105_000, start, 100_000, true, false
+                )
+                .unwrap(),
+            PokeVerdict::Accepted
+        );
+        // D2's clock is five seconds behind D1; it is still the newest poke from D2.
+        assert_eq!(
+            registry
+                .receive_from(
+                    1,
+                    identity,
+                    friend,
+                    d2,
+                    100_000,
+                    start + Duration::from_secs(30),
+                    100_000,
+                    true,
+                    false
+                )
+                .unwrap(),
+            PokeVerdict::Accepted
+        );
     }
 
     #[test]

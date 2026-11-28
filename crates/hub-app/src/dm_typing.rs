@@ -833,6 +833,9 @@ impl HubApp {
         sender: LiveSender,
         owner: LiveOwner,
     ) -> Result<(LocalIdentity, LiveRoster), DmTypingError> {
+        #[cfg(test)]
+        self.live_sender_checks
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         let identity = self
             .store()
             .local_identity()
@@ -895,6 +898,12 @@ impl HubApp {
             .map(|d| (d.device_id, d.device_generation, d.iroh_endpoint_id))
             .collect::<Vec<_>>();
         Ok((identity, roster))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn live_sender_checks_for_test(&self) -> usize {
+        self.live_sender_checks
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 }
 

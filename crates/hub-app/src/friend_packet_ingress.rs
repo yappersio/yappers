@@ -39,28 +39,39 @@ const MAX_RECEIPT_SEQUENCE_PREPARE_ATTEMPTS: usize = 8;
 const LIVE_NOTICE_MAX_PER_MINUTE: u32 = 60;
 const LIVE_NOTICE_PEERS: usize = 1_024;
 
+/// A cheap per-account and per-endpoint cap on typing or poke notices, before
+/// any authority work or decode of the body. The book evicts its oldest peer,
+/// never refuses a new one, so one busy endpoint cannot shut the door.
 #[derive(Default)]
-struct LiveNoticeIngress {
+pub(crate) struct LiveNoticeIngress {
     peers: std::sync::Mutex<
         std::collections::BTreeMap<hub_core::ids::IrohEndpointId, (std::time::Instant, u32)>,
+    >,
+    accounts: std::sync::Mutex<
+        std::collections::BTreeMap<hub_core::ids::AccountId, (std::time::Instant, u32)>,
     >,
 }
 
 impl LiveNoticeIngress {
-    fn admit(&self, peer: hub_core::ids::IrohEndpointId, now: std::time::Instant) -> bool {
-        let mut peers = self
-            .peers
+    fn admit_in<K: std::cmp::Ord + Copy>(
+        book: &std::sync::Mutex<std::collections::BTreeMap<K, (std::time::Instant, u32)>>,
+        key: K,
+        now: std::time::Instant,
+        limit: usize,
+    ) -> bool {
+        let mut entries = book
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if peers.len() >= LIVE_NOTICE_PEERS {
-            peers.retain(|_, (start, _)| {
-                now.saturating_duration_since(*start) < std::time::Duration::from_secs(60)
-            });
-            if peers.len() >= LIVE_NOTICE_PEERS && !peers.contains_key(&peer) {
-                return false;
-            }
+        if !entries.contains_key(&key)
+            && entries.len() >= limit
+            && let Some(oldest) = entries
+                .iter()
+                .min_by_key(|(_, (start, _))| *start)
+                .map(|(key, _)| *key)
+        {
+            entries.remove(&oldest);
         }
-        let entry = peers.entry(peer).or_insert((now, 0));
+        let entry = entries.entry(key).or_insert((now, 0));
         if now.saturating_duration_since(entry.0) >= std::time::Duration::from_secs(60) {
             *entry = (now, 0);
         }
@@ -69,6 +80,23 @@ impl LiveNoticeIngress {
         }
         entry.1 += 1;
         true
+    }
+
+    pub(crate) fn admit_endpoint(
+        &self,
+        peer: hub_core::ids::IrohEndpointId,
+        now: std::time::Instant,
+    ) -> bool {
+        Self::admit_in(&self.peers, peer, now, LIVE_NOTICE_PEERS)
+    }
+
+    /// One authenticated friend account across every device and endpoint it uses.
+    pub(crate) fn admit_account(
+        &self,
+        account: hub_core::ids::AccountId,
+        now: std::time::Instant,
+    ) -> bool {
+        Self::admit_in(&self.accounts, account, now, LIVE_NOTICE_PEERS)
     }
 }
 
@@ -79,7 +107,6 @@ pub struct FriendPacketIngress {
     clock: Clock,
     typing_epoch: u64,
     poke_epoch: u64,
-    live_notices: Arc<LiveNoticeIngress>,
 }
 
 impl std::fmt::Debug for FriendPacketIngress {
@@ -145,7 +172,6 @@ impl FriendPacketIngress {
         Ok(Self {
             typing_epoch: app.dm_typing.epoch(),
             poke_epoch: app.dm_poke.epoch(),
-            live_notices: Arc::new(LiveNoticeIngress::default()),
             app,
             recipient,
             recipient_manifest,
@@ -919,25 +945,50 @@ mod live_notice_budget_tests {
         let other = hub_core::ids::IrohEndpointId::from_bytes([2; 32]);
         let now = std::time::Instant::now();
         for _ in 0..LIVE_NOTICE_MAX_PER_MINUTE {
-            assert!(budget.admit(peer, now));
+            assert!(budget.admit_endpoint(peer, now));
         }
-        assert!(!budget.admit(peer, now));
-        assert!(budget.admit(other, now), "each peer has its own budget");
-        assert!(budget.admit(peer, now + std::time::Duration::from_secs(60)));
+        assert!(!budget.admit_endpoint(peer, now));
+        assert!(
+            budget.admit_endpoint(other, now),
+            "each peer has its own budget"
+        );
+        assert!(budget.admit_endpoint(peer, now + std::time::Duration::from_secs(60)));
     }
 
     #[test]
-    fn the_peer_book_stays_bounded() {
+    fn the_peer_book_evicts_its_oldest_entry_for_a_new_peer() {
         let budget = LiveNoticeIngress::default();
-        let now = std::time::Instant::now();
-        for index in 0..(LIVE_NOTICE_PEERS as u16) {
+        let start = std::time::Instant::now();
+        for index in 0..LIVE_NOTICE_PEERS {
             let mut bytes = [0; 32];
-            bytes[..2].copy_from_slice(&index.to_be_bytes());
-            assert!(budget.admit(hub_core::ids::IrohEndpointId::from_bytes(bytes), now));
+            bytes[..8].copy_from_slice(&(index as u64).to_be_bytes());
+            assert!(budget.admit_endpoint(
+                hub_core::ids::IrohEndpointId::from_bytes(bytes),
+                start + std::time::Duration::from_millis(index as u64)
+            ));
         }
         let mut bytes = [0; 32];
         bytes[31] = 1;
-        assert!(!budget.admit(hub_core::ids::IrohEndpointId::from_bytes(bytes), now));
+        let fresh = hub_core::ids::IrohEndpointId::from_bytes(bytes);
+        assert!(budget.admit_endpoint(fresh, start + std::time::Duration::from_secs(1)));
+        let peers = budget.peers.lock().unwrap();
+        assert!(peers.len() <= LIVE_NOTICE_PEERS);
+        assert!(peers.contains_key(&fresh));
+        let oldest = hub_core::ids::IrohEndpointId::from_bytes([0; 32]);
+        assert!(!peers.contains_key(&oldest), "the oldest entry made room");
+    }
+
+    #[test]
+    fn one_account_is_capped_across_all_its_endpoints() {
+        let budget = LiveNoticeIngress::default();
+        let account = hub_core::ids::AccountId::from_bytes([7; 32]);
+        let now = std::time::Instant::now();
+        for _ in 0..LIVE_NOTICE_MAX_PER_MINUTE {
+            assert!(budget.admit_account(account, now));
+        }
+        assert!(!budget.admit_account(account, now));
+        let other = hub_core::ids::AccountId::from_bytes([8; 32]);
+        assert!(budget.admit_account(other, now));
     }
 }
 
@@ -958,8 +1009,9 @@ impl FriendPacketService for FriendPacketIngress {
             return true;
         }
         if !self
+            .app
             .live_notices
-            .admit(peer.endpoint_id(), std::time::Instant::now())
+            .admit_endpoint(peer.endpoint_id(), std::time::Instant::now())
         {
             return false;
         }
@@ -1008,6 +1060,13 @@ impl FriendPacketService for FriendPacketIngress {
         body: hub_core::dm_poke::DmPokeNotice,
     ) -> Result<(), FriendPacketServiceError> {
         let at = tokio::time::Instant::now();
+        if !self.app.precheck_dm_poke(
+            self.recipient_manifest.id_body.account_id,
+            body.unsigned.from_account,
+            at,
+        ) {
+            return Ok(());
+        }
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         let admission = self
             .app
@@ -1566,11 +1625,11 @@ mod diagnostic_tests {
         let other = hub_core::ids::IrohEndpointId::from_bytes([2; 32]);
         let start = Instant::now();
         for index in 0..LIVE_NOTICE_MAX_PER_MINUTE {
-            assert!(ingress.admit(peer, start + Duration::from_millis(u64::from(index))));
+            assert!(ingress.admit_endpoint(peer, start + Duration::from_millis(u64::from(index))));
         }
-        assert!(!ingress.admit(peer, start + Duration::from_secs(1)));
-        assert!(ingress.admit(other, start + Duration::from_secs(1)));
-        assert!(ingress.admit(peer, start + Duration::from_secs(61)));
+        assert!(!ingress.admit_endpoint(peer, start + Duration::from_secs(1)));
+        assert!(ingress.admit_endpoint(other, start + Duration::from_secs(1)));
+        assert!(ingress.admit_endpoint(peer, start + Duration::from_secs(61)));
         assert_eq!(ingress.peers.lock().unwrap().len(), 2);
     }
 }

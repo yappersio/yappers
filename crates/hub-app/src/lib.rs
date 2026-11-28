@@ -870,6 +870,10 @@ pub struct HubApp {
     dm_typing: Arc<dm_typing::DmTypingRegistry>,
     dm_poke: Arc<dm_poke::DmPokeRegistry>,
     dm_poke_mutes: dm_poke::DmPokeMutes,
+    /// Per-endpoint and per-account live-notice budgets shared across authority swaps.
+    live_notices: friend_packet_ingress::LiveNoticeIngress,
+    #[cfg(test)]
+    live_sender_checks: std::sync::atomic::AtomicUsize,
     /// Test round 0.0.1 #3: each friend's last direct answer ([`direct_contacts`]).
     direct_contacts: direct_contacts::DirectContacts,
     /// Test round 0.0.1 #58: the queue of the worker that asks friends for missing profile
@@ -964,9 +968,9 @@ pub struct HubApp {
     /// P-ACCOUNT-LOG AL6: per account, the account-core generation this device writes to and
     /// the evidence revision it was found at ([`Self::account_core_target_generation`]).
     account_core_targets: Mutex<BTreeMap<hub_core::ids::AccountId, (u64, u32)>>,
-    /// C25: per account, its last published view's profile operation and that profile's banner
-    /// ([`Self::profile_banner`]).
-    profile_banners: Mutex<account_view_publication::ProfileBanners>,
+    /// C25 and poke opt-in: per account, its last published view's profile operation and that
+    /// profile's facts ([`Self::profile_banner`], [`Self::profile_accepts_pokes`]).
+    profile_facts: Mutex<account_view_publication::ProfileFactsByAccount>,
     /// 0.0.1 test #117: per account, the last source its projection read, which serves while its
     /// view can be neither rebuilt nor folded (`HubApp::project_account`).
     last_projection_sources: Mutex<account_projection::LastProjectionSources>,
@@ -1149,6 +1153,9 @@ impl HubApp {
             dm_typing: Arc::new(dm_typing::DmTypingRegistry::default()),
             dm_poke: Arc::new(dm_poke::DmPokeRegistry::default()),
             dm_poke_mutes: Default::default(),
+            live_notices: Default::default(),
+            #[cfg(test)]
+            live_sender_checks: Default::default(),
             direct_contacts: Default::default(),
             profile_card_asks: Default::default(),
             contact_device_hints: Default::default(),
@@ -1193,7 +1200,7 @@ impl HubApp {
             account_view_refreshes: Mutex::new(BTreeMap::new()),
             account_maintenance_idle: Mutex::new(BTreeMap::new()),
             account_core_targets: Mutex::new(BTreeMap::new()),
-            profile_banners: Mutex::new(BTreeMap::new()),
+            profile_facts: Mutex::new(BTreeMap::new()),
             last_projection_sources: Mutex::new(BTreeMap::new()),
             profile_avatar_refs: Mutex::new(BTreeMap::new()),
             summary_targets: device_catalog::SummaryTargetCache::default(),
