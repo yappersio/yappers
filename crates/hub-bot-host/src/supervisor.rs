@@ -1011,6 +1011,10 @@ mod tests {
             return;
         }
         kill_uid_processes(run_as).expect("kill the script user's processes");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !processes_of_uid(uid).is_empty() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
         assert!(
             processes_of_uid(uid).is_empty(),
             "a process of uid {uid} survived"
