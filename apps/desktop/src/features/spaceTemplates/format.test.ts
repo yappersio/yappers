@@ -1,0 +1,286 @@
+const nodeFs: string = "node:fs";
+const { readFileSync } = (await import(/* @vite-ignore */ nodeFs)) as {
+  readFileSync(path: URL, encoding: "utf8"): string;
+};
+import { describe, expect, it } from "vitest";
+
+import { SCOPED_PERMISSIONS } from "../../bridge/scopedRolesBridge";
+import { builtinSpaceTemplateSources } from "./builtinSpaceTemplates";
+import {
+  SPACE_TEMPLATE_MAX_BYTES,
+  type SpaceTemplatePlan,
+} from "./format";
+import { parseSpaceTemplate } from "./parseSpaceTemplate";
+import {
+  decodeSpaceTemplateLink,
+  encodeSpaceTemplateLink,
+  serializeSpaceTemplate,
+  spaceTemplateShareLink,
+} from "./serializeSpaceTemplate";
+
+const EXAMPLE = JSON.parse(
+  readFileSync(new URL("../../../../../docs/space-templates.example.json", import.meta.url), "utf8"),
+) as Record<string, unknown>;
+
+function template(overrides: Record<string, unknown> = {}): string {
+  return JSON.stringify({
+    format: "yappers-space-template",
+    version: 1,
+    name: "Test Space",
+    description: "A test.",
+    categories: ["Info"],
+    channels: [{ name: "general", kind: "text", category: "Info" }],
+    roles: [],
+    ...overrides,
+  });
+}
+
+function plan(overrides: Partial<SpaceTemplatePlan> = {}): SpaceTemplatePlan {
+  return {
+    name: "Test Space",
+    description: "A test.",
+    locale: "en",
+    icon: null,
+    accent: null,
+    categories: ["Info"],
+    channels: [{
+      name: "general", kind: "text", category: "Info", topic: null,
+      slowMode: 0, forumTags: [], readOnlyFor: [], privateTo: [],
+    }],
+    roles: [],
+    automod: null,
+    joinGuard: null,
+    welcome: null,
+    suggestedBots: [],
+    stickerPacks: [],
+    ...overrides,
+  };
+}
+
+describe("the Space template format", () => {
+  it("reads the documented example into a fixed plan", () => {
+    const result = parseSpaceTemplate(JSON.stringify(EXAMPLE));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.plan.name).toBe("Book club");
+    expect(result.plan.description).toBe("A quiet place for the monthly read.");
+    expect(result.plan.locale).toBe("en");
+    expect(result.plan.accent).toBe("#4f7cff");
+    expect(result.plan.categories).toEqual(["Info", "Reading"]);
+    expect(result.plan.channels.map((channel) => [channel.name, channel.kind])).toEqual([
+      ["welcome", "text"], ["general", "text"], ["spoilers", "forum"],
+    ]);
+    expect(result.plan.channels[0].readOnlyFor).toEqual(["@everyone"]);
+    expect(result.plan.channels[2].forumTags).toEqual(["Theory", "Finished"]);
+    expect(result.plan.channels[2].slowMode).toBe(60);
+    expect(result.plan.roles).toEqual([{
+      name: "Host",
+      color: 0xc9a227,
+      permissions: ["manage_space", "send_message", "view_channel"],
+      hoist: true,
+    }]);
+    expect(result.plan.automod).toEqual({
+      linkMode: "allow",
+      linkAction: "hold",
+      linkExemptRole: "Host",
+      linkDomains: ["example.com"],
+      mentionLimit: 8,
+      mentionAction: "hold",
+      repeatCount: 4,
+      repeatWindowSeconds: 20,
+      rateCount: 20,
+      exemptRoles: ["Host"],
+    });
+    expect(result.plan.joinGuard).toEqual({ lockdown: false, maxJoins: 20, perMinutes: 10 });
+    expect(result.plan.welcome).toBe("Welcome! Say hello in #general.");
+    expect(result.plan.suggestedBots).toHaveLength(1);
+    expect(result.plan.stickerPacks).toHaveLength(1);
+  });
+
+  it("round trips an export through a file and a link", () => {
+    const original = plan({
+      icon: {
+        mediaType: "image/png",
+        base64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2n1cAAAAASUVORK5CYII=",
+      },
+      roles: [{ name: "Host", color: 0xc9a227, permissions: ["kick", "view_channel"], hoist: true }],
+      automod: {
+        linkMode: "blockAll", linkAction: "hold", linkExemptRole: null,
+        linkDomains: [], mentionLimit: 0, mentionAction: "block",
+        repeatCount: 0, repeatWindowSeconds: 0, rateCount: 0, exemptRoles: [],
+      },
+      joinGuard: { lockdown: true, maxJoins: 0, perMinutes: 0 },
+      welcome: "Welcome.",
+      suggestedBots: [{ name: "Echo", source: "github:owner/repo/path", why: "Testing." }],
+      stickerPacks: ["https://example.com/pack"],
+    });
+    const text = serializeSpaceTemplate(original);
+    const first = parseSpaceTemplate(text);
+    expect(first).toEqual({ ok: true, plan: original });
+    const link = encodeSpaceTemplateLink(original);
+    expect(link).not.toBeNull();
+    const decoded = decodeSpaceTemplateLink(link!);
+    expect(decoded).not.toBeNull();
+    expect(parseSpaceTemplate(decoded!)).toEqual({ ok: true, plan: original });
+  });
+
+  it("refuses a link for a template too large to share that way", () => {
+    const large = plan({
+      icon: { mediaType: "image/png", base64: "A".repeat(20_000) },
+    });
+    expect(spaceTemplateShareLink(large)).toEqual({ ok: false, reason: "too_large" });
+    expect(encodeSpaceTemplateLink(large)).toBeNull();
+  });
+
+  it("covers every assignable permission and refuses an unknown name", () => {
+    const all = parseSpaceTemplate(template({
+      roles: [{ name: "All", permissions: [...SCOPED_PERMISSIONS].sort() }],
+    }));
+    expect(all.ok).toBe(true);
+    if (all.ok) expect(all.plan.roles[0].permissions).toEqual([...SCOPED_PERMISSIONS].sort());
+    expect(parseSpaceTemplate(template({
+      roles: [{ name: "All", permissions: ["administrator"] }],
+    }))).toEqual({ ok: false, code: "permission" });
+  });
+
+  it("ignores unknown fields, including deep unknown nesting", () => {
+    const deep = `${"[".repeat(2_000)}0${"]".repeat(2_000)}`;
+    const raw = template({
+      future: { nested: { value: true } },
+      name: "A Space",
+      channels: [{ name: "general", kind: "text", future_channel_field: deep }],
+    });
+    const result = parseSpaceTemplate(raw);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.plan.name).toBe("A Space");
+      expect(result.plan.channels[0].name).toBe("general");
+    }
+  });
+
+  it("refuses a malformed, foreign or newer document", () => {
+    expect(parseSpaceTemplate("{")).toEqual({ ok: false, code: "not_json" });
+    expect(parseSpaceTemplate(JSON.stringify({ version: 1 }))).toEqual({ ok: false, code: "format" });
+    expect(parseSpaceTemplate(template({ version: 2 }))).toEqual({ ok: false, code: "version" });
+    expect(parseSpaceTemplate(template({ channels: [{ name: "room", kind: "stage" }] })))
+      .toEqual({ ok: false, code: "kind" });
+  });
+
+  it("enforces every file and list bound", () => {
+    expect(parseSpaceTemplate("x".repeat(SPACE_TEMPLATE_MAX_BYTES + 1)))
+      .toEqual({ ok: false, code: "too_large" });
+    const channels = (count: number) => Array.from({ length: count }, (_, index) => ({
+      name: `channel-${index}`, kind: "text",
+    }));
+    expect(parseSpaceTemplate(template({ channels: channels(200) })).ok).toBe(true);
+    expect(parseSpaceTemplate(template({ channels: channels(201) }))).toEqual({ ok: false, code: "bound" });
+    const categories = (count: number) => Array.from({ length: count }, (_, index) => `Category ${index}`);
+    expect(parseSpaceTemplate(template({ categories: categories(50), channels: [] })).ok).toBe(true);
+    expect(parseSpaceTemplate(template({ categories: categories(51), channels: [] })))
+      .toEqual({ ok: false, code: "bound" });
+    const roles = (count: number) => Array.from({ length: count }, (_, index) => ({ name: `Role ${index}` }));
+    expect(parseSpaceTemplate(template({ roles: roles(100), channels: [] })).ok).toBe(true);
+    expect(parseSpaceTemplate(template({ roles: roles(101), channels: [] })))
+      .toEqual({ ok: false, code: "bound" });
+    const bots = (count: number) => Array.from({ length: count }, (_, index) => ({
+      name: `Bot ${index}`, source: "github:owner/repo", why: "Testing.",
+    }));
+    expect(parseSpaceTemplate(template({ suggested_bots: bots(20) })).ok).toBe(true);
+    expect(parseSpaceTemplate(template({ suggested_bots: bots(21) })))
+      .toEqual({ ok: false, code: "bound" });
+    const packs = (count: number) => Array.from({ length: count }, (_, index) => `https://example.com/pack-${index}`);
+    expect(parseSpaceTemplate(template({ sticker_packs: packs(20) })).ok).toBe(true);
+    expect(parseSpaceTemplate(template({ sticker_packs: packs(21) })))
+      .toEqual({ ok: false, code: "bound" });
+    expect(parseSpaceTemplate(template({
+      channels: [{ name: "general", kind: "text", topic: "t".repeat(1_025) }],
+    }))).toEqual({ ok: false, code: "bound" });
+    expect(parseSpaceTemplate(template({ welcome: "w".repeat(1_025) })))
+      .toEqual({ ok: false, code: "bound" });
+  });
+
+  it("enforces names, references and forum tags", () => {
+    expect(parseSpaceTemplate(template({ name: " " }))).toEqual({ ok: false, code: "name" });
+    expect(parseSpaceTemplate(template({ name: "n".repeat(129) }))).toEqual({ ok: false, code: "name" });
+    expect(parseSpaceTemplate(template({
+      channels: [{ name: "general", kind: "text", category: "Missing" }],
+    }))).toEqual({ ok: false, code: "reference" });
+    expect(parseSpaceTemplate(template({
+      roles: [{ name: "Mod" }],
+      channels: [{ name: "general", kind: "text", private_to: ["Missing"] }],
+    }))).toEqual({ ok: false, code: "reference" });
+    expect(parseSpaceTemplate(template({
+      roles: [{ name: "Mod" }],
+      channels: [{ name: "general", kind: "text", private_to: ["Mod"], read_only_for: ["Mod"] }],
+    }))).toEqual({ ok: false, code: "invalid" });
+    expect(parseSpaceTemplate(template({
+      robots: true,
+      categories: [],
+      channels: [{ name: "forum", kind: "forum", forum_tags: Array.from({ length: 21 }, (_, i) => `t${i}`) }],
+      roles: [],
+    }))).toEqual({ ok: false, code: "bound" });
+    expect(parseSpaceTemplate(template({
+      robots: true,
+      categories: [],
+      channels: [{ name: "text", kind: "text", forum_tags: ["tag"] }],
+      roles: [],
+    }))).toEqual({ ok: false, code: "invalid" });
+    expect(parseSpaceTemplate(template({
+      categories: [], roles: [],
+      channels: [{ name: "general", kind: "text" }, { name: "general", kind: "voice" }],
+    }))).toEqual({ ok: false, code: "duplicate" });
+    expect(parseSpaceTemplate(template({ categories: ["Info", "Info"], channels: [] })))
+      .toEqual({ ok: false, code: "duplicate" });
+    expect(parseSpaceTemplate(template({ roles: [{ name: "Mod" }, { name: "Mod" }], channels: [] })))
+      .toEqual({ ok: false, code: "duplicate" });
+    expect(parseSpaceTemplate(template({
+      categories: [], roles: [],
+      channels: [{ name: "forum", kind: "forum", forum_tags: ["Tag", "Tag"] }],
+    }))).toEqual({ ok: false, code: "duplicate" });
+  });
+
+  it("refuses bad icons and bad AutoMod or join guard values", () => {
+    expect(parseSpaceTemplate(template({ icon: "data:image/png;base64,!!!!!!!!" })))
+      .toEqual({ ok: false, code: "icon" });
+    expect(parseSpaceTemplate(template({
+      icon: "data:image/png;base64,aGVsbG8=",
+    }))).toEqual({ ok: false, code: "icon" });
+    expect(parseSpaceTemplate(template({
+      icon: "data:image/svg+xml;base64,PHN2Zy8+",
+    }))).toEqual({ ok: false, code: "icon" });
+    const png = "iVBORw0KGgo" + "A".repeat(350_000);
+    expect(parseSpaceTemplate(template({ icon: `data:image/png;base64,${png}` })))
+      .toEqual({ ok: false, code: "icon" });
+    expect(parseSpaceTemplate(template({ automod: { repeat_count: 2, repeat_window_seconds: 0 } })))
+      .toEqual({ ok: false, code: "automod" });
+    expect(parseSpaceTemplate(template({ join_guard: { max_joins: 5, per_minutes: 0 } })))
+      .toEqual({ ok: false, code: "join_guard" });
+    expect(parseSpaceTemplate(template({ automod: { link_domains: ["not a domain"] } })))
+      .toEqual({ ok: false, code: "automod" });
+    expect(parseSpaceTemplate(template({
+      suggested_bots: [{ name: "Echo", source: "javascript:alert(1)", why: "Testing." }],
+    }))).toEqual({ ok: false, code: "link" });
+    expect(parseSpaceTemplate(template({ sticker_packs: ["https://"] })))
+      .toEqual({ ok: false, code: "link" });
+  });
+
+  it("validates every bundled starter template", () => {
+    const sources = builtinSpaceTemplateSources();
+    expect(sources).toHaveLength(30);
+    for (const { path, source } of sources) {
+      const result = parseSpaceTemplate(JSON.stringify(source));
+      expect(result, path).toMatchObject({ ok: true });
+    }
+  });
+
+  it("keeps Community's welcome read-only in every language", () => {
+    for (const { path, source } of builtinSpaceTemplateSources()) {
+      if (!path.includes("/community.json")) continue;
+      const result = parseSpaceTemplate(JSON.stringify(source));
+      expect(result.ok, path).toBe(true);
+      if (!result.ok) continue;
+      expect(result.plan.channels[0]).toMatchObject({ kind: "text", readOnlyFor: ["@everyone"] });
+      expect(result.plan.channels[0].name.length).toBeGreaterThan(0);
+    }
+  });
+});

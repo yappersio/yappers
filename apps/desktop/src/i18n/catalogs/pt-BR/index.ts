@@ -27,6 +27,7 @@ import { experiencePixelMessages } from "./experiencePixel";
 import { experienceRelayMessages } from "./experienceRelay";
 import { experienceSkyMessages } from "./experienceSky";
 import { feedbackMessages } from "./feedback";
+import { firstSpaceMessages } from "./firstSpace";
 import { expressionsMessages } from "./expressions";
 import { friendSafetyMessages } from "./friendSafety";
 import { groupsMessages } from "./groups";
@@ -55,6 +56,7 @@ import { threadsMessages } from "./threads";
 import { screenShareMessages } from "./screenShare";
 import { settingsMessages } from "./settings";
 import { sharedContentMessages } from "./sharedContent";
+import { spaceTemplatesMessages } from "./spaceTemplates";
 import { shellMessages } from "./shell";
 import { shortCodesMessages } from "./shortCodes";
 import { syncStatusMessages } from "./syncStatus";
@@ -87,6 +89,7 @@ export const ptBrCatalog: MessageCatalog = isolateCatalog({
   diagnostics: diagnosticsMessages,
   dock: dockMessages,
   feedback: feedbackMessages,
+  firstSpace: firstSpaceMessages,
   expressions: expressionsMessages,
   groups: groupsMessages,
   home: homeMessages,
@@ -124,6 +127,7 @@ export const ptBrCatalog: MessageCatalog = isolateCatalog({
   iconPicker: iconPickerMessages,
   inviteFlow: inviteFlowMessages,
   viewer: viewerMessages,
+  spaceTemplates: spaceTemplatesMessages,
   shell: shellMessages,
   syncStatus: syncStatusMessages,
   spaceAdmin: spaceAdminMessages,

@@ -212,7 +212,8 @@ function ActionButton({ props, index }: { props: SpaceSwitcherProps; index: numb
   const bindings = useSwitcherItem(props, index);
   const create = props.items[index].kind === "create";
   return (
-    <HubTooltip content={bindings["aria-label"]}>
+    <HubTooltip content={bindings["aria-label"]}
+      disabled={create && props.firstRunHint === "spaces"}>
       <button
         type="button"
         {...anatomyProps("button", {
