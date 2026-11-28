@@ -19,6 +19,7 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HomePanel } from "../home/HomePanel";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { HubSkeleton, HubSkeletonGroup } from "../../shared/ui/primitive/HubSkeleton";
+import { HubInfoTip } from "../../shared/ui/primitive/HubInfoTip";
 import { canonicalStore, useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { useConnectionPrivacy } from "../connectionPrivacy/connectionPrivacyStore";
 import { appLockCovers, appLockStore } from "../lock/appLockStore";
@@ -31,7 +32,6 @@ import {
 import { createConnectedPeersQuery, type ConnectedPeersQueryState } from "./connectedPeersQuery";
 import { deviceDisplayName, deviceTargetKey, orderedDevices, type DeviceTarget } from "./deviceModel";
 import { DeviceStateCue } from "./DeviceStateCue";
-import { ORBIT_RELAYS } from "./globe/globeModel";
 import { NetworkOrbit, type OrbitController } from "./globe/NetworkOrbit";
 
 function currentIdentity(): string | null {
@@ -120,7 +120,7 @@ function useActivity(snapshot: ConnectedPeersSnapshot | null, names: ReadonlyMap
     controller.current?.packet(peer.endpointId, direction);
     const name = peersRef.current.names?.get(peer.endpointId) ?? "";
     const route = connectedPeerPath(peer, text) + (peer.rttMs === null ? "" : ` · ${text.orbitRtt(peer.rttMs)}`);
-    setLines((current) => [...current.slice(-6), { id: next.current++, at: Date.now(), direction, name, what, path: route }]);
+    setLines((current) => [...current.slice(-2), { id: next.current++, at: Date.now(), direction, name, what, path: route }]);
   }, [controller, text]);
   useEffect(() => {
     if (snapshot === null) return;
@@ -205,10 +205,7 @@ export function ConnectedPeersView({ state, contactName = NO_CONTACT, onRefresh,
   const lines = useActivity(snapshot, names, controller);
   const peers = snapshot?.available === true ? snapshot.peers : [];
   const direct = peers.filter((peer) => !relayed(peer)).length;
-  const knownRelayHosts = new Set(ORBIT_RELAYS.map((relay) => relay.host));
-  const unknownRelays = new Set(peers.flatMap((peer) => peer.relayHosts)
-    .filter((host) => !knownRelayHosts.has(host)));
-  const relayCount = ORBIT_RELAYS.length + unknownRelays.size;
+  const privateState = snapshot?.privateMode ?? privateMode;
   const archived = orderedDevices(devices).filter((device) => device.status === "revoked" && !device.isLocal);
   const time = (at: number) => new Date(at).toLocaleTimeString(localeTag, { hour12: false });
 
@@ -235,8 +232,15 @@ export function ConnectedPeersView({ state, contactName = NO_CONTACT, onRefresh,
     className="devices-network hub-has-scope hub-scope-devices-network hub-has-part hub-part-root"
   >
     <HomePanel id="device-map-title" panel="device-map" icon={<RadioTower size={16} />} title={text.fieldTitle}
-      meta={<HubButton variant="ghost" size="sm" icon={<RefreshCw size={16} aria-hidden="true" />}
-        onClick={onRefresh}>{text.connectedRefresh}</HubButton>}
+      meta={<span className="devices-network-actions">
+        <HubInfoTip label={text.mapInfoLabel}>
+          <span>{text.hudAbstract}</span>
+          <br />
+          <span>{text.networkPrivacy}: {privateState === null ? "—" : text.networkPrivacyState(privateState)}</span>
+        </HubInfoTip>
+        <HubButton variant="ghost" size="sm" icon={<RefreshCw size={16} aria-hidden="true" />}
+          onClick={onRefresh}>{text.connectedRefresh}</HubButton>
+      </span>}
     >
       <div className="devices-network-stage">
         {state.errorCode !== null && <HubCallout tone="warning" title={text.connectedReadFailed}>
@@ -247,26 +251,25 @@ export function ConnectedPeersView({ state, contactName = NO_CONTACT, onRefresh,
         </HubSkeletonGroup>}
         {snapshot?.available === false && <p>{text.connectedUnavailableHint}</p>}
         {snapshot?.available === true && names !== null && <>
+          <div className="devices-network-readout" aria-hidden="true">
+            <span>{text.hudYou} · <b data-user-text="">{youLabel}</b></span>
+            <span>{text.connectedCount(groups?.people.length ?? 0, snapshot.partial)}</span>
+          </div>
           <NetworkOrbit snapshot={snapshot} names={names} youLabel={youLabel} offlineDevices={offlineDevices}
             controller={controller} />
-          <div className="devices-network-hud" data-corner="top-start" aria-hidden="true">
-            <span>{text.hudYou} · <b data-user-text="">{youLabel}</b></span>
-            <span>{platform ?? ""}{platform !== null ? " · " : ""}{BUILD_VERSION}</span>
+          <div className="devices-network-activity" aria-hidden="true">
+            <span className="devices-network-activity-title" data-type="section-label">{text.activityTitle}</span>
+            <ol className="devices-network-activity-lines">
+              {[...lines].reverse().map((line) => <li key={line.id}>
+                <time>{time(line.at)}</time> <span data-direction={line.direction}>{line.direction === "in" ? "←" : "→"}</span>{" "}
+                <span data-user-text="">{line.name}</span> · {line.what} · {line.path}
+              </li>)}
+            </ol>
+            <div className="devices-network-legend">
+              <span><i data-line="direct" />{text.legendDirect}</span>
+              <span><i data-line="relay" />{text.legendRelay}</span>
+            </div>
           </div>
-          <div className="devices-network-hud" data-corner="top-end" aria-hidden="true">
-            <span><b>{text.hudConnected(groups?.people.length ?? 0)}</b> · {text.hudRelays(relayCount)}</span>
-            <span>{text.hudAbstract}</span>
-          </div>
-          <div className="devices-network-hud devices-network-legend" data-corner="bottom-start" aria-hidden="true">
-            <span><i data-line="direct" />{text.legendDirect}</span>
-            <span><i data-line="relay" />{text.legendRelay}</span>
-          </div>
-          <ol className="devices-network-log" data-corner="bottom-end" aria-hidden="true">
-            {lines.map((line) => <li key={line.id}>
-              <time>{time(line.at)}</time> <span data-direction={line.direction}>{line.direction === "in" ? "←" : "→"}</span>{" "}
-              <span data-user-text="">{line.name}</span> · {line.what} · {line.path}
-            </li>)}
-          </ol>
         </>}
       </div>
       {snapshot?.partial === true && <p data-type="caption">{text.connectedPartial}</p>}

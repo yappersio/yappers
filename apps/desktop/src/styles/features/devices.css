@@ -193,49 +193,51 @@
 @media (max-width: 860px) { .devices-network { grid-template-columns: minmax(0, 1fr); } }
 .devices-network-side { display: grid; gap: var(--hub-space-4); min-inline-size: 0; }
 .devices-network-stage {
-  position: relative; min-inline-size: 0;
-  /* The scene is always a night sky, in every look and scheme: text over it uses its own ink. */
+  position: relative; display: grid; gap: var(--hub-space-2); min-inline-size: 0;
+  /* The orbit reports its ink/shade from the look's tokens on this element. */
   --orbit-ink: #eef2f8; --orbit-ink-muted: rgb(238 242 248 / 0.62); --orbit-shade: rgb(4 6 10 / 0.85);
 }
-.devices-network-stage .network-orbit { block-size: clamp(380px, 62vh, 680px); }
-.devices-network-hud {
-  position: absolute; z-index: 1; display: grid; gap: 2px; pointer-events: none;
-  padding: 2px var(--hub-space-2, 8px);
-  background: var(--orbit-shade);
-  background: color-mix(in srgb, var(--orbit-shade) 82%, transparent);
+.devices-network-stage .network-orbit { block-size: clamp(340px, 56vh, 620px); }
+.devices-network-actions { display: inline-flex; align-items: center; gap: var(--hub-space-2); }
+.devices-network-readout {
+  display: flex; justify-content: space-between; gap: var(--hub-space-4); min-inline-size: 0;
+  padding-inline: 2px; font: var(--hub-type-caption);
+  font-family: var(--hub-font-mono, ui-monospace, monospace); letter-spacing: 0.04em;
+  color: var(--hub-text-tertiary); text-shadow: none;
+}
+.devices-network-readout > span { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.devices-network-readout > span:last-child { flex: none; }
+.devices-network-readout b { color: var(--hub-text-primary); font-weight: 600; }
+.devices-network-activity {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center;
+  gap: var(--hub-space-3); min-inline-size: 0;
+  padding-block-start: var(--hub-space-2); border-block-start: 1px solid var(--hub-line-subtle);
   font: var(--hub-type-caption); font-family: var(--hub-font-mono, ui-monospace, monospace);
-  letter-spacing: 0.04em; color: var(--orbit-ink-muted); text-shadow: 0 0 6px var(--orbit-shade);
+  color: var(--hub-text-secondary);
 }
-.devices-network-hud b { color: var(--orbit-ink); font-weight: 600; }
-.devices-network-hud[data-corner="top-start"] { inset-block-start: var(--hub-space-4); inset-inline-start: var(--hub-space-4); }
-.devices-network-hud[data-corner="top-end"] { inset-block-start: var(--hub-space-4); inset-inline-end: var(--hub-space-4); text-align: end; }
-.devices-network-legend { inset-block-end: var(--hub-space-4); inset-inline-start: var(--hub-space-4); display: flex; flex-wrap: wrap; gap: var(--hub-space-1) var(--hub-space-4); }
-.devices-network-legend span { display: inline-flex; align-items: center; gap: var(--hub-space-2); }
-.devices-network-legend i { inline-size: 18px; border-block-start: 2px solid var(--hub-accent); }
-.devices-network-legend i[data-line="relay"] { border-block-start: 2px dashed var(--hub-warning); }
-.devices-network-log {
-  position: absolute; z-index: 1; inset-block-end: var(--hub-space-4); inset-inline-end: var(--hub-space-4);
-  inline-size: min(380px, 55%); margin: 0; padding: var(--hub-space-1, 4px) var(--hub-space-2, 8px); list-style: none;
-  pointer-events: none;
-  display: grid; gap: 1px; justify-items: end;
-  background: var(--orbit-shade);
-  background: color-mix(in srgb, var(--orbit-shade) 82%, transparent);
-  font: var(--hub-type-caption); font-family: var(--hub-font-mono, ui-monospace, monospace);
-  color: var(--orbit-ink-muted); text-shadow: 0 0 6px var(--orbit-shade);
-  mask-image: linear-gradient(to bottom, transparent, #000 45%);
+.devices-network-activity-title { color: var(--hub-text-tertiary); }
+.devices-network-activity-lines {
+  min-inline-size: 0; display: grid; gap: 1px; margin: 0; padding: 0; list-style: none;
 }
-.devices-network-log li { max-inline-size: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.devices-network-log li:last-child { color: var(--orbit-ink); }
-.devices-network-log [data-direction="in"] { color: var(--hub-accent); }
-.devices-network-log [data-direction="out"] { color: var(--hub-warning); }
-.devices-network-stage[data-orbit-style="terminal"] :is(.devices-network-hud, .devices-network-log) {
-  padding: 2px var(--hub-space-2, 8px);
-  background: var(--orbit-shade);
+.devices-network-activity-lines li {
+  display: block; min-inline-size: 0; inline-size: 100%;
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
 }
+.devices-network-activity-lines li:nth-child(2) { opacity: 0.66; }
+.devices-network-activity-lines li:nth-child(3) { opacity: 0.4; }
+.devices-network-activity-lines li:first-child { color: var(--hub-text-primary); }
+.devices-network-activity-lines [data-direction="in"] { color: var(--hub-accent); }
+.devices-network-activity-lines [data-direction="out"] { color: var(--hub-warning); }
+.devices-network-legend { flex: none; display: flex; flex-wrap: wrap; gap: var(--hub-space-1) var(--hub-space-3); }
+.devices-network-legend span { display: inline-flex; align-items: center; gap: var(--hub-space-2); white-space: nowrap; }
+.devices-network-legend i { inline-size: 16px; border-block-start: 1px solid var(--hub-accent); }
+.devices-network-legend i[data-line="relay"] { border-block-start: 1px dashed var(--hub-warning); }
 @media (max-width: 600px) {
-  .devices-network-log, .devices-network-hud[data-corner="top-end"] { display: none; }
-  /* The narrow map keeps peer names and RTT; gate and offline captions would cover them. */
-  .network-orbit .orbit-label.orbit-label-gate, .network-orbit .orbit-label.orbit-label-dim { display: none; }
+  .devices-network-activity { grid-template-columns: auto 1fr; align-items: start; }
+  .devices-network-activity-lines { grid-column: 1 / -1; }
+  .devices-network-legend { justify-self: end; }
+  /* The narrow map keeps peer names; gate captions would cover them. */
+  .network-orbit .orbit-label.orbit-label-gate { display: none; }
 }
 .devices-network-facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--hub-space-2) var(--hub-space-4); margin: 0; }
 .devices-network-facts dt { font: var(--hub-type-caption); letter-spacing: 0.06em; text-transform: uppercase; color: var(--hub-text-tertiary); }
@@ -530,18 +532,21 @@
 .network-orbit .orbit-labels { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
 .network-orbit .orbit-label {
   position: absolute; left: 0; top: 0;
-  display: grid; justify-items: center; gap: 1px;
-  padding: 1px var(--hub-space-1, 4px);
-  background: var(--orbit-shade, var(--hub-bg-window));
-  background: color-mix(in srgb, var(--orbit-shade, var(--hub-bg-window)) 82%, transparent);
+  display: flex; align-items: center; gap: var(--hub-space-1, 4px);
+  padding: 0;
   font-family: var(--hub-font-mono, ui-monospace, monospace);
   font-size: 11px; line-height: 1.25; letter-spacing: 0.04em; white-space: nowrap;
   color: var(--orbit-ink, var(--hub-text-primary));
-  text-shadow: 0 0 6px var(--orbit-shade, var(--hub-bg-window)), 0 0 2px var(--orbit-shade, var(--hub-bg-window));
+  text-shadow: 0 0 2px var(--orbit-shade, var(--hub-bg-window)), 0 1px 1px var(--orbit-shade, var(--hub-bg-window));
 }
-.network-orbit .orbit-label small { font-size: 10px; color: var(--orbit-ink-muted, var(--hub-text-tertiary)); }
-.network-orbit .orbit-label-dim { opacity: 0.5; }
-.network-orbit .orbit-label-gate { color: var(--hub-warning); }
+.network-orbit .orbit-label-glyph { color: var(--orbit-ink-muted, var(--hub-text-tertiary)); font-size: 10px; }
+.network-orbit .orbit-label-dim { opacity: 0.45; }
+.network-orbit .orbit-label-gate { color: var(--orbit-ink-muted, var(--hub-text-tertiary)); }
+.network-orbit .orbit-label[data-collided="true"] { opacity: 0; pointer-events: none; }
+.network-orbit .orbit-label[data-collided="true"]:focus-visible,
+.network-orbit .orbit-label[data-collided="true"][data-revealed="true"] {
+  opacity: 1; z-index: 4; outline: 1px solid var(--orbit-ink);
+}
 .network-orbit .orbit-label-you { opacity: 0; transition: opacity var(--hub-motion-micro, 120ms) ease; color: var(--hub-accent); font-weight: 600; }
 .network-orbit .orbit-label-you.orbit-label-shown { opacity: 1; }
 .network-orbit .orbit-tip {
@@ -558,11 +563,9 @@
 .network-orbit:is([data-orbit-style="lens"], [data-orbit-style="sky"], [data-orbit-style="horizon"]) .orbit-tip {
   border-radius: 12px; border-color: transparent; font-family: inherit;
 }
-.network-orbit[data-orbit-style="night"] .orbit-label span {
-  text-shadow: 0 0 8px var(--hub-accent), 0 0 2px var(--orbit-shade);
-}
-/* The glyph field is deliberately busy; a paper plate keeps the two-colour labels readable. */
+/* Threshold keeps its approved paper/ink plate; every other look uses ink and a halo only. */
 .network-orbit[data-orbit-style="terminal"] .orbit-label {
   padding: 1px var(--hub-space-1, 4px);
   background: var(--orbit-shade);
+  text-shadow: none;
 }

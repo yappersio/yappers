@@ -70,17 +70,17 @@ fn sun(p: vec2f, centre: vec2f, radius: f32, color: vec3f, strength: f32) -> vec
   var color = params.paper.rgb;
 
   if (mode == 1u) {
-    // Relay: tactical radar, black field, range rings, bearing ticks and a sweep.
+    // Relay: three thin range rings, bearing ticks every 30°, one dim sweep.
     let radius = length(p);
-    let ring = abs(fract(radius / 72.0) - 0.5);
-    let rings = smoothstep(0.055, 0.0, ring) * step(radius, 190.0);
-    let cross = smoothstep(0.9, 0.0, min(abs(p.x), abs(p.y))) * step(radius, 210.0);
+    let ring = abs(fract(radius / 62.0) - 0.5);
+    let rings = (1.0 - smoothstep(0.0, 0.018, ring)) * step(radius, 186.0);
     let angle = atan2(p.y, p.x);
-    let sweep = pow(max(0.0, cos(angle - params.time * 0.8)), 28.0) *
-      smoothstep(210.0, 20.0, radius);
-    let bearing = step(0.86, fract((angle + PI) / (2.0 * PI) * 48.0)) * step(150.0, radius) * step(radius, 165.0);
-    color += params.ink.rgb * (rings * 0.42 + cross * 0.18 + sweep * 0.55 + bearing * 0.3);
-    color += params.ink.rgb * exp(-radius * radius / 9000.0) * 0.18;
+    let sweep = pow(max(0.0, cos(angle - params.time * 0.8)), 30.0) * 0.22 *
+      (1.0 - smoothstep(20.0, 190.0, radius));
+    let bearing = step(0.9, fract((angle + PI) / (2.0 * PI) * 12.0)) * step(150.0, radius) * step(radius, 162.0);
+    color += params.sky.rgb * (rings * 0.28 + bearing * 0.18);
+    color += params.ink.rgb * sweep;
+    color += params.ink.rgb * exp(-radius * radius / 14000.0) * 0.06;
   } else if (mode == 2u) {
     // Terminal: falling glyph trails in ink on paper, one streak per active column.
     color = params.paper.rgb;
@@ -133,29 +133,34 @@ fn sun(p: vec2f, centre: vec2f, radius: f32, color: vec3f, strength: f32) -> vec
     color = mix(params.sky.rgb, params.warm.rgb, smoothstep(0.18, 0.92, t) * 0.78);
     let cloud = fbm(vec2f(p.x * 0.007, p.y * 0.018) + vec2f(params.time * 0.006, 0.0));
     color = mix(color, params.paper.rgb, smoothstep(0.48, 0.82, cloud) * 0.5);
-    color += sun(vec2f(p.x, p.y + 84.0), vec2f(0.0), 30.0, params.warm.rgb, 0.62);
-    let shaft = pow(max(0.0, cos(atan2(p.y + 84.0, p.x) * 6.0)), 24.0) *
-      exp(-length(vec2f(p.x, p.y + 84.0)) / 180.0);
-    color += params.warm.rgb * shaft * 0.09;
+    let shaft = pow(max(0.0, cos(atan2(p.y, p.x) * 6.0)), 24.0) *
+      exp(-length(p) / 180.0);
+    color += params.warm.rgb * shaft * 0.06;
   } else if (mode == 6u) {
-    // Horizon: water below, a low sun and its reflection.
+    // Horizon: navy dusk, a narrow warm band, a small sun half below the line, dark water.
     let t = clamp(uv.y, 0.0, 1.0);
-    color = mix(params.sky.rgb, params.warm.rgb, smoothstep(0.0, 0.62, t) * 0.82);
-    if (t > 0.62) {
-      let water = 0.62;
-      let depth = (t - water) / 0.38;
-      color = mix(mix(params.sky.rgb, params.paper.rgb, 0.45), params.paper.rgb, depth);
-      let wave = sin((p.y + 20.0) * 0.13 + params.time * 0.7) * 0.5 +
-        sin((p.x + p.y) * 0.07 - params.time * 0.4) * 0.5;
-      color += params.warm.rgb * smoothstep(0.72, 1.0, wave) * (1.0 - depth) * 0.1;
-      let reflect = exp(-abs(p.x) / 55.0) * (1.0 - depth) * 0.3;
+    let water = 0.62;
+    let horizonPx = (water - 0.5) * FRAME;
+    let line = 1.0 - smoothstep(0.0, 2.0, abs(p.y - horizonPx));
+    if (t < water) {
+      let band = smoothstep(0.44, water, t);
+      let navy = params.paper.rgb * 0.45;
+      color = mix(navy, params.warm.rgb, band * 0.82);
+      color += sun(vec2f(p.x, p.y - horizonPx), vec2f(0.0), 18.0, params.warm.rgb, 0.7);
+      color += params.warm.rgb * line * 0.15;
+    } else {
+      let depth = (t - water) / (1.0 - water);
+      color = mix(params.paper.rgb * 0.5, params.paper.rgb * 0.18, depth);
+      let wave = sin((p.y + 20.0) * 0.16 + params.time * 0.6) * 0.5 +
+        sin((p.x + p.y) * 0.08 - params.time * 0.35) * 0.5;
+      color += params.warm.rgb * smoothstep(0.82, 1.0, wave) * (1.0 - depth) * 0.05;
+      let reflect = exp(-abs(p.x) / 9.0) * (1.0 - depth) * 0.32;
       color += params.warm.rgb * reflect;
-      color += params.warm.rgb * smoothstep(0.015, 0.0, abs(t - water)) * 0.28;
+      color += params.warm.rgb * line * 0.15;
     }
-    color += sun(vec2f(p.x, p.y + 30.0), vec2f(0.0), 40.0, params.warm.rgb, 0.72);
   } else {
-    // Pixel: square stars and a block sun in a limited palette.
-    color = params.sky.rgb;
+    // Pixel: square stars and a block sun in a limited palette, on the look's paper.
+    color = params.paper.rgb;
     let cell = floor(p / 14.0);
     let s = hash21(cell);
     let block = step(0.86, s);

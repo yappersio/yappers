@@ -10,16 +10,15 @@
 import * as THREE from "three";
 import { ORBIT_OUTER, type OrbitModel, type OrbitNode, type OrbitRelay } from "./globeModel";
 
-import type { OrbitStyle } from "../../../shared/theme/orbitStyle";
-import { orbitMotion } from "../../../shared/theme/orbitStyle";
+import { ORBIT_FAMILY, orbitMotion, type OrbitFamily as GalaxyFamily } from "../../../shared/theme/orbitStyle";
 import { createGalaxyBackdrop } from "./galaxyBackdrop";
-import { placeOrbitLabels, type OrbitLabelPlacement } from "./orbitLabels";
-export type { OrbitStyle } from "../../../shared/theme/orbitStyle";
+import { placeOrbitLabels, truncateOrbitLabel, type OrbitLabelPlacement } from "./orbitLabels";
+export type OrbitStyle = GalaxyFamily;
 
-type OrbitFamily = "wire" | "neon" | "soft";
-function family(style: OrbitStyle): OrbitFamily {
-  if (style === "relay" || style === "terminal") return "wire";
-  if (style === "night" || style === "lens") return "neon";
+type DrawingFamily = "wire" | "neon" | "soft";
+function family(style: OrbitStyle): DrawingFamily {
+  if (style === ORBIT_FAMILY.relay || style === ORBIT_FAMILY.terminal) return "wire";
+  if (style === ORBIT_FAMILY.night || style === ORBIT_FAMILY.lens) return "neon";
   return "soft";
 }
 
@@ -35,6 +34,8 @@ export interface OrbitPalette {
   ink: string;
   info: string;
   warning: string;
+  /** The theme's text colour for dark artwork; the map uses it over its own backdrop. */
+  onArt: string;
 }
 
 export interface OrbitText {
@@ -66,7 +67,7 @@ export interface OrbitScene {
 
 const GATE_RADIUS = ORBIT_OUTER + 1.3;
 const TRAIL = 48;
-const DUST = 1600;
+const DUST = 800;
 /** The same ring the WebGPU path draws: at most this many sparks in flight. */
 const MAX_SPARKS = 16;
 
@@ -256,10 +257,9 @@ export function createOrbitScene(canvas: HTMLCanvasElement, host: HTMLElement, o
       orbiter.speed = node.path === "offline" ? 0.02 : 0.55 / Math.pow(node.radius, 1.5);
       orbiter.label.innerHTML = "";
       const name = document.createElement("span");
-      name.textContent = node.label;
-      const detail = document.createElement("small");
-      detail.textContent = node.path === "offline" ? text.offline : node.rttMs === null ? "" : text.rtt(node.rttMs);
-      orbiter.label.append(name, detail);
+      name.textContent = truncateOrbitLabel(node.label);
+      orbiter.label.tabIndex = 0;
+      orbiter.label.append(name);
       styleOrbiter(orbiter);
     }
     for (const [id, orbiter] of orbiters) if (!seen.has(id)) { dropOrbiter(orbiter); orbiters.delete(id); }
@@ -273,11 +273,13 @@ export function createOrbitScene(canvas: HTMLCanvasElement, host: HTMLElement, o
       system.add(group);
       const label = document.createElement("div");
       label.className = "orbit-label orbit-label-gate";
+      label.tabIndex = 0;
+      const glyph = document.createElement("span");
+      glyph.className = "orbit-label-glyph";
+      glyph.textContent = "◇";
       const name = document.createElement("span");
-      name.textContent = relay.id;
-      const detail = document.createElement("small");
-      detail.textContent = relay.host;
-      label.append(name, detail);
+      name.textContent = truncateOrbitLabel(relay.id.replace(/^relay:/u, ""));
+      label.append(glyph, name);
       labelLayer.appendChild(label);
       gates.set(relay.id, { relay, mesh: group, position, label });
     }
@@ -288,14 +290,18 @@ export function createOrbitScene(canvas: HTMLCanvasElement, host: HTMLElement, o
     const accent = new THREE.Color(palette.accent);
     const relay = new THREE.Color(palette.relay);
     coreGlow.material.color = core;
-    coreGlow.scale.setScalar(family(style) === "neon" ? 4.2 : family(style) === "soft" ? 3.4 : 1.8);
-    coreGlow.visible = style !== "terminal";
-    coreWire.visible = style === "relay";
+    coreGlow.scale.setScalar(style === ORBIT_FAMILY.pixel ? 1.2
+      : style === ORBIT_FAMILY.sky ? 1.6
+        : family(style) === "neon" ? 2.6
+          : 1.6);
+    coreGlow.visible = style !== ORBIT_FAMILY.terminal && style !== ORBIT_FAMILY.horizon;
+    coreWire.visible = style === ORBIT_FAMILY.relay;
     (coreWire.material as THREE.LineBasicMaterial).color = accent;
-    coreBody.visible = family(style) !== "neon" && style !== "terminal";
+    coreBody.visible = family(style) !== "neon" && style !== ORBIT_FAMILY.terminal && style !== ORBIT_FAMILY.horizon;
     coreBody.material.color = family(style) === "soft" ? core.clone().lerp(new THREE.Color("#ffffff"), 0.5) : accent;
-    coreBody.scale.setScalar(family(style) === "soft" ? 1.6 : 1);
-    dustMaterial.color = family(style) === "wire" ? accent : core.clone().lerp(new THREE.Color("#ffffff"), 0.6);
+    coreBody.scale.setScalar(family(style) === "soft" ? 1.25 : 1);
+    dustMaterial.color = style === ORBIT_FAMILY.relay ? new THREE.Color(palette.text)
+      : family(style) === "wire" ? accent : core.clone().lerp(new THREE.Color("#ffffff"), 0.6);
     dustMaterial.size = family(style) === "wire" ? 0.035 : family(style) === "neon" ? 0.07 : 0.06;
     dustMaterial.opacity = family(style) === "soft" ? 0.35 : 0.7;
     gateMaterial.color = relay;
@@ -333,9 +339,18 @@ export function createOrbitScene(canvas: HTMLCanvasElement, host: HTMLElement, o
   const raycaster = new THREE.Raycaster();
   const onDown = (event: PointerEvent) => { drag = { x: event.clientX, y: event.clientY, yaw, pitch }; canvas.setPointerCapture(event.pointerId); };
   const onUp = () => { drag = null; };
-  const onLeave = () => { tip.hidden = true; coreLabel.classList.remove("orbit-label-shown"); };
+  const priorityOf = (node: OrbitNode): number =>
+    node.kind === "person" ? 1 : node.kind === "device" ? 2 : node.kind === "server" ? 3 : 5;
+  const clearRevealed = () => {
+    for (const orbiter of orbiters.values()) delete orbiter.label.dataset.revealed;
+    for (const gate of gates.values()) delete gate.label.dataset.revealed;
+  };
+  const onLeave = () => {
+    tip.hidden = true; coreLabel.classList.remove("orbit-label-shown"); clearRevealed();
+  };
   const onMove = (event: PointerEvent) => {
     const rect = canvas.getBoundingClientRect();
+    clearRevealed();
     if (drag !== null) {
       yaw = drag.yaw + (event.clientX - drag.x) * 0.006;
       pitch = Math.max(-0.35, Math.min(0.5, drag.pitch + (event.clientY - drag.y) * 0.004));
@@ -354,11 +369,16 @@ export function createOrbitScene(canvas: HTMLCanvasElement, host: HTMLElement, o
             : node.direct === "direct_lan" ? text.directLan
               : node.direct === "direct_internet" ? text.directInternet : text.direct;
         found = `${node.label}\n${node.context === null ? "" : `${node.context} · `}${route}${node.rttMs === null ? "" : ` · ${text.rtt(node.rttMs)}`}${node.connectedSinceMs === null ? "" : ` · ${text.since(node.connectedSinceMs)}`}`;
+        orbiter.label.dataset.revealed = "true";
         break;
       }
     }
     if (found === null) for (const gate of gates.values()) {
-      if (raycaster.ray.distanceToPoint(gate.mesh.getWorldPosition(new THREE.Vector3())) < 0.4) { found = text.gate(gate.relay.host); break; }
+      if (raycaster.ray.distanceToPoint(gate.mesh.getWorldPosition(new THREE.Vector3())) < 0.4) {
+        found = text.gate(gate.relay.host);
+        gate.label.dataset.revealed = "true";
+        break;
+      }
     }
     if (found !== null && drag === null) {
       tip.textContent = found;
@@ -375,7 +395,7 @@ export function createOrbitScene(canvas: HTMLCanvasElement, host: HTMLElement, o
   const resize = () => {
     const width = host.clientWidth, height = host.clientHeight;
     if (width === 0 || height === 0) return;
-    const pixelated = style === "pixel";
+    const pixelated = style === ORBIT_FAMILY.pixel;
     renderer.setPixelRatio(pixelated ? 1 : Math.min(window.devicePixelRatio, 1.75));
     renderer.setSize(pixelated ? Math.max(120, Math.round(width / 3)) : width,
       pixelated ? Math.max(80, Math.round(height / 3)) : height, false);
@@ -465,16 +485,16 @@ export function createOrbitScene(canvas: HTMLCanvasElement, host: HTMLElement, o
     for (const orbiter of orbiters.values()) {
       if (orbiter.node.path === "offline") continue;
       const [x, y] = screen(orbiter.head);
-      placements.push({ element: orbiter.label, x, y });
+      placements.push({ element: orbiter.label, x, y, priority: priorityOf(orbiter.node) });
     }
     for (const orbiter of orbiters.values()) {
       if (orbiter.node.path !== "offline") continue;
       const [x, y] = screen(orbiter.head);
-      placements.push({ element: orbiter.label, x, y });
+      placements.push({ element: orbiter.label, x, y, priority: priorityOf(orbiter.node) });
     }
     for (const gate of gates.values()) {
       const [x, y] = screen(gate.mesh);
-      placements.push({ element: gate.label, x, y });
+      placements.push({ element: gate.label, x, y, priority: 4 });
     }
     placeOrbitLabels(placements, width, height);
     place(coreLabel, coreBody, 0.45);

@@ -58,11 +58,11 @@ fn fogTint(t: f32) -> vec3f {
   var coreSize = 1.0;
   var coreGain = 1.0;
   if (mode == 3u) {
-    coreSize = 0.78;
-    coreGain = 0.55;
-  } else if (mode == 4u) {
-    coreSize = 0.52;
+    coreSize = 0.65;
     coreGain = 0.35;
+  } else if (mode == 4u) {
+    coreSize = 0.45;
+    coreGain = 0.28;
   }
   // Four orbiting lobes, 'screen'-composited: stays below 1, never blows out.
   let orbit = params.time * 0.6;

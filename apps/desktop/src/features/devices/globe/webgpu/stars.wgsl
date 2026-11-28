@@ -79,9 +79,9 @@ struct VertexOut {
   var color = mix(params.base.rgb, vec3f(1.0, 0.98, 0.92), heat);
   color += tint * 1.6;
   if (mode == 1u) {
-    // Square lime dust, never a soft round star.
+    // Square neutral dust; lime stays on the device, sweep and live links.
     let square = step(abs(local.x), 0.55) * step(abs(local.y), 0.55);
-    return vec4f(params.ink.rgb, alpha * square);
+    return vec4f(params.base.rgb, alpha * square);
   }
   if (mode == 2u) {
     let ink = params.ink.rgb;

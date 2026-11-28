@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { ConnectedPeer, ConnectedPeersSnapshot } from "../../../bridge/connectedPeersBridge";
 import { ORBIT_INNER, ORBIT_OFFLINE, ORBIT_OUTER, ORBIT_RELAYS, ORBIT_SERVER, orbitModel, orbitRadius } from "./globeModel";
-import { LOOK_IDS } from "../../../shared/theme/experiences";
-import { orbitMotion, orbitStyleFor } from "../../../shared/theme/orbitStyle";
+import { LOOK_IDS, orbitFamilyForLook } from "../../../shared/theme/experiences";
+import { orbitMotion } from "../../../shared/theme/orbitStyle";
 
 const peer = (id: string, paths: ConnectedPeer["paths"], rttMs: number | null, extra: Partial<ConnectedPeer> = {}): ConnectedPeer => ({
   endpointId: id.repeat(64), accountId: null, deviceId: null, deviceGeneration: null, isSibling: false,
@@ -72,7 +72,7 @@ describe("connection orbit model", () => {
       "pixel-light": "pixel", "pixel-dark": "pixel", "relay-dark": "relay",
       "terminal-dark": "terminal",
     } as const;
-    for (const look of LOOK_IDS) expect(orbitStyleFor(look)).toBe(expected[look]);
+    for (const look of LOOK_IDS) expect(orbitFamilyForLook(look)).toBe(expected[look]);
     expect(orbitMotion(true)).toBe(0);
     expect(orbitMotion(false)).toBe(1);
   });

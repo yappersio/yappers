@@ -385,6 +385,8 @@ export const deviceMessages = {
   networkLinks: "Conexões",
   networkLinksValue: (direct: number, relayed: number) => `${direct} diretas · ${relayed} via relay`,
   networkPeople: "Pessoas e dispositivos",
+  activityTitle: "Atividade",
+  mapInfoLabel: "Sobre o mapa de dispositivos",
   hudYou: "Você",
   hudConnected: (count: number) => `Conectados ${count}`,
   hudRelays: (count: number) => `Relays ${count}`,

@@ -1,11 +1,13 @@
-// Labels are DOM over the orbit canvas. Keeping them inside the map and clear of each other is
-// what makes the HUD readable over a busy backdrop, including the Terminal glyph field.
+// Labels are DOM over the orbit canvas. The data reads first: a label never covers another label,
+// and the lower-priority one hides until its node is hovered or the label itself is focused.
 
 export interface OrbitLabelPlacement {
   element: HTMLElement;
   /** Desired centre, in canvas pixels. */
   x: number;
   y: number;
+  /** Lower draws first: this device, people, own devices, servers, relays, unknown. */
+  priority: number;
 }
 
 interface Size {
@@ -16,6 +18,13 @@ interface Size {
 
 let sizes = new WeakMap<HTMLElement, Size>();
 let measuredWidth = 0;
+let measuredFonts = "";
+
+/** One line, never wider than the map's quiet label budget. */
+export function truncateOrbitLabel(text: string, limit = 18): string {
+  const chars = [...text.trim()];
+  return chars.length > limit ? `${chars.slice(0, limit - 1).join("")}…` : chars.join("");
+}
 
 /** Measuring every frame would force a layout after every transform write; text changes rarely. */
 function measure(element: HTMLElement): Size {
@@ -28,35 +37,33 @@ function measure(element: HTMLElement): Size {
 }
 
 /**
- * Places labels in priority order, clamped to the canvas and nudged above or below earlier ones
- * when two nodes crowd together. Bounded work: a handful of labels and ten candidate offsets.
+ * Places labels at their node, clamped inside the map, and hides any that would overlap an
+ * already placed higher-priority label. Hiding is a data state so hover/focus can reveal it
+ * without changing the settled layout.
  */
 export function placeOrbitLabels(labels: readonly OrbitLabelPlacement[], width: number, height: number): void {
-  // A width change can reveal or hide labels through CSS; their measured boxes must follow.
-  if (width !== measuredWidth) {
+  // Width or web-font changes can reveal, hide or resize labels; their measured boxes follow.
+  const fonts = typeof document === "undefined" ? "" : document.fonts?.status ?? "";
+  if (width !== measuredWidth || fonts !== measuredFonts) {
     measuredWidth = width;
+    measuredFonts = fonts;
     sizes = new WeakMap();
   }
   const placed: { left: number; right: number; top: number; bottom: number }[] = [];
   const edge = 8;
-  for (const label of labels) {
+  const ordered = [...labels].sort((left, right) => left.priority - right.priority);
+  for (const label of ordered) {
     if (label.element.hidden) continue;
     const { width: w, height: h } = measure(label.element);
     if (w === 0 || h === 0) continue;
     const centreX = Math.min(width - w / 2 - edge, Math.max(w / 2 + edge, label.x));
-    const desired = label.y + 10;
-    let top = Math.max(edge, Math.min(height - h - edge, desired));
-    for (let step = 0; step < 10; step += 1) {
-      const offset = step === 0 ? 0 : (step % 2 === 1 ? -1 : 1) * Math.ceil(step / 2) * (h + 3);
-      const candidate = Math.max(edge, Math.min(height - h - edge, desired + offset));
-      const left = centreX - w / 2;
-      const overlaps = placed.some((box) => left < box.right + 2 && left + w > box.left - 2 &&
-        candidate < box.bottom + 2 && candidate + h > box.top - 2);
-      top = candidate;
-      if (!overlaps) break;
-    }
+    const top = Math.max(edge, Math.min(height - h - edge, label.y + 10));
+    const box = { left: centreX - w / 2, right: centreX + w / 2, top, bottom: top + h };
+    const collides = placed.some((other) => box.left < other.right + 6 && box.right > other.left - 6 &&
+      box.top < other.bottom + 6 && box.bottom > other.top - 6);
+    label.element.dataset.collided = collides ? "true" : "false";
     label.element.style.transform =
       `translate(${Math.round(centreX)}px, ${Math.round(top - 10)}px) translate(-50%, 10px)`;
-    placed.push({ left: centreX - w / 2, right: centreX + w / 2, top, bottom: top + h });
+    if (!collides) placed.push(box);
   }
 }

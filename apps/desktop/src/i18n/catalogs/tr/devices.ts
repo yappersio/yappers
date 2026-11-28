@@ -327,6 +327,8 @@ export const deviceMessages: MessageCatalog["devices"] = {
   networkLinks: "Bağlantılar",
   networkLinksValue: (direct: number, relayed: number) => `${direct} doğrudan · ${relayed} relay üzerinden`,
   networkPeople: "Kişiler ve cihazlar",
+  activityTitle: "Etkinlik",
+  mapInfoLabel: "Cihaz haritası hakkında",
   hudYou: "Sen",
   hudConnected: (count: number) => `Bağlı ${count}`,
   hudRelays: (count: number) => `Relay ${count}`,

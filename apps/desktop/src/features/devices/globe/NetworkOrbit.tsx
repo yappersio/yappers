@@ -8,10 +8,25 @@ import { useStore } from "zustand";
 import type { ConnectedPeersSnapshot } from "../../../bridge/connectedPeersBridge";
 import { useI18n } from "../../../i18n/I18nProvider";
 import { appliedAppearanceStore } from "../../../shared/theme/applyAppearance";
+import { orbitFamilyForLook } from "../../../shared/theme/experiences";
+import { ORBIT_FAMILY } from "../../../shared/theme/orbitStyle";
 import { currentTheme, themeStateStore } from "../../../shared/theme/themeState";
-import { orbitStyleFor } from "../../../shared/theme/orbitStyle";
 import { orbitModel } from "./globeModel";
 import type { OrbitPalette, OrbitScene, OrbitStyle, OrbitText } from "./orbitScene";
+
+function luminance(css: string): number {
+  const probe = document.createElement("canvas").getContext("2d");
+  if (probe === null) return 0;
+  probe.fillStyle = css;
+  const value = probe.fillStyle;
+  if (value.startsWith("#") && value.length === 7) {
+    return (parseInt(value.slice(1, 3), 16) * 0.2126 + parseInt(value.slice(3, 5), 16) * 0.7152 +
+      parseInt(value.slice(5, 7), 16) * 0.0722) / 255;
+  }
+  const match = /rgba?\((\d+),\s*(\d+),\s*(\d+)/u.exec(value);
+  return match === null ? 0 : (Number(match[1]) * 0.2126 + Number(match[2]) * 0.7152 +
+    Number(match[3]) * 0.0722) / 255;
+}
 
 function readPalette(element: HTMLElement, style: OrbitStyle): OrbitPalette {
   const css = getComputedStyle(element);
@@ -19,17 +34,20 @@ function readPalette(element: HTMLElement, style: OrbitStyle): OrbitPalette {
   const accent = token("--hub-accent", "#c8f031");
   const info = token("--hub-info", "#7cc8ff");
   const warning = token("--hub-warning", "#f0b43c");
+  const text = token("--hub-text-primary", "#ffffff");
+  const muted = token("--hub-text-tertiary", "#8a9080");
   return {
     accent,
-    relay: warning,
-    device: info,
-    text: token("--hub-text-primary", "#ffffff"),
-    muted: token("--hub-text-tertiary", "#8a9080"),
-    core: style === "relay" || style === "terminal" ? accent : style === "night" || style === "lens" ? info : warning,
+    relay: muted,
+    device: text,
+    text,
+    muted,
+    core: style === ORBIT_FAMILY.sky || style === ORBIT_FAMILY.horizon ? warning : accent,
     paper: token("--hub-bg-window", "#101010"),
     ink: token("--hub-accent", accent),
     info,
     warning,
+    onArt: token("--hub-text-on-art", text),
   };
 }
 
@@ -57,7 +75,7 @@ export function NetworkOrbit({ snapshot, names, youLabel, offlineDevices, contro
   const scene = useRef<OrbitScene | null>(null);
   const look = useStore(appliedAppearanceStore, (state) => state.effective.look);
   const theme = useStore(themeStateStore, (state) => currentTheme(state));
-  const style = orbitStyleFor(look);
+  const style = orbitFamilyForLook(look);
   const model = useMemo(() => orbitModel({ snapshot, names, youLabel,
     homeRelayHost: snapshot.homeRelayHost, offlineDevices }),
   [snapshot, names, youLabel, offlineDevices]);
@@ -78,10 +96,15 @@ export function NetworkOrbit({ snapshot, names, youLabel, offlineDevices, contro
     const palette = readPalette(element, style);
     const stage = element.parentElement;
     if (stage !== null) {
+      const artMap = style !== ORBIT_FAMILY.terminal && style !== ORBIT_FAMILY.pixel;
+      const mapInk = artMap ? palette.onArt : palette.text;
+      const mapHalo = artMap
+        ? (luminance(palette.paper) <= luminance(palette.text) ? palette.paper : palette.text)
+        : palette.paper;
       stage.dataset.orbitStyle = style;
-      stage.style.setProperty("--orbit-ink", palette.text);
-      stage.style.setProperty("--orbit-ink-muted", palette.muted);
-      stage.style.setProperty("--orbit-shade", palette.paper);
+      stage.style.setProperty("--orbit-ink", mapInk);
+      stage.style.setProperty("--orbit-ink-muted", `color-mix(in srgb, ${mapInk} 64%, transparent)`);
+      stage.style.setProperty("--orbit-shade", mapHalo);
     }
     const startWebGl = async () => {
       const { createOrbitScene } = await import("./orbitScene");

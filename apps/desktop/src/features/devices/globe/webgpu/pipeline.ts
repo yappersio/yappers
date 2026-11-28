@@ -32,7 +32,7 @@ const SCENE_FORMAT = "rgba16float" as const;
 // 8 lights × (191 history segments + 1 head halo), 16 sparks, 2 relay gates.
 export const TRAIL_INSTANCES = 8 * 192 + 16 + 2;
 // Dense enough for each orbiting light to tint several motes as it passes.
-export const DUST_COUNT = 1024;
+export const DUST_COUNT = 512;
 
 const BLURS = [
   { direction: [1, 0], radius: 1 },

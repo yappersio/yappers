@@ -5,12 +5,12 @@
 
 import * as THREE from "three";
 import type { OrbitPalette } from "./orbitScene";
-import type { OrbitStyle } from "../../../shared/theme/orbitStyle";
+import { ORBIT_FAMILY, type OrbitFamily } from "../../../shared/theme/orbitStyle";
 
 export interface GalaxyBackdrop {
   group: THREE.Group;
   update(time: number, reducedMotion: boolean): void;
-  setStyle(style: OrbitStyle, palette: OrbitPalette): void;
+  setStyle(style: OrbitFamily, palette: OrbitPalette): void;
   destroy(): void;
 }
 
@@ -59,7 +59,7 @@ function glyphTexture(): THREE.CanvasTexture {
   return texture;
 }
 
-export function createGalaxyBackdrop(style: OrbitStyle, palette: OrbitPalette, reducedMotion: boolean): GalaxyBackdrop {
+export function createGalaxyBackdrop(style: OrbitFamily, palette: OrbitPalette, reducedMotion: boolean): GalaxyBackdrop {
   const group = new THREE.Group();
   group.position.z = -3;
   const glow = radialTexture();
@@ -101,31 +101,31 @@ export function createGalaxyBackdrop(style: OrbitStyle, palette: OrbitPalette, r
     return new THREE.Line(geometry, material);
   }
 
-  function build(next: OrbitStyle, colors: OrbitPalette) {
+  function build(next: OrbitFamily, colors: OrbitPalette) {
     clear();
     const accent = colors.accent, info = colors.info, warning = colors.warning;
     const paper = colors.paper;
-    if (next === "relay") {
-      for (const radius of [1.3, 2.2, 3.1, 4]) {
+    if (next === ORBIT_FAMILY.relay) {
+      for (const radius of [1.5, 2.8, 4.1]) {
         const points = Array.from({ length: 129 }, (_, i) => {
           const angle = i / 128 * Math.PI * 2;
           return new THREE.Vector3(Math.cos(angle) * radius, 0, Math.sin(angle) * radius);
         });
-        group.add(line(points, accent, 0.22));
+        group.add(line(points, colors.text, 0.18));
       }
-      const sweep = line([new THREE.Vector3(0, 0, 0), new THREE.Vector3(4.2, 0, 0)], accent, 0.9);
+      const sweep = line([new THREE.Vector3(0, 0, 0), new THREE.Vector3(4.2, 0, 0)], accent, 0.55);
       group.add(sweep);
       spins.push({ object: sweep, speed: 0.7 });
-      group.add(line([new THREE.Vector3(-4.2, 0, 0), new THREE.Vector3(4.2, 0, 0)], accent, 0.18));
-      group.add(line([new THREE.Vector3(0, 0, -4.2), new THREE.Vector3(0, 0, 4.2)], accent, 0.18));
-    } else if (next === "terminal") {
+      group.add(line([new THREE.Vector3(-4.2, 0, 0), new THREE.Vector3(4.2, 0, 0)], colors.text, 0.12));
+      group.add(line([new THREE.Vector3(0, 0, -4.2), new THREE.Vector3(0, 0, 4.2)], colors.text, 0.12));
+    } else if (next === ORBIT_FAMILY.terminal) {
       // Paper behind the rain and an ink cursor: the same two colours as the WebGPU field.
       const paperPlane = new THREE.Mesh(new THREE.PlaneGeometry(22, 14),
         new THREE.MeshBasicMaterial({ color: paper }));
       paperPlane.position.set(0, 0, -1);
       group.add(paperPlane);
       owned.push(paperPlane.geometry, paperPlane.material);
-      const count = 300;
+      const count = 150;
       const positions = new Float32Array(count * 3);
       for (let index = 0; index < count; index += 1) {
         const column = index % 18;
@@ -149,20 +149,20 @@ export function createGalaxyBackdrop(style: OrbitStyle, palette: OrbitPalette, r
       cursor.position.set(0, 0, 0.2);
       group.add(cursor);
       animated.push(cursor);
-    } else if (next === "night") {
+    } else if (next === ORBIT_FAMILY.night) {
       [[-2.2, 1.1, 3.8, accent, 0.25], [1.8, -1.2, 4.6, info, 0.22], [0.4, 1.9, 3.4, warning, 0.18]]
         .forEach(([x, y, size, color, opacity]) => {
           const nebula = sprite(color as string, size as number, opacity as number);
           nebula.position.set(x as number, y as number, 0);
           group.add(nebula);
         });
-      for (let index = 0; index < 90; index += 1) {
+      for (let index = 0; index < 45; index += 1) {
         const star = sprite(info, 0.08 + Math.random() * 0.16, 0.35);
         star.position.set((Math.random() - 0.5) * 10, (Math.random() - 0.5) * 6, (Math.random() - 0.5) * 3);
         group.add(star);
       }
-    } else if (next === "lens") {
-      for (let index = 0; index < 12; index += 1) {
+    } else if (next === ORBIT_FAMILY.lens) {
+      for (let index = 0; index < 6; index += 1) {
         const disc = sprite(index % 2 === 0 ? accent : info, 0.9 + Math.random() * 1.4, 0.08);
         disc.position.set((Math.random() - 0.5) * 9, (Math.random() - 0.5) * 5, (Math.random() - 0.5) * 2);
         group.add(disc);
@@ -172,7 +172,7 @@ export function createGalaxyBackdrop(style: OrbitStyle, palette: OrbitPalette, r
         return new THREE.Vector3(Math.cos(angle) * 1.25, Math.sin(angle) * 1.25, 0);
       }), info, 0.28);
       group.add(ring);
-    } else if (next === "sky") {
+    } else if (next === ORBIT_FAMILY.sky) {
       const texture = gradientTexture(info, warning);
       owned.push(texture);
       const plane = new THREE.Mesh(new THREE.PlaneGeometry(22, 14), new THREE.MeshBasicMaterial({ map: texture }));
@@ -188,33 +188,33 @@ export function createGalaxyBackdrop(style: OrbitStyle, palette: OrbitPalette, r
       const sun = sprite(warning, 2.4, 0.85);
       sun.position.set(0, -1.2, 0.4);
       group.add(sun);
-    } else if (next === "horizon") {
-      const texture = gradientTexture(info, warning);
+    } else if (next === ORBIT_FAMILY.horizon) {
+      const texture = gradientTexture(paper, warning);
       owned.push(texture);
       const plane = new THREE.Mesh(new THREE.PlaneGeometry(22, 14), new THREE.MeshBasicMaterial({ map: texture }));
       plane.position.set(0, 0, -1);
       group.add(plane);
-      const water = new THREE.Mesh(new THREE.PlaneGeometry(22, 7),
+      const water = new THREE.Mesh(new THREE.PlaneGeometry(22, 6.6),
         new THREE.MeshBasicMaterial({ color: paper }));
-      water.position.set(0, -3.6, -0.95);
+      water.position.set(0, -4, -0.95);
       group.add(water);
       owned.push(water.geometry, water.material);
-      group.add(line([new THREE.Vector3(-10, -0.7, 0), new THREE.Vector3(10, -0.7, 0)], warning, 0.55));
-      const sun = sprite(warning, 2.6, 0.9);
-      sun.position.set(0, -0.55, 0.4);
+      group.add(line([new THREE.Vector3(-10, -0.7, 0), new THREE.Vector3(10, -0.7, 0)], warning, 0.35));
+      const sun = sprite(warning, 0.8, 0.7);
+      sun.position.set(0, -0.7, 0.4);
       group.add(sun);
-      for (let index = 0; index < 12; index += 1) {
+      for (let index = 0; index < 9; index += 1) {
         const wave = line([new THREE.Vector3(-5, -1 - index * 0.25, 0), new THREE.Vector3(5, -1 - index * 0.25, 0)],
-          warning, 0.18 - index * 0.01);
+          warning, 0.1 - index * 0.007);
         group.add(wave);
         waves.push({ object: wave, baseX: 0, speed: 0.4 + index * 0.04, phase: index * 0.7 });
       }
-      const reflection = sprite(warning, 1.1, 0.5);
-      reflection.position.set(0, -1.4, 0.5);
-      reflection.scale.set(0.8, 2.6, 1);
+      const reflection = sprite(warning, 0.5, 0.3);
+      reflection.position.set(0, -1.5, 0.5);
+      reflection.scale.set(0.5, 2.0, 1);
       group.add(reflection);
-    } else {
-      for (let index = 0; index < 70; index += 1) {
+    } else if (next === ORBIT_FAMILY.pixel) {
+      for (let index = 0; index < 35; index += 1) {
         const star = new THREE.Mesh(new THREE.PlaneGeometry(0.08, 0.08),
           new THREE.MeshBasicMaterial({ color: index % 5 === 0 ? warning : index % 3 === 0 ? info : accent }));
         star.position.set((Math.random() - 0.5) * 10, (Math.random() - 0.5) * 6, (Math.random() - 0.5) * 2);

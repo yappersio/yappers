@@ -54,12 +54,14 @@ fn headUv(index: u32, time: f32, aspect: f32) -> vec2f {
 
   let p = (uv - vec2f(0.5)) * vec2f(params.aspect, 1.0);
 
-  // Diffuse ember: wide gaussian, no hard edge.
-  let emberDistance = length(p) / 0.12;
-  let emberFalloff = exp(-emberDistance * emberDistance * 2.0);
-  if (emberFalloff > 0.05) {
-    radiance = lights.ember.rgb * emberFalloff;
-    occupancy = 1.0;
+  // Diffuse ember: a small gaussian whose radius is the look's core size in normalized height.
+  if (lights.ember.a > 0.001) {
+    let emberDistance = length(p) / lights.ember.a;
+    let emberFalloff = exp(-emberDistance * emberDistance * 2.0);
+    if (emberFalloff > 0.05) {
+      radiance = lights.ember.rgb * emberFalloff;
+      occupancy = 1.0;
+    }
   }
 
   for (var i = 0u; i < u32(lights.count); i++) {

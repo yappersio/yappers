@@ -28,8 +28,9 @@ import {
   type LightsUniform,
   type LookUniform,
 } from "./pipeline";
+import { ORBIT_FAMILY } from "../../../../shared/theme/orbitStyle";
 import { createDust, type Dust } from "./dust";
-import { placeOrbitLabels, type OrbitLabelPlacement } from "../orbitLabels";
+import { placeOrbitLabels, truncateOrbitLabel, type OrbitLabelPlacement } from "../orbitLabels";
 import {
   createRadiance,
   destroyRadiance,
@@ -75,40 +76,40 @@ const black = (color: Vec4): Vec4 => scale(color, 0.035, 1);
 function lookUniform(style: OrbitStyle, palette: OrbitPalette): LookUniform {
   const accent = rgb(palette.accent), info = rgb(palette.info), warning = rgb(palette.warning);
   const paper = rgb(palette.paper), ink = rgb(palette.ink), text = rgb(palette.text);
-  if (style === "relay") {
-    return { inner: scale(accent, 0.5, 0.6), outer: scale(accent, 0.15, 0.3), base: scale(accent, 0.55, 1),
-      emberA: scale(accent, 0.7, 0.6), emberB: scale(accent, 0.2, 0.2), lift: accent,
-      paper: black(accent), ink: accent, warm: accent, crt: 0.9, sky: [0, 0, 0, 0],
-      mode: 1, bloom: 0.22, pixel: 0 };
+  if (style === ORBIT_FAMILY.relay) {
+    return { inner: scale(accent, 0.18, 0.35), outer: scale(accent, 0.05, 0.2), base: text,
+      emberA: scale(accent, 0.4, 0.3), emberB: scale(accent, 0.1, 0.1), lift: accent,
+      paper: black(accent), ink: accent, warm: accent, crt: 0.9, sky: text,
+      mode: 1, bloom: 0.12, pixel: 0 };
   }
-  if (style === "terminal") {
+  if (style === ORBIT_FAMILY.terminal) {
     return { inner: mix(paper, ink, 0.2), outer: mix(paper, ink, 0.09), base: ink,
       emberA: mix(paper, ink, 0.55), emberB: mix(paper, ink, 0.3), lift: ink,
       paper, ink, warm: ink, crt: 0.25, sky: paper, mode: 2, bloom: 0.08, pixel: 0 };
   }
-  if (style === "night") {
-    return { inner: accent, outer: info, base: text, emberA: scale(accent, 0.9, 0.45),
-      emberB: scale(info, 0.7, 0.25), lift: info, paper: black(info), ink: accent, warm: warning,
-      crt: 0.12, sky: scale(info, 0.16, 1), mode: 3, bloom: 0.8, pixel: 0 };
+  if (style === ORBIT_FAMILY.night) {
+    return { inner: accent, outer: scale(accent, 0.55, 0.7), base: text, emberA: scale(accent, 0.9, 0.35),
+      emberB: scale(accent, 0.7, 0.18), lift: accent, paper: black(accent), ink: accent, warm: scale(accent, 0.35, 1),
+      crt: 0.12, sky: scale(accent, 0.16, 1), mode: 3, bloom: 0.45, pixel: 0 };
   }
-  if (style === "lens") {
-    return { inner: info, outer: accent, base: text, emberA: scale(info, 0.9, 0.4),
-      emberB: scale(accent, 0.6, 0.25), lift: info, paper: black(info), ink: info, warm: warning,
-      crt: 0.04, sky: scale(info, 0.2, 1), mode: 4, bloom: 0.85, pixel: 0 };
+  if (style === ORBIT_FAMILY.lens) {
+    return { inner: accent, outer: scale(accent, 0.5, 0.6), base: text, emberA: scale(accent, 0.9, 0.32),
+      emberB: scale(accent, 0.6, 0.18), lift: accent, paper: black(accent), ink: accent, warm: scale(text, 0.3, 1),
+      crt: 0.04, sky: scale(accent, 0.2, 1), mode: 4, bloom: 0.5, pixel: 0 };
   }
-  if (style === "sky") {
-    return { inner: info, outer: warning, base: text, emberA: scale(warning, 0.9, 0.7),
-      emberB: scale(info, 0.7, 0.35), lift: warning, paper: text, ink: info, warm: scale(warning, 0.6, 1),
-      crt: 0, sky: scale(info, 0.55, 0.2), mode: 5, bloom: 0.35, pixel: 0 };
+  if (style === ORBIT_FAMILY.sky) {
+    return { inner: info, outer: scale(warning, 0.55, 1), base: text, emberA: scale(warning, 0.9, 0.7),
+      emberB: scale(info, 0.7, 0.35), lift: warning, paper: text, ink: info, warm: scale(warning, 0.5, 1),
+      crt: 0, sky: scale(info, 0.55, 0.2), mode: 5, bloom: 0.25, pixel: 0 };
   }
-  if (style === "horizon") {
-    return { inner: warning, outer: accent, base: text, emberA: scale(warning, 0.9, 0.75),
-      emberB: scale(accent, 0.6, 0.35), lift: warning, paper, ink: info,
-      warm: scale(warning, 0.75, 1), crt: 0, sky: scale(info, 0.35, 0.2), mode: 6, bloom: 0.5, pixel: 0 };
+  if (style === ORBIT_FAMILY.horizon) {
+    return { inner: warning, outer: scale(warning, 0.5, 0.6), base: text, emberA: scale(warning, 0.9, 0.5),
+      emberB: scale(warning, 0.6, 0.2), lift: warning, paper, ink: info,
+      warm: scale(warning, 0.62, 1), crt: 0, sky: scale(info, 0.3, 0.2), mode: 6, bloom: 0.2, pixel: 0 };
   }
-  return { inner: accent, outer: info, base: text, emberA: scale(accent, 0.9, 0.7),
-    emberB: scale(info, 0.7, 0.4), lift: accent, paper, ink: accent,
-    warm: warning, crt: 0, sky: scale(info, 0.22, 1), mode: 7, bloom: 0.2, pixel: 1 };
+  return { inner: accent, outer: scale(accent, 0.5, 0.7), base: text, emberA: scale(accent, 0.9, 0.5),
+    emberB: scale(accent, 0.7, 0.25), lift: accent, paper, ink: accent,
+    warm: scale(accent, 0.4, 1), crt: 0, sky: scale(info, 0.22, 1), mode: 7, bloom: 0.12, pixel: 1 };
 }
 
 interface Light {
@@ -174,19 +175,25 @@ export function createGpuOrbit(canvas: HTMLCanvasElement, host: HTMLElement, opt
 
   const uniform = (): LightsUniform => {
     const relayColour = rgb(palette.relay);
+    const core = rgb(palette.core);
+    const coreSize = style === ORBIT_FAMILY.sky ? 0.075
+      : style === ORBIT_FAMILY.night ? 0.11
+        : style === ORBIT_FAMILY.lens ? 0.065
+          : style === ORBIT_FAMILY.relay ? 0.05
+            : style === ORBIT_FAMILY.horizon || style === ORBIT_FAMILY.terminal || style === ORBIT_FAMILY.pixel ? 0 : 0.05;
     return {
       count: lights.length,
       crt: look.mode,
       pad: [0, 0],
-      ember: scale(rgb(palette.core), 1.4, 1),
+      ember: scale(core, 1.4, coreSize),
       relay: relayColour,
       orbit: Array.from({ length: MAX_LIGHTS }, (_, i) => lights[i]?.orbit ?? [0, 0, 0, 0]),
       color: Array.from({ length: MAX_LIGHTS }, (_, i) => {
         const node = lights[i]?.node;
         if (node === undefined) return [0, 0, 0, 0];
         if (node.path === "offline") return rgb(palette.muted, 0.3);
-        if (node.kind === "server" || node.path === "relay") return relayColour;
-        return rgb(node.kind === "device" ? palette.device : palette.accent);
+        if (node.kind === "server" || node.path === "relay") return rgb(palette.muted);
+        return rgb(node.kind === "device" ? palette.text : palette.accent);
       }),
       sparks: sparks.map((spark) => [...spark] as Vec4),
       gates: GATES.map((gate, i) => [gate[0], gate[1], gate[2], (model?.relays.length ?? 0) > i ? 1 : 0] as Vec4),
@@ -210,11 +217,10 @@ export function createGpuOrbit(canvas: HTMLCanvasElement, host: HTMLElement, opt
       const radius = node.path === "offline" ? 1.9 : 0.62 + ((node.radius - 1.6) / 2.6) * 1.15;
       const label = document.createElement("div");
       label.className = `orbit-label${node.path === "offline" ? " orbit-label-dim" : ""}`;
+      label.tabIndex = 0;
       const name = document.createElement("span");
-      name.textContent = node.label;
-      const detail = document.createElement("small");
-      detail.textContent = node.path === "offline" ? text.offline : node.rttMs === null ? "" : text.rtt(node.rttMs);
-      label.append(name, detail);
+      name.textContent = truncateOrbitLabel(node.label);
+      label.append(name);
       labelLayer.appendChild(label);
       return { node, label, orbit: [radius, node.path === "offline" ? 0.03 : 0.28 / Math.pow(radius, 1.5), node.tilt, node.phase * Math.PI * 2] as Vec4 };
     });
@@ -223,11 +229,13 @@ export function createGpuOrbit(canvas: HTMLCanvasElement, host: HTMLElement, opt
     next.relays.slice(0, GATES.length).forEach((relay) => {
       const label = document.createElement("div");
       label.className = "orbit-label orbit-label-gate";
+      label.tabIndex = 0;
+      const glyph = document.createElement("span");
+      glyph.className = "orbit-label-glyph";
+      glyph.textContent = "◇";
       const name = document.createElement("span");
-      name.textContent = relay.id;
-      const detail = document.createElement("small");
-      detail.textContent = relay.host;
-      label.append(name, detail);
+      name.textContent = truncateOrbitLabel(relay.id.replace(/^relay:/u, ""));
+      label.append(glyph, name);
       labelLayer.appendChild(label);
       gateLabels.push(label);
     });
@@ -258,10 +266,18 @@ export function createGpuOrbit(canvas: HTMLCanvasElement, host: HTMLElement, opt
     return [x, y] as const;
   };
 
+  const priorityOf = (node: OrbitNode): number =>
+    node.kind === "person" ? 1 : node.kind === "device" ? 2 : node.kind === "server" ? 3 : 5;
+  const clearRevealed = () => {
+    for (const light of lights) delete light.label.dataset.revealed;
+    for (const label of gateLabels) delete label.dataset.revealed;
+  };
+
   const onMove = (event: PointerEvent) => {
     const rect = canvas.getBoundingClientRect();
     pointerTarget = [((event.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1, ((event.clientY - rect.top) / Math.max(1, rect.height)) * 2 - 1];
     const x = event.clientX - rect.left, y = event.clientY - rect.top;
+    clearRevealed();
     const near = (p: readonly [number, number, number], r: number) => {
       const px = toPx(p), aspect = rect.width / rect.height;
       const sx = (px[0] / (HALF_HEIGHT_PX * aspect) + 1) / 2 * rect.width, sy = (1 - px[1] / HALF_HEIGHT_PX) / 2 * rect.height;
@@ -278,9 +294,16 @@ export function createGpuOrbit(canvas: HTMLCanvasElement, host: HTMLElement, opt
           : node.direct === "direct_lan" ? text.directLan
             : node.direct === "direct_internet" ? text.directInternet : text.direct;
       found = `${node.label}\n${node.context === null ? "" : `${node.context} · `}${route}${node.rttMs === null ? "" : ` · ${text.rtt(node.rttMs)}`}${node.connectedSinceMs === null ? "" : ` · ${text.since(node.connectedSinceMs)}`}`;
+      light.label.dataset.revealed = "true";
       break;
     }
-    if (found === null) model?.relays.slice(0, GATES.length).forEach((relay, i) => { if (found === null && near(GATES[i]!, 18)) found = text.gate(relay.host); });
+    if (found === null) model?.relays.slice(0, GATES.length).forEach((relay, i) => {
+      if (found === null && near(GATES[i]!, 18)) {
+        found = text.gate(relay.host);
+        const label = gateLabels[i];
+        if (label) label.dataset.revealed = "true";
+      }
+    });
     if (found !== null) {
       tip.textContent = found;
       tip.hidden = false;
@@ -288,7 +311,10 @@ export function createGpuOrbit(canvas: HTMLCanvasElement, host: HTMLElement, opt
       tip.style.top = `${Math.min(rect.height - 60, y + 14)}px`;
     } else tip.hidden = true;
   };
-  const onLeave = () => { pointerTarget = [0, 0]; tip.hidden = true; coreLabel.classList.remove("orbit-label-shown"); };
+  const onLeave = () => {
+    pointerTarget = [0, 0]; tip.hidden = true; coreLabel.classList.remove("orbit-label-shown");
+    clearRevealed();
+  };
   canvas.addEventListener("pointermove", onMove);
   canvas.addEventListener("pointerleave", onLeave);
 
@@ -364,13 +390,13 @@ export function createGpuOrbit(canvas: HTMLCanvasElement, host: HTMLElement, opt
       const placements: OrbitLabelPlacement[] = [];
       for (const light of lights) {
         const [x, y] = screen(head(light.orbit, time), width, height);
-        placements.push({ element: light.label, x, y });
+        placements.push({ element: light.label, x, y, priority: priorityOf(light.node) });
       }
       model?.relays.slice(0, GATES.length).forEach((_, i) => {
         const label = gateLabels[i];
         if (label) {
           const [x, y] = screen(GATES[i]!, width, height);
-          placements.push({ element: label, x, y });
+          placements.push({ element: label, x, y, priority: 4 });
         }
       });
       placeOrbitLabels(placements, width, height);
