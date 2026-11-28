@@ -23,6 +23,9 @@ pub(crate) struct InitialData {
     pub(crate) self_name: String,
     pub(crate) context: String,
     pub(crate) can_write: bool,
+    /// The instance deployer's per-instance keyed address, when this host knows it: the only
+    /// update author a referee-style app accepts (docs/design/bot-accounts.md).
+    pub(crate) deployer_addr: String,
     /// The one host API number, `window.webxdc.yappers.api` and the manifest's gate.
     pub(crate) api: u16,
     pub(crate) local: BTreeMap<String, String>,
@@ -42,10 +45,18 @@ impl InitialData {
             self_name,
             context,
             can_write,
+            deployer_addr: String::new(),
             api: hub_core::webxdc::MINIAPP_HOST_API,
             local,
             storage_quota_bytes: WEBXDC_STORAGE_QUOTA_BYTES,
         }
+    }
+
+    /// Names the deployer whose updates this app should treat as authoritative, as the same
+    /// per-instance keyed address every delivered sender carries.
+    pub(crate) fn with_deployer(mut self, deployer_addr: String) -> Self {
+        self.deployer_addr = deployer_addr;
+        self
     }
 }
 
@@ -147,6 +158,16 @@ mod tests {
     }
 
     #[test]
+    fn the_deployer_address_rides_the_read_only_yappers_extension() {
+        let initial = initial().with_deployer("b".repeat(64));
+        let data = json_for_script(&initial);
+        assert!(data.contains("\"deployerAddr\":\""));
+        assert!(data.contains(&"b".repeat(64)));
+        let prelude = prelude(&initial);
+        assert!(prelude.contains("deployerAddr"));
+    }
+
+    #[test]
     fn the_prelude_denies_the_unreachable_capabilities_before_app_scripts() {
         let prelude = prelude(&initial());
         for name in [
@@ -223,6 +244,7 @@ mod tests {
             "api: initial.api",
             "context: initial.context",
             "canWrite: Boolean(initial.canWrite)",
+            "deployer: initial.deployerAddr || null",
             "Object.freeze(api)",
             "storageQuotaBytes",
             "MAX_QUEUED_UPDATES",

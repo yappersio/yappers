@@ -256,13 +256,16 @@ impl RunnerSlot {
         }
         let view_url = view_url(&input);
         let prepared = input.batch;
+        let deployer_addr = hub_crypto::WebxdcAddressKey::for_instance_salt(&prepared.record.salt)
+            .account_addr(prepared.record.created_by);
         let initial = js::InitialData::new(
             prepared.self_addr.clone(),
             input.self_name.clone(),
             input.context.as_str().to_owned(),
             input.can_write,
             prepared.local.clone(),
-        );
+        )
+        .with_deployer(deployer_addr);
         // Cost item (hunt 2026-11-21): nothing of the update log is read at open. The page
         // asks for the tail after the serial its app passes to `setUpdateListener` (its own
         // snapshot, kept in its storage, makes that the newest it has applied; 0 replays
