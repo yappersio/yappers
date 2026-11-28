@@ -29,7 +29,7 @@ async fn oversize_and_non_mailbox_headers_refuse_before_body_reservation() {
 async fn aggregate_receive_admission_refuses_before_allocating_the_body() {
     let budget = ReceiveBudget::default();
     let held = budget.reserve(RECEIVE_BYTES - 1024).unwrap();
-    let (mut send, mut recv) = duplex(64);
+    let (mut send, mut recv) = duplex(8192);
     send.write_all(
         &FrameHeader::new(MessageType::MailboxFrame, 4096)
             .unwrap()
@@ -37,6 +37,11 @@ async fn aggregate_receive_admission_refuses_before_allocating_the_body() {
     )
     .await
     .unwrap();
+    // a9123e5ff admits the header alone and charges each arriving body chunk
+    // before copying it, so the refusal comes when the first chunk would take
+    // the frame past the 1 KiB still free -- still before a body-sized
+    // allocation, rather than at the header.
+    send.write_all(&[0; 4096]).await.unwrap();
     assert!(matches!(
         read_frame(&mut recv, &budget).await,
         Err(ClientError::Capacity)
