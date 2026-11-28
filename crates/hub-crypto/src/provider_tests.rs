@@ -16,7 +16,7 @@ fn rfc5869_sha256_test_one_and_domain_changes_match_exactly() {
     let expected_okm = decode_hex(HKDF_VECTOR, "okm");
     assert_eq!(
         expected_okm.len(),
-        field(HKDF_VECTOR, "length").parse().unwrap()
+        field(HKDF_VECTOR, "length").parse::<usize>().unwrap()
     );
     let (prk, hkdf) = Hkdf::<Sha256>::extract(Some(&salt), &ikm);
     assert_eq!(prk.as_slice(), expected_prk);

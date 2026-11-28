@@ -765,6 +765,7 @@
     api: initial.api,
     context: initial.context,
     canWrite: Boolean(initial.canWrite),
+    deployer: initial.deployerAddr || null,
     get storageFull() {
       return storageFull;
     }

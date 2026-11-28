@@ -22,11 +22,11 @@ normal async Python program:
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import inspect
 import json
 import os
 import sys
-import traceback
 from typing import Any, Awaitable, Callable
 
 MAX_LINE_BYTES = 256 * 1024
@@ -35,7 +35,28 @@ _EVENT_ALIASES = {"message": "message_created"}
 
 _FORBIDDEN_KEYS = {"__proto__", "constructor", "prototype"}
 
-Handler = Callable[[dict[str, Any]], Any]
+# The most call ids the SDK remembers for `dedupe`.
+_DEDUPE_CAPACITY = 1024
+
+Handler = Callable[[Any], Any]
+
+
+def _error_summary(error: BaseException) -> str:
+    """A handler failure without its message or stack (content-free by design)."""
+    name = type(error).__name__
+    code = getattr(error, "code", None)
+    return f"{name} {code}"[:80] if isinstance(code, str) and code else name
+
+
+def _plain(value: Any) -> Any:
+    """Dataclass builders (Embed, Button, Select) as the plain dicts the wire carries."""
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return {key: _plain(item) for key, item in dataclasses.asdict(value).items()}
+    if isinstance(value, list):
+        return [_plain(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _plain(item) for key, item in value.items()}
+    return value
 
 
 def _safe_payload(value: Any, depth: int = 0) -> bool:
@@ -94,6 +115,12 @@ class Bot:
         self._handlers: dict[str, list[Handler]] = {}
         # Yapp update handlers: instance -> payload type -> handlers.
         self._yapp_handlers: dict[str, dict[str, list[Handler]]] = {}
+        # Component handlers by custom-id prefix, and Yapp host methods per instance.
+        self._component_handlers: dict[str, list[Handler]] = {}
+        self._method_handlers: dict[str, dict[str, Handler]] = {}
+        self._method_declarations: list[dict[str, Any]] = []
+        self._dedupe_ids: dict[str, None] = {}
+        self._declare_dirty = False
         self._reader_task: asyncio.Task[None] | None = None
         self._write_lock: asyncio.Lock | None = None
         self._handler_tasks: set[asyncio.Future[Any]] = set()
@@ -126,7 +153,9 @@ class Bot:
         reply_to: str | None = None,
         files: list[str] | None = None,
         sticker: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
+        embeds: list[Any] | None = None,
+        components: list[Any] | None = None,
+    ) -> "MessageRef":
         fields: dict[str, Any] = {
             "space": space,
             "channel": channel,
@@ -140,9 +169,37 @@ class Bot:
             fields["files"] = files
         if sticker is not None:
             fields["sticker"] = sticker
-        return await self._request("send_message", fields)
+        if embeds is not None:
+            fields["embeds"] = _plain(embeds)
+        if components is not None:
+            fields["components"] = _plain(components)
+        result = await self._request("send_message", fields)
+        return MessageRef(self, space, channel, result)
 
-    async def reply(self, message: dict[str, Any], text: str) -> dict[str, Any]:
+    async def edit_message(
+        self,
+        *,
+        space: str,
+        channel: str,
+        message_id: str,
+        text: str,
+        embeds: list[Any] | None = None,
+        components: list[Any] | None = None,
+    ) -> Any:
+        """Edits a message by its ids, replacing its text and rich parts."""
+        fields: dict[str, Any] = {
+            "space": space,
+            "channel": channel,
+            "message_id": message_id,
+            "text": text,
+        }
+        if embeds is not None:
+            fields["embeds"] = _plain(embeds)
+        if components is not None:
+            fields["components"] = _plain(components)
+        return await self._request("edit_message", fields)
+
+    async def reply(self, message: dict[str, Any], text: str) -> "MessageRef":
         """Reply to the event (or command) you received from a handler."""
         event = message or {}
         inner = event.get("message")
@@ -340,14 +397,139 @@ class Bot:
         return await self._request("subscribe", fields)
 
     def yapp(self, instance: str) -> "YappHandle":
-        """One Yapp's updates, dispatched on ``payload["type"]``."""
+        """One Yapp's updates, dispatched on ``payload["type"]``, and its host methods."""
         return YappHandle(self, instance)
+
+    def on_component(self, prefix: str, handler: Handler) -> "Bot":
+        """Handles a component whose custom id starts with ``prefix``."""
+        if not isinstance(prefix, str) or not prefix:
+            raise BotError("invalid", "a custom-id prefix is required")
+        if not callable(handler):
+            raise BotError("invalid", "a component handler must be callable")
+        self._component_handlers.setdefault(prefix, []).append(handler)
+        self._declare()
+        return self
+
+    def dedupe(self, call_id: str) -> bool:
+        """True the first time this call id is seen within the last 1024, false after."""
+        if not isinstance(call_id, str) or not call_id:
+            return False
+        if call_id in self._dedupe_ids:
+            self._dedupe_ids.pop(call_id)
+            self._dedupe_ids[call_id] = None
+            return False
+        self._dedupe_ids[call_id] = None
+        if len(self._dedupe_ids) > _DEDUPE_CAPACITY:
+            self._dedupe_ids.pop(next(iter(self._dedupe_ids)))
+        return True
+
+    async def status(self) -> dict[str, Any]:
+        """The host's counters: interactions received, delivered, replied, timed out and more."""
+        return await self._request("status", {})
+
+    def _declare(self) -> None:
+        """Tells the host what this script registered; called on every change."""
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self._declare_dirty = True
+            return
+        self._declare_dirty = False
+        loop.create_task(self._send_declaration())
+
+    async def _send_declaration(self) -> None:
+        try:
+            await self._request(
+                "declare_host",
+                {
+                    "components": list(self._component_handlers),
+                    "yapp": list(self._method_declarations),
+                },
+            )
+        except BotError as error:
+            self._log(f"could not declare handlers: {_error_summary(error)}")
+
+    def _dispatch_interaction(self, event: dict[str, Any]) -> None:
+        interaction = Interaction(self, event)
+        if event.get("kind") == "yapp_call" and not _safe_payload(
+            event.get("params")
+        ):
+            self._log("ignored a Yapp call whose params are not plain data")
+            asyncio.ensure_future(interaction.error("invalid_params"))
+            return
+
+        handlers: list[Handler] = []
+        if event.get("kind") == "component":
+            custom_id = event.get("custom_id")
+            if isinstance(custom_id, str):
+                for prefix, registered in self._component_handlers.items():
+                    if custom_id.startswith(prefix):
+                        handlers.extend(registered)
+        elif event.get("kind") == "yapp_call":
+            instance = event.get("instance")
+            method = event.get("method")
+            if isinstance(instance, str) and isinstance(method, str):
+                handler = self._method_handlers.get(instance, {}).get(method)
+                if handler is not None:
+                    handlers.append(handler)
+        handlers.extend(self._handlers.get("interaction", ()))
+
+        if not handlers:
+            self._log(
+                f"interaction {event.get('kind')!r} reached no registered handler"
+            )
+            asyncio.ensure_future(interaction.error("unknown_method"))
+            return
+        for handler in list(handlers):
+            try:
+                result = handler(interaction)
+            except Exception as error:
+                self._log(f"interaction handler failed: {_error_summary(error)}")
+                asyncio.ensure_future(interaction.error("internal"))
+                continue
+            if inspect.isawaitable(result):
+                self._watch_interaction_handler(result, interaction)
+
+    def _watch_interaction_handler(
+        self, awaitable: Awaitable[Any], interaction: "Interaction"
+    ) -> None:
+        task = asyncio.ensure_future(awaitable)
+        self._handler_tasks.add(task)
+
+        def done(finished: asyncio.Future[Any]) -> None:
+            self._handler_tasks.discard(finished)
+            if finished.cancelled():
+                return
+            error = finished.exception()
+            if error is not None:
+                self._log(f"interaction handler failed: {_error_summary(error)}")
+                asyncio.ensure_future(interaction.error("internal"))
+
+        task.add_done_callback(done)
+
+    async def _interaction_reply(
+        self, interaction: "Interaction", answer: dict[str, Any]
+    ) -> Any:
+        return await self._request(
+            "interaction_reply",
+            {
+                "space": interaction.space,
+                "sender": interaction.sender,
+                "call_id": interaction.call_id,
+                **answer,
+            },
+        )
 
     def _ensure_reader(self) -> None:
         if self._reader_task is None:
             loop = asyncio.get_running_loop()
             self._write_lock = asyncio.Lock()
             self._reader_task = loop.create_task(self._read_loop())
+            if self._declare_dirty and (
+                self._component_handlers or self._method_declarations
+            ):
+                self._declare_dirty = False
+                loop.create_task(self._send_declaration())
 
     @property
     def kv(self) -> "KeyValueStore":
@@ -462,11 +644,17 @@ class Bot:
             spaces = message.get("spaces")
             self.spaces = spaces if isinstance(spaces, list) else []
             self._dispatch("hello", message)
+            # The host forgets declarations when a script starts; register them again.
+            if self._component_handlers or self._method_declarations:
+                self._declare()
         elif message_type == "reply":
             self._handle_reply(message)
         elif message_type == "event":
             event_name = message.get("event")
             if isinstance(event_name, str) and event_name:
+                if event_name == "interaction":
+                    self._dispatch_interaction(message)
+                    return
                 self._dispatch(event_name, message)
                 if event_name == "message_created":
                     self._dispatch("message", message)
@@ -493,10 +681,8 @@ class Bot:
         for handler in list(self._handlers.get(event_name, ())):
             try:
                 result = handler(event)
-            except Exception:
-                self._log(
-                    f"handler for {event_name} failed:\n{traceback.format_exc()}"
-                )
+            except Exception as error:
+                self._log(f"handler for {event_name} failed: {_error_summary(error)}")
                 continue
 
             if inspect.isawaitable(result):
@@ -519,9 +705,9 @@ class Bot:
         for handler in list(handlers):
             try:
                 result = handler(payload, event)
-            except Exception:
+            except Exception as error:
                 self._log(
-                    f"Yapp handler for {update_type} failed:\n{traceback.format_exc()}"
+                    f"Yapp handler for {update_type} failed: {_error_summary(error)}"
                 )
                 continue
             if inspect.isawaitable(result):
@@ -540,10 +726,7 @@ class Bot:
             return
         error = task.exception()
         if error is not None:
-            text = "".join(
-                traceback.format_exception(type(error), error, error.__traceback__)
-            )
-            self._log(f"handler for {event_name} failed:\n{text}")
+            self._log(f"handler for {event_name} failed: {_error_summary(error)}")
 
     def _encode(self, message: dict[str, Any]) -> bytes:
         try:
@@ -585,7 +768,7 @@ class Bot:
 
 
 class YappHandle:
-    """`bot.yapp(instance)`: handlers for one Yapp's updates, by `payload["type"]`."""
+    """`bot.yapp(instance)`: update handlers by ``payload["type"]`` and host methods."""
 
     def __init__(self, bot: Bot, instance: str) -> None:
         self._bot = bot
@@ -599,6 +782,125 @@ class YappHandle:
         by_type = self._bot._yapp_handlers.setdefault(self._instance, {})
         by_type.setdefault(update_type, []).append(handler)
         return self
+
+    def handle(
+        self,
+        method: str,
+        handler: Handler,
+        *,
+        roles: list[str] | None = None,
+        params: dict[str, Any] | None = None,
+        cooldown_ms: int = 0,
+    ) -> "YappHandle":
+        """Answers ``webxdc.host.call(method, params)`` for this instance."""
+        if not isinstance(method, str) or not method:
+            raise BotError("invalid", "a Yapp method is required")
+        if not callable(handler):
+            raise BotError("invalid", "a Yapp method handler must be callable")
+        self._bot._method_handlers.setdefault(self._instance, {})[method] = handler
+        self._bot._method_declarations = [
+            declaration
+            for declaration in self._bot._method_declarations
+            if not (
+                declaration.get("instance") == self._instance
+                and declaration.get("method") == method
+            )
+        ]
+        declaration: dict[str, Any] = {
+            "instance": self._instance,
+            "method": method,
+        }
+        if roles is not None:
+            declaration["roles"] = roles
+        if params is not None:
+            declaration["params"] = params
+        if cooldown_ms:
+            declaration["cooldown_ms"] = cooldown_ms
+        self._bot._method_declarations.append(declaration)
+        self._bot._declare()
+        return self
+
+
+class Interaction:
+    """One verified interaction; answer once with ack, reply, result or error."""
+
+    def __init__(self, bot: Bot, event: dict[str, Any]) -> None:
+        self._bot = bot
+        self.event = event
+        self.kind = event.get("kind")
+        self.space = event.get("space")
+        self.channel = event.get("channel")
+        self.call_id = event.get("call_id")
+        self.sender = event.get("sender")
+        self.sender_addr = event.get("sender_addr")
+        self.sender_device = event.get("sender_device")
+        self.roles = event.get("roles") or []
+        self.message = event.get("message")
+        self.custom_id = event.get("custom_id")
+        self.values = event.get("values")
+        self.instance = event.get("instance")
+        self.method = event.get("method")
+        self.params = event.get("params")
+
+    @property
+    def callId(self) -> Any:
+        """The call id, in the JavaScript SDK's spelling too."""
+        return self.call_id
+
+    async def ack(self) -> Any:
+        """Takes the interaction; answer through an edit or a reply if there is one."""
+        return await self._bot._interaction_reply(self, {"ack": True})
+
+    async def reply(
+        self,
+        *,
+        ephemeral: str | dict[str, Any] | None = None,
+    ) -> Any:
+        """A message only the caller sees: text or ``{"text": ..., "embeds": [...]}``."""
+        if ephemeral is None:
+            return await self.ack()
+        value = {"text": ephemeral} if isinstance(ephemeral, str) else ephemeral
+        return await self._bot._interaction_reply(self, {"ephemeral": value})
+
+    async def result(self, value: Any) -> Any:
+        """A Yapp call's result (a plain JSON value, at most 64 KiB)."""
+        return await self._bot._interaction_reply(self, {"result": value})
+
+    async def error(self, code: str) -> Any:
+        """One code of the closed set."""
+        return await self._bot._interaction_reply(self, {"error": code})
+
+
+class MessageRef(dict):
+    """A sent message's ids, with ``await msg.edit(...)`` to change it."""
+
+    def __init__(
+        self,
+        bot: Bot,
+        space: str,
+        channel: str,
+        result: dict[str, Any] | None,
+    ) -> None:
+        super().__init__(result or {})
+        self._bot = bot
+        self._space = space
+        self._channel = channel
+
+    async def edit(
+        self,
+        *,
+        text: str,
+        embeds: list[Any] | None = None,
+        components: list[Any] | None = None,
+    ) -> Any:
+        return await self._bot.edit_message(
+            space=self._space,
+            channel=self._channel,
+            message_id=self.get("message_id"),
+            text=text,
+            embeds=embeds,
+            components=components,
+        )
 
 
 class KeyValueStore:
@@ -635,3 +937,66 @@ class KeyValueStore:
         if limit is not None:
             fields["limit"] = limit
         return await self._bot._request("kv_list", fields)
+
+
+@dataclasses.dataclass
+class EmbedField:
+    """One field of an embed."""
+
+    name: str
+    value: str
+    inline: bool = False
+
+
+@dataclasses.dataclass
+class Embed:
+    """One embed card. ``color`` is an accent 0 to 7, ``#rrggbb`` or ``0xRRGGBB``."""
+
+    title: str | None = None
+    description: str | None = None
+    url: str | None = None
+    color: int | str | None = None
+    fields: list[EmbedField] = dataclasses.field(default_factory=list)
+    footer: str | None = None
+    thumbnail: int | None = None
+    timestamp_ms: int | None = None
+
+
+@dataclasses.dataclass
+class Button:
+    """One button: ``custom_id`` for a press, or ``url`` for a link style."""
+
+    label: str
+    style: str | int | None = None
+    custom_id: str | None = None
+    url: str | None = None
+    disabled: bool = False
+
+
+@dataclasses.dataclass
+class SelectOption:
+    """One option of a select menu."""
+
+    label: str
+    value: str
+    description: str | None = None
+
+
+@dataclasses.dataclass
+class Select:
+    """One select menu: the member chooses ``min`` to ``max`` of its options."""
+
+    custom_id: str
+    options: list[SelectOption] = dataclasses.field(default_factory=list)
+    placeholder: str | None = None
+    min: int | None = None
+    max: int | None = None
+    disabled: bool = False
+
+
+@dataclasses.dataclass
+class ComponentRow:
+    """Up to five buttons, or exactly one select menu."""
+
+    buttons: list[Button] = dataclasses.field(default_factory=list)
+    select: Select | None = None

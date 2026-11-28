@@ -1219,6 +1219,17 @@ pub(crate) mod fake {
         pub changes: tokio::sync::broadcast::Sender<hub_app::StateInvalidation>,
         pub packets: tokio::sync::broadcast::Sender<hub_app::bot_owner::BotOwnerPacket>,
         pub yapps: tokio::sync::broadcast::Sender<hub_app::webxdc::WebxdcUpdateNotice>,
+        pub interactions: tokio::sync::broadcast::Sender<hub_app::BotInteractionEvent>,
+        pub declarations: Mutex<hub_app::BotHostDeclarations>,
+        pub replies: Mutex<
+            Vec<(
+                hub_core::ids::RoomId,
+                hub_core::ids::AccountId,
+                hub_core::bot_interaction::BotCallId,
+                hub_app::BotReplyAnswer,
+            )>,
+        >,
+        pub host_status: Mutex<hub_app::BotHostStatus>,
         /// Turning a mirror on fails (`forbidden`), as without the Mirror Space role.
         pub fail_mirror: std::sync::atomic::AtomicBool,
     }
@@ -1231,6 +1242,10 @@ pub(crate) mod fake {
                 changes: tokio::sync::broadcast::channel(16).0,
                 packets: tokio::sync::broadcast::channel(16).0,
                 yapps: tokio::sync::broadcast::channel(16).0,
+                interactions: tokio::sync::broadcast::channel(16).0,
+                declarations: Mutex::new(hub_app::BotHostDeclarations::default()),
+                replies: Mutex::new(Vec::new()),
+                host_status: Mutex::new(hub_app::BotHostStatus::default()),
                 fail_mirror: std::sync::atomic::AtomicBool::new(false),
             })
         }
@@ -1270,6 +1285,27 @@ pub(crate) mod fake {
             &self,
         ) -> tokio::sync::broadcast::Receiver<hub_app::webxdc::WebxdcUpdateNotice> {
             self.yapps.subscribe()
+        }
+        fn subscribe_bot_interactions(
+            &self,
+        ) -> tokio::sync::broadcast::Receiver<hub_app::BotInteractionEvent> {
+            self.interactions.subscribe()
+        }
+        fn declare_bot_host(&self, declarations: hub_app::BotHostDeclarations) {
+            *lock(&self.declarations) = declarations;
+        }
+        fn reply_bot_interaction(
+            &self,
+            room_id: hub_core::ids::RoomId,
+            sender: hub_core::ids::AccountId,
+            call_id: hub_core::bot_interaction::BotCallId,
+            answer: hub_app::BotReplyAnswer,
+        ) -> Result<(), AccountError> {
+            lock(&self.replies).push((room_id, sender, call_id, answer));
+            Ok(())
+        }
+        fn bot_host_status(&self) -> hub_app::BotHostStatus {
+            lock(&self.host_status).clone()
         }
     }
 }

@@ -474,3 +474,200 @@ test("poll_closed reaches its handler with the results", async (t) => {
   assert.equal(reply.type, "set_profile");
   assert.equal(reply.about, "poll:poll-1:4");
 });
+
+test("send carries embeds and components and the handle edits", async (t) => {
+  const server = start(t);
+  await handshake(server);
+
+  server.send(commandEvent("rich"));
+  const sent = await nextJson(server);
+  assert.equal(sent.type, "send_message");
+  assert.equal(sent.text, "cards");
+  assert.equal(sent.embeds[0].title, "Poll");
+  assert.equal(sent.embeds[0].color, 3);
+  assert.deepEqual(sent.embeds[0].fields, [{ name: "A", value: "1", inline: true }]);
+  assert.equal(sent.components[0].buttons[0].custom_id, "vote:yes");
+  assert.equal(sent.components[1].select.options[1].value, "2");
+  server.send({
+    v: 1,
+    type: "reply",
+    id: sent.id,
+    ok: true,
+    result: { message_id: "message-9" },
+  });
+
+  const edit = await nextJson(server);
+  assert.equal(edit.type, "edit_message");
+  assert.equal(edit.message_id, "message-9");
+  assert.equal(edit.text, "edited");
+  assert.equal(edit.embeds[0].description, "new card");
+  assert.equal(edit.components[0].buttons[0].style, "danger");
+  server.send({ v: 1, type: "reply", id: edit.id, ok: true, result: {} });
+
+  const followUp = await nextJson(server);
+  assert.equal(followUp.type, "set_profile");
+  assert.equal(followUp.about, "rich:message-9");
+});
+
+test("onComponent declares its prefixes and answers component interactions", async (t) => {
+  const server = start(t);
+  await handshake(server);
+
+  server.send(commandEvent("component"));
+  const firstDeclaration = await nextJson(server);
+  assert.equal(firstDeclaration.type, "declare_host");
+  assert.deepEqual(firstDeclaration.components, ["vote:"]);
+  assert.deepEqual(firstDeclaration.yapp, []);
+  server.send({
+    v: 1,
+    type: "reply",
+    id: firstDeclaration.id,
+    ok: true,
+    result: { components: 1, methods: 0 },
+  });
+  const declaration = await nextJson(server);
+  assert.equal(declaration.type, "declare_host");
+  assert.deepEqual(declaration.components, ["vote:", "boom:"]);
+  assert.deepEqual(declaration.yapp, []);
+  server.send({
+    v: 1,
+    type: "reply",
+    id: declaration.id,
+    ok: true,
+    result: { components: 2, methods: 0 },
+  });
+  const registered = await nextJson(server);
+  assert.equal(registered.type, "set_profile");
+  assert.equal(registered.about, "component:registered");
+  server.send({ v: 1, type: "reply", id: registered.id, ok: true, result: {} });
+
+  const interaction = (customId, values = []) => ({
+    v: 1,
+    type: "event",
+    event: "interaction",
+    kind: "component",
+    space: "space-1",
+    channel: "channel-1",
+    thread: null,
+    call_id: "c".repeat(32),
+    sender: "b".repeat(64),
+    sender_device: "d".repeat(64),
+    roles: ["e".repeat(64)],
+    message: "m1",
+    custom_id: customId,
+    values,
+  });
+
+  server.send(interaction("vote:yes", ["2"]));
+  const reply = await nextJson(server);
+  assert.equal(reply.type, "interaction_reply");
+  assert.equal(reply.space, "space-1");
+  assert.equal(reply.sender, "b".repeat(64));
+  assert.equal(reply.call_id, "c".repeat(32));
+  assert.deepEqual(reply.ephemeral, { text: "yes:2" });
+  server.send({ v: 1, type: "reply", id: reply.id, ok: true, result: {} });
+
+  server.send(interaction("vote:ack"));
+  const ack = await nextJson(server);
+  assert.equal(ack.type, "interaction_reply");
+  assert.equal(ack.ack, true);
+  server.send({ v: 1, type: "reply", id: ack.id, ok: true, result: {} });
+
+  server.send(interaction("vote:quit"));
+  const refused = await nextJson(server);
+  assert.equal(refused.error, "forbidden");
+  server.send({ v: 1, type: "reply", id: refused.id, ok: true, result: {} });
+
+  // A handler that throws answers the call `internal`, and its log is content-free.
+  server.send(interaction("boom:now"));
+  const internal = await nextJson(server);
+  assert.equal(internal.type, "interaction_reply");
+  assert.equal(internal.error, "internal");
+  server.send({ v: 1, type: "reply", id: internal.id, ok: true, result: {} });
+  assert.equal(server.stderr.includes("handler broke"), false);
+  assert.match(server.stderr, /interaction handler failed: Error/);
+
+  // No registered handler answers `unknown_method` at once.
+  server.send(interaction("nobody:1"));
+  const unknown = await nextJson(server);
+  assert.equal(unknown.type, "interaction_reply");
+  assert.equal(unknown.error, "unknown_method");
+  server.send({ v: 1, type: "reply", id: unknown.id, ok: true, result: {} });
+});
+
+test("yapp().handle declares a method and dispatches its calls with dedupe", async (t) => {
+  const server = start(t);
+  await handshake(server);
+
+  server.send(commandEvent("method"));
+  const declaration = await nextJson(server);
+  assert.equal(declaration.type, "declare_host");
+  assert.equal(declaration.yapp.length, 1);
+  assert.equal(declaration.yapp[0].instance, "a".repeat(32));
+  assert.equal(declaration.yapp[0].method, "draw");
+  assert.deepEqual(declaration.yapp[0].roles, ["c".repeat(64)]);
+  assert.equal(declaration.yapp[0].cooldown_ms, 1000);
+  assert.equal(declaration.yapp[0].params.properties.n.type, "integer");
+  server.send({
+    v: 1,
+    type: "reply",
+    id: declaration.id,
+    ok: true,
+    result: { components: 0, methods: 1 },
+  });
+  const registered = await nextJson(server);
+  assert.equal(registered.about, "method:registered");
+  server.send({ v: 1, type: "reply", id: registered.id, ok: true, result: {} });
+
+  const call = {
+    v: 1,
+    type: "event",
+    event: "interaction",
+    kind: "yapp_call",
+    space: "space-1",
+    channel: "channel-1",
+    thread: null,
+    call_id: "1".repeat(32),
+    sender: "b".repeat(64),
+    sender_device: "d".repeat(64),
+    roles: ["c".repeat(64)],
+    message: "m1",
+    instance: "a".repeat(32),
+    method: "draw",
+    params: { n: 7 },
+  };
+  server.send(call);
+  const result = await nextJson(server);
+  assert.equal(result.type, "interaction_reply");
+  assert.deepEqual(result.result, { points: 14 });
+  server.send({ v: 1, type: "reply", id: result.id, ok: true, result: {} });
+
+  // The same call id again is not applied twice.
+  server.send(call);
+  const duplicate = await nextJson(server);
+  assert.equal(duplicate.error, "rate_limited");
+  server.send({ v: 1, type: "reply", id: duplicate.id, ok: true, result: {} });
+});
+
+test("bot.status reads the host counters", async (t) => {
+  const server = start(t);
+  await handshake(server);
+
+  server.send(commandEvent("status"));
+  const status = await nextJson(server);
+  assert.equal(status.type, "status");
+  server.send({
+    v: 1,
+    type: "reply",
+    id: status.id,
+    ok: true,
+    result: {
+      running: true,
+      interactions: { received: 5, delivered: 4, replied: 3, timed_out: 1 },
+    },
+  });
+
+  const followUp = await nextJson(server);
+  assert.equal(followUp.type, "set_profile");
+  assert.equal(followUp.about, "status:5");
+});

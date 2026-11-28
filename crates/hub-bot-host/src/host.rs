@@ -9,7 +9,16 @@ use crate::logs::LogRing;
 use crate::package;
 use crate::protocol::{self, ErrorCode, Refusal, SlashCommand};
 use crate::supervisor::{self, Handle, Host, Limits, Spec};
-use hub_core::webxdc::{WEBXDC_MAX_SUMMARY_BYTES, WEBXDC_MAX_UPDATE_BYTES};
+use hub_app::{
+    BotHostDeclarations, BotHostStatus, BotInteractionEvent, BotInteractionEventKind,
+    BotMethodCounts, BotReplyAnswer, HostValueKind, ScopedBotRich, YappMethodRule, YappParamSpec,
+};
+use hub_core::{
+    bot_host_value::HostValue,
+    bot_interaction::{BotCallId, BotReplyError, YAPP_RESULT_BYTES, valid_yapp_method},
+    ids::{AccountId, RoomId},
+    webxdc::{WEBXDC_INSTANCE_ID_BYTES, WEBXDC_MAX_SUMMARY_BYTES, WEBXDC_MAX_UPDATE_BYTES},
+};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -52,6 +61,11 @@ struct Subscription {
 
 impl Subscription {
     fn allows(&self, event_name: &str, event: &Value) -> bool {
+        // An interaction is addressed to this bot and reaches the handler that registered it,
+        // whatever channel filter the script set.
+        if event_name == "interaction" {
+            return true;
+        }
         if let Some(events) = &self.events
             && !events.contains(event_name)
         {
@@ -73,6 +87,8 @@ struct Running {
     handle: Handle,
     dir: PathBuf,
     tmp: Option<PathBuf>,
+    /// Drains the account's verified interactions to the script; dropped (aborted) with it.
+    interactions: tokio::task::JoinHandle<()>,
 }
 
 /// One bot account and its script.
@@ -86,6 +102,8 @@ pub struct BotHost {
     invocations: Mutex<VecDeque<(String, String)>>,
     latencies: Mutex<VecDeque<Duration>>,
     subscription: Mutex<Subscription>,
+    /// What the script registered (custom-id prefixes and Yapp methods), mirrored into the app.
+    declarations: Mutex<BotHostDeclarations>,
     /// A script started: its manifest's `listen` must replace the filter.
     listen_dirty: AtomicBool,
     limits: Limits,
@@ -236,6 +254,289 @@ fn percentile(durations: &VecDeque<Duration>, p: f64) -> Option<u64> {
     Some(u64::try_from(sorted[index].as_millis()).unwrap_or(u64::MAX))
 }
 
+fn hex_bytes<const N: usize>(text: &str) -> Option<[u8; N]> {
+    if text.len() != N * 2 {
+        return None;
+    }
+    let bytes = data_encoding::HEXLOWER.decode(text.as_bytes()).ok()?;
+    bytes.try_into().ok()
+}
+
+/// The host value kind an optional params schema names.
+fn value_kind(name: &str) -> Option<HostValueKind> {
+    Some(match name {
+        "null" => HostValueKind::Null,
+        "boolean" | "bool" => HostValueKind::Bool,
+        "integer" | "int" => HostValueKind::Integer,
+        "number" => HostValueKind::Number,
+        "string" => HostValueKind::String,
+        "list" | "array" => HostValueKind::List,
+        "map" | "object" => HostValueKind::Map,
+        "any" => HostValueKind::Any,
+        _ => return None,
+    })
+}
+
+/// A method's optional params schema: `{properties: {name: {type}}, required: [name],
+/// additionalProperties: false}`.
+fn param_spec(value: &Value) -> Result<YappParamSpec, Refusal> {
+    if !protocol::safe_keys(value) {
+        return Err(Refusal::invalid("params holds a forbidden key"));
+    }
+    let Some(object) = value.as_object() else {
+        return Err(Refusal::invalid("params must be a schema object"));
+    };
+    let mut required = BTreeSet::new();
+    if let Some(names) = object.get("required") {
+        for name in names
+            .as_array()
+            .ok_or_else(|| Refusal::invalid("required must be an array of names"))?
+        {
+            required.insert(
+                name.as_str()
+                    .ok_or_else(|| Refusal::invalid("required must name fields"))?
+                    .to_owned(),
+            );
+        }
+    }
+    let mut fields = BTreeMap::new();
+    if let Some(properties) = object.get("properties") {
+        let properties = properties
+            .as_object()
+            .ok_or_else(|| Refusal::invalid("properties must be an object"))?;
+        for (name, field) in properties {
+            let kind = field
+                .get("type")
+                .and_then(Value::as_str)
+                .and_then(value_kind)
+                .ok_or_else(|| Refusal::invalid(format!("field {name:?} has no known type")))?;
+            fields.insert(name.clone(), (kind, required.contains(name)));
+        }
+    }
+    if !required.iter().all(|name| fields.contains_key(name)) {
+        return Err(Refusal::invalid("required names an undeclared field"));
+    }
+    let allow_other_keys = object
+        .get("additionalProperties")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    Ok(YappParamSpec {
+        fields,
+        allow_other_keys,
+    })
+}
+
+/// What a script's `declare_host` names, checked and turned into the app's declarations.
+fn declarations(input: protocol::HostDeclaration) -> Result<BotHostDeclarations, Refusal> {
+    if input.components.len() > protocol::MAX_COMPONENT_PREFIXES {
+        return Err(Refusal::invalid(format!(
+            "at most {} component prefixes",
+            protocol::MAX_COMPONENT_PREFIXES
+        )));
+    }
+    let mut prefixes = BTreeSet::new();
+    for prefix in input.components {
+        if prefix.is_empty()
+            || prefix.len() > protocol::MAX_PREFIX_BYTES
+            || prefix.chars().any(char::is_control)
+        {
+            return Err(Refusal::invalid(
+                "a custom-id prefix is 1 to 64 plain bytes",
+            ));
+        }
+        if !prefixes.insert(prefix) {
+            return Err(Refusal::invalid("a custom-id prefix is declared twice"));
+        }
+    }
+    if input.yapp.len() > protocol::MAX_YAPP_METHODS {
+        return Err(Refusal::invalid(format!(
+            "at most {} Yapp methods",
+            protocol::MAX_YAPP_METHODS
+        )));
+    }
+    let mut methods: BTreeMap<[u8; WEBXDC_INSTANCE_ID_BYTES], BTreeMap<String, YappMethodRule>> =
+        BTreeMap::new();
+    for method in input.yapp {
+        let instance = hex_bytes::<WEBXDC_INSTANCE_ID_BYTES>(&method.instance)
+            .ok_or_else(|| Refusal::invalid("a Yapp instance is 32 hex characters"))?;
+        if !valid_yapp_method(&method.method) {
+            return Err(Refusal::invalid("a method is 1 to 32 of [a-z0-9_.-]"));
+        }
+        if method.roles.len() > protocol::MAX_METHOD_ROLES {
+            return Err(Refusal::invalid("a method has at most 16 roles"));
+        }
+        let mut roles = Vec::with_capacity(method.roles.len());
+        for role in &method.roles {
+            roles.push(hub_core::ids::RoomOperationId::from_bytes(
+                hex_bytes::<32>(role)
+                    .ok_or_else(|| Refusal::invalid("a role is 64 hex characters"))?,
+            ));
+        }
+        let params = method.params.as_ref().map(param_spec).transpose()?;
+        let rule = YappMethodRule {
+            roles,
+            params,
+            cooldown_ms: method.cooldown_ms,
+        };
+        if methods
+            .entry(instance)
+            .or_default()
+            .insert(method.method, rule)
+            .is_some()
+        {
+            return Err(Refusal::invalid(
+                "a method is declared twice for its instance",
+            ));
+        }
+    }
+    Ok(BotHostDeclarations {
+        custom_id_prefixes: prefixes.into_iter().collect(),
+        yapp_methods: methods,
+    })
+}
+
+/// Whether `kind` is part of `declarations` (the script's own surface, checked again here so a
+/// stale event never reaches a handler that is gone).
+fn declared(declarations: &BotHostDeclarations, kind: &BotInteractionEventKind) -> bool {
+    match kind {
+        BotInteractionEventKind::Component { custom_id, .. } => declarations
+            .custom_id_prefixes
+            .iter()
+            .any(|prefix| custom_id.starts_with(prefix.as_str())),
+        BotInteractionEventKind::YappCall {
+            instance, method, ..
+        } => declarations
+            .yapp_methods
+            .get(instance)
+            .is_some_and(|methods| methods.contains_key(method)),
+    }
+}
+
+/// One interaction in the protocol's shape.
+fn interaction_event(event: &BotInteractionEvent) -> Value {
+    let mut fields = json!({
+        "channel": data_encoding::HEXLOWER.encode(event.channel_id.as_bytes()),
+        "thread": Value::Null,
+        "call_id": data_encoding::HEXLOWER.encode(&event.call_id),
+        "sender": data_encoding::HEXLOWER.encode(event.sender.as_bytes()),
+        "sender_device": data_encoding::HEXLOWER.encode(event.sender_device.as_bytes()),
+        "roles": event.roles.iter().map(|role| data_encoding::HEXLOWER.encode(role.as_bytes())).collect::<Vec<_>>(),
+        "message": match &event.kind {
+            BotInteractionEventKind::Component { message, .. }
+            | BotInteractionEventKind::YappCall { message, .. } => data_encoding::HEXLOWER.encode(message.as_bytes()),
+        },
+    });
+    match &event.kind {
+        BotInteractionEventKind::Component {
+            custom_id, values, ..
+        } => {
+            fields["kind"] = json!("component");
+            fields["custom_id"] = json!(custom_id);
+            fields["values"] = json!(values);
+        }
+        BotInteractionEventKind::YappCall {
+            instance,
+            sender_addr,
+            method,
+            params,
+            ..
+        } => {
+            fields["kind"] = json!("yapp_call");
+            fields["instance"] = json!(data_encoding::HEXLOWER.encode(instance));
+            fields["sender_addr"] = json!(sender_addr);
+            fields["method"] = json!(method);
+            fields["params"] = params.to_json_value();
+        }
+    }
+    let mut value = protocol::event("interaction", fields);
+    value["space"] = json!(data_encoding::HEXLOWER.encode(event.room_id.as_bytes()));
+    value
+}
+
+/// The interaction answer one request body names.
+fn reply_answer(body: &Value) -> Result<BotReplyAnswer, Refusal> {
+    let named = ["ack", "ephemeral", "result", "error"]
+        .iter()
+        .filter(|field| body.get(**field).is_some_and(|value| !value.is_null()))
+        .count();
+    if named != 1 {
+        return Err(Refusal::invalid(
+            "one of ack, ephemeral, result or error is required",
+        ));
+    }
+    if body["ack"] == true {
+        return Ok(BotReplyAnswer::Ack);
+    }
+    if let Some(code) = body["error"].as_str() {
+        let code = BotReplyError::ALL
+            .into_iter()
+            .find(|known| known.name() == code)
+            .ok_or_else(|| Refusal::invalid("an error is one of the closed codes"))?;
+        return Ok(BotReplyAnswer::Error(code));
+    }
+    if let Some(ephemeral) = body.get("ephemeral") {
+        let (text, embeds) = match ephemeral {
+            Value::String(text) => (Some(text.clone()), None),
+            Value::Object(object) => {
+                let text = object
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let embeds = if object.contains_key("embeds") {
+                    Some(
+                        protocol::parse_embeds(ephemeral, "embeds", 0)
+                            .map_err(Refusal::invalid)?
+                            .unwrap_or_default(),
+                    )
+                } else {
+                    None
+                };
+                (text, embeds)
+            }
+            _ => return Err(Refusal::invalid("ephemeral is text or {text, embeds}")),
+        };
+        return Ok(BotReplyAnswer::Ephemeral {
+            text,
+            embeds: embeds.unwrap_or_default(),
+        });
+    }
+    let result = body
+        .get("result")
+        .ok_or_else(|| Refusal::invalid("result is required"))?;
+    let value = HostValue::from_json_value(result)
+        .map_err(|error| Refusal::invalid(format!("result: {error}")))?;
+    value
+        .encode(YAPP_RESULT_BYTES)
+        .map_err(|error| Refusal::invalid(format!("result: {error}")))?;
+    Ok(BotReplyAnswer::YappResult(value))
+}
+
+/// The host status in `status`'s JSON shape.
+fn host_status_json(status: &BotHostStatus) -> Value {
+    let methods: serde_json::Map<String, Value> = status
+        .methods
+        .iter()
+        .map(|(method, counts): (&String, &BotMethodCounts)| {
+            (
+                method.clone(),
+                json!({
+                    "calls": counts.calls,
+                    "refused": counts.refused,
+                    "rate_limited": counts.rate_limited,
+                }),
+            )
+        })
+        .collect();
+    json!({
+        "received": status.received,
+        "delivered": status.delivered,
+        "replied": status.replied,
+        "timed_out": status.timed_out,
+        "refused": status.refused,
+        "methods": methods,
+    })
+}
+
 impl BotHost {
     /// The limits its script runs under (the run-as user among them).
     pub fn limits(&self) -> &Limits {
@@ -255,6 +556,7 @@ impl BotHost {
             invocations: Mutex::new(VecDeque::new()),
             latencies: Mutex::new(VecDeque::new()),
             subscription: Mutex::new(Subscription::default()),
+            declarations: Mutex::new(BotHostDeclarations::default()),
             listen_dirty: AtomicBool::new(false),
             limits,
             stop_failures: std::sync::atomic::AtomicU64::new(0),
@@ -284,16 +586,60 @@ impl BotHost {
         self.logs.append(&format!("start {}", spec.program));
         let handle =
             supervisor::spawn(spec, self.limits.clone(), Arc::clone(self) as Arc<dyn Host>);
+        let interactions = self.spawn_interactions();
         if let Some(old) = lock(&self.running).replace(Running {
             handle,
             dir: dir.clone(),
             tmp,
+            interactions,
         }) {
+            old.interactions.abort();
             old.handle.stop();
         }
         lock(&self.commands).clear();
+        *lock(&self.declarations) = BotHostDeclarations::default();
+        self.account
+            .declare_bot_host(BotHostDeclarations::default());
         self.apply_manifest_sync(&dir);
         self.listen_dirty.store(true, Ordering::Relaxed);
+    }
+
+    /// Drains the account's verified interactions while this script runs.
+    fn spawn_interactions(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
+        let mut events = self.account.subscribe_bot_interactions();
+        let host = Arc::clone(self);
+        tokio::spawn(async move {
+            loop {
+                match events.recv().await {
+                    Ok(event) => host.dispatch_interaction(event),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                }
+            }
+        })
+    }
+
+    /// Hands one verified interaction to the script, when its handler is registered.
+    fn dispatch_interaction(&self, event: BotInteractionEvent) {
+        if !declared(&lock(&self.declarations), &event.kind) {
+            self.logs
+                .append("[host] an interaction for a handler the script did not declare");
+            // Answer at once instead of leaving the caller to time out.
+            let _ = self.account.reply_bot_interaction(
+                event.room_id,
+                event.sender,
+                event.call_id,
+                BotReplyAnswer::Error(BotReplyError::UNKNOWN_METHOD),
+            );
+            return;
+        }
+        if !self.is_running() {
+            return;
+        }
+        let event = interaction_event(&event);
+        if let Some(running) = lock(&self.running).as_ref() {
+            running.handle.send_event(event);
+        }
     }
 
     pub fn stop(&self) {
@@ -308,9 +654,13 @@ impl BotHost {
     fn finish_stop(&self, clear_tmp: bool) {
         let running = lock(&self.running).take();
         if let Some(running) = &running {
+            running.interactions.abort();
             running.handle.stop();
             self.logs.append("stop");
         }
+        *lock(&self.declarations) = BotHostDeclarations::default();
+        self.account
+            .declare_bot_host(BotHostDeclarations::default());
         #[cfg(unix)]
         if let Some(run_as) = self.limits.run_as
             && let Err(error) = supervisor::kill_uid_processes(run_as)
@@ -399,6 +749,7 @@ impl BotHost {
             "p95Ms": percentile(&latencies, 0.95),
             "stopFailures": self.stop_failures.load(std::sync::atomic::Ordering::Relaxed),
             "commands": lock(&self.commands).iter().map(|c| c.name.clone()).collect::<Vec<_>>(),
+            "interactions": host_status_json(&self.account.bot_host_status()),
         })
     }
 
@@ -568,6 +919,7 @@ impl BotHost {
                         "instance": instance,
                         "channel": channel,
                         "sender": update["sender"],
+                        "sender_addr": update["sender_addr"],
                         "payload": payload,
                         "serial": update["local_serial"],
                         "author_serial": update["serial"],
@@ -896,7 +1248,18 @@ impl BotHost {
                         ));
                     }
                 };
-                if text_body.is_empty() && files.is_empty() && sticker.is_none() {
+                let rich = ScopedBotRich {
+                    embeds: protocol::parse_embeds(&body, "embeds", files.len())
+                        .map_err(Refusal::invalid)?,
+                    components: protocol::parse_components(&body, "components")
+                        .map_err(Refusal::invalid)?,
+                };
+                if text_body.is_empty()
+                    && files.is_empty()
+                    && sticker.is_none()
+                    && rich.embeds.is_none()
+                    && rich.components.is_none()
+                {
                     return Err(Refusal::invalid("nothing to send"));
                 }
                 let sent = self
@@ -908,16 +1271,26 @@ impl BotHost {
                         reply_to: optional(&body, "reply_to"),
                         files,
                         sticker,
+                        rich,
                     })
                     .await?;
                 Ok(json!({"message_id": sent["message_id"]}))
             }
             "edit_message" => {
+                // An edit replaces the message's cards; its thumbnails name the attachments
+                // the message already shows, checked by the account's own edit.
+                let rich = ScopedBotRich {
+                    embeds: protocol::parse_embeds(&body, "embeds", usize::from(u8::MAX) + 1)
+                        .map_err(Refusal::invalid)?,
+                    components: protocol::parse_components(&body, "components")
+                        .map_err(Refusal::invalid)?,
+                };
                 self.call(AccountCall::Edit {
                     space: text(&body, "space")?.to_owned(),
                     channel: text(&body, "channel")?.to_owned(),
                     id: text(&body, "message_id")?.to_owned(),
                     text: text(&body, "text")?.to_owned(),
+                    rich,
                 })
                 .await?;
                 Ok(json!({}))
@@ -980,7 +1353,7 @@ impl BotHost {
                         title,
                     })
                     .await?;
-                Ok(json!({"instance": sent["instance"]}))
+                Ok(json!({"instance": sent["instance"], "message_id": sent["message_id"]}))
             }
             "update_yapp" => {
                 let payload = body
@@ -1213,6 +1586,38 @@ impl BotHost {
                 );
                 Ok(json!({"keys": keys, "next": next}))
             }
+            "declare_host" => {
+                if !protocol::safe_keys(&body) {
+                    return Err(Refusal::invalid("declare_host holds a forbidden key"));
+                }
+                let input: protocol::HostDeclaration = serde_json::from_value(body.clone())
+                    .map_err(|error| Refusal::invalid(format!("declare_host: {error}")))?;
+                let declarations = declarations(input)?;
+                let components = declarations.custom_id_prefixes.len();
+                let methods: usize = declarations.yapp_methods.values().map(BTreeMap::len).sum();
+                let answer = json!({"components": components, "methods": methods});
+                *lock(&self.declarations) = declarations.clone();
+                self.account.declare_bot_host(declarations);
+                Ok(answer)
+            }
+            "interaction_reply" => {
+                let room_id = RoomId::from_bytes(
+                    hex_bytes::<32>(text(&body, "space")?)
+                        .ok_or_else(|| Refusal::invalid("space is 64 hex characters"))?,
+                );
+                let sender = AccountId::from_bytes(
+                    hex_bytes::<32>(text(&body, "sender")?)
+                        .ok_or_else(|| Refusal::invalid("sender is 64 hex characters"))?,
+                );
+                let call_id: BotCallId = hex_bytes(text(&body, "call_id")?)
+                    .ok_or_else(|| Refusal::invalid("call_id is 32 hex characters"))?;
+                let answer = reply_answer(&body)?;
+                self.account
+                    .reply_bot_interaction(room_id, sender, call_id, answer)
+                    .map_err(refused)?;
+                Ok(json!({}))
+            }
+            "status" => Ok(self.counters()),
             other => Err(Refusal::invalid(format!("unknown request {other}"))),
         }
     }
@@ -1222,6 +1627,11 @@ impl Host for BotHost {
     fn hello(&self, bot: &str) -> BoxFuture<'_, Value> {
         let bot = bot.to_owned();
         Box::pin(async move {
+            // A (re)started script registers its handlers again; until it does, nothing is
+            // declared and every call is refused `unknown_method`.
+            *lock(&self.declarations) = BotHostDeclarations::default();
+            self.account
+                .declare_bot_host(BotHostDeclarations::default());
             let spaces: Vec<Value> = self
                 .account
                 .call(AccountCall::Spaces)
@@ -1495,6 +1905,285 @@ mod tests {
         assert!(host.allows(&member));
     }
 
+    fn declared_component(custom_id: &str) -> BotInteractionEventKind {
+        BotInteractionEventKind::Component {
+            message: hub_core::ids::RoomOperationId::from_bytes([1; 32]),
+            custom_id: custom_id.to_owned(),
+            values: Vec::new(),
+        }
+    }
+
+    fn declared_call(instance: [u8; 16], method: &str) -> BotInteractionEventKind {
+        BotInteractionEventKind::YappCall {
+            message: hub_core::ids::RoomOperationId::from_bytes([1; 32]),
+            instance,
+            sender_addr: "dd".repeat(32),
+            method: method.to_owned(),
+            params: HostValue::Null,
+        }
+    }
+
+    #[tokio::test]
+    async fn declarations_follow_registrations_and_refuse_a_bad_surface() {
+        let (host, account) = host().await;
+        let instance = "aa".repeat(16);
+        let answer = host
+            .execute(
+                "declare_host",
+                json!({
+                    "components": ["vote:"],
+                    "yapp": [{
+                        "instance": instance,
+                        "method": "draw",
+                        "roles": ["b".repeat(64)],
+                        "params": {
+                            "type": "object",
+                            "properties": {"n": {"type": "integer"}},
+                            "required": ["n"],
+                            "additionalProperties": false
+                        },
+                        "cooldown_ms": 1000
+                    }]
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(answer["components"], 1);
+        assert_eq!(answer["methods"], 1);
+        let recorded = lock(&account.declarations).clone();
+        assert_eq!(recorded.custom_id_prefixes, ["vote:"]);
+        let rule = &recorded.yapp_methods[&[0xaa; 16]]["draw"];
+        assert_eq!(
+            rule.roles,
+            [hub_core::ids::RoomOperationId::from_bytes([0xbb; 32])]
+        );
+        assert_eq!(rule.cooldown_ms, 1000);
+        let spec = rule.params.as_ref().unwrap();
+        assert_eq!(spec.fields["n"], (HostValueKind::Integer, true));
+        assert!(!spec.allow_other_keys);
+
+        // The host's own check: only a registered prefix or method reaches the script.
+        assert!(declared(&recorded, &declared_component("vote:yes")));
+        assert!(!declared(&recorded, &declared_component("other")));
+        assert!(declared(&recorded, &declared_call([0xaa; 16], "draw")));
+        assert!(!declared(&recorded, &declared_call([0xaa; 16], "other")));
+        assert!(!declared(&recorded, &declared_call([0xcc; 16], "draw")));
+
+        for bad in [
+            json!({"components": ["vote:", "vote:"]}),
+            json!({"components": [""]}),
+            json!({"components": ["x".repeat(65)]}),
+            json!({"yapp": [{"instance": "nope", "method": "draw"}]}),
+            json!({"yapp": [{"instance": instance, "method": "Draw"}]}),
+            json!({"yapp": [{"instance": instance, "method": "draw", "roles": ["nope"]}]}),
+            json!({"yapp": [{
+                "instance": instance, "method": "draw",
+                "params": {"properties": {"n": {"type": "wat"}}}
+            }]}),
+            json!({"yapp": [{
+                "instance": instance, "method": "draw",
+                "params": {"properties": {}, "required": ["n"]}
+            }]}),
+            json!({"yapp": [
+                {"instance": instance, "method": "draw"},
+                {"instance": instance, "method": "draw"}
+            ]}),
+        ] {
+            assert_eq!(
+                host.execute("declare_host", bad.clone())
+                    .await
+                    .unwrap_err()
+                    .code,
+                ErrorCode::Invalid,
+                "{bad}"
+            );
+        }
+        // A refused declaration leaves the last good one in place.
+        assert_eq!(lock(&account.declarations).custom_id_prefixes, ["vote:"]);
+    }
+
+    #[tokio::test]
+    async fn an_undeclared_interaction_answers_unknown_method_at_once() {
+        let (host, account) = host().await;
+        let event = BotInteractionEvent {
+            room_id: RoomId::from_bytes([1; 32]),
+            channel_id: hub_core::ids::RoomChannelId::from_bytes([2; 32]),
+            call_id: [9; 16],
+            sender: AccountId::from_bytes([3; 32]),
+            sender_device: hub_core::ids::DeviceId::from_bytes([4; 32]),
+            roles: Vec::new(),
+            kind: declared_component("vote:yes"),
+        };
+        host.dispatch_interaction(event);
+        let replies = lock(&account.replies);
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0].2, [9; 16]);
+        assert_eq!(
+            replies[0].3,
+            BotReplyAnswer::Error(BotReplyError::UNKNOWN_METHOD)
+        );
+    }
+
+    #[tokio::test]
+    async fn an_interaction_reply_uses_the_events_sender_and_its_closed_codes() {
+        let (host, account) = host().await;
+        let room = "11".repeat(32);
+        let sender = "22".repeat(32);
+        let call = "33".repeat(16);
+        host.execute(
+            "interaction_reply",
+            json!({"space": room, "sender": sender, "call_id": call, "ack": true}),
+        )
+        .await
+        .unwrap();
+        host.execute(
+            "interaction_reply",
+            json!({"space": room, "sender": sender, "call_id": call,
+                "error": "forbidden"}),
+        )
+        .await
+        .unwrap();
+        host.execute(
+            "interaction_reply",
+            json!({"space": room, "sender": sender, "call_id": call,
+                "ephemeral": {"text": "only you", "embeds": [{"description": "card"}]}}),
+        )
+        .await
+        .unwrap();
+        host.execute(
+            "interaction_reply",
+            json!({"space": room, "sender": sender, "call_id": call,
+                "result": {"points": 14}}),
+        )
+        .await
+        .unwrap();
+        {
+            let replies = lock(&account.replies);
+            assert_eq!(replies.len(), 4);
+            assert_eq!(replies[0].0, RoomId::from_bytes([0x11; 32]));
+            assert_eq!(replies[0].1, AccountId::from_bytes([0x22; 32]));
+            assert_eq!(replies[0].2, [0x33; 16]);
+            assert_eq!(replies[0].3, BotReplyAnswer::Ack);
+            assert_eq!(
+                replies[1].3,
+                BotReplyAnswer::Error(BotReplyError::FORBIDDEN)
+            );
+            assert!(matches!(
+                &replies[2].3,
+                BotReplyAnswer::Ephemeral { text: Some(text), embeds }
+                    if text == "only you" && embeds.len() == 1
+            ));
+            assert_eq!(
+                replies[3].3,
+                BotReplyAnswer::YappResult(HostValue::Map(vec![(
+                    "points".to_owned(),
+                    HostValue::Integer(14)
+                )]))
+            );
+        }
+
+        for bad in [
+            json!({"space": room, "sender": sender, "call_id": call}),
+            json!({"space": room, "sender": sender, "call_id": call,
+                "ack": true, "error": "internal"}),
+            json!({"space": room, "sender": sender, "call_id": call, "error": "nope"}),
+            json!({"space": "nope", "sender": sender, "call_id": call, "ack": true}),
+            json!({"space": room, "sender": sender, "call_id": "nope", "ack": true}),
+            json!({"space": room, "sender": sender, "call_id": call,
+                "result": {"a": {"b": {"c": {"d": {"e": {"f": {"g": {"h": {"i": 1}}}}}}}}}}),
+            json!({"space": room, "sender": sender, "call_id": call,
+                "result": {"__proto__": 1}}),
+            json!({"space": room, "sender": sender, "call_id": call,
+                "result": {"text": "x".repeat(70 * 1024)}}),
+            json!({"space": room, "sender": sender, "call_id": call,
+                "ephemeral": {"embeds": [{"description": "card", "thumbnail": 0}]}}),
+        ] {
+            assert_eq!(
+                host.execute("interaction_reply", bad.clone())
+                    .await
+                    .unwrap_err()
+                    .code,
+                ErrorCode::Invalid,
+                "{bad}"
+            );
+        }
+        assert_eq!(lock(&account.replies).len(), 4);
+    }
+
+    #[tokio::test]
+    async fn status_carries_the_host_interaction_counts() {
+        let (host, account) = host().await;
+        {
+            let mut status = lock(&account.host_status);
+            status.received = 3;
+            status.delivered = 2;
+            status.replied = 1;
+            status.timed_out = 1;
+            status.refused.insert("unknown_method", 2);
+            status.methods.insert(
+                "draw".into(),
+                hub_app::BotMethodCounts {
+                    calls: 4,
+                    refused: 1,
+                    rate_limited: 2,
+                },
+            );
+        }
+        let status = host.execute("status", json!({})).await.unwrap();
+        assert_eq!(status["interactions"]["received"], 3);
+        assert_eq!(status["interactions"]["delivered"], 2);
+        assert_eq!(status["interactions"]["replied"], 1);
+        assert_eq!(status["interactions"]["timed_out"], 1);
+        assert_eq!(status["interactions"]["refused"]["unknown_method"], 2);
+        assert_eq!(status["interactions"]["methods"]["draw"]["calls"], 4);
+        assert_eq!(status["interactions"]["methods"]["draw"]["rate_limited"], 2);
+    }
+
+    #[test]
+    fn interaction_events_take_the_protocol_shape() {
+        let event = BotInteractionEvent {
+            room_id: RoomId::from_bytes([1; 32]),
+            channel_id: hub_core::ids::RoomChannelId::from_bytes([2; 32]),
+            call_id: [3; 16],
+            sender: AccountId::from_bytes([4; 32]),
+            sender_device: hub_core::ids::DeviceId::from_bytes([5; 32]),
+            roles: vec![hub_core::ids::RoomOperationId::from_bytes([6; 32])],
+            kind: BotInteractionEventKind::YappCall {
+                message: hub_core::ids::RoomOperationId::from_bytes([7; 32]),
+                instance: [8; 16],
+                sender_addr: "aa".repeat(32),
+                method: "draw".into(),
+                params: HostValue::Map(vec![("n".into(), HostValue::Integer(7))]),
+            },
+        };
+        let value = interaction_event(&event);
+        assert_eq!(value["event"], "interaction");
+        assert_eq!(value["kind"], "yapp_call");
+        assert_eq!(value["space"], "01".repeat(32));
+        assert_eq!(value["channel"], "02".repeat(32));
+        assert_eq!(value["call_id"], "03".repeat(16));
+        assert_eq!(value["sender"], "04".repeat(32));
+        assert_eq!(value["sender_device"], "05".repeat(32));
+        assert_eq!(value["roles"][0], "06".repeat(32));
+        assert_eq!(value["message"], "07".repeat(32));
+        assert_eq!(value["instance"], "08".repeat(16));
+        assert_eq!(value["sender_addr"], "aa".repeat(32));
+        assert_eq!(value["params"]["n"], 7);
+
+        let press = BotInteractionEvent {
+            kind: BotInteractionEventKind::Component {
+                message: hub_core::ids::RoomOperationId::from_bytes([7; 32]),
+                custom_id: "vote:yes".into(),
+                values: vec!["2".into()],
+            },
+            ..event
+        };
+        let value = interaction_event(&press);
+        assert_eq!(value["kind"], "component");
+        assert_eq!(value["custom_id"], "vote:yes");
+        assert_eq!(value["values"][0], "2");
+    }
+
     /// A Yapp account with `total` updates, served in `limit`-sized pages.
     struct YappAccount {
         dir: PathBuf,
@@ -1526,6 +2215,24 @@ mod tests {
         ) -> tokio::sync::broadcast::Receiver<hub_app::webxdc::WebxdcUpdateNotice> {
             tokio::sync::broadcast::channel(1).0.subscribe()
         }
+        fn subscribe_bot_interactions(
+            &self,
+        ) -> tokio::sync::broadcast::Receiver<hub_app::BotInteractionEvent> {
+            tokio::sync::broadcast::channel(1).0.subscribe()
+        }
+        fn declare_bot_host(&self, _declarations: hub_app::BotHostDeclarations) {}
+        fn reply_bot_interaction(
+            &self,
+            _room_id: hub_core::ids::RoomId,
+            _sender: hub_core::ids::AccountId,
+            _call_id: hub_core::bot_interaction::BotCallId,
+            _answer: hub_app::BotReplyAnswer,
+        ) -> Result<(), AccountError> {
+            Ok(())
+        }
+        fn bot_host_status(&self) -> hub_app::BotHostStatus {
+            hub_app::BotHostStatus::default()
+        }
         fn call(&self, call: AccountCall) -> BoxFuture<'_, Result<Value, AccountError>> {
             let answer = match call {
                 AccountCall::Channels { .. } if self.readable => {
@@ -1551,6 +2258,7 @@ mod tests {
                                 "local_serial": serial,
                                 "serial": serial + 1000,
                                 "sender": "bb".repeat(32),
+                                "sender_addr": "cc".repeat(32),
                                 "payload": {"type": "n", "n": serial},
                             })
                         })
@@ -1598,6 +2306,7 @@ mod tests {
             let serial = index as u64 + 1;
             assert_eq!(event.event["serial"], serial);
             assert_eq!(event.event["author_serial"], serial + 1000);
+            assert_eq!(event.event["sender_addr"], "cc".repeat(32));
             assert_eq!(event.event["payload"]["n"], serial);
         }
     }
