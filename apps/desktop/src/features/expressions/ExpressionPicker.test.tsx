@@ -87,6 +87,11 @@ describe("the expressions picker", () => {
     expect(render("en", "sticker")).toContain("Test dots (placeholder)");
     expect(render("tr", "sticker")).toContain("Test noktaları (geçici)");
   });
+
+  it("puts the sticker-pack guide help button in the picker header on the sticker tab", () => {
+    expect(render("en", "sticker")).toContain('aria-label="How to make a sticker pack"');
+    expect(render("en", "emoji")).not.toContain('aria-label="How to make a sticker pack"');
+  });
 });
 
 describe("the expression tab list", () => {

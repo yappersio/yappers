@@ -19,6 +19,7 @@ import { GifTab } from "./GifTab";
 import { defaultGifProvider } from "./gifProviderRegistry";
 import { useGifKeyPresence } from "./gifKeyPresenceStore";
 import { DM_GIPHY_RATING, pickerGiphyRating, type GiphyRatingCode } from "./giphyRating";
+import { StickerGuideButton } from "./StickerGuideButton";
 import { StickerTab, type PickedSticker, type StickerSpaceContext } from "./StickerTab";
 import { giphyAllowed, needsGifPrivacy } from "./expressionSessionStore";
 import { HubCheckbox } from "../../shared/ui/primitive/HubCheckbox";
@@ -311,6 +312,7 @@ export function ExpressionPickerBody({
             };
           })}
         />
+        {tab === "sticker" && <StickerGuideButton iconOnly />}
       </div>
       <div
         data-scope="expression-picker"

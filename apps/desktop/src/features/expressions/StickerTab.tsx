@@ -19,6 +19,7 @@ import { commandErrorMessage } from "../../i18n/commandErrors";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubSearchField } from "../../shared/ui/primitive/HubSearchField";
 import { toast } from "../../shared/ui/overlay/toast";
+import { AddPackDialog } from "./AddPackDialog";
 import { AddStickerDialog, packTitle } from "./AddStickerDialog";
 import { ImportPackDialog } from "./ImportPackDialog";
 import {
@@ -79,6 +80,7 @@ export function StickerTab({
   const toggleFavourite = usePersonalStickers((state) => state.toggleFavourite);
   const [query, setQuery] = useState("");
   const [pack, setPack] = useState<ScopedExpressionsList | null>(null);
+  const [choosingPack, setChoosingPack] = useState(false);
   const [adding, setAdding] = useState(false);
   const [importingPack, setImportingPack] = useState(false);
 
@@ -242,6 +244,28 @@ export function StickerTab({
             </div>
           </section>
         ))}
+        <section className="hub-expression-sticker-section">
+          <div
+            role="grid"
+            aria-label={text.sticker.addPack}
+            aria-rowcount={1}
+            aria-colcount={1}
+            className="hub-expression-sticker-grid"
+          >
+            <div className="hub-expression-sticker-tile">
+              <button
+                type="button"
+                role="gridcell"
+                aria-haspopup="dialog"
+                className="hub-expression-sticker-add"
+                onClick={() => setChoosingPack(true)}
+              >
+                <Plus aria-hidden="true" size={18} />
+                <span>{text.sticker.addPack}</span>
+              </button>
+            </div>
+          </div>
+        </section>
         {spaceItems.length > 0 && (builtinPacks.length > 0 || personalCount > 0) && (
           <h3 data-type="caption" className="hub-expression-sticker-heading">{text.sticker.space.pack}</h3>
         )}
@@ -284,6 +308,20 @@ export function StickerTab({
       )}
       {space !== undefined && pack !== null && !pack.enabled && (
         <p className="hub-expression-sticker-note">{text.sticker.space.notEnabled}</p>
+      )}
+      {choosingPack && (
+        <AddPackDialog
+          open
+          onClose={() => setChoosingPack(false)}
+          onAddSticker={() => {
+            setChoosingPack(false);
+            setAdding(true);
+          }}
+          onImport={() => {
+            setChoosingPack(false);
+            setImportingPack(true);
+          }}
+        />
       )}
       {adding && <AddStickerDialog open onClose={() => setAdding(false)} />}
       {importingPack && <ImportPackDialog open onClose={() => setImportingPack(false)} />}

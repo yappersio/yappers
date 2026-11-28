@@ -8,6 +8,7 @@ import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
 import { AddStickerDialog, packTitle } from "../expressions/AddStickerDialog";
 import { ImportPackDialog } from "../expressions/ImportPackDialog";
+import { StickerGuideButton } from "../expressions/StickerGuideButton";
 import { packStickers, usePersonalStickers, type PersonalPack, type PersonalSticker } from "../expressions/personalStickerStore";
 import { StickerImage } from "../expressions/StickerImage";
 import { useStickerSource } from "../expressions/StickerTab";
@@ -49,6 +50,7 @@ export function SettingsStickersSection() {
           >
             {text.packs.create}
           </HubButton>
+          <StickerGuideButton />
         </>
       }
     >
