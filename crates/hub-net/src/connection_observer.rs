@@ -21,7 +21,13 @@ const MAX_ENDPOINT_REGISTRIES: usize = 512;
 const MAX_OBSERVED_CONNECTIONS: usize = 1024;
 type Registries = BTreeMap<EndpointId, Weak<ConnectionObserver>>;
 static REGISTRIES: OnceLock<Mutex<Registries>> = OnceLock::new();
-type Purposes = BTreeMap<EndpointId, (u64, ConnectionPurpose)>;
+#[derive(Clone, Debug)]
+struct PurposeTag {
+    sequence: u64,
+    verified: bool,
+    purpose: ConnectionPurpose,
+}
+type Purposes = BTreeMap<EndpointId, PurposeTag>;
 static PURPOSES: OnceLock<Mutex<Purposes>> = OnceLock::new();
 static NEXT_PURPOSE_TAG: AtomicU64 = AtomicU64::new(0);
 
@@ -127,35 +133,64 @@ impl ConnectionPurpose {
     }
 }
 
-/// Attaches the local purpose of an authenticated peer endpoint. Bounded and
-/// overwritten in place; no wire format and no persistence.
+/// Attaches the local purpose of a peer endpoint whose protocol verified it
+/// (a friend, Space member, mirror, bot or a server this device dialed).
+/// Bounded and overwritten in place; no wire format and no persistence.
 pub fn tag_endpoint_purpose(remote: EndpointId, purpose: ConnectionPurpose) {
+    tag(remote, purpose, true);
+}
+
+/// Attaches the purpose of a stranger's endpoint: an inbound request
+/// protocol tags it before any proof, and any key can open one. Such a tag
+/// never replaces a verified one and is the first to go when the map is full,
+/// so a flood of fresh keys cannot hide a verified label.
+pub fn tag_unverified_endpoint_purpose(remote: EndpointId, purpose: ConnectionPurpose) {
+    tag(remote, purpose, false);
+}
+
+fn tag(remote: EndpointId, purpose: ConnectionPurpose, verified: bool) {
     let sequence = NEXT_PURPOSE_TAG.fetch_add(1, Ordering::Relaxed);
     let mut purposes = PURPOSES
         .get_or_init(Default::default)
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    insert_purpose(&mut purposes, remote, purpose, sequence);
+    insert_purpose(
+        &mut purposes,
+        remote,
+        PurposeTag {
+            sequence,
+            verified,
+            purpose,
+        },
+    );
 }
 
-fn insert_purpose(
-    purposes: &mut Purposes,
-    remote: EndpointId,
-    purpose: ConnectionPurpose,
-    sequence: u64,
-) {
-    if purposes.len() >= MAX_OBSERVED_CONNECTIONS && !purposes.contains_key(&remote) {
-        // A full map of old endpoints must not hide every new authenticated
-        // connection: keep live labels by replacing the least recently tagged.
-        if let Some(oldest) = purposes
-            .iter()
-            .min_by_key(|(_, (tagged, _))| *tagged)
-            .map(|(remote, _)| *remote)
-        {
-            purposes.remove(&oldest);
+fn insert_purpose(purposes: &mut Purposes, remote: EndpointId, tag: PurposeTag) {
+    if let Some(old) = purposes.get(&remote) {
+        if old.verified && !tag.verified {
+            return;
         }
+    } else if purposes.len() >= MAX_OBSERVED_CONNECTIONS {
+        // Replace the least recently tagged stranger first; a verified label
+        // only ever makes room for another verified one.
+        let oldest = |verified: bool| {
+            purposes
+                .iter()
+                .filter(|(_, old)| old.verified == verified)
+                .min_by_key(|(_, old)| old.sequence)
+                .map(|(remote, _)| *remote)
+        };
+        let victim = match oldest(false) {
+            Some(stranger) => stranger,
+            None if tag.verified => match oldest(true) {
+                Some(verified) => verified,
+                None => return,
+            },
+            None => return,
+        };
+        purposes.remove(&victim);
     }
-    purposes.insert(remote, (sequence, purpose));
+    purposes.insert(remote, tag);
 }
 
 /// The local purpose attached to `remote`, if its protocol authenticated it.
@@ -166,7 +201,7 @@ pub fn endpoint_purpose(remote: EndpointId) -> Option<ConnectionPurpose> {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .get(&remote)
-        .map(|(_, purpose)| purpose.clone())
+        .map(|tag| tag.purpose.clone())
 }
 
 /// Drops a purpose when its connection is gone.
@@ -443,15 +478,33 @@ impl ConnectionObserver {
             // observation even if the transport allocator reuses its stable id.
             state.entries.retain(|entry| !dead.contains(&entry.ordinal));
         }
-        // A purpose lives only while its peer has a live connection here.
+        // A purpose lives only while its peer has a live connection on some
+        // endpoint of this process: another account's endpoint keeps its own.
         let live: BTreeSet<EndpointId> = peers.keys().copied().collect();
+        let stale: Vec<EndpointId> = PURPOSES
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .keys()
+            .filter(|remote| !live.contains(*remote))
+            .copied()
+            .collect();
+        let elsewhere = if stale.is_empty() {
+            BTreeSet::new()
+        } else {
+            live_remotes_except(self)
+        };
         let mut purposes = PURPOSES
             .get_or_init(Default::default)
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        purposes.retain(|remote, _| live.contains(remote));
+        for remote in stale {
+            if !elsewhere.contains(&remote) {
+                purposes.remove(&remote);
+            }
+        }
         for (remote, peer) in peers.iter_mut() {
-            peer.purpose = purposes.get(remote).map(|(_, purpose)| purpose.clone());
+            peer.purpose = purposes.get(remote).map(|tag| tag.purpose.clone());
         }
         EndpointConnectionSnapshot {
             peers: peers.into_values().collect(),
@@ -573,6 +626,36 @@ fn observer_for(local_endpoint: EndpointId) -> Option<Arc<ConnectionObserver>> {
         .unwrap_or_else(PoisonError::into_inner);
     registries.retain(|_, observer| observer.strong_count() > 0);
     registries.get(&local_endpoint)?.upgrade()
+}
+
+/// The remotes with a live connection on any observed endpoint but `this`.
+fn live_remotes_except(this: &ConnectionObserver) -> BTreeSet<EndpointId> {
+    let observers: Vec<Arc<ConnectionObserver>> = REGISTRIES
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .values()
+        .filter_map(Weak::upgrade)
+        .filter(|observer| !std::ptr::eq(Arc::as_ptr(observer), this))
+        .collect();
+    let mut live = BTreeSet::new();
+    for observer in observers {
+        let handles: Vec<WeakConnectionHandle> = observer
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entries
+            .iter()
+            .map(|entry| entry.connection.clone())
+            .collect();
+        live.extend(handles.iter().filter_map(|handle| {
+            handle
+                .upgrade()
+                .filter(|connection| connection.close_reason().is_none())
+                .map(|connection| connection.remote_id())
+        }));
+    }
+    live
 }
 
 /// The protocols whose open connections a relay change must not break while they run on
@@ -803,39 +886,52 @@ mod tests {
         assert_eq!(relay_host_label(&ip), None);
     }
 
+    fn purpose_endpoint_id(index: u64) -> EndpointId {
+        let mut bytes = [0_u8; 32];
+        bytes[..8].copy_from_slice(&index.to_be_bytes());
+        SecretKey::from_bytes(&bytes).public()
+    }
+
+    fn purpose_tag(sequence: usize, verified: bool, purpose: ConnectionPurpose) -> PurposeTag {
+        PurposeTag {
+            sequence: u64::try_from(sequence).unwrap(),
+            verified,
+            purpose,
+        }
+    }
+
     #[test]
     fn a_full_purpose_map_evicts_the_least_recently_tagged_endpoint() {
-        fn endpoint_id(index: u64) -> EndpointId {
-            let mut bytes = [0_u8; 32];
-            bytes[..8].copy_from_slice(&index.to_be_bytes());
-            SecretKey::from_bytes(&bytes).public()
-        }
-
         let mut purposes = Purposes::new();
         let ids = (0..MAX_OBSERVED_CONNECTIONS)
-            .map(|index| endpoint_id(u64::try_from(index).unwrap()))
+            .map(|index| purpose_endpoint_id(u64::try_from(index).unwrap()))
             .collect::<Vec<_>>();
         for (sequence, remote) in ids.iter().enumerate() {
             insert_purpose(
                 &mut purposes,
                 *remote,
-                ConnectionPurpose::mailbox(),
-                u64::try_from(sequence).unwrap(),
+                purpose_tag(sequence, true, ConnectionPurpose::mailbox()),
             );
         }
         let renewed = ids[0];
         insert_purpose(
             &mut purposes,
             renewed,
-            ConnectionPurpose::mailbox(),
-            u64::try_from(MAX_OBSERVED_CONNECTIONS).unwrap() + 1,
+            purpose_tag(
+                MAX_OBSERVED_CONNECTIONS + 1,
+                true,
+                ConnectionPurpose::mailbox(),
+            ),
         );
-        let newest = endpoint_id(u64::try_from(MAX_OBSERVED_CONNECTIONS).unwrap());
+        let newest = purpose_endpoint_id(u64::try_from(MAX_OBSERVED_CONNECTIONS).unwrap());
         insert_purpose(
             &mut purposes,
             newest,
-            ConnectionPurpose::mailbox(),
-            u64::try_from(MAX_OBSERVED_CONNECTIONS).unwrap() + 2,
+            purpose_tag(
+                MAX_OBSERVED_CONNECTIONS + 2,
+                true,
+                ConnectionPurpose::mailbox(),
+            ),
         );
 
         assert_eq!(purposes.len(), MAX_OBSERVED_CONNECTIONS);
@@ -845,6 +941,91 @@ mod tests {
             !purposes.contains_key(&ids[1]),
             "the least recently tagged entry is replaced"
         );
+    }
+
+    /// M10: a flood of fresh stranger keys on a request protocol never evicts
+    /// a verified label, and a stranger tag never overwrites one.
+    #[test]
+    fn stranger_tags_never_evict_or_overwrite_a_verified_label() {
+        let mut purposes = Purposes::new();
+        let friend = purpose_endpoint_id(u64::MAX);
+        let account = hub_core::ids::AccountId::from_bytes([0x61; 32]);
+        insert_purpose(
+            &mut purposes,
+            friend,
+            purpose_tag(0, true, ConnectionPurpose::friend(account)),
+        );
+        for index in 0..2 * MAX_OBSERVED_CONNECTIONS {
+            insert_purpose(
+                &mut purposes,
+                purpose_endpoint_id(u64::try_from(index).unwrap()),
+                purpose_tag(index + 1, false, ConnectionPurpose::friend_request()),
+            );
+        }
+        assert_eq!(purposes.len(), MAX_OBSERVED_CONNECTIONS);
+        insert_purpose(
+            &mut purposes,
+            friend,
+            purpose_tag(
+                3 * MAX_OBSERVED_CONNECTIONS,
+                false,
+                ConnectionPurpose::pairing(),
+            ),
+        );
+        assert_eq!(
+            purposes.get(&friend).map(|tag| tag.purpose.clone()),
+            Some(ConnectionPurpose::friend(account)),
+            "the verified friend label survives the flood and the request tag"
+        );
+
+        // A map full of verified labels drops a new stranger tag, never a label.
+        let mut verified = Purposes::new();
+        for index in 0..MAX_OBSERVED_CONNECTIONS {
+            insert_purpose(
+                &mut verified,
+                purpose_endpoint_id(u64::try_from(index).unwrap()),
+                purpose_tag(index, true, ConnectionPurpose::mailbox()),
+            );
+        }
+        let stranger = purpose_endpoint_id(u64::MAX - 1);
+        insert_purpose(
+            &mut verified,
+            stranger,
+            purpose_tag(
+                MAX_OBSERVED_CONNECTIONS,
+                false,
+                ConnectionPurpose::join_request(),
+            ),
+        );
+        assert!(!verified.contains_key(&stranger));
+        assert_eq!(verified.len(), MAX_OBSERVED_CONNECTIONS);
+    }
+
+    /// M10: one endpoint's snapshot keeps the purpose of a remote that is
+    /// live on another endpoint of the same process (another account).
+    #[tokio::test]
+    async fn a_snapshot_keeps_the_purposes_of_another_endpoints_live_peers() {
+        let observing = endpoint(0xa1).await;
+        let other = endpoint(0xa2).await;
+        let remote = endpoint(0xa3).await;
+        remote.set_alpns(vec![HubProtocol::FriendPacket.alpn().to_vec()]);
+        let (link, inbound) = connect(&other, &remote, HubProtocol::FriendPacket.alpn()).await;
+        let account = hub_core::ids::AccountId::from_bytes([0xa4; 32]);
+        tag_endpoint_purpose(remote.id(), ConnectionPurpose::friend(account));
+
+        let snapshot = endpoint_connection_snapshot(observing.id()).unwrap();
+        assert!(snapshot.peers.is_empty());
+        assert_eq!(
+            endpoint_purpose(remote.id()),
+            Some(ConnectionPurpose::friend(account)),
+            "another endpoint's live peer keeps its label"
+        );
+
+        drop((link, inbound));
+        clear_endpoint_purpose(remote.id());
+        observing.close().await;
+        other.close().await;
+        remote.close().await;
     }
 
     #[tokio::test]

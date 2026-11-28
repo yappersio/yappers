@@ -74,7 +74,7 @@ where
     I: PairingInvitationService,
 {
     async fn accept(&self, connection: HubConnection) -> Result<(), AcceptError> {
-        crate::connection_observer::tag_endpoint_purpose(
+        crate::connection_observer::tag_unverified_endpoint_purpose(
             connection.remote_id(),
             crate::connection_observer::ConnectionPurpose::pairing(),
         );
@@ -172,7 +172,7 @@ where
     R: PairingRecoveryService,
 {
     async fn accept(&self, connection: HubConnection) -> Result<(), AcceptError> {
-        crate::connection_observer::tag_endpoint_purpose(
+        crate::connection_observer::tag_unverified_endpoint_purpose(
             connection.remote_id(),
             crate::connection_observer::ConnectionPurpose::pairing(),
         );

@@ -264,6 +264,71 @@ describe("the Space template format", () => {
       .toEqual({ ok: false, code: "link" });
   });
 
+  it("refuses control characters in every name and forum tag (C7)", () => {
+    expect(parseSpaceTemplate(template({ name: "Clean\u0007Space" }))).toEqual({ ok: false, code: "name" });
+    expect(parseSpaceTemplate(template({ roles: [{ name: "Mod\u0007" }], channels: [] })))
+      .toEqual({ ok: false, code: "name" });
+    expect(parseSpaceTemplate(template({ categories: ["Info\u0000"], channels: [] })))
+      .toEqual({ ok: false, code: "name" });
+    expect(parseSpaceTemplate(template({
+      categories: [], channels: [{ name: "bad\u0000chan", kind: "text" }],
+    }))).toEqual({ ok: false, code: "name" });
+    expect(parseSpaceTemplate(template({
+      categories: [], channels: [{ name: "forum", kind: "forum", forum_tags: ["bug\u0000"] }],
+    }))).toEqual({ ok: false, code: "invalid" });
+    expect(parseSpaceTemplate(template({
+      roles: [{ name: "Mod" }],
+      channels: [{ name: "general", kind: "text", private_to: ["Mod\u0085"] }],
+    }))).toEqual({ ok: false, code: "name" });
+  });
+
+  it("refuses a role named @everyone (M11)", () => {
+    for (const name of ["@everyone", "@Everyone"]) {
+      expect(parseSpaceTemplate(template({ roles: [{ name, permissions: ["view_channel"] }], channels: [] })))
+        .toEqual({ ok: false, code: "name" });
+    }
+  });
+
+  it("reads only the listed AutoMod link modes, never an inherited key (H17)", () => {
+    for (const link_mode of ["toString", "constructor", "__proto__", ["off"]]) {
+      expect(parseSpaceTemplate(template({ automod: { link_mode } })), String(link_mode))
+        .toEqual({ ok: false, code: "automod" });
+    }
+    expect(parseSpaceTemplate(template({ automod: { link_mode: "block_all" } })))
+      .toMatchObject({ ok: true, plan: { automod: { linkMode: "blockAll" } } });
+  });
+
+  it("refuses an icon without a readable header or over the avatar bounds (H17)", () => {
+    expect(parseSpaceTemplate(template({ icon: "data:image/png;base64,iVBORw0KGgo=" })))
+      .toEqual({ ok: false, code: "icon" });
+    const png = (width: number, height: number) => {
+      const bytes = new Uint8Array(33);
+      bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      const view = new DataView(bytes.buffer);
+      view.setUint32(8, 13);
+      bytes.set([0x49, 0x48, 0x44, 0x52], 12);
+      view.setUint32(16, width);
+      view.setUint32(20, height);
+      return `data:image/png;base64,${btoa(String.fromCharCode(...bytes))}`;
+    };
+    expect(parseSpaceTemplate(template({ icon: png(64, 64) }))).toMatchObject({ ok: true });
+    expect(parseSpaceTemplate(template({ icon: png(1025, 1) }))).toEqual({ ok: false, code: "icon" });
+    expect(parseSpaceTemplate(template({ icon: png(0, 10) }))).toEqual({ ok: false, code: "icon" });
+    // A small VP8X WebP whose canvas is 16383 x 16383.
+    const webp = new Uint8Array(30);
+    webp.set([0x52, 0x49, 0x46, 0x46], 0);
+    webp.set([0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x58], 8);
+    webp.set([0xfe, 0x3f, 0x00, 0xfe, 0x3f, 0x00], 24);
+    expect(parseSpaceTemplate(template({
+      icon: `data:image/webp;base64,${btoa(String.fromCharCode(...webp))}`,
+    }))).toEqual({ ok: false, code: "icon" });
+  });
+
+  it("refuses an over-long template link before decoding it (L4)", () => {
+    expect(decodeSpaceTemplateLink(`yappers-template:${"A".repeat(2_000_000)}`)).toBeNull();
+    expect(decodeSpaceTemplateLink("yappers-template:")).toBeNull();
+  });
+
   it("validates every bundled starter template", () => {
     const sources = builtinSpaceTemplateSources();
     expect(sources).toHaveLength(30);
