@@ -69,6 +69,9 @@ export function controlAnswered(
         availability: "unsupported",
       };
     case "granted":
+      // Only an answer to this device's own request may start control: a
+      // sharer must never capture the keystrokes of a viewer who never asked.
+      if (current.own !== "asked" && current.own !== "controlling") return current;
       return {
         ...current,
         own: "controlling",
@@ -200,27 +203,63 @@ export class ControlBatcher {
   private pending: ControlInputEvent[] = [];
   private move: ControlInputEvent | null = null;
   private characters = 0;
+  private heldKeys = new Set<number>();
+  private heldButtons = new Set<number>();
+  private last = { x: 0, y: 0 };
 
   get empty(): boolean {
     return this.pending.length === 0 && this.move === null;
   }
 
+  /** The last pointer point sent, for a wheel's window check and a cancelled button. */
+  get lastPoint(): { x: number; y: number } {
+    return this.last;
+  }
+
   moveTo(x: number, y: number, modifiers: number): void {
     this.move = event(CONTROL_EVENT_KIND.move, { x, y, modifiers });
+    this.last = { x, y };
   }
 
   button(down: boolean, code: number, x: number, y: number): void {
+    if (down) this.heldButtons.add(code);
+    else this.heldButtons.delete(code);
+    this.last = { x, y };
     this.pending.push(event(down ? CONTROL_EVENT_KIND.buttonDown : CONTROL_EVENT_KIND.buttonUp, { code, x, y }));
   }
 
-  wheel(delta: number, x: number, y: number): void {
-    // The tick count travels in x; the point in y is kept for the log-free history a later
-    // backend may want, and the cursor is already at the move that preceded it.
-    this.pending.push(event(CONTROL_EVENT_KIND.wheel, { x: delta, y }));
+  /** A cancelled pointer releases its button where the pointer last was, never at (0, 0). */
+  cancelButton(code: number): void {
+    this.button(false, code, this.last.x, this.last.y);
+  }
+
+  wheel(delta: number): void {
+    // The tick count travels in x; the sharer checks the window at its own last pointer point.
+    this.pending.push(event(CONTROL_EVENT_KIND.wheel, { x: delta }));
   }
 
   key(down: boolean, code: number, modifiers: number): void {
+    if (down) this.heldKeys.add(code);
+    else this.heldKeys.delete(code);
     this.pending.push(event(down ? CONTROL_EVENT_KIND.keyDown : CONTROL_EVENT_KIND.keyUp, { code, modifiers }));
+  }
+
+  /**
+   * Queues the ups for everything this layer still holds. A blur or a lost pointer must never
+   * leave a key or button down on the sharer's machine.
+   */
+  releaseHeld(): void {
+    const ups: ControlInputEvent[] = [];
+    for (const code of this.heldKeys) {
+      ups.push(event(CONTROL_EVENT_KIND.keyUp, { code }));
+    }
+    for (const code of this.heldButtons) {
+      ups.push(event(CONTROL_EVENT_KIND.buttonUp, { code, x: this.last.x, y: this.last.y }));
+    }
+    // First, so a full batch can never leave one of them behind.
+    this.pending.unshift(...ups);
+    this.heldKeys.clear();
+    this.heldButtons.clear();
   }
 
   text(value: string): void {
@@ -253,6 +292,8 @@ export class ControlBatcher {
     this.pending = [];
     this.move = null;
     this.characters = 0;
+    this.heldKeys.clear();
+    this.heldButtons.clear();
   }
 }
 

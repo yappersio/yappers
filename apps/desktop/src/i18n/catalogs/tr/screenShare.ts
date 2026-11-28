@@ -258,6 +258,10 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   controlAllowShortcuts: "Sistem kısayollarına izin ver",
   controlAllowShortcutsHint:
     "Windows tuşu, Alt+Tab ve benzeri sistem kısayolları. Varsayılan olarak kapalı.",
+  controlContact: "Kişilerinizde",
+  controlNotContact: "Kişilerinizde değil",
+  controlAccountCode: (code: string) => `Hesap kodu ${code}`,
+  controlElevated: "Yappers yönetici olarak çalışıyor. Kontrole izin vermek için normal olarak yeniden başlatın.",
   controlCtrlAltDel: "Ctrl+Alt+Del gönderilemez.",
   controlAllow: "İzin ver",
   controlDecline: "Reddet",

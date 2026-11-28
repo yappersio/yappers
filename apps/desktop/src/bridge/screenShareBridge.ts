@@ -966,7 +966,13 @@ export async function showControlOverlay(
 // -- Remote control --
 
 /** Whether this device can inject remote input here. */
-export const CONTROL_AVAILABILITY = ["ready", "accessibility", "wayland", "unsupported"] as const;
+export const CONTROL_AVAILABILITY = [
+  "ready",
+  "accessibility",
+  "wayland",
+  "elevated",
+  "unsupported",
+] as const;
 export type ControlAvailability = (typeof CONTROL_AVAILABILITY)[number];
 
 /** Why remote control ended. */

@@ -36,7 +36,7 @@ describe("the control button", () => {
     expect(other.controller).toEqual(peer("b"));
     expect(other.own).toBe("idle");
     const granted = controlAnswered(
-      { ...NO_CONTROL, availability: "ready" },
+      { ...NO_CONTROL, availability: "ready", own: "asked" },
       { status: "granted", allowShortcuts: true },
       0,
       10,
@@ -44,6 +44,14 @@ describe("the control button", () => {
     expect(granted.own).toBe("controlling");
     expect(granted.allowShortcuts).toBe(true);
     expect(controlButton(granted, 0)).toEqual({ kind: "controlling" });
+    // A grant nobody asked for is never this device's: it must not capture.
+    const unsolicited = controlAnswered(
+      { ...NO_CONTROL, availability: "ready" },
+      { status: "granted", allowShortcuts: true },
+      0,
+      10,
+    );
+    expect(unsolicited).toEqual({ ...NO_CONTROL, availability: "ready" });
   });
 
   it("rests after a no and says which no once", () => {
@@ -116,6 +124,31 @@ describe("the controller's batcher", () => {
     for (let index = 0; index < 40; index += 1) batch.key(true, CONTROL_KEY.enter, 0);
     expect(batch.take()).toHaveLength(32);
     expect(batch.take()).toHaveLength(8);
+  });
+
+  it("releases every held key and button before a blur clears the layer", () => {
+    const batch = new ControlBatcher();
+    batch.moveTo(5, 6, 0);
+    batch.key(true, CONTROL_KEY.control, CONTROL_MODIFIER.control);
+    batch.button(true, 1, 5, 6);
+    batch.releaseHeld();
+    const events = batch.take();
+    const ups = events.filter((event) => event.kind === CONTROL_EVENT_KIND.keyUp
+      || event.kind === CONTROL_EVENT_KIND.buttonUp);
+    expect(ups).toHaveLength(2);
+    expect(ups[0]).toMatchObject({ kind: CONTROL_EVENT_KIND.keyUp, code: CONTROL_KEY.control });
+    expect(ups[1]).toMatchObject({ kind: CONTROL_EVENT_KIND.buttonUp, code: 1, x: 5, y: 6 });
+    batch.releaseHeld();
+    expect(batch.take()).toHaveLength(0);
+  });
+
+  it("releases a cancelled pointer where the pointer last was", () => {
+    const batch = new ControlBatcher();
+    batch.moveTo(7, 8, 0);
+    batch.button(true, 1, 7, 8);
+    batch.cancelButton(1);
+    const up = batch.take().find((event) => event.kind === CONTROL_EVENT_KIND.buttonUp);
+    expect(up).toMatchObject({ kind: CONTROL_EVENT_KIND.buttonUp, code: 1, x: 7, y: 8 });
   });
 
   it("never sends half an IME composition", () => {

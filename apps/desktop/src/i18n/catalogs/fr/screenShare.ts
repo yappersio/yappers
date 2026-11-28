@@ -255,6 +255,10 @@ export const screenShareMessages = {
   controlAllowShortcuts: "Allow system shortcuts",
   controlAllowShortcutsHint:
     "Windows, Alt+Tab and similar system shortcuts. Off by default.",
+  controlContact: "Dans vos contacts",
+  controlNotContact: "Pas dans vos contacts",
+  controlAccountCode: (code: string) => `Code du compte ${code}`,
+  controlElevated: "Yappers s'exécute en tant qu'administrateur. Redémarrez-le normalement pour autoriser le contrôle.",
   controlCtrlAltDel: "Ctrl+Alt+Del can't be sent.",
   controlAllow: "Allow",
   controlDecline: "Decline",

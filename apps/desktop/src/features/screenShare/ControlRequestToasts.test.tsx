@@ -41,6 +41,64 @@ describe("the sharer's control request", () => {
     expect(textContent(parseMarkup(markup))).toContain("Ctrl+Alt+Del can't be sent.");
   });
 
+  it("says whether the requester is a contact and shows the account code", () => {
+    const accountId = "ab12cd34ef560718".padEnd(64, "0");
+    const friendMarkup = render(
+      <ControlGrantDialogView
+        name="Ada"
+        accountId={accountId}
+        contact
+        glow
+        allowShortcuts={false}
+        onGlow={() => undefined}
+        onAllowShortcuts={() => undefined}
+        onDecline={() => undefined}
+        onAllow={() => undefined}
+        inline
+      />,
+    );
+    expect(textContent(parseMarkup(friendMarkup))).toContain("In your contacts");
+    expect(textContent(parseMarkup(friendMarkup))).toContain("Account code AB12 CD34 EF56 0718");
+    expect(friendMarkup).toContain("lucide-badge-check");
+    const strangerMarkup = render(
+      <ControlGrantDialogView
+        name="Ada"
+        accountId={accountId}
+        contact={false}
+        glow={false}
+        allowShortcuts={false}
+        onGlow={() => undefined}
+        onAllowShortcuts={() => undefined}
+        onDecline={() => undefined}
+        onAllow={() => undefined}
+        inline
+      />,
+    );
+    expect(textContent(parseMarkup(strangerMarkup))).toContain("Not in your contacts");
+    expect(textContent(parseMarkup(strangerMarkup))).toContain("Account code AB12 CD34 EF56 0718");
+  });
+
+  it("refuses control when Yappers runs elevated and says why", () => {
+    const markup = render(
+      <ControlGrantDialogView
+        name="Ada"
+        glow
+        allowShortcuts={false}
+        availability="elevated"
+        onGlow={() => undefined}
+        onAllowShortcuts={() => undefined}
+        onDecline={() => undefined}
+        onAllow={() => undefined}
+        inline
+      />,
+    );
+    expect(textContent(parseMarkup(markup))).toContain(
+      "Yappers is running as administrator. Restart it normally to allow control.",
+    );
+    const allow = byRole(markup, "button", enCatalog.screenShare.controlAllow);
+    expect(allow?.attrs["aria-disabled"]).toBe("true");
+  });
+
   it("offers the glow toggle on and the shortcut toggle off by default", () => {
     const markup = render(
       <ControlGrantDialogView

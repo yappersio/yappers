@@ -5,7 +5,17 @@
 // scroll) and offers an on-screen keyboard toggle.
 
 import { Hand, Keyboard, MousePointer2, MousePointerClick } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEventHandler,
+  type CompositionEventHandler,
+  type KeyboardEventHandler,
+  type ReactNode,
+  type RefObject,
+} from "react";
 
 import { toast } from "../../shared/ui/overlay/toast";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
@@ -166,7 +176,7 @@ export function useStreamControl(
             // Two fingers: scroll by their vertical travel, a tick per 2,000 normalised units.
             const ticks = Math.trunc((lastTouchY.current - point.y) / 2_000);
             if (ticks !== 0) {
-              batch.current.wheel(ticks, point.x, point.y);
+              batch.current.wheel(ticks);
               lastTouchY.current = point.y;
             }
           }
@@ -195,11 +205,11 @@ export function useStreamControl(
       onPointerCancel={(event) => {
         const code = pointers.current.get(event.pointerId);
         pointers.current.delete(event.pointerId);
-        if (code !== undefined) batch.current.button(false, code, 0, 0);
+        if (code !== undefined) batch.current.cancelButton(code);
       }}
       onWheel={(event) => {
         event.preventDefault();
-        batch.current.wheel(event.deltaY > 0 ? -3 : 3, 0, 0);
+        batch.current.wheel(event.deltaY > 0 ? -3 : 3);
       }}
       onContextMenu={(event) => event.preventDefault()}
       onKeyDown={(event) => {
@@ -222,11 +232,14 @@ export function useStreamControl(
       }}
       onBlur={() => {
         // Losing focus stops the capture, not the grant: the person comes back with a click.
+        // Everything held still gets its up before the layer lets go.
+        batch.current.releaseHeld();
+        send();
         batch.current.clear();
       }}
     >
-      <textarea ref={inputRef} className="call-tile-control-input" value="" aria-hidden={!phone}
-        autoFocus={!phone} onChange={(event) => {
+      <ControlTextArea inputRef={inputRef} phone={phone}
+        onChange={(event) => {
           const native = event.nativeEvent as InputEvent;
           if (native.isComposing) return;
           const value = event.currentTarget.value;
@@ -273,6 +286,33 @@ export function useStreamControl(
   );
 
   return { button, layer, banner, controlling };
+}
+
+/**
+ * The layer's text field. It never takes focus on its own: only an explicit pointer-down on the
+ * layer (or the phone's keyboard toggle) focuses it, so a grant cannot capture typing aimed
+ * elsewhere.
+ */
+export function ControlTextArea({
+  inputRef,
+  phone,
+  onChange,
+  onCompositionEnd,
+  onKeyDown,
+  onKeyUp,
+}: {
+  inputRef: RefObject<HTMLTextAreaElement | null>;
+  phone: boolean;
+  onChange: ChangeEventHandler<HTMLTextAreaElement>;
+  onCompositionEnd: CompositionEventHandler<HTMLTextAreaElement>;
+  onKeyDown: KeyboardEventHandler<HTMLTextAreaElement>;
+  onKeyUp: KeyboardEventHandler<HTMLTextAreaElement>;
+}) {
+  return (
+    <textarea ref={inputRef} className="call-tile-control-input" value="" aria-hidden={!phone}
+      onChange={onChange} onCompositionEnd={onCompositionEnd}
+      onKeyDown={onKeyDown} onKeyUp={onKeyUp} />
+  );
 }
 
 /** "X is controlling", shown to every viewer and to the controller. */
