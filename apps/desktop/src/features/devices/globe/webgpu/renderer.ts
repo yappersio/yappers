@@ -286,7 +286,9 @@ export function createGpuOrbit(canvas: HTMLCanvasElement, host: HTMLElement, opt
     coreLabel.classList.toggle("orbit-label-shown", near([0, 0, 3.2], 60));
     let found: string | null = null;
     for (const light of lights) {
-      if (!near(head(light.orbit, time), 16)) continue;
+      const lightHead = head(light.orbit, time);
+      if (near(lightHead, 30)) light.label.dataset.revealed = "true";
+      if (!near(lightHead, 16)) continue;
       const node = light.node;
       const host = node.relay === null ? null : model?.relays.find((relay) => relay.id === node.relay)?.host ?? node.relay;
       const route = node.path === "offline" ? text.offline
@@ -298,9 +300,10 @@ export function createGpuOrbit(canvas: HTMLCanvasElement, host: HTMLElement, opt
       break;
     }
     if (found === null) model?.relays.slice(0, GATES.length).forEach((relay, i) => {
+      const label = gateLabels[i];
+      if (label && near(GATES[i]!, 30)) label.dataset.revealed = "true";
       if (found === null && near(GATES[i]!, 18)) {
         found = text.gate(relay.host);
-        const label = gateLabels[i];
         if (label) label.dataset.revealed = "true";
       }
     });

@@ -358,10 +358,17 @@ export function createOrbitScene(canvas: HTMLCanvasElement, host: HTMLElement, o
     }
     pointer.set(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1);
     raycaster.setFromCamera(pointer, camera);
+    const localX = event.clientX - rect.left, localY = event.clientY - rect.top;
+    const nearScreen = (object: THREE.Object3D, radius: number) => {
+      object.getWorldPosition(scratch);
+      scratch.project(camera);
+      return Math.hypot((scratch.x + 1) / 2 * rect.width - localX, (1 - scratch.y) / 2 * rect.height - localY) < radius;
+    };
     const coreHit = raycaster.ray.distanceToPoint(new THREE.Vector3().setFromMatrixPosition(coreBody.matrixWorld)) < 0.7;
     coreLabel.classList.toggle("orbit-label-shown", coreHit);
     let found: string | null = null;
     for (const orbiter of orbiters.values()) {
+      if (nearScreen(orbiter.head, 30)) orbiter.label.dataset.revealed = "true";
       if (raycaster.ray.distanceToPoint(orbiter.head.getWorldPosition(new THREE.Vector3())) < 0.35) {
         const node = orbiter.node;
         const route = node.path === "offline" ? text.offline
@@ -375,6 +382,7 @@ export function createOrbitScene(canvas: HTMLCanvasElement, host: HTMLElement, o
       }
     }
     if (found === null) for (const gate of gates.values()) {
+      if (nearScreen(gate.mesh, 30)) gate.label.dataset.revealed = "true";
       if (raycaster.ray.distanceToPoint(gate.mesh.getWorldPosition(new THREE.Vector3())) < 0.4) {
         found = text.gate(gate.relay.host);
         gate.label.dataset.revealed = "true";
