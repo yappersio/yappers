@@ -182,7 +182,7 @@ pub enum AccountCall {
     /// `{"yapps": [{"instance", "space", "channel", "serial"}]}`.
     Yapps,
     /// Updates of one channel Yapp after a local serial, oldest first:
-    /// `{"instance", "space", "channel", "latest_serial", "updates": [{"serial", "sender", "payload"}]}`.
+    /// `{"instance", "space", "channel", "latest_serial", "updates": [{"local_serial", "serial", "sender", "payload"}]}`.
     YappUpdates {
         instance: String,
         after_serial: u64,

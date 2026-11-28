@@ -108,7 +108,10 @@ export interface YappUpdateEvent extends EventBase {
   instance: string;
   sender: string;
   payload: Record<string, unknown>;
+  /** This device's local arrival serial. */
   serial: number;
+  /** The author's signed sequence for this instance. */
+  author_serial: number;
 }
 
 export interface PollResults {

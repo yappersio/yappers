@@ -588,9 +588,19 @@ impl HeadlessAccount {
                     .strip_suffix(".xdc")
                     .unwrap_or(&file_name)
                     .to_owned();
-                let bytes = tokio::fs::read(&path)
+                use tokio::io::AsyncReadExt;
+                let file = tokio::fs::File::open(&path)
                     .await
                     .map_err(|_| AccountError::new("not_found"))?;
+                let mut bytes = Vec::new();
+                const MAX_YAPP_BYTES: u64 = 10 * 1024 * 1024;
+                file.take(MAX_YAPP_BYTES + 1)
+                    .read_to_end(&mut bytes)
+                    .await
+                    .map_err(|_| AccountError::new("not_found"))?;
+                if bytes.is_empty() || bytes.len() as u64 > MAX_YAPP_BYTES {
+                    return Err(AccountError::new("invalid"));
+                }
                 (file_name, stem, bytes)
             }
         };
@@ -726,6 +736,7 @@ impl HeadlessAccount {
             .filter(|update| !update.carry)
             .filter_map(|update| {
                 Some(json!({
+                    "local_serial": update.local_serial,
                     "serial": update.author_serial,
                     "sender": crate::state::encode_id(update.author_account.as_bytes()),
                     "payload": serde_json::from_slice::<Value>(&update.payload).ok()?,

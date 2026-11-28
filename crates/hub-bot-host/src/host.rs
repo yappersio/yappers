@@ -125,9 +125,24 @@ pub fn timeout_ms(seconds: u64) -> u64 {
         .unwrap_or(TIMEOUTS_MS[TIMEOUTS_MS.len() - 1])
 }
 
-/// A file a bot sends: a path inside its own folder (relative or absolute), that exists.
+/// A file a bot sends: a relative path inside its own folder that exists.
 pub fn bot_file(dir: &Path, path: &str) -> Result<PathBuf, Refusal> {
-    let joined = dir.join(path);
+    let relative = Path::new(path);
+    if relative.as_os_str().is_empty()
+        || relative.is_absolute()
+        || relative.components().any(|component| {
+            matches!(
+                component,
+                std::path::Component::RootDir | std::path::Component::Prefix(_)
+            )
+        })
+    {
+        return Err(Refusal::new(
+            ErrorCode::Forbidden,
+            format!("{path} is not a relative path in the bot's folder"),
+        ));
+    }
+    let joined = dir.join(relative);
     let resolved = joined
         .canonicalize()
         .map_err(|_| Refusal::new(ErrorCode::NotFound, format!("no file {path}")))?;
@@ -198,6 +213,16 @@ fn update_summary(payload: &Value) -> String {
 /// Whether `value` is a 64-character hex id.
 fn hex_id(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// A5: folds every queued notice into one pending read per instance.
+fn drain_yapp_notices(
+    notices: &mut tokio::sync::broadcast::Receiver<hub_app::webxdc::WebxdcUpdateNotice>,
+    dirty: &mut BTreeSet<String>,
+) {
+    while let Ok(notice) = notices.try_recv() {
+        dirty.insert(data_encoding::HEXLOWER.encode(&notice.instance));
+    }
 }
 
 /// The `p`-th percentile of `durations`, in milliseconds.
@@ -340,11 +365,22 @@ impl BotHost {
         source.prime(self.account.as_ref(), &spaces).await;
         self.refresh_listen().await;
         let mut yapp_serials = self.prime_yapps().await;
+        let mut dirty_yapps: BTreeSet<String> = BTreeSet::new();
         let mut flush = tokio::time::interval(crate::kv::FLUSH_EVERY);
         let mut polls = tokio::time::interval(Duration::from_secs(15));
         loop {
             if self.listen_dirty.swap(false, Ordering::Relaxed) {
                 self.refresh_listen().await;
+            }
+            if !dirty_yapps.is_empty() {
+                let batch = std::mem::take(&mut dirty_yapps);
+                for instance in batch {
+                    self.dispatch_yapp(&instance, &mut yapp_serials).await;
+                    // A5: one read per instance at a time; a notice that arrives during the
+                    // read becomes one more pass, never a queue of reads.
+                    drain_yapp_notices(&mut yapp_updates, &mut dirty_yapps);
+                }
+                continue;
             }
             tokio::select! {
                 _ = flush.tick() => {
@@ -372,9 +408,8 @@ impl BotHost {
                 notice = yapp_updates.recv() => {
                     match notice {
                         Ok(notice) => {
-                            let instance =
-                                data_encoding::HEXLOWER.encode(&notice.instance);
-                            self.dispatch_yapp(&instance, &mut yapp_serials).await;
+                            dirty_yapps.insert(
+                                data_encoding::HEXLOWER.encode(&notice.instance));
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
@@ -406,55 +441,108 @@ impl BotHost {
         if !self.is_running() {
             return;
         }
-        let after = seen.get(instance).copied().unwrap_or(0);
-        let answer = match self
-            .call(AccountCall::YappUpdates {
-                instance: instance.to_owned(),
-                after_serial: after,
-                limit: MAX_YAPP_UPDATES,
+        for event in self.read_yapp_events(instance, seen).await {
+            self.dispatch(event);
+        }
+    }
+
+    /// Reads every page of `instance` past the cursor, oldest first. The cursor moves to each
+    /// page's last local serial, so a burst over [`MAX_YAPP_UPDATES`] loses nothing.
+    async fn read_yapp_events(
+        &self,
+        instance: &str,
+        seen: &mut BTreeMap<String, u64>,
+    ) -> Vec<Routed> {
+        let mut events = Vec::new();
+        loop {
+            let after = seen.get(instance).copied().unwrap_or(0);
+            let answer = match self
+                .call(AccountCall::YappUpdates {
+                    instance: instance.to_owned(),
+                    after_serial: after,
+                    limit: MAX_YAPP_UPDATES,
+                })
+                .await
+            {
+                Ok(answer) => answer,
+                Err(refusal) => {
+                    // A DM instance, or one no longer held, is not this bot's to read.
+                    if !matches!(refusal.code, ErrorCode::NotFound | ErrorCode::Forbidden) {
+                        self.logs
+                            .append(&format!("yapp {instance}: {}", refusal.message));
+                    }
+                    return events;
+                }
+            };
+            let space = answer["space"].as_str().unwrap_or_default().to_owned();
+            let channel = answer["channel"].as_str().unwrap_or_default().to_owned();
+            let updates = answer["updates"].as_array().cloned().unwrap_or_default();
+            // A3: a revoked channel access stops its Yapp events; the cursor still advances.
+            if !self.can_read_channel(&space, &channel).await {
+                let latest = answer["latest_serial"].as_u64().unwrap_or(after).max(after);
+                seen.insert(instance.to_owned(), latest);
+                return events;
+            }
+            let mut last_local = after;
+            for update in &updates {
+                if let Some(local) = update["local_serial"].as_u64() {
+                    last_local = last_local.max(local);
+                }
+                let Some(payload) = update.get("payload") else {
+                    continue;
+                };
+                if !protocol::safe_json(payload, 0) {
+                    self.logs
+                        .append(&format!("yapp {instance}: dropped an unsafe payload"));
+                    continue;
+                }
+                let mut event = protocol::event(
+                    "yapp_update",
+                    json!({
+                        "instance": instance,
+                        "channel": channel,
+                        "sender": update["sender"],
+                        "payload": payload,
+                        "serial": update["local_serial"],
+                        "author_serial": update["serial"],
+                    }),
+                );
+                event["space"] = json!(space);
+                events.push(Routed {
+                    space: space.clone(),
+                    actor: update["sender"].as_str().map(str::to_owned),
+                    text: None,
+                    event,
+                });
+            }
+            if last_local <= after {
+                let latest = answer["latest_serial"].as_u64().unwrap_or(after).max(after);
+                seen.insert(instance.to_owned(), latest);
+                break;
+            }
+            seen.insert(instance.to_owned(), last_local);
+            if updates.len() < MAX_YAPP_UPDATES {
+                break;
+            }
+        }
+        events
+    }
+
+    /// A3: whether the bot may read `channel` now.
+    async fn can_read_channel(&self, space: &str, channel: &str) -> bool {
+        let Ok(channels) = self
+            .call(AccountCall::Channels {
+                space: space.to_owned(),
             })
             .await
-        {
-            Ok(answer) => answer,
-            Err(refusal) => {
-                // A DM instance, or one no longer held, is not this bot's to read.
-                if !matches!(refusal.code, ErrorCode::NotFound | ErrorCode::Forbidden) {
-                    self.logs
-                        .append(&format!("yapp {instance}: {}", refusal.message));
-                }
-                return;
-            }
+        else {
+            return false;
         };
-        let latest = answer["latest_serial"].as_u64().unwrap_or(after).max(after);
-        seen.insert(instance.to_owned(), latest);
-        let space = answer["space"].as_str().unwrap_or_default().to_owned();
-        for update in answer["updates"].as_array().into_iter().flatten() {
-            let Some(payload) = update.get("payload") else {
-                continue;
-            };
-            if !protocol::safe_json(payload, 0) {
-                self.logs
-                    .append(&format!("yapp {instance}: dropped an unsafe payload"));
-                continue;
-            }
-            let mut event = protocol::event(
-                "yapp_update",
-                json!({
-                    "instance": instance,
-                    "channel": answer["channel"],
-                    "sender": update["sender"],
-                    "payload": payload,
-                    "serial": update["serial"],
-                }),
-            );
-            event["space"] = json!(space);
-            self.dispatch(Routed {
-                space: space.clone(),
-                actor: update["sender"].as_str().map(str::to_owned),
-                text: None,
-                event,
-            });
-        }
+        channels["channels"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|row| row["channelId"].as_str() == Some(channel))
     }
 
     /// Applies the manifest's `listen` at once for what needs no lookup: its event names and
@@ -1203,6 +1291,17 @@ mod tests {
             ErrorCode::NotFound
         );
         assert_eq!(
+            yapp_source(&dir, "package:").unwrap_err().code,
+            ErrorCode::Forbidden
+        );
+        #[cfg(windows)]
+        assert_eq!(
+            yapp_source(&dir, r"package:C:\secret.xdc")
+                .unwrap_err()
+                .code,
+            ErrorCode::Forbidden
+        );
+        assert_eq!(
             yapp_source(&dir, "catalog-app").unwrap(),
             YappSource::Catalog {
                 id: "catalog-app".into()
@@ -1328,6 +1427,127 @@ mod tests {
         host.execute("subscribe", json!({})).await.unwrap();
         assert!(host.allows(&other_event));
         assert!(host.allows(&member));
+    }
+
+    /// A Yapp account with `total` updates, served in `limit`-sized pages.
+    struct YappAccount {
+        dir: PathBuf,
+        total: u64,
+        readable: bool,
+    }
+
+    use crate::account::MirrorFiles;
+
+    impl BotAccount for YappAccount {
+        fn account_id(&self) -> Option<String> {
+            Some("ab".repeat(32))
+        }
+        fn subscribe(&self) -> tokio::sync::broadcast::Receiver<hub_app::StateInvalidation> {
+            tokio::sync::broadcast::channel(1).0.subscribe()
+        }
+        fn set_mirror_file_modes(&self, _modes: &BTreeMap<String, MirrorFiles>) {}
+        fn data_dir(&self) -> PathBuf {
+            self.dir.clone()
+        }
+        fn subscribe_owner_packets(
+            &self,
+        ) -> tokio::sync::broadcast::Receiver<hub_app::bot_owner::BotOwnerPacket> {
+            tokio::sync::broadcast::channel(1).0.subscribe()
+        }
+        fn subscribe_yapp_updates(
+            &self,
+        ) -> tokio::sync::broadcast::Receiver<hub_app::webxdc::WebxdcUpdateNotice> {
+            tokio::sync::broadcast::channel(1).0.subscribe()
+        }
+        fn call(&self, call: AccountCall) -> BoxFuture<'_, Result<Value, AccountError>> {
+            let answer = match call {
+                AccountCall::Channels { .. } if self.readable => {
+                    json!({"channels": [{"channelId": "c", "name": "general"}]})
+                }
+                AccountCall::Channels { .. } => json!({"channels": []}),
+                AccountCall::YappUpdates {
+                    after_serial,
+                    limit,
+                    ..
+                } => {
+                    let updates: Vec<Value> = (after_serial + 1..=self.total)
+                        .take(limit)
+                        .map(|serial| {
+                            json!({
+                                "local_serial": serial,
+                                "serial": serial + 1000,
+                                "sender": "bb".repeat(32),
+                                "payload": {"type": "n", "n": serial},
+                            })
+                        })
+                        .collect();
+                    json!({
+                        "instance": "i",
+                        "space": "s",
+                        "channel": "c",
+                        "latest_serial": self.total,
+                        "updates": updates,
+                    })
+                }
+                _ => json!({}),
+            };
+            Box::pin(async move { Ok(answer) })
+        }
+    }
+
+    async fn yapp_host(total: u64, readable: bool) -> Arc<BotHost> {
+        let root = tempfile::tempdir().unwrap().keep();
+        let account = Arc::new(YappAccount {
+            dir: root,
+            total,
+            readable,
+        });
+        BotHost::new("yapp", account, Limits::default())
+    }
+
+    /// A1: a burst over the page size is read page by page, in order, without losing any.
+    #[tokio::test]
+    async fn a_yapp_burst_is_read_to_the_end() {
+        let host = yapp_host(120, true).await;
+        let mut seen = BTreeMap::new();
+        let events = host.read_yapp_events("i", &mut seen).await;
+        assert_eq!(events.len(), 120);
+        assert_eq!(seen["i"], 120);
+        for (index, event) in events.iter().enumerate() {
+            let serial = index as u64 + 1;
+            assert_eq!(event.event["serial"], serial);
+            assert_eq!(event.event["author_serial"], serial + 1000);
+            assert_eq!(event.event["payload"]["n"], serial);
+        }
+    }
+
+    /// A3: a revoked channel read stops the events and still advances the cursor.
+    #[tokio::test]
+    async fn a_yapp_without_channel_access_emits_nothing() {
+        let host = yapp_host(120, false).await;
+        let mut seen = BTreeMap::new();
+        let events = host.read_yapp_events("i", &mut seen).await;
+        assert!(events.is_empty());
+        assert_eq!(seen["i"], 120);
+    }
+
+    /// A5: notices for one instance coalesce into one pending read.
+    #[tokio::test]
+    async fn webxdc_notices_coalesce_per_instance() {
+        let (sender, mut receiver) = tokio::sync::broadcast::channel(16);
+        for instance in [1_u8, 1, 2, 1, 2] {
+            sender
+                .send(hub_app::webxdc::WebxdcUpdateNotice {
+                    account: hub_core::ids::AccountId::from_bytes([7; 32]),
+                    instance: [instance; 16],
+                })
+                .unwrap();
+        }
+        let mut dirty = BTreeSet::new();
+        drain_yapp_notices(&mut receiver, &mut dirty);
+        assert_eq!(dirty.len(), 2);
+        assert!(dirty.contains(&data_encoding::HEXLOWER.encode(&[1; 16])));
+        assert!(dirty.contains(&data_encoding::HEXLOWER.encode(&[2; 16])));
     }
 
     /// R7-5: a stop clears the script's own temporary folder, without DAC override.

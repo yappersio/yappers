@@ -24,6 +24,8 @@ const MAX_NAMES: usize = 20_000;
 /// Reactors read to name who added a reaction.
 const REACTORS: usize = 100;
 const MAX_MEMBER_STATES: usize = 50_000;
+/// A4: the open-poll map is bounded; entries outside the last read window are dropped.
+const MAX_POLLS: usize = 512;
 
 /// A poll on one message as last seen: open or closed, and its result card.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -444,6 +446,55 @@ impl EventSource {
         Some(routed)
     }
 
+    /// A4: records the open polls of one read and bounds the map to its read window.
+    fn track_polls(
+        &mut self,
+        space: &str,
+        channel: &str,
+        thread: &Option<String>,
+        messages: &[Value],
+        now_ms: u64,
+    ) {
+        for message in messages {
+            let Some(message_id) = message["messageId"].as_str() else {
+                continue;
+            };
+            let key = (space.to_owned(), channel.to_owned(), message_id.to_owned());
+            let Some(poll) = poll_seen(message, now_ms) else {
+                self.polls.remove(&key);
+                continue;
+            };
+            if poll.closed {
+                self.polls.remove(&key);
+                continue;
+            }
+            self.polls.insert(
+                key,
+                PollDue {
+                    thread: thread.clone(),
+                    poll,
+                    ends_at_ms: message["poll"]["endsAtMs"].as_u64(),
+                },
+            );
+        }
+        let window: BTreeSet<&str> = messages
+            .iter()
+            .filter_map(|message| message["messageId"].as_str())
+            .collect();
+        self.polls
+            .retain(|(held_space, held_channel, message_id), due| {
+                let same_lane =
+                    held_space == space && held_channel == channel && due.thread == *thread;
+                !same_lane || window.contains(message_id.as_str())
+            });
+        if self.polls.len() > MAX_POLLS {
+            let excess = self.polls.len() - MAX_POLLS;
+            for key in self.polls.keys().take(excess).cloned().collect::<Vec<_>>() {
+                self.polls.remove(&key);
+            }
+        }
+    }
+
     async fn read_with_threads(
         &mut self,
         account: &dyn BotAccount,
@@ -484,28 +535,7 @@ impl EventSource {
         let key = (space.to_owned(), channel.to_owned(), thread.clone());
         let now_ms = hub_core_now_ms();
         let changes = self.views.entry(key).or_default().diff(&messages, now_ms);
-        for message in &messages {
-            let Some(message_id) = message["messageId"].as_str() else {
-                continue;
-            };
-            let key = (space.to_owned(), channel.to_owned(), message_id.to_owned());
-            let Some(poll) = poll_seen(message, now_ms) else {
-                self.polls.remove(&key);
-                continue;
-            };
-            if poll.closed {
-                self.polls.remove(&key);
-                continue;
-            }
-            self.polls.insert(
-                key,
-                PollDue {
-                    thread: thread.clone(),
-                    poll,
-                    ends_at_ms: message["poll"]["endsAtMs"].as_u64(),
-                },
-            );
-        }
+        self.track_polls(space, channel, &thread, &messages, now_ms);
         let mut routed = Vec::new();
         for change in changes {
             let (created, dto) = match change {
@@ -823,6 +853,41 @@ mod tests {
             mentions(&dto("b", "@Ada", 5)),
             json!({"users": [], "roles": [], "everyone": false})
         );
+    }
+
+    /// A4: polls outside the read window are dropped, and the map stays capped.
+    #[test]
+    fn open_polls_stay_inside_the_read_window_and_the_cap() {
+        let now = 1_000_000_000;
+        let mut source = EventSource::new(None);
+        let mut poll = dto("a", "Poll: lunch?", now - 5);
+        poll["poll"] = json!({
+            "question": "Lunch?",
+            "options": [{"text": "Pizza", "count": 0, "chosen": false}],
+            "multiple": false,
+            "endedAtMs": null,
+            "endsAtMs": now + 60_000,
+            "totalVotes": 0
+        });
+        source.track_polls("s", "c", &None, &[poll], now);
+        assert_eq!(source.polls.len(), 1);
+        // A page without the poll drops it as outside the window.
+        source.track_polls("s", "c", &None, &[dto("b", "hi", now)], now);
+        assert!(source.polls.is_empty());
+        // More open polls than the cap keep only the first MAX_POLLS.
+        for index in 0..MAX_POLLS + 5 {
+            let mut poll = dto(&format!("p{index}"), "Poll: lunch?", now - 5);
+            poll["poll"] = json!({
+                "question": "Lunch?",
+                "options": [{"text": "Pizza", "count": 0, "chosen": false}],
+                "multiple": false,
+                "endedAtMs": null,
+                "endsAtMs": now + 60_000,
+                "totalVotes": 0
+            });
+            source.track_polls("s", &format!("c{index}"), &None, &[poll], now);
+        }
+        assert_eq!(source.polls.len(), MAX_POLLS);
     }
 
     #[test]
