@@ -408,7 +408,36 @@ pub fn remove_uid_temp_files(run_as: RunAs, dirs: &[&std::path::Path]) -> Result
     run_off_worker(move || remove_uid_paths_blocking(run_as, paths))?
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "linux")))]
+fn remove_uid_paths_blocking(run_as: RunAs, paths: Vec<std::ffi::CString>) -> Result<(), String> {
+    // Non-Linux Unix has no recursive openat walk here: remove the entries themselves (a
+    // directory only if it is already empty). The threaded callers still get a uid child.
+    let pid = unsafe { libc::fork() };
+    if pid < 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    if pid == 0 {
+        // SAFETY: only unlink/rmdir on strings allocated before the fork.
+        unsafe {
+            libc::alarm(10);
+            if drop_privileges_and_verify(run_as).is_err() {
+                libc::_exit(10);
+            }
+            for path in &paths {
+                if libc::unlink(path.as_ptr()) != 0 && libc::rmdir(path.as_ptr()) != 0 {
+                    libc::_exit(11);
+                }
+            }
+            libc::_exit(0);
+        }
+    }
+    wait_uid_child(
+        pid,
+        "the script user's temporary files could not all be removed",
+    )
+}
+
+#[cfg(target_os = "linux")]
 fn remove_uid_paths_blocking(run_as: RunAs, paths: Vec<std::ffi::CString>) -> Result<(), String> {
     // SAFETY: the child only calls libc/openat/unlinkat on strings allocated before the fork.
     let pid = unsafe { libc::fork() };
