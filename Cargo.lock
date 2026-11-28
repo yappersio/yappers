@@ -3090,6 +3090,7 @@ dependencies = [
  "data-encoding",
  "postcard",
  "serde",
+ "serde_json",
  "sparse-merkle-tree",
  "thiserror 2.0.18",
  "unicode-segmentation",
