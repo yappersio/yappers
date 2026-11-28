@@ -7,6 +7,16 @@ export const settingsMessages = {
   exportLogsAction: "Enregistrer le ZIP",
   logsExported: "Journaux exportés.",
   blockedPeople: "Personnes bloquées",
+  pokes: {
+    title: "Pics",
+    description: "Un petit pic entre amis connectés en même temps.",
+    toggle: "Recevoir des pics",
+    toggleDescription:
+      "Tes amis pourront alors t'envoyer un pic quand vous êtes tous les deux en ligne. Désactivé par défaut.",
+    selfOffHint: "Active-le pour piquer les amis qui l’ont aussi activé.",
+    failedTitle: "Enregistrement impossible.",
+    failed: "Le choix n'a pas changé. Réessaie.",
+  },
   downloadsTitle: "Téléchargements",
   downloadsDm: "Message privé",
   downloadsRefresh: "Actualiser",

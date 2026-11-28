@@ -20,6 +20,7 @@ mod clock_skew;
 mod demotion;
 mod device_remove;
 mod dm_history;
+mod dm_poke;
 mod download_lifecycle;
 mod enrollment;
 mod expressions;
@@ -503,6 +504,7 @@ coverage_ranks! {
     62 => sticker_packs::sticker_packs(exec).await,
     63 => moderation_pack::run(exec).await,
     65 => space_flood::run(exec).await,
+    67 => dm_poke::run(exec).await,
     68 => remote_control::run(exec).await,
 }
 

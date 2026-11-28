@@ -146,6 +146,20 @@ export const messagesMessages = {
   reactionError: (code: string) => commandErrorMessage("de", code, "messages.reactionError"),
 
   // Composer.
+  pokes: {
+    action: "Anstupsen",
+    menu: (name: string) => `Anstups-Aktionen für ${name}`,
+    mute: "Keine Anstupser von dieser Person annehmen",
+    unmute: "Anstupser von dieser Person annehmen",
+    received: (name: string) => `👋 ${name} hat dich angestupst`,
+    peerOff: (name: string) => `${name} nimmt keine Anstupser an`,
+    offline: "Nicht online",
+    muted: (name: string) => `Du nimmst keine Anstupser von ${name} an`,
+    wait: (seconds: number) => `Noch ${seconds} s`,
+    unavailable: "Anstupsen ist hier nicht verfügbar",
+    selfOff: "Aktiviere „Pokes empfangen“, um Freunde anzustupsen, die es ebenfalls aktiviert haben.",
+  },
+
   composerPlaceholder: (name: string) => `Nachricht an ${name}`,
   mobileComposerPlaceholder: "Nachricht…",
   composerLabel: (name: string) => `Nachricht an ${name}`,

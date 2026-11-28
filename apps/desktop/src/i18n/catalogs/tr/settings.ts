@@ -8,6 +8,16 @@ export const settingsMessages: MessageCatalog["settings"] = {
   exportLogsAction: "ZIP kaydet",
   logsExported: "Günlükler dışa aktarıldı.",
   blockedPeople: "Engellenen kişiler",
+  pokes: {
+    title: "Dürtmeler",
+    description: "İkiniz de çevrimiçiyken arkadaşlar arasında küçük bir dürtme.",
+    toggle: "Dürtme al",
+    toggleDescription:
+      "Arkadaşların ikiniz de çevrimiçiyken seni dürtebilir. Varsayılan olarak kapalı.",
+    selfOffHint: "Aynı seçeneği açan arkadaşları dürtmek için aç.",
+    failedTitle: "Kaydedilemedi.",
+    failed: "Seçim değişmedi. Tekrar dene.",
+  },
   downloadsTitle: "İndirilenler",
   downloadsDm: "Özel mesaj",
   downloadsRefresh: "Yenile",

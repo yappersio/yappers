@@ -10,6 +10,7 @@ import { SettingsLinkPreviewsGroup } from "./SettingsLinkPreviewsGroup";
 import { SettingsPage } from "./SettingsPage";
 import { SettingsAccountBackupGroup } from "./SettingsAccountBackupGroup";
 import { SettingsFriendRequestsGroup } from "./SettingsFriendRequestsGroup";
+import { SettingsPokesGroup } from "./SettingsPokesGroup";
 import { SettingsPresenceGroup } from "./SettingsPresenceGroup";
 import { SettingsReceiptsGroup } from "./SettingsReceiptsGroup";
 
@@ -35,6 +36,7 @@ export function SettingsPrivacySection({ accountId, onOpenBlocked }: { accountId
       </HubButton>}
       <SettingsConnectionPrivacyGroup />
       <SettingsPresenceGroup />
+      <SettingsPokesGroup />
       <SettingsReceiptsGroup />
       <SettingsFriendRequestsGroup />
       <SettingsLinkPreviewsGroup accountId={accountId} />

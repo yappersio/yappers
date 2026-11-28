@@ -27,6 +27,8 @@ export interface ContactProfileSnapshot {
   /** The contact's signed card declares the account automated (a bot): a BOT badge by its name. */
   automated: boolean;
   revision: number | null;
+  /** Whether the signed card says this friend accepts pokes; absent means off. */
+  acceptsPokes?: boolean;
 }
 
 export interface FriendControlResponse {

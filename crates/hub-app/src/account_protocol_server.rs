@@ -126,6 +126,7 @@ pub struct AccountProtocolServer {
     #[cfg(all(test, windows))]
     profile: AccountProtocolProfile,
     dm_typing: crate::dm_typing::DmTypingRuntime,
+    dm_poke: crate::dm_poke::DmPokeRuntime,
 }
 
 impl AccountProtocolServer {
@@ -373,6 +374,12 @@ impl AccountProtocolServer {
         let authority_manifest_id = authority.manifest().manifest_id;
         let device = node.shared_signing_device();
         let dm_typing = try_with_node_shutdown!(crate::dm_typing::DmTypingRuntime::spawn(
+            &app,
+            identity,
+            &device,
+            node.endpoint().clone()
+        ));
+        let dm_poke = try_with_node_shutdown!(crate::dm_poke::DmPokeRuntime::spawn(
             &app,
             identity,
             &device,
@@ -713,6 +720,7 @@ impl AccountProtocolServer {
                 #[cfg(all(test, windows))]
                 profile,
                 dm_typing,
+                dm_poke,
             },
             content_runtime,
         ))
@@ -826,8 +834,12 @@ impl AccountProtocolServer {
     pub(crate) fn dm_typing_sender(&self) -> crate::DmTypingSender {
         self.dm_typing.sender()
     }
+    pub(crate) fn dm_poke_sender(&self) -> crate::DmPokeSender {
+        self.dm_poke.sender()
+    }
     pub(crate) fn cancel_dm_typing(&self) {
         self.dm_typing.cancel();
+        self.dm_poke.cancel();
     }
     pub async fn send_dm_typing(
         &self,
@@ -836,9 +848,16 @@ impl AccountProtocolServer {
     ) -> Result<crate::DmTypingSendOutcome, crate::DmTypingError> {
         self.dm_typing.sender().send(peer, active).await
     }
+    pub async fn send_dm_poke(
+        &self,
+        peer: hub_core::ids::AccountId,
+    ) -> Result<crate::DmPokeSendOutcome, crate::DmPokeError> {
+        self.dm_poke.sender().send(peer).await
+    }
     pub async fn shutdown(self) -> Result<(), AccountProtocolServerError> {
         self.invitation_registry.cancel_all();
         self.dm_typing.shutdown().await;
+        self.dm_poke.shutdown().await;
         if let Some(discovery) = self.friend_recovery {
             discovery.shutdown().await;
         }
@@ -894,6 +913,8 @@ pub enum AccountProtocolServerError {
     SeederNeedsServingOnly,
     #[error(transparent)]
     DmTyping(#[from] crate::DmTypingError),
+    #[error(transparent)]
+    DmPoke(#[from] crate::DmPokeError),
     #[error("account network runtime failed to shut down")]
     RouterShutdown,
     #[error("bound endpoint does not match local identity")]

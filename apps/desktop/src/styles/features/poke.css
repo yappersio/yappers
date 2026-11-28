@@ -1,0 +1,36 @@
+/* A received poke: the app root shakes briefly; reduced motion replaces it
+   with one edge glow. The animation is restarted by re-setting the attribute. */
+@keyframes hub-poke-shake {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  15% { transform: translate3d(-3px, 1px, 0); }
+  30% { transform: translate3d(3px, -1px, 0); }
+  45% { transform: translate3d(-2px, 1px, 0); }
+  60% { transform: translate3d(2px, 0, 0); }
+  75% { transform: translate3d(-1px, 0, 0); }
+}
+
+@keyframes hub-poke-glow {
+  0%, 100% { box-shadow: inset 0 0 0 0 transparent; }
+  35% { box-shadow: inset 0 0 0 2px var(--hub-border-accent); }
+}
+
+[data-scope="shell"][data-part="layout"][data-poke-flash="shake"] {
+  animation: hub-poke-shake 400ms var(--hub-ease-standard, ease-out) both;
+}
+
+[data-scope="shell"][data-part="layout"][data-poke-flash="glow"] {
+  animation: hub-poke-glow 400ms var(--hub-ease-standard, ease-out) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-scope="shell"][data-part="layout"][data-poke-flash="shake"] {
+    animation-name: hub-poke-glow;
+  }
+}
+
+[data-scope="messages-conversation"][data-part="poke-line"] {
+  margin: 0;
+  padding-inline: var(--hub-space-4, 16px);
+  padding-block-end: var(--hub-space-1, 4px);
+  color: var(--hub-text-secondary);
+}

@@ -105,6 +105,21 @@ impl<S: FriendPacketService> FriendPacketService for Swappable<S> {
         let service = self.current();
         async move { service.handle_typing(peer, body).await }
     }
+    fn admit_live_notice(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        kind: hub_net::LiveNoticeKind,
+    ) -> bool {
+        self.current().admit_live_notice(peer, kind)
+    }
+    fn handle_poke(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        body: hub_core::dm_poke::DmPokeNotice,
+    ) -> impl Future<Output = Result<(), FriendPacketServiceError>> + Send {
+        let service = self.current();
+        async move { service.handle_poke(peer, body).await }
+    }
     fn handle_app_realtime(
         &self,
         peer: AuthenticatedTransportPeer,

@@ -493,6 +493,7 @@ const NAMED_COVERAGE_RANKS: [(&str, u8); 27] = [
     ("sticker-packs", 62),
     ("moderation-pack", 63),
     ("space-flood", 65),
+    ("dm-poke", 67),
     ("remote-control", 68),
 ];
 

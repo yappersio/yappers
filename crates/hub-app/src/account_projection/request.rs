@@ -51,5 +51,6 @@ pub(super) fn request_profile(
         banner: None,
         automated: false,
         revision: None,
+        accepts_pokes: false,
     }))
 }

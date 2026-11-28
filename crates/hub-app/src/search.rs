@@ -83,6 +83,14 @@ impl<'app> ProfileSearchUseCases<'app> {
             .profile_avatar_reference_for_operation(identity.account_id(), profile.operation_id)?
             .ok_or(ProfileSearchError::ProfileUnavailable)?;
         let small_avatar_ref = selected_reference;
+        let accepts_pokes = self
+            .app
+            .profile_accepts_pokes(identity.account_id(), profile.operation_id)?
+            .ok_or(ProfileSearchError::ProfileUnavailable)?;
+        let commands = self
+            .app
+            .profile_commands(identity.account_id(), profile.operation_id)?
+            .ok_or(ProfileSearchError::ProfileUnavailable)?;
         let unsigned = ProfileCardUnsigned {
             version: WireVersion::new(),
             account_id: identity.account_id(),
@@ -100,6 +108,8 @@ impl<'app> ProfileSearchUseCases<'app> {
                 banner,
                 small_avatar_ref,
                 automated: automated.then_some(true),
+                commands,
+                accepts_pokes: accepts_pokes.then_some(true),
                 ..ProfileCardExt::default()
             },
         };

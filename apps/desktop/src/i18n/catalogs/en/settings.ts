@@ -7,6 +7,16 @@ export const settingsMessages = {
   exportLogsAction: "Save ZIP",
   logsExported: "Logs exported.",
   blockedPeople: "Blocked people",
+  pokes: {
+    title: "Pokes",
+    description: "An easter-egg nudge between friends who are online at the same time.",
+    toggle: "Receive pokes",
+    toggleDescription:
+      "Friends can then nudge you while you are both online. Off by default.",
+    selfOffHint: "Turn on to poke friends who have it on too.",
+    failedTitle: "Couldn't save.",
+    failed: "The choice was not changed. Try again.",
+  },
   downloadsTitle: "Downloads",
   downloadsDm: "Direct message",
   downloadsRefresh: "Refresh",

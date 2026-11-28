@@ -72,6 +72,8 @@ pub struct AccountProfile {
     /// The account declares itself automated (a bot).
     pub automated: bool,
     pub revision: u64,
+    /// Whether friends may send this account ephemeral pokes.
+    pub accepts_pokes: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,6 +90,8 @@ pub struct AccountPeerProfile {
     /// The contact's signed card declares the account automated (a bot).
     pub automated: bool,
     pub revision: Option<u64>,
+    /// Whether the contact's signed card says it accepts pokes.
+    pub accepts_pokes: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -381,6 +385,10 @@ impl HubApp {
                     .ok()
                     .flatten()
                     .unwrap_or(false),
+                self.profile_accepts_pokes(account_id, profile.operation_id)
+                    .ok()
+                    .flatten()
+                    .unwrap_or(false),
             )
         });
         // G7-02: every accepted contact's card in one read, not one checkpoint load each.
@@ -574,6 +582,7 @@ fn account_profile(
     banner: Option<String>,
     photo_hash: Option<[u8; 32]>,
     automated: bool,
+    accepts_pokes: bool,
 ) -> AccountProfile {
     AccountProfile {
         display_name: profile.display_name.as_str().to_owned(),
@@ -590,6 +599,7 @@ fn account_profile(
         banner,
         automated,
         revision: profile.revision,
+        accepts_pokes,
     }
 }
 
@@ -605,6 +615,7 @@ fn last_known_profile(display_name: String) -> AccountPeerProfile {
         banner: None,
         automated: false,
         revision: None,
+        accepts_pokes: false,
     }
 }
 
@@ -632,6 +643,7 @@ fn account_peer_profile(snapshot: hub_store::ProfileCacheSnapshot) -> AccountPee
             .map(|key| key.as_str().to_owned()),
         automated: profile.ext.automated == Some(true),
         revision: Some(profile.profile_revision),
+        accepts_pokes: profile.ext.accepts_pokes.unwrap_or(false),
     }
 }
 

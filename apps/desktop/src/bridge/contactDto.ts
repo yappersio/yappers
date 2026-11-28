@@ -7,8 +7,15 @@ import {
 
 export function parseContactProfile(value: unknown): ContactProfileSnapshot {
   const profile = record(value, "Contact profile");
-  exactKeys(profile, ["displayName", "about", "status", "hasAvatar", "photoHash", "banner",
-    "automated", "revision"], "Contact profile");
+  const keys = [
+    "displayName", "about", "status", "hasAvatar", "photoHash", "banner",
+    "automated", "revision",
+  ];
+  exactKeys(
+    profile,
+    Object.hasOwn(profile, "acceptsPokes") ? [...keys, "acceptsPokes"] : keys,
+    "Contact profile",
+  );
   if (typeof profile.displayName !== "string") {
     throw new BridgeValidationError("Profile name is invalid");
   }
@@ -17,7 +24,11 @@ export function parseContactProfile(value: unknown): ContactProfileSnapshot {
   assertBoolean(profile.automated, "Profile automated");
   assertOptionalScopedId(profile.photoHash, "Profile photo");
   if (profile.revision !== null) assertSafeCount(profile.revision, "Profile revision");
-  return profile as unknown as ContactProfileSnapshot;
+  if (profile.acceptsPokes !== undefined) assertBoolean(profile.acceptsPokes, "Profile pokes");
+  return {
+    ...(profile as unknown as ContactProfileSnapshot),
+    acceptsPokes: profile.acceptsPokes === true,
+  };
 }
 
 export function parseContact(value: unknown): ContactSnapshot {

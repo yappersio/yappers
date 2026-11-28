@@ -143,6 +143,20 @@ export const messagesMessages = {
   reactionError: (code: string) => commandErrorMessage("fr", code, "messages.reactionError"),
 
   // Composer.
+  pokes: {
+    action: "Envoyer un pic",
+    menu: (name: string) => `Actions de pic pour ${name}`,
+    mute: "Ne pas accepter les pics de cette personne",
+    unmute: "Accepter les pics de cette personne",
+    received: (name: string) => `👋 ${name} t'a envoyé un pic`,
+    peerOff: (name: string) => `${name} n'accepte pas les pics`,
+    offline: "Hors ligne",
+    muted: (name: string) => `Tu n'acceptes pas les pics de ${name}`,
+    wait: (seconds: number) => `Attends ${seconds} s`,
+    unavailable: "Les pics ne sont pas disponibles ici",
+    selfOff: "Active « Recevoir des pokes » pour piquer les amis qui l’ont aussi activé.",
+  },
+
   composerPlaceholder: (name: string) => `Écrire à ${name}`,
   mobileComposerPlaceholder: "Message…",
   composerLabel: (name: string) => `Message pour ${name}`,
