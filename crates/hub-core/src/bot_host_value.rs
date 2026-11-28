@@ -53,6 +53,20 @@ pub enum HostValueError {
     Malformed,
 }
 
+/// The most items a list or map reserves before its items are read: a hostile count within the
+/// byte bound still reserves little at every level of nesting; the vector grows as items arrive.
+pub const HOST_VALUE_INITIAL_CAPACITY: usize = 256;
+
+/// What a list or map of `count` items reserves up front.
+#[must_use]
+pub const fn initial_capacity(count: usize) -> usize {
+    if count < HOST_VALUE_INITIAL_CAPACITY {
+        count
+    } else {
+        HOST_VALUE_INITIAL_CAPACITY
+    }
+}
+
 struct Reader<'a> {
     bytes: &'a [u8],
     at: usize,
@@ -136,7 +150,7 @@ impl Reader<'_> {
                 let map = self.bytes[self.at - 1] == 7;
                 let count = self.length()?;
                 if map {
-                    let mut entries = Vec::with_capacity(count);
+                    let mut entries = Vec::with_capacity(initial_capacity(count));
                     for _ in 0..count {
                         self.keys += 1;
                         if self.keys > HOST_VALUE_KEYS {
@@ -159,7 +173,7 @@ impl Reader<'_> {
                     }
                     HostValue::Map(entries)
                 } else {
-                    let mut items = Vec::with_capacity(count);
+                    let mut items = Vec::with_capacity(initial_capacity(count));
                     for _ in 0..count {
                         items.push(self.value(depth + 1)?);
                     }

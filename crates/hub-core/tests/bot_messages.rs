@@ -393,6 +393,39 @@ fn a_full_message_body_with_embeds_and_components_fits_one_channel_object() {
     );
 }
 
+#[test]
+fn an_embed_time_past_what_a_reader_can_show_is_refused_on_encode_and_decode() {
+    let at = |timestamp_ms: u64| {
+        payload(
+            Some(
+                BoundedVec::new(vec![BotEmbed {
+                    timestamp_ms: Some(timestamp_ms),
+                    ..embed()
+                }])
+                .unwrap(),
+            ),
+            None,
+        )
+    };
+    assert!(encode_canonical_body(&at(BOT_EMBED_LATEST_TIMESTAMP_MS)).is_ok());
+    for late in [BOT_EMBED_LATEST_TIMESTAMP_MS + 1, u64::MAX] {
+        assert_eq!(
+            at(late).validate_shape(),
+            Err(ChannelMessagePayloadError::InvalidBotMessage(
+                BotMessageShapeError::InvalidTimestamp
+            ))
+        );
+        assert!(encode_canonical_body(&at(late)).is_err());
+        // The same bytes a hostile bot writes by hand: field 28 with the late time.
+        let without = encode_canonical_body(&payload(None, None)).unwrap();
+        let embeds = postcard::to_allocvec(at(late).ext.embeds.as_ref().unwrap()).unwrap();
+        let mut entry = vec![28, u8::try_from(embeds.len()).unwrap()];
+        entry.extend_from_slice(&embeds);
+        let bytes = [without.as_slice(), &region(&entry)].concat();
+        assert!(decode_canonical_body::<ChannelMessagePayload>(&bytes).is_err());
+    }
+}
+
 // ---- host values ----
 
 #[test]
@@ -494,6 +527,9 @@ fn every_host_value_bound_and_hostile_input_is_refused() {
     );
     assert_eq!(decode(&[4, 0, 0]), Err(Malformed));
     assert_eq!(decode(&[]), Err(Malformed));
+    // A hostile count reserves at most the initial capacity at any level.
+    assert_eq!(initial_capacity(8_000), HOST_VALUE_INITIAL_CAPACITY);
+    assert_eq!(initial_capacity(3), 3);
     // The extremes of an integer round-trip.
     for integer in [i64::MIN, i64::MAX, 0, -1] {
         let bytes = HostValue::Integer(integer)

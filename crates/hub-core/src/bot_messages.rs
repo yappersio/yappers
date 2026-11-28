@@ -18,6 +18,9 @@ use crate::{
 
 /// The most embeds one message carries.
 pub const BOT_EMBEDS: usize = 3;
+/// The latest embed time: the last millisecond a JavaScript `Date` holds (ECMA-262's time
+/// range), so every reader can show any embed time a bot may write.
+pub const BOT_EMBED_LATEST_TIMESTAMP_MS: u64 = 8_640_000_000_000_000;
 /// The most fields one embed carries.
 pub const BOT_EMBED_FIELDS: usize = 10;
 pub const BOT_EMBED_TITLE_BYTES: usize = 256;
@@ -128,6 +131,8 @@ pub enum BotMessageShapeError {
     InvalidColor,
     #[error("a thumbnail names no attachment of the message")]
     InvalidThumbnail,
+    #[error("an embed time is past the latest time a reader can show")]
+    InvalidTimestamp,
     #[error("the embeds or components are larger than their bound")]
     TooLarge,
     #[error("a component row holds neither buttons nor exactly one select")]
@@ -198,6 +203,12 @@ pub fn validate_embeds(embeds: &BotEmbeds, attachments: usize) -> Result<(), Bot
             .is_some_and(|index| usize::from(index) >= attachments)
         {
             return Err(BotMessageShapeError::InvalidThumbnail);
+        }
+        if embed
+            .timestamp_ms
+            .is_some_and(|time| time > BOT_EMBED_LATEST_TIMESTAMP_MS)
+        {
+            return Err(BotMessageShapeError::InvalidTimestamp);
         }
     }
     if postcard::to_allocvec(embeds).map_or(true, |encoded| encoded.len() > BOT_EMBEDS_BYTES) {
