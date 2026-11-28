@@ -51,6 +51,12 @@ import { dmTray, dmTrayKey, useDmTray } from "./dmTrayStore";
 import { DmTypingLine } from "./DmTypingLine";
 import { dmComposerLimit, encodeMessageDraft } from "./messagesModel";
 import { useDmTypingSender } from "./useDmTypingSender";
+import { useDmPoke } from "./useDmPoke";
+import {
+  isPokeCommand,
+  pokeCooldownSeconds,
+  pokeReasonMessage,
+} from "./pokeModel";
 import { PollCreateDialog, type NewPoll } from "../messageBody/PollCreateDialog";
 import { sendDirectPoll } from "../../bridge/backend";
 
@@ -195,6 +201,11 @@ export function MessageComposer({
   );
   // The friend is told while the reader types.
   const typing = useDmTypingSender(peerAccountId);
+  const poke = useDmPoke(accountId, peerAccountId);
+  const pokeText = text.pokes;
+  function pokeReason(): string | null {
+    return pokeReasonMessage(pokeText, poke.gate, peerName, poke.cooldownMs);
+  }
 
   // Changes to the draft that are not typing: a picked name, an emoji, a paste kept as text.
   const followRef = useRef<(next: string) => void>(() => undefined);
@@ -285,6 +296,31 @@ export function MessageComposer({
 
   function submit() {
     const generation = dmDrafts.get(key)?.generation;
+    if (!withFiles && isPokeCommand(draft)) {
+      const blocked = pokeReason();
+      if (blocked !== null) {
+        setNotice(blocked);
+        clearSubmitted(generation);
+        typing.stop();
+        return;
+      }
+      setNotice(null);
+      clearSubmitted(generation);
+      typing.stop();
+      void poke.send().then((outcome) => {
+        if (currentKey.current !== key || outcome === "written") return;
+        setNotice(
+          outcome === "peer_does_not_accept"
+            ? pokeText.peerOff(peerName)
+            : outcome === "cooldown"
+              ? pokeText.wait(pokeCooldownSeconds(poke.cooldownMs))
+              : outcome === "no_live_connection"
+                ? pokeText.offline
+                : pokeText.unavailable,
+        );
+      });
+      return;
+    }
     if (isSendDiagnostics(draft)) {
       if (asking.current) return;
       asking.current = true;

@@ -7,6 +7,16 @@ export const settingsMessages = {
   exportLogsAction: "Guardar ZIP",
   logsExported: "Registros exportados.",
   blockedPeople: "Personas bloqueadas",
+  pokes: {
+    title: "Toques",
+    description: "Un pequeño toque entre amigos que están en línea a la vez.",
+    toggle: "Recibir toques",
+    toggleDescription:
+      "Tus amigos podrán darte un toque mientras ambos estéis en línea. Desactivado por defecto.",
+    selfOffHint: "Actívalo para dar toques a amigos que también lo tengan activado.",
+    failedTitle: "No se pudo guardar.",
+    failed: "La opción no cambió. Inténtalo de nuevo.",
+  },
   downloadsTitle: "Descargas",
   downloadsDm: "Mensaje directo",
   downloadsRefresh: "Actualizar",

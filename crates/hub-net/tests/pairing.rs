@@ -41,11 +41,12 @@ use hub_crypto::{
     open_pairing_confirmation, seal_pairing_confirmation,
 };
 use hub_net::{
-    AuthenticatedTransportPeer, EndpointConfig, EndpointMode, HubProtocol, HubRouterBuilder,
-    PairingBootstrapDelivery, PairingBootstrapService, PairingClient, PairingClientError,
-    PairingComparisonAnswer, PairingComparisonPoll, PairingHandler, PairingRecoveryService,
-    PairingRecoveryServiceError, PairingResponseDelivery, PairingService, PairingServiceError,
-    PreparedPairingBootstrap, PreparedPairingRecovery, PreparedPairingResponse,
+    AuthenticatedTransportPeer, ConnectionPurpose, EndpointConfig, EndpointMode, HubProtocol,
+    HubRouterBuilder, PairingBootstrapDelivery, PairingBootstrapService, PairingClient,
+    PairingClientError, PairingComparisonAnswer, PairingComparisonPoll, PairingHandler,
+    PairingRecoveryService, PairingRecoveryServiceError, PairingResponseDelivery, PairingService,
+    PairingServiceError, PreparedPairingBootstrap, PreparedPairingRecovery,
+    PreparedPairingResponse, endpoint_purpose,
 };
 use iroh::SecretKey;
 use tokio::sync::Mutex;
@@ -744,6 +745,11 @@ async fn comparison_confirm_answers_pending_until_the_joiner_confirms() {
         }
         PairingComparisonPoll::Pending(_) => panic!("the joiner confirmed but stayed pending"),
     }
+    assert_eq!(
+        endpoint_purpose(client.id()),
+        Some(ConnectionPurpose::pairing()),
+        "the pairing handler tags its authenticated peer"
+    );
 
     client.close().await;
     router.shutdown().await.unwrap();

@@ -61,6 +61,8 @@ pub struct ProfileReduction {
     /// The command list `profile`'s operation names (a bot's slash commands), kept outside the
     /// stored ProfileView shape like the banner.
     pub commands: Option<hub_core::bot_commands::BotCommandsRef>,
+    /// Whether the selected profile accepts friend pokes; absent means false.
+    pub accepts_pokes: bool,
     pub heads: Vec<OperationId>,
     pub accepted: Vec<AcceptedProfileOperation>,
     pub buffered: Vec<BufferedProfileOperation>,
@@ -384,6 +386,14 @@ fn reduce_profile_iter<'a>(
     let commands = profile
         .as_ref()
         .and_then(|selected| profile_body(selected.operation_id, &indexed).ext.commands);
+    let accepts_pokes = profile
+        .as_ref()
+        .and_then(|selected| {
+            profile_body(selected.operation_id, &indexed)
+                .ext
+                .accepts_pokes
+        })
+        .unwrap_or(false);
 
     Ok(ProfileReduction {
         account_id,
@@ -392,6 +402,7 @@ fn reduce_profile_iter<'a>(
         small_avatar_ref,
         automated,
         commands,
+        accepts_pokes,
         heads,
         accepted,
         buffered,

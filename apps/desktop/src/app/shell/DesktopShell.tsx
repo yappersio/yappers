@@ -41,6 +41,7 @@ import { PersonProfileProvider } from "../../features/profile/PersonProfileHost"
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { uiLayoutStore } from "../../state/layout/uiLayoutStore";
 import { NotificationOwner } from "../notifications/NotificationOwner";
+import { PokeOwner } from "../../features/messages/PokeOwner";
 import { OpenIntentDispatcher } from "../open-intents/OpenIntentOwners";
 import {
   productLocationState,
@@ -166,6 +167,7 @@ function ReadyDesktopShell({ backend, account, revision }: ReadyDesktopShellProp
       <ManagedBackgroundLifecycleOwner />
       <CurrentDeviceRevocationOwner />
       <NotificationOwner key={inboxLifetimeKey(account)} accountId={account.accountId} />
+      <PokeOwner accountId={account.accountId} />
       <GroupCallNotice accountId={account.accountId} />
       <OpenIntentDispatcher accountId={account.accountId} revision={revision} />
       <DmCallIncomingHost accountId={account.accountId} />

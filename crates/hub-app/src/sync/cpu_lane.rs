@@ -47,6 +47,8 @@ pub(crate) struct DocumentCpuLane {
     samples: Mutex<Samples>,
     #[cfg(test)]
     queued_notice: tokio::sync::Notify,
+    #[cfg(test)]
+    admissions: AtomicUsize,
 }
 impl Default for DocumentCpuLane {
     fn default() -> Self {
@@ -65,6 +67,8 @@ impl DocumentCpuLane {
             samples: Mutex::new(Samples::default()),
             #[cfg(test)]
             queued_notice: tokio::sync::Notify::new(),
+            #[cfg(test)]
+            admissions: AtomicUsize::new(0),
         }
     }
 }
@@ -107,6 +111,8 @@ impl DocumentCpuLane {
         if Instant::now() >= deadline {
             return Err(CpuLaneError::Deadline);
         }
+        #[cfg(test)]
+        self.admissions.fetch_add(1, Ordering::AcqRel);
         Ok(CpuAdmission {
             permit,
             lane: Arc::clone(self),
@@ -139,6 +145,11 @@ impl DocumentCpuLane {
     #[cfg(test)]
     pub(crate) fn available_queued_for_test(&self) -> usize {
         self.queued.available_permits()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn admissions_for_test(&self) -> usize {
+        self.admissions.load(Ordering::Acquire)
     }
 
     #[cfg(any(test, feature = "scale-lab"))]

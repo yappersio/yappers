@@ -32,6 +32,8 @@ extensions! {
         6 => automated: bool,
         /// The profile's command list reference (`ProfileSetExt::commands`).
         8 => commands: crate::bot_commands::BotCommandsRef,
+        /// Whether friends may send this account ephemeral pokes. Absent means false.
+        10 => accepts_pokes: bool,
     }
 }
 
@@ -99,6 +101,9 @@ impl ProfileCardUnsigned {
         {
             return Err(ProfileCardShapeError::InvalidCommands);
         }
+        if self.ext.accepts_pokes == Some(false) {
+            return Err(ProfileCardShapeError::InvalidPokesFlag);
+        }
         Ok(())
     }
 }
@@ -127,6 +132,8 @@ pub enum ProfileCardShapeError {
     InvalidAutomatedFlag,
     #[error("profile card command list reference is invalid")]
     InvalidCommands,
+    #[error("profile card poke flag is absent when unset, never false")]
+    InvalidPokesFlag,
 }
 
 impl private::Sealed for ProfileCardUnsigned {}

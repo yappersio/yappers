@@ -1583,6 +1583,15 @@ impl AccountNetworkRuntime {
     pub fn dm_typing_sender(&self) -> crate::DmTypingSender {
         self.server.dm_typing_sender()
     }
+    pub fn dm_poke_sender(&self) -> crate::DmPokeSender {
+        self.server.dm_poke_sender()
+    }
+    pub async fn send_dm_poke(
+        &self,
+        peer: hub_core::ids::AccountId,
+    ) -> Result<crate::DmPokeSendOutcome, crate::DmPokeError> {
+        self.server.send_dm_poke(peer).await
+    }
     pub async fn send_dm_typing(
         &self,
         peer: hub_core::ids::AccountId,

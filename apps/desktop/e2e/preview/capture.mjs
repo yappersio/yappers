@@ -57,9 +57,11 @@ import { chromium, webkit } from "playwright-core";
 import { launchBundledChromium } from "../visual/compare.mjs";
 import { buildContactSheet } from "./contact-sheet.mjs";
 import { collectClippedInk } from "./ink-clip.mjs";
+import { collectTextOverlaps } from "./text-overlap.mjs";
 import {
   catalogueIdsForPackage,
   PREVIEW_SCENARIO_NAMES,
+  previewAccountKey,
   previewIds,
   SCENARIO_CATALOGUE,
 } from "./index.mjs";
@@ -807,9 +809,10 @@ async function capture(browser, group, options, defects, notes) {
   });
   const page = await context.newPage();
   // The installed theme is read by the pre-paint script and by the app's own theme store.
-  if (options.themeFile) await page.addInitScript((theme) => {
+  if (options.themeFile) await page.addInitScript(({ theme, key }) => {
+    try { localStorage.setItem(key, JSON.stringify(theme)); } catch {}
     try { localStorage.setItem("hub.theme.v1", JSON.stringify(theme)); } catch {}
-  }, options.themeFile);
+  }, { theme: options.themeFile, key: previewAccountKey("hub.theme.v1") });
   if (options.safeArea) await page.addInitScript(([top, bottom]) => {
     const apply = () => {
       document.documentElement?.style.setProperty("--hub-mobile-safe-top", `${top}px`);
@@ -1051,6 +1054,12 @@ async function capture(browser, group, options, defects, notes) {
         });
         if (regions) await writeFile(path.join(outDir, `${testCase.name}--regions.json`),JSON.stringify(regions));
         await page.screenshot({ path: path.join(outDir, `${testCase.name}.png`), animations: "disabled" });
+      }
+      if (await page.locator(".devices-network-stage").count()) {
+        const overlaps = await page.evaluate(collectTextOverlaps);
+        for (const overlap of overlaps) {
+          errors.push(`Text overlap: ${overlap.a} / ${overlap.b} (${overlap.overlap})`);
+        }
       }
       if (options.keyboard) {
         const client = await context.newCDPSession(page);

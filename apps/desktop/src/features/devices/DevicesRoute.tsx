@@ -13,7 +13,6 @@ import { HubDisclosure } from "../../shared/ui/primitive/HubDisclosure";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { useUtilityStore } from "../../state/utility/utilityStore";
 import { DeviceInspector } from "./DeviceInspector";
-import { DeviceMap } from "./DeviceMap";
 import { DeviceRemovalNotice } from "./DeviceRemovalNotice";
 import { ConnectedPeers } from "./ConnectedPeers";
 import { CurrentDeviceRevocationNotice } from "./CurrentDeviceRevocation";
@@ -213,19 +212,11 @@ export function DevicesRoute({
             description={messages.devices.onlyThisDeviceDescription}
             actions={primaryAction}
           />
-        ) : (
-          <DeviceMap
-            accountId={projection.accountId}
-            devices={projection.devices}
-            localDeviceId={projection.localDeviceId}
-            localDeviceGeneration={projection.localDeviceGeneration}
-            selected={selectedTarget}
-            onSelect={inspect}
-          />
-        )}
+        ) : null}
 
         {!revoked && local !== undefined && <ConnectedPeers binding={{ accountId: projection.accountId,
-          localDeviceId: projection.localDeviceId, localDeviceGeneration: projection.localDeviceGeneration }} />}
+          localDeviceId: projection.localDeviceId, localDeviceGeneration: projection.localDeviceGeneration }}
+          devices={projection.devices} selected={selectedTarget} onSelect={inspect} />}
 
         <HubDisclosure
           open={detailsOpen}

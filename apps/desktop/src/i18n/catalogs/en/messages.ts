@@ -143,6 +143,21 @@ export const messagesMessages = {
   unpinFailed: "Couldn't unpin the message",
   reactionError: (code: string) => commandErrorMessage("en", code, "messages.reactionError"),
 
+  // Pokes: an opt-in, live-only nudge. No message is stored.
+  pokes: {
+    action: "Poke",
+    menu: (name: string) => `Poke actions for ${name}`,
+    mute: "Don't accept pokes from this person",
+    unmute: "Accept pokes from this person",
+    received: (name: string) => `👋 ${name} poked you`,
+    peerOff: (name: string) => `${name} doesn't accept pokes`,
+    offline: "Not online",
+    muted: (name: string) => `You don't accept pokes from ${name}`,
+    wait: (seconds: number) => `Wait ${seconds}s`,
+    unavailable: "Poking isn't available here",
+    selfOff: "Turn on Receive pokes to poke friends who have it on too.",
+  },
+
   // Composer.
   composerPlaceholder: (name: string) => `Message ${name}`,
   mobileComposerPlaceholder: "Message…",

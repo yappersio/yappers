@@ -2,6 +2,7 @@ import { BAHNSCHRIFT, type ThemePackMeta } from "../../theme/packMeta";
 
 export const pixelMeta = {
   id: "pixel",
+  orbit: "pixel",
   looks: [
     { id: "pixel-light", scheme: "light", native: true },
     { id: "pixel-dark", scheme: "dark", native: false },

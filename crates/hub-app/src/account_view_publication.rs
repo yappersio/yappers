@@ -255,13 +255,15 @@ impl From<AccountViewPublicationError> for PrepareAcceptedArtifactIngressError {
 }
 
 /// What a profile shows beside its stored view, which keeps its shape without them: its banner
-/// (C25) and whether it declares the account automated (a bot).
+/// (C25), whether it declares the account automated (a bot), its command list, and whether it
+/// accepts friend pokes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ProfileFacts {
     pub(crate) banner: Option<ProfileBannerKey>,
     pub(crate) automated: bool,
     /// The command list the profile names (a bot's slash commands).
     pub(crate) commands: Option<hub_core::bot_commands::BotCommandsRef>,
+    pub(crate) accepts_pokes: bool,
 }
 
 /// Per account, its last published view's profile operation and that profile's facts.
@@ -663,6 +665,18 @@ impl HubApp {
         Ok(self
             .profile_facts(account_id, operation_id)?
             .map(|facts| facts.automated))
+    }
+
+    /// Whether `account_id`'s profile operation `operation_id`, which a view the caller read
+    /// selected, accepts friend pokes; read like [`Self::profile_banner`].
+    pub(crate) fn profile_accepts_pokes(
+        &self,
+        account_id: AccountId,
+        operation_id: OperationId,
+    ) -> Result<Option<bool>, RebuildAccountViewError> {
+        Ok(self
+            .profile_facts(account_id, operation_id)?
+            .map(|facts| facts.accepts_pokes))
     }
 
     /// The facts of `account_id`'s profile operation `operation_id` the stored view does not
@@ -1935,6 +1949,7 @@ fn profile_facts_of(profile: &hub_viewbase::ProfileReduction) -> ProfileFacts {
         banner: profile.banner.clone(),
         automated: profile.automated,
         commands: profile.commands,
+        accepts_pokes: profile.accepts_pokes,
     }
 }
 

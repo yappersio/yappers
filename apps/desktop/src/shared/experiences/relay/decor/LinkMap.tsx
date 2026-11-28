@@ -18,7 +18,7 @@
 // same facts, with how each node is reached, are a list for assistive
 // technology.
 
-import { useRef, type CSSProperties } from "react";
+import { useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 
 import { useI18n } from "../../../../i18n/I18nProvider";
 import type { MessageCatalog } from "../../../../i18n/types";
@@ -59,6 +59,27 @@ export const LINK_MAP_FRAME: LinkMapFrame = {
   charW: 5.5,
 };
 const { box: BOX, labelChars: LABEL_CHARS } = LINK_MAP_FRAME;
+/** The field and "+N" corner the design frame keeps, at the measured width. */
+const FIELD = LINK_MAP_FRAME.field;
+const MORE = LINK_MAP_FRAME.more;
+/** A wider box may show more of a name: one more column for each 40 px past the design box. */
+const LABEL_STEP = 40;
+const LABEL_MAX = 10;
+/** The 1 px edge either side of the drawing. */
+const EDGE = 2;
+
+/** Relay's frame at a measured drawing width: the design height, the width the root holds. */
+export function relayFrame(w: number): LinkMapFrame {
+  const width = Math.max(1, Math.round(w * 100) / 100);
+  return {
+    ...LINK_MAP_FRAME,
+    box: { w: width, h: BOX.h },
+    field: FIELD === undefined ? undefined : { ...FIELD, w: width },
+    more: MORE === undefined ? undefined : { ...MORE, x: Math.max(0, width - (BOX.w - MORE.x)) },
+    labelChars: Math.min(LABEL_MAX, LABEL_CHARS + Math.max(0, Math.floor((width - BOX.w) / LABEL_STEP))),
+  };
+}
+
 /** How far from you towards the relayed peers the diamond sits, and how far it steps off that line. */
 const RELAY_ALONG = 0.55;
 const RELAY_ASIDE = 12;
@@ -130,15 +151,16 @@ function relayCost(
   placed: readonly PlacedLinkNode[],
   lines: readonly (readonly [Point, Point])[],
   size: typeof RELAY_LABELLED | typeof RELAY_DIAMOND,
+  frame: LinkMapFrame,
 ): number {
   let cost = 0;
-  const field = LINK_MAP_FRAME.field;
+  const field = frame.field;
   const top = spot.y - size.up;
   const bottom = spot.y + size.down;
   if (field !== undefined && (top < field.y || bottom > field.y + field.h)) cost += 10_000;
   cost += lines.filter(([a, b]) => distanceToSegment(spot, a, b) < RELAY_LINE_GAP).length * 200;
   for (const node of placed) {
-    const block = blockOf(LINK_MAP_FRAME, node.kind === "node" && node.node.kind === "self");
+    const block = blockOf(frame, node.kind === "node" && node.node.kind === "self");
     const across =
       Math.min(node.x + block.w / 2, spot.x + size.w / 2) -
       Math.max(node.x - block.w / 2, spot.x - size.w / 2);
@@ -221,7 +243,24 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
     device: text.yourDevice,
     state: messages.dock.deviceState,
   };
-  const placed = layoutLinkMap(nodes, LINK_MAP_FRAME, layout).nodes;
+  const root = useRef<HTMLElement>(null);
+  const [width, setWidth] = useState(BOX.w);
+  useLayoutEffect(() => {
+    const element = root.current;
+    if (element === null) return;
+    const read = () => {
+      const next = element.clientWidth > 0 ? element.clientWidth - EDGE : BOX.w;
+      setWidth((current) => (Math.abs(current - next) < 0.5 ? current : next));
+    };
+    read();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(read);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  const w = Math.max(1, width);
+  const frame = relayFrame(w);
+  const placed = layoutLinkMap(nodes, frame, layout).nodes;
   const summary = summariseLinkMap(nodes, edges);
   const others = summary.peers + summary.devices;
   const selfId = nodes.find((node) => node.kind === "self")?.id ?? null;
@@ -239,8 +278,8 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
     const to = point(placed, edge.to);
     return edge.path === "relayed" || from === null || to === null ? [] : [[from, to] as const];
   });
-  const labelled = cheapest(spots, (spot) => relayCost(spot, placed, lines, RELAY_LABELLED));
-  const bare = cheapest(spots, (spot) => relayCost(spot, placed, lines, RELAY_DIAMOND));
+  const labelled = cheapest(spots, (spot) => relayCost(spot, placed, lines, RELAY_LABELLED, frame));
+  const bare = cheapest(spots, (spot) => relayCost(spot, placed, lines, RELAY_DIAMOND, frame));
   const showLabel = labelled !== null && labelled.cost === 0;
   const relay = (showLabel ? labelled : bare)?.spot ?? null;
   const drawn = edges.flatMap((edge) => {
@@ -249,7 +288,7 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
     return from === null || to === null ? [] : [{ edge, points: edgePoints(edge, from, to, relay) }];
   });
   return (
-    <figure data-scope="link-map" data-part="root" data-status={summary.status.kind}
+    <figure ref={root} data-scope="link-map" data-part="root" data-status={summary.status.kind}
       className="hub-has-scope hub-scope-link-map hub-has-part hub-part-root"
     >
       <div data-scope="link-map" data-part="top" aria-hidden="true"
@@ -258,16 +297,16 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
         <span>{text.title}</span>
         <b>{statusWord(summary.status, text.status)}</b>
       </div>
-      <svg data-scope="link-map" data-part="drawing" viewBox={`0 0 ${BOX.w} ${BOX.h}`} aria-hidden="true" focusable="false"
+      <svg data-scope="link-map" data-part="drawing" viewBox={`0 0 ${w} ${BOX.h}`} aria-hidden="true" focusable="false"
         className="hub-has-scope hub-scope-link-map hub-has-part hub-part-drawing"
       >
         {others === 0 && (
           <g data-scope="link-map" data-part="waiting"
             className="hub-has-scope hub-scope-link-map hub-has-part hub-part-waiting"
           >
-            <circle cx={BOX.w / 2} cy={78} r={26} data-ring="inner" />
-            <circle cx={BOX.w / 2} cy={78} r={48} data-ring="outer" />
-            <text x={BOX.w / 2} y={140} textAnchor="middle" data-part="label"
+            <circle cx={w / 2} cy={78} r={26} data-ring="inner" />
+            <circle cx={w / 2} cy={78} r={48} data-ring="outer" />
+            <text x={w / 2} y={140} textAnchor="middle" data-part="label"
               className="hub-has-part hub-part-label"
             >
               {text.waiting}
@@ -350,7 +389,7 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
               <text x={node.x} y={node.y + 17} textAnchor="middle" data-part="label" data-user-text=""
                 className="hub-has-part hub-part-label"
               >
-                {linkLabel(node.node, LABEL_CHARS)}
+                {linkLabel(node.node, frame.labelChars)}
               </text>
             </g>
           ),

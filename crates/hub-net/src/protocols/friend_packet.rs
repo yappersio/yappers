@@ -122,6 +122,7 @@ impl FriendPacketClient {
     ) -> Result<FriendReceipt, FriendPacketClientError> {
         let outbound = OutboundArtifactAuthority::new(&body.authority, authority_plan)?;
         let request_wire_bytes = encoded_packet_request_bytes(body, outbound.exact_framed_bytes())?;
+        let destination_id = destination.id;
         let (connection, stream) = self.open_stream(endpoint, destination).await?;
         let mut authority_admission = connection.begin_authority_transfer();
         let result = match AuthorityExchangeDeadline::start(self.deadline_policy) {
@@ -139,6 +140,12 @@ impl FriendPacketClient {
             Err(error) => Err(error.into()),
         };
         drop(authority_admission);
+        if result.is_ok() {
+            crate::connection_observer::tag_endpoint_purpose(
+                destination_id,
+                crate::connection_observer::ConnectionPurpose::friend(body.packet.to_account),
+            );
+        }
         // Every request on a pooled connection settles, so the pool can close it once idle.
         connection
             .finish(result.is_ok() || matches!(&result, Err(FriendPacketClientError::NoReceipt)));
@@ -179,6 +186,43 @@ impl FriendPacketClient {
         .and_then(|r| r);
         // An optional notice's stream error is not a reason to evict a healthy
         // DM pool connection. A closed transport is removed by normal checkout.
+        connection.finish(true);
+        result
+    }
+
+    /// One ephemeral poke on an already-live pooled connection, sealed like a
+    /// typing notice: no dial, packet, receipt or mailbox fallback.
+    pub async fn send_poke_on_live_connection(
+        &self,
+        endpoint: &IrohEndpoint,
+        destination: crate::IrohEndpointId,
+        device: &hub_crypto::DeviceKeyBundle,
+        mut unsigned: hub_core::dm_poke::DmPokeUnsigned,
+    ) -> Result<FriendTypingSendOutcome, FriendTypingSendError> {
+        let Some(connection) =
+            self.connections
+                .checkout(endpoint.id(), destination, HubProtocol::FriendPacket)
+        else {
+            return Ok(FriendTypingSendOutcome::NoLiveConnection);
+        };
+        let result = timeout(Duration::from_secs(2), async {
+            unsigned.sequence = connection
+                .next_typing_sequence()
+                .ok_or(FriendTypingSendError::SequenceExhausted)?;
+            let secret = poke_exporter(&connection)?;
+            let notice = secret
+                .seal(device, unsigned)
+                .map_err(|_| FriendTypingSendError::Binding)?;
+            let mut stream = connection.open_bi().await?;
+            crate::write_wire_body(stream.send_mut(), &notice, Duration::from_secs(2)).await?;
+            stream.finish_request()?;
+            stream.require_response_end(Duration::from_secs(2)).await?;
+            Ok(FriendTypingSendOutcome::Written)
+        })
+        .await
+        .map_err(|_| FriendTypingSendError::Timeout)
+        .and_then(|r| r);
+        // A dropped poke is no reason to evict a healthy DM connection.
         connection.finish(true);
         result
     }
@@ -359,11 +403,25 @@ pub trait FriendPacketService: Send + Sync + std::fmt::Debug + 'static {
     fn allow_positive_receipt(&self) -> bool {
         true
     }
+    /// Cheap per-peer admission for a live-only notice, checked before its body
+    /// is decoded: the connection's peer budget and, for a poke, the receiver's
+    /// opt-in. A refused notice is dropped without an event or any body work.
+    fn admit_live_notice(&self, _peer: AuthenticatedTransportPeer, _kind: LiveNoticeKind) -> bool {
+        true
+    }
     /// Optional live-only one-way service. Never called for mailbox packets.
     fn handle_typing(
         &self,
         _peer: AuthenticatedTransportPeer,
         _body: hub_core::dm_typing::DmTypingNotice,
+    ) -> impl Future<Output = Result<(), FriendPacketServiceError>> + Send {
+        async { Ok(()) }
+    }
+    /// Optional live-only one-way service. Never called for mailbox packets.
+    fn handle_poke(
+        &self,
+        _peer: AuthenticatedTransportPeer,
+        _body: hub_core::dm_poke::DmPokeNotice,
     ) -> impl Future<Output = Result<(), FriendPacketServiceError>> + Send {
         async { Ok(()) }
     }
@@ -383,6 +441,13 @@ pub trait FriendPacketService: Send + Sync + std::fmt::Debug + 'static {
         body: FriendPacketBody,
         authority: FinalizedArtifactAuthorityEvidence,
     ) -> impl Future<Output = Result<PreparedFriendReceipt, FriendPacketServiceError>> + Send;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiveNoticeKind {
+    Typing,
+    Poke,
+    AppRealtime,
 }
 
 #[derive(Debug)]
@@ -514,6 +579,7 @@ impl<S: FriendPacketService> FriendPacketHandler<S> {
                 MessageType::Packet,
                 MessageType::DmTyping,
                 MessageType::DmAppRealtime,
+                MessageType::DmPoke,
             ],
             first_request_deadline,
             deadline.hard_deadline(),
@@ -542,6 +608,7 @@ impl<S: FriendPacketService> FriendPacketHandler<S> {
                 .await
                 .map_err(AcceptError::from_err)?;
             if typing.ready.load(std::sync::atomic::Ordering::Acquire)
+                && self.service.admit_live_notice(peer, LiveNoticeKind::Typing)
                 && let Ok(notice) = frame.decode::<hub_core::dm_typing::DmTypingNotice>()
                 && let Ok(secret) = typing_exporter(connection)
                 && secret.verify(&notice).is_ok()
@@ -563,12 +630,43 @@ impl<S: FriendPacketService> FriendPacketHandler<S> {
                 .await
                 .map_err(AcceptError::from_err);
         }
+        if frame.header().message_type() == MessageType::DmPoke {
+            stream
+                .require_request_end(Duration::from_secs(2))
+                .await
+                .map_err(AcceptError::from_err)?;
+            // The receiver's opt-out and the peer's notice budget are checked before the body is decoded.
+            if typing.ready.load(std::sync::atomic::Ordering::Acquire)
+                && self.service.admit_live_notice(peer, LiveNoticeKind::Poke)
+                && let Ok(notice) = frame.decode::<hub_core::dm_poke::DmPokeNotice>()
+                && let Ok(secret) = poke_exporter(connection)
+                && secret.verify(&notice).is_ok()
+                && typing.last.fetch_max(
+                    notice.unsigned.sequence,
+                    std::sync::atomic::Ordering::AcqRel,
+                ) < notice.unsigned.sequence
+            {
+                // A refused poke is dropped silently; no receipt is manufactured.
+                let _ = timeout(
+                    Duration::from_secs(2),
+                    self.service.handle_poke(peer, notice),
+                )
+                .await;
+            }
+            return stream
+                .finish_response(Duration::from_secs(2))
+                .await
+                .map_err(AcceptError::from_err);
+        }
         if frame.header().message_type() == MessageType::DmAppRealtime {
             stream
                 .require_request_end(Duration::from_secs(2))
                 .await
                 .map_err(AcceptError::from_err)?;
             if typing.ready.load(std::sync::atomic::Ordering::Acquire)
+                && self
+                    .service
+                    .admit_live_notice(peer, LiveNoticeKind::AppRealtime)
                 && let Ok(realtime) =
                     frame.decode::<hub_core::webxdc_realtime::DmAppRealtimeFrame>()
                 && let Ok(secret) = app_realtime_exporter(connection)
@@ -1076,6 +1174,21 @@ fn app_realtime_exporter(
     hub_crypto::webxdc_realtime::DmAppRealtimeExporterSecret::from_bytes(secret)
         .map_err(|_| FriendTypingSendError::Binding)
 }
+fn poke_exporter(
+    connection: &HubConnection,
+) -> Result<hub_crypto::dm_poke::DmPokeExporterSecret, FriendTypingSendError> {
+    let mut secret = zeroize::Zeroizing::new([0; 32]);
+    connection
+        .export_keying_material(
+            &mut secret[..],
+            hub_core::dm_poke::DM_POKE_EXPORTER_LABEL,
+            b"friend-packet-live-only",
+        )
+        .map_err(|_| FriendTypingSendError::Binding)?;
+    hub_crypto::dm_poke::DmPokeExporterSecret::from_bytes(secret)
+        .map_err(|_| FriendTypingSendError::Binding)
+}
+
 fn typing_exporter(
     connection: &HubConnection,
 ) -> Result<hub_crypto::dm_typing::DmTypingExporterSecret, FriendTypingSendError> {

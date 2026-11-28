@@ -400,6 +400,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::ServerLinkRelayUnreachable { .. } => "server_link_relay_unreachable",
             DesktopStateError::RelayUnreachable { .. } => "relay_unreachable",
             DesktopStateError::PresenceSettingsUnavailable => "presence_settings_unavailable",
+            DesktopStateError::PokeSettingsUnavailable => "poke_settings_unavailable",
             DesktopStateError::ReceiptSettingsUnavailable => "receipt_settings_unavailable",
             DesktopStateError::Scoped(kind) => kind.code(),
             DesktopStateError::SoundboardRateLimited { .. } => "soundboard_rate_limited",
@@ -3097,6 +3098,117 @@ pub async fn send_dm_typing(
         .send_dm_typing(peer_account_id, active)
         .await
         .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn dm_poke_state(
+    peer_account_id: String,
+    state: Active,
+) -> Result<crate::state::DmPokeStateResponse, CommandError> {
+    state
+        .dm_poke_state(peer_account_id)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn send_dm_poke(
+    peer_account_id: String,
+    state: Active,
+) -> Result<crate::state::DmPokeResponse, CommandError> {
+    state
+        .send_dm_poke(peer_account_id)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn dm_poke_settings(
+    state: Active,
+) -> Result<crate::state::PokeSettingsResponse, CommandError> {
+    state.poke_settings().await.map_err(Into::into)
+}
+
+/// Sets the signed "Receive pokes" opt-in and republishes the profile card.
+#[tauri::command]
+pub async fn set_poke_receive(
+    enabled: bool,
+    app: AppHandle,
+    state: Active,
+) -> Result<AppSnapshot, CommandError> {
+    let result = state.set_poke_receive(enabled).await;
+    emit_snapshot_result(&app, &state, result)
+}
+
+#[tauri::command]
+pub async fn set_dm_poke_muted(
+    peer_account_id: String,
+    muted: bool,
+    state: Active,
+) -> Result<crate::state::DmPokeStateResponse, CommandError> {
+    state
+        .set_dm_poke_muted(peer_account_id, muted)
+        .await
+        .map_err(Into::into)
+}
+
+/// Swarm hooks: a modified client sends one poke without the local gates.
+#[tauri::command]
+pub async fn swarm_poke_forced(
+    peer_account_id: String,
+    at_ms: u64,
+    state: Active,
+) -> Result<crate::state::DmPokeResponse, CommandError> {
+    #[cfg(feature = "swarm-hooks")]
+    {
+        return state
+            .poke_forced(peer_account_id, at_ms)
+            .await
+            .map_err(Into::into);
+    }
+    #[cfg(not(feature = "swarm-hooks"))]
+    {
+        let _ = (peer_account_id, at_ms, state);
+        Err(CommandError::from_code("swarm_hooks_disabled"))
+    }
+}
+
+/// Swarm hooks: a burst of fresh forced pokes.
+#[tauri::command]
+pub async fn swarm_poke_flood(
+    peer_account_id: String,
+    count: u32,
+    state: Active,
+) -> Result<u32, CommandError> {
+    #[cfg(feature = "swarm-hooks")]
+    {
+        return state
+            .poke_flood(peer_account_id, count)
+            .await
+            .map_err(Into::into);
+    }
+    #[cfg(not(feature = "swarm-hooks"))]
+    {
+        let _ = (peer_account_id, count, state);
+        Err(CommandError::from_code("swarm_hooks_disabled"))
+    }
+}
+
+/// Swarm hooks: the receiver's delivered/dropped counts and auto-mute.
+#[tauri::command]
+pub async fn swarm_poke_stats(
+    peer_account_id: String,
+    state: Active,
+) -> Result<crate::state::DmPokeStatsResponse, CommandError> {
+    #[cfg(feature = "swarm-hooks")]
+    {
+        return state.poke_stats(peer_account_id).await.map_err(Into::into);
+    }
+    #[cfg(not(feature = "swarm-hooks"))]
+    {
+        let _ = (peer_account_id, state);
+        Err(CommandError::from_code("swarm_hooks_disabled"))
+    }
 }
 
 /// #37: how far off this device's clock is against our servers, in ms (positive: behind),

@@ -183,29 +183,85 @@
 /* ------------------------------------------------------------------ */
 /* Device map and archived row (S). */
 
-.device-map {
-  display: flex;
-  flex-direction: column;
-  gap: var(--hub-space-4);
-}
-
-.device-map-canvas {
+/* The network view: one large live map beside this device's card and the connection list. */
+.devices-network {
   display: grid;
-  place-items: center;
-  block-size: 260px;
-  border-radius: var(--hub-radius-panel);
-  background: var(--hub-surface-sunken);
-  overflow: hidden;
+  grid-template-columns: minmax(0, 1fr) minmax(280px, 360px);
+  gap: var(--hub-space-4);
+  align-items: start;
 }
+@media (max-width: 860px) { .devices-network { grid-template-columns: minmax(0, 1fr); } }
+.devices-network-side { display: grid; gap: var(--hub-space-4); min-inline-size: 0; }
+.devices-network-stage {
+  position: relative; display: grid; gap: var(--hub-space-2); min-inline-size: 0;
+  /* The orbit reports its ink/shade from the look's tokens on this element. */
+  --orbit-ink: #eef2f8; --orbit-ink-muted: rgb(238 242 248 / 0.62); --orbit-shade: rgb(4 6 10 / 0.85);
+}
+.devices-network-stage .network-orbit { block-size: clamp(340px, 56vh, 620px); }
+.devices-network-actions { display: inline-flex; align-items: center; gap: var(--hub-space-2); }
+.devices-network-readout {
+  display: flex; justify-content: space-between; gap: var(--hub-space-4); min-inline-size: 0;
+  padding-inline: 2px; font: var(--hub-type-caption);
+  font-family: var(--hub-font-mono, ui-monospace, monospace); letter-spacing: 0.04em;
+  color: var(--hub-text-tertiary); text-shadow: none;
+}
+.devices-network-readout > span { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.devices-network-readout > span:last-child { flex: none; }
+.devices-network-readout b { color: var(--hub-text-primary); font-weight: 600; }
+.devices-network-activity {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center;
+  gap: var(--hub-space-3); min-inline-size: 0;
+  padding-block-start: var(--hub-space-2); border-block-start: 1px solid var(--hub-line-subtle);
+  font: var(--hub-type-caption); font-family: var(--hub-font-mono, ui-monospace, monospace);
+  color: var(--hub-text-secondary);
+}
+.devices-network-activity-title { color: var(--hub-text-tertiary); }
+.devices-network-activity-lines {
+  min-inline-size: 0; display: grid; gap: 1px; margin: 0; padding: 0; list-style: none;
+}
+.devices-network-activity-lines li {
+  display: block; min-inline-size: 0; inline-size: 100%;
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+.devices-network-activity-lines li:nth-child(2) { opacity: 0.66; }
+.devices-network-activity-lines li:nth-child(3) { opacity: 0.4; }
+.devices-network-activity-lines li:first-child { color: var(--hub-text-primary); }
+.devices-network-activity-lines [data-direction="in"] { color: var(--hub-accent); }
+.devices-network-activity-lines [data-direction="out"] { color: var(--hub-warning); }
+.devices-network-legend { flex: none; display: flex; flex-wrap: wrap; gap: var(--hub-space-1) var(--hub-space-3); }
+.devices-network-legend span { display: inline-flex; align-items: center; gap: var(--hub-space-2); white-space: nowrap; }
+.devices-network-legend i { inline-size: 16px; border-block-start: 1px solid var(--hub-accent); }
+.devices-network-legend i[data-line="relay"] { border-block-start: 1px dashed var(--hub-warning); }
+@media (max-width: 600px) {
+  .devices-network-activity { grid-template-columns: auto 1fr; align-items: start; }
+  .devices-network-activity-lines { grid-column: 1 / -1; }
+  .devices-network-legend { justify-self: end; }
+  /* The narrow map keeps peer names; gate captions would cover them. */
+  .network-orbit .orbit-label.orbit-label-gate { display: none; }
+}
+.devices-network-facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--hub-space-2) var(--hub-space-4); margin: 0; }
+.devices-network-facts dt { font: var(--hub-type-caption); letter-spacing: 0.06em; text-transform: uppercase; color: var(--hub-text-tertiary); }
+.devices-network-facts dd { margin: 0; min-inline-size: 0; overflow-wrap: anywhere; color: var(--hub-text-primary); }
 
-.device-map-canvas > .hub-scope-link-map.hub-part-root { margin: 0; }
 .hub-scope-connected-peers.hub-part-root { display: grid; gap: var(--hub-space-3); min-inline-size: 0; }
 .connected-peers-status { min-block-size: 1.5em; margin: 0; color: var(--hub-text-secondary); }
 .connected-peers-placeholder { display: block; block-size: 260px; }
-.connected-peers-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
-  gap: var(--hub-space-3); padding: 0; margin: 0; list-style: none; }
-.connected-peers-list li { display: grid; gap: var(--hub-space-1); min-inline-size: 0; overflow-wrap: anywhere; }
-.connected-peers-list span { color: var(--hub-text-secondary); font: var(--hub-type-caption); }
+.connected-peers-list { display: grid; gap: var(--hub-space-1); margin: 0; padding: 0; list-style: none; }
+.connected-peers-list li { display: grid; grid-template-columns: 8px minmax(0, 1fr) auto; align-items: center;
+  gap: var(--hub-space-3); padding-block: var(--hub-space-2); min-inline-size: 0; }
+.connected-peers-dot { inline-size: 8px; block-size: 8px; border-radius: 50%; background: var(--hub-accent); }
+.connected-peers-list li[data-path="relay"] .connected-peers-dot { background: var(--hub-warning); }
+.connected-peers-list li[data-path="offline"] .connected-peers-dot { background: var(--hub-text-tertiary); }
+.connected-peers-list li[data-kind="mailbox"] .connected-peers-dot,
+.connected-peers-list li[data-kind="push_gateway"] .connected-peers-dot,
+.connected-peers-list li[data-kind="mirror"] .connected-peers-dot { border-radius: 2px; background: var(--hub-info); }
+.connected-peers-name { display: grid; gap: 2px; min-inline-size: 0; }
+.connected-peers-name strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.connected-peers-name span { color: var(--hub-text-secondary); font: var(--hub-type-caption); }
+.connected-peers-rtt { font: var(--hub-type-caption); font-variant-numeric: tabular-nums; color: var(--hub-text-primary); }
+.connected-peers-group { display: grid; gap: var(--hub-space-1); margin-block-start: var(--hub-space-2); }
+.connected-peers-group-title { display: flex; align-items: center; gap: var(--hub-space-1);
+  color: var(--hub-text-tertiary); }
 .hub-scope-connected-peers p { margin-block: 0; }
 .device-map-archive {
   display: flex;
@@ -460,4 +516,56 @@
 .device-cleanup-count {
   margin: 0;
   color: var(--hub-text-secondary);
+}
+
+/* The live connection orbit (features/devices/globe). The canvas fills the panel; labels and the
+ * hover tip are DOM on top, in the look's own type. */
+.network-orbit {
+  position: relative;
+  block-size: clamp(340px, 52vh, 560px);
+  overflow: hidden;
+  border-radius: var(--hub-radius-panel, 0);
+  background: #04060a;
+  touch-action: none;
+}
+.network-orbit-canvas { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; display: block; }
+.network-orbit .orbit-labels { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
+.network-orbit .orbit-label {
+  position: absolute; left: 0; top: 0;
+  display: flex; align-items: center; gap: var(--hub-space-1, 4px);
+  padding: 0;
+  font-family: var(--hub-font-mono, ui-monospace, monospace);
+  font-size: 11px; line-height: 1.25; letter-spacing: 0.04em; white-space: nowrap;
+  color: var(--orbit-ink, var(--hub-text-primary));
+  text-shadow: 0 0 2px var(--orbit-shade, var(--hub-bg-window)), 0 1px 1px var(--orbit-shade, var(--hub-bg-window));
+}
+.network-orbit .orbit-label-glyph { color: var(--orbit-ink-muted, var(--hub-text-tertiary)); font-size: 10px; }
+.network-orbit .orbit-label-dim { opacity: 0.45; }
+.network-orbit .orbit-label-gate { color: var(--orbit-ink-muted, var(--hub-text-tertiary)); }
+.network-orbit .orbit-label[data-collided="true"] { opacity: 0; pointer-events: none; }
+.network-orbit .orbit-label[data-collided="true"]:focus-visible,
+.network-orbit .orbit-label[data-collided="true"][data-revealed="true"] {
+  opacity: 1; z-index: 4; outline: 1px solid var(--orbit-ink);
+}
+.network-orbit .orbit-label-you { opacity: 0; transition: opacity var(--hub-motion-micro, 120ms) ease; color: var(--hub-accent); font-weight: 600; }
+.network-orbit .orbit-label-you.orbit-label-shown { opacity: 1; }
+.network-orbit .orbit-tip {
+  position: absolute; z-index: 1; pointer-events: none; white-space: pre-line;
+  padding: var(--hub-space-2, 8px) var(--hub-space-3, 12px);
+  background: var(--orbit-shade, var(--hub-bg-window));
+  border: 1px solid var(--hub-accent);
+  font-family: var(--hub-font-mono, ui-monospace, monospace); font-size: 11px; line-height: 1.5;
+  color: var(--orbit-ink, var(--hub-text-primary));
+}
+.network-orbit:is([data-orbit-style="lens"], [data-orbit-style="sky"], [data-orbit-style="horizon"]) .orbit-label {
+  font-family: inherit; letter-spacing: 0;
+}
+.network-orbit:is([data-orbit-style="lens"], [data-orbit-style="sky"], [data-orbit-style="horizon"]) .orbit-tip {
+  border-radius: 12px; border-color: transparent; font-family: inherit;
+}
+/* Threshold keeps its approved paper/ink plate; every other look uses ink and a halo only. */
+.network-orbit[data-orbit-style="terminal"] .orbit-label {
+  padding: 1px var(--hub-space-1, 4px);
+  background: var(--orbit-shade);
+  text-shadow: none;
 }

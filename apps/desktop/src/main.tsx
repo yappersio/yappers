@@ -10,6 +10,7 @@ import { installVoiceDeviceChangeWake } from "./bridge/scopedVoiceBridge";
 import { loadScopedVoiceKeyLayout } from "./features/scopedSpaces/scopedVoiceKeyBinding";
 import { installMobileViewportMetrics, isAndroidRuntime, isMobileRuntime } from "./shared/platform/mobileRuntime";
 import "./styles/index.css";
+import "./styles/features/poke.css";
 import "./mobile/MobileSurfaces.css";
 import "./mobile/MobileFeel.css";
 import "./mobile/MobileOverlays.css";

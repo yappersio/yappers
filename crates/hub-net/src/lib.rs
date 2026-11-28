@@ -89,14 +89,15 @@ pub use blobs::{
     StoredCiphertextBlob, VerifiedSpaceBlobDownload,
 };
 pub use connection_observer::{
-    ConnectedEndpointObservation, EndpointConnectionSnapshot, direct_live_connections,
-    endpoint_connection_snapshot,
+    ConnectedEndpointObservation, ConnectionPurpose, ConnectionPurposeKind, DirectPathClass,
+    EndpointConnectionSnapshot, clear_endpoint_purpose, direct_live_connections,
+    endpoint_connection_snapshot, endpoint_purpose, relay_host_label, tag_endpoint_purpose,
 };
 #[cfg(feature = "swarm-hooks")]
 pub use connection_observer::{
-    EndpointConnectionRoute, EndpointHomeRelay, endpoint_connection_route,
-    endpoint_connection_route_to, endpoint_home_relays,
+    EndpointConnectionRoute, endpoint_connection_route, endpoint_connection_route_to,
 };
+pub use connection_observer::{EndpointHomeRelay, endpoint_home_relays};
 pub use diagnostics::{
     HubTransportDiagnosticEvent, HubTransportDiagnosticEvents, HubTransportDiagnosticOutcome,
 };
@@ -135,18 +136,18 @@ pub use protocols::{
     FriendRequestHandler, FriendRequestService, FriendRequestServiceError, FriendTypingSendError,
     FriendTypingSendOutcome, HubCardGovernanceBootstrapResponse,
     HubCardGovernanceBootstrapResponseBuildError, HubCardGovernanceBootstrapResponseBuilder,
-    MAX_DEVICE_CATALOG_RESPONSE_BYTES, MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_SESSION_BYTES,
-    MAX_MANIFEST_REFRESH_FRAMED_RESPONSE_BYTES, MAX_MANIFEST_REFRESH_RESPONSE_BODY_BYTES,
-    MAX_PEER_GOVERNANCE_RESPONSE_BYTES, MailboxClient, MailboxHandler, MailboxService,
-    MailboxSession, ManifestRefreshClient, ManifestRefreshClientError, ManifestRefreshHandler,
-    ManifestRefreshResponse, ManifestRefreshResponseBuilder, ManifestRefreshService,
-    ManifestRefreshServiceError, PairingAccountHandler, PairingBootstrapDelivery,
-    PairingBootstrapService, PairingClient, PairingClientError, PairingCombinedHandler,
-    PairingComparisonAnswer, PairingComparisonPoll, PairingGovernanceProvider, PairingHandler,
-    PairingInvitationService, PairingRecoveryClient, PairingRecoveryClientError,
-    PairingRecoveryInstallSession, PairingRecoveryService, PairingRecoveryServiceError,
-    PairingResponseDelivery, PairingService, PairingServiceError, PeerGovernanceClient,
-    PeerGovernanceClientError, PeerGovernanceHandler, PeerGovernanceService,
+    LiveNoticeKind, MAX_DEVICE_CATALOG_RESPONSE_BYTES,
+    MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_SESSION_BYTES, MAX_MANIFEST_REFRESH_FRAMED_RESPONSE_BYTES,
+    MAX_MANIFEST_REFRESH_RESPONSE_BODY_BYTES, MAX_PEER_GOVERNANCE_RESPONSE_BYTES, MailboxClient,
+    MailboxHandler, MailboxService, MailboxSession, ManifestRefreshClient,
+    ManifestRefreshClientError, ManifestRefreshHandler, ManifestRefreshResponse,
+    ManifestRefreshResponseBuilder, ManifestRefreshService, ManifestRefreshServiceError,
+    PairingAccountHandler, PairingBootstrapDelivery, PairingBootstrapService, PairingClient,
+    PairingClientError, PairingCombinedHandler, PairingComparisonAnswer, PairingComparisonPoll,
+    PairingGovernanceProvider, PairingHandler, PairingInvitationService, PairingRecoveryClient,
+    PairingRecoveryClientError, PairingRecoveryInstallSession, PairingRecoveryService,
+    PairingRecoveryServiceError, PairingResponseDelivery, PairingService, PairingServiceError,
+    PeerGovernanceClient, PeerGovernanceClientError, PeerGovernanceHandler, PeerGovernanceService,
     PeerGovernanceServiceError, PreparedFriendReceipt, PreparedHubCardGovernanceBootstrapResponse,
     PreparedManifestRefreshResponse, PreparedPairingBootstrap, PreparedPairingRecovery,
     PreparedPairingResponse,
