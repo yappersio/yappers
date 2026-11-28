@@ -578,3 +578,37 @@ async fn until_injected(injector: &super::super::FakeInjector, count: usize) {
         sleep(Duration::from_millis(10)).await;
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_permission_given_while_a_request_waits_reaches_the_sharer() {
+    let (sharer, injector, _) = Node::new_controlled_with_idle(0, relay(WIDE_UPLOAD));
+    let (viewer, _) = Node::new_controlled(1, relay(WIDE_UPLOAD));
+    *lock(&injector.availability) = ControlAvailability::Accessibility;
+    connect(&sharer, &viewer);
+    let (_generation, encoder) = go_live(&sharer, 2_000).await;
+    let mut watch = keeping_up(viewer.watch(&sharer).await);
+    let _ = next_control(&mut watch).await;
+    viewer.runtime.request_control(watch.id).await.unwrap();
+    until_encoder(&encoder, |encoder| {
+        lock(&encoder.log)
+            .controls
+            .last()
+            .is_some_and(|(controls, availability)| {
+                controls.requests == [viewer.peer]
+                    && *availability == ControlAvailability::Accessibility
+            })
+    })
+    .await;
+    // The person allows Yappers in System Settings: no new event comes from
+    // a peer, and the page still learns that a grant can start.
+    *lock(&injector.availability) = ControlAvailability::Ready;
+    until_encoder(&encoder, |encoder| {
+        lock(&encoder.log)
+            .controls
+            .last()
+            .is_some_and(|(controls, availability)| {
+                controls.requests == [viewer.peer] && *availability == ControlAvailability::Ready
+            })
+    })
+    .await;
+}
