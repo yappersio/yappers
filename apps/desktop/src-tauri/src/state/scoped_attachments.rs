@@ -88,6 +88,9 @@ const SCOPED_ATTACHMENT_EXPORT_NAME_ATTEMPTS: u32 = 99;
 /// Used when a peer's file name sanitizes to nothing at all.
 const SCOPED_ATTACHMENT_EXPORT_FALLBACK_NAME: &str = "attachment";
 
+/// The file name of an app room's carried state (Yapps compaction).
+const APP_STATE_FILE_NAME: &str = "yapp-state.json";
+
 /// The most plaintext one preview returns, in bytes: 100 MiB. The whole file
 /// is held in memory and handed to the webview as one buffer, so a larger one
 /// is refused (plan slice T4) and the viewer offers a save instead.
@@ -870,14 +873,50 @@ impl DesktopState {
         bundle: Vec<u8>,
         app: Option<(String, Option<[u8; 32]>, [u8; 32])>,
     ) -> Result<ScopedSendAttachmentsResponse, DesktopStateError> {
+        if !file_name.to_ascii_lowercase().ends_with(".xdc") || bundle.len() > 10 * 1024 * 1024 {
+            return Err(scoped_invalid_input());
+        }
+        self.scoped_send_app_file(room_id, channel_id, file_name, bundle, app)
+            .await
+    }
+
+    /// Yapps compaction: send an app room's carried `state` (the bytes the app's
+    /// `exportState()` returned, at most `APP_CARRY_MAX_BYTES`) as a plain file message the
+    /// compaction pin names. It is no bundle, so it is not held to the `.xdc` name.
+    pub(crate) async fn scoped_send_app_state(
+        &self,
+        room_id: &str,
+        channel_id: &str,
+        state: Vec<u8>,
+    ) -> Result<ScopedSendAttachmentsResponse, DesktopStateError> {
+        if state.len() as u64 > hub_core::webxdc_records::APP_CARRY_MAX_BYTES {
+            return Err(scoped_invalid_input());
+        }
+        self.scoped_send_app_file(
+            room_id,
+            channel_id,
+            APP_STATE_FILE_NAME.to_owned(),
+            state,
+            None,
+        )
+        .await
+    }
+
+    /// The one file of a mini app message ([`Self::scoped_send_app`]) or of a carried state
+    /// ([`Self::scoped_send_app_state`]), staged and committed as any attachment message.
+    async fn scoped_send_app_file(
+        &self,
+        room_id: &str,
+        channel_id: &str,
+        file_name: String,
+        bundle: Vec<u8>,
+        app: Option<(String, Option<[u8; 32]>, [u8; 32])>,
+    ) -> Result<ScopedSendAttachmentsResponse, DesktopStateError> {
         let room_id = super::scoped_spaces::parse_scoped_room_id(room_id)?;
         let channel_id = super::scoped_spaces::parse_scoped_channel_id(channel_id)?;
         let file_name = hub_core::content::ContentFileName::new(file_name)
             .map_err(|_| scoped_invalid_input())?;
-        if bundle.is_empty()
-            || bundle.len() > 10 * 1024 * 1024
-            || !file_name.as_str().to_ascii_lowercase().ends_with(".xdc")
-        {
+        if bundle.is_empty() {
             return Err(scoped_invalid_input());
         }
         let _content_operation = self
