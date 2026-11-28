@@ -882,6 +882,24 @@ async fn three_siblings_and_a_friend(mailbox: &Mailbox) -> [Device; 4] {
     [d1, d2, d3, friend]
 }
 
+async fn three_siblings_and_a_stranger_on_task(mailbox: Mailbox) -> (Mailbox, [Device; 4]) {
+    tokio::spawn(async move {
+        let devices = three_siblings_and_a_stranger(&mailbox).await;
+        (mailbox, devices)
+    })
+    .await
+    .unwrap()
+}
+
+async fn three_siblings_and_a_friend_on_task(mailbox: Mailbox) -> (Mailbox, [Device; 4]) {
+    tokio::spawn(async move {
+        let devices = three_siblings_and_a_friend(&mailbox).await;
+        (mailbox, devices)
+    })
+    .await
+    .unwrap()
+}
+
 async fn shut_down<const N: usize>(devices: [Device; N], mailbox: Mailbox) {
     for mut device in devices {
         device.stop().await;
@@ -892,181 +910,255 @@ async fn shut_down<const N: usize>(devices: [Device; N], mailbox: Mailbox) {
     mailbox.service.unwrap().shutdown().await.unwrap();
 }
 
+// The scenario is split into phases so no single async poll frame exceeds the
+// test thread's 2 MiB stack in debug builds; the phases share this state.
+struct ReturnScenario {
+    mailbox: Mailbox,
+    d1: Device,
+    d2: Device,
+    d3: Device,
+    friend: Device,
+    account: AccountId,
+    friend_account: AccountId,
+    from_friend: DeliveryId,
+    d2_cursor: u64,
+    d3_cursor: u64,
+    copies_before: usize,
+    expected: Option<Expected>,
+}
+
+async fn setup_return_devices() -> (Mailbox, Device, Device, Device, Device) {
+    let mailbox = Mailbox::start().await;
+    // The fixture's own poll frames are deep; give them a task of their own
+    // instead of stacking them under the test thread's 2 MiB stack.
+    let (mailbox, [d1, d2, d3, friend]) = three_siblings_and_a_friend_on_task(mailbox).await;
+    (mailbox, d1, d2, d3, friend)
+}
+
+async fn prime_return_dm(
+    mailbox: Mailbox,
+    mut d1: Device,
+    mut d2: Device,
+    mut d3: Device,
+    mut friend: Device,
+) -> ReturnScenario {
+    let account = d1.account();
+    let friend_account = friend.account();
+
+    // The friend's DM, which the author reads later, on every sibling.
+    let from_friend = friend.send_text(account, "from the friend");
+    until(
+        &mut [&mut d1, &mut d2, &mut d3, &mut friend],
+        friend_account,
+        "the friend's DM on every sibling",
+        SIBLING_BOUND,
+        |devices| devices[..3].iter().all(|device| device.holds(from_friend)),
+    )
+    .await;
+
+    // d2 and d3 go away; what they hold of d1's log is what live sync gave them.
+    d2.stop().await;
+    d3.stop().await;
+    let d2_cursor = d2.cursor_in(&d1);
+    let d3_cursor = d3.cursor_in(&d1);
+    let copies_before = committed_copies();
+
+    ReturnScenario {
+        mailbox,
+        d1,
+        d2,
+        d3,
+        friend,
+        account,
+        friend_account,
+        from_friend,
+        d2_cursor,
+        d3_cursor,
+        copies_before,
+        expected: None,
+    }
+}
+
+async fn author_changes_while_away(scenario: &mut ReturnScenario) {
+    let d1 = &mut scenario.d1;
+    let friend = &mut scenario.friend;
+    let account = scenario.account;
+    let friend_account = scenario.friend_account;
+
+    // d1, alone: sends m1 and m2, edits and reacts to m1, deletes m2, reads the friend's DM.
+    let m1 = d1.send_text(friend_account, "m1 sent while the siblings are away");
+    let m2 = d1.send_text(friend_account, "m2, deleted while the siblings are away");
+    until(
+        &mut [&mut *d1, &mut *friend],
+        friend_account,
+        "m1 and m2 at the friend",
+        SIBLING_BOUND,
+        |devices| devices[1].holds(m1) && devices[1].holds(m2),
+    )
+    .await;
+    let m1_text = "m1 edited while the siblings are away".to_owned();
+    let edit = d1
+        .app
+        .message_history()
+        .edit_draft(d1.keys(), account, friend_account, m1, &m1_text)
+        .unwrap();
+    d1.send(friend_account, edit);
+    let reaction = d1
+        .app
+        .message_history()
+        .reaction_draft(d1.keys(), account, friend_account, m1, EMOJI, true)
+        .unwrap();
+    d1.send(friend_account, reaction);
+    let delete = d1
+        .app
+        .message_history()
+        .delete_draft(account, friend_account, m2)
+        .await
+        .unwrap();
+    d1.send(friend_account, delete);
+    let friend_dm_seq = d1
+        .conversation(friend_account)
+        .unwrap()
+        .messages
+        .iter()
+        .find(|message| message.delivery_id == scenario.from_friend)
+        .expect("the friend's DM on d1")
+        .archive_seq;
+    d1.app
+        .message_history()
+        .mark_read_through(account, friend_account, friend_dm_seq)
+        .unwrap();
+    let read_through_created_at_ms = d1
+        .conversation(friend_account)
+        .unwrap()
+        .read_through_created_at_ms
+        .expect("d1 read the friend's DM");
+    let expected = Expected {
+        peer: friend_account,
+        account,
+        m1,
+        m1_text,
+        m2,
+        read_through_created_at_ms,
+    };
+    assert!(expected.shown_on(d1), "{}", d1.summary(friend_account));
+
+    // d1's intents settle: every change went to the mailbox, slotted to d2 and d3.
+    until(
+        &mut [&mut *d1, &mut *friend],
+        friend_account,
+        "d1's carrier intents settled",
+        Duration::from_secs(30),
+        |devices| !own_work_pending(devices[0], account),
+    )
+    .await;
+    let carried = committed_copies() - scenario.copies_before;
+    assert!(
+        carried > 0,
+        "current service confirmed the offline own copies"
+    );
+    d1.stop().await;
+    scenario.expected = Some(expected);
+}
+
+async fn returning_siblings_converge(scenario: ReturnScenario) {
+    let ReturnScenario {
+        mailbox,
+        mut d1,
+        mut d2,
+        mut d3,
+        mut friend,
+        friend_account,
+        d2_cursor,
+        d3_cursor,
+        expected,
+        ..
+    } = scenario;
+    let expected = expected.expect("the author's changes were recorded");
+
+    // d2 returns while d1 and d3 are away: only the mailbox holds d1's changes.
+    d2.start(&mailbox).await;
+    until(
+        &mut [&mut d2, &mut friend],
+        friend_account,
+        "d1's changes on d2 from the mailbox",
+        SIBLING_BOUND,
+        |devices| expected.shown_on(&*devices[0]),
+    )
+    .await;
+    assert!(d1.network.is_none() && d3.network.is_none());
+    assert_eq!(
+        d2.cursor_in(&d1),
+        d2_cursor,
+        "no live DM history session gave d2 any of d1's log"
+    );
+
+    // d3 returns too, d1 still away.
+    d3.start(&mailbox).await;
+    until(
+        &mut [&mut d2, &mut d3, &mut friend],
+        friend_account,
+        "d1's changes on d3",
+        SIBLING_BOUND,
+        |devices| expected.shown_on(&*devices[1]),
+    )
+    .await;
+    assert_eq!(
+        d3.cursor_in(&d1),
+        d3_cursor,
+        "no live DM history session gave d3 any of d1's log"
+    );
+
+    // d1 returns: live sync converges with the copies the others admitted, without a
+    // duplicate, and the mailbox holds no own-account copy any more.
+    d1.start(&mailbox).await;
+    until(
+        &mut [&mut d1, &mut d2, &mut d3, &mut friend],
+        friend_account,
+        "live DM history between the author and the others",
+        Duration::from_secs(45),
+        |devices| {
+            let (d1, d2, d3): (&Device, &Device, &Device) =
+                (&*devices[0], &*devices[1], &*devices[2]);
+            d2.cursor_in(d1) == d1.history_head()
+                && d3.cursor_in(d1) == d1.history_head()
+                && d1.cursor_in(d2) == d2.history_head()
+                && d1.cursor_in(d3) == d3.history_head()
+        },
+    )
+    .await;
+    for device in [&d1, &d2, &d3] {
+        assert!(
+            expected.shown_on(device),
+            "duplicate or missing after d1's return: {}",
+            device.summary(friend_account)
+        );
+    }
+    shut_down([d1, d2, d3, friend], mailbox).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_returning_sibling_gets_a_sent_dm_and_its_changes_from_the_mailbox_while_the_author_is_offline()
  {
     init_tracing();
     let _serial = SERIAL.lock().await;
     tokio::time::timeout(Duration::from_secs(360), async {
-        let mailbox = Mailbox::start().await;
-        let [mut d1, mut d2, mut d3, mut friend] = three_siblings_and_a_friend(&mailbox).await;
-        let account = d1.account();
-        let friend_account = friend.account();
-
-        // The friend's DM, which the author reads later, on every sibling.
-        let from_friend = friend.send_text(account, "from the friend");
-        until(
-            &mut [&mut d1, &mut d2, &mut d3, &mut friend],
-            friend_account,
-            "the friend's DM on every sibling",
-            SIBLING_BOUND,
-            |devices| devices[..3].iter().all(|device| device.holds(from_friend)),
-        )
-        .await;
-
-        // d2 and d3 go away; what they hold of d1's log is what live sync gave them.
-        d2.stop().await;
-        d3.stop().await;
-        let d2_cursor = d2.cursor_in(&d1);
-        let d3_cursor = d3.cursor_in(&d1);
-        let copies_before = committed_copies();
-
-        // d1, alone: sends m1 and m2, edits and reacts to m1, deletes m2, reads the friend's DM.
-        let m1 = d1.send_text(friend_account, "m1 sent while the siblings are away");
-        let m2 = d1.send_text(friend_account, "m2, deleted while the siblings are away");
-        until(
-            &mut [&mut d1, &mut friend],
-            friend_account,
-            "m1 and m2 at the friend",
-            SIBLING_BOUND,
-            |devices| devices[1].holds(m1) && devices[1].holds(m2),
-        )
-        .await;
-        let m1_text = "m1 edited while the siblings are away".to_owned();
-        let edit = d1
-            .app
-            .message_history()
-            .edit_draft(d1.keys(), account, friend_account, m1, &m1_text)
-            .unwrap();
-        d1.send(friend_account, edit);
-        let reaction = d1
-            .app
-            .message_history()
-            .reaction_draft(d1.keys(), account, friend_account, m1, EMOJI, true)
-            .unwrap();
-        d1.send(friend_account, reaction);
-        let delete = d1
-            .app
-            .message_history()
-            .delete_draft(account, friend_account, m2)
-            .await
-            .unwrap();
-        d1.send(friend_account, delete);
-        let friend_dm_seq = d1
-            .conversation(friend_account)
-            .unwrap()
-            .messages
-            .iter()
-            .find(|message| message.delivery_id == from_friend)
-            .expect("the friend's DM on d1")
-            .archive_seq;
-        d1.app
-            .message_history()
-            .mark_read_through(account, friend_account, friend_dm_seq)
-            .unwrap();
-        let read_through_created_at_ms = d1
-            .conversation(friend_account)
-            .unwrap()
-            .read_through_created_at_ms
-            .expect("d1 read the friend's DM");
-        let expected = Expected {
-            peer: friend_account,
-            account,
-            m1,
-            m1_text,
-            m2,
-            read_through_created_at_ms,
-        };
-        assert!(expected.shown_on(&d1), "{}", d1.summary(friend_account));
-
-        // d1's intents settle: every change went to the mailbox, slotted to d2 and d3.
-        until(
-            &mut [&mut d1, &mut friend],
-            friend_account,
-            "d1's carrier intents settled",
-            Duration::from_secs(30),
-            |devices| !own_work_pending(devices[0], account),
-        )
-        .await;
-        let carried = committed_copies() - copies_before;
-        assert!(
-            carried > 0,
-            "current service confirmed the offline own copies"
-        );
-        d1.stop().await;
-
-        // d2 returns while d1 and d3 are away: only the mailbox holds d1's changes.
-        d2.start(&mailbox).await;
-        until(
-            &mut [&mut d2, &mut friend],
-            friend_account,
-            "d1's changes on d2 from the mailbox",
-            SIBLING_BOUND,
-            |devices| expected.shown_on(&*devices[0]),
-        )
-        .await;
-        assert!(carried > 0, "d1 put no copy into the mailbox");
-        assert!(d1.network.is_none() && d3.network.is_none());
-        assert_eq!(
-            d2.cursor_in(&d1),
-            d2_cursor,
-            "no live DM history session gave d2 any of d1's log"
-        );
-
-        // d3 returns too, d1 still away.
-        d3.start(&mailbox).await;
-        until(
-            &mut [&mut d2, &mut d3, &mut friend],
-            friend_account,
-            "d1's changes on d3",
-            SIBLING_BOUND,
-            |devices| expected.shown_on(&*devices[1]),
-        )
-        .await;
-        assert_eq!(
-            d3.cursor_in(&d1),
-            d3_cursor,
-            "no live DM history session gave d3 any of d1's log"
-        );
-
-        // d1 returns: live sync converges with the copies the others admitted, without a
-        // duplicate, and the mailbox holds no own-account copy any more.
-        d1.start(&mailbox).await;
-        until(
-            &mut [&mut d1, &mut d2, &mut d3, &mut friend],
-            friend_account,
-            "live DM history between the author and the others",
-            Duration::from_secs(45),
-            |devices| {
-                let (d1, d2, d3): (&Device, &Device, &Device) =
-                    (&*devices[0], &*devices[1], &*devices[2]);
-                d2.cursor_in(d1) == d1.history_head()
-                    && d3.cursor_in(d1) == d1.history_head()
-                    && d1.cursor_in(d2) == d2.history_head()
-                    && d1.cursor_in(d3) == d3.history_head()
-            },
-        )
-        .await;
-        for device in [&d1, &d2, &d3] {
-            assert!(
-                expected.shown_on(device),
-                "duplicate or missing after d1's return: {}",
-                device.summary(friend_account)
-            );
-        }
-        shut_down([d1, d2, d3, friend], mailbox).await;
+        let (mailbox, d1, d2, d3, friend) = setup_return_devices().await;
+        let mut scenario = prime_return_dm(mailbox, d1, d2, d3, friend).await;
+        author_changes_while_away(&mut scenario).await;
+        returning_siblings_converge(scenario).await;
     })
     .await
     .expect("the sibling mailbox carrier must not hang");
 }
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn online_siblings_get_sent_dms_live_without_a_mailbox_copy() {
     init_tracing();
     let _serial = SERIAL.lock().await;
     tokio::time::timeout(Duration::from_secs(300), async {
         let mailbox = Mailbox::start().await;
-        let [mut d1, mut d2, mut d3, mut friend] = three_siblings_and_a_friend(&mailbox).await;
+        let (mailbox, [mut d1, mut d2, mut d3, mut friend]) =
+            three_siblings_and_a_friend_on_task(mailbox).await;
         let account = d1.account();
         let friend_account = friend.account();
         let copies_before = committed_copies();
@@ -1118,7 +1210,8 @@ async fn a_returning_sibling_lists_a_space_its_account_joined_while_it_was_away(
     let _serial = SERIAL.lock().await;
     tokio::time::timeout(Duration::from_secs(300), async {
         let mailbox = Mailbox::start().await;
-        let [mut d1, mut d2, mut d3, mut friend] = three_siblings_and_a_friend(&mailbox).await;
+        let (mailbox, [mut d1, mut d2, mut d3, mut friend]) =
+            three_siblings_and_a_friend_on_task(mailbox).await;
         let account = d1.account();
         let friend_account = friend.account();
         let room = friend
@@ -1240,7 +1333,8 @@ async fn a_returning_sibling_shows_a_space_read_its_offline_sibling_made() {
     let _serial = SERIAL.lock().await;
     tokio::time::timeout(Duration::from_secs(360), async {
         let mailbox = Mailbox::start().await;
-        let [mut d1, mut d2, mut d3, mut friend] = three_siblings_and_a_friend(&mailbox).await;
+        let (mailbox, [mut d1, mut d2, mut d3, mut friend]) =
+            three_siblings_and_a_friend_on_task(mailbox).await;
         let account = d1.account();
         let friend_account = friend.account();
 

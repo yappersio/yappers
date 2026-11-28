@@ -6,7 +6,8 @@ async fn first_contact_fails_over_from_an_offline_card_device_to_its_online_sibl
     let _serial = SERIAL.lock().await;
     tokio::time::timeout(Duration::from_secs(180), async {
         let mailbox = Mailbox::start().await;
-        let [mut d1, mut d2, mut d3, mut requester] = three_siblings_and_a_stranger(&mailbox).await;
+        let (mailbox, [mut d1, mut d2, mut d3, mut requester]) =
+            three_siblings_and_a_stranger_on_task(mailbox).await;
         let account = d1.account();
         let sender = requester.account();
         let invite = d1
