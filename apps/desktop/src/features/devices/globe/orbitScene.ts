@@ -67,7 +67,7 @@ export interface OrbitScene {
 
 const GATE_RADIUS = ORBIT_OUTER + 1.3;
 const TRAIL = 48;
-const DUST = 800;
+const DUST = 1600;
 /** The same ring the WebGPU path draws: at most this many sparks in flight. */
 const MAX_SPARKS = 16;
 
@@ -304,6 +304,7 @@ export function createOrbitScene(canvas: HTMLCanvasElement, host: HTMLElement, o
       : family(style) === "wire" ? accent : core.clone().lerp(new THREE.Color("#ffffff"), 0.6);
     dustMaterial.size = family(style) === "wire" ? 0.035 : family(style) === "neon" ? 0.07 : 0.06;
     dustMaterial.opacity = family(style) === "soft" ? 0.35 : 0.7;
+    dustGeometry.setDrawRange(0, style === ORBIT_FAMILY.terminal ? DUST : Math.ceil(DUST / 2));
     gateMaterial.color = relay;
     gateSpriteMaterial.color = relay;
     gateSpriteMaterial.opacity = family(style) === "wire" ? 0.35 : 0.8;

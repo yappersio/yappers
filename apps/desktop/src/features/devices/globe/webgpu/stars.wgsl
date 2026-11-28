@@ -43,6 +43,16 @@ struct VertexOut {
   let corner = quad[vertex];
   let mote = particles[instance];
   let mode = u32(params.mode + 0.5);
+  if (mode != 2u && instance % 2u == 1u) {
+    // Half the dust everywhere except Threshold, whose approved glyph field keeps its density.
+    var hidden: VertexOut;
+    hidden.position = vec4f(2.0, 2.0, 2.0, 1.0);
+    hidden.local = vec2f(0.0);
+    hidden.alpha = 0.0;
+    hidden.heat = 0.0;
+    hidden.tint = vec3f(0.0);
+    return hidden;
+  }
 
   var radius = 0.7 + mote.seed * 1.4 + mote.energy * 2.2;
   if (mode == 4u) { radius *= 2.6; }

@@ -125,7 +125,7 @@ export function createGalaxyBackdrop(style: OrbitFamily, palette: OrbitPalette, 
       paperPlane.position.set(0, 0, -1);
       group.add(paperPlane);
       owned.push(paperPlane.geometry, paperPlane.material);
-      const count = 150;
+      const count = 300;
       const positions = new Float32Array(count * 3);
       for (let index = 0; index < count; index += 1) {
         const column = index % 18;
