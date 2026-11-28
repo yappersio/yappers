@@ -2580,6 +2580,9 @@ mod tests {
         assert_eq!(
             capability["permissions"],
             serde_json::json!([
+                // Every application command, generated from generate_handler!;
+                // the overlay capability gets only the Stop command.
+                "app-commands",
                 // Signed updates: check, close the update resource, relaunch after install.
                 "updater:allow-check",
                 "core:resources:allow-close",

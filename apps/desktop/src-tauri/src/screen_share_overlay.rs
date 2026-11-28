@@ -678,6 +678,21 @@ mod tests {
     }
 
     #[test]
+    fn the_overlay_capability_allows_only_the_stop_command() {
+        let capability: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/overlays.json"))
+                .expect("the overlay capability is JSON");
+        assert_eq!(
+            capability["windows"],
+            serde_json::json!(["draw-overlay", "control-glow", "control-pill"])
+        );
+        assert_eq!(
+            capability["permissions"],
+            serde_json::json!(["allow-screen-share-stop-control"])
+        );
+    }
+
+    #[test]
     fn only_a_bounded_stroke_with_a_plain_key_reaches_the_overlay() {
         let good = OverlayStroke {
             key: "acc:dev:7".to_owned(),
