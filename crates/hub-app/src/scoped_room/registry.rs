@@ -735,6 +735,8 @@ pub(crate) struct ScopedRoomRuntime {
     /// P-PRESENCE-SCALE D4: the mention notices waiting for a session with
     /// their account; see [`Self::mentions`].
     mentions: super::mention_notice::ScopedMentions,
+    /// Bot interactions on both sides; see [`Self::bot_interactions`].
+    bot_interactions: super::bot_interactions::ScopedBotInteractions,
     /// P-ATTACHMENT-SWARM: the attachments session peers announced they
     /// hold; see [`Self::attachment_holders`].
     attachment_holders: super::attachment_holders::ScopedAttachmentHolders,
@@ -2448,6 +2450,12 @@ impl ScopedRoomRuntime {
     /// (`super::mention_notice`).
     pub(super) const fn mentions(&self) -> &super::mention_notice::ScopedMentions {
         &self.mentions
+    }
+
+    /// Bot interactions: the calls this device waits on and, for a bot, the calls its script
+    /// holds (`super::bot_interactions`).
+    pub(super) const fn bot_interactions(&self) -> &super::bot_interactions::ScopedBotInteractions {
+        &self.bot_interactions
     }
 
     /// P-ATTACHMENT-SWARM: this app's holder book

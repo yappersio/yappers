@@ -795,6 +795,13 @@ fn frame_touches(frame: &RoomScopedFrame, topics: &BTreeSet<RoomScopeId>) -> boo
             &super::authoring::channel_scope(data.unsigned.room_id, data.unsigned.channel_id),
         )
         .is_ok_and(|topic| topics.contains(&topic)),
+        RoomScopedFrameKind::BotInteraction(interaction) => {
+            derive_room_scope_id(&super::authoring::channel_scope(
+                interaction.unsigned.room_id,
+                interaction.unsigned.channel_id,
+            ))
+            .is_ok_and(|topic| topics.contains(&topic))
+        }
         RoomScopedFrameKind::HistoryPull(pull) => topics.contains(&pull.topic),
         RoomScopedFrameKind::HistoryPage(page) => topics.contains(&page.topic),
         _ => false,

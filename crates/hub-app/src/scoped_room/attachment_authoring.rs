@@ -251,6 +251,8 @@ pub struct ScopedStagedAttachments {
     /// docs/design/threads.md: the thread the message goes into
     /// ([`ScopedStagedAttachments::set_thread`]).
     thread: Option<RoomOperationId>,
+    /// A bot's embeds and components ([`ScopedStagedAttachments::set_bot_rich`]).
+    bot_rich: Option<super::ScopedBotRich>,
 }
 
 impl ScopedStagedAttachments {
@@ -258,6 +260,14 @@ impl ScopedStagedAttachments {
     /// into a message of the thread `anchor` names.
     pub fn set_thread(&mut self, anchor: Option<RoomOperationId>) {
         self.thread = anchor;
+    }
+
+    /// Makes the message these attachments commit into a bot's message with `rich`'s embeds
+    /// and components (docs/design/bot-accounts.md, "Embeds and components"): an embed's
+    /// thumbnail names one of these attachments by index. Committed only by an account that
+    /// declares itself automated.
+    pub fn set_bot_rich(&mut self, rich: Option<super::ScopedBotRich>) {
+        self.bot_rich = rich;
     }
 
     /// Webxdc S5: makes the message these attachments commit into start a mini app whose
@@ -828,6 +838,7 @@ impl ScopedRoomUseCases {
             attachments: staged,
             app: None,
             thread: None,
+            bot_rich: None,
         })
     }
 
@@ -1029,7 +1040,13 @@ impl ScopedRoomUseCases {
             }),
             sticker.clone(),
             staged.thread,
+            staged.bot_rich.as_ref(),
         )?;
+        if staged.bot_rich.is_some()
+            && !super::member_profiles::local_automated(&self.app, self.local_account_id()?)
+        {
+            return Err(ScopedRoomError::NotABot);
+        }
 
         // The room lock, held for exactly the remaining synchronous work:
         // re-checking what the stage relied on, authoring and committing
@@ -1229,6 +1246,7 @@ impl ScopedRoomUseCases {
             reply_to,
             sticker,
             thread,
+            staged.bot_rich.as_ref(),
         )?;
         let encrypted = hub_crypto::encrypt_channel_object_with_epoch(
             &epoch_key,
@@ -1322,6 +1340,7 @@ impl StagedAttachment {
 /// [`ChannelMessageBody::encode`] refuses it. The one builder of that body,
 /// so the check before the first origin (audit BE-04) and the body finally
 /// encrypted cannot disagree.
+#[allow(clippy::too_many_arguments)]
 fn attachment_message_body(
     caption: Option<ChannelMessageText>,
     references: Vec<ChannelMessageAttachmentReference>,
@@ -1330,12 +1349,17 @@ fn attachment_message_body(
     reply_to: Option<ChannelMessageReplyReference>,
     sticker: Option<hub_core::sticker::StickerMarker>,
     thread: Option<RoomOperationId>,
+    rich: Option<&super::ScopedBotRich>,
 ) -> Result<Vec<u8>, ScopedRoomError> {
     let mut ext = ChannelMessagePayloadExt::default();
     ext.set_text_refs(text_refs);
     ext.app = app;
     ext.sticker = sticker;
     ext.thread = thread.map(Some);
+    if let Some(rich) = rich {
+        ext.embeds = rich.embeds.clone();
+        ext.components = rich.components.clone();
+    }
     let payload = ChannelMessagePayload {
         ext,
         version: WireVersion::new(),

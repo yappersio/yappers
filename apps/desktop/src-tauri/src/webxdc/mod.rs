@@ -209,6 +209,33 @@ fn status_slot() -> &'static StatusSlot {
     })
 }
 
+/// What the main window shows of itself: whether it is visible, and whether it is minimized.
+/// `None` when it cannot be read.
+pub(crate) type MainWindowState = Option<(bool, bool)>;
+
+/// The main window's state now, read from the window itself.
+pub(crate) fn main_window_state(app: Option<&AppHandle>) -> MainWindowState {
+    use tauri::Manager;
+    let window = app?.get_webview_window("main")?;
+    Some((window.is_visible().ok()?, window.is_minimized().ok()?))
+}
+
+/// Whether the main window is shown and not minimized; an unreadable state is not.
+pub(crate) const fn window_shown(window: MainWindowState) -> bool {
+    matches!(window, Some((true, false)))
+}
+
+/// Whether the open view shows `instance`, is visible, and sits in a main window that is shown
+/// and not minimized; false for anything else, and for a window state that cannot be read (fail
+/// closed): a Yapp's host calls run only while the person can see it.
+pub(crate) fn view_visible(instance: &str, window: MainWindowState) -> bool {
+    window_shown(window)
+        && status_slot()
+            .runner
+            .watch(instance)
+            .is_some_and(|watch| watch.visible)
+}
+
 /// The open view's page asked for the updates after `after` (its app's first
 /// `setUpdateListener`): start delivering that tail, in pages, on the account's
 /// runtime. A second ask, or one from a view no longer open, does nothing.

@@ -259,6 +259,10 @@ mod join_tests;
 // of a Space -- redacted, device-signed member profile cards exchanged over
 // the Space's sessions and kept per Space.
 mod bot_commands;
+// Bot interactions: presses, choices and Yapp host calls over the member session.
+mod bot_interactions;
+#[cfg(test)]
+mod bot_interactions_tests;
 #[cfg(test)]
 mod flood_tests;
 mod member_moderation;
@@ -513,6 +517,11 @@ pub use blueprint::{
 };
 pub use bot_commands::ScopedBotCommands;
 pub(crate) use bot_commands::{ScopedBotCommandsReference, custody_own_bot_commands};
+pub use bot_interactions::{
+    BOT_INTERACTION_TIMEOUT_MS, BotCallWaiter, BotHostDeclarations, BotHostStatus,
+    BotInteractionEvent, BotInteractionEventKind, BotInteractionOutcome, BotMethodCounts,
+    BotReplyAnswer, HostValueKind, YappMethodRule, YappParamSpec,
+};
 pub use denial::{ScopedMassDenial, ScopedMassDenialReport, ScopedMassSkip};
 pub(crate) use join_preview::{ScopedJoinPreviewCache, attach_join_preview_server};
 pub use join_request::{
@@ -1170,6 +1179,26 @@ pub enum ScopedRoomError {
     /// start with `/<name>`, or its invocation is malformed (docs/design/bot-accounts.md).
     #[error("the bot command is invalid")]
     InvalidBotCommand,
+    /// A press, choice or Yapp call names no bot's message, component or app this device can
+    /// send it for, or a bot's answer is of the wrong kind (docs/design/bot-accounts.md).
+    #[error("the bot interaction is invalid")]
+    InvalidBotInteraction,
+    /// A Yapp's host call goes only to a deployer that is a bot.
+    #[error("the app's deployer is not a bot")]
+    YappHostNotABot,
+    /// A bot call refused on this device with a code of the closed set.
+    #[error("the bot call was refused: {}", .0.name())]
+    BotCall(hub_core::bot_interaction::BotReplyError),
+    /// A bot answers a call that no longer waits: answered, timed out or unknown.
+    #[error("the bot interaction is no longer waiting")]
+    BotInteractionGone,
+    /// Embeds and components are a bot's: the local account does not declare itself
+    /// automated.
+    #[error("only an automated account sends embeds and components")]
+    NotABot,
+    /// A bot message's embeds or components are refused by their bounds.
+    #[error("the bot message's embeds or components are invalid")]
+    InvalidBotMessage,
     /// ADR 0055 plan slice S42c: a reaction's, pin's or unpin's own refusal
     /// for a `message_id` naming no message the local account's history of
     /// `channel_id` shows here -- the message-id counterpart of
@@ -4275,6 +4304,39 @@ impl ScopedRoomUseCases {
         )
     }
 
+    /// Sends a bot's message in `channel_id` of `room_id` (docs/design/bot-accounts.md, "Embeds
+    /// and components"): `text`, the readable fallback an older build shows, with `rich`'s
+    /// embeds and components, in the thread `thread` or as a reply to `reply_to` when named.
+    /// Only an account that declares itself automated sends one ([`ScopedRoomError::NotABot`]);
+    /// an embed thumbnail needs attachments, which [`ScopedStagedAttachments::set_bot_rich`]
+    /// commits. Space pacing, timeouts and the word filter apply as to any message.
+    #[allow(clippy::too_many_arguments)]
+    pub fn send_bot_message(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        thread: Option<RoomOperationId>,
+        reply_to: Option<RoomOperationId>,
+        text: &str,
+        rich: ScopedBotRich,
+        now_ms: u64,
+    ) -> Result<ScopedMessageSent, ScopedRoomError> {
+        if !member_profiles::local_automated(&self.app, self.local_account_id()?) {
+            return Err(ScopedRoomError::NotABot);
+        }
+        let mut payload = channel_message_payload(text, &[])?;
+        payload.ext.embeds = rich.embeds;
+        payload.ext.components = rich.components;
+        payload.ext.thread = thread.map(Some);
+        payload
+            .validate_shape()
+            .map_err(|_| ScopedRoomError::InvalidBotMessage)?;
+        self.author_message(
+            device, room_id, channel_id, text, payload, reply_to, None, now_ms, true, None,
+        )
+    }
+
     /// Authors one `MESSAGE_CREATED` carrying `payload` whose plain display
     /// text is `text`, shared by [`Self::author_text`] and
     /// [`Self::send_gif`]. `enforce_word_filter` is false only for a GIF,
@@ -4622,6 +4684,61 @@ impl ScopedRoomUseCases {
         refs: &[TextRef],
         now_ms: u64,
     ) -> Result<ScopedMessageSent, ScopedRoomError> {
+        self.edit_message(
+            device,
+            room_id,
+            channel_id,
+            create_operation_id,
+            text,
+            refs,
+            None,
+            now_ms,
+        )
+    }
+
+    /// Edits a bot's own message `create_operation_id` in `channel_id` of `room_id`: its text
+    /// and its embeds and components, which replace the ones it showed (`None` in `rich`
+    /// removes them); everyone sees the new revision through the normal edit path. Refused as
+    /// [`Self::edit_text`] refuses an edit, and for an account that does not declare itself
+    /// automated ([`ScopedRoomError::NotABot`]).
+    #[allow(clippy::too_many_arguments)]
+    pub fn edit_bot_message(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        create_operation_id: RoomOperationId,
+        text: &str,
+        rich: ScopedBotRich,
+        now_ms: u64,
+    ) -> Result<ScopedMessageSent, ScopedRoomError> {
+        if !member_profiles::local_automated(&self.app, self.local_account_id()?) {
+            return Err(ScopedRoomError::NotABot);
+        }
+        self.edit_message(
+            device,
+            room_id,
+            channel_id,
+            create_operation_id,
+            text,
+            &[],
+            Some(rich),
+            now_ms,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn edit_message(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        create_operation_id: RoomOperationId,
+        text: &str,
+        refs: &[TextRef],
+        rich: Option<ScopedBotRich>,
+        now_ms: u64,
+    ) -> Result<ScopedMessageSent, ScopedRoomError> {
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
         self.settle_permissions_held(room_id, PermissionTarget::Channel(channel_id))?;
@@ -4735,7 +4852,14 @@ impl ScopedRoomUseCases {
                 operation_id: create_operation_id,
             });
         }
-        let body = edited_body(channel_message_payload(text, &refs)?, shown);
+        let mut body = edited_body(channel_message_payload(text, &refs)?, shown);
+        if let Some(rich) = rich {
+            body.payload.ext.embeds = rich.embeds;
+            body.payload.ext.components = rich.components;
+            body.payload
+                .validate_shape()
+                .map_err(|_| ScopedRoomError::InvalidBotMessage)?;
+        }
         let payload_bytes = body.encode()?;
         let encrypted = hub_crypto::encrypt_channel_object_with_epoch(
             &epoch_key,
@@ -6296,6 +6420,14 @@ fn sent_by_receipt(
 ///
 /// `refs` (#220) are the references the author may make in `text`, already
 /// checked by `text_refs::author_text_refs`.
+/// A bot message's embeds and components (docs/design/bot-accounts.md, "Embeds and
+/// components").
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScopedBotRich {
+    pub embeds: Option<hub_core::bot_messages::BotEmbeds>,
+    pub components: Option<hub_core::bot_messages::BotComponents>,
+}
+
 fn channel_message_payload(
     text: &str,
     refs: &[TextRef],

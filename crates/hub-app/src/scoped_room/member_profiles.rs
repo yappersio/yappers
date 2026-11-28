@@ -1587,6 +1587,27 @@ pub(super) fn member_name(
         })
 }
 
+/// Whether the local account's own profile declares it automated (a bot).
+pub(super) fn local_automated(app: &HubApp, local_account_id: AccountId) -> bool {
+    local_profile(app, local_account_id).is_some_and(|profile| {
+        app.profile_automated(local_account_id, profile.operation_id)
+            .ok()
+            .flatten()
+            .unwrap_or(false)
+    })
+}
+
+/// Whether `account_id`'s card in `room_id` declares it automated (a bot), as this device holds
+/// it; the local account by its own profile.
+pub(super) fn member_automated(
+    app: &HubApp,
+    room_id: RoomId,
+    account_id: AccountId,
+    local_account_id: AccountId,
+) -> bool {
+    member_name(app, room_id, account_id, local_account_id).is_some_and(|(_, mark)| mark.automated)
+}
+
 /// How many current members of `room_id` (by `state`) declare themselves
 /// automated (bots): the local account by its own profile, the others by the
 /// cards this device holds. It reads the few flagged rows, never every member.

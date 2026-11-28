@@ -58,6 +58,8 @@ import {
   type ScopedAuthorNaming,
 } from "./scopedTimelineAdapter";
 import { ScopedThreadSummaryBox } from "./threads/ScopedThreadSummaryBox";
+import { SafeBotRichView } from "./botMessages/BotRichView";
+import { useAuthorFacts } from "./scopedAuthorFacts";
 import { useThreadActions } from "./threads/ThreadActionsContext";
 import { threadScopeId } from "./threads/threadModel";
 import { MessageInfoDialog } from "../messages/MessageInfoDialog";
@@ -180,6 +182,8 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
     message.newcomer === true,
     message.references,
   );
+  // A bot's embeds and components show only for an author whose card marks it a bot.
+  const authorFacts = useAuthorFacts(spaceId, message.authorAccountId);
   // Webxdc S5: a message carrying a `.xdc` may start a mini app; the host answers which (once).
   const carriesBundle = message.content.kind === "available"
     && message.content.attachments.some((file) => file.fileName.toLowerCase().endsWith(".xdc"));
@@ -560,10 +564,8 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
           disabled={!live}
         />,
       );
-  const content = rowContent(
-    message,
-    text,
-    (attachment) => app !== undefined && app !== null && attachment.originOperationId === app.bundleOriginId ? (
+  const attachmentView = (attachment: ScopedAvailableAttachment): ReactNode =>
+    app !== undefined && app !== null && attachment.originOperationId === app.bundleOriginId ? (
       // A mini app's bundle shows as its card, never as a file (as in a DM).
       <WebxdcCard
         key={attachment.originOperationId}
@@ -587,8 +589,45 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
         newcomerSentAtMs={message.newcomer === true ? message.createdAtMs : undefined}
         senderName={scopedAuthor(message.authorAccountId, naming).name}
       />
+    );
+  const attachments = message.content.kind === "available" ? message.content.attachments : [];
+  const botRich = live && authorFacts?.bot === true && message.botRich !== undefined ? message.botRich : null;
+  // An embed's thumbnail is one of the message's own files: it shows in its card, not again below.
+  const thumbnails = new Set(
+    (botRich?.embeds ?? []).flatMap((embed) =>
+      embed.thumbnail === undefined || attachments[embed.thumbnail] === undefined
+        ? []
+        : [attachments[embed.thumbnail].originOperationId],
     ),
-    bodyWithPoll,
+  );
+  const bodyWithBot: MessageBodyParts = botRich === null
+    ? bodyWithPoll
+    : {
+        ...bodyWithPoll,
+        embeds: (
+          <>
+            {bodyWithPoll.embeds}
+            <SafeBotRichView
+              rich={botRich}
+              botName={scopedAuthor(message.authorAccountId, naming).name}
+              accountId={localAccountId}
+              spaceId={spaceId}
+              channelId={channelId}
+              createOperationId={message.createOperationId}
+              live={live}
+              renderThumbnail={(index) => {
+                const file = attachments[index];
+                return file === undefined || file.state !== "available" ? null : attachmentView(file);
+              }}
+            />
+          </>
+        ),
+      };
+  const content = rowContent(
+    message,
+    text,
+    (attachment) => (thumbnails.has(attachment.originOperationId) ? null : attachmentView(attachment)),
+    bodyWithBot,
     keyPendingTip && message.content.kind === "keyPending" ? keyPendingInfoTip(text) : undefined,
     (attachment, fallback) => {
       const sticker = message.content.kind === "available" ? message.content.sticker : null;

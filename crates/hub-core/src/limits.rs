@@ -24,8 +24,9 @@ pub const MAX_VISIBLE_PROFILE_ACCOUNTS: usize = MAX_RELATIONSHIP_PEERS + 1;
 pub const FRAME_EXTENSION_BYTES: usize = 1_024;
 /// The extension region cap of a Space or group message payload
 /// (`crate::channel_message_payload::ChannelMessagePayload`), its length prefix included: the
-/// body most likely to gain optional fields, so it gets the largest region of any body.
-pub const CHANNEL_MESSAGE_EXTENSION_BYTES: usize = 4_096;
+/// body most likely to gain optional fields, so it gets the largest region of any body. Bot
+/// embeds and components ride in it too; a full message body still fits one channel object.
+pub const CHANNEL_MESSAGE_EXTENSION_BYTES: usize = 10_240;
 pub const PACKET_BODY_BYTES: usize = 1_048_576;
 pub const FRIEND_REQUEST_BODY_BYTES: usize = 3_704;
 /// Entries in one DM history page (P-MULTI-DEVICE-DM, D2).

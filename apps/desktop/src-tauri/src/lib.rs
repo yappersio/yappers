@@ -910,6 +910,7 @@ pub fn run() {
             scoped_commands::scoped_member_photo,
             scoped_commands::scoped_bot_commands,
             scoped_commands::scoped_send_bot_command,
+            scoped_commands::scoped_press_bot_component,
             scoped_commands::scoped_set_on_screen,
             state::scoped_session_priority::scoped_update_session_priorities,
             scoped_commands::scoped_create_invite_link,

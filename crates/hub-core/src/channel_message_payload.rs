@@ -267,6 +267,12 @@ extensions! {
         /// the command and its typed options. The message's text is the readable fallback
         /// `/<name> <option>:<value> …`. Even: an older build shows the text.
         26 => bot_command: crate::bot_commands::BotInvocation,
+        /// Up to three embed cards a bot's message carries (docs/design/bot-accounts.md,
+        /// "Embeds and components"). Even: an older build shows the text.
+        28 => embeds: crate::bot_messages::BotEmbeds,
+        /// Up to three rows of buttons or a select menu a bot's message carries. Even: an
+        /// older build shows the text.
+        30 => components: crate::bot_messages::BotComponents,
     }
 }
 
@@ -599,6 +605,14 @@ impl ChannelMessagePayload {
         {
             return Err(ChannelMessagePayloadError::InvalidBotInvocation);
         }
+        if let Some(embeds) = &self.ext.embeds {
+            crate::bot_messages::validate_embeds(embeds, self.attachments.len())
+                .map_err(ChannelMessagePayloadError::InvalidBotMessage)?;
+        }
+        if let Some(components) = &self.ext.components {
+            crate::bot_messages::validate_components(components)
+                .map_err(ChannelMessagePayloadError::InvalidBotMessage)?;
+        }
         Ok(())
     }
 }
@@ -714,6 +728,10 @@ impl CanonicalBody for ChannelMessagePayload {
                 "channel-message-attachment-reference-v1",
             )?;
         }
+        crate::bot_messages::validate_bot_message_regions(
+            self.ext.embeds.as_ref(),
+            self.ext.components.as_ref(),
+        )?;
         Ok(())
     }
 
@@ -774,4 +792,6 @@ pub enum ChannelMessagePayloadError {
     InvalidPollMarker,
     #[error("channel message bot command invocation is invalid")]
     InvalidBotInvocation,
+    #[error("channel message bot embeds or components are invalid: {0}")]
+    InvalidBotMessage(crate::bot_messages::BotMessageShapeError),
 }

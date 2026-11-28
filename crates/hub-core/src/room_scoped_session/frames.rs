@@ -553,6 +553,12 @@ pub enum RoomScopedFrameKind {
     /// `join_id` carries the sender's `live_id`. Forwarded unchanged between
     /// devices live in the same instance, never stored.
     AppLiveData(AppRealtimeFrame),
+    /// A member's press, choice or Yapp call for the bot it names, signed by the member's
+    /// device; sent only to the bot's device, never forwarded or stored
+    /// (docs/design/bot-accounts.md, "Interactions").
+    BotInteraction(BotInteraction),
+    /// The bot's answer to one `BotInteraction`, on the session it came in on; never stored.
+    BotInteractionReply(BotInteractionReply),
     /// A tag this build does not know. Only decoding produces it, and the
     /// codec reports such a frame as `CanonicalWireError::Unknown` without
     /// reading past the tag, so no decoded frame carries it and no build
@@ -1360,6 +1366,12 @@ impl RoomScopedFrameKind {
             Self::AppLiveData(frame) => frame
                 .validate_shape()
                 .map_err(|_| RoomScopedSessionShapeError::InvalidAppLive),
+            Self::BotInteraction(interaction) => interaction
+                .validate_shape()
+                .map_err(|_| RoomScopedSessionShapeError::InvalidBotInteraction),
+            Self::BotInteractionReply(reply) => reply
+                .validate_shape()
+                .map_err(|_| RoomScopedSessionShapeError::InvalidBotInteraction),
             Self::Unknown { tag } => Err(RoomScopedSessionShapeError::UnknownFrameKind(*tag)),
         }
     }

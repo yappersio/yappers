@@ -189,6 +189,10 @@ pub(crate) const TARGETS: &[(&str, TargetSpec)] = &[
         "scoped_send_bot_command",
         TargetSpec::Field("spaceId", ROOM),
     ),
+    (
+        "scoped_press_bot_component",
+        TargetSpec::Field("spaceId", ROOM),
+    ),
     ("scoped_send_sticker", TargetSpec::Field("spaceId", ROOM)),
     ("scoped_sticker_bytes", TargetSpec::Field("spaceId", ROOM)),
     (

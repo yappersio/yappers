@@ -109,6 +109,13 @@ pub(crate) enum ScopedErrorKind {
     ReplyTargetOutsideChannel,
     /// A slash command names no current member as its bot, or is malformed.
     InvalidBotCommand,
+    /// A press, choice or Yapp call names no bot message, component or app this device can
+    /// send it for.
+    InvalidBotInteraction,
+    /// A Yapp's host call goes only to a deployer that is a bot.
+    YappHostNotABot,
+    /// Only an automated account sends embeds and components.
+    NotABot,
     /// The picture cannot be a sticker (not PNG/JPEG/still WebP, or no
     /// bounded decode).
     StickerInvalid,
@@ -251,6 +258,9 @@ impl ScopedErrorKind {
             Self::PeerNeedsUpdate => "peer_needs_update",
             Self::ReplyTargetOutsideChannel => "scoped_reply_target_outside_channel",
             Self::InvalidBotCommand => "scoped_invalid_bot_command",
+            Self::InvalidBotInteraction => "scoped_invalid_bot_interaction",
+            Self::YappHostNotABot => "scoped_yapp_host_not_a_bot",
+            Self::NotABot => "scoped_not_a_bot",
             Self::StickerInvalid => "sticker_invalid",
             Self::StickerTooLarge => "sticker_too_large",
             Self::StickerAnimated => "sticker_animated",
@@ -804,6 +814,10 @@ pub(super) struct ScopedMessageDto {
     /// ordinary message.
     #[serde(skip_serializing_if = "Option::is_none")]
     bot_command: Option<super::scoped_bot_commands::ScopedBotCommandRefDto>,
+    /// A bot's embeds and component rows; the timeline draws them only for an author whose
+    /// card marks it automated.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bot_rich: Option<super::scoped_bot_interactions::ScopedBotRichDto>,
 }
 
 /// Polls: one option of a poll card.
@@ -1231,6 +1245,9 @@ pub(super) fn scoped_message_dto(view: ScopedMessageView) -> ScopedMessageDto {
         bot_command: view
             .bot_command
             .map(|invocation| super::scoped_bot_commands::scoped_bot_command_ref_dto(&invocation)),
+        bot_rich: view
+            .bot_rich
+            .map(|rich| super::scoped_bot_interactions::scoped_bot_rich_dto(&rich)),
     }
 }
 
@@ -1277,6 +1294,7 @@ fn scoped_message_locked_dto(view: ScopedMessageView, plain_mention: bool) -> Sc
         thread_id: view.thread_id.map(|thread| encode_id(thread.as_bytes())),
         thread: None,
         bot_command: None,
+        bot_rich: None,
     }
 }
 
@@ -1733,6 +1751,12 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         E::AttachmentSourceChanged => ScopedErrorKind::AttachmentSourceChanged,
         E::ReplyTargetOutsideChannel { .. } => ScopedErrorKind::ReplyTargetOutsideChannel,
         E::InvalidBotCommand => ScopedErrorKind::InvalidBotCommand,
+        E::InvalidBotInteraction | E::BotInteractionGone | E::BotCall(_) => {
+            ScopedErrorKind::InvalidBotInteraction
+        }
+        E::YappHostNotABot => ScopedErrorKind::YappHostNotABot,
+        E::NotABot => ScopedErrorKind::NotABot,
+        E::InvalidBotMessage => ScopedErrorKind::InvalidInput,
         E::InvalidGif => ScopedErrorKind::InvalidInput,
         E::InvalidSticker => ScopedErrorKind::StickerInvalid,
         E::StickerTooLarge => ScopedErrorKind::StickerTooLarge,
@@ -4167,6 +4191,7 @@ mod tests {
                 thread_id: None,
                 thread: None,
                 bot_command: None,
+                bot_rich: None,
             }
         }
 
@@ -4215,6 +4240,7 @@ mod tests {
             thread_id: None,
             thread: None,
             bot_command: None,
+            bot_rich: None,
         };
 
         let blocked = serde_json::to_value(scoped_message_dto(view(true))).unwrap();
@@ -4300,6 +4326,7 @@ mod tests {
             thread_id: None,
             thread: None,
             bot_command: None,
+            bot_rich: None,
         };
         let json = serde_json::to_value(scoped_message_locked_dto(view.clone(), false)).unwrap();
         assert_eq!(json["content"]["kind"], "locked");
@@ -4350,6 +4377,7 @@ mod tests {
             thread_id: None,
             thread: None,
             bot_command: None,
+            bot_rich: None,
         };
 
         let held = serde_json::to_value(scoped_message_dto(view(Some(ScopedMessageReview {
@@ -4415,6 +4443,7 @@ mod tests {
             thread_id: None,
             thread: None,
             bot_command: None,
+            bot_rich: None,
         };
         let reply_of = |state| {
             serde_json::to_value(scoped_message_dto(view(state))).unwrap()["replyTo"].clone()
