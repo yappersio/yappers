@@ -261,6 +261,7 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   controlContact: "Kişilerinizde",
   controlNotContact: "Kişilerinizde değil",
   controlAccountCode: (code: string) => `Hesap kodu ${code}`,
+  controlUnverified: "Uzaktan kontrol bu platformda henüz kullanılamıyor.",
   controlElevated: "Yappers yönetici olarak çalışıyor. Kontrole izin vermek için normal olarak yeniden başlatın.",
   controlCtrlAltDel: "Ctrl+Alt+Del gönderilemez.",
   controlAllow: "İzin ver",
@@ -282,7 +283,8 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
     | "screen_locked"
     | "share_ended"
     | "replaced"
-    | "hotkey"): string => {
+    | "hotkey"
+    | "hook_lost"): string => {
     switch (reason) {
       case "released": return "Kontrol bitti";
       case "revoked": return "Kontrol durduruldu";
@@ -294,6 +296,7 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
       case "screen_locked": return "Kontrol bitti: ekran kilitlendi";
       case "share_ended": return "Kontrol yayınla birlikte bitti";
       case "replaced": return "Kontrolü başka biri aldı";
+      case "hook_lost": return "Kontrol sona erdi: giriş kancaları yanıt vermeyi durdurdu";
       case "hotkey": return "Kontrol acil kısayolla bitti";
     }
   },

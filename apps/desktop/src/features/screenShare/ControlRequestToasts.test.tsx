@@ -78,6 +78,30 @@ describe("the sharer's control request", () => {
     expect(textContent(parseMarkup(strangerMarkup))).toContain("Account code AB12 CD34 EF56 0718");
   });
 
+  it("says when this platform is not verified for remote control", () => {
+    const markup = render(
+      <ControlGrantDialogView
+        name="Ada"
+        glow
+        allowShortcuts={false}
+        availability="unverified"
+        onGlow={() => undefined}
+        onAllowShortcuts={() => undefined}
+        onDecline={() => undefined}
+        onAllow={() => undefined}
+        inline
+      />,
+    );
+    expect(textContent(parseMarkup(markup))).toContain(
+      "Remote control isn't available on this platform yet.",
+    );
+    const allow = byRole(markup, "button", enCatalog.screenShare.controlAllow);
+    expect(allow?.attrs["aria-disabled"]).toBe("true");
+    expect(enCatalog.screenShare.controlEnded("hook_lost")).toBe(
+      "Control ended: the input hooks stopped responding",
+    );
+  });
+
   it("refuses control when Yappers runs elevated and says why", () => {
     const markup = render(
       <ControlGrantDialogView

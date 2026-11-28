@@ -255,6 +255,7 @@ export const screenShareMessages = {
   controlContact: "En tus contactos",
   controlNotContact: "No está en tus contactos",
   controlAccountCode: (code: string) => `Código de cuenta ${code}`,
+  controlUnverified: "El control remoto aún no está disponible en esta plataforma.",
   controlElevated: "Yappers se está ejecutando como administrador. Reinícialo normalmente para permitir el control.",
   controlCtrlAltDel: "Ctrl+Alt+Del can't be sent.",
   controlAllow: "Allow",
@@ -276,7 +277,8 @@ export const screenShareMessages = {
     | "screen_locked"
     | "share_ended"
     | "replaced"
-    | "hotkey"): string => {
+    | "hotkey"
+    | "hook_lost"): string => {
     switch (reason) {
       case "released": return "Control ended";
       case "revoked": return "Control stopped";
@@ -288,6 +290,7 @@ export const screenShareMessages = {
       case "screen_locked": return "Control ended: the screen was locked";
       case "share_ended": return "Control ended with the stream";
       case "replaced": return "Another person took control";
+      case "hook_lost": return "Control finalizado: los enlaces de entrada dejaron de responder";
       case "hotkey": return "Control ended with the emergency hotkey";
     }
   },

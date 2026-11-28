@@ -162,7 +162,13 @@ export function ControlGrantDialogView({
   contact?: boolean;
   glow: boolean;
   allowShortcuts: boolean;
-  availability?: "ready" | "accessibility" | "wayland" | "elevated" | "unsupported";
+  availability?:
+    | "ready"
+    | "accessibility"
+    | "wayland"
+    | "unverified"
+    | "elevated"
+    | "unsupported";
   onGlow(on: boolean): void;
   onAllowShortcuts(on: boolean): void;
   onDecline(): void;
@@ -207,6 +213,9 @@ export function ControlGrantDialogView({
       )}
       {availability === "elevated" && (
         <p data-part="control-elevated" role="alert">{text.controlElevated}</p>
+      )}
+      {availability === "unverified" && (
+        <p data-part="control-unverified" role="alert">{text.controlUnverified}</p>
       )}
       <HubSwitch
         checked={glow}

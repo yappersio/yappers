@@ -970,6 +970,7 @@ export const CONTROL_AVAILABILITY = [
   "ready",
   "accessibility",
   "wayland",
+  "unverified",
   "elevated",
   "unsupported",
 ] as const;
@@ -988,6 +989,7 @@ export const CONTROL_END_REASONS = [
   "share_ended",
   "replaced",
   "hotkey",
+  "hook_lost",
 ] as const;
 export type ControlEndReason = (typeof CONTROL_END_REASONS)[number];
 
