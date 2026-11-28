@@ -4,6 +4,9 @@ import { createBot } from "../yappers-bot.mjs";
 
 const bot = createBot();
 
+// A timer that never fires: the bot must still end when the server closes stdin.
+setInterval(() => {}, 1 << 30);
+
 bot.on("hello", async (hello) => {
   await bot.setProfile({
     about: `hello:${hello.bot}:${hello.spaces.length}`,

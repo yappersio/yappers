@@ -285,6 +285,18 @@ test("bot.kv sends the kv requests and reads their results", async (t) => {
   assert.equal(followUp.about, "kv-error:quota");
 });
 
+test("the bot exits when the server closes stdin, timers pending", async (t) => {
+  const server = start(t);
+  await handshake(server);
+  const exited = new Promise((resolve) => server.child.once("exit", (code) => resolve(code)));
+  server.child.stdin.end();
+  const code = await Promise.race([
+    exited,
+    new Promise((_, reject) => setTimeout(() => reject(new Error("still running")), 5000)),
+  ]);
+  assert.equal(code, 0);
+});
+
 test("pings are answered with a pong", async (t) => {
   const server = start(t);
   await handshake(server);

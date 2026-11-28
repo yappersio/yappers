@@ -11,6 +11,17 @@ from yappers_bot import create_bot
 bot = create_bot()
 
 
+def _never_ends():
+    import threading
+    import time
+
+    # A non-daemon thread that never ends: the bot must still exit when stdin closes.
+    threading.Thread(target=lambda: time.sleep(1 << 30), daemon=False).start()
+
+
+_never_ends()
+
+
 async def on_hello(hello):
     await bot.set_profile(
         about=f"hello:{hello['bot']}:{len(hello['spaces'])}"

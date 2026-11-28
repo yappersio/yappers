@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import os
 import sys
 import traceback
 from typing import Any, Awaitable, Callable
@@ -335,6 +336,13 @@ class Bot:
                     )
                 )
         self._pending.clear()
+        # The server stopped this bot: end now, even with tasks or threads still running, so a
+        # stopped bot never lingers.
+        try:
+            sys.stdout.flush()
+            sys.stderr.flush()
+        finally:
+            os._exit(0)
 
     async def _handle_line(self, raw: bytes) -> None:
         try:

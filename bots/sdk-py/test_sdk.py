@@ -289,6 +289,11 @@ class SDKTests(unittest.TestCase):
         self.assertEqual(follow_up["type"], "set_profile")
         self.assertEqual(follow_up["about"], "kv-error:quota")
 
+    def test_the_bot_exits_when_stdin_closes(self) -> None:
+        self.handshake()
+        self.server.process.stdin.close()
+        self.assertEqual(self.server.process.wait(timeout=5), 0)
+
     def test_ping_is_answered_with_pong(self) -> None:
         self.handshake()
         self.server.send({"v": 1, "type": "ping", "t": 12345})

@@ -304,6 +304,9 @@ class Bot {
       );
     }
     this._pending.clear();
+    // The server stopped this bot: end now, even with timers or sockets still open, so a
+    // stopped bot never lingers.
+    process.exit(0);
   }
 
   _log(text) {
