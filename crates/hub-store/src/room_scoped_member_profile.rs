@@ -95,8 +95,13 @@ pub struct RoomScopedMemberProfilePuts {
     pub outcomes: Vec<Result<RoomScopedMemberProfilePut, RoomScopedMemberProfileError>>,
     /// Owner decision 2026-10-24: of each stored card that replaced one
     /// naming another photo, or a photo where the new one names none, its
-    /// member and the photo no longer named in this Space.
+    /// member and the photo no longer named in this Space. A card the cache
+    /// evicted names its photo here too.
     pub replaced_photos: Vec<(AccountId, MemberPhoto)>,
+    /// The same for a bot's command list: of each stored card that replaced
+    /// one naming another list, or that the cache evicted, its member and the
+    /// list no longer named in this Space.
+    pub replaced_commands: Vec<(AccountId, BotCommandsRef)>,
 }
 
 /// P-PRESENCE-SCALE section 3: what one stored card names of its member.
@@ -159,6 +164,7 @@ impl Store {
         write.set_durability(redb::Durability::None)?;
         let mut outcomes = Vec::with_capacity(cards.len());
         let mut replaced_photos = Vec::new();
+        let mut replaced_commands = Vec::new();
         {
             let mut table = write.open_table(schema::ROOM_SCOPED_MEMBER_PROFILES)?;
             let mut names = write.open_table(schema::ROOM_SCOPED_MEMBER_NAMES)?;
@@ -191,6 +197,12 @@ impl Store {
                             {
                                 replaced_photos.push((unsigned.account_id, old));
                             }
+                            if put == RoomScopedMemberProfilePut::Stored
+                                && let Some(old) = held.unsigned.ext.commands
+                                && unsigned.ext.commands.is_none_or(|new| new.hash != old.hash)
+                            {
+                                replaced_commands.push((unsigned.account_id, old));
+                            }
                             put
                         }
                     }
@@ -198,7 +210,14 @@ impl Store {
                         if held.is_none()
                             && table.len()? >= ROOM_SCOPED_MEMBER_PROFILE_CACHE_ROWS as u64
                         {
-                            evict_oldest(&mut table, &mut names)?;
+                            for evicted in evict_oldest(&mut table, &mut names)? {
+                                if let Some(photo) = evicted.ext.photo {
+                                    replaced_photos.push((evicted.account_id, photo));
+                                }
+                                if let Some(commands) = evicted.ext.commands {
+                                    replaced_commands.push((evicted.account_id, commands));
+                                }
+                            }
                         }
                         table.insert(key.as_slice(), value.as_slice())?;
                         names.insert(key.as_slice(), name.as_slice())?;
@@ -220,6 +239,7 @@ impl Store {
         Ok(RoomScopedMemberProfilePuts {
             outcomes,
             replaced_photos,
+            replaced_commands,
         })
     }
 
@@ -230,6 +250,30 @@ impl Store {
         &self,
         account_id: AccountId,
         hash: CiphertextBlobHash,
+    ) -> Result<bool, RoomScopedMemberProfileError> {
+        self.room_scoped_member_names_any(account_id, |name| {
+            name.photo.is_some_and(|photo| photo.hash == hash)
+        })
+    }
+
+    /// Whether a stored card of `account_id` in any Space names the bot
+    /// command list `hash`, read as [`Self::room_scoped_member_photo_named`].
+    pub fn room_scoped_member_commands_named(
+        &self,
+        account_id: AccountId,
+        hash: CiphertextBlobHash,
+    ) -> Result<bool, RoomScopedMemberProfileError> {
+        self.room_scoped_member_names_any(account_id, |name| {
+            name.commands.is_some_and(|commands| commands.hash == hash)
+        })
+    }
+
+    /// Whether `names` holds for a stored card of `account_id` in any Space:
+    /// one point read per Space with cards, no card decoded.
+    fn room_scoped_member_names_any(
+        &self,
+        account_id: AccountId,
+        names: impl Fn(&RoomScopedMemberName) -> bool,
     ) -> Result<bool, RoomScopedMemberProfileError> {
         let read = self.database().begin_read()?;
         let table = read.open_table(schema::ROOM_SCOPED_MEMBER_NAMES)?;
@@ -251,8 +295,7 @@ impl Store {
             let room_id = RoomId::from_bytes(room);
             let own = encode_key(room_id, account_id);
             if let Some(value) = table.get(own.as_slice())?
-                && decode_name(own.as_slice(), value.value())
-                    .is_ok_and(|name| name.photo.is_some_and(|photo| photo.hash == hash))
+                && decode_name(own.as_slice(), value.value()).is_ok_and(|name| names(&name))
             {
                 return Ok(true);
             }
@@ -375,11 +418,12 @@ impl Store {
 }
 
 /// Drops the [`EVICTION_BATCH`] oldest cards by issue time, with their names
-/// rows (see the module doc): rows that do not decode go first.
+/// rows (see the module doc): rows that do not decode go first. Returns the
+/// evicted cards that decoded, so the blobs they named can be released.
 fn evict_oldest(
     cards: &mut redb::Table<&[u8], &[u8]>,
     names: &mut redb::Table<&[u8], &[u8]>,
-) -> Result<(), RoomScopedMemberProfileError> {
+) -> Result<Vec<RoomMemberProfileCardUnsigned>, RoomScopedMemberProfileError> {
     let mut ages: Vec<(u64, Vec<u8>)> = Vec::new();
     for row in cards.iter()? {
         let (key, value) = row?;
@@ -388,11 +432,16 @@ fn evict_oldest(
         ages.push((issued_at_ms, key.value().to_vec()));
     }
     ages.sort_unstable();
+    let mut evicted = Vec::new();
     for (_, key) in ages.into_iter().take(EVICTION_BATCH) {
-        cards.remove(key.as_slice())?;
+        if let Some(row) = cards.remove(key.as_slice())?
+            && let Ok(card) = decode_row(key.as_slice(), row.value())
+        {
+            evicted.push(card.unsigned);
+        }
         names.remove(key.as_slice())?;
     }
-    Ok(())
+    Ok(evicted)
 }
 
 /// What `card` does to `held` (see the module doc): #150 orders cards by
