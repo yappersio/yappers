@@ -203,6 +203,10 @@ pub struct SnapshotBackend {
 
 struct SnapshotState {
     len: u64,
+    /// How much of the file still reads through: the file's length at the open, lowered by
+    /// every shrink, so space a shrink dropped and a later growth brings back reads as zeros,
+    /// as it would on disk, never as the stale sectors still in the file.
+    disk_len: u64,
     /// Plaintext sectors written since the open, by index.
     changed: std::collections::BTreeMap<u64, Zeroizing<Vec<u8>>>,
 }
@@ -223,6 +227,7 @@ impl SnapshotBackend {
             inner,
             state: Mutex::new(SnapshotState {
                 len,
+                disk_len: len,
                 changed: std::collections::BTreeMap::new(),
             }),
         })
@@ -233,7 +238,7 @@ impl SnapshotBackend {
             out.copy_from_slice(changed);
             return Ok(());
         }
-        if (index + 1) * SECTOR <= self.inner.len()? && index * SECTOR < state.len {
+        if (index + 1) * SECTOR <= state.disk_len {
             return self.inner.read_sectors(index, out);
         }
         out.fill(0);
@@ -270,6 +275,7 @@ impl StorageBackend for SnapshotBackend {
         let kept = len.div_ceil(SECTOR);
         state.changed.retain(|index, _| *index < kept);
         state.len = len;
+        state.disk_len = state.disk_len.min(len);
         Ok(())
     }
 
