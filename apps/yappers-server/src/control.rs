@@ -30,6 +30,8 @@ pub enum Request {
     Load { bot: String },
     /// Stop and close a bot before its folder is deleted.
     Unload { bot: String },
+    /// Stop, close and delete a bot (N5: the daemon holds the needed capabilities).
+    Delete { bot: String },
     /// One control command for a bot.
     Control {
         bot: String,

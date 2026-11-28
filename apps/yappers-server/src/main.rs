@@ -396,10 +396,42 @@ const MAX_SCRIPT_USERS: usize = 256;
 #[cfg(unix)]
 const DEFAULT_SCRIPT_USERS: usize = 32;
 
-/// Whether `bwrap` (bubblewrap) is on the PATH.
-fn bwrap_available() -> bool {
-    std::env::var_os("PATH")
-        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join("bwrap").is_file()))
+/// N4: whether `bwrap` is on the PATH and can actually start the jail once. The probe runs the
+/// exact `command_line` flags against `/bin/true`; a failure warns and leaves the script in the
+/// per-user mode without a sandbox.
+fn bwrap_available(paths: &Paths) -> bool {
+    static PROBED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *PROBED.get_or_init(|| {
+        if !std::env::var_os("PATH")
+            .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join("bwrap").is_file()))
+        {
+            return false;
+        }
+        let spec = hub_bot_host::supervisor::Spec {
+            name: "bwrap-probe".into(),
+            program: "/bin/true".into(),
+            args: Vec::new(),
+            dir: paths.data.clone(),
+            env: Vec::new(),
+            tmp: None,
+            bots_dir: Some(paths.bots_dir()),
+            config_dir: Some(paths.config.clone()),
+        };
+        let (program, args) = hub_bot_host::supervisor::command_line(&spec, true);
+        let works = std::process::Command::new(program)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+        if !works {
+            tracing::warn!(
+                "bwrap cannot start a jail here; scripts run as their user without a sandbox"
+            );
+        }
+        works
+    })
 }
 
 /// The users whose bots were deleted, with the time each was freed: the next bot picks the
@@ -483,7 +515,7 @@ fn isolation(
                 run_as,
                 // R7-2: a bwrap PID namespace around the per-bot user makes a stop take the
                 // whole tree with it (the uid helper is the backstop when bwrap is absent).
-                sandbox: cfg!(target_os = "linux") && bwrap_available(),
+                sandbox: cfg!(target_os = "linux") && bwrap_available(paths),
                 config_dir: Some(paths.config.clone()),
                 ..Limits::default()
             },
@@ -491,7 +523,7 @@ fn isolation(
         ));
     }
     let shared_ok = std::env::var(SHARED_SCRIPT_USER_ENV).is_ok_and(|v| v == "1");
-    if cfg!(target_os = "linux") && bwrap_available() {
+    if cfg!(target_os = "linux") && bwrap_available(paths) {
         // The jail hides the config and data folders, but the script still has the server
         // user's rights outside it; creating a bot there needs the operator's acceptance.
         if create && !shared_ok {
@@ -570,6 +602,29 @@ fn lookup_user(name: &str) -> Option<hub_bot_host::supervisor::RunAs> {
 /// creates can never share one.
 static SCRIPT_USER_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// R7-6 residue: a config-folder file lock so the CLI and the daemon never assign together.
+const SCRIPT_USERS_LOCK_FILE: &str = "script-users.lock";
+
+async fn lock_script_users(paths: &Paths) -> Result<std::fs::File, String> {
+    let config = paths.config.clone();
+    tokio::task::spawn_blocking(move || {
+        private_directory(&config)?;
+        let path = config.join(SCRIPT_USERS_LOCK_FILE);
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        file.lock()
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(file)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Opens one bot's account and host.
 async fn open_bot(paths: &Paths, name: &str, create: bool) -> Result<LoadedBot, String> {
     if !create {
@@ -577,6 +632,7 @@ async fn open_bot(paths: &Paths, name: &str, create: bool) -> Result<LoadedBot, 
     }
     let password = password(paths)?;
     let _gate = SCRIPT_USER_GATE.lock().await;
+    let _file_lock = lock_script_users(paths).await?;
     let mut freed = read_freed_script_users(paths);
     let (limits, script_user) = isolation(paths, name, create, &mut freed)?;
     let loaded = LoadedBot::open(
@@ -683,7 +739,8 @@ async fn forward(paths: &Paths, request: Request) -> Result<String, String> {
         | Request::OwnerPair { bot }
         | Request::OwnerAdd { bot, .. }
         | Request::OwnerApprove { bot, .. }
-        | Request::OwnerAllowInstall { bot, .. } => Some(bot.clone()),
+        | Request::OwnerAllowInstall { bot, .. }
+        | Request::Delete { bot } => Some(bot.clone()),
     };
     match &name {
         Some(name) => bots.insert(name, open_bot(paths, name, false).await?),
@@ -736,6 +793,12 @@ async fn execute(paths: &Paths, bots: &Bots, request: Request) -> Result<String,
                 loaded.close().await;
             }
             Ok(String::new())
+        }
+        Request::Delete { bot } => {
+            if let Some(loaded) = bots.remove(&bot) {
+                loaded.close().await;
+            }
+            remove_bot_files(paths, &bot).await
         }
         Request::Control { bot, command } => {
             let answer = loaded(&bot)?
@@ -864,6 +927,43 @@ fn ask(text: &str, yes: bool) -> bool {
 
 fn control(bot: String, command: ControlCommand) -> Request {
     Request::Control { bot, command }
+}
+
+/// Removes a closed bot's folder and frees its script user. Called by the daemon (which has the
+/// service's capabilities) and by the CLI only for a bot with no per-user script.
+async fn remove_bot_files(paths: &Paths, bot: &str) -> Result<String, String> {
+    let root = bot_root(paths, bot)?;
+    let settings = bot::Settings::load(&root).unwrap_or_default();
+    let _gate = SCRIPT_USER_GATE.lock().await;
+    let _file_lock = lock_script_users(paths).await?;
+    let run_as = settings.script_user.as_deref().and_then(script_user_ids);
+    if let Some(user) = &settings.script_user {
+        // R7-2/R7-5: nothing of the deleted bot survives under the user it may be handed to
+        // next. Kill first, then clear what it wrote.
+        #[cfg(unix)]
+        if let Some(run_as) = run_as {
+            hub_bot_host::supervisor::kill_uid_processes(run_as)?;
+        }
+        hub_bot_host::files::clear_bot_tmp(&root.join(bot::TMP_DIR), run_as)?;
+        #[cfg(unix)]
+        if let Some(run_as) = run_as {
+            hub_bot_host::supervisor::remove_uid_temp_files(
+                run_as,
+                &[
+                    Path::new("/dev/shm"),
+                    Path::new("/tmp"),
+                    Path::new("/var/tmp"),
+                ],
+            )?;
+        }
+        let mut freed = read_freed_script_users(paths);
+        freed.insert(user.clone(), now_ms());
+        write_freed_script_users(paths, &freed)?;
+    } else {
+        hub_bot_host::files::clear_bot_tmp(&root.join(bot::TMP_DIR), None)?;
+    }
+    std::fs::remove_dir_all(&root).map_err(|e| format!("{}: {e}", root.display()))?;
+    Ok(format!("Deleted {bot}."))
 }
 
 async fn bot_command(paths: &Paths, command: BotCommand) -> Result<String, String> {
@@ -1002,37 +1102,20 @@ async fn bot_command(paths: &Paths, command: BotCommand) -> Result<String, Strin
             if !ask(&text, yes) {
                 return Ok("Not deleted.".into());
             }
-            let settings = bot::Settings::load(&root).unwrap_or_default();
-            let _gate = SCRIPT_USER_GATE.lock().await;
-            let _ = control::request(paths, &Request::Unload { bot: bot.clone() }).await?;
-            let run_as = settings.script_user.as_deref().and_then(script_user_ids);
-            if let Some(user) = &settings.script_user {
-                // R7-2/R7-5: nothing of the deleted bot survives under the user it may be
-                // handed to next. Kill first, then clear what it wrote.
-                #[cfg(unix)]
-                if let Some(run_as) = run_as {
-                    hub_bot_host::supervisor::kill_uid_processes(run_as)?;
-                }
-                hub_bot_host::files::clear_bot_tmp(&root.join(bot::TMP_DIR), run_as)?;
-                #[cfg(unix)]
-                if let Some(run_as) = run_as {
-                    hub_bot_host::supervisor::remove_uid_temp_files(
-                        run_as,
-                        &[
-                            Path::new("/dev/shm"),
-                            Path::new("/tmp"),
-                            Path::new("/var/tmp"),
-                        ],
-                    )?;
-                }
-                let mut freed = read_freed_script_users(paths);
-                freed.insert(user.clone(), now_ms());
-                write_freed_script_users(paths, &freed)?;
-            } else {
-                hub_bot_host::files::clear_bot_tmp(&root.join(bot::TMP_DIR), None)?;
+            // N5: the running server has the capabilities a per-user script needs; it deletes.
+            if let Some(reply) =
+                control::request(paths, &Request::Delete { bot: bot.clone() }).await?
+            {
+                return Ok(reply);
             }
-            std::fs::remove_dir_all(&root).map_err(|e| format!("{}: {e}", root.display()))?;
-            Ok(format!("Deleted {bot}."))
+            let settings = bot::Settings::load(&root).unwrap_or_default();
+            if settings.script_user.is_some() {
+                return Err(format!(
+                    "bot {bot} runs as its own user; deleting it needs the running server's \
+                     capabilities. Start `yappers-server run` and retry."
+                ));
+            }
+            remove_bot_files(paths, &bot).await
         }
         BotCommand::Join {
             bot,
@@ -1221,6 +1304,44 @@ mod tests {
             Command::Bot { command } => command,
             other => panic!("{other:?}"),
         }
+    }
+
+    /// N5: without the daemon, a per-user bot cannot be deleted by the CLI; it says what to do.
+    #[tokio::test]
+    async fn deleting_a_per_user_bot_without_the_server_says_so() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            config: root.path().join("config"),
+            data: root.path().join("data"),
+        };
+        private_directory(&paths.config).unwrap();
+        let bot_root = bot::create_root(&paths.bots_dir(), "x").unwrap();
+        let mut settings = bot::Settings::load(&bot_root).unwrap();
+        settings.script_user = Some("yappers-bot-1".into());
+        settings.save(&bot_root).unwrap();
+        let error = bot_command(
+            &paths,
+            BotCommand::Delete {
+                bot: "x".into(),
+                yes: true,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("running server's capabilities"), "{error}");
+        assert!(bot_root.exists(), "nothing was deleted without the daemon");
+    }
+
+    /// R7-6 residue: the cross-process lock lives beside the key, in the config folder.
+    #[tokio::test]
+    async fn the_script_user_lock_file_is_in_the_config_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            config: root.path().join("config"),
+            data: root.path().join("data"),
+        };
+        let _lock = lock_script_users(&paths).await.unwrap();
+        assert!(paths.config.join(SCRIPT_USERS_LOCK_FILE).is_file());
     }
 
     /// R7-6: a create holds the one process-wide gate while it chooses and records its user.
