@@ -238,6 +238,7 @@ impl OwnerBook {
     pub fn forget(&self, data_dir: &Path, bot: AccountId) -> std::io::Result<bool> {
         guard(&self.expected).retain(|e| e.bot != bot);
         guard(&self.proofs_due).retain(|c| c.issuer != bot);
+        guard(&self.awaiting_confirm).retain(|a| a.bot != bot);
         self.paired(data_dir).remove(&account_hex(bot))
     }
 
@@ -255,8 +256,10 @@ impl OwnerBook {
                 if code.role != BotPairRole::OWNER {
                     return;
                 }
-                // The owner compares these words with the bot's before the bot is added.
-                let confirm_until = now.saturating_add(BOT_PAIR_CODE_LIFETIME_MS);
+                // The owner compares these words with the bot's before the bot is added. N3:
+                // the proved bot stays here until its confirmation, so a grant alone can never
+                // be confirmed by an account that never proved a code.
+                let confirm_until = u64::MAX;
                 let mut awaiting = guard(&self.awaiting_confirm);
                 awaiting.retain(|a| a.until_ms > now && a.bot != packet.peer_account);
                 if awaiting.len() < MAX_OPEN_CODES {
@@ -319,16 +322,11 @@ impl OwnerBook {
     ) -> Result<(), PairingError> {
         {
             let mut awaiting = guard(&self.awaiting_confirm);
-            let known = awaiting
+            let index = awaiting
                 .iter()
-                .position(|a| a.bot == bot && a.until_ms > now_ms);
-            if let Some(index) = known {
-                awaiting.remove(index);
-            } else if !guard(&self.early).iter().any(|(held, _)| held.bot == bot) {
-                // A late confirm still counts while its early grant is held; otherwise the
-                // pairing is unknown.
-                return Err(PairingError::Unknown);
-            }
+                .position(|a| a.bot == bot && a.until_ms > now_ms)
+                .ok_or(PairingError::Unknown)?;
+            awaiting.remove(index);
         }
         self.expect(bot, now_ms.saturating_add(BOT_PAIR_CODE_LIFETIME_MS));
         let early: Vec<(BotOwnerGrant, u64)> = {
@@ -885,6 +883,28 @@ mod tests {
                 .list()
                 .contains_key(&account_hex(bot))
         );
+    }
+
+    /// N3: a grant alone, with no pairing proof, can never be confirmed into an ownership.
+    #[test]
+    fn a_grant_without_a_proof_cannot_be_confirmed() {
+        let dir = tempfile::tempdir().unwrap();
+        let book = OwnerBook::default();
+        let (owner, bot) = (account(2), account(1));
+        book.observe(
+            dir.path(),
+            &packet(
+                BotOwnerPacketKind::Grant,
+                bot,
+                owner,
+                &grant(bot, owner, NOW, false),
+            ),
+        );
+        assert_eq!(
+            book.confirm(dir.path(), bot, NOW + 5).unwrap_err(),
+            PairingError::Unknown
+        );
+        assert!(book.paired(dir.path()).list().is_empty());
     }
 
     /// R7-7: a confirm after the confirmation window still applies a held early grant instead
