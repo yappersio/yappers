@@ -15,9 +15,12 @@ use crate::state::{
     DesktopState, DesktopStateError, ScopedAttachmentSelectionRef, StickerSendInput,
 };
 use hub_app::StateInvalidation;
-use hub_bot_host::account::{AccountCall, AccountError, BotAccount, BoxFuture, MirrorFiles};
+use hub_bot_host::account::{
+    AccountCall, AccountError, BotAccount, BoxFuture, MirrorFiles, YappSource,
+};
 use hub_core::ids::RoomId;
 use hub_crypto::VaultPassword;
+use hub_store::WebxdcPlace;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 use tokio::sync::broadcast;
@@ -549,6 +552,195 @@ impl HeadlessAccount {
         Ok(json!({"message_id": sent["operationId"]}))
     }
 
+    /// Posts a Yapp with the app's own send path: a catalog id resolves through the
+    /// signed catalog the account fetched, or a `.xdc` the host already checked inside the
+    /// package folder is read and titled by the request or its file name.
+    pub async fn send_yapp(
+        &self,
+        space_id: String,
+        channel_id: String,
+        yapp: YappSource,
+        title: Option<String>,
+    ) -> Result<Value, AccountError> {
+        let (file_name, stem, bundle) = match yapp {
+            YappSource::Catalog { id } => {
+                #[cfg(not(feature = "gui"))]
+                {
+                    let _ = id;
+                    return Err(AccountError::new("webxdc_catalog_not_configured"));
+                }
+                #[cfg(feature = "gui")]
+                {
+                    let (id, _version, bytes) =
+                        crate::webxdc_catalog::download_catalog_app(&self.state, &id)
+                            .await
+                            .map_err(|error| AccountError::new(error.code()))?;
+                    (format!("{id}.xdc"), id, bytes)
+                }
+            }
+            YappSource::Package { path } => {
+                let file_name = path
+                    .file_name()
+                    .and_then(std::ffi::OsStr::to_str)
+                    .unwrap_or("app.xdc")
+                    .to_owned();
+                let stem = file_name
+                    .strip_suffix(".xdc")
+                    .unwrap_or(&file_name)
+                    .to_owned();
+                let bytes = tokio::fs::read(&path)
+                    .await
+                    .map_err(|_| AccountError::new("not_found"))?;
+                (file_name, stem, bytes)
+            }
+        };
+        let name = yapp_name(&title.unwrap_or(stem));
+        let bundle_hash = hub_core::webxdc::app_bundle_hash(&bundle);
+        let sent = self
+            .state
+            .scoped_send_app(
+                &space_id,
+                &channel_id,
+                file_name,
+                bundle,
+                Some((name, None, bundle_hash)),
+            )
+            .await?;
+        let instance = self
+            .state
+            .webxdc_channel_instance(&space_id, &channel_id, &sent.operation_id)
+            .await?
+            .ok_or_else(|| AccountError::new("webxdc_instance_missing"))?;
+        Ok(json!({"instance": instance.instance_hex()}))
+    }
+
+    /// Writes one update into a channel Yapp as this account; answers `{}`.
+    pub async fn update_yapp(
+        &self,
+        instance: String,
+        payload: String,
+        summary: String,
+    ) -> Result<Value, AccountError> {
+        let key = self
+            .state
+            .webxdc_device_key()
+            .await
+            .map_err(|_| AccountError::new("webxdc_unavailable"))?;
+        self.state
+            .webxdc_send_update(instance, &key, payload, summary)
+            .await?;
+        Ok(json!({}))
+    }
+
+    /// Creates a native poll through the same path the app's composer uses.
+    pub async fn send_poll(
+        &self,
+        space_id: String,
+        channel_id: String,
+        question: String,
+        options: Vec<String>,
+        multiple: bool,
+        duration_s: u64,
+    ) -> Result<Value, AccountError> {
+        let now = hub_core::time::unix_now_ms().map_err(|_| AccountError::new("internal"))?;
+        let ends_at_ms = now.saturating_add(duration_s.saturating_mul(1_000));
+        let sent = value(
+            self.state
+                .scoped_create_poll(
+                    space_id,
+                    channel_id,
+                    question,
+                    options,
+                    multiple,
+                    false,
+                    Some(ends_at_ms),
+                )
+                .await?,
+        )?;
+        Ok(json!({"poll": sent["messageId"], "message_id": sent["operationId"]}))
+    }
+
+    /// Every channel Yapp this device holds, with its newest local serial.
+    pub async fn yapps(&self) -> Result<Value, AccountError> {
+        let account = self
+            .state
+            .event_account_id()
+            .ok_or_else(|| AccountError::new("account_no_open"))?;
+        let records = self
+            .state
+            .app()
+            .store()
+            .webxdc_state()
+            .instances(account)
+            .map_err(|_| AccountError::new("internal"))?;
+        let yapps: Vec<Value> = records
+            .into_iter()
+            .filter_map(|record| {
+                let (space, channel) = yapp_place(&record)?;
+                Some(json!({
+                    "instance": record.instance_hex(),
+                    "space": space,
+                    "channel": channel,
+                    "serial": record.next_serial.saturating_sub(1),
+                }))
+            })
+            .collect();
+        Ok(json!({"yapps": yapps}))
+    }
+
+    /// One channel Yapp's updates after a local serial, oldest first.
+    pub async fn yapp_updates(
+        &self,
+        instance_hex: String,
+        after_serial: u64,
+        limit: usize,
+    ) -> Result<Value, AccountError> {
+        let instance = hub_app::webxdc::decode_instance_hex(&instance_hex)
+            .ok_or_else(|| AccountError::new("invalid"))?;
+        let account = self
+            .state
+            .event_account_id()
+            .ok_or_else(|| AccountError::new("account_no_open"))?;
+        let record = self
+            .state
+            .app()
+            .webxdc()
+            .instance(account, &instance)
+            .map_err(|_| AccountError::new("internal"))?
+            .ok_or_else(|| AccountError::new("not_found"))?;
+        let (space, channel) = yapp_place(&record).ok_or_else(|| AccountError::new("not_found"))?;
+        let key = self
+            .state
+            .webxdc_device_key()
+            .await
+            .map_err(|_| AccountError::new("webxdc_unavailable"))?;
+        let updates = self
+            .state
+            .app()
+            .store()
+            .webxdc_state()
+            .updates(&key, account, &instance, after_serial, limit.clamp(1, 50))
+            .map_err(|_| AccountError::new("internal"))?;
+        let updates: Vec<Value> = updates
+            .into_iter()
+            .filter(|update| !update.carry)
+            .filter_map(|update| {
+                Some(json!({
+                    "serial": update.author_serial,
+                    "sender": crate::state::encode_id(update.author_account.as_bytes()),
+                    "payload": serde_json::from_slice::<Value>(&update.payload).ok()?,
+                }))
+            })
+            .collect();
+        Ok(json!({
+            "instance": instance_hex,
+            "space": space,
+            "channel": channel,
+            "latest_serial": record.next_serial.saturating_sub(1),
+            "updates": updates,
+        }))
+    }
+
     pub async fn edit(
         &self,
         space_id: String,
@@ -771,6 +963,10 @@ impl BotAccount for HeadlessAccount {
         self.state.app().subscribe_bot_owner_packets()
     }
 
+    fn subscribe_yapp_updates(&self) -> broadcast::Receiver<hub_app::webxdc::WebxdcUpdateNotice> {
+        self.state.app().subscribe_webxdc_updates()
+    }
+
     fn call(&self, call: AccountCall) -> BoxFuture<'_, Result<Value, AccountError>> {
         Box::pin(async move {
             let done = json!({});
@@ -846,6 +1042,34 @@ impl BotAccount for HeadlessAccount {
                     .create_thread(space, channel, title, anchor, text)
                     .await
                     .map(|thread| json!({ "thread": thread })),
+                AccountCall::SendYapp {
+                    space,
+                    channel,
+                    yapp,
+                    title,
+                } => self.send_yapp(space, channel, yapp, title).await,
+                AccountCall::UpdateYapp {
+                    instance,
+                    payload,
+                    summary,
+                } => self.update_yapp(instance, payload, summary).await,
+                AccountCall::SendPoll {
+                    space,
+                    channel,
+                    question,
+                    options,
+                    multiple,
+                    duration_s,
+                } => {
+                    self.send_poll(space, channel, question, options, multiple, duration_s)
+                        .await
+                }
+                AccountCall::Yapps => self.yapps().await,
+                AccountCall::YappUpdates {
+                    instance,
+                    after_serial,
+                    limit,
+                } => self.yapp_updates(instance, after_serial, limit).await,
                 AccountCall::TimeOut {
                     space,
                     account,
@@ -912,6 +1136,47 @@ fn parse_room(space_id: &str) -> Option<RoomId> {
     Some(RoomId::from_bytes(bytes.try_into().ok()?))
 }
 
+/// A Yapp's instance name: plain text, at most the instance message's 80 bytes.
+fn yapp_name(name: &str) -> String {
+    let mut clipped = String::new();
+    for character in name.chars() {
+        if character.is_control() {
+            continue;
+        }
+        if clipped.len() + character.len_utf8() > hub_core::webxdc::WEBXDC_MAX_MANIFEST_NAME_BYTES {
+            break;
+        }
+        clipped.push(character);
+    }
+    let clipped = clipped.trim();
+    if clipped.is_empty() {
+        "Yapp".to_owned()
+    } else {
+        clipped.to_owned()
+    }
+}
+
+/// A channel Yapp's Space and channel as the host states them; `None` for a DM instance.
+fn yapp_place(record: &hub_store::WebxdcInstance) -> Option<(String, String)> {
+    let (room, channel) = match record.place {
+        WebxdcPlace::Channel {
+            room_id,
+            channel_id,
+            ..
+        }
+        | WebxdcPlace::AppRoom {
+            room_id,
+            channel_id,
+            ..
+        } => (room_id, channel_id),
+        WebxdcPlace::Dm { .. } => return None,
+    };
+    Some((
+        crate::state::encode_id(room.as_bytes()),
+        crate::state::encode_id(channel.as_bytes()),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -944,5 +1209,21 @@ mod tests {
         let account = second.state.event_account_id().unwrap();
         assert!(!second.state.app().account_backup_pending(account).unwrap());
         second.shutdown().await;
+    }
+
+    /// The bot protocol's new account calls answer without a Space: the store holds no
+    /// channel Yapp before one is sent.
+    #[tokio::test]
+    async fn a_bot_account_lists_when_it_holds_no_yapp() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().to_path_buf();
+        let account = HeadlessAccount::open(path, Protector::Password("server secret"), true)
+            .await
+            .unwrap();
+        assert_eq!(
+            account.call(AccountCall::Yapps).await.unwrap()["yapps"],
+            json!([])
+        );
+        account.shutdown().await;
     }
 }
