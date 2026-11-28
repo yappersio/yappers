@@ -459,6 +459,51 @@ fn now_ms() -> u64 {
         })
 }
 
+/// B2: a user chosen just before an open is reserved in the config folder, so the lock is not
+/// held across `LoadedBot::open` and another create never picks the same one.
+const SCRIPT_USERS_RESERVED_FILE: &str = ".script-users-reserved.json";
+const RESERVATION_MS: u64 = 15 * 60 * 1000;
+
+/// Bot name to the user chosen for it and when: a reservation belongs to the bot, so a
+/// concurrent open of that same bot keeps its own user while a create picks another.
+type ScriptUserReservations = BTreeMap<String, (String, u64)>;
+
+fn read_reserved_script_users(paths: &Paths) -> ScriptUserReservations {
+    let mut reserved: ScriptUserReservations =
+        std::fs::read(paths.config.join(SCRIPT_USERS_RESERVED_FILE))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+    let now = now_ms();
+    reserved.retain(|_, (_, at)| at.saturating_add(RESERVATION_MS) > now);
+    reserved
+}
+
+fn write_reserved_script_users(
+    paths: &Paths,
+    reserved: &ScriptUserReservations,
+) -> Result<(), String> {
+    let bytes = serde_json::to_vec(reserved).map_err(|e| e.to_string())?;
+    hub_bot_host::files::private_write(&paths.config.join(SCRIPT_USERS_RESERVED_FILE), &bytes)
+}
+
+fn reserve_script_user(paths: &Paths, bot: &str, user: &str) -> Result<(), String> {
+    let mut reserved = read_reserved_script_users(paths);
+    reserved.insert(bot.to_owned(), (user.to_owned(), now_ms()));
+    write_reserved_script_users(paths, &reserved)
+}
+
+fn release_reserved_script_user(paths: &Paths, bot: &str, user: &str) -> Result<(), String> {
+    let mut reserved = read_reserved_script_users(paths);
+    if reserved
+        .get(bot)
+        .is_some_and(|(reserved, _)| reserved == user)
+    {
+        reserved.remove(bot);
+    }
+    write_reserved_script_users(paths, &reserved)
+}
+
 /// How bot `name`'s script is kept apart from the other bots' (N1), and the pool user to record
 /// for it:
 /// - its own user from the pool (kept in its settings);
@@ -469,7 +514,8 @@ fn isolation(
     paths: &Paths,
     name: &str,
     create: bool,
-    freed: &mut BTreeMap<String, u64>,
+    freed: &BTreeMap<String, u64>,
+    reserved: &std::collections::BTreeSet<String>,
 ) -> Result<(hub_bot_host::supervisor::Limits, Option<String>), String> {
     use hub_bot_host::supervisor::Limits;
     let pool = script_user_pool()?;
@@ -483,18 +529,15 @@ fn isolation(
         } else {
             bot::Settings::load(&paths.bots_dir().join(name))?.script_user
         };
-        let taken: std::collections::BTreeSet<String> = others
+        let mut taken: std::collections::BTreeSet<String> = others
             .iter()
             .filter_map(|(_, root)| bot::Settings::load(root).ok()?.script_user)
             .collect();
+        taken.extend(reserved.iter().cloned());
         let names: Vec<String> = pool.iter().map(|(user, _)| user.clone()).collect();
         let user = own
             .filter(|user| names.contains(user) && !taken.contains(user))
-            .or_else(|| {
-                let user = bot::assign_script_user(&taken, &names, freed)?;
-                freed.remove(&user);
-                Some(user)
-            })
+            .or_else(|| bot::assign_script_user(&taken, &names, freed))
             .ok_or_else(|| {
                 format!(
                     "every script user is taken ({} bots); add {SCRIPT_USER_ENV}-style users to host more",
@@ -625,17 +668,52 @@ async fn lock_script_users(paths: &Paths) -> Result<std::fs::File, String> {
     .map_err(|e| e.to_string())?
 }
 
+/// B2's test seam: holds an open just before its slow account step, after the lock is released.
+#[cfg(test)]
+#[derive(Clone)]
+struct OpenSeam {
+    entered: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+}
+
+#[cfg(test)]
+static OPEN_SEAM: Mutex<Option<OpenSeam>> = Mutex::new(None);
+
 /// Opens one bot's account and host.
 async fn open_bot(paths: &Paths, name: &str, create: bool) -> Result<LoadedBot, String> {
     if !create {
         bot_root(paths, name)?;
     }
     let password = password(paths)?;
-    let _gate = SCRIPT_USER_GATE.lock().await;
-    let _file_lock = lock_script_users(paths).await?;
-    let mut freed = read_freed_script_users(paths);
-    let (limits, script_user) = isolation(paths, name, create, &mut freed)?;
-    let loaded = LoadedBot::open(
+    // B2: choose (and reserve) under the cross-process lock, then let the potentially slow
+    // account open run without holding it.
+    let (limits, script_user) = {
+        let _gate = SCRIPT_USER_GATE.lock().await;
+        let _file_lock = lock_script_users(paths).await?;
+        let freed = read_freed_script_users(paths);
+        let reserved: std::collections::BTreeSet<String> = read_reserved_script_users(paths)
+            .into_iter()
+            .filter(|(bot, _)| bot != name)
+            .map(|(_, (user, _))| user)
+            .collect();
+        let (limits, script_user) = isolation(paths, name, create, &freed, &reserved)?;
+        if let Some(user) = &script_user {
+            reserve_script_user(paths, name, user)?;
+        }
+        (limits, script_user)
+    };
+    #[cfg(test)]
+    {
+        let seam = OPEN_SEAM
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(seam) = seam {
+            seam.entered.notify_one();
+            seam.release.notified().await;
+        }
+    }
+    let loaded = match LoadedBot::open(
         &paths.bots_dir(),
         name,
         Protector::Password(&password),
@@ -644,21 +722,40 @@ async fn open_bot(paths: &Paths, name: &str, create: bool) -> Result<LoadedBot, 
         Arc::clone(&MIRRORS),
     )
     .await
-    .map_err(|error| match error.code.as_str() {
-        "server_password_refused" => {
-            "the server key does not open this bot (wrong key file or passphrase)".into()
+    {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            if let Some(user) = &script_user
+                && let Ok(_file_lock) = lock_script_users(paths).await
+            {
+                let _ = release_reserved_script_user(paths, name, user);
+            }
+            return Err(match error.code.as_str() {
+                "server_password_refused" => {
+                    "the server key does not open this bot (wrong key file or passphrase)".into()
+                }
+                code if code.contains(' ') => code.to_owned(),
+                code => format!("cannot open bot {name}: {code}"),
+            });
         }
-        code if code.contains(' ') => code.to_owned(),
-        code => format!("cannot open bot {name}: {code}"),
-    })?;
+    };
     if let Some(user) = script_user {
-        loaded
+        let _gate = SCRIPT_USER_GATE.lock().await;
+        let _file_lock = lock_script_users(paths).await?;
+        let recorded = loaded
             .bot
             .record_script_user(&user)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string());
+        if let Err(error) = recorded {
+            let _ = release_reserved_script_user(paths, name, &user);
+            return Err(error);
+        }
         if create {
+            let mut freed = read_freed_script_users(paths);
+            freed.remove(&user);
             write_freed_script_users(paths, &freed)?;
         }
+        release_reserved_script_user(paths, name, &user)?;
     }
     Ok(loaded)
 }
@@ -1342,6 +1439,75 @@ mod tests {
         };
         let _lock = lock_script_users(&paths).await.unwrap();
         assert!(paths.config.join(SCRIPT_USERS_LOCK_FILE).is_file());
+    }
+
+    /// B2: a reservation names its bot, so a concurrent open of that bot keeps its user and a
+    /// release for another user leaves it alone.
+    #[test]
+    fn a_script_user_reservation_belongs_to_its_bot() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            config: root.path().join("config"),
+            data: root.path().join("data"),
+        };
+        private_directory(&paths.config).unwrap();
+        reserve_script_user(&paths, "one", "yappers-bot-1").unwrap();
+        reserve_script_user(&paths, "two", "yappers-bot-2").unwrap();
+        let reserved = read_reserved_script_users(&paths);
+        assert_eq!(reserved["one"].0, "yappers-bot-1");
+        assert_eq!(reserved["two"].0, "yappers-bot-2");
+        release_reserved_script_user(&paths, "one", "yappers-bot-2").unwrap();
+        assert!(
+            read_reserved_script_users(&paths).contains_key("one"),
+            "another user's release does not drop this bot's reservation"
+        );
+        release_reserved_script_user(&paths, "one", "yappers-bot-1").unwrap();
+        assert_eq!(read_reserved_script_users(&paths).len(), 1);
+    }
+
+    /// B2: while one open waits in its slow account step, another create still gets the lock.
+    #[tokio::test]
+    async fn a_slow_open_does_not_block_another_create() {
+        // A configured user pool changes the host path this seam watches; the lock scope is the
+        // same either way, and the installer's users need not exist in a test.
+        if std::env::var_os(SCRIPT_USER_ENV).is_some() {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            config: root.path().join("config"),
+            data: root.path().join("data"),
+        };
+        private_directory(&paths.config).unwrap();
+        bot::create_root(&paths.bots_dir(), "slow").unwrap();
+        secret::create(&secret::source(&paths).unwrap()).unwrap();
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        *OPEN_SEAM.lock().unwrap_or_else(PoisonError::into_inner) = Some(OpenSeam {
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&release),
+        });
+        let open_paths = Paths {
+            config: paths.config.clone(),
+            data: paths.data.clone(),
+        };
+        let open = tokio::spawn(async move { open_bot(&open_paths, "slow", false).await });
+        entered.notified().await;
+        let gate_free = SCRIPT_USER_GATE.try_lock().is_ok();
+        let file_free =
+            tokio::time::timeout(std::time::Duration::from_secs(2), lock_script_users(&paths))
+                .await
+                .is_ok();
+        release.notify_one();
+        let _ = open.await.unwrap();
+        assert!(
+            gate_free,
+            "the process gate is not held across the slow open"
+        );
+        assert!(
+            file_free,
+            "the config lock is not held across the slow open"
+        );
     }
 
     /// R7-6: a create holds the one process-wide gate while it chooses and records its user.
