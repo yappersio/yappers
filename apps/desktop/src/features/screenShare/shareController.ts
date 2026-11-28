@@ -97,6 +97,7 @@ import {
 import type { EncoderChoice, Size } from "./screenSharePresets";
 import { screenCapture, insideCap } from "./screenCapture";
 import { screenShareDraw } from "./shareDraw";
+import { screenShareControl } from "./shareControl";
 import type { OverlayTarget } from "../../bridge/screenShareBridge";
 
 /** What a display capture shares, for the sharer's draw overlay. */
@@ -491,7 +492,10 @@ export function createPublisher(
   ): Promise<void> {
     if (candidate.over) return;
     candidate.over = true;
-    if (track === "screen") screenShareDraw.end();
+    if (track === "screen") {
+      screenShareDraw.end();
+      screenShareControl.end();
+    }
     if (candidate.staleTimer !== null) dependencies.clearTimeout(candidate.staleTimer);
     candidate.staleTimer = null;
     if (candidate.statsTimer !== null) dependencies.clearInterval(candidate.statsTimer);
@@ -662,8 +666,9 @@ export function createPublisher(
     onViewers: (viewers) => {
       if (running(candidate)) update({ viewers });
     },
-    // Viewers may ask to draw on a screen, never on a camera.
+    // Viewers may ask to draw on or control a screen, never a camera.
     ...(track === "screen" ? screenShareDraw.handlers(() => overlayTargetOf(candidate.track)) : {}),
+    ...(track === "screen" ? screenShareControl.handlers(() => overlayTargetOf(candidate.track)) : {}),
     onEnded: (reason) => void teardown(candidate, reason, false),
   });
 
@@ -1027,6 +1032,7 @@ export function createPublisher(
       if (resized) {
         await candidate.handle.update(streamSettings(candidate)).catch(() => undefined);
       }
+      if (track === "screen") screenShareControl.retarget();
       return { ok: true };
     } finally {
       if (candidate.camera && running(candidate) && candidate.track === previousTrack) {

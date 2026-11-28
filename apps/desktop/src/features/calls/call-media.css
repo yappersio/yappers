@@ -878,6 +878,48 @@
   .call-tile[data-drawing] .call-tile-bar {
     z-index:var(--hub-layer-local-tooltip);
   }
+  /* Remote control: the layer takes the pointer and keyboard only while this device controls, with
+   * the bar above it so Stop is always one click away. */
+  .call-tile-control {
+    position:absolute;
+    inset:0;
+    inline-size:100%;
+    block-size:100%;
+    z-index:var(--hub-layer-local-overlay);
+    outline:none;
+    touch-action:none;
+    cursor:default;
+  }
+  .call-tile-control:focus-visible {
+    outline:var(--hub-focus-width) var(--hub-focus-style) var(--hub-focus-ring);
+    outline-offset:calc(-1 * var(--hub-focus-width));
+  }
+  .call-tile-control-input {
+    position:absolute;
+    inset-block-end:0;
+    inset-inline-start:0;
+    inline-size:1px;
+    block-size:1px;
+    opacity:0;
+    pointer-events:none;
+  }
+  .call-tile[data-controlling] .call-tile-bar {
+    z-index:var(--hub-layer-local-tooltip);
+  }
+  .call-tile-control-banner {
+    position:absolute;
+    inset-block-start:var(--hub-space-3);
+    inset-inline-start:50%;
+    translate:-50% 0;
+    z-index:var(--hub-layer-local-tooltip);
+    padding:var(--hub-space-1) var(--hub-space-3);
+    border-radius:var(--hub-radius-pill);
+    background:var(--hub-surface-raised);
+    color:var(--hub-text);
+    box-shadow:var(--hub-shadow-raised);
+    font:var(--hub-type-caption);
+    pointer-events:none;
+  }
   .call-tile-pin:focus-visible {
     outline:var(--hub-focus-width) var(--hub-focus-style) var(--hub-focus-ring);
     outline-offset:calc(-1 * var(--hub-focus-width));

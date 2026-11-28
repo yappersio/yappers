@@ -367,8 +367,15 @@ impl Feed<'_> {
                     Some(SharerEvent::Viewers(viewers)) => {
                         record.max_viewers = record.max_viewers.max(viewers.len());
                     }
-                    // The bot never grants drawing, so drawing events carry nothing to record.
-                    Some(SharerEvent::Drawers(_) | SharerEvent::Stroke(_)) => {}
+                    // The bot never grants drawing or control, so those events
+                    // carry nothing to record.
+                    Some(
+                        SharerEvent::Drawers(_)
+                        | SharerEvent::Stroke(_)
+                        | SharerEvent::Controls { .. }
+                        | SharerEvent::ControlEnded(_)
+                        | SharerEvent::ControlBlocked(_),
+                    ) => {}
                     Some(SharerEvent::Ended(end)) => {
                         println!("g4: the share ended: {}", share_end_name(end));
                         record.end = Some(share_end_name(end).to_owned());

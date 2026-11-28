@@ -648,7 +648,7 @@ impl ShareHub {
         self.with_publication(track, action)
     }
 
-    fn with_publication_ref<T>(
+    pub(super) fn with_publication_ref<T>(
         &mut self,
         track: TrackKind,
         action: impl FnOnce(&mut super::sharer::Sharer) -> T,

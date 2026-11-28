@@ -43,6 +43,9 @@ function registry() {
     stopAll: async () => undefined,
     requestDraw: async () => undefined,
     sendStroke: () => undefined,
+    requestControl: async () => undefined,
+    sendControlInput: () => undefined,
+    releaseControl: async () => undefined,
   };
   return { api, wants, entries };
 }

@@ -177,6 +177,9 @@ mod scoped_voice_commands;
 mod scoped_word_filter_commands;
 #[cfg(feature = "gui")]
 mod screen_share_commands;
+#[cfg(desktop)]
+#[cfg(feature = "gui")]
+mod screen_share_control;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 #[cfg(feature = "gui")]
 mod screen_share_native_commands;
@@ -1224,6 +1227,13 @@ pub fn run() {
             screen_share_commands::screen_share_revoke_draw,
             screen_share_commands::screen_share_request_draw,
             screen_share_commands::screen_share_send_stroke,
+            screen_share_commands::screen_share_control_prepare,
+            screen_share_commands::screen_share_answer_control,
+            screen_share_commands::screen_share_revoke_control,
+            screen_share_commands::screen_share_stop_control,
+            screen_share_commands::screen_share_request_control,
+            screen_share_commands::screen_share_send_control_input,
+            screen_share_commands::screen_share_release_control,
             bot_commands::bot_owner_issue_code,
             bot_commands::bot_owner_enter_code,
             bot_commands::bot_owner_bots,
@@ -1252,6 +1262,8 @@ pub fn run() {
             screen_share_overlay::screen_share_overlay_hide,
             #[cfg(desktop)]
             screen_share_overlay::screen_share_overlay_draw,
+            #[cfg(desktop)]
+            screen_share_overlay::screen_share_overlay_control,
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             screen_share_native_commands::screen_share_start_native,
             #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -1517,6 +1529,7 @@ fn start_account_services(app: &AppHandle, runtime: &std::sync::Arc<account_host
     typing_events::spawn_events(app.clone(), runtime);
     state::mirror_spaces::spawn_revocation_events(app.clone(), runtime);
     screen_share_commands::spawn_events(app.clone(), runtime);
+    screen_share_control::spawn_watch(app.clone(), runtime);
     window_lifecycle::spawn_dormancy_watch(app.clone(), runtime);
     deadhand_commands::install(app, runtime);
     spawn_restore_progress(app.clone(), runtime);

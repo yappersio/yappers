@@ -42,6 +42,7 @@ import {
   reportPageMediaError,
   reportMediaStats,
   DEFAULT_WATCH_WANT, subscribe as subscribeStream,
+  type ControlInputEvent,
   type MediaStats,
   type MediaTrack,
   type ScreenShareCodec,
@@ -69,6 +70,7 @@ import {
   type StreamDecoderHooks,
 } from "./streamDecoder";
 import { loadedStreamerChannels } from "./streamersStore";
+import { controls } from "./controlStore";
 import { draws } from "./drawStore";
 
 export type MediaPhase = "idle" | "starting" | "watching";
@@ -163,6 +165,12 @@ export interface MediaRegistry {
   requestDraw(key: string): Promise<void>;
   /** One batch of a stroke this device draws on `key`'s screen; nothing without a watch. */
   sendStroke(key: string, batch: StrokeBatch): void;
+  /** Asks the publisher of `key`'s screen whether this device may control it. */
+  requestControl(key: string): Promise<void>;
+  /** One batch of this device's input while it controls `key`'s screen. */
+  sendControlInput(key: string, events: readonly ControlInputEvent[]): void;
+  /** Gives control of `key`'s screen back. */
+  releaseControl(key: string): Promise<void>;
 }
 
 /** What the registry needs of the webview and the bridge, so a test can stand in for them. */
@@ -415,6 +423,7 @@ export function createMediaRegistry(
 
   const closeSession = (entry: Entry) => {
     draws.watchEnded(entry.state.key);
+    controls.watchEnded(entry.state.key);
     clearHidden(entry);
     stopStats(entry);
     closeDecoder(entry);
@@ -717,6 +726,18 @@ export function createMediaRegistry(
     onStroke: (stroke) => {
       if (attempt !== entry.attempt) return;
       draws.remoteStroke(entry.state.key, stroke);
+    },
+    onControl: (status, controller, allowShortcuts) => {
+      if (attempt !== entry.attempt) return;
+      const key = entry.state.key;
+      if (status === "granted") {
+        controls.answered(key, { status, allowShortcuts });
+      } else if (status === "activity") {
+        controls.answered(key, { status, controller });
+      } else if (status === "available" || status === "unavailable" || status === "declined"
+        || status === "revoked" || status === "expired") {
+        controls.answered(key, { status });
+      }
     },
     onEnded: (reason) => {
       if (attempt !== entry.attempt) return;
@@ -1050,6 +1071,19 @@ export function createMediaRegistry(
     },
     sendStroke(key, batch) {
       entries.get(key)?.handle?.sendStroke(batch);
+    },
+    async requestControl(key) {
+      const handle = entries.get(key)?.handle ?? null;
+      if (handle === null) return;
+      await handle.requestControl();
+    },
+    sendControlInput(key, events) {
+      entries.get(key)?.handle?.sendControlInput(events);
+    },
+    async releaseControl(key) {
+      const handle = entries.get(key)?.handle ?? null;
+      if (handle === null) return;
+      await handle.releaseControl();
     },
     async stopAll() {
       await Promise.all([...entries.values()].map(stopEntry));

@@ -94,6 +94,10 @@ export const SCREEN_SHARE_ERROR_CODES = [
   "screen_share_capture_cancelled",
   "screen_share_capture_denied",
   "screen_share_capture_failed",
+  "screen_share_control_too_soon",
+  "screen_share_no_control_request",
+  "screen_share_not_controlling",
+  "screen_share_control_unavailable",
 ] as const;
 
 /** The size presets, smallest first; "source" is the display's own size, up to 1440p. */
@@ -840,7 +844,263 @@ export async function drawOnOverlay(strokes: readonly OverlayStroke[]): Promise<
   await invoke<unknown>("screen_share_overlay_draw", { strokes: [...strokes] });
 }
 
+// -- Remote control's bridge --
+
+/** Whether this share can be controlled, and the monitor it maps to. */
+export interface ControlPrepare {
+  availability: ControlAvailability;
+  monitor: boolean;
+}
+
+/** Tells the host what the share captures; a window share refuses control. */
+export async function prepareControl(target: OverlayTarget): Promise<ControlPrepare> {
+  const value = await invoke<unknown>("screen_share_control_prepare", {
+    target: {
+      surface: target.surface,
+      width: Math.max(0, Math.trunc(target.width)),
+      height: Math.max(0, Math.trunc(target.height)),
+      native: target.native,
+    },
+  });
+  const prepare = record(value, "Control prepare");
+  exactKeys(prepare, ["availability", "monitor"], "Control prepare");
+  assertClosedValue(prepare.availability, CONTROL_AVAILABILITY, "Control prepare availability");
+  if (typeof prepare.monitor !== "boolean") {
+    throw new BridgeValidationError("Control prepare monitor");
+  }
+  return { availability: prepare.availability, monitor: prepare.monitor };
+}
+
+/** The sharer allows or declines `viewer`'s control request. */
+export async function answerControlRequest(
+  viewer: StreamPeer,
+  allow: boolean,
+  allowShortcuts: boolean,
+): Promise<void> {
+  await invoke<unknown>("screen_share_answer_control", {
+    viewer: parsePeer({ ...viewer }, "viewer"),
+    allow,
+    allowShortcuts,
+  }).catch(
+    ignoreRefusals([
+      "screen_share_no_control_request",
+      "screen_share_control_unavailable",
+      "screen_share_not_live",
+      "screen_share_not_in_call",
+    ]),
+  );
+}
+
+/** The sharer takes control back from `viewer`. */
+export async function revokeControl(viewer: StreamPeer): Promise<void> {
+  await invoke<unknown>("screen_share_revoke_control", {
+    viewer: parsePeer({ ...viewer }, "viewer"),
+  }).catch(ignoreRefusals(["screen_share_not_controlling", "screen_share_not_live"]));
+}
+
+/** Stops control on this device's screen: the Stop pill. */
+export async function stopControl(): Promise<void> {
+  await invoke<unknown>("screen_share_stop_control").catch(
+    ignoreRefusals(["screen_share_not_controlling", "screen_share_not_live"]),
+  );
+}
+
+/** Asks the sharer of the watched screen whether this device may control it. */
+export async function requestControl(subscription: number): Promise<void> {
+  await invoke<unknown>("screen_share_request_control", { subscription });
+}
+
+/** One batch of this device's input while it controls the watched screen. */
+export async function sendControlInput(
+  subscription: number,
+  events: readonly ControlInputEvent[],
+): Promise<void> {
+  if (events.length === 0) return;
+  if (events.length > CONTROL_BATCH_MAX_EVENTS) {
+    throw new BridgeValidationError("Control input batch is too large");
+  }
+  await invoke<unknown>("screen_share_send_control_input", {
+    subscription,
+    events: events.map((event) => ({
+      kind: event.kind,
+      modifiers: event.modifiers,
+      x: Math.trunc(event.x),
+      y: Math.trunc(event.y),
+      code: Math.trunc(event.code),
+      text: event.text,
+    })),
+  });
+}
+
+/** This device gives control of the watched screen back. */
+export async function releaseControl(subscription: number): Promise<void> {
+  await invoke<unknown>("screen_share_release_control", { subscription }).catch(
+    ignoreRefusals(["screen_share_not_controlling", "screen_share_not_watching"]),
+  );
+}
+
+/** Shows or closes the control glow and the Stop pill over the shared monitor. */
+export async function showControlOverlay(
+  target: OverlayTarget,
+  active: boolean,
+  name: string,
+  glow: boolean,
+  color: string,
+  stopLabel: string,
+  label: string,
+): Promise<void> {
+  await invoke<unknown>("screen_share_overlay_control", {
+    target: {
+      surface: target.surface,
+      width: Math.max(0, Math.trunc(target.width)),
+      height: Math.max(0, Math.trunc(target.height)),
+      native: target.native,
+    },
+    active,
+    indicator: { name, glow, color, stop: stopLabel, label },
+  });
+}
+
 // -- Events of a share and of a subscription --
+
+// -- Remote control --
+
+/** Whether this device can inject remote input here. */
+export const CONTROL_AVAILABILITY = [
+  "ready",
+  "accessibility",
+  "wayland",
+  "unverified",
+  "elevated",
+  "unsupported",
+] as const;
+export type ControlAvailability = (typeof CONTROL_AVAILABILITY)[number];
+
+/** Why remote control ended. */
+export const CONTROL_END_REASONS = [
+  "released",
+  "revoked",
+  "controller_left",
+  "idle",
+  "flood",
+  "app_locked",
+  "chat_locked",
+  "screen_locked",
+  "share_ended",
+  "replaced",
+  "hotkey",
+  "hook_lost",
+] as const;
+export type ControlEndReason = (typeof CONTROL_END_REASONS)[number];
+
+/** Why a remote event was refused locally. */
+export const CONTROL_BLOCKED_REASONS = ["elevated"] as const;
+export type ControlBlockedReason = (typeof CONTROL_BLOCKED_REASONS)[number];
+
+/** What became of this device's control, or who controls a screen now. */
+export const CONTROL_STATUSES = [
+  "available",
+  "unavailable",
+  "granted",
+  "declined",
+  "revoked",
+  "expired",
+  "activity",
+] as const;
+export type ControlStatus = (typeof CONTROL_STATUSES)[number];
+
+/** One control event as it crosses to Rust (`ControlEvent` in `video_media.rs`). */
+export const CONTROL_EVENT_KIND = {
+  move: 1,
+  buttonDown: 2,
+  buttonUp: 3,
+  wheel: 4,
+  keyDown: 5,
+  keyUp: 6,
+  text: 7,
+} as const;
+export const CONTROL_MODIFIER = { control: 1, alt: 2, shift: 4, meta: 8 } as const;
+/** The portable keys a controller sends as codes; text goes as text. */
+export const CONTROL_KEY = {
+  enter: 1,
+  backspace: 2,
+  tab: 3,
+  escape: 4,
+  arrowLeft: 5,
+  arrowRight: 6,
+  arrowUp: 7,
+  arrowDown: 8,
+  f1: 9,
+  f2: 10,
+  f3: 11,
+  f4: 12,
+  f5: 13,
+  f6: 14,
+  f7: 15,
+  f8: 16,
+  f9: 17,
+  f10: 18,
+  f11: 19,
+  f12: 20,
+  control: 21,
+  alt: 22,
+  shift: 23,
+  meta: 24,
+  delete: 25,
+  home: 26,
+  end: 27,
+  pageUp: 28,
+  pageDown: 29,
+  space: 30,
+  q: 31,
+  r: 32,
+  x: 33,
+  l: 34,
+  a: 35,
+  b: 36,
+  c: 37,
+  d: 38,
+  e: 39,
+  f: 40,
+  g: 41,
+  h: 42,
+  i: 43,
+  j: 44,
+  k: 45,
+  m: 46,
+  n: 47,
+  o: 48,
+  p: 49,
+  s: 50,
+  t: 51,
+  u: 52,
+  v: 53,
+  w: 54,
+  y: 55,
+  z: 56,
+} as const;
+/** The most events one batch carries. */
+export const CONTROL_BATCH_MAX_EVENTS = 32;
+/** The most characters one batch's text carries. */
+export const CONTROL_TEXT_MAX_CHARS = 200;
+
+/** One input event as the page batches it. */
+export interface ControlInputEvent {
+  kind: number;
+  modifiers: number;
+  x: number;
+  y: number;
+  code: number;
+  text: string;
+}
+
+/** Who asks to control this device's screen and who controls it now. */
+export interface ControlState {
+  requests: readonly StreamPeer[];
+  controller: StreamPeer | null;
+  allowShortcuts: boolean;
+  availability: ControlAvailability;
+}
 
 /** What a share tells its sharer. */
 export type SharerEvent =
@@ -853,6 +1113,9 @@ export type SharerEvent =
   | ({ type: "native_stats" } & NativeShareStats)
   | { type: "drawers"; requests: StreamPeer[]; drawing: Drawer[] }
   | { type: "stroke"; stroke: DrawnStroke }
+  | ({ type: "controls" } & ControlState)
+  | { type: "control_ended"; reason: ControlEndReason }
+  | { type: "control_blocked"; reason: ControlBlockedReason }
   | { type: "ended"; reason: ShareEndReason };
 
 /** The event a share's channel carried, or `null` when it is malformed. */
@@ -908,6 +1171,35 @@ export function parseSharerEvent(value: unknown): SharerEvent | null {
       case "stroke":
         exactKeys(event, ["type", "stroke"], "Sharer event");
         return { type: "stroke", stroke: parseDrawnStroke(event.stroke, "Sharer event stroke") };
+      case "controls": {
+        exactKeys(
+          event,
+          ["type", "requests", "controller", "allowShortcuts", "availability"],
+          "Sharer event",
+        );
+        assertClosedValue(event.availability, CONTROL_AVAILABILITY, "Sharer event availability");
+        if (typeof event.allowShortcuts !== "boolean") {
+          throw new BridgeValidationError("Sharer event allowShortcuts");
+        }
+        return {
+          type: "controls",
+          requests: array(event.requests, "Sharer event requests").map((peer) =>
+            parsePeer(peer, "Sharer event request"),
+          ),
+          controller:
+            event.controller === null ? null : parsePeer(event.controller, "Sharer event controller"),
+          allowShortcuts: event.allowShortcuts,
+          availability: event.availability,
+        };
+      }
+      case "control_ended":
+        exactKeys(event, ["type", "reason"], "Sharer event");
+        assertClosedValue(event.reason, CONTROL_END_REASONS, "Sharer event reason");
+        return { type: "control_ended", reason: event.reason };
+      case "control_blocked":
+        exactKeys(event, ["type", "reason"], "Sharer event");
+        assertClosedValue(event.reason, CONTROL_BLOCKED_REASONS, "Sharer event reason");
+        return { type: "control_blocked", reason: event.reason };
       case "native_stats": {
         exactKeys(
           event,
@@ -949,6 +1241,12 @@ export type ViewerEvent =
   | { type: "serving"; generation: string; encoding: number | null; reason: number }
   | { type: "draw"; status: DrawStatus; color: number }
   | { type: "stroke"; stroke: DrawnStroke }
+  | {
+      type: "control";
+      status: ControlStatus;
+      controller: StreamPeer | null;
+      allowShortcuts: boolean;
+    }
   | { type: "ended"; reason: WatchEndReason };
 
 /** The event a subscription carried, or `null` when it is malformed. */
@@ -979,6 +1277,23 @@ export function parseViewerEvent(value: unknown): ViewerEvent | null {
       case "stroke":
         exactKeys(event, ["type", "stroke"], "Viewer event");
         return { type: "stroke", stroke: parseDrawnStroke(event.stroke, "Viewer event stroke") };
+      case "control":
+        exactKeys(
+          event,
+          ["type", "status", "controller", "allowShortcuts"],
+          "Viewer event",
+        );
+        assertClosedValue(event.status, CONTROL_STATUSES, "Viewer event status");
+        if (typeof event.allowShortcuts !== "boolean") {
+          throw new BridgeValidationError("Viewer event allowShortcuts");
+        }
+        return {
+          type: "control",
+          status: event.status,
+          controller:
+            event.controller === null ? null : parsePeer(event.controller, "Viewer event controller"),
+          allowShortcuts: event.allowShortcuts,
+        };
       case "ended":
         exactKeys(event, ["type", "reason"], "Viewer event");
         assertClosedValue(event.reason, WATCH_END_REASONS, "Viewer event reason");
@@ -1212,6 +1527,12 @@ export interface SharerHandlers {
   onDrawers?(requests: StreamPeer[], drawing: Drawer[]): void;
   /** A stroke batch an allowed viewer drew, for the overlay. */
   onStroke?(stroke: DrawnStroke): void;
+  /** Who asks to control this screen and who controls it now, at every change. */
+  onControls?(controls: ControlState): void;
+  /** Remote control ended, for the notice after it. */
+  onControlEnded?(reason: ControlEndReason): void;
+  /** A remote event was refused locally, for the sharer's notice. */
+  onControlBlocked?(reason: ControlBlockedReason): void;
   /** The share is over, whichever way; no other handler is called after it. */
   onEnded(reason: ShareEndReason): void;
 }
@@ -1268,6 +1589,20 @@ function dispatchSharerEvent(event: SharerEvent, handlers: SharerHandlers): void
       return;
     case "stroke":
       handlers.onStroke?.(event.stroke);
+      return;
+    case "controls":
+      handlers.onControls?.({
+        requests: event.requests,
+        controller: event.controller,
+        allowShortcuts: event.allowShortcuts,
+        availability: event.availability,
+      });
+      return;
+    case "control_ended":
+      handlers.onControlEnded?.(event.reason);
+      return;
+    case "control_blocked":
+      handlers.onControlBlocked?.(event.reason);
       return;
     case "ended":
       handlers.onEnded(event.reason);
@@ -1576,6 +1911,12 @@ export interface WatchHandlers {
   onDraw?(status: DrawStatus, color: number): void;
   /** A stroke batch another viewer drew, relayed by the publisher. */
   onStroke?(stroke: DrawnStroke): void;
+  /** This device's control, or who controls the screen now. */
+  onControl?(
+    status: ControlStatus,
+    controller: StreamPeer | null,
+    allowShortcuts: boolean,
+  ): void;
   /** The subscription is over, whichever way; no other handler is called after it. */
   onEnded(reason: WatchEndReason): void;
 }
@@ -1596,6 +1937,12 @@ export interface WatchHandle {
   requestDraw(): Promise<void>;
   /** One batch of a stroke this device draws; dropped unless drawing is allowed. */
   sendStroke(batch: StrokeBatch): void;
+  /** Asks the publisher whether this device may control the screen; its answer is an event. */
+  requestControl(): Promise<void>;
+  /** One batch of this device's input while it controls; dropped unless control is granted. */
+  sendControlInput(events: readonly ControlInputEvent[]): void;
+  /** This device gives control back. */
+  releaseControl(): Promise<void>;
   /** The subscription's path, counted frames and measured bitrate. */
   status(): Promise<SubscriptionStatus>;
   /** How many frames wait in the decoder and how many it has drawn; sent in the next acknowledgement. */
@@ -1948,6 +2295,9 @@ async function subscribeOnce(
         case "stroke":
           handlers.onStroke?.(event.stroke);
           return;
+        case "control":
+          handlers.onControl?.(event.status, event.controller, event.allowShortcuts);
+          return;
         case "ended":
           entry.over = true;
           subscriptions.delete(subscription);
@@ -1993,6 +2343,26 @@ async function subscribeOnce(
         subscription,
         stroke: { stroke: batch.stroke, width: batch.width, end: batch.end, points: [...batch.points] },
       }).catch(() => undefined);
+    },
+    async requestControl() {
+      await invoke<unknown>("screen_share_request_control", { subscription }).catch(ifOver);
+    },
+    sendControlInput(events) {
+      if (entry.over || events.length === 0) return;
+      void invoke<unknown>("screen_share_send_control_input", {
+        subscription,
+        events: events.map((item) => ({
+          kind: item.kind,
+          modifiers: item.modifiers,
+          x: Math.trunc(item.x),
+          y: Math.trunc(item.y),
+          code: Math.trunc(item.code),
+          text: item.text,
+        })),
+      }).catch(() => undefined);
+    },
+    async releaseControl() {
+      await invoke<unknown>("screen_share_release_control", { subscription }).catch(ifOver);
     },
     async status() {
       return invoke<unknown>("screen_share_subscription_status", { subscription }).then(parseStatus);

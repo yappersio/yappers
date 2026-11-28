@@ -806,6 +806,12 @@ pub fn log_writer() -> impl std::io::Write + Send {
     crate::log_capture::swarm_writer()
 }
 /// Build and inspect the product ZIP, bypassing only the save picker.
+/// Remote control (coverage rank 68): the hub-app grant state machine with the fake injector,
+/// asking, granting, injecting a batch and revoking. Compiled only under the swarm hooks.
+pub fn remote_control_probe() -> Result<serde_json::Value, String> {
+    hub_app::remote_control_swarm_probe()
+}
+
 pub fn log_export_probe(message_canary: &str) -> Result<serde_json::Value, String> {
     use std::io::{Cursor, Read};
     let secret = "3f2a91bc".repeat(8);

@@ -28,6 +28,7 @@ use tokio::{
 use super::{
     LinkWants, ScreenShareError, ViewerEvent, ViewerFrame, ViewerNotice, WatchAsk, WatchEnd,
     WatchParent, WatchStatus, WatchTotals,
+    control::ControlAsk,
     draw::DrawAsk,
     frame::ShareFrame,
     hub::ShareHub,
@@ -148,6 +149,8 @@ pub(super) struct Viewer {
     app_behind: bool,
     /// Whether this device asked to draw on the publication, or draws.
     pub(super) draw: DrawAsk,
+    /// Whether this device asked to control the publication, or controls it.
+    pub(super) control: ControlAsk,
 }
 
 impl Viewer {
@@ -200,6 +203,7 @@ impl Viewer {
             last_keyframe_bytes: 0,
             app_behind: false,
             draw: DrawAsk::default(),
+            control: ControlAsk::default(),
         }
     }
 
@@ -396,12 +400,27 @@ impl ShareHub {
         Ok(())
     }
 
-    fn finish_viewer(&mut self, viewer: Viewer, end: WatchEnd) {
+    fn finish_viewer(&mut self, mut viewer: Viewer, end: WatchEnd) {
         super::log::watch_stop(
             super::log::track_label(viewer.track.is_camera()),
             &super::log::short_peer(viewer.sharer),
             super::log::watch_reason(end),
         );
+        if viewer.control.controlling()
+            && let Some(generation) = viewer.generation()
+        {
+            // The controller's link is going: give control back first, so
+            // the sharer never waits for input that will not come.
+            self.send_to(
+                viewer.sharer,
+                StreamControl::ControlRelease {
+                    track: viewer.track,
+                    generation,
+                },
+            );
+        }
+        viewer.control.release();
+        self.scope.control.release_all();
         self.send_to(
             viewer.sharer,
             StreamControl::Unsubscribe {
@@ -1277,8 +1296,12 @@ impl ShareHub {
             if !self.stream_allowed(viewer.sharer) || self.is_blocked(viewer.sharer) {
                 continue;
             }
-            // A request to draw and its strokes go to the publisher itself.
-            if viewer.parent.flatten().is_none() || viewer.draw.wants_publisher() {
+            // A request to draw or to control and their frames go to the
+            // publisher itself.
+            if viewer.parent.flatten().is_none()
+                || viewer.draw.wants_publisher()
+                || viewer.control.wants_publisher()
+            {
                 wants.peers.insert(viewer.sharer);
                 wants.upstream.insert(viewer.sharer);
             }

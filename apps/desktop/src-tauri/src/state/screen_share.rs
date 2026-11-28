@@ -93,11 +93,11 @@ mod sound;
 pub(crate) use capture::CaptureGate;
 use dto::{CaptureDto, ViewerEventDto};
 pub use dto::{
-    CodecDto, DecoderQueueInput, EncoderReportInput, MediaErrorInput, MediaStatsInput,
-    PushOutcomeDto, ScreenShareSettingsResponse, ScreenShareStartedResponse,
-    ScreenShareStateResponse, ScreenShareStreamersResponse, ScreenShareSubscribedResponse,
-    ShareSettingsInput, SharerEventDto, StreamPeerDto, StrokeInputDto, SubscriptionStatusDto,
-    TrackDto, WatchWantInput,
+    CodecDto, ControlEventInput, DecoderQueueInput, EncoderReportInput, MediaErrorInput,
+    MediaStatsInput, PushOutcomeDto, ScreenShareControlStateResponse, ScreenShareSettingsResponse,
+    ScreenShareStartedResponse, ScreenShareStateResponse, ScreenShareStreamersResponse,
+    ScreenShareSubscribedResponse, ShareSettingsInput, SharerEventDto, StreamPeerDto,
+    StrokeInputDto, SubscriptionStatusDto, TrackDto, WatchWantInput,
 };
 use forward::{ForwardEnd, FrameAcks, forward_sharer_events, forward_viewer_events};
 pub(crate) use forward::{SharerSink, ViewerMessage, ViewerSink};
@@ -147,6 +147,14 @@ pub(crate) enum ScreenShareErrorKind {
     NoDrawRequest,
     /// That device does not draw, or the stroke is outside its bounds.
     NotDrawing,
+    /// A control request came too soon after the last answer.
+    ControlTooSoon,
+    /// That viewer has no control request waiting.
+    NoControlRequest,
+    /// That device does not control the screen.
+    NotControlling,
+    /// This device cannot inject input here (macOS Accessibility, Wayland).
+    ControlUnavailable,
     /// A page media error whose source, name or code is outside its bounds.
     InvalidMediaReport,
     /// A lifecycle stats line whose numbers or words are outside their bounds.
@@ -186,6 +194,10 @@ impl ScreenShareErrorKind {
             Self::DrawTooSoon => "screen_share_draw_too_soon",
             Self::NoDrawRequest => "screen_share_no_draw_request",
             Self::NotDrawing => "screen_share_not_drawing",
+            Self::ControlTooSoon => "screen_share_control_too_soon",
+            Self::NoControlRequest => "screen_share_no_control_request",
+            Self::NotControlling => "screen_share_not_controlling",
+            Self::ControlUnavailable => "screen_share_control_unavailable",
             Self::InvalidMediaReport => "screen_share_invalid_media_report",
             Self::InvalidStats => "screen_share_invalid_stats",
             Self::SettingsUnavailable => "screen_share_settings_unavailable",
@@ -218,7 +230,17 @@ pub(super) const fn map_screen_share_error(error: ScreenShareError) -> DesktopSt
         ScreenShareError::DrawTooSoon => ScreenShareErrorKind::DrawTooSoon,
         ScreenShareError::NoDrawRequest => ScreenShareErrorKind::NoDrawRequest,
         ScreenShareError::NotDrawing => ScreenShareErrorKind::NotDrawing,
+        ScreenShareError::ControlTooSoon => ScreenShareErrorKind::ControlTooSoon,
+        ScreenShareError::NoControlRequest => ScreenShareErrorKind::NoControlRequest,
+        ScreenShareError::NotControlling => ScreenShareErrorKind::NotControlling,
+        ScreenShareError::ControlUnavailable => ScreenShareErrorKind::ControlUnavailable,
     })
+}
+
+/// A chat-lock session refuses a new grant; declining is always allowed.
+#[must_use]
+pub(super) const fn control_answer_blocked(chat_lock_open: bool, allow: bool) -> bool {
+    chat_lock_open && allow
 }
 
 const fn invalid_frame() -> DesktopStateError {
@@ -1049,6 +1071,113 @@ impl DesktopState {
         let id = self.screen_share.watch_id(subscription)?;
         self.app.screen_share().send_stroke(id, stroke.into_hub()?);
         Ok(())
+    }
+
+    /// Ends remote control on this device's screen: the Stop pill, the
+    /// emergency hotkey, a screen lock or the app lock. Content-free log
+    /// only; the hub writes it.
+    pub async fn screen_share_stop_control(
+        &self,
+        reason: hub_app::ControlEnd,
+    ) -> Result<(), DesktopStateError> {
+        self.app
+            .screen_share()
+            .stop_control_all(reason)
+            .await
+            .map_err(map_screen_share_error)
+    }
+
+    /// The sharer allows or declines `viewer`'s control request; the
+    /// shortcuts opt-in is per grant and off unless chosen. A chat-lock
+    /// session already ends control, so it never starts a new grant.
+    pub async fn screen_share_answer_control(
+        &self,
+        viewer: StreamPeerDto,
+        allow: bool,
+        allow_shortcuts: bool,
+    ) -> Result<(), DesktopStateError> {
+        self.require_app_unlocked()?;
+        if control_answer_blocked(self.chat_lock_session_open(), allow) {
+            return Err(DesktopStateError::ScreenShare(
+                ScreenShareErrorKind::ControlUnavailable,
+            ));
+        }
+        self.app
+            .screen_share()
+            .answer_control(
+                TrackKind::SCREEN,
+                viewer.into_hub()?,
+                allow,
+                allow_shortcuts,
+            )
+            .await
+            .map_err(map_screen_share_error)
+    }
+
+    /// The sharer takes control back from `viewer`.
+    pub async fn screen_share_revoke_control(
+        &self,
+        viewer: StreamPeerDto,
+    ) -> Result<(), DesktopStateError> {
+        self.require_app_unlocked()?;
+        self.app
+            .screen_share()
+            .revoke_control(TrackKind::SCREEN, viewer.into_hub()?)
+            .await
+            .map_err(map_screen_share_error)
+    }
+
+    /// Asks the sharer of the screen this subscription watches whether this
+    /// device may control it.
+    pub async fn screen_share_request_control(
+        &self,
+        subscription: u32,
+    ) -> Result<(), DesktopStateError> {
+        self.require_app_unlocked()?;
+        self.app
+            .screen_share()
+            .request_control(self.screen_share.watch_id(subscription)?)
+            .await
+            .map_err(map_screen_share_error)
+    }
+
+    /// One batch of this device's input while it controls the screen this
+    /// subscription watches.
+    pub fn screen_share_send_control_input(
+        &self,
+        subscription: u32,
+        events: Vec<hub_core::video_media::ControlEvent>,
+    ) -> Result<(), DesktopStateError> {
+        self.require_app_unlocked()?;
+        let id = self.screen_share.watch_id(subscription)?;
+        self.app.screen_share().send_control_input(id, events);
+        Ok(())
+    }
+
+    /// This device gives control of the screen this subscription watches
+    /// back.
+    pub async fn screen_share_release_control(
+        &self,
+        subscription: u32,
+    ) -> Result<(), DesktopStateError> {
+        self.require_app_unlocked()?;
+        self.app
+            .screen_share()
+            .release_control(self.screen_share.watch_id(subscription)?)
+            .await
+            .map_err(map_screen_share_error)
+    }
+
+    /// The page shares a monitor: its real bounds go to the control guard.
+    /// `None` (a window share, an unknown monitor) refuses control.
+    pub fn screen_share_set_control_monitor(&self, monitor: Option<hub_app::MonitorRect>) {
+        self.app.screen_share().set_control_monitor(monitor);
+    }
+
+    /// Whether this device can inject remote input here now.
+    #[must_use]
+    pub fn screen_share_control_availability(&self) -> hub_app::ControlAvailability {
+        self.app.screen_share().control_availability()
     }
 
     /// The stream this subscription watches, as the host sees it now.

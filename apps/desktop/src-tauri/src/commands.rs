@@ -2294,6 +2294,9 @@ mod tests {
         assert_eq!(
             capability["permissions"],
             serde_json::json!([
+                // Every application command, generated from generate_handler!;
+                // the overlay capability gets only the Stop command.
+                "app-commands",
                 // Signed updates: check, close the update resource, relaunch after install.
                 "updater:allow-check",
                 "core:resources:allow-close",
@@ -2334,6 +2337,25 @@ mod tests {
                 }
             ])
         );
+    }
+
+    #[test]
+    fn every_main_window_capability_grants_app_commands() {
+        for (name, source) in [
+            ("main", include_str!("../capabilities/main.json")),
+            ("mobile", include_str!("../capabilities/mobile.json")),
+        ] {
+            let capability: serde_json::Value = serde_json::from_str(source).unwrap();
+            assert_eq!(capability["windows"], serde_json::json!(["main"]), "{name}");
+            assert!(
+                capability["permissions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|entry| entry == "app-commands"),
+                "{name} main window cannot invoke app commands"
+            );
+        }
     }
 
     #[test]

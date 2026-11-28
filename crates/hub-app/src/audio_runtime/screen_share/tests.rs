@@ -16,6 +16,7 @@
 //! every 20 ms, and a viewer's mix that takes the stream's sound every 20 ms
 //! as a voice session does.
 
+mod control;
 mod draw;
 mod upload_capacity;
 
@@ -501,6 +502,52 @@ struct Node {
 
 impl Node {
     fn new(index: u8, relay: RelaySettings) -> Self {
+        Self::build(index, relay, None)
+    }
+
+    /// A device whose share can be controlled: its monitor is 1,000 x 500 at
+    /// (100, 200), and its injection lands in the returned fake.
+    fn new_controlled(index: u8, relay: RelaySettings) -> (Self, Arc<super::FakeInjector>) {
+        let (node, injector, _) = Self::new_controlled_with_idle(index, relay);
+        (node, injector)
+    }
+
+    /// A controllable device, with the fake local-input clock too, so a test
+    /// can see when the hardware hooks are live.
+    fn new_controlled_with_idle(
+        index: u8,
+        relay: RelaySettings,
+    ) -> (Self, Arc<super::FakeInjector>, Arc<super::FakeIdle>) {
+        let injector = Arc::new(super::FakeInjector::new());
+        let windows = Arc::new(super::FakeWindows::default());
+        let idle = Arc::new(super::FakeIdle::default());
+        let node = Self::build(
+            index,
+            relay,
+            Some((
+                Arc::clone(&injector),
+                Arc::clone(&windows),
+                Arc::clone(&idle),
+            )),
+        );
+        node.runtime.control().set_monitor(Some(super::MonitorRect {
+            x: 100,
+            y: 200,
+            width: 1_000,
+            height: 500,
+        }));
+        (node, injector, idle)
+    }
+
+    fn build(
+        index: u8,
+        relay: RelaySettings,
+        control: Option<(
+            Arc<super::FakeInjector>,
+            Arc<super::FakeWindows>,
+            Arc<super::FakeIdle>,
+        )>,
+    ) -> Self {
         let device = Arc::new(DeviceKeyBundle::generate(1, &mut OsEntropy).expect("a device"));
         let mark = index.wrapping_add(1);
         let peer = StreamPeer {
@@ -513,6 +560,9 @@ impl Node {
             join_id: VoiceJoinId::from_bytes([mark; 16]),
         };
         let runtime = Arc::new(ScreenShareRuntime::default());
+        if let Some((injector, windows, idle)) = control {
+            runtime.set_control_backend(injector, windows, idle);
+        }
         runtime.set_relay_settings(relay);
         runtime.enter(ShareScope {
             key,
@@ -523,6 +573,7 @@ impl Node {
             relay_tree: true,
             may_share: true,
             on_live: Arc::new(|_| {}),
+            control: Arc::new(super::RemoteControl::unsupported()),
         });
         Self {
             runtime,
@@ -655,6 +706,10 @@ struct EncoderLog {
     /// Every drawers list the share sent, and every stroke it showed.
     drawers: Vec<super::Drawers>,
     strokes: Vec<super::DrawnStroke>,
+    /// Every control state the share sent and every control end.
+    controls: Vec<(super::Controls, super::ControlAvailability)>,
+    control_ends: Vec<super::ControlEnd>,
+    control_blocked: Vec<super::ControlBlocked>,
     ended: Option<ShareEnd>,
 }
 
@@ -739,6 +794,14 @@ impl Encoder {
                                 SharerEvent::Viewers(_) => log.viewer_lists += 1,
                                 SharerEvent::Drawers(drawers) => log.drawers.push(drawers),
                                 SharerEvent::Stroke(stroke) => log.strokes.push(stroke),
+                                SharerEvent::Controls {
+                                    controls,
+                                    availability,
+                                } => log.controls.push((controls, availability)),
+                                SharerEvent::ControlEnded(reason) => log.control_ends.push(reason),
+                                SharerEvent::ControlBlocked(reason) => {
+                                    log.control_blocked.push(reason);
+                                }
                                 SharerEvent::Ended(end) => log.ended = Some(end),
                             }
                             log.ended.is_some()
@@ -873,7 +936,8 @@ async fn next_frame(watch: &mut WatchSession) -> ViewerFrame {
             | ViewerEvent::Notice(_)
             | ViewerEvent::Serving(_)
             | ViewerEvent::Draw(_)
-            | ViewerEvent::Stroke(_) => {}
+            | ViewerEvent::Stroke(_)
+            | ViewerEvent::Control(_) => {}
         }
     }
 }
@@ -1506,7 +1570,8 @@ fn first_outcome(watch: WatchSession) -> JoinHandle<(Instant, Result<u64, WatchE
                     | ViewerEvent::Notice(_)
                     | ViewerEvent::Serving(_)
                     | ViewerEvent::Draw(_)
-                    | ViewerEvent::Stroke(_),
+                    | ViewerEvent::Stroke(_)
+                    | ViewerEvent::Control(_),
                 )) => {}
                 Ok(None) => panic!("the watch went away without an end"),
                 Err(_) => panic!("neither a frame nor an end in time"),
@@ -3005,6 +3070,7 @@ async fn moving_to_another_call_ends_the_share_and_its_watch() {
         relay_tree: true,
         may_share: true,
         on_live: Arc::new(|_| {}),
+        control: Arc::new(super::RemoteControl::unsupported()),
     });
     until_encoder(&encoder, |encoder| {
         encoder.ended() == Some(ShareEnd::CallLeft)

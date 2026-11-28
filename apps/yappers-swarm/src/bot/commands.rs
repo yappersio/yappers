@@ -89,6 +89,10 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
         "coverage_push_buckets" => crate::push::buckets::run()
             .await
             .map_err(|e| CmdError::new("push_buckets", e)),
+        // Rank 66: remote control's grant, batch and revoke with the fake injector.
+        "coverage_remote_control" => {
+            swarm_hooks::remote_control_probe().map_err(|e| CmdError::new("remote_control", e))
+        }
         // S7/S8's join probe: reset before the measured join, read after it.
         "coverage_join_probe" => {
             if a.bool_or("reset", false) {

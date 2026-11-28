@@ -48,6 +48,7 @@ mod recover;
 mod relationships;
 mod relay;
 mod relay_route;
+mod remote_control;
 mod restore;
 mod safety_words;
 mod seeder;
@@ -506,6 +507,7 @@ coverage_ranks! {
     65 => space_flood::run(exec).await,
     66 => yappers_server::run(exec).await,
     67 => dm_poke::run(exec).await,
+    68 => remote_control::run(exec).await,
 }
 
 #[cfg(test)]

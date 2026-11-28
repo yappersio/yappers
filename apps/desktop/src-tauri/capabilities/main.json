@@ -1,10 +1,11 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "Minimal capability for the Hub main window",
+  "description": "The Hub main window: every application command as one set, plus the window, event, updater and open-url permissions it uses.",
   "windows": ["main"],
   "platforms": ["macOS", "windows", "linux"],
   "permissions": [
+    "app-commands",
     "updater:allow-check",
     "core:resources:allow-close",
     "process:allow-restart",

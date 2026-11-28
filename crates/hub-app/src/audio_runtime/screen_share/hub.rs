@@ -57,6 +57,14 @@ const TICK: Duration = Duration::from_secs(1);
 /// Numbers every hub, so only the newest publishes the runtime's state.
 static NEXT_HUB: AtomicU64 = AtomicU64::new(1);
 
+/// One permission control, its track beside it.
+pub(super) fn control_permission(
+    track: TrackKind,
+    permission: hub_core::video_media::ControlPermission,
+) -> StreamControl {
+    StreamControl::ControlPermission { track, permission }
+}
+
 pub(super) enum HubCommand {
     Start {
         settings: ShareSettings,
@@ -125,6 +133,31 @@ pub(super) enum HubCommand {
         id: u64,
         reply: oneshot::Sender<Result<(), ScreenShareError>>,
     },
+    AnswerControl {
+        track: TrackKind,
+        viewer: StreamPeer,
+        allow: bool,
+        allow_shortcuts: bool,
+        reply: oneshot::Sender<Result<(), ScreenShareError>>,
+    },
+    RevokeControl {
+        track: TrackKind,
+        viewer: StreamPeer,
+        reply: oneshot::Sender<Result<(), ScreenShareError>>,
+    },
+    RequestControl {
+        id: u64,
+        reply: oneshot::Sender<Result<(), ScreenShareError>>,
+    },
+    ReleaseControl {
+        id: u64,
+        reply: oneshot::Sender<Result<(), ScreenShareError>>,
+    },
+    /// Ends control on every screen publication.
+    StopControlAll {
+        reason: super::ControlEnd,
+        reply: oneshot::Sender<Result<(), ScreenShareError>>,
+    },
 }
 
 pub(super) enum HubInput {
@@ -152,6 +185,15 @@ pub(super) enum HubInput {
         id: u64,
         stroke: StrokeInput,
     },
+    /// A batch of this device's input on the screen watch `id` follows.
+    ControlInput {
+        id: u64,
+        events: Vec<hub_core::video_media::ControlEvent>,
+    },
+    /// The captured monitor's bounds changed: every viewer hears whether control is available.
+    AnnounceControl,
+    /// Control ends for a local reason (a new source, a lock).
+    StopControlAll(super::ControlEnd),
     /// The call is over for this device.
     End {
         share: ShareEnd,
@@ -392,6 +434,20 @@ pub(super) struct ShareHub {
     pub(super) stream_audio: Arc<StreamAudioOutput>,
 }
 
+/// Resolves when the platform reports real input during a live grant.
+async fn local_input_changed(rx: &mut Option<tokio::sync::watch::Receiver<u64>>) {
+    match rx {
+        Some(watch) => {
+            if watch.changed().await.is_err() {
+                // The sender is gone: stop selecting rather than spinning.
+                *rx = None;
+                std::future::pending::<()>().await;
+            }
+        }
+        None => std::future::pending::<()>().await,
+    }
+}
+
 impl ShareHub {
     fn new(
         scope: ShareScope,
@@ -437,6 +493,7 @@ impl ShareHub {
     ) {
         let mut tick = interval_at(Instant::now() + TICK, TICK);
         tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let mut local_input = self.scope.control.local_input();
         loop {
             let keyframe_due = self
                 .published
@@ -468,6 +525,7 @@ impl ShareHub {
                 Some(frame) = inbound.recv() => self.receive_frame(frame),
                 () = until(keyframe_due) => self.fire_keyframes(),
                 () = until(gap_due) => self.expire_gaps(),
+                _ = local_input_changed(&mut local_input) => self.scope.control.release_all(),
                 _ = tick.tick(), if active => self.tick(),
             }
             self.publish();
@@ -538,6 +596,33 @@ impl ShareHub {
             }
             HubInput::Stroke { id, stroke } => {
                 let _ = self.with_watch(id, |hub| hub.send_stroke(stroke));
+            }
+            HubInput::ControlInput { id, events } => {
+                let _ = self.with_watch(id, |hub| hub.send_control_input(id, events));
+            }
+            HubInput::AnnounceControl => {
+                let tracks: Vec<_> = self.published.keys().copied().collect();
+                for track in tracks {
+                    if track.is_screen()
+                        && let Some(generation) =
+                            self.published.get(&track).map(|sharer| sharer.generation)
+                    {
+                        self.broadcast_control(track, generation);
+                    }
+                }
+            }
+            HubInput::StopControlAll(reason) => {
+                let tracks: Vec<_> = self.published.keys().copied().collect();
+                for track in tracks {
+                    if track.is_screen()
+                        && self
+                            .published
+                            .get(&track)
+                            .is_some_and(|sharer| sharer.control.controls().controller.is_some())
+                    {
+                        self.stop_control(track, reason);
+                    }
+                }
             }
             HubInput::End { share, watch } => self.end(share, watch),
         }
@@ -629,6 +714,48 @@ impl ShareHub {
             HubCommand::RequestDraw { id, reply } => {
                 let _ = reply.send(self.with_watch(id, Self::request_draw));
             }
+            HubCommand::AnswerControl {
+                track,
+                viewer,
+                allow,
+                allow_shortcuts,
+                reply,
+            } => {
+                let _ = reply.send(self.answer_control(track, viewer, allow, allow_shortcuts));
+            }
+            HubCommand::RevokeControl {
+                track,
+                viewer,
+                reply,
+            } => {
+                let _ = reply.send(self.revoke_control(track, viewer));
+            }
+            HubCommand::RequestControl { id, reply } => {
+                let _ = reply.send(self.with_watch(id, Self::request_control));
+            }
+            HubCommand::ReleaseControl { id, reply } => {
+                let _ = reply.send(self.with_watch(id, |hub| hub.release_viewer_control(id)));
+            }
+            HubCommand::StopControlAll { reason, reply } => {
+                let tracks: Vec<_> = self.published.keys().copied().collect();
+                let mut stopped = false;
+                for track in tracks {
+                    if track.is_screen()
+                        && self
+                            .published
+                            .get(&track)
+                            .is_some_and(|sharer| sharer.control.controls().controller.is_some())
+                    {
+                        self.stop_control(track, reason);
+                        stopped = true;
+                    }
+                }
+                let _ = reply.send(if stopped {
+                    Ok(())
+                } else {
+                    Err(ScreenShareError::NotControlling)
+                });
+            }
         }
     }
 
@@ -681,6 +808,14 @@ impl ShareHub {
         self.peers.insert(peer.peer, serial);
         self.subscriptions_link_up(peer.peer);
         self.draw_link_up(peer.peer);
+        self.control_link_up(peer.peer);
+        // A new viewer hears whether this monitor can be controlled.
+        let tracks: Vec<_> = self.published.keys().copied().collect();
+        for track in tracks {
+            if track.is_screen() {
+                self.announce_control(peer.peer, track);
+            }
+        }
     }
 
     /// A link of the call is gone: whatever this device published or watched
@@ -970,12 +1105,22 @@ impl ShareHub {
     fn tick(&mut self) {
         self.metadata_dirty = true;
         self.upload_tick();
+        let screens: Vec<_> = self
+            .published
+            .keys()
+            .copied()
+            .filter(|track| track.is_screen())
+            .collect();
+        for track in screens {
+            self.control_tick(track);
+        }
         self.publications_tick();
         let keys: Vec<_> = self.subscriptions.keys().copied().collect();
         for key in keys {
             let _ = self.with_subscription(key, |hub| {
                 hub.viewer_tick();
                 hub.viewer_draw_tick();
+                hub.viewer_control_tick();
                 Ok::<(), ScreenShareError>(())
             });
         }
@@ -1004,6 +1149,10 @@ impl ShareHub {
                     | StreamControl::DrawPermission { .. }
                     | StreamControl::DrawStroke { .. }
                     | StreamControl::DrawRelay { .. }
+                    | StreamControl::ControlRequest { .. }
+                    | StreamControl::ControlPermission { .. }
+                    | StreamControl::ControlInput { .. }
+                    | StreamControl::ControlRelease { .. }
             ),
         };
         let Some(link) = self.links.get(&serial) else {
@@ -1134,6 +1283,22 @@ impl ShareHub {
                 let _ = self.with_subscription((from, track), |hub| {
                     hub.viewer_draw_permission(permission);
                 });
+            }
+            StreamControl::ControlRequest { track, generation } => {
+                self.sharer_control_request(from, track, generation);
+            }
+            // Never relayed: only the publisher's own link answers a viewer,
+            // and only the controller's own link carries its input.
+            StreamControl::ControlPermission { track, permission } => {
+                let _ = self.with_subscription((from, track), |hub| {
+                    hub.viewer_control_permission(permission);
+                });
+            }
+            StreamControl::ControlInput { track, input } => {
+                self.sharer_control_input(from, track, input);
+            }
+            StreamControl::ControlRelease { track, generation } => {
+                self.release_control(from, track, generation);
             }
             // From the link that feeds the watch: its publisher, or its
             // relay parent.

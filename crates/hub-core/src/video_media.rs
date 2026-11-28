@@ -62,6 +62,7 @@ use crate::{
     },
     ids::{AccountId, AudioSessionId, DeviceId, RoomChannelId, RoomId},
     limits::{
+        CONTROL_BATCH_MAX_EVENTS, CONTROL_TEXT_MAX_BYTES, CONTROL_TEXT_MAX_CHARS,
         DRAW_BATCH_MAX_POINTS, DRAW_MAX_WIDTH, DRAW_PALETTE_COLORS, DRAW_RELAY_ORIGIN_BYTES,
         SMALL_EXTENSION_BYTES, STREAM_CONTROL_BYTES, VIDEO_FRAME_HEADER_BYTES,
         VIDEO_FRAME_MAX_BYTES, VIDEO_FRAME_ORIGIN_BYTES, VIDEO_FRAME_PAYLOAD_MAX_BYTES,
@@ -760,6 +761,217 @@ impl DrawRelayOrigin {
     }
 }
 
+extensions! {
+    /// Control permission extension fields. Field 2 (even) is the grant's
+    /// identity: a grant is one answer, so a batch naming another grant can
+    /// never act on this one.
+    pub struct ControlPermissionExtensions {
+        2 => grant_id: u64,
+    }
+}
+
+/// Remote control: what the sharer tells a viewer about whether its screen
+/// may be controlled and, when it may, who controls it now. Sent to the
+/// requester as the answer and to every watcher whenever the holder changes,
+/// so every participant sees who controls. An open code: a state this build
+/// does not know reads as not granted.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ControlPermission {
+    pub generation: u64,
+    pub state: u8,
+    /// The grant lets the controller send OS-level shortcuts; false unless
+    /// granted.
+    pub allow_shortcuts: bool,
+    /// The controller now, on `GRANTED`; no one otherwise.
+    pub controller: Option<StreamPeer>,
+    /// The grant's identity on `GRANTED`; absent otherwise.
+    pub ext: ControlPermissionExtensions,
+}
+
+impl ControlPermission {
+    /// This monitor share can be controlled, and no one controls it now.
+    pub const AVAILABLE: u8 = 1;
+    pub const GRANTED: u8 = 2;
+    pub const DECLINED: u8 = 3;
+    pub const REVOKED: u8 = 4;
+    pub const EXPIRED: u8 = 5;
+    /// This share cannot be controlled here: a window share, a platform
+    /// without injection or the sharer's permission missing.
+    pub const UNAVAILABLE: u8 = 6;
+
+    #[must_use]
+    pub const fn granted(&self) -> bool {
+        self.state == Self::GRANTED
+    }
+
+    pub fn validate_shape(&self) -> Result<(), VideoShapeError> {
+        nonzero_generation(self.generation)?;
+        if self.state == 0 {
+            return Err(VideoShapeError::InvalidControl);
+        }
+        match self.controller {
+            Some(controller) if self.granted() => controller.validate_shape()?,
+            None if !self.granted() => {}
+            _ => return Err(VideoShapeError::InvalidControl),
+        }
+        if self.ext.unknown_critical().is_some() {
+            return Err(VideoShapeError::InvalidControl);
+        }
+        if self.granted() && self.ext.grant_id.is_none_or(|id| id == 0) {
+            return Err(VideoShapeError::InvalidControl);
+        }
+        Ok(())
+    }
+}
+
+/// One remote input event, from the controller to the sharer. An open kind:
+/// a kind this build does not know decodes and is ignored. Coordinates are
+/// normalised to the captured monitor in 0..=65535, and the sharer clamps
+/// anything outside it. `code` is a [`ControlKey`] for a key, a button for a
+/// pointer button, and a wheel's tick count for a wheel.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ControlEvent {
+    pub kind: u8,
+    /// The modifiers held: the `CONTROL_*` bits.
+    pub modifiers: u8,
+    pub x: i32,
+    pub y: i32,
+    pub code: u16,
+    pub text: crate::bounded::BoundedString<CONTROL_TEXT_MAX_BYTES>,
+}
+
+impl ControlEvent {
+    pub const MOVE: u8 = 1;
+    pub const BUTTON_DOWN: u8 = 2;
+    pub const BUTTON_UP: u8 = 3;
+    pub const WHEEL: u8 = 4;
+    pub const KEY_DOWN: u8 = 5;
+    pub const KEY_UP: u8 = 6;
+    pub const TEXT: u8 = 7;
+
+    pub const CONTROL: u8 = 1;
+    pub const ALT: u8 = 2;
+    pub const SHIFT: u8 = 4;
+    pub const META: u8 = 8;
+}
+
+/// A keyboard key a controller sends as a code rather than text: an open
+/// `u16` registry, so a later key needs no wire change. A code this build
+/// does not know is ignored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct ControlKey(pub u16);
+
+impl ControlKey {
+    pub const ENTER: Self = Self(1);
+    pub const BACKSPACE: Self = Self(2);
+    pub const TAB: Self = Self(3);
+    pub const ESCAPE: Self = Self(4);
+    pub const ARROW_LEFT: Self = Self(5);
+    pub const ARROW_RIGHT: Self = Self(6);
+    pub const ARROW_UP: Self = Self(7);
+    pub const ARROW_DOWN: Self = Self(8);
+    pub const F1: Self = Self(9);
+    pub const F2: Self = Self(10);
+    pub const F3: Self = Self(11);
+    pub const F4: Self = Self(12);
+    pub const F5: Self = Self(13);
+    pub const F6: Self = Self(14);
+    pub const F7: Self = Self(15);
+    pub const F8: Self = Self(16);
+    pub const F9: Self = Self(17);
+    pub const F10: Self = Self(18);
+    pub const F11: Self = Self(19);
+    pub const F12: Self = Self(20);
+    pub const CONTROL: Self = Self(21);
+    pub const ALT: Self = Self(22);
+    pub const SHIFT: Self = Self(23);
+    pub const META: Self = Self(24);
+    pub const DELETE: Self = Self(25);
+    pub const HOME: Self = Self(26);
+    pub const END: Self = Self(27);
+    pub const PAGE_UP: Self = Self(28);
+    pub const PAGE_DOWN: Self = Self(29);
+    pub const SPACE: Self = Self(30);
+    pub const Q: Self = Self(31);
+    pub const R: Self = Self(32);
+    pub const X: Self = Self(33);
+    pub const L: Self = Self(34);
+    /// The letters a modified chord needs (Ctrl+C, Ctrl+V): a plain letter is
+    /// text, sent as Unicode, and only a held modifier makes it a key code.
+    pub const A: Self = Self(35);
+    pub const B: Self = Self(36);
+    pub const C: Self = Self(37);
+    pub const D: Self = Self(38);
+    pub const E: Self = Self(39);
+    pub const F: Self = Self(40);
+    pub const G: Self = Self(41);
+    pub const H: Self = Self(42);
+    pub const I: Self = Self(43);
+    pub const J: Self = Self(44);
+    pub const K: Self = Self(45);
+    pub const M: Self = Self(46);
+    pub const N: Self = Self(47);
+    pub const O: Self = Self(48);
+    pub const P: Self = Self(49);
+    pub const S: Self = Self(50);
+    pub const T: Self = Self(51);
+    pub const U: Self = Self(52);
+    pub const V: Self = Self(53);
+    pub const W: Self = Self(54);
+    pub const Y: Self = Self(55);
+    pub const Z: Self = Self(56);
+
+    #[must_use]
+    pub const fn is_known(self) -> bool {
+        self.0 >= Self::ENTER.0 && self.0 <= Self::Z.0
+    }
+}
+
+extensions! {
+    /// Control input extension fields. Field 2 (even) names the grant whose
+    /// held input this batch continues; the sharer accepts it only for the
+    /// grant it holds now.
+    pub struct ControlInputExtensions {
+        2 => grant_id: u64,
+    }
+}
+
+/// One batch of remote input events from a controller to the sharer: the
+/// grant generation it belongs to and a sequence that only grows.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ControlInput {
+    pub generation: u64,
+    pub sequence: u64,
+    pub events: BoundedVec<ControlEvent, CONTROL_BATCH_MAX_EVENTS>,
+    /// The grant this batch was built for; absent only from an older build.
+    pub ext: ControlInputExtensions,
+}
+
+impl ControlInput {
+    pub fn validate_shape(&self) -> Result<(), VideoShapeError> {
+        nonzero_generation(self.generation)?;
+        if self.sequence == 0 || self.events.as_slice().is_empty() {
+            return Err(VideoShapeError::InvalidControl);
+        }
+        if self.ext.unknown_critical().is_some() {
+            return Err(VideoShapeError::InvalidControl);
+        }
+        let mut chars = 0_usize;
+        let mut bytes = 0_usize;
+        for event in self.events.as_slice() {
+            if event.kind == ControlEvent::TEXT && event.text.is_empty() {
+                return Err(VideoShapeError::InvalidControl);
+            }
+            chars = chars.saturating_add(event.text.as_str().chars().count());
+            bytes = bytes.saturating_add(event.text.len());
+        }
+        if chars > CONTROL_TEXT_MAX_CHARS || bytes > CONTROL_TEXT_MAX_BYTES {
+            return Err(VideoShapeError::InvalidControl);
+        }
+        Ok(())
+    }
+}
+
 /// One media control frame (see the module doc). Every kind encodes as a
 /// `(tag, track, body)` triple: the tag says what, the track says which
 /// publication, and the body names the rest. A kind without a body carries a
@@ -852,6 +1064,22 @@ pub enum StreamControl {
     },
     /// Tag 19, sharer to viewer: a stroke batch the sharer accepted.
     DrawRelay { track: TrackKind, relay: DrawRelay },
+    /// Tag 20, viewer to sharer: may I control this screen's mouse and
+    /// keyboard?
+    ControlRequest { track: TrackKind, generation: u64 },
+    /// Tag 21, sharer to viewer: whether this screen may be controlled and
+    /// who controls it now.
+    ControlPermission {
+        track: TrackKind,
+        permission: ControlPermission,
+    },
+    /// Tag 22, controller to sharer: one batch of remote input.
+    ControlInput {
+        track: TrackKind,
+        input: ControlInput,
+    },
+    /// Tag 23, controller to sharer: I give control back.
+    ControlRelease { track: TrackKind, generation: u64 },
     /// A tag this build does not know. Only decoding produces it, and the
     /// codec reports such a control as `CanonicalWireError::Unknown` without
     /// reading past the tag, so no decoded control carries it and no build
@@ -870,6 +1098,12 @@ impl StreamControl {
                 generation: value, ..
             }
             | Self::DrawRequest {
+                generation: value, ..
+            }
+            | Self::ControlRequest {
+                generation: value, ..
+            }
+            | Self::ControlRelease {
                 generation: value, ..
             }
             | Self::KeyframeRequest {
@@ -902,6 +1136,8 @@ impl StreamControl {
             Self::DrawPermission { permission, .. } => permission.validate_shape(),
             Self::DrawStroke { stroke, .. } => stroke.validate_shape(),
             Self::DrawRelay { relay, .. } => relay.validate_shape(),
+            Self::ControlPermission { permission, .. } => permission.validate_shape(),
+            Self::ControlInput { input, .. } => input.validate_shape(),
             Self::Unknown { .. } => Err(VideoShapeError::UnknownCode),
         }
     }
@@ -941,7 +1177,11 @@ impl StreamControl {
             | Self::DrawRequest { track, .. }
             | Self::DrawPermission { track, .. }
             | Self::DrawStroke { track, .. }
-            | Self::DrawRelay { track, .. } => Some(*track),
+            | Self::DrawRelay { track, .. }
+            | Self::ControlRequest { track, .. }
+            | Self::ControlPermission { track, .. }
+            | Self::ControlInput { track, .. }
+            | Self::ControlRelease { track, .. } => Some(*track),
             Self::Unknown { .. } => None,
         }
     }
@@ -958,10 +1198,14 @@ impl StreamControl {
             Self::Ended { generation, .. }
             | Self::KeyframeRequest { generation, .. }
             | Self::CatchingUp { generation, .. }
-            | Self::DrawRequest { generation, .. } => Some(*generation),
+            | Self::DrawRequest { generation, .. }
+            | Self::ControlRequest { generation, .. }
+            | Self::ControlRelease { generation, .. } => Some(*generation),
             Self::DrawPermission { permission, .. } => Some(permission.generation),
             Self::DrawStroke { stroke, .. } => Some(stroke.generation),
             Self::DrawRelay { relay, .. } => Some(relay.stroke.generation),
+            Self::ControlPermission { permission, .. } => Some(permission.generation),
+            Self::ControlInput { input, .. } => Some(input.generation),
             Self::Report { report, .. } => Some(report.generation),
             Self::Capacity { capacity, .. } => Some(capacity.generation),
             Self::Parent { parent, .. } => Some(parent.generation),
@@ -1081,6 +1325,26 @@ impl Serialize for StreamControl {
                 tuple.serialize_element(&19_u8)?;
                 tuple.serialize_element(track)?;
                 tuple.serialize_element(relay)?;
+            }
+            Self::ControlRequest { track, generation } => {
+                tuple.serialize_element(&20_u8)?;
+                tuple.serialize_element(track)?;
+                tuple.serialize_element(generation)?;
+            }
+            Self::ControlPermission { track, permission } => {
+                tuple.serialize_element(&21_u8)?;
+                tuple.serialize_element(track)?;
+                tuple.serialize_element(permission)?;
+            }
+            Self::ControlInput { track, input } => {
+                tuple.serialize_element(&22_u8)?;
+                tuple.serialize_element(track)?;
+                tuple.serialize_element(input)?;
+            }
+            Self::ControlRelease { track, generation } => {
+                tuple.serialize_element(&23_u8)?;
+                tuple.serialize_element(track)?;
+                tuple.serialize_element(generation)?;
             }
             Self::Unknown { tag } => {
                 tuple.serialize_element(tag)?;
@@ -1213,6 +1477,22 @@ impl<'de> Deserialize<'de> for StreamControl {
                     19 => StreamControl::DrawRelay {
                         track: track(&mut sequence)?,
                         relay: body(&mut sequence, &self)?,
+                    },
+                    20 => StreamControl::ControlRequest {
+                        track: track(&mut sequence)?,
+                        generation: body(&mut sequence, &self)?,
+                    },
+                    21 => StreamControl::ControlPermission {
+                        track: track(&mut sequence)?,
+                        permission: body(&mut sequence, &self)?,
+                    },
+                    22 => StreamControl::ControlInput {
+                        track: track(&mut sequence)?,
+                        input: body(&mut sequence, &self)?,
+                    },
+                    23 => StreamControl::ControlRelease {
+                        track: track(&mut sequence)?,
+                        generation: body(&mut sequence, &self)?,
                     },
                     // Not this build's to read past: the control stops here,
                     // and the codec reports it unknown.
@@ -1541,6 +1821,16 @@ impl CanonicalBody for StreamControl {
                 SMALL_EXTENSION_BYTES,
                 "stream-serving-v1",
             ),
+            Self::ControlPermission { permission, .. } => crate::codec::validate_nested_region(
+                &permission.ext,
+                SMALL_EXTENSION_BYTES,
+                "control-permission-v1",
+            ),
+            Self::ControlInput { input, .. } => crate::codec::validate_nested_region(
+                &input.ext,
+                SMALL_EXTENSION_BYTES,
+                "control-input-v1",
+            ),
             Self::Unknown { tag } => Err(CanonicalWireError::Unknown(UnknownPart::Kind(
                 u16::from(*tag),
             ))),
@@ -1626,6 +1916,8 @@ pub enum VideoShapeError {
     InvalidMediaKeyGrant,
     #[error("a draw control is outside its bounds")]
     InvalidDraw,
+    #[error("a remote control is outside its bounds")]
+    InvalidControl,
 }
 
 #[derive(Debug, thiserror::Error)]

@@ -58,6 +58,15 @@
 
 mod audio;
 mod carrier;
+#[cfg(feature = "swarm-hooks")]
+pub use control::swarm_probe as remote_control_swarm_probe;
+pub use control::{
+    ControlAvailability, ControlBlocked, ControlEnd, ControlPlatform, ControlStatus, Controls,
+    IdleSource, InjectError, InjectEvent, InputInjector, MonitorRect, RemoteControl, WindowJudge,
+};
+#[cfg(any(test, feature = "swarm-hooks"))]
+pub use control::{FakeIdle, FakeInjector, FakeWindows};
+mod control;
 mod draw;
 mod frame;
 mod hub;
@@ -236,6 +245,16 @@ pub enum SharerEvent {
     /// A stroke batch an allowed viewer drew, for the overlay on this
     /// device's real screen.
     Stroke(DrawnStroke),
+    /// Who asks to control this screen, who controls it now, and whether
+    /// this device can inject input here.
+    Controls {
+        controls: Controls,
+        availability: ControlAvailability,
+    },
+    /// Remote control ended, for the notice after it.
+    ControlEnded(ControlEnd),
+    /// A remote event was refused by a local defence.
+    ControlBlocked(ControlBlocked),
     Ended(ShareEnd),
 }
 
@@ -305,6 +324,8 @@ pub enum ViewerEvent {
     Draw(DrawStatus),
     /// A stroke batch another viewer drew, relayed by the publisher.
     Stroke(DrawnStroke),
+    /// This device's control of the screen, or who controls it now.
+    Control(ControlStatus),
     Ended(WatchEnd),
 }
 
@@ -511,6 +532,14 @@ pub enum ScreenShareError {
     NoDrawRequest,
     #[error("that device does not draw")]
     NotDrawing,
+    #[error("this device asked to control too soon after the last answer")]
+    ControlTooSoon,
+    #[error("that viewer has no control request waiting")]
+    NoControlRequest,
+    #[error("that device does not control")]
+    NotControlling,
+    #[error("this device cannot inject input here")]
+    ControlUnavailable,
 }
 
 /// The call a hub serves: a Space voice participation or a DM call.
@@ -579,6 +608,9 @@ pub(crate) struct ShareScope {
     /// Told the set of tracks this device publishes whenever it changes: a
     /// Space shows it in its presence.
     pub(crate) on_live: Arc<dyn Fn(PublishedTracks) + Send + Sync>,
+    /// The guard between accepted remote input and the operating system,
+    /// shared with the desktop.
+    pub(crate) control: Arc<RemoteControl>,
 }
 
 impl ShareScope {
@@ -599,6 +631,7 @@ impl ShareScope {
             relay_tree: false,
             may_share: true,
             on_live: Arc::new(|_| {}),
+            control: Arc::new(RemoteControl::unsupported()),
         }
     }
 }
@@ -621,6 +654,9 @@ pub(crate) struct ScreenShareRuntime {
     /// Where the sound of the stream this device watches plays, for the
     /// voice session's mix.
     stream_audio: Arc<StreamAudioOutput>,
+    /// The guard between remote input and this device, replaced by the
+    /// desktop before a call with its platform backend.
+    control: Mutex<Arc<RemoteControl>>,
 }
 
 impl Default for ScreenShareRuntime {
@@ -634,6 +670,7 @@ impl Default for ScreenShareRuntime {
             publishing: Arc::new(AtomicU64::new(0)),
             next_link: Mutex::new(0),
             stream_audio: Arc::new(StreamAudioOutput::default()),
+            control: Mutex::new(Arc::new(RemoteControl::unsupported())),
         }
     }
 }
@@ -645,7 +682,9 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl ScreenShareRuntime {
     /// Serves `scope` from now on, ending whatever the call before it
     /// shared or watched. Must run inside a Tokio runtime.
-    pub(crate) fn enter(&self, scope: ShareScope) {
+    pub(crate) fn enter(&self, mut scope: ShareScope) {
+        // The hub uses the guard the desktop installed for this device.
+        scope.control = Arc::clone(&lock(&self.control));
         let mut current = lock(&self.current);
         if current.as_ref().is_some_and(|hub| hub.key == scope.key) {
             return;
@@ -653,6 +692,8 @@ impl ScreenShareRuntime {
         if let Some(previous) = current.take() {
             previous.end(ShareEnd::CallLeft, WatchEnd::CallLeft);
         }
+        // A new call shares no monitor until its capture says so.
+        scope.control.set_monitor(None);
         *current = Some(HubHandle::spawn(
             scope,
             Arc::clone(&self.relay),
@@ -668,6 +709,37 @@ impl ScreenShareRuntime {
     /// session takes a frame of it every 20 ms for its mix.
     pub(crate) fn stream_audio(&self) -> Arc<StreamAudioOutput> {
         Arc::clone(&self.stream_audio)
+    }
+
+    /// Installs this device's injection backend. Must run before a call
+    /// starts so its hub takes the new guard.
+    pub(crate) fn set_control_backend(
+        &self,
+        injector: Arc<dyn InputInjector>,
+        windows: Arc<dyn WindowJudge>,
+        idle: Arc<dyn IdleSource>,
+    ) {
+        *lock(&self.control) = Arc::new(RemoteControl::new(injector, windows, idle));
+    }
+
+    pub(crate) fn control(&self) -> Arc<RemoteControl> {
+        Arc::clone(&lock(&self.control))
+    }
+
+    /// The captured monitor's bounds, ending control when the source changes.
+    pub(crate) fn set_control_monitor(&self, monitor: Option<MonitorRect>) {
+        let control = self.control();
+        let before = control.monitor();
+        control.set_monitor(monitor);
+        let current = lock(&self.current);
+        if let Some(hub) = current.as_ref() {
+            // A changed source ends control: a point mapped to the old monitor is meaningless.
+            if before.is_some() && before != monitor {
+                hub.input(HubInput::StopControlAll(ControlEnd::Revoked));
+            }
+            // Viewers admitted before the bounds were known hear availability now.
+            hub.input(HubInput::AnnounceControl);
+        }
     }
 
     /// Stops serving `key`, ending its share and watch; nothing once another
@@ -926,6 +998,53 @@ impl ScreenShareRuntime {
         }
     }
 
+    async fn answer_control(
+        &self,
+        track: TrackKind,
+        viewer: StreamPeer,
+        allow: bool,
+        allow_shortcuts: bool,
+    ) -> Result<(), ScreenShareError> {
+        self.ask(|reply| HubCommand::AnswerControl {
+            track,
+            viewer,
+            allow,
+            allow_shortcuts,
+            reply,
+        })
+        .await
+    }
+
+    async fn revoke_control(
+        &self,
+        track: TrackKind,
+        viewer: StreamPeer,
+    ) -> Result<(), ScreenShareError> {
+        self.ask(|reply| HubCommand::RevokeControl {
+            track,
+            viewer,
+            reply,
+        })
+        .await
+    }
+
+    async fn request_control(&self, id: u64) -> Result<(), ScreenShareError> {
+        self.ask(|reply| HubCommand::RequestControl { id, reply })
+            .await
+    }
+
+    fn send_control_input(&self, id: u64, events: Vec<hub_core::video_media::ControlEvent>) {
+        let current = lock(&self.current);
+        if let Some(hub) = current.as_ref() {
+            hub.input(HubInput::ControlInput { id, events });
+        }
+    }
+
+    async fn release_control(&self, id: u64) -> Result<(), ScreenShareError> {
+        self.ask(|reply| HubCommand::ReleaseControl { id, reply })
+            .await
+    }
+
     async fn watch_status(&self, id: u64) -> Result<WatchStatus, ScreenShareError> {
         self.ask(|reply| HubCommand::WatchStatus { id, reply })
             .await
@@ -946,6 +1065,12 @@ impl ScreenShareRuntime {
     }
 
     async fn lock_stop(&self) -> LockStopped {
+        let _ = self
+            .ask(|reply| HubCommand::StopControlAll {
+                reason: ControlEnd::AppLocked,
+                reply,
+            })
+            .await;
         LockStopped {
             share: self
                 .ask(|reply| HubCommand::StopAll {
@@ -1094,6 +1219,77 @@ impl ScreenShareUseCases {
     /// fits its bounds.
     pub fn send_stroke(&self, id: u64, stroke: StrokeInput) {
         self.runtime().send_stroke(id, stroke);
+    }
+
+    /// Installs this device's injection backend (see [`control`]). Call it
+    /// before a call starts, so its hub takes the new guard.
+    pub fn set_control_backend(
+        &self,
+        injector: Arc<dyn InputInjector>,
+        windows: Arc<dyn WindowJudge>,
+        idle: Arc<dyn IdleSource>,
+    ) {
+        self.runtime().set_control_backend(injector, windows, idle);
+    }
+
+    /// The captured monitor's real bounds in physical pixels; `None` ends
+    /// control and forgets it (a window share, or the share ending).
+    pub fn set_control_monitor(&self, monitor: Option<MonitorRect>) {
+        self.runtime().set_control_monitor(monitor);
+    }
+
+    /// Whether this device can inject remote input here now.
+    #[must_use]
+    pub fn control_availability(&self) -> ControlAvailability {
+        self.runtime().control().availability()
+    }
+
+    /// The sharer allows or declines `viewer`'s waiting control request.
+    /// `allow_shortcuts` is per grant and off unless the sharer opts in.
+    pub async fn answer_control(
+        &self,
+        track: TrackKind,
+        viewer: StreamPeer,
+        allow: bool,
+        allow_shortcuts: bool,
+    ) -> Result<(), ScreenShareError> {
+        self.runtime()
+            .answer_control(track, viewer, allow, allow_shortcuts)
+            .await
+    }
+
+    /// The sharer takes control of its `track` back from `viewer`.
+    pub async fn revoke_control(
+        &self,
+        track: TrackKind,
+        viewer: StreamPeer,
+    ) -> Result<(), ScreenShareError> {
+        self.runtime().revoke_control(track, viewer).await
+    }
+
+    /// Ends control on every screen publication: the emergency hotkey, a
+    /// screen lock, the app lock.
+    pub async fn stop_control_all(&self, reason: ControlEnd) -> Result<(), ScreenShareError> {
+        self.runtime()
+            .ask(|reply| HubCommand::StopControlAll { reason, reply })
+            .await
+    }
+
+    /// Asks the publisher of the screen watch `id` follows whether this
+    /// device may control it; the answer comes as [`ViewerEvent::Control`].
+    pub async fn request_control(&self, id: u64) -> Result<(), ScreenShareError> {
+        self.runtime().request_control(id).await
+    }
+
+    /// One batch of this device's input while it controls the screen watch
+    /// `id` follows, at once: dropped unless control is granted.
+    pub fn send_control_input(&self, id: u64, events: Vec<hub_core::video_media::ControlEvent>) {
+        self.runtime().send_control_input(id, events);
+    }
+
+    /// This device gives control of the screen watch `id` follows back.
+    pub async fn release_control(&self, id: u64) -> Result<(), ScreenShareError> {
+        self.runtime().release_control(id).await
     }
 
     /// Explicit shutdown for a page reset; individual controls always require an ID.

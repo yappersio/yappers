@@ -456,13 +456,14 @@ pub use scoped_word_filter::{
 pub(crate) use screen_share::CaptureGate;
 use screen_share::DesktopScreenShare;
 pub(crate) use screen_share::FRAME_BATCH_MAX_BYTES;
+pub(crate) use screen_share::ScreenShareErrorKind;
 pub(crate) use screen_share::SharerSink;
 pub use screen_share::{
-    CodecDto, DecoderQueueInput, EncoderReportInput, MediaErrorInput, MediaStatsInput,
-    PushOutcomeDto, ScreenShareSettingsResponse, ScreenShareStartedResponse,
-    ScreenShareStateResponse, ScreenShareStreamersResponse, ScreenShareSubscribedResponse,
-    ShareSettingsInput, SharerEventDto, StreamPeerDto, StrokeInputDto, SubscriptionStatusDto,
-    TrackDto, WatchWantInput,
+    CodecDto, ControlEventInput, DecoderQueueInput, EncoderReportInput, MediaErrorInput,
+    MediaStatsInput, PushOutcomeDto, ScreenShareControlStateResponse, ScreenShareSettingsResponse,
+    ScreenShareStartedResponse, ScreenShareStateResponse, ScreenShareStreamersResponse,
+    ScreenShareSubscribedResponse, ShareSettingsInput, SharerEventDto, StreamPeerDto,
+    StrokeInputDto, SubscriptionStatusDto, TrackDto, WatchWantInput,
 };
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub use screen_share::{NativeChangeInput, NativeShareInput, NativeUpdateInput};
@@ -2313,6 +2314,8 @@ impl DesktopState {
         let screen_share = Arc::new(DesktopScreenShare::open(app.store().data_dir()));
         app.screen_share()
             .set_stream_volume(screen_share.stream_volume());
+        #[cfg(feature = "gui")]
+        crate::screen_share_control::install(&app);
         // No selection outlives a run, so the copies an earlier one staged for pasted files go.
         composer_attachments::sweep_staged_files(app.store().data_dir());
         let state = Self {

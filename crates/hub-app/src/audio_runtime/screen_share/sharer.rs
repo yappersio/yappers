@@ -65,8 +65,8 @@ struct WatchLimits {
 }
 
 /// A viewer in the admission queue: no node had a place for it yet.
-struct Queued {
-    viewer: StreamPeer,
+pub(super) struct Queued {
+    pub(super) viewer: StreamPeer,
     limits: WatchLimits,
     encoding: u8,
     paused: bool,
@@ -119,9 +119,11 @@ pub(super) struct Sharer {
     /// Audio numbering lasts for the generation, even while its encoder is off.
     next_audio_sequence: u64,
     /// The viewers waiting for a place, the oldest first.
-    queue: VecDeque<Queued>,
+    pub(super) queue: VecDeque<Queued>,
     /// Who asks to draw on this screen and who draws now.
     pub(super) draw: DrawBoard,
+    /// Who asks to control this screen and who controls it now.
+    pub(super) control: super::control::ControlBoard,
     /// Whether a viewer's path was relayed at the last check: the bitrate
     /// steps down for room once when a path turns relayed, not every second
     /// it stays so.
@@ -459,6 +461,7 @@ impl ShareHub {
             next_audio_sequence: 0,
             queue: VecDeque::new(),
             draw: DrawBoard::default(),
+            control: super::control::ControlBoard::default(),
             relayed: false,
         };
         sharer.emit(SharerEvent::Targets(sharer.targets()));
@@ -564,6 +567,14 @@ impl ShareHub {
         track: TrackKind,
         end: ShareEnd,
     ) -> Result<(), ScreenShareError> {
+        let generation = self
+            .published
+            .get(&track)
+            .map(|sharer| sharer.generation)
+            .ok_or(ScreenShareError::NotLive)?;
+        if track.is_screen() {
+            self.end_control_with_share(track, generation);
+        }
         let sharer = self
             .published
             .remove(&track)
@@ -1066,6 +1077,9 @@ impl ShareHub {
             },
         );
         self.assign(track, viewer, placement);
+        if track.is_screen() {
+            self.announce_control(viewer, track);
+        }
         true
     }
 
@@ -1304,11 +1318,20 @@ impl ShareHub {
     /// its feed stops, its children, each with its subtree, are placed
     /// again, and the queue gets the place it left.
     pub(super) fn remove_viewer(&mut self, track: TrackKind, viewer: StreamPeer) {
-        let Some((generation, parent, orphans)) = self
-            .with_publication(track, |_, sharer| {
+        let Some((generation, parent, orphans, was_controller)) = self
+            .with_publication(track, |hub, sharer| {
                 if sharer.draw.remove(viewer) {
                     sharer.emit(SharerEvent::Drawers(sharer.draw.drawers()));
                 }
+                let was_controller = sharer.control.remove(viewer);
+                if was_controller {
+                    hub.scope.control.control_ended();
+                    sharer.emit(SharerEvent::ControlEnded(super::ControlEnd::ControllerLeft));
+                }
+                sharer.emit(SharerEvent::Controls {
+                    controls: sharer.control.controls(),
+                    availability: hub.control_availability(),
+                });
                 sharer.queue.retain(|queued| queued.viewer != viewer);
                 if !sharer.tree.contains(viewer) {
                     sharer.wish.remove(&viewer);
@@ -1327,7 +1350,7 @@ impl ShareHub {
                 sharer.max_height.remove(&viewer);
                 sharer.paused.remove(&viewer);
                 sharer.lagging.remove(&viewer);
-                Some((sharer.generation, parent, orphans))
+                Some((sharer.generation, parent, orphans, was_controller))
             })
             .flatten()
         else {
@@ -1335,6 +1358,9 @@ impl ShareHub {
         };
         self.stop_own_lanes(track, viewer);
         self.metadata_dirty |= parent.is_none();
+        if was_controller {
+            self.broadcast_control(track, generation);
+        }
         if let Some(parent) = parent {
             self.send_to(
                 parent,

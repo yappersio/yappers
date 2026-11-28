@@ -176,6 +176,9 @@ pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[
     // Ending a grant or the overlay only takes something away.
     "screen_share_overlay_hide",
     "screen_share_revoke_draw",
+    "screen_share_revoke_control",
+    "screen_share_stop_control",
+    "screen_share_release_control",
     // The lock screen draws the active look too; the icon carries no content.
     "set_app_icon",
     "set_background_notify_policy",
@@ -525,6 +528,11 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "screen_share_answer_draw",
     "screen_share_request_draw",
     "screen_share_send_stroke",
+    "screen_share_answer_control",
+    "screen_share_request_control",
+    "screen_share_send_control_input",
+    "screen_share_control_prepare",
+    "screen_share_overlay_control",
     "screen_share_overlay_show",
     "screen_share_overlay_draw",
     "send_direct_message",

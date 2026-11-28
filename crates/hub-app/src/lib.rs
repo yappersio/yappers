@@ -352,6 +352,8 @@ pub use activity::{
 };
 pub use app_password::{AppPasswordEntry, AppPasswordError, AppPasswordStatus};
 pub use audio_control_authoring::{AudioControlAuthoring, AudioControlAuthoringError};
+#[cfg(feature = "swarm-hooks")]
+pub use audio_runtime::remote_control_swarm_probe;
 pub use audio_runtime::{
     AudioAuthorityError, AudioCaptureFrame, AudioCaptureFrameError, AudioMediaCipherError,
     AudioPlayoutFrame, AudioRuntimeError, AudioSessionInitiatorAuthService,
@@ -365,17 +367,21 @@ pub use audio_runtime::{
     prepare_audio_session, run_live_audio_session,
 };
 pub use audio_runtime::{
-    CameraEncoding, DrawPoint, DrawStatus, Drawers, DrawnStroke, EncodedVideoFrame, EncoderTargets,
-    LiveShare, LiveViewer, LockStopped, PushOutcome, RelaySettings, ScreenShareError,
+    CameraEncoding, ControlAvailability, ControlBlocked, ControlEnd, ControlPlatform,
+    ControlStatus, Controls, DrawPoint, DrawStatus, Drawers, DrawnStroke, EncodedVideoFrame,
+    EncoderTargets, IdleSource, InjectError, InjectEvent, InputInjector, LiveShare, LiveViewer,
+    LockStopped, MonitorRect, PushOutcome, RelaySettings, RemoteControl, ScreenShareError,
     ScreenShareState, ScreenShareUseCases, ShareBestFor, ShareEnd, ShareFrameRate, ShareQuality,
     ShareResolution, ShareSession, ShareSettings, SharerEvent, SharerNotice, StreamAudioFrame,
     StreamInfo, StreamPeer, StreamSettings, StrokeInput, TrackKind, VideoDecoders, ViewerEvent,
     ViewerFrame, ViewerNotice, WatchAsk, WatchEnd, WatchParent, WatchSession, WatchStatus,
-    WatchTotals, camera_encodings,
+    WatchTotals, WindowJudge, camera_encodings,
 };
 pub use audio_runtime::{
     DEFAULT_SOUND_IDS, SoundboardCounters, SoundboardPlayError, SoundboardPlayed,
 };
+#[cfg(any(test, feature = "swarm-hooks"))]
+pub use audio_runtime::{FakeIdle, FakeInjector, FakeWindows};
 pub use biometric_unlock::{
     BiometricMaterial, BiometricOffer, BiometricWrap, MAX_BIOMETRIC_FAILURES,
 };

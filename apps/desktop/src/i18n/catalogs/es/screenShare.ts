@@ -230,4 +230,68 @@ export const screenShareMessages = {
   drawRevoked: "Ya no puedes dibujar en esta pantalla",
   drawStop: (name: string) => `Quitar a ${name} el permiso de dibujar`,
   drawLayer: "Dibujo en la pantalla compartida",
+  // Remote control during a screen share.
+  controlRequest: "Request control",
+  controlAsked: "Asked…",
+  controlStop: "Stop control",
+  controlStopNamed: (name: string) => `Stop ${name} controlling`,
+  controlDeclined: "Your request to control was declined",
+  controlExpired: "Nobody answered your request to control",
+  controlRevoked: "You can no longer control this screen",
+  controlActive: (name: string) => `${name} is controlling`,
+  controlYou: "You are controlling",
+  controlLayer: "Controlling the shared screen. Press Escape twice to stop.",
+  controlKeyboard: "Keyboard",
+  controlGlow: "Show a glow while someone controls",
+  controlGlowHint:
+    "A soft border marks the controlled screen. The Stop pill stays either way.",
+  controlRequestTitle: (name: string) =>
+    `${name} wants to control your mouse and keyboard.`,
+  controlRequestBody:
+    "They will be able to do anything you can on this computer.",
+  controlAllowShortcuts: "Allow system shortcuts",
+  controlAllowShortcutsHint:
+    "Windows, Alt+Tab and similar system shortcuts. Off by default.",
+  controlContact: "En tus contactos",
+  controlNotContact: "No está en tus contactos",
+  controlAccountCode: (code: string) => `Código de cuenta ${code}`,
+  controlUnverified: "El control remoto aún no está disponible en esta plataforma.",
+  controlElevated: "Yappers se está ejecutando como administrador. Reinícialo normalmente para permitir el control.",
+  controlCtrlAltDel: "Ctrl+Alt+Del can't be sent.",
+  controlAllow: "Allow",
+  controlDecline: "Decline",
+  controlAccessibility:
+    "Allow Yappers in Privacy & Security → Accessibility, then ask again.",
+  controlWayland: "Control isn't supported on Wayland yet.",
+  controlUnavailable: "This share can't be controlled.",
+  controlFailed: "That control request couldn't be answered.",
+  controlBlocked: (reason: "elevated"): string => reason === "elevated" ? "An administrator window can't be controlled" : "That surface can't be controlled",
+  controlEnded: (reason:
+    | "released"
+    | "revoked"
+    | "controller_left"
+    | "idle"
+    | "flood"
+    | "app_locked"
+    | "chat_locked"
+    | "screen_locked"
+    | "share_ended"
+    | "replaced"
+    | "hotkey"
+    | "hook_lost"): string => {
+    switch (reason) {
+      case "released": return "Control ended";
+      case "revoked": return "Control stopped";
+      case "controller_left": return "The controller left";
+      case "idle": return "Control ended after 10 minutes without input";
+      case "flood": return "Control ended: too much input";
+      case "app_locked": return "Control ended: the app was locked";
+      case "chat_locked": return "Control ended: a chat lock engaged";
+      case "screen_locked": return "Control ended: the screen was locked";
+      case "share_ended": return "Control ended with the stream";
+      case "replaced": return "Another person took control";
+      case "hook_lost": return "Control finalizado: los enlaces de entrada dejaron de responder";
+      case "hotkey": return "Control ended with the emergency hotkey";
+    }
+  },
 } as const;

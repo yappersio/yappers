@@ -1659,6 +1659,32 @@ pub const DRAW_BATCH_MAX_POINTS: usize = 64;
 pub const DRAW_MAX_WIDTH: u8 = 32;
 /// Drawing: the size of the palette the sharer gives each drawer a colour from.
 pub const DRAW_PALETTE_COLORS: usize = 8;
+/// Remote control: the most events one input batch carries, the excess
+/// dropped. A move costs about ten canonical bytes, so a full batch of moves
+/// stays far inside [`STREAM_CONTROL_BYTES`].
+pub const CONTROL_BATCH_MAX_EVENTS: usize = 32;
+/// Remote control: the most UTF-8 bytes of text one event, and one batch,
+/// carries.
+pub const CONTROL_TEXT_MAX_BYTES: usize = 256;
+/// Remote control: the most characters of text one second carries, and one
+/// batch.
+pub const CONTROL_TEXT_MAX_CHARS: usize = 200;
+/// Remote control: the most pointer moves one second takes; later moves are
+/// coalesced into the newest.
+pub const CONTROL_MOVES_PER_SECOND: u16 = 120;
+/// Remote control: the most button and key events one second takes.
+pub const CONTROL_ACTIONS_PER_SECOND: u8 = 30;
+/// Remote control: how long a request waits for the sharer's answer.
+pub const CONTROL_REQUEST_EXPIRY_MS: u64 = 30_000;
+/// Remote control: how long a controller waits after a decline, an expiry or
+/// a revoke before it may ask again.
+pub const CONTROL_ASK_AGAIN_MS: u64 = 10_000;
+/// Remote control: control ends after this long without a remote event.
+pub const CONTROL_IDLE_END_MS: u64 = 10 * 60 * 1_000;
+/// Remote control: the most canonical bytes one batch may name. A maximal
+/// batch of 32 pointer events is 32 * 13 + 20 = 436; text is held to
+/// [`CONTROL_TEXT_MAX_BYTES`], so the whole stays under 720.
+pub const CONTROL_BATCH_BYTES: usize = 720;
 /// Drawing: the exact maximum canonical `DrawRelayOrigin` the sharer signs:
 /// the one-byte version, room, channel and sharer device ids (32 bytes
 /// each), the track byte, the drawer (two 32-byte ids), the colour byte, and

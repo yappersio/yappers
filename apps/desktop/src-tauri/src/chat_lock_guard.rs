@@ -742,12 +742,24 @@ pub(crate) const METADATA_ONLY: &[(&str, &str)] = &[
         "AutoMod settings only; no message content.",
     ),
     (
+        "screen_share_answer_control",
+        "the sharer's allow or decline of a control request; no message content.",
+    ),
+    (
         "screen_share_answer_draw",
         "the sharer's allow or decline of a draw request; no message content.",
     ),
     (
+        "screen_share_control_prepare",
+        "the captured monitor's bounds for control; no message content.",
+    ),
+    (
         "screen_share_overlay_draw",
         "drawing strokes over a live share; no message content.",
+    ),
+    (
+        "screen_share_overlay_control",
+        "the control glow's name and colour; no message content.",
     ),
     (
         "screen_share_overlay_hide",
@@ -758,12 +770,32 @@ pub(crate) const METADATA_ONLY: &[(&str, &str)] = &[
         "opens the sharer's draw overlay for a live share; no message content.",
     ),
     (
+        "screen_share_release_control",
+        "gives remote control back; no message content.",
+    ),
+    (
+        "screen_share_request_control",
+        "a viewer's request to control a live share; no message content.",
+    ),
+    (
         "screen_share_request_draw",
         "a viewer's request to draw on a live share; no message content.",
     ),
     (
+        "screen_share_revoke_control",
+        "ends a viewer's control grant; no message content.",
+    ),
+    (
         "screen_share_revoke_draw",
         "ends a viewer's drawing grant; no message content.",
+    ),
+    (
+        "screen_share_send_control_input",
+        "pointer, key and text events for a live grant; no message content.",
+    ),
+    (
+        "screen_share_stop_control",
+        "stops remote control; no message content.",
     ),
     (
         "screen_share_send_stroke",
@@ -1162,20 +1194,28 @@ pub(crate) const FREE: &[&str] = &[
     "scoped_automod",
     "scoped_set_automod",
     "screen_share_ack_frames",
+    "screen_share_answer_control",
     "screen_share_answer_draw",
     "screen_share_arm_capture",
     "screen_share_cancel_pick_native",
     "screen_share_change_source_native",
+    "screen_share_control_prepare",
     "screen_share_disarm_capture",
     "screen_share_native_sources",
     "screen_share_open_capture_settings",
+    "screen_share_overlay_control",
     "screen_share_overlay_draw",
     "screen_share_overlay_hide",
     "screen_share_overlay_show",
     "screen_share_push_frames",
+    "screen_share_release_control",
     "screen_share_report_media_error",
+    "screen_share_request_control",
     "screen_share_request_draw",
     "screen_share_request_keyframe",
+    "screen_share_revoke_control",
+    "screen_share_send_control_input",
+    "screen_share_stop_control",
     "screen_share_revoke_draw",
     "screen_share_send_stroke",
     "screen_share_set_help_relay",

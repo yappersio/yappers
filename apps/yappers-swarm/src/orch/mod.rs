@@ -495,6 +495,7 @@ const NAMED_COVERAGE_RANKS: [(&str, u8); 28] = [
     ("space-flood", 65),
     ("yappers-server", 66),
     ("dm-poke", 67),
+    ("remote-control", 68),
 ];
 
 fn coverage_rank(value: &str) -> Result<u8, String> {

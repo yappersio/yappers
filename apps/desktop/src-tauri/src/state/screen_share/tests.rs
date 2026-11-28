@@ -9,6 +9,14 @@ use super::*;
 use crate::command_error::CommandError;
 use crate::state::AppLockErrorKind;
 
+#[test]
+fn a_chat_lock_refuses_a_new_control_grant() {
+    // The lock already ended control; it must never start another grant.
+    assert!(control_answer_blocked(true, true));
+    assert!(!control_answer_blocked(true, false));
+    assert!(!control_answer_blocked(false, true));
+}
+
 fn open_state() -> (tempfile::TempDir, DesktopState) {
     let directory = tempfile::tempdir().unwrap();
     let state = DesktopState::open(Some(directory.path())).unwrap();
