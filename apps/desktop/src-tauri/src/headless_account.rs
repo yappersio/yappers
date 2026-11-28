@@ -724,14 +724,20 @@ impl HeadlessAccount {
             .webxdc_device_key()
             .await
             .map_err(|_| AccountError::new("webxdc_unavailable"))?;
-        let updates = self
+        let raw = self
             .state
             .app()
             .store()
             .webxdc_state()
             .updates(&key, account, &instance, after_serial, limit.clamp(1, 50))
             .map_err(|_| AccountError::new("internal"))?;
-        let updates: Vec<Value> = updates
+        // A1 residue: the cursor is the last raw row examined, before carries or unparseable
+        // payloads are filtered, so a page of them never jumps over later real updates.
+        let page_rows = raw.len();
+        let page_last_serial = raw
+            .last()
+            .map_or(after_serial, |update| update.local_serial);
+        let updates: Vec<Value> = raw
             .into_iter()
             .filter(|update| !update.carry)
             .filter_map(|update| {
@@ -748,6 +754,8 @@ impl HeadlessAccount {
             "space": space,
             "channel": channel,
             "latest_serial": record.next_serial.saturating_sub(1),
+            "page_last_serial": page_last_serial,
+            "page_rows": page_rows,
             "updates": updates,
         }))
     }

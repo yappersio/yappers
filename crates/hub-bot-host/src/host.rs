@@ -477,13 +477,19 @@ impl BotHost {
             let space = answer["space"].as_str().unwrap_or_default().to_owned();
             let channel = answer["channel"].as_str().unwrap_or_default().to_owned();
             let updates = answer["updates"].as_array().cloned().unwrap_or_default();
+            // A1 residue: advance by the last raw page row, even when every row was filtered.
+            let page_last = answer["page_last_serial"]
+                .as_u64()
+                .unwrap_or(after)
+                .max(after);
+            let page_rows = answer["page_rows"].as_u64().unwrap_or(updates.len() as u64);
             // A3: a revoked channel access stops its Yapp events; the cursor still advances.
             if !self.can_read_channel(&space, &channel).await {
                 let latest = answer["latest_serial"].as_u64().unwrap_or(after).max(after);
                 seen.insert(instance.to_owned(), latest);
                 return events;
             }
-            let mut last_local = after;
+            let mut last_local = page_last;
             for update in &updates {
                 if let Some(local) = update["local_serial"].as_u64() {
                     last_local = last_local.max(local);
@@ -521,7 +527,7 @@ impl BotHost {
                 break;
             }
             seen.insert(instance.to_owned(), last_local);
-            if updates.len() < MAX_YAPP_UPDATES {
+            if page_rows < MAX_YAPP_UPDATES as u64 {
                 break;
             }
         }
@@ -1433,6 +1439,7 @@ mod tests {
     struct YappAccount {
         dir: PathBuf,
         total: u64,
+        carry_rows: u64,
         readable: bool,
     }
 
@@ -1470,9 +1477,16 @@ mod tests {
                     limit,
                     ..
                 } => {
-                    let updates: Vec<Value> = (after_serial + 1..=self.total)
+                    let rows: Vec<(u64, bool)> = (after_serial + 1..=self.total)
                         .take(limit)
-                        .map(|serial| {
+                        .map(|serial| (serial, serial > self.carry_rows))
+                        .collect();
+                    let page_rows = rows.len();
+                    let page_last_serial = rows.last().map_or(after_serial, |(serial, _)| *serial);
+                    let updates: Vec<Value> = rows
+                        .into_iter()
+                        .filter(|(_, real)| *real)
+                        .map(|(serial, _)| {
                             json!({
                                 "local_serial": serial,
                                 "serial": serial + 1000,
@@ -1486,6 +1500,8 @@ mod tests {
                         "space": "s",
                         "channel": "c",
                         "latest_serial": self.total,
+                        "page_last_serial": page_last_serial,
+                        "page_rows": page_rows,
                         "updates": updates,
                     })
                 }
@@ -1496,10 +1512,15 @@ mod tests {
     }
 
     async fn yapp_host(total: u64, readable: bool) -> Arc<BotHost> {
+        yapp_host_with_carries(total, 0, readable).await
+    }
+
+    async fn yapp_host_with_carries(total: u64, carry_rows: u64, readable: bool) -> Arc<BotHost> {
         let root = tempfile::tempdir().unwrap().keep();
         let account = Arc::new(YappAccount {
             dir: root,
             total,
+            carry_rows,
             readable,
         });
         BotHost::new("yapp", account, Limits::default())
@@ -1519,6 +1540,19 @@ mod tests {
             assert_eq!(event.event["author_serial"], serial + 1000);
             assert_eq!(event.event["payload"]["n"], serial);
         }
+    }
+
+    /// A1 residue: a full page of filtered carry rows does not jump past the real updates after
+    /// them.
+    #[tokio::test]
+    async fn a_page_of_carry_rows_does_not_skip_real_updates() {
+        let host = yapp_host_with_carries(60, 50, true).await;
+        let mut seen = BTreeMap::new();
+        let events = host.read_yapp_events("i", &mut seen).await;
+        assert_eq!(events.len(), 10);
+        assert_eq!(events[0].event["serial"], 51);
+        assert_eq!(events[9].event["serial"], 60);
+        assert_eq!(seen["i"], 60);
     }
 
     /// A3: a revoked channel read stops the events and still advances the cursor.
