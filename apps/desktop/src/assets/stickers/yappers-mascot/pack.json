@@ -1,0 +1,214 @@
+{
+  "version": 1,
+  "id": "yappers-mascot",
+  "placeholder": false,
+  "title": {
+    "en": "Yapper",
+    "tr": "Yapper",
+    "de": "Yapper",
+    "es": "Yapper",
+    "fr": "Yapper",
+    "pt-BR": "Yapper"
+  },
+  "author": "Yappers",
+  "license": "CC0-1.0",
+  "cover": "hi.webp",
+  "stickers": [
+    {
+      "file": "hi.webp",
+      "title": "Hi",
+      "emoji": [
+        "👋"
+      ]
+    },
+    {
+      "file": "lol.webp",
+      "title": "LOL",
+      "emoji": [
+        "😂"
+      ]
+    },
+    {
+      "file": "ok.webp",
+      "title": "OK",
+      "emoji": [
+        "👍"
+      ]
+    },
+    {
+      "file": "sad.webp",
+      "title": "Sad",
+      "emoji": [
+        "😢"
+      ]
+    },
+    {
+      "file": "tired.webp",
+      "title": "Tired",
+      "emoji": [
+        "🥱"
+      ]
+    },
+    {
+      "file": "sleeping.webp",
+      "title": "Sleeping",
+      "emoji": [
+        "😴"
+      ]
+    },
+    {
+      "file": "kiss.webp",
+      "title": "Kiss",
+      "emoji": [
+        "😘"
+      ]
+    },
+    {
+      "file": "icecream.webp",
+      "title": "Ice cream",
+      "emoji": [
+        "🍦"
+      ]
+    },
+    {
+      "file": "this-is-fine.webp",
+      "title": "This is fine",
+      "emoji": [
+        "🔥"
+      ]
+    },
+    {
+      "file": "melting.webp",
+      "title": "Melting",
+      "emoji": [
+        "🫠"
+      ]
+    },
+    {
+      "file": "facepalm.webp",
+      "title": "Facepalm",
+      "emoji": [
+        "🤦"
+      ]
+    },
+    {
+      "file": "mind-blown.webp",
+      "title": "Mind blown",
+      "emoji": [
+        "🤯"
+      ]
+    },
+    {
+      "file": "dancing.webp",
+      "title": "Dancing",
+      "emoji": [
+        "💃"
+      ]
+    },
+    {
+      "file": "angry.webp",
+      "title": "Angry",
+      "emoji": [
+        "😡"
+      ]
+    },
+    {
+      "file": "shocked.webp",
+      "title": "Shocked",
+      "emoji": [
+        "😱"
+      ]
+    },
+    {
+      "file": "thinking.webp",
+      "title": "Thinking",
+      "emoji": [
+        "🤔"
+      ]
+    },
+    {
+      "file": "party.webp",
+      "title": "Party",
+      "emoji": [
+        "🥳"
+      ]
+    },
+    {
+      "file": "love.webp",
+      "title": "Love",
+      "emoji": [
+        "🥰"
+      ]
+    },
+    {
+      "file": "cool.webp",
+      "title": "Cool",
+      "emoji": [
+        "😎"
+      ]
+    },
+    {
+      "file": "cry-laughing.webp",
+      "title": "Crying laughing",
+      "emoji": [
+        "🤣"
+      ]
+    },
+    {
+      "file": "nope.webp",
+      "title": "Nope",
+      "emoji": [
+        "🙅"
+      ]
+    },
+    {
+      "file": "yes.webp",
+      "title": "Yes!",
+      "emoji": [
+        "🙌"
+      ]
+    },
+    {
+      "file": "popcorn.webp",
+      "title": "Popcorn",
+      "emoji": [
+        "🍿"
+      ]
+    },
+    {
+      "file": "sneaky.webp",
+      "title": "Sneaky",
+      "emoji": [
+        "😏"
+      ]
+    },
+    {
+      "file": "shrug.webp",
+      "title": "Shrug",
+      "emoji": [
+        "🤷"
+      ]
+    },
+    {
+      "file": "bruh.webp",
+      "title": "Bruh",
+      "emoji": [
+        "😐"
+      ]
+    },
+    {
+      "file": "qex.webp",
+      "title": "?!",
+      "emoji": [
+        "⁉️"
+      ]
+    },
+    {
+      "file": "gg.webp",
+      "title": "GG",
+      "emoji": [
+        "🏆"
+      ]
+    }
+  ]
+}

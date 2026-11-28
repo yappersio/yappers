@@ -31,8 +31,8 @@ describe("StickerTab", () => {
     expect(html).not.toContain('role="dialog"');
     expect(html).toContain("role=\"grid\"");
     // The bundled packs fill an empty tab: no "No stickers yet." and no empty personal grid.
-    expect(html).toContain("Test dots (placeholder)");
-    expect(html).toContain('aria-label="Bounce, Sticker"');
+    expect(html).toContain("Yapper");
+    expect(html).toContain('aria-label="Angry, Sticker"');
     expect(html).not.toContain("No stickers yet.");
     expect(html).not.toContain('data-part="sticker-grid"');
   });

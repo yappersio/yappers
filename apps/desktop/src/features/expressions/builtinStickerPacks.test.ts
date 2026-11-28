@@ -65,26 +65,26 @@ describe("the pack.json check", () => {
 });
 
 describe("the sticker WebP reader", () => {
-  const placeholder = Uint8Array.from(
-    readFileSync(new URL("yappers-test/bounce.webp", ROOT)),
+  const shipped = Uint8Array.from(
+    readFileSync(new URL("yappers-mascot/hi.webp", ROOT)),
   );
 
   it("reads the canvas, the frames and the loop of an animated sticker", () => {
-    expect(readStickerWebp(placeholder)).toEqual({
-      width: 128,
-      height: 128,
-      frames: 16,
-      durationMs: 960,
-      minFrameMs: 60,
+    expect(readStickerWebp(shipped)).toEqual({
+      width: 320,
+      height: 320,
+      frames: 30,
+      durationMs: 1980,
+      minFrameMs: 66,
       canonical: true,
     });
   });
 
   it("names metadata, trailing bytes and a cut file", () => {
-    const trailing = new Uint8Array(placeholder.length + 4);
-    trailing.set(placeholder);
+    const trailing = new Uint8Array(shipped.length + 4);
+    trailing.set(shipped);
     expect(stickerWebpProblem(trailing)).toBe("carries metadata or non-drawing chunks");
-    expect(stickerWebpProblem(placeholder.slice(0, placeholder.length - 7))).toBe("not a WebP");
+    expect(stickerWebpProblem(shipped.slice(0, shipped.length - 7))).toBe("not a WebP");
     expect(stickerWebpProblem(new Uint8Array([1, 2, 3]))).toBe("not a WebP");
   });
 });

@@ -11,7 +11,7 @@ const ascii = (text: string) => new TextEncoder().encode(text);
 
 describe("a picked picture's path", () => {
   it("sends animations as they are, rasterises SVG and crops the rest", () => {
-    const animated = Uint8Array.from(readFileSync(new URL("../../assets/stickers/yappers-test/bounce.webp", import.meta.url)));
+    const animated = Uint8Array.from(readFileSync(new URL("../../assets/stickers/yappers-mascot/hi.webp", import.meta.url)));
     expect(pictureKind("bounce.webp", "image/webp", animated)).toBe("animated");
     expect(pictureKind("a.gif", "image/gif", ascii("GIF89a....."))).toBe("animated");
     expect(pictureKind("logo.svg", "", ascii("<svg xmlns='http://www.w3.org/2000/svg'/>"))).toBe("svg");
