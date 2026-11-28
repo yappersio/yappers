@@ -447,7 +447,8 @@ fn remove_uid_paths_blocking(run_as: RunAs, paths: Vec<std::ffi::CString>) -> Re
     if pid == 0 {
         // SAFETY: see above; paths outlive the child's copy-on-write view.
         unsafe {
-            libc::alarm(10);
+            // B1: a watchdog reset after every removal instead of a fixed cap on the whole run.
+            libc::alarm(TREE_STALL_SECS);
             if drop_privileges_and_verify(run_as).is_err() {
                 libc::_exit(10);
             }
@@ -455,6 +456,7 @@ fn remove_uid_paths_blocking(run_as: RunAs, paths: Vec<std::ffi::CString>) -> Re
                 if !remove_path_at(libc::AT_FDCWD, path.as_ptr()) {
                     libc::_exit(11);
                 }
+                libc::alarm(TREE_STALL_SECS);
             }
             libc::_exit(0);
         }
@@ -481,7 +483,8 @@ pub fn clear_uid_tree(run_as: RunAs, path: &std::path::Path) -> Result<(), Strin
         if pid == 0 {
             // SAFETY: see above.
             unsafe {
-                libc::alarm(10);
+                // B1: `clear_tree_fd` pushes this deadline back on every removal.
+                libc::alarm(TREE_STALL_SECS);
                 if drop_privileges_and_verify(run_as).is_err() {
                     libc::_exit(10);
                 }
@@ -663,8 +666,207 @@ struct LinuxDirent64 {
     d_name: [libc::c_char; 1],
 }
 
+/// A large tree keeps making progress; only a walk that removes nothing for this long fails.
+#[cfg(target_os = "linux")]
+const TREE_STALL_SECS: libc::c_uint = 10;
+
+#[cfg(target_os = "linux")]
+unsafe fn monotonic_ms() -> u64 {
+    let mut time: libc::timespec = std::mem::zeroed();
+    if libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut time) != 0 {
+        return 0;
+    }
+    u64::try_from(time.tv_sec)
+        .unwrap_or(0)
+        .saturating_mul(1_000)
+        .saturating_add(u64::try_from(time.tv_nsec / 1_000_000).unwrap_or(0))
+}
+
+/// B1: resets the forked helper's stall alarm at most once a second while entries go.
+#[cfg(target_os = "linux")]
+unsafe fn note_tree_progress(last_alarm_ms: &mut u64) {
+    let now = monotonic_ms();
+    if now.saturating_sub(*last_alarm_ms) >= 1_000 {
+        *last_alarm_ms = now;
+        libc::alarm(TREE_STALL_SECS);
+    }
+}
+
+#[cfg(target_os = "linux")]
+unsafe fn directory_entries(fd: libc::c_int, buffer: &mut [u64; 1024]) -> isize {
+    libc::syscall(
+        libc::SYS_getdents64,
+        fd,
+        buffer.as_mut_ptr().cast::<u8>(),
+        std::mem::size_of_val(buffer),
+    ) as isize
+}
+
+#[cfg(target_os = "linux")]
+unsafe fn dot_entry(name: *const libc::c_char) -> bool {
+    *name == b'.' as libc::c_char
+        && (*name.add(1) == 0 || (*name.add(1) == b'.' as libc::c_char && *name.add(2) == 0))
+}
+
+/// Moves `name` under `destination` as a unique hidden entry, so a deep subtree is flattened
+/// into the root one level at a time instead of keeping one file descriptor per depth.
+#[cfg(target_os = "linux")]
+unsafe fn move_entry_unique(
+    source: libc::c_int,
+    name: *const libc::c_char,
+    destination: libc::c_int,
+    counter: &mut u64,
+    scratch: *mut libc::c_char,
+) -> bool {
+    const PREFIX: &[u8] = b".yappers-clear-";
+    for _ in 0..1_024 {
+        let mut value = *counter;
+        *counter = counter.saturating_add(1);
+        let mut at = 0_usize;
+        for byte in PREFIX {
+            *scratch.add(at) = *byte as libc::c_char;
+            at += 1;
+        }
+        let mut digits = [0_u8; 20];
+        let mut count = 0_usize;
+        loop {
+            digits[count] = b'0' + (value % 10) as u8;
+            value /= 10;
+            count += 1;
+            if value == 0 {
+                break;
+            }
+        }
+        for index in (0..count).rev() {
+            *scratch.add(at) = digits[index] as libc::c_char;
+            at += 1;
+        }
+        *scratch.add(at) = 0;
+        if libc::renameat(source, name, destination, scratch) == 0 {
+            return true;
+        }
+        if *libc::__errno_location() != libc::EEXIST {
+            return false;
+        }
+    }
+    false
+}
+
+/// B1: empties `fd` iteratively. Non-empty subdirectories are moved entry by entry into the
+/// root and processed there; one child descriptor at a time suffices at any depth. Callers in
+/// the forked helper arm a stall alarm, which this resets after every removal.
+#[cfg(target_os = "linux")]
+unsafe fn clear_tree_fd(fd: libc::c_int) -> bool {
+    let mut entries = [0_u64; 1024];
+    let mut child_entries = [0_u64; 1024];
+    let mut scratch = [0 as libc::c_char; 64];
+    let mut counter = 0_u64;
+    let mut last_alarm_ms = monotonic_ms();
+    loop {
+        if libc::lseek(fd, 0, libc::SEEK_SET) < 0 {
+            return false;
+        }
+        let mut removed = false;
+        let mut restart = false;
+        loop {
+            let count = directory_entries(fd, &mut entries);
+            if count < 0 {
+                return false;
+            }
+            if count == 0 {
+                break;
+            }
+            let base = entries.as_ptr().cast::<u8>();
+            let mut offset = 0_usize;
+            while offset < count as usize {
+                let entry = base.add(offset) as *const LinuxDirent64;
+                let length = (*entry).d_reclen as usize;
+                if length == 0 || offset + length > count as usize {
+                    return false;
+                }
+                let name = (*entry).d_name.as_ptr();
+                offset += length;
+                if dot_entry(name) {
+                    continue;
+                }
+                if libc::unlinkat(fd, name, 0) == 0
+                    || libc::unlinkat(fd, name, libc::AT_REMOVEDIR) == 0
+                {
+                    removed = true;
+                    note_tree_progress(&mut last_alarm_ms);
+                    continue;
+                }
+                let child = libc::openat(
+                    fd,
+                    name,
+                    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                );
+                if child < 0 {
+                    return false;
+                }
+                loop {
+                    if libc::lseek(child, 0, libc::SEEK_SET) < 0 {
+                        libc::close(child);
+                        return false;
+                    }
+                    let child_count = directory_entries(child, &mut child_entries);
+                    if child_count < 0 {
+                        libc::close(child);
+                        return false;
+                    }
+                    if child_count == 0 {
+                        break;
+                    }
+                    let child_base = child_entries.as_ptr().cast::<u8>();
+                    let mut child_offset = 0_usize;
+                    while child_offset < child_count as usize {
+                        let entry = child_base.add(child_offset) as *const LinuxDirent64;
+                        let length = (*entry).d_reclen as usize;
+                        if length == 0 || child_offset + length > child_count as usize {
+                            libc::close(child);
+                            return false;
+                        }
+                        let child_name = (*entry).d_name.as_ptr();
+                        child_offset += length;
+                        if dot_entry(child_name) {
+                            continue;
+                        }
+                        if !move_entry_unique(
+                            child,
+                            child_name,
+                            fd,
+                            &mut counter,
+                            scratch.as_mut_ptr(),
+                        ) {
+                            libc::close(child);
+                            return false;
+                        }
+                        removed = true;
+                        note_tree_progress(&mut last_alarm_ms);
+                    }
+                }
+                libc::close(child);
+                if libc::unlinkat(fd, name, libc::AT_REMOVEDIR) != 0 {
+                    return false;
+                }
+                removed = true;
+                note_tree_progress(&mut last_alarm_ms);
+                // Root offsets moved: start its scan again.
+                restart = true;
+                break;
+            }
+            if restart {
+                break;
+            }
+        }
+        if !removed {
+            return true;
+        }
+    }
+}
+
 /// Opens `name` under `parent` as a directory without following a symlink; a file or symlink
-/// is unlinked, a real directory is emptied recursively and then removed.
+/// is unlinked, a real directory is emptied iteratively and then removed.
 #[cfg(target_os = "linux")]
 unsafe fn remove_path_at(parent: libc::c_int, name: *const libc::c_char) -> bool {
     let fd = libc::openat(
@@ -675,7 +877,7 @@ unsafe fn remove_path_at(parent: libc::c_int, name: *const libc::c_char) -> bool
     if fd < 0 {
         return libc::unlinkat(parent, name, 0) == 0;
     }
-    let cleared = clear_dir_fd(fd);
+    let cleared = clear_tree_fd(fd);
     libc::close(fd);
     cleared && libc::unlinkat(parent, name, libc::AT_REMOVEDIR) == 0
 }
@@ -691,51 +893,9 @@ unsafe fn clear_path_at(parent: libc::c_int, name: *const libc::c_char) -> bool 
     if fd < 0 {
         return false;
     }
-    let cleared = clear_dir_fd(fd);
+    let cleared = clear_tree_fd(fd);
     libc::close(fd);
     cleared
-}
-
-#[cfg(target_os = "linux")]
-unsafe fn clear_dir_fd(fd: libc::c_int) -> bool {
-    // Aligned for the directory entries; getdents64 writes them as `LinuxDirent64`.
-    let mut buffer = [0_u64; 1024];
-    let bytes = std::mem::size_of_val(&buffer);
-    loop {
-        let count = libc::syscall(
-            libc::SYS_getdents64,
-            fd,
-            buffer.as_mut_ptr().cast::<u8>(),
-            bytes,
-        );
-        if count < 0 {
-            return false;
-        }
-        if count == 0 {
-            return true;
-        }
-        let base = buffer.as_ptr().cast::<u8>();
-        let mut offset = 0_usize;
-        while offset < count as usize {
-            let entry = base.add(offset) as *const LinuxDirent64;
-            let length = (*entry).d_reclen as usize;
-            if length == 0 || offset + length > count as usize {
-                return false;
-            }
-            let name = (*entry).d_name.as_ptr();
-            let first = *name as u8;
-            let second = *name.add(1) as u8;
-            let dot = first == b'.' && (second == 0 || (second == b'.' && *name.add(2) == 0));
-            if !dot && !remove_path_at(fd, name) {
-                return false;
-            }
-            offset += length;
-        }
-        // Entries removed while reading shift the offsets; start this directory over.
-        if libc::lseek(fd, 0, libc::SEEK_SET) < 0 {
-            return false;
-        }
-    }
 }
 
 fn start(spec: &Spec, limits: &Limits) -> std::io::Result<Child> {
@@ -1257,6 +1417,56 @@ mod tests {
         );
         let _ = sentinel.kill();
         let _ = sentinel.wait();
+    }
+
+    /// B1 (Linux, root or CAP_SETUID): a 2,000-level tree and 100k files clear without a depth
+    /// or fixed-time limit.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn clear_uid_tree_handles_a_deep_tree_and_many_files() {
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::process::CommandExt;
+        let root = tempfile::tempdir().unwrap();
+        let uid = 60_000 + (std::process::id() % 1_000);
+        let run_as = RunAs { uid, gid: uid };
+        let Ok(path) = std::ffi::CString::new(root.path().as_os_str().as_bytes()) else {
+            return;
+        };
+        // SAFETY: the path is a valid NUL-terminated string.
+        if unsafe { libc::chown(path.as_ptr(), uid, uid) } != 0 {
+            eprintln!("skipped: cannot give the test folder to uid {uid}");
+            return;
+        }
+        let script = r#"
+            cd "$1"
+            i=0
+            while [ "$i" -lt 2000 ]; do mkdir d; cd d; i=$((i+1)); done
+            : > file
+            cd "$1"
+            seq 1 100000 | sed 's/^/f/' | xargs -n 200 touch
+        "#;
+        let status = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(script)
+            .arg("sh")
+            .arg(root.path())
+            .uid(uid)
+            .gid(uid)
+            .status();
+        let Ok(status) = status else {
+            eprintln!("skipped: no CAP_SETUID to build a tree as uid {uid}");
+            return;
+        };
+        if !status.success() {
+            eprintln!("skipped: the deep tree could not be built");
+            return;
+        }
+        clear_uid_tree(run_as, root.path()).expect("clear the deep tree");
+        assert_eq!(
+            std::fs::read_dir(root.path()).unwrap().count(),
+            0,
+            "the deep tree and its files are gone"
+        );
     }
 
     /// N2 (Linux, root or CAP_SETUID): the uid helper empties a 0700 bot subfolder recursively.
