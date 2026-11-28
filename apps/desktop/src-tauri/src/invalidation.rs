@@ -225,6 +225,7 @@ pub(crate) fn spawn(app: AppHandle, runtime: &std::sync::Arc<crate::account_host
             else {
                 continue;
             };
+            state.prune_poke_mutes();
             if let Some(trace) = trace {
                 trace.emitted(revision, &prepared, applying);
             }

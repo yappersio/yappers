@@ -21,6 +21,7 @@ pub struct PokeSettingsResponse {
 pub struct DmPokeStateResponse {
     pub account_id: String,
     pub peer_account_id: String,
+    pub self_accepts_pokes: bool,
     pub accepted: bool,
     pub peer_accepts_pokes: bool,
     pub online: bool,
@@ -57,6 +58,7 @@ fn state_response(
     DmPokeStateResponse {
         account_id: encode_id(account.as_bytes()),
         peer_account_id: encode_id(peer.as_bytes()),
+        self_accepts_pokes: state.self_accepts_pokes,
         accepted: state.accepted,
         peer_accepts_pokes: state.peer_accepts_pokes,
         online: state.online,
@@ -161,6 +163,7 @@ impl DesktopState {
             outcome: match outcome {
                 DmPokeSendOutcome::Written => "written",
                 DmPokeSendOutcome::NoLiveConnection => "no_live_connection",
+                DmPokeSendOutcome::SelfOff => "self_off",
                 DmPokeSendOutcome::PeerDoesNotAccept => "peer_does_not_accept",
                 DmPokeSendOutcome::Cooldown { .. } => "cooldown",
             },
@@ -236,6 +239,7 @@ impl DesktopState {
             .unwrap_or(DmPokeStateResponse {
                 account_id: encode_id(account.as_bytes()),
                 peer_account_id: encode_id(peer.as_bytes()),
+                self_accepts_pokes: self.app.stored_accepts_pokes(account),
                 accepted: false,
                 peer_accepts_pokes: false,
                 online: false,
@@ -296,6 +300,7 @@ impl DesktopState {
             outcome: match outcome {
                 DmPokeSendOutcome::Written => "written",
                 DmPokeSendOutcome::NoLiveConnection => "no_live_connection",
+                DmPokeSendOutcome::SelfOff => "self_off",
                 DmPokeSendOutcome::PeerDoesNotAccept => "peer_does_not_accept",
                 DmPokeSendOutcome::Cooldown { .. } => "cooldown",
             },
@@ -351,6 +356,11 @@ impl DesktopState {
             auto_muted: stats.auto_muted,
         })
     }
+}
+
+/// A poke for a chat-locked DM is dropped before any toast, shake or line.
+pub(crate) fn poke_reaches_ui(state: &DesktopState, peer: hub_core::ids::AccountId) -> bool {
+    !state.chat_lock_blocks(hub_store::ChatLockTarget::dm(peer))
 }
 
 pub(crate) fn spawn_poke_forwarder(
@@ -426,6 +436,7 @@ pub(crate) fn spawn_poke_forwarder(
                         || state.event_account_id() != account
                         || state.event_session_id() != session
                         || !state.network_generation_is_current(generation)
+                        || !poke_reaches_ui(&state, notice.peer_account_id)
                     {
                         continue;
                     }
@@ -467,6 +478,63 @@ mod tests {
 
         let reopened = DesktopState::open(Some(directory.path())).unwrap();
         assert!(reopened.poke_settings().await.unwrap().receive_pokes);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_poke_for_a_chat_locked_dm_reaches_no_ui() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        state
+            .create_account_with_password(Some("gate-pass".to_owned()))
+            .await
+            .unwrap();
+        let peer = hub_core::ids::AccountId::from_bytes([7; 32]);
+        let key = crate::state::chat_lock::chat_key(hub_store::ChatLockTarget::dm(peer));
+        state
+            .chat_lock_set(
+                &key,
+                true,
+                crate::state::ChatLockGate {
+                    password: Some("gate-pass".to_owned()),
+                    use_password: true,
+                    reason: "pokelock".to_owned(),
+                },
+            )
+            .await
+            .unwrap();
+        assert!(!poke_reaches_ui(&state, peer));
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn an_unfriend_prune_drops_the_persisted_mute() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        state.create_account().await.unwrap();
+        let account = state
+            .app
+            .store()
+            .local_identity()
+            .unwrap()
+            .unwrap()
+            .account_id();
+        state.app.rebuild_account_view(account).unwrap();
+        let peer = hub_core::ids::AccountId::from_bytes([9; 32]);
+        state
+            .set_dm_poke_muted(encode_id(peer.as_bytes()), true)
+            .await
+            .unwrap();
+        assert!(state.poke_settings.is_muted(peer));
+        state.prune_poke_mutes();
+        assert!(!state.poke_settings.is_muted(peer));
+        drop(state);
+        assert!(
+            !DesktopState::open(Some(directory.path()))
+                .unwrap()
+                .poke_settings
+                .is_muted(peer)
+        );
     }
 
     #[cfg(windows)]

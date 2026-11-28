@@ -79,6 +79,27 @@ impl DesktopPokeSettings {
         Ok(())
     }
 
+    /// Drops the mutes of peers `keep` no longer names, in the same pass as an
+    /// unfriend, and persists the shorter list when it changed.
+    pub(super) fn prune(
+        &self,
+        keep: impl Fn(AccountId) -> bool,
+    ) -> Result<bool, DesktopStateError> {
+        let mut current = self.muted.lock_unpoisoned();
+        let next: BTreeSet<AccountId> =
+            current.iter().copied().filter(|peer| keep(*peer)).collect();
+        if next == *current {
+            return Ok(false);
+        }
+        let stored = StoredPokeSettings {
+            muted_peers: next.iter().map(|peer| encode_id(peer.as_bytes())).collect(),
+        };
+        write_sealed_settings_file(&self.path, &stored)
+            .map_err(|_| DesktopStateError::PokeSettingsUnavailable)?;
+        *current = next;
+        Ok(true)
+    }
+
     /// Applies every stored mute to a freshly opened app.
     pub(super) fn apply(&self, app: &hub_app::HubApp, account: AccountId) {
         for peer in self.list() {
@@ -102,6 +123,36 @@ impl DesktopState {
         self.poke_settings.apply(&self.app, account);
         self.app.sync_dm_poke_acceptance(account);
     }
+
+    /// A relationship change drops the persisted mutes of peers no longer accepted.
+    pub(crate) fn prune_poke_mutes(&self) {
+        let account = match &*self
+            .account
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            StartupAccount::Ready(identity) => identity.account_id(),
+            _ => return,
+        };
+        let Some(view) = self
+            .app
+            .store()
+            .account_views()
+            .current_view(account)
+            .ok()
+            .flatten()
+        else {
+            return;
+        };
+        let accepted: BTreeSet<AccountId> = view
+            .contacts()
+            .filter(|contact| contact.state == hub_core::wire::ContactState::ACCEPTED)
+            .map(|contact| contact.peer_account)
+            .collect();
+        if let Err(error) = self.poke_settings.prune(|peer| accepted.contains(&peer)) {
+            tracing::warn!(?error, "poke mutes were not pruned after an unfriend");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -121,5 +172,22 @@ mod tests {
         reopened.set(peer, false).unwrap();
         assert!(!reopened.is_muted(peer));
         assert!(!DesktopPokeSettings::open(directory.path()).is_muted(peer));
+    }
+
+    #[test]
+    fn pruning_an_unfriended_peer_persists_the_shorter_list() {
+        let directory = tempfile::tempdir().unwrap();
+        let kept = AccountId::from_bytes([7; 32]);
+        let gone = AccountId::from_bytes([8; 32]);
+        let settings = DesktopPokeSettings::open(directory.path());
+        settings.set(kept, true).unwrap();
+        settings.set(gone, true).unwrap();
+        assert!(settings.prune(|peer| peer == kept).unwrap());
+        assert!(settings.is_muted(kept));
+        assert!(!settings.is_muted(gone));
+        let reopened = DesktopPokeSettings::open(directory.path());
+        assert!(reopened.is_muted(kept));
+        assert!(!reopened.is_muted(gone));
+        assert!(!reopened.prune(|peer| peer == kept).unwrap());
     }
 }
