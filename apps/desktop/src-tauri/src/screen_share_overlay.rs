@@ -543,11 +543,31 @@ fn build_named(
     config.background_color = None;
     config.drag_drop_enabled = false;
     config.devtools = Some(false);
-    tauri::WebviewWindowBuilder::from_config(app, &config)
+    let window = tauri::WebviewWindowBuilder::from_config(app, &config)
         .ok()?
         .build()
         .inspect_err(|error| tracing::warn!(?error, "screen share: the draw overlay did not open"))
-        .ok()
+        .ok()?;
+    #[cfg(target_os = "macos")]
+    if matches!(label, "control-glow" | "control-pill") {
+        register_overlay_number(&window);
+    }
+    Some(window)
+}
+
+/// The macOS point guard skips exactly Yappers's own overlay windows.
+#[cfg(target_os = "macos")]
+fn register_overlay_number(window: &tauri::WebviewWindow) {
+    let Ok(ns_window) = window.ns_window() else {
+        return;
+    };
+    // SAFETY: Tauri returns the window's NSWindow on the main thread; the
+    // number is read and copied immediately.
+    let number = unsafe {
+        let window = &*(ns_window as *const objc2_app_kit::NSWindow);
+        window.windowNumber()
+    };
+    crate::screen_share_control::register_overlay_window_number(number);
 }
 
 /// macOS: the overlay over every Space and full-screen app.
