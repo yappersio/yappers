@@ -12,6 +12,10 @@ use hub_core::{
         AUDIO_ACCEPT_CONTENT_TYPE, AUDIO_OFFER_CONTENT_TYPE, AUDIO_REJECT_CONTENT_TYPE,
         AUDIO_STOP_CONTENT_TYPE,
     },
+    bot_owner::{
+        BOT_CONTROL_CONTENT_TYPE, BOT_CONTROL_REPLY_CONTENT_TYPE, BOT_OWNER_GRANT_CONTENT_TYPE,
+        BOT_PAIR_CONTENT_TYPE,
+    },
     direct_message::{
         DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_CONTENT_TYPE,
         DIRECT_MESSAGE_DELETE_CONTENT_TYPE, DIRECT_MESSAGE_EDIT_CONTENT_TYPE,
@@ -106,6 +110,13 @@ pub(crate) enum SupportedFriendPacketContent {
     DmHistoryShareRequest,
     /// #182: a friend's device approved one share with a signed grant.
     DmHistoryShareGrant,
+    /// Bot owners (`crate::bot_owner`): a pairing proof, an owner grant, a control command or
+    /// its reply. Kept nowhere as a DM; handed to the bot host or the owner's "My bots" once
+    /// the receipt is committed.
+    BotPair,
+    BotOwnerGrant,
+    BotControl,
+    BotControlReply,
     AudioOffer,
     AudioAccept,
     AudioReject,
@@ -173,6 +184,10 @@ impl SupportedFriendPacketContent {
             RELATIONSHIP_FREEZE_EVIDENCE_CONTENT_TYPE => Self::RelationshipFreezeEvidence,
             DM_HISTORY_SHARE_REQUEST_CONTENT_TYPE => Self::DmHistoryShareRequest,
             DM_HISTORY_SHARE_GRANT_CONTENT_TYPE => Self::DmHistoryShareGrant,
+            BOT_PAIR_CONTENT_TYPE => Self::BotPair,
+            BOT_OWNER_GRANT_CONTENT_TYPE => Self::BotOwnerGrant,
+            BOT_CONTROL_CONTENT_TYPE => Self::BotControl,
+            BOT_CONTROL_REPLY_CONTENT_TYPE => Self::BotControlReply,
             AUDIO_OFFER_CONTENT_TYPE => Self::AudioOffer,
             AUDIO_ACCEPT_CONTENT_TYPE => Self::AudioAccept,
             AUDIO_REJECT_CONTENT_TYPE => Self::AudioReject,
@@ -203,6 +218,10 @@ impl SupportedFriendPacketContent {
             | Self::RestoreRendezvousGrant
             | Self::RelationshipFreezeEvidence
             | Self::DmHistoryShareGrant
+            | Self::BotPair
+            | Self::BotOwnerGrant
+            | Self::BotControl
+            | Self::BotControlReply
             | Self::AudioAccept
             | Self::AudioReject
             | Self::AudioStop
@@ -232,6 +251,10 @@ impl SupportedFriendPacketContent {
             | Self::RelationshipFreezeEvidence
             | Self::DmHistoryShareRequest
             | Self::DmHistoryShareGrant
+            | Self::BotPair
+            | Self::BotOwnerGrant
+            | Self::BotControl
+            | Self::BotControlReply
             | Self::Opaque
             | Self::Unknown => PayloadClass::INLINE,
             Self::AudioOffer | Self::AudioAccept | Self::AudioReject | Self::AudioStop => {
@@ -435,7 +458,7 @@ mod tests {
     ];
 
     /// Every variant, so a new one cannot slip past the registry check.
-    fn every_content() -> [SupportedFriendPacketContent; 23] {
+    fn every_content() -> [SupportedFriendPacketContent; 27] {
         use SupportedFriendPacketContent as Content;
         let all = [
             Content::DirectMessage,
@@ -459,6 +482,10 @@ mod tests {
             Content::AudioAccept,
             Content::AudioReject,
             Content::AudioStop,
+            Content::BotPair,
+            Content::BotOwnerGrant,
+            Content::BotControl,
+            Content::BotControlReply,
             Content::Opaque,
             Content::Unknown,
         ];
@@ -485,6 +512,10 @@ mod tests {
                 | Content::AudioAccept
                 | Content::AudioReject
                 | Content::AudioStop
+                | Content::BotPair
+                | Content::BotOwnerGrant
+                | Content::BotControl
+                | Content::BotControlReply
                 | Content::Opaque
                 | Content::Unknown => {}
             }

@@ -2,7 +2,7 @@
 //! Builds without it return Unsupported("no native push") without requesting tokens.
 use crate::account_host::Active;
 use crate::{
-    commands::CommandError,
+    command_error::CommandError,
     state::{DesktopStateError, PushSettingsResponse, PushWakeResponse},
 };
 use hub_app::push_registration::{

@@ -58,7 +58,8 @@ use tauri::{
 };
 
 use crate::account_host::Active;
-use crate::commands::{CommandError, json_body_bytes};
+use crate::command_error::CommandError;
+use crate::commands::json_body_bytes;
 use crate::screen_share_overlay::OverlayTargetInput;
 use crate::state::{
     CodecDto, ControlEventInput, DecoderQueueInput, EncoderReportInput, MediaErrorInput,

@@ -25,6 +25,7 @@ pub mod bot_commands;
 pub mod bot_host_value;
 pub mod bot_interaction;
 pub mod bot_messages;
+pub mod bot_owner;
 pub mod bounded;
 pub mod channel_epoch_key_grant;
 pub mod channel_key_epoch;

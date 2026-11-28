@@ -12,7 +12,8 @@ use tauri::http::HeaderMap;
 use tauri::ipc::{InvokeBody, Request};
 
 use crate::account_host::Active;
-use crate::commands::{CommandError, json_body_bytes};
+use crate::command_error::CommandError;
+use crate::commands::json_body_bytes;
 use crate::state::{
     AttachmentSelectionBase, DesktopStateError, PASTED_HEADER, PASTED_PIECE_MAX_BYTES,
     PasteProgress, PickSpaceAttachmentsResponse, pasted_header,

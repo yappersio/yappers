@@ -5,7 +5,7 @@
 use hub_app::{BlueprintPart, SpaceBlueprint};
 use hub_core::ids::RoomId;
 
-use crate::commands::CommandError;
+use crate::command_error::CommandError;
 
 use super::scoped_spaces::{map_scoped_room_error, scoped_stale_binding};
 use super::{DesktopState, DesktopStateError, now_ms};

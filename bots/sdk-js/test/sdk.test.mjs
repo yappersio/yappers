@@ -243,6 +243,60 @@ test("an error reply rejects the request with its code", async (t) => {
   assert.equal(followUp.about, "error:rate_limited");
 });
 
+test("bot.kv sends the kv requests and reads their results", async (t) => {
+  const server = start(t);
+  await handshake(server);
+
+  server.send(commandEvent("kv"));
+
+  const answer = (request, result) =>
+    server.send({ v: 1, type: "reply", id: request.id, ok: true, result });
+
+  const set = await nextJson(server);
+  assert.equal(set.type, "kv_set");
+  assert.equal(set.key, "score:ada");
+  assert.deepEqual(set.value, { points: 3 });
+  answer(set, {});
+
+  const get = await nextJson(server);
+  assert.equal(get.type, "kv_get");
+  assert.equal(get.key, "score:ada");
+  answer(get, { value: { points: 3 } });
+
+  const list = await nextJson(server);
+  assert.equal(list.type, "kv_list");
+  assert.equal(list.prefix, "score:");
+  assert.equal(list.limit, 10);
+  assert.equal("after" in list, false);
+  answer(list, { keys: ["score:ada"], next: null });
+
+  const del = await nextJson(server);
+  assert.equal(del.type, "kv_delete");
+  assert.equal(del.key, "score:ada");
+  answer(del, {});
+
+  // A full store refuses with `quota`, which reaches the bot as the error code.
+  const big = await nextJson(server);
+  assert.equal(big.type, "kv_set");
+  server.send({ v: 1, type: "reply", id: big.id, ok: false, error: "quota", message: "full" });
+
+  const followUp = await nextJson(server);
+  assert.equal(followUp.type, "set_profile");
+  assert.equal(followUp.about, "kv-error:quota");
+});
+
+test("the bot exits when the server closes stdin, timers pending", async (t) => {
+  const server = start(t);
+  await handshake(server);
+  const exited = new Promise((resolve) => server.child.once("exit", (code) => resolve(code)));
+  server.child.stdin.end();
+  const code = await Promise.race([
+    exited,
+    new Promise((_, reject) => setTimeout(() => reject(new Error("still running")), 5000)),
+  ]);
+  assert.equal(code, 0);
+});
+
 test("pings are answered with a pong", async (t) => {
   const server = start(t);
   await handshake(server);
@@ -276,4 +330,147 @@ test("an output line past 256 KiB is refused", async (t) => {
   assert.equal(followUp.type, "set_profile");
   assert.equal(followUp.about, "oversize:line_too_large");
   await server.expectNoLine();
+});
+
+test("the Yapp, poll and subscription requests use their wire fields", async (t) => {
+  const server = start(t);
+  await handshake(server);
+
+  server.send(commandEvent("yapps"));
+  const answer = (request, result) =>
+    server.send({ v: 1, type: "reply", id: request.id, ok: true, result });
+
+  const yapp = await nextJson(server);
+  assert.equal(yapp.type, "send_yapp");
+  assert.equal(yapp.space, "space-1");
+  assert.equal(yapp.channel, "channel-1");
+  assert.equal(yapp.yapp, "catalog-1");
+  assert.equal(yapp.title, "Checklist");
+  answer(yapp, { instance: "instance-1" });
+
+  const update = await nextJson(server);
+  assert.equal(update.type, "update_yapp");
+  assert.equal(update.instance, "a".repeat(64));
+  assert.deepEqual(update.payload, { type: "move", x: 1 });
+  answer(update, {});
+
+  const poll = await nextJson(server);
+  assert.equal(poll.type, "send_poll");
+  assert.deepEqual(poll.options, ["Pizza", "Salad"]);
+  assert.equal(poll.duration_s, 60);
+  assert.equal(poll.multi, true);
+  answer(poll, { poll: "poll-1", message_id: "create-1" });
+
+  const filter = await nextJson(server);
+  assert.equal(filter.type, "subscribe");
+  assert.deepEqual(filter.channels, ["c".repeat(64)]);
+  assert.deepEqual(filter.events, ["message_created"]);
+  answer(filter, { channels: 1, events: 1 });
+
+  const followUp = await nextJson(server);
+  assert.equal(followUp.type, "set_profile");
+  assert.equal(followUp.about, "yapps:instance-1:poll-1:1");
+});
+
+test("bot.yapp dispatches on payload.type for its instance", async (t) => {
+  const server = start(t);
+  await handshake(server);
+
+  server.send({
+    v: 1,
+    type: "event",
+    event: "yapp_update",
+    space: "space-1",
+    channel: "channel-1",
+    thread: null,
+    instance: "app-1",
+    sender: "b".repeat(64),
+    payload: { type: "move", x: 7 },
+    serial: 3,
+  });
+
+  const reply = await nextJson(server);
+  assert.equal(reply.type, "set_profile");
+  assert.equal(reply.about, "yapp:7:3");
+
+  // Another instance never sees app-1's handler.
+  server.send({
+    v: 1,
+    type: "event",
+    event: "yapp_update",
+    space: "space-1",
+    channel: "channel-1",
+    thread: null,
+    instance: "app-2",
+    sender: "b".repeat(64),
+    payload: { type: "other", x: 9 },
+    serial: 1,
+  });
+  await server.expectNoLine();
+});
+
+test("a Yapp payload with prototype keys or excess depth is ignored", async (t) => {
+  const server = start(t);
+  await handshake(server);
+
+  const unsafe = JSON.parse(
+    '{"type":"move","x":5,"__proto__":{"polluted":true}}'
+  );
+  server.send({
+    v: 1,
+    type: "event",
+    event: "yapp_update",
+    space: "space-1",
+    channel: "channel-1",
+    thread: null,
+    instance: "app-2",
+    sender: "b".repeat(64),
+    payload: unsafe,
+    serial: 1,
+  });
+  await server.expectNoLine();
+
+  server.send({
+    v: 1,
+    type: "event",
+    event: "yapp_update",
+    space: "space-1",
+    channel: "channel-1",
+    thread: null,
+    instance: "app-2",
+    sender: "b".repeat(64),
+    payload: { type: "move", x: 6, nested: { constructor: { x: 1 } } },
+    serial: 2,
+  });
+  await server.expectNoLine();
+
+  server.send({ v: 1, type: "ping", t: 9 });
+  const pong = await nextJson(server);
+  assert.deepEqual(pong, { v: 1, type: "pong", t: 9 });
+});
+
+test("poll_closed reaches its handler with the results", async (t) => {
+  const server = start(t);
+  await handshake(server);
+
+  server.send({
+    v: 1,
+    type: "event",
+    event: "poll_closed",
+    space: "space-1",
+    channel: "channel-1",
+    thread: null,
+    poll: "poll-1",
+    results: {
+      question: "Lunch?",
+      options: [{ text: "Pizza", count: 4 }],
+      multiple: false,
+      total_votes: 4,
+      ended_at_ms: 5,
+    },
+  });
+
+  const reply = await nextJson(server);
+  assert.equal(reply.type, "set_profile");
+  assert.equal(reply.about, "poll:poll-1:4");
 });

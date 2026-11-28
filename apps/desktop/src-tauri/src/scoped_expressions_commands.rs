@@ -5,7 +5,7 @@
 //! `state/scoped_expressions.rs` for the guards, DTOs and error mapping.
 
 use crate::account_host::Active;
-use crate::commands::CommandError;
+use crate::command_error::CommandError;
 use crate::state::{
     ExpressionsStickerDto, ScopedExpressionsListResponse, ScopedGiphyRatingResponse,
     ScopedMessageSentResponse, StickerSendInput,

@@ -5,9 +5,11 @@ members = [
     "apps/hub-mailbox",
     "apps/hub-push-gateway",
     "apps/ops-stats-collector",
+    "apps/yappers-server",
     "apps/yappers-swarm",
     "crates/hub-app",
     "crates/hub-audio",
+    "crates/hub-bot-host",
     "crates/hub-audio-platform",
     "crates/hub-core",
     "crates/hub-crypto",
@@ -88,6 +90,7 @@ zune-jpeg = { version = "=0.5.15", default-features = false, features = ["std"] 
 hub-app = { path = "crates/hub-app" }
 hub-audio = { path = "crates/hub-audio" }
 hub-audio-platform = { path = "crates/hub-audio-platform" }
+hub-bot-host = { path = "crates/hub-bot-host", default-features = false }
 hub-core = { path = "crates/hub-core" }
 hub-crypto = { path = "crates/hub-crypto" }
 hub-mailbox-store = { path = "crates/hub-mailbox-store" }

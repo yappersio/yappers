@@ -9,6 +9,26 @@ const EVENT_ALIASES = {
   message: "message_created",
 };
 
+const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+// A Yapp payload is data, never code: plain objects only, at most eight levels
+// deep, and no key that could reach an object's prototype.
+function safePayload(value, depth = 0) {
+  if (depth > 8) return false;
+  if (Array.isArray(value)) {
+    return value.every((item) => safePayload(item, depth + 1));
+  }
+  if (value && typeof value === "object") {
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) return false;
+    for (const key of Object.keys(value)) {
+      if (FORBIDDEN_KEYS.has(key) || !safePayload(value[key], depth + 1)) return false;
+    }
+    return true;
+  }
+  return value === null || ["string", "number", "boolean"].includes(typeof value);
+}
+
 export class BotError extends Error {
   constructor(code, message, reply) {
     super(message || code);
@@ -29,11 +49,25 @@ class Bot {
     this._nextId = 1;
     this._pending = new Map();
     this._handlers = new Map();
+    // Yapp update handlers: instance -> Map(payload.type -> handlers).
+    this._yappHandlers = new Map();
     this._closed = false;
     this.hello = null;
     this.name = null;
     this.account = null;
     this.spaces = [];
+    // The bot's own key-value storage on the server: sealed, kept across restarts, 1 MiB.
+    this.kv = {
+      get: (key) => this._request("kv_get", { key }).then((r) => r.value ?? null),
+      set: (key, value) => this._request("kv_set", { key, value }),
+      delete: (key) => this._request("kv_delete", { key }),
+      list: ({ prefix, after, limit } = {}) =>
+        this._request("kv_list", {
+          prefix: prefix ?? undefined,
+          after: after ?? undefined,
+          limit: limit ?? undefined,
+        }),
+    };
 
     const lines = createInterface({ input, crlfDelay: Infinity });
     lines.on("line", (line) => this._handleLine(line));
@@ -147,6 +181,94 @@ class Bot {
     });
   }
 
+  // Post a Yapp into a channel: a catalog id, or `package:<path to a .xdc>`
+  // inside the bot's own package folder.
+  sendYapp({ space, channel, yapp, title } = {}) {
+    return this._request("send_yapp", {
+      space,
+      channel,
+      yapp,
+      title: title ?? undefined,
+    });
+  }
+
+  // Write one update into a Yapp as the bot.
+  updateYapp(instance, payload) {
+    return this._request("update_yapp", { instance, payload });
+  }
+
+  // Create a native poll (2 to 10 options, `multi` allows more than one choice).
+  sendPoll({ space, channel, question, options, duration_s, multi } = {}) {
+    return this._request("send_poll", {
+      space,
+      channel,
+      question,
+      options,
+      duration_s,
+      multi: multi ?? undefined,
+    });
+  }
+
+  // Replace this script's event filter; no fields means everything again.
+  subscribe({ channels, events } = {}) {
+    return this._request("subscribe", {
+      channels: channels ?? undefined,
+      events: events ?? undefined,
+    });
+  }
+
+  // One Yapp's updates, dispatched on `payload.type`.
+  yapp(instance) {
+    const handle = {
+      on: (type, handler) => {
+        if (typeof type !== "string" || type.length === 0) {
+          throw new BotError("invalid", "a Yapp update type is required");
+        }
+        if (typeof handler !== "function") {
+          throw new BotError("invalid", "a Yapp handler must be a function");
+        }
+        const byType = this._yappHandlers.get(instance) || new Map();
+        const handlers = byType.get(type) || [];
+        handlers.push(handler);
+        byType.set(type, handlers);
+        this._yappHandlers.set(instance, byType);
+        return handle;
+      },
+    };
+    return handle;
+  }
+
+  _dispatchYapp(event) {
+    const instance = event.instance;
+    if (typeof instance !== "string" || instance.length === 0) return;
+    const payload = event.payload;
+    if (!safePayload(payload)) {
+      this._log("ignored a Yapp payload that is not plain data");
+      return;
+    }
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) return;
+    const type = payload.type;
+    if (typeof type !== "string" || type.length === 0) return;
+    const byType = this._yappHandlers.get(instance);
+    const handlers = byType && byType.get(type);
+    if (!handlers) return;
+
+    for (const handler of handlers.slice()) {
+      try {
+        const result = handler(payload, event);
+        if (result && typeof result.then === "function") {
+          result.catch((error) => {
+            this._log(
+              `Yapp handler for ${type} failed: ${error?.stack || String(error)}`
+            );
+          });
+        }
+      } catch (error) {
+        this._log(`Yapp handler for ${type} failed: ${error?.stack || String(error)}`);
+      }
+    }
+  }
+
   _request(type, fields) {
     if (this._closed) {
       return Promise.reject(
@@ -228,6 +350,7 @@ class Bot {
         if (typeof message.event === "string" && message.event) {
           this._emit(message.event, message);
           if (message.event === "message_created") this._emit("message", message);
+          if (message.event === "yapp_update") this._dispatchYapp(message);
         }
         return;
       default:
@@ -292,6 +415,9 @@ class Bot {
       );
     }
     this._pending.clear();
+    // The server stopped this bot: end now, even with timers or sockets still open, so a
+    // stopped bot never lingers.
+    process.exit(0);
   }
 
   _log(text) {

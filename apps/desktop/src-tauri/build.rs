@@ -1,3 +1,4 @@
+#[cfg(feature = "gui")]
 use sha2::{Digest, Sha256};
 use std::{
     env,
@@ -10,6 +11,7 @@ use std::{
 #[path = "src/build_guard.rs"]
 mod build_guard;
 
+#[cfg(feature = "gui")]
 const FRONTEND_DIST_HASH_DOMAIN: &[u8] = b"hub.desktop-frontend-dist.v1\0";
 
 /// Every command in `src/lib.rs`'s `generate_handler!`, as a static list for
@@ -92,6 +94,7 @@ fn main() {
         "CARGO_FEATURE_DEFAULT",
         "CARGO_FEATURE_CUSTOM_PROTOCOL",
         "CARGO_FEATURE_WEBDRIVER",
+        "CARGO_FEATURE_GUI",
     ] {
         println!("cargo:rerun-if-env-changed={feature}");
     }
@@ -103,7 +106,11 @@ fn main() {
     println!("cargo:rustc-env=HUB_DESKTOP_BUILD_TIMESTAMP={build_timestamp}");
     let source_sha = git_source_sha(&repo_root);
     let worktree_state = git_worktree_state(&repo_root);
+    // The webview's files are part of the app only; the headless server has none.
+    #[cfg(feature = "gui")]
     let frontend_dist_sha256 = frontend_dist_sha256(&manifest_dir.join("../dist"));
+    #[cfg(not(feature = "gui"))]
+    let frontend_dist_sha256 = "none";
     let profile = env::var("PROFILE").expect("desktop build profile");
     assert!(
         !profile.is_empty()
@@ -135,6 +142,7 @@ fn main() {
     let commands = app_commands(&manifest_dir);
     // Tauri's default Windows manifest (Common Controls v6) plus the segment heap
     // (Windows 10 2004+): the NT/LFH process heap kept far more committed than allocated.
+    #[cfg(feature = "gui")]
     if let Err(error) = tauri_build::try_build(
         tauri_build::Attributes::new()
             .windows_attributes(tauri_build::WindowsAttributes::new_without_app_manifest())
@@ -142,6 +150,20 @@ fn main() {
     ) {
         println!("{error:#}");
         std::process::exit(1);
+    }
+    // Without the app (the headless server), the `desktop`/`mobile` cfgs tauri-build sets.
+    #[cfg(not(feature = "gui"))]
+    {
+        println!("cargo:rustc-check-cfg=cfg(desktop)");
+        println!("cargo:rustc-check-cfg=cfg(mobile)");
+        let mobile = matches!(
+            env::var("CARGO_CFG_TARGET_OS").as_deref(),
+            Ok("android" | "ios")
+        );
+        println!(
+            "cargo:rustc-cfg={}",
+            if mobile { "mobile" } else { "desktop" }
+        );
     }
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("ios") {
         cc::Build::new()
@@ -212,6 +234,7 @@ fn guard_runtime_e2e() {
     }
 }
 
+#[cfg(feature = "gui")]
 fn frontend_dist_sha256(root: &Path) -> String {
     let root = root
         .canonicalize()
@@ -246,6 +269,7 @@ fn frontend_dist_sha256(root: &Path) -> String {
     encoded
 }
 
+#[cfg(feature = "gui")]
 fn collect_dist_files(root: &Path, directory: &Path, files: &mut Vec<(String, PathBuf)>) {
     for entry in fs::read_dir(directory).expect("desktop frontend dist directory read failed") {
         let entry = entry.expect("desktop frontend dist entry read failed");

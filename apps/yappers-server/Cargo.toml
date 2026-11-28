@@ -1,0 +1,53 @@
+[package]
+name = "yappers-server"
+version = "0.0.2"
+publish = false
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "One headless Yappers process: Space mirror and bot runtime"
+
+[[bin]]
+name = "yappers-server"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+data-encoding.workspace = true
+hub-app.workspace = true
+hub-crypto.workspace = true
+# The desktop runtime without a webview (`hub_desktop_lib::server`); no swarm hook.
+# Signed self-update from the GitHub releases (`update`).
+hub-self-update = { path = "../../crates/hub-self-update" }
+hub-desktop = { path = "../desktop/src-tauri", default-features = false }
+hub-bot-host = { workspace = true, features = ["host"] }
+# The TLS roots and provider for plain HTTPS (bot package downloads), as the desktop's link fetch.
+hub-net.workspace = true
+reqwest = { version = "=0.13.4", default-features = false, features = ["rustls-no-provider"] }
+serde = { workspace = true, features = ["std", "derive"] }
+serde_json.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["io-util", "net", "process", "signal", "fs"] }
+tracing.workspace = true
+tracing-subscriber = { workspace = true, features = ["env-filter"] }
+url.workspace = true
+# Bot packages: the workspace's zip, already locked, with deflate only.
+zip = { version = "=9.0.0", default-features = false, features = ["deflate-flate2"] }
+zeroize.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+# The control pipe's owner-only ACL (Windows); the version the workspace already locks.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+ed25519-dalek.workspace = true
+sha2.workspace = true
+tempfile = "=3.20.0"

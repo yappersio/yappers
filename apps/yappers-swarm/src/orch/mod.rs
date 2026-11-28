@@ -466,7 +466,7 @@ struct Outcome {
 }
 
 /// The coverage probes that also answer to a name; every probe stays reachable by number.
-const NAMED_COVERAGE_RANKS: [(&str, u8); 28] = [
+const NAMED_COVERAGE_RANKS: [(&str, u8); 29] = [
     ("join-usable", 39),
     ("polls", 40),
     ("seeder", 41),
@@ -493,6 +493,7 @@ const NAMED_COVERAGE_RANKS: [(&str, u8); 28] = [
     ("sticker-packs", 62),
     ("moderation-pack", 63),
     ("space-flood", 65),
+    ("yappers-server", 66),
     ("dm-poke", 67),
     ("remote-control", 68),
 ];
@@ -524,10 +525,15 @@ fn remote_unsupported(args: &SwarmArgs, config: &Config) -> Option<&'static str>
     }
 }
 
-/// The relay-route probe (rank 56) needs public relays: loopback has none.
+/// The relay-route probe (rank 56) needs public relays: loopback has none. The yappers-server
+/// probe (rank 66) runs a bot account over the headless runtime, which reaches only the product
+/// network.
 fn relay_route_network_ok(config: &Config) -> Result<(), String> {
     if config.coverage.contains(&56) && config.local_only() {
         return Err("coverage rank 56 (relay-route) requires --network public".to_owned());
+    }
+    if config.coverage.contains(&66) && config.local_only() {
+        return Err("coverage rank 66 (yappers-server) requires --network public".to_owned());
     }
     Ok(())
 }

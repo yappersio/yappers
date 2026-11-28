@@ -48,14 +48,26 @@ export interface EventBase {
   [field: string]: unknown;
 }
 
+/** The message's parsed mentions: account ids, role ids and the Everyone flag. */
+export interface Mentions {
+  users: string[];
+  roles: string[];
+  everyone: boolean;
+}
+
 export interface MessageCreatedEvent extends EventBase {
   event: "message_created";
   message: Message;
+  mentions: Mentions;
+  /** Whether the message mentions this bot (a parsed account or one of its roles). */
+  mentions_bot: boolean;
 }
 
 export interface MessageEditedEvent extends EventBase {
   event: "message_edited";
   message: Message;
+  mentions: Mentions;
+  mentions_bot: boolean;
 }
 
 export interface MessageDeletedEvent extends EventBase {
@@ -90,6 +102,34 @@ export interface CommandEvent extends EventBase {
   message: Message;
 }
 
+/** One accepted update of a channel Yapp, authored by `sender`. */
+export interface YappUpdateEvent extends EventBase {
+  event: "yapp_update";
+  instance: string;
+  sender: string;
+  payload: Record<string, unknown>;
+  /** This device's local arrival serial. */
+  serial: number;
+  /** The author's signed sequence for this instance. */
+  author_serial: number;
+}
+
+export interface PollResults {
+  question: string;
+  options: Array<{ text: string; count: number }>;
+  multiple: boolean;
+  total_votes: number;
+  ended_at_ms: number | null;
+}
+
+/** A poll in a channel the bot can read closed (by its author or its duration). */
+export interface PollClosedEvent extends EventBase {
+  event: "poll_closed";
+  /** The poll message's id. */
+  poll: string;
+  results: PollResults;
+}
+
 export type BotEvent =
   | MessageCreatedEvent
   | MessageEditedEvent
@@ -97,7 +137,9 @@ export type BotEvent =
   | ReactionEvent
   | MemberEvent
   | ThreadCreatedEvent
-  | CommandEvent;
+  | CommandEvent
+  | YappUpdateEvent
+  | PollClosedEvent;
 
 export type BotEventHandler<T> = (event: T) => void | Promise<void>;
 
@@ -209,6 +251,54 @@ export interface GetMessageOptions {
   messageId: string;
 }
 
+export interface SendYappOptions {
+  space: string;
+  channel: string;
+  /** A catalog app id, or `package:<path to a .xdc>` inside the bot's package. */
+  yapp: string;
+  /** At most 80 plain characters; the manifest's name when absent. */
+  title?: string;
+}
+
+export interface SendYappResult {
+  instance: string;
+}
+
+export interface SendPollOptions {
+  space: string;
+  channel: string;
+  question: string;
+  /** Two to ten options. */
+  options: string[];
+  /** How long the poll runs, in seconds. */
+  duration_s: number;
+  /** Whether a voter may choose more than one option. */
+  multi?: boolean;
+}
+
+export interface SendPollResult {
+  /** The poll message's id. */
+  poll: string;
+  message_id: string;
+}
+
+export interface SubscribeOptions {
+  /** Channel ids or names; absent means every channel the bot can read. */
+  channels?: string[];
+  /** Event names; absent means every event. */
+  events?: string[];
+}
+
+export interface SubscriptionResult {
+  channels: number | null;
+  events: number | null;
+}
+
+/** One Yapp instance's handlers, dispatched on `payload.type`. */
+export interface YappHandle {
+  on(type: string, handler: (payload: Record<string, unknown>, event: YappUpdateEvent) => void | Promise<void>): this;
+}
+
 export interface Bot {
   readonly hello: Hello | null;
   readonly name: string | null;
@@ -232,6 +322,8 @@ export interface Bot {
   ): this;
   on(event: "thread_created", handler: BotEventHandler<ThreadCreatedEvent>): this;
   on(event: "command", handler: BotEventHandler<CommandEvent>): this;
+  on(event: "yapp_update", handler: BotEventHandler<YappUpdateEvent>): this;
+  on(event: "poll_closed", handler: BotEventHandler<PollClosedEvent>): this;
   on(event: string, handler: BotEventHandler<BotEvent | Hello>): this;
 
   send(options: SendOptions): Promise<SendResult>;
@@ -245,6 +337,40 @@ export interface Bot {
   setProfile(profile: ProfileOptions): Promise<unknown>;
   listMembers(options: ListMembersOptions): Promise<MemberList>;
   getMessage(options: GetMessageOptions): Promise<Message>;
+  /** Post a Yapp into a channel (catalog id or a packaged `.xdc`). */
+  sendYapp(options: SendYappOptions): Promise<SendYappResult>;
+  /** Write one update into a Yapp as the bot. */
+  updateYapp(instance: string, payload: unknown): Promise<unknown>;
+  /** Create a native poll. */
+  sendPoll(options: SendPollOptions): Promise<SendPollResult>;
+  /** Replace this script's event filter; no fields means everything again. */
+  subscribe(options?: SubscribeOptions): Promise<SubscriptionResult>;
+  /** One Yapp's updates, dispatched on `payload.type`. */
+  yapp(instance: string): YappHandle;
+  /** The bot's own key-value storage on the server (1 MiB; keys up to 128 bytes). */
+  readonly kv: KeyValueStore;
+}
+
+export interface KvListOptions {
+  prefix?: string;
+  after?: string;
+  /** At most 200. */
+  limit?: number;
+}
+
+export interface KvList {
+  keys: string[];
+  /** Pass as `after` for the next page; null on the last one. */
+  next: string | null;
+}
+
+export interface KeyValueStore {
+  /** The stored value, or null. */
+  get(key: string): Promise<unknown>;
+  /** Fails with code `quota` past 1 MiB in total, `invalid` past 64 KiB per value. */
+  set(key: string, value: unknown): Promise<unknown>;
+  delete(key: string): Promise<unknown>;
+  list(options?: KvListOptions): Promise<KvList>;
 }
 
 export function createBot(): Bot;

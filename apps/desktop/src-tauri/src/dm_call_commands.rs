@@ -26,7 +26,7 @@ use tauri::AppHandle;
 use tokio::{sync::broadcast::error::RecvError, time::Instant};
 
 use crate::account_host::Active;
-use crate::commands::CommandError;
+use crate::command_error::CommandError;
 use crate::scoped_voice_commands::{EventThrottle, VOICE_EVENT_INTERVAL, until};
 use crate::state::{
     DesktopState, DmCallLogResponse, DmCallOwnerDto, DmCallSpeakersResponse, DmCallStartResponse,

@@ -1,0 +1,15 @@
+{
+  "v": 1,
+  "name": "welcome",
+  "description": "Greets each member who joins.",
+  "author": "Yappers",
+  "license": "AGPL-3.0-only",
+  "runtime": "node",
+  "entry": "welcome.mjs",
+  "commands": [],
+  "permissions": [
+    "view_channel",
+    "send_message"
+  ],
+  "homepage": "https://yappers.io"
+}

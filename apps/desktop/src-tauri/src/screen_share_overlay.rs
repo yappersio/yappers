@@ -40,7 +40,7 @@ use hub_app::MonitorRect;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
-use crate::commands::CommandError;
+use crate::command_error::CommandError;
 
 const LABEL: &str = "draw-overlay";
 /// The newest show or hide; a show whose number is no longer current closes

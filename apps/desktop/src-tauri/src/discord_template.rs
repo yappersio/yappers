@@ -35,7 +35,7 @@ use hub_core::{
 use reqwest::{Client, Response, StatusCode, Url, header};
 use serde::{Deserialize, Serialize};
 
-use crate::commands::CommandError;
+use crate::command_error::CommandError;
 use crate::state::{ConnectionPrivacy, DesktopState};
 
 const FETCH_TIMEOUT: Duration = Duration::from_secs(15);

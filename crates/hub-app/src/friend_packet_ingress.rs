@@ -745,6 +745,13 @@ impl FriendPacketIngress {
                         &self.recipient,
                         &mut OsEntropy
                     ),
+                    // Bot owners: kept nowhere here; handed on once the receipt commits.
+                    SupportedFriendPacketContent::BotPair
+                    | SupportedFriendPacketContent::BotOwnerGrant
+                    | SupportedFriendPacketContent::BotControl
+                    | SupportedFriendPacketContent::BotControlReply => {
+                        receive!(receive_dropped_with_prepared_authority)
+                    }
                     SupportedFriendPacketContent::AudioOffer => {
                         receive!(receive_audio_offer_with_prepared_authority, now_ms)
                     }
@@ -841,6 +848,17 @@ impl FriendPacketIngress {
             }
             if content == SupportedFriendPacketContent::ProfileCardRequest {
                 self.app.answer_profile_card_request(envelope.from_account);
+            }
+            if let Some(kind) = crate::bot_owner::BotOwnerPacketKind::of(content) {
+                self.app
+                    .publish_bot_owner_packet(crate::bot_owner::BotOwnerPacket {
+                        local_account: envelope.to_account,
+                        peer_account: envelope.from_account,
+                        peer_device: envelope.from_device,
+                        kind,
+                        plaintext: verified_packet.plaintext().to_vec(),
+                        received_at_ms: now_ms,
+                    });
             }
             let shows_row = match content {
                 SupportedFriendPacketContent::DirectMessage

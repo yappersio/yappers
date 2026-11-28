@@ -206,11 +206,11 @@ mod mirror_gate_tests;
 pub(crate) use cached_mirror_runtime::CachedMirrorRuntime;
 #[cfg(test)]
 pub(crate) use mirror_custody_proof::CachedMirrorRepository;
-pub use mirror_files::ScopedMirrorStatus;
 pub(crate) use mirror_files::{
     MirrorFetchConfig, MirrorFetchFailure, MirrorFetchFuture, MirrorFetched, MirrorFileRequest,
     MirrorFileSource, MirrorFiles,
 };
+pub use mirror_files::{MirrorFileMode, ScopedMirrorStatus};
 
 // ADR 0055 plan slice S35: the Space's history policy for new members.
 mod history;

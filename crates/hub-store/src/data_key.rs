@@ -73,6 +73,11 @@ pub fn read_data_key_record(data_dir: &Path) -> Option<VaultRecord> {
 /// keeps it for this process.
 pub async fn unlock_or_create(data_dir: &Path) -> StoreResult<DataAtRestKey> {
     if let Some(record) = load_record(data_dir)? {
+        // A folder this process already opened (a headless server's password open) keeps its
+        // key while the file is unchanged; the keystore is never asked for it again.
+        if let Some(key) = kept(data_dir, Some(&record_bytes(&record)?)) {
+            return Ok(key);
+        }
         let key = record
             .unlock_data_key_platform_user()
             .await
@@ -115,6 +120,67 @@ pub async fn unlock_or_create(data_dir: &Path) -> StoreResult<DataAtRestKey> {
     };
     keep(data_dir, Some(record_bytes(&record)?), &key);
     Ok(key)
+}
+
+/// The key kept for `data_dir` when it was opened from exactly `record`.
+fn kept(data_dir: &Path, record: Option<&Vec<u8>>) -> Option<DataAtRestKey> {
+    let folder = folder_id(data_dir);
+    let opened = OPENED.lock().unwrap_or_else(PoisonError::into_inner);
+    opened
+        .iter()
+        .find(|entry| entry.folder == folder && entry.record.as_ref() == record)
+        .map(|entry| entry.key.clone())
+}
+
+/// Opens `data_dir`'s key sealed under `password`, or seals a new one under it when the folder
+/// has none, and keeps it for this process: a headless server, where no OS keystore runs. The
+/// password lives outside the folder (the operator's key file or passphrase). A folder whose
+/// key the keystore seals is refused here, as a wrong password is.
+pub fn unlock_or_create_with_password(
+    data_dir: &Path,
+    password: &hub_crypto::VaultPassword,
+) -> StoreResult<DataAtRestKey> {
+    let path = data_dir.join(DATA_KEY_FILE);
+    let now_ms = hub_core::time::unix_now_ms_saturating();
+    match crate::vault::load_bundle(&path, KEY) {
+        Ok(mut snapshot) => {
+            let opened =
+                snapshot
+                    .record
+                    .unlock_data_key_password(password, &mut snapshot.throttle, now_ms);
+            match opened {
+                Ok(key) => {
+                    keep(data_dir, Some(record_bytes(&snapshot.record)?), &key);
+                    Ok(key)
+                }
+                Err(error) => {
+                    // The backoff a wrong password earned survives a restart, as a vault's does.
+                    snapshot.revision = snapshot.revision.saturating_add(1);
+                    crate::vault::persist_bundle(
+                        &path,
+                        &crate::vault::encode_bundle(KEY, &snapshot)?,
+                    )?;
+                    Err(StoreError::DataKey(error))
+                }
+            }
+        }
+        Err(StoreError::VaultNotFound) => {
+            let key = DataAtRestKey::generate(&mut OsEntropy)
+                .map_err(|_| StoreError::DataKey(VaultError::EntropyUnavailable))?;
+            let record = VaultRecord::seal_data_key_password(&key, password, &mut OsEntropy)
+                .map_err(StoreError::DataKey)?;
+            crate::data_dir::create_private_dir_all(data_dir).map_err(StoreError::DataDir)?;
+            let snapshot = VaultSnapshot {
+                revision: 1,
+                record,
+                throttle: hub_crypto::UnlockThrottle::default(),
+            };
+            crate::vault::persist_bundle(&path, &crate::vault::encode_bundle(KEY, &snapshot)?)?;
+            keep(data_dir, Some(record_bytes(&snapshot.record)?), &key);
+            Ok(key)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// The key of `data_dir`: the one kept for it while its `data-key` file is unchanged, or the
@@ -204,6 +270,45 @@ pub fn use_key_for_test(data_dir: &Path, key: &DataAtRestKey) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_password_sealed_key_reopens_only_with_its_password_and_is_kept() {
+        let directory = tempfile::tempdir().unwrap();
+        let password = hub_crypto::VaultPassword::new("operator key file");
+        let created = unlock_or_create_with_password(directory.path(), &password).unwrap();
+        let file = std::fs::read(directory.path().join(DATA_KEY_FILE)).unwrap();
+        let raw = created.subkey(hub_crypto::DataPurpose::DbPages);
+        assert!(!file.windows(32).any(|window| window == &raw[..]));
+        assert!(
+            unlock_or_create_with_password(
+                directory.path(),
+                &hub_crypto::VaultPassword::new("wrong")
+            )
+            .is_err()
+        );
+        let reopened = unlock_or_create_with_password(directory.path(), &password);
+        // The wrong entry backed the next one off; once the wait passes it opens.
+        let reopened = match reopened {
+            Ok(key) => key,
+            Err(_) => {
+                std::thread::sleep(std::time::Duration::from_millis(1_100));
+                unlock_or_create_with_password(directory.path(), &password).unwrap()
+            }
+        };
+        assert_eq!(created.log_tag(b"id"), reopened.log_tag(b"id"));
+        // Every later reader of the folder gets the kept key, the keystore never asked.
+        assert_eq!(
+            for_data_dir(directory.path()).unwrap().log_tag(b"id"),
+            created.log_tag(b"id")
+        );
+        assert_eq!(
+            unlock_or_create(directory.path())
+                .await
+                .unwrap()
+                .log_tag(b"id"),
+            created.log_tag(b"id")
+        );
+    }
 
     #[test]
     fn a_test_folder_keeps_one_key_until_told_otherwise() {

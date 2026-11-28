@@ -746,7 +746,7 @@ mod member_and_preview_tests {
     use super::*;
 
     fn ipc_code(error: AccountShortCodeError) -> String {
-        let error = crate::commands::CommandError::from(map_short_code_client_error(error));
+        let error = crate::command_error::CommandError::from(map_short_code_client_error(error));
         serde_json::to_value(error).unwrap()["code"]
             .as_str()
             .unwrap()

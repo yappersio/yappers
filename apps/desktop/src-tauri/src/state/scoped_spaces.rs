@@ -23,7 +23,7 @@ use hub_core::room_scoped_control::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::commands::CommandError;
+use crate::command_error::CommandError;
 use crate::latency_trace::CommandTrace;
 use crate::network::{
     DesktopScopedEndpointHintNetworkError, DesktopScopedInviteRedemptionNetworkError,

@@ -218,6 +218,7 @@ pub(crate) fn process_state_is_empty_for_test() -> bool {
         && TOLD_COUNTS.lock_unpoisoned().is_none()
 }
 
+#[cfg(feature = "gui")]
 /// The webview's snapshot of the rules (see the module doc); `null` forgets it, and nothing
 /// notifies from here until the next one. The policy is kept first: a wake-interest failure
 /// is only logged and never leaves the device without one.
@@ -508,7 +509,7 @@ fn direct_event_kind(text: &str) -> &'static str {
             .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '`' | '"'))
             .unwrap_or(tail.len());
         let candidate = tail[..end].trim_end_matches(['.', ',', ';', '!', '?', ')', ']', '}']);
-        if let Ok(url) = tauri::Url::parse(candidate) {
+        if let Ok(url) = url::Url::parse(candidate) {
             let pairs: Vec<_> = url.query_pairs().collect();
             if pairs.len() == 1 && pairs[0].0 == "link" && valid(&pairs[0].1) {
                 return "spaceInvite";

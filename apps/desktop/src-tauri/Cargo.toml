@@ -12,11 +12,31 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]
 default = ["custom-protocol"]
-custom-protocol = ["tauri/custom-protocol"]
-webdriver = ["runtime-e2e", "dep:tauri-plugin-wdio-webdriver"]
+custom-protocol = ["gui", "tauri/custom-protocol"]
+# The desktop and mobile app: tauri, its plugins and the webviews. Every build of the app has
+# it; the headless server (`yappers-server`) builds without it, so no GUI library is linked there.
+gui = [
+    "dep:tauri",
+    "dep:tauri-build",
+    "dep:tauri-plugin-opener",
+    "dep:tauri-plugin-updater",
+    "dep:tauri-plugin-process",
+    "dep:tauri-plugin-dialog",
+    "dep:tauri-plugin-global-shortcut",
+    "dep:tauri-plugin-notification",
+    "dep:tauri-plugin-single-instance",
+    "dep:tauri-plugin-deep-link",
+    "dep:webkit2gtk",
+    "dep:gtk",
+    "dep:notify-rust",
+    "dep:webview2-com",
+    "dep:wry",
+    "dep:objc2-web-kit",
+]
+webdriver = ["runtime-e2e", "gui", "dep:tauri-plugin-wdio-webdriver"]
 # Unsigned local runtime harnesses only; build.rs refuses product/signing builds. The store
 # diagnostics (the persisted-row fingerprint) ride this feature so a product build never has them.
-runtime-e2e = ["hub-net/swarm-hooks", "hub-store/store-fingerprint", "hub-store/test-support"]
+runtime-e2e = ["gui", "hub-net/swarm-hooks", "hub-store/store-fingerprint", "hub-store/test-support"]
 # Headless access for the bot swarm test harness (`apps/yappers-swarm`,
 # `src/swarm_hooks.rs`), with hub-app's modified-client switches for its
 # spammer bots (off until a bot sets them); no product build turns it on.
@@ -28,7 +48,7 @@ mimalloc = ["dep:mimalloc", "dep:libmimalloc-sys"]
 [build-dependencies]
 cc = "=1.2.66"
 sha2.workspace = true
-tauri-build = { version = "=2.6.3", features = [] }
+tauri-build = { version = "=2.6.3", features = [], optional = true }
 
 [dependencies]
 # The app catalog's SHA-256 and the headless push capability guard both hash
@@ -46,6 +66,9 @@ hub-core.workspace = true
 hub-crypto.workspace = true
 hub-net.workspace = true
 hub-store.workspace = true
+# The owner's side of bot control (`bot_commands.rs`), on every platform; the host itself is
+# desktop only (below).
+hub-bot-host.workspace = true
 # The catalog's one pinned Ed25519 key: the workspace's existing version, no
 # new package and no feature change.
 ed25519-dalek.workspace = true
@@ -63,11 +86,13 @@ toml.workspace = true
 # macOS allows only through private AppKit API. The Mac build ships notarized
 # outside the Mac App Store, so that is acceptable here; it pairs with
 # `app.macOSPrivateApi` in tauri.conf.json.
-tauri = { version = "=2.11.6", features = ["tray-icon", "image-png", "macos-private-api"] }
-tauri-plugin-opener = "=2.5.5"
+tauri = { version = "=2.11.6", features = ["tray-icon", "image-png", "macos-private-api"], optional = true }
+tauri-plugin-opener = { version = "=2.5.5", optional = true }
 thiserror.workspace = true
 # `net` resolves a link image's host itself; `io-util` serves its tests.
 tokio = { workspace = true, features = ["net", "io-util"] }
+# Space invite links in notification text (`background_notify`): the version tauri re-exports.
+url.workspace = true
 # The log ring behind "Save logs" (T26, `log_capture.rs`) and the MC3 latency
 # trace: both already pinned in the workspace and locked for hub-app.
 tracing.workspace = true
@@ -83,15 +108,22 @@ zip = { version = "=9.0.0", default-features = false, features = ["deflate-flate
 minisign-verify = "=0.2.5"
 # No "zip" feature: our updater artifacts are never zipped (Windows stages its
 # own installer), and that feature pulls zip 4 with its extraction advisories.
-tauri-plugin-updater = { version = "=2.10.1", default-features = false, features = ["rustls-tls"] }
-tauri-plugin-process = "=2.3.1"
-tauri-plugin-dialog = "=2.7.2"
-tauri-plugin-global-shortcut = "=2.3.2"
-tauri-plugin-notification = "=2.4.0"
-tauri-plugin-single-instance = { version = "=2.4.3", features = ["deep-link"] }
+tauri-plugin-updater = { version = "=2.10.1", default-features = false, features = ["rustls-tls"], optional = true }
+tauri-plugin-process = { version = "=2.3.1", optional = true }
+tauri-plugin-dialog = { version = "=2.7.2", optional = true }
+tauri-plugin-global-shortcut = { version = "=2.3.2", optional = true }
+tauri-plugin-notification = { version = "=2.4.0", optional = true }
+tauri-plugin-single-instance = { version = "=2.4.3", features = ["deep-link"], optional = true }
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies.hub-bot-host]
+# The bot host shared with yappers-server: a bot account's script, events, kv store and log
+# (`headless_account.rs`, the app's local bots). Desktop only; every platform has the owner's
+# side (the `hub-bot-host` entry above, without `host`).
+workspace = true
+features = ["host"]
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
-tauri-plugin-deep-link = "=2.4.9"
+tauri-plugin-deep-link = { version = "=2.4.9", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The seeder pool's thread nice value (seeder_pool.rs): the workspace's libc, which the macOS
@@ -105,13 +137,13 @@ tauri-plugin-wdio-webdriver = { version = "=1.3.0-next.1", optional = true }
 # The screen capture permission handler (T13, `screen_share_commands.rs`): the
 # version wry and Tauri already lock, with the WebKitGTK 2.40 API the child
 # runner's ITP switch needs; nothing new is fetched.
-webkit2gtk = { version = "=2.0.2", features = ["v2_40"] }
+webkit2gtk = { version = "=2.0.2", features = ["v2_40"], optional = true }
 # The platform smoke's native window count (`webxdc_e2e_native_windows`): the
 # version wry and Tauri already lock; nothing new is fetched.
-gtk = "=0.18.2"
+gtk = { version = "=0.18.2", optional = true }
 # The delivered-notification handles the plugin drops (`system_notification.rs`):
 # notify-rust is already the plugin's Linux backend at this exact version.
-notify-rust = "=4.18.1"
+notify-rust = { version = "=4.18.1", optional = true }
 
 [target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux", target_os = "android", target_os = "ios"))'.dependencies]
 hub-audio-platform.workspace = true
@@ -135,14 +167,14 @@ wry = { version = "=0.55.1", default-features = false, features = [
     "protocol",
     "x11",
     "mac-proxy",
-] }
+], optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # The native share picker's thumbnails: the PNG encoder hub-app already builds.
 png = "=0.18.1"
 # WebView2's browser accelerator keys off in release builds (owner decision
 # D17); the versions Tauri's runtime already uses.
-webview2-com = "=0.38.2"
+webview2-com = { version = "=0.38.2", optional = true }
 windows-core = "=0.61.2"
 # The async-operation type of the Windows Hello interop call. It is already in the lock file and
 # built by the `windows` crate; naming it here fetches nothing new.
@@ -277,7 +309,7 @@ objc2-web-kit = { version = "=0.3.2", default-features = false, features = [
     "WKWebView",
     "WKWebViewConfiguration",
     "WKWebsiteDataStore",
-] }
+], optional = true }
 block2 = "=0.6.2"
 dispatch2 = "=0.3.1"
 objc2-foundation = { version = "=0.3.2", default-features = false, features = [

@@ -2,7 +2,7 @@
 //! preview on a person's action, then Create from that preview.
 
 use crate::account_host::Active;
-use crate::commands::CommandError;
+use crate::command_error::CommandError;
 use crate::discord_template::{
     self, DiscordTemplateCreated, DiscordTemplatePreview, DiscordTemplatePreviewRequest,
 };

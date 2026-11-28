@@ -1,7 +1,7 @@
 //! Commands for private Space reports.
 use crate::account_host::Active;
 use crate::{
-    commands::CommandError,
+    command_error::CommandError,
     state::{ReportFactsResponse, ReportInput, ReportReceiptResponse, ReportsResponse},
 };
 #[tauri::command]

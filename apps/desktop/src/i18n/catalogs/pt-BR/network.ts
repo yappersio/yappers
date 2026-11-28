@@ -84,7 +84,7 @@ export const networkMessages = {
       : `${host} não responde. O Yappers está usando outro relay.`,
   toastRecovered: (host: string) => `${host} voltou a responder. O Yappers está usando esse relay.`,
   serverTitle: "Adicionar seu servidor",
-  serverHint: "Define seu relay e caixa de correio; o yappers-server fornece o link.",
+  serverHint: "Define seu relay e caixa de correio; o yappers-relay fornece o link.",
   serverGuide: "Guia de configuração",
   serverLinkLabel: "Link do servidor",
   serverLinkPlaceholder: "Cole o link do seu servidor",

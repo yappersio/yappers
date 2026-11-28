@@ -1,0 +1,1762 @@
+//! One bot's host: its account, its script (when one is set), its key-value store and its log.
+//! It routes the account's events to the script and executes what the script asks as that
+//! account. A bot is a normal member: every action is checked by the Space's roles, pacing,
+//! timeouts and AutoMod, and a refusal comes back as its protocol error.
+use crate::account::{AccountCall, AccountError, BotAccount, BoxFuture, YappSource};
+use crate::events::{EventSource, Routed};
+use crate::kv::{KvError, KvStore};
+use crate::logs::LogRing;
+use crate::package;
+use crate::protocol::{self, ErrorCode, Refusal, SlashCommand};
+use crate::supervisor::{self, Handle, Host, Limits, Spec};
+use hub_core::webxdc::{WEBXDC_MAX_SUMMARY_BYTES, WEBXDC_MAX_UPDATE_BYTES};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+/// The app's timeout lengths; a request is rounded up to the next one (at most a week).
+const TIMEOUTS_MS: [u64; 6] = [
+    60_000,
+    5 * 60_000,
+    10 * 60_000,
+    60 * 60_000,
+    24 * 60 * 60_000,
+    7 * 24 * 60 * 60_000,
+];
+/// Command invocations remembered for ephemeral replies.
+const INVOCATIONS: usize = 1_000;
+const MAX_MEMBERS_PAGE: u64 = 500;
+const MAX_FILES: usize = 10;
+/// The largest `.xdc` a bot may send (the host's reader cap).
+pub const MAX_YAPP_BYTES: u64 = 10 * 1024 * 1024;
+/// Updates read per `yapp_update` pass.
+const MAX_YAPP_UPDATES: usize = 50;
+/// The longest poll a bot may schedule.
+const MAX_POLL_SECONDS: u64 = 365 * 24 * 60 * 60;
+/// Request latencies kept for the percentiles `status` reports.
+const LATENCIES: usize = 4_096;
+
+/// The events and channels a script wants; `None` means everything the bot can read.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Subscription {
+    channels: Option<BTreeSet<String>>,
+    events: Option<BTreeSet<String>>,
+}
+
+impl Subscription {
+    fn allows(&self, event_name: &str, event: &Value) -> bool {
+        if let Some(events) = &self.events
+            && !events.contains(event_name)
+        {
+            return false;
+        }
+        if let Some(channels) = &self.channels {
+            let Some(channel) = event["channel"].as_str() else {
+                return false;
+            };
+            if !channels.contains(channel) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+struct Running {
+    handle: Handle,
+    dir: PathBuf,
+    tmp: Option<PathBuf>,
+}
+
+/// One bot account and its script.
+pub struct BotHost {
+    name: String,
+    account: Arc<dyn BotAccount>,
+    kv: KvStore,
+    logs: LogRing,
+    running: Mutex<Option<Running>>,
+    commands: Mutex<Vec<SlashCommand>>,
+    invocations: Mutex<VecDeque<(String, String)>>,
+    latencies: Mutex<VecDeque<Duration>>,
+    subscription: Mutex<Subscription>,
+    /// A script started: its manifest's `listen` must replace the filter.
+    listen_dirty: AtomicBool,
+    limits: Limits,
+    /// Stopped scripts that could not be killed (`status` shows it).
+    stop_failures: std::sync::atomic::AtomicU64,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn refused(error: AccountError) -> Refusal {
+    Refusal::new(ErrorCode::from_app(&error.code), error.code)
+}
+
+fn text<'a>(body: &'a Value, field: &str) -> Result<&'a str, Refusal> {
+    body[field]
+        .as_str()
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| Refusal::invalid(format!("{field} is required")))
+}
+
+fn optional(body: &Value, field: &str) -> Option<String> {
+    body[field]
+        .as_str()
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
+}
+
+/// The app's timeout length for a request of `seconds`.
+pub fn timeout_ms(seconds: u64) -> u64 {
+    let wanted = seconds.saturating_mul(1000);
+    TIMEOUTS_MS
+        .iter()
+        .copied()
+        .find(|ms| *ms >= wanted)
+        .unwrap_or(TIMEOUTS_MS[TIMEOUTS_MS.len() - 1])
+}
+
+/// A file a bot sends: a relative path inside its own folder that exists.
+pub fn bot_file(dir: &Path, path: &str) -> Result<PathBuf, Refusal> {
+    let relative = Path::new(path);
+    if relative.as_os_str().is_empty()
+        || relative.is_absolute()
+        || relative.components().any(|component| {
+            matches!(
+                component,
+                std::path::Component::RootDir | std::path::Component::Prefix(_)
+            )
+        })
+    {
+        return Err(Refusal::new(
+            ErrorCode::Forbidden,
+            format!("{path} is not a relative path in the bot's folder"),
+        ));
+    }
+    let joined = dir.join(relative);
+    let resolved = joined
+        .canonicalize()
+        .map_err(|_| Refusal::new(ErrorCode::NotFound, format!("no file {path}")))?;
+    let base = dir
+        .canonicalize()
+        .map_err(|_| Refusal::new(ErrorCode::Internal, "the bot folder is gone"))?;
+    if !resolved.starts_with(&base) || !resolved.is_file() {
+        return Err(Refusal::new(
+            ErrorCode::Forbidden,
+            format!("{path} is not a file in the bot's folder"),
+        ));
+    }
+    Ok(resolved)
+}
+
+/// `yapp` as the protocol names it: a catalog id, or `package:<path>` for a `.xdc`
+/// inside the bot's own folder, bounded by the reader's bundle cap.
+pub fn yapp_source(dir: &Path, yapp: &str) -> Result<YappSource, Refusal> {
+    let Some(path) = yapp.strip_prefix("package:") else {
+        if yapp.is_empty() || yapp.len() > 200 || yapp.chars().any(char::is_control) {
+            return Err(Refusal::invalid(
+                "yapp is a catalog id or package:<path to a .xdc>",
+            ));
+        }
+        return Ok(YappSource::Catalog {
+            id: yapp.to_owned(),
+        });
+    };
+    let resolved = bot_file(dir, path)?;
+    if !resolved
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("xdc"))
+    {
+        return Err(Refusal::invalid("a Yapp is a .xdc file"));
+    }
+    let size = std::fs::metadata(&resolved)
+        .map_err(|_| Refusal::new(ErrorCode::NotFound, format!("no file {path}")))?
+        .len();
+    if size == 0 || size > MAX_YAPP_BYTES {
+        return Err(Refusal::invalid(format!(
+            "a Yapp is 1 to {MAX_YAPP_BYTES} bytes"
+        )));
+    }
+    Ok(YappSource::Package { path: resolved })
+}
+
+/// The summary line of an update payload: its `summary` string, clipped to the
+/// update bound with control characters made spaces.
+fn update_summary(payload: &Value) -> String {
+    let Some(summary) = payload["summary"].as_str() else {
+        return String::new();
+    };
+    let mut out = String::new();
+    for character in summary.chars() {
+        let character = if character.is_control() {
+            ' '
+        } else {
+            character
+        };
+        if out.len() + character.len_utf8() > WEBXDC_MAX_SUMMARY_BYTES {
+            break;
+        }
+        out.push(character);
+    }
+    out
+}
+
+/// Whether `value` is a 64-character hex id.
+fn hex_id(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// A5: folds every queued notice into one pending read per instance.
+fn drain_yapp_notices(
+    notices: &mut tokio::sync::broadcast::Receiver<hub_app::webxdc::WebxdcUpdateNotice>,
+    dirty: &mut BTreeSet<String>,
+) {
+    while let Ok(notice) = notices.try_recv() {
+        dirty.insert(data_encoding::HEXLOWER.encode(&notice.instance));
+    }
+}
+
+/// The `p`-th percentile of `durations`, in milliseconds.
+fn percentile(durations: &VecDeque<Duration>, p: f64) -> Option<u64> {
+    if durations.is_empty() {
+        return None;
+    }
+    let mut sorted: Vec<Duration> = durations.iter().copied().collect();
+    sorted.sort_unstable();
+    let index = ((sorted.len() as f64 - 1.0) * p).round() as usize;
+    Some(u64::try_from(sorted[index].as_millis()).unwrap_or(u64::MAX))
+}
+
+impl BotHost {
+    /// The limits its script runs under (the run-as user among them).
+    pub fn limits(&self) -> &Limits {
+        &self.limits
+    }
+
+    /// The host of `account`'s bot; its kv store and log live sealed in the account's folder.
+    pub fn new(name: &str, account: Arc<dyn BotAccount>, limits: Limits) -> Arc<Self> {
+        let dir = account.data_dir();
+        Arc::new(Self {
+            name: name.to_owned(),
+            kv: KvStore::open(&dir),
+            logs: LogRing::open(&dir),
+            account,
+            running: Mutex::new(None),
+            commands: Mutex::new(Vec::new()),
+            invocations: Mutex::new(VecDeque::new()),
+            latencies: Mutex::new(VecDeque::new()),
+            subscription: Mutex::new(Subscription::default()),
+            listen_dirty: AtomicBool::new(false),
+            limits,
+            stop_failures: std::sync::atomic::AtomicU64::new(0),
+        })
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn account(&self) -> &Arc<dyn BotAccount> {
+        &self.account
+    }
+
+    pub fn kv(&self) -> &KvStore {
+        &self.kv
+    }
+
+    pub fn logs(&self) -> &LogRing {
+        &self.logs
+    }
+
+    /// Starts (or restarts) the script `spec`.
+    pub fn start(self: &Arc<Self>, spec: Spec) {
+        let dir = spec.dir.clone();
+        let tmp = spec.tmp.clone();
+        self.logs.append(&format!("start {}", spec.program));
+        let handle =
+            supervisor::spawn(spec, self.limits.clone(), Arc::clone(self) as Arc<dyn Host>);
+        if let Some(old) = lock(&self.running).replace(Running {
+            handle,
+            dir: dir.clone(),
+            tmp,
+        }) {
+            old.handle.stop();
+        }
+        lock(&self.commands).clear();
+        self.apply_manifest_sync(&dir);
+        self.listen_dirty.store(true, Ordering::Relaxed);
+    }
+
+    pub fn stop(&self) {
+        self.finish_stop(true);
+    }
+
+    /// C3a: a timed-out shutdown keeps the script's temporary folder for the operator.
+    pub(crate) fn stop_without_tmp(&self) {
+        self.finish_stop(false);
+    }
+
+    fn finish_stop(&self, clear_tmp: bool) {
+        let running = lock(&self.running).take();
+        if let Some(running) = &running {
+            running.handle.stop();
+            self.logs.append("stop");
+        }
+        #[cfg(unix)]
+        if let Some(run_as) = self.limits.run_as
+            && let Err(error) = supervisor::kill_uid_processes(run_as)
+        {
+            self.logs
+                .append(&format!("[host] the script user's processes: {error}"));
+        }
+        if clear_tmp
+            && let Some(tmp) = running.as_ref().and_then(|running| running.tmp.as_ref())
+            && let Err(error) = crate::files::clear_bot_tmp(tmp, self.limits.run_as)
+        {
+            self.logs
+                .append(&format!("[host] the script's temporary files: {error}"));
+        }
+        lock(&self.commands).clear();
+        let _ = self.kv.flush();
+        let _ = self.logs.flush();
+    }
+
+    /// C3a: last-resort kill after a shutdown wait timed out.
+    pub fn force_kill_script(&self) {
+        #[cfg(unix)]
+        if let Some(run_as) = self.limits.run_as {
+            if let Err(error) = supervisor::kill_uid_processes(run_as) {
+                self.logs
+                    .append(&format!("[host] the script user's processes: {error}"));
+            }
+            return;
+        }
+        let pid = lock(&self.running)
+            .as_ref()
+            .map_or(0, |running| running.handle.pid.load(Ordering::Relaxed));
+        if pid != 0
+            && let Err(error) = supervisor::force_kill(pid)
+        {
+            self.logs.append(&format!(
+                "[host] could not kill the script (pid {pid}): {error}"
+            ));
+        }
+    }
+
+    /// C3: signals the running script's supervisor to stop, without taking its handle or
+    /// clearing its temporary folder yet.
+    pub fn request_stop(&self) {
+        if let Some(running) = lock(&self.running).as_ref() {
+            running.handle.stop();
+        }
+    }
+
+    /// C3a: waits until the running supervisor confirms its child is dead, up to `timeout`.
+    /// True when nothing is running or the confirmation arrived.
+    pub async fn wait_stopped(&self, timeout: Duration) -> bool {
+        let finished = lock(&self.running)
+            .as_ref()
+            .map(|running| running.handle.finished());
+        match finished {
+            Some(mut finished) => {
+                if *finished.borrow() {
+                    return true;
+                }
+                matches!(
+                    tokio::time::timeout(timeout, finished.wait_for(|done| *done)).await,
+                    Ok(Ok(_))
+                )
+            }
+            None => true,
+        }
+    }
+
+    pub fn is_running(&self) -> bool {
+        lock(&self.running).is_some()
+    }
+
+    /// Starts, dropped events, and the request latency percentiles, for `status`.
+    pub fn counters(&self) -> Value {
+        let (starts, dropped) = lock(&self.running)
+            .as_ref()
+            .map_or((0, 0), |r| r.handle.counters());
+        let latencies = lock(&self.latencies);
+        json!({
+            "running": lock(&self.running).is_some(),
+            "starts": starts,
+            "droppedEvents": dropped,
+            "requests": latencies.len(),
+            "p50Ms": percentile(&latencies, 0.50),
+            "p95Ms": percentile(&latencies, 0.95),
+            "stopFailures": self.stop_failures.load(std::sync::atomic::Ordering::Relaxed),
+            "commands": lock(&self.commands).iter().map(|c| c.name.clone()).collect::<Vec<_>>(),
+        })
+    }
+
+    /// Reads changes and hands their events to the script until the account's changes end.
+    pub async fn run_events(self: Arc<Self>) {
+        let mut changes = self.account.subscribe();
+        let mut yapp_updates = self.account.subscribe_yapp_updates();
+        let mut source = EventSource::new(self.account.account_id());
+        let spaces = self
+            .account
+            .call(AccountCall::Spaces)
+            .await
+            .ok()
+            .and_then(|list| {
+                Some(
+                    list["spaces"]
+                        .as_array()?
+                        .iter()
+                        .filter_map(|space| space["spaceId"].as_str().map(str::to_owned))
+                        .collect(),
+                )
+            })
+            .unwrap_or_default();
+        source.prime(self.account.as_ref(), &spaces).await;
+        self.refresh_listen().await;
+        let mut yapp_serials = self.prime_yapps().await;
+        let mut dirty_yapps: BTreeSet<String> = BTreeSet::new();
+        let mut flush = tokio::time::interval(crate::kv::FLUSH_EVERY);
+        let mut polls = tokio::time::interval(Duration::from_secs(15));
+        loop {
+            if self.listen_dirty.swap(false, Ordering::Relaxed) {
+                self.refresh_listen().await;
+            }
+            if !dirty_yapps.is_empty() {
+                let batch = std::mem::take(&mut dirty_yapps);
+                for instance in batch {
+                    self.dispatch_yapp(&instance, &mut yapp_serials).await;
+                    // A5: one read per instance at a time; a notice that arrives during the
+                    // read becomes one more pass, never a queue of reads.
+                    drain_yapp_notices(&mut yapp_updates, &mut dirty_yapps);
+                }
+                continue;
+            }
+            tokio::select! {
+                _ = flush.tick() => {
+                    self.kv.flush_if_due();
+                    continue;
+                }
+                _ = polls.tick() => {
+                    if !self.is_running() {
+                        continue;
+                    }
+                    for event in source.close_due_polls(crate::events::now_ms()) {
+                        self.dispatch(event);
+                    }
+                    continue;
+                }
+                routed = source.next(self.account.as_ref(), &mut changes, None) => {
+                    let Some(routed) = routed else { return };
+                    if !self.is_running() {
+                        continue;
+                    }
+                    for event in routed {
+                        self.dispatch(event);
+                    }
+                }
+                notice = yapp_updates.recv() => {
+                    match notice {
+                        Ok(notice) => {
+                            dirty_yapps.insert(
+                                data_encoding::HEXLOWER.encode(&notice.instance));
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                    }
+                }
+            }
+        }
+    }
+
+    /// The last local serial of every channel Yapp this device holds: the point a bot's
+    /// `yapp_update` events start from (it sees what happens after it starts).
+    async fn prime_yapps(&self) -> BTreeMap<String, u64> {
+        let mut serials = BTreeMap::new();
+        let Ok(answer) = self.account.call(AccountCall::Yapps).await else {
+            return serials;
+        };
+        for yapp in answer["yapps"].as_array().into_iter().flatten() {
+            if let (Some(instance), Some(serial)) =
+                (yapp["instance"].as_str(), yapp["serial"].as_u64())
+            {
+                serials.insert(instance.to_owned(), serial);
+            }
+        }
+        serials
+    }
+
+    /// Reads the updates of `instance` past what this bot saw and dispatches them.
+    async fn dispatch_yapp(&self, instance: &str, seen: &mut BTreeMap<String, u64>) {
+        if !self.is_running() {
+            return;
+        }
+        for event in self.read_yapp_events(instance, seen).await {
+            self.dispatch(event);
+        }
+    }
+
+    /// Reads every page of `instance` past the cursor, oldest first. The cursor moves to each
+    /// page's last local serial, so a burst over [`MAX_YAPP_UPDATES`] loses nothing.
+    async fn read_yapp_events(
+        &self,
+        instance: &str,
+        seen: &mut BTreeMap<String, u64>,
+    ) -> Vec<Routed> {
+        let mut events = Vec::new();
+        loop {
+            let after = seen.get(instance).copied().unwrap_or(0);
+            let answer = match self
+                .call(AccountCall::YappUpdates {
+                    instance: instance.to_owned(),
+                    after_serial: after,
+                    limit: MAX_YAPP_UPDATES,
+                })
+                .await
+            {
+                Ok(answer) => answer,
+                Err(refusal) => {
+                    // A DM instance, or one no longer held, is not this bot's to read.
+                    if !matches!(refusal.code, ErrorCode::NotFound | ErrorCode::Forbidden) {
+                        self.logs
+                            .append(&format!("yapp {instance}: {}", refusal.message));
+                    }
+                    return events;
+                }
+            };
+            let space = answer["space"].as_str().unwrap_or_default().to_owned();
+            let channel = answer["channel"].as_str().unwrap_or_default().to_owned();
+            let updates = answer["updates"].as_array().cloned().unwrap_or_default();
+            // A1 residue: advance by the last raw page row, even when every row was filtered.
+            let page_last = answer["page_last_serial"]
+                .as_u64()
+                .unwrap_or(after)
+                .max(after);
+            let page_rows = answer["page_rows"].as_u64().unwrap_or(updates.len() as u64);
+            // A3: a revoked channel access stops its Yapp events; the cursor still advances.
+            if !self.can_read_channel(&space, &channel).await {
+                let latest = answer["latest_serial"].as_u64().unwrap_or(after).max(after);
+                seen.insert(instance.to_owned(), latest);
+                return events;
+            }
+            let mut last_local = page_last;
+            for update in &updates {
+                if let Some(local) = update["local_serial"].as_u64() {
+                    last_local = last_local.max(local);
+                }
+                let Some(payload) = update.get("payload") else {
+                    continue;
+                };
+                if !protocol::safe_json(payload, 0) {
+                    self.logs
+                        .append(&format!("yapp {instance}: dropped an unsafe payload"));
+                    continue;
+                }
+                let mut event = protocol::event(
+                    "yapp_update",
+                    json!({
+                        "instance": instance,
+                        "channel": channel,
+                        "sender": update["sender"],
+                        "payload": payload,
+                        "serial": update["local_serial"],
+                        "author_serial": update["serial"],
+                    }),
+                );
+                event["space"] = json!(space);
+                events.push(Routed {
+                    space: space.clone(),
+                    actor: update["sender"].as_str().map(str::to_owned),
+                    text: None,
+                    event,
+                });
+            }
+            if last_local <= after {
+                let latest = answer["latest_serial"].as_u64().unwrap_or(after).max(after);
+                seen.insert(instance.to_owned(), latest);
+                break;
+            }
+            seen.insert(instance.to_owned(), last_local);
+            if page_rows < MAX_YAPP_UPDATES as u64 {
+                break;
+            }
+        }
+        events
+    }
+
+    /// A3: whether the bot may read `channel` now.
+    async fn can_read_channel(&self, space: &str, channel: &str) -> bool {
+        let Ok(channels) = self
+            .call(AccountCall::Channels {
+                space: space.to_owned(),
+            })
+            .await
+        else {
+            return false;
+        };
+        channels["channels"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|row| row["channelId"].as_str() == Some(channel))
+    }
+
+    /// Applies the manifest's `listen` at once for what needs no lookup: its event names and
+    /// channel ids. With channel names the channel set starts empty until [`Self::refresh_listen`]
+    /// resolves them, so an event never leaks through the moment a script starts.
+    fn apply_manifest_sync(&self, dir: &Path) {
+        let Ok(manifest) = package::read_manifest(dir) else {
+            *lock(&self.subscription) = Subscription::default();
+            return;
+        };
+        let Some(listen) = manifest.listen else {
+            *lock(&self.subscription) = Subscription::default();
+            return;
+        };
+        let events = if listen.events.is_empty() {
+            None
+        } else {
+            let mut known = BTreeSet::new();
+            for event in &listen.events {
+                if let Some(event) = protocol::canonical_event(event) {
+                    known.insert(event.to_owned());
+                }
+            }
+            Some(known)
+        };
+        let mut channels = BTreeSet::new();
+        for channel in &listen.channels {
+            if hex_id(channel) {
+                channels.insert(channel.to_ascii_lowercase());
+            }
+        }
+        *lock(&self.subscription) = Subscription {
+            channels: (!listen.channels.is_empty()).then_some(channels),
+            events,
+        };
+    }
+
+    /// Replaces the filter from the running script's manifest (`listen`), when it has one.
+    async fn refresh_listen(&self) {
+        let Some(dir) = self.dir() else {
+            return;
+        };
+        let Ok(manifest) = package::read_manifest(&dir) else {
+            *lock(&self.subscription) = Subscription::default();
+            return;
+        };
+        let Some(listen) = manifest.listen else {
+            *lock(&self.subscription) = Subscription::default();
+            return;
+        };
+        match self
+            .resolve_subscription(&listen.channels, &listen.events, false)
+            .await
+        {
+            Ok(subscription) => *lock(&self.subscription) = subscription,
+            Err(refusal) => self
+                .logs
+                .append(&format!("manifest listen ignored: {}", refusal.message)),
+        }
+    }
+
+    /// The filter a set of channel ids or names and event names names, or why it does not.
+    /// `strict` refuses an unknown channel name (a runtime `subscribe`); a manifest's name
+    /// that no longer exists is skipped instead.
+    async fn resolve_subscription(
+        &self,
+        channels: &[String],
+        events: &[String],
+        strict: bool,
+    ) -> Result<Subscription, Refusal> {
+        let events = if events.is_empty() {
+            None
+        } else {
+            let mut known = BTreeSet::new();
+            for event in events {
+                let Some(event) = protocol::canonical_event(event) else {
+                    return Err(Refusal::invalid(format!("unknown event {event:?}")));
+                };
+                known.insert(event.to_owned());
+            }
+            Some(known)
+        };
+        let channels = if channels.is_empty() {
+            None
+        } else {
+            let mut ids = BTreeSet::new();
+            let mut names = Vec::new();
+            for channel in channels {
+                if hex_id(channel) {
+                    ids.insert(channel.to_ascii_lowercase());
+                } else if package::valid_listen_text(channel) {
+                    names.push(channel.clone());
+                } else {
+                    return Err(Refusal::invalid(format!("bad channel filter {channel:?}")));
+                }
+            }
+            if !names.is_empty() {
+                let resolved = self.channel_names().await?;
+                for name in names {
+                    match resolved.get(&name) {
+                        Some(found) => ids.extend(found.iter().cloned()),
+                        None if strict => {
+                            return Err(Refusal::invalid(format!("no channel named {name:?}")));
+                        }
+                        None => self
+                            .logs
+                            .append(&format!("listen: no channel named {name:?}")),
+                    }
+                }
+            }
+            Some(ids)
+        };
+        Ok(Subscription { channels, events })
+    }
+
+    /// Every readable channel's name, by id, across the Spaces the bot is in.
+    async fn channel_names(&self) -> Result<BTreeMap<String, Vec<String>>, Refusal> {
+        let mut names: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let spaces = self.call(AccountCall::Spaces).await?;
+        for space in spaces["spaces"].as_array().into_iter().flatten() {
+            let Some(space) = space["spaceId"].as_str() else {
+                continue;
+            };
+            let channels = self
+                .call(AccountCall::Channels {
+                    space: space.to_owned(),
+                })
+                .await?;
+            for channel in channels["channels"].as_array().into_iter().flatten() {
+                let (Some(id), Some(name)) =
+                    (channel["channelId"].as_str(), channel["name"].as_str())
+                else {
+                    continue;
+                };
+                names
+                    .entry(name.to_owned())
+                    .or_default()
+                    .push(id.to_owned());
+            }
+        }
+        Ok(names)
+    }
+
+    /// Hands `routed` to the script: a new message naming a registered slash command arrives
+    /// as `command`, everything else as it is.
+    pub fn dispatch(&self, routed: Routed) {
+        let own = self.account.account_id();
+        if routed.actor.is_some() && routed.actor == own {
+            return;
+        }
+        let running = lock(&self.running);
+        let Some(running) = running.as_ref() else {
+            return;
+        };
+        let invocation = routed.text.as_deref().and_then(|text| {
+            let rest = text.strip_prefix('/')?;
+            let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+            Some((name.to_owned(), args.trim().to_owned()))
+        });
+        // SEAM (lane feat/bot-account-flag): a message carrying the structured invocation ext
+        // field gives `{bot, name, options}` directly; read it here, before the text fallback.
+        let commands = lock(&self.commands).clone();
+        let registered = invocation
+            .as_ref()
+            .and_then(|(name, args)| Some((commands.iter().find(|c| &c.name == name)?, args)));
+        let Some((registered, args)) = registered else {
+            if self.allows(&routed.event) {
+                running.handle.send_event(routed.event);
+            }
+            return;
+        };
+        let mut event = routed.event;
+        event["event"] = json!("command");
+        event["name"] = json!(registered.name);
+        event["args"] = json!(args);
+        event["invoker"] = event["message"]["author"].clone();
+        match protocol::parse_invocation(registered, args) {
+            Ok(options) => event["options"] = Value::Object(options),
+            Err(reason) => {
+                event["options"] = json!({});
+                event["invalid"] = json!(reason);
+            }
+        }
+        if !self.allows(&event) {
+            return;
+        }
+        if let (Some(id), Some(invoker)) = (
+            event["message"]["id"].as_str(),
+            event["invoker"]["account"].as_str(),
+        ) {
+            let mut invocations = lock(&self.invocations);
+            if invocations.len() >= INVOCATIONS {
+                invocations.pop_front();
+            }
+            invocations.push_back((id.to_owned(), invoker.to_owned()));
+        }
+        running.handle.send_event(event);
+    }
+
+    /// Whether the running script's filter wants `event`.
+    fn allows(&self, event: &Value) -> bool {
+        let name = event["event"].as_str().unwrap_or_default();
+        lock(&self.subscription).allows(name, event)
+    }
+
+    fn invoker(&self, message: &str) -> Option<String> {
+        lock(&self.invocations)
+            .iter()
+            .rev()
+            .find(|(id, _)| id == message)
+            .map(|(_, invoker)| invoker.clone())
+    }
+
+    fn dir(&self) -> Option<PathBuf> {
+        lock(&self.running)
+            .as_ref()
+            .map(|running| running.dir.clone())
+    }
+
+    async fn call(&self, call: AccountCall) -> Result<Value, Refusal> {
+        self.account.call(call).await.map_err(refused)
+    }
+
+    /// The app's own id of the message created by `id`.
+    async fn message_id(&self, space: &str, channel: &str, id: &str) -> Result<String, Refusal> {
+        let around = self
+            .call(AccountCall::MessageAround {
+                space: space.to_owned(),
+                channel: channel.to_owned(),
+                id: id.to_owned(),
+            })
+            .await?;
+        around["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|m| m["createOperationId"].as_str() == Some(id))
+            .and_then(|m| m["messageId"].as_str().map(str::to_owned))
+            .ok_or_else(|| Refusal::new(ErrorCode::NotFound, "no such message"))
+    }
+
+    fn kv_refused(error: KvError) -> Refusal {
+        match error {
+            KvError::Quota => Refusal::new(ErrorCode::Quota, "the bot's store is full (1 MiB)"),
+            KvError::Invalid(reason) => Refusal::invalid(reason),
+        }
+    }
+
+    async fn execute(&self, kind: &str, body: Value) -> Result<Value, Refusal> {
+        match kind {
+            "send_message" => {
+                let text_body = body["text"].as_str().unwrap_or_default().to_owned();
+                if body["ephemeral"] == true {
+                    let invocation = text(&body, "reply_to")?;
+                    let invoker = self.invoker(invocation).ok_or_else(|| {
+                        Refusal::invalid("an ephemeral reply answers a recent command invocation")
+                    })?;
+                    self.call(AccountCall::SendDirect {
+                        account: invoker,
+                        text: text_body,
+                    })
+                    .await?;
+                    return Ok(json!({"message_id": Value::Null, "ephemeral": true}));
+                }
+                let dir = self.dir().unwrap_or_default();
+                let files = body["files"]
+                    .as_array()
+                    .map(|files| {
+                        if files.len() > MAX_FILES {
+                            return Err(Refusal::invalid(format!("at most {MAX_FILES} files")));
+                        }
+                        files
+                            .iter()
+                            .map(|f| bot_file(&dir, f.as_str().unwrap_or_default()))
+                            .collect::<Result<Vec<_>, _>>()
+                    })
+                    .transpose()?
+                    .unwrap_or_default();
+                let sticker = match &body["sticker"] {
+                    Value::Null => None,
+                    sticker if sticker["pack"] == "space" => Some(text(sticker, "id")?.to_owned()),
+                    _ => {
+                        return Err(Refusal::invalid(
+                            "a sticker is {\"pack\":\"space\",\"id\":...}",
+                        ));
+                    }
+                };
+                if text_body.is_empty() && files.is_empty() && sticker.is_none() {
+                    return Err(Refusal::invalid("nothing to send"));
+                }
+                let sent = self
+                    .call(AccountCall::Send {
+                        space: text(&body, "space")?.to_owned(),
+                        channel: text(&body, "channel")?.to_owned(),
+                        thread: optional(&body, "thread"),
+                        text: text_body,
+                        reply_to: optional(&body, "reply_to"),
+                        files,
+                        sticker,
+                    })
+                    .await?;
+                Ok(json!({"message_id": sent["message_id"]}))
+            }
+            "edit_message" => {
+                self.call(AccountCall::Edit {
+                    space: text(&body, "space")?.to_owned(),
+                    channel: text(&body, "channel")?.to_owned(),
+                    id: text(&body, "message_id")?.to_owned(),
+                    text: text(&body, "text")?.to_owned(),
+                })
+                .await?;
+                Ok(json!({}))
+            }
+            "delete_message" => {
+                self.call(AccountCall::Delete {
+                    space: text(&body, "space")?.to_owned(),
+                    channel: text(&body, "channel")?.to_owned(),
+                    id: text(&body, "message_id")?.to_owned(),
+                })
+                .await?;
+                Ok(json!({}))
+            }
+            "react" | "unreact" => {
+                let (space, channel) = (text(&body, "space")?, text(&body, "channel")?);
+                let message = self
+                    .message_id(space, channel, text(&body, "message_id")?)
+                    .await?;
+                self.call(AccountCall::React {
+                    space: space.to_owned(),
+                    channel: channel.to_owned(),
+                    message_id: message,
+                    emoji: text(&body, "emoji")?.to_owned(),
+                    present: kind == "react",
+                })
+                .await?;
+                Ok(json!({}))
+            }
+            "create_thread" => {
+                let created = self
+                    .call(AccountCall::CreateThread {
+                        space: text(&body, "space")?.to_owned(),
+                        channel: text(&body, "channel")?.to_owned(),
+                        title: text(&body, "title")?.to_owned(),
+                        anchor: optional(&body, "anchor"),
+                        text: body["text"].as_str().unwrap_or_default().to_owned(),
+                    })
+                    .await?;
+                Ok(json!({"thread": created["thread"]}))
+            }
+            "send_yapp" => {
+                let dir = self
+                    .dir()
+                    .ok_or_else(|| Refusal::new(ErrorCode::Internal, "the bot is not running"))?;
+                let yapp = yapp_source(&dir, text(&body, "yapp")?)?;
+                let title = optional(&body, "title")
+                    .map(|title| {
+                        if title.chars().count() > 80 || title.chars().any(char::is_control) {
+                            Err(Refusal::invalid("title is at most 80 plain characters"))
+                        } else {
+                            Ok(title)
+                        }
+                    })
+                    .transpose()?;
+                let sent = self
+                    .call(AccountCall::SendYapp {
+                        space: text(&body, "space")?.to_owned(),
+                        channel: text(&body, "channel")?.to_owned(),
+                        yapp,
+                        title,
+                    })
+                    .await?;
+                Ok(json!({"instance": sent["instance"]}))
+            }
+            "update_yapp" => {
+                let payload = body
+                    .get("payload")
+                    .ok_or_else(|| Refusal::invalid("payload is required"))?;
+                if !protocol::safe_json(payload, 0) {
+                    return Err(Refusal::invalid(
+                        "payload holds a forbidden key or is too deep",
+                    ));
+                }
+                let payload = serde_json::to_string(payload)
+                    .map_err(|error| Refusal::invalid(format!("payload: {error}")))?;
+                if payload.len() > WEBXDC_MAX_UPDATE_BYTES {
+                    return Err(Refusal::invalid(format!(
+                        "payload is over {WEBXDC_MAX_UPDATE_BYTES} bytes"
+                    )));
+                }
+                let summary = update_summary(
+                    body.get("payload")
+                        .ok_or_else(|| Refusal::invalid("payload is required"))?,
+                );
+                self.call(AccountCall::UpdateYapp {
+                    instance: text(&body, "instance")?.to_owned(),
+                    payload,
+                    summary,
+                })
+                .await?;
+                Ok(json!({}))
+            }
+            "send_poll" => {
+                let question = text(&body, "question")?;
+                if question.chars().count() > hub_core::direct_message::POLL_QUESTION_CHARS
+                    || question.chars().any(char::is_control)
+                {
+                    return Err(Refusal::invalid("question is too long or not plain text"));
+                }
+                let options = body["options"]
+                    .as_array()
+                    .ok_or_else(|| Refusal::invalid("options is required"))?;
+                if !(hub_core::direct_message::POLL_MIN_OPTIONS
+                    ..=hub_core::direct_message::POLL_OPTIONS)
+                    .contains(&options.len())
+                {
+                    return Err(Refusal::invalid("a poll has 2 to 10 options"));
+                }
+                let mut cleaned = Vec::with_capacity(options.len());
+                for option in options {
+                    let option = option
+                        .as_str()
+                        .filter(|option| {
+                            !option.is_empty()
+                                && option.chars().count()
+                                    <= hub_core::direct_message::POLL_OPTION_CHARS
+                                && !option.chars().any(char::is_control)
+                        })
+                        .ok_or_else(|| Refusal::invalid("bad poll option"))?;
+                    cleaned.push(option.to_owned());
+                }
+                let duration = body["duration_s"]
+                    .as_u64()
+                    .filter(|seconds| (1..=MAX_POLL_SECONDS).contains(seconds))
+                    .ok_or_else(|| Refusal::invalid("duration_s is out of range"))?;
+                let poll = self
+                    .call(AccountCall::SendPoll {
+                        space: text(&body, "space")?.to_owned(),
+                        channel: text(&body, "channel")?.to_owned(),
+                        question: question.to_owned(),
+                        options: cleaned,
+                        multiple: body["multi"].as_bool().unwrap_or(false),
+                        duration_s: duration,
+                    })
+                    .await?;
+                Ok(json!({"poll": poll["poll"], "message_id": poll["message_id"]}))
+            }
+            "subscribe" => {
+                let list = |field: &str| -> Result<Vec<String>, Refusal> {
+                    match body.get(field) {
+                        None | Some(Value::Null) => Ok(Vec::new()),
+                        Some(Value::Array(values)) => values
+                            .iter()
+                            .map(|value| {
+                                value.as_str().map(str::to_owned).ok_or_else(|| {
+                                    Refusal::invalid(format!("{field} must name strings"))
+                                })
+                            })
+                            .collect(),
+                        _ => Err(Refusal::invalid(format!("{field} must be an array"))),
+                    }
+                };
+                let channels = list("channels")?;
+                let events = list("events")?;
+                let subscription = self.resolve_subscription(&channels, &events, true).await?;
+                let answer = json!({
+                    "channels": subscription.channels.as_ref().map(BTreeSet::len),
+                    "events": subscription.events.as_ref().map(BTreeSet::len),
+                });
+                *lock(&self.subscription) = subscription;
+                Ok(answer)
+            }
+            "timeout" => {
+                let seconds = body["seconds"]
+                    .as_u64()
+                    .filter(|s| *s > 0)
+                    .ok_or_else(|| Refusal::invalid("seconds is required"))?;
+                self.call(AccountCall::TimeOut {
+                    space: text(&body, "space")?.to_owned(),
+                    account: text(&body, "account")?.to_owned(),
+                    duration_ms: timeout_ms(seconds),
+                })
+                .await?;
+                Ok(json!({"seconds": timeout_ms(seconds) / 1000}))
+            }
+            "kick" | "ban" => {
+                let (space, account) = (
+                    text(&body, "space")?.to_owned(),
+                    text(&body, "account")?.to_owned(),
+                );
+                self.call(if kind == "kick" {
+                    AccountCall::Kick { space, account }
+                } else {
+                    AccountCall::Ban { space, account }
+                })
+                .await?;
+                Ok(json!({}))
+            }
+            "register_commands" => {
+                let commands: Vec<SlashCommand> = serde_json::from_value(body["commands"].clone())
+                    .map_err(|e| Refusal::invalid(format!("commands: {e}")))?;
+                protocol::validate_commands(&commands).map_err(Refusal::invalid)?;
+                // SEAM (lane feat/bot-account-flag): publish the signed command-list record
+                // with the bot's member card here, so every client can offer autocomplete.
+                let count = commands.len();
+                *lock(&self.commands) = commands;
+                Ok(json!({"registered": count}))
+            }
+            "set_profile" => {
+                self.call(AccountCall::SetProfile {
+                    name: optional(&body, "name"),
+                    about: body["about"].as_str().map(str::to_owned),
+                    avatar_png: None,
+                })
+                .await?;
+                Ok(json!({}))
+            }
+            "list_members" => {
+                let limit = body["limit"]
+                    .as_u64()
+                    .unwrap_or(100)
+                    .clamp(1, MAX_MEMBERS_PAGE);
+                let page = self
+                    .call(AccountCall::MembersPage {
+                        space: text(&body, "space")?.to_owned(),
+                        after: optional(&body, "after"),
+                        limit: usize::try_from(limit).unwrap_or(100),
+                    })
+                    .await?;
+                let members: Vec<Value> = page["members"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|m| {
+                        json!({"account": m["accountId"], "name": m["displayName"],
+                            "owner": m["isOwner"], "admin": m["isAdmin"], "roles": m["roleIds"]})
+                    })
+                    .collect();
+                Ok(json!({"members": members, "next": page["next"]}))
+            }
+            "get_message" => {
+                let (space, channel, id) = (
+                    text(&body, "space")?,
+                    text(&body, "channel")?,
+                    text(&body, "message_id")?,
+                );
+                let around = self
+                    .call(AccountCall::MessageAround {
+                        space: space.to_owned(),
+                        channel: channel.to_owned(),
+                        id: id.to_owned(),
+                    })
+                    .await?;
+                let dto = around["messages"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|m| m["createOperationId"].as_str() == Some(id))
+                    .ok_or_else(|| Refusal::new(ErrorCode::NotFound, "no such message"))?;
+                let author = dto["authorAccountId"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned();
+                let name = self
+                    .call(AccountCall::MembersById {
+                        space: space.to_owned(),
+                        accounts: vec![author],
+                    })
+                    .await
+                    .ok()
+                    .and_then(|m| m["members"][0]["displayName"].as_str().map(str::to_owned))
+                    .unwrap_or_default();
+                Ok(
+                    json!({"message": crate::events::message(dto, &name, self.account.account_id().as_deref())}),
+                )
+            }
+            "kv_get" => {
+                let value = self.kv.get(text(&body, "key")?).map_err(Self::kv_refused)?;
+                Ok(json!({"value": value}))
+            }
+            "kv_set" => {
+                if body.get("value").is_none() {
+                    return Err(Refusal::invalid("value is required"));
+                }
+                self.kv
+                    .set(text(&body, "key")?, body["value"].clone())
+                    .map_err(Self::kv_refused)?;
+                Ok(json!({}))
+            }
+            "kv_delete" => {
+                let deleted = self
+                    .kv
+                    .delete(text(&body, "key")?)
+                    .map_err(Self::kv_refused)?;
+                Ok(json!({"deleted": deleted}))
+            }
+            "kv_list" => {
+                let limit = body["limit"].as_u64().unwrap_or(100);
+                let (keys, next) = self.kv.list(
+                    body["prefix"].as_str().unwrap_or_default(),
+                    body["after"].as_str(),
+                    usize::try_from(limit).unwrap_or(crate::kv::MAX_LIST),
+                );
+                Ok(json!({"keys": keys, "next": next}))
+            }
+            other => Err(Refusal::invalid(format!("unknown request {other}"))),
+        }
+    }
+}
+
+impl Host for BotHost {
+    fn hello(&self, bot: &str) -> BoxFuture<'_, Value> {
+        let bot = bot.to_owned();
+        Box::pin(async move {
+            let spaces: Vec<Value> = self
+                .account
+                .call(AccountCall::Spaces)
+                .await
+                .ok()
+                .and_then(|list| list["spaces"].as_array().cloned())
+                .unwrap_or_default()
+                .into_iter()
+                .map(|space| json!({"id": space["spaceId"], "name": space["name"]}))
+                .collect();
+            protocol::hello(
+                &bot,
+                &self.account.account_id().unwrap_or_default(),
+                Value::Array(spaces),
+            )
+        })
+    }
+
+    fn handle<'a>(
+        &'a self,
+        _bot: &'a str,
+        kind: &'a str,
+        body: Value,
+    ) -> BoxFuture<'a, Result<Value, Refusal>> {
+        Box::pin(async move {
+            let started = Instant::now();
+            let answer = self.execute(kind, body).await;
+            let mut latencies = lock(&self.latencies);
+            if latencies.len() >= LATENCIES {
+                latencies.pop_front();
+            }
+            latencies.push_back(started.elapsed());
+            answer
+        })
+    }
+
+    fn log(&self, line: &str) {
+        self.logs.append(line);
+    }
+
+    fn stop_failed(&self, line: &str) {
+        self.stop_failures
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.logs.append(line);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timeouts_round_up_to_the_apps_lengths() {
+        assert_eq!(timeout_ms(1), 60_000);
+        assert_eq!(timeout_ms(60), 60_000);
+        assert_eq!(timeout_ms(61), 5 * 60_000);
+        assert_eq!(timeout_ms(3600), 60 * 60_000);
+        assert_eq!(timeout_ms(u64::MAX), 7 * 24 * 60 * 60_000);
+    }
+
+    #[test]
+    fn percentiles_read_the_kept_latencies() {
+        let mut kept = VecDeque::new();
+        assert_eq!(percentile(&kept, 0.95), None);
+        for ms in 1..=100 {
+            kept.push_back(Duration::from_millis(ms));
+        }
+        assert_eq!(percentile(&kept, 0.95), Some(95));
+        assert_eq!(percentile(&kept, 0.50), Some(51));
+    }
+
+    #[test]
+    fn a_bot_sends_only_files_inside_its_own_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("bot");
+        std::fs::create_dir_all(dir.join("assets")).unwrap();
+        std::fs::write(dir.join("assets/die.png"), b"png").unwrap();
+        std::fs::write(root.path().join("secret.txt"), b"no").unwrap();
+        assert!(bot_file(&dir, "assets/die.png").is_ok());
+        assert_eq!(
+            bot_file(&dir, "../secret.txt").unwrap_err().code,
+            ErrorCode::Forbidden
+        );
+        assert_eq!(
+            bot_file(&dir, &root.path().join("secret.txt").display().to_string())
+                .unwrap_err()
+                .code,
+            ErrorCode::Forbidden
+        );
+        assert_eq!(
+            bot_file(&dir, "missing.png").unwrap_err().code,
+            ErrorCode::NotFound
+        );
+        assert_eq!(
+            bot_file(&dir, "assets").unwrap_err().code,
+            ErrorCode::Forbidden
+        );
+    }
+
+    #[test]
+    fn a_package_yapp_must_be_an_xdc_inside_the_package() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("bot");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("checklist.xdc"), b"PK\x05\x06").unwrap();
+        std::fs::write(dir.join("notes.txt"), b"no").unwrap();
+        std::fs::write(root.path().join("secret.xdc"), b"PK\x05\x06").unwrap();
+        assert_eq!(
+            yapp_source(&dir, "package:checklist.xdc").unwrap(),
+            YappSource::Package {
+                path: dir.join("checklist.xdc").canonicalize().unwrap()
+            }
+        );
+        assert_eq!(
+            yapp_source(&dir, "package:../secret.xdc").unwrap_err().code,
+            ErrorCode::Forbidden
+        );
+        assert_eq!(
+            yapp_source(
+                &dir,
+                &format!("package:{}", root.path().join("secret.xdc").display())
+            )
+            .unwrap_err()
+            .code,
+            ErrorCode::Forbidden
+        );
+        assert_eq!(
+            yapp_source(&dir, "package:notes.txt").unwrap_err().code,
+            ErrorCode::Invalid
+        );
+        assert_eq!(
+            yapp_source(&dir, "package:missing.xdc").unwrap_err().code,
+            ErrorCode::NotFound
+        );
+        assert_eq!(
+            yapp_source(&dir, "package:").unwrap_err().code,
+            ErrorCode::Forbidden
+        );
+        #[cfg(windows)]
+        assert_eq!(
+            yapp_source(&dir, r"package:C:\secret.xdc")
+                .unwrap_err()
+                .code,
+            ErrorCode::Forbidden
+        );
+        assert_eq!(
+            yapp_source(&dir, "catalog-app").unwrap(),
+            YappSource::Catalog {
+                id: "catalog-app".into()
+            }
+        );
+        assert_eq!(yapp_source(&dir, "").unwrap_err().code, ErrorCode::Invalid);
+    }
+
+    async fn host() -> (Arc<BotHost>, Arc<crate::bot::fake::FakeAccount>) {
+        let root = tempfile::tempdir().unwrap().keep();
+        let account = crate::bot::fake::FakeAccount::new(&root);
+        let host = BotHost::new("echo", account.clone(), Limits::default());
+        (host, account)
+    }
+
+    #[tokio::test]
+    async fn poll_requests_are_bounded_before_the_account() {
+        let (host, account) = host().await;
+        let mut body = json!({
+            "space": "s", "channel": "c", "question": "Lunch?",
+            "options": ["Pizza", "Salad"], "duration_s": 60
+        });
+        assert!(host.execute("send_poll", body.clone()).await.is_ok());
+        assert!(matches!(
+            lock(&account.calls).last(),
+            Some(AccountCall::SendPoll {
+                multiple: false,
+                ..
+            })
+        ));
+        body["options"] = json!(["one"]);
+        assert_eq!(
+            host.execute("send_poll", body.clone())
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Invalid
+        );
+        body["options"] = json!(["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k"]);
+        assert_eq!(
+            host.execute("send_poll", body.clone())
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Invalid
+        );
+        body["options"] = json!(["Pizza", "Pizza"]);
+        // Duplicates are the app's refusal, not the host's: the call goes on.
+        assert!(host.execute("send_poll", body.clone()).await.is_ok());
+        body["duration_s"] = json!(0);
+        assert_eq!(
+            host.execute("send_poll", body).await.unwrap_err().code,
+            ErrorCode::Invalid
+        );
+    }
+
+    #[tokio::test]
+    async fn update_payloads_are_plain_and_bounded() {
+        let (host, account) = host().await;
+        let ok = json!({"instance": "i", "payload": {"type": "move", "x": 1}});
+        host.execute("update_yapp", ok).await.unwrap();
+        assert!(matches!(
+            lock(&account.calls).last(),
+            Some(AccountCall::UpdateYapp { payload, .. }) if payload == r#"{"type":"move","x":1}"#
+        ));
+        let unsafe_payload = json!({
+            "instance": "i",
+            "payload": {"type": "move", "__proto__": {"polluted": true}}
+        });
+        assert_eq!(
+            host.execute("update_yapp", unsafe_payload)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Invalid
+        );
+        let mut deep = json!({"leaf": true});
+        for _ in 0..9 {
+            deep = json!({"next": deep});
+        }
+        assert_eq!(
+            host.execute("update_yapp", json!({"instance": "i", "payload": deep}))
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Invalid
+        );
+        let large = json!({"instance": "i", "payload": {"text": "x".repeat(20_000)}});
+        assert_eq!(
+            host.execute("update_yapp", large).await.unwrap_err().code,
+            ErrorCode::Invalid
+        );
+    }
+
+    #[tokio::test]
+    async fn subscriptions_refuse_unknown_events_and_filter_events() {
+        let (host, _) = host().await;
+        assert_eq!(
+            host.execute("subscribe", json!({"events": ["no_such_event"]}))
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Invalid
+        );
+        let answer = host
+            .execute(
+                "subscribe",
+                json!({"channels": ["a".repeat(64)], "events": ["message"]}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(answer["channels"], 1);
+        assert_eq!(answer["events"], 1);
+        let allowed = json!({"event": "message_created", "channel": "a".repeat(64)});
+        assert!(host.allows(&allowed));
+        let other_channel = json!({"event": "message_created", "channel": "b".repeat(64)});
+        assert!(!host.allows(&other_channel));
+        let other_event = json!({"event": "message_edited", "channel": "a".repeat(64)});
+        assert!(!host.allows(&other_event));
+        let member = json!({"event": "member_joined"});
+        assert!(!host.allows(&member));
+        // A new filter replaces the old one; no fields means everything again.
+        host.execute("subscribe", json!({})).await.unwrap();
+        assert!(host.allows(&other_event));
+        assert!(host.allows(&member));
+    }
+
+    /// A Yapp account with `total` updates, served in `limit`-sized pages.
+    struct YappAccount {
+        dir: PathBuf,
+        total: u64,
+        carry_rows: u64,
+        readable: bool,
+    }
+
+    use crate::account::MirrorFiles;
+
+    impl BotAccount for YappAccount {
+        fn account_id(&self) -> Option<String> {
+            Some("ab".repeat(32))
+        }
+        fn subscribe(&self) -> tokio::sync::broadcast::Receiver<hub_app::StateInvalidation> {
+            tokio::sync::broadcast::channel(1).0.subscribe()
+        }
+        fn set_mirror_file_modes(&self, _modes: &BTreeMap<String, MirrorFiles>) {}
+        fn data_dir(&self) -> PathBuf {
+            self.dir.clone()
+        }
+        fn subscribe_owner_packets(
+            &self,
+        ) -> tokio::sync::broadcast::Receiver<hub_app::bot_owner::BotOwnerPacket> {
+            tokio::sync::broadcast::channel(1).0.subscribe()
+        }
+        fn subscribe_yapp_updates(
+            &self,
+        ) -> tokio::sync::broadcast::Receiver<hub_app::webxdc::WebxdcUpdateNotice> {
+            tokio::sync::broadcast::channel(1).0.subscribe()
+        }
+        fn call(&self, call: AccountCall) -> BoxFuture<'_, Result<Value, AccountError>> {
+            let answer = match call {
+                AccountCall::Channels { .. } if self.readable => {
+                    json!({"channels": [{"channelId": "c", "name": "general"}]})
+                }
+                AccountCall::Channels { .. } => json!({"channels": []}),
+                AccountCall::YappUpdates {
+                    after_serial,
+                    limit,
+                    ..
+                } => {
+                    let rows: Vec<(u64, bool)> = (after_serial + 1..=self.total)
+                        .take(limit)
+                        .map(|serial| (serial, serial > self.carry_rows))
+                        .collect();
+                    let page_rows = rows.len();
+                    let page_last_serial = rows.last().map_or(after_serial, |(serial, _)| *serial);
+                    let updates: Vec<Value> = rows
+                        .into_iter()
+                        .filter(|(_, real)| *real)
+                        .map(|(serial, _)| {
+                            json!({
+                                "local_serial": serial,
+                                "serial": serial + 1000,
+                                "sender": "bb".repeat(32),
+                                "payload": {"type": "n", "n": serial},
+                            })
+                        })
+                        .collect();
+                    json!({
+                        "instance": "i",
+                        "space": "s",
+                        "channel": "c",
+                        "latest_serial": self.total,
+                        "page_last_serial": page_last_serial,
+                        "page_rows": page_rows,
+                        "updates": updates,
+                    })
+                }
+                _ => json!({}),
+            };
+            Box::pin(async move { Ok(answer) })
+        }
+    }
+
+    async fn yapp_host(total: u64, readable: bool) -> Arc<BotHost> {
+        yapp_host_with_carries(total, 0, readable).await
+    }
+
+    async fn yapp_host_with_carries(total: u64, carry_rows: u64, readable: bool) -> Arc<BotHost> {
+        let root = tempfile::tempdir().unwrap().keep();
+        let account = Arc::new(YappAccount {
+            dir: root,
+            total,
+            carry_rows,
+            readable,
+        });
+        BotHost::new("yapp", account, Limits::default())
+    }
+
+    /// A1: a burst over the page size is read page by page, in order, without losing any.
+    #[tokio::test]
+    async fn a_yapp_burst_is_read_to_the_end() {
+        let host = yapp_host(120, true).await;
+        let mut seen = BTreeMap::new();
+        let events = host.read_yapp_events("i", &mut seen).await;
+        assert_eq!(events.len(), 120);
+        assert_eq!(seen["i"], 120);
+        for (index, event) in events.iter().enumerate() {
+            let serial = index as u64 + 1;
+            assert_eq!(event.event["serial"], serial);
+            assert_eq!(event.event["author_serial"], serial + 1000);
+            assert_eq!(event.event["payload"]["n"], serial);
+        }
+    }
+
+    /// A1 residue: a full page of filtered carry rows does not jump past the real updates after
+    /// them.
+    #[tokio::test]
+    async fn a_page_of_carry_rows_does_not_skip_real_updates() {
+        let host = yapp_host_with_carries(60, 50, true).await;
+        let mut seen = BTreeMap::new();
+        let events = host.read_yapp_events("i", &mut seen).await;
+        assert_eq!(events.len(), 10);
+        assert_eq!(events[0].event["serial"], 51);
+        assert_eq!(events[9].event["serial"], 60);
+        assert_eq!(seen["i"], 60);
+    }
+
+    /// A3: a revoked channel read stops the events and still advances the cursor.
+    #[tokio::test]
+    async fn a_yapp_without_channel_access_emits_nothing() {
+        let host = yapp_host(120, false).await;
+        let mut seen = BTreeMap::new();
+        let events = host.read_yapp_events("i", &mut seen).await;
+        assert!(events.is_empty());
+        assert_eq!(seen["i"], 120);
+    }
+
+    /// A5: notices for one instance coalesce into one pending read.
+    #[tokio::test]
+    async fn webxdc_notices_coalesce_per_instance() {
+        let (sender, mut receiver) = tokio::sync::broadcast::channel(16);
+        for instance in [1_u8, 1, 2, 1, 2] {
+            sender
+                .send(hub_app::webxdc::WebxdcUpdateNotice {
+                    account: hub_core::ids::AccountId::from_bytes([7; 32]),
+                    instance: [instance; 16],
+                })
+                .unwrap();
+        }
+        let mut dirty = BTreeSet::new();
+        drain_yapp_notices(&mut receiver, &mut dirty);
+        assert_eq!(dirty.len(), 2);
+        assert!(dirty.contains(&data_encoding::HEXLOWER.encode(&[1; 16])));
+        assert!(dirty.contains(&data_encoding::HEXLOWER.encode(&[2; 16])));
+    }
+
+    /// R7-5: a stop clears the script's own temporary folder, without DAC override.
+    #[tokio::test]
+    async fn stopping_a_bot_clears_its_temporary_folder() {
+        let root = tempfile::tempdir().unwrap().keep();
+        let account = crate::bot::fake::FakeAccount::new(&root);
+        let host = BotHost::new("tmp", account, Limits::default());
+        let tmp = root.join("tmp");
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::write(tmp.join("leftover"), b"x").unwrap();
+        std::fs::create_dir_all(tmp.join("sub")).unwrap();
+        std::fs::write(tmp.join("sub/leftover"), b"x").unwrap();
+        host.start(supervisor::Spec {
+            name: "tmp".into(),
+            program: "/nonexistent/yappers-test-program".into(),
+            args: Vec::new(),
+            dir: root.clone(),
+            env: Vec::new(),
+            tmp: Some(tmp.clone()),
+            bots_dir: None,
+            config_dir: None,
+        });
+        host.stop();
+        assert_eq!(
+            std::fs::read_dir(&tmp).unwrap().count(),
+            0,
+            "the script's temporary folder is empty"
+        );
+    }
+
+    /// R7-2 (Linux, root or CAP_SETUID): stopping a bot kills every process of its user, not
+    /// only the shell that forked the sleeper.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stopping_a_bot_kills_every_process_of_its_script_user() {
+        use std::os::unix::process::CommandExt;
+        fn processes_of_uid(uid: u32) -> Vec<u32> {
+            let Ok(entries) = std::fs::read_dir("/proc") else {
+                return Vec::new();
+            };
+            entries
+                .flatten()
+                .filter_map(|entry| {
+                    let pid = entry.file_name().to_str()?.parse::<u32>().ok()?;
+                    let status = std::fs::read_to_string(entry.path().join("status")).ok()?;
+                    let line = status.lines().find(|line| line.starts_with("Uid:"))?;
+                    (line.split_whitespace().nth(1)?.parse::<u32>().ok()? == uid).then_some(pid)
+                })
+                .collect()
+        }
+        let uid = 60_000 + (std::process::id() % 1_000);
+        let run_as = supervisor::RunAs { uid, gid: uid };
+        if std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg("true")
+            .uid(uid)
+            .gid(uid)
+            .status()
+            .is_err()
+        {
+            eprintln!("skipped: no CAP_SETUID to start a process as uid {uid}");
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let account = crate::bot::fake::FakeAccount::new(root.path());
+        let host = BotHost::new(
+            "sleeper",
+            account,
+            supervisor::Limits {
+                run_as: Some(run_as),
+                ..supervisor::Limits::default()
+            },
+        );
+        host.start(supervisor::Spec {
+            name: "sleeper".into(),
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), "(sleep 300 &)".into()],
+            dir: root.path().to_path_buf(),
+            env: Vec::new(),
+            tmp: None,
+            bots_dir: None,
+            config_dir: None,
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while processes_of_uid(uid).is_empty() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(
+            !processes_of_uid(uid).is_empty(),
+            "the sleeper should run as uid {uid}"
+        );
+        host.stop();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !processes_of_uid(uid).is_empty() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(
+            processes_of_uid(uid).is_empty(),
+            "a process of uid {uid} survived stop"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_channel_name_filter_resolves_against_the_spaces() {
+        let root = tempfile::tempdir().unwrap().keep();
+        let account = crate::bot::fake::FakeAccount::new(&root);
+        let host = BotHost::new("echo", account, Limits::default());
+        // The fake answers Spaces with no list, so every name is unknown.
+        assert_eq!(
+            host.execute("subscribe", json!({"channels": ["general"]}))
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Invalid
+        );
+    }
+}

@@ -146,9 +146,9 @@ pub(crate) struct RuntimeE2eStoreFingerprint {
 #[tauri::command]
 pub(crate) fn runtime_e2e_store_fingerprint(
     state: crate::account_host::Active,
-) -> Result<RuntimeE2eStoreFingerprint, crate::commands::CommandError> {
+) -> Result<RuntimeE2eStoreFingerprint, crate::command_error::CommandError> {
     let store = state.runtime_e2e_store();
-    let unavailable = || crate::commands::CommandError::from_code("store_unavailable");
+    let unavailable = || crate::command_error::CommandError::from_code("store_unavailable");
     let full = store
         .persisted_rows_fingerprint()
         .map_err(|_| unavailable())?;

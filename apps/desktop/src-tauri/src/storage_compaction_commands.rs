@@ -3,7 +3,7 @@
 //! start runs the compaction behind the "optimising storage" phase.
 
 use crate::account_host::Active;
-use crate::commands::CommandError;
+use crate::command_error::CommandError;
 use crate::state::StorageCompactionResponse;
 
 /// Answers at any time: it needs no ready account and changes nothing.

@@ -1,0 +1,20 @@
+{
+  "v": 1,
+  "name": "dice",
+  "description": "Rolls dice: /roll 2d6.",
+  "author": "Yappers",
+  "license": "AGPL-3.0-only",
+  "runtime": "node",
+  "entry": "dice.mjs",
+  "commands": [
+    {
+      "name": "roll",
+      "description": "Roll dice, for example /roll 2d6"
+    }
+  ],
+  "permissions": [
+    "view_channel",
+    "send_message"
+  ],
+  "homepage": "https://yappers.io"
+}

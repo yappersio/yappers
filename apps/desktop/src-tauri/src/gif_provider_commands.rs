@@ -5,7 +5,7 @@
 //! key or returns it.
 
 use crate::account_host::Active;
-use crate::commands::CommandError;
+use crate::command_error::CommandError;
 use crate::state::{GifKeyTestResponse, GifPageRequest, GifPageResponse};
 
 /// Saves a provider key in this account's settings store.

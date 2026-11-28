@@ -5,7 +5,7 @@
 //! mapping.
 
 use crate::account_host::Active;
-use crate::commands::CommandError;
+use crate::command_error::CommandError;
 use crate::state::ScopedSpacesDashboardResponse;
 use crate::state::{
     PresenceSettings, ReceiptSettings, ScopedChannelTypers, ScopedSpacePresenceResponse,

@@ -1,6 +1,6 @@
 //! iOS Keychain's biometric access control is the gate; this is never a WebView callback.
 use crate::{
-    commands::CommandError, lock_settings_commands::BiometricPromptCopy, state::DesktopState,
+    command_error::CommandError, lock_settings_commands::BiometricPromptCopy, state::DesktopState,
 };
 use std::{
     ffi::{CString, c_char},

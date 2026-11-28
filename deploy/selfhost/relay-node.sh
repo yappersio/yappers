@@ -490,7 +490,7 @@ node_parse_args() {
     done
 }
 
-# Reads data, never shell code; yappers-server reads it too.
+# Reads data, never shell code; yappers-relay reads it too.
 node_load_state() {
     local key value
     [[ -r $NODE_STATE ]] || return 0
@@ -507,7 +507,7 @@ node_load_state() {
             HARDEN) HARDEN=$value ;;
         esac
     done <"$NODE_STATE"
-    # The pkarr server always runs on a node; yappers-server's link and logs read this.
+    # The pkarr server always runs on a node; yappers-relay's link and logs read this.
     WITH_PKARR=1
 }
 
@@ -763,7 +763,7 @@ node_accounts() {
     fi
 }
 
-# Copies this folder's helpers and the CLI to where yappers-server finds them.
+# Copies this folder's helpers and the CLI to where yappers-relay finds them.
 install_node_cli() {
     if [[ $BINARIES == release ]]; then
         install_cli
@@ -774,7 +774,7 @@ install_node_cli() {
     for name in install.sh relay-node.sh time-sync.sh uninstall.sh; do
         BACKUP_STAMP="" write_file "$LIB_DIR/$name" 0755 root root <"$NODE_HERE/$name" || true
     done
-    BACKUP_STAMP="" write_file "$SERVER_CLI" 0755 root root <"$NODE_HERE/yappers-server" || true
+    BACKUP_STAMP="" write_file "$SERVER_CLI" 0755 root root <"$NODE_HERE/yappers-relay" || true
 }
 
 write_node_configs() {
@@ -876,7 +876,7 @@ port_listens() {
     [[ -n $(port_owners "$1" "$2") ]]
 }
 
-# Prints one line per check and returns the number that failed. yappers-server status runs it.
+# Prints one line per check and returns the number that failed. yappers-relay status runs it.
 node_health() {
     local failed=0 code spec metrics
     check() {

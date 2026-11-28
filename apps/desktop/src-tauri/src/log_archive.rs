@@ -174,6 +174,7 @@ impl DiagnosticsArchiveError {
     }
 }
 
+#[cfg(feature = "gui")]
 /// The diagnostics `report` and the recent logs as one redacted ZIP, as raw bytes for the composer
 /// to attach to the open chat (the hidden `/send-diags`, test 0.0.1 #68): nothing is written to
 /// disk and no dialog opens. The webview receives an `ArrayBuffer`.

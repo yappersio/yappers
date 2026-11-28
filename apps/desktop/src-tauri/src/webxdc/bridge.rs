@@ -29,7 +29,7 @@ use crate::webxdc::{
 };
 use crate::{
     account_host,
-    commands::CommandError,
+    command_error::CommandError,
     state::{
         DesktopState, PasteProgress, PastedPiece, PastedTarget,
         webxdc::{WebxdcDraftTarget, WebxdcHostError, storage_bytes},
@@ -1022,7 +1022,9 @@ fn kick_send_worker(scope: &BridgeScope) {
                 .await
             {
                 tracing::warn!(?error, "mini app update could not be sent");
-                let code = crate::commands::CommandError::from(error).code().to_owned();
+                let code = crate::command_error::CommandError::from(error)
+                    .code()
+                    .to_owned();
                 lock_bridge(&bridge).drop_message(&code);
                 if let Some(event_app) = &event_app {
                     crate::account_events::emit_account(

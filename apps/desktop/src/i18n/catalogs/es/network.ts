@@ -84,7 +84,7 @@ export const networkMessages = {
       : `${host} no responde. Yappers usa otra retransmisión.`,
   toastRecovered: (host: string) => `${host} vuelve a responder. Yappers la está usando.`,
   serverTitle: "Añade tu servidor",
-  serverHint: "Configura tu retransmisión y tu buzón; yappers-server te da el enlace.",
+  serverHint: "Configura tu retransmisión y tu buzón; yappers-relay te da el enlace.",
   serverGuide: "Guía de configuración",
   serverLinkLabel: "Enlace del servidor",
   serverLinkPlaceholder: "Pega el enlace de tu servidor",

@@ -7,7 +7,7 @@ use tauri::{AppHandle, Manager};
 
 use crate::account_host::{AccountHost, slot_error_code};
 use crate::account_slots::{AccountEntry, SlotId, WhileInactive};
-use crate::commands::CommandError;
+use crate::command_error::CommandError;
 use crate::startup_recovery::DesktopStartup;
 
 /// One row of the switcher, exactly the DTO the UI bridge parses.

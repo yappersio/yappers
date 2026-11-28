@@ -292,6 +292,7 @@ impl DesktopState {
                 .flatten(),
         )
     }
+    #[cfg(feature = "gui")]
     pub(crate) fn start_push_registration(
         &self,
         app: tauri::AppHandle,

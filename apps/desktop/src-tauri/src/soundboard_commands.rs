@@ -15,7 +15,7 @@ use tauri::{AppHandle, Manager};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::account_host::Active;
-use crate::commands::CommandError;
+use crate::command_error::CommandError;
 use crate::soundboard_pack::{DefaultSoundDto, default_clips, default_pack};
 use crate::state::{
     DesktopState, SoundRefDto, SoundboardAddResultDto, SoundboardPlayedEvent, SoundboardPreviewDto,

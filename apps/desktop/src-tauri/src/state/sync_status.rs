@@ -10,6 +10,7 @@ use super::{DesktopState, DesktopStateError, NetworkStatus, encode_id};
 use hub_app::{DeviceAuthorityStatus, DmCallPhase, StateInvalidation};
 use serde::Serialize;
 use std::{future::Future, time::Duration};
+#[cfg(feature = "gui")]
 use tauri::AppHandle;
 
 pub(crate) const SYNC_STATUS_CHANGED_EVENT: &str = "sync-status-changed";
@@ -302,6 +303,7 @@ impl DesktopState {
     }
 }
 
+#[cfg(feature = "gui")]
 /// Sends `sync-status-changed` when the status changes, at most once a second.
 /// While nothing is active it waits for an invalidation or a network change;
 /// while work runs it also samples once a second for byte progress.

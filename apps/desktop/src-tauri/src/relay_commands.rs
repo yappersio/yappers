@@ -20,7 +20,8 @@ use serde::Serialize;
 use tauri::AppHandle;
 
 use crate::account_host::Active;
-use crate::commands::{CommandError, emit_revision};
+use crate::command_error::CommandError;
+use crate::commands::emit_revision;
 use crate::state::{RelaySetting, RelaySettingsResponse, RelayStatusDto, RelayTestResponse};
 
 pub(crate) const RELAY_STATUS_EVENT: &str = "relay-status-changed";

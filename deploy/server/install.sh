@@ -152,6 +152,10 @@ else
     install_dir="${HOME:?HOME is not set}/.local/bin"
 fi
 mkdir -p "$install_dir" || fail "could not create $install_dir"
+# The self-host relay and mailbox admin tool used this name before it became yappers-relay.
+if [ -f "$install_dir/$BINARY" ] && head -c 2 "$install_dir/$BINARY" | grep -q '#!'; then
+    fail "$install_dir/$BINARY is the old relay admin script. Re-run the self-host installer (it installs yappers-relay), remove $install_dir/$BINARY, then run this again"
+fi
 staging="$install_dir/.${BINARY}.$$"
 cp "$downloads/$asset" "$staging" || fail "could not stage $install_dir/$BINARY"
 chmod 0755 "$staging" || fail "could not make $staging executable"
@@ -175,15 +179,33 @@ if [ "$with_systemd" -eq 1 ]; then
             --shell /usr/sbin/nologin yappers \
             || fail "could not create the yappers user"
     fi
-    install -d -m 0700 -o yappers -g yappers /var/lib/yappers-server \
+    # Each bot's script runs as one of these users, its own: it reads its package and nothing
+    # of the server's or another bot's. 32 bots; add yappers-bot-33 and on for more.
+    n=1
+    while [ "$n" -le 32 ]; do
+        if ! id -u "yappers-bot-$n" >/dev/null 2>&1; then
+            useradd --system --user-group --no-create-home --home-dir /nonexistent \
+                --shell /usr/sbin/nologin "yappers-bot-$n" \
+                || fail "could not create the yappers-bot-$n user"
+        fi
+        n=$((n + 1))
+    done
+    install -d -m 0711 -o yappers -g yappers /var/lib/yappers-server \
         || fail "could not create /var/lib/yappers-server"
+    install -d -m 0700 -o yappers -g yappers /var/lib/yappers-server/config \
+        || fail "could not create /var/lib/yappers-server/config"
+    install -d -m 0711 -o yappers -g yappers /var/lib/yappers-server/data \
+        || fail "could not create /var/lib/yappers-server/data"
 
     fetch "$base/$SERVICE" "$downloads/$SERVICE"
     install -m 0644 "$downloads/$SERVICE" "/etc/systemd/system/$SERVICE" \
         || fail "could not install $SERVICE"
     systemctl daemon-reload || fail "systemctl daemon-reload failed"
     systemctl enable "$SERVICE" || fail "could not enable $SERVICE"
-    printf 'Enabled %s; run "sudo -u yappers env YAPPERS_SERVER_DATA=/var/lib/yappers-server %s init" then start it.\n' "$SERVICE" "$BINARY"
+    printf 'Enabled %s. Create the account, then start it:
+  sudo -u yappers env YAPPERS_SERVER_CONFIG_DIR=/var/lib/yappers-server/config YAPPERS_SERVER_DATA_DIR=/var/lib/yappers-server/data %s init
+  sudo systemctl start %s
+' "$SERVICE" "$BINARY" "$SERVICE"
 
     if [ "$with_timer" -eq 1 ]; then
         fetch "$base/$UPDATE_SERVICE" "$downloads/$UPDATE_SERVICE"

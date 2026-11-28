@@ -9,7 +9,7 @@
 //! own mapping). The storage limit and freeing a mirror turned off are proven here too.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     sync::{
         Mutex,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
@@ -27,7 +27,7 @@ use crate::scoped_attachment_fetch::ForegroundFetches;
 use crate::scoped_room::mirror_files::{Fetched, MirrorFetcher, RETRY_BOUND};
 use crate::scoped_room::{
     CachedMirrorRuntime, MirrorFetchConfig, MirrorFetchFailure, MirrorFetchFuture, MirrorFetched,
-    MirrorFileRequest, MirrorFileSource, MirrorFiles,
+    MirrorFileMode, MirrorFileRequest, MirrorFileSource, MirrorFiles,
 };
 
 const GIB: u64 = 1024 * 1024 * 1024;
@@ -426,6 +426,45 @@ async fn a_mirror_fetches_every_readable_file_it_lacks_newest_first_into_mirror_
             .map(|reference| reference.ciphertext_bytes)
             .sum::<u64>()
     );
+}
+
+/// A bot account (docs/bots.md, "Storage") downloads no file of a Space it does not mirror:
+/// the runtime runs, files are there to fetch, and nothing is asked for.
+#[tokio::test]
+async fn a_space_that_is_not_mirrored_fetches_no_file() {
+    let fixture = MirrorFixture::new("mirror-fetch-not-mirrored", 3).await;
+    let source = HolderCopy::new(&fixture.owner.blobs, &fixture.mirror_blobs);
+    fixture.mirror(false);
+    let runtime = fixture.spawn(&source);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    runtime.shutdown().await.unwrap();
+    assert_eq!(source.started(), 0, "no fetch was asked for");
+    assert_eq!(fixture.held_bytes(), 0);
+    for reference in &fixture.references {
+        assert!(!fixture.mirror_owned(reference));
+    }
+}
+
+/// A mirror whose file mode is `None` (`bot mirror on --files none`) keeps history only: its
+/// pass completes and fetches no file.
+#[tokio::test]
+async fn a_mirror_with_no_files_fetches_no_file() {
+    let fixture = MirrorFixture::new("mirror-fetch-files-none", 3).await;
+    let source = HolderCopy::new(&fixture.owner.blobs, &fixture.mirror_blobs);
+    fixture
+        .owner
+        .app
+        .scoped_rooms()
+        .set_mirror_file_modes(BTreeMap::from([(fixture.room, MirrorFileMode::None)]));
+    fixture.mirror(true);
+    let runtime = fixture.spawn(&source);
+    wait_cached_progress(&fixture.owner, fixture.room, |progress| {
+        progress.enabled && progress.complete
+    })
+    .await;
+    runtime.shutdown().await.unwrap();
+    assert_eq!(source.started(), 0, "no fetch was asked for");
+    assert_eq!(fixture.held_bytes(), 0);
 }
 
 #[tokio::test]

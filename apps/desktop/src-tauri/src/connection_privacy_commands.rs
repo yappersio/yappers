@@ -1,6 +1,7 @@
 use crate::account_host::Active;
 use crate::{
-    commands::{CommandError, emit_revision},
+    command_error::CommandError,
+    commands::emit_revision,
     state::{ConnectionPrivacy, ConnectionPrivacyResponse},
 };
 use tauri::AppHandle;

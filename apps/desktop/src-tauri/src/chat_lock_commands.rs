@@ -7,7 +7,7 @@ use serde::Deserialize;
 use tauri::{AppHandle, Manager};
 
 use crate::account_host::Active;
-use crate::commands::CommandError;
+use crate::command_error::CommandError;
 use crate::state::{ChatLockGate, ChatLockSession, ChatLockStatus, DesktopState};
 
 pub(crate) const CHAT_LOCK_CHANGED_EVENT: &str = "chat-lock-changed";

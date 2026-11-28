@@ -3061,6 +3061,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "hub-bot-host"
+version = "0.1.0"
+dependencies = [
+ "data-encoding",
+ "hub-app",
+ "hub-core",
+ "hub-net",
+ "hub-store",
+ "libc",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "url",
+ "windows-sys 0.61.2",
+ "zip",
+]
+
+[[package]]
 name = "hub-core"
 version = "0.1.0"
 dependencies = [
@@ -3127,6 +3149,7 @@ dependencies = [
  "hub-app",
  "hub-audio",
  "hub-audio-platform",
+ "hub-bot-host",
  "hub-core",
  "hub-crypto",
  "hub-mailbox",
@@ -3173,6 +3196,7 @@ dependencies = [
  "toml 1.1.2+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
+ "url",
  "webkit2gtk",
  "webview2-com",
  "windows 0.62.2",
@@ -9859,6 +9883,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "yappers-server"
+version = "0.0.2"
+dependencies = [
+ "clap",
+ "data-encoding",
+ "ed25519-dalek",
+ "hub-app",
+ "hub-bot-host",
+ "hub-crypto",
+ "hub-desktop",
+ "hub-net",
+ "hub-self-update",
+ "libc",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "windows-sys 0.61.2",
+ "zeroize",
+ "zip",
+]
+
+[[package]]
 name = "yappers-swarm"
 version = "0.1.0"
 dependencies = [
@@ -9866,6 +9918,7 @@ dependencies = [
  "clap",
  "data-encoding",
  "hub-app",
+ "hub-bot-host",
  "hub-core",
  "hub-crypto",
  "hub-desktop",

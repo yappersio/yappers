@@ -1,7 +1,7 @@
 # Run your own Yappers server (mirror + bots)
 
-`yappers-server` is the headless Yappers node: it joins a space, mirrors it,
-and runs bots. This guide covers the host install, Docker, updates, rollback,
+`yappers-server` is the headless Yappers node that hosts many bots: each bot is its own
+bot-flagged account that joins Spaces, can mirror them, and runs a script. This guide covers the host install, Docker, updates, rollback,
 backup, and removal.
 
 ## Where releases come from
@@ -70,101 +70,143 @@ As yourself, into `~/.local/bin`:
 curl -fsSL https://github.com/yappersio/yappers-releases/releases/latest/download/install.sh | sh
 ```
 
-With a systemd service and the weekly update check:
+With the systemd service and the weekly update check:
 
 ```sh
 curl -fsSL https://github.com/yappersio/yappers-releases/releases/latest/download/install.sh | sudo sh -s -- --systemd --timer
 ```
 
-`--systemd` creates the `yappers` system user and `/var/lib/yappers-server`, but
-does not start the service until you initialize it:
+`--systemd` creates the `yappers` system user and `/var/lib/yappers-server/{config,data}`,
+and enables the service without starting it. Create the server key first:
 
 ```sh
-sudo -u yappers env YAPPERS_SERVER_DATA=/var/lib/yappers-server yappers-server init
+sudo -u yappers env YAPPERS_SERVER_CONFIG_DIR=/var/lib/yappers-server/config   YAPPERS_SERVER_DATA_DIR=/var/lib/yappers-server/data yappers-server init
 sudo systemctl start yappers-server
 ```
 
-## First commands
+The self-host relay and mailbox admin tool is `yappers-relay` (see `deploy/selfhost`); the
+installer refuses to overwrite an old copy of it still named `yappers-server`.
+
+## Folders, key and environment
+
+| Variable | Meaning | Default |
+| --- | --- | --- |
+| `YAPPERS_SERVER_CONFIG_DIR` | `server.key`, the control socket (`control.sock`; Windows: `control.json`) | Linux `$XDG_CONFIG_HOME/yappers-server` (`~/.config/yappers-server`), macOS `~/Library/Application Support/yappers-server/config`, Windows `%APPDATA%\yappers-server` |
+| `YAPPERS_SERVER_DATA_DIR` | each bot's folder `bots/<name>/` (its encrypted account, package, settings), `bots/sdk-*` | Linux `$XDG_DATA_HOME/yappers-server` (`~/.local/share/yappers-server`), macOS `.../yappers-server/data`, Windows `%LOCALAPPDATA%\yappers-server\data` |
+| `YAPPERS_SERVER_KEY_FILE` | the server key file (a Docker or systemd secret) | `server.key` in the config folder |
+| `YAPPERS_SERVER_PASSPHRASE` | a passphrase (at least 12 characters) used instead of a key file | unset |
+| `YAPPERS_SERVER_SCRIPT_USER` | the prefix of the per-bot script users `<prefix>-1`, `<prefix>-2`, ... (Unix); each bot gets its own. The server needs CAP_SETUID, CAP_SETGID, CAP_CHOWN and CAP_KILL | `yappers-bot` in the systemd unit and the Docker image; unset elsewhere |
+| `YAPPERS_SERVER_SHARED_SCRIPT_USER` | `1` lets a second bot be created on a host without per-bot users, accepting that bots can then reach each other's scripts. The hardened `bwrap` jail also needs it: it hides the config and data folders but still runs as the server user | unset |
+| `YAPPERS_SERVER_LOG` | log filter, `tracing` syntax | `warn,yappers_server=info` |
+| `YAPPERS_SERVER_RELEASES_URL` | another release API for `update` (a mirror); signatures are still checked | GitHub's latest release |
+
+`--config-dir` and `--data-dir` override the variables. The two folders must not contain each
+other, and the key file may not sit inside the data folder: a copied data folder alone opens
+nothing.
+
+The server key (or passphrase) seals every bot's data-at-rest key and account keys. `init`
+creates `server.key` (32 random bytes as hex, mode 0600) unless a passphrase or another key
+file is set. **Losing the key means starting fresh**: the data cannot be decrypted, and each
+bot is created again and invited again.
+
+## Commands
 
 ```sh
-yappers-server init
-yappers-server join <invite>
-yappers-server mirror on <space>
-yappers-server bot add <bot> --space <space>
-yappers-server run
+yappers-server init                                  # create the key and folders
+yappers-server bot create <name> [--about ..] [--avatar <png>]
+yappers-server bot script set <name> ./bot.mjs       # a script you manage
+yappers-server bot script set <name> --from github:<owner>/<repo>/bots/examples/echo [--yes]
+yappers-server bot join <name> <invite-link> [--mirror|--standard]   # mirror is the default
+yappers-server bot leave <name> <space>
+yappers-server bot mirror on <name> <space> [--files all|none|recent|recent:<days>] [--limit 25G|unlimited]
+yappers-server bot mirror off <name> <space>
+yappers-server bot list | show <name> | status <name> | logs <name> [--follow]
+yappers-server bot start | stop | restart <name>
+yappers-server bot owner pair <name>                 # a code for the owner's app
+yappers-server bot owner approve <name> <account>    # after comparing the words
+yappers-server bot owner allow-install <name> on|off # owners may install code (off)
+yappers-server bot delete <name> [--yes]
+yappers-server run                                   # foreground: every bot
+yappers-server status                                # JSON: every bot's status
+yappers-server update --check | update | update rollback
+yappers-server version
 ```
 
-Run `yappers-server bot add --help` for the bot-specific options. `run` is what
-the systemd unit and the container entrypoint execute.
+While `run` is going, the other commands reach it over a private local control line; when it is
+not running they open the bot themselves. A server bot joins a Space in mirror mode by default:
+it becomes that Space's one mirror on this server (another bot that mirrored it hands over).
+Mirroring needs the Space to give the bot's account the Mirror Space role (or Manage Space): ask
+a Space admin after `bot join`; until then the mirror waits and is retried. A mirror keeps the
+whole history it can read in every file mode; `--files` only limits which files it fetches.
+Bots and packages are described in `docs/bots.md`.
 
 ## Docker
 
-Build the image from the repository root:
+Build from the repository root (the build context has no `.git`, so pass the commit):
 
 ```sh
-docker build -f deploy/docker/server.Dockerfile -t yappers/server .
+docker build --build-arg SOURCE_COMMIT=$(git rev-parse HEAD)   -f deploy/docker/server.Dockerfile -t yappers/server .
 ```
 
-Create `bots/` and put the data key where the container expects it, then run:
+The image has no GUI libraries; it carries `node` and `python3` for bots. Create the key on
+the host, readable by root only. The container runs the server as root with every capability
+dropped but SETUID, SETGID, CHOWN and KILL, and each bot's script as its own
+`yappers-bot-<n>` (uids 10002 to 10033), which cannot read the key, the control socket, the
+accounts or another bot's files.
+
+**Upgrading from an earlier image**, which ran as uid 10001: the volume's files belong to that
+uid. Recreate the volume (`docker volume rm yappers-server`, then `init` and the bots again), or
+give it to root once: `docker run --rm -v yappers-server:/v debian:bookworm-slim chown -R 0:0 /v`.
 
 ```sh
-docker run -d --name yappers-server --restart unless-stopped \
-  -v yappers-server-data:/var/lib/yappers-server \
-  -v "$PWD/bots:/bots:ro" \
-  -v "$PWD/yappers-server-key:/run/secrets/yappers-server-key:ro" \
-  yappers/server
+mkdir -p secrets && openssl rand -hex 32 > secrets/yappers-server-key
+sudo chown 0:0 secrets/yappers-server-key && sudo chmod 600 secrets/yappers-server-key
+docker volume create yappers-server
+caps="--cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add CHOWN --cap-add KILL --security-opt no-new-privileges:true"
+run() { docker run --rm -it $caps -v yappers-server:/var/lib/yappers-server   -v "$PWD/secrets/yappers-server-key:/run/secrets/yappers-server-key:ro" yappers/server "$@"; }
+run init
+run bot create mirror
+run bot join mirror <invite-link>
+docker run -d --name yappers-server --restart unless-stopped $caps   -v yappers-server:/var/lib/yappers-server   -v "$PWD/secrets/yappers-server-key:/run/secrets/yappers-server-key:ro" yappers/server
+docker exec yappers-server yappers-server bot mirror on mirror <space>
 ```
 
-The key file must exist before the container starts. Generate it with
-`yappers-server init` on a host install and copy the data key it creates.
-
-Or use the `server` profile in `deploy/docker/docker-compose.yml`:
+Or the `server` profile in `deploy/docker/docker-compose.yml` (put the key at
+`deploy/docker/secrets/yappers-server-key` as above):
 
 ```sh
 cd deploy/docker
-mkdir -p secrets bots
-# Put the data key at secrets/yappers-server-key.
-DOMAIN=yappers.local docker compose --profile server up -d --build server
+SOURCE_COMMIT=$(git rev-parse HEAD) DOMAIN=unused docker compose --profile server build server
+DOMAIN=unused docker compose --profile server run --rm server init
+DOMAIN=unused docker compose --profile server up -d server
+docker compose exec server yappers-server bot create mirror
+docker compose exec server yappers-server bot join mirror <invite-link>
 ```
 
-The compose file also defines the relay service, which needs `DOMAIN` to be set
-even when only the server service starts. The compose server keeps
-`/var/lib/yappers-server` in the `server-data` volume, mounts the key as a
-Compose secret, mounts `./bots` read-only at `/bots`, and restarts unless
-stopped. Override the host paths with
-`YAPPERS_SERVER_KEY_SOURCE=/absolute/path/to/key` and
-`YAPPERS_SERVER_BOTS_DIR=/absolute/path/to/bots`.
+`DOMAIN` is only read by the relay service of the same file. Scripts you set by path
+can live in `./bots`, mounted read-only at `/bots`
+(`yappers-server bot script set echo /bots/echo.mjs`). Inside a container, update by
+pulling or rebuilding the image; `update` is for host installs.
 
 ## Update and rollback
 
 ```sh
 yappers-server update --check
-sudo yappers-server update
-sudo yappers-server rollback
+sudo yappers-server update          # verified download, atomic swap, keeps the old binary
+sudo systemctl restart yappers-server
+sudo yappers-server update rollback # puts the previous binary back
 ```
 
-Re-running `install.sh` also installs the latest release. The optional timer
-runs `yappers-server update --check` weekly; it does not replace the running
-binary without the caller's `update` command. The updater never executes a
-downloaded file by itself.
+Nothing updates on its own. The optional timer runs `update --check` weekly and only reports.
+Re-running `install.sh` also installs the latest release.
 
-## Data and the data key
-
-The data directory is `YAPPERS_SERVER_DATA`; the systemd unit and the Docker
-image use `/var/lib/yappers-server`. Docker stores it in the `server-data`
-volume. The data key is the file named by `YAPPERS_SERVER_KEY_FILE`; the Docker
-image sets `/run/secrets/yappers-server-key`.
-
-Back up both:
+## Backup
 
 ```sh
-sudo tar -C /var/lib/yappers-server -czf "yappers-server-data-$(date +%F).tgz" .
-sudo cp /path/to/yappers-server-key "yappers-server-key-$(date +%F).backup"
+sudo tar -C /var/lib/yappers-server -czf "yappers-server-$(date +%F).tgz" .
 ```
 
-**Losing the data key means starting fresh.** The existing data cannot be
-decrypted or recovered, and the old invite links and space identity cannot be
-restored. Keep an offline copy.
+Keep the key (`config/server.key`, or your secret or passphrase) in a separate, offline place.
 
 ## Uninstall
 
@@ -174,7 +216,7 @@ System install:
 sudo systemctl disable --now yappers-server.service yappers-server-update.timer 2>/dev/null || true
 sudo rm -f /etc/systemd/system/yappers-server.service /etc/systemd/system/yappers-server-update.service /etc/systemd/system/yappers-server-update.timer
 sudo systemctl daemon-reload
-sudo rm -f /usr/local/bin/yappers-server
+sudo rm -f /usr/local/bin/yappers-server /usr/local/bin/yappers-server.previous
 # This deletes the data and the key. Back them up first.
 sudo rm -rf /var/lib/yappers-server
 ```
@@ -182,15 +224,26 @@ sudo rm -rf /var/lib/yappers-server
 User install:
 
 ```sh
-rm -f "$HOME/.local/bin/yappers-server"
+rm -f "$HOME/.local/bin/yappers-server" "$HOME/.local/bin/yappers-server.previous"
+rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/yappers-server" "${XDG_DATA_HOME:-$HOME/.local/share}/yappers-server"
 ```
 
 Docker:
 
 ```sh
 docker rm -f yappers-server
-docker volume rm yappers-server-data
+docker volume rm yappers-server
 ```
+
+## Security
+
+`docs/bots.md` ("Security") says what a bot's code can and cannot reach. In short: with the
+systemd unit or the Docker image, scripts run as `yappers-bot`, which reads its package and
+nothing else of the server (the key comes as a systemd credential or a root-owned secret; the
+config folder and accounts are 0700; the control socket answers only the server's user). On
+a manual install without `YAPPERS_SERVER_SCRIPT_USER`, on macOS and on Windows, scripts run as
+the server user and can read what it reads. Owners install code only where you ran
+`bot owner allow-install <bot> on`.
 
 ## Privacy
 

@@ -3,7 +3,7 @@
 use serde::Deserialize;
 
 use crate::account_host::Active;
-use crate::commands::CommandError;
+use crate::command_error::CommandError;
 use crate::state::notice_settings::{self, NoticeLanguage, NoticePolicy};
 
 /// The policy the notification settings imply: direct-message notices on or off, whether content

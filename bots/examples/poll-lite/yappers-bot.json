@@ -1,0 +1,21 @@
+{
+  "v": 1,
+  "name": "poll-lite",
+  "description": "Makes a quick reaction poll: /poll.",
+  "author": "Yappers",
+  "license": "AGPL-3.0-only",
+  "runtime": "node",
+  "entry": "poll-lite.mjs",
+  "commands": [
+    {
+      "name": "poll",
+      "description": "Make a quick reaction poll"
+    }
+  ],
+  "permissions": [
+    "view_channel",
+    "send_message",
+    "add_reactions"
+  ],
+  "homepage": "https://yappers.io"
+}

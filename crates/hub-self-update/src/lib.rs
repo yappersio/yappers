@@ -85,6 +85,9 @@ pub struct UpdateConfig {
     /// The installed binary to replace; its directory receives the temporary
     /// download, so the final rename stays on one filesystem.
     pub binary_path: PathBuf,
+    /// The base64 Ed25519 key releases are verified with. The default is the compiled-in
+    /// [`UPDATE_PUBLIC_KEY`]; only tests set another, with a key they made themselves.
+    pub public_key: String,
 }
 
 impl Default for UpdateConfig {
@@ -94,6 +97,7 @@ impl Default for UpdateConfig {
             target: TARGET_TRIPLE.to_owned(),
             binary_path: std::env::current_exe()
                 .unwrap_or_else(|_| PathBuf::from("yappers-server")),
+            public_key: UPDATE_PUBLIC_KEY.to_owned(),
         }
     }
 }
@@ -226,7 +230,7 @@ pub async fn download_and_verify(
     config: &UpdateConfig,
 ) -> Result<VerifiedBinary, UpdateError> {
     // Fail before touching the network when the build still has the placeholder.
-    verify::decode_public_key(UPDATE_PUBLIC_KEY)?;
+    verify::decode_public_key(&config.public_key)?;
 
     let parent = config
         .binary_path
@@ -261,7 +265,7 @@ pub async fn download_and_verify(
         &config.target,
         &digest,
         &signature,
-        UPDATE_PUBLIC_KEY,
+        &config.public_key,
     )?;
 
     let (_file, path) = staged

@@ -19,7 +19,7 @@ use hub_core::sync::LockExt;
 use serde::{Deserialize, Serialize};
 
 use crate::account_host::Active;
-use crate::commands::CommandError;
+use crate::command_error::CommandError;
 use crate::webxdc_catalog::LinkedYapp;
 
 pub(crate) use store::{MyYapp, MyYappSource, MyYappsStore};

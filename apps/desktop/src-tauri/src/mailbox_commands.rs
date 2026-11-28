@@ -5,7 +5,8 @@ use crate::account_host::Active;
 use crate::state::mailbox_settings::MailboxCatalogSource;
 use tauri::AppHandle;
 
-use crate::commands::{CommandError, emit_revision};
+use crate::command_error::CommandError;
+use crate::commands::emit_revision;
 use crate::state::{MailboxSetting, MailboxSettingsResponse, MailboxTestResponse};
 
 #[tauri::command]

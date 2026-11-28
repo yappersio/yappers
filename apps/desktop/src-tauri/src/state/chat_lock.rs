@@ -25,7 +25,7 @@ use hub_store::{ChatLockSettings, ChatLockTarget};
 use serde::Serialize;
 
 use super::{DesktopState, DesktopStateError, now_ms};
-use crate::commands::CommandError;
+use crate::command_error::CommandError;
 use crate::presence::{self, Presence};
 
 /// A session that saw no input for this long closes by itself.

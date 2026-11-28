@@ -79,13 +79,22 @@ services:
     build:
       context: ../..
       dockerfile: deploy/docker/server.Dockerfile
+      args:
+        # The context has no .git: SOURCE_COMMIT=$(git rev-parse HEAD) docker compose ...
+        SOURCE_COMMIT: ${SOURCE_COMMIT:-}
     image: yappers/server:local
     restart: unless-stopped
     profiles: ["server"]
+    # Root in the container with only what running each bot's script as its own yappers-bot-<n>
+    # needs: switching users, giving a bot its folders, removing them, and stopping scripts.
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID, CHOWN, KILL]
+    security_opt: ["no-new-privileges:true"]
     environment:
-      YAPPERS_SERVER_DATA: /var/lib/yappers-server
+      YAPPERS_SERVER_CONFIG_DIR: /var/lib/yappers-server/config
+      YAPPERS_SERVER_DATA_DIR: /var/lib/yappers-server/data
       YAPPERS_SERVER_KEY_FILE: /run/secrets/yappers-server-key
-      RUST_LOG: ${RUST_LOG:-warn}
+      YAPPERS_SERVER_LOG: ${YAPPERS_SERVER_LOG:-warn,yappers_server=info}
     volumes:
       - server-data:/var/lib/yappers-server
       - ${YAPPERS_SERVER_BOTS_DIR:-./bots}:/bots:ro

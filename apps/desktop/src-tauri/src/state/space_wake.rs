@@ -9,8 +9,9 @@ use super::scoped_spaces::{
 };
 use super::settings_file::{read_sealed_settings_file_with_limit, write_sealed_settings_file};
 use super::{DesktopState, DesktopStateError, LocalDeviceBinding, ScopedErrorKind, encode_id};
+#[cfg(feature = "gui")]
 use crate::account_host::Active;
-use crate::commands::CommandError;
+use crate::command_error::CommandError;
 use hub_core::ids::RoomId;
 use hub_core::sync::LockExt;
 use serde::{Deserialize, Serialize};
@@ -186,10 +187,12 @@ impl SpaceWakersResponse {
     }
 }
 
+#[cfg(feature = "gui")]
 #[tauri::command]
 pub async fn scoped_space_wake_wakers(state: Active) -> Result<SpaceWakersResponse, CommandError> {
     state.space_wakers_response().await.map_err(Into::into)
 }
+#[cfg(feature = "gui")]
 #[tauri::command]
 pub async fn scoped_set_space_wake_waker(
     request: SetSpaceWakerInput,

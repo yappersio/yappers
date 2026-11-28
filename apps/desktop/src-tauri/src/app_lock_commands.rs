@@ -19,7 +19,7 @@
 use tauri::{AppHandle, Manager};
 
 use crate::account_host::Active;
-use crate::commands::CommandError;
+use crate::command_error::CommandError;
 use crate::deadhand_commands::{emit_deadhand_status, wipe_and_restart};
 use crate::state::{AppLockStatusResponse, AppUnlock, LockIndicatorsResponse};
 

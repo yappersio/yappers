@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import os
 import sys
 import traceback
 from typing import Any, Awaitable, Callable
@@ -32,7 +33,26 @@ MAX_LINE_BYTES = 256 * 1024
 
 _EVENT_ALIASES = {"message": "message_created"}
 
+_FORBIDDEN_KEYS = {"__proto__", "constructor", "prototype"}
+
 Handler = Callable[[dict[str, Any]], Any]
+
+
+def _safe_payload(value: Any, depth: int = 0) -> bool:
+    """A Yapp payload is data, never code: plain dicts and lists, at most eight
+    levels deep, with no key that could reach an object's prototype."""
+    if depth > 8:
+        return False
+    if isinstance(value, list):
+        return all(_safe_payload(item, depth + 1) for item in value)
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if not isinstance(key, str) or key in _FORBIDDEN_KEYS:
+                return False
+            if not _safe_payload(item, depth + 1):
+                return False
+        return True
+    return value is None or isinstance(value, (str, int, float, bool))
 
 
 class BotError(Exception):
@@ -72,6 +92,8 @@ class Bot:
         self._next_id = 1
         self._pending: dict[str, asyncio.Future[Any]] = {}
         self._handlers: dict[str, list[Handler]] = {}
+        # Yapp update handlers: instance -> payload type -> handlers.
+        self._yapp_handlers: dict[str, dict[str, list[Handler]]] = {}
         self._reader_task: asyncio.Task[None] | None = None
         self._write_lock: asyncio.Lock | None = None
         self._handler_tasks: set[asyncio.Future[Any]] = set()
@@ -258,11 +280,79 @@ class Bot:
             },
         )
 
+    async def send_yapp(
+        self,
+        *,
+        space: str,
+        channel: str,
+        yapp: str,
+        title: str | None = None,
+    ) -> dict[str, Any]:
+        """Post a Yapp: a catalog id, or ``package:<path to a .xdc>`` in the package."""
+        fields: dict[str, Any] = {"space": space, "channel": channel, "yapp": yapp}
+        if title is not None:
+            fields["title"] = title
+        return await self._request("send_yapp", fields)
+
+    async def update_yapp(
+        self, instance: str, payload: Any
+    ) -> dict[str, Any]:
+        """Write one update into a Yapp as the bot."""
+        return await self._request(
+            "update_yapp", {"instance": instance, "payload": payload}
+        )
+
+    async def send_poll(
+        self,
+        *,
+        space: str,
+        channel: str,
+        question: str,
+        options: list[str],
+        duration_s: int,
+        multi: bool = False,
+    ) -> dict[str, Any]:
+        """Create a native poll (2 to 10 options)."""
+        return await self._request(
+            "send_poll",
+            {
+                "space": space,
+                "channel": channel,
+                "question": question,
+                "options": options,
+                "duration_s": duration_s,
+                "multi": multi,
+            },
+        )
+
+    async def subscribe(
+        self,
+        *,
+        channels: list[str] | None = None,
+        events: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Replace this script's event filter; no fields means everything again."""
+        fields: dict[str, Any] = {}
+        if channels is not None:
+            fields["channels"] = channels
+        if events is not None:
+            fields["events"] = events
+        return await self._request("subscribe", fields)
+
+    def yapp(self, instance: str) -> "YappHandle":
+        """One Yapp's updates, dispatched on ``payload["type"]``."""
+        return YappHandle(self, instance)
+
     def _ensure_reader(self) -> None:
         if self._reader_task is None:
             loop = asyncio.get_running_loop()
             self._write_lock = asyncio.Lock()
             self._reader_task = loop.create_task(self._read_loop())
+
+    @property
+    def kv(self) -> "KeyValueStore":
+        """The bot's own key-value storage on the server: sealed, kept across restarts, 1 MiB."""
+        return KeyValueStore(self)
 
     async def _request(self, type_name: str, fields: dict[str, Any]) -> Any:
         self._ensure_reader()
@@ -330,6 +420,13 @@ class Bot:
                     )
                 )
         self._pending.clear()
+        # The server stopped this bot: end now, even with tasks or threads still running, so a
+        # stopped bot never lingers.
+        try:
+            sys.stdout.flush()
+            sys.stderr.flush()
+        finally:
+            os._exit(0)
 
     async def _handle_line(self, raw: bytes) -> None:
         try:
@@ -373,6 +470,8 @@ class Bot:
                 self._dispatch(event_name, message)
                 if event_name == "message_created":
                     self._dispatch("message", message)
+                if event_name == "yapp_update":
+                    self._dispatch_yapp(message)
         else:
             self._log(f"ignored unknown message type {message_type!r}")
 
@@ -402,6 +501,31 @@ class Bot:
 
             if inspect.isawaitable(result):
                 self._watch_handler(result, event_name)
+
+    def _dispatch_yapp(self, event: dict[str, Any]) -> None:
+        instance = event.get("instance")
+        if not isinstance(instance, str) or not instance:
+            return
+        payload = event.get("payload")
+        if not _safe_payload(payload):
+            self._log("ignored a Yapp payload that is not plain data")
+            return
+        if not isinstance(payload, dict):
+            return
+        update_type = payload.get("type")
+        if not isinstance(update_type, str) or not update_type:
+            return
+        handlers = self._yapp_handlers.get(instance, {}).get(update_type, ())
+        for handler in list(handlers):
+            try:
+                result = handler(payload, event)
+            except Exception:
+                self._log(
+                    f"Yapp handler for {update_type} failed:\n{traceback.format_exc()}"
+                )
+                continue
+            if inspect.isawaitable(result):
+                self._watch_handler(result, f"yapp_update:{update_type}")
 
     def _watch_handler(self, awaitable: Awaitable[Any], event_name: str) -> None:
         task = asyncio.ensure_future(awaitable)
@@ -458,3 +582,56 @@ class Bot:
             sys.stderr.flush()
         except Exception:
             pass
+
+
+class YappHandle:
+    """`bot.yapp(instance)`: handlers for one Yapp's updates, by `payload["type"]`."""
+
+    def __init__(self, bot: Bot, instance: str) -> None:
+        self._bot = bot
+        self._instance = instance
+
+    def on(self, update_type: str, handler: Handler) -> "YappHandle":
+        if not isinstance(update_type, str) or not update_type:
+            raise BotError("invalid", "a Yapp update type is required")
+        if not callable(handler):
+            raise BotError("invalid", "a Yapp handler must be callable")
+        by_type = self._bot._yapp_handlers.setdefault(self._instance, {})
+        by_type.setdefault(update_type, []).append(handler)
+        return self
+
+
+class KeyValueStore:
+    """`bot.kv`: keys are 1-128 UTF-8 bytes, a value is any JSON up to 64 KiB, 1 MiB in total.
+    A full store raises BotError with code `quota`."""
+
+    def __init__(self, bot: Any) -> None:
+        self._bot = bot
+
+    async def get(self, key: str) -> Any:
+        """The stored value, or None."""
+        result = await self._bot._request("kv_get", {"key": key})
+        return (result or {}).get("value")
+
+    async def set(self, key: str, value: Any) -> Any:
+        return await self._bot._request("kv_set", {"key": key, "value": value})
+
+    async def delete(self, key: str) -> Any:
+        return await self._bot._request("kv_delete", {"key": key})
+
+    async def list(
+        self,
+        *,
+        prefix: str | None = None,
+        after: str | None = None,
+        limit: int | None = None,
+    ) -> dict[str, Any]:
+        """`{"keys": [...], "next": <key or None>}`; pass `next` as `after` for the next page."""
+        fields: dict[str, Any] = {}
+        if prefix is not None:
+            fields["prefix"] = prefix
+        if after is not None:
+            fields["after"] = after
+        if limit is not None:
+            fields["limit"] = limit
+        return await self._bot._request("kv_list", fields)

@@ -19,7 +19,7 @@
 use tauri::{AppHandle, Manager};
 
 use crate::account_host::{AccountHost, Active};
-use crate::commands::CommandError;
+use crate::command_error::CommandError;
 use crate::state::{DeadhandProofInput, DeadhandStatusResponse, DeadhandTick, DesktopState};
 
 pub(crate) const DEADHAND_CHANGED_EVENT: &str = "deadhand-changed";
@@ -355,8 +355,9 @@ mod visibility_tests {
         WipeScope, clear_wipe_marker_after_failure, mark_whole_device_wipe_best_effort,
         restore_wipe_window, wipe_restarts,
     };
-    use crate::account_host::{AccountHost, WHOLE_DEVICE_WIPE_FILE};
+    use crate::account_host::AccountHost;
     use crate::account_slots::SlotId;
+    use crate::startup_recovery::WHOLE_DEVICE_WIPE_FILE;
     use std::cell::Cell;
 
     fn slot(host: &AccountHost, index: usize) -> SlotId {

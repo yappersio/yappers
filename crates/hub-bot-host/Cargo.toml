@@ -1,0 +1,62 @@
+[package]
+name = "hub-bot-host"
+version = "0.1.0"
+publish = false
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "The bot host shared by yappers-server and the desktop app's local bots, and the owner's side of bot control"
+
+[features]
+default = ["host"]
+# The host itself: scripts as child processes, packages, the kv store and the log ring. Without
+# it only the owner's side builds (the control commands and `RemoteController`), which the phone
+# app uses to manage server bots.
+host = [
+    "dep:data-encoding",
+    "dep:hub-store",
+    "dep:hub-net",
+    "dep:reqwest",
+    "dep:sha2",
+    "dep:url",
+    "dep:zip",
+    "tokio/io-util",
+    "tokio/process",
+    "tokio/fs",
+    "tokio/time",
+    "dep:libc",
+]
+
+[dependencies]
+data-encoding = { workspace = true, optional = true }
+hub-app.workspace = true
+hub-core.workspace = true
+hub-store = { workspace = true, optional = true }
+# The TLS roots and provider for plain HTTPS (bot package downloads), as the desktop's link fetch.
+hub-net = { workspace = true, optional = true }
+reqwest = { version = "=0.13.4", default-features = false, features = ["rustls-no-provider"], optional = true }
+serde = { workspace = true, features = ["std", "derive"] }
+serde_json.workspace = true
+sha2 = { workspace = true, optional = true }
+tokio = { workspace = true, features = ["sync"] }
+tracing.workspace = true
+url = { workspace = true, optional = true }
+# Bot packages: the workspace's zip, already locked, with deflate only.
+zip = { version = "=9.0.0", default-features = false, features = ["deflate-flate2"], optional = true }
+
+# Clearing a script's ambient capabilities when it runs as its own user (Linux).
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true, optional = true }
+
+# C3a: the last-resort TerminateProcess when a shutdown wait times out on Windows.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+# Test folders keep their data-at-rest key in memory.
+hub-store = { workspace = true, features = ["test-support"] }
+tempfile = "=3.20.0"
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net"] }
