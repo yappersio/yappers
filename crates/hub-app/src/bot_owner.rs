@@ -124,6 +124,13 @@ struct Expected {
 /// A command waiting for its reply: the bot it went to, and where the reply goes.
 type WaitingReply = (AccountId, tokio::sync::oneshot::Sender<BotControlReply>);
 
+/// A bot that proved one of this account's codes, waiting for the owner's confirmation.
+struct AwaitingConfirm {
+    bot: AccountId,
+    words: [&'static str; 4],
+    until_ms: u64,
+}
+
 /// The owner side of one account (see the module notes).
 #[derive(Default)]
 pub struct OwnerBook {
@@ -133,6 +140,9 @@ pub struct OwnerBook {
     early: Mutex<Vec<(BotOwnerGrant, u64)>>,
     /// Bot codes entered here whose proof waits for the bot to accept the friend request.
     proofs_due: Mutex<Vec<BotPairCode>>,
+    /// Bots that proved one of this account's codes and wait for the owner to confirm their
+    /// words in the app before their grant counts.
+    awaiting_confirm: Mutex<Vec<AwaitingConfirm>>,
     replies: Mutex<HashMap<[u8; 16], WaitingReply>>,
     paired: OnceLock<PairedBots>,
 }
@@ -244,20 +254,15 @@ impl OwnerBook {
                 if code.role != BotPairRole::OWNER {
                     return;
                 }
-                self.expect(
-                    packet.peer_account,
-                    now.saturating_add(BOT_PAIR_CODE_LIFETIME_MS),
-                );
-                let early: Vec<BotOwnerGrant> = {
-                    let mut early = guard(&self.early);
-                    let (mine, rest): (Vec<_>, Vec<_>) = early
-                        .drain(..)
-                        .partition(|(grant, _)| grant.bot == packet.peer_account);
-                    *early = rest;
-                    mine.into_iter().map(|(grant, _)| grant).collect()
-                };
-                for grant in early {
-                    self.take_grant(data_dir, packet, &grant, now);
+                // The owner compares these words with the bot's before the bot is added.
+                let mut awaiting = guard(&self.awaiting_confirm);
+                awaiting.retain(|a| a.until_ms > now && a.bot != packet.peer_account);
+                if awaiting.len() < MAX_OPEN_CODES {
+                    awaiting.push(AwaitingConfirm {
+                        bot: packet.peer_account,
+                        words: redeemer_words(&code, packet.peer_account),
+                        until_ms: now.saturating_add(BOT_PAIR_CODE_LIFETIME_MS),
+                    });
                 }
             }
             BotOwnerPacketKind::Grant => {
@@ -267,7 +272,7 @@ impl OwnerBook {
                 if grant.bot != packet.peer_account || grant.owner != packet.local_account {
                     return;
                 }
-                self.take_grant(data_dir, packet, &grant, now);
+                self.take_grant(data_dir, packet.received_at_ms, &grant, now);
             }
             BotOwnerPacketKind::ControlReply => {
                 let Ok(reply) = decode_canonical_body::<BotControlReply>(&packet.plaintext) else {
@@ -286,13 +291,44 @@ impl OwnerBook {
         }
     }
 
-    fn take_grant(
+    /// The bots waiting for the owner's confirmation, with the words to compare.
+    #[must_use]
+    pub fn awaiting_confirmation(&self, now_ms: u64) -> Vec<(AccountId, [&'static str; 4])> {
+        let mut awaiting = guard(&self.awaiting_confirm);
+        awaiting.retain(|a| a.until_ms > now_ms);
+        awaiting.iter().map(|a| (a.bot, a.words)).collect()
+    }
+
+    /// The owner confirmed `bot`'s words: its grant (held, or still to come) now counts.
+    pub fn confirm(
         &self,
         data_dir: &Path,
-        packet: &BotOwnerPacket,
-        grant: &BotOwnerGrant,
-        now: u64,
-    ) {
+        bot: AccountId,
+        now_ms: u64,
+    ) -> Result<(), PairingError> {
+        {
+            let mut awaiting = guard(&self.awaiting_confirm);
+            let index = awaiting
+                .iter()
+                .position(|a| a.bot == bot && a.until_ms > now_ms)
+                .ok_or(PairingError::Unknown)?;
+            awaiting.remove(index);
+        }
+        self.expect(bot, now_ms.saturating_add(BOT_PAIR_CODE_LIFETIME_MS));
+        let early: Vec<(BotOwnerGrant, u64)> = {
+            let mut early = guard(&self.early);
+            let (mine, rest): (Vec<_>, Vec<_>) =
+                early.drain(..).partition(|(grant, _)| grant.bot == bot);
+            *early = rest;
+            mine
+        };
+        for (grant, received_at_ms) in early {
+            self.take_grant(data_dir, received_at_ms, &grant, now_ms);
+        }
+        Ok(())
+    }
+
+    fn take_grant(&self, data_dir: &Path, received_at_ms: u64, grant: &BotOwnerGrant, now: u64) {
         let bot = account_hex(grant.bot);
         let paired = self.paired(data_dir);
         let expected = self
@@ -307,7 +343,7 @@ impl OwnerBook {
                     held.bot != grant.bot && at.saturating_add(BOT_PAIR_CODE_LIFETIME_MS) > now
                 });
                 if early.len() < MAX_EARLY_GRANTS {
-                    early.push((grant.clone(), packet.received_at_ms));
+                    early.push((grant.clone(), received_at_ms));
                 }
             }
             return;
@@ -769,10 +805,21 @@ mod tests {
                 &prove(&code, bot, NOW),
             ),
         );
+        // The bot proved the owner's code; it counts only once the owner confirms its words.
+        assert!(book.paired(dir.path()).list().is_empty());
+        assert_eq!(
+            book.awaiting_confirmation(NOW),
+            vec![(bot, redeemer_words(&code, bot))]
+        );
+        book.confirm(dir.path(), bot, NOW + 6).unwrap();
         assert!(
             book.paired(dir.path())
                 .list()
                 .contains_key(&account_hex(bot))
+        );
+        assert_eq!(
+            book.confirm(dir.path(), bot, NOW + 7).unwrap_err(),
+            PairingError::Unknown
         );
     }
 
