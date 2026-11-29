@@ -1337,6 +1337,8 @@ pub fn run() {
             friend_safety_commands::set_friend_safety_verified,
             short_code_commands::request_friend_by_code,
             short_code_commands::request_friend_from_space,
+            short_code_commands::bot_add_preview,
+            short_code_commands::bot_add_request,
             short_code_commands::join_space_by_code,
             link_preview_commands::scoped_preview_join,
             link_preview_commands::fetch_link_image,

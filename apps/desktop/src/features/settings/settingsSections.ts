@@ -5,6 +5,7 @@
 
 import {
   Bell,
+  Bot,
   CircleHelp,
   CircleUserRound,
   HardDrive,
@@ -36,6 +37,7 @@ export const settingsSectionIds = [
   "chat",
   "voice",
   "stickers",
+  "bots",
   "workspaces",
   "notifications",
   "mailbox",
@@ -65,6 +67,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDescriptor[] = [
   { id: "chat", group: "experience", icon: MessageCircle },
   { id: "voice", group: "experience", icon: Mic },
   { id: "stickers", group: "experience", icon: Sticker },
+  { id: "bots", group: "experience", icon: Bot },
   { id: "workspaces", group: "experience", icon: PanelsTopLeft },
   { id: "notifications", group: "experience", icon: Bell },
   { id: "mailbox", group: "network", icon: Inbox },

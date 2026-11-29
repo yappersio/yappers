@@ -475,9 +475,9 @@ pub use screen_share::{NativeChangeInput, NativeShareInput, NativeUpdateInput};
 #[cfg(target_os = "windows")]
 pub use screen_share::{NativeSourceDto, NativeSourcesInput};
 pub use short_codes::{
-    CurrentFriendShortCodeResponse, FriendShortCodeResponse, PermanentFriendCodeResponse,
-    ResolvedShortCodeResponse, RevokeSpaceShortCodeResponse, SpaceShortCodeDto,
-    SpaceShortCodesResponse,
+    BotAddOutcomeDto, BotAddPreviewDto, CurrentFriendShortCodeResponse, FriendShortCodeResponse,
+    PermanentFriendCodeResponse, ResolvedShortCodeResponse, RevokeSpaceShortCodeResponse,
+    SpaceShortCodeDto, SpaceShortCodesResponse,
 };
 
 pub(crate) struct ApproverComparison {
@@ -736,6 +736,8 @@ pub struct DesktopState {
     /// code reuses (see `state/short_codes.rs`).
     friend_code_previews:
         Mutex<short_codes::FriendCodePreviews<(hub_core::friend_invite::FriendInvite, u8)>>,
+    /// "Add a bot": the latest resolved card, which the confirmed add reuses.
+    bot_add_preview: Mutex<Option<short_codes::BotAddPreview>>,
     #[cfg(test)]
     friend_invite_publication_gates: AsyncMutex<FriendInvitePublicationTestGates>,
     #[cfg(test)]
@@ -1245,6 +1247,13 @@ pub enum DesktopStateError {
     /// R-FRIEND-1: the code no longer stands for the account or Space its
     /// preview showed.
     CodeTargetChanged,
+    /// "Add a bot": the bot's endpoint answered nothing usable.
+    BotAddUnavailable,
+    /// "Add a bot": the requested join mode is not standard or mirror.
+    BotAddInvalidMode,
+    /// "Add a bot": the group's invite for the bot waits for an admin's
+    /// approval, so nothing was sent to the bot.
+    BotAddPendingApproval,
     /// Plan slice FF1: this device shares as many Space codes as it may.
     SpaceCodesFull,
     /// Plan slice FF1: what the Space member's device handed out is no
@@ -2380,6 +2389,7 @@ impl DesktopState {
             network_start_retry: tokio::sync::watch::channel(None).0,
             friend_invite: Mutex::new(None),
             friend_code_previews: Mutex::new(short_codes::FriendCodePreviews::default()),
+            bot_add_preview: Mutex::new(None),
             #[cfg(test)]
             friend_invite_publication_gates: AsyncMutex::new(
                 FriendInvitePublicationTestGates::default(),

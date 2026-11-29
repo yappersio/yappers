@@ -35,11 +35,15 @@ use hub_app::{
     SpaceShortCode,
 };
 use hub_core::{
+    bot_add::{BotAddMode, BotAddPreviewRequest, BotAddRequestUnsigned},
+    bounded::BoundedString,
+    codec::OpaqueExtensions,
     friend_invite::FriendInvite,
     ids::{AccountId, RoomId},
     limits::ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS,
+    wire::WireVersion,
 };
-use hub_crypto::PermanentCode;
+use hub_crypto::{EntropySource, OsEntropy, PermanentCode};
 use serde::Serialize;
 use zeroize::Zeroizing;
 
@@ -98,6 +102,18 @@ pub struct SpaceShortCodesResponse {
     codes: Vec<SpaceShortCodeDto>,
 }
 
+/// A bot's add codes: the permanent lookup code and the 24 hour short code.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotAddCodeDto {
+    /// `YAPPERS:` and 26 base32 characters.
+    pub permanent: String,
+    /// `XXXXX-XXXXX`.
+    pub short: String,
+    pub short_expires_at_ms: u64,
+    pub policy: String,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RevokeSpaceShortCodeResponse {
@@ -132,6 +148,45 @@ pub enum ResolvedShortCodeResponse {
 /// when the request by that code is sent. Long enough to read the preview
 /// and press Send; short enough that a code rotated since is looked up anew.
 const FRIEND_CODE_PREVIEW_TTL: Duration = Duration::from_secs(120);
+/// How long an "Add a bot" card stands while the person confirms it; the
+/// confirmed add uses the very bot and code the card showed.
+const BOT_ADD_PREVIEW_TTL: Duration = Duration::from_secs(300);
+
+/// The resolved card the confirmed add reuses.
+pub(super) struct BotAddPreview {
+    pub code: String,
+    pub bot: AccountId,
+    pub address: hub_net::IrohEndpointAddr,
+    pub at: Instant,
+}
+
+/// A bot's card as the "Add a bot" dialog shows it.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotAddPreviewDto {
+    pub bot: String,
+    pub name: String,
+    pub about: Option<String>,
+    pub avatar_png: Option<String>,
+    pub automated: bool,
+    pub commands: Vec<BotAddCommandDto>,
+    pub policy: String,
+    pub mirror_allowed: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BotAddCommandDto {
+    pub name: String,
+    pub description: String,
+}
+
+/// The bot's closed-set answer.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotAddOutcomeDto {
+    pub outcome: String,
+    pub detail: String,
+}
 
 /// Report B: the friend code the last preview resolved, as typed (trimmed),
 /// with the account it stood for and what it resolved to (`T`: the friend
@@ -325,6 +380,261 @@ impl DesktopState {
             .friend_code_publication(Arc::clone(&self.app), now)
             .await
             .map_err(map_short_code_error)
+    }
+
+    /// A bot's add codes: the permanent lookup code and the 24 hour short
+    /// code, both published under the bot-add subject.
+    pub async fn bot_add_code(
+        &self,
+        policy: hub_core::bot_add::BotAddPolicy,
+    ) -> Result<BotAddCodeDto, DesktopStateError> {
+        let (invite, client) = self.friend_code_publication().await?;
+        let code = client
+            .bot_add_code(&invite, policy, now_ms()?)
+            .await
+            .map_err(map_short_code_client_error)?;
+        Ok(BotAddCodeDto {
+            permanent: code.permanent.encode(),
+            short: code.short.display(),
+            short_expires_at_ms: code.short_expires_at_ms,
+            policy: code.policy.as_str().to_owned(),
+        })
+    }
+
+    /// Resolves a bot add code, reaches the bot and reads its card. Nothing
+    /// is added here.
+    pub async fn bot_add_preview(
+        &self,
+        code: String,
+    ) -> Result<BotAddPreviewDto, DesktopStateError> {
+        let code = code.trim().to_owned();
+        let client = self.short_code_client().await?;
+        let now = now_ms()?;
+        let invite = match client.resolve(&code, now).await {
+            Ok(ResolvedShortCode::BotAdd { invite, .. }) => invite,
+            Ok(_) => return Err(DesktopStateError::CodeWrongKind),
+            Err(error) => return Err(map_short_code_client_error(error)),
+        };
+        let bot = invite
+            .discovery()
+            .map_err(|_| DesktopStateError::CodeMalformed)?
+            .account_id;
+        let endpoint = {
+            self.open_network_content().await;
+            let mut network = self.network.lock().await;
+            network
+                .account_endpoint(Arc::clone(&self.app))
+                .await
+                .map_err(map_short_code_error)?
+        };
+        let local = self
+            .event_account_id()
+            .ok_or(DesktopStateError::FriendNetworkUnavailable)?;
+        let imported =
+            hub_app::import_friend_invite_on_endpoint(&self.app, &endpoint, local, &invite)
+                .await
+                .map_err(|_| DesktopStateError::FriendNetworkUnavailable)?;
+        let card = imported.imported().card();
+        let address = hub_net::endpoint_addr_from_device_route(
+            card.unsigned.iroh_endpoint_id,
+            card.unsigned.route.as_ref(),
+        )
+        .map_err(|_| DesktopStateError::FriendNetworkUnavailable)?;
+        let mut request_id = [0_u8; 16];
+        OsEntropy
+            .fill(&mut request_id)
+            .map_err(|_| DesktopStateError::ShortCodeFailed)?;
+        let response = hub_net::protocols::bot_add::preview(
+            &endpoint,
+            address.clone(),
+            BotAddPreviewRequest {
+                version: WireVersion::new(),
+                request_id,
+                bot,
+                requester: local,
+                ext: OpaqueExtensions::default(),
+            },
+        )
+        .await
+        .map_err(|_| DesktopStateError::BotAddUnavailable)?;
+        let commands = response
+            .commands
+            .as_slice()
+            .iter()
+            .map(|command| BotAddCommandDto {
+                name: command.name.as_str().to_owned(),
+                description: command.description.as_str().to_owned(),
+            })
+            .collect();
+        let preview = BotAddPreviewDto {
+            bot: encode_id(bot.as_bytes()),
+            name: response.name.as_str().to_owned(),
+            about: response
+                .about
+                .as_ref()
+                .map(|about| about.as_str().to_owned()),
+            avatar_png: response
+                .avatar
+                .as_ref()
+                .map(|avatar| data_encoding::BASE64.encode(avatar.as_slice())),
+            automated: response.automated,
+            commands,
+            policy: response.policy.as_str().to_owned(),
+            mirror_allowed: response.mirror_allowed,
+        };
+        *self
+            .bot_add_preview
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(BotAddPreview {
+            code,
+            bot,
+            address,
+            at: Instant::now(),
+        });
+        Ok(preview)
+    }
+
+    /// Sends the confirmed add request: a fresh targeted invite for `space_id`
+    /// and a signed request to the bot. The bot verifies the requester's
+    /// right on its own synced copy before it stays.
+    pub async fn bot_add_request(
+        &self,
+        code: String,
+        space_id: String,
+        mode: String,
+        expected_bot: String,
+    ) -> Result<BotAddOutcomeDto, DesktopStateError> {
+        let mode = match mode.as_str() {
+            "standard" => BotAddMode::Standard,
+            "mirror" => BotAddMode::Mirror,
+            _ => return Err(DesktopStateError::BotAddInvalidMode),
+        };
+        let code = code.trim().to_owned();
+        let expected = parse_scoped_account_id(&expected_bot)?;
+        let cached = {
+            let cache = self
+                .bot_add_preview
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            cache
+                .as_ref()
+                .filter(|preview| {
+                    preview.code == code
+                        && preview.bot == expected
+                        && preview.at.elapsed() < BOT_ADD_PREVIEW_TTL
+                })
+                .map(|preview| BotAddPreview {
+                    code: preview.code.clone(),
+                    bot: preview.bot,
+                    address: preview.address.clone(),
+                    at: preview.at,
+                })
+        };
+        let preview = match cached {
+            Some(preview) => preview,
+            None => {
+                let card = self.bot_add_preview(code.clone()).await?;
+                if card.bot != expected_bot {
+                    return Err(DesktopStateError::CodeTargetChanged);
+                }
+                let cache = self
+                    .bot_add_preview
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let Some(preview) = cache.as_ref() else {
+                    return Err(DesktopStateError::BotAddUnavailable);
+                };
+                BotAddPreview {
+                    code: preview.code.clone(),
+                    bot: preview.bot,
+                    address: preview.address.clone(),
+                    at: preview.at,
+                }
+            }
+        };
+        let bot = encode_id(preview.bot.as_bytes());
+        let room = parse_scoped_room_id(&space_id)?;
+        // The same targeted invite the app would make for a person: a group's
+        // goes through the group's own rules (an invite that waits for an
+        // admin's approval is not sent; the admin approves it as any other).
+        let (link, invite_operation_id) = if self.app.scoped_rooms().group_info(room).is_ok() {
+            let invitation = self.scoped_group_invite(space_id.clone(), bot).await?;
+            if invitation.pending_approval {
+                return Err(DesktopStateError::BotAddPendingApproval);
+            }
+            (
+                invitation
+                    .link_text
+                    .ok_or(DesktopStateError::BotAddUnavailable)?,
+                invitation.operation_id,
+            )
+        } else {
+            let invite = self
+                .scoped_create_invite_link(space_id.clone(), bot)
+                .await?;
+            (invite.link_text, Some(invite.invite_operation_id))
+        };
+        let local = self
+            .event_account_id()
+            .ok_or(DesktopStateError::FriendNetworkUnavailable)?;
+        let now = now_ms()?;
+        let device = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?
+            .0;
+        let identity = device.identity();
+        let unsigned = BotAddRequestUnsigned {
+            version: WireVersion::new(),
+            request_id: {
+                let mut id = [0_u8; 16];
+                OsEntropy
+                    .fill(&mut id)
+                    .map_err(|_| DesktopStateError::ShortCodeFailed)?;
+                id
+            },
+            bot: preview.bot,
+            requester: local,
+            requester_device_id: identity.device_id(),
+            requester_device_generation: identity.device_generation(),
+            requester_public_key: device.signing_device().signing_key().public_key(),
+            room_id: room,
+            invite: BoundedString::new(link).map_err(|_| DesktopStateError::ShortCodeFailed)?,
+            mode,
+            code: BoundedString::new(code).map_err(|_| DesktopStateError::CodeMalformed)?,
+            issued_at_ms: now,
+            ext: OpaqueExtensions::default(),
+        };
+        let request = device
+            .signing_device()
+            .sign_bot_add_request(unsigned)
+            .map_err(|_| DesktopStateError::ShortCodeFailed)?;
+        drop(device);
+        let endpoint = {
+            self.open_network_content().await;
+            let mut network = self.network.lock().await;
+            network
+                .account_endpoint(Arc::clone(&self.app))
+                .await
+                .map_err(map_short_code_error)?
+        };
+        let answer = hub_net::protocols::bot_add::add(&endpoint, preview.address, request).await;
+        let refused = answer
+            .as_ref()
+            .map_or(true, |answer| !answer.outcome.is_success());
+        if refused && let Some(invite_operation_id) = invite_operation_id {
+            // The bot did not take the invite: it stops standing.
+            if let Err(error) = self
+                .scoped_cancel_invite(space_id, invite_operation_id)
+                .await
+            {
+                tracing::warn!(?error, "bot add: the refused invite stays until it expires");
+            }
+        }
+        let answer = answer.map_err(|_| DesktopStateError::BotAddUnavailable)?;
+        Ok(BotAddOutcomeDto {
+            outcome: answer.outcome.as_str().to_owned(),
+            detail: answer.detail.as_str().to_owned(),
+        })
     }
 
     /// The short friend code, made and published when there is none with
@@ -590,6 +900,10 @@ impl DesktopState {
             ResolvedShortCode::SpaceJoin { link_text } => ResolvedShortCodeResponse::SpaceJoin {
                 space_id: encode_id(room_of_link(&link_text)?.as_bytes()),
             },
+            // A bot add code is read by the "Add a bot" dialog, which shows the
+            // bot's card before anything is sent; the generic join/friend
+            // flows never act on one.
+            ResolvedShortCode::BotAdd { .. } => return Err(DesktopStateError::CodeWrongKind),
         })
     }
 
@@ -674,7 +988,7 @@ impl DesktopState {
         let expected = parse_scoped_room_id(&expected_space_id)?;
         check_join_text(display_name.as_deref(), note.as_deref())?;
         let (link_text, is_invite) = match self.resolve_code(&code).await? {
-            ResolvedShortCode::FriendInvite { .. } => {
+            ResolvedShortCode::FriendInvite { .. } | ResolvedShortCode::BotAdd { .. } => {
                 return Err(DesktopStateError::CodeWrongKind);
             }
             ResolvedShortCode::SpaceInvite { link_text } => (link_text, true),

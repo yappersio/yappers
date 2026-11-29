@@ -44,6 +44,7 @@ export const commandMessages = {
     chat: ["Chat", "GIF-Suche mit deinem eigenen Schlüssel", "gif", "giphy"] as const,
     voice: ["Sprachchat", "Geräte, Push-to-Talk und Pegel", "Mikrofon", "Audio"] as const,
     stickers: ["Sticker", "Deine Sticker-Pakete", "pakete", "emoji"] as const,
+    bots: ["Bots", "Bots dieses Kontos", "bot", "paaren"] as const,
     notifications: [
       "Benachrichtigungen",
       "Töne, Hinweise und Nicht stören",
