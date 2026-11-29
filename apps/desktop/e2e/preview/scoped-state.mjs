@@ -103,6 +103,7 @@ export function messageRecord(spaceKey, channelKey, localKey, index, entry) {
     replyTo: null,
     review: null,
     newcomer: extra.newcomer === true, roleMention: extra.roleMention === true,
+    ...(extra.forwarded === true ? { forwarded: true } : {}),
   };
 }
 

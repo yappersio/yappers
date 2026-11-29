@@ -198,6 +198,7 @@ export async function scopedSendAttachments(
   mentions: readonly string[] = [],
   references: readonly import("../state/sendIntents").SpaceReference[] = [],
   thread: string | null = null,
+  forwarded = false,
 ): Promise<ScopedSendAttachmentsResponse> {
   assertScopedId(spaceId, "spaceId");
   assertScopedId(channelId, "channelId");
@@ -218,6 +219,8 @@ export async function scopedSendAttachments(
     },
     ...(mentions.length === 0 ? {} : { mentions: [...mentions] }),
     ...(references.length === 0 ? {} : { references: [...references] }),
+    // Forwarding: the caption and files go labelled forwarded from another chat.
+    ...(forwarded ? { forwarded: true } : {}),
   }).then(parseScopedSendAttachmentsResponse);
 }
 

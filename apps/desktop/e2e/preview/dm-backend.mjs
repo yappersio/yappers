@@ -66,6 +66,8 @@ export function createDirectMessageBackend(world, host, mock) {
           // A GIF or sticker the DM carries (test round 1, GIFs): `{ gif }` or `{ sticker }`.
           gif: expression?.gif ?? null,
           sticker: expression?.sticker ?? null,
+          // Forwarding: a DM the world marks forwarded wears the label.
+          forwarded: expression?.forwarded === true,
         })),
       },
     ]),
@@ -172,6 +174,7 @@ export function createDirectMessageBackend(world, host, mock) {
       ...(message.sticker === null || message.sticker === undefined
         ? {}
         : { sticker: structuredClone(message.sticker) }),
+      ...(message.forwarded === true ? { forwarded: true } : {}),
     };
   }
 

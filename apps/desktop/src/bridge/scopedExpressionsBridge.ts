@@ -162,6 +162,7 @@ export function scopedSendSticker(
   sticker: StickerSendInput,
   replyTo: string | null,
   thread: string | null = null,
+  forwarded = false,
 ): Promise<{ messageId: string; operationId: string }> {
   return invoke<{ messageId: string; operationId: string }>("scoped_send_sticker", {
     spaceId,
@@ -169,6 +170,7 @@ export function scopedSendSticker(
     sticker,
     replyTo,
     ...(thread === null ? {} : { thread }),
+    ...(forwarded ? { forwarded: true } : {}),
   });
 }
 

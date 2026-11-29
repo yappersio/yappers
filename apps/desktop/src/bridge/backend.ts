@@ -580,6 +580,8 @@ export interface ConversationMessageSnapshot {
   pinnedByMe?: boolean;
   /** #182: a friend's shared copy, shown in the message info. */
   friendCopy?: boolean;
+  /** The author forwarded this DM from another chat. */
+  forwarded?: boolean;
   /** #220: stable references, spans in UTF-16 units of the shown text. */
   references?: readonly import("./scopedMessageDto").ScopedMessageReference[];
 }
@@ -1313,6 +1315,7 @@ export function sendDirectMessage(
   text: string,
   replyTo: string | null = null,
   requestId: string | null = null,
+  forwarded = false,
 ): Promise<PacketDeliveryResponse> {
   return invoke<unknown>("send_direct_message", {
     peerAccountId,
@@ -1320,6 +1323,8 @@ export function sendDirectMessage(
     replyTo,
     // FE-02: the kept send request this DM commits; a request sent already answers with it.
     ...(requestId === null ? {} : { requestId }),
+    // Forwarding: the DM goes labelled forwarded from another chat.
+    ...(forwarded ? { forwarded: true } : {}),
   }).then(parsePacketDelivery);
 }
 
@@ -1453,8 +1458,10 @@ export function sendDirectSticker(
   title: string,
   replyTo: string | null = null,
   packId: string | null = null,
+  forwarded = false,
 ): Promise<PacketDeliveryResponse> {
-  return invoke<unknown>("dm_send_sticker", { peerAccountId, stickerId, title, replyTo, packId })
+  return invoke<unknown>("dm_send_sticker", { peerAccountId, stickerId, title, replyTo, packId,
+    ...(forwarded ? { forwarded: true } : {}) })
     .then(parsePacketDelivery);
 }
 

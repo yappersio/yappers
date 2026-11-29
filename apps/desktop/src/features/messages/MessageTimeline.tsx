@@ -49,7 +49,11 @@ import { useNavigate } from "react-router";
 import { LayoutGrid , Square } from "lucide-react";
 import { openWorkspaceSource } from "../workspaces/openWorkspaceSource";
 import { showDmMessage } from "./dmJump";
-import { Ban, Copy, Info, Pencil, Pin, PinOff, Reply, RotateCcw, SmilePlus, Trash2 } from "lucide-react";
+import { Ban, Copy, Forward, Info, Pencil, Pin, PinOff, Reply, RotateCcw, SmilePlus, Trash2 } from "lucide-react";
+import { ForwardedMarker } from "../../shared/ui/composite/ForwardedMarker";
+import { attachmentMenuAt, withAttachmentMenu } from "../../shared/ui/viewer/attachmentMenu";
+import { forwardPayload, type ForwardFile } from "../forward/forwardModel";
+import { startForward } from "../forward/forwardStart";
 import {
   memo,
   useCallback,
@@ -661,6 +665,8 @@ const DirectMessageRow = memo(function DirectMessageRow({
     anchor: HTMLElement | null;
     /** The text selected in the row when the menu opened; null for a menu opened without one. */
     selectedText: string | null;
+    /** The actions of the file the pointer was on, null for a menu opened elsewhere. */
+    fileItems: HubMenuEntry[] | null;
   } | null>(null);
   const deliveryId = message.deliveryId;
   // A mini app message (note 33, S4): the host's instance for this DM, if it holds one.
@@ -959,6 +965,19 @@ const DirectMessageRow = memo(function DirectMessageRow({
     }
   }
 
+  // Forward (Telegram-like): text, files and stickers; polls, mini apps and GIFs stay.
+  const forwarded = pendingId === null && message.unreadable !== true ? forwardPayload({
+    readable: true,
+    special: message.poll != null || gifCard !== undefined || (app !== undefined && app !== null)
+      || message.attachments.some((file) => file.fileName.toLowerCase().endsWith(".xdc")),
+    text: message.text,
+    files: message.attachments.map((file): ForwardFile => ({ kind: "dm", peerAccountId: message.peerAccountId,
+      deliveryId: message.deliveryId, contentId: file.contentId, fileName: file.fileName, mediaType: file.mediaType,
+      plaintextBytes: file.plaintextBytes, available: file.state === "available" })),
+    sticker: isSticker && message.sticker != null && message.attachments.length === 1
+      ? { kind: "dm", peerAccountId: message.peerAccountId, deliveryId: message.deliveryId, title: message.sticker.title } : null,
+  }) : null;
+
   /** Built when the menu opens, from the actions the toolbar holds right then. */
   function menuItems(): HubMenuEntry[] {
     const items: HubMenuEntry[] = [];
@@ -996,12 +1015,21 @@ const DirectMessageRow = memo(function DirectMessageRow({
         onSelect: () => void requestEndPoll(),
       });
     }
-    if (message.text.trim().length > 0) {
+    if (message.text.trim().length > 0 && gifCard === undefined && !isSticker) {
       items.push({
         id: "copy",
         label: text.copyText,
         icon: <Copy aria-hidden="true" />,
         onSelect: copyText,
+      });
+    }
+    if (forwarded !== null) {
+      items.push({
+        id: "forward",
+        label: messages.forward.forward,
+        icon: <Forward aria-hidden="true" />,
+        onSelect: () => void startForward({ accountId, origin: { kind: "dm", peerAccountId: message.peerAccountId }, payload: forwarded },
+          confirm, messages.forward),
       });
     }
     items.push({
@@ -1067,7 +1095,7 @@ const DirectMessageRow = memo(function DirectMessageRow({
     return items;
   }
   const hasMenu =
-    message.text.trim().length > 0 || actionable || replyable || changeable || reactable;
+    message.text.trim().length > 0 || actionable || replyable || changeable || reactable || forwarded !== null;
 
   const votePoll = useCallback(
     async (choices: number): Promise<boolean> => {
@@ -1228,6 +1256,7 @@ const DirectMessageRow = memo(function DirectMessageRow({
               position: { x: event.clientX, y: event.clientY },
               anchor: null,
               selectedText,
+              fileItems: null,
             });
           }}
           tick={<DeliveryIndicator tick={tick} />}
@@ -1320,12 +1349,15 @@ const DirectMessageRow = memo(function DirectMessageRow({
   }
 
   function openMenuFromPointer(event: MouseEvent<HTMLElement>) {
+    // A window opened from the row (the file viewer) is a portal: its menu is its own.
+    if (!(event.target instanceof Node) || !event.currentTarget.contains(event.target)) return;
     const selectedText = selectedMessageText(
       event.currentTarget,
       event.target,
       window.getSelection(),
     );
-    if (!hasMenu && selectedText === null) return;
+    const fileItems = attachmentMenuAt(event.target);
+    if (!hasMenu && selectedText === null && fileItems === null) return;
     event.preventDefault();
     rowRef.current = event.currentTarget;
     if (selectedText === null) event.currentTarget.focus({ preventScroll: true });
@@ -1333,6 +1365,7 @@ const DirectMessageRow = memo(function DirectMessageRow({
       position: { x: event.clientX, y: event.clientY },
       anchor: null,
       selectedText,
+      fileItems,
     });
   }
 
@@ -1343,16 +1376,22 @@ const DirectMessageRow = memo(function DirectMessageRow({
       startReply();
       return;
     }
-    if (!hasMenu) return;
     if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
-    if (event.target !== event.currentTarget) return;
+    // On a file of the row (its focused open button), the menu opens with the file's actions.
+    const onFile = event.target !== event.currentTarget && event.target instanceof HTMLElement
+      && event.currentTarget.contains(event.target);
+    const fileItems = onFile ? attachmentMenuAt(event.target) : null;
+    if (event.target !== event.currentTarget && fileItems === null) return;
+    if (!hasMenu && fileItems === null) return;
     event.preventDefault();
     rowRef.current = event.currentTarget;
-    const rect = event.currentTarget.getBoundingClientRect();
+    const anchor = fileItems !== null && event.target instanceof HTMLElement ? event.target : event.currentTarget;
+    const rect = anchor.getBoundingClientRect();
     setMenu({
       position: { x: rect.left, y: rect.bottom },
-      anchor: event.currentTarget,
+      anchor,
       selectedText: null,
+      fileItems,
     });
   }
 
@@ -1372,7 +1411,12 @@ const DirectMessageRow = memo(function DirectMessageRow({
         }
         editing={editing}
         actionsOpen={menu !== null || pickerOpen || phonePicker !== null}
-        marker={message.pinned ? <PinnedMarker label={text.pinnedMarker} /> : undefined}
+        marker={message.pinned || message.forwarded === true ? (
+          <>
+            {message.pinned && <PinnedMarker label={text.pinnedMarker} />}
+            {message.forwarded === true && <ForwardedMarker label={messages.forward.forwarded} />}
+          </>
+        ) : undefined}
         reply={reply}
         own={own}
         time={time}
@@ -1427,7 +1471,7 @@ const DirectMessageRow = memo(function DirectMessageRow({
         <HubContextMenuLayer
           label={text.messageActions}
           items={withSelectedTextCopy(
-            menuItems(),
+            withAttachmentMenu(menuItems(), menu.fileItems, messages.forward.fileActions),
             menu.selectedText,
             messages.common.textEditing.copy,
             copyToClipboard,
