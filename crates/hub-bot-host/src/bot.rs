@@ -1078,12 +1078,14 @@ impl Bot {
                 // that was already under way lands before it, never after.
                 let _claimed = match invited_space(&invite) {
                     Some(space) if matches!(origin, Origin::Owner(_) | Origin::Operator) => {
+                        let scope = self.host.cut_offs().scope(&space);
                         let room_lock = self.host.cut_offs().room_lock(&space);
                         let guard = room_lock.lock_owned().await;
                         if self.host.cut_offs().claim(&space).0 {
                             self.host.release_room(&space);
                         }
-                        Some(guard)
+                        // The guard drops before the scope that prunes its entry.
+                        Some((guard, scope))
                     }
                     _ => None,
                 };

@@ -516,6 +516,7 @@ impl AddService {
         // room over, so the old watch can never leave a room this add verified,
         // and a membership it finds counts as the cut-off join's, not its own.
         let inherited = {
+            let _scope = self.bot.host().cut_offs().scope(&room);
             let room_lock = self.bot.host().cut_offs().room_lock(&room);
             let _guard = room_lock.lock().await;
             self.bot.host().cut_offs().claim(&room).0
@@ -670,6 +671,7 @@ impl AddService {
                     continue;
                 }
                 let cut_offs = bot.host().cut_offs();
+                let _scope = cut_offs.scope(&room);
                 let room_lock = cut_offs.room_lock(&room);
                 let _guard = room_lock.lock().await;
                 if !cut_offs.is_current(&room, id) {

@@ -37,6 +37,18 @@ struct State {
     next: u64,
 }
 
+/// See [`CutOffRooms::scope`].
+pub struct LockScope<'a> {
+    rooms: &'a CutOffRooms,
+    room: String,
+}
+
+impl Drop for LockScope<'_> {
+    fn drop(&mut self) {
+        self.rooms.prune(&self.room);
+    }
+}
+
 /// What [`CutOffRooms::claim`] took over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Claimed(pub bool);
@@ -70,8 +82,35 @@ impl CutOffRooms {
     }
 
     /// The lock that orders claims of `room` against its watch's leave.
+    /// Take a [`Self::scope`] for the room first: when it drops, after the
+    /// lock and its guard, the room's entry goes unless someone else holds it,
+    /// so room ids strangers name never pile up.
     pub fn room_lock(&self, room: &str) -> Arc<tokio::sync::Mutex<()>> {
         Arc::clone(lock(&self.locks).entry(room.to_owned()).or_default())
+    }
+
+    /// Drops `room`'s lock entry when it ends, if no one else holds the lock.
+    pub fn scope(&self, room: &str) -> LockScope<'_> {
+        LockScope {
+            rooms: self,
+            room: room.to_owned(),
+        }
+    }
+
+    fn prune(&self, room: &str) {
+        let mut locks = lock(&self.locks);
+        if locks
+            .get(room)
+            .is_some_and(|held| Arc::strong_count(held) == 1)
+        {
+            locks.remove(room);
+        }
+    }
+
+    /// The rooms with a lock entry now.
+    #[cfg(test)]
+    pub(crate) fn lock_entries(&self) -> usize {
+        lock(&self.locks).len()
     }
 
     /// Every unresolved cut-off room, as kept.

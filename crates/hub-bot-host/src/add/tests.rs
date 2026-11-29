@@ -919,6 +919,49 @@ async fn a_watch_resolves_its_room_at_the_deadline() {
     );
 }
 
+/// Room ids strangers name do not pile up: once many cut-off rooms resolve,
+/// and an operator joins many rooms, no lock entry is left.
+#[tokio::test]
+async fn resolved_and_claimed_rooms_leave_no_lock_entry() {
+    use crate::control::BotController;
+    let fixture = Fixture::new();
+    let mut host = start_host(&fixture, answers());
+    {
+        let service = Arc::get_mut(&mut host.service).unwrap();
+        service.cut_off_poll = Duration::from_millis(10);
+        service.cut_off_watch = Duration::from_millis(100);
+    }
+    for index in 0..50u8 {
+        host.service.watch_cut_off(hex(&[index; 32]));
+    }
+    let cut_offs = host.bot.host().cut_offs();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !cut_offs.rooms().is_empty() {
+        assert!(Instant::now() < deadline, "the watches never resolved");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        cut_offs.lock_entries(),
+        0,
+        "resolved rooms left lock entries"
+    );
+    for _ in 0..5 {
+        crate::bot::LocalController(Arc::clone(&host.bot))
+            .control(ControlCommand::JoinSpace {
+                invite: fixture.link.clone(),
+                mode: Some(SpaceMode::Standard),
+            })
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        cut_offs.lock_entries(),
+        0,
+        "claimed rooms left lock entries"
+    );
+}
+
 /// A later add that inherits a cut-off join's membership but is refused
 /// leaves that membership: it was never verified.
 #[tokio::test]
