@@ -90,6 +90,17 @@ describe("YappPickerView", () => {
     expect(html).toContain("Choose a .xdc file");
   });
 
+  it("holds the source geometry with skeleton rows while My Yapps loads", () => {
+    const html = render(model({ yapps: null }));
+    expect(html).toContain('aria-busy="true"');
+    expect(html).toContain('data-state="loading"');
+    expect(html).toContain('data-part="skeleton-row"');
+    expect(html).toContain("Checking the catalog");
+    expect(html).toContain("Official");
+    expect(html).toContain("My Yapps");
+    expect(html).toContain("Add more");
+  });
+
   it("marks the chosen official Yapp and names it above the columns", () => {
     const html = render(model(), {
       selected: {

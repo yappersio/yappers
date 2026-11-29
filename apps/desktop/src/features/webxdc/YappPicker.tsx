@@ -7,7 +7,8 @@ import { useId, useRef, useState, type ChangeEvent, type DragEvent } from "react
 
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
-import { HubLoading } from "../../shared/ui/primitive/HubLoading";
+import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
+import { HubVisuallyHidden } from "../../shared/ui/primitive/HubVisuallyHidden";
 import { WebxdcAppIcon } from "./WebxdcCard";
 import { useYappPicker, type YappPick } from "./useYappPicker";
 
@@ -76,16 +77,62 @@ export function YappPickerView({
     if (picked !== undefined) void model.pickFile(picked);
   }
 
-  function sources() {
-    if (model.yapps === null) {
-      return (
-        <div {...scope("loading")}>
-          <HubLoading size="panel" label={text.catalogLoading} step={text.catalogLoading} />
-        </div>
-      );
-    }
+  /** Two rows per source, the same geometry as the loaded list, so the dialog holds its height. */
+  function sourcesSkeleton() {
     return (
-      <>
+      <div {...scope("sources")} aria-busy="true" data-state="loading">
+        <HubVisuallyHidden>{text.catalogLoading}</HubVisuallyHidden>
+        {[text.pickerOfficial, text.pickerMine].map((title) => (
+          <section key={title} {...scope("group")} aria-hidden="true">
+            <h4 data-type="caption" {...scope("group-title")}>{title}</h4>
+            <div {...scope("skeleton")}>
+              {[0, 1].map((index) => (
+                <div key={index} {...scope("skeleton-row")}>
+                  <span {...scope("skeleton-icon")}><HubSkeleton shape="rect" /></span>
+                  <span {...scope("skeleton-text")}>
+                    <HubSkeleton shape="line" width="medium" />
+                    <HubSkeleton shape="line" width="long" />
+                  </span>
+                  <HubSkeleton shape="line" width="short" />
+                </div>
+              ))}
+            </div>
+          </section>
+        ))}
+        <h4 data-type="caption" {...scope("group-title")}>{text.pickerMore}</h4>
+        <HubSkeleton shape="rect" width="full" />
+      </div>
+    );
+  }
+
+  function catalogSkeleton() {
+    return (
+      <div {...scope("catalog-pane")} aria-busy="true" data-state="loading">
+        <p data-type="caption" {...scope("group-title")}>{text.catalogTitle}</p>
+        <HubVisuallyHidden>{text.catalogLoading}</HubVisuallyHidden>
+        <div {...scope("skeleton")}>
+          {[0, 1, 2].map((index) => (
+            <div key={index} {...scope("skeleton-row")}>
+              <span {...scope("skeleton-icon")}><HubSkeleton shape="rect" /></span>
+              <span {...scope("skeleton-text")}>
+                <HubSkeleton shape="line" width="medium" />
+                <HubSkeleton shape="line" width="long" />
+              </span>
+              <HubSkeleton shape="line" width="short" />
+            </div>
+          ))}
+        </div>
+        <div {...scope("actions")}>
+          <HubSkeleton shape="rect" width="short" />
+        </div>
+      </div>
+    );
+  }
+
+  function sources() {
+    if (model.yapps === null) return sourcesSkeleton();
+    return (
+      <div {...scope("sources")}>
         {model.yapps.official.length > 0 && (
           <section {...scope("group")} aria-label={text.pickerOfficial}>
             <h4 data-type="caption" {...scope("group-title")}>{text.pickerOfficial}</h4>
@@ -171,7 +218,7 @@ export function YappPickerView({
             </button>
           </li>
         </ul>
-      </>
+      </div>
     );
   }
 
@@ -191,11 +238,7 @@ export function YappPickerView({
           </div>
         );
       case "loading":
-        return (
-          <div {...scope("loading")}>
-            <HubLoading size="panel" label={text.catalogLoading} step={text.catalogLoading} />
-          </div>
-        );
+        return catalogSkeleton();
       case "list": {
         const catalog = model.step.catalog;
         return (

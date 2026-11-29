@@ -1,5 +1,5 @@
 import { Blocks, Hash, Megaphone, MessagesSquare, Volume2 } from "lucide-react";
-import type { RefObject } from "react";
+import { useRef, type RefObject } from "react";
 
 import type { ScopedChannelGrantee } from "../../bridge/scopedChannelAccessBridge";
 import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
@@ -19,6 +19,7 @@ import {
   type CreateChannelState,
   type ScopedChannelKind,
 } from "./scopedCreateChannelFlow";
+import { useSmoothBlockSize, type AppPickerPhase } from "./scopedCreateChannelMotion";
 
 /**
  * The create-channel form's fields, presentational: the channel kind as
@@ -42,6 +43,8 @@ export function ScopedCreateChannelFields({
   onSettingsOpenChange = () => {},
   canInstallApps = false,
   appPick = null,
+  appPhase = "gone",
+  wide = false,
   onNameChange,
   onChannelTypeChange,
   onIconChange,
@@ -68,6 +71,10 @@ export function ScopedCreateChannelFields({
   canInstallApps?: boolean;
   /** The Yapp chosen for an app room, or none yet. */
   appPick?: YappPick | null;
+  /** The app picker's fade phase; `leaving` keeps it mounted while it fades. */
+  appPhase?: AppPickerPhase;
+  /** The dialog is in its wide app layout, including while the picker fades out. */
+  wide?: boolean;
   onNameChange(name: string): void;
   onChannelTypeChange(kind: ScopedChannelKind): void;
   onIconChange(icon: string | null): void;
@@ -84,10 +91,23 @@ export function ScopedCreateChannelFields({
   const text = messages.scopedSpaces;
   const form = messages.createForms;
   const locked = state.createdChannelId !== null;
+  const root = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  // Entering -> visible does not change the content; leaving -> gone removes it and collapses.
+  const appContent = appPhase === "gone" ? "off" : "on";
+  useSmoothBlockSize(
+    root,
+    content,
+    `${state.channelKind}:${appContent}:${canInstallApps}:${settingsOpen}:${state.nameError ?? ""}:${state.topicError ?? ""}:${appPick?.key ?? ""}`,
+  );
   return (
-    <div data-scope="create-form" data-part="fields" data-channel-kind={state.channelKind}
+    <div ref={root} data-scope="create-form" data-part="fields" data-channel-kind={state.channelKind}
+      data-app-picker={appPhase} data-wide={wide ? "" : undefined}
       className="hub-has-scope hub-scope-create-form hub-has-part hub-part-fields"
     >
+      <div ref={content} data-scope="create-form" data-part="fields-inner"
+        className="hub-has-scope hub-scope-create-form hub-has-part hub-part-fields-inner"
+      >
       <div data-scope="create-channel" data-part="kinds"
         className="hub-has-scope hub-scope-create-channel hub-has-part hub-part-kinds"
       >
@@ -118,35 +138,34 @@ export function ScopedCreateChannelFields({
           onChange={(event) => onNameChange(event.target.value)}
         />
       </HubField>
-      {state.channelKind === "app" && (
-        <div data-scope="create-channel" data-part="app"
+      {canInstallApps && appPhase !== "gone" && (
+        <div data-scope="create-channel" data-part="app" data-state={appPhase}
+          aria-hidden={appPhase === "leaving" ? true : undefined}
+          inert={appPhase === "leaving" ? true : undefined}
           className="hub-has-scope hub-scope-create-channel hub-has-part hub-part-app"
         >
-          {canInstallApps ? (
-            <>
-              <YappPicker
-                selected={appPick}
-                onPick={onAppPick}
-                busy={locked}
-                columns
-                addLabel={messages.webxdc.pickerUse}
-              />
-              {appPick === null && (
-                <p data-type="caption" data-scope="create-channel" data-part="app-hint"
-                  className="hub-has-scope hub-scope-create-channel hub-has-part hub-part-app-hint"
-                >
-                  {form.roomAppPickFirst}
-                </p>
-              )}
-            </>
-          ) : (
+          <YappPicker
+            selected={appPick}
+            onPick={onAppPick}
+            busy={locked || appPhase === "leaving"}
+            columns
+            addLabel={messages.webxdc.pickerUse}
+          />
+          {state.channelKind === "app" && appPick === null && (
             <p data-type="caption" data-scope="create-channel" data-part="app-hint"
               className="hub-has-scope hub-scope-create-channel hub-has-part hub-part-app-hint"
             >
-              {form.roomAppInstallerOnly}
+              {form.roomAppPickFirst}
             </p>
           )}
         </div>
+      )}
+      {state.channelKind === "app" && !canInstallApps && (
+        <p data-type="caption" data-scope="create-channel" data-part="app-hint"
+          className="hub-has-scope hub-scope-create-channel hub-has-part hub-part-app-hint"
+        >
+          {form.roomAppInstallerOnly}
+        </p>
       )}
       <HubField
         label={form.channelIconLabel}
@@ -182,6 +201,7 @@ export function ScopedCreateChannelFields({
         onPrivateChange={onPrivateChange}
         onToggle={onToggle}
       />
+      </div>
     </div>
   );
 }

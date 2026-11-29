@@ -5,10 +5,14 @@
 
 import { accountId, channelId, spaceId } from "../ids.mjs";
 
-const CREATE_APP_ROOM = [
+const OPEN_CREATE_CHANNEL = [
   { kind: "click-target", selector: '[data-scope="channel-list"] [data-part="category-tool"] button' },
   { kind: "wait", ms: 500 },
   { kind: "wait-for", selector: '[data-scope="create-channel"][data-part="kinds"]' },
+];
+
+const CREATE_APP_ROOM = [
+  ...OPEN_CREATE_CHANNEL,
   { kind: "click-target", selector: '[data-scope="create-channel"] input[value="app"]' },
   { kind: "wait", ms: 400 },
   { kind: "wait-for", selector: '[data-scope="webxdc-add"][data-part="picker"]' },
@@ -322,6 +326,12 @@ export const SPACES_SCENARIOS = [
   },
   { id: "spaces-create-space", world: "default", route: "/spaces" },
   // yapp-room (2026-11-29): Create channel with App room chosen, before and after a Yapp is picked.
+  {
+    id: "space-create-channel",
+    world: "default",
+    route: `/spaces/${spaceId("tokyo")}`,
+    steps: OPEN_CREATE_CHANNEL,
+  },
   {
     id: "space-create-app-room",
     world: "default",

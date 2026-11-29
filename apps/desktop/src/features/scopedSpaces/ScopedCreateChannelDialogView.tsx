@@ -9,6 +9,7 @@ import type { YappPick } from "../webxdc/useYappPicker";
 
 import { ScopedCreateChannelFields } from "./ScopedCreateChannelFields";
 import type { CreateChannelState, ScopedChannelKind } from "./scopedCreateChannelFlow";
+import { useAppPickerPhase } from "./scopedCreateChannelMotion";
 
 /**
  * The create-channel dialog as `state` shows it, presentational (the dialog
@@ -82,18 +83,27 @@ export function ScopedCreateChannelDialogView({
   const text = messages.scopedSpaces;
   const form = messages.createForms;
   const created = state.createdChannelId !== null;
-  const choosingApp = state.channelKind === "app" && canInstallApps;
+  const appPhase = useAppPickerPhase(state.channelKind, canInstallApps);
+  // The fields keep the wide arrangement through the picker's fade-out; the dialog width starts
+  // returning while that fade runs, so the later height collapse measures its final width.
+  const wideFields = canInstallApps && appPhase !== "gone";
+  const wideDialog = canInstallApps && (appPhase === "entering" || appPhase === "visible");
   return (
     <HubFormDialog
       open={open}
       onClose={onClose}
       title={text.createChannelDialogTitle}
-      size={choosingApp ? "lg" : "md"}
+      size={wideDialog ? "lg" : "md"}
+      contentProps={{
+        "data-create-channel": "",
+        "data-channel-kind": state.channelKind,
+        "data-app-picker": appPhase,
+      }}
       initialFocus={nameRef}
       dirty={dirty}
       submitLabel={created ? form.tryAgain : text.create}
       cancelLabel={created ? form.skip : undefined}
-      submitDisabled={choosingApp && appPick === null}
+      submitDisabled={state.channelKind === "app" && canInstallApps && appPick === null}
       feedback={null}
       onSubmit={onSubmit}
       portal={portal}
@@ -111,6 +121,8 @@ export function ScopedCreateChannelDialogView({
         onSettingsOpenChange={onSettingsOpenChange}
         canInstallApps={canInstallApps}
         appPick={appPick}
+        appPhase={appPhase}
+        wide={wideFields}
         onNameChange={onNameChange}
         onChannelTypeChange={onChannelTypeChange}
         onIconChange={onIconChange}

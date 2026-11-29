@@ -520,8 +520,10 @@
   min-inline-size: 0;
 }
 
-.hub-scope-webxdc-add.hub-part-picker[data-layout="columns"] .hub-part-picker-grid {
-  grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+@media (min-width: 601px) {
+  .hub-scope-webxdc-add.hub-part-picker[data-layout="columns"] .hub-part-picker-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .hub-scope-webxdc-add.hub-part-picker-column {
@@ -529,6 +531,53 @@
   align-content: start;
   gap: var(--hub-space-1);
   min-inline-size: 0;
+}
+
+/* The source pane holds its height while My Yapps loads, so the dialog grows once when the
+   picker first appears rather than again when the rows arrive. */
+.hub-scope-webxdc-add.hub-part-sources {
+  display: grid;
+  align-content: start;
+  gap: var(--hub-space-1);
+  min-block-size: 18.5rem;
+}
+
+.hub-scope-webxdc-add.hub-part-skeleton {
+  display: grid;
+  gap: var(--hub-space-1);
+}
+
+.hub-scope-webxdc-add.hub-part-skeleton-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--hub-space-3);
+  min-block-size: calc(var(--hub-control-default) + var(--hub-space-2));
+  padding: var(--hub-space-1) var(--hub-space-2-5);
+}
+
+.hub-scope-webxdc-add.hub-part-skeleton-icon {
+  display: block;
+  inline-size: var(--hub-control-default);
+  block-size: var(--hub-control-default);
+  border-radius: var(--hub-radius-sm);
+}
+
+.hub-scope-webxdc-add.hub-part-skeleton-icon > [data-scope="skeleton"] {
+  inline-size: 100%;
+  block-size: 100%;
+  border-radius: inherit;
+}
+
+.hub-scope-webxdc-add.hub-part-skeleton-text {
+  display: grid;
+  gap: 6px;
+  min-inline-size: 0;
+}
+
+.hub-scope-webxdc-add.hub-part-skeleton-choice {
+  block-size: var(--hub-control-lg);
+  border-radius: var(--hub-radius-control);
 }
 
 /* The picker's groups sit a little tighter than Add app's own, so the catalog entry stays in

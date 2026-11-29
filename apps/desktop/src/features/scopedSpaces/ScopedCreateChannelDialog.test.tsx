@@ -117,11 +117,17 @@ function renderFields({
   state = CREATE_CHANNEL_START,
   categories = [],
   settingsOpen = false,
+  canInstallApps = false,
+  appPhase = "gone",
+  wide = false,
   locale = "en",
 }: {
   state?: CreateChannelState;
   categories?: readonly ScopedCategorySummary[];
   settingsOpen?: boolean;
+  canInstallApps?: boolean;
+  appPhase?: "entering" | "visible" | "leaving" | "gone";
+  wide?: boolean;
   locale?: "en" | "tr";
 } = {}) {
   return inLocale(
@@ -135,6 +141,9 @@ function renderFields({
       loading={false}
       settingsOpen={settingsOpen}
       onSettingsOpenChange={() => {}}
+      canInstallApps={canInstallApps}
+      appPhase={appPhase}
+      wide={wide}
       onNameChange={() => {}}
       onChannelTypeChange={() => {}}
       onIconChange={() => {}}
@@ -306,6 +315,28 @@ describe("ScopedCreateChannelFields", () => {
   });
 });
 
+describe("ScopedCreateChannelFields type-change motion", () => {
+  it("keeps the picker mounted while it fades out, then removes it", () => {
+    const appState = { ...CREATE_CHANNEL_START, channelKind: "app" as const };
+    const entering = renderFields({ state: appState, canInstallApps: true, appPhase: "entering", wide: true });
+    expect(entering).toContain('data-app-picker="entering"');
+    expect(entering).toContain('data-state="entering"');
+    expect(entering).toContain('data-wide=""');
+    expect(entering).toContain("Pick from the catalog");
+    expect(entering).toContain("Pick a Yapp to create this room.");
+
+    const leaving = renderFields({ state: appState, canInstallApps: true, appPhase: "leaving", wide: true });
+    expect(leaving).toContain('data-state="leaving"');
+    expect(leaving).toContain('aria-hidden="true"');
+    expect(leaving).toContain("Pick from the catalog");
+
+    const gone = renderFields({ state: appState, canInstallApps: true, appPhase: "gone", wide: false });
+    expect(gone).toContain('data-app-picker="gone"');
+    expect(gone).not.toContain("Pick from the catalog");
+    expect(gone).not.toContain("Pick a Yapp to create this room.");
+  });
+});
+
 function labelState(html: string, name: string): string | undefined {
   const label = html.lastIndexOf("<label", html.indexOf(`>${name}<`));
   const tag = html.slice(label, html.indexOf(">", label));
@@ -361,6 +392,8 @@ describe("ScopedCreateChannelDialogView", () => {
   it("widens into the two-column Yapp picker for an app room", () => {
     const html = renderDialog({ ...CREATE_CHANNEL_START, channelKind: "app" }, { canInstallApps: true });
     expect(byRole(html, "dialog")?.attrs["data-size"]).toBe("lg");
+    expect(byRole(html, "dialog")?.attrs["data-create-channel"]).toBeDefined();
+    expect(byRole(html, "dialog")?.attrs["data-app-picker"]).toBe("visible");
     expect(html).toContain("Pick from the catalog");
     expect(html).toContain("Your .xdc file");
     expect(html).toContain("Choose a .xdc file");
@@ -372,6 +405,7 @@ describe("ScopedCreateChannelDialogView", () => {
     for (const channelKind of ["text", "voice", "announcement", "forum"] as const) {
       const html = renderDialog({ ...CREATE_CHANNEL_START, channelKind }, { canInstallApps: true });
       expect(byRole(html, "dialog")?.attrs["data-size"]).toBe("md");
+      expect(byRole(html, "dialog")?.attrs["data-app-picker"]).toBe("gone");
       expect(html).not.toContain("Pick from the catalog");
       expect(byRole(html, "button", "Create")?.attrs["aria-disabled"]).toBeUndefined();
     }
