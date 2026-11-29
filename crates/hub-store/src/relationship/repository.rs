@@ -39,8 +39,10 @@ pub const MAX_RELATIONSHIP_EVENT_BYTES_PER_DIRECTORY: u64 =
 pub struct RelationshipLaneSnapshot {
     pub local_account: AccountId,
     pub selector: RelationshipLaneSelector,
+    /// Every held event of the lane, all its epochs.
     pub events: Vec<SignedRelationshipEvent>,
-    pub reduction: StoredRelationshipLaneReduction,
+    /// One structural reduction per held lane epoch, by ascending epoch (ADR 0065).
+    pub reductions: Vec<StoredRelationshipLaneReduction>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -105,11 +107,14 @@ impl<'store> RelationshipRepository<'store> {
         let events = read.open_table(schema::RELATIONSHIP_EVENTS)?;
         let reductions = read.open_table(schema::RELATIONSHIP_LANE_REDUCTION)?;
         let lane = load_lane_from_tables(local_account, selector, &index, &events, &reductions)?;
-        Ok(lane.reduction.map(|reduction| RelationshipLaneSnapshot {
+        if lane.reductions.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(RelationshipLaneSnapshot {
             local_account,
             selector,
             events: lane.events.into_values().collect(),
-            reduction,
+            reductions: lane.reductions.into_values().collect(),
         }))
     }
 
@@ -221,8 +226,6 @@ fn append_verified_lane_in_write_inner(
         )?;
     }
     let provided = prepare_verified_events(selector, verified.verified_events())?;
-    let structural = reduction::reduce(selector, &provided.events)?;
-    let persisted = structural.persisted(local_account, selector, &provided.events)?;
 
     let existing = {
         let index = write.open_table(schema::RELATIONSHIP_LANE_INDEX)?;
@@ -230,17 +233,56 @@ fn append_verified_lane_in_write_inner(
         let reductions = write.open_table(schema::RELATIONSHIP_LANE_REDUCTION)?;
         load_lane_from_tables(local_account, selector, &index, &events, &reductions)?
     };
-    for (event_id, event) in &existing.events {
-        if provided.events.get(event_id) != Some(event) {
+    // ADR 0065: the stored unit is one lane epoch. The carrier's newest epoch must hold every
+    // event of that epoch held here, as a lane carrier always did. An older epoch in it is only
+    // the anchor (the closing event that epoch's successor names), which joins what is held of
+    // its epoch: a holder that missed the end of an epoch still keeps the closing event.
+    let provided_epochs = by_epoch(&provided.events);
+    let existing_epochs = by_epoch(&existing.events);
+    let top = provided_epochs.keys().next_back().copied();
+    let mut persisted = Vec::new();
+    let mut new_ids = Vec::new();
+    for (epoch, events) in &provided_epochs {
+        let held = existing_epochs.get(epoch);
+        for (event_id, event) in events {
+            if existing
+                .events
+                .get(event_id)
+                .is_some_and(|existing| existing != *event)
+            {
+                return Err(RelationshipStoreError::StaleLaneReduction);
+            }
+        }
+        let added: Vec<_> = events
+            .keys()
+            .filter(|event_id| !existing.events.contains_key(event_id))
+            .copied()
+            .copied()
+            .collect();
+        if added.is_empty() {
+            continue;
+        }
+        if Some(*epoch) == top
+            && held.is_some_and(|held| held.keys().any(|event_id| !events.contains_key(event_id)))
+        {
             return Err(RelationshipStoreError::StaleLaneReduction);
         }
+        let epoch_events: BTreeMap<_, _> = held
+            .into_iter()
+            .flatten()
+            .chain(events.iter())
+            .map(|(event_id, event)| (**event_id, (*event).clone()))
+            .collect();
+        persisted.push((
+            *epoch,
+            reduction::reduce(selector, *epoch, &epoch_events)?.persisted(
+                local_account,
+                selector,
+                &epoch_events,
+            )?,
+        ));
+        new_ids.extend(added);
     }
-    let new_ids = provided
-        .events
-        .keys()
-        .filter(|event_id| !existing.events.contains_key(event_id))
-        .copied()
-        .collect::<Vec<_>>();
     let new_bytes = new_ids.iter().try_fold(0_u64, |total, event_id| {
         total
             .checked_add(super::codec::stored_event_bytes(
@@ -317,18 +359,22 @@ fn append_verified_lane_in_write_inner(
             let index_key = keys::lane_index_key(
                 local_account,
                 selector,
+                event.unsigned.id_body.lane_epoch(),
                 event.unsigned.id_body.lane_seq,
                 *event_id,
             );
             index.insert(index_key.as_slice(), &[][..])?;
         }
     }
-    write
-        .open_table(schema::RELATIONSHIP_LANE_REDUCTION)?
-        .insert(
-            keys::lane_selector_key(local_account, selector).as_slice(),
-            encode_reduction(&persisted)?.as_slice(),
-        )?;
+    {
+        let mut reductions = write.open_table(schema::RELATIONSHIP_LANE_REDUCTION)?;
+        for (epoch, persisted) in &persisted {
+            reductions.insert(
+                keys::epoch_lane_key(local_account, selector, *epoch).as_slice(),
+                encode_reduction(persisted)?.as_slice(),
+            )?;
+        }
+    }
     if created_peer_reservation {
         let reservation =
             RelationshipPeerReservation::reserved(local_account, document_id, descriptor.clone());
@@ -372,16 +418,36 @@ fn prepare_verified_events(
         }
         encoded.insert(event_id, encode_event(event)?);
     }
-    reduction::reduce(selector, &by_id)?;
+    for (epoch, events) in by_epoch(&by_id) {
+        let events: BTreeMap<_, _> = events
+            .into_iter()
+            .map(|(event_id, event)| (*event_id, event.clone()))
+            .collect();
+        reduction::reduce(selector, epoch, &events)?;
+    }
     Ok(PreparedEvents {
         events: by_id,
         encoded,
     })
 }
 
+/// `events` grouped by lane epoch (ADR 0065).
+pub(super) fn by_epoch(
+    events: &BTreeMap<RelationshipEventId, SignedRelationshipEvent>,
+) -> BTreeMap<u32, BTreeMap<&RelationshipEventId, &SignedRelationshipEvent>> {
+    let mut epochs = BTreeMap::<u32, BTreeMap<_, _>>::new();
+    for (event_id, event) in events {
+        epochs
+            .entry(event.unsigned.id_body.lane_epoch())
+            .or_default()
+            .insert(event_id, event);
+    }
+    epochs
+}
+
 struct LoadedLane {
     events: BTreeMap<RelationshipEventId, SignedRelationshipEvent>,
-    reduction: Option<StoredRelationshipLaneReduction>,
+    reductions: BTreeMap<u32, StoredRelationshipLaneReduction>,
 }
 
 fn load_lane_from_tables<I, E, R>(
@@ -398,6 +464,7 @@ where
 {
     let (start, end) = keys::lane_range(local_account, selector);
     let mut events = BTreeMap::new();
+    let mut epochs = BTreeMap::<u32, BTreeMap<RelationshipEventId, SignedRelationshipEvent>>::new();
     for entry in index.range(start.as_slice()..=end.as_slice())? {
         let (key, marker) = entry?;
         if !marker.value().is_empty() {
@@ -405,7 +472,7 @@ where
                 "relationship lane index marker is not empty",
             ));
         }
-        let (stored_local, stored_selector, lane_seq, event_id) =
+        let (stored_local, stored_selector, lane_epoch, lane_seq, event_id) =
             keys::decode_lane_index_key(key.value())?;
         if stored_local != local_account || stored_selector != selector {
             return Err(RelationshipStoreError::Corrupt(
@@ -420,44 +487,46 @@ where
                     "relationship lane index references a missing event",
                 ))?;
         let event = decode_event(local_account, event_id, event.value())?;
-        if event.unsigned.id_body.lane_seq != lane_seq
+        let epoch = epochs.entry(lane_epoch).or_default();
+        if event.unsigned.id_body.lane_position() != (lane_epoch, lane_seq)
+            || epoch.insert(event_id, event.clone()).is_some()
+            || epoch.len() > hub_core::limits::RELATIONSHIP_LANE_EVENTS
             || events.insert(event_id, event).is_some()
-            || events.len() > hub_core::limits::RELATIONSHIP_LANE_EVENTS
         {
             return Err(RelationshipStoreError::Corrupt(
                 "relationship lane index is conflicting or exceeds quota",
             ));
         }
     }
-    let reduction_key = keys::lane_selector_key(local_account, selector);
-    let persisted = reduction_table
-        .get(reduction_key.as_slice())?
-        .map(|value| decode_reduction(value.value()))
-        .transpose()?;
-    match (&events.is_empty(), &persisted) {
-        (true, None) => {}
-        (false, Some(persisted)) => {
-            let expected = reduction::reduce(selector, &events)?.persisted(
-                local_account,
-                selector,
-                &events,
-            )?;
-            if *persisted != expected {
-                return Err(RelationshipStoreError::Corrupt(
-                    "relationship lane reduction cache mismatches event set",
-                ));
-            }
-        }
-        _ => {
+    let (start, end) = keys::epoch_lane_range(local_account, selector);
+    let mut reductions = BTreeMap::new();
+    for entry in reduction_table.range(start.as_slice()..=end.as_slice())? {
+        let (key, value) = entry?;
+        let (stored_local, stored_selector, epoch) = keys::decode_epoch_lane_key(key.value())?;
+        let Some(epoch_events) = epochs.get(&epoch) else {
             return Err(RelationshipStoreError::Corrupt(
                 "relationship lane reduction presence mismatches event set",
             ));
+        };
+        let persisted = decode_reduction(value.value())?;
+        let expected = reduction::reduce(selector, epoch, epoch_events)?.persisted(
+            local_account,
+            selector,
+            epoch_events,
+        )?;
+        if stored_local != local_account || stored_selector != selector || persisted != expected {
+            return Err(RelationshipStoreError::Corrupt(
+                "relationship lane reduction cache mismatches event set",
+            ));
         }
+        reductions.insert(epoch, persisted);
     }
-    Ok(LoadedLane {
-        events,
-        reduction: persisted,
-    })
+    if reductions.len() != epochs.len() {
+        return Err(RelationshipStoreError::Corrupt(
+            "relationship lane reduction presence mismatches event set",
+        ));
+    }
+    Ok(LoadedLane { events, reductions })
 }
 
 pub(super) fn relationship_document(
@@ -511,7 +580,7 @@ where
                     "relationship lane index marker is not empty",
                 ));
             }
-            let (_, _, _, event_id) = keys::decode_lane_index_key(key.value())?;
+            let (_, _, _, _, event_id) = keys::decode_lane_index_key(key.value())?;
             if !ids.insert(event_id) {
                 return Err(RelationshipStoreError::Corrupt(
                     "relationship document indexes one event more than once",

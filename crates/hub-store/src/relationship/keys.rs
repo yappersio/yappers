@@ -5,7 +5,9 @@ use super::RelationshipStoreError;
 
 pub(super) const EVENT_KEY_BYTES: usize = 64;
 pub(super) const LANE_SELECTOR_KEY_BYTES: usize = 132;
-pub(super) const LANE_INDEX_KEY_BYTES: usize = 168;
+/// ADR 0065: one lane epoch, the unit every stored lane bound and reduction cache covers.
+pub(super) const EPOCH_LANE_KEY_BYTES: usize = 136;
+pub(super) const LANE_INDEX_KEY_BYTES: usize = 172;
 const DOCUMENT_PREFIX_BYTES: usize = 96;
 
 pub(super) fn event_key(
@@ -128,38 +130,82 @@ pub(super) fn decode_lane_selector_key(
     ))
 }
 
-pub(super) fn lane_index_key(
+/// The key of one lane epoch: the lane selector, then the epoch (ADR 0065).
+pub(super) fn epoch_lane_key(
     local_account: AccountId,
     selector: RelationshipLaneSelector,
-    lane_seq: u32,
-    event_id: RelationshipEventId,
-) -> [u8; LANE_INDEX_KEY_BYTES] {
-    let selector_key = lane_selector_key(local_account, selector);
-    let mut key = [0_u8; LANE_INDEX_KEY_BYTES];
-    key[..LANE_SELECTOR_KEY_BYTES].copy_from_slice(&selector_key);
-    key[132..136].copy_from_slice(&lane_seq.to_be_bytes());
-    key[136..].copy_from_slice(event_id.as_bytes());
+    epoch: u32,
+) -> [u8; EPOCH_LANE_KEY_BYTES] {
+    let mut key = [0_u8; EPOCH_LANE_KEY_BYTES];
+    key[..LANE_SELECTOR_KEY_BYTES].copy_from_slice(&lane_selector_key(local_account, selector));
+    key[LANE_SELECTOR_KEY_BYTES..].copy_from_slice(&epoch.to_be_bytes());
     key
 }
 
-pub(super) fn decode_lane_index_key(
+pub(super) fn decode_epoch_lane_key(
     key: &[u8],
-) -> Result<
+) -> Result<(AccountId, RelationshipLaneSelector, u32), RelationshipStoreError> {
+    if key.len() != EPOCH_LANE_KEY_BYTES {
+        return Err(RelationshipStoreError::Corrupt(
+            "relationship lane epoch key length is invalid",
+        ));
+    }
+    let (local_account, selector) = decode_lane_selector_key(&key[..LANE_SELECTOR_KEY_BYTES])?;
+    let epoch = u32::from_be_bytes(
+        key[LANE_SELECTOR_KEY_BYTES..]
+            .try_into()
+            .expect("lane epoch"),
+    );
+    Ok((local_account, selector, epoch))
+}
+
+/// Every lane epoch key of one lane selector.
+pub(super) fn epoch_lane_range(
+    local_account: AccountId,
+    selector: RelationshipLaneSelector,
+) -> ([u8; EPOCH_LANE_KEY_BYTES], [u8; EPOCH_LANE_KEY_BYTES]) {
     (
-        AccountId,
-        RelationshipLaneSelector,
-        u32,
-        RelationshipEventId,
-    ),
-    RelationshipStoreError,
-> {
+        epoch_lane_key(local_account, selector, 0),
+        epoch_lane_key(local_account, selector, u32::MAX),
+    )
+}
+
+pub(super) fn lane_index_key(
+    local_account: AccountId,
+    selector: RelationshipLaneSelector,
+    lane_epoch: u32,
+    lane_seq: u32,
+    event_id: RelationshipEventId,
+) -> [u8; LANE_INDEX_KEY_BYTES] {
+    let mut key = [0_u8; LANE_INDEX_KEY_BYTES];
+    key[..EPOCH_LANE_KEY_BYTES].copy_from_slice(&epoch_lane_key(
+        local_account,
+        selector,
+        lane_epoch,
+    ));
+    key[136..140].copy_from_slice(&lane_seq.to_be_bytes());
+    key[140..].copy_from_slice(event_id.as_bytes());
+    key
+}
+
+/// A decoded lane index key: local account, lane selector, epoch, sequence and event id.
+pub(super) type LaneIndexKey = (
+    AccountId,
+    RelationshipLaneSelector,
+    u32,
+    u32,
+    RelationshipEventId,
+);
+
+pub(super) fn decode_lane_index_key(key: &[u8]) -> Result<LaneIndexKey, RelationshipStoreError> {
     if key.len() != LANE_INDEX_KEY_BYTES {
         return Err(RelationshipStoreError::Corrupt(
             "relationship lane index key length is invalid",
         ));
     }
-    let (local_account, selector) = decode_lane_selector_key(&key[..LANE_SELECTOR_KEY_BYTES])?;
-    let lane_seq = u32::from_be_bytes(key[132..136].try_into().expect("lane sequence"));
+    let (local_account, selector, lane_epoch) =
+        decode_epoch_lane_key(&key[..EPOCH_LANE_KEY_BYTES])?;
+    let lane_seq = u32::from_be_bytes(key[136..140].try_into().expect("lane sequence"));
     if lane_seq == 0 {
         return Err(RelationshipStoreError::Corrupt(
             "relationship lane index sequence is zero",
@@ -168,8 +214,9 @@ pub(super) fn decode_lane_index_key(
     Ok((
         local_account,
         selector,
+        lane_epoch,
         lane_seq,
-        RelationshipEventId::from_bytes(key[136..].try_into().expect("event id")),
+        RelationshipEventId::from_bytes(key[140..].try_into().expect("event id")),
     ))
 }
 

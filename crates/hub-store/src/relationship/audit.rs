@@ -198,7 +198,13 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
                 "relationship document contains a duplicate event row",
             ));
         }
-        let index_key = keys::lane_index_key(local_account, selector, body.lane_seq, event_id);
+        let index_key = keys::lane_index_key(
+            local_account,
+            selector,
+            body.lane_epoch(),
+            body.lane_seq,
+            event_id,
+        );
         let marker =
             index_table
                 .get(index_key.as_slice())?
@@ -273,6 +279,7 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
     let mut current_lane: Option<(
         AccountId,
         RelationshipLaneSelector,
+        u32,
         BTreeMap<RelationshipEventId, SignedRelationshipEvent>,
     )> = None;
     let mut lane_count = 0_u64;
@@ -284,45 +291,46 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
             ));
         }
         let decoded = keys::decode_lane_index_key(key.value())?;
-        let event_key = keys::event_key(decoded.0, decoded.3);
+        let event_key = keys::event_key(decoded.0, decoded.4);
         let event =
             events_table
                 .get(event_key.as_slice())?
                 .ok_or(RelationshipStoreError::Corrupt(
                     "relationship lane index references a missing event",
                 ))?;
-        let event = decode_event(decoded.0, decoded.3, event.value())?;
+        let event = decode_event(decoded.0, decoded.4, event.value())?;
         let body = &event.unsigned.id_body;
         if decoded.1.event_account != body.account_id
             || decoded.1.peer_account != body.peer_account
             || decoded.1.device_id != body.author_device_id
             || decoded.1.device_generation != body.author_device_generation
-            || decoded.2 != body.lane_seq
+            || (decoded.2, decoded.3) != body.lane_position()
         {
             return Err(RelationshipStoreError::Corrupt(
                 "relationship lane index selectors mismatch event",
             ));
         }
-        let lane_identity = (decoded.0, decoded.1);
+        let lane_identity = (decoded.0, decoded.1, decoded.2);
         if current_lane
             .as_ref()
-            .is_some_and(|(local, selector, _)| (*local, *selector) != lane_identity)
+            .is_some_and(|(local, selector, epoch, _)| (*local, *selector, *epoch) != lane_identity)
         {
-            let (local, selector, events) = current_lane.take().expect("lane exists");
-            verify_lane_reduction(local, selector, &events, &reduction_table)?;
+            let (local, selector, epoch, events) = current_lane.take().expect("lane exists");
+            verify_lane_reduction(local, selector, epoch, &events, &reduction_table)?;
             lane_count = lane_count
                 .checked_add(1)
                 .ok_or(RelationshipStoreError::EventCountQuotaExceeded)?;
         }
-        let lane = current_lane.get_or_insert_with(|| (decoded.0, decoded.1, BTreeMap::new()));
-        if lane.2.insert(decoded.3, event).is_some() {
+        let lane =
+            current_lane.get_or_insert_with(|| (decoded.0, decoded.1, decoded.2, BTreeMap::new()));
+        if lane.3.insert(decoded.4, event).is_some() {
             return Err(RelationshipStoreError::Corrupt(
                 "relationship lane contains a duplicate event",
             ));
         }
     }
-    if let Some((local, selector, events)) = current_lane {
-        verify_lane_reduction(local, selector, &events, &reduction_table)?;
+    if let Some((local, selector, epoch, events)) = current_lane {
+        verify_lane_reduction(local, selector, epoch, &events, &reduction_table)?;
         lane_count = lane_count
             .checked_add(1)
             .ok_or(RelationshipStoreError::EventCountQuotaExceeded)?;
@@ -751,13 +759,14 @@ fn validate_freeze_governance(
 fn verify_lane_reduction<R>(
     local_account: AccountId,
     selector: RelationshipLaneSelector,
+    epoch: u32,
     events: &BTreeMap<RelationshipEventId, SignedRelationshipEvent>,
     reductions: &R,
 ) -> Result<(), RelationshipStoreError>
 where
     R: ReadableTable<&'static [u8], &'static [u8]>,
 {
-    let key = keys::lane_selector_key(local_account, selector);
+    let key = keys::epoch_lane_key(local_account, selector, epoch);
     let value = reductions
         .get(key.as_slice())?
         .ok_or(RelationshipStoreError::Corrupt(
@@ -765,7 +774,7 @@ where
         ))?;
     let persisted = decode_reduction(value.value())?;
     let expected =
-        reduction::reduce(selector, events)?.persisted(local_account, selector, events)?;
+        reduction::reduce(selector, epoch, events)?.persisted(local_account, selector, events)?;
     if persisted != expected {
         return Err(RelationshipStoreError::Corrupt(
             "relationship reduction cache mismatches events",

@@ -138,7 +138,7 @@ fn rebuild_unloadable_documents(database: &redb::Database) -> Result<bool, Relat
 fn rebuild_inner(database: &redb::Database) -> Result<bool, RelationshipStoreError> {
     let write = crate::durable_write(database)?;
     let mut lanes = BTreeMap::<
-        (AccountId, RelationshipLaneSelector),
+        (AccountId, RelationshipLaneSelector, u32),
         BTreeMap<RelationshipEventId, SignedRelationshipEvent>,
     >::new();
     {
@@ -157,19 +157,22 @@ fn rebuild_inner(database: &redb::Database) -> Result<bool, RelationshipStoreErr
                 device_id: body.author_device_id,
                 device_generation: body.author_device_generation,
             };
-            let lane = lanes.entry((account, selector)).or_default();
+            let lane = lanes
+                .entry((account, selector, body.lane_epoch()))
+                .or_default();
             lane.insert(event_id, event);
         }
     }
     // Compute and validate every expected cache before changing a table.
     let mut expected_index = BTreeMap::<Vec<u8>, (AccountId, AccountId)>::new();
     let mut expected_reductions = BTreeMap::<Vec<u8>, (AccountId, Vec<u8>)>::new();
-    for ((account, selector), events) in &lanes {
+    for ((account, selector, epoch), events) in &lanes {
         for (event_id, event) in events {
             expected_index.insert(
                 keys::lane_index_key(
                     *account,
                     *selector,
+                    *epoch,
                     event.unsigned.id_body.lane_seq,
                     *event_id,
                 )
@@ -178,11 +181,11 @@ fn rebuild_inner(database: &redb::Database) -> Result<bool, RelationshipStoreErr
             );
         }
         expected_reductions.insert(
-            keys::lane_selector_key(*account, *selector).to_vec(),
+            keys::epoch_lane_key(*account, *selector, *epoch).to_vec(),
             (
                 *account,
                 encode_reduction(
-                    &reduction::reduce(*selector, events)?
+                    &reduction::reduce(*selector, *epoch, events)?
                         .persisted(*account, *selector, events)?,
                 )?,
             ),
@@ -208,7 +211,7 @@ fn rebuild_inner(database: &redb::Database) -> Result<bool, RelationshipStoreErr
                 changed = true;
                 // An orphan selector only identifies which unsigned projection to
                 // invalidate; it is never promoted to signed provenance.
-                if let Ok((account, selector, _, _)) = keys::decode_lane_index_key(key.value()) {
+                if let Ok((account, selector, _, _, _)) = keys::decode_lane_index_key(key.value()) {
                     affected_peers.insert((account, selector.peer_account));
                 }
             }
@@ -220,7 +223,7 @@ fn rebuild_inner(database: &redb::Database) -> Result<bool, RelationshipStoreErr
                 .is_none_or(|value| value.value() != expected.as_slice())
             {
                 changed = true;
-                if let Ok((_, selector)) = keys::decode_lane_selector_key(key) {
+                if let Ok((_, selector, _)) = keys::decode_epoch_lane_key(key) {
                     affected_peers.insert((*account, selector.peer_account));
                 } else {
                     affected_accounts.insert(*account);
@@ -231,7 +234,7 @@ fn rebuild_inner(database: &redb::Database) -> Result<bool, RelationshipStoreErr
             let (key, _) = entry?;
             if !expected_reductions.contains_key(key.value()) {
                 changed = true;
-                if let Ok((account, selector)) = keys::decode_lane_selector_key(key.value()) {
+                if let Ok((account, selector, _)) = keys::decode_epoch_lane_key(key.value()) {
                     affected_peers.insert((account, selector.peer_account));
                 }
             }
