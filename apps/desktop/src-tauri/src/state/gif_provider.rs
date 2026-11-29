@@ -38,6 +38,8 @@ const MAX_QUERY_CHARS: usize = 100;
 const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 /// The whole call's timeout.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+/// The longest a provider's `Retry-After` holds the picker back.
+const MAX_RETRY_AFTER_SECS: u64 = 60 * 60;
 
 /// The stored key file: one key per provider id.
 #[derive(Default, Serialize, Deserialize)]
@@ -342,16 +344,21 @@ async fn giphy_get(endpoint: &str, params: &[(&str, &str)]) -> Option<Response> 
     Some(response)
 }
 
-async fn read_json(response: Response) -> Option<serde_json::Value> {
+/// The body as JSON, read a chunk at a time: one past [`MAX_RESPONSE_BYTES`] is dropped as soon as
+/// it is, declared length or not.
+async fn read_json(mut response: Response) -> Option<serde_json::Value> {
     if response
         .content_length()
         .is_some_and(|length| length > MAX_RESPONSE_BYTES as u64)
     {
         return None;
     }
-    let bytes = response.bytes().await.ok()?;
-    if bytes.len() > MAX_RESPONSE_BYTES {
-        return None;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if bytes.len() + chunk.len() > MAX_RESPONSE_BYTES {
+            return None;
+        }
+        bytes.extend_from_slice(&chunk);
     }
     serde_json::from_slice(&bytes).ok()
 }
@@ -378,9 +385,10 @@ async fn parse_page(response: Response, offset: u64) -> Result<GifPageResponse, 
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.trim().parse::<u64>().ok())
             .filter(|seconds| *seconds > 0)
-            .unwrap_or(60);
+            .unwrap_or(60)
+            .min(MAX_RETRY_AFTER_SECS);
         return Ok(GifPageResponse::RateLimited {
-            retry_at_ms: page_now_ms() + retry_after * 1_000,
+            retry_at_ms: page_now_ms().saturating_add(retry_after * 1_000),
         });
     }
     if response.status() == StatusCode::FORBIDDEN {
@@ -617,5 +625,66 @@ mod tests {
         assert!(normalized_key("  key  ").is_ok());
         assert!(normalized_key("   ").is_err());
         assert!(normalized_key(&"x".repeat(API_KEY_MAX_BYTES + 1)).is_err());
+    }
+    /// A response from a one-request plain HTTP server that writes `head`, then `chunk` until
+    /// the reader hangs up when one is given.
+    async fn served(head: &'static [u8], chunk: Option<Vec<u8>>) -> Response {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 1024];
+            let _ = socket.read(&mut request).await;
+            if socket.write_all(head).await.is_err() {
+                return;
+            }
+            if let Some(chunk) = chunk {
+                let mut framed = format!("{:x}\r\n", chunk.len()).into_bytes();
+                framed.extend_from_slice(&chunk);
+                framed.extend_from_slice(b"\r\n");
+                // Paced, so a reader that buffers everything grows slowly, not by gigabytes.
+                while socket.write_all(&framed).await.is_ok() {
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+            }
+        });
+        gif_client()
+            .unwrap()
+            .get(format!("http://{address}/"))
+            .send()
+            .await
+            .unwrap()
+    }
+
+    /// M20: a huge `Retry-After` neither overflows nor pushes the retry past a bound.
+    #[tokio::test]
+    async fn a_huge_retry_after_is_bounded_and_never_overflows() {
+        let response = served(
+            b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 18446744073709551615\r\n\
+              Content-Length: 0\r\n\r\n",
+            None,
+        )
+        .await;
+        let before = page_now_ms();
+        let GifPageResponse::RateLimited { retry_at_ms } = parse_page(response, 0).await.unwrap()
+        else {
+            panic!("a 429 is rate limited");
+        };
+        assert!(retry_at_ms >= before);
+        assert!(retry_at_ms <= page_now_ms() + MAX_RETRY_AFTER_SECS * 1_000);
+    }
+
+    /// M20: a body without a length that never ends is cut at the bound, not read whole.
+    #[tokio::test]
+    async fn an_endless_chunked_body_is_cut_at_the_bound() {
+        let response = served(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n",
+            Some(vec![b' '; 64 * 1024]),
+        )
+        .await;
+        assert_eq!(response.content_length(), None);
+        let read = tokio::time::timeout(Duration::from_secs(3), read_json(response)).await;
+        assert!(matches!(read, Ok(None)), "the read stops at the bound");
     }
 }
