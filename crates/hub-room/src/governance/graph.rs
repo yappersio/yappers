@@ -696,6 +696,9 @@ impl LinkClasses {
     }
 }
 
+/// The most answers [`Graph::reaches_memo`] keeps before it starts over.
+const REACH_MEMO_ENTRIES: usize = 1 << 20;
+
 #[derive(Default)]
 pub(super) struct Graph {
     pub(super) member_chains: MemberChains,
@@ -732,6 +735,10 @@ pub(super) struct Graph {
     /// The nodes holding a non-restored derived frontier, so a trim visits
     /// only them instead of every stored record (A4).
     pub(super) checkpoint_frontier_index: Mutex<BTreeSet<NodeId>>,
+    /// [`Self::reaches_memo`]'s answers, by the record asked about, then the
+    /// record asked from: a fact of the causal graph, so each record is
+    /// walked at most once per target. Cleared when a record leaves.
+    pub(super) reach_memo: Mutex<BTreeMap<NodeId, BTreeMap<NodeId, bool>>>,
     /// Each node's last read of its derived frontier, so a trim keeps what
     /// this batch is still reading (A5).
     pub(super) checkpoint_frontier_uses: Mutex<BTreeMap<NodeId, u64>>,
@@ -1539,6 +1546,10 @@ impl Graph {
 
     /// One node's part of [`Graph::remove`], returning its operation id.
     fn remove_one(&mut self, node: NodeId) -> RoomOperationId {
+        self.reach_memo
+            .get_mut()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clear();
         self.index_stub_writers(node, false);
         let operation_id = self.nodes[node].id();
         let was_present = self.nodes[node].is_present();
@@ -3967,6 +3978,73 @@ impl Graph {
             }
         }
         false
+    }
+
+    /// [`Self::reaches`], memoised per `other`: every record the walk decides
+    /// is kept, so asking from many records -- a chain of them each deeper
+    /// than `other` -- walks each record above `other` once, never once per
+    /// record asked from. Only records deeper than `other` are entered, as
+    /// in [`Self::reaches`].
+    ///
+    /// The memo stays exact because a present record never gains a new
+    /// same-scope ancestor (later arrivals are descendants) and a stub's
+    /// recorded frontier is never edited in place. A path that breaks either
+    /// must clear `reach_memo`, as [`Self::remove_one`] does.
+    pub(super) fn reaches_memo(&self, node: NodeId, other: NodeId) -> bool {
+        if node == other {
+            return false;
+        }
+        let floor = self.nodes[other].depth;
+        let mut all = self
+            .reach_memo
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if all.values().map(BTreeMap::len).sum::<usize>() > REACH_MEMO_ENTRIES {
+            all.clear();
+        }
+        let memo = all.entry(other).or_default();
+        let mut stack = vec![node];
+        while let Some(&current) = stack.last() {
+            if memo.contains_key(&current) {
+                stack.pop();
+                continue;
+            }
+            if current != node && self.nodes[current].depth <= floor {
+                memo.insert(current, false);
+                stack.pop();
+                continue;
+            }
+            #[cfg(test)]
+            self.count_ancestry_visit();
+            if self
+                .stub_edges(current)
+                .any(|stub| stub.depth > floor && self.stub_holds(stub, other))
+            {
+                memo.insert(current, true);
+                stack.pop();
+                continue;
+            }
+            let parents: Vec<NodeId> = self.walk_edges(current).collect();
+            if parents
+                .iter()
+                .any(|parent| *parent == other || memo.get(parent) == Some(&true))
+            {
+                memo.insert(current, true);
+                stack.pop();
+                continue;
+            }
+            let unknown: Vec<NodeId> = parents
+                .into_iter()
+                .filter(|parent| !memo.contains_key(parent))
+                .collect();
+            if unknown.is_empty() {
+                memo.insert(current, false);
+                stack.pop();
+            } else {
+                stack.extend(unknown);
+            }
+        }
+        memo.get(&node).copied().unwrap_or(false)
     }
 
     /// Whether `other` lies in `node`'s causal past in its own scope: the

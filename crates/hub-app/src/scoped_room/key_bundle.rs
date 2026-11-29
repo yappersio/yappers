@@ -572,12 +572,18 @@ pub(super) fn current_device_exposure(
         epoch.operation_id,
     );
     // No checked-negative can bypass required source discovery/current events.
-    let account_exposure_result = app.scoped_room_runtime.bundle_sources().exposure(
-        app,
-        &fresh,
-        epoch.epoch_id,
-        epoch.operation_id,
-    );
+    let sources = app.scoped_room_runtime.bundle_sources();
+    let mut account_exposure_result =
+        sources.exposure(app, &fresh, epoch.epoch_id, epoch.operation_id);
+    // A membership change just now: capture the few changed accounts here
+    // rather than hold the line until the sweep's next source pass.
+    if matches!(
+        account_exposure_result,
+        Err(ScopedRoomError::Pending { .. })
+    ) && sources.capture_now(app, fresh.room_id())
+    {
+        account_exposure_result = sources.exposure(app, &fresh, epoch.epoch_id, epoch.operation_id);
+    }
     if let Some(cached) = governance::bundle_device_exposure_memo(app, &fresh, epoch.epoch_id)? {
         match cached {
             DeviceExposureMemo::Clear if matches!(&account_exposure_result, Ok(None)) => {

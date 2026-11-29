@@ -5404,56 +5404,127 @@ impl<'a> Ctx<'a> {
             && self.graph.ancestor(top, top_record.seq() - record.seq()) == Some(node)
     }
 
-    /// Moderation pack: why a join signed at `at_ms` through an invite (and
-    /// link) minted under `generations` has no effect, if it has none: the
-    /// join guard in force then -- the latest effective version signed no
-    /// later than `at_ms` plus the skew, read from its subject so a guard
-    /// arriving later judges the reader again -- has the Space in lockdown,
-    /// or names a later invite generation than one of them. An O(1) compare
-    /// per guard version; nothing walks the graph.
-    fn join_refused(&self, at_ms: u64, generations: &[u32]) -> Option<ScopedRejectReason> {
+    /// Moderation pack: why `node`, a join (an invite, or an acceptance of
+    /// one) through an invite (and link) minted under `generations`, has no
+    /// effect, if it has none. The guard versions in force for it are those
+    /// signed no later than its signed time plus the skew and those in its
+    /// causal past ([`Ctx::guard_in_force`]): the latest of them has the
+    /// Space in lockdown, or any of them names a later invite generation than
+    /// one of `generations` (the generation never falls back: a version from
+    /// a view that had not seen a raise keeps it). Any other version -- signed
+    /// after `node`'s claimed time and not seen by it -- that had not seen
+    /// `node` either and refuses it by its own values (a lockdown, or a later
+    /// generation) refuses it, so a join backdated under a lockdown gains
+    /// nothing (as a lagging kick of an issuer voids a join it had not seen,
+    /// owner decision 2026-11-20). Read from the guard's subject, so a guard
+    /// arriving later judges the reader again; a causal walk only for a
+    /// version signed after `node`'s claimed time.
+    fn join_refused(&self, node: NodeId, generations: &[u32]) -> Option<ScopedRejectReason> {
         let subject =
             SubjectId::SpaceField(hub_core::room_scoped_governance::SpaceField::JoinGuard.code());
-        let bound = at_ms.saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
-        let (lockdown, generation) = self
-            .effective_of(subject)
-            .filter_map(|node| {
-                let record = self.record(node);
-                let created_at_ms = record.body().created_at_ms;
-                match &record.action {
-                    Action::SpaceJoinGuardSet(set) if created_at_ms <= bound => Some((
-                        (created_at_ms, record.id()),
-                        (set.lockdown, set.invite_generation),
-                    )),
-                    _ => None,
+        let oldest = generations.iter().copied().min();
+        let mut latest: Option<((u64, RoomOperationId), bool)> = None;
+        let mut generation = 0_u32;
+        let (mut unseen_lockdown, mut unseen_generation) = (false, false);
+        for guard in self.effective_of(subject) {
+            let record = self.record(guard);
+            let Action::SpaceJoinGuardSet(set) = &record.action else {
+                continue;
+            };
+            let created_at_ms = record.body().created_at_ms;
+            if self.guard_in_force(node, guard) {
+                generation = generation.max(set.invite_generation);
+                let key = (created_at_ms, record.id());
+                if latest.is_none_or(|(latest, _)| key > latest) {
+                    latest = Some((key, set.lockdown));
                 }
-            })
-            .max_by_key(|(key, _)| *key)
-            .map(|(_, guard)| guard)?;
-        if lockdown {
+                continue;
+            }
+            let raises = oldest.is_some_and(|minted| minted < set.invite_generation);
+            if (set.lockdown && !unseen_lockdown || raises && !unseen_generation)
+                && !self.graph.contains(self.graph.past_frontier(guard), node)
+            {
+                unseen_lockdown |= set.lockdown;
+                unseen_generation |= raises;
+            }
+        }
+        if latest.is_some_and(|(_, lockdown)| lockdown) {
             return Some(ScopedRejectReason::SpaceLockedDown);
         }
-        generations
-            .iter()
-            .any(|minted| *minted < generation)
-            .then_some(ScopedRejectReason::InviteFromBeforeLockdown)
+        if oldest.is_some_and(|minted| minted < generation) {
+            return Some(ScopedRejectReason::InviteFromBeforeLockdown);
+        }
+        if unseen_lockdown {
+            return Some(ScopedRejectReason::SpaceLockedDown);
+        }
+        unseen_generation.then_some(ScopedRejectReason::InviteFromBeforeLockdown)
     }
 
     /// The invite generations a join through `invite`, a
     /// `TARGET_INVITE_CREATED`, rests on: the invite's own and, for an
-    /// invite minted through a join link, the link's.
-    fn invite_generations(
-        &self,
-        invite: &hub_core::room_scoped_control::RoomTargetInviteAction,
-    ) -> Vec<u32> {
-        let mut generations = vec![invite.ext.generation.unwrap_or(0)];
-        if let Some(link) = invite.ext.link
+    /// invite minted through a join link, the link's. Each claim stands up to
+    /// the generation in force for its record ([`Ctx::generation_for`]): a
+    /// claim beyond what any guard it could have seen had raised to does not
+    /// survive a later raise.
+    fn invite_generations(&self, invite: NodeId) -> Vec<u32> {
+        let record = self.record(invite);
+        let Action::TargetInviteCreated(action) = &record.action else {
+            return Vec::new();
+        };
+        let mut generations = vec![self.claimed_generation(invite, action.ext.generation)];
+        if let Some(link) = action.ext.link
             && let Some(node) = self.lookup(link)
             && let Action::JoinLinkCreated(created) = &self.record(node).action
         {
-            generations.push(created.ext.generation.unwrap_or(0));
+            generations.push(self.claimed_generation(node, created.ext.generation));
         }
         generations
+    }
+
+    /// `claimed`, the invite generation record `node` names, as far as it
+    /// stands: no higher than [`Ctx::generation_for`] it. The causal walk is
+    /// paid only for a claim above the generation in force by time alone.
+    fn claimed_generation(&self, node: NodeId, claimed: Option<u32>) -> u32 {
+        let claimed = claimed.unwrap_or(0);
+        if claimed == 0 {
+            return 0;
+        }
+        claimed.min(self.generation_for(node))
+    }
+
+    /// The invite generation in force for record `node`: the highest of every
+    /// effective join guard in force for it ([`Ctx::guard_in_force`]), 0 for
+    /// none. Read from the guard's subject, so a guard arriving later judges
+    /// the reader again.
+    pub(super) fn generation_for(&self, node: NodeId) -> u32 {
+        let subject =
+            SubjectId::SpaceField(hub_core::room_scoped_governance::SpaceField::JoinGuard.code());
+        self.effective_of(subject)
+            .filter_map(|guard| match &self.record(guard).action {
+                Action::SpaceJoinGuardSet(set) if self.guard_in_force(node, guard) => {
+                    Some(set.invite_generation)
+                }
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Whether the join guard version `guard` is in force for record `node`:
+    /// signed no later than `node`'s signed time plus the skew, or in
+    /// `node`'s causal past (graph structure, the same on every peer: an
+    /// author whose clock runs behind the moderator's still saw the guard,
+    /// and a record backdated under a guard cannot name what came after it).
+    /// The walk runs only for a guard signed after `node`'s claimed time, and
+    /// is memoised per guard ([`Graph::reaches_memo`]): a chain of backdated
+    /// records walks each record above the guard once, never once per record.
+    pub(super) fn guard_in_force(&self, node: NodeId, guard: NodeId) -> bool {
+        let bound = self
+            .record(node)
+            .body()
+            .created_at_ms
+            .saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
+        self.record(guard).body().created_at_ms <= bound || self.graph.reaches_memo(node, guard)
     }
 
     fn group_approval_required(&self, at: NodeId) -> bool {
@@ -5548,10 +5619,7 @@ impl<'a> Ctx<'a> {
                 // Moderation pack: no invite works in a lockdown, nor one
                 // minted under an older invite generation.
                 if verdict.is_effective()
-                    && let Some(reason) = self.join_refused(
-                        record.body().created_at_ms,
-                        &self.invite_generations(invite),
-                    )
+                    && let Some(reason) = self.join_refused(node, &self.invite_generations(node))
                 {
                     return Ok(no_effect(reason));
                 }
@@ -5590,19 +5658,12 @@ impl<'a> Ctx<'a> {
                 // minted before the latest one, has no effect.
                 let generations = self
                     .lookup(acceptance.invite_operation_id)
-                    .and_then(|invite| match &self.record(invite).action {
-                        Action::TargetInviteCreated(invite) => {
-                            Some(self.invite_generations(invite))
-                        }
-                        _ => None,
-                    })
+                    .map(|invite| self.invite_generations(invite))
                     .unwrap_or_default();
-                Ok(
-                    match self.join_refused(record.body().created_at_ms, &generations) {
-                        Some(reason) => no_effect(reason),
-                        None => verdict,
-                    },
-                )
+                Ok(match self.join_refused(node, &generations) {
+                    Some(reason) => no_effect(reason),
+                    None => verdict,
+                })
             }
             Action::TargetInviteCancelled(cancellation) => {
                 self.invite_response(node, cancellation.invite_operation_id)

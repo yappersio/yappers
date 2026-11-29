@@ -93,8 +93,13 @@ pub(crate) struct AccountHost {
     inactive_start_hook: Mutex<Option<std::pin::Pin<Box<dyn Future<Output = ()> + Send>>>>,
     #[cfg(test)]
     unregister_times_out: AtomicBool,
+    /// Run once by the next page binding while it holds the swap lock, so a test can queue a
+    /// switch behind that binding.
     #[cfg(test)]
-    bind_ui_delay_ms: AtomicU64,
+    bind_ui_hold: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Swaps queued behind another holder of the swap lock (their first lock poll was pending).
+    #[cfg(test)]
+    queued_swaps: AtomicU64,
 }
 
 enum Phase {
@@ -418,7 +423,9 @@ impl AccountHost {
             #[cfg(test)]
             unregister_times_out: AtomicBool::new(false),
             #[cfg(test)]
-            bind_ui_delay_ms: AtomicU64::new(0),
+            bind_ui_hold: Mutex::new(None),
+            #[cfg(test)]
+            queued_swaps: AtomicU64::new(0),
         };
         // A whole-device wipe that a kill interrupted owns every slot: open and adopt
         // nothing until prepare_startup finishes it.
@@ -569,11 +576,8 @@ impl AccountHost {
     /// no session. The picker binds no slot: every row is inert until one is chosen.
     pub(crate) fn bind_ui(&self) -> (String, u64) {
         #[cfg(test)]
-        {
-            let delay = self.bind_ui_delay_ms.load(Ordering::Acquire);
-            if delay > 0 {
-                std::thread::sleep(Duration::from_millis(delay));
-            }
+        if let Some(hold) = self.bind_ui_hold.lock_unpoisoned().take() {
+            hold();
         }
         let phase = self.read();
         if matches!(&*phase, Phase::Picker) {
@@ -2274,7 +2278,23 @@ impl AccountHost {
         force: bool,
         platform: &dyn SwapPlatform,
     ) -> Result<SwapReport, CommandError> {
+        #[cfg(not(test))]
         let _swap = self.swap.lock().await;
+        #[cfg(test)]
+        let _swap = {
+            // A pending first poll has taken this swap's place in the lock's FIFO queue: count
+            // it, so a test knows the swap is queued behind the current holder.
+            let mut lock = std::pin::pin!(self.swap.lock());
+            match std::future::poll_fn(|cx| std::task::Poll::Ready(lock.as_mut().poll(cx))).await {
+                std::task::Poll::Ready(guard) => guard,
+                std::task::Poll::Pending => {
+                    self.queued_swaps.fetch_add(1, Ordering::AcqRel);
+                    let guard = lock.await;
+                    self.queued_swaps.fetch_sub(1, Ordering::AcqRel);
+                    guard
+                }
+            }
+        };
         self.swap_locked(target, force, platform).await
     }
 
@@ -2948,11 +2968,16 @@ impl AccountHost {
             .store(timeout.as_millis() as u64, Ordering::Release);
     }
 
-    /// Delays the binding inside the swap lock, so a test can queue a switch behind it.
+    /// Runs `hold` inside the next page binding, while that binding holds the swap lock.
     #[cfg(test)]
-    pub(crate) fn set_bind_ui_delay(&self, delay: Duration) {
-        self.bind_ui_delay_ms
-            .store(delay.as_millis() as u64, Ordering::Release);
+    pub(crate) fn hold_next_bind_for_test(&self, hold: impl FnOnce() + Send + 'static) {
+        *self.bind_ui_hold.lock_unpoisoned() = Some(Box::new(hold));
+    }
+
+    /// The swaps currently queued behind another holder of the swap lock.
+    #[cfg(test)]
+    pub(crate) fn queued_swaps_for_test(&self) -> u64 {
+        self.queued_swaps.load(Ordering::Acquire)
     }
 
     /// Makes the next push unregistration turn the local choice off and never hear an
@@ -4347,27 +4372,40 @@ mod tests {
     }
 
     /// Finding 11: a switch queued behind a page bind waits until the binding is stored, so the
-    /// boot cannot bind session 0 to a slot that is already switching. The bind runs on its own
-    /// thread so the queued switch can actually run during the delayed binding on the old code.
+    /// boot cannot bind session 0 to a slot that is already switching. The binding pauses inside
+    /// itself until the switch is queued on the swap lock, then finishes; no sleep orders the two.
+    /// If the binding ran without the swap lock, the switch would take the free lock instead of
+    /// queueing and the wait below would fail.
     #[test]
     fn a_switch_cannot_slip_between_waiting_for_and_binding_the_page() {
         let (_root, host, a, b) = two_slots();
         let host = Arc::new(host);
-        host.set_bind_ui_delay(Duration::from_millis(150));
-        let held = tauri::async_runtime::block_on(host.swap.lock());
+        let (entered, is_entered) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        host.hold_next_bind_for_test(move || {
+            entered.send(()).unwrap();
+            released.recv().unwrap();
+        });
         let binding_host = Arc::clone(&host);
         let binding = std::thread::spawn(move || {
             tauri::async_runtime::block_on(binding_host.bind_ui_after_swap())
         });
-        std::thread::sleep(Duration::from_millis(30));
+        is_entered.recv().expect("the binding started");
         let platform = TestPlatform::new(Arc::new(Mutex::new(Vec::new())));
         let switching_host = Arc::clone(&host);
         let target = b.clone();
         let switching = tauri::async_runtime::spawn(async move {
             switching_host.swap_for_test(target, false, &platform).await
         });
-        std::thread::sleep(Duration::from_millis(30));
-        drop(held);
+        let started = std::time::Instant::now();
+        while host.queued_swaps_for_test() == 0 {
+            assert!(
+                !switching.inner().is_finished() && started.elapsed() < Duration::from_secs(30),
+                "the switch did not queue behind the binding's swap lock"
+            );
+            std::thread::yield_now();
+        }
+        release.send(()).unwrap();
         let (slot, session) = binding.join().unwrap().unwrap();
         assert_eq!(slot, a.as_str());
         assert_ne!(session, 0, "the bind saw the account it waited for");

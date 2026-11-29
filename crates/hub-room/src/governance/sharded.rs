@@ -134,6 +134,65 @@ impl<K, V> Sharded<K, V> {
         self.shards[index / SHARDS].as_ref()?[index % SHARDS].as_deref()
     }
 
+    /// The keys whose value differs between `self` and `other` (present in
+    /// one only, or unequal by `equal`), with `self`'s value, in key order:
+    /// parts both share are skipped unread. `None` once more than `limit`
+    /// keys differ.
+    pub(super) fn changes_by<'a>(
+        &'a self,
+        other: &'a Self,
+        limit: usize,
+        equal: impl Fn(&V, &V) -> bool,
+    ) -> Option<Vec<(&'a K, Option<&'a V>)>>
+    where
+        K: Ord,
+    {
+        let mut changes = Vec::new();
+        for (left, right) in self.shards.iter().zip(&other.shards) {
+            if let (Some(left), Some(right)) = (left, right)
+                && Arc::ptr_eq(left, right)
+            {
+                continue;
+            }
+            for inner in 0..SHARDS {
+                let part = |group: &'a Option<Arc<Group<K, V>>>| {
+                    group
+                        .as_ref()
+                        .and_then(|group| group.get(inner))
+                        .and_then(|part| part.as_ref())
+                };
+                let (left, right) = (part(left), part(right));
+                if let (Some(left), Some(right)) = (left, right)
+                    && Arc::ptr_eq(left, right)
+                {
+                    continue;
+                }
+                if let Some(left) = left {
+                    for (key, value) in left.iter() {
+                        if right
+                            .and_then(|right| right.get(key))
+                            .is_none_or(|old| !equal(value, old))
+                        {
+                            changes.push((key, Some(value)));
+                        }
+                    }
+                }
+                if let Some(right) = right {
+                    for key in right.keys() {
+                        if !left.is_some_and(|left| left.contains_key(key)) {
+                            changes.push((key, None));
+                        }
+                    }
+                }
+                if changes.len() > limit {
+                    return None;
+                }
+            }
+        }
+        changes.sort_by(|left, right| left.0.cmp(right.0));
+        Some(changes)
+    }
+
     pub(super) fn same_values_by(&self, other: &Self, equal: impl Fn(&V, &V) -> bool) -> bool
     where
         K: Eq,

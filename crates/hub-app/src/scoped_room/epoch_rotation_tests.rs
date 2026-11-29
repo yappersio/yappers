@@ -757,6 +757,252 @@ async fn key_wanted_is_bounded_and_reaches_a_reseal() {
     assert_eq!(disown(), None, "still one request per epoch and device");
 }
 
+/// A `KeyWanted` from one device of an account another device of which
+/// still holds a counted key is answered with a seal to the asking device:
+/// the account-level holder set must not hide it.
+#[test]
+fn key_wanted_reseals_the_device_when_a_sibling_device_still_holds_the_key() {
+    let owner = TestAccount::create("rf2-sibling-owner");
+    let bob = TestAccount::create("rf2-sibling-bob");
+    let (room_id, general) = room_with_members(&owner, &[&bob], 1_000);
+    let epoch = current_epoch(&owner, room_id, general);
+    let state = space_state(&owner, room_id);
+    let bob_key = (
+        bob.account_id(),
+        bob.device().device_id(),
+        bob.device().generation(),
+    );
+    // A manager's seal to another device of bob's, which opens fine there.
+    let sibling = hub_core::ids::DeviceId::from_bytes([0x42; 32]);
+    let row = index::SealHolders {
+        lane_scope: hub_core::ids::RoomScopeId::from_bytes([9; 32]),
+        grantor: owner.account_id(),
+        effective: true,
+        grants: vec![(
+            state.membership(bob.account_id()).unwrap(),
+            bob.account_id(),
+            sibling,
+            1,
+        )],
+    };
+    let mut delta = hub_store::RoomScopedIndexDelta::for_room(room_id);
+    delta.put(
+        hub_store::RoomScopedIndexTable::SealHolders,
+        &hub_store::seal_holders_key(epoch.epoch_id, RoomOperationId::from_bytes([0xAB; 32])),
+        &row.encode(),
+    );
+    owner.app.store().commit_room_scoped_index(&delta).unwrap();
+    owner.app.scoped_room_runtime.note_seal_written(room_id);
+    let topic = index::channel_topic(room_id, general).unwrap();
+    assert_eq!(
+        super::key_wanted::disown(
+            &owner.app,
+            room_id,
+            bob.account_id(),
+            topic,
+            epoch.epoch_id,
+            bob_key.1,
+            bob_key.2,
+        ),
+        Some(general)
+    );
+    assert!(!holders(&owner, &state, epoch.epoch_id).contains(&bob_key));
+    owner
+        .app
+        .scoped_rooms()
+        .reseal_wanted_under_room_lock(owner.device(), room_id, general, bob.account_id(), 2_000)
+        .expect("answer the KeyWanted");
+    let state = space_state(&owner, room_id);
+    assert!(
+        holders(&owner, &state, epoch.epoch_id).contains(&bob_key),
+        "the asking device is sealed again"
+    );
+}
+
+/// A `KeyWanted` answered after the channel was found complete still
+/// reseals: stopping to count a device's seals changes who holds the key.
+#[test]
+fn key_wanted_reseals_a_channel_already_found_complete() {
+    let owner = TestAccount::create("rf2-complete-owner");
+    let bob = TestAccount::create("rf2-complete-bob");
+    let (room_id, general) = room_with_members(&owner, &[&bob], 1_000);
+    owner
+        .app
+        .scoped_rooms()
+        .refresh_channel_epoch_under_room_lock(owner.device(), room_id, general, 1_900)
+        .expect("find the channel complete");
+    let epoch = current_epoch(&owner, room_id, general);
+    assert!(
+        owner.app.scoped_room_runtime.channel_keys_complete(
+            room_id,
+            general,
+            &space_state(&owner, room_id)
+        ),
+        "the refresh noted the channel complete"
+    );
+    let bob_key = (
+        bob.account_id(),
+        bob.device().device_id(),
+        bob.device().generation(),
+    );
+    let topic = index::channel_topic(room_id, general).unwrap();
+    assert_eq!(
+        super::key_wanted::disown(
+            &owner.app,
+            room_id,
+            bob.account_id(),
+            topic,
+            epoch.epoch_id,
+            bob_key.1,
+            bob_key.2,
+        ),
+        Some(general)
+    );
+    owner
+        .app
+        .scoped_rooms()
+        .reseal_wanted_under_room_lock(owner.device(), room_id, general, bob.account_id(), 2_000)
+        .expect("answer the KeyWanted");
+    let state = space_state(&owner, room_id);
+    assert!(
+        holders(&owner, &state, epoch.epoch_id).contains(&bob_key),
+        "the asking device is sealed again"
+    );
+}
+
+/// A `KeyWanted` for a Space root published as a bundle -- a reader whose
+/// own part never opened -- is answered with an inline seal of the root to
+/// that device, never left to the bundle's account-level standing.
+#[test]
+fn key_wanted_for_a_bundle_root_seals_the_device_inline() {
+    let (owner, members, room, general, root) = bundle_root_space("rf2-bundle-wanted");
+    let reader = &members[3];
+    let reader_key = (
+        reader.account_id(),
+        reader.device().device_id(),
+        reader.device().generation(),
+    );
+    let state = space_state(&owner, room);
+    assert!(!holders(&owner, &state, root.epoch_id).contains(&reader_key));
+    let topic = index::channel_topic(room, general).unwrap();
+    assert_eq!(
+        super::key_wanted::disown(
+            &owner.app,
+            room,
+            reader.account_id(),
+            topic,
+            root.epoch_id,
+            reader_key.1,
+            reader_key.2,
+        ),
+        Some(general)
+    );
+    super::key_bundle_sources::drain_for_test(&owner.app, room).unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .reseal_wanted_under_room_lock(owner.device(), room, general, reader.account_id(), 10_100)
+        .expect("answer the KeyWanted");
+    let state = space_state(&owner, room);
+    assert!(
+        holders(&owner, &state, root.epoch_id).contains(&reader_key),
+        "the asking device holds an inline seal of the root"
+    );
+}
+
+/// A private channel keyed by a bundle: a reader the bundle names holds the
+/// epoch by governance order, so the bundle's standing never owes it a
+/// reseal. When an inline seal of that epoch to one of its devices does not
+/// open and the device asks, the answer must still seal it.
+#[test]
+fn key_wanted_for_a_private_bundle_epoch_reseals_the_device() {
+    let owner = TestAccount::create("rf2-private-bundle-owner");
+    let members: Vec<_> = (0..65)
+        .map(|index| TestAccount::create(&format!("rf2-private-bundle-{index}")))
+        .collect();
+    let refs: Vec<_> = members.iter().collect();
+    let (room, _general) = room_with_members(&owner, &refs, 1_000);
+    let before = space_state(&owner, room);
+    let access: Vec<_> = members
+        .iter()
+        .map(|member| {
+            (
+                RoomChannelAccessGrantee::Member {
+                    account_id: member.account_id(),
+                    membership_operation_id: before.membership(member.account_id()).unwrap(),
+                },
+                RoomChannelAccessMode::READ_WRITE,
+            )
+        })
+        .collect();
+    let private = owner
+        .app
+        .scoped_rooms()
+        .create_channel_with_access(owner.device(), room, "private-66", &access, 10_000)
+        .expect("create a private channel for 66 devices");
+    let state = space_state(&owner, room);
+    let epoch = current_epoch(&owner, room, private);
+    assert_eq!(
+        super::key_bundle::epoch_sealing(&owner.app, &state, &epoch).unwrap(),
+        super::key_bundle::EpochSealing::Bundle,
+        "66 devices key the private channel by a bundle"
+    );
+    let reader = &members[3];
+    let reader_key = (
+        reader.account_id(),
+        reader.device().device_id(),
+        reader.device().generation(),
+    );
+    // An inline seal of the bundle epoch to the reader's device that does not
+    // open there.
+    let row = index::SealHolders {
+        lane_scope: hub_core::ids::RoomScopeId::from_bytes([9; 32]),
+        grantor: owner.account_id(),
+        effective: true,
+        grants: vec![(
+            state.membership(reader.account_id()).unwrap(),
+            reader_key.0,
+            reader_key.1,
+            reader_key.2,
+        )],
+    };
+    let mut delta = hub_store::RoomScopedIndexDelta::for_room(room);
+    delta.put(
+        hub_store::RoomScopedIndexTable::SealHolders,
+        &hub_store::seal_holders_key(epoch.epoch_id, RoomOperationId::from_bytes([0xCD; 32])),
+        &row.encode(),
+    );
+    owner.app.store().commit_room_scoped_index(&delta).unwrap();
+    owner.app.scoped_room_runtime.note_seal_written(room);
+    let topic = index::channel_topic(room, private).unwrap();
+    assert_eq!(
+        super::key_wanted::disown(
+            &owner.app,
+            room,
+            reader.account_id(),
+            topic,
+            epoch.epoch_id,
+            reader_key.1,
+            reader_key.2,
+        ),
+        Some(private)
+    );
+    assert!(!holders(&owner, &state, epoch.epoch_id).contains(&reader_key));
+    // The bundle's sources are discovered, as the runtime does before any
+    // exposure answer.
+    super::key_bundle_sources::drain_for_test(&owner.app, room).unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .reseal_wanted_under_room_lock(owner.device(), room, private, reader.account_id(), 10_100)
+        .expect("answer the KeyWanted");
+    let state = space_state(&owner, room);
+    assert!(
+        holders(&owner, &state, epoch.epoch_id).contains(&reader_key),
+        "the asking device holds a new inline seal"
+    );
+}
+
 /// Holder answers come from the governance and the seals alone: two devices
 /// that admit the same kick, its records and its rotation in opposite
 /// orders count the same holders.
@@ -1369,7 +1615,13 @@ fn a_manager_recovers_a_channel_it_cannot_open() {
         "no recovery rotation inside the coalescing window"
     );
     carol_rooms
-        .reseal_wanted_under_room_lock(carol.device(), room_id, channel_id, 800_000)
+        .reseal_wanted_under_room_lock(
+            carol.device(),
+            room_id,
+            channel_id,
+            owner.account_id(),
+            800_000,
+        )
         .expect("answer a member's KeyWanted");
     assert_eq!(
         current_epoch(&carol, room_id, channel_id).epoch_id,
@@ -1743,6 +1995,211 @@ fn a_65_device_public_root_is_one_bundle_carrier() {
         })
         .expect("the root carrier names a bundle");
     assert_ne!(root.hash, [0; 32]);
+}
+
+/// An owner and 65 members (66 devices) whose Space root the owner rotated
+/// at 10,000 ms into a bundle: the Space, its first channel and that root.
+fn bundle_root_space(
+    prefix: &str,
+) -> (
+    TestAccount,
+    Vec<TestAccount>,
+    RoomId,
+    RoomChannelId,
+    ScopedChannelKeyEpoch,
+) {
+    let owner = TestAccount::create(&format!("{prefix}-owner"));
+    let members: Vec<_> = (0..65)
+        .map(|index| TestAccount::create(&format!("{prefix}-{index}")))
+        .collect();
+    let refs: Vec<_> = members.iter().collect();
+    let (room, general) = room_with_members(&owner, &refs, 1_000);
+    let line = space_state(&owner, room).space_line();
+    owner
+        .app
+        .scoped_rooms()
+        .rotate_channel_epoch(owner.device(), &space_state(&owner, room), general, 10_000)
+        .expect("rotate to a bundle root");
+    let state = space_state(&owner, room);
+    let root = current_epoch(&owner, room, line);
+    assert_eq!(
+        super::key_bundle::epoch_sealing(&owner.app, &state, &root).unwrap(),
+        super::key_bundle::EpochSealing::Bundle,
+        "66 devices publish the Space root as a bundle"
+    );
+    (owner, members, room, general, root)
+}
+
+/// A public channel bound to a Space root published as a bundle: the
+/// manager's next key refresh finds every reader holding the root through
+/// the bundle and seals nothing inline.
+#[test]
+fn a_refresh_after_a_bundle_root_rotation_seals_nothing_inline() {
+    let (owner, _members, room, general, root) = bundle_root_space("kb-root-refresh");
+    let state = space_state(&owner, room);
+    let before = holders(&owner, &state, root.epoch_id).len();
+    super::key_bundle_sources::drain_for_test(&owner.app, room).unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .refresh_channel_epoch_under_room_lock(owner.device(), room, general, 10_100)
+        .expect("refresh the channel's keys");
+    let state = space_state(&owner, room);
+    let after = holders(&owner, &state, root.epoch_id).len();
+    assert_eq!(
+        after,
+        before,
+        "the refresh resealed the bundle root inline to {} devices",
+        after - before
+    );
+}
+
+/// A Space root published as a bundle follows the inline root's rules once
+/// the refresh reads the bundle: in an OPEN Space a voluntary leave rotates
+/// nothing (P-KEY-BUNDLE D2), while a kick past the coalescing window
+/// rotates the root in its own batch.
+#[test]
+fn a_bundle_root_ignores_an_open_space_leave_and_rotates_on_a_kick() {
+    let owner = TestAccount::create("kb-root-open-owner");
+    let members: Vec<_> = (0..65)
+        .map(|index| TestAccount::create(&format!("kb-root-open-{index}")))
+        .collect();
+    let refs: Vec<_> = members.iter().collect();
+    let (room, general) = room_with_members(&owner, &refs, 1_000);
+    owner
+        .app
+        .scoped_rooms()
+        .set_join_policy(owner.device(), room, RoomScopedJoinPolicy::OPEN, 9_000)
+        .expect("open the Space");
+    owner
+        .app
+        .scoped_rooms()
+        .rotate_channel_epoch(owner.device(), &space_state(&owner, room), general, 10_000)
+        .expect("rotate to a bundle root");
+    let line = space_state(&owner, room).space_line();
+    let root = current_epoch(&owner, room, line);
+    assert_eq!(
+        super::key_bundle::epoch_sealing(&owner.app, &space_state(&owner, room), &root).unwrap(),
+        super::key_bundle::EpochSealing::Bundle
+    );
+    super::key_bundle_sources::drain_for_test(&owner.app, room).unwrap();
+    let leaver = &members[0];
+    import_scope(&owner, leaver, room, authoring::space_scope(room));
+    leaver
+        .app
+        .scoped_rooms()
+        .leave_space(leaver.device(), room, 2_000_000)
+        .expect("a member leaves");
+    import_scope(leaver, &owner, room, authoring::space_scope(room));
+    // The sweep's source worker catches up with the membership change.
+    super::key_bundle_sources::drain_for_test(&owner.app, room).unwrap();
+    send(&owner, room, general, "after the leave", 2_000_100);
+    assert_eq!(
+        current_epoch(&owner, room, line).epoch_id,
+        root.epoch_id,
+        "an OPEN Space's voluntary leave rotates no bundle root"
+    );
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room, members[1].account_id(), 3_000_000)
+        .expect("owner kicks a member");
+    assert_ne!(
+        current_epoch(&owner, room, line).epoch_id,
+        root.epoch_id,
+        "a kick past the window rotates the bundle root"
+    );
+}
+
+/// A manager's send right after a member joins a Space whose root is a
+/// bundle resolves at once: the one new member's bundle source is captured
+/// on the send path, without waiting for the sweep's next source pass.
+#[test]
+fn a_manager_send_right_after_a_join_to_a_bundle_root_space_resolves() {
+    let (owner, members, room, general, _root) = bundle_root_space("kb-join-send");
+    super::key_bundle_sources::drain_for_test(&owner.app, room).unwrap();
+    send(&owner, room, general, "before the join", 10_100);
+    let late = TestAccount::create("kb-join-send-late");
+    // The Space scope the late member imports holds every earlier join.
+    for member in &members {
+        late.app.scoped_rooms().register_account_authority(
+            member
+                .app
+                .scoped_rooms()
+                .local_account_authority(room)
+                .expect("member authority"),
+        );
+    }
+    owner.app.scoped_rooms().register_account_authority(
+        late.app
+            .scoped_rooms()
+            .local_account_authority(room)
+            .expect("late authority"),
+    );
+    late.app.scoped_rooms().register_account_authority(
+        owner
+            .app
+            .scoped_rooms()
+            .local_account_authority(room)
+            .expect("owner authority"),
+    );
+    let ticket = owner
+        .app
+        .scoped_rooms()
+        .invite(owner.device(), room, late.account_id(), 20_000)
+        .expect("invite the late member");
+    import_scope(&owner, &late, room, authoring::space_scope(room));
+    let request = late
+        .app
+        .scoped_rooms()
+        .request_join(late.device(), &ticket, 20_010)
+        .expect("build join request");
+    let acceptance = late
+        .app
+        .scoped_rooms()
+        .accept_join(late.device(), &ticket, request, 20_020)
+        .expect("accept the invite");
+    let report = owner
+        .app
+        .scoped_rooms()
+        .import_operations(room, vec![acceptance.clone()], Vec::new())
+        .expect("owner imports the acceptance");
+    assert!(report.admitted.contains(&acceptance.unsigned.operation_id));
+    // No source pass runs between the join and the send.
+    send(&owner, room, general, "right after the join", 20_100);
+}
+
+/// A Space root published as a bundle (more than 64 devices) is exposed by a
+/// kick inside the coalescing window just as an inline one is: a public
+/// channel opened before the lazy rotation must get a new root, never the
+/// root the kicked member was sealed.
+#[test]
+fn a_channel_opened_after_a_lazy_kick_never_reuses_an_exposed_bundle_root() {
+    let (owner, members, room, _general, root) = bundle_root_space("kb-exposed-root");
+    let line = space_state(&owner, room).space_line();
+    let exposed_root = root.audience.unwrap().root_id;
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room, members[0].account_id(), 10_010)
+        .expect("owner kicks a member");
+    assert_eq!(
+        current_epoch(&owner, room, line).epoch_id,
+        root.epoch_id,
+        "the kick inside the window stays lazy"
+    );
+    let opened = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room, "opened-after", 10_020)
+        .expect("open a public channel");
+    let binding = current_epoch(&owner, room, opened)
+        .audience
+        .expect("a public channel binds the Space root");
+    assert_ne!(
+        binding.root_id, exposed_root,
+        "the new channel must not be keyed from the root the kicked member holds"
+    );
 }
 
 /// KB4's real sealer at 65 current reader devices, plus the actual
