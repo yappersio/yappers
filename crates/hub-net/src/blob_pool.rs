@@ -221,10 +221,21 @@ impl BlobConnectionPool {
         if let Some(connection) = self.checkout(key) {
             return Ok(connection);
         }
+        // L7: a pool whose every connection is in use would refuse this one once dialed; it is
+        // refused before the handshake, so a fetch waiting for a local slot costs the holder none.
+        if self.full_of_users() {
+            return Err(AlpnConnectError::PoolFull);
+        }
         self.0.dials_made.fetch_add(1, Ordering::Relaxed);
         let connection =
             connect_alpn_with_transport(endpoint, destination, iroh_blobs::ALPN, transport).await?;
         self.insert(key, connection)
+    }
+
+    /// Whether the pool is at its bound with no idle entry [`Self::insert`] could replace.
+    fn full_of_users(&self) -> bool {
+        let pooled = self.0.lock();
+        pooled.len() >= self.0.max_connections && pooled.values().all(|entry| entry.users > 0)
     }
 
     fn checkout(&self, key: PoolKey) -> Option<PooledBlobConnection> {
@@ -524,6 +535,9 @@ mod tests {
         let refused = pool.connection(&fetcher, third.addr(), None).await;
         assert!(matches!(refused, Err(AlpnConnectError::PoolFull)));
         assert_eq!(pool.len(), 2);
+        // L7: a full pool refuses before it dials; a fetch waiting for a local slot retries
+        // every pause without a handshake to the holder each time.
+        assert_eq!(pool.dial_count(), 2, "a full pool dials nothing");
         assert!(held_first.close_reason().is_none());
         assert!(held_second.close_reason().is_none());
 
