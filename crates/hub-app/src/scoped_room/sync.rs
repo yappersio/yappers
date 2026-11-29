@@ -3041,7 +3041,7 @@ async fn handle_inbound_frame(
                 device_id,
                 device_generation,
             ) {
-                super::key_wanted::reseal(app, device, room_id, channel_id);
+                super::key_wanted::reseal(app, device, room_id, channel_id, peer_account_id);
             }
             Ok(LoopControl::Continue)
         }

@@ -448,6 +448,22 @@ impl ScopedRoomUseCases {
         state: &GovernanceState,
         epoch: &ScopedChannelKeyEpoch,
     ) -> Result<bool, ScopedRoomError> {
+        // A root published as a bundle names its holders only in the bundle,
+        // never in seal rows: judge it as the rotation does
+        // (`epoch_rotation::epoch_refresh_with_bundles`). A standing this
+        // device cannot decide counts as exposed: a fresh root costs one
+        // rotation, a reused exposed one would key every later channel for
+        // whoever lost access.
+        match super::key_bundle::epoch_sealing(&self.app, state, epoch) {
+            Ok(super::key_bundle::EpochSealing::Inline) => {}
+            Ok(super::key_bundle::EpochSealing::Bundle) => {
+                if !self.bundle_root_unexposed(state, epoch)? {
+                    return Ok(false);
+                }
+            }
+            Err(ScopedRoomError::Pending { .. }) => return Ok(false),
+            Err(error) => return Err(error),
+        }
         let mut authorities = std::collections::BTreeMap::new();
         for (account, device, generation) in
             index::counted_key_holders(self.app.store(), state, epoch.epoch_id)?
@@ -475,6 +491,33 @@ impl ScopedRoomUseCases {
             }
         }
         Ok(true)
+    }
+
+    /// Whether `epoch`, a Space root published as a bundle, reached no one
+    /// who lost access since: no signed loss took a holder's standing and no
+    /// revoked device held its part.
+    fn bundle_root_unexposed(
+        &self,
+        state: &GovernanceState,
+        epoch: &ScopedChannelKeyEpoch,
+    ) -> Result<bool, ScopedRoomError> {
+        let Some(standing) =
+            governance::bundle_epoch_standing(&self.app, state.room_id(), epoch.epoch_id)?
+        else {
+            return Ok(false);
+        };
+        if standing.exposed {
+            return Ok(false);
+        }
+        match super::key_bundle::current_device_exposure(
+            &self.app,
+            state,
+            epoch.epoch_id_body.channel_id,
+        ) {
+            Ok(None) => Ok(true),
+            Ok(Some(_)) | Err(ScopedRoomError::Pending { .. }) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     /// Called only by the existing epoch-authoring paths, never by join.

@@ -1510,18 +1510,40 @@ impl ScopedRoomUseCases {
     }
 
     /// A member's `KeyWanted` answered (`super::key_wanted::reseal`): the
-    /// current epoch and history sealed again where they are owed, under the
-    /// room lock, and never a rotation (review R2) -- a member with sessions
-    /// to two managers must not drive them to rotate each other.
+    /// current epoch sealed again to `peer`, the account whose device asked,
+    /// then the current epoch and history sealed again where they are owed,
+    /// under the room lock, and never a rotation (review R2) -- a member with
+    /// sessions to two managers must not drive them to rotate each other.
+    /// `peer` is sealed directly: the holder set is per account and a
+    /// bundle's standing too, so another device of `peer` still holding the
+    /// key, or a bundle that named it, would otherwise hide the device whose
+    /// seals `super::key_wanted::disown` stopped counting.
     pub(super) fn reseal_wanted_under_room_lock(
         &self,
         device: &DeviceKeyBundle,
         room_id: RoomId,
         channel_id: RoomChannelId,
+        peer: AccountId,
         now_ms: u64,
     ) -> Result<(), ScopedRoomError> {
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+        let state = governance::state(&self.app, room_id)?;
+        if may_rotate(&state, self.local_account_id()?)
+            && !state.is_archived()
+            && !state.is_channel_archived(channel_id)
+        {
+            // ADR 0066 key custody: only a reader this device serves.
+            let recipients = served(
+                &*governance::marks(&self.app, room_id)?,
+                &state,
+                channel_id,
+                [peer],
+            );
+            if !recipients.is_empty() {
+                self.reseal_channel_epoch(device, &state, channel_id, recipients, now_ms)?;
+            }
+        }
         self.refresh_channel_keys(device, room_id, channel_id, now_ms, Rotation::Never)
     }
 
