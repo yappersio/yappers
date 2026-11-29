@@ -100,6 +100,10 @@ pub(super) enum Watch {
     /// Every `MEMBER_TIMED_OUT` of one account (moderation pack): what a
     /// thread record of that account is judged against.
     TimeoutsOf(AccountId),
+    /// Every `THREAD_UPDATED` of one thread (its `THREAD_CREATED` id) that
+    /// sets `locked` or `hidden`: what a creator's update of it reads, so an
+    /// ordinary update never reads, nor wakes, the thread's other updates.
+    ThreadFlags(RoomOperationId),
 }
 
 impl Watch {
@@ -3203,7 +3207,8 @@ impl Graph {
     /// The buckets a present record writes into: its written subjects and
     /// their families, [`Watch::ChainTitles`] for a title record,
     /// [`Watch::ForeignDenial`] for a denial of another account,
-    /// [`Watch::TimeoutsOf`] for a timeout, and for a
+    /// [`Watch::TimeoutsOf`] for a timeout, [`Watch::ThreadFlags`] for a
+    /// thread update setting `locked` or `hidden`, and for a
     /// critical record this build cannot apply,
     /// [`Watch::CriticalUnknown`].
     pub(super) fn touched(&self, node: NodeId) -> Vec<Watch> {
@@ -3273,6 +3278,9 @@ impl Graph {
             }
             DecodedRoomScopedControlAction::MemberTimedOut(timeout) => {
                 touched.push(Watch::TimeoutsOf(timeout.subject_account_id));
+            }
+            DecodedRoomScopedControlAction::ThreadUpdated(update) if update.moderates() => {
+                touched.push(Watch::ThreadFlags(update.thread_id));
             }
             _ => {}
         }

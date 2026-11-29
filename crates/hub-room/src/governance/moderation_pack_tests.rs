@@ -449,3 +449,60 @@ fn a_timed_out_members_thread_records_have_no_effect() {
         "Y"
     );
 }
+
+/// The judgments that inserting each of `renames` creator renames of one
+/// thread costs, one at a time after everything before it, summed.
+fn thread_rename_judgments(renames: usize) -> u64 {
+    let cast = cast();
+    let bits = member_bits().union(RoomPermissions::CREATE_THREADS);
+    let mut story = Story::new(&cast, 472, bits);
+    join_both(&mut story);
+    let (channel, grant) = open_channel(&mut story);
+    let thread = thread_record(&mut story, 2, channel, vec![grant]);
+    let lock = ThreadChange {
+        locked: Some(false),
+        ..ThreadChange::default()
+    };
+    let lock = thread_update(&mut story, 0, channel, thread, lock, vec![thread]);
+    let mut last = lock;
+    let mut ids = Vec::with_capacity(renames);
+    for _ in 0..renames {
+        last = thread_update(&mut story, 2, channel, thread, rename("R"), vec![last]);
+        ids.push(last);
+    }
+    let inputs = story.inputs();
+    let room = inputs[0].operation.unsigned.id_body.scope.room_id;
+    let mut evaluator = GovernanceEvaluator::new(room, NOW_MS);
+    let mut pending = Vec::new();
+    let mut judgments = 0;
+    for input in inputs {
+        if !ids.contains(&input.operation.unsigned.operation_id) {
+            pending.push(input);
+            continue;
+        }
+        let report = evaluator.insert(std::mem::take(&mut pending));
+        assert!(report.refused.is_empty(), "refused {:?}", report.refused);
+        let before = evaluator.judgments();
+        let report = evaluator.insert(vec![input]);
+        assert!(report.refused.is_empty(), "refused {:?}", report.refused);
+        judgments += evaluator.judgments() - before;
+    }
+    for id in &ids {
+        assert_eq!(verdict(&evaluator, *id), GovernanceVerdict::Effective);
+    }
+    judgments
+}
+
+/// No super-linear governance: a creator's rename reads only the thread's
+/// lock and hide writes, never its every update, so twice the renames cost
+/// about twice the judgments.
+#[test]
+fn creator_renames_of_one_thread_cost_linear_judgments() {
+    let few = thread_rename_judgments(100);
+    let many = thread_rename_judgments(200);
+    eprintln!("thread rename judgments, 100 and 200 renames: {few} {many}");
+    assert!(
+        many * 2 <= few * 5,
+        "thread rename judgments grew faster than 2.5x: {few} -> {many}"
+    );
+}

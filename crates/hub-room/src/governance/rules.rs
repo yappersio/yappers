@@ -7535,7 +7535,9 @@ impl<'a> Ctx<'a> {
     /// the effective `THREAD_UPDATED`s in its causal past that set it, those
     /// no other such update had seen, the greatest by the conflict order --
     /// what `super::state`'s thread view reads, at the record's own
-    /// position. False when none set it.
+    /// position. False when none set it. Read from the thread's lock and
+    /// hide bucket alone, so an ordinary update costs nothing per other
+    /// update of the thread.
     fn thread_flag_seen(
         &self,
         node: NodeId,
@@ -7546,8 +7548,11 @@ impl<'a> Ctx<'a> {
             Action::ThreadUpdated(action) => field(action),
             _ => None,
         };
+        let SubjectId::Thread(thread) = subject else {
+            return false;
+        };
         let seen: Vec<NodeId> = self
-            .effective_of(subject)
+            .effective_in(Watch::ThreadFlags(thread))
             .filter(|update| {
                 *update != node
                     && value(*update).is_some()
