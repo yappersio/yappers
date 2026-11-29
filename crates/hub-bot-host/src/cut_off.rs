@@ -111,10 +111,10 @@ impl CutOffRooms {
     /// room leaves the set. False when another took the room over first.
     pub fn resolve(&self, room: &str, id: u64) -> bool {
         let mut state = lock(&self.state);
-        if !state
+        if state
             .watches
             .get(room)
-            .is_some_and(|(current, _)| *current == id)
+            .is_none_or(|(current, _)| *current != id)
         {
             return false;
         }
