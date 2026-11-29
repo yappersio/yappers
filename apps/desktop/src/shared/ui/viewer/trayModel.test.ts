@@ -15,6 +15,6 @@ describe("trayProblem", () => {
   });
 
   it("keeps the limit the backend's: 1 MiB x 65,536 chunks less a 366-byte identity", () => {
-    expect(ATTACHMENT_MAX_FILE_BYTES).toBe(1_048_576 * 65_536 - 366);
+    expect(ATTACHMENT_MAX_FILE_BYTES).toBe(1_048_576 * (2 ** 22 - 64) - 366);
   });
 });

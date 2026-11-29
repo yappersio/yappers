@@ -20,7 +20,10 @@ pub const CONTENT_MANIFEST_CIPHERTEXT_BYTES: usize =
 pub const CONTENT_CONTAINER_PREFIX_BYTES: usize =
     CONTENT_CONTAINER_HEADER_BYTES + CONTENT_MANIFEST_CIPHERTEXT_BYTES;
 pub const CONTENT_CHUNK_PLAINTEXT_BYTES: u32 = 1_048_576;
-pub const CONTENT_MAX_CHUNKS: u64 = 65_536;
+/// About 4 TiB of plaintext: the most chunks whose ciphertext size still fits the 6-byte
+/// varint the attachment references budget for `plaintext_bytes` and `ciphertext_bytes`
+/// (below 2^42); a file transfer between devices is not held to a smaller size.
+pub const CONTENT_MAX_CHUNKS: u64 = (1 << 22) - 64;
 pub const CONTENT_MAX_PLAINTEXT_BYTES: u64 =
     (CONTENT_CHUNK_PLAINTEXT_BYTES as u64) * CONTENT_MAX_CHUNKS;
 pub const CONTENT_MAX_CIPHERTEXT_BYTES: u64 = CONTENT_CONTAINER_PREFIX_BYTES as u64
@@ -310,4 +313,22 @@ fn read_u64(bytes: &[u8], offset: usize) -> u64 {
             .try_into()
             .expect("validated width"),
     )
+}
+
+#[cfg(test)]
+mod size_bound_tests {
+    use super::*;
+
+    /// The largest file's sizes stay inside the 6-byte varints the attachment references
+    /// budget (`channel_message_payload`, `direct_message`).
+    #[test]
+    fn the_largest_file_fits_a_six_byte_varint() {
+        assert!(CONTENT_MAX_PLAINTEXT_BYTES < 1 << 42);
+        assert!(CONTENT_MAX_CIPHERTEXT_BYTES < 1 << 42);
+        assert!(CONTENT_MAX_PLAINTEXT_BYTES > 4_000_000_000_000);
+        assert_eq!(
+            content_chunk_count(CONTENT_MAX_PLAINTEXT_BYTES),
+            Ok(CONTENT_MAX_CHUNKS)
+        );
+    }
 }

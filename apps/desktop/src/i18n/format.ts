@@ -3,6 +3,7 @@ export interface ByteUnits {
   kibibyte: string;
   mebibyte: string;
   gibibyte: string;
+  tebibyte: string;
 }
 
 export function formatNumber(
@@ -55,5 +56,8 @@ export function formatBytes(
   if (bytes < 1_073_741_824) {
     return `${formatNumber(bytes / 1_048_576, localeTag)} ${units.mebibyte}`;
   }
-  return `${formatNumber(bytes / 1_073_741_824, localeTag)} ${units.gibibyte}`;
+  if (bytes < 1_099_511_627_776) {
+    return `${formatNumber(bytes / 1_073_741_824, localeTag)} ${units.gibibyte}`;
+  }
+  return `${formatNumber(bytes / 1_099_511_627_776, localeTag)} ${units.tebibyte}`;
 }
