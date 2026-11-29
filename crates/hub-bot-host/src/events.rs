@@ -66,6 +66,9 @@ pub enum Change {
         message_id: String,
         emoji: String,
         added: bool,
+        /// How many reactions of `emoji` were added since the last read (one for a removal):
+        /// a read may find several, and a new message may arrive with some already.
+        count: u64,
     },
     ThreadCreated {
         thread: String,
@@ -150,6 +153,20 @@ impl View {
                         let created = message["createdAtMs"].as_u64().unwrap_or(0);
                         if !now.deleted && created.saturating_add(BACKFILL_MS) >= primed_at {
                             changes.push(Change::Created(message.clone()));
+                            // Reactions that reached the message before this first read
+                            // (rank 66: a member's entry right after the bot's post) are
+                            // additions all the same.
+                            for (emoji, count) in &now.reactions {
+                                if *count > 0 {
+                                    changes.push(Change::Reaction {
+                                        id: id.to_owned(),
+                                        message_id: now.message_id.clone(),
+                                        emoji: emoji.clone(),
+                                        added: true,
+                                        count: *count,
+                                    });
+                                }
+                            }
                         }
                     }
                     Some(before) => {
@@ -169,6 +186,7 @@ impl View {
                                     message_id: now.message_id.clone(),
                                     emoji: emoji.clone(),
                                     added: *count > old,
+                                    count: count.abs_diff(old),
                                 });
                             }
                         }
@@ -179,6 +197,7 @@ impl View {
                                     message_id: now.message_id.clone(),
                                     emoji: emoji.clone(),
                                     added: false,
+                                    count: before.reactions.get(emoji).copied().unwrap_or(1),
                                 });
                             }
                         }
@@ -567,12 +586,10 @@ impl EventSource {
                 Change::Created(dto) => (true, dto),
                 Change::Edited(dto) => (false, dto),
                 other => {
-                    if let Some(event) = self
-                        .other_change(account, space, channel, &thread, other)
-                        .await
-                    {
-                        routed.push(event);
-                    }
+                    routed.extend(
+                        self.other_change(account, space, channel, &thread, other)
+                            .await,
+                    );
                     continue;
                 }
             };
@@ -613,79 +630,105 @@ impl EventSource {
         channel: &str,
         thread: &Option<String>,
         change: Change,
-    ) -> Option<Routed> {
-        {
-            let (name, fields, actor) = match change {
-                Change::Created(_) | Change::Edited(_) => return None,
-                Change::Deleted(id) => (
-                    "message_deleted",
-                    json!({"channel": channel, "thread": thread, "message_id": id}),
-                    None,
-                ),
-                Change::Reaction {
-                    id,
-                    message_id,
-                    emoji,
-                    added,
-                } => {
-                    // Reactors are listed in the order they reacted: an addition is the
-                    // newest of them. Who took a reaction back is no longer listed.
-                    let reactor = if added {
-                        account
-                            .call(AccountCall::Reactors {
-                                space: space.to_owned(),
-                                channel: channel.to_owned(),
-                                message_id,
-                                emoji: emoji.clone(),
-                                limit: REACTORS,
-                            })
-                            .await
-                            .ok()
-                            .and_then(|r| {
-                                r["accountIds"]
-                                    .as_array()?
-                                    .last()?
-                                    .as_str()
-                                    .map(str::to_owned)
-                            })
-                    } else {
-                        None
-                    };
-                    (
-                        if added {
-                            "reaction_added"
-                        } else {
-                            "reaction_removed"
-                        },
-                        json!({"channel": channel, "thread": thread, "message_id": id,
-                            "emoji": emoji, "account": reactor}),
-                        reactor.clone(),
-                    )
-                }
-                Change::ThreadCreated {
-                    thread: id,
-                    title,
-                    anchor,
-                } => (
-                    "thread_created",
-                    json!({"channel": channel, "thread": id, "title": title, "anchor": anchor}),
-                    None,
-                ),
-                Change::PollClosed { poll, results } => (
-                    "poll_closed",
-                    json!({"channel": channel, "thread": thread, "poll": poll,
-                        "results": results}),
-                    None,
-                ),
-            };
+    ) -> Vec<Routed> {
+        let routed = |name: &str, fields: Value, actor: Option<String>| {
             let mut event = protocol::event(name, fields);
             event["space"] = json!(space);
-            Some(Routed {
+            Routed {
                 space: space.to_owned(),
                 actor,
                 text: None,
                 event,
-            })
+            }
+        };
+        match change {
+            Change::Created(_) | Change::Edited(_) => Vec::new(),
+            Change::Deleted(id) => vec![routed(
+                "message_deleted",
+                json!({"channel": channel, "thread": thread, "message_id": id}),
+                None,
+            )],
+            Change::Reaction {
+                id,
+                emoji,
+                added: false,
+                ..
+            } => {
+                // Who took a reaction back is no longer listed.
+                vec![routed(
+                    "reaction_removed",
+                    json!({"channel": channel, "thread": thread, "message_id": id,
+                        "emoji": emoji, "account": Value::Null}),
+                    None,
+                )]
+            }
+            Change::Reaction {
+                id,
+                message_id,
+                emoji,
+                added: true,
+                count,
+            } => {
+                // Reactors are listed in the order they reacted: the `count` added since the
+                // last read are the newest of them, each its own event (rank 66: two entries
+                // between reads, or one before the bot first saw its post, are two and one).
+                let reactors: Vec<String> = account
+                    .call(AccountCall::Reactors {
+                        space: space.to_owned(),
+                        channel: channel.to_owned(),
+                        message_id,
+                        emoji: emoji.clone(),
+                        limit: REACTORS,
+                    })
+                    .await
+                    .ok()
+                    .and_then(|r| {
+                        Some(
+                            r["accountIds"]
+                                .as_array()?
+                                .iter()
+                                .filter_map(|id| id.as_str().map(str::to_owned))
+                                .collect(),
+                        )
+                    })
+                    .unwrap_or_default();
+                let added = usize::try_from(count).unwrap_or(usize::MAX).max(1);
+                let newest = &reactors[reactors.len().saturating_sub(added)..];
+                if newest.is_empty() {
+                    return vec![routed(
+                        "reaction_added",
+                        json!({"channel": channel, "thread": thread, "message_id": id,
+                            "emoji": emoji, "account": Value::Null}),
+                        None,
+                    )];
+                }
+                newest
+                    .iter()
+                    .map(|reactor| {
+                        routed(
+                            "reaction_added",
+                            json!({"channel": channel, "thread": thread, "message_id": id,
+                                "emoji": emoji, "account": reactor}),
+                            Some(reactor.clone()),
+                        )
+                    })
+                    .collect()
+            }
+            Change::ThreadCreated {
+                thread: id,
+                title,
+                anchor,
+            } => vec![routed(
+                "thread_created",
+                json!({"channel": channel, "thread": id, "title": title, "anchor": anchor}),
+                None,
+            )],
+            Change::PollClosed { poll, results } => vec![routed(
+                "poll_closed",
+                json!({"channel": channel, "thread": thread, "poll": poll,
+                    "results": results}),
+                None,
+            )],
         }
     }
 
@@ -798,6 +841,52 @@ mod tests {
             "content": {"kind": "available", "text": text, "attachments": [
                 {"fileName": "a.png", "plaintextBytes": 10, "mediaType": "image/png"}]},
             "reactions": [], "replyTo": null})
+    }
+
+    /// Rank 66: reactions a new message already holds at its first read are additions, and a
+    /// read that finds several more reports how many.
+    #[test]
+    fn reactions_before_the_first_read_and_between_reads_are_counted() {
+        let now = 1_000_000_000;
+        let mut view = View::default();
+        assert!(view.diff(&[dto("a", "hi", now - 5)], now).is_empty());
+
+        let mut post = dto("b", "giveaway", now + 1);
+        post["reactions"] = json!([{"emoji": "🎉", "count": 2}]);
+        let changes = view.diff(&[post.clone()], now + 2);
+        assert!(matches!(&changes[0], Change::Created(m) if m["createOperationId"] == "b"));
+        assert!(
+            matches!(&changes[1], Change::Reaction { emoji, added: true, count: 2, message_id, .. }
+                if emoji == "🎉" && message_id == "m-b"),
+            "{changes:?}"
+        );
+
+        post["reactions"] = json!([{"emoji": "🎉", "count": 5}]);
+        let changes = view.diff(&[post.clone()], now + 3);
+        assert!(
+            matches!(
+                &changes[..],
+                [Change::Reaction {
+                    added: true,
+                    count: 3,
+                    ..
+                }]
+            ),
+            "{changes:?}"
+        );
+        post["reactions"] = json!([{"emoji": "🎉", "count": 4}]);
+        let changes = view.diff(&[post], now + 4);
+        assert!(
+            matches!(
+                &changes[..],
+                [Change::Reaction {
+                    added: false,
+                    count: 1,
+                    ..
+                }]
+            ),
+            "{changes:?}"
+        );
     }
 
     #[test]
