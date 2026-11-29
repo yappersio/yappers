@@ -275,3 +275,29 @@ fn a_maximal_sealed_registration_round_trips_and_is_stored_in_the_slot() {
         registration.as_slice()
     );
 }
+
+/// SRV-09: one wake row that does not decode, placed before a real call
+/// wake, no longer fails every batch on the store: the bad row is dropped and
+/// the call is still sent.
+#[test]
+fn a_corrupt_wake_row_is_dropped_and_never_blocks_other_wakes() {
+    let f = Fixture::new(2);
+    register(&f, 1);
+    submit(&f, &copy_request(&f, 82, Wake::CALL));
+    f.store
+        .write(f.clock, false, |tx, _| {
+            tables::raw_put(tx, schema::PENDING_WAKES, &[0], &[0xff, 0xfe, 0xfd])
+        })
+        .unwrap()
+        .into_outcome();
+    let calls = take(&f);
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].wake().class, PushWakeClass::CALL);
+    assert!(
+        f.store
+            .read(|tx| tables::raw_get(tx, schema::PENDING_WAKES, &[0]))
+            .unwrap()
+            .is_none(),
+        "the corrupt row is gone"
+    );
+}

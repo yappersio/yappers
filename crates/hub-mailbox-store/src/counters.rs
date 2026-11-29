@@ -33,12 +33,21 @@ pub(crate) fn put_allocation_usage(
     tables::put(tx, schema::ALLOCATION_USAGE, id.as_bytes(), value)
 }
 /// Sets one allocation's charged record bytes and keeps the number of record
-/// holders exact, so empty allocations never dilute the fair share.
+/// holders and the fair-share excess exact. Admission is checked before, by
+/// the record policy, which credits a replacement's temporary overlap.
 pub(crate) fn set_record_bytes(
+    tx: &impl ReadTables,
     global: &mut GlobalUsage,
     usage: &mut AllocationUsage,
     value: u64,
 ) -> Result<()> {
+    crate::fair::track(
+        tx,
+        crate::fair::Budget::Records,
+        global,
+        usage.record_bytes,
+        value,
+    )?;
     let was = usage.record_bytes > 0;
     let is = value > 0;
     usage.record_bytes = value;
@@ -61,6 +70,27 @@ pub(crate) fn set_record_bytes(
 }
 
 impl Store {
+    /// How full a public mailbox is, for the signup work floor; None when
+    /// private (no public defences).
+    pub(crate) fn signup_fill(&self) -> Result<Option<crate::work_floor::Fill>> {
+        use redb::ReadableDatabase;
+        if !self.config.is_public() {
+            return Ok(None);
+        }
+        Ok(Some(crate::work_floor::Fill {
+            installed: u64::from(global(&self.db.begin_read()?)?.allocations),
+            admitted: self.config.admitted_allocations(),
+            min_bits: self.config.signup_min_bits,
+        }))
+    }
+
+    /// Whether one more allocation can be installed with its floors.
+    pub(crate) fn has_allocation_room(&self) -> Result<bool> {
+        use redb::ReadableDatabase;
+        Ok(u64::from(global(&self.db.begin_read()?)?.allocations)
+            < self.config.admitted_allocations())
+    }
+
     pub(crate) fn change_control_charge(
         &self,
         tx: &WriteTransaction,
@@ -80,12 +110,23 @@ impl Store {
             .checked_sub(old)
             .and_then(|n| n.checked_add(new))
             .ok_or(StoreError::Integrity)?;
-        if new > old && total.control_bytes > self.config.control_bytes {
-            return Err(StoreError::Full);
-        }
         if new > old && own.control_bytes > self.config.control_bytes_per_allocation {
             return Err(StoreError::Quota);
         }
+        // SRV-02: past its floor, an allocation only draws on its fair share
+        // of the store-wide control budget.
+        let used = total.control_bytes;
+        crate::fair::admit(
+            tx,
+            crate::fair::Budget::Control,
+            &mut total,
+            used,
+            own.control_bytes
+                .checked_add(old)
+                .and_then(|value| value.checked_sub(new))
+                .ok_or(StoreError::Integrity)?,
+            own.control_bytes,
+        )?;
         put_global(tx, &total)?;
         put_allocation_usage(tx, id, &own)
     }

@@ -1,4 +1,4 @@
-//! A changing real grant set yields the single hash slot after bounded service.
+//! A changing real grant set delays only its own digest (SRV-10).
 #![allow(clippy::unwrap_used)]
 
 use super::*;
@@ -52,10 +52,15 @@ fn publish(
     )
 }
 
+/// SRV-10: a dirty grant set no longer owns one store-wide digest job. Before,
+/// `maintain_grant_digest(other)` returned `RetryLater` for every other
+/// allocation until this one finished (up to 768 turns), and the scheduler
+/// stayed pinned in the digest phase. Now each allocation has its own job,
+/// advanced one step per turn, and the other phases keep running.
 #[test]
-fn changing_129_entry_set_yields_at_the_bound_and_preserves_dirty_state() {
+fn a_dirty_grant_set_never_holds_the_digest_work_of_others() {
     let f = Fixture::new(1);
-    // The fixture already owns tag77. These real batches leave exactly129 rows.
+    // The fixture already owns tag77. These real batches leave exactly 129 rows.
     publish(&f, 1..=64, 2).unwrap().into_outcome();
     publish(&f, 65..=128, 2).unwrap().into_outcome();
     assert!(matches!(
@@ -65,54 +70,29 @@ fn changing_129_entry_set_yields_at_the_bound_and_preserves_dirty_state() {
     let other = AllocationId::from_bytes([9; 32]);
     let mut cursor = MaintenanceCursor::default();
     cursor.hint(f.allocation);
-    cursor.hint(other);
     for _ in 0..4 {
         f.store.maintenance_turn(f.clock, &mut cursor).unwrap();
     }
-    assert_eq!(cursor.active, Some(f.allocation));
-    assert_eq!(cursor.digest_turns, 1);
-    assert!(matches!(
-        f.store.maintain_grant_digest(f.clock, other),
-        Err(StoreError::RetryLater)
-    ));
-    // An unrelated cancellation must not discard this allocation's partial job.
-    f.store.abandon_grant_digest(other).unwrap();
-    assert!(matches!(
-        f.store.maintain_grant_digest(f.clock, other),
-        Err(StoreError::RetryLater)
-    ));
-    // Model the preceding bounded turns without545 fsyncs. A real changed grant
-    // forces the next hash turn to restart and stay pending at the quantum end.
-    cursor.digest_turns = MAX_DIGEST_TURNS - 1;
+    assert_eq!(cursor.phase, 0, "the digest phase is never pinned");
+    assert!(cursor.has_pending(), "the unfinished job keeps work due");
+    assert!(
+        f.store.maintain_grant_digest(f.clock, other).unwrap(),
+        "another allocation is served while this job is unfinished"
+    );
+    // A real change restarts only this allocation's own job.
     assert!(matches!(
         publish(&f, std::iter::once(1), 3),
         Err(StoreError::RetryLater)
     ));
-    f.store.maintenance_turn(f.clock, &mut cursor).unwrap();
-    assert_eq!(cursor.active, None);
-    assert_eq!(cursor.phase, 0);
-    assert_eq!(cursor.digest_turns, 0);
-    assert_eq!(
-        cursor.hints.iter().copied().collect::<Vec<_>>(),
-        vec![other, f.allocation]
-    );
-    assert!(matches!(
-        f.store.read(|tx| f.store.grant_digest_tx(tx, f.allocation)),
-        Err(StoreError::RetryLater)
-    ));
-    // The other hint can acquire the global job immediately. Our real dirty set
-    // still completes in two fresh turns once its generation stops changing.
-    assert!(f.store.maintain_grant_digest(f.clock, other).unwrap());
-    assert!(
-        !f.store
-            .maintain_grant_digest(f.clock, f.allocation)
-            .unwrap()
-    );
+    for _ in 0..12 {
+        f.store.maintenance_turn(f.clock, &mut cursor).unwrap();
+    }
     assert!(
         f.store
-            .maintain_grant_digest(f.clock, f.allocation)
-            .unwrap()
+            .read(|tx| f.store.grant_digest_tx(tx, f.allocation))
+            .is_ok()
     );
+    assert!(!f.store.grant_digests_pending().unwrap());
 }
 
 #[test]
@@ -133,17 +113,6 @@ fn a_refilled_hint_queue_still_reaches_the_allocation_scan() {
         scanned > 0,
         "one refilled hint starved the round-robin scan of every other allocation"
     );
-}
-
-#[test]
-fn digest_quantum_covers_the_complete_stable_protocol_bound() {
-    assert_eq!(MAX_DIGEST_TURNS, 768);
-    const {
-        assert!(MAX_DIGEST_TURNS * crate::grants::digest::ROWS_PER_TURN >= MAX_GRANT_DECISIONS);
-        assert!(
-            (MAX_DIGEST_TURNS - 1) * crate::grants::digest::ROWS_PER_TURN < MAX_GRANT_DECISIONS
-        );
-    }
 }
 
 #[test]

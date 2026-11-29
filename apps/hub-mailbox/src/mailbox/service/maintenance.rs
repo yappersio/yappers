@@ -12,6 +12,9 @@ impl Shared {
         allocation: Option<AllocationId>,
         result: &Result<T, StoreError>,
     ) {
+        if matches!(result, Err(StoreError::Poisoned)) {
+            self.stop_if_poisoned();
+        }
         let control = matches!(
             kind,
             FrameKind::AUTH
@@ -43,10 +46,17 @@ impl Shared {
         })();
         match result {
             Ok(progress) => {
+                if progress.quarantined > 0 {
+                    tracing::warn!(target: "hub_mailbox::mailbox", rows = progress.quarantined,
+                        "mailbox maintenance moved an unreadable row aside");
+                }
                 self.stats.add_expired(progress.expired_items);
                 progress.more_due_work
             }
             Err(error) => {
+                if matches!(error, StoreError::Poisoned) {
+                    self.stop_if_poisoned();
+                }
                 tracing::warn!(target: "hub_mailbox::mailbox", error_code = ?error.code(),
                     "mailbox maintenance failed");
                 false
@@ -55,7 +65,16 @@ impl Shared {
     }
     pub(in crate::mailbox) fn sample(&self) -> Result<ClockSample, StoreError> {
         let sample = (self.config.clock)().ok_or(StoreError::Clock)?;
-        let health = self.store()?.clock_health(sample)?;
+        let store = self.store()?;
+        let mut health = store.clock_health(sample)?;
+        if health.admission_frozen
+            && let Some(settled) = store.settle_clock(sample)?
+        {
+            tracing::warn!(target: "hub_mailbox::mailbox",
+                old_floor_ms = health.floor_ms, floor_ms = settled.floor_ms,
+                "mailbox clock ran steadily while frozen; trusting it again");
+            health = settled;
+        }
         if self.frozen.swap(health.admission_frozen, Ordering::AcqRel) != health.admission_frozen {
             tracing::warn!(target: "hub_mailbox::mailbox",
                 admission_frozen = health.admission_frozen, floor_ms = health.floor_ms,

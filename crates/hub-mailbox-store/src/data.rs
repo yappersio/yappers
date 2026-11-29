@@ -135,6 +135,19 @@ pub(crate) fn charge(tx: &WriteTransaction, row: &CopyMetaRow, adding: bool) -> 
             .checked_sub(row.charged_bytes)
             .ok_or(StoreError::Integrity)?
     };
+    if row.pool == PoolKind::ORDINARY {
+        // SRV-04: past its floor, an allocation's inbox only draws on its
+        // fair share of the store-wide resident budget.
+        let used = global.resident_body_bytes;
+        crate::fair::admit(
+            tx,
+            crate::fair::Budget::Bodies,
+            &mut global,
+            used,
+            allocation.resident_bytes,
+            value.bytes,
+        )?;
+    }
     counters::put_global(tx, &global)?;
     if row.pool == PoolKind::ORDINARY {
         allocation.resident_items = value.items;
@@ -294,7 +307,7 @@ pub(crate) fn terminalize_copy_tx(
         tables::remove(tx, schema::EVICTABLE, &evict_key(scope, row)?)?;
     }
     if expired {
-        release_terminal(tx)?;
+        release_terminal(tx, row.allocation)?;
     } else {
         tables::raw_put(
             tx,
@@ -312,7 +325,9 @@ pub(crate) fn terminalize_copy_tx(
     Ok(())
 }
 
-pub(crate) fn release_terminal(tx: &WriteTransaction) -> Result<()> {
+/// Releases one replay fence of `allocation`. A fence that outlived its
+/// reclaimed allocation releases only the store-wide count.
+pub(crate) fn release_terminal(tx: &WriteTransaction, allocation: AllocationId) -> Result<()> {
     let mut global = counters::global(tx)?;
     global.terminal_entries = global
         .terminal_entries
@@ -322,5 +337,23 @@ pub(crate) fn release_terminal(tx: &WriteTransaction) -> Result<()> {
         .terminal_bytes
         .checked_sub(quota::TERMINAL_BYTES)
         .ok_or(StoreError::Integrity)?;
+    if let Some(mut own) = tables::get::<hub_core::mailbox::storage_types::counters::AllocationUsage>(
+        tx,
+        schema::ALLOCATION_USAGE,
+        allocation.as_bytes(),
+    )? {
+        let old = own.terminal_entries;
+        own.terminal_entries = old.checked_sub(1).ok_or(StoreError::Integrity)?;
+        let used = global.terminal_entries;
+        crate::fair::admit(
+            tx,
+            crate::fair::Budget::Terminal,
+            &mut global,
+            used,
+            old,
+            own.terminal_entries,
+        )?;
+        counters::put_allocation_usage(tx, allocation, &own)?;
+    }
     counters::put_global(tx, &global)
 }

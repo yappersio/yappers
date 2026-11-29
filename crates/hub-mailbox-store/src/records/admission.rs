@@ -212,7 +212,7 @@ impl Store {
             .record_bytes
             .checked_add(charge)
             .ok_or(StoreError::Full)?;
-        counters::set_record_bytes(&mut global, &mut usage, charged)?;
+        counters::set_record_bytes(tx, &mut global, &mut usage, charged)?;
         counters::put_global(tx, &global)?;
         counters::put_allocation_usage(tx, allocation, &usage)?;
         tables::put(
@@ -250,7 +250,7 @@ impl Store {
             .record_bytes
             .checked_add(charge)
             .ok_or(StoreError::Full)?;
-        counters::set_record_bytes(&mut global, &mut usage, charged)?;
+        counters::set_record_bytes(tx, &mut global, &mut usage, charged)?;
         usage.record_candidates = usage
             .record_candidates
             .checked_add(1)
@@ -295,26 +295,26 @@ impl Store {
             {
                 return Err(StoreError::Quota);
             }
+            let global = counters::global(tx)?;
+            // Resident request pools occupy the same record budget, so
+            // records and pools together never pass it from either side.
+            if global
+                .record_bytes
+                .checked_add(crate::pools::total(tx)?)
+                .and_then(|used| used.checked_add(charge))
+                .is_none_or(|used| used > self.config.record_bytes)
+            {
+                return Err(StoreError::Full);
+            }
             policy::global_budget(
-                &self.config,
-                plan,
-                kind,
+                tx,
                 charge,
                 if kind == RecordKind::ACCOUNT_AUTHORITY {
                     0
                 } else {
                     replaced
                 },
-                // Resident request pools occupy the same record budget, so
-                // records and pools together never pass it from either side.
-                &{
-                    let mut global = counters::global(tx)?;
-                    global.record_bytes = global
-                        .record_bytes
-                        .checked_add(crate::pools::total(tx)?)
-                        .ok_or(StoreError::Full)?;
-                    global
-                },
+                &global,
                 &usage,
             )
         };

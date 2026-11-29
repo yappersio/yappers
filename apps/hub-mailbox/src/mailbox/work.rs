@@ -94,6 +94,11 @@ impl Shared {
         if purpose != WorkPurpose::SIGNUP {
             return Ok(bits);
         }
+        // A private mailbox admits only its allowlisted owners: no public
+        // signup defences.
+        if !self.config.is_public() {
+            return Ok(0);
+        }
         Ok(if self.store()?.record_pressure()? {
             bits.max(8)
         } else {
@@ -116,10 +121,12 @@ impl Shared {
                     .request_work_floor(request.entry_id, sender, self.sample()?)?;
             self.signals
                 .request_floor(store_floor, sender, source, now)?
-        } else {
+        } else if self.config.is_public() {
             self.store()?
                 .signup_work_floor(sender, self.sample()?)?
                 .max(self.signals.signup_bits(source, now)?)
+        } else {
+            0
         };
         let mut nonce = [0; 16];
         getrandom::fill(&mut nonce).map_err(|_| StoreError::RetryLater)?;

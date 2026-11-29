@@ -1,8 +1,9 @@
 //! Bounded, restartable expiry work; unexpired replay fences are never displaced.
 use crate::MaintenanceOutcome;
+use crate::quarantine::RowCursor;
 use crate::transaction::WriteTransaction;
 use crate::{ClockSample, Result, Store, StoreCommit, StoreError, data, schema, tables};
-use hub_core::mailbox::ids::CopyId;
+use hub_core::mailbox::ids::{AllocationId, CopyId};
 
 impl Store {
     /// Reclaims at most 128 expiry entries in one healthy-clock Immediate transaction.
@@ -11,15 +12,34 @@ impl Store {
         self.write(sample, true, |tx, now| self.sweep_expired_tx(tx, now))
     }
     pub(crate) fn sweep_expired_tx(&self, tx: &WriteTransaction, now: u64) -> Result<usize> {
-        Ok(self.sweep_expired_work_tx(tx, now)?.processed)
+        Ok(self
+            .sweep_expired_work_tx(tx, now, &RowCursor::new(None))?
+            .processed)
     }
-    pub(crate) fn sweep_expired_work(
+    /// One expiry page; a row it cannot process is quarantined (SRV-07), so
+    /// the next turn continues past it instead of failing on it forever.
+    pub(crate) fn sweep_expired_work(&self, sample: ClockSample) -> Result<MaintenanceOutcome> {
+        Ok(self
+            .page_or_quarantine(sample, |at| {
+                Ok(self
+                    .write(sample, true, |tx, now| {
+                        self.sweep_expired_work_tx(tx, now, at)
+                    })?
+                    .into_outcome())
+            })?
+            .unwrap_or(MaintenanceOutcome {
+                processed: 1,
+                expired_items: 0,
+                more_due_work: true,
+                quarantined: 1,
+            }))
+    }
+    fn sweep_expired_work_tx(
         &self,
-        sample: ClockSample,
-    ) -> Result<StoreCommit<MaintenanceOutcome>> {
-        self.write(sample, true, |tx, now| self.sweep_expired_work_tx(tx, now))
-    }
-    fn sweep_expired_work_tx(&self, tx: &WriteTransaction, now: u64) -> Result<MaintenanceOutcome> {
+        tx: &WriteTransaction,
+        now: u64,
+        at: &RowCursor,
+    ) -> Result<MaintenanceOutcome> {
         let after = tables::raw_get(tx, schema::MAINTENANCE, b"expiry")?;
         let rows = tables::scan_prefix(
             tx,
@@ -34,6 +54,7 @@ impl Store {
         let mut expired_items = 0;
         let mut advanced = false;
         for (key, _) in rows {
+            at.set(Some((schema::EXPIRY, key.clone())));
             let deadline = tables::u64_value(key.get(..8).ok_or(StoreError::Integrity)?)?;
             if deadline >= now {
                 cursor = None;
@@ -73,8 +94,14 @@ impl Store {
                         if data::fence(not_after)? != deadline {
                             return Err(StoreError::Integrity);
                         }
+                        let allocation = AllocationId::from_bytes(
+                            tombstone_key
+                                .get(32..64)
+                                .and_then(|bytes| bytes.try_into().ok())
+                                .ok_or(StoreError::Integrity)?,
+                        );
                         tables::remove(tx, schema::TOMBSTONES, &tombstone_key)?;
-                        data::release_terminal(tx)?;
+                        data::release_terminal(tx, allocation)?;
                         removed += 1;
                     }
                     tables::remove(tx, schema::EXPIRY, &key)?;
@@ -109,6 +136,7 @@ impl Store {
             processed: removed,
             expired_items,
             more_due_work: advanced && more_due_work,
+            quarantined: 0,
         })
     }
 }

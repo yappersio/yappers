@@ -15,7 +15,7 @@
 use crate::transaction::WriteTransaction;
 use crate::work_floor::{self, ENROLLED_DAY, SWEEP_ROWS};
 use crate::{
-    ClockSample, MaintenanceOutcome, Result, Store, StoreError, counters, schema,
+    ClockSample, MaintenanceOutcome, Result, Store, StoreError, schema,
     tables::{self, ReadTables},
 };
 use hub_core::mailbox::{
@@ -32,7 +32,7 @@ pub(crate) const UNACTIVATED_RETENTION_DAYS: u64 = 7;
 fn stale(tx: &impl ReadTables, table: schema::BytesTable, tags: &[(u8, u64)]) -> Result<bool> {
     for &(tag, current) in tags {
         if let Some((key, _)) = tables::scan_prefix(tx, table, &[tag], None, 1, 1024)?.first()
-            && work_floor::key_bucket(key)? < current
+            && work_floor::sweep_bucket(key) < current
         {
             return Ok(true);
         }
@@ -114,18 +114,20 @@ impl Store {
         )?;
         let mut visited = 0;
         for (key, _) in rows {
-            if work_floor::key_bucket(&key)? > cutoff {
+            if work_floor::sweep_bucket(&key) > cutoff {
                 return Ok((visited, false));
             }
             if visited == SWEEP_ROWS {
                 return Ok((visited, true));
             }
-            let allocation = AllocationId::from_bytes(
-                key.get(9..)
-                    .and_then(|bytes| bytes.try_into().ok())
-                    .ok_or(StoreError::Integrity)?,
-            );
-            self.reclaim_if_unactivated(tx, allocation)?;
+            // A malformed enrollment key names no allocation: it alone goes.
+            if let Some(allocation) = key
+                .get(9..)
+                .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
+                .map(AllocationId::from_bytes)
+            {
+                self.reclaim_if_unactivated(tx, allocation)?;
+            }
             tables::delete(tx, schema::SIGNUP_COUNTS, &key)?;
             visited += 1;
         }
@@ -198,7 +200,7 @@ impl Store {
         {
             return Err(StoreError::LedgerMissing);
         }
-        if counters::global(&self.db.begin_read()?)?.control_bytes >= self.config.control_bytes {
+        if !self.has_allocation_room()? {
             return Err(StoreError::Full);
         }
         self.ledger_write_locked(sample, true, |tx, now| {

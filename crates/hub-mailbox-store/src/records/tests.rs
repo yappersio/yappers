@@ -390,65 +390,57 @@ fn a_candidate_reserves_the_bytes_it_received_not_the_bytes_it_declared() {
     assert_eq!(usage(&fixture) - baseline, policy::charge(&head).unwrap());
 }
 
-/// Empty Sybil allocations must not shrink a real account's recovery share.
-#[test]
-fn empty_allocations_do_not_dilute_the_record_fair_share() {
-    let fixture = Fixture::new(1);
-    let mut config = fixture.store.config().clone();
-    config.record_bytes = 128 * 1024 * 1024;
-    config.replacement_reserve = 8 * 1024 * 1024;
-    let mut global = GlobalUsage::empty();
-    global.record_bytes = 96 * 1024 * 1024;
-    global.allocations = 10_000;
-    let own = AllocationUsage::empty();
-    assert!(
-        policy::global_budget(
-            &config,
-            &Plan::DEFAULT_CERTIFICATE,
-            RecordKind::RECOVERY,
-            14 * 1024 * 1024,
-            0,
-            &global,
-            &own
-        )
-        .is_ok(),
-        "10,000 empty allocations must not block a 14-MiB recovery record"
-    );
+/// A record store whose ten admitted allocations get a 50 KiB floor and a
+/// 500 KiB pool.
+fn small_records() -> Fixture {
+    Fixture::with_config(1, |config| {
+        config.allocation_capacity = 10;
+        config.record_bytes = config.request_pool_bytes + 1_000 * 1024;
+    })
 }
 
+/// Empty Sybil allocations must not shrink a real account's recovery share:
+/// only allocations above their floor are holders of the pool.
+#[test]
+fn empty_allocations_do_not_dilute_the_record_fair_share() {
+    let fixture = small_records();
+    let mut global = GlobalUsage::empty();
+    global.allocations = 10;
+    // Another account holds 300 KiB of pool: pressure is on (> 250 KiB).
+    global.record_bytes = 350 * 1024;
+    global.record_excess = 300 * 1024;
+    global.record_holders = 1;
+    let own = AllocationUsage::empty();
+    // With two holders the fair share is 250 KiB of pool, plus the floor.
+    fixture
+        .store
+        .read(|tx| policy::global_budget(tx, 150 * 1024, 0, &global, &own))
+        .unwrap();
+}
+
+/// SRV-03: under pressure a replacement's temporary overlap is credited,
+/// but a retained authority snapshot is real growth, held to the
+/// allocation's own fair share (before, it was refused for everyone once
+/// the store-wide budget was full).
 #[test]
 fn fair_share_credits_temporary_replacement_but_counts_retained_authority_growth() {
-    let fixture = Fixture::new(1);
-    let mut config = fixture.store.config().clone();
-    config.record_bytes = 1024 * 1024;
-    config.replacement_reserve = 256 * 1024;
+    let fixture = small_records();
     let mut global = GlobalUsage::empty();
-    global.record_bytes = 800 * 1024;
-    global.allocations = 4;
+    global.record_bytes = 600 * 1024;
+    global.record_excess = 400 * 1024;
+    global.record_holders = 2;
     let mut own = AllocationUsage::empty();
-    own.record_steady_bytes = 256 * 1024;
-    assert!(
-        policy::global_budget(
-            &config,
-            &Plan::DEFAULT_CERTIFICATE,
-            RecordKind::RECOVERY,
-            64 * 1024,
-            64 * 1024,
-            &global,
-            &own
-        )
-        .is_ok()
-    );
+    own.record_bytes = 250 * 1024;
+    // A same-size replacement: 64 KiB more, all of it credited.
+    fixture
+        .store
+        .read(|tx| policy::global_budget(tx, 64 * 1024, 64 * 1024, &global, &own))
+        .unwrap();
+    // A retained snapshot of the same size passes the 250 KiB fair share.
     assert!(matches!(
-        policy::global_budget(
-            &config,
-            &Plan::DEFAULT_CERTIFICATE,
-            RecordKind::ACCOUNT_AUTHORITY,
-            64 * 1024,
-            0,
-            &global,
-            &own
-        ),
-        Err(StoreError::Full) | Err(StoreError::RetryLater)
+        fixture
+            .store
+            .read(|tx| policy::global_budget(tx, 64 * 1024, 0, &global, &own)),
+        Err(StoreError::RetryLater)
     ));
 }

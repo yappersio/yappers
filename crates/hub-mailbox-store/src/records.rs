@@ -176,11 +176,26 @@ impl Store {
         self.write(clock, true, |tx, now| self.maintain_records_tx(tx, now))
     }
 
+    /// One record maintenance page; a row it cannot process is quarantined
+    /// (SRV-08), so candidate expiry and record GC keep running past it.
     pub(crate) fn cleanup_record_work(
         &self,
         clock: ClockSample,
-    ) -> Result<StoreCommit<crate::MaintenanceOutcome>> {
-        self.write(clock, true, |tx, now| self.maintain_record_work_tx(tx, now))
+    ) -> Result<crate::MaintenanceOutcome> {
+        Ok(self
+            .page_or_quarantine(clock, |at| {
+                Ok(self
+                    .write(clock, true, |tx, now| {
+                        self.maintain_record_work_tx(tx, now, at)
+                    })?
+                    .into_outcome())
+            })?
+            .unwrap_or(crate::MaintenanceOutcome {
+                processed: 1,
+                expired_items: 0,
+                more_due_work: true,
+                quarantined: 1,
+            }))
     }
 
     pub(crate) fn cancel_record_candidates_tx(

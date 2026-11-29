@@ -266,6 +266,10 @@ impl Store {
             tables::put(tx, schema::ALLOCATIONS, roster.allocation.as_bytes(), &row)?;
             if fresh {
                 let mut global = counters::global(tx)?;
+                // Every installed allocation holds its fair-share floors.
+                if u64::from(global.allocations) >= self.config.admitted_allocations() {
+                    return Err(StoreError::Full);
+                }
                 global.allocations = global.allocations.checked_add(1).ok_or(StoreError::Full)?;
                 counters::put_global(tx, &global)?;
             }

@@ -96,8 +96,9 @@ fn refused_signup_keeps_offer_unspent_then_commit_and_retry_are_atomic() {
         certificate_id: [21; 16],
         require_work: true,
     };
-    let limit = f.store.config.control_bytes;
-    f.store.config.control_bytes = 0;
+    // A full store (every admitted allocation installed) refuses a signup.
+    let capacity = f.store.config.allocation_capacity;
+    f.store.config.allocation_capacity = 1;
     assert!(matches!(
         f.store
             .signup(&context, &request, &f.service, options, f.clock),
@@ -112,7 +113,7 @@ fn refused_signup_keeps_offer_unspent_then_commit_and_retry_are_atomic() {
         .unwrap()
         .is_none()
     );
-    f.store.config.control_bytes = limit;
+    f.store.config.allocation_capacity = capacity;
     let certificate = f
         .store
         .signup(&context, &request, &f.service, options, f.clock)
@@ -452,8 +453,9 @@ fn no_lifetime_cap_and_full_only_on_capacity() {
         )
         .unwrap()
         .into_outcome();
-    let records = f.store.config.record_bytes;
-    f.store.config.record_bytes = 0;
+    // Capacity is the allocations the store admits with their floors.
+    let capacity = f.store.config.allocation_capacity;
+    f.store.config.allocation_capacity = 1;
     assert!(matches!(
         f.store.signup(
             &context,
@@ -464,7 +466,7 @@ fn no_lifetime_cap_and_full_only_on_capacity() {
         ),
         Err(StoreError::Full)
     ));
-    f.store.config.record_bytes = records;
+    f.store.config.allocation_capacity = capacity;
     // A second signup from this endpoint today, so it pays the repeat bits.
     let repeat = work_signup_bits(&f, 4, 23, crate::work_floor::REPEAT_SIGNUP_BITS);
     f.store
@@ -547,4 +549,75 @@ fn signup_work_is_clamped_to_fourteen_bits() {
         f.store.signup_work_floor(&endpoint, f.clock).unwrap(),
         crate::work_floor::SIGNUP_MAX_BITS
     );
+}
+
+/// Owner decision 2026-11-29: a PUBLIC mailbox always asks signup work (the
+/// reference profile never asks zero) and asks more as it fills; a PRIVATE
+/// one admits only its allowlisted owners and asks none.
+#[test]
+fn a_public_mailbox_always_asks_signup_work_and_a_private_one_never() {
+    let reference = crate::StoreConfig::reference(
+        hub_core::mailbox::ids::StoreId::from_bytes([1; 16]),
+        f_key(),
+        f_key(),
+    );
+    assert!(reference.is_public());
+    assert_eq!(
+        reference.signup_min_bits,
+        crate::work_floor::SIGNUP_MIN_BITS
+    );
+    assert!(crate::work_floor::SIGNUP_MIN_BITS > 0);
+    let endpoint = [7; 32];
+    let mut quiet = Fixture::new(1);
+    quiet.store.config.signup_min_bits = crate::work_floor::SIGNUP_MIN_BITS;
+    assert_eq!(
+        quiet
+            .store
+            .signup_work_floor(&endpoint, quiet.clock)
+            .unwrap(),
+        crate::work_floor::SIGNUP_MIN_BITS
+    );
+    let context = quiet.context(0, 20);
+    assert!(matches!(
+        quiet.store.signup(
+            &context,
+            &work_signup(&quiet, 3, 21),
+            &quiet.service,
+            options(21),
+            quiet.clock
+        ),
+        Err(StoreError::WorkRequired)
+    ));
+    // Its one installed allocation fills a capacity of one: 12 bits.
+    let mut full = Fixture::new(1);
+    full.store.config.signup_min_bits = crate::work_floor::SIGNUP_MIN_BITS;
+    full.store.config.allocation_capacity = 1;
+    assert_eq!(
+        full.store.signup_work_floor(&endpoint, full.clock).unwrap(),
+        12
+    );
+    struct Entropy;
+    impl hub_crypto::EntropySource for Entropy {
+        fn fill(&mut self, bytes: &mut [u8]) -> std::result::Result<(), hub_crypto::EntropyError> {
+            bytes.fill(93);
+            Ok(())
+        }
+    }
+    let owner = hub_crypto::AccountMnemonic::generate(&mut Entropy)
+        .unwrap()
+        .derive_root_signing_key()
+        .unwrap();
+    let mut private = Fixture::private(1, &owner);
+    private.store.config.signup_min_bits = crate::work_floor::SIGNUP_MIN_BITS;
+    assert_eq!(
+        private
+            .store
+            .signup_work_floor(&endpoint, private.clock)
+            .unwrap(),
+        0
+    );
+}
+
+fn f_key() -> hub_core::wire::Ed25519PublicKey {
+    hub_crypto::mailbox::MailboxSigningKey::from_seed([80; 32].into()).public_key()
 }

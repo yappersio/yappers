@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 mod opaque;
 
 // Reserve one bounded slot row, activation envelope, maintenance cursor and index keys.
-const SLOT_CONTROL_RESERVATION: u64 = 4_096;
+pub(crate) const SLOT_CONTROL_RESERVATION: u64 = 4_096;
 
 impl Store {
     pub(crate) fn install_roster_slots(

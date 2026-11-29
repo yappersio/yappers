@@ -26,7 +26,7 @@ use std::{
 };
 
 /// The only image format this build writes and opens.
-pub(crate) const CURRENT_FORMAT: u32 = 1;
+pub(crate) const CURRENT_FORMAT: u32 = 2;
 const MARKER: &[u8] = b"format";
 const STORE_ID: &[u8] = b"store_id";
 const SERVICE_KEY: &[u8] = b"service_key";
@@ -46,9 +46,14 @@ pub struct Store {
     pub(crate) ledger: Database,
     pub(crate) config: StoreConfig,
     pub(crate) writer: Mutex<()>,
-    pub(crate) grant_digest_job: Mutex<Option<crate::grants::digest::DigestJob>>,
+    pub(crate) grant_digest_jobs: Mutex<
+        std::collections::BTreeMap<
+            hub_core::mailbox::ids::AllocationId,
+            crate::grants::digest::DigestJob,
+        >,
+    >,
     pub(crate) authority_reads: crate::records::read_budget::AuthorityReadBudget,
-    clock: Mutex<ClockState>,
+    pub(crate) clock: Mutex<ClockState>,
     pub(crate) incarnation: Incarnation,
     pub(crate) message_path: PathBuf,
     pub(crate) ledger_path: PathBuf,
@@ -96,8 +101,8 @@ impl Store {
             || config.store_id.is_zero()
             || config.cache_bytes == 0
             || config.cache_bytes > 512 * 1024 * 1024
-            || config.replacement_reserve > config.record_bytes
             || config.request_pool_bytes > config.record_bytes
+            || config.admitted_allocations() == 0
         {
             return Err(StoreError::Malformed);
         }
@@ -146,6 +151,7 @@ impl Store {
             open_existing(&db, &config, schema::MESSAGE_TABLES)?;
         }
         crate::pools::ensure_total(&db)?;
+        crate::fair::ensure_shares(&db, &config)?;
         let read = db.begin_read()?;
         let bytes = tables::raw_get(&read, schema::META, IMAGE)?.ok_or(StoreError::Integrity)?;
         let incarnation = Incarnation(
@@ -161,7 +167,7 @@ impl Store {
             ledger,
             config,
             writer: Mutex::new(()),
-            grant_digest_job: Mutex::new(None),
+            grant_digest_jobs: Mutex::new(Default::default()),
             authority_reads: Default::default(),
             clock: Mutex::new(ClockState::new(sample, floor)),
             incarnation,

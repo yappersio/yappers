@@ -4,8 +4,31 @@ use hub_mailbox_store::{Store, StoreError};
 use std::{sync::Arc, time::Duration};
 
 impl Shared {
+    /// SRV-11: a panic while a lock was held leaves it poisoned, and every
+    /// later request would refuse with `Poisoned` while the process stays up.
+    /// Stop instead, so the host supervisor (systemd `Restart=on-failure`)
+    /// starts a fresh process; no durable state depends on the poisoned lock.
+    pub(in crate::mailbox) fn stop_if_poisoned(&self) -> bool {
+        let poisoned = self.store.is_poisoned()
+            || self.maintenance.is_poisoned()
+            || self.description.is_poisoned()
+            || self.signals.poisoned()
+            || self
+                .store
+                .lock()
+                .ok()
+                .and_then(|store| store.as_ref().map(|store| store.poisoned()))
+                .unwrap_or(false);
+        if poisoned && !self.failed.send_replace(true) {
+            tracing::warn!(target: "hub_mailbox::mailbox",
+                "mailbox lock poisoned by a panic; stopping service for a supervised restart");
+            self.pools.close();
+        }
+        poisoned
+    }
+
     pub(in crate::mailbox) fn store(&self) -> Result<Arc<Store>, StoreError> {
-        if *self.failed.borrow() {
+        if *self.failed.borrow() || self.stop_if_poisoned() {
             return Err(StoreError::Poisoned);
         }
         let mut current = self.store.lock().map_err(|_| StoreError::Poisoned)?;

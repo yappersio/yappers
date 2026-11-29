@@ -116,6 +116,10 @@ pub(super) fn spam_refusal(error: &StoreError) -> bool {
 pub(super) struct SenderSignals(Mutex<Window>);
 
 impl SenderSignals {
+    pub(super) fn poisoned(&self) -> bool {
+        self.0.is_poisoned()
+    }
+
     fn window(&self, now: u64) -> Result<std::sync::MutexGuard<'_, Window>, StoreError> {
         let mut window = self.0.lock().map_err(|_| StoreError::Poisoned)?;
         if window.hour != now / HOUR_MS {

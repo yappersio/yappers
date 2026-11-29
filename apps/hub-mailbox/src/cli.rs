@@ -16,7 +16,11 @@ const OFFICIAL_PUSH_GATEWAY: Option<&str> = Some("https://eu-1.relay.yappers.io:
     after_help = "Record and control writes require the fixed 8 GiB protected disk reserve."
 )]
 pub(crate) struct Cli {
-    /// Allow only this account to own an allocation (64 lowercase hex; repeatable). Empty is open.
+    /// public: open signup with the public defences (signup work, fair
+    /// shares, idle reclaim). private: only --allow-account owners.
+    #[arg(long, value_enum, default_value_t = MailboxMode::Public)]
+    mode: MailboxMode,
+    /// A private mailbox's allowed owner (64 lowercase hex; repeatable).
     #[arg(long = "allow-account")]
     allowed_accounts: Vec<String>,
     /// Dedicated data directory; otherwise HUB_MAILBOX_DATA_DIR is required.
@@ -52,12 +56,29 @@ pub(crate) struct Cli {
     /// Local GeoIP CSV for coarse country counts; off unless set.
     #[arg(long)]
     stats_geoip: Option<PathBuf>,
+    /// With the service stopped: trust this host's clock again although it is
+    /// behind the stored clock floor (left by a far-future boot), then exit.
+    #[arg(long)]
+    acknowledge_clock_correction: bool,
+}
+
+/// Who may enroll on this mailbox.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum MailboxMode {
+    /// Anyone, with the public defences.
+    Public,
+    /// Only the allowlisted accounts.
+    Private,
 }
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum CliError {
     #[error("--allow-account must be a nonzero account ID: 64 lowercase hex characters")]
     Account,
+    #[error(
+        "--mode private needs at least one --allow-account; --allow-account needs --mode private"
+    )]
+    Mode,
     #[error("provide --data-dir or HUB_MAILBOX_DATA_DIR")]
     Directory,
     #[error("--store-id must be 32 lowercase hex characters and nonzero")]
@@ -73,9 +94,17 @@ pub(crate) enum CliError {
 }
 
 impl Cli {
+    /// Whether this run only acknowledges a clock correction and exits.
+    pub(crate) const fn clock_correction(&self) -> bool {
+        self.acknowledge_clock_correction
+    }
+
     pub(crate) fn resolve(self) -> Result<(PathBuf, StoreId, ServeOptions), CliError> {
         if self.store_id.len() != 32 {
             return Err(CliError::StoreId);
+        }
+        if (self.mode == MailboxMode::Private) == self.allowed_accounts.is_empty() {
+            return Err(CliError::Mode);
         }
         let directory = self
             .data_dir
@@ -223,6 +252,8 @@ mod tests {
             "data",
             "--store-id",
             "11111111111111111111111111111111",
+            "--mode",
+            "private",
             "--allow-account",
             &first,
             "--allow-account",
@@ -231,6 +262,27 @@ mod tests {
         .unwrap();
         let (_, _, options) = cli.resolve().unwrap();
         assert_eq!(options.allowed_accounts.len(), 2);
+        // The mode is explicit: an allowlist never comes without it, and a
+        // private mailbox never comes without an allowlist.
+        let base = [
+            "hub-mailbox",
+            "--data-dir",
+            "data",
+            "--store-id",
+            "11111111111111111111111111111111",
+        ];
+        let public_with_list = Cli::try_parse_from(
+            base.iter()
+                .copied()
+                .chain(["--allow-account", first.as_str()]),
+        )
+        .unwrap();
+        assert!(matches!(public_with_list.resolve(), Err(CliError::Mode)));
+        let private_without =
+            Cli::try_parse_from(base.iter().copied().chain(["--mode", "private"])).unwrap();
+        assert!(matches!(private_without.resolve(), Err(CliError::Mode)));
+        let public = Cli::try_parse_from(base).unwrap();
+        assert!(public.resolve().unwrap().2.allowed_accounts.is_empty());
         for invalid in [
             "".to_owned(),
             "00".repeat(32),

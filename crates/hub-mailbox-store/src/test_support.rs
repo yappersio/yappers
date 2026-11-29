@@ -89,6 +89,9 @@ impl Fixture {
             StoreConfig::reference(store_id, service.public_key(), endpoint.public_key());
         config.cache_bytes = 8 * 1024 * 1024;
         config.capacity_probe = Some(std::sync::Arc::new(|_| Ok(64 * 1024 * 1024 * 1024)));
+        // Fixtures sign up without solving work; tests of the public signup
+        // floor set it back (`signup/tests.rs`).
+        config.signup_min_bits = 0;
         edit(&mut config);
         let clock = ClockSample {
             wall_ms: 1_800_000_000_000,

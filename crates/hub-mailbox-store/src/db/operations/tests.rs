@@ -121,6 +121,61 @@ fn operator_correction_recovers_a_persisted_future_floor_and_survives_restart() 
     }
 }
 
+/// SRV-05: a far-future boot persisted a bogus floor. Without an operator the
+/// store stayed frozen until real time reached it; now a clock that ticks
+/// steadily for the settle period is trusted again, and that survives restart.
+#[test]
+fn a_steady_clock_settles_a_persisted_future_floor_without_an_operator() {
+    let f = persisted_future_floor(Fixture::new(1));
+    let base = f.clock;
+    let at = |offset: u64| ClockSample {
+        wall_ms: base.wall_ms + offset,
+        monotonic_ms: base.monotonic_ms + offset,
+    };
+    assert!(f.store.clock_health(at(0)).unwrap().admission_frozen);
+    assert!(f.store.settle_clock(at(0)).unwrap().is_none());
+    let early = crate::clock::CLOCK_SETTLE_MS - 1;
+    assert!(f.store.settle_clock(at(early)).unwrap().is_none());
+    assert!(matches!(
+        f.store.time(at(early), true),
+        Err(StoreError::Clock)
+    ));
+    let due = crate::clock::CLOCK_SETTLE_MS;
+    let health = f.store.settle_clock(at(due)).unwrap().unwrap();
+    assert!(!health.admission_frozen);
+    assert_eq!(health.floor_ms, at(due).wall_ms);
+    assert_eq!(f.store.time(at(due), true).unwrap(), at(due).wall_ms);
+    assert!(f.store.settle_clock(at(due + 1)).unwrap().is_none());
+    let f = f.reopen();
+    assert!(!f.store.clock_health(at(due + 2)).unwrap().admission_frozen);
+}
+
+/// A clock that keeps jumping never settles, and an implausibly early wall
+/// clock (an unset RTC) is never trusted on its own.
+#[test]
+fn an_unsteady_or_implausible_clock_never_settles() {
+    let f = persisted_future_floor(Fixture::new(1));
+    let jumpy = |step: u64| ClockSample {
+        wall_ms: f.clock.wall_ms + step * 60_000 + (step % 2) * 600_000,
+        monotonic_ms: f.clock.monotonic_ms + step * 60_000,
+    };
+    for step in 0..40 {
+        assert!(f.store.settle_clock(jumpy(step)).unwrap().is_none());
+    }
+    let unset = |offset: u64| ClockSample {
+        wall_ms: 86_400_000 + offset,
+        monotonic_ms: f.clock.monotonic_ms + 40 * 60_000 + offset,
+    };
+    assert!(f.store.settle_clock(unset(0)).unwrap().is_none());
+    assert!(
+        f.store
+            .settle_clock(unset(2 * crate::clock::CLOCK_SETTLE_MS))
+            .unwrap()
+            .is_none()
+    );
+    assert!(f.store.clock_health(f.clock).unwrap().admission_frozen);
+}
+
 #[test]
 fn interrupted_clock_correction_remains_frozen_until_explicit_retry() {
     let mut f = persisted_future_floor(Fixture::new(1));

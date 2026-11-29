@@ -224,7 +224,7 @@ impl Store {
         if placement.pool == PoolKind::ORDINARY {
             writer_rate(tx, &placement, header.grant_id, now, copy.ciphertext.len())?;
         }
-        self.reserve_terminal_tx(tx)?;
+        self.reserve_terminal_tx(tx, placement.allocation)?;
         if bitmap == 0 {
             tables::raw_put(
                 tx,
@@ -343,8 +343,12 @@ impl Store {
         Ok(committed())
     }
 
-    fn reserve_terminal_tx(&self, tx: &WriteTransaction) -> Result<()> {
+    /// Reserves this copy's replay fence: store-wide, and (SRV-01) from the
+    /// receiving allocation's own fair share, so fences one allocation (or a
+    /// Sybil group) piles up never refuse another allocation's copies.
+    fn reserve_terminal_tx(&self, tx: &WriteTransaction, allocation: AllocationId) -> Result<()> {
         let mut total = counters::global(tx)?;
+        let mut own = counters::allocation_usage(tx, allocation)?;
         total.terminal_entries = total
             .terminal_entries
             .checked_add(1)
@@ -353,12 +357,19 @@ impl Store {
             .terminal_bytes
             .checked_add(quota::TERMINAL_BYTES)
             .ok_or(StoreError::Full)?;
-        if total.terminal_entries > self.config.terminal_entries
-            || total.terminal_bytes > self.config.terminal_bytes
-        {
-            return Err(StoreError::Full);
-        }
-        counters::put_global(tx, &total)
+        let old = own.terminal_entries;
+        own.terminal_entries = old.checked_add(1).ok_or(StoreError::Integrity)?;
+        let used = total.terminal_entries;
+        crate::fair::admit(
+            tx,
+            crate::fair::Budget::Terminal,
+            &mut total,
+            used,
+            old,
+            own.terminal_entries,
+        )?;
+        counters::put_global(tx, &total)?;
+        counters::put_allocation_usage(tx, allocation, &own)
     }
 }
 

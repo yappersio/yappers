@@ -58,8 +58,38 @@ struct Counts {
     unauthenticated: BTreeMap<AllocationId, usize>,
     strangers: BTreeMap<AllocationId, usize>,
     grants: BTreeMap<(GrantKind, GrantId), usize>,
+    /// This minute's unauthenticated operations per direct source, kept in
+    /// memory only and dropped when the minute ends.
+    rate_minute: Option<std::time::Instant>,
+    rates: std::collections::HashMap<hub_net::SourceAddress, u32>,
 }
 impl Counts {
+    /// Charges one unauthenticated operation to a direct `source` in this
+    /// minute's window; false once its per-minute limit is spent.
+    fn take_rate(&mut self, source: Source) -> bool {
+        let limit = self.limits.source_per_minute;
+        if limit == 0 {
+            return true;
+        }
+        let now = std::time::Instant::now();
+        if self
+            .rate_minute
+            .is_none_or(|start| now.duration_since(start) >= std::time::Duration::from_secs(60))
+        {
+            self.rate_minute = Some(now);
+            self.rates.clear();
+        }
+        if self.rates.len() >= policy::MAX_RATE_SOURCES && !self.rates.contains_key(&source) {
+            return true;
+        }
+        let used = self.rates.entry(source).or_default();
+        if *used >= limit {
+            return false;
+        }
+        *used += 1;
+        true
+    }
+
     fn count(&mut self, class: Class) -> &mut usize {
         match class {
             Class::Control => &mut self.control,
@@ -123,6 +153,9 @@ impl Admission {
         let cap = class.cap(&counts.limits);
         let direct = source != Source::Relayed;
         let counted = !authenticated && direct;
+        if counted && !counts.take_rate(source) {
+            return Err(StoreError::RetryLater);
+        }
         let stranger = class.stranger() && direct;
         if counts.total >= counts.limits.operations
             || *counts.count(class) >= cap

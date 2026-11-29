@@ -294,3 +294,45 @@ fn one_endpoint_holds_at_most_two_unauthenticated_operations() {
             .is_ok()
     );
 }
+
+/// Owner decision 2026-11-29: a public mailbox rate-limits unauthenticated
+/// operations per direct source, in memory only. Relayed connections and
+/// signed-in sessions are never counted, and another source is unaffected.
+#[test]
+fn direct_sources_are_rate_limited_per_minute_only_when_unauthenticated() {
+    let admission = Admission::new(policy::Limits {
+        source_per_minute: 3,
+        ..policy::Limits::default()
+    });
+    for _ in 0..3 {
+        drop(
+            admission
+                .acquire(direct(1), Class::Ordinary, false)
+                .unwrap(),
+        );
+    }
+    assert!(matches!(
+        admission.acquire(direct(1), Class::Ordinary, false),
+        Err(StoreError::RetryLater)
+    ));
+    drop(
+        admission
+            .acquire(direct(2), Class::Ordinary, false)
+            .unwrap(),
+    );
+    for _ in 0..8 {
+        drop(admission.acquire(direct(1), Class::Ordinary, true).unwrap());
+        drop(
+            admission
+                .acquire(Source::Relayed, Class::Ordinary, false)
+                .unwrap(),
+        );
+    }
+    let off = Admission::new(policy::Limits {
+        source_per_minute: 0,
+        ..policy::Limits::default()
+    });
+    for _ in 0..8 {
+        drop(off.acquire(direct(1), Class::Ordinary, false).unwrap());
+    }
+}

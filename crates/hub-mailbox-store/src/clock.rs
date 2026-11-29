@@ -31,10 +31,41 @@ pub struct ClockHealth {
 pub(crate) struct ClockState {
     start: ClockSample,
     floor: u64,
+    /// First sample of the current run whose wall clock keeps one constant
+    /// offset to the monotonic clock (SRV-05).
+    run: ClockSample,
 }
+
+/// How long a frozen clock must tick steadily, wall and monotonic together,
+/// before the store trusts it again on its own (SRV-05).
+pub(crate) const CLOCK_SETTLE_MS: u64 = 15 * 60_000;
+/// No wall clock before 2026-01-01 is ever trusted on its own: an unset RTC
+/// stays frozen until an operator acknowledges it.
+pub(crate) const EARLIEST_TRUSTED_WALL_MS: u64 = 1_767_225_600_000;
+
 impl ClockState {
     pub(crate) fn new(start: ClockSample, floor: u64) -> Self {
-        Self { start, floor }
+        Self {
+            start,
+            floor,
+            run: start,
+        }
+    }
+    /// Follows the steady run: a sample whose wall/monotonic offset differs
+    /// from the run's by more than the allowed skew starts a new run.
+    pub(crate) fn track(&mut self, sample: ClockSample) {
+        if !steady(self.run, sample) {
+            self.run = sample;
+        }
+    }
+    /// A frozen clock that has ticked steadily for [`CLOCK_SETTLE_MS`] at a
+    /// plausible wall time: a bogus persisted floor or a wall clock stepped
+    /// while running is then corrected without an operator.
+    pub(crate) fn settled(&self, sample: ClockSample) -> bool {
+        !self.healthy(sample)
+            && steady(self.run, sample)
+            && sample.monotonic_ms.saturating_sub(self.run.monotonic_ms) >= CLOCK_SETTLE_MS
+            && sample.wall_ms >= EARLIEST_TRUSTED_WALL_MS
     }
     pub(crate) fn health(&self, sample: ClockSample) -> ClockHealth {
         ClockHealth {
@@ -71,6 +102,13 @@ impl ClockState {
         self.floor = self.floor.max(now);
         Ok(self.floor)
     }
+}
+
+/// Whether `sample` keeps `run`'s wall/monotonic offset within the skew.
+fn steady(run: ClockSample, sample: ClockSample) -> bool {
+    let wall = i128::from(sample.wall_ms) - i128::from(run.wall_ms);
+    let monotonic = i128::from(sample.monotonic_ms) - i128::from(run.monotonic_ms);
+    (wall - monotonic).unsigned_abs() <= u128::from(ALLOWED_CLOCK_SKEW_MS)
 }
 
 #[cfg(test)]

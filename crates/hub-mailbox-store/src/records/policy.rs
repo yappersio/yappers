@@ -67,61 +67,33 @@ pub(super) fn plan_budget(config: &StoreConfig, plan: &Plan, kind: RecordKind) -
     }
 }
 
+/// SRV-03: a record growth of `added` bytes must fit this allocation's fair
+/// share of the store-wide record budget (`fair.rs`). `credit` is the current
+/// record a completing replacement releases: the share does not count that
+/// temporary overlap. A retained authority snapshot is real growth (no
+/// credit), but it now draws only on its own allocation's share.
 pub(super) fn global_budget(
-    config: &StoreConfig,
-    plan: &Plan,
-    kind: RecordKind,
+    tx: &impl crate::tables::ReadTables,
     added: u64,
-    replaced: u64,
+    credit: u64,
     global: &GlobalUsage,
     allocation: &AllocationUsage,
 ) -> Result<()> {
-    let total = global
+    let used = global
         .record_bytes
         .checked_add(added)
         .ok_or(StoreError::Full)?;
-    if total > config.record_bytes {
-        return Err(StoreError::Full);
-    }
-    let growth = added.saturating_sub(replaced);
-    if growth == 0 {
-        return Ok(());
-    }
-    let ordinary = config
+    let new = allocation
         .record_bytes
-        .saturating_sub(config.replacement_reserve);
-    if global
-        .record_bytes
-        .checked_add(growth)
-        .ok_or(StoreError::Full)?
-        > ordinary
-    {
-        return Err(StoreError::Full);
-    }
-    let pressure = config.record_bytes / 4 * 3;
-    // Only allocations with records share the budget; empty Sybil allocations
-    // must not dilute an active account's publication share.
-    let holders = global
-        .record_allocations
-        .saturating_add(u32::from(allocation.record_bytes == 0));
-    let share = (config.record_bytes / u64::from(holders.max(1)))
-        .max(256 * 1024)
-        .min(plan_budget(config, plan, kind));
-    let default = Plan::DEFAULT_CERTIFICATE;
-    let approved_larger = (kind == RecordKind::RECOVERY
-        && plan.recovery_budget_bytes > default.recovery_budget_bytes)
-        || (kind == RecordKind::ACCOUNT_AUTHORITY
-            && (plan.authority_budget_bytes > default.authority_budget_bytes
-                || plan.authority_max_snapshots > default.authority_max_snapshots));
-    if global.record_bytes >= pressure
-        && !approved_larger
-        && allocation
-            .record_steady_bytes
-            .checked_add(growth)
-            .ok_or(StoreError::Full)?
-            > share
-    {
-        return Err(StoreError::RetryLater);
-    }
-    Ok(())
+        .checked_add(added)
+        .ok_or(StoreError::Full)?;
+    crate::fair::check(
+        tx,
+        crate::fair::Budget::Records,
+        global,
+        used,
+        allocation.record_bytes,
+        new,
+        credit,
+    )
 }

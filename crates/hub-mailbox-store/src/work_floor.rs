@@ -121,6 +121,13 @@ pub(crate) fn key_bucket(key: &[u8]) -> Result<u64> {
     tables::u64_value(key.get(1..9).ok_or(StoreError::Integrity)?)
 }
 
+/// The bucket a sweep sees: a malformed counter key reads as the oldest
+/// bucket, so the sweep removes it (a counter is disposable) instead of
+/// failing every cleanup turn on it (SRV-07).
+pub(crate) fn sweep_bucket(key: &[u8]) -> u64 {
+    key_bucket(key).unwrap_or(0)
+}
+
 fn count(tx: &impl ReadTables, table: schema::BytesTable, key: &[u8]) -> Result<u32> {
     Ok(tables::get::<ControlCounter>(tx, table, key)?.map_or(0, |row| row.count))
 }
@@ -161,8 +168,33 @@ pub(crate) fn load_bits(used: u32, reference: u32, max: u8) -> u8 {
     u8::try_from(bits).unwrap_or(u8::MAX).min(max)
 }
 
-/// The floor for a signup from `endpoint` now.
-pub(crate) fn signup(tx: &impl ReadTables, endpoint: &[u8; 32], now: u64) -> Result<u8> {
+/// The least a signup to a PUBLIC mailbox costs in the reference profile
+/// (owner decision 2026-11-29: signup work always, never zero): about half a
+/// second of one desktop core, a few seconds on a phone.
+pub(crate) const SIGNUP_MIN_BITS: u8 = 8;
+
+/// How full a public mailbox is: installed allocations against the ones it
+/// admits. A private mailbox has no public defences and passes None.
+#[derive(Clone, Copy)]
+pub(crate) struct Fill {
+    pub(crate) installed: u64,
+    pub(crate) admitted: u64,
+    /// The configured least signup work ([`SIGNUP_MIN_BITS`] by default).
+    pub(crate) min_bits: u8,
+}
+
+/// The floor for a signup from `endpoint` now. A public mailbox asks at least
+/// [`SIGNUP_MIN_BITS`], more as this hour's signups and the store's fill
+/// rise; a private one (only allowlisted owners) asks nothing.
+pub(crate) fn signup(
+    tx: &impl ReadTables,
+    endpoint: &[u8; 32],
+    now: u64,
+    public: Option<Fill>,
+) -> Result<u8> {
+    let Some(fill) = public else {
+        return Ok(0);
+    };
     let store = count(
         tx,
         schema::SIGNUP_COUNTS,
@@ -176,20 +208,29 @@ pub(crate) fn signup(tx: &impl ReadTables, endpoint: &[u8; 32], now: u64) -> Res
     let repeat_bits = u8::try_from(repeats)
         .unwrap_or(u8::MAX)
         .saturating_mul(REPEAT_SIGNUP_BITS);
+    let filled = load_bits(
+        u32::try_from(fill.installed).unwrap_or(u32::MAX),
+        u32::try_from(fill.admitted).unwrap_or(u32::MAX),
+        SIGNUP_LOAD_MAX_BITS,
+    );
     Ok(load_bits(store, SIGNUP_LOAD_PER_HOUR, SIGNUP_LOAD_MAX_BITS)
+        .max(filled)
+        .max(fill.min_bits)
         .saturating_add(repeat_bits)
         .min(SIGNUP_MAX_BITS))
 }
 
 /// The counter rows one admitted signup from `endpoint` writes. Only the
-/// endpoint's own day is a hard limit; `enrollment` also records the fresh
-/// allocation for the never-activated reclaim (`orphans.rs`).
+/// endpoint's own day is a hard limit, and only on a public mailbox;
+/// `enrollment` also records the fresh allocation for the never-activated
+/// reclaim (`orphans.rs`).
 pub(crate) fn signup_counts(
     tx: &impl ReadTables,
     endpoint: &[u8; 32],
     allocation: AllocationId,
     enrollment: bool,
     now: u64,
+    public: bool,
 ) -> Result<Vec<(Vec<u8>, ControlCounter)>> {
     let (hour, day) = (now / HOUR_MS, now / DAY_MS);
     let mut rows = vec![
@@ -198,7 +239,7 @@ pub(crate) fn signup_counts(
             schema::SIGNUP_COUNTS,
             counter_key(ENDPOINT_DAY, day, &[endpoint]),
             day,
-            Some(SIGNUPS_PER_ENDPOINT_PER_DAY),
+            public.then_some(SIGNUPS_PER_ENDPOINT_PER_DAY),
         )?,
         increment(
             tx,
@@ -446,22 +487,26 @@ pub(crate) fn sweep_ages(tx: &WriteTransaction, now: u64, budget: usize) -> Resu
     let rows = tables::scan_prefix(tx, schema::RATES, &[AGE_INDEX], None, budget + 1, 64 * 1024)?;
     let mut removed = 0;
     for (key, _) in rows {
-        let last = key_bucket(&key)?;
+        let last = sweep_bucket(&key);
         if last >= cutoff {
             return Ok((removed, false));
         }
         if removed == budget {
             return Ok((removed, true));
         }
-        let sender: [u8; 32] = key
+        // A malformed index key names no sender: it alone goes.
+        if let Some(sender) = key
             .get(9..)
-            .and_then(|bytes| bytes.try_into().ok())
-            .ok_or(StoreError::Integrity)?;
-        let row_key = age_key(&sender);
-        if tables::get::<ControlCounter>(tx, schema::RATES, &row_key)?
-            .is_some_and(|row| u64::from(row.count) == last)
+            .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
         {
-            tables::delete(tx, schema::RATES, &row_key)?;
+            let row_key = age_key(&sender);
+            if tables::get::<ControlCounter>(tx, schema::RATES, &row_key)
+                .ok()
+                .flatten()
+                .is_some_and(|row| u64::from(row.count) == last)
+            {
+                tables::delete(tx, schema::RATES, &row_key)?;
+            }
         }
         tables::delete(tx, schema::RATES, &key)?;
         removed += 1;
@@ -542,7 +587,7 @@ pub(crate) fn sweep(
         }
         let rows = tables::scan_prefix(tx, table, &[tag], None, left + 1, 64 * 1024)?;
         for (key, _) in rows {
-            if key_bucket(&key)? >= current {
+            if sweep_bucket(&key) >= current {
                 break;
             }
             if removed == budget {

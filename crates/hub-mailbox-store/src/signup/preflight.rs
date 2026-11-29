@@ -1,9 +1,7 @@
 //! Read-only signup prechecks shared before work evaluation and at commit.
 
 use super::{SignupOptions, approved_plan};
-use crate::{
-    RequestContext, Result, Store, StoreError, authority::understood, counters, schema, tables,
-};
+use crate::{RequestContext, Result, Store, StoreError, authority::understood, schema, tables};
 use hub_core::{
     codec::CanonicalBytes,
     mailbox::{
@@ -13,7 +11,6 @@ use hub_core::{
     },
 };
 use hub_crypto::mailbox::verify_signup_describe;
-use redb::ReadableDatabase;
 
 pub(super) enum SignupState {
     Existing(AllocationCertificate),
@@ -97,16 +94,10 @@ impl Store {
                 return Err(StoreError::Conflict);
             }
         }
-        let totals = counters::global(&self.db.begin_read()?)?;
-        // Only real capacity refuses a signup, with its own STORE_FULL code.
-        if totals.control_bytes >= self.config.control_bytes
-            || (prior.is_none() && totals.record_bytes >= self.config.record_bytes)
-        {
+        // Only real capacity refuses a signup, with its own STORE_FULL code:
+        // every admitted allocation keeps its fair-share floors (`fair.rs`).
+        if prior.is_none() && !self.has_allocation_room()? {
             return Err(StoreError::Full);
-        }
-        if prior.is_some() && totals.record_bytes >= self.config.record_bytes.saturating_mul(3) / 4
-        {
-            return Err(StoreError::RetryLater);
         }
         let proof = signup
             .work
@@ -123,11 +114,12 @@ impl Store {
             signup.allocation,
             prior.is_none(),
             now,
+            self.config.is_public(),
         )?;
         // MS-4: load and a repeating source cost work; nothing here refuses for load.
         crate::work_floor::check(
             proof.as_ref(),
-            crate::work_floor::signup(tx, &context.remote_endpoint, now)?,
+            crate::work_floor::signup(tx, &context.remote_endpoint, now, self.signup_fill()?)?,
         )?;
         if signup.work.is_none() && options.require_work {
             return Err(StoreError::WorkRequired);

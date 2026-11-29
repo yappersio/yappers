@@ -356,7 +356,9 @@ fn refused_admission_leaves_nonce_and_rates_unspent_then_retry_commits_once() {
         .read(|tx| counters::allocation_usage(tx, fixture.allocation))
         .unwrap();
     assert_eq!(before.request_public_items, 0);
+    // Shares are recorded when the store opens: reopen with the new budget.
     fixture.store.config.terminal_entries = 100;
+    let fixture = fixture.reopen();
     let accepted = fixture
         .store
         .request_put(fixture.clock, &fixture.context(0, 51), &request)

@@ -2,6 +2,7 @@
 //! Live pointers are never reclaimed; every released reservation updates all totals.
 
 use super::{decode_key, decode_row, pointer, policy};
+use crate::quarantine::RowCursor;
 use crate::{Result, Store, StoreError, counters, schema, tables, transaction::WriteTransaction};
 use hub_core::{
     bounded::BoundedBytes,
@@ -34,12 +35,15 @@ impl GcBudget {
 
 impl Store {
     pub(crate) fn maintain_records_tx(&self, tx: &WriteTransaction, now: u64) -> Result<usize> {
-        Ok(self.maintain_record_work_tx(tx, now)?.processed)
+        Ok(self
+            .maintain_record_work_tx(tx, now, &RowCursor::new(None))?
+            .processed)
     }
     pub(crate) fn maintain_record_work_tx(
         &self,
         tx: &WriteTransaction,
         now: u64,
+        at: &RowCursor,
     ) -> Result<crate::MaintenanceOutcome> {
         let mut moved = 0;
         let mut abandoned = 0;
@@ -59,6 +63,7 @@ impl Store {
             128 * 1024,
         )?;
         for (key, bytes) in &candidates {
+            at.set(Some((schema::RECORD_CANDIDATES, key.clone())));
             let Some(candidate) = scan_row::<CandidateRecordRow>(bytes)? else {
                 continue;
             };
@@ -79,6 +84,7 @@ impl Store {
             128 * 1024,
         )?;
         for (key, bytes) in &retired {
+            at.set(Some((schema::RECORD_RETIRED, key.clone())));
             let Some(row) = scan_row::<RetiredAuthorityRecord>(bytes)? else {
                 continue;
             };
@@ -99,6 +105,7 @@ impl Store {
         )?;
         let mut more_gc = false;
         let removed = if let Some((key, _)) = garbage.first() {
+            at.set(Some((schema::RECORD_GC, key.clone())));
             let removed = self.cleanup_record_prefix(tx, key, &mut GcBudget::new())?;
             if removed > 0 && tables::raw_get(tx, schema::RECORD_GC, key)?.is_some() {
                 // Retain the preceding cursor until this prefix's bounded page
@@ -130,6 +137,7 @@ impl Store {
             // Newly abandoned/retired records may sort before the GC cursor;
             // one follow-up also reaches those after the scan wraps.
             more_due_work: moved > 0 || more_gc,
+            quarantined: 0,
         })
     }
 
@@ -229,7 +237,7 @@ fn release(
         .record_bytes
         .checked_sub(bytes)
         .ok_or(StoreError::Integrity)?;
-    counters::set_record_bytes(&mut global, &mut usage, charged)?;
+    counters::set_record_bytes(tx, &mut global, &mut usage, charged)?;
     counters::put_global(tx, &global)?;
     counters::put_allocation_usage(tx, allocation, &usage)?;
     tables::put(

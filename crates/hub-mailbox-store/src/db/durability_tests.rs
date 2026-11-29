@@ -125,7 +125,7 @@ impl Disks {
             )),
             config,
             writer: Mutex::new(()),
-            grant_digest_job: Mutex::new(None),
+            grant_digest_jobs: Mutex::new(Default::default()),
             authority_reads: Default::default(),
             clock: Mutex::new(ClockState::new(sample, floor)),
             incarnation,
