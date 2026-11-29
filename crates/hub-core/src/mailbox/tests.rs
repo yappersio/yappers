@@ -95,7 +95,6 @@ fn every_defined_body_reserves_its_exact_structural_maximum() {
         grants::StoreGrantState,
         records::RecordHead,
         records::RecoveryContactSummary,
-        records::RetiredContact,
         records::RecoveryMetadata,
         records::RecoveryStart,
         records::RequestPolicy,

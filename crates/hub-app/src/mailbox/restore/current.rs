@@ -178,11 +178,6 @@ fn metadata(
         )
         .map_err(|_| AuthorityError::Capacity)?,
         contacts: BoundedVec::new(contacts).map_err(|_| AuthorityError::Capacity)?,
-        // Removed and blocked peers are not copied here. Blocks are uncapped account records
-        // (P-NO-CAPS) and retired peers have their own store, so a bounded copy of their union
-        // would one day refuse every backup; no restore step reads this list, and the mailbox
-        // ledger above already carries every grant revision.
-        retired: BoundedVec::new(Vec::new()).map_err(|_| AuthorityError::Capacity)?,
         ext: hub_core::mailbox::records::RecoveryMetadataExtensions {
             spaces: spaces.map(CanonicalBytes::from_value).transpose()?,
             ..Default::default()
@@ -196,8 +191,8 @@ mod tests {
     use super::*;
 
     /// Lifetime caps audit 2026-11-29 (L13): blocks are uncapped and retired peers have their
-    /// own store, so their union once overflowed this record's 65,536-entry list and refused
-    /// every later backup. The record copies neither, whatever their number.
+    /// own store, so the record's former 65,536-entry list of their union refused every later
+    /// backup once it filled. The record holds neither; a blocked account builds it as usual.
     #[tokio::test]
     async fn recovery_metadata_never_copies_blocked_or_retired_peers() {
         let service = crate::service_test_support::CurrentService::new(None).await;
@@ -219,6 +214,6 @@ mod tests {
             .unwrap();
         let authority = app.current_manifest_authority(account).unwrap();
         let data = metadata(app.store(), state, authority.manifest(), None).unwrap();
-        assert!(data.retired.is_empty());
+        assert!(data.contacts.is_empty());
     }
 }
