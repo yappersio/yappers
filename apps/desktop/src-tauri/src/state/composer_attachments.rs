@@ -15,12 +15,14 @@
 //!   may share); the files of one message are bounded by their count. The registry deletes a copy
 //!   when its selection lets go of it, a refused paste deletes its own, and the start of a run
 //!   deletes what an earlier run left ([`sweep_staged_files`]): no selection outlives a run.
-//! - A drop names files where they are, exactly as the picker's pick does, and copies nothing. The
-//!   page never names a path of its own: only the window's own drop event grants one
-//!   ([`DesktopState::grant_dropped_paths`], called from `lib.rs`), a granted path can be added
-//!   once, and a drop that names one the window did not receive is refused. Each path must also be
-//!   absolute, a regular file within the content limit, and outside the app's own data directory
-//!   (the account's database and keys live there and are never a drop's).
+//! - A drop names files where they are, exactly as the picker's pick does, and copies nothing. A
+//!   native drop event grants its paths ([`DesktopState::grant_dropped_paths`], called from
+//!   `lib.rs`); on Windows, a WebView2 File message grants the host-side paths of its real `File`
+//!   objects under the page's random drop id ([`DesktopState::grant_dropped_paths_for`]). The page
+//!   never names a path of its own: a granted path can be added once, by its grant, and a drop
+//!   that names one the window did not receive is refused. Each path must also be absolute, a
+//!   regular file within the content limit, and outside the app's own data directory (the
+//!   account's database and keys live there and are never a drop's).
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -49,13 +51,25 @@ const STAGING_FREE_SPACE_HEADROOM_BYTES: u64 = 1024 * 1024 * 1024;
 #[cfg_attr(target_os = "android", allow(dead_code))]
 const DROPPED_PATHS_KEPT: usize = 64;
 
+/// How many keyed drops (a Windows WebView2 File message) stay granted at once; the oldest is
+/// forgotten first. One drop carries at most one message's files.
+const DROPPED_GRANTS_KEPT: usize = 8;
+
+/// The shape of a drop id the page makes for a WebView2 File message: 32 hex characters.
+pub(crate) fn valid_drop_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 /// The paths the operating system dropped on the window, which a drop may add to a selection. The
 /// page hands paths back to the commands, and a path in its hands proves nothing, so a command
 /// takes only one the window's drop event granted: the page cannot attach a file the user did
-/// not drop. Bounded, and independent of the clock: a grant lasts until it is used or forgotten.
+/// not drop. A native drop grants plain paths (`take`); a Windows WebView2 File message grants
+/// them under its random drop id (`take_grant`), so only that message's files become usable.
+/// Bounded, and independent of the clock: a grant lasts until it is used or forgotten.
 #[derive(Default)]
 pub(super) struct DroppedPaths {
     kept: VecDeque<PathBuf>,
+    keyed: VecDeque<(String, Vec<PathBuf>)>,
 }
 
 impl DroppedPaths {
@@ -71,6 +85,16 @@ impl DroppedPaths {
         }
     }
 
+    /// Grants `paths` under `drop_id`, replacing an older grant of the same id.
+    #[cfg_attr(target_os = "android", allow(dead_code))]
+    fn grant_keyed(&mut self, drop_id: &str, paths: &[PathBuf]) {
+        self.keyed.retain(|(id, _)| id != drop_id);
+        self.keyed.push_back((drop_id.to_owned(), paths.to_vec()));
+        while self.keyed.len() > DROPPED_GRANTS_KEPT {
+            self.keyed.pop_front();
+        }
+    }
+
     /// Uses up the grants of every path in `paths`, or, when any of them was not granted, none.
     fn take(&mut self, paths: &[PathBuf]) -> bool {
         if !paths.iter().all(|path| self.kept.contains(path)) {
@@ -78,6 +102,12 @@ impl DroppedPaths {
         }
         self.kept.retain(|kept| !paths.contains(kept));
         true
+    }
+
+    /// Uses up the grant named `drop_id`, if one is held.
+    fn take_grant(&mut self, drop_id: &str) -> Option<Vec<PathBuf>> {
+        let at = self.keyed.iter().position(|(id, _)| id == drop_id)?;
+        self.keyed.remove(at).map(|(_, paths)| paths)
     }
 }
 
@@ -301,24 +331,26 @@ impl DesktopState {
         Ok(pending)
     }
 
-    /// Adds the files at `paths`, dropped on the channel of a Space, to the selection `base` names,
-    /// or starts one. Nothing is copied. Every path must be one the window's drop event granted.
+    /// Adds the files dropped on the channel of a Space to the selection `base` names, or starts
+    /// one. Nothing is copied. `drop_id` names a Windows WebView2 File message's grant; without
+    /// it, `paths` must be paths the window's own native drop event granted.
     pub fn add_dropped_space_attachments(
         &self,
         space_id: String,
         channel_id: String,
         base: Option<AttachmentSelectionBase>,
-        paths: Vec<PathBuf>,
+        drop_id: Option<String>,
+        paths: Option<Vec<PathBuf>>,
     ) -> Result<PickSpaceAttachmentsResponse, DesktopStateError> {
         let target = SelectionTarget::SpaceChannel {
             room_id: parse_room_id(&space_id)?,
             channel_id: parse_channel_id(&channel_id)?,
         };
-        self.add_dropped_attachments(target, base, paths)
+        self.add_dropped_attachments(target, base, drop_id, paths)
     }
 
-    /// Records the paths the operating system dropped on the window: the only ones a drop can add
-    /// to a selection. Called for every drop event the window receives.
+    /// Records the paths the operating system dropped on the window: the only ones a native drop
+    /// may add to a selection. Called for every native drop event the window receives.
     #[cfg_attr(target_os = "android", allow(dead_code))]
     pub fn grant_dropped_paths(&self, paths: &[PathBuf]) {
         // A poisoned lock grants nothing, and the drop then fails cleanly.
@@ -327,41 +359,69 @@ impl DesktopState {
         }
     }
 
+    /// Records a Windows WebView2 File message's paths under its page-made `drop_id`: only an add
+    /// that names that id can use them, once. Answers whether the grant was held.
+    #[cfg_attr(target_os = "android", allow(dead_code))]
+    pub fn grant_dropped_paths_for(&self, drop_id: &str, paths: &[PathBuf]) -> bool {
+        if !valid_drop_id(drop_id) || paths.is_empty() || paths.len() > ROOM_ATTACHMENT_REFS {
+            return false;
+        }
+        if let Ok(mut granted) = self.dropped_paths.lock() {
+            granted.grant_keyed(drop_id, paths);
+            return true;
+        }
+        false
+    }
+
     /// The DM twin of [`Self::add_dropped_space_attachments`].
     pub fn add_dropped_dm_attachments(
         &self,
         peer_account_id: String,
         base: Option<AttachmentSelectionBase>,
-        paths: Vec<PathBuf>,
+        drop_id: Option<String>,
+        paths: Option<Vec<PathBuf>>,
     ) -> Result<PickSpaceAttachmentsResponse, DesktopStateError> {
         let target = SelectionTarget::DirectMessage {
             peer_account_id: parse_account_id(&peer_account_id)?,
         };
-        self.add_dropped_attachments(target, base, paths)
+        self.add_dropped_attachments(target, base, drop_id, paths)
     }
 
     fn add_dropped_attachments(
         &self,
         target: SelectionTarget,
         base: Option<AttachmentSelectionBase>,
-        paths: Vec<PathBuf>,
+        drop_id: Option<String>,
+        paths: Option<Vec<PathBuf>>,
     ) -> Result<PickSpaceAttachmentsResponse, DesktopStateError> {
         let account_id = self
             .event_account_id()
             .ok_or(DesktopStateError::SpaceAuthorityUnavailable)?;
+        let paths = match (drop_id, paths) {
+            (Some(drop_id), None) if valid_drop_id(&drop_id) => self
+                .dropped_paths
+                .lock()
+                .map_err(|_| DesktopStateError::StateUnavailable)?
+                .take_grant(&drop_id)
+                .ok_or(DesktopStateError::SpaceAttachmentSourceUnavailable)?,
+            (None, Some(paths)) => {
+                let granted = self
+                    .dropped_paths
+                    .lock()
+                    .map_err(|_| DesktopStateError::StateUnavailable)?
+                    .take(&paths);
+                if !granted {
+                    return Err(DesktopStateError::SpaceAttachmentSourceUnavailable);
+                }
+                paths
+            }
+            _ => return Err(DesktopStateError::SpaceAttachmentSourceUnavailable),
+        };
         if paths.is_empty() {
             return Err(DesktopStateError::SpaceAttachmentSourceUnavailable);
         }
         if paths.len() > ROOM_ATTACHMENT_REFS {
             return Err(DesktopStateError::SpaceAttachmentSelectionFull);
-        }
-        let granted = self
-            .dropped_paths
-            .lock()
-            .map_err(|_| DesktopStateError::StateUnavailable)?
-            .take(&paths);
-        if !granted {
-            return Err(DesktopStateError::SpaceAttachmentSourceUnavailable);
         }
         let data_dir = self.app.store().data_dir();
         let files = paths
@@ -1001,13 +1061,25 @@ mod tests {
 
         state.grant_dropped_paths(std::slice::from_ref(&report));
         let first = state
-            .add_dropped_space_attachments(space_id(), channel_id(), None, vec![report.clone()])
+            .add_dropped_space_attachments(
+                space_id(),
+                channel_id(),
+                None,
+                None,
+                Some(vec![report.clone()]),
+            )
             .unwrap();
         let (first, base) = view(first);
         assert_eq!(names(&first), ["report.pdf"]);
         state.grant_dropped_paths(std::slice::from_ref(&photo));
         let second = state
-            .add_dropped_space_attachments(space_id(), channel_id(), Some(base), vec![photo])
+            .add_dropped_space_attachments(
+                space_id(),
+                channel_id(),
+                Some(base),
+                None,
+                Some(vec![photo]),
+            )
             .unwrap();
         let (second, _) = view(second);
         assert_eq!(names(&second), ["report.pdf", "photo.png"]);
@@ -1034,7 +1106,7 @@ mod tests {
         std::fs::write(&inside_app, b"secret").unwrap();
         let dropped = |paths: Vec<PathBuf>| {
             state.grant_dropped_paths(&paths);
-            state.add_dropped_dm_attachments(peer(), None, paths)
+            state.add_dropped_dm_attachments(peer(), None, None, Some(paths))
         };
         let refused = |result: Result<PickSpaceAttachmentsResponse, DesktopStateError>| {
             matches!(
@@ -1071,7 +1143,8 @@ mod tests {
         let dropped = outside.path().join("dropped.txt");
         std::fs::write(&secret, b"private").unwrap();
         std::fs::write(&dropped, b"dropped").unwrap();
-        let add = |paths: Vec<PathBuf>| state.add_dropped_dm_attachments(peer(), None, paths);
+        let add =
+            |paths: Vec<PathBuf>| state.add_dropped_dm_attachments(peer(), None, None, Some(paths));
         let refused = |result: Result<PickSpaceAttachmentsResponse, DesktopStateError>| {
             matches!(
                 result,
@@ -1094,6 +1167,59 @@ mod tests {
         state.grant_dropped_paths(std::slice::from_ref(&dropped));
         assert!(add(vec![dropped]).is_ok());
         assert!(refused(add(vec![secret])));
+    }
+
+    #[tokio::test]
+    async fn a_webview2_drop_grant_is_usable_only_by_its_id_once() {
+        let (_directory, state) = ready_state().await;
+        let outside = tempfile::tempdir().unwrap();
+        let path = outside.path().join("film.mp4");
+        std::fs::write(&path, b"film").unwrap();
+        let refused = |result: Result<PickSpaceAttachmentsResponse, DesktopStateError>| {
+            matches!(
+                result,
+                Err(DesktopStateError::SpaceAttachmentSourceUnavailable)
+            )
+        };
+
+        let id = "ab".repeat(16);
+        state.grant_dropped_paths_for(&id, std::slice::from_ref(&path));
+        // A keyed grant is not reachable by the page naming paths, only by its id.
+        assert!(refused(state.add_dropped_dm_attachments(
+            peer(),
+            None,
+            None,
+            Some(vec![path.clone()]),
+        )));
+        assert!(refused(state.add_dropped_dm_attachments(
+            peer(),
+            None,
+            Some("cd".repeat(16)),
+            None,
+        )));
+        let response = state
+            .add_dropped_dm_attachments(peer(), None, Some(id.clone()), None)
+            .unwrap();
+        assert_eq!(names(&view(response).0), ["film.mp4"]);
+        // Used up: the id cannot add again.
+        assert!(refused(state.add_dropped_dm_attachments(
+            peer(),
+            None,
+            Some(id),
+            None,
+        )));
+
+        // The existing path checks still refuse the app's own data directory under a keyed grant.
+        let inside = state.app.store().data_dir().join("account-secret.txt");
+        std::fs::write(&inside, b"secret").unwrap();
+        let inside_id = "ef".repeat(16);
+        state.grant_dropped_paths_for(&inside_id, std::slice::from_ref(&inside));
+        assert!(refused(state.add_dropped_dm_attachments(
+            peer(),
+            None,
+            Some(inside_id),
+            None,
+        )));
     }
 
     #[tokio::test]
@@ -1120,7 +1246,7 @@ mod tests {
         // fails closed instead of adding the path.
         state.grant_dropped_paths(std::slice::from_ref(&path));
         let error = state
-            .add_dropped_dm_attachments(peer(), None, vec![path])
+            .add_dropped_dm_attachments(peer(), None, None, Some(vec![path]))
             .unwrap_err();
         assert!(matches!(error, DesktopStateError::StateUnavailable));
     }

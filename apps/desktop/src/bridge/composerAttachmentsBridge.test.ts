@@ -5,6 +5,7 @@ import { ATTACHMENT_MAX_FILE_BYTES } from "../shared/format/attachmentLimits";
 
 import {
   addDroppedAttachments,
+  addDroppedAttachmentsByGrant,
   PASTE_MAX_BYTES,
   PASTE_PIECE_BYTES,
   stagePastedAttachment,
@@ -191,12 +192,14 @@ describe("dropped files", () => {
       spaceId: SPACE_ID,
       channelId: CHANNEL_ID,
       base: BASE,
+      dropId: null,
       paths: ["C:\\Users\\Deniz\\report.pdf"],
     });
     await addDroppedAttachments(DM, null, ["C:\\a.txt", "C:\\b.txt"]);
     expect(invoke).toHaveBeenLastCalledWith("add_dropped_dm_attachments", {
       peerAccountId: PEER_ID,
       base: null,
+      dropId: null,
       paths: ["C:\\a.txt", "C:\\b.txt"],
     });
   });
@@ -207,5 +210,34 @@ describe("dropped files", () => {
     vi.mocked(invoke).mockRejectedValue({ code: "space_attachment_source_unavailable" });
     const error = await addDroppedAttachments(SPACE, null, ["C:\\gone.txt"]).catch((caught: unknown) => caught);
     expect(commandErrorCode(error)).toBe("space_attachment_source_unavailable");
+  });
+});
+
+describe("dropped files by a WebView2 grant", () => {
+  const DROP_ID = "ab".repeat(16);
+
+  it("names only the drop id, no paths, for a Space channel and a DM", async () => {
+    vi.mocked(invoke).mockResolvedValue(selection);
+    await addDroppedAttachmentsByGrant(SPACE, BASE, DROP_ID);
+    expect(invoke).toHaveBeenLastCalledWith("add_dropped_space_attachments", {
+      spaceId: SPACE_ID,
+      channelId: CHANNEL_ID,
+      base: BASE,
+      dropId: DROP_ID,
+      paths: null,
+    });
+    await addDroppedAttachmentsByGrant(DM, null, DROP_ID);
+    expect(invoke).toHaveBeenLastCalledWith("add_dropped_dm_attachments", {
+      peerAccountId: PEER_ID,
+      base: null,
+      dropId: DROP_ID,
+      paths: null,
+    });
+  });
+
+  it("refuses a malformed drop id before anything is sent", async () => {
+    await expect(addDroppedAttachmentsByGrant(DM, null, "short")).rejects.toThrow();
+    await expect(addDroppedAttachmentsByGrant(DM, null, "zz".repeat(16))).rejects.toThrow();
+    expect(invoke).not.toHaveBeenCalled();
   });
 });

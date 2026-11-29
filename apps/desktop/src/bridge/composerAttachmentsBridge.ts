@@ -170,12 +170,46 @@ export async function addDroppedAttachments(
           spaceId: target.spaceId,
           channelId: target.channelId,
           base: baseArgument(base),
+          dropId: null,
           paths,
         })
       : invoke<unknown>("add_dropped_dm_attachments", {
           peerAccountId: target.peerAccountId,
           base: baseArgument(base),
+          dropId: null,
           paths,
+        });
+  return request.then(parseSpaceAttachmentSelection);
+}
+
+/**
+ * Adds the files a Windows WebView2 drop granted under `dropId` to the tray of `target`. The
+ * paths stay on the host: only that drop's grant can answer, once, and the page names no path.
+ */
+export async function addDroppedAttachmentsByGrant(
+  target: FilesTarget,
+  base: AttachmentBase | null,
+  dropId: string,
+): Promise<SpaceAttachmentSelection> {
+  assertTarget(target);
+  assertBase(base);
+  if (!/^[0-9a-f]{32}$/u.test(dropId)) {
+    throw new BridgeValidationError("dropId is invalid");
+  }
+  const request =
+    target.kind === "space"
+      ? invoke<unknown>("add_dropped_space_attachments", {
+          spaceId: target.spaceId,
+          channelId: target.channelId,
+          base: baseArgument(base),
+          dropId,
+          paths: null,
+        })
+      : invoke<unknown>("add_dropped_dm_attachments", {
+          peerAccountId: target.peerAccountId,
+          base: baseArgument(base),
+          dropId,
+          paths: null,
         });
   return request.then(parseSpaceAttachmentSelection);
 }

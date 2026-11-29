@@ -252,10 +252,10 @@ pub use attachment_selections::{
     DiscardSpaceAttachmentSelectionResponse, PickSpaceAttachmentsResponse,
 };
 mod composer_attachments;
-pub(crate) use composer_attachments::PASTED_PIECE_MAX_BYTES;
 pub use composer_attachments::{
     AttachmentSelectionBase, PASTED_HEADER, PasteProgress, PastedPiece, PastedTarget, pasted_header,
 };
+pub(crate) use composer_attachments::{PASTED_PIECE_MAX_BYTES, valid_drop_id};
 mod connected_peers;
 mod device;
 // ADR 0062: the removal's cleanup of a removed device's recent messages.

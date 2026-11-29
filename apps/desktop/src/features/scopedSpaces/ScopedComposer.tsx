@@ -46,6 +46,7 @@ import { AttachmentTray } from "../../shared/ui/viewer/AttachmentTray";
 import { trayProblem } from "../../shared/ui/viewer/trayModel";
 import { installDroppedInputTrace, TRACE_LATENCY, traceLatency } from "../../shared/trace/latencyTrace";
 import {
+  addDroppedBrowserFiles,
   addDroppedFiles,
   addPastedFiles,
   browserFileSource,
@@ -617,6 +618,19 @@ export function ScopedComposer({
   }
   usePerfReportDelivery(replyKey, addFiles);
 
+  async function dropBrowserFiles(files: File[]): Promise<AddOutcome> {
+    if (readOnly) return { kind: "busy" };
+    if (!attachAllowed) {
+      setFeedback({ tone: "danger", text: newcomer !== null && canAttach ? text.attachNewcomer(newcomer) : text.attachFilesNotAllowed });
+      return { kind: "busy" };
+    }
+    if (editing !== null) {
+      setFeedback({ tone: "danger", text: composerText.filesNotWhileEditing });
+      return { kind: "busy" };
+    }
+    return report(await addDroppedBrowserFiles(files, adder));
+  }
+
   async function dropFilePaths(paths: string[]) {
     if (appLockCovers() || readOnly) return;
     if (!attachAllowed) {
@@ -659,7 +673,7 @@ export function ScopedComposer({
     enabled: !readOnly,
     onDrop: (files) => {
       if (appLockCovers()) return;
-      void addFiles(files.map(browserFileSource));
+      void dropBrowserFiles(files);
     },
     onDropPaths: (paths) => void dropFilePaths(paths),
   });

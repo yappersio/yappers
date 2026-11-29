@@ -14,6 +14,7 @@ import { counterView } from "../../shared/ui/composite/sendMorphModel";
 import { AttachmentTray } from "../../shared/ui/viewer/AttachmentTray";
 import { TRACE_LATENCY, traceLatency } from "../../shared/trace/latencyTrace";
 import {
+  addDroppedBrowserFiles,
   addDroppedFiles,
   addPastedFiles,
   browserFileSource,
@@ -273,7 +274,7 @@ export function MessageComposer({
     zone: () => root.current?.closest<HTMLElement>("[data-chat-surface]") ?? root.current,
     onDrop: (files) => {
       if (appLockCovers()) return;
-      void addFiles(files.map(browserFileSource));
+      void addDroppedBrowserFiles(files, adder).then(report);
     },
     onDropPaths: (paths) => {
       if (appLockCovers()) return;

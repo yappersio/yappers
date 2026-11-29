@@ -75,6 +75,8 @@ mod dm_attachment_commands;
 mod dm_call_commands;
 #[cfg(feature = "gui")]
 mod dm_history_share_commands;
+#[cfg(all(windows, feature = "gui"))]
+mod file_drop_bridge;
 #[cfg(feature = "gui")]
 mod friend_request_settings_commands;
 #[cfg(feature = "gui")]
@@ -623,6 +625,8 @@ pub fn run() {
                     .initialization_script(script)
                     .build()?;
             }
+            #[cfg(windows)]
+            file_drop_bridge::install(app.handle());
             #[cfg(target_os = "linux")]
             register_appimage_deep_links(app);
             // Plan slice M07i: a bundled operator mailbox route lives here.
