@@ -285,7 +285,12 @@ fn a_friends_signing_device_is_found_in_its_peer_governance() {
         None,
         "a stranger's device is unknown"
     );
-    crate::friend_test_support::know_peer(&member, &owner);
+    let authority = owner.current_manifest_authority(owner_account).unwrap();
+    crate::friend_test_support::install_peer_authority(
+        &member,
+        owner_account,
+        authority.operations(),
+    );
     assert_eq!(
         member.sticker_pack_signer_key(
             owner_account,

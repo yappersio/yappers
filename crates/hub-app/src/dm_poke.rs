@@ -1243,6 +1243,23 @@ mod tests {
         let identity = fixture.app.store().local_identity().unwrap().unwrap();
         let account = identity.account_id();
         let device = fixture.local.device(0);
+        fixture
+            .app
+            .profile_authoring()
+            .set(
+                &device,
+                crate::ProfileUpdate {
+                    display_name: hub_core::bounded::BoundedString::new("Poker".to_owned())
+                        .unwrap(),
+                    about: None,
+                    status: None,
+                    avatar: crate::ProfileAvatarUpdate::Remove,
+                    banner: crate::ProfileBannerUpdate::Remove,
+                    automated: None,
+                },
+                9_000,
+            )
+            .unwrap();
         for (at, accepts) in [(10_000, true), (11_000, false), (12_000, true)] {
             fixture
                 .app
