@@ -1,7 +1,13 @@
 //! Current lane, contact and local-device checks for explicit friend actions.
 use super::*;
 use hub_core::{
-    codec::decode_canonical_body, relationship::RelationshipContactRemoved,
+    codec::decode_canonical_body,
+    document::RelationshipDocumentIdBody,
+    mailbox::request::RequestPlain,
+    relationship::{
+        RelationshipContactAccepted, RelationshipContactRemoved, RelationshipRequestWithdrawn,
+    },
+    relationship_publication::RelationshipDocumentRecordKind,
     view::TrustedRelationshipLaneHead,
 };
 
@@ -35,9 +41,9 @@ pub(crate) fn standing_friendships(
     standing_friendships_in_view(app, view.checkpoint(), local_account, peer_account)
 }
 
-/// [`standing_friendships`] over a view already read for a whole pass. A removal is owed only for
-/// an acceptance on the local account's own lanes that the relationship reduction accepted
-/// against a real request; a peer's own acceptance never makes this device author one.
+/// [`standing_friendships`] over a view already read for a whole pass: every acceptance the
+/// relationship reduction accepted against a real request and no accepted removal ended,
+/// whichever side wrote it.
 pub(crate) fn standing_friendships_in_view(
     app: &HubApp,
     checkpoint: &hub_core::account_view::AccountViewCheckpoint,
@@ -54,7 +60,75 @@ pub(crate) fn standing_friendships_in_view(
     .map_err(|error| {
         AcceptFriendRequestError::Rebuild(crate::RebuildAccountViewError::from(error))
     })?;
-    Ok(standing_from_accepted(accepted, local_account, false))
+    Ok(standing_from_accepted(accepted))
+}
+
+/// Every request `local_account` sent `peer_account` that no acceptance, withdrawal or removal
+/// on either side's lane answers, as (its id, its requested node). Ending a friendship
+/// withdraws them (claim 5): after crossed requests the friendship stands on the peer's request,
+/// and the local account's own request, still open beside it, would otherwise come back as
+/// pending once the removal ends the friendship inside its clock-skew window -- and stand as
+/// consent for the removed peer's next request.
+pub(crate) fn open_own_requests(
+    app: &HubApp,
+    local_account: AccountId,
+    peer_account: AccountId,
+) -> Result<Vec<(FriendRequestId, RelationshipEventId)>, AcceptFriendRequestError> {
+    let body = RelationshipDocumentIdBody {
+        version: WireVersion::new(),
+        owner_account: local_account,
+        peer_account,
+        generation: 1,
+    };
+    let descriptor = hub_store::RelationshipDocumentDescriptor::new(body.clone())?;
+    let Some(snapshot) = app.store().documents().get_relationship(&descriptor)? else {
+        return Ok(Vec::new());
+    };
+    let mut document = hub_viewbase::RelationshipDocument::load(body, &snapshot.bytes)?;
+    let mut requests = Vec::new();
+    let mut answered = BTreeSet::new();
+    for record in document.records()? {
+        if record.record_kind == RelationshipDocumentRecordKind::MAILBOX_REQUEST {
+            if let (Ok(request), Some(event_id)) = (
+                decode_canonical_body::<RequestPlain>(record.value.as_slice()),
+                record.event_id,
+            ) && request.sender == local_account
+                && request.recipient == peer_account
+            {
+                requests.push((FriendRequestId::from_bytes(request.request_id), event_id));
+            }
+            continue;
+        }
+        if record.record_kind != RelationshipDocumentRecordKind::RELATIONSHIP_EVENT {
+            continue;
+        }
+        let event = decode_canonical_body::<SignedRelationshipEvent>(record.value.as_slice())?;
+        let id_body = &event.unsigned.id_body;
+        let bytes = id_body.event_body.as_slice();
+        let request = match id_body.event_kind {
+            RelationshipEventKind::CONTACT_ACCEPTED => {
+                decode_canonical_body::<RelationshipContactAccepted>(bytes)
+                    .ok()
+                    .map(|body| body.request_id)
+            }
+            RelationshipEventKind::REQUEST_WITHDRAWN => {
+                decode_canonical_body::<RelationshipRequestWithdrawn>(bytes)
+                    .ok()
+                    .map(|body| body.request_id)
+            }
+            RelationshipEventKind::CONTACT_REMOVED => {
+                decode_canonical_body::<RelationshipContactRemoved>(bytes)
+                    .ok()
+                    .map(|body| body.request_id)
+            }
+            _ => None,
+        };
+        answered.extend(request);
+    }
+    requests.retain(|(request_id, _)| !answered.contains(request_id));
+    requests.sort_unstable();
+    requests.dedup();
+    Ok(requests)
 }
 
 /// The standing friendships one pass owes a removal, by peer.
@@ -73,10 +147,15 @@ fn head_event_ids(heads: &[TrustedRelationshipLaneHead]) -> Vec<RelationshipEven
     ids
 }
 
-/// Every blocked or ignored peer of one pass that still holds an unremoved acceptance on the
-/// local account's own lanes, with the standing friendship to remove. One account-view evidence
-/// load serves every peer (REL-3); a peer whose current heads the previous load found no
-/// friendship under never reaches it.
+/// Every blocked or ignored peer of one pass whose friendship still stands, with the standing
+/// friendship to remove. The acceptance may sit on either side's lane: a block made while the
+/// local account's own request was unanswered, answered by the peer afterwards, leaves the
+/// peer's acceptance standing, and the peer would show a friend forever. Only acceptances the
+/// relationship reduction accepted against a real request count (REL-2), so a peer cannot make
+/// this device author a removal with events of its own: each needs a request of this account,
+/// and each standing acceptance is removed once. One account-view evidence load serves every
+/// peer (REL-3); a peer whose current heads the previous load found no friendship under never
+/// reaches it.
 pub(crate) fn standing_friendships_for_peers(
     app: &HubApp,
     checkpoint: &hub_core::account_view::AccountViewCheckpoint,
@@ -115,7 +194,7 @@ pub(crate) fn standing_friendships_for_peers(
             .map_err(|error| {
                 AcceptFriendRequestError::Rebuild(crate::RebuildAccountViewError::from(error))
             })?;
-        let friendships = standing_from_accepted(accepted, local_account, true);
+        let friendships = standing_from_accepted(accepted);
         if friendships.is_empty() {
             friendship_endings.insert(peer, head_ids);
         } else {
@@ -126,9 +205,10 @@ pub(crate) fn standing_friendships_for_peers(
     Ok(standing)
 }
 
-/// Whether the local account's own lanes among `heads` hold an acceptance no removal on those
-/// same lanes ended. A peer's lane is never read here: only the relationship reduction decides
-/// whether the peer's removal stands, and its answer is remembered per pass instead.
+/// Whether the pair's lanes among `heads` hold an acceptance, on either side's lane, that no
+/// removal on the local account's own lanes ended: the cheap screen before the evidence load.
+/// A peer's removal never clears the screen: only the relationship reduction decides whether it
+/// stands, and its answer is remembered per pass instead.
 fn has_unremoved_acceptance(
     app: &HubApp,
     local_account: AccountId,
@@ -137,9 +217,6 @@ fn has_unremoved_acceptance(
     let mut accepted = BTreeSet::new();
     let mut removed = BTreeSet::new();
     for head in heads {
-        if head.event_account != local_account {
-            continue;
-        }
         let selector = RelationshipLaneSelector {
             event_account: head.event_account,
             peer_account: head.peer_account,
@@ -158,7 +235,7 @@ fn has_unremoved_acceptance(
                 RelationshipEventKind::CONTACT_ACCEPTED => {
                     accepted.insert(event.unsigned.event_id);
                 }
-                RelationshipEventKind::CONTACT_REMOVED => {
+                RelationshipEventKind::CONTACT_REMOVED if head.event_account == local_account => {
                     if let Ok(body) = decode_canonical_body::<RelationshipContactRemoved>(
                         event.unsigned.id_body.event_body.as_slice(),
                     ) {
@@ -174,8 +251,6 @@ fn has_unremoved_acceptance(
 
 fn standing_from_accepted(
     accepted: Vec<hub_viewbase::AcceptedPairRelationshipEvent>,
-    local_account: AccountId,
-    only_local: bool,
 ) -> Vec<(RelationshipEventId, FriendRequestId)> {
     let removed = accepted
         .iter()
@@ -186,7 +261,6 @@ fn standing_from_accepted(
         .into_iter()
         .filter(|event| {
             event.kind == hub_viewbase::PublicRelationshipEventKind::Accepted
-                && (!only_local || event.event_account == local_account)
                 && !removed.contains(&event.event_id)
         })
         .map(|event| (event.event_id, event.request_id))

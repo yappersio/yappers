@@ -235,11 +235,19 @@ pub(in crate::mailbox) fn rebind_discovery(
     Ok(())
 }
 
+/// A verified slot proposal with the device and generation whose batch proved it: the roster
+/// binds each slot to its device, so a later revocation can drop it.
+pub(in crate::mailbox) type DeviceSlotProposal = (
+    hub_core::mailbox::bootstrap::SlotProposal,
+    hub_core::ids::DeviceId,
+    u32,
+);
+
 pub(in crate::mailbox) fn validated_slots(
     manifest: &hub_core::manifest::DeviceManifest,
     pending: &ClientPendingEnrollment,
     batches: &[hub_core::mailbox::bootstrap::SlotProposalBatch],
-) -> Result<Option<Vec<hub_core::mailbox::bootstrap::SlotProposal>>, InitialSetupError> {
+) -> Result<Option<Vec<DeviceSlotProposal>>, InitialSetupError> {
     let context = SlotProposalContext::enrollment(&pending.certificate.decode()?)?;
     let verified = batches
         .iter()
@@ -260,9 +268,16 @@ pub(in crate::mailbox) fn validated_slots(
     }
     let slots = verified
         .iter()
-        .flat_map(|batch| batch.batch().proposals.as_slice())
-        .map(|value| value.decode())
-        .collect::<Result<Vec<_>, _>>()?;
+        .flat_map(|batch| {
+            let batch = batch.batch();
+            batch
+                .proposals
+                .as_slice()
+                .iter()
+                .map(move |value| (value, batch.device, batch.generation))
+        })
+        .map(|(value, device, generation)| Ok((value.decode()?, device, generation)))
+        .collect::<Result<Vec<_>, hub_core::codec::CanonicalWireError>>()?;
     Ok(Some(slots))
 }
 
@@ -272,10 +287,10 @@ pub(in crate::mailbox) fn approve_roster(
     epoch: u32,
     pending: &ClientPendingEnrollment,
     prior: Option<RootSlotRoster>,
-    slots: Vec<hub_core::mailbox::bootstrap::SlotProposal>,
+    slots: Vec<DeviceSlotProposal>,
 ) -> Result<RootSlotRoster, InitialSetupError> {
     let mut enrolled = Vec::new();
-    for proof in slots {
+    for (proof, device, generation) in slots {
         let previous = prior
             .as_ref()
             .map(|roster| roster.slots.as_slice())
@@ -291,13 +306,16 @@ pub(in crate::mailbox) fn approve_roster(
         {
             return Err(MailboxError::Conflict.into());
         }
-        enrolled.push(CanonicalBytes::from_value(&RosterSlot {
-            slot: proof.slot,
-            slot_key: proof.slot_key,
-            pending: false,
-            activation_rule: None,
-            ext: previous.map(|slot| slot.ext).unwrap_or_default(),
-        })?);
+        enrolled.push(CanonicalBytes::from_value(
+            &RosterSlot {
+                slot: proof.slot,
+                slot_key: proof.slot_key,
+                pending: false,
+                activation_rule: None,
+                ext: previous.map(|slot| slot.ext).unwrap_or_default(),
+            }
+            .bound_to(device, generation),
+        )?);
     }
     enrolled.sort_by_key(|value| value.decode().map(|slot| slot.slot).ok());
     let certificate = pending.certificate.decode()?;

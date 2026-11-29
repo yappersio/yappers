@@ -159,6 +159,18 @@ fn authorize_prepared_with_ttl(
                     && device.device_generation
                         == prepared.proposal.proposal().proposed_device_generation
             });
+        // The account's own installed authority says which devices are revoked; without it
+        // nothing is judged revoked and nothing is dropped.
+        let authority = match store
+            .mailbox()
+            .load_control_authority(account_id, account_id)
+        {
+            Ok(authority) => authority,
+            Err(_) => {
+                tracing::warn!("pairing: own mailbox authority unreadable; nothing is pruned");
+                None
+            }
+        };
         let credentials = crate::mailbox::pairing::root::approve(
             root.root(),
             &prepared.proposal,
@@ -167,6 +179,11 @@ fn authorize_prepared_with_ttl(
             state,
             |store| root.0.mailbox_root(store),
             &pins,
+            |device, generation| {
+                authority
+                    .as_ref()
+                    .is_some_and(|authority| authority.known_revoked(device, generation))
+            },
         )?;
         if root.unlocked_elapsed() >= ttl {
             return Err(PairingRootAuthorizationError::Expired);

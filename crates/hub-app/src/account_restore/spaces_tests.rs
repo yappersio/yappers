@@ -77,22 +77,27 @@ fn every_source_keeps_to_its_share_of_addresses() {
     let state = SpaceRecoveryState::default();
     let own = address_at(5, "203.0.113.5:1");
     let endpoint = endpoint_of(&own);
-    state.remember(endpoint, own.clone(), Owner::Account);
+    state.remember(endpoint, own.clone(), Owner::Account, Learned::Named);
     let friend = Owner::Friend(AccountId::from_bytes([6; 32]));
-    state.remember(endpoint, address_at(5, "203.0.113.6:1"), friend);
+    state.remember(
+        endpoint,
+        address_at(5, "203.0.113.6:1"),
+        friend,
+        Learned::Replied,
+    );
     assert_eq!(state.address(endpoint), Some(own));
     for index in 0..(FRIEND_ADDRESSES as u32 + 10) {
         let mut key = [7; 32];
         key[..4].copy_from_slice(&index.to_be_bytes());
-        state.remember(
-            IrohEndpointId::from_bytes(key),
-            address_at(9, "203.0.113.9:1"),
-            friend,
-        );
+        let address = hub_net::IrohEndpointAddr::new(iroh::SecretKey::from_bytes(&key).public())
+            .with_relay_url("https://eu-1.relay.yappers.io/".parse().unwrap());
+        state.remember(endpoint_of(&address), address, friend, Learned::Named);
     }
     let held = state.addresses.lock().unwrap();
     assert_eq!(
-        held.values().filter(|(_, owner)| *owner == friend).count(),
+        held.values()
+            .filter(|(_, owner, _)| *owner == friend)
+            .count(),
         FRIEND_ADDRESSES
     );
 }
@@ -191,6 +196,64 @@ fn a_friend_cannot_inject_more_than_its_share_or_touch_the_directory() {
             .entries()
             .is_empty(),
         "no candidate is signed into the directory"
+    );
+}
+
+/// One friend's answer naming `endpoint` as its own hint for `room`.
+fn naming(room: u8, friend: AccountId, endpoint: IrohEndpointId) -> SpaceRecoveryDirectory {
+    let mut value = entry(room, friend);
+    value.hints = BoundedVec::new(vec![hint(friend, endpoint, None, true)]).unwrap();
+    SpaceRecoveryDirectory::from_entries(vec![value]).unwrap()
+}
+
+/// Claim 7 (external review): a friend's answer names a hint endpoint the restored device
+/// cannot check. One friend naming another friend's endpoint as its own must not replace the
+/// address that friend gave, and the address a reply came over is kept only for the endpoint
+/// that replied: never filed under a different endpoint id.
+#[test]
+fn a_friend_cannot_poison_another_endpoints_address() {
+    let (app, _dir) = app();
+    let alice = AccountId::from_bytes([8; 32]);
+    let bob = AccountId::from_bytes([9; 32]);
+    let alice_at = address_at(10, "203.0.113.10:1");
+    let alice_endpoint = endpoint_of(&alice_at);
+    merge(
+        &app,
+        &naming(7, alice, alice_endpoint),
+        SpacesSource::Friend(alice),
+        Some(&alice_at),
+    );
+    let held = app.account_restore.spaces.address(alice_endpoint).unwrap();
+    assert_eq!(held.id, alice_at.id);
+
+    // Bob answers over his own endpoint and claims Alice's endpoint as his.
+    let bob_at = address_at(11, "203.0.113.11:1");
+    merge(
+        &app,
+        &naming(8, bob, alice_endpoint),
+        SpacesSource::Friend(bob),
+        Some(&bob_at),
+    );
+    let held = app.account_restore.spaces.address(alice_endpoint).unwrap();
+    assert_eq!(
+        held.id, alice_at.id,
+        "another friend replaced the address of Alice's endpoint"
+    );
+
+    // An endpoint nobody holds yet never gets the replying endpoint's address either.
+    let elsewhere = IrohEndpointId::from_bytes([0x5a; 32]);
+    merge(
+        &app,
+        &naming(9, bob, elsewhere),
+        SpacesSource::Friend(bob),
+        Some(&bob_at),
+    );
+    assert!(
+        app.account_restore
+            .spaces
+            .address(elsewhere)
+            .is_none_or(|address| endpoint_of(&address) == elsewhere),
+        "the replying endpoint's address was filed under another endpoint"
     );
 }
 

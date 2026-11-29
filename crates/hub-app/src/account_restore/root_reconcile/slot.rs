@@ -64,13 +64,23 @@ pub(in crate::account_restore) fn admit(
         .current_sync_state(account)?
         .ok_or(MailboxError::PendingAuthority)?;
     let certificate = certificate(root, device, &authority, &state.certificates)?;
+    // A revoked device keeps no certificate (claim 6): lifetime device churn never fills the
+    // image's bound, only the devices still authorized count against it.
     let mut certificates = state.certificates.into_inner();
+    let before = certificates.len();
+    certificates.retain(|entry| {
+        entry
+            .decode()
+            .is_ok_and(|entry| !authority.known_revoked(entry.device_id, entry.device_generation))
+    });
+    let pruned = certificates.len() != before;
     let previous = certificates.iter().position(|entry| {
         entry
             .decode()
             .is_ok_and(|entry| entry.device_id == device.device_id())
     });
-    let mut changed = previous.is_none_or(|index| certificates.get(index) != Some(&certificate));
+    let mut changed =
+        pruned || previous.is_none_or(|index| certificates.get(index) != Some(&certificate));
     if let Some(index) = previous {
         *certificates
             .get_mut(index)
@@ -84,7 +94,9 @@ pub(in crate::account_restore) fn admit(
     let catalog = app.mailbox_catalog()?;
     let mut rosters = Vec::new();
     for exact in state.rosters.as_slice() {
-        let replacement = roster(root, device, exact, &catalog)?;
+        let replacement = roster(root, device, exact, &catalog, |device, generation| {
+            authority.known_revoked(device, generation)
+        })?;
         changed |= replacement != *exact;
         rosters.push(replacement);
     }
@@ -156,11 +168,14 @@ fn certificate(
     )?)
 }
 
+/// `exact` with this device's slot, bound to the device, and without the slots of devices
+/// `revoked` names: a slot is only ever dropped on accepted revocation evidence.
 fn roster(
     root: &RootVaultSession,
     device: &DeviceKeyBundle,
     exact: &CanonicalBytes<hub_core::mailbox::provisioning::RootSlotRoster, 11368>,
     catalog: &hub_net::mailbox_catalog::MailboxCatalog,
+    revoked: impl Fn(hub_core::ids::DeviceId, u32) -> bool,
 ) -> MailboxResult<CanonicalBytes<hub_core::mailbox::provisioning::RootSlotRoster, 11368>> {
     let mut roster = exact.decode()?;
     let pin = catalog
@@ -171,22 +186,41 @@ fn roster(
     verify_roster(&roster, pin, roster.store_id, recovery.allocation())?;
     let slot = device.derive_mailbox_slot(roster.store_id, roster.allocation)?;
     let id = slot_id(slot.public_key(), roster.store_id)?;
-    if roster
-        .slots
-        .as_slice()
-        .iter()
-        .any(|entry| entry.decode().is_ok_and(|entry| entry.slot == id))
-    {
+    let own = (device.device_id(), device.generation());
+    let mut slots = Vec::with_capacity(roster.slots.len() + 1);
+    let mut changed = false;
+    let mut held = false;
+    for exact_slot in roster.slots.as_slice() {
+        let entry = exact_slot.decode()?;
+        if entry.slot == id {
+            held = true;
+            if entry.device() == Some(own) {
+                slots.push(exact_slot.clone());
+            } else {
+                changed = true;
+                slots.push(CanonicalBytes::from_value(&entry.bound_to(own.0, own.1))?);
+            }
+        } else if entry.is_revoked(&revoked) {
+            changed = true;
+        } else {
+            slots.push(exact_slot.clone());
+        }
+    }
+    if held && !changed {
         return Ok(exact.clone());
     }
-    let mut slots = roster.slots.into_inner();
-    slots.push(CanonicalBytes::from_value(&RosterSlot {
-        slot: id,
-        slot_key: slot.public_key().into_bytes(),
-        pending: false,
-        activation_rule: None,
-        ext: Default::default(),
-    })?);
+    if !held {
+        slots.push(CanonicalBytes::from_value(
+            &RosterSlot {
+                slot: id,
+                slot_key: slot.public_key().into_bytes(),
+                pending: false,
+                activation_rule: None,
+                ext: Default::default(),
+            }
+            .bound_to(own.0, own.1),
+        )?);
+    }
     slots.sort_by_key(|entry| entry.decode().map(|entry| entry.slot).ok());
     roster.slots =
         BoundedVec::new(slots).map_err(|_| MailboxError::InvalidInput("restored slot bound"))?;

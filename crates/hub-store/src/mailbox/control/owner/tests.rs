@@ -298,3 +298,90 @@ fn same_grant_remains_receivable_at_a_retained_outer_epoch_after_binding_refresh
             .is_err()
     );
 }
+
+/// Claim 6 (external review): a revoked device's certificate row stayed forever, so the
+/// account's certificate rows grew with every device it ever had until the sync snapshot's
+/// 32-row bound refused the whole image. Installing the account's own revocation drops the
+/// row, and a stale image naming the revoked device again never brings it back.
+#[test]
+fn a_revoked_devices_certificate_leaves_the_owner_state() {
+    let f = Fixture::new();
+    let account = f.local.account();
+    let sibling = f.sibling.device_id();
+    let mut state = fixtures::image(&f, 1, 1, 1);
+    let mut certificates = state.certificates.as_slice().to_vec();
+    certificates.push(CanonicalBytes::from_value(&f.sibling_certificate).unwrap());
+    state.certificates = hub_core::bounded::BoundedVec::new(certificates).unwrap();
+    fixtures::install(&f, state.clone());
+    assert!(
+        f.store
+            .mailbox()
+            .preferred_device_certificate(account, sibling)
+            .unwrap()
+            .is_some()
+    );
+    let mut operations = f.local.authority.operations().to_vec();
+    let height = operations
+        .iter()
+        .map(|op| op.unsigned.id_body.logical_height)
+        .max()
+        .unwrap()
+        + 1;
+    operations.push(
+        f.local
+            .root
+            .revoke_device_with_lanes(
+                sibling,
+                f.sibling.generation(),
+                0,
+                None,
+                hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]),
+                None,
+                hub_core::governance::GovernanceRefs::new(
+                    f.local.authority.governance_heads().to_vec(),
+                )
+                .unwrap(),
+                height,
+                1,
+            )
+            .unwrap(),
+    );
+    let current = hub_viewbase::ValidatedMailboxAuthority::validate(account, operations).unwrap();
+    let prepared = f
+        .store
+        .mailbox()
+        .prepare_control_authority(account, current)
+        .unwrap();
+    f.store
+        .mailbox()
+        .install_control_authority(prepared)
+        .unwrap();
+    let held = |f: &Fixture| {
+        f.store
+            .mailbox()
+            .current_sync_state(account)
+            .unwrap()
+            .unwrap()
+            .certificates
+            .as_slice()
+            .iter()
+            .any(|exact| exact.decode().unwrap().device_id == sibling)
+    };
+    assert!(
+        f.store
+            .mailbox()
+            .preferred_device_certificate(account, sibling)
+            .unwrap()
+            .is_none(),
+        "the revoked device's certificate row stayed"
+    );
+    assert!(!held(&f));
+    // A stale image from before the revocation names the device again.
+    let mut stale = state;
+    stale.publisher_revision += 1;
+    fixtures::install(&f, stale);
+    assert!(
+        !held(&f),
+        "a stale image brought the revoked certificate back"
+    );
+}

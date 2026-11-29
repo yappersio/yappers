@@ -137,15 +137,14 @@ pub(crate) async fn apply_friend_entry(
                 .map_err(Into::into)
         }
         DecodedDmHistoryEntry::Reaction(reaction) => {
-            if reaction.reactor != identity.account_id()
-                && reaction.reactor != unsigned.owner_account_id
-            {
-                return Ok(false);
-            }
             if !reaction.present
-                || archive
-                    .message(identity.account_id(), reaction.target)?
-                    .is_none()
+                || !friend_target_admits(
+                    &archive,
+                    identity,
+                    unsigned,
+                    reaction.target,
+                    reaction.reactor,
+                )?
             {
                 return Ok(false);
             }
@@ -161,13 +160,7 @@ pub(crate) async fn apply_friend_entry(
                 .map_err(Into::into)
         }
         DecodedDmHistoryEntry::Poll(poll) => {
-            if poll.author != identity.account_id() && poll.author != unsigned.owner_account_id {
-                return Ok(false);
-            }
-            if archive
-                .message(identity.account_id(), poll.target)?
-                .is_none()
-            {
+            if !friend_target_admits(&archive, identity, unsigned, poll.target, poll.author)? {
                 return Ok(false);
             }
             archive
@@ -182,13 +175,7 @@ pub(crate) async fn apply_friend_entry(
                 .map_err(Into::into)
         }
         DecodedDmHistoryEntry::PollVote(vote) => {
-            if vote.voter != identity.account_id() && vote.voter != unsigned.owner_account_id {
-                return Ok(false);
-            }
-            if archive
-                .message(identity.account_id(), vote.target)?
-                .is_none()
-            {
+            if !friend_target_admits(&archive, identity, unsigned, vote.target, vote.voter)? {
                 return Ok(false);
             }
             archive
@@ -203,13 +190,7 @@ pub(crate) async fn apply_friend_entry(
                 .map_err(Into::into)
         }
         DecodedDmHistoryEntry::PollEnd(end) => {
-            if end.author != identity.account_id() && end.author != unsigned.owner_account_id {
-                return Ok(false);
-            }
-            if archive
-                .message(identity.account_id(), end.target)?
-                .is_none()
-            {
+            if !friend_target_admits(&archive, identity, unsigned, end.target, end.author)? {
                 return Ok(false);
             }
             archive
@@ -227,21 +208,28 @@ pub(crate) async fn apply_friend_entry(
         // it (the grant's signature binds the sharer), for an app this device holds in this
         // conversation; a removed app's tombstone refuses it in the store.
         DecodedDmHistoryEntry::AppUpdate(app_entry) => {
-            if app_entry.author_account != identity.account_id()
-                && app_entry.author_account != unsigned.owner_account_id
-            {
-                return Ok(false);
-            }
             let Ok(update) = app_entry.update() else {
                 return Ok(false);
             };
-            if app
+            let Some(message) = app
                 .webxdc()
                 .instance(identity.account_id(), &update.instance)
                 .ok()
                 .flatten()
-                .is_none_or(|record| record.dm_peer() != Some(unsigned.owner_account_id))
-            {
+                .filter(|record| record.dm_peer() == Some(unsigned.owner_account_id))
+                .and_then(|record| record.dm_delivery())
+            else {
+                return Ok(false);
+            };
+            // The app's message bounds the update as a reaction's target bounds it: inside the
+            // grant, and one written as this account only into an app held as a friend copy.
+            if !friend_target_admits(
+                &archive,
+                identity,
+                unsigned,
+                message,
+                app_entry.author_account,
+            )? {
                 return Ok(false);
             }
             let outcome = app
@@ -274,6 +262,33 @@ pub(crate) async fn apply_friend_entry(
             Err(error)
         }
     })
+}
+
+/// #182: whether a friend's page may change `target` on behalf of `author`. The target must be a
+/// message this device holds inside the grant's range, as the page's own messages must be. An
+/// entry written as this account is taken only onto a message held as this friend's copy -- the
+/// history the share restores -- never onto a delivered message: there it would stand as the
+/// account's own reaction, vote or poll end and sync to every sibling as such.
+fn friend_target_admits(
+    archive: &hub_store::MessageArchiveRepository<'_>,
+    identity: LocalIdentity,
+    grant: &hub_core::dm_history_share::DmHistoryShareGrantUnsigned,
+    target: hub_core::ids::DeliveryId,
+    author: hub_core::ids::AccountId,
+) -> Result<bool, DmHistoryError> {
+    if author != identity.account_id() && author != grant.owner_account_id {
+        return Ok(false);
+    }
+    let Some(message) = archive.message(identity.account_id(), target)? else {
+        return Ok(false);
+    };
+    if message.peer_account_id() != grant.owner_account_id
+        || message.created_at_ms() < grant.since_ms
+        || message.created_at_ms() > grant.until_ms
+    {
+        return Ok(false);
+    }
+    Ok(author != identity.account_id() || message.is_friend_copy())
 }
 
 pub(super) async fn apply_entry(

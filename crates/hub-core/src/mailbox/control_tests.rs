@@ -76,7 +76,7 @@ pub(super) fn roster() -> RootSlotRoster {
                 slot_key: [id; 32],
                 pending: false,
                 activation_rule: None,
-                ext: OpaqueExtensions::empty(),
+                ext: Default::default(),
             })
             .unwrap()
         })
@@ -219,4 +219,29 @@ fn request_policy_head_is_one_page_and_future_record_kinds_are_unknown() {
         encode_canonical_body(&head),
         Err(CanonicalWireError::Unknown(UnknownPart::Kind(7)))
     ));
+}
+
+/// Claim 6: a slot names the device holding its key in ignorable (even) extension fields; an
+/// unbound slot is never judged revoked.
+#[test]
+fn a_slot_bound_to_its_device_round_trips_within_its_bound() {
+    let unbound = RosterSlot {
+        slot: SlotId::from_bytes([7; 16]),
+        slot_key: [7; 32],
+        pending: false,
+        activation_rule: None,
+        ext: Default::default(),
+    };
+    assert_eq!(unbound.device(), None);
+    let device = crate::ids::DeviceId::from_bytes([0xee; 32]);
+    let bound = unbound.clone().bound_to(device, u32::MAX);
+    let exact = CanonicalBytes::<RosterSlot, 313>::from_value(&bound).unwrap();
+    let decoded = exact.decode().unwrap();
+    assert_eq!(decoded.device(), Some((device, u32::MAX)));
+    assert!(decoded.is_revoked(|known, generation| known == device && generation == u32::MAX));
+    assert!(!decoded.is_revoked(|_, _| false));
+    assert!(
+        !unbound.is_revoked(|_, _| true),
+        "an unbound slot is never judged revoked"
+    );
 }
