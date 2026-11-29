@@ -15,8 +15,11 @@
 //!   [`HELD_BUNDLES_PER_LINE`] newest.
 //!
 //! Both are this device's alone and never travel but as the parts a reader
-//! asks for. A delete waits for the disk; a put rides the next durable
-//! commit, since a lost part or bundle is fetched again.
+//! asks for. An own part and every delete wait for the disk: custodians keep
+//! only a line's [`HELD_BUNDLES_PER_LINE`] newest bundles, so a part a crash
+//! lost could not always be fetched again. A held bundle reaches the disk
+//! within the relayed flusher's interval, since another holder or the sealer
+//! still serves it.
 
 use hub_core::{
     channel_epoch_key_grant::{CompactKeyGrantGroup, KeyGrantor},
@@ -221,8 +224,9 @@ impl Store {
         part: &RoomScopedKeyPart,
     ) -> Result<(), RoomScopedKeyBundleError> {
         let value = encode_part(part)?;
-        let mut write = self.database().begin_write()?;
-        write.set_durability(redb::Durability::None)?;
+        // On disk before the caller opens the epoch with it: custodians keep only a line's
+        // newest bundles, so a part a crash lost could not always be fetched again.
+        let write = self.begin_durable_write()?;
         {
             let mut table = write.open_table(schema::ROOM_SCOPED_KEY_PARTS)?;
             table.insert(
@@ -230,7 +234,7 @@ impl Store {
                 value.as_slice(),
             )?;
         }
-        write.commit()?;
+        self.commit_durable(write)?;
         Ok(())
     }
 
@@ -288,8 +292,7 @@ impl Store {
         if bytes > budget.max_bundle_bytes() || bytes > budget.max_space_bytes() {
             return Ok(false);
         }
-        let mut write = self.database().begin_write()?;
-        write.set_durability(redb::Durability::None)?;
+        let write = self.database().begin_write()?;
         {
             let mut table = write.open_table(schema::ROOM_SCOPED_KEY_BUNDLES)?;
             let received = room_bundles(&table, room_id)?
@@ -336,7 +339,9 @@ impl Store {
                 }
             }
         }
-        write.commit()?;
+        // Custody another holder or the sealer still serves: on disk within the relayed
+        // flusher's interval.
+        self.commit_deferred(write)?;
         Ok(true)
     }
 
@@ -654,6 +659,59 @@ mod tests {
             .delete_room_scoped_key_part(room, line, epoch)
             .unwrap();
         assert_eq!(store.room_scoped_key_part(room, line, epoch).unwrap(), None);
+    }
+
+    /// Review (brick-start, claim 4): this device's own part of an epoch is on disk once it is
+    /// kept. Custodians hold only a line's two newest bundles, so a part a crash lost could not
+    /// always be fetched again. A write that fails makes the store open its database again from
+    /// the file, which reads it as a crash leaves it.
+    #[test]
+    fn an_own_part_survives_a_crash_right_after_it_is_kept() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let full = Arc::new(AtomicBool::new(false));
+        let store = Store::open_with_write_fault(directory.path(), Arc::clone(&full)).unwrap();
+        let room = RoomId::from_bytes([1; 32]);
+        let line = RoomChannelId::from_bytes([2; 32]);
+        let epoch = ChannelKeyEpochId::from_bytes([3; 32]);
+        let other = ChannelKeyEpochId::from_bytes([4; 32]);
+        let part = RoomScopedKeyPart {
+            bundle_hash: [9; 32],
+            grantor: grantor(),
+            group: CompactKeyGrantGroup {
+                target_account_id: AccountId::from_bytes([6; 32]),
+                recipient_membership_operation_id: RoomOperationId::from_bytes([7; 32]),
+                target_manifest_id: ManifestId::from_bytes([8; 32]),
+                devices: vec![device(10)].try_into().unwrap(),
+            },
+        };
+        store
+            .put_room_scoped_key_part(room, line, epoch, &part)
+            .unwrap();
+        full.store(true, Ordering::Release);
+        assert!(
+            store
+                .delete_room_scoped_key_part(room, line, other)
+                .is_err()
+        );
+        full.store(false, Ordering::Release);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while let Err(error) = store.delete_room_scoped_key_part(room, line, other) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the database never opened again: {error:?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(store.database_reopens() >= 1);
+        assert_eq!(
+            store.room_scoped_key_part(room, line, epoch).unwrap(),
+            Some(part),
+            "the kept part was not on disk"
+        );
     }
 
     /// A custodian serves every part of the bundles it holds and keeps the
