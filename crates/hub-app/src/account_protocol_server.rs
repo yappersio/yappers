@@ -11,6 +11,7 @@ use hub_core::{
     ids::{AccountId, IrohEndpointId, ManifestId},
 };
 use hub_net::{
+    AuthenticatedTransportPeer, BotAddHandler, BotAddService, BotAddServiceError,
     DeviceCatalogHandler, EndpointMode, FriendPacketHandler, FriendRequestHandler, HubProtocol,
     HubRouter, HubRouterBuilder, IrohEndpoint, IrohEndpointAddr, IrohScopedAcceptHandler,
     ManifestRefreshHandler, PairingAccountHandler, PeerGovernanceHandler, RelayChoice, ScopedLink,
@@ -35,6 +36,67 @@ use crate::{
 mod authority_ingress;
 
 use authority_ingress::{AuthorityIngress, AuthorityIngressServices};
+
+/// The `/hub/bot-add/1` service: the running bot host answers; an account
+/// with none answers that it is unavailable.
+struct BotAddProtocolService {
+    app: Arc<HubApp>,
+}
+
+impl std::fmt::Debug for BotAddProtocolService {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("BotAddProtocolService")
+    }
+}
+
+impl BotAddProtocolService {
+    fn is_for_this_account(&self, bot: AccountId) -> bool {
+        self.app
+            .store()
+            .local_identity()
+            .ok()
+            .flatten()
+            .is_some_and(|identity| identity.account_id() == bot)
+    }
+}
+
+impl BotAddService for BotAddProtocolService {
+    fn preview(
+        &self,
+        _peer: AuthenticatedTransportPeer,
+        request: hub_core::bot_add::BotAddPreviewRequest,
+    ) -> impl std::future::Future<
+        Output = Result<hub_core::bot_add::BotAddPreviewResponse, BotAddServiceError>,
+    > + Send {
+        let app = Arc::clone(&self.app);
+        let for_this = self.is_for_this_account(request.bot);
+        async move {
+            if !for_this {
+                return Err(BotAddServiceError::Unavailable);
+            }
+            app.request_bot_add_preview(request)
+                .await
+                .ok_or(BotAddServiceError::Unavailable)
+        }
+    }
+
+    fn add(
+        &self,
+        _peer: AuthenticatedTransportPeer,
+        request: hub_core::bot_add::BotAddRequest,
+    ) -> impl std::future::Future<
+        Output = Result<hub_core::bot_add::BotAddResponse, BotAddServiceError>,
+    > + Send {
+        let app = Arc::clone(&self.app);
+        let for_this = self.is_for_this_account(request.unsigned.bot);
+        async move {
+            if !for_this {
+                return Err(BotAddServiceError::Unavailable);
+            }
+            Ok(app.request_bot_add(request).await)
+        }
+    }
+}
 
 /// Which inbound protocols one account endpoint installs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -503,6 +565,12 @@ impl AccountProtocolServer {
                 .accept_handler(
                     HubProtocol::StickerPack,
                     crate::sticker_pack_net::StickerPackHandler::new(Arc::clone(&app)),
+                )?
+                .accept_handler(
+                    HubProtocol::BotAdd,
+                    BotAddHandler::new(BotAddProtocolService {
+                        app: Arc::clone(&app),
+                    }),
                 )?;
             if profile.serves(HubProtocol::DeviceSync) {
                 builder = builder.accept_handler(

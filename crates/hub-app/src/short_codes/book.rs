@@ -37,6 +37,7 @@ pub(super) const fn kind_code(kind: ShortTicketKind) -> u8 {
         ShortTicketKind::SpaceJoin => 3,
         ShortTicketKind::Retired => 4,
         ShortTicketKind::Pairing => 5,
+        ShortTicketKind::BotAdd => 6,
     }
 }
 
@@ -54,8 +55,9 @@ pub(super) fn encode_ticket(bytes: &mut Vec<u8>, ticket: &[u8]) {
 /// The kept-codes file: the magic; the publisher's seed, if any; the friend
 /// entry, if any -- its ticket, label, permanent secret and short code; the
 /// Space entries, each its kind, code secret, expiry, Space, invite or join
-/// link and ticket; and the retirements waiting, each its code secret and
-/// the time past which it is no longer needed.
+/// link and ticket; the retirements waiting, each its code secret and the
+/// time past which it is no longer needed; and, on a bot that showed them,
+/// its add codes' ticket, permanent secret and short code.
 pub(super) fn encode_book(book: &ShortCodeBook) -> Zeroizing<Vec<u8>> {
     let mut bytes = Zeroizing::new(BOOK_MAGIC.to_vec());
     match &book.publisher {
@@ -121,6 +123,25 @@ pub(super) fn encode_book(book: &ShortCodeBook) -> Zeroizing<Vec<u8>> {
         bytes.extend_from_slice(&retirement.subject.to_bytes());
         bytes.extend_from_slice(&retirement.secret);
         bytes.extend_from_slice(&retirement.until_ms.to_be_bytes());
+    }
+    // The bot add codes close the book, only on a bot that showed them: a
+    // person's book has no such section at all.
+    if let Some(bot_add) = &book.bot_add {
+        encode_ticket(&mut bytes, &bot_add.ticket);
+        match &bot_add.permanent {
+            Some(secret) => {
+                bytes.push(1);
+                bytes.extend_from_slice(secret);
+            }
+            None => bytes.push(0),
+        }
+        match &bot_add.short {
+            Some(short) => {
+                bytes.push(1);
+                encode_short(&mut bytes, short);
+            }
+            None => bytes.push(0),
+        }
     }
     bytes
 }
@@ -214,7 +235,28 @@ pub(super) fn decode_book(bytes: &[u8]) -> Option<ShortCodeBook> {
             until_ms,
         });
     }
-    let has_codes = book.friend.is_some() || !book.space.is_empty() || !book.retirements.is_empty();
+    if !reader.0.is_empty() {
+        let ticket = reader.ticket()?;
+        let permanent = if reader.flag()? {
+            Some(reader.array::<SHORT_CODE_SECRET_BYTES>()?)
+        } else {
+            None
+        };
+        let short = if reader.flag()? {
+            Some(reader.short()?)
+        } else {
+            None
+        };
+        book.bot_add = Some(BotAddCodes {
+            ticket,
+            permanent,
+            short,
+        });
+    }
+    let has_codes = book.friend.is_some()
+        || book.bot_add.is_some()
+        || !book.space.is_empty()
+        || !book.retirements.is_empty();
     (reader.0.is_empty() && (book.publisher.is_some() || !has_codes)).then_some(book)
 }
 

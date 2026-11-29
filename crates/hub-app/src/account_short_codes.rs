@@ -168,6 +168,21 @@ impl AccountShortCodeClient {
             .await
     }
 
+    /// The bot add codes of a bot account: its permanent lookup code and its
+    /// 24 hour short code, both published under the distinct bot-add subject.
+    pub async fn bot_add_code(
+        &self,
+        invite: &FriendInvite,
+        policy: hub_core::bot_add::BotAddPolicy,
+        now_ms: u64,
+    ) -> Result<crate::BotAddCode, AccountShortCodeError> {
+        Ok(self
+            .app
+            .short_codes()
+            .bot_add_code(self.registry.as_ref(), invite, policy, now_ms)
+            .await?)
+    }
+
     /// The short friend code as of `now_ms`, with `invite` (a fresh friend
     /// invite) published under it: the kept code while enough of it is
     /// left, else a new one. It returns once the registry holds the short

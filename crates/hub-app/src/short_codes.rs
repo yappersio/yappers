@@ -111,6 +111,8 @@ use std::{
 };
 
 use hub_core::{
+    bot_add::{BotAddPolicy, BotAddTicket},
+    codec::{decode_canonical_body, encode_canonical_body},
     friend_invite::FriendInvite,
     ids::{AccountId, RoomId, RoomOperationId},
     room_member_profile_card::MemberInvite,
@@ -184,6 +186,9 @@ const FRIEND_CODE_HELD_FOR_MS: u64 = 24 * 60 * 60 * 1_000;
 /// The file the held friend codes are noted in, in the data directory.
 const HELD_FILE: &str = "short-codes-held.v1";
 const HELD_MAGIC: &[u8; 6] = b"hubsh1";
+/// How long a bot add short code lives: 24 hours, as a friend code does.
+pub const BOT_ADD_CODE_LIFETIME_MS: u64 = 24 * 60 * 60 * 1_000;
+const _: () = assert!(hub_core::bot_add::BOT_ADD_TICKET_BYTES <= SHORT_CODE_MAX_TICKET_BYTES);
 /// The held-codes file's purpose name, bound into its sealing (ADR 0067).
 const HELD_PURPOSE: &str = "short-codes-held";
 /// The held-codes file: the magic, then for each friend code -- short,
@@ -201,6 +206,11 @@ const MAX_BOOK_BYTES: usize = BOOK_MAGIC.len()
     + (1 + SHORT_CODE_SECRET_BYTES)
     + (1 + SHORT_CODE_SECRET_BYTES + 8)
     + (1 + KEPT_SHORT_BYTES)
+    + (2 + hub_core::bot_add::BOT_ADD_TICKET_BYTES
+        + 1
+        + SHORT_CODE_SECRET_BYTES
+        + 1
+        + KEPT_SHORT_BYTES)
     + 1
     + MAX_SPACE_CODES
         * (1 + SHORT_CODE_SECRET_BYTES + 1 + 8 + 32 + 32 + 2 + SHORT_CODE_MAX_TICKET_BYTES)
@@ -264,6 +274,36 @@ struct MemberCode {
     sealed_at_ms: u64,
 }
 
+/// The bot add codes this bot shares: the ticket both stand for, and the
+/// permanent and short code secrets. Its `Debug` hides the secrets.
+#[derive(Clone, PartialEq, Eq)]
+struct BotAddCodes {
+    /// The canonical `BotAddTicket` both codes stand for.
+    ticket: Vec<u8>,
+    permanent: Option<ShortCodeSecret>,
+    short: Option<KeptShort>,
+}
+
+/// The bot add codes as the CLI and the bot print them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BotAddCode {
+    pub permanent: PermanentCode,
+    pub short: ShortCode,
+    pub short_expires_at_ms: u64,
+    pub policy: BotAddPolicy,
+}
+
+impl std::fmt::Debug for BotAddCodes {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("BotAddCodes")
+            .field("ticket_bytes", &self.ticket.len())
+            .field("permanent", &self.permanent.is_some())
+            .field("short", &self.short)
+            .finish_non_exhaustive()
+    }
+}
+
 /// One Space code this device shares: a lookup code of this device's
 /// publisher and `secret`. Its `Debug` hides the secret.
 #[derive(Clone, PartialEq, Eq)]
@@ -322,6 +362,8 @@ impl std::fmt::Debug for KeptSpaceCode {
 struct ShortCodeBook {
     publisher: Option<ShortCodePublisher>,
     friend: Option<FriendCodes>,
+    /// The bot add codes, on a bot account that showed them.
+    bot_add: Option<BotAddCodes>,
     space: Vec<KeptSpaceCode>,
     /// Codes that left the book, their retirement still to be written
     /// (`lifecycle`).
@@ -364,6 +406,8 @@ struct HeldRecords {
 enum KeptKey {
     /// The friend invite's codes.
     Friend,
+    /// The bot add codes.
+    BotAdd,
     /// One Space code.
     Space(PermanentCode),
 }
@@ -405,6 +449,11 @@ pub enum ResolvedShortCode {
     SpaceInvite { link_text: String },
     /// A Space code for a join link: the `yapjoin1:` link text.
     SpaceJoin { link_text: String },
+    /// A bot add code: the bot's friend invite and the add policy it stood for.
+    BotAdd {
+        invite: FriendInvite,
+        policy: BotAddPolicy,
+    },
 }
 
 /// A Space code this device shares.
@@ -629,6 +678,97 @@ impl<'app> ShortCodes<'app> {
             .await?;
         }
         Ok(rotated)
+    }
+
+    /// The bot add codes standing for `invite` under `policy`, as of
+    /// `now_ms`: the kept permanent code (made when there is none) and the
+    /// kept short code while a day of it is left, else a new one. Both are
+    /// published under the distinct bot-add subject and ticket kind, so one
+    /// never opens as a friend code.
+    pub async fn bot_add_code(
+        &self,
+        registry: &dyn ShortCodeRegistry,
+        invite: &FriendInvite,
+        policy: BotAddPolicy,
+        now_ms: u64,
+    ) -> Result<BotAddCode, ShortCodeUseError> {
+        let _friend = self.app.short_code_state().friend.lock().await;
+        let account = invite.discovery().map_err(invite_body_error)?.account_id;
+        let subject = CodeSubject::BotAdd(account);
+        let ticket = encode_canonical_body(&BotAddTicket {
+            version: hub_core::wire::WireVersion::new(),
+            bot: account,
+            policy,
+            invite: hub_core::bounded::BoundedString::new(invite.encode())
+                .map_err(|_| ShortCodeUseError::TooLarge)?,
+            ext: hub_core::codec::OpaqueExtensions::default(),
+        })
+        .map_err(|_| ShortCodeUseError::TicketMalformed)?;
+        let publisher = self.publisher()?;
+        let kept = self.book()?.as_ref().and_then(|book| book.bot_add.clone());
+        let mut bot_add = kept.unwrap_or(BotAddCodes {
+            ticket: ticket.clone(),
+            permanent: None,
+            short: None,
+        });
+        bot_add.ticket = ticket;
+        if bot_add.permanent.is_none() {
+            bot_add.permanent = Some(generate_code_secret(&mut OsEntropy)?);
+        }
+        if bot_add
+            .short
+            .as_ref()
+            .is_none_or(|short| short.is_due(now_ms))
+        {
+            bot_add.short = Some(KeptShort::new(
+                &publisher,
+                subject,
+                now_ms.saturating_add(BOT_ADD_CODE_LIFETIME_MS),
+            )?);
+        }
+        publish_bot_add(&self.app, registry, &publisher, &bot_add, now_ms).await?;
+        let kept = bot_add.clone();
+        self.update(|book| book.bot_add = Some(kept))?;
+        let permanent = PermanentCode::bind(
+            &publisher.public_key(),
+            &bot_add.permanent.ok_or(ShortCodeUseError::Storage)?,
+            subject,
+        );
+        let short = bot_add.short.ok_or(ShortCodeUseError::Storage)?;
+        Ok(BotAddCode {
+            permanent,
+            short_expires_at_ms: short.expires_at_ms,
+            short: short.code,
+            policy,
+        })
+    }
+
+    /// Whether `text` is a live bot add code of this account's book, either
+    /// its permanent lookup code or its current short code.
+    pub fn bot_add_code_lives(&self, text: &str, now_ms: u64) -> Result<bool, ShortCodeUseError> {
+        let text = text.trim();
+        let book = self.book()?;
+        let Some(book) = book.as_ref() else {
+            return Ok(false);
+        };
+        let (Some(publisher), Some(bot_add)) = (book.publisher.as_ref(), book.bot_add.as_ref())
+        else {
+            return Ok(false);
+        };
+        let ticket =
+            decode_canonical_body::<BotAddTicket>(&bot_add.ticket).map_err(invite_body_error)?;
+        let subject = CodeSubject::BotAdd(ticket.bot);
+        if PermanentCode::is_code_text(text) {
+            let code = PermanentCode::parse(text)?;
+            return Ok(bot_add.permanent.is_some_and(|secret| {
+                code == PermanentCode::bind(&publisher.public_key(), &secret, subject)
+            }));
+        }
+        let code = ShortCode::parse(text)?;
+        Ok(bot_add
+            .short
+            .as_ref()
+            .is_some_and(|short| short.is_live(now_ms) && short.code == code))
     }
 
     /// The kept short friend code, if any is live at `now_ms`.
@@ -1547,6 +1687,27 @@ impl<'app> ShortCodes<'app> {
                 }
                 Ok(ResolvedShortCode::SpaceJoin { link_text: text })
             }
+            ShortTicketKind::BotAdd => {
+                let ticket = decode_canonical_body::<BotAddTicket>(&opened.ticket)
+                    .map_err(invite_body_error)?;
+                if opened.subject != CodeSubject::BotAdd(ticket.bot) {
+                    return Err(ShortCodeUseError::Unbound);
+                }
+                let invite = FriendInvite::parse(ticket.invite.as_str())
+                    .map_err(|_| ShortCodeUseError::TicketMalformed)?;
+                if invite
+                    .discovery()
+                    .map_err(|_| ShortCodeUseError::TicketMalformed)?
+                    .account_id
+                    != ticket.bot
+                {
+                    return Err(ShortCodeUseError::Unbound);
+                }
+                Ok(ResolvedShortCode::BotAdd {
+                    invite,
+                    policy: ticket.policy,
+                })
+            }
             // The lookup reads a retirement as no record already. A pairing code is redeemed
             // only where a device is paired (`crate::pairing_short_code`), never here.
             ShortTicketKind::Retired | ShortTicketKind::Pairing => Err(ShortCodeUseError::NotFound),
@@ -1763,6 +1924,51 @@ impl<'app> ShortCodes<'app> {
                 }
             }
         }
+        if selected(KeptKey::BotAdd) {
+            let _friend = self.app.short_code_state().friend.lock().await;
+            let mut renewal = Ok(());
+            self.update(|book| {
+                if let (Some(publisher), Some(bot_add)) = (&book.publisher, &mut book.bot_add)
+                    && bot_add
+                        .short
+                        .as_ref()
+                        .is_some_and(|short| short.is_due(now_ms))
+                {
+                    let Some(ticket) = decode_canonical_body::<BotAddTicket>(&bot_add.ticket).ok()
+                    else {
+                        renewal = Err(ShortCodeUseError::Storage);
+                        return;
+                    };
+                    match KeptShort::new(
+                        publisher,
+                        CodeSubject::BotAdd(ticket.bot),
+                        now_ms.saturating_add(BOT_ADD_CODE_LIFETIME_MS),
+                    ) {
+                        Ok(short) => bot_add.short = Some(short),
+                        Err(error) => renewal = Err(error),
+                    }
+                }
+            })?;
+            renewal?;
+            let (publisher, bot_add) = {
+                let book = self.book()?;
+                let book = book.as_ref();
+                (
+                    book.and_then(|book| book.publisher.clone()),
+                    book.and_then(|book| book.bot_add.clone()),
+                )
+            };
+            if let (Some(publisher), Some(bot_add)) = (publisher, bot_add) {
+                match publish_bot_add(self.app, registry, &publisher, &bot_add, now_ms).await {
+                    Ok(()) => report.published += 1,
+                    Err(error) => {
+                        tracing::warn!(?error, "short codes: a bot add code republish failed");
+                        report.failed += 1;
+                        failed_keys.push(KeptKey::BotAdd);
+                    }
+                }
+            }
+        }
         let (publisher, space) = {
             let book = self.book()?;
             let Some(book) = book.as_ref() else {
@@ -1858,6 +2064,62 @@ impl<'app> ShortCodes<'app> {
             .data_key()
             .sealed_files(hub_crypto::DataPurpose::ShortCodes)
     }
+}
+
+/// Publishes both bot add codes of `bot_add`: the short one living its own
+/// 24 hours, the permanent one resealed under the lookup ticket lifetime.
+async fn publish_bot_add(
+    app: &HubApp,
+    registry: &dyn ShortCodeRegistry,
+    publisher: &ShortCodePublisher,
+    bot_add: &BotAddCodes,
+    now_ms: u64,
+) -> Result<(), ShortCodeUseError> {
+    let ticket =
+        decode_canonical_body::<BotAddTicket>(&bot_add.ticket).map_err(invite_body_error)?;
+    let subject = CodeSubject::BotAdd(ticket.bot);
+    let label = ShortCodes::new(app).local_label(ticket.bot);
+    let ticket = ShortTicket {
+        kind: ShortTicketKind::BotAdd,
+        ticket: &bot_add.ticket,
+        label: label.as_deref(),
+        expires_at_ms: None,
+        friend_request_work_bits: 0,
+    };
+    if let Some(short) = bot_add.short.as_ref().filter(|short| short.is_live(now_ms)) {
+        let ticket = ShortTicket {
+            expires_at_ms: Some(short.expires_at_ms),
+            ..ticket
+        };
+        let chunks = seal_short_ticket(
+            &short.code,
+            &short.secret,
+            publisher,
+            subject,
+            &ticket,
+            &mut OsEntropy,
+        )?;
+        publish_chunks(registry, |index| short.code.record_seed(index), &chunks).await?;
+    }
+    if let Some(secret) = bot_add.permanent {
+        let code = PermanentCode::bind(&publisher.public_key(), &secret, subject);
+        let expiry = now_ms.saturating_add(LOOKUP_TICKET_LIFETIME_MS);
+        let ticket = ShortTicket {
+            expires_at_ms: Some(expiry),
+            ..ticket
+        };
+        let chunks = seal_permanent_ticket(
+            &code,
+            &secret,
+            publisher,
+            subject,
+            &ticket,
+            now_ms,
+            &mut OsEntropy,
+        )?;
+        publish_chunks(registry, |index| code.record_seed(index), &chunks).await?;
+    }
+    Ok(())
 }
 
 /// A new short friend code of `publisher` for `subject`, living
@@ -2074,14 +2336,16 @@ const fn space_short_code(kept: &KeptSpaceCode) -> SpaceShortCode {
             ShortTicketKind::FriendInvite
             | ShortTicketKind::SpaceJoin
             | ShortTicketKind::Retired
-            | ShortTicketKind::Pairing => None,
+            | ShortTicketKind::Pairing
+            | ShortTicketKind::BotAdd => None,
         },
         join_link_operation_id: match kept.kind {
             ShortTicketKind::SpaceJoin => Some(kept.operation_id),
             ShortTicketKind::FriendInvite
             | ShortTicketKind::SpaceInvite
             | ShortTicketKind::Retired
-            | ShortTicketKind::Pairing => None,
+            | ShortTicketKind::Pairing
+            | ShortTicketKind::BotAdd => None,
         },
         expires_at_ms: kept.expires_at_ms,
     }

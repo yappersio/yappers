@@ -11,6 +11,7 @@ use std::sync::{
 };
 
 use hub_core::{
+    bot_add::BotAddPolicy,
     bounded::BoundedString,
     codec::encode_canonical_body,
     friend::FriendDisplayName,
@@ -576,6 +577,84 @@ async fn a_friend_code_stands_for_the_invite_and_a_request_goes_out() {
         contact_state(&alice, bob.account_id),
         Some(AccountContactState::Pending)
     );
+}
+
+/// A bot add code is its own record kind and subject: it resolves to the
+/// bot's invite and policy, never as a friend code, and both forms live.
+#[tokio::test]
+async fn a_bot_add_code_resolves_only_as_a_bot_add_code() {
+    let alice = local_account(ALICE_WORDS, "bot-add-alice", 101).await;
+    let bob = local_account(BOB_WORDS, "bot-add-bob", 103).await;
+    let registry = MemoryShortCodeRegistry::default();
+    name_profile(&alice, "Helper");
+    let invite = alice.published_invite();
+    let codes = alice.app.short_codes();
+    let code = codes
+        .bot_add_code(&registry, &invite, BotAddPolicy::Public, NOW_MS)
+        .await
+        .unwrap();
+    assert!(
+        codes
+            .bot_add_code_lives(&code.short.display(), NOW_MS)
+            .unwrap()
+    );
+    assert!(
+        codes
+            .bot_add_code_lives(&code.permanent.encode(), NOW_MS)
+            .unwrap()
+    );
+    let friend = codes.friend_code(&registry, &invite, NOW_MS).await.unwrap();
+    assert!(!codes.bot_add_code_lives(&friend.display(), NOW_MS).unwrap());
+    // The kept book reopens from disk with the add codes and the friend code.
+    *alice
+        .app
+        .short_code_state()
+        .book
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    assert!(
+        codes
+            .bot_add_code_lives(&code.short.display(), NOW_MS)
+            .unwrap()
+    );
+    assert_eq!(
+        codes.current_friend_code(NOW_MS).unwrap(),
+        Some(friend.clone())
+    );
+
+    for text in [code.short.display(), code.permanent.encode()] {
+        let resolved = bob
+            .app
+            .short_codes()
+            .resolve(&registry, &text, NOW_MS)
+            .await
+            .unwrap();
+        let ResolvedShortCode::BotAdd {
+            invite: resolved,
+            policy,
+        } = resolved
+        else {
+            panic!("a bot add code stands for a bot add ticket");
+        };
+        assert_eq!(resolved, invite);
+        assert_eq!(policy, BotAddPolicy::Public);
+    }
+
+    let ends = NOW_MS + crate::BOT_ADD_CODE_LIFETIME_MS;
+    assert_eq!(
+        bob.app
+            .short_codes()
+            .resolve(&registry, &code.short.display(), ends)
+            .await,
+        Err(ShortCodeUseError::Expired)
+    );
+    assert!(matches!(
+        bob.app
+            .short_codes()
+            .resolve(&registry, &code.permanent.encode(), ends)
+            .await,
+        Ok(ResolvedShortCode::BotAdd { .. })
+    ));
 }
 
 /// R-FRIEND-1: whoever knows a short code can write records under it, but
