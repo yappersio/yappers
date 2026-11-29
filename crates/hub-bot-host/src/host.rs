@@ -1353,7 +1353,12 @@ impl BotHost {
                         title,
                     })
                     .await?;
-                Ok(json!({"instance": sent["instance"], "message_id": sent["message_id"]}))
+                // `self_addr`: the bot's own keyed address in the instance, as members' updates
+                // name their senders (`sender_addr`); a bot tells its own updates and seat by it.
+                Ok(
+                    json!({"instance": sent["instance"], "message_id": sent["message_id"],
+                    "self_addr": sent["self_addr"]}),
+                )
             }
             "update_yapp" => {
                 let payload = body
