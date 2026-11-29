@@ -232,13 +232,10 @@ impl SessionPriorityBook {
         let mut ordinary_rank = 0;
         // Pending/unread mentions outrank mirror retention, including when
         // mirror claims would otherwise consume the complete hard ceiling.
-        for key in &self.ordinary {
-            if Some(key.room) == context.on_screen
-                || !self
-                    .rooms
-                    .get(&key.room)
-                    .is_some_and(|(input, _)| input.pending_mention || input.unread_mention)
-            {
+        // The keys sort by group first and group 0 is exactly the mentioned rooms, so this
+        // walks only those, never every Space the account holds.
+        for key in self.ordinary.iter().take_while(|key| key.group == 0) {
+            if Some(key.room) == context.on_screen {
                 continue;
             }
             let target = (if ordinary_rank < 4 { 2 } else { 1 }).min(remaining);
@@ -440,6 +437,27 @@ mod tests {
             full_outbound_target: 5,
             background: false,
         }
+    }
+
+    /// External review (perf #10), measured: a plan over the most rooms a book
+    /// holds, none mentioned, walks only the mentioned rooms in its first pass
+    /// instead of every room. Prints the time of 1,000 plans.
+    #[test]
+    #[ignore = "measurement: run with --ignored --nocapture"]
+    fn a_plan_over_a_full_book_skips_the_unmentioned_rooms() {
+        let mut book = SessionPriorityBook::default();
+        for value in 0..MAX_ROOMS as u32 {
+            book.upsert(input(value)).unwrap();
+        }
+        let started = std::time::Instant::now();
+        for _ in 0..1_000 {
+            let plan = book.plan(context()).unwrap();
+            assert_eq!(plan.rooms.len(), 20);
+        }
+        println!(
+            "PERF10 rooms={MAX_ROOMS} plans=1000 total_us={}",
+            started.elapsed().as_micros()
+        );
     }
 
     #[test]
