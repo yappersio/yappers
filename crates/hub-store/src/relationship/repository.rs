@@ -259,13 +259,13 @@ fn append_verified_lane_in_write_inner(
             .copied()
             .copied()
             .collect();
-        if added.is_empty() {
-            continue;
-        }
         if Some(*epoch) == top
             && held.is_some_and(|held| held.keys().any(|event_id| !events.contains_key(event_id)))
         {
             return Err(RelationshipStoreError::StaleLaneReduction);
+        }
+        if added.is_empty() {
+            continue;
         }
         let epoch_events: BTreeMap<_, _> = held
             .into_iter()
