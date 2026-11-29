@@ -435,6 +435,11 @@ pub struct ProtocolLimits {
     /// The share of the inbound connections that peers the router does not
     /// know (R-NET-1) may hold; `None` when they count like anyone else.
     pub stranger_connections: Option<StrangerConnections>,
+    /// The share of the inbound connections that peers known only as Space
+    /// members ([`PeerStanding::SpaceMember`]) may hold; `None` when they
+    /// count like the account's own devices and contacts. One person with
+    /// many accounts in a public Space is otherwise a crowd of known peers.
+    pub space_member_connections: Option<StrangerConnections>,
     /// BE-01: the protocol grants [`Self::max_uni_streams`] and
     /// [`Self::receive_window_bytes`] only once its handshake authenticated
     /// the peer ([`HubConnection::handshake_succeeded`]); until then the
@@ -445,6 +450,18 @@ pub struct ProtocolLimits {
     pub connection_timeout: Duration,
     pub frame_read_timeout: Duration,
     pub frame_write_timeout: Duration,
+}
+
+/// How a router knows an inbound peer (R-NET-1): which share of a
+/// protocol's connections it takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PeerStanding {
+    /// One of the account's devices or a contact's: no share caps it.
+    Account,
+    /// Known only as a member of one of the account's Spaces.
+    SpaceMember,
+    /// Not known at all.
+    Stranger,
 }
 
 /// What the strangers -- peers a router's known peers do not name -- may
@@ -549,6 +566,11 @@ impl ProtocolLimits {
     const fn bot_add() -> Self {
         let mut limits = Self::new(BOT_ADD_CONNECTIONS, 1, 1, 5, 130, 5, 15);
         limits.stranger_connections = Some(BOT_ADD_STRANGERS);
+        limits.space_member_connections = Some(StrangerConnections {
+            total: 4,
+            per_source: 2,
+            relayed: 2,
+        });
         limits.receive_window_bytes = Some(
             (2 * (hub_core::bot_add::BOT_ADD_PREVIEW_RESPONSE_BYTES
                 + hub_core::frame::FRAME_HEADER_LEN)) as u32,
@@ -595,6 +617,11 @@ impl ProtocolLimits {
             per_source: 4,
             relayed: 4,
         });
+        limits.space_member_connections = Some(StrangerConnections {
+            total: 2,
+            per_source: 2,
+            relayed: 2,
+        });
         limits.receive_window_bytes = Some(
             (2 * (hub_core::account_backup_buddy::BACKUP_FILE_CHUNK_BODY_BYTES + FRAME_HEADER_LEN))
                 as u32,
@@ -613,6 +640,11 @@ impl ProtocolLimits {
             per_source: 4,
             relayed: 4,
         });
+        limits.space_member_connections = Some(StrangerConnections {
+            total: 1,
+            per_source: 1,
+            relayed: 1,
+        });
         limits.receive_window_bytes = Some(
             (2 * (hub_core::profile_photo::PROFILE_PHOTO_RESPONSE_BODY_BYTES + FRAME_HEADER_LEN))
                 as u32,
@@ -629,6 +661,11 @@ impl ProtocolLimits {
             total: 12,
             per_source: 4,
             relayed: 4,
+        });
+        limits.space_member_connections = Some(StrangerConnections {
+            total: 2,
+            per_source: 2,
+            relayed: 2,
         });
         limits.receive_window_bytes = Some(
             (2 * (hub_core::sticker_pack::STICKER_PACK_RESPONSE_BODY_BYTES + FRAME_HEADER_LEN))
@@ -675,6 +712,7 @@ impl ProtocolLimits {
             max_uni_streams: 0,
             receive_window_bytes: None,
             stranger_connections: None,
+            space_member_connections: None,
             streams_after_handshake: false,
             post_alpn_accept_timeout: Duration::from_secs(handshake_seconds),
             handler_timeout: Some(Duration::from_secs(connection_seconds)),
@@ -838,6 +876,7 @@ pub struct ProtocolRuntime {
     /// The strangers' share and its per-source budget, when the protocol
     /// sets one.
     strangers: Option<(Arc<Semaphore>, Arc<SourceAddressBudget>)>,
+    space_members: Option<(Arc<Semaphore>, Arc<SourceAddressBudget>)>,
     stranger_authority: AuthorityTransferResources,
     /// The protocol's streams across all its connections; each connection
     /// also holds its own share ([`ConnectionStreams`], TH-32).
@@ -859,6 +898,14 @@ pub struct StreamPermit {
     _protocol: OwnedSemaphorePermit,
 }
 
+/// One share's total and its per-source and relayed split.
+fn share_budget(share: StrangerConnections) -> (Arc<Semaphore>, Arc<SourceAddressBudget>) {
+    (
+        Arc::new(Semaphore::new(share.total)),
+        SourceAddressBudget::new(share.per_source, share.relayed, share.total),
+    )
+}
+
 impl ProtocolRuntime {
     #[must_use]
     pub fn new(limits: ProtocolLimits) -> Self {
@@ -876,16 +923,8 @@ impl ProtocolRuntime {
                         .unwrap_or(limits.max_connections),
                 )
             }),
-            strangers: limits.stranger_connections.map(|strangers| {
-                (
-                    Arc::new(Semaphore::new(strangers.total)),
-                    SourceAddressBudget::new(
-                        strangers.per_source,
-                        strangers.relayed,
-                        strangers.total,
-                    ),
-                )
-            }),
+            strangers: limits.stranger_connections.map(share_budget),
+            space_members: limits.space_member_connections.map(share_budget),
             stranger_authority: AuthorityTransferResources::with_source_share(
                 FRIEND_PACKET_STRANGERS.total * FRIEND_PACKET_STRANGER_AUTHORITY_BYTES,
                 FRIEND_PACKET_STRANGERS.per_source * FRIEND_PACKET_STRANGER_AUTHORITY_BYTES,
@@ -917,6 +956,27 @@ impl ProtocolRuntime {
         direct_ip: Option<IpAddr>,
         known: bool,
     ) -> Result<InboundConnectionPermit, ProtocolResourceError> {
+        self.try_acquire_inbound_connection_as(
+            endpoint_id,
+            direct_ip,
+            if known {
+                PeerStanding::Account
+            } else {
+                PeerStanding::Stranger
+            },
+        )
+    }
+
+    /// [`Self::try_acquire_inbound_connection`] for a peer of `standing`: a
+    /// Space member takes a place in the Space members' share when the
+    /// protocol sets one, and counts as known otherwise.
+    pub fn try_acquire_inbound_connection_as(
+        &self,
+        endpoint_id: EndpointId,
+        direct_ip: Option<IpAddr>,
+        standing: PeerStanding,
+    ) -> Result<InboundConnectionPermit, ProtocolResourceError> {
+        let known = standing != PeerStanding::Stranger;
         let mut counts = self
             .inbound_connections
             .lock()
@@ -934,6 +994,18 @@ impl ProtocolRuntime {
                 let source = sources
                     .try_acquire(direct_ip)
                     .ok_or(ProtocolResourceError::StrangerConnectionLimit)?;
+                Some((place, source))
+            }
+            _ => None,
+        };
+        let space_member = match (&self.space_members, standing) {
+            (Some((total, sources)), PeerStanding::SpaceMember) => {
+                let place = Arc::clone(total)
+                    .try_acquire_owned()
+                    .map_err(|_| ProtocolResourceError::SpaceMemberConnectionLimit)?;
+                let source = sources
+                    .try_acquire(direct_ip)
+                    .ok_or(ProtocolResourceError::SpaceMemberConnectionLimit)?;
                 Some((place, source))
             }
             _ => None,
@@ -973,6 +1045,7 @@ impl ProtocolRuntime {
             inbound_ips: self.inbound_ips.clone(),
             _source: source,
             _stranger: stranger,
+            _space_member: space_member,
             known,
         })
     }
@@ -1020,6 +1093,7 @@ pub struct InboundConnectionPermit {
     inbound_ips: Arc<Mutex<HashMap<IpAddr, usize>>>,
     _source: Option<SourceAddressPermit>,
     _stranger: Option<(OwnedSemaphorePermit, SourceAddressPermit)>,
+    _space_member: Option<(OwnedSemaphorePermit, SourceAddressPermit)>,
     known: bool,
 }
 
@@ -1718,7 +1792,28 @@ mod source_address_budget_tests {
             strangers.total,
             "{protocol:?}: strangers stop at their share"
         );
-        let friends: Vec<_> = (0..limits.max_connections - strangers.total)
+        // Space members (one person's many accounts in a public Space) take
+        // only their own share, never a contact's place.
+        let members = limits
+            .space_member_connections
+            .expect("a Space members' share");
+        let space: Vec<_> = (0..20u8)
+            .map_while(|index| {
+                runtime
+                    .try_acquire_inbound_connection_as(
+                        peer(220 + index),
+                        None,
+                        super::PeerStanding::SpaceMember,
+                    )
+                    .ok()
+            })
+            .collect();
+        assert_eq!(
+            space.len(),
+            members.relayed.min(members.total),
+            "{protocol:?}"
+        );
+        let friends: Vec<_> = (0..limits.max_connections - strangers.total - space.len())
             .map(|index| {
                 let source = if index % 2 == 0 {
                     None
@@ -1730,7 +1825,12 @@ mod source_address_budget_tests {
                     .expect("a friend is admitted while strangers flood")
             })
             .collect();
-        drop((relayed, one_place, elsewhere, friends));
+        drop((relayed, one_place, elsewhere, space, friends));
+    }
+
+    #[test]
+    fn bot_add_space_members_never_lock_out_a_relayed_owner() {
+        strangers_never_lock_out_a_relayed_friend(HubProtocol::BotAdd);
     }
 
     #[test]
@@ -2454,6 +2554,8 @@ pub enum ProtocolResourceError {
     SourceConnectionLimit,
     #[error("protocol inbound connection limit reached for peers the router does not know")]
     StrangerConnectionLimit,
+    #[error("protocol inbound connection limit reached for peers known only as Space members")]
+    SpaceMemberConnectionLimit,
     #[error("protocol stream limit reached")]
     StreamLimit,
     #[error("admitted pairing pre-authorization session limit reached")]

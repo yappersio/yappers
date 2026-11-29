@@ -645,6 +645,46 @@ async fn a_hanging_join_is_cut_off_and_left() {
     assert_eq!(*lock(&host.service.stranger_joins), 0);
 }
 
+/// A cut-off join that lands later never runs unverified: its room stays
+/// pending, the bot leaves it as soon as its copy shows the membership, and
+/// only then is the room released.
+#[tokio::test]
+async fn a_cut_off_join_that_lands_later_is_left_while_still_pending() {
+    let fixture = Fixture::new();
+    let mut host = start_host(
+        &fixture,
+        AddAnswers {
+            join_delay: Some(Duration::from_secs(30)),
+            ..answers()
+        },
+    );
+    {
+        let service = Arc::get_mut(&mut host.service).unwrap();
+        service.stranger_join_within = Duration::from_millis(200);
+        service.cut_off_poll = Duration::from_millis(20);
+        service.cut_off_watch = Duration::from_secs(30);
+    }
+    host.bot.set_add_policy(BotAddPolicy::Public).unwrap();
+    let room = hex(fixture.room.as_bytes());
+    assert_eq!(
+        host.add(fixture.request(1, BotAddMode::Standard)).await,
+        BotAddOutcome::JoinFailed
+    );
+    assert_eq!(host.leaves(), 1);
+    // The answer is out, but the room is still held while the watch runs.
+    assert!(host.bot.host().is_room_pending(&room));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(host.bot.host().is_room_pending(&room));
+    // The late acceptance lands: the bot leaves it and only then lets go.
+    lock(&host.account.add).member = true;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while host.bot.host().is_room_pending(&room) {
+        assert!(Instant::now() < deadline, "the cut-off room was never left");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(host.leaves(), 2);
+}
+
 #[test]
 fn every_join_ends_before_the_app_stops_waiting() {
     // The app waits 110 s for an answer; a join plus a full verification

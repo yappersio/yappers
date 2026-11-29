@@ -200,6 +200,26 @@ impl KnownPeerEndpoints {
             .contains(endpoint)
     }
 
+    /// How `endpoint` is known: through the account (its devices, its
+    /// contacts), only as a Space member, or not at all.
+    #[must_use]
+    pub fn standing(&self, endpoint: &iroh::EndpointId) -> crate::PeerStanding {
+        let state = self.state.read().unwrap_or_else(|error| error.into_inner());
+        let named = |group| {
+            state
+                .groups
+                .get(&group)
+                .is_some_and(|endpoints| endpoints.contains(endpoint))
+        };
+        if named(KnownPeerGroup::Account) {
+            crate::PeerStanding::Account
+        } else if named(KnownPeerGroup::Spaces) {
+            crate::PeerStanding::SpaceMember
+        } else {
+            crate::PeerStanding::Stranger
+        }
+    }
+
     fn knows_address(&self, ip: IpAddr, now: Instant) -> bool {
         self.state
             .read()
@@ -762,11 +782,11 @@ impl<H: HubProtocolHandler> ProtocolHandler for BoundedProtocolHandler<H> {
         if let Some(ip) = direct_ip {
             known_peers.note_direct_connection(connection.remote_id(), ip, Instant::now());
         }
-        let known = known_peers.contains(&connection.remote_id());
-        let permit = match self.runtime.try_acquire_inbound_connection(
+        let standing = known_peers.standing(&connection.remote_id());
+        let permit = match self.runtime.try_acquire_inbound_connection_as(
             connection.remote_id(),
             direct_ip,
-            known,
+            standing,
         ) {
             Ok(permit) => permit,
             Err(error) => {

@@ -67,6 +67,12 @@ const PER_SOURCE: usize = 6;
 /// end well within the app's wait, so the task never outlives its answer.
 const STRANGER_JOIN_WITHIN: Duration = Duration::from_secs(30);
 const OWNER_JOIN_WITHIN: Duration = Duration::from_secs(55);
+/// A join cut off by its timeout may still land later (the acceptance it
+/// sent is admitted by the room). Its room stays pending this long, and the
+/// bot leaves it the moment its copy shows the membership.
+const CUT_OFF_WATCH: Duration = Duration::from_secs(60 * 60);
+/// How often a cut-off room's membership is read.
+const CUT_OFF_POLL: Duration = Duration::from_secs(5);
 /// The most requesters one window remembers before it forgets empty ones.
 const TRACKED_REQUESTERS: usize = 1_024;
 /// The most request ids the replay cache holds; the freshness window bounds
@@ -217,6 +223,8 @@ pub struct AddService {
     verify_within: Duration,
     stranger_join_within: Duration,
     owner_join_within: Duration,
+    cut_off_watch: Duration,
+    cut_off_poll: Duration,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
@@ -258,11 +266,15 @@ impl Drop for JoinSlot<'_> {
 struct PendingRoom<'a> {
     bot: &'a Bot,
     room: String,
+    /// Handed to a cut-off watch, which releases the room itself.
+    handed_over: bool,
 }
 
 impl Drop for PendingRoom<'_> {
     fn drop(&mut self) {
-        self.bot.host().release_room(&self.room);
+        if !self.handed_over {
+            self.bot.host().release_room(&self.room);
+        }
     }
 }
 
@@ -286,6 +298,8 @@ impl AddService {
             verify_within: VERIFY_WITHIN,
             stranger_join_within: STRANGER_JOIN_WITHIN,
             owner_join_within: OWNER_JOIN_WITHIN,
+            cut_off_watch: CUT_OFF_WATCH,
+            cut_off_poll: CUT_OFF_POLL,
             task: Mutex::new(None),
         })
     }
@@ -499,11 +513,12 @@ impl AddService {
         // A room this call joins stays pending until the requester is verified:
         // the script sees none of it and sends nothing into it, and a mirror
         // starts only after.
-        let _pending = (!was_member).then(|| {
+        let mut pending = (!was_member).then(|| {
             self.bot.host().hold_room(&room);
             PendingRoom {
                 bot: &self.bot,
                 room: room.clone(),
+                handed_over: false,
             }
         });
         if !was_member {
@@ -534,9 +549,15 @@ impl AddService {
                     return Err(BotAddOutcome::JoinFailed);
                 }
                 Err(_) => {
-                    // A join cut off half way may have landed: leave whatever it did.
+                    // A join cut off half way may have landed, or may land later
+                    // (its acceptance is out): leave now, and keep the room
+                    // pending under a watch that leaves it when it shows up.
                     tracing::info!(bot = %self.bot.name(), "bot add: the join timed out");
                     self.leave(&room).await;
+                    if let Some(pending) = pending.as_mut() {
+                        pending.handed_over = true;
+                    }
+                    self.watch_cut_off(room.clone());
                     return Err(BotAddOutcome::JoinFailed);
                 }
             }
@@ -570,6 +591,42 @@ impl AddService {
         } else {
             BotAddOutcome::Joined
         })
+    }
+
+    /// Keeps a cut-off join's room pending (no script events, no messages,
+    /// no mirror) and leaves it as soon as this account's copy shows it a
+    /// member, for [`CUT_OFF_WATCH`]; then releases it.
+    fn watch_cut_off(&self, room: String) {
+        let account = Arc::clone(&self.account);
+        let bot = Arc::clone(&self.bot);
+        let (watch, poll) = (self.cut_off_watch, self.cut_off_poll);
+        tokio::spawn(async move {
+            let deadline = Instant::now() + watch;
+            while Instant::now() < deadline {
+                tokio::time::sleep(poll).await;
+                let member = account
+                    .call(AccountCall::IsMember {
+                        space: room.clone(),
+                    })
+                    .await
+                    .ok()
+                    .and_then(|value| value["member"].as_bool())
+                    .unwrap_or(false);
+                if member {
+                    tracing::info!(bot = %bot.name(), "bot add: a cut-off join landed; leaving");
+                    let _ = bot
+                        .execute(
+                            ControlCommand::LeaveSpace {
+                                space: room.clone(),
+                            },
+                            &Origin::Local,
+                        )
+                        .await;
+                    break;
+                }
+            }
+            bot.host().release_room(&room);
+        });
     }
 
     async fn leave(&self, room: &str) {
