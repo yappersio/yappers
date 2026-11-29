@@ -261,3 +261,65 @@ fn referenced_peer_records_survive_expiry_and_consumed_pages_release_in_64_page_
         .unwrap();
     assert!(repo.record_progress(account, job).unwrap().is_none());
 }
+
+/// Never-brick R12: a job row this build cannot decode is deleted with its pages by the
+/// cleanup sweep instead of being kept (and charged) for good.
+#[test]
+fn an_undecodable_job_row_and_its_pages_are_deleted() {
+    let f = Fixture::new();
+    let account = f.local.account();
+    let repo = f.store.mailbox();
+    let pages = vec![vec![42; 100]; 70];
+    let job = [192; 16];
+    repo.begin_record_download(
+        account,
+        f.peer.account(),
+        Fixture::stores()[0],
+        job,
+        head(&pages),
+        true,
+        1000,
+    )
+    .unwrap();
+    for (index, page) in pages.iter().enumerate() {
+        repo.stage_record_page(account, job, index as u32, page, 1000)
+            .unwrap();
+    }
+    // Damage the job row in place, keeping its charged length.
+    {
+        let tx = crate::durable_write(&f.store.database()).unwrap();
+        {
+            let mut table = tx
+                .open_table(crate::mailbox::schema::MAILBOX_RESTORE_JOBS)
+                .unwrap();
+            let key = super::super::super::job_key(account, job);
+            let length = table.get(key.as_slice()).unwrap().unwrap().value().len();
+            table
+                .insert(key.as_slice(), vec![0xff; length].as_slice())
+                .unwrap();
+        }
+        tx.commit().unwrap();
+    }
+    let mut cursor = Default::default();
+    for _ in 0..4 {
+        let page = repo
+            .cleanup_record_downloads(account, 1001, cursor)
+            .unwrap();
+        match page.next {
+            Some(next) => cursor = next,
+            None => break,
+        }
+    }
+    assert!(repo.staged_record_page(account, job, 0).is_err());
+    assert!(repo.staged_record_page(account, job, 69).is_err());
+    let read = f.store.database().begin_read().unwrap();
+    let table = read
+        .open_table(crate::mailbox::schema::MAILBOX_RESTORE_JOBS)
+        .unwrap();
+    assert!(
+        table
+            .get(super::super::super::job_key(account, job).as_slice())
+            .unwrap()
+            .is_none()
+    );
+}

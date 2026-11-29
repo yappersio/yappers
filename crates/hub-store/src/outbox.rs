@@ -220,6 +220,7 @@ pub struct OutboxRepository<'store> {
 
 mod audit;
 mod codec;
+mod give_up;
 mod mailbox;
 mod metadata;
 mod pending_index;
@@ -231,6 +232,7 @@ mod terminal;
 pub(crate) use audit::audit_delivery_history;
 pub(crate) use audit::audit_packet_allocators;
 use codec::*;
+pub use give_up::{GiveUpPage, MAX_GIVE_UP_PAGE, UNDELIVERED_AFTER_MS};
 use metadata::{decode_meta, encode_meta};
 pub use pending_index::{PendingRouteCursor, PendingRoutePeerPage};
 pub(crate) use pending_index::{
@@ -1688,5 +1690,114 @@ mod tests {
             },
         };
         crate::account_view::put_trusted_checkpoint_for_test(store, &checkpoint);
+    }
+
+    /// Never-brick R4: deliveries pending past the undelivered window leave the queue as
+    /// `DeadLetter` and free the pending quota; an ended friendship cancels its pending
+    /// deliveries. Both page through the pending index.
+    #[test]
+    fn undelivered_deliveries_are_given_up_and_an_ended_route_is_cancelled() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let local = AccountId::from_bytes([1; 32]);
+        let peer = AccountId::from_bytes([9; 32]);
+        let local_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(10)).unwrap();
+        let peer_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(30)).unwrap();
+        let local_manifest = test_manifest(local, &local_device, Vec::new());
+        let peer_manifest = test_manifest(peer, &peer_device, Vec::new());
+        install_accepted_contact_for_test(&store, local, &local_manifest, peer);
+        let sender = SenderSelector {
+            account_id: local,
+            device_id: local_device.device_id(),
+            device_generation: 1,
+        };
+        let enqueue = |created_at_ms: u64, seed: u8| {
+            store
+                .outbox()
+                .enqueue_new(
+                    sender,
+                    peer,
+                    &mut PatternEntropy(seed),
+                    |allocation, entropy| {
+                        encrypt_packet_with_nonce(
+                            &local_device,
+                            &local_manifest,
+                            &peer_manifest,
+                            PacketMetadata {
+                                delivery_id: allocation.delivery_id,
+                                delivery_revision: allocation.delivery_revision,
+                                packet_seq: allocation.packet_seq,
+                                created_at_ms,
+                                expires_at_ms: None,
+                                kind: PacketKind::GENERIC,
+                                content_type: ContentType::new(
+                                    "application/octet-stream".to_owned(),
+                                )
+                                .unwrap(),
+                                schema_version: 1,
+                                payload_class: PayloadClass::INLINE,
+                            },
+                            allocation.nonce,
+                            b"never answered",
+                            entropy,
+                        )
+                    },
+                )
+                .unwrap()
+                .envelope
+                .delivery_id
+        };
+        let usage = || {
+            let read = store.database().begin_read().unwrap();
+            let table = read.open_table(schema::OUTBOX_USAGE).unwrap();
+            decode_usage(table.get(USAGE_KEY).unwrap().unwrap().value())
+                .unwrap()
+                .count
+        };
+        let old = [
+            enqueue(1_000, 100),
+            enqueue(2_000, 120),
+            enqueue(3_000, 140),
+        ];
+        let fresh = enqueue(1_000 + UNDELIVERED_AFTER_MS, 160);
+        assert_eq!(usage(), 4);
+        let now = 3_000 + UNDELIVERED_AFTER_MS;
+        let cutoff = now - UNDELIVERED_AFTER_MS;
+        let first = store
+            .outbox()
+            .give_up_undelivered(local, cutoff, now, None, 2)
+            .unwrap();
+        assert_eq!(first.given_up.len(), 2);
+        assert!(first.next_cursor.is_some());
+        let second = store
+            .outbox()
+            .give_up_undelivered(local, cutoff, now, first.next_cursor, 2)
+            .unwrap();
+        assert_eq!(second.given_up.len(), 1);
+        for id in old {
+            assert_eq!(
+                store.outbox().status(id).unwrap().unwrap().state,
+                OutboxState::DeadLetter
+            );
+        }
+        assert_eq!(usage(), 1, "the quota is free again");
+        assert_eq!(
+            store.outbox().get(fresh).unwrap().unwrap().state,
+            OutboxState::Pending
+        );
+        audit_pending_index(&store.database()).unwrap();
+
+        let cancelled = store
+            .outbox()
+            .cancel_pending_route(local, peer, now, None, MAX_GIVE_UP_PAGE)
+            .unwrap();
+        assert_eq!(cancelled.given_up, vec![(peer, fresh)]);
+        assert_eq!(cancelled.next_cursor, None);
+        assert_eq!(
+            store.outbox().status(fresh).unwrap().unwrap().state,
+            OutboxState::Cancelled
+        );
+        assert_eq!(usage(), 0);
+        audit_pending_index(&store.database()).unwrap();
     }
 }

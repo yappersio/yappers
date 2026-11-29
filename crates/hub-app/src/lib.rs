@@ -118,6 +118,7 @@ mod own_devices;
 mod privacy_test_endpoint;
 mod runtime_actor;
 pub mod sibling_wake;
+mod undelivered;
 pub use sibling_wake::ReadElsewhere;
 mod space_waker;
 mod sticker_animation;

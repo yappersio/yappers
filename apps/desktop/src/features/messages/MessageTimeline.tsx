@@ -199,7 +199,8 @@ function createDeliveryViewStore(): DeliveryViewStore {
           before !== undefined &&
             before.tick === view.tick &&
             before.label === view.label &&
-            before.actionable === view.actionable
+            before.actionable === view.actionable &&
+            before.resendable === view.resendable
             ? before
             : view,
         );
@@ -1033,6 +1034,17 @@ const DirectMessageRow = memo(function DirectMessageRow({
         label: text.editMessage,
         icon: <Pencil aria-hidden="true" />,
         onSelect: startEdit,
+      });
+    }
+    if (own && delivery?.resendable === true && message.text.trim().length > 0
+      && message.attachments.length === 0 && pendingId === null) {
+      items.push({
+        id: "resend",
+        label: text.retrySend,
+        icon: <RotateCcw aria-hidden="true" />,
+        onSelect: () => {
+          directSendQueue.enqueue({ accountId, peerAccountId: message.peerAccountId }, message.text);
+        },
       });
     }
     const current = actions.current;

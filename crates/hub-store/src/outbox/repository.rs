@@ -903,6 +903,18 @@ impl<'store> OutboxRepository<'store> {
         )
     }
 
+    /// Whether `delivery_id` is pending with no revision left to reseal it into.
+    fn revisions_exhausted(&self, delivery_id: DeliveryId) -> Result<bool, OutboxStoreError> {
+        let read = self.store.database().begin_read()?;
+        let outbox = read.open_table(schema::OUTBOX)?;
+        let Some(value) = outbox.get(delivery_id.as_bytes().as_slice())? else {
+            return Ok(false);
+        };
+        let meta = decode_meta(value.value())?;
+        Ok(meta.state == OutboxState::Pending
+            && meta.active_revision.saturating_add(1) >= MAX_REVISIONS_PER_DELIVERY)
+    }
+
     fn refresh_revision_inner<E, F>(
         &self,
         delivery_id: DeliveryId,
@@ -918,6 +930,18 @@ impl<'store> OutboxRepository<'store> {
             &mut E,
         ) -> Result<(PacketEnvelope, Option<Vec<u8>>), OutboxStoreError>,
     {
+        // Never-brick R5: a delivery resealed so often that its revisions ran out would stay
+        // pending for good with an envelope no one opens. It is given up as not delivered
+        // instead, which frees its place in the queue; the person can send it again.
+        if self.revisions_exhausted(delivery_id)? {
+            self.transition_terminal(
+                delivery_id,
+                OutboxState::DeadLetter,
+                hub_core::time::unix_now_ms_saturating(),
+                false,
+            )?;
+            return Err(OutboxStoreError::RevisionQuotaExceeded);
+        }
         let mut mailbox_seed = [0; 32];
         entropy.fill(&mut mailbox_seed)?;
         let write = crate::durable_write(&self.store.database())?;
@@ -1648,7 +1672,7 @@ impl<'store> OutboxRepository<'store> {
         Ok(status)
     }
 
-    fn transition_terminal_in_write(
+    pub(super) fn transition_terminal_in_write(
         &self,
         write: &redb::WriteTransaction,
         delivery_id: DeliveryId,

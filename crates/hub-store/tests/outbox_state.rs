@@ -1220,8 +1220,10 @@ fn failed_refresh_rolls_back_revision_identity_allocation() {
     store.outbox().audit(sender()).unwrap();
 }
 
+/// Never-brick R5: the refresh that would pass the revision quota gives the delivery up as not
+/// delivered (`DeadLetter`), so it leaves the queue instead of staying pending for good.
 #[test]
-fn revision_quota_and_multi_revision_cancel_are_bounded() {
+fn revision_quota_gives_the_delivery_up_instead_of_leaving_it_pending() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     let mut first_entropy = TwoFillEntropy::new(136, 137);
@@ -1230,7 +1232,7 @@ fn revision_quota_and_multi_revision_cancel_are_bounded() {
         .enqueue_new(sender(), recipient(), &mut first_entropy, build_envelope)
         .unwrap();
     // The quota is MAX_REVISIONS_PER_DELIVERY (64): revisions 0..=63 are
-    // usable, and the refresh that would create revision 64 is refused.
+    // usable, and the refresh that would create revision 64 gives the delivery up.
     for revision in 1..64_u8 {
         let mut entropy = TwoFillEntropy::new(170 + revision, 180 + revision);
         let refreshed = store
@@ -1251,20 +1253,11 @@ fn revision_quota_and_multi_revision_cancel_are_bounded() {
     assert_eq!(
         store
             .outbox()
-            .get(first.envelope.delivery_id)
+            .status(first.envelope.delivery_id)
             .unwrap()
-            .unwrap()
-            .envelope
-            .delivery_revision,
-        63
-    );
-    assert_eq!(
-        store
-            .outbox()
-            .cancel(first.envelope.delivery_id, 9_000)
             .unwrap()
             .state,
-        OutboxState::Cancelled
+        OutboxState::DeadLetter
     );
     store.outbox().audit(sender()).unwrap();
     drop(store);
@@ -1277,7 +1270,7 @@ fn revision_quota_and_multi_revision_cancel_are_bounded() {
             .unwrap()
             .unwrap()
             .state,
-        OutboxState::Cancelled
+        OutboxState::DeadLetter
     );
 }
 

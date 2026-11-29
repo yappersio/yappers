@@ -401,6 +401,9 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             let view = &prepared.checkpoint;
             validate_device(&view.checkpoint().snapshot.id_body.manifest, device)?;
             if let Some(&operation) = view.retirements().get(&peer) {
+                // Never-brick R4: the friendship ended, so its pending messages can never be
+                // delivered; they leave the queue now instead of filling it.
+                crate::undelivered::cancel_pending_messages(self.app, account, peer, created_at_ms);
                 let proof = self.app.store().relationships().prepare_retirement(
                     &prepared.evidence,
                     view,

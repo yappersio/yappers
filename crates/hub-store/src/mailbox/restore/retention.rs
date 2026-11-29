@@ -51,7 +51,8 @@ pub struct RecordCleanupCursor(Option<MailboxScanCursor>);
 pub struct RecordCleanupPage {
     /// Job rows inspected, including opaque or unusable entries.
     pub scanned: usize,
-    /// Unusable rows retained without starving later jobs.
+    /// Unusable rows (other than undecodable jobs, which are deleted) left without starving
+    /// later jobs.
     pub issues: usize,
     /// The next finite sweep opportunity, or None when this sweep ended.
     pub next: Option<RecordCleanupCursor>,
@@ -83,6 +84,7 @@ impl MailboxRepository<'_> {
             next: None,
         };
         let mut selected = None;
+        let mut undecodable = None;
         for item in table.range(start..end.as_slice())? {
             let (key, value) = item?;
             if cursor
@@ -108,6 +110,18 @@ impl MailboxRepository<'_> {
             let Some(row) = row
                 .filter(|row| row.account == account && job_key(account, row.job) == key.value())
             else {
+                // Never-brick R12: a job row this build cannot read still names its job in its
+                // key; it and its pages are deleted, so it never holds staging space for good.
+                // A live publication still naming it keeps it (it is that publication's state).
+                if key.value().len() == maximum
+                    && let Ok(job) = <[u8; 16]>::try_from(&key.value()[prefix.len()..])
+                    && table
+                        .get(publication::key(account, job).as_slice())?
+                        .is_none()
+                {
+                    undecodable = Some(job);
+                    break;
+                }
                 page.issues += 1;
                 if page.next.is_none() {
                     break;
@@ -124,11 +138,19 @@ impl MailboxRepository<'_> {
                 Err(_) => page.issues += 1,
             }
         }
-        if selected.is_none() && page.scanned < 64 {
+        if selected.is_none() && undecodable.is_none() && page.scanned < 64 {
             page.next = None;
         }
         drop(table);
         drop(read);
+        if let Some(job) = undecodable {
+            if !self.discard_undecodable_job(account, job)?
+                && let Some(RecordCleanupCursor(Some(after))) = &mut page.next
+            {
+                after.inclusive = true;
+            }
+            return Ok(page);
+        }
         if let Some(job) = selected {
             match self.discard_record_turn(account, job) {
                 Ok(false) => {
@@ -146,6 +168,31 @@ impl MailboxRepository<'_> {
         Ok(page)
     }
 }
+impl MailboxRepository<'_> {
+    /// Deletes up to 64 pages of a job whose row does not decode, then the row itself once its
+    /// pages are gone; answers whether the job is gone.
+    fn discard_undecodable_job(&self, account: AccountId, job: [u8; 16]) -> MailboxResult<bool> {
+        let tx = crate::durable_write(&self.store.database())?;
+        let start = page_key(account, job, 0);
+        let end = page_key(account, job, u32::MAX);
+        let keys = tx
+            .open_table(schema::MAILBOX_RESTORE_PAGES)?
+            .range(start.as_slice()..=end.as_slice())?
+            .take(65)
+            .map(|entry| entry.map(|(key, _)| key.value().to_vec()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let more = keys.len() > 64;
+        for key in keys.into_iter().take(64) {
+            storage::remove(&tx, schema::MAILBOX_RESTORE_PAGES, &key)?;
+        }
+        if !more {
+            storage::remove(&tx, schema::MAILBOX_RESTORE_JOBS, &job_key(account, job))?;
+        }
+        tx.commit()?;
+        Ok(!more)
+    }
+}
+
 fn eligible(
     repo: &MailboxRepository<'_>,
     read: &redb::ReadTransaction,
