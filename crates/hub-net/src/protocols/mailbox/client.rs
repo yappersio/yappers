@@ -4,6 +4,7 @@ use super::{
     ClientError, MailboxSession, ReceiveBudget, SessionBinding, binding::ActiveRequests,
     session::SessionInner,
 };
+use crate::protocols::connection_pool::DialClass;
 use crate::protocols::hub_link::HubLink;
 use crate::{HubDialer, HubProtocol, IrohEndpoint, IrohEndpointAddr, protocols::ConnectionPool};
 use std::{
@@ -52,7 +53,7 @@ impl MailboxClient {
         } else {
             let _guard = self
                 .pool
-                .dial_guard(local, remote, HubProtocol::Mailbox)
+                .dial_guard(DialClass::Interactive, local, remote, HubProtocol::Mailbox)
                 .await
                 .map_err(|_| ClientError::Capacity)?;
             if let Some(lease) = self.pool.checkout(local, remote, HubProtocol::Mailbox) {
