@@ -156,7 +156,9 @@ mailbox_body! {
             CanonicalBytes<RecoveryContactSummary, 688>,
             { crate::limits::MAX_RELATIONSHIP_PEERS },
         >,
-        /// Bounded removed and blocked contact evidence.
+        /// Removed and blocked contact evidence. Current devices write none: blocks are
+        /// uncapped account records and retired peers have their own store, so no bounded copy
+        /// of them belongs here, and no restore step reads it.
         retired: BoundedVec<CanonicalBytes<RetiredContact, 104>, 65536>,
     }
 }
