@@ -145,11 +145,18 @@ impl PushRegistration {
         privacy: bool,
         notifications_allowed: Option<bool>,
     ) -> io::Result<Self> {
-        let record = storage
-            .load()?
-            .map(|bytes| PushRecord::decode(&bytes))
-            .transpose()?
-            .unwrap_or_default();
+        // Never-brick D02: a record that does not decode (damaged, an impossible state) opens as
+        // the default and the next choice rewrites it. Only a newer app's record (`Unsupported`)
+        // is refused: its data is good and an update reads it.
+        let record = match storage.load()?.map(|bytes| PushRecord::decode(&bytes)) {
+            None => PushRecord::default(),
+            Some(Ok(record)) => record,
+            Some(Err(error)) if error.kind() == io::ErrorKind::Unsupported => return Err(error),
+            Some(Err(error)) => {
+                tracing::warn!(%error, "push settings are damaged; they open as the default");
+                PushRecord::default()
+            }
+        };
         // A cold native wake has no WebView policy yet. The existing durable
         // off/unregister state retains suppression without a settings-schema change.
         let notifications_allowed = notifications_allowed

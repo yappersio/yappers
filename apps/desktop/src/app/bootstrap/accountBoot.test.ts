@@ -145,16 +145,20 @@ describe("the account boot", () => {
     ]);
   });
 
-  it("does not bind or acknowledge a failed purge, and retries it at the next boot", async () => {
+  it("does not acknowledge a failed purge, still binds, and retries it at the next boot", async () => {
     const test = harness({ pending: [SLOT_B], failPurges: 1 });
-    await expect(runAccountBoot(test.deps)).rejects.toThrow("storage refused");
-    expect(test.order).toEqual(["purge-pending", `purge:${SLOT_B}`]);
-    expect(test.purges()).toBe(1);
-
     await runAccountBoot(test.deps);
     expect(test.order).toEqual([
       "purge-pending",
       `purge:${SLOT_B}`,
+      "bind",
+      "list",
+      `sweep:${SLOT_A},${SLOT_B}`,
+    ]);
+    expect(test.purges()).toBe(1);
+
+    await runAccountBoot(test.deps);
+    expect(test.order.slice(5)).toEqual([
       "purge-pending",
       `purge:${SLOT_B}`,
       `ack:${SLOT_B}`,
@@ -162,5 +166,12 @@ describe("the account boot", () => {
       "list",
       `sweep:${SLOT_A},${SLOT_B}`,
     ]);
+  });
+
+  it("binds without acknowledging when the purge never settles (D03)", async () => {
+    const test = harness({ pending: [SLOT_B] });
+    test.deps.purgeStorage = () => new Promise<void>(() => undefined);
+    await runAccountBoot(test.deps, 5);
+    expect(test.order).toEqual(["purge-pending", "bind", "list", `sweep:${SLOT_A},${SLOT_B}`]);
   });
 });

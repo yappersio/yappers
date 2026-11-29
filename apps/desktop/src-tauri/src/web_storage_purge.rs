@@ -5,7 +5,10 @@
 //! profile. The host records each wiped slot here before its directory goes;
 //! at boot the page clears those slots' page storage, acknowledges them, and
 //! only then binds. A page that dies mid-purge leaves its ids in the file, so
-//! the next boot retries.
+//! the next boot retries. A purge the WebView keeps failing (a damaged profile)
+//! must not keep the account from ever opening: each bind the purge refuses is
+//! counted with the id, and after [`MAX_BIND_REFUSALS`] the id is dropped and
+//! the account binds (never-brick D03).
 
 use std::{
     fs, io,
@@ -24,6 +27,12 @@ pub(crate) const WEB_STORAGE_PURGE_FILE: &str = "web-storage-purge.json";
 /// One purge update at a time: a start sweep, a removal and the page's ack rewrite one file.
 static PURGE_LOCK: Mutex<()> = Mutex::new(());
 
+/// Binds a slot's pending purge refuses before the purge is given up and the slot binds.
+pub(crate) const MAX_BIND_REFUSALS: u32 = 3;
+
+/// One pending slot and the binds its purge refused so far.
+type Entry = (SlotId, u32);
+
 fn purge_path(root: &Path) -> PathBuf {
     root.join(WEB_STORAGE_PURGE_FILE)
 }
@@ -33,7 +42,7 @@ fn purge_path(root: &Path) -> PathBuf {
 pub(crate) fn pending(root: &Path) -> Vec<SlotId> {
     let _held = PURGE_LOCK.lock_unpoisoned();
     match read(root) {
-        Ok(slots) => slots,
+        Ok(entries) => entries.into_iter().map(|(slot, _)| slot).collect(),
         Err(error) => {
             tracing::warn!(%error, "the page storage purge list is unreadable");
             Vec::new()
@@ -41,54 +50,70 @@ pub(crate) fn pending(root: &Path) -> Vec<SlotId> {
     }
 }
 
+/// Counts one bind the pending purge of `slot` refused. Answers whether the bind stays
+/// refused: after [`MAX_BIND_REFUSALS`] the purge is given up (the page could not delete
+/// the storage), the id leaves the list and the slot binds.
+pub(crate) fn refuse_bind(root: &Path, slot: &SlotId) -> io::Result<bool> {
+    let _held = PURGE_LOCK.lock_unpoisoned();
+    let mut entries = read(root)?;
+    let Some(index) = entries.iter().position(|(pending, _)| pending == slot) else {
+        return Ok(false);
+    };
+    let refusals = entries[index].1.saturating_add(1);
+    if refusals >= MAX_BIND_REFUSALS {
+        tracing::warn!(
+            slot = slot.as_str(),
+            "the page could not clear this slot's storage; the purge is given up"
+        );
+        entries.remove(index);
+        store(root, &entries)?;
+        return Ok(false);
+    }
+    entries[index].1 = refusals;
+    write(root, &entries)?;
+    Ok(true)
+}
+
 /// Records that `slot`'s page storage must go. A damaged list is replaced: only its ids
 /// could name a purge, and they are gone. A newer file is refused by the writer.
 pub(crate) fn mark(root: &Path, slot: &SlotId) -> io::Result<()> {
     let _held = PURGE_LOCK.lock_unpoisoned();
-    let mut slots = read_for_update(root)?;
-    if slots.iter().any(|pending| pending == slot) {
+    let mut entries = read_for_update(root)?;
+    if entries.iter().any(|(pending, _)| pending == slot) {
         return Ok(());
     }
-    slots.push(slot.clone());
-    write(root, &slots)
+    entries.push((slot.clone(), 0));
+    write(root, &entries)
 }
 
 /// Removes an id this process marked but never wiped: the account stays, so its page storage
 /// must stay too.
 pub(crate) fn discard(root: &Path, slot: &SlotId) -> io::Result<()> {
     let _held = PURGE_LOCK.lock_unpoisoned();
-    let mut slots = read_for_update(root)?;
-    let before = slots.len();
-    slots.retain(|pending| pending != slot);
-    if slots.len() == before {
+    let mut entries = read_for_update(root)?;
+    let before = entries.len();
+    entries.retain(|(pending, _)| pending != slot);
+    if entries.len() == before {
         return Ok(());
     }
-    if slots.is_empty() {
-        remove_list(root)
-    } else {
-        write(root, &slots)
-    }
+    store(root, &entries)
 }
 
 /// Removes the ids the page cleared. Every other id stays pending for the next boot.
 pub(crate) fn acknowledge(root: &Path, slots: &[SlotId]) -> io::Result<()> {
     let _held = PURGE_LOCK.lock_unpoisoned();
-    let mut pending = read(root)?;
-    let before = pending.len();
-    pending.retain(|pending| !slots.contains(pending));
-    if pending.len() == before {
+    let mut entries = read(root)?;
+    let before = entries.len();
+    entries.retain(|(pending, _)| !slots.contains(pending));
+    if entries.len() == before {
         return Ok(());
     }
-    if pending.is_empty() {
-        remove_list(root)
-    } else {
-        write(root, &pending)
-    }
+    store(root, &entries)
 }
 
-fn read(root: &Path) -> io::Result<Vec<SlotId>> {
+fn read(root: &Path) -> io::Result<Vec<Entry>> {
     let path = purge_path(root);
-    let values = match read_settings_file::<Vec<String>>(&path) {
+    let values = match read_settings_file::<Vec<(String, u32)>>(&path) {
         Ok(Some(values)) => values,
         Ok(None) => return Ok(Vec::new()),
         Err(SettingsFileError::NeedsNewerApp { found }) => {
@@ -102,19 +127,19 @@ fn read(root: &Path) -> io::Result<Vec<SlotId>> {
         }
         Err(SettingsFileError::Io(error)) => return Err(error),
     };
-    let mut slots: Vec<SlotId> = Vec::new();
-    for value in values {
+    let mut entries: Vec<Entry> = Vec::new();
+    for (value, refusals) in values {
         if let Ok(slot) = SlotId::parse(&value)
-            && !slots.contains(&slot)
+            && !entries.iter().any(|(pending, _)| *pending == slot)
         {
-            slots.push(slot);
+            entries.push((slot, refusals));
         }
     }
-    Ok(slots)
+    Ok(entries)
 }
 
 /// A damaged list cannot name any purge, so the next mark starts a complete one.
-fn read_for_update(root: &Path) -> io::Result<Vec<SlotId>> {
+fn read_for_update(root: &Path) -> io::Result<Vec<Entry>> {
     match read(root) {
         Ok(slots) => Ok(slots),
         Err(error) if error.kind() == io::ErrorKind::InvalidData => {
@@ -125,9 +150,21 @@ fn read_for_update(root: &Path) -> io::Result<Vec<SlotId>> {
     }
 }
 
-fn write(root: &Path, slots: &[SlotId]) -> io::Result<()> {
-    let values = slots.iter().map(SlotId::as_str).collect::<Vec<&str>>();
+fn write(root: &Path, entries: &[Entry]) -> io::Result<()> {
+    let values = entries
+        .iter()
+        .map(|(slot, refusals)| (slot.as_str(), *refusals))
+        .collect::<Vec<(&str, u32)>>();
     write_settings_file(&purge_path(root), &values)
+}
+
+/// Writes `entries`, or removes the file when none is left.
+fn store(root: &Path, entries: &[Entry]) -> io::Result<()> {
+    if entries.is_empty() {
+        remove_list(root)
+    } else {
+        write(root, entries)
+    }
 }
 
 fn remove_list(root: &Path) -> io::Result<()> {
@@ -176,5 +213,22 @@ mod tests {
         fs::write(purge_path(root.path()), b"[\"not-a-slot\"").unwrap();
         mark(root.path(), &a).unwrap();
         assert_eq!(pending(root.path()), vec![a]);
+    }
+
+    /// D03 (never-brick): a purge the page can never finish refuses only a bounded number
+    /// of binds, then the slot binds and the id leaves the list.
+    #[test]
+    fn a_purge_that_keeps_failing_stops_refusing_the_bind() {
+        let root = tempfile::tempdir().unwrap();
+        let a = slot("0123456789abcdef");
+        let b = slot("fedcba9876543210");
+        mark(root.path(), &a).unwrap();
+        mark(root.path(), &b).unwrap();
+        for _ in 1..MAX_BIND_REFUSALS {
+            assert!(refuse_bind(root.path(), &a).unwrap());
+        }
+        assert!(!refuse_bind(root.path(), &a).unwrap(), "given up");
+        assert_eq!(pending(root.path()), vec![b], "only the other id stays");
+        assert!(!refuse_bind(root.path(), &a).unwrap());
     }
 }

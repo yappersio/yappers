@@ -2,8 +2,9 @@
 //!
 //! `my-yapps/index.json` lists the entries; each bundle is `my-yapps/<blake3>.xdc`, named by the
 //! BLAKE3 of its bytes (the app identity the wire and the trust card use), so the same bundle is
-//! kept once whatever its source. An unreadable index is an empty list (the files stay until the
-//! next add rewrites the index): the app always starts.
+//! kept once whatever its source. An unreadable index never loses the list: it is kept aside and
+//! the list is rebuilt from the bundles on disk (never-brick D06), so the app always starts and
+//! the next add keeps every earlier Yapp.
 
 use std::path::{Path, PathBuf};
 
@@ -77,7 +78,11 @@ impl MyYappsStore {
     ) -> std::io::Result<MyYapp> {
         std::fs::create_dir_all(&self.directory)?;
         let path = self.bundle_path(&yapp.id)?;
-        if !path.exists() {
+        // A bundle a crash left torn is not this Yapp: adding it again rewrites it.
+        let held = std::fs::read(&path).ok().is_some_and(|held| {
+            Some(hub_core::webxdc::app_bundle_hash(&held)) == hex_hash(&yapp.id)
+        });
+        if !held {
             write_atomic(&path, bytes)?;
         }
         let mut index = self.read();
@@ -120,11 +125,81 @@ impl MyYappsStore {
         Ok(Some((yapp, bytes)))
     }
 
+    /// The index. A missing one is empty. One that cannot be read (torn by a crash, written by
+    /// another build) is moved aside and the list is rebuilt from the bundles on disk, so no
+    /// later write drops the Yapps it listed.
     fn read(&self) -> Index {
-        std::fs::read(self.directory.join(INDEX))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+        let path = self.directory.join(INDEX);
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Index::default(),
+            Err(error) => {
+                tracing::warn!(%error, "the My Yapps index could not be read");
+                return self.rebuilt();
+            }
+        };
+        match serde_json::from_slice(&bytes) {
+            Ok(index) => index,
+            Err(error) => {
+                tracing::warn!(%error, "the My Yapps index is damaged; it is rebuilt from the bundles");
+                let aside = self.directory.join(format!("{INDEX}.damaged"));
+                if let Err(error) = std::fs::rename(&path, &aside) {
+                    tracing::warn!(%error, "the damaged My Yapps index was not kept aside");
+                }
+                let index = self.rebuilt();
+                if let Err(error) = self.write(&index) {
+                    tracing::warn!(%error, "the rebuilt My Yapps index was not saved");
+                }
+                index
+            }
+        }
+    }
+
+    /// One entry per bundle on disk whose bytes match its name, named from its manifest.
+    fn rebuilt(&self) -> Index {
+        let Ok(entries) = std::fs::read_dir(&self.directory) else {
+            return Index::default();
+        };
+        let mut yapps = Vec::new();
+        for entry in entries.flatten() {
+            let file_name = entry.file_name();
+            let Some(id) = file_name
+                .to_str()
+                .and_then(|name| name.strip_suffix(".xdc"))
+            else {
+                continue;
+            };
+            let Some(hash) = hex_hash(id) else {
+                continue;
+            };
+            let Ok(bytes) = std::fs::read(entry.path()) else {
+                continue;
+            };
+            if hub_core::webxdc::app_bundle_hash(&bytes) != hash {
+                continue;
+            }
+            let file = format!("{id}.xdc");
+            let Ok(summary) = crate::webxdc::yapp_summary(&file, &bytes) else {
+                continue;
+            };
+            let added_at_ms = entry
+                .metadata()
+                .and_then(|metadata| metadata.modified())
+                .ok()
+                .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |at| u64::try_from(at.as_millis()).unwrap_or(u64::MAX));
+            yapps.push(MyYapp {
+                id: id.to_owned(),
+                name: summary.name,
+                description: summary.description,
+                file_name: file,
+                size: bytes.len() as u64,
+                version: None,
+                source: MyYappSource::File,
+                added_at_ms,
+            });
+        }
+        Index { yapps }
     }
 
     fn write(&self, index: &Index) -> std::io::Result<()> {
@@ -156,10 +231,17 @@ pub(crate) fn hex_hash(id: &str) -> Option<[u8; 32]> {
         .ok()
 }
 
+/// Writes `bytes` to a temporary beside `path`, syncs it, then renames it over `path`: a crash
+/// leaves the old file or the whole new one, never a torn or empty one.
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
     let temporary = path.with_extension("tmp");
-    std::fs::write(&temporary, bytes)?;
-    std::fs::rename(&temporary, path)
+    let mut file = std::fs::File::create(&temporary)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&temporary, path)?;
+    hub_store::sync_directory(path)
 }
 
 #[cfg(test)]
@@ -240,8 +322,64 @@ mod tests {
         );
     }
 
+    fn xdc(name: &str) -> Vec<u8> {
+        use std::io::Write as _;
+        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        writer.start_file("index.html", options).unwrap();
+        writer.write_all(b"<p>hi</p>").unwrap();
+        writer.start_file("manifest.toml", options).unwrap();
+        writer
+            .write_all(
+                format!(
+                    "name = \"{name}\"
+"
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        writer.finish().unwrap().into_inner()
+    }
+
+    /// D06 (never-brick): a torn index must not turn into an empty list that the next add then
+    /// saves over every earlier Yapp, and a torn bundle is repaired by adding it again.
     #[test]
-    fn a_damaged_index_is_an_empty_list_and_a_changed_bundle_is_refused() {
+    fn a_torn_index_is_rebuilt_from_the_bundles_and_the_next_add_keeps_them() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = MyYappsStore::new(directory.path());
+        let chess_bytes = xdc("Chess");
+        let list_bytes = xdc("List");
+        let chess = entry(&chess_bytes, "Chess", 1, MyYappSource::File);
+        let list = entry(&list_bytes, "List", 2, MyYappSource::File);
+        store.put(chess.clone(), &chess_bytes, None).unwrap();
+        std::fs::write(directory.path().join(DIRECTORY).join(INDEX), b"").unwrap();
+        let rebuilt = store.list();
+        assert_eq!(rebuilt.len(), 1, "the bundle on disk is listed again");
+        assert_eq!(rebuilt[0].id, chess.id);
+        assert_eq!(rebuilt[0].name, "Chess");
+        store.put(list.clone(), &list_bytes, None).unwrap();
+        let mut ids = store
+            .list()
+            .into_iter()
+            .map(|yapp| yapp.id)
+            .collect::<Vec<_>>();
+        ids.sort();
+        let mut expected = vec![chess.id.clone(), list.id.clone()];
+        expected.sort();
+        assert_eq!(ids, expected, "the add kept the earlier Yapp");
+
+        // A zero-length bundle (a crash before its data reached the disk) is rewritten.
+        let bundle = directory
+            .path()
+            .join(DIRECTORY)
+            .join(format!("{}.xdc", list.id));
+        std::fs::write(&bundle, b"").unwrap();
+        store.put(list.clone(), &list_bytes, None).unwrap();
+        assert!(store.get(&list.id).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_changed_bundle_is_refused_and_left_out_of_a_rebuilt_list() {
         let directory = tempfile::tempdir().unwrap();
         let store = MyYappsStore::new(directory.path());
         let chess = entry(b"chess", "Chess", 1, MyYappSource::File);
@@ -256,6 +394,7 @@ mod tests {
         .unwrap();
         assert!(store.get(&chess.id).is_err());
         std::fs::write(directory.path().join(DIRECTORY).join(INDEX), b"{not json").unwrap();
+        // The changed bundle no longer matches its name, so the rebuilt list skips it.
         assert!(store.list().is_empty());
         // A path-like id never names a file.
         assert!(store.get("../index").is_err() || store.get("../index").unwrap().is_none());

@@ -801,3 +801,44 @@ fn push_decision_counter_is_durable_before_send_and_does_not_depend_on_wall_time
     registered(&push);
     assert!(record(&settings).decision_version > first);
 }
+
+/// D02 (never-brick): a damaged or undecodable settings record must not disable push for good;
+/// it opens as the default record and the next choice rewrites it. A record from a newer app
+/// is still refused (its data is good, the update reads it).
+#[test]
+fn a_damaged_record_opens_as_the_default_and_a_newer_one_is_refused() {
+    for damaged in [
+        vec![0xff; 7],
+        // version 1 with an impossible state tuple
+        postcard::to_allocvec(&(
+            1_u8,
+            Some(true),
+            None::<PushRegistrationPlain>,
+            None::<(IrohEndpointId, PushGatewayKeyId, [u8; 32], u64)>,
+            (9_u8, 9_u8),
+            false,
+            0_u64,
+        ))
+        .unwrap(),
+    ] {
+        let settings = Arc::new(Settings::default());
+        *settings.bytes.lock().unwrap() = Some(damaged);
+        let push = PushRegistration::open(settings.clone(), true, false, Some(true))
+            .expect("a damaged record opens as the default");
+        push.set_choice(true).unwrap();
+        assert_eq!(record(&settings).push_choice, Some(true), "rewritten");
+    }
+    let newer = postcard::to_allocvec(&(
+        2_u8,
+        Some(true),
+        None::<PushRegistrationPlain>,
+        None::<(IrohEndpointId, PushGatewayKeyId, [u8; 32], u64)>,
+        (0_u8, 0_u8),
+        false,
+        0_u64,
+    ))
+    .unwrap();
+    let settings = Arc::new(Settings::default());
+    *settings.bytes.lock().unwrap() = Some(newer);
+    assert!(PushRegistration::open(settings, true, false, Some(true)).is_err());
+}

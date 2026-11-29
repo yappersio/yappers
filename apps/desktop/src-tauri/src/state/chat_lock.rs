@@ -224,7 +224,10 @@ impl DesktopChatLock {
         match account {
             Some(account) if state.account == Some(account) => {
                 // The account did not change: the in-memory set is the one the lock and unlock
-                // paths keep in place, so no store table is read on a guard check.
+                // paths keep in place, so no store table is read on a guard check. A read that
+                // failed before and works again ends the fail-closed state: the loaded set is
+                // still this account's.
+                state.read_failed = false;
             }
             Some(account) => {
                 // A failed first read leaves the account unloaded, so the next check retries it;
@@ -1175,6 +1178,33 @@ mod tests {
             state.chat_lock_blocks(dm()),
             "the loaded lock still refuses"
         );
+    }
+
+    /// D01 (never-brick): one transient identity read failure refuses every chat, and the next
+    /// good read of the same account must end that refusal instead of leaving it until restart.
+    #[tokio::test]
+    async fn a_transient_identity_read_failure_heals_on_the_next_good_read() {
+        let (_directory, state) = ready_state(Some("gate-pass")).await;
+        state
+            .chat_lock_set(&chat_key(dm()), true, gate("gate-pass"))
+            .await
+            .unwrap();
+        let other = ChatLockTarget::dm(AccountId::from_bytes([9; 32]));
+        assert!(!state.chat_lock_is_locked(other));
+        let marker = state.app.store().data_dir().join("identity.current");
+        let good = std::fs::read(&marker).unwrap();
+        std::fs::write(&marker, b"not a marker").unwrap();
+        assert!(
+            state.chat_lock_is_locked(other),
+            "a failed read fails closed"
+        );
+
+        std::fs::write(&marker, good).unwrap();
+        assert!(
+            !state.chat_lock_is_locked(other),
+            "the next good read of the same account ends the refusal"
+        );
+        assert!(state.chat_lock_is_locked(dm()), "the loaded lock stays");
     }
 
     /// FC-12: before any row was loaded, a failed read (a newer row layout, a damaged table)

@@ -1,6 +1,6 @@
 use super::{
     DesktopState, DesktopStateError, encode_id, now_ms,
-    settings_file::{read_settings_file, write_settings_file},
+    settings_file::{SettingsFileError, read_settings_file, write_settings_file},
 };
 use hub_app::push_registration::{
     PushDefaultReason, PushNetwork, PushRegistration, PushSettingsStorage, PushSnapshot, PushState,
@@ -26,7 +26,20 @@ use tokio::sync::watch;
 struct SettingsFile(PathBuf);
 impl PushSettingsStorage for SettingsFile {
     fn load(&self) -> io::Result<Option<Vec<u8>>> {
-        read_settings_file(&self.0).map_err(io::Error::other)
+        // Never-brick D02: a damaged envelope reads as no record (the next save replaces it);
+        // a newer app's file stays refused.
+        match read_settings_file(&self.0) {
+            Ok(bytes) => Ok(bytes),
+            Err(SettingsFileError::Parse(error)) => {
+                tracing::warn!(%error, "push settings file is damaged; it opens as the default");
+                Ok(None)
+            }
+            Err(error @ SettingsFileError::NeedsNewerApp { .. }) => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                error.to_string(),
+            )),
+            Err(SettingsFileError::Io(error)) => Err(error),
+        }
     }
     fn save(&self, bytes: &[u8]) -> io::Result<()> {
         write_settings_file(&self.0, &bytes)
@@ -396,6 +409,15 @@ mod tests {
         assert_eq!(loaded.push_choice, Some(false));
         assert!(loaded.unregister_pending);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+    /// D02 (never-brick): a damaged `push-settings.json` opens push with the default record
+    /// instead of disabling it until Start fresh.
+    #[test]
+    fn a_damaged_settings_file_keeps_push_available() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("push-settings.json"), b"{ torn").unwrap();
+        let push = DesktopPushSettings::open(dir.path(), false);
+        assert!(push.registration.is_some(), "push stays available");
     }
     #[test]
     fn a_wake_is_handled_only_when_it_ran_with_open_keys_and_in_time() {
