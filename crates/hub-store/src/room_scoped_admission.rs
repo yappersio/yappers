@@ -1287,6 +1287,23 @@ impl Store {
         Ok(table.get(object_id.as_bytes().as_slice())?.is_some())
     }
 
+    /// Which of `object_ids` this store holds, read in one transaction.
+    pub fn room_scoped_objects_held(
+        &self,
+        object_ids: impl IntoIterator<Item = ChannelObjectCommitmentDigest>,
+    ) -> Result<std::collections::BTreeSet<ChannelObjectCommitmentDigest>, RoomScopedAdmissionError>
+    {
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::ROOM_SCOPED_ADMISSION_OBJECTS)?;
+        let mut held = std::collections::BTreeSet::new();
+        for object_id in object_ids {
+            if table.get(object_id.as_bytes().as_slice())?.is_some() {
+                held.insert(object_id);
+            }
+        }
+        Ok(held)
+    }
+
     /// Deletes the durable channel objects `object_ids` names, those this
     /// store holds, in one durable write (P-MODERATION-SCALE: content a
     /// purge or prune covers keeps its signed operations as chain evidence

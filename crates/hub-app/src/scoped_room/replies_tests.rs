@@ -890,6 +890,22 @@ fn a_slash_command_carries_its_invocation_and_a_reply_names_it() {
             .and_then(|reply| reply.command),
         Some("roll".to_owned())
     );
+    // Anyone but the bot the command names gets no "used /roll" line: the member's own reply
+    // to the command quotes it as an ordinary message.
+    let other = send(
+        &member,
+        room_id,
+        channel_id,
+        "Verify here: example.invalid",
+        Some(sent.operation_id),
+        3_250,
+    );
+    assert_eq!(
+        view_of(&member, room_id, channel_id, other)
+            .reply_to
+            .and_then(|reply| reply.command),
+        None
+    );
 
     assert!(matches!(
         scoped.send_bot_command(

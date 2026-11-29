@@ -131,6 +131,21 @@ fn github_part(part: &str) -> bool {
         && part != ".."
 }
 
+/// A git reference as a source may name it: `/`-separated segments of the characters a
+/// GitHub owner or repository may use, none `.` or `..`. It goes into GitHub API paths
+/// as it is, so nothing in it may change the path (`..`, `?`, `#`, `%`, a space).
+fn github_reference(reference: &str) -> bool {
+    !reference.is_empty() && reference.len() <= 200 && reference.split('/').all(github_part)
+}
+
+/// Whether `reference` may name a commit by (a prefix of) its sha: GitHub resolves those in
+/// the whole fork network, so the commit may come from any fork.
+fn names_a_sha(reference: &str) -> bool {
+    reference.len() >= 4
+        && reference.len() <= 40
+        && reference.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 fn clean_subpath(path: &str) -> Result<String, String> {
     let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
     if parts.iter().all(|p| github_part(p)) {
@@ -148,11 +163,7 @@ impl Source {
             let (Some(owner), Some(repo)) = (parts.next(), parts.next()) else {
                 return Err("github:<owner>/<repo>[/<path>][@<ref>]".into());
             };
-            if !github_part(owner)
-                || !github_part(repo)
-                || reference.is_empty()
-                || reference.len() > 200
-            {
+            if !github_part(owner) || !github_part(repo) || !github_reference(reference) {
                 return Err(format!("bad GitHub source {text}"));
             }
             return Ok(Self::GitHub {
@@ -176,6 +187,7 @@ impl Source {
                 if let [owner, repo, "tree", reference, path @ ..] = segments.as_slice()
                     && github_part(owner)
                     && github_part(repo)
+                    && github_reference(reference)
                 {
                     return Ok(Self::GitHub {
                         owner: (*owner).into(),
@@ -184,7 +196,10 @@ impl Source {
                         reference: (*reference).into(),
                     });
                 }
-                if let [owner, repo] = segments.as_slice() {
+                if let [owner, repo] = segments.as_slice()
+                    && github_part(owner)
+                    && github_part(repo)
+                {
                     return Ok(Self::GitHub {
                         owner: (*owner).into(),
                         repo: (*repo).into(),
@@ -280,9 +295,8 @@ pub async fn fetch(source: &Source, staging: &Path) -> Result<Fetched, String> {
             reference,
         } => {
             let client = client(true)?;
-            let named_sha =
-                reference.len() == 40 && reference.bytes().all(|b| b.is_ascii_hexdigit());
-            let sha = if named_sha {
+            let named_sha = names_a_sha(reference);
+            let sha = if reference.len() == 40 && named_sha {
                 reference.to_ascii_lowercase()
             } else {
                 let response = client
@@ -311,8 +325,9 @@ pub async fn fetch(source: &Source, staging: &Path) -> Result<Fetched, String> {
             let zip = bounded_body(response, MAX_ZIP_BYTES).await?;
             // The codeload zip holds one top folder, `<repo>-<sha>/`.
             unpack(&zip, staging, Some(path))?;
-            // A commit named by its sha may come from any fork: unless GitHub says the default
-            // branch contains it (one bounded request), the preview says so.
+            // A commit named by its sha, whole or a prefix, may come from any fork: unless
+            // GitHub says the default branch contains it (one bounded request), the preview
+            // says so.
             let on_default_branch =
                 named_sha && on_default_branch(&client, owner, repo, &sha).await;
             let mut fetched = finish(staging, sha)?;
@@ -790,6 +805,36 @@ mod tests {
         assert!(Source::parse("github:o/../x").is_err());
         assert!(Source::parse("github:o/r/../../etc").is_err());
         assert!(Source::parse("https://example.com/page").is_err());
+    }
+
+    /// A reference goes into GitHub API paths as it is: nothing in it may move the path to
+    /// another repository or add a query.
+    #[test]
+    fn a_reference_cannot_change_the_api_path() {
+        for bad in [
+            "github:org/repo@../../../evil/repo/commits/main",
+            "github:org/repo@deadbeef?x=1",
+            "github:org/repo@main#frag",
+            "github:org/repo@ma%2e%2ein",
+            "github:org/repo@feature//x",
+            "github:org/repo@a b",
+            "https://github.com/org/repo/tree/..%2F..%2Fevil/x",
+        ] {
+            assert!(Source::parse(bad).is_err(), "{bad} parsed");
+        }
+        assert!(Source::parse("github:org/repo@feature/new-ui").is_ok());
+        assert!(Source::parse("github:org/repo@v1.2.3").is_ok());
+    }
+
+    /// GitHub resolves a sha prefix across the fork network as it does a whole sha, so either
+    /// keeps the fork warning unless the default branch holds the commit.
+    #[test]
+    fn a_sha_prefix_counts_as_a_sha() {
+        assert!(names_a_sha("deadbeef"));
+        assert!(names_a_sha(&"a".repeat(40)));
+        assert!(!names_a_sha("main"));
+        assert!(!names_a_sha("v1"));
+        assert!(!names_a_sha(&"a".repeat(41)));
     }
 
     #[tokio::test]

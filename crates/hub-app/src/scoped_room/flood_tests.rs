@@ -459,6 +459,20 @@ fn message_with_raw_plaintext(
     raw_plaintext: &[u8],
     now_ms: u64,
 ) -> (SignedRoomScopedOperation, RoomScopedAdmissionObject) {
+    message_after(author, room_id, channel_id, raw_plaintext, None, now_ms)
+}
+
+/// [`message_with_raw_plaintext`], or, with `reuse`, a further create
+/// signed right after the operation `reuse` names that names the very
+/// object it carries -- what only a modified client signs.
+fn message_after(
+    author: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    raw_plaintext: &[u8],
+    reuse: Option<(&SignedRoomScopedOperation, &RoomScopedAdmissionObject)>,
+    now_ms: u64,
+) -> (SignedRoomScopedOperation, RoomScopedAdmissionObject) {
     let local_authority = author
         .app
         .scoped_rooms()
@@ -483,16 +497,26 @@ fn message_with_raw_plaintext(
         .unwrap()
         .expect("the author holds the epoch key");
     let writer = authoring::writer_scope(room_id, channel_id, account_id, lane);
-    let (author_seq, previous) = authoring::next_author_step(
-        author.app.store(),
-        writer,
-        account_id,
-        author.device().device_id(),
-        author.device().generation(),
-    )
-    .unwrap();
-    let causal_parents =
-        authoring::causal_parents_excluding(author.app.store(), writer, previous).unwrap();
+    let (author_seq, previous, causal_parents) = match reuse {
+        Some((step, _)) => (
+            step.unsigned.id_body.author_seq + 1,
+            Some(step.unsigned.operation_id),
+            step.unsigned.id_body.causal_parents.clone(),
+        ),
+        None => {
+            let (author_seq, previous) = authoring::next_author_step(
+                author.app.store(),
+                writer,
+                account_id,
+                author.device().device_id(),
+                author.device().generation(),
+            )
+            .unwrap();
+            let causal_parents =
+                authoring::causal_parents_excluding(author.app.store(), writer, previous).unwrap();
+            (author_seq, previous, causal_parents)
+        }
+    };
     let identity = ChannelObjectIdentity {
         version: WireVersion::new(),
         scope: writer,
@@ -509,18 +533,27 @@ fn message_with_raw_plaintext(
             nonce: [32; 32],
         }),
     };
-    let encrypted = hub_crypto::encrypt_channel_object_with_epoch(
-        &epoch_key,
-        &identity,
-        raw_plaintext,
-        &mut OsEntropy,
-    )
-    .expect("encrypt the raw plaintext");
+    let object = match reuse {
+        Some((_, object)) => object.clone(),
+        None => {
+            let encrypted = hub_crypto::encrypt_channel_object_with_epoch(
+                &epoch_key,
+                &identity,
+                raw_plaintext,
+                &mut OsEntropy,
+            )
+            .expect("encrypt the raw plaintext");
+            RoomScopedAdmissionObject {
+                commitment: encrypted.commitment,
+                ciphertext: encrypted.ciphertext,
+            }
+        }
+    };
     let publication = ChannelObjectPublication {
         ext: Default::default(),
         version: WireVersion::new(),
         kind: ChannelPublicationKind::MESSAGE_CREATED,
-        commitment: encrypted.commitment.clone(),
+        commitment: object.commitment.clone(),
         original_create_operation_id: None,
         epoch_id,
     };
@@ -550,10 +583,6 @@ fn message_with_raw_plaintext(
             id_body,
         })
         .unwrap();
-    let object = RoomScopedAdmissionObject {
-        commitment: encrypted.commitment,
-        ciphertext: encrypted.ciphertext,
-    };
     (signed, object)
 }
 
@@ -820,6 +849,101 @@ fn a_released_edit_joins_the_objectless_list() {
         wanted.iter().any(|row| row.tip.operation_id == first),
         "{wanted:?}"
     );
+}
+
+/// An object two of an author's publications name is stored and charged
+/// once: a batch carrying both neither charges it twice nor, past the budget,
+/// charges it while storing nothing.
+#[test]
+fn an_object_two_publications_name_is_charged_once() {
+    let owner = TestAccount::create("flood-twice-owner");
+    let member = TestAccount::create("flood-twice-member");
+    let (room_id, channel_id) = room_with_members(&owner, &[&member], 1_000);
+    member.send(room_id, channel_id, "hello", 10_000);
+    let lane = lane_of(&member, room_id, channel_id, member.account_id());
+    import_scope(&member, &owner, room_id, lane);
+    let body = hub_core::channel_message_payload::ChannelMessageBody {
+        payload: hub_core::channel_message_payload::ChannelMessagePayload {
+            version: WireVersion::new(),
+            text: Some(hub_core::bounded::BoundedString::new("twice".to_owned()).unwrap()),
+            attachments: hub_core::bounded::BoundedVec::new(Vec::new()).unwrap(),
+            ext: Default::default(),
+        },
+        reply_to: None,
+    }
+    .encode()
+    .unwrap();
+    let (first, object) = message_with_raw_plaintext(&member, room_id, channel_id, &body, 20_000);
+    let (second, _) = message_after(
+        &member,
+        room_id,
+        channel_id,
+        &body,
+        Some((&first, &object)),
+        20_100,
+    );
+    let digest = object_of(&first).unwrap();
+    assert_eq!(object_of(&second), Some(digest));
+    let bytes = object.ciphertext.len() as u64;
+    let topic = index::channel_topic(room_id, channel_id).unwrap();
+    // The budget leaves room for exactly this object beside the earlier message.
+    let before = index::IndexBatch::new(&owner.app, room_id)
+        .budget(topic, member.account_id())
+        .unwrap();
+    flood::BUDGET_OVERRIDE.with(|limit| limit.set(Some(before + bytes)));
+    let report = owner
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, vec![first, second], vec![object])
+        .expect("the receiver admits both");
+    flood::BUDGET_OVERRIDE.with(|limit| limit.set(None));
+    assert!(report.rejected.is_empty(), "{report:?}");
+    assert!(owner.app.store().room_scoped_object_exists(digest).unwrap());
+    let batch = index::IndexBatch::new(&owner.app, room_id);
+    assert_eq!(
+        batch.budget(topic, member.account_id()).unwrap(),
+        before + bytes
+    );
+}
+
+/// No caps on self actions: the local account's own objects arriving from a
+/// sibling device are stored past any budget and charged to none.
+#[test]
+fn admission_charges_none_of_the_local_accounts_own_objects() {
+    let owner = TestAccount::create("flood-sibling-owner");
+    let (room_id, channel_id) = room_with_members(&owner, &[], 1_000);
+    for index in 0..5 {
+        owner.send(
+            room_id,
+            channel_id,
+            &text(index, 12 * 1_024),
+            10_000 + index * 60_000,
+        );
+    }
+    let lane = lane_of(&owner, room_id, channel_id, owner.account_id());
+    let operations = lane_operations(&owner, lane);
+    let objects = objects_of(&owner, &operations);
+    assert_eq!(objects.len(), 5);
+    // As a new sibling device holds the operations but not yet their objects.
+    let digests: Vec<_> = operations.iter().filter_map(object_of).collect();
+    owner
+        .app
+        .store()
+        .delete_room_scoped_objects(&digests)
+        .unwrap();
+    assert_eq!(held(&owner, &operations), 0);
+    flood::BUDGET_OVERRIDE.with(|limit| limit.set(Some(16 * 1_024)));
+    let report = owner
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, operations.clone(), objects);
+    flood::BUDGET_OVERRIDE.with(|limit| limit.set(None));
+    assert!(report.expect("admit the objects").rejected.is_empty());
+    assert_eq!(held(&owner, &operations), 5);
+    let topic = index::channel_topic(room_id, channel_id).unwrap();
+    let batch = index::IndexBatch::new(&owner.app, room_id);
+    assert_eq!(batch.budget(topic, owner.account_id()).unwrap(), 0);
+    assert_eq!(batch.space_budget(owner.account_id()).unwrap(), 0);
 }
 
 /// No caps on self actions: a rebuild charges none of the local account's

@@ -14,10 +14,7 @@ Releases are published to `yappersio/yappers-releases`. The crate's default rele
 - `yappers-server-<target-triple>` (or `.exe` on Windows)
 - `yappers-server-<target-triple>[.exe].sig`
 - `VERSION`
-- `install.sh`
-- `yappers-server.service`
-- `yappers-server-update.service`
-- `yappers-server-update.timer`
+- `install.sh` (it carries the systemd units itself)
 
 `VERSION` contains the release version. A single leading `v` is stripped, so
 `v1.2.3` and `1.2.3` name the same release and the signed form is `1.2.3`. It
@@ -51,10 +48,10 @@ openssl base64 -A -in signature.bin -out "${binary}.sig"
 ```
 
 The updater crate verifies that signature before staging an update. `install.sh`
-reads `VERSION`, builds the same message, and verifies it with OpenSSL 3 when
-available; when OpenSSL 3 is missing, it installs the binary and prints that the
-first `yappers-server update --check` is responsible for signature verification.
-Install OpenSSL 3 if you want the installer itself to reject a bad download.
+reads `VERSION`, builds the same message, and verifies it with OpenSSL 3. Without
+OpenSSL 3 it stops and installs nothing; `--no-verify` installs the binary
+unverified, which is not recommended. The systemd units `--systemd` and `--timer`
+install are written from `install.sh` itself, never downloaded.
 
 ## Install
 
