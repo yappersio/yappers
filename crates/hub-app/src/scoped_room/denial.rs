@@ -305,12 +305,13 @@ impl ScopedRoomUseCases {
     }
 
     /// Lifts every effective ban of `subject_account_id` this device has
-    /// admitted (`OBSERVED_UNBAN`, naming them in ascending id order). Needs
+    /// admitted (`OBSERVED_UNBAN`, naming them in ascending id order, in
+    /// as many chained unbans as `ROOM_SCOPED_OBSERVED_BANS` needs). Needs
     /// `unban`; refused with [`ScopedRoomError::NotBanned`] when no ban of
     /// the account is in force here. A ban concurrent with this unban, which
     /// it cannot name, stays in force. Restores no membership: the account
     /// joins again only through an invite, join link or approved request
-    /// authored after this unban. Returns the unban's own operation id.
+    /// authored after this unban. Returns the last unban's operation id.
     pub fn unban_member(
         &self,
         device: &DeviceKeyBundle,
@@ -340,24 +341,38 @@ impl ScopedRoomUseCases {
             });
         }
 
-        let action = RoomObservedUnbanAction {
-            version: WireVersion::new(),
-            subject_account_id,
-            observed_ban_ids: BoundedVec::new(observed)?,
-            ext: Default::default(),
-        };
-        let control = RoomScopedControlAction::observed_unban(&action)?;
+        // Never-brick SP-4: one unban names at most
+        // `ROOM_SCOPED_OBSERVED_BANS` bans, and each lifts only the bans it
+        // names, so concurrent bans past that bound are lifted by a chain of
+        // unbans committed together.
         let space = authoring::space_scope(room_id);
-        let unban = governance::sign(
-            &self.app,
-            device,
-            space,
-            &local_authority,
-            &control,
-            &[],
-            now_ms,
-        )?;
-        let operation_id = unban.unsigned.operation_id;
+        let mut unbans = Vec::new();
+        for chunk in observed.chunks(hub_core::limits::ROOM_SCOPED_OBSERVED_BANS) {
+            let action = RoomObservedUnbanAction {
+                version: WireVersion::new(),
+                subject_account_id,
+                observed_ban_ids: BoundedVec::new(chunk.to_vec())?,
+                ext: Default::default(),
+            };
+            let control = RoomScopedControlAction::observed_unban(&action)?;
+            let unban = governance::sign(
+                &self.app,
+                device,
+                space,
+                &local_authority,
+                &control,
+                &unbans,
+                now_ms,
+            )?;
+            unbans.push(unban);
+        }
+        let operation_id = unbans
+            .last()
+            .map(|unban| unban.unsigned.operation_id)
+            .ok_or(ScopedRoomError::NotBanned {
+                room_id,
+                account_id: subject_account_id,
+            })?;
 
         // An unban changes who may join this Space. The lanes of an
         // incarnation a ban ended stay cut, but a lane no denial ended is
@@ -373,7 +388,7 @@ impl ScopedRoomUseCases {
         }
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);
-        self.commit_one(room_id, unban, Vec::new(), &authorities, invalidations)?;
+        self.commit_operations(room_id, unbans, Vec::new(), &authorities, invalidations)?;
 
         Ok(operation_id)
     }
