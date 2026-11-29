@@ -86,6 +86,11 @@ export function scopedSpaceCapabilities(space: CapabilitySource | null): ScopedS
   };
 }
 
+/** Whether the local account may set a Yapp in a Space's app room (`install_app`). */
+export function scopedMayInstallApps(space: CapabilitySource | null): boolean {
+  return usableScopedPermissions(space).includes("install_app");
+}
+
 /**
  * Whether the local account may mirror `space` on this device: its owner, or a holder of
  * `manage_space` or `mirror_space` (an Admin holds both). Mirroring writes no governance, so a

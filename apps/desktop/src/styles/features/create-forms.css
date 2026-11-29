@@ -20,6 +20,31 @@
   gap: var(--hub-space-3);
 }
 
+/* An app room's wider dialog keeps its fields a little tighter around the picker. */
+.hub-scope-create-form.hub-part-fields[data-channel-kind="app"] {
+  gap: var(--hub-space-2);
+}
+
+/* An app room's wider dialog keeps the type cards in two columns, so a label never cuts. */
+@media (min-width: 601px) {
+  .hub-scope-create-form.hub-part-fields[data-channel-kind="app"]
+    .hub-scope-create-channel.hub-part-kinds .hub-scope-choice-cards.hub-part-items {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* An app room's picker and the hint that explains a disabled Create. */
+.hub-scope-create-channel.hub-part-app {
+  display: grid;
+  gap: var(--hub-space-2);
+  min-inline-size: 0;
+}
+
+.hub-scope-create-channel.hub-part-app-hint {
+  margin: 0;
+  color: var(--hub-text-muted);
+}
+
 .hub-scope-create-form.hub-part-settings-hint {
   margin: 0;
 }
