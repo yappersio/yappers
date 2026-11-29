@@ -15,11 +15,10 @@
 //!   [`HELD_BUNDLES_PER_LINE`] newest.
 //!
 //! Both are this device's alone and never travel but as the parts a reader
-//! asks for. An own part and every delete wait for the disk: custodians keep
-//! only a line's [`HELD_BUNDLES_PER_LINE`] newest bundles, so a part a crash
-//! lost could not always be fetched again. A held bundle reaches the disk
-//! within the relayed flusher's interval, since another holder or the sealer
-//! still serves it.
+//! asks for. An own part and a bundle's staged parts wait for the disk:
+//! custodians keep only a line's [`HELD_BUNDLES_PER_LINE`] newest bundles, so
+//! a part a crash lost could not always be fetched again. A rotation lists its
+//! bundle in its commit's own write; parts no line lists are reclaimed at open.
 
 use hub_core::{
     channel_epoch_key_grant::{CompactKeyGrantGroup, KeyGrantor},
@@ -271,14 +270,11 @@ impl Store {
         Ok(())
     }
 
-    /// Holds `bundle`, the newest of `line_id` on `room_id`, as its sealer or
-    /// a custodian, and drops the line's older bundles beyond the newest
-    /// [`HELD_BUNDLES_PER_LINE`]. `held_at` orders the line's bundles: the
-    /// sequence this device holds them in, larger for a later one.
-    ///
-    /// `budget` bounds custody twice over: a bundle larger than the line's
-    /// member devices justify is refused (`Ok(false)`), and the Space keeps at
-    /// most [`HeldBundleBudget::max_space_bytes`], oldest receipt first.
+    /// Holds `bundle` for `line_id` of `room_id`: its parts staged
+    /// ([`Self::stage_room_scoped_key_bundle_parts`]), then listed
+    /// ([`Self::list_room_scoped_key_bundle`]), the parts of the bundles the
+    /// listing pushed out deleted. `false`, holding nothing, for a bundle past
+    /// `budget`.
     pub fn put_room_scoped_key_bundle(
         &self,
         room_id: RoomId,
@@ -287,62 +283,131 @@ impl Store {
         held_at: u64,
         budget: HeldBundleBudget,
     ) -> Result<bool, RoomScopedKeyBundleError> {
-        let hash = derive_key_bundle_hash(&bundle.header_bytes);
+        if !self.stage_room_scoped_key_bundle_parts(bundle, budget)? {
+            return Ok(false);
+        }
+        let stale = self.list_room_scoped_key_bundle(&KeyBundleListing::of(
+            room_id, line_id, bundle, held_at, budget,
+        ))?;
+        self.delete_room_scoped_key_bundle_parts(&stale)?;
+        Ok(true)
+    }
+
+    /// Writes `bundle`'s header and chunks under its hash without listing it
+    /// for any line: no custody counts it and nothing names it until
+    /// [`Self::list_room_scoped_key_bundle`] does. The bulk of a bundle's
+    /// write, which an off-lock rotation does before it takes the room lock.
+    /// `false`, writing nothing, for a bundle past `budget`. Parts never
+    /// listed -- a rotation that did not commit -- are deleted by
+    /// [`Self::delete_room_scoped_key_bundle_parts`], or, after a crash, by
+    /// [`Self::reclaim_unlisted_room_scoped_key_bundle_parts`] at the next
+    /// open.
+    pub fn stage_room_scoped_key_bundle_parts(
+        &self,
+        bundle: &KeyBundle,
+        budget: HeldBundleBudget,
+    ) -> Result<bool, RoomScopedKeyBundleError> {
         let bytes = bundle_bytes(bundle);
         if bytes > budget.max_bundle_bytes() || bytes > budget.max_space_bytes() {
             return Ok(false);
         }
-        let write = self.database().begin_write()?;
+        let hash = derive_key_bundle_hash(&bundle.header_bytes);
+        // Durable here, off the room lock: the commit that lists the bundle
+        // then flushes a few line rows, not the bundle's bytes.
+        let write = self.begin_durable_write()?;
         {
             let mut table = write.open_table(schema::ROOM_SCOPED_KEY_BUNDLES)?;
-            let received = room_bundles(&table, room_id)?
-                .iter()
-                .map(|(_, held)| held.received)
-                .max()
-                .unwrap_or(0)
-                .saturating_add(1);
             let parts = std::iter::once(&bundle.header_bytes).chain(&bundle.chunks);
             for (index, part) in parts.enumerate() {
                 let index =
                     u16::try_from(index).map_err(|_| RoomScopedKeyBundleError::InvalidPart)?;
                 table.insert(bundle_part_key(&hash, index).as_slice(), part.as_slice())?;
             }
-            table.insert(
-                bundle_line_key(room_id, line_id, &hash).as_slice(),
-                encode_line_value(held_at, received, bytes).as_slice(),
-            )?;
-            let mut held = line_bundles(&table, room_id, line_id)?;
-            held.sort_by_key(|held| {
-                (
-                    std::cmp::Reverse(held.held_at),
-                    std::cmp::Reverse(held.received),
-                )
-            });
-            for stale in held.into_iter().skip(HELD_BUNDLES_PER_LINE) {
-                remove_bundle(&mut table, room_id, line_id, &stale.hash)?;
-            }
-            let mut held = room_bundles(&table, room_id)?;
-            let mut total = held.iter().map(|(_, held)| held.bytes).sum::<u64>();
-            if total > budget.max_space_bytes() {
-                held.sort_by_key(|(_, held)| (held.received, held.hash));
-                for (line, stale) in held {
-                    if total <= budget.max_space_bytes() {
-                        break;
-                    }
-                    // The just-received bundle is the newest; the budget is at
-                    // least one maximal bundle, so it is never the one to go.
-                    if stale.hash == hash {
-                        continue;
-                    }
-                    remove_bundle(&mut table, room_id, line, &stale.hash)?;
-                    total = total.saturating_sub(stale.bytes);
-                }
+        }
+        self.commit_durable(write)?;
+        Ok(true)
+    }
+
+    /// Lists the staged bundle `listing` names, in its own small write (the
+    /// path a bundle received from a peer takes, [`Self::put_room_scoped_key_bundle`]);
+    /// a rotation lists its own in its commit's write instead
+    /// (`RoomScopedAdmissionBatch::key_bundle_listings`). Returns the bundles it
+    /// pushed out, whose parts the caller deletes.
+    pub fn list_room_scoped_key_bundle(
+        &self,
+        listing: &KeyBundleListing,
+    ) -> Result<Vec<[u8; 32]>, RoomScopedKeyBundleError> {
+        let mut write = self.database().begin_write()?;
+        write.set_durability(redb::Durability::None)?;
+        let stale = list_in_write(&write, listing)?;
+        write.commit()?;
+        Ok(stale)
+    }
+
+    /// Deletes the parts of the bundles `hashes` names: ones a listing pushed
+    /// out, or ones staged and never listed.
+    pub fn delete_room_scoped_key_bundle_parts(
+        &self,
+        hashes: &[[u8; 32]],
+    ) -> Result<(), RoomScopedKeyBundleError> {
+        if hashes.is_empty() {
+            return Ok(());
+        }
+        let mut write = self.database().begin_write()?;
+        write.set_durability(redb::Durability::None)?;
+        {
+            let mut table = write.open_table(schema::ROOM_SCOPED_KEY_BUNDLES)?;
+            for hash in hashes {
+                let first = bundle_part_key(hash, 0);
+                let last = bundle_part_key(hash, u16::MAX);
+                table.retain_in(first.as_slice()..=last.as_slice(), |_, _| false)?;
             }
         }
-        // Custody another holder or the sealer still serves: on disk within the relayed
-        // flusher's interval.
-        self.commit_deferred(write)?;
-        Ok(true)
+        write.commit()?;
+        Ok(())
+    }
+
+    /// Deletes every bundle's parts no line lists: what a crash left between
+    /// a rotation's staging and its listing, or between a listing and the
+    /// deletion of what it pushed out. Run at open, before any rotation can
+    /// be staging. Returns how many bundles' parts went.
+    pub fn reclaim_unlisted_room_scoped_key_bundle_parts(
+        &self,
+    ) -> Result<usize, RoomScopedKeyBundleError> {
+        let unlisted = {
+            let read = self.database().begin_read()?;
+            let table = read.open_table(schema::ROOM_SCOPED_KEY_BUNDLES)?;
+            let mut listed = std::collections::BTreeSet::new();
+            let first_line = [BUNDLE_LINE_KIND];
+            let past_lines = [BUNDLE_LINE_KIND + 1];
+            for row in table.range(first_line.as_slice()..past_lines.as_slice())? {
+                let (key, _) = row?;
+                let key = key.value();
+                if key.len() == BUNDLE_LINE_KEY_BYTES {
+                    let mut hash = [0_u8; 32];
+                    hash.copy_from_slice(&key[BUNDLE_LINE_KEY_BYTES - 32..]);
+                    listed.insert(hash);
+                }
+            }
+            let mut unlisted = std::collections::BTreeSet::new();
+            let first_part = [BUNDLE_PART_KIND];
+            let past_parts = [BUNDLE_PART_KIND + 1];
+            for row in table.range(first_part.as_slice()..past_parts.as_slice())? {
+                let (key, _) = row?;
+                let key = key.value();
+                if key.len() == BUNDLE_PART_KEY_BYTES {
+                    let mut hash = [0_u8; 32];
+                    hash.copy_from_slice(&key[1..33]);
+                    if !listed.contains(&hash) {
+                        unlisted.insert(hash);
+                    }
+                }
+            }
+            unlisted
+        };
+        let unlisted: Vec<[u8; 32]> = unlisted.into_iter().collect();
+        self.delete_room_scoped_key_bundle_parts(&unlisted)?;
+        Ok(unlisted.len())
     }
 
     /// Drops every bundle held for `line_id` of `room_id`, parts and line row:
@@ -549,6 +614,100 @@ fn room_bundles(
         ));
     }
     Ok(held)
+}
+
+/// A staged bundle to list as held for one line of a room (see
+/// [`Store::stage_room_scoped_key_bundle_parts`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyBundleListing {
+    pub room_id: RoomId,
+    pub line_id: RoomChannelId,
+    pub hash: [u8; 32],
+    pub held_at: u64,
+    pub bytes: u64,
+    pub budget: HeldBundleBudget,
+}
+
+impl KeyBundleListing {
+    /// The listing of `bundle` for `line_id` of `room_id`, ordered in its
+    /// line by `held_at`, kept within `budget`.
+    #[must_use]
+    pub fn of(
+        room_id: RoomId,
+        line_id: RoomChannelId,
+        bundle: &KeyBundle,
+        held_at: u64,
+        budget: HeldBundleBudget,
+    ) -> Self {
+        Self {
+            room_id,
+            line_id,
+            hash: derive_key_bundle_hash(&bundle.header_bytes),
+            held_at,
+            bytes: bundle_bytes(bundle),
+            budget,
+        }
+    }
+}
+
+/// Lists `listing` in `write` and keeps the held set within its bounds: the
+/// newest [`HELD_BUNDLES_PER_LINE`] of the line, and the room's within its
+/// budget, oldest received first. The bundles pushed out lose their line row
+/// here; their hashes are returned, their parts left for the caller to delete.
+pub(crate) fn list_in_write(
+    write: &redb::WriteTransaction,
+    listing: &KeyBundleListing,
+) -> Result<Vec<[u8; 32]>, RoomScopedKeyBundleError> {
+    let KeyBundleListing {
+        room_id,
+        line_id,
+        hash,
+        held_at,
+        bytes,
+        budget,
+    } = *listing;
+    let mut stale = Vec::new();
+    let mut table = write.open_table(schema::ROOM_SCOPED_KEY_BUNDLES)?;
+    let received = room_bundles(&table, room_id)?
+        .iter()
+        .map(|(_, held)| held.received)
+        .max()
+        .unwrap_or(0)
+        .saturating_add(1);
+    table.insert(
+        bundle_line_key(room_id, line_id, &hash).as_slice(),
+        encode_line_value(held_at, received, bytes).as_slice(),
+    )?;
+    let mut held = line_bundles(&table, room_id, line_id)?;
+    held.sort_by_key(|held| {
+        (
+            std::cmp::Reverse(held.held_at),
+            std::cmp::Reverse(held.received),
+        )
+    });
+    for old in held.into_iter().skip(HELD_BUNDLES_PER_LINE) {
+        table.remove(bundle_line_key(room_id, line_id, &old.hash).as_slice())?;
+        stale.push(old.hash);
+    }
+    let mut held = room_bundles(&table, room_id)?;
+    let mut total = held.iter().map(|(_, held)| held.bytes).sum::<u64>();
+    if total > budget.max_space_bytes() {
+        held.sort_by_key(|(_, held)| (held.received, held.hash));
+        for (line, old) in held {
+            if total <= budget.max_space_bytes() {
+                break;
+            }
+            // The just-listed bundle is the newest; the budget is at least one
+            // maximal bundle, so it is never the one to go.
+            if old.hash == hash {
+                continue;
+            }
+            table.remove(bundle_line_key(room_id, line, &old.hash).as_slice())?;
+            stale.push(old.hash);
+            total = total.saturating_sub(old.bytes);
+        }
+    }
+    Ok(stale)
 }
 
 /// Drops one held bundle's line row and every part row.
@@ -765,6 +924,206 @@ mod tests {
             store.room_scoped_key_bundle_part(&hashes[0], 1).unwrap(),
             None
         );
+    }
+
+    /// External review (perf #1): an off-lock rotation stages a bundle's
+    /// parts unlisted and lists them under the room lock. Staged parts no line
+    /// lists -- a rotation that never committed, or a crash -- are found and
+    /// deleted at open; a listing hands back the bundles it pushed out, whose
+    /// parts stay until the caller deletes them.
+    #[test]
+    fn staged_parts_are_listed_or_reclaimed_and_a_listing_hands_back_what_it_pushed_out() {
+        let (_directory, store) = store();
+        let room = RoomId::from_bytes([1; 32]);
+        let line = RoomChannelId::from_bytes([2; 32]);
+        let budget = HeldBundleBudget {
+            line_devices: 10,
+            space_devices: 10,
+        };
+        let bundles: Vec<KeyBundle> = (20..24).map(bundle).collect();
+        let hash = |bundle: &KeyBundle| derive_key_bundle_hash(&bundle.header_bytes);
+
+        // A staged bundle no line lists holds nothing and is reclaimed.
+        assert!(
+            store
+                .stage_room_scoped_key_bundle_parts(&bundles[0], budget)
+                .unwrap()
+        );
+        assert!(
+            store
+                .room_scoped_key_bundles_of_line(room, line)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            store
+                .reclaim_unlisted_room_scoped_key_bundle_parts()
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            store
+                .room_scoped_key_bundle_part(&hash(&bundles[0]), 0)
+                .unwrap(),
+            None
+        );
+
+        // Staged and listed: held, never reclaimed.
+        for (held_at, bundle) in bundles[1..3].iter().enumerate() {
+            assert!(
+                store
+                    .stage_room_scoped_key_bundle_parts(bundle, budget)
+                    .unwrap()
+            );
+            let stale = store
+                .list_room_scoped_key_bundle(&KeyBundleListing::of(
+                    room,
+                    line,
+                    bundle,
+                    held_at as u64,
+                    budget,
+                ))
+                .unwrap();
+            assert!(stale.is_empty());
+        }
+        assert_eq!(
+            store
+                .reclaim_unlisted_room_scoped_key_bundle_parts()
+                .unwrap(),
+            0
+        );
+
+        // A third listing pushes the oldest out: its line row goes, its parts
+        // stay until deleted, and an open would reclaim them too.
+        assert!(
+            store
+                .stage_room_scoped_key_bundle_parts(&bundles[3], budget)
+                .unwrap()
+        );
+        let stale = store
+            .list_room_scoped_key_bundle(&KeyBundleListing::of(room, line, &bundles[3], 9, budget))
+            .unwrap();
+        assert_eq!(stale, vec![hash(&bundles[1])]);
+        assert_eq!(
+            store.room_scoped_key_bundles_of_line(room, line).unwrap(),
+            vec![hash(&bundles[3]), hash(&bundles[2])]
+        );
+        assert!(
+            store
+                .room_scoped_key_bundle_part(&hash(&bundles[1]), 0)
+                .unwrap()
+                .is_some()
+        );
+        store.delete_room_scoped_key_bundle_parts(&stale).unwrap();
+        assert_eq!(
+            store
+                .room_scoped_key_bundle_part(&hash(&bundles[1]), 0)
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            store
+                .reclaim_unlisted_room_scoped_key_bundle_parts()
+                .unwrap(),
+            0
+        );
+        assert!(
+            store
+                .room_scoped_key_bundle_part(&hash(&bundles[3]), 0)
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    /// External review (perf #1): a rotation lists its staged bundle only in
+    /// the write that commits its announcement. A commit that fails -- here a
+    /// write fault, as a full disk or a crash leaves it -- lists nothing and
+    /// pushes nothing out; after a reopen the staged parts are no line's and
+    /// are reclaimed, and the line still holds its two bundles with their
+    /// parts.
+    #[test]
+    fn a_failed_commit_lists_nothing_and_a_reopen_reclaims_the_staged_parts() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let room = RoomId::from_bytes([1; 32]);
+        let line = RoomChannelId::from_bytes([2; 32]);
+        let budget = HeldBundleBudget {
+            line_devices: 10,
+            space_devices: 10,
+        };
+        let bundles: Vec<KeyBundle> = (30..33).map(bundle).collect();
+        let hash = |bundle: &KeyBundle| derive_key_bundle_hash(&bundle.header_bytes);
+        let commit = |store: &Store, bundle: &KeyBundle, held_at: u64| {
+            store.commit_room_scoped_admission(
+                &crate::RoomScopedAdmissionBatch {
+                    room_id: room,
+                    operations: hub_core::bounded::BoundedVec::new(Vec::new()).unwrap(),
+                    objects: hub_core::bounded::BoundedVec::new(Vec::new()).unwrap(),
+                    index: crate::RoomScopedIndexDelta::for_room(room),
+                    deletion_work: false,
+                    key_bundle_listings: vec![KeyBundleListing::of(
+                        room, line, bundle, held_at, budget,
+                    )],
+                },
+                u64::MAX,
+            )
+        };
+        {
+            let full = Arc::new(AtomicBool::new(false));
+            let store = Store::open_with_write_fault(directory.path(), Arc::clone(&full)).unwrap();
+            for (held_at, bundle) in bundles[..2].iter().enumerate() {
+                assert!(
+                    store
+                        .stage_room_scoped_key_bundle_parts(bundle, budget)
+                        .unwrap()
+                );
+                let outcome = commit(&store, bundle, held_at as u64).unwrap();
+                assert!(outcome.stale_key_bundles.is_empty());
+            }
+            assert!(
+                store
+                    .stage_room_scoped_key_bundle_parts(&bundles[2], budget)
+                    .unwrap()
+            );
+            full.store(true, Ordering::SeqCst);
+            assert!(commit(&store, &bundles[2], 9).is_err());
+            full.store(false, Ordering::SeqCst);
+            assert_eq!(
+                store.room_scoped_key_bundles_of_line(room, line).unwrap(),
+                vec![hash(&bundles[1]), hash(&bundles[0])],
+                "the failed commit listed nothing and pushed nothing out"
+            );
+        }
+        // The process ends before anything else. The staged parts were
+        // written durably and no line lists them: the open's reclaim takes them.
+        let store = Store::open(Some(directory.path())).unwrap();
+        assert_eq!(
+            store
+                .reclaim_unlisted_room_scoped_key_bundle_parts()
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            store
+                .room_scoped_key_bundle_part(&hash(&bundles[2]), 0)
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            store.room_scoped_key_bundles_of_line(room, line).unwrap(),
+            vec![hash(&bundles[1]), hash(&bundles[0])]
+        );
+        for bundle in &bundles[..2] {
+            assert!(
+                store
+                    .room_scoped_key_bundle_part(&hash(bundle), 0)
+                    .unwrap()
+                    .is_some()
+            );
+        }
     }
 
     /// A bundle larger than the line's member devices justify is refused, and

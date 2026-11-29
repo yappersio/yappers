@@ -4475,6 +4475,7 @@ async fn origin_custody_duplicate_foreign_identity_and_stale_governance_cannot_c
         objects: BoundedVec::new(Vec::new()).unwrap(),
         index: hub_store::RoomScopedIndexDelta::default(),
         deletion_work: false,
+        key_bundle_listings: Vec::new(),
     };
     let key = hub_store::PhysicalBlobKey::from_bytes(*reference.ciphertext_blob_hash.as_bytes());
     let prior = owner

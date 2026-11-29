@@ -4359,6 +4359,7 @@ impl ScopedRoomUseCases {
         enforce_word_filter: bool,
         poll: Option<&polls::PollDraft>,
     ) -> Result<ScopedMessageSent, ScopedRoomError> {
+        self.pay_due_rotation_before_lock(device, room_id, channel_id, now_ms);
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
         self.settle_permissions_held(room_id, PermissionTarget::Channel(channel_id))?;
@@ -4742,6 +4743,7 @@ impl ScopedRoomUseCases {
         rich: Option<ScopedBotRich>,
         now_ms: u64,
     ) -> Result<ScopedMessageSent, ScopedRoomError> {
+        self.pay_due_rotation_before_lock(device, room_id, channel_id, now_ms);
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
         self.settle_permissions_held(room_id, PermissionTarget::Channel(channel_id))?;
@@ -6129,6 +6131,29 @@ impl ScopedRoomUseCases {
         )
     }
 
+    /// [`Self::commit_operations`] for an off-lock rotation: the parts of
+    /// the key bundles its listings pushed out are returned for the caller to
+    /// delete once it no longer holds the room lock, instead of being deleted
+    /// under it.
+    fn commit_operations_keeping_stale_bundles(
+        &self,
+        room_id: RoomId,
+        operations: Vec<SignedRoomScopedOperation>,
+        authorities: &BTreeMap<(RoomId, AccountId), Arc<AcceptedRoomAccountAuthority>>,
+    ) -> Result<Vec<[u8; 32]>, ScopedRoomError> {
+        self.commit_operations_writing(
+            room_id,
+            operations,
+            Vec::new(),
+            authorities,
+            Vec::new(),
+            None,
+            None,
+            None,
+            None,
+        )
+    }
+
     fn commit_operations_with_custody(
         &self,
         room_id: RoomId,
@@ -6154,8 +6179,48 @@ impl ScopedRoomUseCases {
     /// [`Self::commit_operations_with_custody`], completing the send request
     /// `completes` names with its receipt in the same write when given
     /// (FE-02, `hub_store::Store::commit_room_scoped_admission_completing_send`).
+    /// The parts of key bundles its listings pushed out are deleted here.
     #[allow(clippy::too_many_arguments)]
     fn commit_operations_inner(
+        &self,
+        room_id: RoomId,
+        operations: Vec<SignedRoomScopedOperation>,
+        objects: Vec<RoomScopedAdmissionObject>,
+        authorities: &BTreeMap<(RoomId, AccountId), Arc<AcceptedRoomAccountAuthority>>,
+        invalidation_scopes: Vec<StateInvalidationScope>,
+        attachment_custody_at_ms: Option<u64>,
+        completes: Option<(hub_store::PendingSendRequest, hub_store::SendReceipt)>,
+        owed_rotation: Option<OwedRotation>,
+        own_poll: Option<poll_states::OwnDefinition>,
+    ) -> Result<(), ScopedRoomError> {
+        let stale = self.commit_operations_writing(
+            room_id,
+            operations,
+            objects,
+            authorities,
+            invalidation_scopes,
+            attachment_custody_at_ms,
+            completes,
+            owed_rotation,
+            own_poll,
+        )?;
+        if let Err(error) = self.app.store().delete_room_scoped_key_bundle_parts(&stale) {
+            tracing::warn!(
+                room = ?room_id,
+                ?error,
+                "scoped commit: pushed-out bundle parts wait for the next open"
+            );
+        }
+        Ok(())
+    }
+
+    /// The one commit of locally signed operations, returning the key bundles
+    /// the listings it wrote pushed out ([`hub_store::KeyBundleListing`]):
+    /// each staged bundle an announcement in `operations` names is listed in
+    /// the same write as the announcement (`governance::take_bundle_listings`),
+    /// so a commit that does not land lists nothing.
+    #[allow(clippy::too_many_arguments)]
+    fn commit_operations_writing(
         &self,
         room_id: RoomId,
         operations: Vec<SignedRoomScopedOperation>,
@@ -6166,12 +6231,12 @@ impl ScopedRoomUseCases {
         completes: Option<(hub_store::PendingSendRequest, hub_store::SendReceipt)>,
         owed_rotation: Option<OwedRotation>,
         own_poll: Option<poll_states::OwnDefinition>,
-    ) -> Result<(), ScopedRoomError> {
+    ) -> Result<Vec<[u8; 32]>, ScopedRoomError> {
         let Some(author_account_id) = operations
             .first()
             .map(|operation| operation.unsigned.id_body.author_account_id)
         else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         // Multi-account Seeder: the one commit path of locally signed operations refuses them
         // on a serving-only app, whatever background job signed them.
@@ -6180,7 +6245,7 @@ impl ScopedRoomUseCases {
         }
         // Malformed derived jobs are isolated by drain and replaced with scope repair.
         // Storage/authority failures still stop this primary commit.
-        index::drain(&self.app, room_id)?;
+        epoch_rotation::locked_phase("commit.drain_before", || index::drain(&self.app, room_id))?;
         let mut verified = Vec::with_capacity(operations.len());
         for operation in &operations {
             let body = &operation.unsigned.id_body;
@@ -6209,15 +6274,19 @@ impl ScopedRoomUseCases {
             .store()
             .room_scoped_revision(room_id)?
             .saturating_add(1);
-        let authored = governance::authored(&self.app, room_id, &authored_governance, revision)?;
+        let authored = epoch_rotation::locked_phase("commit.governance_authored", || {
+            governance::authored(&self.app, room_id, &authored_governance, revision)
+        })?;
         let mut index_batch = index::IndexBatch::new(&self.app, room_id);
         let mut governance_rows = None;
         if let Some(authored) = authored {
-            index_batch.plan_governance(
-                &authored.changed_epochs,
-                &authored_governance,
-                &authored.changed_content,
-            )?;
+            epoch_rotation::locked_phase("commit.plan_governance", || {
+                index_batch.plan_governance(
+                    &authored.changed_epochs,
+                    &authored_governance,
+                    &authored.changed_content,
+                )
+            })?;
             governance_rows = Some(authored.rows);
         }
         for operation in &content {
@@ -6257,7 +6326,7 @@ impl ScopedRoomUseCases {
             rows: mut index_rows,
             fallout_left,
             own_read_candidates,
-        } = index_batch.finish()?;
+        } = epoch_rotation::locked_phase("commit.index_finish", || index_batch.finish())?;
         index_rows.extend(governance_rows.unwrap_or_default());
         let batch = RoomScopedAdmissionBatch {
             room_id,
@@ -6265,6 +6334,11 @@ impl ScopedRoomUseCases {
             objects: BoundedVec::new(objects)?,
             index: index_rows,
             deletion_work: false,
+            key_bundle_listings: governance::take_bundle_listings(
+                &self.app,
+                room_id,
+                &authored_governance,
+            )?,
         };
         // A commit that does not land leaves its governance uncommitted,
         // which the room's lock drops (`governance::RoomLock`).
@@ -6310,9 +6384,11 @@ impl ScopedRoomUseCases {
                     due_at_ms,
                 )?
         } else {
-            self.app
-                .store()
-                .commit_room_scoped_admission(&batch, authoring::SCOPED_ROOM_WORK_LIMIT)?
+            epoch_rotation::locked_phase("commit.store", || {
+                self.app
+                    .store()
+                    .commit_room_scoped_admission(&batch, authoring::SCOPED_ROOM_WORK_LIMIT)
+            })?
         };
         governance::note_mirror_commit(&self.app, room_id, &outcome);
         if let (Some(live), Some(occupancy)) = (membership, occupancy.as_mut()) {
@@ -6320,7 +6396,9 @@ impl ScopedRoomUseCases {
         }
         drop(occupancy);
         let commit_us = crate::latency_trace::micros_since(committing);
-        governance::committed(&self.app, room_id, &authored_governance);
+        epoch_rotation::locked_phase("commit.governance_committed", || {
+            governance::committed(&self.app, room_id, &authored_governance);
+        });
         if !authored_governance.is_empty() {
             viewing::mirror_standing_changed(&self.app, room_id);
         }
@@ -6344,7 +6422,7 @@ impl ScopedRoomUseCases {
         let drained = if post_commit_fails {
             Err(hub_store::StoreError::Corrupt("test: a step after the commit").into())
         } else if fallout_left {
-            index::drain(&self.app, room_id)
+            epoch_rotation::locked_phase("commit.drain_after", || index::drain(&self.app, room_id))
         } else {
             Ok(())
         };
@@ -6418,7 +6496,7 @@ impl ScopedRoomUseCases {
                 .app
                 .publish_state_invalidation(author_account_id, scopes.iter().copied());
         }
-        Ok(())
+        Ok(outcome.stale_key_bundles)
     }
 }
 

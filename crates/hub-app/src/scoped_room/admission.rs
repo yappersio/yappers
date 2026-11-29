@@ -3206,6 +3206,7 @@ impl ScopedRoomUseCases {
             objects: BoundedVec::new(objects)?,
             index,
             deletion_work,
+            key_bundle_listings: Vec::new(),
         };
         let limit = super::authoring::SCOPED_ROOM_WORK_LIMIT;
         // ADR 0055 plan slice P1: operations that arrived from peers are

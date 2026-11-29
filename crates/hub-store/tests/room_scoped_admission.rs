@@ -252,6 +252,7 @@ fn batch(
         objects: BoundedVec::new(objects).unwrap(),
         index: RoomScopedIndexDelta::default(),
         deletion_work: false,
+        key_bundle_listings: Vec::new(),
     }
 }
 
