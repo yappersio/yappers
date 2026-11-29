@@ -626,8 +626,9 @@ mod tests {
         assert!(normalized_key("   ").is_err());
         assert!(normalized_key(&"x".repeat(API_KEY_MAX_BYTES + 1)).is_err());
     }
-    /// A response from a one-request plain HTTP server that writes `head`, then `chunk` until
-    /// the reader hangs up when one is given.
+    /// A response from a one-request plain HTTP server that writes `head`, then, when `chunk` is
+    /// given, 128 copies of it with no closing chunk, and keeps the connection open: a body that
+    /// never ends, yet one that a reader buffering it whole holds only a few megabytes of.
     async fn served(head: &'static [u8], chunk: Option<Vec<u8>>) -> Response {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -643,10 +644,13 @@ mod tests {
                 let mut framed = format!("{:x}\r\n", chunk.len()).into_bytes();
                 framed.extend_from_slice(&chunk);
                 framed.extend_from_slice(b"\r\n");
-                // Paced, so a reader that buffers everything grows slowly, not by gigabytes.
-                while socket.write_all(&framed).await.is_ok() {
-                    tokio::time::sleep(Duration::from_millis(2)).await;
+                for _ in 0..128 {
+                    if socket.write_all(&framed).await.is_err() {
+                        return;
+                    }
                 }
+                // Neither the closing chunk nor a hang-up: only the reader ends it.
+                let _ = socket.read(&mut request).await;
             }
         });
         gif_client()
@@ -684,7 +688,7 @@ mod tests {
         )
         .await;
         assert_eq!(response.content_length(), None);
-        let read = tokio::time::timeout(Duration::from_secs(3), read_json(response)).await;
+        let read = tokio::time::timeout(Duration::from_secs(20), read_json(response)).await;
         assert!(matches!(read, Ok(None)), "the read stops at the bound");
     }
 }

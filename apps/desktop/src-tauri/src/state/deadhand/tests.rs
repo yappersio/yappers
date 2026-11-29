@@ -754,11 +754,10 @@ async fn a_slow_timer_tick_leaves_the_worker_to_other_tasks() {
         // The failing write retries with sleeps between its attempts, as a busy disk makes it.
         assert_eq!(state.deadhand_tick_now(), DeadhandTick::Idle);
         ticked.store(true, Ordering::Release);
-        other
+        other.await.unwrap()
     });
-    let other = ticker.await.unwrap();
     assert!(
-        !other.await.unwrap(),
+        !ticker.await.unwrap(),
         "no other task ran while the tick was still working"
     );
 }
