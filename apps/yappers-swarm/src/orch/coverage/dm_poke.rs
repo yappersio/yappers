@@ -116,6 +116,19 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
     }
 
     // 4. Offline leaves no queue: the receiver's counts do not move after it returns.
+    // The sender's own 30-second cooldown since the accepted poke is judged before the
+    // connection (`dm_poke::send`): wait it out, so the refusal seen is the missing connection.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    while call(exec, sender, "poke_state", json!({"peer": bid})).await?["cooldownMs"]
+        .as_u64()
+        .unwrap_or(0)
+        > 0
+    {
+        if tokio::time::Instant::now() >= deadline {
+            return Err("the sender's poke cooldown never ended".into());
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
     online(exec, &b, false).await?;
     let offline = call(exec, sender, "send_poke", json!({"peer": bid})).await?;
     if offline["outcome"] != "no_live_connection" {

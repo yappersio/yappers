@@ -361,13 +361,22 @@ async fn exercise(
         ));
     }
     let seat_x = before["seats"]["x"].as_str().ok_or("seat x")?;
-    let joined_x = xox_log["updates"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|update| update["payload"]["kind"] == "join" && update["payload"]["forged"].is_null())
+    // X is the invited member (`/xox opponent:`). Its keyed address is the sender of its
+    // first move (cell 0); the order of the two joins in the owner's log is its local arrival
+    // order (its own join first), so the first join is no stand-in for the member's.
+    let updates = xox_log["updates"].as_array().cloned().unwrap_or_default();
+    let joined_x = updates
+        .iter()
+        .find(|update| update["payload"]["kind"] == "move" && update["payload"]["cell"] == 0)
         .and_then(|update| update["sender_addr"].as_str())
-        .ok_or("the first join's keyed sender")?;
+        .ok_or("the X player's first move")?;
+    if !updates.iter().any(|update| {
+        update["payload"]["kind"] == "join"
+            && update["payload"]["forged"].is_null()
+            && update["sender_addr"].as_str() == Some(joined_x)
+    }) {
+        return Err(format!("the X player {joined_x} never joined"));
+    }
     if joined_x != seat_x {
         return Err(format!(
             "the page seat {seat_x} is not the joining player's keyed {joined_x}"
