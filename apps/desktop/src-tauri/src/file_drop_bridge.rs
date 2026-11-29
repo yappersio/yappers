@@ -15,7 +15,7 @@
 use std::path::PathBuf;
 
 use serde::Deserialize;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2File, ICoreWebView2WebMessageReceivedEventArgs,
     ICoreWebView2WebMessageReceivedEventArgs2,
@@ -71,8 +71,9 @@ pub(crate) fn install(app: &AppHandle) {
             if let Some(state) = crate::account_host::current(&app)
                 && state.grant_dropped_paths_for(&drop_id, &paths)
             {
-                let _ = app.emit_to(
-                    "main",
+                crate::account_events::emit_account(
+                    &app,
+                    state.event_session_id(),
                     FILE_DROP_GRANTED_EVENT,
                     serde_json::json!({ "id": drop_id }),
                 );
