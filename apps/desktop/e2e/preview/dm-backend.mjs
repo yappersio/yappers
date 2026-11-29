@@ -261,6 +261,19 @@ export function createDirectMessageBackend(world, host, mock) {
     dm_sticker_bytes() {
       return Array.from(previewPng("sticker.png", 96, 96));
     },
+    // #142: the conversation's shared pinned list; the preview pins what `world.dmPinned` names.
+    pinned_direct_messages(args) {
+      const pinned = world.dmPinned?.[args.peerAccountId] ?? [];
+      const { messages } = conversation(args.peerAccountId);
+      return {
+        messages: pinned
+          .map((index) => messages[index])
+          .filter((message) => message !== undefined)
+          .reverse()
+          .map((message) => ({ ...messageView(args.peerAccountId, message), pinned: true })),
+        nextCursor: null,
+      };
+    },
     get_conversation_page(args) {
       const { messages, readThroughSeq } = conversation(args.peerAccountId);
       const before =

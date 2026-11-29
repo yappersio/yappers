@@ -55,6 +55,8 @@ tauri-build = { version = "=2.6.3", features = [], optional = true }
 # with the workspace's pinned crate.
 sha2.workspace = true
 data-encoding.workspace = true
+# Folds a Yapp's name (NFKD, marks dropped) before checking it does not pose as the product.
+unicode-normalization.workspace = true
 # `mimalloc` only: the allocator, and its sys crate for `mi_option_set` (`extended`).
 libmimalloc-sys = { workspace = true, features = ["extended"], optional = true }
 mimalloc = { workspace = true, features = ["extended"], optional = true }

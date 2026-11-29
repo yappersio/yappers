@@ -11,8 +11,11 @@ mod archive;
 mod bridge;
 pub(crate) mod bridge_durability;
 mod hints;
+pub(crate) mod notify;
 mod realtime;
+pub(crate) mod reminders;
 mod runner;
+pub(crate) mod theme;
 
 /// Android's mini app view host (`WebxdcRunnerPlugin.kt`).
 #[cfg(target_os = "android")]
@@ -1050,7 +1053,13 @@ pub(crate) async fn webxdc_remove_instance(
         .map_err(|error| {
             tracing::warn!(?error, "mini app instance could not be removed");
             CommandError::from_code("webxdc_storage_unavailable")
-        })
+        })?;
+    // Its reminders go with it (`notify.rs`).
+    state.yapp_notify().change(|document| {
+        let removed = document.forget_instance(&instance);
+        ((), removed > 0)
+    });
+    Ok(())
 }
 
 fn validate_rect(x: f64, y: f64, width: f64, height: f64) -> Result<(), CommandError> {

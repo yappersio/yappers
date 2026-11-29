@@ -56,6 +56,7 @@ import { HistoryRestoreHint } from "./historyRequest/HistoryRestoreHint";
 import { compareDecimalStrings } from "./messagesModel";
 import { MessageTimeline } from "./MessageTimeline";
 import { LockedChatGate } from "../chatLock/LockedChatGate";
+import { DmPinnedYappsStrip } from "../webxdc/PinnedYappsStrip";
 import { useChatLockHides } from "../chatLock/chatLockStore";
 
 /** Skeleton groups while the first page loads (design-system 10.2 and 10.9: eight, in the final geometry). */
@@ -279,6 +280,11 @@ export const ConversationPanel = memo(function ConversationPanel({
     void conversationQueryAdapter.returnToNewest(accountId, contact.accountId);
 
   const query = searchQuery.trim().toLocaleLowerCase(localeTag);
+  // The pinned Yapps strip reads the pinned list again whenever a loaded message's pin changes.
+  const pinsKey = useMemo(
+    () => entry.messages.filter((message) => message.pinned === true).map((message) => message.deliveryId).join(","),
+    [entry.messages],
+  );
   const filteredMessages = useMemo(() => query.length === 0 ? entry.messages : entry.messages.filter((row) => row.text.toLocaleLowerCase(localeTag).includes(query)), [entry.messages, localeTag, query]);
   useEffect(() => { onSearchCount?.(filteredMessages.length); }, [filteredMessages.length, onSearchCount]);
 
@@ -415,6 +421,12 @@ export const ConversationPanel = memo(function ConversationPanel({
             )}
           </p>
         )}
+        <DmPinnedYappsStrip
+          peerAccountId={contact.accountId}
+          peerName={peerName}
+          selfName={selfName}
+          pinsKey={pinsKey}
+        />
         <HistoryRestoreHint
           accountId={accountId}
           peerAccountId={contact.accountId}

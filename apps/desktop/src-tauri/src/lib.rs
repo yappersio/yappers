@@ -761,6 +761,12 @@ pub fn run() {
             webxdc::webxdc_instances,
             webxdc::webxdc_instance,
             webxdc::webxdc_manifest,
+            webxdc::reminders::webxdc_permissions,
+            webxdc::reminders::webxdc_permission_answer,
+            webxdc::reminders::yapp_notifications_setting,
+            webxdc::reminders::yapp_notifications_set_enabled,
+            webxdc::reminders::yapp_reminders_ack,
+            webxdc::theme::webxdc_set_theme,
             webxdc::webxdc_send_instance,
             webxdc::webxdc_channel_instance,
             webxdc::webxdc_send_channel_instance,
@@ -1541,6 +1547,7 @@ fn start_account_services(app: &AppHandle, runtime: &std::sync::Arc<account_host
     #[cfg(target_os = "android")]
     background_notify::spawn(runtime);
     reads_elsewhere::spawn(app.clone(), runtime);
+    webxdc::reminders::spawn(app.clone(), runtime);
     relay_commands::spawn_events(app.clone(), runtime);
     relay_commands::spawn_last_resort_rebind(app.clone(), runtime);
     relay_commands::spawn_private_lan_rebind(app.clone(), runtime);

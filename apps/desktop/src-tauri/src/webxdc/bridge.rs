@@ -85,6 +85,10 @@ const INTAKE_BURST_MESSAGES: f64 = 1_024.0;
 const INTAKE_MESSAGES_PER_SECOND: f64 = 256.0;
 const INTAKE_BURST_BYTES: f64 = 48.0 * 1024.0 * 1024.0;
 const INTAKE_BYTES_PER_SECOND: f64 = 16.0 * 1024.0 * 1024.0;
+/// `webxdc.notifications` calls each write the sealed reminders file: a few at once, then two a
+/// second, so a looping Yapp cannot keep the disk busy.
+const NOTIFY_RATE_BURST: f64 = 16.0;
+const NOTIFY_RATE_PER_SECOND: f64 = 2.0;
 /// The stable refusal a Yapp's `sendToChat`/`importFiles` gets past its pace.
 const RATE_LIMITED_CODE: &str = "webxdc_rate_limited";
 /// The refusal while this Yapp's previous draft or picker is still open.
@@ -162,6 +166,26 @@ enum BridgeMessage {
         method: String,
         #[serde(default)]
         params: String,
+    },
+    /// `webxdc.notifications.schedule`: one device-local reminder (`notify.rs`). `at` is a JSON
+    /// number checked again by the host.
+    NotifySchedule {
+        id: String,
+        nid: String,
+        at: f64,
+        #[serde(default)]
+        title: String,
+        #[serde(default)]
+        body: String,
+    },
+    /// `webxdc.notifications.cancel(id)`.
+    NotifyCancel {
+        id: String,
+        nid: String,
+    },
+    /// `webxdc.notifications.list()`.
+    NotifyList {
+        id: String,
     },
     /// Standard webxdc `importFiles`: the system picker, filtered as asked.
     ImportFiles {
@@ -354,6 +378,7 @@ pub(crate) struct BridgeState {
     importing: Option<String>,
     /// `webxdc.host.call` requests waiting for the bot's answer.
     host_calls: usize,
+    notify_limiter: RateLimiter,
 }
 
 impl BridgeState {
@@ -464,6 +489,8 @@ pub(crate) struct BridgeScope {
     pub(crate) sends: Arc<SendQueue>,
     /// Note 33, S7: the view's realtime channel.
     pub(crate) realtime: Arc<RealtimeLink>,
+    /// The Yapp's identity, name and conversation, for its permissions and reminders.
+    pub(crate) yapp: Arc<crate::webxdc::reminders::YappFacts>,
 }
 
 /// The ordered outbound updates of one view and the one worker that drains
@@ -581,6 +608,9 @@ pub(crate) fn handle(scope: &BridgeScope, request: Request<String>) {
             | "send-to-chat"
             | "import-files"
             | "host-call"
+            | "notify-schedule"
+            | "notify-cancel"
+            | "notify-list"
     ) {
         let mut bridge = lock_bridge(&scope.bridge);
         bridge.drop_message(kind);
@@ -618,6 +648,9 @@ fn has_only_fields(value: &Value, kind: &str) -> bool {
         "send-to-chat" => &["type", "id", "text", "name", "size", "data"],
         "import-files" => &["type", "id", "mimeTypes", "extensions", "multiple"],
         "host-call" => &["type", "id", "method", "params"],
+        "notify-schedule" => &["type", "id", "nid", "at", "title", "body"],
+        "notify-cancel" => &["type", "id", "nid"],
+        "notify-list" => &["type", "id"],
         _ => return false,
     };
     object.keys().all(|key| allowed.contains(&key.as_str()))
@@ -951,6 +984,64 @@ fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
             start_host_call(scope, id, method, params);
             Applied::Nothing
         }
+        BridgeMessage::NotifySchedule {
+            id,
+            nid,
+            at,
+            title,
+            body,
+        } => {
+            let paced = notify_paced(&mut bridge, &id, now);
+            drop(bridge);
+            let Some(paced) = paced else {
+                return Applied::Nothing;
+            };
+            let answer = paced.and_then(|()| {
+                notify_schedule(
+                    scope,
+                    crate::webxdc::notify::ScheduleRequest {
+                        id: nid,
+                        at,
+                        title,
+                        body,
+                    },
+                )
+            });
+            answer_notify(scope, &id, answer.map(|()| Value::Null));
+            Applied::Nothing
+        }
+        BridgeMessage::NotifyCancel { id, nid } => {
+            let paced = notify_paced(&mut bridge, &id, now);
+            drop(bridge);
+            let Some(paced) = paced else {
+                return Applied::Nothing;
+            };
+            let answer = paced.and_then(|()| notify_gate(scope)).map(|()| {
+                let removed = scope.state.yapp_notify().change(|document| {
+                    let removed = document.cancel(&scope.instance, &nid);
+                    (removed, removed)
+                });
+                Value::Bool(removed)
+            });
+            answer_notify(scope, &id, answer);
+            Applied::Nothing
+        }
+        BridgeMessage::NotifyList { id } => {
+            let paced = notify_paced(&mut bridge, &id, now);
+            drop(bridge);
+            let Some(paced) = paced else {
+                return Applied::Nothing;
+            };
+            let answer = paced.and_then(|()| notify_gate(scope)).map(|()| {
+                let listed = scope
+                    .state
+                    .yapp_notify()
+                    .read(|document| document.list(&scope.instance));
+                serde_json::to_value(listed).unwrap_or(Value::Null)
+            });
+            answer_notify(scope, &id, answer);
+            Applied::Nothing
+        }
         BridgeMessage::ImportFiles {
             id,
             mime_types,
@@ -1005,6 +1096,99 @@ fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
             start_import(scope, id, extensions, mime_types, multiple);
             Applied::Nothing
         }
+    }
+}
+
+/// A notifications request against its id and pace: `None` drops a request with an invalid id
+/// (nothing can answer it), `Some(Err)` answers `rate_limited`.
+fn notify_paced(
+    bridge: &mut BridgeState,
+    id: &str,
+    now: Instant,
+) -> Option<Result<(), &'static str>> {
+    if !valid_request_id(id) {
+        bridge.drop_message("invalid-request-id");
+        return None;
+    }
+    if !bridge
+        .notify_limiter
+        .take(now, NOTIFY_RATE_BURST, NOTIFY_RATE_PER_SECOND, 1.0)
+    {
+        bridge.rate_limited += 1;
+        bridge.drop_message("notify-rate-limited");
+        return Some(Err("rate_limited"));
+    }
+    Some(Ok(()))
+}
+
+/// Whether this Yapp may use `webxdc.notifications` now: it declared the permission, the
+/// Settings switch is on and the person allowed it. Checked on every call, so a revoke or the
+/// switch takes effect in an open view at once.
+fn notify_gate(scope: &BridgeScope) -> Result<(), &'static str> {
+    use crate::webxdc::notify::{PermissionState, Refusal};
+    if !scope.yapp.wants_notifications {
+        return Err(Refusal::NotGranted.code());
+    }
+    match scope.state.yapp_notify().read(|document| {
+        document.state(
+            &scope.yapp.identity,
+            &scope.yapp.hash,
+            crate::webxdc::archive::YappPermission::Notifications,
+        )
+    }) {
+        PermissionState::Granted => Ok(()),
+        PermissionState::Off => Err(Refusal::NotificationsOff.code()),
+        PermissionState::Denied | PermissionState::Prompt => Err(Refusal::NotGranted.code()),
+    }
+}
+
+/// One `schedule`: the gate, the chat lock (a locked chat's Yapp writes nothing), then the
+/// document's own checks.
+fn notify_schedule(
+    scope: &BridgeScope,
+    request: crate::webxdc::notify::ScheduleRequest,
+) -> Result<(), &'static str> {
+    notify_gate(scope)?;
+    if scope.state.chat_lock_blocks(scope.lock) {
+        return Err("unavailable");
+    }
+    let now = hub_core::time::unix_now_ms().map_err(|_| "unavailable")?;
+    scope.state.yapp_notify().change(|document| {
+        let answer = document
+            .schedule(
+                request,
+                &scope.instance,
+                &scope.yapp.identity,
+                &scope.yapp.hash,
+                &scope.yapp.name,
+                &scope.yapp.target,
+                now,
+            )
+            .map_err(crate::webxdc::notify::Refusal::code);
+        let changed = answer.is_ok();
+        (answer, changed)
+    })
+}
+
+/// The script that settles one `webxdc.notifications` promise: its JSON value, or a code.
+fn notify_script(id: &str, answer: Result<&Value, &str>) -> String {
+    let id = js::json_for_script(&id.to_owned());
+    match answer {
+        Ok(value) => format!(
+            "window.__webxdcNotificationsResult && window.__webxdcNotificationsResult({id}, true, {});",
+            js::json_for_script(value)
+        ),
+        Err(code) => format!(
+            "window.__webxdcNotificationsResult && window.__webxdcNotificationsResult({id}, false, {});",
+            js::json_for_script(&code.to_owned())
+        ),
+    }
+}
+
+fn answer_notify(scope: &BridgeScope, id: &str, answer: Result<Value, &str>) {
+    if let Some(app) = scope.app.as_ref() {
+        let script = notify_script(id, answer.as_ref().map_err(|code| *code));
+        answer_view(app, &scope.instance, script);
     }
 }
 
@@ -1832,7 +2016,167 @@ mod tests {
             save: Arc::new(SaveSchedule::default()),
             sends: Arc::new(SendQueue::default()),
             realtime: Arc::new(RealtimeLink::default()),
+            yapp: Arc::new(crate::webxdc::reminders::YappFacts {
+                identity: TEST_IDENTITY.to_owned(),
+                hash: TEST_HASH.to_owned(),
+                name: "Test app".to_owned(),
+                wants_notifications: true,
+                target: crate::webxdc::notify::ReminderTarget::Direct {
+                    peer_account_id: crate::state::encode_id(peer.as_bytes()),
+                    message: crate::state::encode_id(&[0x12; 16]),
+                },
+            }),
         }
+    }
+
+    const TEST_HASH: &str = "1515151515151515151515151515151515151515151515151515151515151515";
+    const TEST_IDENTITY: &str =
+        "hash:1515151515151515151515151515151515151515151515151515151515151515";
+
+    fn schedule_message(nid: &str, at: f64) -> BridgeMessage {
+        BridgeMessage::NotifySchedule {
+            id: "1".repeat(32),
+            nid: nid.to_owned(),
+            at,
+            title: "Board games".to_owned(),
+            body: "Sat 17:00".to_owned(),
+        }
+    }
+
+    fn in_an_hour() -> f64 {
+        #[allow(
+            clippy::cast_precision_loss,
+            reason = "a Unix ms time is far below 2^53"
+        )]
+        let at = (hub_core::time::unix_now_ms().unwrap() + 3_600_000) as f64;
+        at
+    }
+
+    fn pending(scope: &BridgeScope) -> Vec<crate::webxdc::notify::ListedReminder> {
+        scope
+            .state
+            .yapp_notify()
+            .read(|document| document.list(&scope.instance))
+    }
+
+    fn answer(scope: &BridgeScope, allow: bool) {
+        scope.state.yapp_notify().change(|document| {
+            document.answer(
+                TEST_IDENTITY,
+                TEST_HASH,
+                crate::webxdc::archive::YappPermission::Notifications,
+                allow,
+            );
+            ((), true)
+        });
+    }
+
+    #[test]
+    fn notifications_need_the_grant_and_the_settings_switch() {
+        let (scope, _directory) = scope(bridge(), true);
+        // Never asked: refused with the stable code, nothing kept.
+        assert_eq!(
+            notify_schedule(
+                &scope,
+                crate::webxdc::notify::ScheduleRequest {
+                    id: "r".to_owned(),
+                    at: in_an_hour(),
+                    title: "t".to_owned(),
+                    body: String::new(),
+                },
+            ),
+            Err("not_granted")
+        );
+        apply_at(&scope, schedule_message("r1", in_an_hour()), Instant::now());
+        assert!(pending(&scope).is_empty());
+        // Granted: kept, listed, cancelled.
+        answer(&scope, true);
+        assert_eq!(
+            notify_schedule(
+                &scope,
+                crate::webxdc::notify::ScheduleRequest {
+                    id: "r0".to_owned(),
+                    at: in_an_hour(),
+                    title: "t".to_owned(),
+                    body: String::new(),
+                },
+            ),
+            Ok(())
+        );
+        assert!(scope.state.yapp_notify().change(|document| {
+            let removed = document.cancel(&scope.instance, "r0");
+            (removed, removed)
+        }));
+        apply_at(&scope, schedule_message("r1", in_an_hour()), Instant::now());
+        apply_at(&scope, schedule_message("r2", in_an_hour()), Instant::now());
+        assert_eq!(pending(&scope).len(), 2);
+        apply_at(
+            &scope,
+            BridgeMessage::NotifyCancel {
+                id: "2".repeat(32),
+                nid: "r2".to_owned(),
+            },
+            Instant::now(),
+        );
+        assert_eq!(pending(&scope).len(), 1);
+        // The switch off: refused as off, the reminder kept.
+        scope.state.yapp_notify().change(|document| {
+            document.set_enabled(false, 0);
+            ((), true)
+        });
+        assert_eq!(notify_gate(&scope), Err("notifications_off"));
+        assert_eq!(pending(&scope).len(), 1);
+        scope.state.yapp_notify().change(|document| {
+            document.set_enabled(true, 0);
+            ((), true)
+        });
+        // A revoke takes effect in the open view at once and deletes the waiting reminder.
+        answer(&scope, false);
+        assert!(pending(&scope).is_empty());
+        assert_eq!(notify_gate(&scope), Err("not_granted"));
+    }
+
+    #[test]
+    fn a_yapp_that_did_not_declare_notifications_never_gets_them() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = Arc::new(crate::state::DesktopState::open(Some(directory.path())).unwrap());
+        let mut scope = scope_with_state(state, bridge(), true);
+        answer(&scope, true);
+        let mut facts = (*scope.yapp).clone();
+        facts.wants_notifications = false;
+        scope.yapp = Arc::new(facts);
+        assert_eq!(notify_gate(&scope), Err("not_granted"));
+        apply_at(&scope, schedule_message("r1", in_an_hour()), Instant::now());
+        assert!(pending(&scope).is_empty());
+    }
+
+    #[test]
+    fn notification_messages_are_closed_shapes_and_paced() {
+        let (scope, _directory) = scope(bridge(), true);
+        answer(&scope, true);
+        let now = Instant::now();
+        // A flood past the pace is refused without touching the file.
+        for index in 0..40 {
+            apply_at(
+                &scope,
+                schedule_message(&format!("r{index}"), in_an_hour()),
+                now,
+            );
+        }
+        assert_eq!(pending(&scope).len(), 16);
+        assert_eq!(
+            lock_bridge(&scope.bridge).last_dropped,
+            "notify-rate-limited"
+        );
+        // An extra field is not a message.
+        let value = serde_json::json!({"type": "notify-list", "id": "x", "extra": 1});
+        assert!(!has_only_fields(&value, "notify-list"));
+        let value = serde_json::json!({"type": "notify-schedule", "id": "x", "nid": "r", "at": 1, "title": "t", "body": "b"});
+        assert!(has_only_fields(&value, "notify-schedule"));
+        assert!(
+            notify_script("x", Err("too_many"))
+                .contains("__webxdcNotificationsResult(\"x\", false, \"too_many\")")
+        );
     }
 
     fn scope(bridge: Arc<Mutex<BridgeState>>, can_write: bool) -> (BridgeScope, tempfile::TempDir) {

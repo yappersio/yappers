@@ -1,15 +1,37 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { DmAttachmentSnapshot } from "../../bridge/backend";
 import { memoryStorage } from "../../test/scopedStorage";
-import { decideWebxdcGate, webxdcPhraseMatches } from "./webxdcGate";
+import { decideWebxdcGate, permissionsToAsk, webxdcPhraseMatches } from "./webxdcGate";
 import {
+  answerWebxdcPermissions,
   cancelWebxdcGate,
   requestWebxdcOpen,
+  requestWebxdcOpenFromReminder,
+  takePendingOpen,
   trustWebxdcApp,
   webxdcStore,
   type WebxdcOpenRequest,
 } from "./webxdcStore";
+
+const bridge = vi.hoisted(() => ({
+  permissions: [] as string[],
+  state: "prompt",
+  answers: [] as Array<[string, string, boolean]>,
+}));
+
+vi.mock("../../bridge/webxdcBridge", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../bridge/webxdcBridge")>()),
+  webxdcManifest: async () => ({
+    description: null, author: null, homepage: null, categories: [], l10n: {}, permissions: bridge.permissions,
+  }),
+  webxdcPermissions: async () => ({ notifications: bridge.state }),
+  answerWebxdcPermission: async (hash: string, permission: string, allow: boolean) => {
+    bridge.answers.push([hash, permission, allow]);
+    bridge.state = allow ? "granted" : "denied";
+    return { notifications: bridge.state };
+  },
+}));
 import { createWebxdcTrust, parseWebxdcTrust } from "./webxdcTrust";
 
 const HASH = "a".repeat(64);
@@ -187,11 +209,96 @@ describe("the gate on the open path", () => {
     expect(webxdcStore.getState().runner).toBeNull();
   });
 
-  it("loads the app only after the trust card is accepted", () => {
+  it("loads the app only after the trust card is accepted", async () => {
+    bridge.permissions = [];
     webxdcStore.setState({ gate: { request, step: "trust", changed: false, official: false } });
     trustWebxdcApp();
     expect(webxdcStore.getState().gate).toBeNull();
-    expect(webxdcStore.getState().runner?.instance.instance).toBe(request.instance.instance);
+    await vi.waitFor(() => expect(webxdcStore.getState().runner?.instance.instance).toBe(request.instance.instance));
     expect(webxdcStore.getState().runner?.phase).toBe("opening");
+  });
+});
+
+describe("the permission step", () => {
+  beforeEach(() => {
+    webxdcStore.setState({ runner: null, gate: null, pendingOpen: null });
+    bridge.permissions = ["notifications"];
+    bridge.state = "prompt";
+    bridge.answers = [];
+  });
+
+  it("asks only about declared permissions never answered, and never while the switch is off", () => {
+    expect(permissionsToAsk(["notifications"], { notifications: "prompt" })).toEqual(["notifications"]);
+    expect(permissionsToAsk(["notifications"], { notifications: "granted" })).toEqual([]);
+    expect(permissionsToAsk(["notifications"], { notifications: "denied" })).toEqual([]);
+    expect(permissionsToAsk(["notifications"], { notifications: "off" })).toEqual([]);
+    expect(permissionsToAsk([], { notifications: "prompt" })).toEqual([]);
+  });
+
+  it("asks after the trust card, remembers the answer and opens", async () => {
+    webxdcStore.setState({ gate: { request, step: "trust", changed: false, official: false } });
+    trustWebxdcApp();
+    await vi.waitFor(() => expect(webxdcStore.getState().gate?.step).toBe("permission"));
+    expect(webxdcStore.getState().gate?.permissions).toEqual(["notifications"]);
+    expect(webxdcStore.getState().runner).toBeNull();
+    await answerWebxdcPermissions(true);
+    expect(bridge.answers).toEqual([[HASH, "notifications", true]]);
+    expect(webxdcStore.getState().runner?.instance.instance).toBe(request.instance.instance);
+    // Answered once: the next open of the same Yapp goes straight in.
+    webxdcStore.setState({ runner: null, gate: { request, step: "trust", changed: false, official: false } });
+    trustWebxdcApp();
+    await vi.waitFor(() => expect(webxdcStore.getState().runner).not.toBeNull());
+    expect(bridge.answers).toHaveLength(1);
+  });
+
+  it("a later version that adds a permission asks on its next open, like a quota raise", async () => {
+    // Version 1 asks for nothing: it opens straight away and nothing is answered.
+    bridge.permissions = [];
+    webxdcStore.setState({ gate: { request, step: "trust", changed: false, official: false } });
+    trustWebxdcApp();
+    await vi.waitFor(() => expect(webxdcStore.getState().runner).not.toBeNull());
+    expect(bridge.answers).toEqual([]);
+    // Version 2 (the same lineage, so the same answers) declares notifications: asked once.
+    bridge.permissions = ["notifications"];
+    webxdcStore.setState({ runner: null, gate: { request, step: "trust", changed: true, official: false } });
+    trustWebxdcApp();
+    await vi.waitFor(() => expect(webxdcStore.getState().gate?.step).toBe("permission"));
+    await answerWebxdcPermissions(true);
+    expect(bridge.answers).toEqual([[HASH, "notifications", true]]);
+  });
+
+  it("a no is remembered too and still opens the Yapp", async () => {
+    webxdcStore.setState({ gate: { request, step: "trust", changed: false, official: false } });
+    trustWebxdcApp();
+    await vi.waitFor(() => expect(webxdcStore.getState().gate?.step).toBe("permission"));
+    await answerWebxdcPermissions(false);
+    expect(bridge.answers).toEqual([[HASH, "notifications", false]]);
+    expect(webxdcStore.getState().runner).not.toBeNull();
+  });
+
+  it("skips the question while the Settings switch is off", async () => {
+    bridge.state = "off";
+    webxdcStore.setState({ gate: { request, step: "trust", changed: false, official: false } });
+    trustWebxdcApp();
+    await vi.waitFor(() => expect(webxdcStore.getState().runner).not.toBeNull());
+    expect(bridge.answers).toEqual([]);
+  });
+
+  it("cancel leaves nothing open and nothing answered", async () => {
+    webxdcStore.setState({ gate: { request, step: "trust", changed: false, official: false } });
+    trustWebxdcApp();
+    await vi.waitFor(() => expect(webxdcStore.getState().gate?.step).toBe("permission"));
+    cancelWebxdcGate();
+    expect(webxdcStore.getState().runner).toBeNull();
+    expect(bridge.answers).toEqual([]);
+  });
+
+  it("a tapped reminder's open is taken once, while fresh", () => {
+    requestWebxdcOpenFromReminder("d".repeat(32), 1_000);
+    expect(takePendingOpen("e".repeat(32), 1_000)).toBe(false);
+    expect(takePendingOpen("d".repeat(32), 2_000)).toBe(true);
+    expect(takePendingOpen("d".repeat(32), 2_000)).toBe(false);
+    requestWebxdcOpenFromReminder("d".repeat(32), 1_000);
+    expect(takePendingOpen("d".repeat(32), 1_000 + 61_000)).toBe(false);
   });
 });
