@@ -4,24 +4,62 @@
   "name": "Amigos",
   "description": "Memes, planos e um lugar para encontrar a galera.",
   "locale": "pt-BR",
-  "categories": [],
+  "categories": [
+    "Informações",
+    "Conversa",
+    "Voz"
+  ],
   "channels": [
     {
+      "name": "boas-vindas",
+      "kind": "text",
+      "category": "Informações",
+      "topic": "Comece aqui e depois puxe uma cadeira em #geral.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
       "name": "geral",
-      "kind": "text"
+      "kind": "text",
+      "category": "Conversa",
+      "topic": "O que estiver rolando hoje."
     },
     {
       "name": "memes",
-      "kind": "text"
+      "kind": "text",
+      "category": "Conversa",
+      "topic": "Só os bons. Os duvidosos também valem."
     },
     {
       "name": "planos",
-      "kind": "text"
+      "kind": "text",
+      "category": "Conversa",
+      "topic": "Fins de semana, viagens e quem dirige."
+    },
+    {
+      "name": "música",
+      "kind": "text",
+      "category": "Conversa",
+      "topic": "O que você está ouvindo agora."
+    },
+    {
+      "name": "fotos",
+      "kind": "text",
+      "category": "Conversa",
+      "topic": "Fotos recentes, bichos e lugares."
     },
     {
       "name": "Ponto de encontro",
-      "kind": "voice"
+      "kind": "voice",
+      "category": "Voz"
+    },
+    {
+      "name": "Noite de filme",
+      "kind": "voice",
+      "category": "Voz"
     }
   ],
-  "roles": []
+  "roles": [],
+  "welcome": "Boas-vindas! Diga oi em #geral e fique à vontade."
 }

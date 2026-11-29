@@ -2,33 +2,145 @@
   "format": "yappers-space-template",
   "version": 1,
   "name": "Community",
-  "description": "Announcements, welcome and off-topic chatter.",
+  "description": "Announcements, introductions, events and everyday chatter.",
   "locale": "en",
-  "categories": [],
+  "categories": [
+    "Information",
+    "Community",
+    "Voice"
+  ],
   "channels": [
     {
       "name": "welcome",
       "kind": "text",
+      "category": "Information",
+      "topic": "Start here: the rules, then #introductions to say hello.",
       "read_only_for": [
         "@everyone"
       ]
     },
     {
-      "name": "general",
-      "kind": "text"
+      "name": "rules",
+      "kind": "text",
+      "category": "Information",
+      "topic": "Be kind, stay on topic and keep it safe for everyone.",
+      "read_only_for": [
+        "@everyone"
+      ]
     },
     {
       "name": "announcements",
-      "kind": "text"
+      "kind": "text",
+      "category": "Information",
+      "topic": "News, events and changes, newest first.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "events",
+      "kind": "text",
+      "category": "Information",
+      "topic": "What's coming up and who's going."
+    },
+    {
+      "name": "general",
+      "kind": "text",
+      "category": "Community",
+      "topic": "The main room: say hello and jump in."
+    },
+    {
+      "name": "introductions",
+      "kind": "text",
+      "category": "Community",
+      "topic": "New here? Tell us a little about yourself."
+    },
+    {
+      "name": "ideas",
+      "kind": "forum",
+      "category": "Community",
+      "topic": "Suggest something, then vote on what's next.",
+      "forum_tags": [
+        "Idea",
+        "Feedback",
+        "Question",
+        "Done"
+      ]
     },
     {
       "name": "off-topic",
-      "kind": "text"
+      "kind": "text",
+      "category": "Community",
+      "topic": "Anything that doesn't fit elsewhere."
     },
     {
-      "name": "Voice",
-      "kind": "voice"
+      "name": "media",
+      "kind": "text",
+      "category": "Community",
+      "topic": "Screenshots, photos, art and clips."
+    },
+    {
+      "name": "Lounge",
+      "kind": "voice",
+      "category": "Voice"
+    },
+    {
+      "name": "Events",
+      "kind": "voice",
+      "category": "Voice"
     }
   ],
-  "roles": []
+  "roles": [
+    {
+      "name": "Moderator",
+      "color": "#ff5d5d",
+      "permissions": [
+        "ban",
+        "delete_others_messages",
+        "kick",
+        "manage_channels",
+        "manage_roles",
+        "moderate_members",
+        "moderate_messages",
+        "view_channel"
+      ],
+      "hoist": true
+    },
+    {
+      "name": "Regular",
+      "color": "#4f7cff",
+      "permissions": [],
+      "hoist": true
+    },
+    {
+      "name": "Event Host",
+      "color": "#c9a227",
+      "permissions": [
+        "manage_threads",
+        "pin_messages",
+        "view_channel"
+      ],
+      "hoist": false
+    }
+  ],
+  "automod": {
+    "link_mode": "block_all",
+    "link_action": "hold",
+    "link_exempt_role": "Moderator",
+    "mention_limit": 6,
+    "mention_action": "hold",
+    "repeat_count": 4,
+    "repeat_window_seconds": 20,
+    "rate_count": 20,
+    "exempt_roles": [
+      "Moderator",
+      "Event Host"
+    ]
+  },
+  "join_guard": {
+    "lockdown": false,
+    "max_joins": 20,
+    "per_minutes": 10
+  },
+  "welcome": "Welcome! Read the rules, then introduce yourself in #introductions."
 }

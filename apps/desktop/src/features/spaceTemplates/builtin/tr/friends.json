@@ -4,24 +4,62 @@
   "name": "Arkadaşlar",
   "description": "Meme'ler, planlar ve takılmak için bir yer.",
   "locale": "tr",
-  "categories": [],
+  "categories": [
+    "Bilgi",
+    "Sohbet",
+    "Ses"
+  ],
   "channels": [
     {
+      "name": "hoş-geldin",
+      "kind": "text",
+      "category": "Bilgi",
+      "topic": "Buradan başla, sonra #genel kanalında bir sandalye çek.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
       "name": "genel",
-      "kind": "text"
+      "kind": "text",
+      "category": "Sohbet",
+      "topic": "Bugün neler oluyorsa."
     },
     {
       "name": "meme-ler",
-      "kind": "text"
+      "kind": "text",
+      "category": "Sohbet",
+      "topic": "Sadece iyiler. Şüpheliler de kabul."
     },
     {
       "name": "planlar",
-      "kind": "text"
+      "kind": "text",
+      "category": "Sohbet",
+      "topic": "Hafta sonları, geziler ve kimin araba süreceği."
+    },
+    {
+      "name": "müzik",
+      "kind": "text",
+      "category": "Sohbet",
+      "topic": "Şu anda ne dinliyorsun."
+    },
+    {
+      "name": "fotoğraflar",
+      "kind": "text",
+      "category": "Sohbet",
+      "topic": "Son fotoğraflar, evcil hayvanlar ve yerler."
     },
     {
       "name": "Takılmaca",
-      "kind": "voice"
+      "kind": "voice",
+      "category": "Ses"
+    },
+    {
+      "name": "Film Gecesi",
+      "kind": "voice",
+      "category": "Ses"
     }
   ],
-  "roles": []
+  "roles": [],
+  "welcome": "Hoş geldin! #genel kanalında selam ver ve kendini evinde hisset."
 }

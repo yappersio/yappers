@@ -5,7 +5,7 @@ const { readFileSync } = (await import(/* @vite-ignore */ nodeFs)) as {
 import { describe, expect, it } from "vitest";
 
 import { SCOPED_PERMISSIONS } from "../../bridge/scopedRolesBridge";
-import { builtinSpaceTemplateSources } from "./builtinSpaceTemplates";
+import { builtinSpaceTemplate, builtinSpaceTemplateSources, BUILTIN_TEMPLATE_IDS } from "./builtinSpaceTemplates";
 import {
   SPACE_TEMPLATE_MAX_BYTES,
   type SpaceTemplatePlan,
@@ -331,10 +331,67 @@ describe("the Space template format", () => {
 
   it("validates every bundled starter template", () => {
     const sources = builtinSpaceTemplateSources();
-    expect(sources).toHaveLength(30);
+    expect(sources).toHaveLength(42);
     for (const { path, source } of sources) {
       const result = parseSpaceTemplate(JSON.stringify(source));
       expect(result, path).toMatchObject({ ok: true });
+    }
+  });
+
+  it("keeps the same shape in every language", () => {
+    const signature = (plan: SpaceTemplatePlan) => {
+      const automod = plan.automod;
+      return {
+        categoryCount: plan.categories.length,
+        roles: plan.roles.map((role) => ({
+          color: role.color,
+          hoist: role.hoist,
+          permissions: role.permissions,
+        })),
+        channels: plan.channels.map((channel) => ({
+          kind: channel.kind,
+          category: channel.category === null ? null : plan.categories.indexOf(channel.category),
+          slowMode: channel.slowMode,
+          forumTags: channel.forumTags.length,
+          readOnly: channel.readOnlyFor.map((name) =>
+            name === "@everyone" ? "@everyone" : plan.roles.findIndex((role) => role.name === name)),
+          privateTo: channel.privateTo.map((name) =>
+            plan.roles.findIndex((role) => role.name === name)),
+          hasTopic: channel.topic !== null,
+        })),
+        welcome: plan.welcome !== null,
+        automod: automod === null ? null : {
+          linkMode: automod.linkMode,
+          linkAction: automod.linkAction,
+          linkExemptRole: automod.linkExemptRole === null ? null
+            : plan.roles.findIndex((role) => role.name === automod.linkExemptRole),
+          mentionLimit: automod.mentionLimit,
+          repeatCount: automod.repeatCount,
+          repeatWindowSeconds: automod.repeatWindowSeconds,
+          rateCount: automod.rateCount,
+          exemptRoles: automod.exemptRoles.map((name) =>
+            plan.roles.findIndex((role) => role.name === name)),
+        },
+        joinGuard: plan.joinGuard,
+      };
+    };
+    for (const id of BUILTIN_TEMPLATE_IDS) {
+      const english = signature(builtinSpaceTemplate("en", id));
+      for (const locale of ["tr", "de", "es", "fr", "pt-BR"]) {
+        expect(signature(builtinSpaceTemplate(locale, id)), `${locale}/${id}`).toEqual(english);
+      }
+    }
+  });
+
+  it("topics every text channel and keeps a welcome line", () => {
+    for (const { path, source } of builtinSpaceTemplateSources()) {
+      const result = parseSpaceTemplate(JSON.stringify(source));
+      if (!result.ok) continue;
+      expect(result.plan.welcome, path).not.toBeNull();
+      for (const channel of result.plan.channels) {
+        if (channel.kind === "voice") continue;
+        expect(channel.topic, `${path}/${channel.name}`).not.toBeNull();
+      }
     }
   });
 

@@ -4,28 +4,95 @@
   "name": "Gaming",
   "description": "Clips, squads and a lobby for game night.",
   "locale": "en",
-  "categories": [],
+  "categories": [
+    "Information",
+    "Text channels",
+    "Voice channels"
+  ],
   "channels": [
     {
-      "name": "general",
-      "kind": "text"
+      "name": "welcome-and-rules",
+      "kind": "text",
+      "category": "Information",
+      "topic": "Start here: the rules, then #general for chat.",
+      "read_only_for": [
+        "@everyone"
+      ]
     },
     {
-      "name": "clips",
-      "kind": "text"
+      "name": "announcements",
+      "kind": "text",
+      "category": "Information",
+      "topic": "Patch notes, events and game nights, newest first.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "general",
+      "kind": "text",
+      "category": "Text channels",
+      "topic": "Talk games, share what you're playing and jump in."
+    },
+    {
+      "name": "clips-and-highlights",
+      "kind": "text",
+      "category": "Text channels",
+      "topic": "Your best plays, funny moments and clips."
     },
     {
       "name": "looking-for-group",
-      "kind": "text"
+      "kind": "text",
+      "category": "Text channels",
+      "topic": "Find a squad for today's session."
+    },
+    {
+      "name": "game-news",
+      "kind": "forum",
+      "category": "Text channels",
+      "topic": "New games, updates and the rumors worth following.",
+      "forum_tags": [
+        "News",
+        "Updates",
+        "Rumors",
+        "Releases"
+      ]
     },
     {
       "name": "Lobby",
-      "kind": "voice"
+      "kind": "voice",
+      "category": "Voice channels"
     },
     {
-      "name": "Squad",
-      "kind": "voice"
+      "name": "Squad 1",
+      "kind": "voice",
+      "category": "Voice channels"
+    },
+    {
+      "name": "Squad 2",
+      "kind": "voice",
+      "category": "Voice channels"
     }
   ],
-  "roles": []
+  "roles": [
+    {
+      "name": "Moderator",
+      "color": "#ff8a3d",
+      "permissions": [
+        "delete_others_messages",
+        "kick",
+        "moderate_members",
+        "moderate_messages",
+        "view_channel"
+      ],
+      "hoist": true
+    },
+    {
+      "name": "Squad Leader",
+      "color": "#4f7cff",
+      "permissions": [],
+      "hoist": false
+    }
+  ],
+  "welcome": "Welcome! Read the rules, then say hi in #general."
 }

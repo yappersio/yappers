@@ -4,24 +4,93 @@
   "name": "Groupe d'étude",
   "description": "Ressources, aide aux devoirs et une salle d'étude au calme.",
   "locale": "fr",
-  "categories": [],
+  "categories": [
+    "Informations",
+    "Étude",
+    "Vocal"
+  ],
   "channels": [
     {
-      "name": "général",
-      "kind": "text"
+      "name": "bienvenue-et-règles",
+      "kind": "text",
+      "category": "Informations",
+      "topic": "Commence ici : les règles, puis #hors-sujet pour te présenter.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "annonces",
+      "kind": "text",
+      "category": "Informations",
+      "topic": "Horaires, échéances et dates d'examen.",
+      "read_only_for": [
+        "@everyone"
+      ]
     },
     {
       "name": "ressources",
-      "kind": "text"
+      "kind": "text",
+      "category": "Informations",
+      "topic": "Notes, liens et annales, classés par matière.",
+      "read_only_for": [
+        "@everyone"
+      ]
     },
     {
       "name": "aide-devoirs",
-      "kind": "text"
+      "kind": "forum",
+      "category": "Étude",
+      "topic": "Pose une question claire et aide quelqu'un d'autre.",
+      "slow_mode": 30,
+      "forum_tags": [
+        "Maths",
+        "Sciences",
+        "Langues",
+        "Histoire",
+        "Autre"
+      ]
+    },
+    {
+      "name": "notes",
+      "kind": "text",
+      "category": "Étude",
+      "topic": "Partage tes notes et résumés."
+    },
+    {
+      "name": "hors-sujet",
+      "kind": "text",
+      "category": "Étude",
+      "topic": "Discussions qui ne parlent pas d'étude."
     },
     {
       "name": "Salle d'étude",
-      "kind": "voice"
+      "kind": "voice",
+      "category": "Vocal"
+    },
+    {
+      "name": "Salle calme",
+      "kind": "voice",
+      "category": "Vocal"
+    },
+    {
+      "name": "Appel de groupe",
+      "kind": "voice",
+      "category": "Vocal"
     }
   ],
-  "roles": []
+  "roles": [
+    {
+      "name": "Tuteur",
+      "color": "#3aa675",
+      "permissions": [
+        "manage_threads",
+        "moderate_messages",
+        "pin_messages",
+        "view_channel"
+      ],
+      "hoist": true
+    }
+  ],
+  "welcome": "Bienvenue ! Lis les règles, puis présente-toi dans #hors-sujet."
 }

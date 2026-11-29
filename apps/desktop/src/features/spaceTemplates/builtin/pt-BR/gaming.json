@@ -4,28 +4,95 @@
   "name": "Games",
   "description": "Clipes, esquadrões e um lobby para a noite de jogos.",
   "locale": "pt-BR",
-  "categories": [],
+  "categories": [
+    "Informações",
+    "Canais de texto",
+    "Canais de voz"
+  ],
   "channels": [
     {
-      "name": "geral",
-      "kind": "text"
+      "name": "boas-vindas-e-regras",
+      "kind": "text",
+      "category": "Informações",
+      "topic": "Comece aqui: as regras e #geral para conversar.",
+      "read_only_for": [
+        "@everyone"
+      ]
     },
     {
-      "name": "clipes",
-      "kind": "text"
+      "name": "anúncios",
+      "kind": "text",
+      "category": "Informações",
+      "topic": "Notas de atualização, eventos e noites de jogo, as mais novas primeiro.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "geral",
+      "kind": "text",
+      "category": "Canais de texto",
+      "topic": "Fale de jogos, compartilhe o que está jogando e participe."
+    },
+    {
+      "name": "clipes-e-destaques",
+      "kind": "text",
+      "category": "Canais de texto",
+      "topic": "Suas melhores jogadas, momentos engraçados e clipes."
     },
     {
       "name": "procurar-grupo",
-      "kind": "text"
+      "kind": "text",
+      "category": "Canais de texto",
+      "topic": "Encontre um esquadrão para a sessão de hoje."
+    },
+    {
+      "name": "notícias-de-jogos",
+      "kind": "forum",
+      "category": "Canais de texto",
+      "topic": "Jogos novos, atualizações e rumores que valem a pena.",
+      "forum_tags": [
+        "Notícias",
+        "Atualizações",
+        "Rumores",
+        "Lançamentos"
+      ]
     },
     {
       "name": "Lobby",
-      "kind": "voice"
+      "kind": "voice",
+      "category": "Canais de voz"
     },
     {
-      "name": "Esquadrão",
-      "kind": "voice"
+      "name": "Esquadrão 1",
+      "kind": "voice",
+      "category": "Canais de voz"
+    },
+    {
+      "name": "Esquadrão 2",
+      "kind": "voice",
+      "category": "Canais de voz"
     }
   ],
-  "roles": []
+  "roles": [
+    {
+      "name": "Moderador",
+      "color": "#ff8a3d",
+      "permissions": [
+        "delete_others_messages",
+        "kick",
+        "moderate_members",
+        "moderate_messages",
+        "view_channel"
+      ],
+      "hoist": true
+    },
+    {
+      "name": "Líder de esquadrão",
+      "color": "#4f7cff",
+      "permissions": [],
+      "hoist": false
+    }
+  ],
+  "welcome": "Boas-vindas! Leia as regras e diga oi em #geral."
 }

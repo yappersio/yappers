@@ -4,24 +4,120 @@
   "name": "Creator",
   "description": "Eine Galerie, Feedback und eine Bühne für dein Publikum.",
   "locale": "de",
-  "categories": [],
+  "categories": [
+    "Informationen",
+    "Galerie",
+    "Community",
+    "Sprache"
+  ],
   "channels": [
     {
-      "name": "allgemein",
-      "kind": "text"
+      "name": "willkommen",
+      "kind": "text",
+      "category": "Informationen",
+      "topic": "Hier starten: die Regeln, dann #galerie für fertige Werke.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "ankündigungen",
+      "kind": "text",
+      "category": "Informationen",
+      "topic": "Neue Werke, Streams und Terminänderungen.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "links",
+      "kind": "text",
+      "category": "Informationen",
+      "topic": "Dein Portfolio, Shop und Social-Links an einem Ort."
     },
     {
       "name": "galerie",
-      "kind": "text"
+      "kind": "forum",
+      "category": "Galerie",
+      "topic": "Fertige Werke: bitte ein Thread pro Werk.",
+      "forum_tags": [
+        "Kunst",
+        "Musik",
+        "Video",
+        "Text",
+        "Code"
+      ]
+    },
+    {
+      "name": "in-arbeit",
+      "kind": "text",
+      "category": "Galerie",
+      "topic": "Vorschauen und Entwürfe, die frische Augen brauchen."
     },
     {
       "name": "feedback",
-      "kind": "text"
+      "kind": "text",
+      "category": "Galerie",
+      "topic": "Gib eine freundliche, konkrete Rückmeldung, bevor du postest.",
+      "slow_mode": 120
     },
     {
-      "name": "Bühne",
-      "kind": "voice"
+      "name": "kollaborationen",
+      "kind": "text",
+      "category": "Galerie",
+      "topic": "Finde jemanden, mit dem du etwas baust."
+    },
+    {
+      "name": "allgemein",
+      "kind": "text",
+      "category": "Community",
+      "topic": "Täglicher Chat für Creators und Fans."
+    },
+    {
+      "name": "fan-art",
+      "kind": "text",
+      "category": "Community",
+      "topic": "Fan-Werke, inspiriert von der Community."
+    },
+    {
+      "name": "Live-Treffpunkt",
+      "kind": "voice",
+      "category": "Sprache"
+    },
+    {
+      "name": "Kollaborationsraum",
+      "kind": "voice",
+      "category": "Sprache"
     }
   ],
-  "roles": []
+  "roles": [
+    {
+      "name": "Creator",
+      "color": "#a855f7",
+      "permissions": [],
+      "hoist": true
+    },
+    {
+      "name": "Unterstützer",
+      "color": "#f59e0b",
+      "permissions": [],
+      "hoist": true
+    },
+    {
+      "name": "Moderator",
+      "color": "#ff5d5d",
+      "permissions": [
+        "ban",
+        "delete_others_messages",
+        "kick",
+        "manage_channels",
+        "manage_roles",
+        "moderate_members",
+        "moderate_messages",
+        "view_channel"
+      ],
+      "hoist": true
+    }
+  ],
+  "welcome": "Willkommen! Lies den angehefteten Beitrag und teile dann dein erstes Werk in #galerie."
 }

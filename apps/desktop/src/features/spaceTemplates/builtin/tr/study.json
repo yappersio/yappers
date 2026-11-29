@@ -4,24 +4,93 @@
   "name": "Çalışma grubu",
   "description": "Kaynaklar, ödev yardımı ve sakin bir çalışma odası.",
   "locale": "tr",
-  "categories": [],
+  "categories": [
+    "Bilgi",
+    "Çalışma",
+    "Ses"
+  ],
   "channels": [
     {
-      "name": "genel",
-      "kind": "text"
+      "name": "hoş-geldin-ve-kurallar",
+      "kind": "text",
+      "category": "Bilgi",
+      "topic": "Buradan başla: kurallar, kendini tanıtmak için #konu-dışı.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "duyurular",
+      "kind": "text",
+      "category": "Bilgi",
+      "topic": "Ders saatleri, teslim tarihleri ve sınav tarihleri.",
+      "read_only_for": [
+        "@everyone"
+      ]
     },
     {
       "name": "kaynaklar",
-      "kind": "text"
+      "kind": "text",
+      "category": "Bilgi",
+      "topic": "Notlar, bağlantılar ve geçmiş sınavlar, derslere göre.",
+      "read_only_for": [
+        "@everyone"
+      ]
     },
     {
       "name": "ödev-yardımı",
-      "kind": "text"
+      "kind": "forum",
+      "category": "Çalışma",
+      "topic": "Tek ve net bir soru sor, başkasına da yardım et.",
+      "slow_mode": 30,
+      "forum_tags": [
+        "Matematik",
+        "Fen",
+        "Diller",
+        "Tarih",
+        "Diğer"
+      ]
     },
     {
-      "name": "Çalışma odası",
-      "kind": "voice"
+      "name": "notlar",
+      "kind": "text",
+      "category": "Çalışma",
+      "topic": "Ders notlarını ve özetleri paylaş."
+    },
+    {
+      "name": "konu-dışı",
+      "kind": "text",
+      "category": "Çalışma",
+      "topic": "Çalışmayla ilgili olmayan sohbet."
+    },
+    {
+      "name": "Çalışma Odası",
+      "kind": "voice",
+      "category": "Ses"
+    },
+    {
+      "name": "Sessiz Oda",
+      "kind": "voice",
+      "category": "Ses"
+    },
+    {
+      "name": "Grup Araması",
+      "kind": "voice",
+      "category": "Ses"
     }
   ],
-  "roles": []
+  "roles": [
+    {
+      "name": "Eğitmen",
+      "color": "#3aa675",
+      "permissions": [
+        "manage_threads",
+        "moderate_messages",
+        "pin_messages",
+        "view_channel"
+      ],
+      "hoist": true
+    }
+  ],
+  "welcome": "Hoş geldin! Kuralları oku, sonra #konu-dışı kanalında kendini tanıt."
 }

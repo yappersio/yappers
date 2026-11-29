@@ -1,0 +1,126 @@
+{
+  "format": "yappers-space-template",
+  "version": 1,
+  "name": "Club escolar",
+  "description": "Reuniones, proyectos y un lugar para estudiar juntos.",
+  "locale": "es",
+  "categories": [
+    "Información",
+    "Club",
+    "Voz"
+  ],
+  "channels": [
+    {
+      "name": "bienvenida",
+      "kind": "text",
+      "category": "Información",
+      "topic": "Empieza aquí y mira #anuncios para la próxima reunión.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "anuncios",
+      "kind": "text",
+      "category": "Información",
+      "topic": "Cambios de reunión, plazos e inscripciones.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "recursos",
+      "kind": "text",
+      "category": "Información",
+      "topic": "Diapositivas, formularios y enlaces de cada reunión.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "general",
+      "kind": "text",
+      "category": "Club",
+      "topic": "Charla entre reuniones."
+    },
+    {
+      "name": "presentaciones",
+      "kind": "text",
+      "category": "Club",
+      "topic": "Saluda y cuéntanos qué te gusta."
+    },
+    {
+      "name": "proyectos",
+      "kind": "forum",
+      "category": "Club",
+      "topic": "Propón un proyecto o muestra lo que hizo tu equipo.",
+      "forum_tags": [
+        "Ideas",
+        "En curso",
+        "Escaparate",
+        "Ayuda"
+      ]
+    },
+    {
+      "name": "ayuda",
+      "kind": "text",
+      "category": "Club",
+      "topic": "¿Atascado? Pregunta aquí y alguien te ayudará.",
+      "slow_mode": 60
+    },
+    {
+      "name": "off-topic",
+      "kind": "text",
+      "category": "Club",
+      "topic": "Descansos, memes y todo lo demás."
+    },
+    {
+      "name": "Sala de reuniones",
+      "kind": "voice",
+      "category": "Voz"
+    },
+    {
+      "name": "Sala de estudio",
+      "kind": "voice",
+      "category": "Voz"
+    }
+  ],
+  "roles": [
+    {
+      "name": "Organizador",
+      "color": "#c9a227",
+      "permissions": [
+        "manage_threads",
+        "moderate_messages",
+        "pin_messages",
+        "view_channel"
+      ],
+      "hoist": true
+    },
+    {
+      "name": "Miembro",
+      "color": "#4f7cff",
+      "permissions": [],
+      "hoist": true
+    }
+  ],
+  "automod": {
+    "link_mode": "block_all",
+    "link_action": "hold",
+    "link_exempt_role": "Organizador",
+    "mention_limit": 6,
+    "mention_action": "hold",
+    "repeat_count": 4,
+    "repeat_window_seconds": 20,
+    "rate_count": 20,
+    "exempt_roles": [
+      "Organizador"
+    ]
+  },
+  "join_guard": {
+    "lockdown": false,
+    "max_joins": 20,
+    "per_minutes": 10
+  },
+  "welcome": "¡Bienvenido! Mira #anuncios para la próxima reunión."
+}

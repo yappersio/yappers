@@ -4,24 +4,93 @@
   "name": "Lerngruppe",
   "description": "Ressourcen, Hausaufgaben-Hilfe und ein ruhiger Lernraum.",
   "locale": "de",
-  "categories": [],
+  "categories": [
+    "Informationen",
+    "Lernen",
+    "Sprache"
+  ],
   "channels": [
     {
-      "name": "allgemein",
-      "kind": "text"
+      "name": "willkommen-und-regeln",
+      "kind": "text",
+      "category": "Informationen",
+      "topic": "Hier starten: die Regeln, dann in #off-topic vorstellen.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "ankündigungen",
+      "kind": "text",
+      "category": "Informationen",
+      "topic": "Termine, Fristen und Prüfungstermine.",
+      "read_only_for": [
+        "@everyone"
+      ]
     },
     {
       "name": "ressourcen",
-      "kind": "text"
+      "kind": "text",
+      "category": "Informationen",
+      "topic": "Notizen, Links und alte Klausuren, nach Fach sortiert.",
+      "read_only_for": [
+        "@everyone"
+      ]
     },
     {
       "name": "hausaufgaben-hilfe",
-      "kind": "text"
+      "kind": "forum",
+      "category": "Lernen",
+      "topic": "Stell eine klare Frage und hilf jemand anderem.",
+      "slow_mode": 30,
+      "forum_tags": [
+        "Mathe",
+        "Naturwissenschaften",
+        "Sprachen",
+        "Geschichte",
+        "Sonstiges"
+      ]
+    },
+    {
+      "name": "notizen",
+      "kind": "text",
+      "category": "Lernen",
+      "topic": "Teile Notizen und Zusammenfassungen."
+    },
+    {
+      "name": "off-topic",
+      "kind": "text",
+      "category": "Lernen",
+      "topic": "Chat, der nicht ums Lernen geht."
     },
     {
       "name": "Lernraum",
-      "kind": "voice"
+      "kind": "voice",
+      "category": "Sprache"
+    },
+    {
+      "name": "Ruheraum",
+      "kind": "voice",
+      "category": "Sprache"
+    },
+    {
+      "name": "Gruppenanruf",
+      "kind": "voice",
+      "category": "Sprache"
     }
   ],
-  "roles": []
+  "roles": [
+    {
+      "name": "Tutor",
+      "color": "#3aa675",
+      "permissions": [
+        "manage_threads",
+        "moderate_messages",
+        "pin_messages",
+        "view_channel"
+      ],
+      "hoist": true
+    }
+  ],
+  "welcome": "Willkommen! Lies die Regeln und stell dich dann in #off-topic vor."
 }

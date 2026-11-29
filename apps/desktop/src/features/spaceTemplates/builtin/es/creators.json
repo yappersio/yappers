@@ -4,24 +4,120 @@
   "name": "Creadores",
   "description": "Un escaparate, comentarios y un escenario para tu público.",
   "locale": "es",
-  "categories": [],
+  "categories": [
+    "Información",
+    "Escaparate",
+    "Comunidad",
+    "Voz"
+  ],
   "channels": [
     {
-      "name": "general",
-      "kind": "text"
+      "name": "bienvenida",
+      "kind": "text",
+      "category": "Información",
+      "topic": "Empieza aquí: las reglas y #escaparate para obras terminadas.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "anuncios",
+      "kind": "text",
+      "category": "Información",
+      "topic": "Nuevas obras, directos y cambios de agenda.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "enlaces",
+      "kind": "text",
+      "category": "Información",
+      "topic": "Tu portafolio, tienda y redes en un solo lugar."
     },
     {
       "name": "escaparate",
-      "kind": "text"
+      "kind": "forum",
+      "category": "Escaparate",
+      "topic": "Obras terminadas: un hilo por pieza, por favor.",
+      "forum_tags": [
+        "Arte",
+        "Música",
+        "Vídeo",
+        "Texto",
+        "Código"
+      ]
+    },
+    {
+      "name": "en-progreso",
+      "kind": "text",
+      "category": "Escaparate",
+      "topic": "Avances y borradores que necesitan miradas nuevas."
     },
     {
       "name": "comentarios",
-      "kind": "text"
+      "kind": "text",
+      "category": "Escaparate",
+      "topic": "Da una nota amable y concreta antes de publicar.",
+      "slow_mode": 120
     },
     {
-      "name": "Escenario",
-      "kind": "voice"
+      "name": "colaboraciones",
+      "kind": "text",
+      "category": "Escaparate",
+      "topic": "Encuentra a alguien con quien crear."
+    },
+    {
+      "name": "general",
+      "kind": "text",
+      "category": "Comunidad",
+      "topic": "Charla diaria para creadores y fans."
+    },
+    {
+      "name": "fan-art",
+      "kind": "text",
+      "category": "Comunidad",
+      "topic": "Trabajos de fans inspirados por la comunidad."
+    },
+    {
+      "name": "Quedada en vivo",
+      "kind": "voice",
+      "category": "Voz"
+    },
+    {
+      "name": "Sala de colaboración",
+      "kind": "voice",
+      "category": "Voz"
     }
   ],
-  "roles": []
+  "roles": [
+    {
+      "name": "Creador",
+      "color": "#a855f7",
+      "permissions": [],
+      "hoist": true
+    },
+    {
+      "name": "Seguidor",
+      "color": "#f59e0b",
+      "permissions": [],
+      "hoist": true
+    },
+    {
+      "name": "Moderador",
+      "color": "#ff5d5d",
+      "permissions": [
+        "ban",
+        "delete_others_messages",
+        "kick",
+        "manage_channels",
+        "manage_roles",
+        "moderate_members",
+        "moderate_messages",
+        "view_channel"
+      ],
+      "hoist": true
+    }
+  ],
+  "welcome": "¡Bienvenido! Lee el mensaje fijado y comparte tu primera obra en #escaparate."
 }

@@ -1,0 +1,154 @@
+{
+  "format": "yappers-space-template",
+  "version": 1,
+  "name": "Mahalle topluluğu",
+  "description": "Komşular, öneriler ve mahalle buluşmaları.",
+  "locale": "tr",
+  "categories": [
+    "Bilgi",
+    "Mahalle",
+    "Ses"
+  ],
+  "channels": [
+    {
+      "name": "hoş-geldin",
+      "kind": "text",
+      "category": "Bilgi",
+      "topic": "Buradan başla: kurallar, selam vermek için #tanışma.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "kurallar",
+      "kind": "text",
+      "category": "Bilgi",
+      "topic": "Komşulara saygı göster, spam yapma ve adresleri gizli tut.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "duyurular",
+      "kind": "text",
+      "category": "Bilgi",
+      "topic": "Yerel haberler, uyarılar ve yaklaşan buluşmalar.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "etkinlikler",
+      "kind": "text",
+      "category": "Bilgi",
+      "topic": "Buluşmalar, temizlik etkinlikleri ve yakındaki yapılacaklar."
+    },
+    {
+      "name": "genel",
+      "kind": "text",
+      "category": "Mahalle",
+      "topic": "Bugün sokağında neler oluyor?"
+    },
+    {
+      "name": "tanışma",
+      "kind": "text",
+      "category": "Mahalle",
+      "topic": "Hangi bölgede olduğunu ve nasıl yardım etmek istediğini söyle."
+    },
+    {
+      "name": "öneriler",
+      "kind": "forum",
+      "category": "Mahalle",
+      "topic": "Güvenilir yerel öneriler iste ve paylaş.",
+      "forum_tags": [
+        "Yemek",
+        "Esnaf",
+        "Hizmetler",
+        "Çocuklar",
+        "Açık hava"
+      ]
+    },
+    {
+      "name": "al-sat-bedava",
+      "kind": "text",
+      "category": "Mahalle",
+      "topic": "Eşya hediye et, sat ya da iste.",
+      "slow_mode": 300
+    },
+    {
+      "name": "kayıp-bulundu",
+      "kind": "text",
+      "category": "Mahalle",
+      "topic": "Kayıp evcil hayvanlar, anahtarlar ve kargolar."
+    },
+    {
+      "name": "fotoğraflar",
+      "kind": "text",
+      "category": "Mahalle",
+      "topic": "Mahalleden fotoğraflar."
+    },
+    {
+      "name": "Mahalle Salonu",
+      "kind": "voice",
+      "category": "Ses"
+    },
+    {
+      "name": "Kahve Buluşması",
+      "kind": "voice",
+      "category": "Ses"
+    }
+  ],
+  "roles": [
+    {
+      "name": "Moderatör",
+      "color": "#ff5d5d",
+      "permissions": [
+        "ban",
+        "delete_others_messages",
+        "kick",
+        "manage_channels",
+        "manage_roles",
+        "moderate_members",
+        "moderate_messages",
+        "view_channel"
+      ],
+      "hoist": true
+    },
+    {
+      "name": "Komşu",
+      "color": "#4f7cff",
+      "permissions": [],
+      "hoist": true
+    },
+    {
+      "name": "Etkinlik Sunucusu",
+      "color": "#c9a227",
+      "permissions": [
+        "manage_threads",
+        "pin_messages",
+        "view_channel"
+      ],
+      "hoist": false
+    }
+  ],
+  "automod": {
+    "link_mode": "block_all",
+    "link_action": "hold",
+    "link_exempt_role": "Moderatör",
+    "mention_limit": 8,
+    "mention_action": "hold",
+    "repeat_count": 4,
+    "repeat_window_seconds": 20,
+    "rate_count": 20,
+    "exempt_roles": [
+      "Moderatör",
+      "Etkinlik Sunucusu"
+    ]
+  },
+  "join_guard": {
+    "lockdown": false,
+    "max_joins": 30,
+    "per_minutes": 10
+  },
+  "welcome": "Hoş geldin! Kuralları oku ve #tanışma kanalında selam ver."
+}

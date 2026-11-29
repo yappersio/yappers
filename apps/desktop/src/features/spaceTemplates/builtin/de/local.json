@@ -1,0 +1,154 @@
+{
+  "format": "yappers-space-template",
+  "version": 1,
+  "name": "Nachbarschaft",
+  "description": "Nachbarn, Empfehlungen und lokale Treffen.",
+  "locale": "de",
+  "categories": [
+    "Informationen",
+    "Nachbarschaft",
+    "Sprache"
+  ],
+  "channels": [
+    {
+      "name": "willkommen",
+      "kind": "text",
+      "category": "Informationen",
+      "topic": "Hier starten: die Regeln, dann in #vorstellungen Hallo sagen.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "regeln",
+      "kind": "text",
+      "category": "Informationen",
+      "topic": "Respektiere Nachbarn, kein Spam und halte Adressen privat.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "ankündigungen",
+      "kind": "text",
+      "category": "Informationen",
+      "topic": "Lokale News, Hinweise und kommende Treffen.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "events",
+      "kind": "text",
+      "category": "Informationen",
+      "topic": "Treffen, Clean-ups und was in der Nähe los ist."
+    },
+    {
+      "name": "allgemein",
+      "kind": "text",
+      "category": "Nachbarschaft",
+      "topic": "Was ist heute in deiner Straße los?"
+    },
+    {
+      "name": "vorstellungen",
+      "kind": "text",
+      "category": "Nachbarschaft",
+      "topic": "Sag, in welcher Ecke du wohnst und wie du helfen möchtest."
+    },
+    {
+      "name": "empfehlungen",
+      "kind": "forum",
+      "category": "Nachbarschaft",
+      "topic": "Frag nach vertrauenswürdigen Tipps und teile deine.",
+      "forum_tags": [
+        "Essen",
+        "Handwerk",
+        "Dienste",
+        "Kinder",
+        "Draußen"
+      ]
+    },
+    {
+      "name": "kaufen-verkaufen-schenken",
+      "kind": "text",
+      "category": "Nachbarschaft",
+      "topic": "Verschenke, verkaufe oder suche Dinge aus der Nähe.",
+      "slow_mode": 300
+    },
+    {
+      "name": "fundbüro",
+      "kind": "text",
+      "category": "Nachbarschaft",
+      "topic": "Vermisste Haustiere, Schlüssel und Pakete."
+    },
+    {
+      "name": "fotos",
+      "kind": "text",
+      "category": "Nachbarschaft",
+      "topic": "Bilder aus der Nachbarschaft."
+    },
+    {
+      "name": "Gemeinschaftssaal",
+      "kind": "voice",
+      "category": "Sprache"
+    },
+    {
+      "name": "Kaffee-Treff",
+      "kind": "voice",
+      "category": "Sprache"
+    }
+  ],
+  "roles": [
+    {
+      "name": "Moderator",
+      "color": "#ff5d5d",
+      "permissions": [
+        "ban",
+        "delete_others_messages",
+        "kick",
+        "manage_channels",
+        "manage_roles",
+        "moderate_members",
+        "moderate_messages",
+        "view_channel"
+      ],
+      "hoist": true
+    },
+    {
+      "name": "Nachbar",
+      "color": "#4f7cff",
+      "permissions": [],
+      "hoist": true
+    },
+    {
+      "name": "Event-Host",
+      "color": "#c9a227",
+      "permissions": [
+        "manage_threads",
+        "pin_messages",
+        "view_channel"
+      ],
+      "hoist": false
+    }
+  ],
+  "automod": {
+    "link_mode": "block_all",
+    "link_action": "hold",
+    "link_exempt_role": "Moderator",
+    "mention_limit": 8,
+    "mention_action": "hold",
+    "repeat_count": 4,
+    "repeat_window_seconds": 20,
+    "rate_count": 20,
+    "exempt_roles": [
+      "Moderator",
+      "Event-Host"
+    ]
+  },
+  "join_guard": {
+    "lockdown": false,
+    "max_joins": 30,
+    "per_minutes": 10
+  },
+  "welcome": "Willkommen! Lies die Regeln und sag Hallo in #vorstellungen."
+}

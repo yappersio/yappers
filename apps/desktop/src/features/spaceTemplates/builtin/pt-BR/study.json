@@ -4,24 +4,93 @@
   "name": "Grupo de estudos",
   "description": "Recursos, ajuda com tarefas e uma sala de estudo tranquila.",
   "locale": "pt-BR",
-  "categories": [],
+  "categories": [
+    "Informações",
+    "Estudos",
+    "Voz"
+  ],
   "channels": [
     {
-      "name": "geral",
-      "kind": "text"
+      "name": "boas-vindas-e-regras",
+      "kind": "text",
+      "category": "Informações",
+      "topic": "Comece aqui: as regras e #off-topic para se apresentar.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "anúncios",
+      "kind": "text",
+      "category": "Informações",
+      "topic": "Horários, prazos e datas de provas.",
+      "read_only_for": [
+        "@everyone"
+      ]
     },
     {
       "name": "recursos",
-      "kind": "text"
+      "kind": "text",
+      "category": "Informações",
+      "topic": "Anotações, links e provas antigas, por matéria.",
+      "read_only_for": [
+        "@everyone"
+      ]
     },
     {
       "name": "ajuda-tarefas",
-      "kind": "text"
+      "kind": "forum",
+      "category": "Estudos",
+      "topic": "Faça uma pergunta clara e ajude outra pessoa.",
+      "slow_mode": 30,
+      "forum_tags": [
+        "Matemática",
+        "Ciências",
+        "Idiomas",
+        "História",
+        "Outros"
+      ]
+    },
+    {
+      "name": "anotações",
+      "kind": "text",
+      "category": "Estudos",
+      "topic": "Compartilhe anotações e resumos."
+    },
+    {
+      "name": "off-topic",
+      "kind": "text",
+      "category": "Estudos",
+      "topic": "Conversa que não é sobre estudos."
     },
     {
       "name": "Sala de estudo",
-      "kind": "voice"
+      "kind": "voice",
+      "category": "Voz"
+    },
+    {
+      "name": "Sala silenciosa",
+      "kind": "voice",
+      "category": "Voz"
+    },
+    {
+      "name": "Chamada em grupo",
+      "kind": "voice",
+      "category": "Voz"
     }
   ],
-  "roles": []
+  "roles": [
+    {
+      "name": "Tutor",
+      "color": "#3aa675",
+      "permissions": [
+        "manage_threads",
+        "moderate_messages",
+        "pin_messages",
+        "view_channel"
+      ],
+      "hoist": true
+    }
+  ],
+  "welcome": "Boas-vindas! Leia as regras e se apresente em #off-topic."
 }

@@ -2,33 +2,145 @@
   "format": "yappers-space-template",
   "version": 1,
   "name": "Comunidad",
-  "description": "Anuncios, bienvenida y charla fuera de tema.",
+  "description": "Anuncios, presentaciones, eventos y charla diaria.",
   "locale": "es",
-  "categories": [],
+  "categories": [
+    "Información",
+    "Comunidad",
+    "Voz"
+  ],
   "channels": [
     {
       "name": "bienvenida",
       "kind": "text",
+      "category": "Información",
+      "topic": "Empieza aquí: las reglas y #presentaciones para saludar.",
       "read_only_for": [
         "@everyone"
       ]
     },
     {
-      "name": "general",
-      "kind": "text"
+      "name": "reglas",
+      "kind": "text",
+      "category": "Información",
+      "topic": "Sé amable, mantente en el tema y hazlo seguro para todos.",
+      "read_only_for": [
+        "@everyone"
+      ]
     },
     {
       "name": "anuncios",
-      "kind": "text"
+      "kind": "text",
+      "category": "Información",
+      "topic": "Noticias, eventos y cambios, lo más nuevo primero.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "eventos",
+      "kind": "text",
+      "category": "Información",
+      "topic": "Lo que viene y quién va."
+    },
+    {
+      "name": "general",
+      "kind": "text",
+      "category": "Comunidad",
+      "topic": "La sala principal: saluda y únete."
+    },
+    {
+      "name": "presentaciones",
+      "kind": "text",
+      "category": "Comunidad",
+      "topic": "¿Eres nuevo? Cuéntanos algo sobre ti."
+    },
+    {
+      "name": "ideas",
+      "kind": "forum",
+      "category": "Comunidad",
+      "topic": "Propón algo y vota lo siguiente.",
+      "forum_tags": [
+        "Idea",
+        "Comentario",
+        "Pregunta",
+        "Hecho"
+      ]
     },
     {
       "name": "off-topic",
-      "kind": "text"
+      "kind": "text",
+      "category": "Comunidad",
+      "topic": "Todo lo que no encaja en otro sitio."
     },
     {
-      "name": "Voz",
-      "kind": "voice"
+      "name": "medios",
+      "kind": "text",
+      "category": "Comunidad",
+      "topic": "Capturas, fotos, arte y clips."
+    },
+    {
+      "name": "Lounge",
+      "kind": "voice",
+      "category": "Voz"
+    },
+    {
+      "name": "Eventos",
+      "kind": "voice",
+      "category": "Voz"
     }
   ],
-  "roles": []
+  "roles": [
+    {
+      "name": "Moderador",
+      "color": "#ff5d5d",
+      "permissions": [
+        "ban",
+        "delete_others_messages",
+        "kick",
+        "manage_channels",
+        "manage_roles",
+        "moderate_members",
+        "moderate_messages",
+        "view_channel"
+      ],
+      "hoist": true
+    },
+    {
+      "name": "Habitual",
+      "color": "#4f7cff",
+      "permissions": [],
+      "hoist": true
+    },
+    {
+      "name": "Anfitrión de eventos",
+      "color": "#c9a227",
+      "permissions": [
+        "manage_threads",
+        "pin_messages",
+        "view_channel"
+      ],
+      "hoist": false
+    }
+  ],
+  "automod": {
+    "link_mode": "block_all",
+    "link_action": "hold",
+    "link_exempt_role": "Moderador",
+    "mention_limit": 6,
+    "mention_action": "hold",
+    "repeat_count": 4,
+    "repeat_window_seconds": 20,
+    "rate_count": 20,
+    "exempt_roles": [
+      "Moderador",
+      "Anfitrión de eventos"
+    ]
+  },
+  "join_guard": {
+    "lockdown": false,
+    "max_joins": 20,
+    "per_minutes": 10
+  },
+  "welcome": "¡Bienvenido! Lee las reglas y preséntate en #presentaciones."
 }

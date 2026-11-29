@@ -1,0 +1,154 @@
+{
+  "format": "yappers-space-template",
+  "version": 1,
+  "name": "Communauté locale",
+  "description": "Voisins, recommandations et rencontres locales.",
+  "locale": "fr",
+  "categories": [
+    "Informations",
+    "Quartier",
+    "Vocal"
+  ],
+  "channels": [
+    {
+      "name": "bienvenue",
+      "kind": "text",
+      "category": "Informations",
+      "topic": "Commence ici : les règles, puis #présentations pour dire bonjour.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "règles",
+      "kind": "text",
+      "category": "Informations",
+      "topic": "Respecte tes voisins, pas de spam et garde les adresses privées.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "annonces",
+      "kind": "text",
+      "category": "Informations",
+      "topic": "Nouvelles locales, alertes et prochaines rencontres.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "événements",
+      "kind": "text",
+      "category": "Informations",
+      "topic": "Rencontres, nettoyages et sorties à proximité."
+    },
+    {
+      "name": "general",
+      "kind": "text",
+      "category": "Quartier",
+      "topic": "Quoi de neuf dans ta rue aujourd'hui ?"
+    },
+    {
+      "name": "présentations",
+      "kind": "text",
+      "category": "Quartier",
+      "topic": "Dis dans quel quartier tu es et comment tu aimerais aider."
+    },
+    {
+      "name": "recommandations",
+      "kind": "forum",
+      "category": "Quartier",
+      "topic": "Demande et partage des recommandations locales fiables.",
+      "forum_tags": [
+        "Food",
+        "Artisans",
+        "Services",
+        "Enfants",
+        "Plein air"
+      ]
+    },
+    {
+      "name": "achat-vente-don",
+      "kind": "text",
+      "category": "Quartier",
+      "topic": "Donne, vends ou cherche des objets près de chez toi.",
+      "slow_mode": 300
+    },
+    {
+      "name": "objets-trouvés",
+      "kind": "text",
+      "category": "Quartier",
+      "topic": "Animaux, clés et colis perdus."
+    },
+    {
+      "name": "photos",
+      "kind": "text",
+      "category": "Quartier",
+      "topic": "Photos du quartier."
+    },
+    {
+      "name": "Salle communautaire",
+      "kind": "voice",
+      "category": "Vocal"
+    },
+    {
+      "name": "Café rencontre",
+      "kind": "voice",
+      "category": "Vocal"
+    }
+  ],
+  "roles": [
+    {
+      "name": "Modérateur",
+      "color": "#ff5d5d",
+      "permissions": [
+        "ban",
+        "delete_others_messages",
+        "kick",
+        "manage_channels",
+        "manage_roles",
+        "moderate_members",
+        "moderate_messages",
+        "view_channel"
+      ],
+      "hoist": true
+    },
+    {
+      "name": "Voisin",
+      "color": "#4f7cff",
+      "permissions": [],
+      "hoist": true
+    },
+    {
+      "name": "Hôte d'événement",
+      "color": "#c9a227",
+      "permissions": [
+        "manage_threads",
+        "pin_messages",
+        "view_channel"
+      ],
+      "hoist": false
+    }
+  ],
+  "automod": {
+    "link_mode": "block_all",
+    "link_action": "hold",
+    "link_exempt_role": "Modérateur",
+    "mention_limit": 8,
+    "mention_action": "hold",
+    "repeat_count": 4,
+    "repeat_window_seconds": 20,
+    "rate_count": 20,
+    "exempt_roles": [
+      "Modérateur",
+      "Hôte d'événement"
+    ]
+  },
+  "join_guard": {
+    "lockdown": false,
+    "max_joins": 30,
+    "per_minutes": 10
+  },
+  "welcome": "Bienvenue ! Lis les règles et dis bonjour dans #présentations."
+}

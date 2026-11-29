@@ -4,24 +4,62 @@
   "name": "Amis",
   "description": "Memes, plans et un endroit où se retrouver.",
   "locale": "fr",
-  "categories": [],
+  "categories": [
+    "Informations",
+    "Discussion",
+    "Vocal"
+  ],
   "channels": [
     {
-      "name": "général",
-      "kind": "text"
+      "name": "bienvenue",
+      "kind": "text",
+      "category": "Informations",
+      "topic": "Commence ici, puis installe-toi dans #general.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "general",
+      "kind": "text",
+      "category": "Discussion",
+      "topic": "Tout ce qui se passe aujourd'hui."
     },
     {
       "name": "memes",
-      "kind": "text"
+      "kind": "text",
+      "category": "Discussion",
+      "topic": "Les bons uniquement. Les douteux aussi."
     },
     {
       "name": "plans",
-      "kind": "text"
+      "kind": "text",
+      "category": "Discussion",
+      "topic": "Week-ends, sorties et qui conduit."
+    },
+    {
+      "name": "musique",
+      "kind": "text",
+      "category": "Discussion",
+      "topic": "Ce que tu écoutes en ce moment."
+    },
+    {
+      "name": "photos",
+      "kind": "text",
+      "category": "Discussion",
+      "topic": "Photos récentes, animaux et lieux."
     },
     {
       "name": "Rendez-vous",
-      "kind": "voice"
+      "kind": "voice",
+      "category": "Vocal"
+    },
+    {
+      "name": "Soirée film",
+      "kind": "voice",
+      "category": "Vocal"
     }
   ],
-  "roles": []
+  "roles": [],
+  "welcome": "Bienvenue ! Dis bonjour dans #general et fais comme chez toi."
 }
