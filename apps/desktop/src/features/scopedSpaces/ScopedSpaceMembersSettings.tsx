@@ -7,6 +7,7 @@
 // with its Withdraw action.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Bot } from "lucide-react";
 import { useStore } from "zustand";
 
 import { useSpacePresence } from "../../app/shell/spacePresence";
@@ -31,6 +32,7 @@ import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { HubSearchField } from "../../shared/ui/primitive/HubSearchField";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
+import { BotAddDialog } from "../bots/BotAddDialog";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { useRootPassword } from "../lock/useRootPassword";
 import { openPersonProfile } from "../profile/PersonProfileModal";
@@ -108,6 +110,8 @@ export function ScopedSpaceMembersSection({
       : "",
   );
   const [query, setQuery] = useState("");
+  const [addingBot, setAddingBot] = useState(false);
+  const canAddBot = isOwner || isAdmin;
   const searching = query.trim() !== "";
   const search = useMemberSearch(accountId, spaceId, searching ? query : "", text.searchMembersFailed);
   const moderationEntry = useScopedSpaceQuery(accountId, scopedModerationKey(spaceId));
@@ -363,6 +367,22 @@ export function ScopedSpaceMembersSection({
         </p>
       )}
 
+      {canAddBot && (
+        <div data-scope="space-settings-members" data-part="add-bot"
+          className="hub-has-scope hub-scope-space-settings-members hub-has-part hub-part-add-bot"
+        >
+          <HubButton
+            type="button"
+            variant="secondary"
+            size="sm"
+            icon={<Bot size={16} aria-hidden="true" />}
+            onClick={() => setAddingBot(true)}
+          >
+            {messages.bots.add.title}
+          </HubButton>
+        </div>
+      )}
+
       {mobile ? (
         <MobileMembers
           items={mobileItems}
@@ -465,6 +485,14 @@ export function ScopedSpaceMembersSection({
       )}
       {transfer.dialog}
       {password.prompt}
+      {addingBot && (
+        <BotAddDialog
+          spaceId={spaceId}
+          spaceName={spaceName}
+          onClose={() => setAddingBot(false)}
+          onAdded={() => void fetchScopedSpaceMembers(scopedSpaceQueryStore, spaceId)}
+        />
+      )}
     </div>
   );
 }

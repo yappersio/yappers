@@ -209,6 +209,8 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "bot_owner_bots",
     "bot_owner_control",
     "bot_owner_unpair",
+    "bot_add_preview",
+    "bot_add_request",
     "local_bot_create",
     "local_bot_list",
     "local_bot_control",

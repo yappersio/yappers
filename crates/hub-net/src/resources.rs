@@ -435,6 +435,11 @@ pub struct ProtocolLimits {
     /// The share of the inbound connections that peers the router does not
     /// know (R-NET-1) may hold; `None` when they count like anyone else.
     pub stranger_connections: Option<StrangerConnections>,
+    /// The share of the inbound connections that peers known only as Space
+    /// members ([`PeerStanding::SpaceMember`]) may hold; `None` when they
+    /// count like the account's own devices and contacts. One person with
+    /// many accounts in a public Space is otherwise a crowd of known peers.
+    pub space_member_connections: Option<StrangerConnections>,
     /// BE-01: the protocol grants [`Self::max_uni_streams`] and
     /// [`Self::receive_window_bytes`] only once its handshake authenticated
     /// the peer ([`HubConnection::handshake_succeeded`]); until then the
@@ -445,6 +450,18 @@ pub struct ProtocolLimits {
     pub connection_timeout: Duration,
     pub frame_read_timeout: Duration,
     pub frame_write_timeout: Duration,
+}
+
+/// How a router knows an inbound peer (R-NET-1): which share of a
+/// protocol's connections it takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PeerStanding {
+    /// One of the account's devices or a contact's: no share caps it.
+    Account,
+    /// Known only as a member of one of the account's Spaces.
+    SpaceMember,
+    /// Not known at all.
+    Stranger,
 }
 
 /// What the strangers -- peers a router's known peers do not name -- may
@@ -460,6 +477,15 @@ pub struct StrangerConnections {
     /// Relayed strangers together, which name no address.
     pub relayed: usize,
 }
+
+/// `/hub/bot-add/1`'s inbound connections at once.
+const BOT_ADD_CONNECTIONS: usize = 32;
+/// What strangers may hold of them; known peers (a bot's owners) keep the rest.
+const BOT_ADD_STRANGERS: StrangerConnections = StrangerConnections {
+    total: 24,
+    per_source: 4,
+    relayed: 12,
+};
 
 impl ProtocolLimits {
     #[must_use]
@@ -526,7 +552,30 @@ impl ProtocolLimits {
             HubProtocol::ProfilePhoto => Self::profile_photo(),
             HubProtocol::AccountBackup => Self::account_backup(),
             HubProtocol::StickerPack => Self::sticker_pack(),
+            HubProtocol::BotAdd => Self::bot_add(),
         }
+    }
+
+    /// A card or an add. Strangers -- every requester the bot does not know,
+    /// which is anyone but its owners and friends -- share 24 of the 32
+    /// slots, four from one place and twelve relayed, so throwaway ids cannot
+    /// hold the slots a paired owner (a known peer, direct or relayed) needs.
+    /// One connection per endpoint, and the request must arrive within 5 s
+    /// of the handshake; only an admitted request lives up to the handler's
+    /// 130 s (an add waits for the bot to join and sync the room).
+    const fn bot_add() -> Self {
+        let mut limits = Self::new(BOT_ADD_CONNECTIONS, 1, 1, 5, 130, 5, 15);
+        limits.stranger_connections = Some(BOT_ADD_STRANGERS);
+        limits.space_member_connections = Some(StrangerConnections {
+            total: 4,
+            per_source: 2,
+            relayed: 2,
+        });
+        limits.receive_window_bytes = Some(
+            (2 * (hub_core::bot_add::BOT_ADD_PREVIEW_RESPONSE_BYTES
+                + hub_core::frame::FRAME_HEADER_LEN)) as u32,
+        );
+        limits
     }
 
     const fn friend_packet() -> Self {
@@ -557,12 +606,22 @@ impl ProtocolLimits {
     /// One short request per stream; a backup file of at most 16 MiB follows in chunk frames.
     /// The connection lives as long as the largest file takes at each chunk's own 20-second
     /// deadline (32 chunks), with room for the control frames; a stalled chunk still ends it
-    /// after 20 seconds.
+    /// after 20 seconds. A backup buddy is a friend, whom the router knows: strangers hold at
+    /// most half the eight connections, four from one place or relayed, and never a friend's.
     const fn account_backup() -> Self {
         let connection_seconds =
             60 + hub_core::account_backup_buddy::MAX_BACKUP_FILE_CHUNKS as u64 * 20;
         let mut limits = Self::new(8, 1, 1, 5, connection_seconds, 20, 20);
-        limits.max_inbound_connections_per_source = Some(4);
+        limits.stranger_connections = Some(StrangerConnections {
+            total: 4,
+            per_source: 4,
+            relayed: 4,
+        });
+        limits.space_member_connections = Some(StrangerConnections {
+            total: 2,
+            per_source: 2,
+            relayed: 2,
+        });
         limits.receive_window_bytes = Some(
             (2 * (hub_core::account_backup_buddy::BACKUP_FILE_CHUNK_BODY_BYTES + FRAME_HEADER_LEN))
                 as u32,
@@ -570,12 +629,22 @@ impl ProtocolLimits {
         limits
     }
 
-    /// One connection per endpoint, and half the connections for one source
-    /// address prefix or for every relayed source together, so endpoint ids
-    /// minted in one place cannot hold every slot.
+    /// One connection per endpoint. Strangers hold at most six of the eight
+    /// connections, half of all for one source address prefix or for every
+    /// relayed source together, so endpoint ids minted in one place cannot
+    /// hold every slot, and a friend (a known peer) never competes with them.
     const fn profile_photo() -> Self {
         let mut limits = Self::new(8, 1, 1, 3, 10, 3, 3);
-        limits.max_inbound_connections_per_source = Some(4);
+        limits.stranger_connections = Some(StrangerConnections {
+            total: 6,
+            per_source: 4,
+            relayed: 4,
+        });
+        limits.space_member_connections = Some(StrangerConnections {
+            total: 1,
+            per_source: 1,
+            relayed: 1,
+        });
         limits.receive_window_bytes = Some(
             (2 * (hub_core::profile_photo::PROFILE_PHOTO_RESPONSE_BODY_BYTES + FRAME_HEADER_LEN))
                 as u32,
@@ -584,9 +653,20 @@ impl ProtocolLimits {
     }
 
     /// Stickers: one item request a stream, a few connections a peer.
+    /// Strangers hold at most twelve of the sixteen connections, four from
+    /// one place or relayed; friends (known peers) never compete with them.
     const fn sticker_pack() -> Self {
         let mut limits = Self::new(16, 2, 2, 5, 30, 10, 15);
-        limits.max_inbound_connections_per_source = Some(4);
+        limits.stranger_connections = Some(StrangerConnections {
+            total: 12,
+            per_source: 4,
+            relayed: 4,
+        });
+        limits.space_member_connections = Some(StrangerConnections {
+            total: 2,
+            per_source: 2,
+            relayed: 2,
+        });
         limits.receive_window_bytes = Some(
             (2 * (hub_core::sticker_pack::STICKER_PACK_RESPONSE_BODY_BYTES + FRAME_HEADER_LEN))
                 as u32,
@@ -632,6 +712,7 @@ impl ProtocolLimits {
             max_uni_streams: 0,
             receive_window_bytes: None,
             stranger_connections: None,
+            space_member_connections: None,
             streams_after_handshake: false,
             post_alpn_accept_timeout: Duration::from_secs(handshake_seconds),
             handler_timeout: Some(Duration::from_secs(connection_seconds)),
@@ -795,6 +876,7 @@ pub struct ProtocolRuntime {
     /// The strangers' share and its per-source budget, when the protocol
     /// sets one.
     strangers: Option<(Arc<Semaphore>, Arc<SourceAddressBudget>)>,
+    space_members: Option<(Arc<Semaphore>, Arc<SourceAddressBudget>)>,
     stranger_authority: AuthorityTransferResources,
     /// The protocol's streams across all its connections; each connection
     /// also holds its own share ([`ConnectionStreams`], TH-32).
@@ -816,6 +898,14 @@ pub struct StreamPermit {
     _protocol: OwnedSemaphorePermit,
 }
 
+/// One share's total and its per-source and relayed split.
+fn share_budget(share: StrangerConnections) -> (Arc<Semaphore>, Arc<SourceAddressBudget>) {
+    (
+        Arc::new(Semaphore::new(share.total)),
+        SourceAddressBudget::new(share.per_source, share.relayed, share.total),
+    )
+}
+
 impl ProtocolRuntime {
     #[must_use]
     pub fn new(limits: ProtocolLimits) -> Self {
@@ -833,16 +923,8 @@ impl ProtocolRuntime {
                         .unwrap_or(limits.max_connections),
                 )
             }),
-            strangers: limits.stranger_connections.map(|strangers| {
-                (
-                    Arc::new(Semaphore::new(strangers.total)),
-                    SourceAddressBudget::new(
-                        strangers.per_source,
-                        strangers.relayed,
-                        strangers.total,
-                    ),
-                )
-            }),
+            strangers: limits.stranger_connections.map(share_budget),
+            space_members: limits.space_member_connections.map(share_budget),
             stranger_authority: AuthorityTransferResources::with_source_share(
                 FRIEND_PACKET_STRANGERS.total * FRIEND_PACKET_STRANGER_AUTHORITY_BYTES,
                 FRIEND_PACKET_STRANGERS.per_source * FRIEND_PACKET_STRANGER_AUTHORITY_BYTES,
@@ -874,6 +956,27 @@ impl ProtocolRuntime {
         direct_ip: Option<IpAddr>,
         known: bool,
     ) -> Result<InboundConnectionPermit, ProtocolResourceError> {
+        self.try_acquire_inbound_connection_as(
+            endpoint_id,
+            direct_ip,
+            if known {
+                PeerStanding::Account
+            } else {
+                PeerStanding::Stranger
+            },
+        )
+    }
+
+    /// [`Self::try_acquire_inbound_connection`] for a peer of `standing`: a
+    /// Space member takes a place in the Space members' share when the
+    /// protocol sets one, and counts as known otherwise.
+    pub fn try_acquire_inbound_connection_as(
+        &self,
+        endpoint_id: EndpointId,
+        direct_ip: Option<IpAddr>,
+        standing: PeerStanding,
+    ) -> Result<InboundConnectionPermit, ProtocolResourceError> {
+        let known = standing != PeerStanding::Stranger;
         let mut counts = self
             .inbound_connections
             .lock()
@@ -891,6 +994,18 @@ impl ProtocolRuntime {
                 let source = sources
                     .try_acquire(direct_ip)
                     .ok_or(ProtocolResourceError::StrangerConnectionLimit)?;
+                Some((place, source))
+            }
+            _ => None,
+        };
+        let space_member = match (&self.space_members, standing) {
+            (Some((total, sources)), PeerStanding::SpaceMember) => {
+                let place = Arc::clone(total)
+                    .try_acquire_owned()
+                    .map_err(|_| ProtocolResourceError::SpaceMemberConnectionLimit)?;
+                let source = sources
+                    .try_acquire(direct_ip)
+                    .ok_or(ProtocolResourceError::SpaceMemberConnectionLimit)?;
                 Some((place, source))
             }
             _ => None,
@@ -930,6 +1045,7 @@ impl ProtocolRuntime {
             inbound_ips: self.inbound_ips.clone(),
             _source: source,
             _stranger: stranger,
+            _space_member: space_member,
             known,
         })
     }
@@ -977,6 +1093,7 @@ pub struct InboundConnectionPermit {
     inbound_ips: Arc<Mutex<HashMap<IpAddr, usize>>>,
     _source: Option<SourceAddressPermit>,
     _stranger: Option<(OwnedSemaphorePermit, SourceAddressPermit)>,
+    _space_member: Option<(OwnedSemaphorePermit, SourceAddressPermit)>,
     known: bool,
 }
 
@@ -1623,60 +1740,112 @@ mod source_address_budget_tests {
         );
     }
 
-    #[test]
-    fn profile_photo_admission_caps_one_source_below_the_global_limit() {
-        let limits = ProtocolLimits::for_protocol(HubProtocol::ProfilePhoto);
-        let per_source = limits.max_inbound_connections_per_source.unwrap();
-        assert!(per_source < limits.max_connections);
+    /// Strangers cycling relayed or direct ids hold only their share of
+    /// `protocol`'s connections; a friend (a known peer) connecting through a
+    /// relay or directly is still admitted, and a full relayed share leaves
+    /// direct strangers theirs.
+    fn strangers_never_lock_out_a_relayed_friend(protocol: HubProtocol) {
+        let limits = ProtocolLimits::for_protocol(protocol);
+        assert_eq!(
+            limits.max_inbound_connections_per_source, None,
+            "{protocol:?}"
+        );
+        let strangers = limits.stranger_connections.expect("a stranger share");
+        assert!(strangers.total < limits.max_connections);
         let runtime = ProtocolRuntime::new(limits);
         let peer = |marker: u8| iroh::SecretKey::from_bytes(&[marker; 32]).public();
-        let held = (0..per_source)
-            .map(|index| {
+        let relayed: Vec<_> = (1..=100)
+            .map_while(|marker| {
+                runtime
+                    .try_acquire_inbound_connection(peer(marker), None, false)
+                    .ok()
+            })
+            .collect();
+        assert_eq!(relayed.len(), strangers.relayed, "{protocol:?}");
+        let one_place: Vec<_> = (101..=150)
+            .map_while(|marker| {
+                runtime
+                    .try_acquire_inbound_connection(peer(marker), ip("198.51.100.7"), false)
+                    .ok()
+            })
+            .collect();
+        assert_eq!(
+            one_place.len(),
+            strangers
+                .per_source
+                .min(strangers.total - strangers.relayed),
+            "{protocol:?}"
+        );
+        let elsewhere: Vec<_> = (0..40u8)
+            .filter_map(|block| {
                 runtime
                     .try_acquire_inbound_connection(
-                        peer(10 + index as u8),
-                        ip("198.51.100.7"),
-                        true,
+                        peer(151 + block),
+                        Some(std::net::IpAddr::from([203, 0, block, 7])),
+                        false,
                     )
-                    .unwrap()
+                    .ok()
             })
-            .collect::<Vec<_>>();
+            .collect();
         assert_eq!(
-            runtime
-                .try_acquire_inbound_connection(peer(60), ip("198.51.100.8"), true)
-                .unwrap_err(),
-            ProtocolResourceError::SourceConnectionLimit
+            relayed.len() + one_place.len() + elsewhere.len(),
+            strangers.total,
+            "{protocol:?}: strangers stop at their share"
         );
-        let other = runtime
-            .try_acquire_inbound_connection(peer(61), ip("203.0.113.7"), true)
-            .expect("a different address still gets a slot");
-        // Released first, so the relayed checks below stay under the global cap.
-        drop((held, other));
-        let relayed = (0..per_source)
-            .map(|index| {
+        // Space members (one person's many accounts in a public Space) take
+        // only their own share, never a contact's place.
+        let members = limits
+            .space_member_connections
+            .expect("a Space members' share");
+        let space: Vec<_> = (0..20u8)
+            .map_while(|index| {
                 runtime
-                    .try_acquire_inbound_connection(peer(70 + index as u8), None, true)
-                    .unwrap()
+                    .try_acquire_inbound_connection_as(
+                        peer(220 + index),
+                        None,
+                        super::PeerStanding::SpaceMember,
+                    )
+                    .ok()
             })
-            .collect::<Vec<_>>();
+            .collect();
         assert_eq!(
-            runtime
-                .try_acquire_inbound_connection(peer(90), None, true)
-                .unwrap_err(),
-            ProtocolResourceError::SourceConnectionLimit
+            space.len(),
+            members.relayed.min(members.total),
+            "{protocol:?}"
         );
-        assert!(
-            runtime
-                .try_acquire_inbound_connection(peer(91), ip("198.51.100.7"), true)
-                .is_ok(),
-            "a full relayed bucket leaves direct sources their own slots"
-        );
-        drop(relayed);
-        assert!(
-            runtime
-                .try_acquire_inbound_connection(peer(92), None, true)
-                .is_ok()
-        );
+        let friends: Vec<_> = (0..limits.max_connections - strangers.total - space.len())
+            .map(|index| {
+                let source = if index % 2 == 0 {
+                    None
+                } else {
+                    ip("198.51.100.9")
+                };
+                runtime
+                    .try_acquire_inbound_connection(peer(200 + index as u8), source, true)
+                    .expect("a friend is admitted while strangers flood")
+            })
+            .collect();
+        drop((relayed, one_place, elsewhere, space, friends));
+    }
+
+    #[test]
+    fn bot_add_space_members_never_lock_out_a_relayed_owner() {
+        strangers_never_lock_out_a_relayed_friend(HubProtocol::BotAdd);
+    }
+
+    #[test]
+    fn profile_photo_strangers_never_lock_out_a_relayed_friend() {
+        strangers_never_lock_out_a_relayed_friend(HubProtocol::ProfilePhoto);
+    }
+
+    #[test]
+    fn sticker_pack_strangers_never_lock_out_a_relayed_friend() {
+        strangers_never_lock_out_a_relayed_friend(HubProtocol::StickerPack);
+    }
+
+    #[test]
+    fn account_backup_strangers_never_lock_out_a_relayed_friend() {
+        strangers_never_lock_out_a_relayed_friend(HubProtocol::AccountBackup);
     }
 }
 
@@ -2186,6 +2355,66 @@ mod authority_transfer_tests {
         );
     }
 
+    /// Idle bot-add connections cannot lock an owner out: the table is wide,
+    /// one endpoint holds one slot, and a connection that sends no request is
+    /// dropped within seconds.
+    #[test]
+    fn bot_add_slots_cannot_be_held_idle() {
+        let limits = ProtocolLimits::for_protocol(HubProtocol::BotAdd);
+        assert!(limits.max_connections >= 32);
+        assert_eq!(limits.max_inbound_connections_per_endpoint, 1);
+        assert!(limits.frame_read_timeout <= std::time::Duration::from_secs(5));
+        assert!(limits.post_alpn_accept_timeout <= std::time::Duration::from_secs(5));
+        assert_eq!(
+            limits.handler_timeout,
+            Some(std::time::Duration::from_secs(130))
+        );
+    }
+
+    /// Relayed or direct strangers, however many ids they mint, never take the
+    /// slots a paired owner needs: an owner connecting through a relay is
+    /// still admitted, and relayed and direct strangers each keep a share.
+    #[test]
+    fn bot_add_strangers_never_lock_out_a_relayed_owner() {
+        let limits = ProtocolLimits::for_protocol(HubProtocol::BotAdd);
+        let runtime = super::ProtocolRuntime::new(limits);
+        let peer = |marker: u8| iroh::SecretKey::from_bytes(&[marker; 32]).public();
+        let relayed: Vec<_> = (1..=100)
+            .map_while(|marker| {
+                runtime
+                    .try_acquire_inbound_connection(peer(marker), None, false)
+                    .ok()
+            })
+            .collect();
+        assert_eq!(relayed.len(), 12, "relayed strangers keep to their share");
+        let direct: Vec<_> = (0..=255u8)
+            .filter_map(|block| {
+                runtime
+                    .try_acquire_inbound_connection(
+                        peer(block.wrapping_add(110)),
+                        Some(std::net::IpAddr::from([203, 0, block, 7])),
+                        false,
+                    )
+                    .ok()
+            })
+            .take(40)
+            .collect();
+        assert_eq!(
+            direct.len(),
+            12,
+            "direct strangers fill the rest of the strangers' share"
+        );
+        for owner in 0..8u8 {
+            assert!(
+                runtime
+                    .try_acquire_inbound_connection(peer(owner.wrapping_add(240)), None, true)
+                    .is_ok(),
+                "a known owner through a relay is admitted"
+            );
+        }
+        drop((relayed, direct));
+    }
+
     #[test]
     fn authority_router_cap_is_finite_at_maximum_commitment() {
         let limits = ProtocolLimits::for_protocol(HubProtocol::Pairing);
@@ -2325,6 +2554,8 @@ pub enum ProtocolResourceError {
     SourceConnectionLimit,
     #[error("protocol inbound connection limit reached for peers the router does not know")]
     StrangerConnectionLimit,
+    #[error("protocol inbound connection limit reached for peers known only as Space members")]
+    SpaceMemberConnectionLimit,
     #[error("protocol stream limit reached")]
     StreamLimit,
     #[error("admitted pairing pre-authorization session limit reached")]

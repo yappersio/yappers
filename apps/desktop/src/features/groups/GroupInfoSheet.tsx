@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router";
 import {
-  Bell, ChevronRight, Link2, LogOut, MoreHorizontal, Settings, Trash2, UserPlus, UserRoundCheck,
+  Bell, Bot, ChevronRight, Link2, LogOut, MoreHorizontal, Settings, Trash2, UserPlus, UserRoundCheck,
 } from "lucide-react";
 import type { ContactSnapshot } from "../../bridge/backend";
 import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
@@ -36,9 +36,10 @@ import { useNotificationPreferences } from "../../app/notifications/notification
 import { readOpenGroupInvites } from "./groupInvites";
 import { GroupFriendPicker, GroupLinkDialog, GroupRequestsDialog } from "./GroupInviteDialogs";
 import { GroupSettingsDialog } from "./GroupSettingsDialog";
+import { BotAddDialog } from "../bots/BotAddDialog";
 
 type Tab = "members" | SharedContentKind;
-type Modal = "invite" | "link" | "requests" | "settings" | null;
+type Modal = "invite" | "link" | "requests" | "settings" | "bot" | null;
 
 /**
  * The group info dialog, after Telegram's (test 0.0.1 #74): a compact header (photo, name, member
@@ -186,6 +187,8 @@ export function GroupInfoSheet({ accountId, info, contacts, members, localName, 
     <div className="group-info-card">
       {canInvite && <CardRow id="link" icon={<Link2 size={18} />} label={copy.inviteLink}
         onClick={() => setModal("link")} />}
+      {canInvite && <CardRow id="bot" icon={<Bot size={18} />} label={messages.bots.add.title}
+        onClick={() => setModal("bot")} />}
       {requests.length > 0 && <CardRow id="requests" icon={<UserRoundCheck size={18} />} label={copy.approvals}
         end={<HubBadge kind="count" tone="accent" emphasis="solid" value={number.format(requests.length)} />}
         onClick={() => setModal("requests")} />}
@@ -215,6 +218,8 @@ export function GroupInfoSheet({ accountId, info, contacts, members, localName, 
       onClose={() => setModal(null)} />}
     {modal === "settings" && <GroupSettingsDialog accountId={accountId} info={info} admin={admin}
       isCurrent={current} onClose={() => setModal(null)} />}
+    {modal === "bot" && <BotAddDialog spaceId={info.groupId} spaceName={groupName}
+      onClose={() => setModal(null)} onAdded={() => refreshGroups()} />}
   </>;
   if (mobile) return <ContextSlot title={copy.info} titleName={groupName}>
     <div className="group-info-drawer">{error && <p role="alert">{error}</p>}{content}{danger}</div>

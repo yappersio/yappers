@@ -45,6 +45,7 @@ export const commandMessages: MessageCatalog["command"] = {
     chat: ["Sohbet", "Kendi anahtarınla GIF ara", "gif", "giphy"],
     voice: ["Ses", "Cihazlar, bas-konuş ve ses düzeyleri", "mikrofon", "ses"],
     stickers: ["Çıkartmalar", "Çıkartma paketlerin", "paket", "emoji"],
+    bots: ["Botlar", "Bu hesabın sahip olduğu botlar", "bot", "eşle"],
     notifications: [
       "Bildirimler",
       "Sesler, uyarılar ve Rahatsız etme",

@@ -21,6 +21,7 @@ pub mod audience_key;
 pub mod audio;
 pub mod audio_media;
 pub mod audio_session;
+pub mod bot_add;
 pub mod bot_commands;
 pub mod bot_host_value;
 pub mod bot_interaction;
@@ -181,6 +182,8 @@ pub const ALPN_PROFILE_PHOTO: &[u8] = b"/hub/profile-photo/1";
 /// Stickers: public sticker pack items (manifests and stickers) by hash.
 pub const ALPN_STICKER_PACK: &[u8] = b"/hub/sticker-pack/1";
 pub const ALPN_ACCOUNT_BACKUP: &[u8] = b"/hub/account-backup/1";
+/// Bots: one preview or add request, and its answer, to the bot's endpoint.
+pub const ALPN_BOT_ADD: &[u8] = b"/hub/bot-add/1";
 
 /// ALPNs of retired protocols: never registered, so a connection naming one fails its handshake,
 /// and never reused. The dormant byte stream, then the legacy room protocols.

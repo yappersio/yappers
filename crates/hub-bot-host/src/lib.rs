@@ -7,6 +7,8 @@
 //! [`control::RemoteController`], the owner's side, which the phone app uses.
 pub mod account;
 #[cfg(feature = "host")]
+pub mod add;
+#[cfg(feature = "host")]
 pub mod bot;
 pub mod control;
 #[cfg(feature = "host")]

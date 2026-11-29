@@ -138,6 +138,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
   sectionWorkspaces: "Kanvas",
   sectionVoice: "Ses",
   sectionStickers: "Çıkartmalar",
+  sectionBots: "Botlar",
   chatTitle: "Sohbet",
   languageSectionTitle: "Dil",
   languagePickerLabel: "Uygulama dili",

@@ -147,6 +147,7 @@ export const settingsMessages = {
   sectionWorkspaces: "Canvas",
   sectionVoice: "Sprachchat und Audio",
   sectionStickers: "Sticker",
+  sectionBots: "Bots",
   chatTitle: "Chat",
   languageSectionTitle: "Sprache",
   languagePickerLabel: "App-Sprache",

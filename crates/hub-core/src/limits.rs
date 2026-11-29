@@ -2104,5 +2104,9 @@ pub const fn max_body_bytes(message_type: MessageType) -> usize {
         }
         MessageType::StickerPackRequest => crate::sticker_pack::STICKER_PACK_REQUEST_BODY_BYTES,
         MessageType::StickerPackResponse => crate::sticker_pack::STICKER_PACK_RESPONSE_BODY_BYTES,
+        MessageType::BotAddPreviewRequest => crate::bot_add::BOT_ADD_PREVIEW_REQUEST_BYTES,
+        MessageType::BotAddPreviewResponse => crate::bot_add::BOT_ADD_PREVIEW_RESPONSE_BYTES,
+        MessageType::BotAddRequest => crate::bot_add::BOT_ADD_REQUEST_BYTES,
+        MessageType::BotAddResponse => crate::bot_add::BOT_ADD_RESPONSE_BYTES,
     }
 }

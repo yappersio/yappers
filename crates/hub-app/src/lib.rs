@@ -6,6 +6,7 @@ extern crate self as hub_app;
 mod account_attachment_fetcher;
 mod account_backup;
 mod account_state_export;
+mod bot_add;
 mod bot_command_files;
 pub mod bot_owner;
 #[cfg(any(test, feature = "scale-lab"))]
@@ -385,6 +386,7 @@ pub use audio_runtime::{FakeIdle, FakeInjector, FakeWindows};
 pub use biometric_unlock::{
     BiometricMaterial, BiometricOffer, BiometricWrap, MAX_BIOMETRIC_FAILURES,
 };
+pub use bot_add::{BotAddCall, LocalBotCard, precheck_bot_add_request};
 pub use content_contact::{ACCOUNT_VIEW_WAIT, ContentContactError};
 pub use content_gc::{
     ContentGcError, ContentGcPassReport, ContentGcRecoveryFailure, ContentGcRecoveryReport,
@@ -714,9 +716,9 @@ pub use shared_content::{
     ScopedSharedItem, SharedContentError, SharedContentKind, scoped_channel_shared_content,
 };
 pub use short_codes::{
-    FRIEND_CODE_LIFETIME_MS, FRIEND_CODE_RENEW_BEFORE_MS, MAX_SPACE_CODES, ResolvedShortCode,
-    SHORT_CODE_REPUBLISH_EVERY, ShortCodeRepublishReport, ShortCodeUseError, ShortCodes,
-    SpaceShortCode, spawn_short_code_republisher,
+    BOT_ADD_CODE_LIFETIME_MS, BotAddCode, FRIEND_CODE_LIFETIME_MS, FRIEND_CODE_RENEW_BEFORE_MS,
+    MAX_SPACE_CODES, ResolvedShortCode, SHORT_CODE_REPUBLISH_EVERY, ShortCodeRepublishReport,
+    ShortCodeUseError, ShortCodes, SpaceShortCode, spawn_short_code_republisher,
 };
 pub use state_invalidation::{
     BoundedInvalidationScopes, MAX_STATE_INVALIDATION_SCOPES, StateInvalidation,
@@ -1003,6 +1005,8 @@ pub struct HubApp {
     /// Plan slice FF1: the short codes this device shares, read from disk
     /// once.
     short_codes: short_codes::ShortCodeState,
+    /// "Add a bot": the running bot host's inbox, when one is open.
+    bot_add_sender: Mutex<Option<tokio::sync::mpsc::UnboundedSender<bot_add::BotAddCall>>>,
     /// Test round 1, T30: the device vault the app password opened.
     app_password: app_password::AppPasswordState,
     /// A password unlock holds the root open for its restore grants and the
@@ -1258,6 +1262,7 @@ impl HubApp {
             mailbox_acquisition,
             mailbox_request_sender: mailbox::requests::RequestSendCoordinator::default(),
             short_codes: short_codes::ShortCodeState::default(),
+            bot_add_sender: Mutex::new(None),
             app_password: app_password::AppPasswordState::default(),
             unlock_root_held: std::sync::atomic::AtomicBool::new(false),
             store_audits: store_audits::DeferredStoreAudits::default(),

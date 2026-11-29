@@ -15,6 +15,7 @@ path = "src/main.rs"
 clap.workspace = true
 data-encoding.workspace = true
 hub-app.workspace = true
+hub-core.workspace = true
 hub-crypto.workspace = true
 # The desktop runtime without a webview (`hub_desktop_lib::server`); no swarm hook.
 # Signed self-update from the GitHub releases (`update`).

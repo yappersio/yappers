@@ -58,6 +58,14 @@ pub enum MessageType {
     StickerPackResponse = 0x0030,
     /// Ephemeral, opt-in direct-message poke on a live friend connection.
     DmPoke = 0x0031,
+    /// Bots: the read-only card a person sees before adding a bot.
+    BotAddPreviewRequest = 0x0032,
+    /// Bots: that card.
+    BotAddPreviewResponse = 0x0033,
+    /// Bots: one signed request to add a bot to a Space or group.
+    BotAddRequest = 0x0034,
+    /// Bots: the bot's closed-set answer.
+    BotAddResponse = 0x0035,
 }
 
 impl MessageType {
@@ -127,6 +135,10 @@ impl MessageType {
             0x002f => Some(Self::StickerPackRequest),
             0x0030 => Some(Self::StickerPackResponse),
             0x0031 => Some(Self::DmPoke),
+            0x0032 => Some(Self::BotAddPreviewRequest),
+            0x0033 => Some(Self::BotAddPreviewResponse),
+            0x0034 => Some(Self::BotAddRequest),
+            0x0035 => Some(Self::BotAddResponse),
             _ => None,
         }
     }

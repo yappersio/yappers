@@ -109,26 +109,70 @@ async fn exercise(
     let hash = shown["hash"].as_str().ok_or("no manifest hash")?.to_owned();
     control(loaded, ControlCommand::ScriptConfirm { hash }).await?;
 
-    // Everyone joins: the bot with an ordinary invite, then the crowd.
-    let link = |uses: usize| {
-        call(
-            exec,
-            &owner.devices[0],
-            "join_link",
-            json!({"spaceId": space, "requiresApproval": false, "maxUses": uses}),
-        )
-    };
-    let bot_link = link(1).await?;
-    control(
-        loaded,
-        ControlCommand::JoinSpace {
-            invite: bot_link["linkText"].as_str().ok_or("join link")?.to_owned(),
-            // Standard mode: the lean storage the probe asserts.
-            mode: Some(hub_bot_host::control::SpaceMode::Standard),
-        },
+    // The bot is added by its code: a Space admin enters it, sees the card,
+    // and confirms. Standard mode is the lean storage the probe asserts.
+    loaded
+        .bot
+        .set_add_policy(hub_core::bot_add::BotAddPolicy::Public)
+        .map_err(|e| e.message)?;
+    let codes = loaded
+        .account
+        .bot_add_code(hub_core::bot_add::BotAddPolicy::Public)
+        .await
+        .map_err(|e| e.code)?;
+    let code = codes["short"].as_str().ok_or("add code")?.to_owned();
+    let preview = call(
+        exec,
+        &owner.devices[0],
+        "bot_add_preview",
+        json!({"code": code}),
     )
     .await?;
-    let crowd_link = link(crowd.len().max(1)).await?;
+    let expected = preview["bot"].as_str().ok_or("preview bot")?.to_owned();
+    let added = call(
+        exec,
+        &owner.devices[0],
+        "bot_add_request",
+        json!({"code": code, "spaceId": space, "mode": "standard", "expectedBot": expected}),
+    )
+    .await?;
+    if added["outcome"] != "joined" {
+        return Err(format!("the Space add by code did not join: {added}"));
+    }
+    // A group uses the same room engine: the same code adds the bot there.
+    let group = call(
+        exec,
+        &owner.devices[0],
+        "group_create",
+        json!({"name": "cov66-group", "members": []}),
+    )
+    .await?;
+    let group_id = group["groupId"].as_str().ok_or("group id")?.to_owned();
+    let group_preview = call(
+        exec,
+        &owner.devices[0],
+        "bot_add_preview",
+        json!({"code": code}),
+    )
+    .await?;
+    let group_added = call(
+        exec,
+        &owner.devices[0],
+        "bot_add_request",
+        json!({"code": code, "spaceId": group_id, "mode": "standard",
+            "expectedBot": group_preview["bot"]}),
+    )
+    .await?;
+    if group_added["outcome"] != "joined" {
+        return Err(format!("the group add by code did not join: {group_added}"));
+    }
+    let crowd_link = call(
+        exec,
+        &owner.devices[0],
+        "join_link",
+        json!({"spaceId": space, "requiresApproval": false, "maxUses": crowd.len().max(1)}),
+    )
+    .await?;
     for person in &crowd {
         let input = json!({"spaceId": space, "linkText": crowd_link["linkText"], "joinHistory": "last_7_days"});
         // A member already in the Space (the fixture pair) refuses a second join: fine.
@@ -147,6 +191,33 @@ async fn exercise(
         },
     )
     .await?;
+    // A plain member, once the bot is back to owners-only: the bot refuses
+    // (or the member's app already refuses to make an invite it has no right
+    // to). Then the policy goes back for the rest of the probe.
+    loaded
+        .bot
+        .set_add_policy(hub_core::bot_add::BotAddPolicy::Owners)
+        .map_err(|e| e.message)?;
+    match call(
+        exec,
+        &crowd[0].devices[0],
+        "bot_add_request",
+        json!({"code": code, "spaceId": space, "mode": "standard", "expectedBot": expected}),
+    )
+    .await
+    {
+        Ok(answer) if answer["outcome"] == "owners_only" => {}
+        Err(_) => {}
+        Ok(answer) => {
+            return Err(format!(
+                "a plain member's add by code was not refused: {answer}"
+            ));
+        }
+    }
+    loaded
+        .bot
+        .set_add_policy(hub_core::bot_add::BotAddPolicy::Public)
+        .map_err(|e| e.message)?;
     control(loaded, ControlCommand::Start).await?;
 
     // Concurrent giveaways: each started by a member, each announced by the bot.

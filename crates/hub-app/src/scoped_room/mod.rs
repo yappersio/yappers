@@ -259,6 +259,9 @@ mod join_tests;
 // of a Space -- redacted, device-signed member profile cards exchanged over
 // the Space's sessions and kept per Space.
 mod bot_commands;
+// "Add a bot" by code: the bot's verification on its own synced copy.
+#[cfg(test)]
+mod bot_add_tests;
 // Bot interactions: presses, choices and Yapp host calls over the member session.
 mod bot_interactions;
 #[cfg(test)]
@@ -5454,6 +5457,87 @@ impl ScopedRoomUseCases {
             .iter()
             .find(|entry| entry.device_id == device_id && entry.device_generation == generation)
             .map(|entry| entry.signing_public_key)
+    }
+
+    /// Whether `account` is a current member of `room_id` on this device's
+    /// own synced copy.
+    pub fn is_member(&self, room_id: RoomId, account: AccountId) -> Result<bool, ScopedRoomError> {
+        let state = governance::committed_state(&self.app, room_id)?;
+        Ok(state.is_member(account))
+    }
+
+    /// Whether `account` is a current member of `room_id` holding the
+    /// room's invite right (the Space's `INVITE`, which every group's
+    /// add-member permission is): the "Add a bot" check, fail closed on a
+    /// state this device cannot read.
+    pub(crate) fn member_can_invite(
+        &self,
+        room_id: RoomId,
+        account: AccountId,
+    ) -> Result<bool, ScopedRoomError> {
+        let state = governance::committed_state(&self.app, room_id)?;
+        authoring::require_space_member(&state, room_id, self.local_account_id()?)?;
+        Ok(state.is_member(account)
+            && state.permission_of(account).is_some_and(|permissions| {
+                permissions.contains(RoomPermissions::INVITE)
+                    || permissions.contains(RoomPermissions::MANAGE_SPACE)
+            }))
+    }
+
+    /// Verifies one "Add a bot" request against this device's own synced
+    /// copy of `room_id`, after the bot joined with the request's invite:
+    /// the request passes [`crate::precheck_bot_add_request`], the invite is
+    /// one this copy holds and it targets the local bot, the requester is a
+    /// current member holding the invite right (`NotAllowed` otherwise), and
+    /// the request's device is one of the requester's current devices there
+    /// with the key it names (`Unverified` otherwise). Any missing fact
+    /// refuses: fail closed.
+    pub fn verify_bot_add_request(
+        &self,
+        room_id: RoomId,
+        request: &hub_core::bot_add::BotAddRequest,
+    ) -> Result<Result<(), hub_core::bot_add::BotAddOutcome>, ScopedRoomError> {
+        use hub_core::bot_add::BotAddOutcome;
+        let unsigned = &request.unsigned;
+        if unsigned.room_id != room_id {
+            return Ok(Err(BotAddOutcome::Invalid));
+        }
+        if let Err(refusal) = crate::precheck_bot_add_request(request) {
+            return Ok(Err(refusal));
+        }
+        let local = self.local_account_id()?;
+        if unsigned.bot != local {
+            return Ok(Err(BotAddOutcome::Invalid));
+        }
+        let Ok(link) = crate::scoped_invite_link::ScopedInviteLink::parse(unsigned.invite.as_str())
+        else {
+            return Ok(Err(BotAddOutcome::Invalid));
+        };
+        let invite_operation_id = link.invite_operation().unsigned.operation_id;
+        let state = governance::committed_state(&self.app, room_id)?;
+        let Some(invite) = state.invite(invite_operation_id) else {
+            return Ok(Err(BotAddOutcome::NotAllowed));
+        };
+        if invite.target_account_id != local {
+            return Ok(Err(BotAddOutcome::Invalid));
+        }
+        if !self.member_can_invite(room_id, unsigned.requester)? {
+            return Ok(Err(BotAddOutcome::NotAllowed));
+        }
+        let Some(key) = self.member_device_signing_key(
+            room_id,
+            unsigned.requester,
+            unsigned.requester_device_id,
+            unsigned.requester_device_generation,
+        ) else {
+            return Ok(Err(BotAddOutcome::Unverified));
+        };
+        if key != unsigned.requester_public_key
+            || hub_crypto::verify_bot_add_request_signature(key, request).is_err()
+        {
+            return Ok(Err(BotAddOutcome::Unverified));
+        }
+        Ok(Ok(()))
     }
 
     /// [`Self::peer_active_endpoint_ids`] with each endpoint's device, in

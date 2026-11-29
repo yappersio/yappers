@@ -332,6 +332,9 @@ async fn resolve_code(
             Ok(Ok(ResolvedShortCode::FriendInvite { .. })) => {
                 return Err("the code is a friend code, not a Space code".into());
             }
+            Ok(Ok(ResolvedShortCode::BotAdd { .. })) => {
+                return Err("the code is a bot add code, not a Space code".into());
+            }
             Ok(Err(error)) => eprintln!("g4: resolving the code failed ({error}); retrying"),
             Err(_) => eprintln!("g4: resolving the code timed out; retrying"),
         }

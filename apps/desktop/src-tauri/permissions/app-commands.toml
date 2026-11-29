@@ -41,6 +41,8 @@ permissions = [
   "allow-biometric-unlock-disable",
   "allow-biometric-unlock-enable",
   "allow-block-contact",
+  "allow-bot-add-preview",
+  "allow-bot-add-request",
   "allow-bot-owner-bots",
   "allow-bot-owner-confirm",
   "allow-bot-owner-control",
