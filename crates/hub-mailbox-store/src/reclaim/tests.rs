@@ -1,8 +1,7 @@
 //! Idle reclaim: an allocation with no friends and no sign-in for 90 days
 //! leaves nothing behind but its replay fences; anything else is kept.
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 use super::*;
-use redb::ReadableDatabase;
 use crate::{
     MaintenanceCursor,
     put::tests::{copy_request, submit},
@@ -17,6 +16,7 @@ use hub_core::{
         requests::GrantBatch,
     },
 };
+use redb::ReadableDatabase;
 
 /// Revokes the fixture's one friend grant, so no friend can write any more.
 fn revoke_friend(f: &Fixture) {
@@ -85,7 +85,7 @@ fn an_idle_allocation_without_friends_is_reclaimed_completely() {
     maintain(&f, later, 64);
     assert!(!installed(&f), "the idle allocation is reclaimed");
     assert!(!f.store.reclaim_pending().unwrap());
-    let global = f.store.read(|tx| counters::global(tx)).unwrap();
+    let global = f.store.read(counters::global).unwrap();
     assert_eq!(global.allocations, 0);
     assert_eq!(global.control_bytes, 0);
     assert_eq!(global.resident_body_bytes, 0);

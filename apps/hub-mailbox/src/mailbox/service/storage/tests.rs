@@ -130,6 +130,7 @@ async fn signup_recovers_after_backend_io_and_failed_reopen_stops_the_service() 
 /// SRV-11: a lock poisoned by a panic stops the service, so systemd restarts
 /// it, instead of leaving a live process that refuses every write.
 #[tokio::test]
+#[allow(clippy::panic)]
 async fn a_poisoned_lock_stops_the_service_for_a_restart() {
     let directory = tempfile::tempdir().unwrap();
     let clock = ClockSample {

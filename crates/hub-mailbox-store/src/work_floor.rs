@@ -172,6 +172,7 @@ pub(crate) fn load_bits(used: u32, reference: u32, max: u8) -> u8 {
 /// (owner decision 2026-11-29: signup work always, never zero): about half a
 /// second of one desktop core, a few seconds on a phone.
 pub(crate) const SIGNUP_MIN_BITS: u8 = 8;
+const _: () = assert!(SIGNUP_MIN_BITS > 0, "public signup work is never zero");
 
 /// How full a public mailbox is: installed allocations against the ones it
 /// admits. A private mailbox has no public defences and passes None.

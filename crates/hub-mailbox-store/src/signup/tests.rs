@@ -566,7 +566,6 @@ fn a_public_mailbox_always_asks_signup_work_and_a_private_one_never() {
         reference.signup_min_bits,
         crate::work_floor::SIGNUP_MIN_BITS
     );
-    assert!(crate::work_floor::SIGNUP_MIN_BITS > 0);
     let endpoint = [7; 32];
     let mut quiet = Fixture::new(1);
     quiet.store.config.signup_min_bits = crate::work_floor::SIGNUP_MIN_BITS;
