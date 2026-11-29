@@ -281,6 +281,36 @@ fn a_stale_guard_never_lowers_the_invite_generation() {
     assert_eq!(guard.invite_generation, 1, "but not the generation");
 }
 
+/// An invite claiming an invite generation no guard had raised to by its
+/// own signed time counts as minted under the generation then in force: a
+/// later raise refuses a join through it, whatever it claims. Evaluator and
+/// fold agree in every order.
+#[test]
+fn an_invite_claiming_a_future_generation_does_not_survive_a_raise() {
+    let cast = cast_with_fourth();
+    let mut story = Story::new(&cast, 467, member_bits().union(RoomPermissions::INVITE));
+    let (member, third) = join_both(&mut story);
+    let forged = invite_under(&mut story, 2, FOURTH, 5, vec![member, third]);
+    story.builder.step += PHASE;
+    let lockdown = guard_record(&mut story, 0, true, 1, vec![forged]);
+    story.builder.step += PHASE;
+    let reopened = guard_record(&mut story, 0, false, 1, vec![lockdown]);
+    story.builder.step += PHASE;
+    let join = story.accept(5, forged, vec![forged, reopened]);
+    let evaluator = assert_order_independent(&story, 467);
+    let state = fold(&story);
+    for effective in [forged, lockdown, reopened] {
+        assert_verdict_matches_fold(&evaluator, &state, effective, GovernanceVerdict::Effective);
+    }
+    assert_verdict_matches_fold(
+        &evaluator,
+        &state,
+        join,
+        no_effect(ScopedRejectReason::InviteFromBeforeLockdown),
+    );
+    assert_eq!(evaluator.membership(FOURTH), None);
+}
+
 /// Forward compatibility: a build that does not know a moderation pack kind
 /// -- here the next odd code, as an older build reads 69 or 71 -- stores
 /// the record without effect, reports that the Space needs an update, and

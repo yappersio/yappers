@@ -5463,19 +5463,57 @@ impl<'a> Ctx<'a> {
 
     /// The invite generations a join through `invite`, a
     /// `TARGET_INVITE_CREATED`, rests on: the invite's own and, for an
-    /// invite minted through a join link, the link's.
-    fn invite_generations(
-        &self,
-        invite: &hub_core::room_scoped_control::RoomTargetInviteAction,
-    ) -> Vec<u32> {
-        let mut generations = vec![invite.ext.generation.unwrap_or(0)];
-        if let Some(link) = invite.ext.link
+    /// invite minted through a join link, the link's. Each counts as no
+    /// higher than the generation in force at its record's own signed time
+    /// ([`Ctx::generation_at`]): a claim beyond what any guard had raised to
+    /// by then does not survive a later raise.
+    fn invite_generations(&self, invite: NodeId) -> Vec<u32> {
+        let record = self.record(invite);
+        let Action::TargetInviteCreated(action) = &record.action else {
+            return Vec::new();
+        };
+        let mut generations = vec![
+            action
+                .ext
+                .generation
+                .unwrap_or(0)
+                .min(self.generation_at(record.body().created_at_ms)),
+        ];
+        if let Some(link) = action.ext.link
             && let Some(node) = self.lookup(link)
             && let Action::JoinLinkCreated(created) = &self.record(node).action
         {
-            generations.push(created.ext.generation.unwrap_or(0));
+            generations.push(
+                created
+                    .ext
+                    .generation
+                    .unwrap_or(0)
+                    .min(self.generation_at(self.record(node).body().created_at_ms)),
+            );
         }
         generations
+    }
+
+    /// The invite generation in force for a record signed at `at_ms`: the
+    /// highest of every effective join guard signed no later than `at_ms`
+    /// plus the skew, 0 for none. Read from the guard's subject, so a guard
+    /// arriving later judges the reader again.
+    fn generation_at(&self, at_ms: u64) -> u32 {
+        let subject =
+            SubjectId::SpaceField(hub_core::room_scoped_governance::SpaceField::JoinGuard.code());
+        let bound = at_ms.saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
+        self.effective_of(subject)
+            .filter_map(|node| {
+                let record = self.record(node);
+                match &record.action {
+                    Action::SpaceJoinGuardSet(set) if record.body().created_at_ms <= bound => {
+                        Some(set.invite_generation)
+                    }
+                    _ => None,
+                }
+            })
+            .max()
+            .unwrap_or(0)
     }
 
     fn group_approval_required(&self, at: NodeId) -> bool {
@@ -5570,7 +5608,7 @@ impl<'a> Ctx<'a> {
                 // Moderation pack: no invite works in a lockdown, nor one
                 // minted under an older invite generation.
                 if verdict.is_effective()
-                    && let Some(reason) = self.join_refused(node, &self.invite_generations(invite))
+                    && let Some(reason) = self.join_refused(node, &self.invite_generations(node))
                 {
                     return Ok(no_effect(reason));
                 }
@@ -5609,12 +5647,7 @@ impl<'a> Ctx<'a> {
                 // minted before the latest one, has no effect.
                 let generations = self
                     .lookup(acceptance.invite_operation_id)
-                    .and_then(|invite| match &self.record(invite).action {
-                        Action::TargetInviteCreated(invite) => {
-                            Some(self.invite_generations(invite))
-                        }
-                        _ => None,
-                    })
+                    .map(|invite| self.invite_generations(invite))
                     .unwrap_or_default();
                 Ok(match self.join_refused(node, &generations) {
                     Some(reason) => no_effect(reason),

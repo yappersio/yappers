@@ -3406,8 +3406,15 @@ impl GovernanceState {
         let used_up = link
             .max_uses
             .is_some_and(|max_uses| self.join_link_uses(link_operation_id) >= u32::from(max_uses));
+        // A link counts as minted under no higher generation than the one
+        // in force at its own signed time, as governance judges its joins.
+        let generation = link.generation.min(
+            self.moderation
+                .join_guard_at(link.created_at_ms)
+                .map_or(0, |guard| guard.invite_generation),
+        );
         link.mirror_role.is_none()
-            && link.generation
+            && generation
                 >= self
                     .moderation
                     .join_guard()

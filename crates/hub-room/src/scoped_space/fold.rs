@@ -4110,7 +4110,8 @@ fn join_refused_at(
 }
 
 /// The invite generations a join through `invitation` rests on: its own
-/// and its join link's.
+/// and its join link's, each no higher than the generation in force at its
+/// record's own signed time, as `Ctx::invite_generations` reads them.
 fn invite_generations_of(
     state: &ScopedSpaceState,
     invitation: &SignedRoomScopedOperation,
@@ -4120,13 +4121,35 @@ fn invite_generations_of(
     else {
         return Vec::new();
     };
-    let mut generations = vec![invite.ext.generation.unwrap_or(0)];
+    let guards = join_guards(state);
+    let generation_at = |at_ms: u64| {
+        let bound = at_ms.saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
+        guards
+            .values()
+            .filter(|guard| guard.created_at_ms <= bound)
+            .map(|guard| guard.invite_generation)
+            .max()
+            .unwrap_or(0)
+    };
+    let mut generations = vec![
+        invite
+            .ext
+            .generation
+            .unwrap_or(0)
+            .min(generation_at(invitation.unsigned.id_body.created_at_ms)),
+    ];
     if let Some(link) = invite.ext.link
         && let Some(record) = state.admitted.get(&link)
         && let Ok(DecodedRoomScopedControlAction::JoinLinkCreated(created)) =
             decode_room_scoped_control_action(record)
     {
-        generations.push(created.ext.generation.unwrap_or(0));
+        generations.push(
+            created
+                .ext
+                .generation
+                .unwrap_or(0)
+                .min(generation_at(record.unsigned.id_body.created_at_ms)),
+        );
     }
     generations
 }
