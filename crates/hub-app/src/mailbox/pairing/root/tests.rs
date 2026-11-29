@@ -306,7 +306,8 @@ fn pairing_after_thirty_one_retired_devices_still_signs() {
             generation == 1 && (0..31).any(|index| retired_device(index) == device)
         },
     )
-    .expect("a pairing after many retired devices still signs");
+    // A pairing after many retired devices still signs.
+    .unwrap();
     let state = result.state.unwrap();
     // The local device's and the new device's certificates stay; the retired ones go.
     assert_eq!(state.certificates.len(), 2);
