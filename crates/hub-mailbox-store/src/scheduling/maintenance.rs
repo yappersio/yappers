@@ -5,6 +5,10 @@ use hub_core::mailbox::{grants::MAX_GRANT_DECISIONS, ids::AllocationId};
 use std::collections::VecDeque;
 
 const MAX_HINTS: usize = 32;
+/// A busy hint set never owns the scheduler for longer than this many turns:
+/// one turn is then the allocation scan, so a single namespace that keeps
+/// refilling its hint cannot starve every other allocation's maintenance.
+const MAX_CONSECUTIVE_HINTS: usize = 3;
 // One stable maximum-sized grant set can always finish within this many turns.
 // Repeated generation changes cannot retain the single hash job indefinitely.
 const MAX_DIGEST_TURNS: usize = MAX_GRANT_DECISIONS.div_ceil(crate::grants::digest::ROWS_PER_TURN);
@@ -17,6 +21,7 @@ pub struct MaintenanceCursor {
     allocation_after: Option<Vec<u8>>,
     active: Option<AllocationId>,
     hints: VecDeque<AllocationId>,
+    hint_streak: usize,
     digest_turns: usize,
     expiry_due: bool,
     records_due: bool,
@@ -46,9 +51,13 @@ impl MaintenanceCursor {
     }
 
     fn choose(&mut self, store: &Store) -> Result<Option<AllocationId>> {
-        if let Some(allocation) = self.hints.pop_front() {
+        if self.hint_streak < MAX_CONSECUTIVE_HINTS
+            && let Some(allocation) = self.hints.pop_front()
+        {
+            self.hint_streak += 1;
             return Ok(Some(allocation));
         }
+        self.hint_streak = 0;
         let rows = store.read(|tx| {
             tables::scan_prefix(
                 tx,
@@ -60,8 +69,9 @@ impl MaintenanceCursor {
             )
         })?;
         let Some((key, _)) = rows.into_iter().next() else {
+            // The scan wrapped; a waiting hint takes this turn instead.
             self.allocation_after = None;
-            return Ok(None);
+            return Ok(self.hints.pop_front());
         };
         // Advance before decoding: one malformed key cannot pin this scan forever.
         self.allocation_after = Some(key.clone());

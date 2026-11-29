@@ -1,7 +1,7 @@
 use std::{sync::Arc, time::Duration};
 
 use hub_core::{hub_card::HubCard, ids::AccountId};
-use hub_net::{IrohEndpoint, IrohEndpointAddr};
+use hub_net::{DialClass, IrohEndpoint, IrohEndpointAddr};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::{
@@ -662,6 +662,20 @@ impl DeliveryRetryTrigger {
     /// own backoff; new work and a continuation take only the due ones.
     const fn resets_backoff(self) -> bool {
         !matches!(self, Self::Interval | Self::NewWork | Self::Continue)
+    }
+
+    /// A send a person just made owns the interactive lane; scheduled retries,
+    /// recovery and continuation run in the background, so unreachable peers
+    /// never spend the places a live conversation needs.
+    const fn dial_class(self) -> DialClass {
+        match self {
+            Self::Manual | Self::NewWork => DialClass::Interactive,
+            Self::Startup
+            | Self::Interval
+            | Self::EndpointAddressChanged
+            | Self::RecoveryCoalesced
+            | Self::Continue => DialClass::Background,
+        }
     }
 }
 

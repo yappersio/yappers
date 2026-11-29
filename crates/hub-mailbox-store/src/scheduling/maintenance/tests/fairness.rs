@@ -116,6 +116,26 @@ fn changing_129_entry_set_yields_at_the_bound_and_preserves_dirty_state() {
 }
 
 #[test]
+fn a_refilled_hint_queue_still_reaches_the_allocation_scan() {
+    let f = Fixture::new(1);
+    let hinted = AllocationId::from_bytes([1; 32]);
+    let mut cursor = MaintenanceCursor::default();
+    let mut scanned = 0;
+    for _ in 0..20 {
+        // Phase 3 requeues a productive allocation, so the queue never empties.
+        assert!(cursor.hint(hinted));
+        if cursor.choose(&f.store).unwrap() == Some(f.allocation) {
+            scanned += 1;
+        }
+        assert!(cursor.hint_streak <= MAX_CONSECUTIVE_HINTS);
+    }
+    assert!(
+        scanned > 0,
+        "one refilled hint starved the round-robin scan of every other allocation"
+    );
+}
+
+#[test]
 fn digest_quantum_covers_the_complete_stable_protocol_bound() {
     assert_eq!(MAX_DIGEST_TURNS, 768);
     const {

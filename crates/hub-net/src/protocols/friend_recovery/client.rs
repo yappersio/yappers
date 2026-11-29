@@ -3,7 +3,7 @@ use super::*;
 use crate::{
     AuthorityExchangeFrameBudget, AuthorityTransferPermit, AuthorityTransferResources, HubDialer,
     HubProtocol, IrohEndpoint, IrohEndpointAddr, ScopedLink,
-    protocols::connection_pool::{ConnectionPool, PooledRequest},
+    protocols::connection_pool::{ConnectionPool, DialClass, PooledRequest},
 };
 use hub_core::{
     codec::decode_canonical_body,
@@ -77,7 +77,12 @@ impl FriendRecoveryClient {
         } else {
             let _guard = self
                 .connections
-                .dial_guard(endpoint.id(), destination.id, HubProtocol::FriendRecovery)
+                .dial_guard(
+                    DialClass::Interactive,
+                    endpoint.id(),
+                    destination.id,
+                    HubProtocol::FriendRecovery,
+                )
                 .await
                 .map_err(|_| RecoveryReadError::Unavailable)?;
             if let Some(lease) = self.connections.checkout(

@@ -32,12 +32,34 @@ const MAILBOX_REUSE_IDLE: Duration = Duration::from_secs(40);
 /// How long a handler keeps a connection that carries no request before it
 /// closes it.
 pub const CONNECTION_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
-/// Pooled connections one pool keeps; each holds one of its dialer's
-/// connection permits, so the rest stay free for new destinations.
-const MAX_POOLED_CONNECTIONS: usize = 8;
+/// Pooled connections one pool keeps. Idle ones still close after the quiet
+/// period; the bound only stops a busy account that talks to many peers
+/// within it from evicting and re-handshaking on every rotation, as the old
+/// eight-slot pool did. A pooled connection holds the permit of the client
+/// that dialed it; the friend-packet clients sharing one pool are made per
+/// send, so the pool's size never exhausts a live client's own permits.
+const MAX_POOLED_CONNECTIONS: usize = 32;
+/// Interactive dials one pool runs at once: a person's send waits for a place
+/// instead of failing while other dials are busy.
+const MAX_INTERACTIVE_DIALS: usize = 16;
+/// Background retries are peer-driven, so past this many concurrent dials they
+/// fail fast and retry on their own schedule; unreachable peers cannot queue
+/// unbounded work or take the interactive lane's places.
+const MAX_BACKGROUND_DIALS: usize = 8;
 
 type PoolKey = (IrohEndpointId, IrohEndpointId, HubProtocol);
-const MAX_DIAL_KEYS_PER_SOURCE: usize = 4;
+
+/// Who asked for a dial. Background retries never wait for capacity and keep
+/// their own place, so a burst of unreachable peers cannot starve a send a
+/// person just made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DialClass {
+    /// A dial a person's action needs now; it waits for a place.
+    Interactive,
+    /// A retry driven by a peer's schedule; it fails fast when its lane is
+    /// full and tries again on its own schedule.
+    Background,
+}
 
 /// The connections a client, its clones and every client handed the same
 /// pool reuse. A connection leaves the pool once a request on it failed, once
@@ -51,9 +73,11 @@ pub struct ConnectionPool(Arc<PoolState>);
 struct PoolState {
     max_idle: Duration,
     mailbox_max_idle: Duration,
+    max_pooled: usize,
     connections: Mutex<HashMap<PoolKey, PooledConnection>>,
     dials: Mutex<HashMap<PoolKey, Weak<DialSlot>>>,
-    dial_capacity: Arc<tokio::sync::Semaphore>,
+    interactive_dials: Arc<tokio::sync::Semaphore>,
+    background_dials: Arc<tokio::sync::Semaphore>,
 }
 
 impl PoolState {
@@ -148,18 +172,29 @@ impl ConnectionPool {
     }
 
     fn with_idle(max_idle: Duration, mailbox_max_idle: Duration) -> Self {
+        Self::with_limits(max_idle, mailbox_max_idle, MAX_POOLED_CONNECTIONS)
+    }
+
+    fn with_limits(max_idle: Duration, mailbox_max_idle: Duration, max_pooled: usize) -> Self {
         Self(Arc::new(PoolState {
             max_idle,
             mailbox_max_idle,
+            max_pooled,
             connections: Mutex::new(HashMap::new()),
             dials: Mutex::new(HashMap::new()),
-            dial_capacity: Arc::new(tokio::sync::Semaphore::new(MAX_POOLED_CONNECTIONS)),
+            interactive_dials: Arc::new(tokio::sync::Semaphore::new(MAX_INTERACTIVE_DIALS)),
+            background_dials: Arc::new(tokio::sync::Semaphore::new(MAX_BACKGROUND_DIALS)),
         }))
     }
 
     #[cfg(test)]
     fn with_idle_for_test(max_idle: Duration, mailbox_max_idle: Duration) -> Self {
         Self::with_idle(max_idle, mailbox_max_idle)
+    }
+
+    #[cfg(test)]
+    fn with_test_limits(max_idle: Duration, max_pooled: usize) -> Self {
+        Self::with_limits(max_idle, max_idle, max_pooled)
     }
 
     /// How many connections the pool holds.
@@ -193,16 +228,31 @@ impl ConnectionPool {
         }
     }
 
-    /// The registry holds at most eight active keys, four per authenticated
-    /// local source. Waiting futures own weak-registry slots and are cancelled
-    /// normally by the caller's existing absolute connect deadline.
+    /// One dial to `destination`, sharing an in-flight dial to the same key.
+    /// Interactive dials wait for a place; background retries fail fast once
+    /// their own bounded lane is full. Waiting futures own weak-registry slots
+    /// and are cancelled normally by the caller's existing absolute connect
+    /// deadline.
     pub(crate) async fn dial_guard(
         &self,
+        class: DialClass,
         local: IrohEndpointId,
         destination: IrohEndpointId,
         protocol: HubProtocol,
     ) -> Result<DialGuard, ProtocolResourceError> {
         let key = (local, destination, protocol);
+        if let Some(slot) = self.existing_dial(key) {
+            return Ok(self.wait_for(slot).await);
+        }
+        let capacity = match class {
+            DialClass::Interactive => Arc::clone(&self.0.interactive_dials)
+                .acquire_owned()
+                .await
+                .map_err(|_| ProtocolResourceError::ConnectionLimit)?,
+            DialClass::Background => Arc::clone(&self.0.background_dials)
+                .try_acquire_owned()
+                .map_err(|_| ProtocolResourceError::ConnectionLimit)?,
+        };
         let slot = {
             let mut dials = self
                 .0
@@ -211,14 +261,10 @@ impl ConnectionPool {
                 .unwrap_or_else(|error| error.into_inner());
             dials.retain(|_, slot| slot.strong_count() > 0);
             if let Some(slot) = dials.get(&key).and_then(Weak::upgrade) {
+                // Another caller registered the same key while we waited.
+                drop(capacity);
                 slot
             } else {
-                if dials.keys().filter(|key| key.0 == local).count() >= MAX_DIAL_KEYS_PER_SOURCE {
-                    return Err(ProtocolResourceError::EndpointConnectionLimit);
-                }
-                let capacity = Arc::clone(&self.0.dial_capacity)
-                    .try_acquire_owned()
-                    .map_err(|_| ProtocolResourceError::ConnectionLimit)?;
                 let slot = Arc::new(DialSlot {
                     lock: Arc::new(tokio::sync::Mutex::new(())),
                     _capacity: capacity,
@@ -227,11 +273,25 @@ impl ConnectionPool {
                 slot
             }
         };
+        Ok(self.wait_for(slot).await)
+    }
+
+    fn existing_dial(&self, key: PoolKey) -> Option<Arc<DialSlot>> {
+        let mut dials = self
+            .0
+            .dials
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        dials.retain(|_, slot| slot.strong_count() > 0);
+        dials.get(&key).and_then(Weak::upgrade)
+    }
+
+    async fn wait_for(&self, slot: Arc<DialSlot>) -> DialGuard {
         let lock = Arc::clone(&slot.lock).lock_owned().await;
-        Ok(DialGuard {
+        DialGuard {
             _slot: slot,
             _lock: lock,
-        })
+        }
     }
 
     /// The pooled connection to `destination` when it is open and idled less
@@ -278,11 +338,12 @@ impl ConnectionPool {
         true
     }
 
-    /// Pools a new connection carrying one request, dropping the least
-    /// recently used one past [`MAX_POOLED_CONNECTIONS`], and closes it once
-    /// it idles. A connection already closed, as one whose endpoint stopped
-    /// while it was dialed ([`Self::close_from`]), carries the request
-    /// unpooled.
+    /// Pools a new connection carrying one request, evicting only an idle
+    /// connection past the pool's bound and closing it. A connection carrying
+    /// a request is never evicted; when every pooled one is busy the new
+    /// connection carries its request unpooled. A connection already closed,
+    /// as one whose endpoint stopped while it was dialed
+    /// ([`Self::close_from`]), carries the request unpooled.
     pub(crate) fn insert(
         &self,
         local: IrohEndpointId,
@@ -304,16 +365,29 @@ impl ConnectionPool {
         let watched = Arc::downgrade(&connection);
         {
             let mut pooled = self.lock();
-            if !pooled.contains_key(&key) && pooled.len() >= MAX_POOLED_CONNECTIONS {
-                let oldest = pooled
+            if !pooled.contains_key(&key) && pooled.len() >= self.0.max_pooled {
+                let oldest_idle = pooled
                     .iter()
+                    .filter(|(_, entry)| entry.in_flight == 0)
                     .min_by_key(|(_, entry)| entry.last_used)
                     .map(|(key, _)| *key);
-                if let Some(oldest) = oldest {
-                    pooled.remove(&oldest);
+                let Some(oldest_idle) = oldest_idle else {
+                    // Every pooled connection carries a request: this one runs
+                    // unpooled rather than evicting work in flight.
+                    drop(pooled);
+                    return PooledRequest {
+                        pool: self.clone(),
+                        key,
+                        connection: leased,
+                        typing_sequence,
+                        succeeded: false,
+                    };
+                };
+                if let Some(entry) = pooled.remove(&oldest_idle) {
+                    entry.connection.close(0u8.into(), b"evicted");
                 }
             }
-            pooled.insert(
+            if let Some(previous) = pooled.insert(
                 key,
                 PooledConnection {
                     connection,
@@ -321,7 +395,10 @@ impl ConnectionPool {
                     in_flight: 1,
                     typing_sequence: Arc::clone(&typing_sequence),
                 },
-            );
+            ) && previous.in_flight == 0
+            {
+                previous.connection.close(0u8.into(), b"replaced");
+            }
         }
         tokio::spawn(close_when_idle(Arc::downgrade(&self.0), key, watched));
         PooledRequest {
@@ -392,6 +469,11 @@ mod tests {
     use super::*;
     use crate::{EndpointConfig, EndpointMode, HubDialer, IrohEndpoint};
     use iroh::{SecretKey, endpoint::Connection};
+    use tokio::time::timeout;
+
+    fn id(marker: u8) -> IrohEndpointId {
+        SecretKey::from_bytes(&[marker; 32]).public()
+    }
 
     async fn endpoint(marker: u8) -> IrohEndpoint {
         EndpointConfig::new(
@@ -420,6 +502,162 @@ mod tests {
         let pool = ConnectionPool::default();
         assert_eq!(pool.0.idle_for(HubProtocol::Mailbox), MAILBOX_REUSE_IDLE);
         assert_eq!(pool.0.idle_for(HubProtocol::FriendPacket), MAX_REUSE_IDLE);
+    }
+
+    #[tokio::test]
+    async fn background_dials_keep_their_own_places_and_never_starve_an_interactive_dial() {
+        let pool = ConnectionPool::default();
+        let local = id(0x11);
+        let mut background = Vec::new();
+        for marker in 0..MAX_BACKGROUND_DIALS {
+            background.push(
+                pool.dial_guard(
+                    DialClass::Background,
+                    local,
+                    id(u8::try_from(marker).unwrap()),
+                    HubProtocol::FriendPacket,
+                )
+                .await
+                .unwrap(),
+            );
+        }
+        // A flood of unreachable peers spends only the background lane, and
+        // its own cap refuses further work instead of queueing it.
+        assert!(matches!(
+            pool.dial_guard(
+                DialClass::Background,
+                local,
+                id(0xee),
+                HubProtocol::FriendPacket,
+            )
+            .await,
+            Err(ProtocolResourceError::ConnectionLimit)
+        ));
+        // The old four-key registry rejected the fifth dial outright. A
+        // person's send now has its own lane and gets a place at once.
+        let interactive = pool
+            .dial_guard(
+                DialClass::Interactive,
+                local,
+                id(0xef),
+                HubProtocol::FriendPacket,
+            )
+            .await
+            .unwrap();
+        drop(interactive);
+        drop(background);
+    }
+
+    #[tokio::test]
+    async fn an_interactive_dial_waits_for_a_place_instead_of_failing() {
+        let pool = ConnectionPool::default();
+        let local = id(0x21);
+        let mut guards = Vec::new();
+        for marker in 0..MAX_INTERACTIVE_DIALS {
+            guards.push(
+                pool.dial_guard(
+                    DialClass::Interactive,
+                    local,
+                    id(u8::try_from(marker).unwrap()),
+                    HubProtocol::FriendPacket,
+                )
+                .await
+                .unwrap(),
+            );
+        }
+        let waiter = tokio::spawn({
+            let pool = pool.clone();
+            async move {
+                pool.dial_guard(
+                    DialClass::Interactive,
+                    local,
+                    id(0xee),
+                    HubProtocol::FriendPacket,
+                )
+                .await
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!waiter.is_finished(), "a full lane makes the dial wait");
+        drop(guards.pop());
+        let guard = timeout(Duration::from_secs(1), waiter)
+            .await
+            .expect("the queued dial gets the released place")
+            .unwrap()
+            .unwrap();
+        drop(guard);
+        drop(guards);
+    }
+
+    #[tokio::test]
+    async fn an_in_flight_connection_is_never_evicted_and_a_busy_pool_runs_unpooled() {
+        let client = endpoint(0xc1).await;
+        let mut peers = Vec::new();
+        let mut connections = Vec::new();
+        let mut incoming = Vec::new();
+        for marker in 0..4_u8 {
+            let server = endpoint(0xc2 + marker).await;
+            server.set_alpns(vec![HubProtocol::FriendPacket.alpn().to_vec()]);
+            let (connection, accepted) = dial(&client, &server, HubProtocol::FriendPacket).await;
+            peers.push(server);
+            connections.push(connection);
+            incoming.push(accepted);
+        }
+        let pool = ConnectionPool::with_test_limits(Duration::from_secs(60), 2);
+        let first = pool.insert(
+            client.id(),
+            HubProtocol::FriendPacket,
+            Arc::clone(&connections[0]),
+        );
+        pool.insert(
+            client.id(),
+            HubProtocol::FriendPacket,
+            Arc::clone(&connections[1]),
+        )
+        .finish(true);
+        assert_eq!(pool.len(), 2);
+
+        // The idle second connection leaves; the one carrying a request stays.
+        pool.insert(
+            client.id(),
+            HubProtocol::FriendPacket,
+            Arc::clone(&connections[2]),
+        )
+        .finish(true);
+        assert_eq!(pool.len(), 2);
+        assert!(pool.has_live_connection(client.id(), peers[0].id(), HubProtocol::FriendPacket));
+        assert!(!pool.has_live_connection(client.id(), peers[1].id(), HubProtocol::FriendPacket));
+        timeout(Duration::from_secs(1), connections[1].closed())
+            .await
+            .expect("an evicted idle connection closes");
+
+        // With every pooled connection busy, the new one runs unpooled.
+        let second = pool
+            .checkout(client.id(), peers[2].id(), HubProtocol::FriendPacket)
+            .expect("the third connection is pooled");
+        let unpooled = pool.insert(
+            client.id(),
+            HubProtocol::FriendPacket,
+            Arc::clone(&connections[3]),
+        );
+        assert_eq!(pool.len(), 2);
+        assert!(!pool.has_live_connection(client.id(), peers[3].id(), HubProtocol::FriendPacket));
+        assert!(!unpooled.connection().is_closed());
+
+        drop((first, second, unpooled));
+        drop(incoming);
+        for peer in peers {
+            peer.close().await;
+        }
+        client.close().await;
+    }
+
+    #[test]
+    fn the_default_pool_holds_more_than_a_handful_of_peers() {
+        assert!(
+            ConnectionPool::default().0.max_pooled > 8,
+            "the pool no longer thrashes at the old eight-peer bound"
+        );
     }
 
     #[tokio::test]
