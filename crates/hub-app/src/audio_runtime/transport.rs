@@ -684,8 +684,8 @@ async fn run_control_reader(
 
 /// Whether `message` fits the reader's per-link budget. Every control shares
 /// the stream-control budget, reports keep their own tighter one too, and a
-/// video key grant shares the stream budget (MD-3): each grant with a higher
-/// epoch costs the receiver one signature check and one key open. A normal
+/// video or media key grant shares the stream budget (MD-3): each grant
+/// costs the receiver one signature check and one key open. A normal
 /// rotation of one key a minute never comes near it.
 fn control_budget_allows(
     message: &MediaControlMessage,
@@ -696,10 +696,10 @@ fn control_budget_allows(
     match message {
         MediaControlMessage::ReceiverReport(_) => reports.admit(now) && streams.admit(now),
         MediaControlMessage::Stream(_)
+        | MediaControlMessage::MediaKeyGrant(_)
         | MediaControlMessage::VideoKey(_)
         | MediaControlMessage::Soundboard(_)
         | MediaControlMessage::Unknown { .. } => streams.admit(now),
-        MediaControlMessage::MediaKeyGrant(_) => true,
     }
 }
 
