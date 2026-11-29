@@ -408,6 +408,55 @@ fn ordinary_body_growth_respects_the_capacity_probe() {
     submit(&f, &request);
 }
 
+/// The inbox reserve exists for inbox acceptance: an ordinary body is still accepted with
+/// less free space than that reserve, while a record cannot use it, and bodies stop at the
+/// smaller body floor.
+#[test]
+fn ordinary_bodies_use_the_inbox_reserve_but_leave_the_body_floor() {
+    let free = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(64 * 1024 * 1024 * 1024));
+    let probe = std::sync::Arc::clone(&free);
+    let f = Fixture::with_config(1, move |config| {
+        config.capacity_probe = Some(std::sync::Arc::new(move |_| {
+            Ok(probe.load(std::sync::atomic::Ordering::SeqCst))
+        }));
+    });
+    let config = f.store.config();
+    assert!(config.body_floor_bytes < config.inbox_reserve_bytes);
+    let between =
+        config.body_floor_bytes + (config.inbox_reserve_bytes - config.body_floor_bytes) / 2;
+    free.store(between, std::sync::atomic::Ordering::SeqCst);
+    submit(&f, &copy_request(&f, 72, Wake::NONE));
+    let record = crate::records::fixtures::publication(
+        &f,
+        hub_core::mailbox::records::RecordKind::RECOVERY,
+        1,
+        1,
+        None,
+        &[vec![1; 49]],
+    )
+    .remove(0);
+    assert!(matches!(
+        f.store
+            .commit_group(
+                f.clock,
+                &[crate::ReadyMutation {
+                    context: f.context(0, 51),
+                    actor: Some(f.actors[0].clone()),
+                    request: crate::MutationRequest::Record(record),
+                }],
+            )
+            .unwrap()
+            .into_outcome()[0],
+        Err(StoreError::Full)
+    ));
+    free.store(config.body_floor_bytes, std::sync::atomic::Ordering::SeqCst);
+    let request = copy_request(&f, 73, Wake::NONE);
+    let Err(error) = f.store.put(f.clock, None, &f.context(0, 50), &request) else {
+        panic!("a body at the floor was accepted");
+    };
+    assert_eq!(error.code(), hub_core::mailbox::error::STORE_FULL);
+}
+
 #[test]
 fn expiry_fence_survives_equality_and_unhealthy_clock_refuses_pruning() {
     let mut f = Fixture::new(1);

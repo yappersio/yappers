@@ -216,6 +216,18 @@ impl Store {
             Ok(None)
         }
     }
+    /// The free bytes a message commit must leave: the inbox reserve for record and
+    /// control growth, the smaller body floor for inbox body growth, none otherwise.
+    pub(crate) fn message_reserve(&self, tx: &WriteTransaction) -> Result<u64> {
+        Ok(if tx.protects_headroom()? {
+            self.config.inbox_reserve_bytes
+        } else if tx.grows_bodies()? {
+            self.config.body_floor_bytes
+        } else {
+            0
+        })
+    }
+
     pub(crate) fn write_locked<T>(
         &self,
         sample: ClockSample,
@@ -226,11 +238,7 @@ impl Store {
         let tx = WriteTransaction::new(self.db.begin_write()?)?;
         let value = run(&tx, now)?;
         tables::raw_put(&tx, schema::META, FLOOR, &now.to_be_bytes())?;
-        let _protection = self.message_disk.protect(if tx.protects_headroom()? {
-            self.config.inbox_reserve_bytes
-        } else {
-            0
-        });
+        let _protection = self.message_disk.protect(self.message_reserve(&tx)?);
         self.message_disk.check_write(tx.preflight_bytes()?)?;
         #[cfg(test)]
         self.checkpoint(crate::test_hooks::CommitPoint::BeforeMessage)?;
@@ -250,11 +258,7 @@ impl Store {
         let tx = WriteTransaction::new(self.db.begin_write()?)?;
         let value = run(&tx, now)?;
         tables::raw_put(&tx, schema::META, FLOOR, &now.to_be_bytes())?;
-        let reserve = if tx.protects_headroom()? {
-            self.config.inbox_reserve_bytes
-        } else {
-            0
-        };
+        let reserve = self.message_reserve(&tx)?;
         let _protection = self.message_disk.protect(reserve);
         self.message_disk.check_write(tx.preflight_bytes()?)?;
         let transaction = tx.prepare()?;
