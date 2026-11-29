@@ -1276,6 +1276,8 @@ pub(crate) mod fake {
         pub refusal: Option<&'static str>,
         /// The Space a join lands in (the link itself when unset).
         pub joined: Option<String>,
+        /// How long a join takes.
+        pub join_delay: Option<std::time::Duration>,
     }
 
     impl FakeAccount {
@@ -1334,8 +1336,16 @@ pub(crate) mod fake {
                 }
                 _ => Ok(json!({"account": "ab", "spaces": [], "friends": []})),
             };
+            let delay = matches!(call, AccountCall::Join { .. })
+                .then_some(add.join_delay)
+                .flatten();
             lock(&self.calls).push(call);
-            Box::pin(async move { answer })
+            Box::pin(async move {
+                if let Some(delay) = delay {
+                    tokio::time::sleep(delay).await;
+                }
+                answer
+            })
         }
         fn subscribe_owner_packets(
             &self,

@@ -463,6 +463,12 @@ pub struct StrangerConnections {
 
 /// `/hub/bot-add/1`'s inbound connections at once.
 const BOT_ADD_CONNECTIONS: usize = 32;
+/// What strangers may hold of them; known peers (a bot's owners) keep the rest.
+const BOT_ADD_STRANGERS: StrangerConnections = StrangerConnections {
+    total: 24,
+    per_source: 4,
+    relayed: 12,
+};
 
 impl ProtocolLimits {
     #[must_use]
@@ -533,15 +539,16 @@ impl ProtocolLimits {
         }
     }
 
-    /// A card or an add. Slots are many and cheap to hold only briefly: one
-    /// connection per endpoint, four per source, and the request must arrive
-    /// within 5 s of the handshake, so idle connections from a few endpoints
-    /// can never fill the table before an owner's request is read. Only an
-    /// admitted request lives up to the handler's 130 s (an add waits for the
-    /// bot to join and sync the room).
+    /// A card or an add. Strangers -- every requester the bot does not know,
+    /// which is anyone but its owners and friends -- share 24 of the 32
+    /// slots, four from one place and twelve relayed, so throwaway ids cannot
+    /// hold the slots a paired owner (a known peer, direct or relayed) needs.
+    /// One connection per endpoint, and the request must arrive within 5 s
+    /// of the handshake; only an admitted request lives up to the handler's
+    /// 130 s (an add waits for the bot to join and sync the room).
     const fn bot_add() -> Self {
         let mut limits = Self::new(BOT_ADD_CONNECTIONS, 1, 1, 5, 130, 5, 15);
-        limits.max_inbound_connections_per_source = Some(4);
+        limits.stranger_connections = Some(BOT_ADD_STRANGERS);
         limits.receive_window_bytes = Some(
             (2 * (hub_core::bot_add::BOT_ADD_PREVIEW_RESPONSE_BYTES
                 + hub_core::frame::FRAME_HEADER_LEN)) as u32,
@@ -2214,13 +2221,56 @@ mod authority_transfer_tests {
         let limits = ProtocolLimits::for_protocol(HubProtocol::BotAdd);
         assert!(limits.max_connections >= 32);
         assert_eq!(limits.max_inbound_connections_per_endpoint, 1);
-        assert_eq!(limits.max_inbound_connections_per_source, Some(4));
         assert!(limits.frame_read_timeout <= std::time::Duration::from_secs(5));
         assert!(limits.post_alpn_accept_timeout <= std::time::Duration::from_secs(5));
         assert_eq!(
             limits.handler_timeout,
             Some(std::time::Duration::from_secs(130))
         );
+    }
+
+    /// Relayed or direct strangers, however many ids they mint, never take the
+    /// slots a paired owner needs: an owner connecting through a relay is
+    /// still admitted, and relayed and direct strangers each keep a share.
+    #[test]
+    fn bot_add_strangers_never_lock_out_a_relayed_owner() {
+        let limits = ProtocolLimits::for_protocol(HubProtocol::BotAdd);
+        let runtime = super::ProtocolRuntime::new(limits);
+        let peer = |marker: u8| iroh::SecretKey::from_bytes(&[marker; 32]).public();
+        let relayed: Vec<_> = (1..=100)
+            .map_while(|marker| {
+                runtime
+                    .try_acquire_inbound_connection(peer(marker), None, false)
+                    .ok()
+            })
+            .collect();
+        assert_eq!(relayed.len(), 12, "relayed strangers keep to their share");
+        let direct: Vec<_> = (0..=255u8)
+            .filter_map(|block| {
+                runtime
+                    .try_acquire_inbound_connection(
+                        peer(block.wrapping_add(110)),
+                        Some(std::net::IpAddr::from([203, 0, block, 7])),
+                        false,
+                    )
+                    .ok()
+            })
+            .take(40)
+            .collect();
+        assert_eq!(
+            direct.len(),
+            12,
+            "direct strangers fill the rest of the strangers' share"
+        );
+        for owner in 0..8u8 {
+            assert!(
+                runtime
+                    .try_acquire_inbound_connection(peer(owner.wrapping_add(240)), None, true)
+                    .is_ok(),
+                "a known owner through a relay is admitted"
+            );
+        }
+        drop((relayed, direct));
     }
 
     #[test]

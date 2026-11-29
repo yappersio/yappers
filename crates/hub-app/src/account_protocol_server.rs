@@ -83,6 +83,7 @@ impl BotAddService for BotAddProtocolService {
     fn add(
         &self,
         _peer: AuthenticatedTransportPeer,
+        source: Option<std::net::IpAddr>,
         request: hub_core::bot_add::BotAddRequest,
     ) -> impl std::future::Future<
         Output = Result<hub_core::bot_add::BotAddResponse, BotAddServiceError>,
@@ -93,7 +94,7 @@ impl BotAddService for BotAddProtocolService {
             if !for_this {
                 return Err(BotAddServiceError::Unavailable);
             }
-            Ok(app.request_bot_add(request).await)
+            Ok(app.request_bot_add(request, source).await)
         }
     }
 }

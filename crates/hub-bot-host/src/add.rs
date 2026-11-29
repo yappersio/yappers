@@ -16,9 +16,10 @@
 //!    an owner's account is refused, never treated as the owner's.
 //! 3. The add policy (`owners` refuses everyone else) and the mode (mirror
 //!    only for an owner).
-//! 4. Strangers are limited per signing key (a window) and by how many of
-//!    their joins run at once; a verified owner is not (no caps on trusted
-//!    actions).
+//! 4. Strangers are limited per transport source and per signing key (two
+//!    windows) and by how many of their joins run at once, each join cut off
+//!    after 30 s; a verified owner is not limited (no caps on trusted
+//!    actions) and its join has 55 s.
 //! 5. The bot joins with the requester's invite in standard mode, the room
 //!    pending in the host (no events to the script, nothing sent into it), and
 //!    stays only once its own synced copy of the room says the requester is a
@@ -58,6 +59,14 @@ const WINDOW: Duration = Duration::from_secs(10 * 60);
 /// a window: one stranger's burst ends as soon as its joins end, and never
 /// locks out the others for minutes.
 const STRANGER_JOINS: usize = 2;
+/// A stranger's add requests in one window from one transport source: a
+/// direct address prefix, or every relayed source together. Fresh keys
+/// with self-made invites from one place cannot keep the join slots busy.
+const PER_SOURCE: usize = 6;
+/// How long a stranger's join may take; an owner's may take longer. Both
+/// end well within the app's wait, so the task never outlives its answer.
+const STRANGER_JOIN_WITHIN: Duration = Duration::from_secs(30);
+const OWNER_JOIN_WITHIN: Duration = Duration::from_secs(55);
 /// The most requesters one window remembers before it forgets empty ones.
 const TRACKED_REQUESTERS: usize = 1_024;
 /// The most request ids the replay cache holds; the freshness window bounds
@@ -119,6 +128,58 @@ impl Limits {
     }
 }
 
+/// One transport source of a request: a direct address prefix (an IPv4 /24,
+/// an IPv6 /48), or every relayed source together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum TransportSource {
+    V4([u8; 3]),
+    V6([u8; 6]),
+    Relayed,
+}
+
+impl TransportSource {
+    fn of(source: Option<std::net::IpAddr>) -> Self {
+        match source {
+            Some(std::net::IpAddr::V4(ip)) => {
+                let [a, b, c, _] = ip.octets();
+                Self::V4([a, b, c])
+            }
+            Some(std::net::IpAddr::V6(ip)) => {
+                let octets = ip.octets();
+                Self::V6([
+                    octets[0], octets[1], octets[2], octets[3], octets[4], octets[5],
+                ])
+            }
+            None => Self::Relayed,
+        }
+    }
+}
+
+/// The per-source window for strangers.
+#[derive(Default)]
+struct SourceLimits {
+    per: HashMap<TransportSource, VecDeque<Instant>>,
+}
+
+impl SourceLimits {
+    fn admit(&mut self, source: TransportSource, now: Instant) -> bool {
+        let live = |at: &Instant| now.saturating_duration_since(*at) < WINDOW;
+        if self.per.len() >= TRACKED_REQUESTERS {
+            self.per.retain(|_, window| {
+                window.retain(live);
+                !window.is_empty()
+            });
+        }
+        let entry = self.per.entry(source).or_default();
+        entry.retain(live);
+        if entry.len() >= PER_SOURCE {
+            return false;
+        }
+        entry.push_back(now);
+        true
+    }
+}
+
 /// The request ids taken in the freshness window, so a replay is refused.
 #[derive(Default)]
 struct ReplayCache {
@@ -146,6 +207,7 @@ pub struct AddService {
     account: Arc<dyn BotAccount>,
     bot: Arc<Bot>,
     limits: Mutex<Limits>,
+    sources: Mutex<SourceLimits>,
     replay: Mutex<ReplayCache>,
     /// Rooms an add is joining or verifying now: a second add for the same
     /// room waits for none of it and answers `unavailable`.
@@ -153,6 +215,8 @@ pub struct AddService {
     /// Strangers' adds joining or verifying now.
     stranger_joins: Mutex<usize>,
     verify_within: Duration,
+    stranger_join_within: Duration,
+    owner_join_within: Duration,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
@@ -215,10 +279,13 @@ impl AddService {
             account,
             bot,
             limits: Mutex::new(Limits::default()),
+            sources: Mutex::new(SourceLimits::default()),
             replay: Mutex::new(ReplayCache::default()),
             in_flight: Mutex::new(HashSet::new()),
             stranger_joins: Mutex::new(0),
             verify_within: VERIFY_WITHIN,
+            stranger_join_within: STRANGER_JOIN_WITHIN,
+            owner_join_within: OWNER_JOIN_WITHIN,
             task: Mutex::new(None),
         })
     }
@@ -244,8 +311,12 @@ impl AddService {
                             BotAddCall::Preview { request, reply } => {
                                 let _ = reply.send(service.preview(request).await);
                             }
-                            BotAddCall::Add { request, reply } => {
-                                let _ = reply.send(service.add(*request).await);
+                            BotAddCall::Add {
+                                request,
+                                source,
+                                reply,
+                            } => {
+                                let _ = reply.send(service.add(*request, source).await);
                             }
                         }
                     });
@@ -327,9 +398,13 @@ impl AddService {
             .unwrap_or(false)
     }
 
-    async fn add(&self, request: BotAddRequest) -> BotAddResponse {
+    async fn add(
+        &self,
+        request: BotAddRequest,
+        source: Option<std::net::IpAddr>,
+    ) -> BotAddResponse {
         let request_id = request.unsigned.request_id;
-        let outcome = match self.decide(&request).await {
+        let outcome = match self.decide(&request, TransportSource::of(source)).await {
             Ok(outcome) | Err(outcome) => outcome,
         };
         tracing::info!(
@@ -342,7 +417,11 @@ impl AddService {
         response(request_id, outcome)
     }
 
-    async fn decide(&self, request: &BotAddRequest) -> Result<BotAddOutcome, BotAddOutcome> {
+    async fn decide(
+        &self,
+        request: &BotAddRequest,
+        source: TransportSource,
+    ) -> Result<BotAddOutcome, BotAddOutcome> {
         let unsigned = &request.unsigned;
         if self.own() != Some(unsigned.bot) {
             return Err(BotAddOutcome::Unavailable);
@@ -387,7 +466,10 @@ impl AddService {
         if unsigned.mode == BotAddMode::Mirror && !owner {
             return Err(BotAddOutcome::MirrorNotAllowed);
         }
-        if !owner && !lock(&self.limits).admit(unsigned.requester_public_key, Instant::now()) {
+        if !owner
+            && (!lock(&self.sources).admit(source, Instant::now())
+                || !lock(&self.limits).admit(unsigned.requester_public_key, Instant::now()))
+        {
             return Err(BotAddOutcome::RateLimited);
         }
         let _slot = if owner {
@@ -425,24 +507,36 @@ impl AddService {
             }
         });
         if !was_member {
-            let joined = self
-                .bot
-                .execute(
+            let within = if owner {
+                self.owner_join_within
+            } else {
+                self.stranger_join_within
+            };
+            let joined = tokio::time::timeout(
+                within,
+                self.bot.execute(
                     ControlCommand::JoinSpace {
                         invite: unsigned.invite.as_str().to_owned(),
                         mode: Some(SpaceMode::Standard),
                     },
                     &Origin::Local,
-                )
-                .await;
+                ),
+            )
+            .await;
             match joined {
-                Ok(value) if value["space"].as_str() == Some(room.as_str()) => {}
-                Ok(_) => {
+                Ok(Ok(value)) if value["space"].as_str() == Some(room.as_str()) => {}
+                Ok(Ok(_)) => {
                     self.leave(&room).await;
                     return Err(BotAddOutcome::JoinFailed);
                 }
-                Err(ControlError { code, .. }) => {
+                Ok(Err(ControlError { code, .. })) => {
                     tracing::info!(bot = %self.bot.name(), %code, "bot add: the join failed");
+                    return Err(BotAddOutcome::JoinFailed);
+                }
+                Err(_) => {
+                    // A join cut off half way may have landed: leave whatever it did.
+                    tracing::info!(bot = %self.bot.name(), "bot add: the join timed out");
+                    self.leave(&room).await;
                     return Err(BotAddOutcome::JoinFailed);
                 }
             }

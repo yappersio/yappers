@@ -85,6 +85,8 @@ pub enum BotAddCall {
     },
     Add {
         request: Box<BotAddRequest>,
+        /// The direct address it came from; `None` when relayed.
+        source: Option<std::net::IpAddr>,
         reply: oneshot::Sender<BotAddResponse>,
     },
 }
@@ -136,7 +138,11 @@ impl HubApp {
     }
 
     /// Sends one add call to the running bot host and waits for its answer.
-    pub async fn request_bot_add(&self, request: BotAddRequest) -> BotAddResponse {
+    pub async fn request_bot_add(
+        &self,
+        request: BotAddRequest,
+        source: Option<std::net::IpAddr>,
+    ) -> BotAddResponse {
         let request_id = request.unsigned.request_id;
         let unavailable = || BotAddResponse {
             version: WireVersion::new(),
@@ -153,6 +159,7 @@ impl HubApp {
         if sender
             .send(BotAddCall::Add {
                 request: Box::new(request),
+                source,
                 reply,
             })
             .is_err()

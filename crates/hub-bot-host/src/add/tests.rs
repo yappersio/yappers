@@ -185,7 +185,14 @@ fn answers() -> AddAnswers {
 
 impl Host {
     async fn add(&self, request: BotAddRequest) -> BotAddOutcome {
-        self.service.add(request).await.outcome
+        self.service.add(request, None).await.outcome
+    }
+
+    async fn add_from(&self, request: BotAddRequest, source: &str) -> BotAddOutcome {
+        self.service
+            .add(request, Some(source.parse().unwrap()))
+            .await
+            .outcome
     }
 
     fn joins(&self) -> usize {
@@ -574,6 +581,77 @@ async fn an_owners_mirror_starts_after_verification() {
         joined < verified && verified < mirror,
         "{joined} {verified} {mirror}"
     );
+}
+
+/// Fresh keys from one place cannot keep the strangers' join slots busy: a
+/// window per transport source refuses them, and other places still add.
+#[tokio::test]
+async fn one_source_is_limited_whatever_keys_it_uses() {
+    let fixture = Fixture::new();
+    let host = start_host(&fixture, answers());
+    host.bot.set_add_policy(BotAddPolicy::Public).unwrap();
+    {
+        let mut sources = lock(&host.service.sources);
+        let busy = TransportSource::of(Some("198.51.100.1".parse().unwrap()));
+        for _ in 0..PER_SOURCE {
+            assert!(sources.admit(busy, Instant::now()));
+        }
+    }
+    assert_eq!(
+        host.add_from(fixture.request(1, BotAddMode::Standard), "198.51.100.200")
+            .await,
+        BotAddOutcome::RateLimited
+    );
+    assert_eq!(host.joins(), 0);
+    assert_eq!(
+        host.add_from(fixture.request(2, BotAddMode::Standard), "203.0.113.5")
+            .await,
+        BotAddOutcome::Joined
+    );
+}
+
+#[test]
+fn transport_sources_group_by_prefix_and_relays_together() {
+    let of = |text: &str| TransportSource::of(Some(text.parse().unwrap()));
+    assert_eq!(of("198.51.100.1"), of("198.51.100.250"));
+    assert_ne!(of("198.51.100.1"), of("198.51.101.1"));
+    assert_eq!(of("2001:db8:1:2::1"), of("2001:db8:1:ffff::9"));
+    assert_eq!(TransportSource::of(None), TransportSource::Relayed);
+}
+
+/// A stranger's join that hangs is cut off well within the app's wait, and
+/// whatever it did is left: the add task never outlives its answer.
+#[tokio::test]
+async fn a_hanging_join_is_cut_off_and_left() {
+    let fixture = Fixture::new();
+    let mut host = start_host(
+        &fixture,
+        AddAnswers {
+            join_delay: Some(Duration::from_secs(30)),
+            ..answers()
+        },
+    );
+    Arc::get_mut(&mut host.service)
+        .unwrap()
+        .stranger_join_within = Duration::from_millis(200);
+    host.bot.set_add_policy(BotAddPolicy::Public).unwrap();
+    let started = Instant::now();
+    assert_eq!(
+        host.add(fixture.request(1, BotAddMode::Standard)).await,
+        BotAddOutcome::JoinFailed
+    );
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(host.leaves(), 1);
+    assert_eq!(*lock(&host.service.stranger_joins), 0);
+}
+
+#[test]
+fn every_join_ends_before_the_app_stops_waiting() {
+    // The app waits 110 s for an answer; a join plus a full verification
+    // must fit, the owner's longer join too.
+    assert!(STRANGER_JOIN_WITHIN + VERIFY_WITHIN < Duration::from_secs(110));
+    assert!(OWNER_JOIN_WITHIN + VERIFY_WITHIN < Duration::from_secs(110));
+    assert!(STRANGER_JOIN_WITHIN < OWNER_JOIN_WITHIN);
 }
 
 #[test]

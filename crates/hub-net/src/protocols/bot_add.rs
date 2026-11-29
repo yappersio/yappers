@@ -26,9 +26,12 @@ pub trait BotAddService: Send + Sync + std::fmt::Debug + 'static {
         request: BotAddPreviewRequest,
     ) -> impl Future<Output = Result<BotAddPreviewResponse, BotAddServiceError>> + Send;
 
+    /// `source` is the direct address the request came from, `None` when
+    /// it was relayed: the bot keeps a window per transport source.
     fn add(
         &self,
         peer: AuthenticatedTransportPeer,
+        source: Option<std::net::IpAddr>,
         request: BotAddRequest,
     ) -> impl Future<Output = Result<BotAddResponse, BotAddServiceError>> + Send;
 }
@@ -60,6 +63,7 @@ impl<S> BotAddHandler<S> {
 impl<S: BotAddService> HubProtocolHandler for BotAddHandler<S> {
     async fn accept(&self, connection: HubConnection) -> Result<(), ProtocolAcceptError> {
         let peer = AuthenticatedTransportPeer::from_connection(&connection);
+        let source = connection.selected_transport().direct_ip;
         let mut stream =
             tokio::time::timeout(self.limits.frame_read_timeout, connection.accept_bi())
                 .await
@@ -99,10 +103,13 @@ impl<S: BotAddService> HubProtocolHandler for BotAddHandler<S> {
                 let request = frame
                     .decode::<BotAddRequest>()
                     .map_err(|error| ProtocolAcceptError::from_err(error))?;
-                let response = tokio::time::timeout(ADD_TIMEOUT, self.service.add(peer, request))
-                    .await
-                    .map_err(|_| ProtocolAcceptError::from_err(BotAddServiceError::Unavailable))?
-                    .map_err(|error| ProtocolAcceptError::from_err(error))?;
+                let response =
+                    tokio::time::timeout(ADD_TIMEOUT, self.service.add(peer, source, request))
+                        .await
+                        .map_err(|_| {
+                            ProtocolAcceptError::from_err(BotAddServiceError::Unavailable)
+                        })?
+                        .map_err(|error| ProtocolAcceptError::from_err(error))?;
                 write_wire_body(stream.send_mut(), &response, ADD_TIMEOUT)
                     .await
                     .map_err(|error| ProtocolAcceptError::from_err(error))?;

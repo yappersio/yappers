@@ -160,10 +160,20 @@ pub(super) struct BotAddPreview {
     pub at: Instant,
 }
 
+/// What an add ends as, from the bot's answer (`None`: none arrived) and
+/// whether this device's copy of the room already shows the bot as a member.
+/// A missing answer from a bot that did join is a join, never a failure.
+fn bot_add_settled(
+    outcome: Option<hub_core::bot_add::BotAddOutcome>,
+    bot_is_member: bool,
+) -> Option<hub_core::bot_add::BotAddOutcome> {
+    outcome.or(bot_is_member.then_some(hub_core::bot_add::BotAddOutcome::Joined))
+}
+
 /// Whether the targeted invite an add made for the bot must be cancelled:
-/// whenever the bot is not in the room by it (any refusal, or no answer).
-fn bot_add_invite_should_end(outcome: Option<hub_core::bot_add::BotAddOutcome>) -> bool {
-    !outcome.is_some_and(hub_core::bot_add::BotAddOutcome::is_success)
+/// whenever the add did not settle with the bot in the room.
+fn bot_add_invite_should_end(settled: Option<hub_core::bot_add::BotAddOutcome>) -> bool {
+    !settled.is_some_and(hub_core::bot_add::BotAddOutcome::is_success)
 }
 
 /// A bot's card as the "Add a bot" dialog shows it.
@@ -624,7 +634,19 @@ impl DesktopState {
                 .map_err(map_short_code_error)?
         };
         let answer = hub_net::protocols::bot_add::add(&endpoint, preview.address, request).await;
-        if bot_add_invite_should_end(answer.as_ref().ok().map(|answer| answer.outcome))
+        // No answer (a timeout, a dropped link) may still be a bot that joined:
+        // this device's own copy of the room says so before anything is undone.
+        let bot_is_member = answer.is_err()
+            && self
+                .app
+                .scoped_rooms()
+                .is_member(room, preview.bot)
+                .unwrap_or(false);
+        let settled = bot_add_settled(
+            answer.as_ref().ok().map(|answer| answer.outcome),
+            bot_is_member,
+        );
+        if bot_add_invite_should_end(settled)
             && let Some(invite_operation_id) = invite_operation_id
         {
             // The bot did not take the invite: it stops standing.
@@ -635,11 +657,17 @@ impl DesktopState {
                 tracing::warn!(?error, "bot add: the refused invite stays until it expires");
             }
         }
-        let answer = answer.map_err(|_| DesktopStateError::BotAddUnavailable)?;
-        Ok(BotAddOutcomeDto {
-            outcome: answer.outcome.as_str().to_owned(),
-            detail: answer.detail.as_str().to_owned(),
-        })
+        match (answer, settled) {
+            (Ok(answer), _) => Ok(BotAddOutcomeDto {
+                outcome: answer.outcome.as_str().to_owned(),
+                detail: answer.detail.as_str().to_owned(),
+            }),
+            (Err(_), Some(outcome)) => Ok(BotAddOutcomeDto {
+                outcome: outcome.as_str().to_owned(),
+                detail: outcome.as_str().to_owned(),
+            }),
+            (Err(_), None) => Err(DesktopStateError::BotAddUnavailable),
+        }
     }
 
     /// The short friend code, made and published when there is none with
@@ -1182,6 +1210,21 @@ mod member_and_preview_tests {
 #[cfg(all(test, windows))]
 mod tests {
     /// A refused or unanswered add never leaves the bot's invite standing.
+    #[test]
+    fn an_unanswered_add_of_a_bot_that_joined_is_a_join() {
+        use hub_core::bot_add::BotAddOutcome;
+        let settled = super::bot_add_settled(None, true);
+        assert_eq!(settled, Some(BotAddOutcome::Joined));
+        assert!(!super::bot_add_invite_should_end(settled));
+        // Without the membership, nothing settled: the invite ends.
+        assert_eq!(super::bot_add_settled(None, false), None);
+        // The bot's own answer always wins.
+        assert_eq!(
+            super::bot_add_settled(Some(BotAddOutcome::NotAllowed), true),
+            Some(BotAddOutcome::NotAllowed)
+        );
+    }
+
     #[test]
     fn a_refused_add_cancels_its_invite() {
         use hub_core::bot_add::BotAddOutcome;
