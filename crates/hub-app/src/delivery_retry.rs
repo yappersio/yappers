@@ -41,6 +41,9 @@ use crate::{ApplyReceiptError, HubApp, RelationshipDeliveryClosed, RelationshipD
 
 /// The most deliveries one due query of the outbox returns.
 const MAX_DUE_QUERY_LIMIT: usize = 100;
+/// How many of a route's due deliveries, in queue order, a flush looks over to send friend
+/// requests and decisions ahead of its generic packets.
+const CONTROL_FIRST_WINDOW: usize = 16;
 /// D1 of P-MULTI-DEVICE-DM: an attempt dials every served device of the peer, at most this
 /// many at once; a queued dial starts when one in flight ends. Eligibility includes
 /// every active manifest entry; increasing membership never increases this budget.
@@ -725,7 +728,10 @@ impl<'app> DeliveryRetry<'app> {
                 if reset_backoff { u64::MAX } else { now_ms },
                 local_account,
                 peer_account,
-                limit.saturating_add(1).min(MAX_DUE_QUERY_LIMIT),
+                limit
+                    .saturating_add(1)
+                    .max(CONTROL_FIRST_WINDOW)
+                    .min(MAX_DUE_QUERY_LIMIT),
             )?,
         };
         // A deferral waits its backoff from when its attempt ended, not from when this batch
@@ -740,6 +746,11 @@ impl<'app> DeliveryRetry<'app> {
         };
         let mut report = DeliveryRetryReport::default();
         let mut due = due;
+        // A friend's decision goes before the generic packets queued to the same peer ahead of
+        // it: the peer takes a generic packet only from an accepted contact, which the decision
+        // makes, so a refused packet does not hold back the one that would let it through. Each
+        // kind keeps its queue order (a stable sort).
+        due.sort_by_key(|delivery| delivery.envelope.kind == PacketKind::GENERIC);
         if delivery_id.is_none() && due.len() > limit {
             due.truncate(limit);
             report.more_due = true;
