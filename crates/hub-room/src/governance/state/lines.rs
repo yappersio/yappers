@@ -91,14 +91,15 @@ impl GovernanceEvaluator {
         // Only a loss of a member's own standing counts; whether a removed
         // device held this bundle is the exact chunk proof's question (hub-app
         // `key_bundle::current_device_exposure`).
+        // P-KEY-BUNDLE D2: an account out of an OPEN Space only by its own
+        // leaves does not expose the Space root, as for inline seals.
         let exposed = state.takes.iter().any(|(loss, takes)| {
             takes.channel.is_none_or(|channel| channel == line)
                 && !before(*loss)
-                && takes
-                    .accounts
-                    .values()
-                    .flat_map(|taken| taken.keys())
-                    .any(|incarnation| before(*incarnation))
+                && takes.accounts.iter().any(|(account, taken)| {
+                    taken.keys().any(|incarnation| before(*incarnation))
+                        && !(space_line && state.left_open_space_by_choice(*account))
+                })
         }) || state.access_loss_exposes(line, before)
             || state.role_loss_exposes(before);
         Some(BundleEpochStanding {

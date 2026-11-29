@@ -142,6 +142,10 @@ pub struct GovernanceJoinLink {
     /// The invite generation the link was created under (moderation pack):
     /// once a lockdown raises it, the link admits nobody.
     pub generation: u32,
+    /// The highest invite generation of the join guards in the link's causal
+    /// past: with those signed by its time, how far [`Self::generation`]
+    /// stands ([`GovernanceState::join_link_admits`]).
+    pub seen_generation: u32,
 }
 
 /// An open offer of the Space's ownership (ADR 0063): its id, the account
@@ -1739,6 +1743,30 @@ impl GovernanceState {
             })
     }
 
+    /// The accounts whose membership incarnation differs from `other`'s --
+    /// joined, left or rejoined -- with the incarnation they hold here
+    /// (`None` for no member), in account order; parts both share are
+    /// skipped unread. `None` once more than `limit` differ.
+    #[must_use]
+    pub fn membership_source_changes(
+        &self,
+        other: &Self,
+        limit: usize,
+    ) -> Option<Vec<(AccountId, Option<RoomOperationId>)>> {
+        if self.room_id != other.room_id {
+            return None;
+        }
+        Some(
+            self.members
+                .changes_by(&other.members, limit, |left, right| {
+                    left.membership == right.membership
+                })?
+                .into_iter()
+                .map(|(account, member)| (*account, member.map(|member| member.membership)))
+                .collect(),
+        )
+    }
+
     /// Samples current members in AccountId order from an inclusive start, wrapping once.
     /// The examined-member budget applies before a caller filters busy/self/cooldown entries,
     /// so even an entirely rejected sample cannot turn into a full member walk.
@@ -3124,6 +3152,22 @@ impl GovernanceState {
             .map_or(RoomScopedJoinPolicy::INVITE_ONLY, |(_, policy)| policy)
     }
 
+    /// P-KEY-BUNDLE D2: whether `account` is out of an OPEN Space only by its
+    /// own leaves: it is no member, at least one denial names it, and every
+    /// denial naming it is a voluntary leave. Such an account does not expose
+    /// the Space root.
+    #[must_use]
+    pub fn left_open_space_by_choice(&self, account: AccountId) -> bool {
+        if self.join_policy() != RoomScopedJoinPolicy::OPEN || self.membership(account).is_some() {
+            return false;
+        }
+        let mut denials = self.denials_of(account).peekable();
+        denials.peek().is_some()
+            && denials.all(|(_, denial)| {
+                denial.kind == hub_core::room_scoped_control::RoomScopedDenialKind::MEMBER_LEFT
+            })
+    }
+
     /// The record that set [`Self::join_policy`], once one did.
     #[must_use]
     pub fn join_policy_operation_id(&self) -> Option<RoomOperationId> {
@@ -3406,8 +3450,17 @@ impl GovernanceState {
         let used_up = link
             .max_uses
             .is_some_and(|max_uses| self.join_link_uses(link_operation_id) >= u32::from(max_uses));
+        // A link's claimed generation stands up to the one in force for it --
+        // the guards signed by its time and those in its causal past -- as
+        // governance judges its joins.
+        let generation = link.generation.min(
+            self.moderation
+                .join_guard_at(link.created_at_ms)
+                .map_or(0, |guard| guard.invite_generation)
+                .max(link.seen_generation),
+        );
         link.mirror_role.is_none()
-            && link.generation
+            && generation
                 >= self
                     .moderation
                     .join_guard()

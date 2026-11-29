@@ -2103,6 +2103,11 @@ fn contributions(ctx: &Ctx<'_>, node: NodeId) -> Vec<Contribution> {
                 requires_approval: created.requires_approval,
                 mirror_role: created.ext.mirror_role,
                 generation: created.ext.generation.unwrap_or(0),
+                seen_generation: if created.ext.generation.unwrap_or(0) == 0 {
+                    0
+                } else {
+                    ctx.generation_for(node)
+                },
             }));
         }
         (Action::TargetInviteCancelled(cancellation), _) if effective => {

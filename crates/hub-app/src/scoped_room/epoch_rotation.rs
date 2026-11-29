@@ -136,7 +136,6 @@ use hub_core::{
     room_permissions::RoomPermissions,
     room_scoped_control::{
         ChannelKeyEpochAnnouncementAction, ChannelKeyEpochReasonKind, RoomScopedControlAction,
-        RoomScopedDenialKind, RoomScopedJoinPolicy,
     },
     room_scoped_operation::SignedRoomScopedOperation,
     wire::{WireVersion, derive_encryption_key_id},
@@ -312,7 +311,7 @@ pub(super) fn epoch_refresh(
     let bound = current.audience.is_some();
     let exposed = holders.iter().any(|account_id| {
         state.channel_lane_basis(channel_id, *account_id).is_none()
-            && !(bound && left_open_space_by_choice(state, *account_id))
+            && !(bound && state.left_open_space_by_choice(*account_id))
     });
     if exposed {
         return Ok(EpochRefresh::Rotate);
@@ -323,18 +322,6 @@ pub(super) fn epoch_refresh(
     } else {
         EpochRefresh::Reseal(unsealed)
     })
-}
-
-/// P-KEY-BUNDLE D2: whether `account` is out of an OPEN Space only by its own
-/// leaves: it is no member, at least one denial names it, and every denial
-/// naming it is a voluntary leave. Such an account does not expose the Space root.
-pub(super) fn left_open_space_by_choice(state: &GovernanceState, account: AccountId) -> bool {
-    if state.join_policy() != RoomScopedJoinPolicy::OPEN || state.membership(account).is_some() {
-        return false;
-    }
-    let mut denials = state.denials_of(account).peekable();
-    denials.peek().is_some()
-        && denials.all(|(_, denial)| denial.kind == RoomScopedDenialKind::MEMBER_LEFT)
 }
 
 /// Every current member with effective access to `channel_id` in `state`
@@ -1826,18 +1813,40 @@ impl ScopedRoomUseCases {
     }
 
     /// A member's `KeyWanted` answered (`super::key_wanted::reseal`): the
-    /// current epoch and history sealed again where they are owed, under the
-    /// room lock, and never a rotation (review R2) -- a member with sessions
-    /// to two managers must not drive them to rotate each other.
+    /// current epoch sealed again to `peer`, the account whose device asked,
+    /// then the current epoch and history sealed again where they are owed,
+    /// under the room lock, and never a rotation (review R2) -- a member with
+    /// sessions to two managers must not drive them to rotate each other.
+    /// `peer` is sealed directly: the holder set is per account and a
+    /// bundle's standing too, so another device of `peer` still holding the
+    /// key, or a bundle that named it, would otherwise hide the device whose
+    /// seals `super::key_wanted::disown` stopped counting.
     pub(super) fn reseal_wanted_under_room_lock(
         &self,
         device: &DeviceKeyBundle,
         room_id: RoomId,
         channel_id: RoomChannelId,
+        peer: AccountId,
         now_ms: u64,
     ) -> Result<(), ScopedRoomError> {
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+        let state = governance::state(&self.app, room_id)?;
+        if may_rotate(&state, self.local_account_id()?)
+            && !state.is_archived()
+            && !state.is_channel_archived(channel_id)
+        {
+            // ADR 0066 key custody: only a reader this device serves.
+            let recipients = served(
+                &*governance::marks(&self.app, room_id)?,
+                &state,
+                channel_id,
+                [peer],
+            );
+            if !recipients.is_empty() {
+                self.reseal_channel_epoch(device, &state, channel_id, recipients, now_ms)?;
+            }
+        }
         self.refresh_channel_keys(device, room_id, channel_id, now_ms, Rotation::Never)
     }
 
@@ -2035,6 +2044,44 @@ enum Rotation {
     Never,
 }
 
+/// The epoch whose sealing decides who holds `epoch`'s key: the Space root
+/// carrier an audience-bound channel epoch derives from, else `epoch`.
+fn sealing_epoch<'a>(
+    state: &'a GovernanceState,
+    epoch: &'a ScopedChannelKeyEpoch,
+) -> &'a ScopedChannelKeyEpoch {
+    epoch
+        .audience
+        .and_then(|binding| state.channel_key_epoch_by_id(binding.channel, binding.epoch))
+        .unwrap_or(epoch)
+}
+
+/// The readers of `channel` a bundle -- `sealing`, `epoch`'s own or its
+/// Space root -- owes `epoch`'s key: its standing's `owed` and the readers
+/// skipped when it was assembled, save one an inline seal already reached
+/// (a join's grant, a reseal), which holds the key and is never sealed again.
+fn bundle_owed(
+    app: &crate::HubApp,
+    state: &GovernanceState,
+    channel: RoomChannelId,
+    epoch: &ScopedChannelKeyEpoch,
+    sealing: &ScopedChannelKeyEpoch,
+    owed: BTreeSet<AccountId>,
+) -> Result<Vec<(AccountId, RoomOperationId)>, ScopedRoomError> {
+    let mut owed = served(
+        &*governance::marks(app, state.room_id())?,
+        state,
+        channel,
+        owed.into_iter()
+            .chain(skipped_owed(app.store(), state, sealing.epoch_id)?),
+    );
+    if !owed.is_empty() {
+        let sealed = epoch_holders(app.store(), state, epoch.epoch_id)?;
+        owed.retain(|(account, _)| !sealed.contains(account));
+    }
+    Ok(owed)
+}
+
 pub(super) fn epoch_refresh_with_bundles(
     app: &std::sync::Arc<crate::HubApp>,
     state: &GovernanceState,
@@ -2043,10 +2090,20 @@ pub(super) fn epoch_refresh_with_bundles(
     let Some(epoch) = state.channel_key_epoch(channel) else {
         return Ok(EpochRefresh::Fresh);
     };
-    if super::key_bundle::epoch_sealing(app, state, epoch)? == EpochSealing::Inline {
+    if epoch
+        .audience
+        .is_some_and(|b| !state.audience_active(b.root_id, b.audience_id))
+    {
+        return Ok(EpochRefresh::Rotate);
+    }
+    // A public channel's key derives from the Space root it is bound to:
+    // that root's sealing, not the channel's own inline announcement,
+    // decides who holds it.
+    let sealing = sealing_epoch(state, epoch);
+    if super::key_bundle::epoch_sealing(app, state, sealing)? == EpochSealing::Inline {
         return epoch_refresh(app, state, channel);
     }
-    let Some(standing) = governance::bundle_epoch_standing(app, state.room_id(), epoch.epoch_id)?
+    let Some(standing) = governance::bundle_epoch_standing(app, state.room_id(), sealing.epoch_id)?
     else {
         return Err(ScopedRoomError::Pending { missing: 1 });
     };
@@ -2060,15 +2117,7 @@ pub(super) fn epoch_refresh_with_bundles(
     if super::key_bundle::current_device_exposure(app, state, channel)?.is_some() {
         return Ok(EpochRefresh::Rotate);
     }
-    let owed = served(
-        &*governance::marks(app, state.room_id())?,
-        state,
-        channel,
-        standing
-            .owed
-            .into_iter()
-            .chain(skipped_owed(app.store(), state, epoch.epoch_id)?),
-    );
+    let owed = bundle_owed(app, state, channel, epoch, sealing, standing.owed)?;
     Ok(if owed.is_empty() {
         EpochRefresh::Fresh
     } else {
@@ -2081,8 +2130,10 @@ pub(super) fn epoch_refresh_with_bundles(
 pub(super) enum EpochKeyHolders {
     /// Inline grants: the accounts some counted grant of the epoch targets.
     Inline(BTreeSet<AccountId>),
-    /// A verified bundle: its ORIGINAL governance standing decides each reader.
-    Bundle(ChannelKeyEpochId),
+    /// A verified bundle -- the epoch's own, or the Space root's it is bound
+    /// to: its ORIGINAL governance standing decides each reader, save one an
+    /// inline seal already reached (the accounts beside it).
+    Bundle(ChannelKeyEpochId, BTreeSet<AccountId>),
 }
 
 impl EpochKeyHolders {
@@ -2092,12 +2143,14 @@ impl EpochKeyHolders {
         state: &GovernanceState,
         epoch: &ScopedChannelKeyEpoch,
     ) -> Result<Self, ScopedRoomError> {
-        Ok(match super::key_bundle::epoch_sealing(app, state, epoch)? {
-            EpochSealing::Inline => {
-                Self::Inline(epoch_holders(app.store(), state, epoch.epoch_id)?)
-            }
-            EpochSealing::Bundle => Self::Bundle(epoch.epoch_id),
-        })
+        let sealing = sealing_epoch(state, epoch);
+        let holders = epoch_holders(app.store(), state, epoch.epoch_id)?;
+        Ok(
+            match super::key_bundle::epoch_sealing(app, state, sealing)? {
+                EpochSealing::Inline => Self::Inline(holders),
+                EpochSealing::Bundle => Self::Bundle(sealing.epoch_id, holders),
+            },
+        )
     }
 
     /// Whether `account` lacks the epoch's key. Resolves no authority: a
@@ -2111,10 +2164,9 @@ impl EpochKeyHolders {
     ) -> Result<bool, ScopedRoomError> {
         match self {
             Self::Inline(holders) => Ok(!holders.contains(&account)),
-            Self::Bundle(epoch_id) => {
-                governance::bundle_reader_owed(app, room_id, *epoch_id, account)?
-                    .ok_or(ScopedRoomError::Pending { missing: 1 })
-            }
+            Self::Bundle(epoch_id, sealed) => Ok(!sealed.contains(&account)
+                && governance::bundle_reader_owed(app, room_id, *epoch_id, account)?
+                    .ok_or(ScopedRoomError::Pending { missing: 1 })?),
         }
     }
 }
@@ -2139,9 +2191,15 @@ pub(super) fn reader_needs_epoch_key(
     ) {
         return Ok(false);
     }
-    if super::key_bundle::epoch_sealing(app, state, epoch)? == EpochSealing::Bundle {
-        return governance::bundle_reader_owed(app, state.room_id(), epoch_id, account)?
-            .ok_or(ScopedRoomError::Pending { missing: 1 });
+    // A bundle -- the epoch's own or its Space root's -- holds every reader
+    // its standing does not owe; one it owes may still hold an inline seal,
+    // which the device check below finds.
+    let sealing = sealing_epoch(state, epoch);
+    if super::key_bundle::epoch_sealing(app, state, sealing)? == EpochSealing::Bundle
+        && !governance::bundle_reader_owed(app, state.room_id(), sealing.epoch_id, account)?
+            .ok_or(ScopedRoomError::Pending { missing: 1 })?
+    {
+        return Ok(false);
     }
     let authority = match app
         .scoped_rooms()
@@ -2179,22 +2237,15 @@ pub(super) fn unsealed_readers_with_bundles(
     let Some(epoch) = state.channel_key_epoch(channel) else {
         return Ok(Vec::new());
     };
-    if super::key_bundle::epoch_sealing(app, state, epoch)? == EpochSealing::Inline {
+    let sealing = sealing_epoch(state, epoch);
+    if super::key_bundle::epoch_sealing(app, state, sealing)? == EpochSealing::Inline {
         return unsealed_readers(app, state, channel);
     }
-    let Some(standing) = governance::bundle_epoch_standing(app, state.room_id(), epoch.epoch_id)?
+    let Some(standing) = governance::bundle_epoch_standing(app, state.room_id(), sealing.epoch_id)?
     else {
         return Err(ScopedRoomError::Pending { missing: 1 });
     };
-    Ok(served(
-        &*governance::marks(app, state.room_id())?,
-        state,
-        channel,
-        standing
-            .owed
-            .into_iter()
-            .chain(skipped_owed(app.store(), state, epoch.epoch_id)?),
-    ))
+    bundle_owed(app, state, channel, epoch, sealing, standing.owed)
 }
 
 pub(super) fn history_lacking_with_bundles(
