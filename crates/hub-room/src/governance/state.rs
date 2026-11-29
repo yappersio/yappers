@@ -3124,6 +3124,22 @@ impl GovernanceState {
             .map_or(RoomScopedJoinPolicy::INVITE_ONLY, |(_, policy)| policy)
     }
 
+    /// P-KEY-BUNDLE D2: whether `account` is out of an OPEN Space only by its
+    /// own leaves: it is no member, at least one denial names it, and every
+    /// denial naming it is a voluntary leave. Such an account does not expose
+    /// the Space root.
+    #[must_use]
+    pub fn left_open_space_by_choice(&self, account: AccountId) -> bool {
+        if self.join_policy() != RoomScopedJoinPolicy::OPEN || self.membership(account).is_some() {
+            return false;
+        }
+        let mut denials = self.denials_of(account).peekable();
+        denials.peek().is_some()
+            && denials.all(|(_, denial)| {
+                denial.kind == hub_core::room_scoped_control::RoomScopedDenialKind::MEMBER_LEFT
+            })
+    }
+
     /// The record that set [`Self::join_policy`], once one did.
     #[must_use]
     pub fn join_policy_operation_id(&self) -> Option<RoomOperationId> {

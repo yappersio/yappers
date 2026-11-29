@@ -897,6 +897,7 @@ fn key_wanted_for_a_bundle_root_seals_the_device_inline() {
         ),
         Some(general)
     );
+    super::key_bundle_sources::drain_for_test(&owner.app, room).unwrap();
     owner
         .app
         .scoped_rooms()
@@ -2027,6 +2028,87 @@ fn bundle_root_space(
         "66 devices publish the Space root as a bundle"
     );
     (owner, members, room, general, root)
+}
+
+/// A public channel bound to a Space root published as a bundle: the
+/// manager's next key refresh finds every reader holding the root through
+/// the bundle and seals nothing inline.
+#[test]
+fn a_refresh_after_a_bundle_root_rotation_seals_nothing_inline() {
+    let (owner, _members, room, general, root) = bundle_root_space("kb-root-refresh");
+    let state = space_state(&owner, room);
+    let before = holders(&owner, &state, root.epoch_id).len();
+    super::key_bundle_sources::drain_for_test(&owner.app, room).unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .refresh_channel_epoch_under_room_lock(owner.device(), room, general, 10_100)
+        .expect("refresh the channel's keys");
+    let state = space_state(&owner, room);
+    let after = holders(&owner, &state, root.epoch_id).len();
+    assert_eq!(
+        after,
+        before,
+        "the refresh resealed the bundle root inline to {} devices",
+        after - before
+    );
+}
+
+/// A Space root published as a bundle follows the inline root's rules once
+/// the refresh reads the bundle: in an OPEN Space a voluntary leave rotates
+/// nothing (P-KEY-BUNDLE D2), while a kick past the coalescing window
+/// rotates the root in its own batch.
+#[test]
+fn a_bundle_root_ignores_an_open_space_leave_and_rotates_on_a_kick() {
+    let owner = TestAccount::create("kb-root-open-owner");
+    let members: Vec<_> = (0..65)
+        .map(|index| TestAccount::create(&format!("kb-root-open-{index}")))
+        .collect();
+    let refs: Vec<_> = members.iter().collect();
+    let (room, general) = room_with_members(&owner, &refs, 1_000);
+    owner
+        .app
+        .scoped_rooms()
+        .set_join_policy(owner.device(), room, RoomScopedJoinPolicy::OPEN, 9_000)
+        .expect("open the Space");
+    owner
+        .app
+        .scoped_rooms()
+        .rotate_channel_epoch(owner.device(), &space_state(&owner, room), general, 10_000)
+        .expect("rotate to a bundle root");
+    let line = space_state(&owner, room).space_line();
+    let root = current_epoch(&owner, room, line);
+    assert_eq!(
+        super::key_bundle::epoch_sealing(&owner.app, &space_state(&owner, room), &root).unwrap(),
+        super::key_bundle::EpochSealing::Bundle
+    );
+    super::key_bundle_sources::drain_for_test(&owner.app, room).unwrap();
+    let leaver = &members[0];
+    import_scope(&owner, leaver, room, authoring::space_scope(room));
+    leaver
+        .app
+        .scoped_rooms()
+        .leave_space(leaver.device(), room, 2_000_000)
+        .expect("a member leaves");
+    import_scope(leaver, &owner, room, authoring::space_scope(room));
+    // The sweep's source worker catches up with the membership change.
+    super::key_bundle_sources::drain_for_test(&owner.app, room).unwrap();
+    send(&owner, room, general, "after the leave", 2_000_100);
+    assert_eq!(
+        current_epoch(&owner, room, line).epoch_id,
+        root.epoch_id,
+        "an OPEN Space's voluntary leave rotates no bundle root"
+    );
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room, members[1].account_id(), 3_000_000)
+        .expect("owner kicks a member");
+    assert_ne!(
+        current_epoch(&owner, room, line).epoch_id,
+        root.epoch_id,
+        "a kick past the window rotates the bundle root"
+    );
 }
 
 /// A Space root published as a bundle (more than 64 devices) is exposed by a
