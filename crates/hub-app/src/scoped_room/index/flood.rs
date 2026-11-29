@@ -519,6 +519,29 @@ impl IndexBatch<'_> {
         self.settle_winner(before, after)
     }
 
+    /// [`Self::settle_winner_for_test`] that also writes `after` as the
+    /// message's winning edit, for a test that stages a recount.
+    #[cfg(test)]
+    pub(in crate::scoped_room) fn settle_winner_row_for_test(
+        &mut self,
+        target: RoomOperationId,
+        before: Option<(u64, RoomOperationId)>,
+        after: Option<(u64, RoomOperationId)>,
+    ) -> Result<(), ScopedRoomError> {
+        self.settle_winner(before, after)?;
+        let Some(create) = self
+            .content(target)?
+            .filter(|row| row.kind == ContentKind::Create)
+        else {
+            return Ok(());
+        };
+        let mut message = self.message(target, &create)?;
+        message.edit = after;
+        self.rows
+            .put(Table::Messages, &messages_key(target), message.encode());
+        Ok(())
+    }
+
     /// Settles the objects of `target`'s edits when its winning edit moves
     /// from `before` to `after`: the old winner's object is reclaimed and the
     /// new one's released (see the module doc).

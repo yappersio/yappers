@@ -3787,7 +3787,7 @@ impl<'a> IndexBatch<'a> {
                 None => false,
             }
         };
-        let message = MessageRow {
+        let mut message = MessageRow {
             chain: row.chain,
             seq: row.seq,
             created_at_ms: row.created_at_ms,
@@ -3798,6 +3798,20 @@ impl<'a> IndexBatch<'a> {
             received_at_ms: live.then(|| hub_core::time::unix_now_ms().ok()).flatten(),
             arrived_after_removal,
         };
+        // A re-store recounts the create from its touches; keep the aggregate
+        // this device already derived so the recount can drop its outgoing
+        // winner's reference before reclaiming it.
+        if already_stored
+            && let Some(raw) = self
+                .rows
+                .get(Table::Messages, &messages_key(operation_id))?
+        {
+            let previous = MessageRow::decode(&raw, row)?;
+            message.tombstones = previous.tombstones;
+            message.edit = previous.edit;
+            message.received_at_ms = previous.received_at_ms;
+            message.arrived_after_removal = previous.arrived_after_removal;
+        }
         self.rows.put(
             Table::Messages,
             &messages_key(operation_id),
@@ -4167,15 +4181,13 @@ impl<'a> IndexBatch<'a> {
             }
         }
         let before = message;
+        let mut superseded = Vec::new();
         if kind == ContentKind::Tombstone {
             message.tombstones = u32::try_from(effective.len()).unwrap_or(u32::MAX);
         } else {
             // Touch keys ascend by `(created_at, op)`: the last one wins.
             message.edit = effective.last().copied();
-            // Space flood #1: every edit below the winner keeps no object.
-            for (_, edit) in effective.iter().rev().skip(1) {
-                self.reclaim_object(*edit, flood::Reclaim::Superseded)?;
-            }
+            superseded.extend(effective.iter().rev().skip(1).map(|(_, edit)| *edit));
         }
         self.write_aggregate(
             target,
@@ -4183,7 +4195,13 @@ impl<'a> IndexBatch<'a> {
             before,
             message,
             kind == ContentKind::Tombstone,
-        )
+        )?;
+        // Space flood #1: every edit below the winner keeps no object. Reclaim
+        // after the row moves, so an outgoing winner's reference has dropped.
+        for edit in superseded {
+            self.reclaim_object(edit, flood::Reclaim::Superseded)?;
+        }
+        Ok(())
     }
 
     /// What one touch of `kind` of `target`, at `touch` (its `(created_at, op)`), starting

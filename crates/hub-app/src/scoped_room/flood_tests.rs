@@ -1394,6 +1394,135 @@ fn an_upgrade_recounts_live_object_references() {
     assert_eq!(owner.text_of(room_id, channel_id, first_create), "last");
 }
 
+/// A recount of a message's edits must reclaim the object of the winner it
+/// replaces. Re-storing a create recounts its touches; the outgoing winner's
+/// reference must drop before its object is reclaimed.
+#[test]
+fn a_recount_reclaims_the_outgoing_winners_object() {
+    let owner = TestAccount::create("reclaim-recount-owner");
+    let member = TestAccount::create("reclaim-recount-member");
+    let (room_id, channel_id) = room_with_members(&owner, &[&member], 1_000);
+    let create = member.send(room_id, channel_id, "original", 10_000);
+    let lane = lane_of(&member, room_id, channel_id, member.account_id());
+    let create_operation = authoring::find_scope_operation(member.app.store(), lane, create)
+        .unwrap()
+        .expect("the create is stored");
+    let publication = decode_scoped_channel_publication(&create_operation).unwrap();
+    let message = publication.commitment.identity.message.unwrap();
+    let (first_object, first_epoch) = revision_object(
+        &member,
+        room_id,
+        channel_id,
+        message,
+        [71; 32],
+        &revision_plaintext("first"),
+    );
+    let first_edit = message_publication_after(
+        &member,
+        room_id,
+        channel_id,
+        Some(&create_operation),
+        ChannelPublicationKind::MESSAGE_EDITED,
+        Some(create),
+        &first_object,
+        first_epoch,
+        20_000,
+    );
+    let first_edit_id = first_edit.unsigned.operation_id;
+    let first_digest = object_of(&first_edit).expect("the first edit's object");
+    let (second_object, second_epoch) = revision_object(
+        &member,
+        room_id,
+        channel_id,
+        message,
+        [72; 32],
+        &revision_plaintext("second"),
+    );
+    let second_edit = message_publication_after(
+        &member,
+        room_id,
+        channel_id,
+        Some(&first_edit),
+        ChannelPublicationKind::MESSAGE_EDITED,
+        Some(create),
+        &second_object,
+        second_epoch,
+        30_000,
+    );
+    let second_edit_id = second_edit.unsigned.operation_id;
+    import_scope(&member, &owner, room_id, lane);
+    for (operation, object) in [
+        (first_edit.clone(), first_object.clone()),
+        (second_edit, second_object),
+    ] {
+        let report = owner
+            .app
+            .scoped_rooms()
+            .import_operations(room_id, vec![operation], vec![object])
+            .expect("the receiver admits the operation");
+        assert!(report.rejected.is_empty(), "{report:?}");
+    }
+    assert!(
+        !owner
+            .app
+            .store()
+            .room_scoped_object_exists(first_digest)
+            .unwrap()
+    );
+    // Simulate a queued recount that moved the winner back to the first edit:
+    // its reference and message row say first while the second edit is still
+    // effective.
+    let mut batch = index::IndexBatch::new(&owner.app, room_id);
+    batch
+        .settle_winner_row_for_test(
+            create,
+            Some((30_000, second_edit_id)),
+            Some((20_000, first_edit_id)),
+        )
+        .unwrap();
+    owner
+        .app
+        .store()
+        .commit_room_scoped_index(&batch.into_delta().unwrap())
+        .unwrap();
+    // The released first edit's object comes again, as sync would fetch it.
+    let report = owner
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, vec![first_edit], vec![first_object])
+        .expect("the receiver stores the released object");
+    assert!(report.rejected.is_empty(), "{report:?}");
+    assert!(
+        owner
+            .app
+            .store()
+            .room_scoped_object_exists(first_digest)
+            .unwrap()
+    );
+
+    // Re-storing the create recounts every touch. The second edit wins, so the
+    // first edit's object must go.
+    let mut batch = index::IndexBatch::new(&owner.app, room_id);
+    let row = match batch.judge(&create_operation).unwrap() {
+        index::ContentJudgment::Store(row) => row,
+        _ => panic!("the create is stored"),
+    };
+    batch.store(&create_operation, row).unwrap();
+    owner
+        .app
+        .store()
+        .commit_room_scoped_index(&batch.into_delta().unwrap())
+        .unwrap();
+    assert!(
+        !owner
+            .app
+            .store()
+            .room_scoped_object_exists(first_digest)
+            .unwrap(),
+        "the outgoing winner's object is reclaimed by the recount"
+    );
+}
+
 /// Two sibling creates for one message identity may each keep a winning edit
 /// on the same object. Superseding one edit must not delete the other
 /// message's winning object.
