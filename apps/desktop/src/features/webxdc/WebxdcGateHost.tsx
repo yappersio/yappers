@@ -21,7 +21,8 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
-import { WebxdcAppIcon } from "./WebxdcCard";
+import { WebxdcAppIcon, webxdcDisplayName } from "./WebxdcCard";
+import { shownYappName } from "./yappName";
 import { webxdcPhraseMatches } from "./webxdcGate";
 import {
   answerWebxdcPermissions,
@@ -131,7 +132,7 @@ export function WebxdcGateHost() {
   }
 
   if (gate.step === "permission") {
-    const name = gate.request.instance.manifestName.trim() || gate.request.instance.bundleFileName;
+    const name = webxdcDisplayName(gate.request.instance);
     return (
       <HubDialog open onClose={cancelWebxdcGate} size="sm" title={text.permissionTitle} titleWrap
         closeLabel={messages.common.close}
@@ -158,8 +159,9 @@ export function WebxdcGateHost() {
   const request = gate.request;
   const baseLanguage = locale.split("-")[0]!;
   const localized = manifest?.l10n[locale] ?? manifest?.l10n[baseLanguage] ?? null;
-  const name = localized?.name
-    ?? (request.instance.manifestName.trim() || request.instance.bundleFileName);
+  // A name posing as the product shows as the neutral one (`yappName.ts`).
+  const name = shownYappName(localized?.name
+    ?? (request.instance.manifestName.trim() || request.instance.bundleFileName));
   const description = localized?.description ?? manifest?.description ?? null;
   const place = request.chat.kind === "dm" ? text.trustDirect : request.chat.name;
   const size = formatBytes(request.instance.bundleBytes, localeTag, messages.common.units);

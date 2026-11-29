@@ -177,7 +177,7 @@ export const webxdcMessages = {
   settingsNotificationsDescription: "Yapp'lerin bu cihazda kurduğu hatırlatmalar. Kapalıyken her Yapp'in seçimi korunur; bu sırada zamanı gelenler gösterilmez.",
   pinnedStrip: "Sabitlenen Yapp'ler",
   pinnedOpen: (name: string) => `${name} uygulamasını aç`,
-  reminderTitle: (app: string, title: string) => `${app}: ${title}`,
+  reminderTitle: (app: string, chat: string) => `Yapp · ${app} · ${chat}`,
   reminderHidden: "Hatırlatma",
   remindersMissedTitle: "Kaçırılan Yapp hatırlatmaları",
   remindersMissedBody: (count: number, apps: string) => (apps === "" ? `${count}` : `${apps} (${count})`),

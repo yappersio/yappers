@@ -1,10 +1,11 @@
-// The pinned Yapps strip (2026-11-29): a chat's pinned Yapp messages as small chips over the top of
-// its history, each with the Yapp's mark, its name and its newest summary ("Sat 17:00 · Moda · 12
-// going"); a tap opens it through the one gated open path. It floats over the history like the
-// conversation's notice line, so showing or hiding it never moves the timeline, and the last strip
-// of each chat is kept in memory so a chat opened again shows it at once.
+// The pinned Yapps strip (2026-11-29): a chat's pinned Yapp messages as a row of chips above its
+// history, each with the Yapp's mark, its name and its newest summary ("Sat 17:00 · Moda · 12
+// going"); a tap opens it through the one gated open path. The row takes its own height, so it
+// never covers a message; when it appears after the chat is already on screen it opens with a
+// height morph instead of a jump. The last strip of each chat is kept in memory, so a chat opened
+// again draws it at once, without the morph.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { pinnedDirectMessages, type ConversationMessageSnapshot } from "../../bridge/backend";
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
@@ -42,9 +43,12 @@ export interface PinnedYappChip {
 export function PinnedYappsStripView({ chips, ready }: { chips: readonly PinnedYappChip[]; ready: boolean }) {
   const { messages } = useI18n();
   const text = messages.webxdc;
+  // Present from the first paint (a chat opened again): no morph. Arriving later: the morph.
+  const presentAtMount = useRef(chips.length > 0);
   if (chips.length === 0) return null;
   return (
-    <nav {...scope("root")} aria-label={text.pinnedStrip}>
+    <div {...scope("root")} data-enter={presentAtMount.current ? undefined : ""}>
+    <nav {...scope("row")} aria-label={text.pinnedStrip}>
       {chips.map((chip) => (
         <button key={chip.key} type="button" {...scope("chip")} data-state={chip.running ? "running" : "idle"}
           aria-label={text.pinnedOpen(chip.name)} disabled={!ready}
@@ -61,6 +65,7 @@ export function PinnedYappsStripView({ chips, ready }: { chips: readonly PinnedY
         </button>
       ))}
     </nav>
+    </div>
   );
 }
 
@@ -110,7 +115,7 @@ export function DmPinnedYappsStrip({
     running: running === instance.instance,
     request: { instance, chat, selfName, senderName: outgoing ? selfName : peerName, bundle },
   }));
-  return <PinnedYappsStripView chips={chips} ready={available === true} />;
+  return <PinnedYappsStripView key={peerAccountId} chips={chips} ready={available === true} />;
 }
 
 /** A group's or Space text channel's strip, read again whenever its pinned count moves. */
@@ -165,5 +170,5 @@ export function ChannelPinnedYappsStrip({
     running: running === instance.instance,
     request: { instance, chat, selfName, senderName: nameOf(authorAccountId), bundle },
   }));
-  return <PinnedYappsStripView chips={chips} ready={available === true} />;
+  return <PinnedYappsStripView key={key} chips={chips} ready={available === true} />;
 }

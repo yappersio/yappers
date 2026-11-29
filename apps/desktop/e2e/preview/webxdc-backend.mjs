@@ -393,6 +393,8 @@ export function createWebxdcBackend({ world, localAccountId, params, emit }) {
       return permissionsOf(request.bundleHash);
     },
     yapp_notifications_setting: () => ({ enabled: notificationsEnabled }),
+    yapp_reminders_ack: () => null,
+    webxdc_set_theme: () => null,
     yapp_notifications_set_enabled: ({ request }) => {
       notificationsEnabled = request.enabled;
       return { enabled: notificationsEnabled };

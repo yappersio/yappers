@@ -184,6 +184,23 @@ function parseNotificationsSetting(value: unknown): boolean {
   return dto.enabled;
 }
 
+/** The window handled one `yapp-reminders-due` event: its reminders (`[instance, id]`) go. */
+export async function acknowledgeYappReminders(keys: Array<[string, string]>): Promise<void> {
+  await invoke<void>("yapp_reminders_ack", { request: { keys } });
+}
+
+/** The app's look as a themed Yapp sees it (`webxdc/theme.rs`): `--yp-<name>` values by name. */
+export interface YappTheme {
+  look: string;
+  scheme: "light" | "dark";
+  vars: Record<string, string>;
+}
+
+/** Hands the current look to the host for Yapps that use the Yappers theme. */
+export async function webxdcSetTheme(theme: YappTheme): Promise<void> {
+  await invoke<void>("webxdc_set_theme", { request: { theme } });
+}
+
 /** Settings: "Yapps can send notifications". */
 export async function yappNotificationsEnabled(): Promise<boolean> {
   return parseNotificationsSetting(await invoke<unknown>("yapp_notifications_setting"));

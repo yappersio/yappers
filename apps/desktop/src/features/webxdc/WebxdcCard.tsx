@@ -16,6 +16,7 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubInfoTip } from "../../shared/ui/primitive/HubInfoTip";
 import { useLinkOpener } from "../messageBody/linkOpen";
 import { PendingReminderOpen } from "./PendingReminderOpen";
+import { shownYappName } from "./yappName";
 import { closeWebxdcRunner } from "./webxdcRunner";
 import { ANDROID_OUTDATED, requestWebxdcOpen, useWebxdcStore, WEBVIEW_OUTDATED, WEBVIEW_PLAY_URL, type WebxdcChat } from "./webxdcStore";
 
@@ -42,9 +43,9 @@ export function WebxdcAppIcon({ size = "md" }: { size?: "sm" | "md" }) {
   );
 }
 
-/** The name the chrome shows: the manifest's, else the file's. */
+/** The name the chrome shows: the manifest's, else the file's; never one posing as the product. */
 export function webxdcDisplayName(instance: Pick<WebxdcAnyInstance, "manifestName" | "bundleFileName">): string {
-  return instance.manifestName.trim() || instance.bundleFileName;
+  return shownYappName(instance.manifestName.trim() || instance.bundleFileName);
 }
 
 export function WebxdcCard({

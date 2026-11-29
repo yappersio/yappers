@@ -421,14 +421,12 @@ export const ConversationPanel = memo(function ConversationPanel({
             )}
           </p>
         )}
-        {notice === null && (
-          <DmPinnedYappsStrip
-            peerAccountId={contact.accountId}
-            peerName={peerName}
-            selfName={selfName}
-            pinsKey={pinsKey}
-          />
-        )}
+        <DmPinnedYappsStrip
+          peerAccountId={contact.accountId}
+          peerName={peerName}
+          selfName={selfName}
+          pinsKey={pinsKey}
+        />
         <HistoryRestoreHint
           accountId={accountId}
           peerAccountId={contact.accountId}

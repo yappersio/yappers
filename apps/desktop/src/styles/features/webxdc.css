@@ -839,19 +839,41 @@
 }
 
 /* ------------------------------------------------------------------------
- * The pinned Yapps strip (2026-11-29): chips that float over the top of a chat's history like the
- * conversation's notice line, so showing them never moves the timeline. The empty band between
- * chips lets clicks through to the history. */
+ * The pinned Yapps strip (2026-11-29): a row of chips above a chat's history that takes its own
+ * height, so no message sits under it. A block (not a grid item that may shrink to nothing), so
+ * its height is always its chips'. Appearing after the chat is on screen, it opens its height with
+ * a morph instead of a jump. */
 .hub-scope-webxdc-pins.hub-part-root {
-  position: absolute;
-  inset-block-start: var(--hub-space-2);
-  inset-inline: var(--hub-space-3);
-  z-index: var(--hub-layer-local-overlay);
+  display: block;
+  min-inline-size: 0;
+  /* clip, not hidden: a scroll container could be shrunk to nothing by its grid. */
+  overflow: clip;
+  border-block-end: 1px solid var(--hub-border-subtle);
+}
+
+.hub-scope-webxdc-pins.hub-part-root[data-enter] {
+  animation: webxdc-pins-open var(--hub-motion-control) var(--hub-ease-standard) both;
+}
+
+@keyframes webxdc-pins-open {
+  from {
+    max-block-size: 0;
+    opacity: 0;
+  }
+
+  to {
+    max-block-size: 4rem;
+    opacity: 1;
+  }
+}
+
+.hub-scope-webxdc-pins.hub-part-row {
   display: flex;
   gap: var(--hub-space-2);
   overflow-x: auto;
+  overflow-y: hidden;
+  padding: var(--hub-space-2) var(--hub-space-3);
   scrollbar-width: none;
-  pointer-events: none;
 }
 
 .hub-scope-webxdc-pins.hub-part-chip {
@@ -861,14 +883,11 @@
   gap: var(--hub-space-2);
   max-inline-size: min(22rem, 80%);
   padding: var(--hub-space-1) var(--hub-space-3) var(--hub-space-1) var(--hub-space-1);
-  border: 0;
+  border: 1px solid var(--hub-border-subtle);
   border-radius: var(--hub-radius-pill);
-  background: var(--hub-surface-overlay-solid);
-  box-shadow: var(--hub-shadow-raised);
+  background: var(--hub-surface-interactive);
   color: var(--hub-text-primary);
   cursor: pointer;
-  pointer-events: auto;
-  animation: messages-notice-in var(--hub-motion-control) var(--hub-ease-standard) both;
 }
 
 .hub-scope-webxdc-pins.hub-part-chip:hover:not(:disabled) {
@@ -885,7 +904,7 @@
 }
 
 .hub-scope-webxdc-pins.hub-part-chip[data-state="running"] {
-  box-shadow: var(--hub-shadow-raised), inset 0 0 0 1px var(--hub-border-accent-muted);
+  border-color: var(--hub-border-accent-muted);
 }
 
 .hub-scope-webxdc-pins.hub-part-chip .hub-scope-webxdc-icon.hub-part-root {
@@ -909,7 +928,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .hub-scope-webxdc-pins.hub-part-chip {
+  .hub-scope-webxdc-pins.hub-part-root[data-enter] {
     animation: none;
   }
 }

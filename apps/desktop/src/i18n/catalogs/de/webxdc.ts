@@ -178,7 +178,7 @@ export const webxdcMessages = {
   settingsNotificationsDescription: "Erinnerungen, die Yapps auf diesem Gerät setzen. Aus behält die Wahl jeder Yapp; was in der Zeit fällig wird, entfällt.",
   pinnedStrip: "Angeheftete Yapps",
   pinnedOpen: (name: string) => `${name} öffnen`,
-  reminderTitle: (app: string, title: string) => `${app}: ${title}`,
+  reminderTitle: (app: string, chat: string) => `Yapp · ${app} · ${chat}`,
   reminderHidden: "Erinnerung",
   remindersMissedTitle: "Verpasste Yapp-Erinnerungen",
   remindersMissedBody: (count: number, apps: string) => (apps === "" ? `${count}` : `${apps} (${count})`),

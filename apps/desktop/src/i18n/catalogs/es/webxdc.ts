@@ -178,7 +178,7 @@ export const webxdcMessages = {
   settingsNotificationsDescription: "Recordatorios que las Yapps programan en este dispositivo. Desactivado conserva la elección de cada Yapp; los que venzan mientras tanto se descartan.",
   pinnedStrip: "Yapps fijadas",
   pinnedOpen: (name: string) => `Abrir ${name}`,
-  reminderTitle: (app: string, title: string) => `${app}: ${title}`,
+  reminderTitle: (app: string, chat: string) => `Yapp · ${app} · ${chat}`,
   reminderHidden: "Recordatorio",
   remindersMissedTitle: "Recordatorios de Yapps perdidos",
   remindersMissedBody: (count: number, apps: string) => (apps === "" ? `${count}` : `${apps} (${count})`),
