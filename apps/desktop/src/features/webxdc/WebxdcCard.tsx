@@ -15,6 +15,7 @@ import { formatBytes } from "../../i18n/format";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubInfoTip } from "../../shared/ui/primitive/HubInfoTip";
 import { useLinkOpener } from "../messageBody/linkOpen";
+import { PendingReminderOpen } from "./PendingReminderOpen";
 import { closeWebxdcRunner } from "./webxdcRunner";
 import { ANDROID_OUTDATED, requestWebxdcOpen, useWebxdcStore, WEBVIEW_OUTDATED, WEBVIEW_PLAY_URL, type WebxdcChat } from "./webxdcStore";
 
@@ -107,11 +108,16 @@ export function WebxdcCard({
             {text.cardClose}
           </HubButton>
         ) : (
-          <HubButton variant="primary" size="sm" disabled={available === null}
-            onClick={() => requestWebxdcOpen({ instance, chat, selfName, senderName, bundle })}
-          >
-            {text.cardOpen}
-          </HubButton>
+          <>
+            <HubButton variant="primary" size="sm" disabled={available === null}
+              onClick={() => requestWebxdcOpen({ instance, chat, selfName, senderName, bundle })}
+            >
+              {text.cardOpen}
+            </HubButton>
+            <PendingReminderOpen instance={instance.instance} ready={available === true}
+              open={() => requestWebxdcOpen({ instance, chat, selfName, senderName, bundle })}
+            />
+          </>
         )}
       </div>
     </div>

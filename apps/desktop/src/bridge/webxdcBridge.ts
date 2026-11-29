@@ -80,9 +80,15 @@ export interface WebxdcManifest {
   homepage: string | null;
   categories: string[];
   l10n: Readonly<Record<string, WebxdcManifestLocalized>>;
+  /** The `[yappers] permissions` this build knows; an unknown one is dropped and shown nowhere. */
+  permissions: YappPermission[];
 }
 
-const MANIFEST_KEYS = ["description", "author", "homepage", "categories", "l10n"] as const;
+/** A permission a Yapp may ask for (`YappPermission` in the host); the set only grows. */
+export type YappPermission = "notifications";
+const YAPP_PERMISSIONS: ReadonlySet<string> = new Set<YappPermission>(["notifications"]);
+
+const MANIFEST_KEYS = ["description", "author", "homepage", "categories", "l10n", "permissions"] as const;
 const LOCALIZED_KEYS = ["name", "description"] as const;
 const MANIFEST_CATEGORIES = new Set(["games", "productivity", "social", "tools", "fun"]);
 
@@ -128,7 +134,63 @@ export function parseWebxdcManifest(value: unknown): WebxdcManifest {
     homepage: httpsText(optionalText(dto.homepage, "Yapp manifest homepage")),
     categories: categories as string[],
     l10n: localized,
+    permissions: [...new Set(array(dto.permissions, "Yapp manifest permissions")
+      .filter((id): id is YappPermission => typeof id === "string" && YAPP_PERMISSIONS.has(id)))],
   };
+}
+
+/**
+ * One permission of one Yapp on this device (`PermissionState` in the host): `prompt` was never
+ * answered, `off` means the Settings switch "Yapps can send notifications" is off.
+ */
+export type YappPermissionState = "granted" | "denied" | "prompt" | "off";
+const PERMISSION_STATES: ReadonlySet<string> = new Set<YappPermissionState>(["granted", "denied", "prompt", "off"]);
+
+export interface YappPermissions {
+  notifications: YappPermissionState;
+}
+
+export function parseYappPermissions(value: unknown): YappPermissions {
+  const dto = record(value, "Yapp permissions");
+  exactKeys(dto, ["notifications"], "Yapp permissions");
+  if (typeof dto.notifications !== "string" || !PERMISSION_STATES.has(dto.notifications)) {
+    throw new BridgeValidationError("Yapp permission state is invalid");
+  }
+  return { notifications: dto.notifications as YappPermissionState };
+}
+
+/** The permissions this device keeps for the Yapp with `bundleHash` (through its identity). */
+export async function webxdcPermissions(bundleHash: string): Promise<YappPermissions> {
+  if (!SHA256.test(bundleHash)) throw new BridgeValidationError("Yapp bundle hash is invalid");
+  return parseYappPermissions(await invoke<unknown>("webxdc_permissions", { request: { bundleHash } }));
+}
+
+/** The person's answer at the open gate, or App info's switch; a no deletes the Yapp's reminders. */
+export async function answerWebxdcPermission(
+  bundleHash: string,
+  permission: YappPermission,
+  allow: boolean,
+): Promise<YappPermissions> {
+  if (!SHA256.test(bundleHash)) throw new BridgeValidationError("Yapp bundle hash is invalid");
+  return parseYappPermissions(await invoke<unknown>("webxdc_permission_answer", {
+    request: { bundleHash, permission, allow },
+  }));
+}
+
+function parseNotificationsSetting(value: unknown): boolean {
+  const dto = record(value, "Yapp notifications setting");
+  exactKeys(dto, ["enabled"], "Yapp notifications setting");
+  assertBoolean(dto.enabled, "Yapp notifications setting");
+  return dto.enabled;
+}
+
+/** Settings: "Yapps can send notifications". */
+export async function yappNotificationsEnabled(): Promise<boolean> {
+  return parseNotificationsSetting(await invoke<unknown>("yapp_notifications_setting"));
+}
+
+export async function setYappNotificationsEnabled(enabled: boolean): Promise<boolean> {
+  return parseNotificationsSetting(await invoke<unknown>("yapp_notifications_set_enabled", { request: { enabled } }));
 }
 
 /**

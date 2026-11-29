@@ -777,7 +777,8 @@
  * The safety gate (2026-11-23): the one-time introduction, and the trust card each new bundle hash
  * gets. Shared dialog primitives and type roles; only the two blocks and the app head are new. */
 .hub-scope-webxdc-gate.hub-part-intro,
-.hub-scope-webxdc-gate.hub-part-trust {
+.hub-scope-webxdc-gate.hub-part-trust,
+.hub-scope-webxdc-gate.hub-part-permission {
   display: grid;
   gap: var(--hub-space-3);
 }
@@ -835,4 +836,87 @@
   .hub-scope-webxdc-gate.hub-part-actions > [data-scope="button"] {
     inline-size: 100%;
   }
+}
+
+/* ------------------------------------------------------------------------
+ * The pinned Yapps strip (2026-11-29): chips that float over the top of a chat's history like the
+ * conversation's notice line, so showing them never moves the timeline. The empty band between
+ * chips lets clicks through to the history. */
+.hub-scope-webxdc-pins.hub-part-root {
+  position: absolute;
+  inset-block-start: var(--hub-space-2);
+  inset-inline: var(--hub-space-3);
+  z-index: var(--hub-layer-local-overlay);
+  display: flex;
+  gap: var(--hub-space-2);
+  overflow-x: auto;
+  scrollbar-width: none;
+  pointer-events: none;
+}
+
+.hub-scope-webxdc-pins.hub-part-chip {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--hub-space-2);
+  max-inline-size: min(22rem, 80%);
+  padding: var(--hub-space-1) var(--hub-space-3) var(--hub-space-1) var(--hub-space-1);
+  border: 0;
+  border-radius: var(--hub-radius-pill);
+  background: var(--hub-surface-overlay-solid);
+  box-shadow: var(--hub-shadow-raised);
+  color: var(--hub-text-primary);
+  cursor: pointer;
+  pointer-events: auto;
+  animation: messages-notice-in var(--hub-motion-control) var(--hub-ease-standard) both;
+}
+
+.hub-scope-webxdc-pins.hub-part-chip:hover:not(:disabled) {
+  background: var(--hub-surface-hover);
+}
+
+.hub-scope-webxdc-pins.hub-part-chip:focus-visible {
+  outline: 2px solid var(--hub-focus-ring);
+  outline-offset: 2px;
+}
+
+.hub-scope-webxdc-pins.hub-part-chip:disabled {
+  cursor: default;
+}
+
+.hub-scope-webxdc-pins.hub-part-chip[data-state="running"] {
+  box-shadow: var(--hub-shadow-raised), inset 0 0 0 1px var(--hub-border-accent-muted);
+}
+
+.hub-scope-webxdc-pins.hub-part-chip .hub-scope-webxdc-icon.hub-part-root {
+  border-radius: var(--hub-radius-pill);
+}
+
+.hub-scope-webxdc-pins.hub-part-name {
+  flex: none;
+  max-inline-size: 10rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hub-scope-webxdc-pins.hub-part-summary {
+  min-inline-size: 0;
+  overflow: hidden;
+  color: var(--hub-text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hub-scope-webxdc-pins.hub-part-chip {
+    animation: none;
+  }
+}
+
+/* App info's reminders switch (2026-11-29): set apart from the facts list above it. */
+.hub-scope-webxdc-info.hub-part-permissions {
+  margin-block-start: var(--hub-space-4);
+  padding-block-start: var(--hub-space-3);
+  border-block-start: 1px solid var(--hub-border-subtle);
 }

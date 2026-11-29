@@ -58,7 +58,8 @@ import { markScopedChannelReadIfNewest } from "./scopedSpaceActions";
 import { scopedChannelMessagesKey } from "./scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore, type ScopedQueryEntry } from "./scopedSpaceQueryStore";
 import { scopedListPhase } from "./scopedSpaceViewModel";
-import { scopedLastEditable, scopedNewDividerId } from "./scopedTimelineAdapter";
+import { scopedAuthor, scopedLastEditable, scopedMemberNames, scopedNewDividerId } from "./scopedTimelineAdapter";
+import { ChannelPinnedYappsStrip } from "../webxdc/PinnedYappsStrip";
 
 /** Loading skeletons appear only after this long (design-system 10.1). */
 export const SKELETON_DELAY_MS = 150;
@@ -449,6 +450,16 @@ export const ScopedChannelView = memo(function ScopedChannelView({
           </div>
         )}
 
+        {phase === "ready" && (
+          <ChannelPinnedYappsStrip
+            spaceId={spaceId}
+            channelId={channelId}
+            channelName={channel.name}
+            selfName={scopedAuthor(accountId, { localAccountId: accountId, localName, youLabel: text.authorYou, contacts, memberNames: scopedMemberNames(members ?? []) }).name}
+            pinnedCount={channel.pinnedCount}
+            nameOf={(author) => scopedAuthor(author, { localAccountId: accountId, localName, youLabel: text.authorYou, contacts, memberNames: scopedMemberNames(members ?? []) }).name}
+          />
+        )}
         {phase === "ready" && profilePreview("timeline", (
           <ScopedChannelTimeline
             spaceId={spaceId}
