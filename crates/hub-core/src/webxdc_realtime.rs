@@ -12,6 +12,8 @@
 //! byte bucket of [`WEBXDC_REALTIME_RATE_BYTES_PER_SECOND`] with a
 //! [`WEBXDC_REALTIME_BURST_BYTES`] burst ([`RealtimeBucket`]); the sender's
 //! host, every forwarder and every receiver judge it and drop, never queue.
+//! A frame costs at least [`WEBXDC_REALTIME_FRAME_FLOOR_BYTES`], an empty one
+//! too: every frame is work for each receiver and forwarder.
 
 use serde::{Deserialize, Serialize};
 
@@ -34,6 +36,9 @@ pub const WEBXDC_REALTIME_RATE_BYTES_PER_SECOND: u64 = 32 * 1024;
 
 /// One sender's realtime burst, in payload bytes.
 pub const WEBXDC_REALTIME_BURST_BYTES: u64 = 128 * 1024;
+
+/// The least one frame costs its sender's bucket, whatever its payload.
+pub const WEBXDC_REALTIME_FRAME_FLOOR_BYTES: u64 = 64;
 
 /// A sender over budget this many times within
 /// [`WEBXDC_REALTIME_STRIKE_WINDOW_MS`] is dropped from the session.
@@ -169,11 +174,14 @@ impl RealtimeBucket {
         }
     }
 
-    /// Judges a frame of `bytes` payload bytes at `now_ms`. A frame over
+    /// Judges a frame of `bytes` payload bytes at `now_ms`, charging at least
+    /// [`WEBXDC_REALTIME_FRAME_FLOOR_BYTES`]. A frame over
     /// [`WEBXDC_REALTIME_MAX_BYTES`] is always over budget.
     pub fn admit(&mut self, bytes: usize, now_ms: u64) -> RealtimeVerdict {
         self.refill(now_ms);
-        let cost = u64::try_from(bytes).unwrap_or(u64::MAX);
+        let cost = u64::try_from(bytes)
+            .unwrap_or(u64::MAX)
+            .max(WEBXDC_REALTIME_FRAME_FLOOR_BYTES);
         if bytes <= WEBXDC_REALTIME_MAX_BYTES && cost <= self.tokens {
             self.tokens -= cost;
             return RealtimeVerdict::Pass;
@@ -309,6 +317,18 @@ mod tests {
         let mut rested = RealtimeBucket::new(0);
         assert_eq!(rested.admit(128_000, 1_000_000), RealtimeVerdict::Pass);
         assert_eq!(rested.admit(4_000, 1_000_000), RealtimeVerdict::Drop);
+    }
+
+    #[test]
+    fn empty_frames_are_charged_and_a_flood_of_them_is_expelled() {
+        let mut bucket = RealtimeBucket::new(0);
+        let verdicts: Vec<_> = (0..10_000).map(|_| bucket.admit(0, 0)).collect();
+        let passed = verdicts
+            .iter()
+            .filter(|verdict| **verdict == RealtimeVerdict::Pass)
+            .count();
+        assert!(passed < 10_000, "an empty frame costs something");
+        assert_eq!(verdicts.last(), Some(&RealtimeVerdict::Expel));
     }
 
     #[test]

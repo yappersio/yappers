@@ -797,8 +797,14 @@ fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
                 return Applied::Nothing;
             }
             // A new draft (not the next piece of a file already arriving) is a person's action:
-            // paced, and one at a time.
+            // only from a view the person sees, paced, and one at a time.
             if !bridge.chat_drafts.contains_key(&id) {
+                if !shown(scope) {
+                    bridge.drop_message("send-to-chat-hidden");
+                    drop(bridge);
+                    answer_chat(scope, &id, Some("host_unavailable"));
+                    return Applied::Nothing;
+                }
                 if bridge.drafting {
                     drop(bridge);
                     answer_chat(scope, &id, Some(BUSY_CODE));
@@ -928,10 +934,7 @@ fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
                 bridge.drop_message("invalid-request-id");
                 return Applied::Nothing;
             }
-            if !super::view_visible(
-                &scope.instance,
-                super::main_window_state(scope.app.as_ref()),
-            ) {
+            if !shown(scope) {
                 // A hidden view never calls: no background call loops.
                 bridge.drop_message("host-call-hidden");
                 drop(bridge);
@@ -968,6 +971,20 @@ fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
                 answer_import(scope, &id, Err("webxdc_import_invalid"));
                 return Applied::Nothing;
             }
+            // A picker is a person's action, as a chat draft is: never under
+            // the chat lock, never from a view nobody sees.
+            if scope.state.chat_lock_blocks(scope.lock) {
+                bridge.drop_message("chat-locked");
+                drop(bridge);
+                answer_import(scope, &id, Err("chat_locked"));
+                return Applied::Nothing;
+            }
+            if !shown(scope) {
+                bridge.drop_message("import-hidden");
+                drop(bridge);
+                answer_import(scope, &id, Err("host_unavailable"));
+                return Applied::Nothing;
+            }
             if bridge.importing.is_some() {
                 drop(bridge);
                 answer_import(scope, &id, Err(BUSY_CODE));
@@ -989,6 +1006,18 @@ fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
             Applied::Nothing
         }
     }
+}
+
+/// Whether the person can see the view now ([`super::view_visible`]).
+fn shown(scope: &BridgeScope) -> bool {
+    #[cfg(test)]
+    if let Some(shown) = tests::SHOWN.with(std::cell::Cell::get) {
+        return shown;
+    }
+    super::view_visible(
+        &scope.instance,
+        super::main_window_state(scope.app.as_ref()),
+    )
 }
 
 /// Start the one send worker if it is not running. The worker authors updates
@@ -1715,6 +1744,27 @@ mod tests {
     use super::*;
     use hub_store::{WebxdcInstance, WebxdcPlace};
 
+    thread_local! {
+        /// Whether a test's view counts as seen; unset, the real window decides.
+        pub(super) static SHOWN: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// Makes this thread's views count as seen or not until dropped.
+    struct ShownForTest;
+
+    impl ShownForTest {
+        fn set(shown: bool) -> Self {
+            SHOWN.with(|cell| cell.set(Some(shown)));
+            Self
+        }
+    }
+
+    impl Drop for ShownForTest {
+        fn drop(&mut self) {
+            SHOWN.with(|cell| cell.set(None));
+        }
+    }
+
     /// The test instance's DM peer.
     const TEST_PEER: AccountId = AccountId::from_bytes([8; 32]);
 
@@ -1845,6 +1895,7 @@ mod tests {
 
     #[test]
     fn send_to_chat_accepts_text_and_a_complete_file_and_refuses_bad_shapes() {
+        let _shown = ShownForTest::set(true);
         let bridge = bridge();
         let (scope, _directory) = scope(Arc::clone(&bridge), true);
         let id = "a".repeat(32);
@@ -2061,6 +2112,73 @@ mod tests {
         let bridge = lock_bridge(&bridge);
         assert_eq!(bridge.last_dropped, "chat-locked");
         assert_eq!(bridge.dropped, 2);
+    }
+
+    fn import_files(id: &str) -> BridgeMessage {
+        BridgeMessage::ImportFiles {
+            id: id.to_owned(),
+            mime_types: Vec::new(),
+            extensions: vec![".txt".to_owned()],
+            multiple: false,
+        }
+    }
+
+    /// Under the chat lock the app opens no file picker, as it sends nothing
+    /// to the chat.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_locked_chat_opens_no_import_picker() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = Arc::new(crate::state::DesktopState::open(Some(directory.path())).unwrap());
+        state.create_account().await.unwrap();
+        let bridge = bridge();
+        let scope = scope_with_state(Arc::clone(&state), Arc::clone(&bridge), true);
+        state.chat_lock_set_session_for_test(true);
+        state
+            .chat_lock_set(
+                &format!("dm:{}", crate::state::encode_id(TEST_PEER.as_bytes())),
+                true,
+                crate::state::ChatLockGate {
+                    password: None,
+                    use_password: true,
+                    reason: String::new(),
+                },
+            )
+            .await
+            .unwrap();
+        state.chat_lock_set_session_for_test(false);
+
+        let _shown = ShownForTest::set(true);
+        apply_at(&scope, import_files(&"c".repeat(32)), Instant::now());
+        let bridge = lock_bridge(&bridge);
+        assert_eq!(bridge.last_dropped, "chat-locked");
+        assert_eq!(bridge.dropped, 1);
+        assert!(bridge.importing.is_none());
+    }
+
+    /// A view nobody can see places no chat draft and opens no file picker:
+    /// both are a person's action.
+    #[test]
+    fn a_hidden_view_sends_nothing_to_chat_and_opens_no_picker() {
+        let bridge = bridge();
+        let (scope, _directory) = scope(Arc::clone(&bridge), true);
+        apply_at(
+            &scope,
+            BridgeMessage::SendToChat {
+                id: "a".repeat(32),
+                text: "hello".to_owned(),
+                name: String::new(),
+                size: 0,
+                data: String::new(),
+            },
+            Instant::now(),
+        );
+        assert_eq!(lock_bridge(&bridge).last_dropped, "send-to-chat-hidden");
+        apply_at(&scope, import_files(&"b".repeat(32)), Instant::now());
+        let held = lock_bridge(&bridge);
+        assert_eq!(held.last_dropped, "import-hidden");
+        assert_eq!(held.dropped, 2);
+        assert!(held.importing.is_none());
+        assert!(!held.drafting);
     }
 
     /// Note 33, S7: the realtime kinds take only their own fields; a send
@@ -2494,6 +2612,7 @@ mod tests {
 
     #[test]
     fn a_draft_flood_is_paced_and_answered_with_a_stable_refusal() {
+        let _shown = ShownForTest::set(true);
         let bridge = bridge();
         let (scope, _directory) = scope(Arc::clone(&bridge), true);
         let now = Instant::now();

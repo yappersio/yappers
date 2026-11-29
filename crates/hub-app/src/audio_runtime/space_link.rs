@@ -517,7 +517,15 @@ fn spawn_space_link_tasks(
                 super::ForwardAdmission::with_burst(now, super::STREAM_CONTROL_BURST);
             loop {
                 let kind = match link.recv_control().await {
+                    // Each grant costs the voice session a signature check
+                    // and a key decapsulation: it shares the stream-control
+                    // budget, so a flood of grants closes only this link.
                     Ok(VoiceLinkControl::MediaKeyGrant(grant)) => {
+                        if !stream_admission.admit(tokio::time::Instant::now()) {
+                            link.close(hub_core::voice_link::VoiceLinkCloseReason::DONE)
+                                .await;
+                            return;
+                        }
                         LinkEventKind::MediaKeyGrant(grant)
                     }
                     Ok(VoiceLinkControl::ReceiverReport(report)) => {
