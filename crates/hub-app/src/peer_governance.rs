@@ -497,10 +497,52 @@ impl Drop for BegunRefresh {
             tracing::warn!(
                 peer = ?self.peer_account,
                 ?error,
-                "peer authority refresh: abandoned refresh cleanup failed"
+                "peer authority refresh: abandoned refresh cleanup failed; it is retried"
+            );
+            retry_abort(
+                Arc::clone(&self.store),
+                self.local_account,
+                self.peer_account,
+                self.request_id,
             );
         }
     }
+}
+
+/// The first wait before a failed marker abort is tried again, and the most it grows to.
+const ABORT_RETRY_FIRST: std::time::Duration = std::time::Duration::from_secs(1);
+const ABORT_RETRY_CAP: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Never-brick A10: a marker whose abort failed (a write error) would keep the peer fail-closed
+/// until a restart. The abort is retried with a capped backoff until it is done, or until a
+/// newer refresh replaced the marker (the abort then answers `Ok(false)` and stops).
+fn retry_abort(
+    store: Arc<hub_store::Store>,
+    local_account: AccountId,
+    peer_account: AccountId,
+    request_id: PeerGovernanceRequestId,
+) {
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        // No runtime: the startup cleanup (`abort_leftover`) clears it at the next start.
+        return;
+    };
+    runtime.spawn(async move {
+        let mut wait = ABORT_RETRY_FIRST;
+        loop {
+            tokio::time::sleep(wait).await;
+            let store = Arc::clone(&store);
+            let aborted = tokio::task::spawn_blocking(move || {
+                store
+                    .peer_governance_refresh()
+                    .abort(local_account, peer_account, request_id)
+            })
+            .await;
+            match aborted {
+                Ok(Ok(_)) | Err(_) => return,
+                Ok(Err(_)) => wait = (wait * 2).min(ABORT_RETRY_CAP),
+            }
+        }
+    });
 }
 
 fn select_closure(

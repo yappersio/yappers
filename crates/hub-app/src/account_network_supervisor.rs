@@ -44,9 +44,13 @@ const START_RETRY_FIRST: std::time::Duration = std::time::Duration::from_secs(1)
 const START_RETRY_CAP: std::time::Duration = std::time::Duration::from_secs(60);
 /// The most a stopped runtime's recovery retry waits.
 const RECOVER_RETRY_CAP: std::time::Duration = std::time::Duration::from_secs(5 * 60);
-/// Route refreshes that fail in a row before the supervisor stops asking for more by itself:
-/// the network runs on, degraded (`last_refresh_failure`), until the next real route change.
+/// Route refreshes that fail in a row before the supervisor slows down to
+/// [`SLOW_REFRESH_RETRY`]: the network runs on, degraded (`last_refresh_failure`), and still
+/// tries again by itself, so a newly paired sibling or an authority change is picked up once
+/// the cause clears even with no other route change (never-brick A9).
 const MAX_REFRESH_RETRIES: u32 = 12;
+/// How often a refresh that kept failing past [`MAX_REFRESH_RETRIES`] is tried again.
+const SLOW_REFRESH_RETRY: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccountNetworkRefresh {
@@ -896,7 +900,8 @@ fn local_hub_card_met_concurrent_change(error: &LocalHubCardError) -> bool {
 }
 
 /// When the supervisor asks for its next refresh by itself, at `now`: after
-/// a failed refresh, its backoff alone -- a retried optional subsystem is
+/// a failed refresh, its backoff alone (past [`MAX_REFRESH_RETRIES`], every
+/// [`SLOW_REFRESH_RETRY`], never stopping) -- a retried optional subsystem is
 /// retried inside that refresh, and asking sooner would only fail again (a
 /// ready restore asks at once, so `min` made a refresh failing before it
 /// could finish the restore retry in a zero-delay loop); otherwise when the
@@ -907,7 +912,8 @@ fn next_refresh_due(
     optional_retry: Option<Instant>,
 ) -> Option<Instant> {
     if refresh_failures > MAX_REFRESH_RETRIES {
-        optional_retry
+        let slow = now + SLOW_REFRESH_RETRY;
+        Some(optional_retry.map_or(slow, |optional| optional.min(slow)))
     } else if refresh_failures > 0 {
         Some(now + optional_retry_delay(refresh_failures))
     } else {
@@ -940,13 +946,22 @@ mod tests {
         assert_eq!(next_refresh_due(0, now, None), None);
     }
 
-    /// Code review P1 #15: past its cap a failing refresh asks for no more by itself; only a
-    /// due optional subsystem or the next real route change brings another.
+    /// Never-brick A9: past its cap a failing refresh still asks again by itself, slowly, so
+    /// the network never stays on stale routes until a restart.
     #[test]
-    fn a_refresh_failing_past_its_cap_ends_in_the_degraded_state() {
+    fn a_refresh_failing_past_its_cap_keeps_a_slow_retry() {
         let now = Instant::now();
         assert!(next_refresh_due(MAX_REFRESH_RETRIES, now, None).is_some());
-        assert_eq!(next_refresh_due(MAX_REFRESH_RETRIES + 1, now, None), None);
+        for failures in [
+            MAX_REFRESH_RETRIES + 1,
+            2 * MAX_REFRESH_RETRIES + 1,
+            u32::MAX,
+        ] {
+            assert_eq!(
+                next_refresh_due(failures, now, None),
+                Some(now + SLOW_REFRESH_RETRY)
+            );
+        }
         let later = now + std::time::Duration::from_secs(60);
         assert_eq!(
             next_refresh_due(MAX_REFRESH_RETRIES + 1, now, Some(later)),

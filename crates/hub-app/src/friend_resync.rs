@@ -61,8 +61,13 @@ const PEER_WINDOW: Duration = Duration::from_secs(10 * 60);
 const PEER_ANSWERS: u8 = 4;
 /// Queued checks; a full queue drops the check, which the next start repeats.
 const QUEUE: usize = 64;
-/// Peers waiting for their manifest before their request can be checked.
+/// Peers waiting for their manifest before their request can be checked. Bound class: in-memory
+/// work list; a full list folds into one check of every friend instead of dropping a check
+/// (never-brick R14).
 const MAX_AWAITING: usize = 256;
+/// An armed end-of-window check that has not fired this long after its time is taken as lost
+/// (its task went with a runtime), so the peer can be armed again (never-brick NET-8).
+const LOST_REQUEUE_AFTER: Duration = Duration::from_secs(60);
 
 enum Check {
     All(AccountId, Option<AccountId>),
@@ -97,8 +102,9 @@ pub(crate) struct FriendResyncState {
     /// account requeues them (`None`: every friend).
     awaiting_view: Mutex<BTreeSet<(AccountId, Option<AccountId>)>>,
     answered: Mutex<BTreeMap<(AccountId, AccountId), (Instant, u8)>>,
-    /// Peers at their answer limit with a check armed for the end of their window.
-    requeue_armed: Mutex<BTreeSet<(AccountId, AccountId)>>,
+    /// Peers at their answer limit with a check armed for the end of their window, and when it
+    /// fires.
+    requeue_armed: Mutex<BTreeMap<(AccountId, AccountId), Instant>>,
 }
 
 impl HubApp {
@@ -260,6 +266,39 @@ impl HubApp {
             );
         }
     }
+}
+
+/// Parks a check of `local` (`only`: one friend, `None`: every friend) until its view settles.
+/// A full list folds `local`'s parked checks into one check of every friend: nothing is lost.
+fn park_view(state: &FriendResyncState, local: AccountId, only: Option<AccountId>) {
+    let mut awaiting = state
+        .awaiting_view
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if awaiting.contains(&(local, None)) {
+        return;
+    }
+    if awaiting.len() < MAX_AWAITING {
+        awaiting.insert((local, only));
+        return;
+    }
+    awaiting.retain(|(account, _)| *account != local);
+    awaiting.insert((local, None));
+}
+
+/// Parks `peer`'s request until its manifest arrives; a full list parks a check of every friend
+/// instead, so the request is still checked.
+fn park_manifest(state: &FriendResyncState, local: AccountId, peer: AccountId) {
+    let mut awaiting = state
+        .awaiting_manifest
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if awaiting.len() < MAX_AWAITING || awaiting.contains(&(local, peer)) {
+        awaiting.insert((local, peer));
+        return;
+    }
+    drop(awaiting);
+    park_view(state, local, None);
 }
 
 /// Takes the checks of `local` that wait for its view to settle.

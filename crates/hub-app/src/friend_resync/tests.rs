@@ -141,6 +141,57 @@ fn parked_checks_are_taken_for_their_account_only() {
     assert!(take_parked(&state, local).is_empty());
     assert_eq!(take_parked(&state, other), vec![(other, None)]);
 }
+/// R14 (never-brick): a full parking list never drops a check: it folds into one check of
+/// every friend of that account.
+#[test]
+fn a_full_parking_list_folds_into_a_check_of_every_friend() {
+    let state = FriendResyncState::default();
+    let local = AccountId::from_bytes([1; 32]);
+    let peer = |index: usize| {
+        let mut bytes = [9; 32];
+        bytes[..8].copy_from_slice(&(index as u64).to_be_bytes());
+        AccountId::from_bytes(bytes)
+    };
+    for index in 0..MAX_AWAITING {
+        park_manifest(&state, local, peer(index));
+    }
+    park_manifest(&state, local, peer(MAX_AWAITING));
+    assert_eq!(take_parked(&state, local), vec![(local, None)]);
+    for index in 0..MAX_AWAITING {
+        park_view(&state, local, Some(peer(index)));
+    }
+    park_view(&state, local, Some(peer(MAX_AWAITING)));
+    assert_eq!(take_parked(&state, local), vec![(local, None)]);
+}
+
+/// NET-8 (never-brick): an armed end-of-window check whose task never fired does not keep the
+/// peer from being armed again.
+#[test]
+fn a_lost_requeue_can_be_armed_again() {
+    let state = FriendResyncState::default();
+    let (local, peer) = (
+        AccountId::from_bytes([1; 32]),
+        AccountId::from_bytes([2; 32]),
+    );
+    let now = Instant::now();
+    let at = now + PEER_WINDOW;
+    assert!(worker::arm_requeue(&state, local, peer, at, now));
+    assert!(!worker::arm_requeue(
+        &state,
+        local,
+        peer,
+        at,
+        now + PEER_WINDOW
+    ));
+    assert!(worker::arm_requeue(
+        &state,
+        local,
+        peer,
+        at + PEER_WINDOW,
+        at + LOST_REQUEUE_AFTER
+    ));
+}
+
 fn request(marker: u8, created_at: u64) -> RequestPlain {
     use crate::mailbox::tickets::{RequestDraft, compose_request, prepare_reply_grants};
     use hub_store::mailbox::test_support::{Fixture, owner_image, owner_service};

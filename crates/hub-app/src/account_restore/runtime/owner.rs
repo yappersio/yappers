@@ -127,16 +127,14 @@ pub(super) async fn run(input: Input) {
                     LOCATOR_RENEW_DELAY
                 } else {
                     failures = failures.saturating_add(1);
-                    super::restore_retry_delay(failures)
+                    super::automatic_restore_delay(failures, super::restore_retry_delay)
                 };
                 let at = unix_now_ms_saturating()
                     .saturating_add(u64::try_from(delay.as_millis()).unwrap_or(u64::MAX));
                 if !owned(&app, owner, &cancel) {
                     break;
                 }
-                let permanent = super::permanent_reason(reason)
-                    || (app.store().local_identity().ok().flatten().is_some()
-                        && failures >= MAX_AUTOMATIC_RESTORE_ATTEMPTS);
+                let permanent = super::permanent_reason(reason);
                 match with_owned(&app, owner, &cancel, || {
                     app.store().update_account_restore(
                         status.attempt_generation,
