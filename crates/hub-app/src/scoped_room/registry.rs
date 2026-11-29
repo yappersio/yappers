@@ -1185,6 +1185,27 @@ impl ScopedRoomRuntime {
             .collect()
     }
 
+    /// The commitment of the authority registered for each of `accounts` in
+    /// `room_id`, in order, under one lock of the registry.
+    pub(super) fn registered_commitments(
+        &self,
+        room_id: RoomId,
+        accounts: &[AccountId],
+    ) -> Vec<Option<hub_core::manifest_authority::ManifestAuthorityCommitment>> {
+        let authorities = self
+            .authorities
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        accounts
+            .iter()
+            .map(|account_id| {
+                authorities
+                    .get(&(room_id, *account_id))
+                    .map(|authority| authority.commitment().clone())
+            })
+            .collect()
+    }
+
     pub(super) fn register(&self, authority: Arc<AcceptedRoomAccountAuthority>) {
         self.note_removal_head(&authority);
         let key = (authority.room_id(), authority.account_id());

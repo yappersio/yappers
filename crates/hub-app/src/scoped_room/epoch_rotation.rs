@@ -624,6 +624,21 @@ pub(super) struct AuthoredChannelEpoch {
     pub(super) epoch_key: ChannelEpochKey,
 }
 
+/// External review round 4, finding 3: what the account authorities an
+/// off-lock rotation seals against were, read before the sealing: the stamp
+/// of the local account's own authority, and per member the stamp of the
+/// authority this device stores and the commitment of any it holds only in
+/// memory (`ScopedRoomRuntime::registered`). Any of them moving -- a device
+/// added or revoked, an authority first learned -- is what a rotation seals
+/// to without changing the room's governance.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct AuthorityWitness {
+    local: hub_store::RoomAccountAuthorityStamp,
+    peers: Vec<AccountId>,
+    stamps: Vec<hub_store::RoomAccountAuthorityStamp>,
+    registered: Vec<Option<hub_core::manifest_authority::ManifestAuthorityCommitment>>,
+}
+
 /// A channel epoch [`ScopedRoomUseCases::seal_channel_epoch`] sealed, not
 /// yet announced.
 pub(super) struct SealedChannelEpoch {
@@ -1054,6 +1069,9 @@ impl ScopedRoomUseCases {
         now_ms: u64,
     ) -> Result<bool, ScopedRoomError> {
         let room_id = state.room_id();
+        // Read before the sealing: an authority that moves after this read
+        // fails the comparison under the lock, whatever the sealing saw.
+        let witness = self.authority_witness(state)?;
         let author = self.local_account_authority(room_id)?;
         let sealed = self.seal_channel_epoch(
             device,
@@ -1067,8 +1085,9 @@ impl ScopedRoomUseCases {
         run_before_off_lock_commit_for_test();
         let staged = sealed.staged_bundles();
         let mut stale = Vec::new();
-        let committed =
-            self.commit_sealed_channel_epoch(device, &author, state, sealed, now_ms, &mut stale);
+        let committed = self.commit_sealed_channel_epoch(
+            device, &author, state, &witness, sealed, now_ms, &mut stale,
+        );
         // Off the lock again: what the listing pushed out, and, when nothing
         // committed, the staged parts no line will ever list.
         if !matches!(committed, Ok(true)) {
@@ -1087,11 +1106,16 @@ impl ScopedRoomUseCases {
     /// [`Self::rotate_channel_epoch_off_lock`]'s locked part: under the room
     /// lock, `sealed` finished and committed while `state` is still the
     /// room's governance; `Ok(false)`, nothing written, once it is not.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The locked part takes the sealed epoch with the snapshot and witness it was sealed against."
+    )]
     fn commit_sealed_channel_epoch(
         &self,
         device: &DeviceKeyBundle,
         author: &Arc<AcceptedRoomAccountAuthority>,
         state: &Arc<GovernanceState>,
+        witness: &AuthorityWitness,
         sealed: SealedChannelEpoch,
         now_ms: u64,
         stale: &mut Vec<[u8; 32]>,
@@ -1102,6 +1126,13 @@ impl ScopedRoomUseCases {
             owner.lock().unwrap_or_else(PoisonError::into_inner)
         });
         if !Arc::ptr_eq(state, &governance::state(&self.app, room_id)?) {
+            return Ok(false);
+        }
+        // External review round 4, finding 3: a device added or revoked moves
+        // an account's authority, not the room's governance. Every member's
+        // authority, and the author's own, must be what it was before the
+        // sealing, or the seals may reach a revoked device or miss a new one.
+        if locked_phase("authority_witness", || self.authority_witness(state))? != *witness {
             return Ok(false);
         }
         let epoch = self.finish_channel_epoch(device, author, state, sealed, &[], now_ms)?;
@@ -1116,6 +1147,34 @@ impl ScopedRoomUseCases {
             .scoped_room_runtime
             .cache_channel_epoch_key(epoch.epoch_id, epoch.epoch_key);
         Ok(true)
+    }
+
+    /// What every member's account authority in `state` is now, and the
+    /// local account's own (see [`AuthorityWitness`]): one store snapshot of
+    /// the stamps and one read of the registered authorities.
+    pub(super) fn authority_witness(
+        &self,
+        state: &GovernanceState,
+    ) -> Result<AuthorityWitness, ScopedRoomError> {
+        let room_id = state.room_id();
+        let local_account_id = self.local_account_id()?;
+        let peers: Vec<AccountId> = state
+            .members()
+            .map(|(account_id, _)| account_id)
+            .filter(|account_id| *account_id != local_account_id)
+            .collect();
+        let store = self.app.store();
+        let stamps = store.peer_account_authority_stamps(local_account_id, &peers)?;
+        let registered = self
+            .app
+            .scoped_room_runtime
+            .registered_commitments(room_id, &peers);
+        Ok(AuthorityWitness {
+            local: store.local_account_authority_stamp(local_account_id)?,
+            peers,
+            stamps,
+            registered,
+        })
     }
 
     /// The send path's rotation, before it takes the room lock: when
