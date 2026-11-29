@@ -845,6 +845,51 @@
     });
   }
 
+  // The Yappers theme (`theme.rs`): only for a Yapp whose manifest says `[yappers] theme = "app"`.
+  // The host's look goes on the root as --yp-* properties (the host kit `yappers-theme.css` reads
+  // them), and again on every look change, then `onThemeChange` listeners hear it.
+  var themed = typeof initial.theme === "object" && initial.theme !== null;
+  var theme = null;
+  var themeListeners = [];
+
+  function applyTheme(next) {
+    if (typeof next !== "object" || next === null || typeof next.vars !== "object") return;
+    var root = document.documentElement;
+    if (!root) return;
+    for (var name in next.vars) {
+      if (Object.prototype.hasOwnProperty.call(next.vars, name)) {
+        root.style.setProperty("--yp-" + name, String(next.vars[name]));
+      }
+    }
+    root.setAttribute("data-yp-look", String(next.look));
+    root.setAttribute("data-yp-scheme", String(next.scheme));
+    root.style.colorScheme = next.scheme === "light" ? "light" : "dark";
+    theme = Object.freeze({ look: String(next.look), scheme: String(next.scheme) });
+  }
+
+  function receiveTheme(next) {
+    applyTheme(next);
+    for (var index = 0; index < themeListeners.length; index += 1) {
+      try {
+        themeListeners[index](theme);
+      } catch (_) {}
+    }
+  }
+
+  function onThemeChange(listener) {
+    if (typeof listener !== "function") {
+      throw new TypeError("webxdc.yappers.onThemeChange needs a function");
+    }
+    if (!themed) return function () {};
+    themeListeners.push(listener);
+    return function () {
+      var at = themeListeners.indexOf(listener);
+      if (at >= 0) themeListeners.splice(at, 1);
+    };
+  }
+
+  if (themed) applyTheme(initial.theme);
+
   var api = {
     selfAddr: initial.selfAddr,
     selfName: initial.selfName,
@@ -878,7 +923,12 @@
     deployer: initial.deployerAddr || null,
     get storageFull() {
       return storageFull;
-    }
+    },
+    /** `{ look, scheme }` of the Yappers theme, or null for a Yapp that did not ask for it. */
+    get theme() {
+      return theme;
+    },
+    onThemeChange: onThemeChange
   });
 
   try {
@@ -965,6 +1015,8 @@
     __webxdcImportChunk: importChunk,
     __webxdcImportEnd: endImport
   };
+  // A Yapp that did not ask for the theme has no hook: the host's look never reaches it.
+  if (themed) importHooks.__webxdcTheme = receiveTheme;
   Object.keys(importHooks).forEach(function (name) {
     try {
       Object.defineProperty(window, name, {

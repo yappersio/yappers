@@ -606,8 +606,10 @@ permissions = [
   "allow-webxdc-send-instance",
   "allow-webxdc-set-bounds",
   "allow-webxdc-set-channel-app",
+  "allow-webxdc-set-theme",
   "allow-webxdc-set-visible",
   "allow-webxdc-status",
   "allow-yapp-notifications-set-enabled",
   "allow-yapp-notifications-setting",
+  "allow-yapp-reminders-ack",
 ]

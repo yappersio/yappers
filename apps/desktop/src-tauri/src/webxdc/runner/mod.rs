@@ -295,6 +295,9 @@ impl RunnerSlot {
         archive.set_notifications(crate::webxdc::reminders::initial_notifications(
             &state, &yapp,
         ));
+        if archive.wants_theme() {
+            archive.set_theme(crate::webxdc::theme::current());
+        }
         let host = Arc::clone(&self.host);
         // A new run starts with the persisted map and fresh counters; the
         // previous run's status stays readable only until this point.

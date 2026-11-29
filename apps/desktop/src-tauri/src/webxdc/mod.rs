@@ -15,6 +15,7 @@ pub(crate) mod notify;
 mod realtime;
 pub(crate) mod reminders;
 mod runner;
+pub(crate) mod theme;
 
 /// Android's mini app view host (`WebxdcRunnerPlugin.kt`).
 #[cfg(target_os = "android")]

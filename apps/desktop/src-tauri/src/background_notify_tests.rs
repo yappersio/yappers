@@ -22,7 +22,7 @@ fn copy() -> NoticeCopy {
         transfer_body: "{count} transfers in progress".into(),
         notice_one: "New message".into(),
         notice_many: "{count} new messages".into(),
-        yapp_title: "{app}: {title}".into(),
+        yapp_title: "Yapp · {app} · {chat}".into(),
         yapp_hidden_body: "Reminder".into(),
         yapp_missed_title: "Missed Yapp reminders".into(),
         yapp_missed_body: "{count} reminders from {apps}".into(),
@@ -576,8 +576,10 @@ fn a_paused_webview_shows_yapp_reminders_under_the_mutes_and_locks() {
     };
     let notices = yapp_reminder_notices(&policy(), &due, false, false, |_| false);
     assert_eq!(notices.len(), 2);
-    assert_eq!(notices[0].title, "Events: Board games");
-    assert_eq!(notices[0].body, "Sat 17:00 at Moda");
+    // A fixed host label the Yapp cannot write, naming the chat; its words go in the body.
+    assert_eq!(notices[0].title, "Yapp · Events · Ayşe");
+    assert_eq!(notices[0].body, "Board games — Sat 17:00 at Moda");
+    assert_eq!(notices[1].title, "Yapp · Events · Atlas › #general");
     let target: serde_json::Value =
         serde_json::from_str(notices[0].target.as_deref().unwrap()).unwrap();
     assert_eq!(target["kind"], "direct");
@@ -604,10 +606,10 @@ fn a_paused_webview_shows_yapp_reminders_under_the_mutes_and_locks() {
     // Hidden text, the app lock and a chat lock keep the reminder's words off the screen.
     let mut hidden = policy();
     hidden.show_content = false;
-    assert_eq!(
-        yapp_reminder_notices(&hidden, &due, false, false, |_| false)[0].body,
-        "Reminder"
-    );
+    // Hidden content: none of the Yapp's own words, in the title or the body.
+    let hidden_notice = &yapp_reminder_notices(&hidden, &due, false, false, |_| false)[0];
+    assert_eq!(hidden_notice.body, "Reminder");
+    assert!(!hidden_notice.title.contains("Board games"));
     let locked = yapp_reminder_notices(&policy(), &due, true, false, |_| false);
     assert!(
         locked
@@ -619,7 +621,7 @@ fn a_paused_webview_shows_yapp_reminders_under_the_mutes_and_locks() {
     });
     assert_eq!(chat_locked[0].body, "New message");
     assert!(chat_locked[0].target.is_none());
-    assert_eq!(chat_locked[1].title, "Events: Board games");
+    assert_eq!(chat_locked[1].title, "Yapp · Events · Atlas › #general");
 }
 
 #[test]

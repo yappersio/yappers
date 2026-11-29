@@ -29,6 +29,9 @@ const MAX_AUTHOR_BYTES: usize = 240;
 const MAX_HOMEPAGE_BYTES: usize = 2_048;
 const MAX_ICON_PATH_BYTES: usize = 256;
 const MAX_MANIFEST_LANGUAGES: usize = 16;
+/// The host's theme kit (`theme.rs`), served like `webxdc.js`: the host's file wins over an
+/// archive entry of the same name.
+pub(crate) const THEME_FILE: &str = "yappers-theme.css";
 /// The fixed `[yappers] categories` list; anything else is ignored.
 const MANIFEST_CATEGORIES: &[&str] = &["games", "productivity", "social", "tools", "fun"];
 /// The most `[yappers] permissions` entries read; the rest are ignored.
@@ -91,6 +94,18 @@ impl XdcArchive {
         self.manifest
             .as_ref()
             .map_or(&[][..], |manifest| manifest.metadata.permissions.as_slice())
+    }
+
+    /// Whether the manifest asks for the Yappers theme.
+    pub(crate) fn wants_theme(&self) -> bool {
+        self.manifest
+            .as_ref()
+            .is_some_and(|manifest| manifest.metadata.theme_app)
+    }
+
+    /// The app's look a themed page starts with.
+    pub(crate) fn set_theme(&mut self, theme: Option<super::theme::YappTheme>) {
+        self.initial.theme = theme;
     }
 
     /// What the page learns about `webxdc.notifications` before its first line runs.
@@ -179,6 +194,10 @@ pub(crate) struct ManifestMetadata {
     /// The `[yappers] permissions` this host knows, in the order the manifest names them, each
     /// once. An id this host does not know is dropped here and shown nowhere.
     pub(crate) permissions: Vec<YappPermission>,
+    /// `[yappers] theme = "app"`: the Yapp uses the Yappers theme (`theme.rs`). Any other value
+    /// is ignored.
+    #[serde(skip)]
+    pub(crate) theme_app: bool,
 }
 
 /// A permission a Yapp may ask for in `[yappers] permissions` (one string per id). The set only
@@ -276,6 +295,7 @@ fn manifest_metadata(table: &toml::Table, entries: &BTreeMap<String, Vec<u8>>) -
         icon: None,
         l10n: BTreeMap::new(),
         permissions: manifest_permissions(table.get("permissions")),
+        theme_app: table.get("theme").and_then(toml::Value::as_str) == Some("app"),
     };
     metadata.icon = table
         .get("icon")
@@ -585,13 +605,18 @@ pub(crate) fn serve(archive: &XdcArchive, request: Request<Vec<u8>>) -> Response
             "text/javascript; charset=utf-8",
             js::WEBXDC_JS.as_bytes().to_vec(),
         )
+    } else if name == THEME_FILE {
+        (
+            "text/css; charset=utf-8",
+            super::theme::YAPPERS_THEME_CSS.as_bytes().to_vec(),
+        )
     } else {
         let Some(bytes) = archive.entries.get(&name) else {
             return not_found();
         };
         let content_type = content_type(&name);
         let body = if content_type.starts_with("text/html") {
-            match with_prelude(bytes, &js::prelude(&archive.initial)) {
+            match with_prelude(bytes, &js::prelude(&archive.initial), archive.wants_theme()) {
                 Some(body) => body,
                 None => {
                     return response(
@@ -821,13 +846,19 @@ pub(crate) fn content_type(name: &str) -> &'static str {
 /// run before the prelude. A page that is not UTF-8, or too malformed to scan
 /// for hints within the work bound, is refused rather than served without
 /// its sandbox.
-fn with_prelude(html: &[u8], prelude: &str) -> Option<Vec<u8>> {
+fn with_prelude(html: &[u8], prelude: &str, theme: bool) -> Option<Vec<u8>> {
     std::str::from_utf8(html).ok()?;
     let neutralized = hints::neutralize(html)?;
     let text = std::str::from_utf8(&neutralized).ok()?;
+    // A themed Yapp's kit comes before every style of its own, so its own styles still win.
+    let theme = if theme {
+        format!("<link data-yappers-theme rel=\"stylesheet\" href=\"{THEME_FILE}\">")
+    } else {
+        String::new()
+    };
     let tag = format!(
         "{meta}<script data-webxdc-prelude>{prelude}</script>\
-<script data-webxdc-api src=\"webxdc.js\"></script>",
+<script data-webxdc-api src=\"webxdc.js\"></script>{theme}",
         meta = hints::DNS_PREFETCH_OFF_META
     );
     let insert_at = leading_doctype_end(text).unwrap_or(0);
@@ -1633,6 +1664,67 @@ permissions = [\"notifications\"]
             serde_json::to_value(&archive.manifest.as_ref().unwrap().metadata.permissions).unwrap(),
             serde_json::json!(["notifications"])
         );
+    }
+
+    #[test]
+    fn a_themed_yapp_gets_the_kit_before_its_own_styles_and_others_never() {
+        let page = b"<!doctype html><html><head><link rel=\"stylesheet\" href=\"style.css\"></head><body></body></html>";
+        let themed = archive(&[
+            ("index.html", page.as_slice(), None),
+            ("yappers-theme.css", b"body { color: red }".as_slice(), None),
+            (
+                "manifest.toml",
+                b"name = \"Events\"\n[yappers]\ntheme = \"app\"\n".as_slice(),
+                None,
+            ),
+        ]);
+        assert!(themed.wants_theme());
+        let html = String::from_utf8(
+            serve(
+                &themed,
+                Request::get("xdc://localhost/index.html")
+                    .body(Vec::new())
+                    .unwrap(),
+            )
+            .into_body(),
+        )
+        .unwrap();
+        let kit = html.find("data-yappers-theme").expect("the kit is linked");
+        assert!(kit < html.find("style.css").unwrap());
+        // The host's kit wins over an archive entry of the same name.
+        let css = serve(
+            &themed,
+            Request::get("xdc://localhost/yappers-theme.css")
+                .body(Vec::new())
+                .unwrap(),
+        );
+        assert_eq!(
+            css.body().as_slice(),
+            super::super::theme::YAPPERS_THEME_CSS.as_bytes()
+        );
+        // Without the flag (or any other value) nothing is linked.
+        for manifest in [
+            "name = \"A\"\n",
+            "name = \"A\"\n[yappers]\ntheme = \"dark\"\n",
+            "name = \"A\"\ntheme = \"app\"\n",
+        ] {
+            let plain = archive(&[
+                ("index.html", page.as_slice(), None),
+                ("manifest.toml", manifest.as_bytes(), None),
+            ]);
+            assert!(!plain.wants_theme(), "{manifest}");
+            let html = String::from_utf8(
+                serve(
+                    &plain,
+                    Request::get("xdc://localhost/index.html")
+                        .body(Vec::new())
+                        .unwrap(),
+                )
+                .into_body(),
+            )
+            .unwrap();
+            assert!(!html.contains("data-yappers-theme"));
+        }
     }
 
     #[test]

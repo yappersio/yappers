@@ -1316,6 +1316,8 @@ pub(crate) const FREE: &[&str] = &[
     "webxdc_permission_answer",
     "yapp_notifications_setting",
     "yapp_notifications_set_enabled",
+    "yapp_reminders_ack",
+    "webxdc_set_theme",
     "webxdc_import_answer",
     "webxdc_catalog_fetch",
     "webxdc_close",

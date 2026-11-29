@@ -76,7 +76,8 @@ pub(crate) struct NoticeCopy {
     /// #173: the content-free notice of a locked chat, one message or several.
     notice_one: String,
     notice_many: String,
-    /// A Yapp reminder's title: `{app}` and the reminder's `{title}` (`webxdc/reminders.rs`).
+    /// A Yapp reminder's title, a fixed host label the Yapp cannot write: `{app}` (its name,
+    /// never one posing as the product) and `{chat}` (`webxdc/reminders.rs`).
     #[serde(default)]
     yapp_title: String,
     /// A Yapp reminder's body while message text is hidden.
@@ -409,6 +410,46 @@ pub(crate) fn yapp_reminder_open(
     }
 }
 
+/// The chat a Yapp reminder belongs to, as this device names it: the friend, the group, or
+/// "Space › #channel"; the app's name when the device has none yet.
+fn yapp_chat_name(policy: &Policy, target: &crate::webxdc::notify::ReminderTarget) -> String {
+    use crate::webxdc::notify::ReminderTarget;
+    match target {
+        ReminderTarget::Direct {
+            peer_account_id, ..
+        } => policy
+            .contacts
+            .get(peer_account_id)
+            .cloned()
+            .unwrap_or_else(|| policy.copy.locked_title.clone()),
+        ReminderTarget::Channel {
+            space_id,
+            channel_id,
+            ..
+        } => {
+            let Some(space) = policy.spaces.get(space_id) else {
+                return policy.copy.locked_title.clone();
+            };
+            match space.channels.get(channel_id) {
+                Some(channel) if !space.group => render(
+                    &policy.copy.channel_title,
+                    &[("space", &space.name), ("channel", channel)],
+                ),
+                _ => space.name.clone(),
+            }
+        }
+    }
+}
+
+/// A reminder's own words as one body: its title, then its text when it has one.
+pub(crate) fn yapp_reminder_body(title: &str, body: &str) -> String {
+    if body.is_empty() {
+        title.to_owned()
+    } else {
+        format!("{title} — {body}")
+    }
+}
+
 /// The tap target of a Yapp reminder, as `noticeTarget.ts` reads it (the conversation, plus
 /// the Yapp to open there).
 pub(crate) fn yapp_target(
@@ -447,10 +488,14 @@ pub(crate) fn yapp_reminder_notices(
             Notice {
                 title: render(
                     &copy.yapp_title,
-                    &[("app", &reminder.app), ("title", &reminder.title)],
+                    &[
+                        ("app", &reminder.app),
+                        ("chat", &yapp_chat_name(policy, &reminder.target)),
+                    ],
                 ),
+                // The Yapp's own words only where message text may show.
                 body: if policy.show_content {
-                    reminder.body.clone()
+                    yapp_reminder_body(&reminder.title, &reminder.body)
                 } else {
                     copy.yapp_hidden_body.clone()
                 },

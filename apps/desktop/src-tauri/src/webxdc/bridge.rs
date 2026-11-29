@@ -1132,6 +1132,7 @@ fn notify_gate(scope: &BridgeScope) -> Result<(), &'static str> {
     match scope.state.yapp_notify().read(|document| {
         document.state(
             &scope.yapp.identity,
+            &scope.yapp.hash,
             crate::webxdc::archive::YappPermission::Notifications,
         )
     }) {
@@ -1158,6 +1159,7 @@ fn notify_schedule(
                 request,
                 &scope.instance,
                 &scope.yapp.identity,
+                &scope.yapp.hash,
                 &scope.yapp.name,
                 &scope.yapp.target,
                 now,
@@ -2016,6 +2018,7 @@ mod tests {
             realtime: Arc::new(RealtimeLink::default()),
             yapp: Arc::new(crate::webxdc::reminders::YappFacts {
                 identity: TEST_IDENTITY.to_owned(),
+                hash: TEST_HASH.to_owned(),
                 name: "Test app".to_owned(),
                 wants_notifications: true,
                 target: crate::webxdc::notify::ReminderTarget::Direct {
@@ -2026,6 +2029,7 @@ mod tests {
         }
     }
 
+    const TEST_HASH: &str = "1515151515151515151515151515151515151515151515151515151515151515";
     const TEST_IDENTITY: &str =
         "hash:1515151515151515151515151515151515151515151515151515151515151515";
 
@@ -2059,6 +2063,7 @@ mod tests {
         scope.state.yapp_notify().change(|document| {
             document.answer(
                 TEST_IDENTITY,
+                TEST_HASH,
                 crate::webxdc::archive::YappPermission::Notifications,
                 allow,
             );

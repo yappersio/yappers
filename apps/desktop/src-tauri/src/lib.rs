@@ -765,6 +765,8 @@ pub fn run() {
             webxdc::reminders::webxdc_permission_answer,
             webxdc::reminders::yapp_notifications_setting,
             webxdc::reminders::yapp_notifications_set_enabled,
+            webxdc::reminders::yapp_reminders_ack,
+            webxdc::theme::webxdc_set_theme,
             webxdc::webxdc_send_instance,
             webxdc::webxdc_channel_instance,
             webxdc::webxdc_send_channel_instance,

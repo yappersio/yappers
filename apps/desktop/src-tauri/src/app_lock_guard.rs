@@ -38,6 +38,8 @@ pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[
     "chat_lock_close",
     "chat_lock_status",
     "clear_system_notifications",
+    "yapp_reminders_ack",
+    "webxdc_set_theme",
     "connection_privacy_get",
     "contact_presence",
     "content_cache_usage",
