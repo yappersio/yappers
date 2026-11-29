@@ -218,6 +218,18 @@ impl RelationshipDocument {
         Ok(outcomes)
     }
 
+    /// The document's heads, sorted, without serializing it.
+    pub fn heads(&mut self) -> Vec<[u8; 32]> {
+        let mut heads = self
+            .document
+            .get_heads()
+            .into_iter()
+            .map(|head| head.0)
+            .collect::<Vec<_>>();
+        heads.sort_unstable();
+        heads
+    }
+
     pub fn save(&mut self) -> Result<RelationshipDocumentSnapshot, RelationshipDocumentError> {
         let bytes = self.document.save_nocompress();
         ensure_document_bytes(bytes.len(), self.limits)?;

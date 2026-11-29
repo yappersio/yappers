@@ -109,6 +109,12 @@ impl HubApp {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Test-only: relationship documents this thread parsed from the store.
+    pub(super) static COLD_LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub struct RelationshipDocumentRegistry<'store> {
     store: &'store Store,
     repository: DocumentRepository<'store>,
@@ -131,6 +137,21 @@ impl<'store> RelationshipDocumentRegistry<'store> {
         (PersistedRelationshipDocument, Option<PeerSyncStateSnapshot>),
         RelationshipDocumentRegistryError,
     > {
+        self.load_for_peer_reusing(descriptor, peer_key, None)
+    }
+
+    /// [`Self::load_for_peer`], reusing `held` -- the document a session kept from its last
+    /// turn -- while the store still holds that exact revision and heads, so a session parses
+    /// the history once instead of on every turn.
+    pub(super) fn load_for_peer_reusing(
+        &self,
+        descriptor: RelationshipDocumentDescriptor,
+        peer_key: PeerSyncKey,
+        held: Option<PersistedRelationshipDocument>,
+    ) -> Result<
+        (PersistedRelationshipDocument, Option<PeerSyncStateSnapshot>),
+        RelationshipDocumentRegistryError,
+    > {
         let loaded = self
             .repository
             .get_relationship_with_peer_sync_state(&descriptor, peer_key)?;
@@ -139,9 +160,17 @@ impl<'store> RelationshipDocumentRegistry<'store> {
                 if snapshot.descriptor != descriptor {
                     return Err(RelationshipDocumentRegistryError::DescriptorMismatch);
                 }
+                if let Some(mut held) = held.filter(|held| {
+                    held.descriptor == descriptor && held.revision == Some(snapshot.revision)
+                }) && held.document.heads() == snapshot.heads
+                {
+                    return Ok((held, loaded.peer_state));
+                }
+                #[cfg(test)]
+                COLD_LOADS.with(|loads| loads.set(loads.get() + 1));
                 let mut document =
                     RelationshipDocument::load(descriptor.id_body.clone(), &snapshot.bytes)?;
-                if document.save()?.heads != snapshot.heads {
+                if document.heads() != snapshot.heads {
                     return Err(RelationshipDocumentRegistryError::PersistedHeadsMismatch);
                 }
                 (document, Some(snapshot.revision))

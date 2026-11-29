@@ -209,6 +209,64 @@ impl<'store> DocumentRegistry<'store> {
         Ok(value)
     }
 
+    /// Runs `run` on this device's verified document for a local write, under the caller's
+    /// owner lock: the cached object for the exact stored summary, else one cold load, else a
+    /// new document (`None` summary). Like [`Self::with_peer_document`], `run` reports how it
+    /// left the document and a committed one is kept in the cache at its new summary.
+    pub(super) fn with_local_document<T>(
+        &self,
+        descriptor: &AccountDocumentDescriptor,
+        actor: &DocumentActor,
+        limits: DocumentLimits,
+        run: impl FnOnce(&mut SignedOpDocument, Option<&DocumentSummary>) -> (T, CachedUpdate),
+    ) -> Result<T, DocumentRegistryError> {
+        let stored_descriptor = to_store_descriptor(descriptor)?;
+        let summary = self
+            .repository
+            .summary(descriptor.account_id, descriptor.document_id)?;
+        if summary
+            .as_ref()
+            .is_some_and(|summary| summary.descriptor != stored_descriptor)
+        {
+            return Err(DocumentRegistryError::DescriptorMismatch);
+        }
+        let mut run = Some(run);
+        if let (Some(cache), Some(summary)) =
+            (self.cache.filter(|cache| cache.enabled()), summary.as_ref())
+            && let Some(value) = cache.update(summary, actor, limits, |document| {
+                let run = run.take().expect("cache runs a hit once");
+                run(document, Some(summary))
+            })
+        {
+            return Ok(value);
+        }
+        let run = run.take().expect("a cache miss leaves the run unused");
+        let (mut document, summary) = match self
+            .repository
+            .get(descriptor.account_id, descriptor.document_id)?
+        {
+            Some(snapshot) => {
+                let (document, summary) =
+                    self.load_snapshot(descriptor, &stored_descriptor, actor, limits, snapshot)?;
+                (document, Some(summary))
+            }
+            None => (
+                SignedOpDocument::create(descriptor.clone(), actor.clone(), limits)?,
+                None,
+            ),
+        };
+        let (value, update) = run(&mut document, summary.as_ref());
+        let admitted = match update {
+            CachedUpdate::Unchanged => summary,
+            CachedUpdate::Committed(summary) => Some(summary),
+            CachedUpdate::Discard => None,
+        };
+        if let (Some(cache), Some(summary)) = (self.cache, admitted) {
+            cache.remember(summary, actor.clone(), limits, document);
+        }
+        Ok(value)
+    }
+
     fn load_snapshot(
         &self,
         descriptor: &AccountDocumentDescriptor,
@@ -351,6 +409,30 @@ impl<'store> DocumentRegistry<'store> {
         persisted.revision = Some(snapshot.revision);
         Ok(snapshot.revision)
     }
+
+    /// Persists a local append to the stored document at `summary`. Every peer's sync state
+    /// stays: the append only adds changes, so the heads each sibling shared are still held.
+    pub(super) fn persist_local_append(
+        &self,
+        document: &mut SignedOpDocument,
+        summary: &DocumentSummary,
+    ) -> Result<DocumentSummary, DocumentRegistryError> {
+        let descriptor = to_store_descriptor(document.descriptor())?;
+        if descriptor != summary.descriptor {
+            return Err(DocumentRegistryError::DescriptorMismatch);
+        }
+        let heads = canonical_heads(document.heads());
+        let bytes = document.save()?;
+        let snapshot =
+            self.repository
+                .compare_and_extend(&descriptor, summary.revision, &heads, &bytes)?;
+        Ok(DocumentSummary {
+            descriptor: snapshot.descriptor,
+            revision: snapshot.revision,
+            heads: snapshot.heads,
+            byte_len: snapshot.bytes.len(),
+        })
+    }
 }
 
 pub struct PersistedSignedOpDocument {
@@ -371,10 +453,6 @@ impl PersistedSignedOpDocument {
 
     pub const fn document_mut(&mut self) -> &mut SignedOpDocument {
         &mut self.document
-    }
-
-    pub(super) fn set_revision(&mut self, revision: u64) {
-        self.revision = Some(revision);
     }
 }
 
