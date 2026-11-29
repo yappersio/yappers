@@ -605,8 +605,11 @@ pub fn normalised_domain(domain: &str) -> bool {
 
 /// The version of the governance rules and checkpoint row encoding this build
 /// computes a checkpoint's roots with. A checkpoint of another version has no
-/// effect here: its roots were computed by other rules.
-pub const GOVERNANCE_RULES_VERSION: u16 = 1;
+/// effect here: its roots were computed by other rules. Version 2: the
+/// never-brick rule changes (unknown records lack only their own effect, a
+/// repeat ban has none, channel creation is a rate, an app pin never skips an
+/// epoch).
+pub const GOVERNANCE_RULES_VERSION: u16 = 2;
 
 /// Reserved: field 1 of a checkpoint action's extension region. Odd, so
 /// critical: a build that does not know it stores the checkpoint without

@@ -5735,56 +5735,62 @@ fn ineffective_checkpoint_candidates_do_not_replay_history() {
     assert!(evaluator.checkpoint_digest(mismatch).is_none());
 }
 
-/// `GOVERNANCE_RULES_VERSION`: a checkpoint computed under other rules is
-/// stored without effect, and the author's next record on its chain still
+/// `GOVERNANCE_RULES_VERSION`: a checkpoint computed under other rules -- an
+/// older build's or a newer one's -- is stored without effect, and the author's next record on its chain still
 /// has its own.
 #[test]
 fn a_checkpoint_of_another_rules_version_is_stored_without_effect() {
-    let cast = cast();
-    let mut story = Story::new(&cast, 71, member_bits());
-    let mut last = story.genesis;
-    for index in 1..=u8::MAX {
-        let mut target = [index; 32];
-        target[0] = 0xb0;
-        last = story.invite(0, AccountId::from_bytes(target), vec![]);
-    }
-    let digest = evaluate(&story.inputs())
-        .checkpoint_digest_at(story.space(), &[last])
+    // Version 1 is what builds before the never-brick rule changes compute.
+    for rules in [
+        1,
+        hub_core::room_scoped_control::GOVERNANCE_RULES_VERSION + 1,
+    ] {
+        let cast = cast();
+        let mut story = Story::new(&cast, 71, member_bits());
+        let mut last = story.genesis;
+        for index in 1..=u8::MAX {
+            let mut target = [index; 32];
+            target[0] = 0xb0;
+            last = story.invite(0, AccountId::from_bytes(target), vec![]);
+        }
+        let digest = evaluate(&story.inputs())
+            .checkpoint_digest_at(story.space(), &[last])
+            .unwrap();
+        let control = RoomScopedControlAction::governance_checkpoint(
+            &hub_core::room_scoped_control::RoomGovernanceCheckpointAction {
+                version: WireVersion::new(),
+                rules,
+                previous: None,
+                covered_chains: digest.covered_chains,
+                covered_root: [0x77; 32],
+                state_rows: digest.state_rows,
+                state_root: [0x77; 32],
+                stub_count: digest.stub_count,
+                stub_root: [0x77; 32],
+                ext: Default::default(),
+            },
+        )
         .unwrap();
-    let control = RoomScopedControlAction::governance_checkpoint(
-        &hub_core::room_scoped_control::RoomGovernanceCheckpointAction {
-            version: WireVersion::new(),
-            rules: hub_core::room_scoped_control::GOVERNANCE_RULES_VERSION + 1,
-            previous: None,
-            covered_chains: digest.covered_chains,
-            covered_root: [0x77; 32],
-            state_rows: digest.state_rows,
-            state_root: [0x77; 32],
-            stub_count: digest.stub_count,
-            stub_root: [0x77; 32],
-            ext: Default::default(),
-        },
-    )
-    .unwrap();
-    story.tick();
-    let checkpoint = story.space_record(0, &control, vec![last]);
-    let renamed = RoomScopedControlAction::space_updated(
-        &hub_core::room_scoped_control::RoomSpaceUpdatedAction {
-            version: WireVersion::new(),
-            name: Some(RoomName::new("Renamed Space".to_string()).unwrap()),
-            description: None,
-            ext: Default::default(),
-        },
-    )
-    .unwrap();
-    story.tick();
-    let after = story.space_record(0, &renamed, vec![checkpoint]);
-    let evaluator = evaluate(&story.inputs());
-    assert_eq!(
-        verdict(&evaluator, checkpoint),
-        GovernanceVerdict::NoEffect(ScopedRejectReason::CheckpointRulesVersion)
-    );
-    assert_eq!(verdict(&evaluator, after), GovernanceVerdict::Effective);
+        story.tick();
+        let checkpoint = story.space_record(0, &control, vec![last]);
+        let renamed = RoomScopedControlAction::space_updated(
+            &hub_core::room_scoped_control::RoomSpaceUpdatedAction {
+                version: WireVersion::new(),
+                name: Some(RoomName::new("Renamed Space".to_string()).unwrap()),
+                description: None,
+                ext: Default::default(),
+            },
+        )
+        .unwrap();
+        story.tick();
+        let after = story.space_record(0, &renamed, vec![checkpoint]);
+        let evaluator = evaluate(&story.inputs());
+        assert_eq!(
+            verdict(&evaluator, checkpoint),
+            GovernanceVerdict::NoEffect(ScopedRejectReason::CheckpointRulesVersion)
+        );
+        assert_eq!(verdict(&evaluator, after), GovernanceVerdict::Effective);
+    }
 }
 
 /// P-SPACE-CHECKPOINTS "Freeze decisions": a checkpoint carrying the
