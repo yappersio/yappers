@@ -875,7 +875,7 @@ const SCOPED_SYNC_MAX_WANTED_PULLS: usize = 64;
 const SCOPED_SYNC_PULL_PATIENCE: Duration = SCOPED_SYNC_ANTI_ENTROPY_INTERVAL;
 /// ADR 0055 plan slice S46g: the most tips pages one served pull takes,
 /// 32,768 chains.
-const SCOPED_SYNC_MAX_PULL_TIP_PAGES: u16 = 64;
+pub(super) const SCOPED_SYNC_MAX_PULL_TIP_PAGES: u16 = 64;
 /// ADR 0055 plan slice S46g: how many positions of one chain a pull's
 /// responder reads ahead from the index at once while merging; it reads the
 /// operation of the next alone.
@@ -3533,7 +3533,9 @@ async fn handle_inbound_frame(
                 })?;
                 return Ok(LoopControl::Continue);
             }
-            match serve_topic_pull(app, room_id, peer_account_id, queue, peer, pull) {
+            match serve_topic_pull_off_worker(app, room_id, peer_account_id, queue, peer, pull)
+                .await
+            {
                 Err(ScopedSyncError::App(ScopedRoomError::Pending { .. })) => {
                     // No window was sent; retry after the owned index work settles.
                     peer.served.remove(&topic);
@@ -6089,7 +6091,7 @@ fn serve_topic_pull(
     room_id: RoomId,
     peer_account_id: AccountId,
     queue: &WriterQueue,
-    peer: &mut PeerKnowledge,
+    pulls: &mut BTreeMap<RoomScopeId, ServedPull>,
     pull: RoomScopedTopicPull,
 ) -> Result<(), ScopedSyncError> {
     #[cfg(any(test, feature = "swarm-hooks"))]
@@ -6108,7 +6110,7 @@ fn serve_topic_pull(
         pull
     };
     if pull.continuation {
-        match peer.served.get(&topic) {
+        match pulls.get(&topic) {
             None => return send_pull_end(queue, topic, 0, false),
             Some(served) if !served.ready || served.part != pull.part => {
                 return Err(ScopedSyncError::Protocol(
@@ -6122,23 +6124,22 @@ fn serve_topic_pull(
             room_id,
             peer_account_id,
             queue,
-            peer,
+            pulls,
             topic,
             pull.window,
         );
     }
     if pull.tips_page == 0 {
-        if !peer.served.contains_key(&topic)
-            && peer.served.len() >= SCOPED_SYNC_MAX_PULLS
-            && let Some(oldest) = peer
-                .served
+        if !pulls.contains_key(&topic)
+            && pulls.len() >= SCOPED_SYNC_MAX_PULLS
+            && let Some(oldest) = pulls
                 .iter()
                 .min_by_key(|(_, served)| served.started)
                 .map(|(topic, _)| *topic)
         {
-            peer.served.remove(&oldest);
+            pulls.remove(&oldest);
         }
-        peer.served.insert(
+        pulls.insert(
             topic,
             ServedPull {
                 part: pull.part,
@@ -6157,7 +6158,7 @@ fn serve_topic_pull(
     // SYNC-ROBUST: a later tips page of no pull this side serves -- one a
     // fresh pull pushed out, say -- ends that pull like a continuation of
     // one, never the session.
-    let Some(served) = peer.served.get_mut(&topic) else {
+    let Some(served) = pulls.get_mut(&topic) else {
         return send_pull_end(queue, topic, 0, false);
     };
     if served.ready
@@ -6181,10 +6182,56 @@ fn serve_topic_pull(
         room_id,
         peer_account_id,
         queue,
-        peer,
+        pulls,
         topic,
         pull.window,
     )
+}
+
+/// How many topic pulls the device serves at once across all its sessions, each on tokio's
+/// blocking pool: a pull's tips lookups and its governance order read the store for as long
+/// as the requester's tips and the topic's history make them, so none runs on an async
+/// worker, and a flood of pulls from many sessions waits here instead of taking the whole
+/// blocking pool.
+const PULL_SERVE_LANE: usize = 4;
+
+/// The lane [`PULL_SERVE_LANE`] bounds.
+static PULL_SERVE_PERMITS: tokio::sync::Semaphore =
+    tokio::sync::Semaphore::const_new(PULL_SERVE_LANE);
+
+/// [`serve_topic_pull`] off the async workers, in the bounded pull lane. The session awaits
+/// it before it reads its next frame, so one session has at most one pull served at a time;
+/// the pulls it serves travel to the blocking task and back. A serve that panicked ends the
+/// session as a panicked task would.
+async fn serve_topic_pull_off_worker(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    peer_account_id: AccountId,
+    queue: &WriterQueue,
+    peer: &mut PeerKnowledge,
+    pull: RoomScopedTopicPull,
+) -> Result<(), ScopedSyncError> {
+    let _permit = PULL_SERVE_PERMITS
+        .acquire()
+        .await
+        .map_err(|_| ScopedSyncError::TaskPanicked)?;
+    let mut pulls = std::mem::take(&mut peer.served);
+    let app = Arc::clone(app);
+    let queue = queue.downgrade();
+    let (pulls, result) = tokio::task::spawn_blocking(move || {
+        // The session holds its queue until this returns; a gone one serves nothing.
+        let result = match queue.upgrade() {
+            Some(queue) => {
+                serve_topic_pull(&app, room_id, peer_account_id, &queue, &mut pulls, pull)
+            }
+            None => Ok(()),
+        };
+        (pulls, result)
+    })
+    .await
+    .map_err(|_| ScopedSyncError::TaskPanicked)?;
+    peer.served = pulls;
+    result
 }
 
 /// ADR 0055 plan slice S46g: where a served pull goes on after on each chain
@@ -6253,7 +6300,7 @@ fn serve_pull_window(
     room_id: RoomId,
     peer_account_id: AccountId,
     queue: &WriterQueue,
-    peer: &mut PeerKnowledge,
+    pulls: &mut BTreeMap<RoomScopeId, ServedPull>,
     topic: RoomScopeId,
     window: u16,
 ) -> Result<(), ScopedSyncError> {
@@ -6265,10 +6312,10 @@ fn serve_pull_window(
         }
     }
     if scopes.is_empty() {
-        peer.served.remove(&topic);
+        pulls.remove(&topic);
         return send_pull_end(queue, topic, 0, false);
     }
-    let Some(served) = peer.served.get_mut(&topic) else {
+    let Some(served) = pulls.get_mut(&topic) else {
         return send_pull_end(queue, topic, 0, false);
     };
     let mut entitlement = objects::ObjectEntitlement::new(peer_account_id);
@@ -6282,7 +6329,7 @@ fn serve_pull_window(
     };
     let objects_from = served.objects_from.unwrap_or(0);
     if complete {
-        peer.served.remove(&topic);
+        pulls.remove(&topic);
     }
     // SYNC-ROBUST: a window travels on the writer's bulk class, behind live
     // pushes but for its guaranteed share (`super::writer`).
@@ -6301,7 +6348,7 @@ fn serve_pull_window(
             _ => 0,
         };
         if !queue.enqueue_bulk(frame)? {
-            peer.served.remove(&topic);
+            pulls.remove(&topic);
             return send_pull_end(queue, topic, pull_window(queued), false);
         }
         queued += carried;
@@ -7665,7 +7712,24 @@ pub(super) fn serve_topic_pulls_for_test(
 ) -> Result<(), ScopedSyncError> {
     let mut peer = PeerKnowledge::default();
     for pull in pulls {
-        serve_topic_pull(app, room_id, peer_account_id, queue, &mut peer, pull)?;
+        serve_topic_pull(app, room_id, peer_account_id, queue, &mut peer.served, pull)?;
+    }
+    Ok(())
+}
+
+/// Test-only: [`serve_topic_pulls_for_test`] as a session serves them, each off the async
+/// workers in the bounded pull lane ([`serve_topic_pull_off_worker`]).
+#[cfg(test)]
+pub(super) async fn serve_topic_pulls_as_session_for_test(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    peer_account_id: AccountId,
+    queue: &WriterQueue,
+    pulls: Vec<RoomScopedTopicPull>,
+) -> Result<(), ScopedSyncError> {
+    let mut peer = PeerKnowledge::default();
+    for pull in pulls {
+        serve_topic_pull_off_worker(app, room_id, peer_account_id, queue, &mut peer, pull).await?;
     }
     Ok(())
 }
