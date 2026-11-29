@@ -9,6 +9,9 @@
 // (an Android System WebView too old for the app view), `catalog=confirmed`
 // (the account already answered the GitHub notice), `approom=empty` (S6: Tokyo's app room has no
 // app yet), `approom=ledger` (its app is a ledger), `approom=member` (the reader cannot set apps).
+// 2026-11-29: `yapp=events` adds a pinned Events message to Kenji's chat (its manifest asks for
+// notifications), `pins=yapps` pins #general's Checklist, and `notify=granted|denied|off` is the
+// Events Yapp's permission (default: never asked).
 
 import { dmContentId } from "./dm-files-backend.mjs";
 import { accountId, categoryId, channelId, hexId, spaceId } from "./ids.mjs";
@@ -56,6 +59,17 @@ export function seedWebxdcMessages(world) {
     ["in", 15, "Made us a list for Saturday", [{ file: "checklist.xdc", type: "application/zip", bytes: 62_743, state: "available" }]],
     ["out", 12, "Rematch tonight?", [{ file: "tictactoe.xdc", type: "application/zip", bytes: 18_211, state: "available" }]],
   );
+  const params = new URLSearchParams(window.location.search);
+  if (params.get("yapp") === "events") {
+    history.messages.push(
+      ["in", 8, "Board games on Saturday?", [{ file: "events.xdc", type: "application/zip", bytes: 18_767, state: "available" }]],
+    );
+    world.dmPinned = { ...(world.dmPinned ?? {}), [KENJI]: [history.messages.length - 1] };
+  }
+  if (params.get("pins") === "yapps") {
+    const app = general?.messages.at(-1);
+    if (app !== undefined) app.pinned = true;
+  }
 }
 
 function deliveryIdFor(peerAccountId, seq) {
@@ -65,7 +79,21 @@ function deliveryIdFor(peerAccountId, seq) {
 const APPS = {
   "checklist.xdc": { name: "Checklist", summary: "3 of 5 done · next: rain jackets", updates: 14, bytes: 3_412 },
   "tictactoe.xdc": { name: "Tic-tac-toe", summary: null, updates: 0, bytes: 0 },
+  "events.xdc": { name: "Events", summary: "Sat 17:00 · Moda · 12 going", updates: 13, bytes: 2_210 },
 };
+
+/** What each app's manifest says about itself (`webxdc_manifest`); Events asks for notifications. */
+function manifestOf(fileName) {
+  const events = fileName === "events.xdc";
+  return {
+    description: events ? "Set a time and place, see who's going, get a reminder and export it to your calendar." : null,
+    author: "Yappers",
+    homepage: "https://yappers.io/yapps/",
+    categories: events ? ["social", "productivity"] : ["productivity"],
+    l10n: {},
+    permissions: events ? ["notifications"] : [],
+  };
+}
 
 export function seededWebxdcInstances(world, localAccountId) {
   const history = world.directMessages[KENJI];
@@ -90,6 +118,7 @@ export function seededWebxdcInstances(world, localAccountId) {
       lastSerial: app.updates,
       lastSeenSerial: app.updates,
       summary: app.summary,
+      needsNewer: false,
     }];
   });
 }
@@ -166,6 +195,11 @@ const OFFICIAL_YAPPS = [
 /** The stand-in app's markup: a checklist or a board, in the app's own plain colours. */
 function mockApp(fileName) {
   const box = "font:14px/1.4 system-ui,sans-serif;color:#1d2330;background:#f6f7f9;height:100%;padding:16px;box-sizing:border-box;";
+  if (fileName === "events.xdc") {
+    const people = (names) => names.map((name) => `<li style="padding:2px 0">${name}</li>`).join("");
+    const choice = (label, on) => `<span style="flex:1;text-align:center;padding:8px;border-radius:10px;border:1px solid ${on ? "#5b3fd1" : "#dcd8ea"};background:${on ? "#ece7ff" : "transparent"};font-weight:600">${label}</span>`;
+    return `<div style="${box}background:#f5f4fb"><div style="font-weight:700;font-size:20px;margin-bottom:12px">Events</div><div style="background:#fff;border:1px solid #dcd8ea;border-radius:12px;padding:14px;display:grid;gap:8px"><div style="font-weight:700;font-size:18px">Board games night</div><div style="font-weight:600">Saturday, 5 December 2026 at 17:00 (GMT+3)</div><div>Moda</div><div style="color:#5e5a74;font-size:13px">Organized by Kenji</div><div style="display:flex;gap:8px">${choice("Going", true)}${choice("Maybe", false)}${choice("Can't go", false)}</div><div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;font-size:13px"><div><b>Going · 12</b><ul style="list-style:none;margin:4px 0 0;padding:0">${people(["Ada", "Aiko", "Deniz", "Emre"])}</ul></div><div><b>Maybe · 2</b><ul style="list-style:none;margin:4px 0 0;padding:0">${people(["Mina", "Tom"])}</ul></div><div><b>Can't go · 1</b><ul style="list-style:none;margin:4px 0 0;padding:0">${people(["Sara"])}</ul></div></div><div style="display:flex;gap:8px;flex-wrap:wrap"><span style="padding:8px 14px;border-radius:12px;border:1px solid #5b3fd1;background:#ece7ff;font-weight:600">Reminder set</span><span style="padding:8px 14px;border-radius:12px;border:1px solid #dcd8ea;font-weight:600">Export .ics</span></div></div></div>`;
+  }
   if (fileName === "tictactoe.xdc") {
     const cells = ["X", "O", "", "", "X", "", "O", "", ""].map((mark) =>
       `<div style="display:grid;place-items:center;background:#fff;border-radius:8px;font-size:32px;font-weight:700;color:${mark === "X" ? "#2f6fdb" : "#d9483b"}">${mark}</div>`).join("");
@@ -197,6 +231,13 @@ export function createWebxdcBackend({ world, localAccountId, params, emit }) {
     return structuredClone(yapp);
   }
   let instances = seededWebxdcInstances(world, localAccountId);
+  // 2026-11-29: the Events Yapp's permission and the Settings switch.
+  let eventsPermission = params.get("notify") ?? "prompt";
+  let notificationsEnabled = eventsPermission !== "off";
+  const permissionsOf = (bundleHash) => ({
+    notifications: !notificationsEnabled ? "off"
+      : bundleHash === hexId("bundle:events.xdc") ? (eventsPermission === "off" ? "prompt" : eventsPermission) : "prompt",
+  });
   let open = null;
   let visible = false;
 
@@ -287,6 +328,7 @@ export function createWebxdcBackend({ world, localAccountId, params, emit }) {
         lastSerial: 3,
         lastSeenSerial: 3,
         summary: "3 of 5 done",
+        needsNewer: false,
       });
     }
     return channelApps.get(operationId);
@@ -300,6 +342,7 @@ export function createWebxdcBackend({ world, localAccountId, params, emit }) {
     bundleBytes: 48_211,
     stateEpoch: 1,
     ledger: appRoom === "ledger",
+    needsNewer: false,
     pinnedBy: accountId("aiko"),
     pinnedAtMs: Date.now() - 2 * 24 * 60 * 60 * 1000,
     instance: hexId("webxdc:room:chess").slice(0, 32),
@@ -327,6 +370,7 @@ export function createWebxdcBackend({ world, localAccountId, params, emit }) {
       lastSerial: 0,
       lastSeenSerial: 0,
       summary: null,
+      needsNewer: false,
     };
   }
 
@@ -342,6 +386,17 @@ export function createWebxdcBackend({ world, localAccountId, params, emit }) {
     webxdc_status: () => status(),
     webxdc_instances: ({ peerAccountId }) => instances.filter((item) => item.peerAccountId === peerAccountId),
     webxdc_instance: ({ instance }) => find(instance),
+    webxdc_manifest: ({ request }) => manifestOf(find(request.instance).bundleFileName),
+    webxdc_permissions: ({ request }) => permissionsOf(request.bundleHash),
+    webxdc_permission_answer: ({ request }) => {
+      if (request.bundleHash === hexId("bundle:events.xdc")) eventsPermission = request.allow ? "granted" : "denied";
+      return permissionsOf(request.bundleHash);
+    },
+    yapp_notifications_setting: () => ({ enabled: notificationsEnabled }),
+    yapp_notifications_set_enabled: ({ request }) => {
+      notificationsEnabled = request.enabled;
+      return { enabled: notificationsEnabled };
+    },
     webxdc_open: ({ request }) => {
       if (!available) refuse("webxdc_unavailable");
       if (open !== null) refuse("webxdc_busy");
