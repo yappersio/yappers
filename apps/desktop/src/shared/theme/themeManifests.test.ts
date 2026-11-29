@@ -49,9 +49,10 @@ describe("pack manifests", () => {
   });
 
   it("gives every pack its own traffic, loader and member panel art", async () => {
-    // Seven lazy decor kits, loaded together: one after another exceeds the
-    // default timeout when the full suite is running on a busy machine, so
-    // this test gets a longer allowance than the default 5 s.
+    // Seven lazy decor kits, loaded together. The time goes to transforming
+    // their modules on first import (4-10 s alone on the dev PC), so a loaded
+    // full run, where every worker transforms at once, once passed 15 s. Keep
+    // every assertion and give the cold aggregate import a full minute.
     const packs = await Promise.all(EXPERIENCE_IDS.map(async (experience) => {
       const pack = getThemePack(experience);
       return { experience, pack, decor: await pack.decor() };
@@ -61,5 +62,5 @@ describe("pack manifests", () => {
       expect(decor.LoaderArt, `${experience} LoaderArt`).toBeTypeOf("function");
       expect(pack.memberPanel.metrics.row).toBeGreaterThan(0);
     }
-  }, 15_000);
+  }, 60_000);
 });
