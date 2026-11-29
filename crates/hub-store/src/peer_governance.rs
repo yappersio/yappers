@@ -709,7 +709,8 @@ fn evict_room_overflow_within(
 }
 
 /// Drops one stored closure, its frontier and its last use, and takes its records and bytes
-/// off the account and directory usage. Its trusted manifests stay: other stores share them.
+/// off the account and directory usage. The peer's trusted manifests go with the last thing on
+/// this device that holds them ([`release_unheld_peer_manifests_in_write`]).
 fn remove_pair_in_write(
     write: &WriteTransaction,
     frontier: &PeerGovernanceFrontier,
@@ -777,7 +778,76 @@ fn remove_pair_in_write(
         repository_usage::DIRECTORY_USAGE_KEY.as_slice(),
         repository_usage::encode_peer_governance_directory_usage(&directory)?.as_slice(),
     )?;
+    drop(directory_usage);
+    release_unheld_peer_manifests_in_write(write, peer_account)?;
     Ok(())
+}
+
+/// Drops `peer_account`'s trusted manifests once nothing on this device holds the account: it
+/// is no local account, no local account keeps its governance closure or a relationship
+/// reservation for it, and no HubCard of it is stored. Its manifests derive from the closure
+/// just dropped, and the closure the next handshake or refresh fetches stores them again. So
+/// the trusted manifests follow the accounts this device holds now, never every Space member
+/// it ever met. Returns whether they were dropped.
+pub(crate) fn release_unheld_peer_manifests_in_write(
+    write: &WriteTransaction,
+    peer_account: AccountId,
+) -> Result<bool, PeerGovernanceStoreError> {
+    if crate::account_evidence::is_local_account_in_write(write, peer_account)
+        .map_err(|_| PeerGovernanceStoreError::Corrupt)?
+    {
+        return Ok(false);
+    }
+    // The local accounts: those whose own governance this store keeps, and those it keeps
+    // peer governance under.
+    let mut locals = std::collections::BTreeSet::new();
+    for table in [schema::GOVERNANCE_FRONTIER, schema::PEER_GOVERNANCE_USAGE] {
+        let table = write.open_table(table)?;
+        for entry in table.iter()? {
+            let (key, _) = entry?;
+            locals.insert(AccountId::from_bytes(
+                key.value()
+                    .try_into()
+                    .map_err(|_| PeerGovernanceStoreError::Corrupt)?,
+            ));
+        }
+    }
+    {
+        let frontiers = write.open_table(schema::PEER_GOVERNANCE_FRONTIER)?;
+        for local in &locals {
+            if frontiers
+                .get(frontier_key(*local, peer_account).as_slice())?
+                .is_some()
+                || crate::relationship::reservation::peer_reserved_in_write(
+                    write,
+                    *local,
+                    peer_account,
+                )
+                .map_err(|_| PeerGovernanceStoreError::Corrupt)?
+            {
+                return Ok(false);
+            }
+        }
+    }
+    {
+        let cards = write.open_table(schema::HUB_CARDS)?;
+        let start = peer_account.as_bytes().to_vec();
+        let mut end = peer_account.as_bytes().to_vec();
+        end.extend_from_slice(&[0xff; 128]);
+        if cards
+            .range(start.as_slice()..=end.as_slice())?
+            .next()
+            .transpose()?
+            .is_some()
+        {
+            return Ok(false);
+        }
+    }
+    Ok(
+        crate::manifest::release_account_trusted_in_write(write, peer_account)
+            .map_err(|_| PeerGovernanceStoreError::Corrupt)?
+            > 0,
+    )
 }
 
 pub(crate) fn frontier_in_read(
@@ -1185,6 +1255,67 @@ mod tests {
         assert!(snapshot(peers[0].0).is_some());
         assert!(snapshot(peers[1].0).is_none());
         assert!(snapshot(peers[2].0).is_some());
+        let trusted = |peer: AccountId| store.manifests().trusted_usage(peer).unwrap().records;
+        assert_eq!(trusted(peers[0].0), 1);
+        assert_eq!(
+            trusted(peers[1].0),
+            0,
+            "the evicted member's manifests go with it"
+        );
+        assert_eq!(trusted(peers[2].0), 1);
+        audit(&store.database()).unwrap();
+    }
+
+    /// L5: every Space member ever met used to keep its trusted manifests after its closure was
+    /// evicted, so the store-wide trusted-manifest quota (200,000) filled with history and then
+    /// refused every new manifest, a contact's included. Now the trusted manifests follow the
+    /// closures held: past many times the room budget's worth of members, the store holds the
+    /// manifests of the held members alone, and a member met again is stored again.
+    #[test]
+    fn evicted_members_release_their_manifests_so_the_store_tracks_held_accounts() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let local = AccountId::from_bytes([90; 32]);
+        let mut entropy = CountingEntropy(0);
+        let budget = 2_u64;
+        let total = |store: &Store| {
+            let read = store.database().begin_read().unwrap();
+            let states = read.open_table(schema::MANIFEST_STATE).unwrap();
+            states
+                .get(b"global".as_slice())
+                .unwrap()
+                .map_or(0, |value| {
+                    u64::from_be_bytes(value.value()[10..18].try_into().unwrap())
+                })
+        };
+        let mut met = Vec::new();
+        for _ in 0..24 {
+            let (peer, closure) = peer_closure(&mut entropy);
+            store
+                .peer_governance()
+                .merge_verified_closure(local, peer, &closure)
+                .unwrap();
+            let write = store.database().begin_write().unwrap();
+            evict_room_overflow_within(&write, local, peer, budget, u64::MAX).unwrap();
+            write.commit().unwrap();
+            assert!(
+                total(&store) <= budget,
+                "only the held members' manifests stay"
+            );
+            met.push((peer, closure));
+        }
+        audit(&store.database()).unwrap();
+        let (first, closure) = &met[0];
+        assert_eq!(store.manifests().trusted_usage(*first).unwrap().records, 0);
+        store
+            .peer_governance()
+            .merge_verified_closure(local, *first, closure)
+            .unwrap();
+        assert_eq!(
+            store.manifests().trusted_usage(*first).unwrap().records,
+            1,
+            "a member met again is stored again"
+        );
         audit(&store.database()).unwrap();
     }
 

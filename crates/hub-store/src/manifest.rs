@@ -772,6 +772,86 @@ pub(crate) fn apply_checked_trusted_in_write(
     Ok(prepared.outcome)
 }
 
+/// Drops every trusted manifest of `account_id` and takes them off the account and global
+/// usage. Only for an account nothing on this device holds any more (see
+/// `peer_governance::release_unheld_peer_manifests_in_write`): its manifests derive from a
+/// governance closure the device no longer keeps, and the next closure it fetches for the
+/// account brings them back. Without this, every Space member ever met kept its manifests
+/// forever and the global trusted-manifest quota became a lifetime wall. Returns the rows
+/// dropped.
+pub(crate) fn release_account_trusted_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+) -> Result<u64, ManifestStoreError> {
+    let mut manifests = write.open_table(schema::MANIFESTS)?;
+    let start = manifest_key(account_id, ManifestId::from_bytes([0; 32]));
+    let end = manifest_key(account_id, ManifestId::from_bytes([0xff; 32]));
+    let mut keys = Vec::new();
+    let mut released_bytes = 0_u64;
+    for entry in manifests.range(start.as_slice()..=end.as_slice())? {
+        let (key, value) = entry?;
+        manifest_id_from_key(key.value(), account_id)?;
+        released_bytes = released_bytes
+            .checked_add(u64::try_from(value.value().len()).unwrap_or(u64::MAX))
+            .ok_or(ManifestStoreError::Corrupt(
+                "manifest account byte usage overflow",
+            ))?;
+        keys.push(key.value().to_vec());
+    }
+    let mut states = write.open_table(schema::MANIFEST_STATE)?;
+    let account_key = state::account_key(account_id);
+    let (_, account) = state::read_guard(&states, &account_key)?;
+    if account.records != keys.len() as u64 || account.stored_bytes != released_bytes {
+        return Err(ManifestStoreError::Corrupt(
+            "trusted manifest state is inconsistent",
+        ));
+    }
+    if keys.is_empty() {
+        return Ok(0);
+    }
+    let (_, global) = state::read_guard(&states, state::GLOBAL_KEY)?;
+    let records =
+        global
+            .records
+            .checked_sub(account.records)
+            .ok_or(ManifestStoreError::Corrupt(
+                "trusted manifest state is inconsistent",
+            ))?;
+    let stored_bytes = global
+        .stored_bytes
+        .checked_sub(account.stored_bytes)
+        .ok_or(ManifestStoreError::Corrupt(
+            "trusted manifest state is inconsistent",
+        ))?;
+    if records == 0 || stored_bytes == 0 {
+        // The global row, whose revision keeps every stamp fresh, never goes: a store whose
+        // only trusted manifests are this account's keeps them (the local account's own
+        // manifests are never released, so this is a store without a local account).
+        return Ok(0);
+    }
+    // The revision keeps growing, so a stamp read before the release never matches after.
+    let revision = global
+        .revision
+        .checked_add(1)
+        .ok_or(ManifestStoreError::Corrupt(
+            "trusted manifest revision exhausted",
+        ))?;
+    for key in &keys {
+        manifests.remove(key.as_slice())?;
+    }
+    states.remove(account_key.as_slice())?;
+    states.insert(
+        state::GLOBAL_KEY,
+        state::encode(state::UsageState {
+            revision,
+            records,
+            stored_bytes,
+        })
+        .as_slice(),
+    )?;
+    Ok(keys.len() as u64)
+}
+
 fn check_raw_guard(
     write: &redb::WriteTransaction,
     table: redb::TableDefinition<&'static [u8], &'static [u8]>,
