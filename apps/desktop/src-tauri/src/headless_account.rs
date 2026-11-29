@@ -239,6 +239,7 @@ impl HeadlessAccount {
                 }
             }
         });
+        tokio::spawn(resync_channel_yapps(Arc::clone(&self.state)));
         let mut events = headless_runtime::start_services(&self.state);
         tokio::spawn(async move { while events.recv().await.is_some() {} });
         headless_runtime::network_start(&self.state).await;
@@ -1236,6 +1237,67 @@ fn yapp_name(name: &str) -> String {
 }
 
 /// A channel Yapp's Space and channel as the host states them; `None` for a DM instance.
+/// Rank 69: a member's update to a group or Space Yapp is admitted into the channel's queue,
+/// and only a sync applies it to the instance, which then announces it
+/// (`HubApp::subscribe_webxdc_updates`). The desktop syncs the one app a person has open
+/// (`webxdc::spawn_channel_resync`); a headless account opens none, so it syncs every Yapp it
+/// holds in a channel whose content changed, and its bot's `yapp_update` events follow.
+async fn resync_channel_yapps(state: Arc<DesktopState>) {
+    let mut invalidations = state.subscribe_state_invalidations();
+    loop {
+        let invalidation = match invalidations.recv().await {
+            Ok(invalidation) => invalidation,
+            Err(broadcast::error::RecvError::Lagged(_)) => continue,
+            Err(broadcast::error::RecvError::Closed) => return,
+        };
+        let channels: Vec<(hub_core::ids::RoomId, hub_core::ids::RoomChannelId)> = invalidation
+            .scopes
+            .as_ref()
+            .iter()
+            .filter_map(|scope| match scope {
+                hub_app::StateInvalidationScope::SpaceChannel {
+                    room_id,
+                    channel_id,
+                } => Some((*room_id, *channel_id)),
+                _ => None,
+            })
+            .collect();
+        if channels.is_empty() {
+            continue;
+        }
+        let Ok(records) = state
+            .app()
+            .store()
+            .webxdc_state()
+            .instances(invalidation.account_id)
+        else {
+            continue;
+        };
+        for record in records {
+            let place = match record.place {
+                WebxdcPlace::Channel {
+                    room_id,
+                    channel_id,
+                    ..
+                }
+                | WebxdcPlace::AppRoom {
+                    room_id,
+                    channel_id,
+                    ..
+                } => (room_id, channel_id),
+                WebxdcPlace::Dm { .. } => continue,
+            };
+            if channels.contains(&place)
+                && let Err(error) = state
+                    .webxdc_channel_sync(invalidation.account_id, &record.instance_hex())
+                    .await
+            {
+                tracing::debug!(%error, "headless Yapp channel re-sync failed");
+            }
+        }
+    }
+}
+
 fn yapp_place(record: &hub_store::WebxdcInstance) -> Option<(String, String)> {
     let (room, channel) = match record.place {
         WebxdcPlace::Channel {
