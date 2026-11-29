@@ -296,39 +296,6 @@ pub fn trust_relays_for_attempt(
     AttemptRelayTrust { local, token }
 }
 
-/// The close code of a connection [`close_untrusted_relay_paths`] ends.
-const UNTRUSTED_RELAY_CLOSE: u32 = 0x7274;
-
-/// The privacy-mode endpoint `local`'s relay set shrank (a Space no longer trusted, its pin
-/// gone from the relay map): every open connection of it that still holds a path through a
-/// relay it no longer trusts toward that connection's peer is closed. The policy above only
-/// filters the addresses a dial names, and iroh keeps a connection's relay path, with its
-/// relay connection, for as long as the connection lives, so without this a peer reached
-/// over an un-trusted relay would keep being reached over it. Each protocol dials again on
-/// its own, over the relays still trusted. Nothing is closed for a bind of another mode.
-/// Returns how many connections it closed.
-pub fn close_untrusted_relay_paths(local: EndpointId) -> usize {
-    if !runs_in_privacy_mode(local) {
-        return 0;
-    }
-    let mut closed = 0;
-    for connection in crate::connection_observer::live_connections(local) {
-        let remote = connection.remote_id();
-        let untrusted = connection.paths().iter().any(|path| {
-            matches!(path.remote_addr(), TransportAddr::Relay(url)
-                if !with_table(|table| allows(table, local, url, Some(remote))))
-        });
-        if untrusted {
-            connection.close(
-                iroh::endpoint::VarInt::from_u32(UNTRUSTED_RELAY_CLOSE),
-                b"relay no longer trusted",
-            );
-            closed += 1;
-        }
-    }
-    closed
-}
-
 /// Whether `local` may send through `relay` toward any peer: never without a running bind.
 #[must_use]
 pub(crate) fn is_trusted(local: EndpointId, relay: &RelayUrl) -> bool {

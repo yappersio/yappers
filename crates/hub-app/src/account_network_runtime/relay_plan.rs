@@ -228,11 +228,6 @@ async fn run(
                                 endpoint.remove_relay(&url).await;
                             }
                         }
-                        // A relay that left the trusted set carries nothing more: the
-                        // connections still relayed through it end and dial again.
-                        if mode == EndpointMode::RelayOnly {
-                            hub_net::close_untrusted_relay_paths(endpoint.id());
-                        }
                         if matches!(config.relays, RelayChoice::Default) {
                             hub_net::avoid_dead_custom_relays(
                                 endpoint.id(),

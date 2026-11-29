@@ -624,29 +624,6 @@ pub fn direct_live_connections(local_endpoint: EndpointId) -> Vec<WeakConnection
         .collect()
 }
 
-/// The open connections of the endpoint `local_endpoint`; empty when it is not observed.
-pub(crate) fn live_connections(local_endpoint: EndpointId) -> Vec<Connection> {
-    let Some(observer) = observer_for(local_endpoint) else {
-        return Vec::new();
-    };
-    let handles = {
-        let state = observer
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        state
-            .entries
-            .iter()
-            .map(|entry| entry.connection.clone())
-            .collect::<Vec<_>>()
-    };
-    handles
-        .into_iter()
-        .filter_map(|handle| handle.upgrade())
-        .filter(|connection| connection.close_reason().is_none())
-        .collect()
-}
-
 /// Whether `connection` runs on a direct path: its selected path, or, before one is
 /// selected, any of its paths.
 fn runs_direct(connection: &Connection) -> bool {
