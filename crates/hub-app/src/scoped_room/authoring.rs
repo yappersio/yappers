@@ -271,9 +271,11 @@ pub(super) fn resolved_channel_bucket(
 /// [`OrderKey::first`] for an empty bucket, with no sibling touched; or,
 /// once that last key has no room left after it, a respaced tail
 /// ([`respace_around`]) -- the new item's key plus the siblings whose keys
-/// change with it.
+/// change with it. `movable` says which siblings the author may re-place
+/// ([`respace_around`]).
 fn append_placements<I: Copy>(
     siblings: &[(I, OrderKey)],
+    movable: impl Fn(I) -> bool,
     room_id: RoomId,
 ) -> Result<(OrderKey, Vec<(I, OrderKey)>), ScopedRoomError> {
     let fast = siblings
@@ -282,7 +284,7 @@ fn append_placements<I: Copy>(
     if let Ok(key) = fast {
         return Ok((key, Vec::new()));
     }
-    respace_around(siblings, siblings.len())
+    respace_around(siblings, siblings.len(), movable)
         .ok_or(ScopedRoomError::OrderKeyBoundReached { room_id })
 }
 
@@ -291,14 +293,29 @@ fn append_placements<I: Copy>(
 /// fits there: the smallest run of siblings around that spot, widened
 /// step by step, that [`OrderKey::spread`] can respace together with the
 /// item. Returns the item's key and the siblings whose keys change; every
-/// sibling outside the run keeps its key and its place. The whole bucket
-/// between open ends always fits, so this never leaves the order stuck --
-/// `None` only if that guarantee were broken.
+/// sibling outside the run keeps its key and its place.
+///
+/// Only siblings `movable` accepts ever join the run -- for channels, the
+/// ones the author reads (`movable_channel`): a placement on a channel the
+/// author cannot read is refused, so such a sibling is a fixed bound the run
+/// never crosses. With every sibling movable the whole bucket between open
+/// ends always fits, so the order can never get stuck; `None` only when
+/// unmovable siblings hem the spot in so tightly that no respacing between
+/// them fits.
 pub(super) fn respace_around<I: Copy>(
     siblings: &[(I, OrderKey)],
     insert_at: usize,
+    movable: impl Fn(I) -> bool,
 ) -> Option<(OrderKey, Vec<(I, OrderKey)>)> {
     let insert_at = insert_at.min(siblings.len());
+    let mut first = insert_at;
+    while first > 0 && movable(siblings[first - 1].0) {
+        first -= 1;
+    }
+    let mut last = insert_at;
+    while last < siblings.len() && movable(siblings[last].0) {
+        last += 1;
+    }
     let (mut start, mut end) = (insert_at, insert_at);
     loop {
         let lo = start.checked_sub(1).map(|index| &siblings[index].1);
@@ -313,12 +330,12 @@ pub(super) fn respace_around<I: Copy>(
                 .collect();
             return Some((own, changed));
         }
-        if start == 0 && end == siblings.len() {
+        if start == first && end == last {
             return None;
         }
         let widen = (end - start).max(1);
-        start = start.saturating_sub(widen);
-        end = end.saturating_add(widen).min(siblings.len());
+        start = start.saturating_sub(widen).max(first);
+        end = end.saturating_add(widen).min(last);
     }
 }
 
@@ -370,7 +387,7 @@ pub(super) fn next_category_placements(
     state: &GovernanceState,
     room_id: RoomId,
 ) -> Result<(OrderKey, Vec<(RoomCategoryId, OrderKey)>), ScopedRoomError> {
-    append_placements(&category_siblings(state), room_id)
+    append_placements(&category_siblings(state), |_| true, room_id)
 }
 
 /// The order key a freshly created channel's own `CHANNEL_PLACEMENT_SET`
@@ -385,8 +402,23 @@ pub(super) fn next_category_placements(
 pub(super) fn next_channel_placements(
     state: &GovernanceState,
     room_id: RoomId,
+    account_id: AccountId,
 ) -> Result<(OrderKey, Vec<(RoomChannelId, OrderKey)>), ScopedRoomError> {
-    append_placements(&channel_siblings(state, None, None), room_id)
+    append_placements(
+        &channel_siblings(state, None, None),
+        movable_channel(state, account_id),
+        room_id,
+    )
+}
+
+/// Whether `account_id` may re-place a sibling channel while respacing: it
+/// must read the channel, or the placement is refused
+/// (`ScopedRejectReason::ChannelAccessDenied`) and with it the whole batch.
+fn movable_channel(
+    state: &GovernanceState,
+    account_id: AccountId,
+) -> impl Fn(RoomChannelId) -> bool + '_ {
+    move |channel_id| state.channel_access(account_id, channel_id).is_some()
 }
 
 /// Resolves one [`super::ScopedChannelNeighbors`] side to the exact
@@ -430,10 +462,12 @@ fn resolve_channel_neighbor(
 /// placements themselves come from [`plan_move`]. A neighbour naming the
 /// moved channel itself, or a stale pair [`plan_move`] cannot honour, is
 /// refused as [`ScopedRoomError::OrderKeyBoundReached`] so the caller
-/// re-reads the list.
+/// re-reads the list; so is a spot that only channels `account_id` cannot
+/// read hem in ([`respace_around`]).
 pub(super) fn resolve_move_placements(
     state: &GovernanceState,
     room_id: RoomId,
+    account_id: AccountId,
     channel_id: RoomChannelId,
     target_category_id: Option<RoomCategoryId>,
     neighbors: ScopedChannelNeighbors,
@@ -449,6 +483,7 @@ pub(super) fn resolve_move_placements(
         &siblings,
         neighbors.after.zip(after),
         neighbors.before.zip(before),
+        movable_channel(state, account_id),
     )
     .ok_or(refused)?;
     let mut placements = vec![(channel_id, own)];
@@ -471,11 +506,13 @@ pub(super) fn resolve_move_placements(
 /// number of moves can leave a bucket where a valid move finds no keys.
 /// That fallback needs the neighbours still adjacent (or the one named
 /// neighbour still present); `None` for a stale pair, never a placement
-/// somewhere the caller did not ask for.
+/// somewhere the caller did not ask for, and `None` when siblings `movable`
+/// refuses hem the spot in too tightly.
 pub(super) fn plan_move<I: Copy + PartialEq>(
     siblings: &[(I, OrderKey)],
     after: Option<(I, OrderKey)>,
     before: Option<(I, OrderKey)>,
+    movable: impl Fn(I) -> bool,
 ) -> Option<(OrderKey, Vec<(I, OrderKey)>)> {
     let fast = match (&after, &before) {
         (None, None) => Ok(OrderKey::first()),
@@ -497,7 +534,7 @@ pub(super) fn plan_move<I: Copy + PartialEq>(
         (None, Some(Some(before))) => before,
         _ => return None,
     };
-    respace_around(siblings, insert_at)
+    respace_around(siblings, insert_at, movable)
 }
 
 /// This device's next `author_seq`/`previous_operation_id` pair for `scope`:
@@ -1381,7 +1418,7 @@ mod tests {
         let target = random.below(siblings.len() + 1);
         let after = target.checked_sub(1).map(|index| siblings[index].clone());
         let before = siblings.get(target).cloned();
-        let (own, changed) = plan_move(&siblings, after, before)
+        let (own, changed) = plan_move(&siblings, after, before, |_| true)
             .unwrap_or_else(|| panic!("no placement for {moved} at {target} in {bucket:?}"));
         let mut expected: Vec<u32> = siblings.iter().map(|(id, _)| *id).collect();
         expected.insert(target, moved);
@@ -1410,7 +1447,7 @@ mod tests {
             let mut bucket = Vec::new();
             for id in 0..size {
                 let (key, changed) =
-                    append_placements(&bucket, RoomId::from_bytes([1; 32])).unwrap();
+                    append_placements(&bucket, |_| true, RoomId::from_bytes([1; 32])).unwrap();
                 assert!(changed.is_empty());
                 bucket.push((id, key));
             }
@@ -1448,7 +1485,7 @@ mod tests {
                 let target = target.min(siblings.len());
                 let after = target.checked_sub(1).map(|index| siblings[index].clone());
                 let before = siblings.get(target).cloned();
-                let (own, changed) = plan_move(&siblings, after, before).unwrap();
+                let (own, changed) = plan_move(&siblings, after, before, |_| true).unwrap();
                 respaced += usize::from(!changed.is_empty());
                 bucket.retain(|(id, _)| *id != moved);
                 bucket.push((moved, own));
@@ -1496,7 +1533,7 @@ mod tests {
                 let after = target.checked_sub(1).map(|index| siblings[index].clone());
                 let before = siblings.get(target).cloned();
                 assert!(
-                    plan_move(&siblings, after, before).is_some(),
+                    plan_move(&siblings, after, before, |_| true).is_some(),
                     "{moved} at {target}"
                 );
             }
@@ -1513,9 +1550,22 @@ mod tests {
     fn a_stale_neighbour_pair_is_refused() {
         let key = order_key(b"O");
         let siblings = vec![(1_u32, key.clone()), (2, key.clone())];
-        assert!(plan_move(&siblings, Some((2, key.clone())), Some((1, key.clone()))).is_none());
-        let (own, changed) =
-            plan_move(&siblings, Some((1, key.clone())), Some((2, key.clone()))).unwrap();
+        assert!(
+            plan_move(
+                &siblings,
+                Some((2, key.clone())),
+                Some((1, key.clone())),
+                |_| true
+            )
+            .is_none()
+        );
+        let (own, changed) = plan_move(
+            &siblings,
+            Some((1, key.clone())),
+            Some((2, key.clone())),
+            |_| true,
+        )
+        .unwrap();
         let mut bucket = siblings.clone();
         bucket.push((3, own));
         for (id, new) in changed {
@@ -1542,7 +1592,7 @@ mod tests {
             (1, order_key(&[b'~'; ROOM_SCOPED_ORDER_KEY_BYTES])),
         ];
         for id in 2..3_000 {
-            let (key, changed) = append_placements(&bucket, room_id).unwrap();
+            let (key, changed) = append_placements(&bucket, |_| true, room_id).unwrap();
             for (sibling, new) in changed {
                 bucket
                     .iter_mut()
@@ -1556,5 +1606,68 @@ mod tests {
             assert_eq!(bucket, before, "appended item must land last");
             assert!(bucket.windows(2).all(|pair| pair[0].1 < pair[1].1));
         }
+    }
+
+    /// Review follow-up: a sibling the author cannot read is never
+    /// re-placed (its placement would be refused, and the whole move with
+    /// it); it bounds the respaced run instead.
+    #[test]
+    fn respacing_never_re_places_an_unmovable_sibling() {
+        let unmovable = |id: u32| id % 2 == 1;
+        let room_id = RoomId::from_bytes([1; 32]);
+        let mut random = Xorshift(0x0BAD_5EED_1234_5678);
+        let mut bucket = Vec::new();
+        for id in 0..12 {
+            let (key, _) = append_placements(&bucket, |_| true, room_id).unwrap();
+            bucket.push((id, key));
+        }
+        for _ in 0..5_000 {
+            let movable: Vec<u32> = bucket
+                .iter()
+                .map(|(id, _)| *id)
+                .filter(|id| !unmovable(*id))
+                .collect();
+            let moved = movable[random.below(movable.len())];
+            let siblings: Vec<_> = bucket
+                .iter()
+                .filter(|(id, _)| *id != moved)
+                .cloned()
+                .collect();
+            let target = random.below(siblings.len() + 1);
+            let after = target.checked_sub(1).map(|index| siblings[index].clone());
+            let before = siblings.get(target).cloned();
+            let (own, changed) = plan_move(&siblings, after, before, |id| !unmovable(id)).unwrap();
+            assert!(changed.iter().all(|(id, _)| !unmovable(*id)), "{changed:?}");
+            let mut expected: Vec<u32> = siblings.iter().map(|(id, _)| *id).collect();
+            expected.insert(target, moved);
+            bucket.retain(|(id, _)| *id != moved);
+            bucket.push((moved, own));
+            for (id, key) in changed {
+                bucket
+                    .iter_mut()
+                    .find(|(candidate, _)| *candidate == id)
+                    .unwrap()
+                    .1 = key;
+            }
+            sorted(&mut bucket);
+            assert_eq!(
+                bucket.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+                expected
+            );
+        }
+        // Two unmovable siblings sharing a key leave no room between them:
+        // refused, never re-placed.
+        let key = order_key(b"O");
+        let siblings = vec![(1_u32, key.clone()), (3, key.clone())];
+        let hemmed = plan_move(
+            &siblings,
+            Some((1, key.clone())),
+            Some((3, key.clone())),
+            |id| !unmovable(id),
+        );
+        assert!(hemmed.is_none());
+        assert!(respace_around(&siblings, 1, |id| !unmovable(id)).is_none());
+        // The same pair, movable, is respaced.
+        assert!(respace_around(&siblings, 1, |_| true).is_some());
     }
 }

@@ -5344,6 +5344,72 @@ fn moves_never_run_out_of_order_keys() {
     }
 }
 
+/// Review follow-up: respacing re-places siblings only to move their keys.
+/// A sibling whose stored category is archived (so it reads as
+/// uncategorised) keeps that stored category rather than being rewritten
+/// to the bucket the move targets.
+#[test]
+fn respacing_keeps_each_siblings_stored_category() {
+    let owner = TestAccount::create("order-key-respace-category");
+    let rooms = owner.app.scoped_rooms();
+    let device = owner.device();
+    let room_id = rooms.create_space(device, "Space", 1_000).unwrap().room_id;
+    let [x, y, z] =
+        ["x", "y", "z"].map(|name| rooms.create_channel(device, room_id, name, 1_010).unwrap());
+    let category = rooms
+        .create_category(device, room_id, "Old", 1_020)
+        .unwrap();
+    let anywhere = ScopedChannelNeighbors {
+        after: None,
+        before: None,
+    };
+    rooms
+        .move_channel(device, room_id, x, Some(category), anywhere, 1_030)
+        .unwrap();
+    rooms
+        .archive_category(device, room_id, category, 1_040)
+        .unwrap();
+    // x now reads as uncategorised on the seed key; so does y: a tie.
+    rooms
+        .move_channel(device, room_id, y, None, anywhere, 1_050)
+        .unwrap();
+    let (low, high) = if x < y { (x, y) } else { (y, x) };
+    rooms
+        .move_channel(
+            device,
+            room_id,
+            z,
+            None,
+            ScopedChannelNeighbors {
+                after: Some(low),
+                before: Some(high),
+            },
+            1_060,
+        )
+        .expect("respace the tied pair");
+    let listed: Vec<_> = rooms
+        .channels(room_id)
+        .unwrap()
+        .into_iter()
+        .map(|channel| channel.channel_id)
+        .collect();
+    assert_eq!(listed, vec![low, z, high]);
+    let state = governance::state(&owner.app, room_id).unwrap();
+    assert_eq!(
+        state
+            .channel_placement(x)
+            .and_then(|placement| placement.category_id),
+        Some(category),
+        "x was re-placed only to move its key"
+    );
+    assert_eq!(
+        state
+            .channel_placement(y)
+            .and_then(|placement| placement.category_id),
+        None
+    );
+}
+
 /// ADR 0055 plan slice S21/S18: `edit_text` and `delete_message` each
 /// publish exactly `[SpaceChannel]` -- the one scope `send_text` publishes
 /// for the identical reason (an edit or a delete changes this channel's own

@@ -2087,7 +2087,8 @@ impl ScopedRoomUseCases {
         // Test round 1, backlog item D: the channel lands at the end of the
         // uncategorised bucket, so channels list in the order they were
         // created and every move finds a key between two of them.
-        let (order_key, respaced) = authoring::next_channel_placements(&space_state, room_id)?;
+        let (order_key, respaced) =
+            authoring::next_channel_placements(&space_state, room_id, account_id)?;
         let placement = RoomChannelPlacementSetAction {
             version: WireVersion::new(),
             category_id: None,
@@ -2124,10 +2125,14 @@ impl ScopedRoomUseCases {
                 channel_id,
             },
         ];
+        // A respaced sibling keeps its own stored category (an archived or
+        // not yet known one still reads as uncategorised): only its key moves.
         for (sibling_id, order_key) in respaced {
             let action = RoomChannelPlacementSetAction {
                 version: WireVersion::new(),
-                category_id: None,
+                category_id: space_state
+                    .channel_placement(sibling_id)
+                    .and_then(|placement| placement.category_id),
                 order_key,
                 ext: Default::default(),
             };
@@ -3163,6 +3168,7 @@ impl ScopedRoomUseCases {
         let placements = authoring::resolve_move_placements(
             &state,
             room_id,
+            account_id,
             channel_id,
             category_id,
             neighbors,
@@ -3171,9 +3177,19 @@ impl ScopedRoomUseCases {
         let mut operation_id = None;
         let mut scopes = vec![StateInvalidationScope::Space { room_id }];
         for (placed_channel_id, order_key) in placements {
+            // The moved channel goes to `category_id`; a respaced sibling
+            // keeps its own stored category (an archived or not yet known
+            // one still reads as this bucket): only its key moves.
+            let placed_category_id = if placed_channel_id == channel_id {
+                category_id
+            } else {
+                state
+                    .channel_placement(placed_channel_id)
+                    .and_then(|placement| placement.category_id)
+            };
             let action = RoomChannelPlacementSetAction {
                 version: WireVersion::new(),
-                category_id,
+                category_id: placed_category_id,
                 order_key,
                 ext: Default::default(),
             };
