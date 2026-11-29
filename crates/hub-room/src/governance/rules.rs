@@ -5404,39 +5404,61 @@ impl<'a> Ctx<'a> {
             && self.graph.ancestor(top, top_record.seq() - record.seq()) == Some(node)
     }
 
-    /// Moderation pack: why a join signed at `at_ms` through an invite (and
-    /// link) minted under `generations` has no effect, if it has none: the
-    /// join guard in force then -- the latest effective version signed no
-    /// later than `at_ms` plus the skew, read from its subject so a guard
-    /// arriving later judges the reader again -- has the Space in lockdown,
-    /// or names a later invite generation than one of them. An O(1) compare
-    /// per guard version; nothing walks the graph.
-    fn join_refused(&self, at_ms: u64, generations: &[u32]) -> Option<ScopedRejectReason> {
+    /// Moderation pack: why `node`, a join (an invite, or an acceptance of
+    /// one) through an invite (and link) minted under `generations`, has no
+    /// effect, if it has none. By its signed time `at_ms`: the join guard in
+    /// force then -- the latest effective version signed no later than
+    /// `at_ms` plus the skew -- has the Space in lockdown, or any version
+    /// signed by then names a later invite generation than one of them (the
+    /// generation never falls back: a version from a view that had not seen
+    /// a raise keeps it). And whatever `node` claims as its time: a version
+    /// signed after that claim that had not seen `node` and refuses it by
+    /// its own values -- a lockdown, or a later generation -- refuses it, so
+    /// a join backdated under a lockdown gains nothing (as a lagging kick of
+    /// an issuer voids a join it had not seen, owner decision 2026-11-20).
+    /// Read from the guard's subject, so a guard arriving later judges the
+    /// reader again; one cached frontier per guard version, no walk per join.
+    fn join_refused(&self, node: NodeId, generations: &[u32]) -> Option<ScopedRejectReason> {
         let subject =
             SubjectId::SpaceField(hub_core::room_scoped_governance::SpaceField::JoinGuard.code());
+        let at_ms = self.record(node).body().created_at_ms;
         let bound = at_ms.saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
-        let (lockdown, generation) = self
-            .effective_of(subject)
-            .filter_map(|node| {
-                let record = self.record(node);
-                let created_at_ms = record.body().created_at_ms;
-                match &record.action {
-                    Action::SpaceJoinGuardSet(set) if created_at_ms <= bound => Some((
-                        (created_at_ms, record.id()),
-                        (set.lockdown, set.invite_generation),
-                    )),
-                    _ => None,
+        let oldest = generations.iter().copied().min();
+        let mut latest: Option<((u64, RoomOperationId), bool)> = None;
+        let mut generation = 0_u32;
+        let (mut unseen_lockdown, mut unseen_generation) = (false, false);
+        for guard in self.effective_of(subject) {
+            let record = self.record(guard);
+            let Action::SpaceJoinGuardSet(set) = &record.action else {
+                continue;
+            };
+            let created_at_ms = record.body().created_at_ms;
+            if created_at_ms <= bound {
+                generation = generation.max(set.invite_generation);
+                let key = (created_at_ms, record.id());
+                if latest.is_none_or(|(latest, _)| key > latest) {
+                    latest = Some((key, set.lockdown));
                 }
-            })
-            .max_by_key(|(key, _)| *key)
-            .map(|(_, guard)| guard)?;
-        if lockdown {
+                continue;
+            }
+            let raises = oldest.is_some_and(|minted| minted < set.invite_generation);
+            if (set.lockdown && !unseen_lockdown || raises && !unseen_generation)
+                && !self.graph.contains(self.graph.past_frontier(guard), node)
+            {
+                unseen_lockdown |= set.lockdown;
+                unseen_generation |= raises;
+            }
+        }
+        if latest.is_some_and(|(_, lockdown)| lockdown) {
             return Some(ScopedRejectReason::SpaceLockedDown);
         }
-        generations
-            .iter()
-            .any(|minted| *minted < generation)
-            .then_some(ScopedRejectReason::InviteFromBeforeLockdown)
+        if oldest.is_some_and(|minted| minted < generation) {
+            return Some(ScopedRejectReason::InviteFromBeforeLockdown);
+        }
+        if unseen_lockdown {
+            return Some(ScopedRejectReason::SpaceLockedDown);
+        }
+        unseen_generation.then_some(ScopedRejectReason::InviteFromBeforeLockdown)
     }
 
     /// The invite generations a join through `invite`, a
@@ -5548,10 +5570,7 @@ impl<'a> Ctx<'a> {
                 // Moderation pack: no invite works in a lockdown, nor one
                 // minted under an older invite generation.
                 if verdict.is_effective()
-                    && let Some(reason) = self.join_refused(
-                        record.body().created_at_ms,
-                        &self.invite_generations(invite),
-                    )
+                    && let Some(reason) = self.join_refused(node, &self.invite_generations(invite))
                 {
                     return Ok(no_effect(reason));
                 }
@@ -5597,12 +5616,10 @@ impl<'a> Ctx<'a> {
                         _ => None,
                     })
                     .unwrap_or_default();
-                Ok(
-                    match self.join_refused(record.body().created_at_ms, &generations) {
-                        Some(reason) => no_effect(reason),
-                        None => verdict,
-                    },
-                )
+                Ok(match self.join_refused(node, &generations) {
+                    Some(reason) => no_effect(reason),
+                    None => verdict,
+                })
             }
             Action::TargetInviteCancelled(cancellation) => {
                 self.invite_response(node, cancellation.invite_operation_id)

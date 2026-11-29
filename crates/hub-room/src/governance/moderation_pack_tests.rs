@@ -213,6 +213,74 @@ fn an_invite_from_before_the_lockdown_stays_refused_after_it() {
     assert_eq!(guard.invite_generation, 1);
 }
 
+/// A join signed to look older than a lockdown its record never saw -- it
+/// names only what came before the lockdown -- does not slip under it: a
+/// guard that had not seen a join and is signed after the join's claimed
+/// time refuses it, as a lagging Admin's kick voids an unseen join of a
+/// removed issuer's invite (owner decision 2026-11-20). Evaluator and fold
+/// agree in every order.
+#[test]
+fn a_join_backdated_under_an_unseen_lockdown_is_refused() {
+    let cast = cast_with_fourth();
+    let mut story = Story::new(&cast, 465, member_bits().union(RoomPermissions::INVITE));
+    let (member, third) = join_both(&mut story);
+    let old = invite_under(&mut story, 0, FOURTH, 0, vec![member, third]);
+    let claimed = story.builder.step;
+    story.builder.step += PHASE;
+    let lockdown = guard_record(&mut story, 0, true, 1, vec![old]);
+    let now = story.builder.step;
+    story.builder.step = claimed;
+    let backdated = story.accept(5, old, vec![old]);
+    story.builder.step = now;
+    let evaluator = assert_order_independent(&story, 465);
+    let state = fold(&story);
+    for effective in [old, lockdown] {
+        assert_verdict_matches_fold(&evaluator, &state, effective, GovernanceVerdict::Effective);
+    }
+    assert_verdict_matches_fold(
+        &evaluator,
+        &state,
+        backdated,
+        no_effect(ScopedRejectReason::SpaceLockedDown),
+    );
+    assert_eq!(evaluator.membership(FOURTH), None);
+}
+
+/// Two Admins' guards: one raises the invite generation in a lockdown,
+/// the other -- signed later from a view that had not seen it -- names the
+/// old generation. The generation never falls back: an invite from before
+/// the lockdown stays refused, by the evaluator, the fold and the guard the
+/// Space reports.
+#[test]
+fn a_stale_guard_never_lowers_the_invite_generation() {
+    let cast = cast_with_fourth();
+    let mut story = Story::new(&cast, 466, member_bits().union(RoomPermissions::INVITE));
+    let (member, third) = join_both(&mut story);
+    let appointment = story.appoint(0, THIRD, third, vec![member, third]);
+    let old = invite_under(&mut story, 0, FOURTH, 0, vec![appointment]);
+    story.builder.step += PHASE;
+    let lockdown = guard_record(&mut story, 0, true, 1, vec![old]);
+    let stale = guard_record(&mut story, 4, false, 0, vec![old]);
+    story.builder.step += PHASE;
+    let late_join = story.accept(5, old, vec![old, lockdown, stale]);
+    let evaluator = assert_order_independent(&story, 466);
+    let state = fold(&story);
+    for effective in [old, lockdown, stale] {
+        assert_verdict_matches_fold(&evaluator, &state, effective, GovernanceVerdict::Effective);
+    }
+    assert_verdict_matches_fold(
+        &evaluator,
+        &state,
+        late_join,
+        no_effect(ScopedRejectReason::InviteFromBeforeLockdown),
+    );
+    assert_eq!(evaluator.membership(FOURTH), None);
+    let governance = evaluator.state();
+    let guard = governance.moderation().join_guard().unwrap();
+    assert!(!guard.lockdown, "the later guard lifted the lockdown");
+    assert_eq!(guard.invite_generation, 1, "but not the generation");
+}
+
 /// Forward compatibility: a build that does not know a moderation pack kind
 /// -- here the next odd code, as an older build reads 69 or 71 -- stores
 /// the record without effect, reports that the Space needs an update, and

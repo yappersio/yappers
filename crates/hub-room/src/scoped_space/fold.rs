@@ -1093,6 +1093,48 @@ struct ScopedEnforcement {
     /// The losses the owner voided (ADR 0066 section 7), which a later pass
     /// admits without effect though their voids come after them.
     voided: BTreeSet<RoomOperationId>,
+    /// The join guards with effect, which refuse a join they had not seen
+    /// whichever canonical order folds first (see [`join_refused_at`]).
+    join_guards: BTreeMap<RoomOperationId, ScopedJoinGuard>,
+}
+
+/// One effective `SPACE_JOIN_GUARD_SET` as [`join_refused_at`] reads it: its
+/// signed time, lockdown, invite generation and causal past.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ScopedJoinGuard {
+    created_at_ms: u64,
+    lockdown: bool,
+    invite_generation: u32,
+    past: Arc<BTreeSet<RoomOperationId>>,
+}
+
+/// Every effective join guard of `state`: the ones it admitted with effect
+/// and the ones the previous pass did (see [`admit_enforcing`]).
+fn join_guards(state: &ScopedSpaceState) -> BTreeMap<RoomOperationId, ScopedJoinGuard> {
+    let mut guards = state.enforced.join_guards.clone();
+    for (id, record) in state
+        .admitted
+        .iter()
+        .filter(|(id, _)| state.is_effective(**id))
+    {
+        if guards.contains_key(id) {
+            continue;
+        }
+        if let Ok(DecodedRoomScopedControlAction::SpaceJoinGuardSet(set)) =
+            decode_room_scoped_control_action(record)
+        {
+            guards.insert(
+                *id,
+                ScopedJoinGuard {
+                    created_at_ms: record.unsigned.id_body.created_at_ms,
+                    lockdown: set.lockdown,
+                    invite_generation: set.invite_generation,
+                    past: Arc::new(causal_past(state, record)),
+                },
+            );
+        }
+    }
+    guards
 }
 
 impl ScopedEnforcement {
@@ -1114,6 +1156,7 @@ impl ScopedEnforcement {
         operations.extend(self.access_revocations.keys().copied());
         operations.extend(self.transfers.keys().copied());
         operations.extend(self.appointments.keys().copied());
+        operations.extend(self.join_guards.keys().copied());
         operations
     }
 }
@@ -2018,6 +2061,10 @@ impl ScopedSpaceState {
                 .map(|(id, grant)| (*id, grant.clone()))
                 .collect(),
             voided: self.voids.clone(),
+            join_guards: join_guards(self)
+                .into_iter()
+                .filter(|(id, _)| self.is_effective(*id))
+                .collect(),
         }
     }
 
@@ -3999,11 +4046,9 @@ fn authorize_target_invite_created(
     if permission != ScopedAuthorization::Admit {
         return permission;
     }
-    if let Some(reason) = join_refused_at(
-        state,
-        operation.unsigned.id_body.created_at_ms,
-        &invite_generations_of(state, operation),
-    ) {
+    if let Some(reason) =
+        join_refused_at(state, operation, &invite_generations_of(state, operation))
+    {
         return ScopedAuthorization::NoEffect(reason);
     }
     if state.space_kind() == Some(hub_core::room_scoped_control::SpaceKind::GROUP)
@@ -4016,40 +4061,52 @@ fn authorize_target_invite_created(
     permission
 }
 
-/// Moderation pack: why a join signed at `at_ms` through an invite (and
-/// link) minted under `generations` has no effect, as `Ctx::join_refused`
-/// reads it: the latest effective join guard signed no later than `at_ms`
-/// plus the skew is in lockdown or names a later invite generation.
+/// Moderation pack: why `operation`, a join through an invite (and link)
+/// minted under `generations`, has no effect, as `Ctx::join_refused` reads
+/// it: by its signed time, the latest effective join guard signed no later
+/// than that plus the skew is in lockdown, or any guard signed by then names
+/// a later invite generation; whatever its time, a guard signed after it
+/// whose causal past does not hold it refuses it by its own lockdown or
+/// later generation.
 fn join_refused_at(
     state: &ScopedSpaceState,
-    at_ms: u64,
+    operation: &SignedRoomScopedOperation,
     generations: &[u32],
 ) -> Option<ScopedRejectReason> {
-    let bound = at_ms.saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
-    let (lockdown, generation) = state
-        .admitted
-        .iter()
-        .filter(|(id, _)| state.is_effective(**id))
-        .filter_map(|(id, record)| {
-            let created_at_ms = record.unsigned.id_body.created_at_ms;
-            match decode_room_scoped_control_action(record).ok()? {
-                DecodedRoomScopedControlAction::SpaceJoinGuardSet(set)
-                    if created_at_ms <= bound =>
-                {
-                    Some(((created_at_ms, *id), (set.lockdown, set.invite_generation)))
-                }
-                _ => None,
+    let bound = operation
+        .unsigned
+        .id_body
+        .created_at_ms
+        .saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
+    let oldest = generations.iter().copied().min();
+    let mut latest: Option<((u64, RoomOperationId), bool)> = None;
+    let mut generation = 0_u32;
+    let (mut unseen_lockdown, mut unseen_generation) = (false, false);
+    for (id, guard) in join_guards(state) {
+        if guard.created_at_ms <= bound {
+            generation = generation.max(guard.invite_generation);
+            let key = (guard.created_at_ms, id);
+            if latest.is_none_or(|(latest, _)| key > latest) {
+                latest = Some((key, guard.lockdown));
             }
-        })
-        .max_by_key(|(key, _)| *key)
-        .map(|(_, guard)| guard)?;
-    if lockdown {
+            continue;
+        }
+        let raises = oldest.is_some_and(|minted| minted < guard.invite_generation);
+        if (guard.lockdown || raises) && !guard.past.contains(&operation.unsigned.operation_id) {
+            unseen_lockdown |= guard.lockdown;
+            unseen_generation |= raises;
+        }
+    }
+    if latest.is_some_and(|(_, lockdown)| lockdown) {
         return Some(ScopedRejectReason::SpaceLockedDown);
     }
-    generations
-        .iter()
-        .any(|minted| *minted < generation)
-        .then_some(ScopedRejectReason::InviteFromBeforeLockdown)
+    if oldest.is_some_and(|minted| minted < generation) {
+        return Some(ScopedRejectReason::InviteFromBeforeLockdown);
+    }
+    if unseen_lockdown {
+        return Some(ScopedRejectReason::SpaceLockedDown);
+    }
+    unseen_generation.then_some(ScopedRejectReason::InviteFromBeforeLockdown)
 }
 
 /// The invite generations a join through `invitation` rests on: its own
@@ -4158,11 +4215,9 @@ fn authorize_target_invite_accepted(
     if !issuer_invites_at(state, invitation, operation) {
         return ScopedAuthorization::NoEffect(ScopedRejectReason::InviteIssuerLostRight);
     }
-    if let Some(reason) = join_refused_at(
-        state,
-        operation.unsigned.id_body.created_at_ms,
-        &invite_generations_of(state, invitation),
-    ) {
+    if let Some(reason) =
+        join_refused_at(state, operation, &invite_generations_of(state, invitation))
+    {
         return ScopedAuthorization::NoEffect(reason);
     }
     ScopedAuthorization::Admit
