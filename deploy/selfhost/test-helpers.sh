@@ -412,10 +412,9 @@ if contains "$(dns_records_to_add n.example.org 192.0.2.7 '')" AAAA; then exit 1
     version_at_least 1.25.1 1.25.1
     if version_at_least 1.22.1 1.25.1; then exit 1; fi
     valid_binaries release
-    valid_binaries build:7e1a8ef0a
-    valid_binaries build:/root/hub-src.tar.gz
     valid_binaries dir:/root/yappers-bin
-    if valid_binaries build:; then exit 1; fi
+    if valid_binaries build; then exit 1; fi
+    if valid_binaries build:abc; then exit 1; fi
     if valid_binaries dir:; then exit 1; fi
     if valid_binaries nightly; then exit 1; fi
 
@@ -468,17 +467,17 @@ if contains "$(dns_records_to_add n.example.org 192.0.2.7 '')" AAAA; then exit 1
 
     # Options: the saved state, then this run's options; names checked.
     NODE_STATE="$TEST_DIR/relay-node.conf"
-    printf 'DOMAIN=us-1.relay.yappers.io\nWITH_MAILBOX=1\nBINARIES=build:abc\n' >"$NODE_STATE"
+    printf 'DOMAIN=us-1.relay.yappers.io\nWITH_MAILBOX=1\nBINARIES=dir:/root/bin\n' >"$NODE_STATE"
     (
         OPT_ALIASES=" B.example.org a.example.org a.example.org"
         node_merge_options
-        assert_eq "$DOMAIN $WITH_MAILBOX $BINARIES $WITH_PKARR" 'us-1.relay.yappers.io 1 build:abc 1'
+        assert_eq "$DOMAIN $WITH_MAILBOX $BINARIES $WITH_PKARR" 'us-1.relay.yappers.io 1 dir:/root/bin 1'
         assert_eq "$ALIASES" 'a.example.org b.example.org'
         if (node_parse_args --mailbox-budget 8G) >/dev/null 2>&1; then exit 1; fi
         NODE_STATE="$TEST_DIR/saved.conf"
         node_save_state
         contains "$(cat "$NODE_STATE")" 'ALIASES=a.example.org b.example.org'
-        contains "$(cat "$NODE_STATE")" 'BINARIES=build:abc'
+        contains "$(cat "$NODE_STATE")" 'BINARIES=dir:/root/bin'
     )
     output=$( (OPT_DOMAIN=us.relay.yappers.io node_merge_options) 2>&1) && exit 1
     contains "$output" "'us.relay.yappers.io' is no node name"
@@ -486,62 +485,6 @@ if contains "$(dns_records_to_add n.example.org 192.0.2.7 '')" AAAA; then exit 1
     contains "$output" '--binaries takes release'
     output=$( (NODE_STATE="$TEST_DIR/missing.conf" node_merge_options) 2>&1) && exit 1
     contains "$output" '--domain is needed on the first run'
-
-    # Source: a tarball with or without a top folder; the lock's relay version.
-    tree="$TEST_DIR/tree/yappers-abc"
-    mkdir -p "$tree/apps/hub-mailbox" "$tree/deploy/hub-mailbox"
-    printf '[[package]]\nname = "iroh"\nversion = "9.9.9"\n\n[[package]]\nname = "iroh-relay"\nversion = "1.3.0"\n' \
-        >"$tree/Cargo.lock"
-    printf '[toolchain]\nchannel = "1.91.0"\n' >"$tree/rust-toolchain.toml"
-    : >"$tree/apps/hub-mailbox/Cargo.toml"
-    [[ ! -f $tree/deploy/hub-mailbox/config.example.toml ]]
-    assert_eq "$(lock_version "$tree/Cargo.lock" iroh-relay)" 1.3.0
-    assert_eq "$(lock_version "$tree/Cargo.lock" iroh)" 9.9.9
-    assert_eq "$(source_toolchain "$tree")" 1.91.0
-    assert_eq "$(source_toolchain "$TEST_DIR")" "$RUST_TOOLCHAIN_FALLBACK"
-    BUILD_ROOT="$TEST_DIR/build"
-    tar -czf "$TEST_DIR/nested.tar.gz" -C "$TEST_DIR/tree" yappers-abc
-    tar -czf "$TEST_DIR/flat.tar.gz" -C "$tree" .
-    assert_eq "$(fetch_source "$TEST_DIR/nested.tar.gz")" "$BUILD_ROOT/src/yappers-abc"
-    mkdir -p "$BUILD_ROOT/src/target" && : >"$BUILD_ROOT/src/target/kept"
-    assert_eq "$(fetch_source "$TEST_DIR/flat.tar.gz")" "$BUILD_ROOT/src"
-    [[ -e $BUILD_ROOT/src/target/kept && ! -e $BUILD_ROOT/src/yappers-abc ]]
-    output=$( (fetch_source "$TEST_DIR/relay-node.conf") 2>&1) && exit 1
-    contains "$output" 'holds no Yappers source tree'
-
-    # A build stages the three binaries the way the release workflow builds them.
-    (
-        STAGE_DIR="$TEST_DIR/stage"
-        mkdir -p "$STAGE_DIR"
-        BINARIES="build:$TEST_DIR/flat.tar.gz"
-        ensure_rust() { printf '%s\n' "$1" >"$TEST_DIR/toolchain"; }
-        strip() { :; }
-        say() { :; }
-        cargo() {
-            printf '%s\n' "$*" >>"$TEST_DIR/cargo-calls"
-            if [[ $2 == install ]]; then
-                mkdir -p "$5/bin"
-                printf '#!/bin/sh\n' >"$5/bin/$8"
-            else
-                mkdir -p "$CARGO_TARGET_DIR/release"
-                printf '#!/bin/sh\n' >"$CARGO_TARGET_DIR/release/hub-mailbox"
-            fi
-        }
-        WITH_MAILBOX=1
-        build_binaries
-        assert_eq "$(cat "$TEST_DIR/toolchain")" 1.91.0
-        assert_eq "$(ls "$STAGE_DIR" | xargs)" 'hub-mailbox iroh-dns-server iroh-relay'
-        calls=$(cat "$TEST_DIR/cargo-calls")
-        contains "$calls" \
-            "+1.91.0 install --locked --root $BUILD_ROOT/iroh-servers-1.3.0 --version =1.3.0 iroh-relay --features server"
-        contains "$calls" '--version =1.3.0 iroh-dns-server'
-        contains "$calls" 'build --release --locked -p hub-mailbox'
-        [[ ! -e $STAGE_DIR/hub-mailbox.example.toml ]]
-        sed -i 's/^version = "1.3.0"/version = "1.4.0"/' "$tree/Cargo.lock"
-        tar -czf "$TEST_DIR/flat.tar.gz" -C "$tree" .
-        output=$( (build_binaries) 2>&1) && exit 1
-        contains "$output" 'pins iroh-relay 1.4.0, not 1.3.0'
-    )
 
     # Binaries: the replaced one stays as .prev-STAMP; an unchanged one changes nothing.
     (
@@ -639,44 +582,6 @@ if contains "$(dns_records_to_add n.example.org 192.0.2.7 '')" AAAA; then exit 1
         [[ ! -e $BIN_DIR/iroh-relay ]]
     )
 
-    # Memory: one cargo job per 2 GiB of memory with swap, and swap added up to 6 GiB when the
-    # disk has room (us-1: 3.8 GB RAM + 2 GB swap).
-    printf 'MemTotal: 3900000 kB\nSwapTotal: 2097148 kB\n' >"$TEST_DIR/meminfo"
-    assert_eq "$(memory_kib "$TEST_DIR/meminfo")" 5997148
-    assert_eq "$(build_jobs 5997148 8)" 2
-    assert_eq "$(build_jobs 1000000 8)" 1
-    assert_eq "$(build_jobs 33554432 4)" 4
-    assert_eq "$(swap_to_add_gib 5997148 $((40 * GIB)))" 1
-    assert_eq "$(swap_to_add_gib 2000000 $((40 * GIB)))" 5
-    assert_eq "$(swap_to_add_gib 2000000 $((3 * GIB)))" 0
-    assert_eq "$(swap_to_add_gib $((8 * 1024 * 1024)) $((40 * GIB)))" 0
-
-    # A plain `build` needs no Yappers source; with the mailbox it is refused.
-    (
-        STAGE_DIR="$TEST_DIR/stage-crates" BUILD_ROOT="$TEST_DIR/build-crates" BINARIES=build
-        WITH_MAILBOX=0 CARGO_BUILD_JOBS=""
-        mkdir -p "$STAGE_DIR"
-        ensure_rust() { printf '%s\n' "$1" >"$TEST_DIR/toolchain-crates"; }
-        memory_kib() { printf '5997148\n'; }
-        nproc() { printf '4\n'; }
-        strip() { :; }
-        say() { :; }
-        fetch_source() { printf 'no source wanted\n' >&2; exit 1; }
-        cargo() {
-            printf '%s|%s\n' "$CARGO_BUILD_JOBS" "$*" >>"$TEST_DIR/cargo-crates"
-            mkdir -p "$5/bin"
-            printf '#!/bin/sh\n' >"$5/bin/$8"
-        }
-        build_binaries
-        assert_eq "$(cat "$TEST_DIR/toolchain-crates")" "$RUST_TOOLCHAIN_FALLBACK"
-        assert_eq "$(ls "$STAGE_DIR" | xargs)" 'iroh-dns-server iroh-relay'
-        contains "$(cat "$TEST_DIR/cargo-crates")" "2|+$RUST_TOOLCHAIN_FALLBACK install --locked"
-    )
-    output=$( (OPT_BINARIES=build OPT_MAILBOX=1 node_merge_options) 2>&1) && exit 1
-    contains "$output" 'hub-mailbox comes from the Yappers source'
-    (OPT_BINARIES=build OPT_MAILBOX=0 node_merge_options)
-    valid_binaries build
-
     # --harden: key-only SSH only when root has a key, checked by sshd first; a base
     # firewall that drops by default but lets in SSH and the node.
     printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample owner@laptop\n' >"$TEST_DIR/keys"
@@ -743,8 +648,8 @@ if contains "$(dns_records_to_add n.example.org 192.0.2.7 '')" AAAA; then exit 1
         LIB_DIR="$TEST_DIR/node-lib"
         mkdir -p "$LIB_DIR"
         printf 'printf "%%s\\n" "$*" >"%s/node-call"\n' "$TEST_DIR" >"$LIB_DIR/relay-node.sh"
-        server_install upgrade --binaries build:abc
-        assert_eq "$(cat "$TEST_DIR/node-call")" '--binaries build:abc'
+        server_install upgrade --binaries dir:/root/bin
+        assert_eq "$(cat "$TEST_DIR/node-call")" '--binaries dir:/root/bin'
         NODE_STATE_FILE="$NODE_STATE"
         server_require_root() { :; }
         server_load() { NODE=1; }

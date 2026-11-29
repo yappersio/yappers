@@ -196,11 +196,11 @@ on UDP 7843. It needs `install.sh`, `time-sync.sh`, `uninstall.sh` and `yappers-
 so copy the whole `deploy/selfhost` folder to the server:
 
 ```bash
-# A relay node (relay + pkarr) built from crates.io, the host locked down:
-sudo bash relay-node.sh --domain us-1.relay.yappers.io --email ops@yappers.io --binaries build --harden
-# With the mailbox, built from a source archive:
+# A relay node (relay + pkarr) from the release, the host locked down:
+sudo bash relay-node.sh --domain us-1.relay.yappers.io --email ops@yappers.io --harden
+# With the mailbox, pinned to one release (or dir:<folder> for ready binaries):
 sudo bash relay-node.sh --domain eu-2.relay.yappers.io --email ops@yappers.io --with-mailbox \
-  --binaries build:/root/hub-src-<commit>.tar.gz     # or build:<git-ref>, dir:<folder>, release
+  --version v0.0.2
 ```
 
 Project nodes are named `<region>-<n>.relay.yappers.io` (`eu-1`, `us-1`, `us-2`, `ap-1`); the
@@ -223,20 +223,14 @@ iroh-dns-server's `/healthcheck`, the listening ports, `timedatectl` NTP sync, t
 expiry, and the mailbox's current invocation startup and catalog output. It ends with the relay URL and pkarr URL
 for `BUNDLED_RELAY_URLS` and `BUNDLED_PKARR_RELAY_URLS`, and the mailbox route.
 
-Binaries: `release` downloads them from this repository's release, checked against
-`SHA256SUMS`. `dir:<folder>` takes ready binaries from a folder. `build` builds the relay and
-pkarr server on the server from crates.io, with no Yappers source: rustup into `/root/.cargo`
-(Rust 1.91.0) and `cargo install --locked` of `iroh-relay` (feature `server`) and
-`iroh-dns-server` at 1.3.0 (`IROH_SERVERS_VERSION`). `build:<tarball>` (a `git archive` of the
-repository) or `build:<git-ref>` (cloned from `--source-repo`) also builds `hub-mailbox` from that
-source with `cargo build --release --locked -p hub-mailbox`, with the source's
-`rust-toolchain.toml`; a source whose `Cargo.lock` has another `iroh-relay` is refused, and
-`--with-mailbox` needs one of these two. Builds live in `/root/yappers-build`.
+Binaries: `release` (the default) downloads `iroh-relay`, `iroh-dns-server` and, with
+`--with-mailbox`, `hub-mailbox` from the public releases repository `yappersio/yappers-releases`
+(the latest release, or `--version`), each checked against the release's `SHA256SUMS`.
+`dir:<folder>` takes ready binaries from a folder. There is no build on the server and no
+source is needed.
 
 Every VPS: each binary must be built for this host's CPU (x86_64 or aarch64, read from its ELF
-header), else the script stops and names both. A build runs one cargo job per 2 GiB of memory
-with swap, and when memory with swap is under 6 GiB it adds a swap file (`/swapfile-yappers`,
-also in `/etc/fstab`) if the disk has room; the question before anything changes lists both.
+header), else the script stops and names both.
 
 `--harden` (off by default; saved, `--no-harden` stops managing it and undoes nothing) also
 locks the host down. When root has a key in `/root/.ssh/authorized_keys`, SSH takes keys only
@@ -256,18 +250,20 @@ a mailbox startup refusal leaves its identity and store files untouched. `yapper
 
 ## Maintainers
 
-A server release must carry the three Linux binaries for x86_64 and aarch64:
-`hub-mailbox-linux-<arch>` from the tagged source, and `iroh-relay-linux-<arch>` /
-`iroh-dns-server-linux-<arch>` at the source's pinned `IROH_SERVERS_VERSION`.
-Include `hub-mailbox.service` and checksum entries for every server asset.
+A server release must carry the Linux binaries for x86_64 and aarch64, named
+`hub-mailbox-linux-<arch>`, `iroh-relay-linux-<arch>`, `iroh-dns-server-linux-<arch>`,
+`hub-push-gateway-linux-<arch>` and `yappers-server-<arch>-unknown-linux-gnu` (with its `.sig`,
+and `VERSION`), plus `hub-mailbox.service` and checksum entries for every server asset.
+The release workflow's `server-binaries` job builds them (`iroh-relay` and `iroh-dns-server`
+with `cargo install --locked` at `IROH_SERVERS_VERSION`, the rest from the tagged source);
+`deploy/release/build-server-binaries.sh` does the same locally on a Linux machine.
 
 Run `bash deploy/selfhost/package-helpers.sh <release-asset-directory>` from the
 same source commit. It packages `selfhost-install.sh`, `selfhost-uninstall.sh`,
 `selfhost-time-sync.sh`, `selfhost-relay-node.sh`, and `selfhost-yappers-relay`;
 it adds/replaces their SHA256SUMS entries while preserving binary entries. The
 release workflow attaches this helper set from its checked-out source commit to
-the owner-reviewed draft. The server publisher must supply its binary assets
-and entries too; the desktop build job does not build server binaries.
+the owner-reviewed draft. The `server-binaries` job supplies the binary assets and their entries.
 
 Installation, reinstall and upgrade select one tag and fetch helpers from that
 release's assets, verifying the complete set before installation or execution.
@@ -276,7 +272,7 @@ existing binaries instead of trusting an executable bit. Missing helper assets,
 missing checksums, or a mismatched digest fail closed: pre-release has no main
 fallback, migration or compatibility period. Publish the full asset set before
 deploying. Checksums bind the files to the trusted release origin; they are not
-an independent publisher signature. Source/dir node builds keep the explicitly
+an independent publisher signature. `dir:` node installs keep the explicitly
 operator-supplied local helper tree.
 
 Run the Bash helper harness without root or network access:
