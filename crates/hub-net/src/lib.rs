@@ -49,10 +49,10 @@ pub mod swarm_hooks;
 pub mod voice_link;
 
 use hub_core::{
-    ALPN_ACCOUNT_BACKUP, ALPN_ACCOUNT_RECOVERY_PAGED, ALPN_DEVICE_CATALOG, ALPN_DEVICE_SYNC,
-    ALPN_DM_HISTORY, ALPN_FRIEND_PACKET, ALPN_FRIEND_REQUEST, ALPN_LIVE_AUDIO, ALPN_MAILBOX,
-    ALPN_MANIFEST_REFRESH, ALPN_PAIRING, ALPN_PEER_GOVERNANCE, ALPN_PROFILE_PHOTO, ALPN_VOICE_LINK,
-    MVP_ALPNS,
+    ALPN_ACCOUNT_BACKUP, ALPN_ACCOUNT_RECOVERY_PAGED, ALPN_BOT_ADD, ALPN_DEVICE_CATALOG,
+    ALPN_DEVICE_SYNC, ALPN_DM_HISTORY, ALPN_FRIEND_PACKET, ALPN_FRIEND_REQUEST, ALPN_LIVE_AUDIO,
+    ALPN_MAILBOX, ALPN_MANIFEST_REFRESH, ALPN_PAIRING, ALPN_PEER_GOVERNANCE, ALPN_PROFILE_PHOTO,
+    ALPN_VOICE_LINK, MVP_ALPNS,
 };
 
 pub type IrohEndpoint = iroh::Endpoint;
@@ -128,11 +128,12 @@ pub use protocols::friend_recovery;
 /// Bounded mailbox transport and connection-bound reader sessions.
 pub use protocols::mailbox;
 pub use protocols::{
-    CONNECTION_IDLE_TIMEOUT, ConnectionPool, DeviceCatalogClient, DeviceCatalogClientError,
-    DeviceCatalogHandler, DeviceCatalogService, DeviceCatalogServiceError, FriendControlBody,
-    FriendPacketClient, FriendPacketClientError, FriendPacketHandler, FriendPacketService,
-    FriendPacketServiceError, FriendReceipt, FriendRequestClient, FriendRequestClientError,
-    FriendRequestHandler, FriendRequestService, FriendRequestServiceError, FriendTypingSendError,
+    BotAddClientError, BotAddHandler, BotAddService, BotAddServiceError, CONNECTION_IDLE_TIMEOUT,
+    ConnectionPool, DeviceCatalogClient, DeviceCatalogClientError, DeviceCatalogHandler,
+    DeviceCatalogService, DeviceCatalogServiceError, FriendControlBody, FriendPacketClient,
+    FriendPacketClientError, FriendPacketHandler, FriendPacketService, FriendPacketServiceError,
+    FriendReceipt, FriendRequestClient, FriendRequestClientError, FriendRequestHandler,
+    FriendRequestService, FriendRequestServiceError, FriendTypingSendError,
     FriendTypingSendOutcome, HubCardGovernanceBootstrapResponse,
     HubCardGovernanceBootstrapResponseBuildError, HubCardGovernanceBootstrapResponseBuilder,
     LiveNoticeKind, MAX_DEVICE_CATALOG_RESPONSE_BYTES,
@@ -226,6 +227,7 @@ pub fn alpn_label(alpn: &[u8]) -> Option<&'static str> {
         ALPN_MANIFEST_REFRESH => Some("manifest-refresh"),
         ALPN_LIVE_AUDIO => Some("live-audio"),
         ALPN_ACCOUNT_RECOVERY_PAGED => Some("account-recovery-paged"),
+        ALPN_BOT_ADD => Some("bot-add"),
         ALPN_VOICE_LINK => Some("voice-link"),
         _ => None,
     }

@@ -4,6 +4,7 @@ use std::fmt;
 
 use hub_core::{
     audio_session::{AudioSessionProof, AudioSessionProofUnsigned},
+    bot_add::{BotAddRequest, BotAddRequestUnsigned},
     codec::{CanonicalBody, CanonicalBytes, decode_canonical_body},
     dm_history_share::{DmHistoryShareGrantUnsigned, SignedDmHistoryShareGrant},
     domains::{SignatureDomain, signature_preimage},
@@ -399,6 +400,24 @@ impl DeviceKeyBundle {
             .map_err(|_| CryptoError::InvalidProtocolBody)?;
         if unsigned.sender_device_id != self.device_id
             || unsigned.sender_device_generation != self.generation
+        {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        sign(&self.signing_key.0, unsigned)
+    }
+
+    /// Signs one bot add request as the device its requester sent it from; the request must be
+    /// well formed and name this device and generation.
+    pub fn sign_bot_add_request(
+        &self,
+        unsigned: BotAddRequestUnsigned,
+    ) -> Result<BotAddRequest, CryptoError> {
+        unsigned
+            .validate_shape()
+            .map_err(|_| CryptoError::InvalidProtocolBody)?;
+        if unsigned.requester_device_id != self.device_id
+            || unsigned.requester_device_generation != self.generation
+            || unsigned.requester_public_key != self.signing_key.public_key()
         {
             return Err(CryptoError::SigningIdentityMismatch);
         }

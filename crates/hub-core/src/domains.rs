@@ -241,6 +241,8 @@ pub enum SignatureDomain {
     /// Stickers: a device's signature over its account's public sticker
     /// pack manifest, which any peer may relay but never change.
     StickerPackManifest,
+    /// Bots: the requesting admin device's signature over one add request.
+    BotAddRequest,
 }
 
 impl SignatureDomain {
@@ -328,6 +330,7 @@ impl SignatureDomain {
             Self::SpaceReport => b"hub.space-report-signature.v1",
             Self::SpaceReportStatus => b"hub.space-report-status-signature.v1",
             Self::StickerPackManifest => b"hub.sticker-pack-manifest-signature.v1",
+            Self::BotAddRequest => b"hub.bot-add-request-signature.v1",
         }
     }
 
@@ -406,6 +409,8 @@ impl SignatureDomain {
             // A pack manifest is content metadata; its transcript must hold
             // up to `STICKER_PACK_MANIFEST_UNSIGNED_BYTES`.
             Self::StickerPackManifest => MessageType::Content,
+            // A bot add request's transcript must hold the request body.
+            Self::BotAddRequest => MessageType::BotAddRequest,
             Self::CurrentCarriageProof => MessageType::ArtifactAuthority,
         }
     }

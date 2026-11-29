@@ -259,11 +259,13 @@ pub enum HubProtocol {
     AccountBackup,
     /// Stickers: public sticker pack items by hash, from any holder.
     StickerPack,
+    /// Bots: the card preview and the signed add request.
+    BotAdd,
 }
 
 impl HubProtocol {
     /// Every Hub protocol.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::FriendRequest,
         Self::FriendPacket,
         Self::DeviceSync,
@@ -281,6 +283,7 @@ impl HubProtocol {
         Self::ProfilePhoto,
         Self::AccountBackup,
         Self::StickerPack,
+        Self::BotAdd,
     ];
 
     #[must_use]
@@ -303,6 +306,7 @@ impl HubProtocol {
             Self::ProfilePhoto => ALPN_PROFILE_PHOTO,
             Self::AccountBackup => ALPN_ACCOUNT_BACKUP,
             Self::StickerPack => hub_core::ALPN_STICKER_PACK,
+            Self::BotAdd => hub_core::ALPN_BOT_ADD,
         }
     }
 
@@ -326,6 +330,7 @@ impl HubProtocol {
             Self::ProfilePhoto => "profile-photo",
             Self::AccountBackup => "account-backup",
             Self::StickerPack => "sticker-pack",
+            Self::BotAdd => "bot-add",
         }
     }
 }

@@ -526,7 +526,22 @@ impl ProtocolLimits {
             HubProtocol::ProfilePhoto => Self::profile_photo(),
             HubProtocol::AccountBackup => Self::account_backup(),
             HubProtocol::StickerPack => Self::sticker_pack(),
+            HubProtocol::BotAdd => Self::bot_add(),
         }
+    }
+
+    /// A card or an add: an add may wait for the bot to join and sync the
+    /// room (the handler's own 120 s bound), so a connection lives a little
+    /// longer than that; the request itself must arrive within the read
+    /// timeout, so an idle connection never holds a slot.
+    const fn bot_add() -> Self {
+        let mut limits = Self::new(8, 2, 2, 5, 130, 15, 15);
+        limits.max_inbound_connections_per_source = Some(4);
+        limits.receive_window_bytes = Some(
+            (2 * (hub_core::bot_add::BOT_ADD_PREVIEW_RESPONSE_BYTES
+                + hub_core::frame::FRAME_HEADER_LEN)) as u32,
+        );
+        limits
     }
 
     const fn friend_packet() -> Self {
