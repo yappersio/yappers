@@ -204,7 +204,7 @@ impl AddService {
                                 let _ = reply.send(service.preview(request).await);
                             }
                             BotAddCall::Add { request, reply } => {
-                                let _ = reply.send(service.add(request).await);
+                                let _ = reply.send(service.add(*request).await);
                             }
                         }
                     });

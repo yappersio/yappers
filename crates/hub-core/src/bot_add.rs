@@ -46,20 +46,15 @@ pub const BOT_ADD_CARD_COMMANDS: usize = 50;
 pub const BOT_ADD_COMMAND_BYTES: usize = crate::bot_commands::BOT_COMMAND_DESCRIPTION_BYTES;
 
 /// Whether any admin may add the bot, or only its paired owners.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[repr(u8)]
 pub enum BotAddPolicy {
     /// Only a paired owner may add the bot.
+    #[default]
     Owners = 0,
     /// Any Space or group admin holding the invite right may add it.
     Public = 1,
-}
-
-impl Default for BotAddPolicy {
-    fn default() -> Self {
-        Self::Owners
-    }
 }
 
 impl BotAddPolicy {

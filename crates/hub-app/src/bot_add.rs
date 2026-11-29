@@ -71,7 +71,7 @@ pub enum BotAddCall {
         reply: oneshot::Sender<Option<BotAddPreviewResponse>>,
     },
     Add {
-        request: BotAddRequest,
+        request: Box<BotAddRequest>,
         reply: oneshot::Sender<BotAddResponse>,
     },
 }
@@ -137,7 +137,13 @@ impl HubApp {
             return unavailable();
         };
         let (reply, response) = oneshot::channel();
-        if sender.send(BotAddCall::Add { request, reply }).is_err() {
+        if sender
+            .send(BotAddCall::Add {
+                request: Box::new(request),
+                reply,
+            })
+            .is_err()
+        {
             return unavailable();
         }
         tokio::time::timeout(std::time::Duration::from_secs(110), response)

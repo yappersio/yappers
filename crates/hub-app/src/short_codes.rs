@@ -726,7 +726,7 @@ impl<'app> ShortCodes<'app> {
                 now_ms.saturating_add(BOT_ADD_CODE_LIFETIME_MS),
             )?);
         }
-        publish_bot_add(&self.app, registry, &publisher, &bot_add, now_ms).await?;
+        publish_bot_add(self.app, registry, &publisher, &bot_add, now_ms).await?;
         let kept = bot_add.clone();
         self.update(|book| book.bot_add = Some(kept))?;
         let permanent = PermanentCode::bind(
