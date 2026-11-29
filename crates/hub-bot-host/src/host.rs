@@ -109,6 +109,10 @@ pub struct BotHost {
     limits: Limits,
     /// Stopped scripts that could not be killed (`status` shows it).
     stop_failures: std::sync::atomic::AtomicU64,
+    /// Rooms an "Add a bot" request just joined, until the requester is
+    /// verified: the script gets no event from them and sends nothing into
+    /// them (`crate::add`).
+    pending_rooms: Mutex<BTreeSet<String>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -560,7 +564,24 @@ impl BotHost {
             listen_dirty: AtomicBool::new(false),
             limits,
             stop_failures: std::sync::atomic::AtomicU64::new(0),
+            pending_rooms: Mutex::new(BTreeSet::new()),
         })
+    }
+
+    /// Holds `room` pending: no event reaches the script from it and no
+    /// request of the script names it, until [`Self::release_room`].
+    pub fn hold_room(&self, room: &str) {
+        lock(&self.pending_rooms).insert(room.to_owned());
+    }
+
+    /// Ends [`Self::hold_room`] for `room`.
+    pub fn release_room(&self, room: &str) {
+        lock(&self.pending_rooms).remove(room);
+    }
+
+    /// Whether `room` is held pending.
+    pub fn is_room_pending(&self, room: &str) -> bool {
+        lock(&self.pending_rooms).contains(room)
     }
 
     pub fn name(&self) -> &str {
@@ -621,6 +642,9 @@ impl BotHost {
 
     /// Hands one verified interaction to the script, when its handler is registered.
     fn dispatch_interaction(&self, event: BotInteractionEvent) {
+        if self.is_room_pending(&data_encoding::HEXLOWER.encode(event.room_id.as_bytes())) {
+            return;
+        }
         if !declared(&lock(&self.declarations), &event.kind) {
             self.logs
                 .append("[host] an interaction for a handler the script did not declare");
@@ -1111,6 +1135,9 @@ impl BotHost {
         if routed.actor.is_some() && routed.actor == own {
             return;
         }
+        if self.is_room_pending(&routed.space) {
+            return;
+        }
         let running = lock(&self.running);
         let Some(running) = running.as_ref() else {
             return;
@@ -1209,7 +1236,16 @@ impl BotHost {
         }
     }
 
-    async fn execute(&self, kind: &str, body: Value) -> Result<Value, Refusal> {
+    pub(crate) async fn execute(&self, kind: &str, body: Value) -> Result<Value, Refusal> {
+        if body["space"]
+            .as_str()
+            .is_some_and(|space| self.is_room_pending(space))
+        {
+            return Err(Refusal::new(
+                ErrorCode::Forbidden,
+                "this room is not verified for the bot yet",
+            ));
+        }
         match kind {
             "send_message" => {
                 let text_body = body["text"].as_str().unwrap_or_default().to_owned();

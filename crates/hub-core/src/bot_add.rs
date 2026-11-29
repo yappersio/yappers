@@ -90,7 +90,7 @@ impl BotAddPolicy {
 }
 
 /// The mode the bot joins in. The add flow defaults to standard; mirror is
-/// accepted only from an owner.
+/// accepted only from an owner the bot proved by device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[repr(u8)]
@@ -237,17 +237,21 @@ impl CanonicalBody for BotAddTicket {
     }
 }
 
-/// A read-only card request, sent before anything is added.
+/// A read-only card request, sent before anything is added. It names the add
+/// code it was resolved from: the bot answers only for a live code of its
+/// own, so knowing the bot's account alone never yields its card.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BotAddPreviewRequest {
     pub version: WireVersion,
     pub request_id: [u8; 16],
     pub bot: AccountId,
     pub requester: AccountId,
+    pub code: BoundedString<BOT_ADD_CODE_BYTES>,
     pub ext: OpaqueExtensions,
 }
 
-pub const BOT_ADD_PREVIEW_REQUEST_BYTES: usize = 1 + 16 + 32 + 32 + FRAME_EXTENSION_BYTES;
+pub const BOT_ADD_PREVIEW_REQUEST_BYTES: usize =
+    1 + 16 + 32 + 32 + 3 + BOT_ADD_CODE_BYTES + FRAME_EXTENSION_BYTES;
 
 impl private::Sealed for BotAddPreviewRequest {}
 impl CanonicalBody for BotAddPreviewRequest {
@@ -263,6 +267,7 @@ impl CanonicalBody for BotAddPreviewRequest {
         if self.request_id == [0; 16]
             || self.bot.as_bytes() == &[0; 32]
             || self.requester.as_bytes() == &[0; 32]
+            || self.code.as_str().is_empty()
         {
             return Err(CanonicalShapeError::new("bot add preview request is empty"));
         }
@@ -293,9 +298,6 @@ pub struct BotAddPreviewResponse {
     pub avatar: Option<BoundedBytes<PROFILE_SMALL_AVATAR_BYTES>>,
     pub commands: BoundedVec<BotAddCardCommand, BOT_ADD_CARD_COMMANDS>,
     pub policy: BotAddPolicy,
-    /// Whether the requester is one of the bot's paired owners, so it may ask
-    /// for mirror mode.
-    pub mirror_allowed: bool,
     pub ext: OpaqueExtensions,
 }
 
@@ -312,7 +314,6 @@ pub const BOT_ADD_PREVIEW_RESPONSE_BYTES: usize = 1
     + PROFILE_SMALL_AVATAR_BYTES
     + 3
     + BOT_ADD_CARD_COMMANDS * BOT_ADD_PREVIEW_COMMAND_BYTES
-    + 1
     + 1
     + FRAME_EXTENSION_BYTES;
 

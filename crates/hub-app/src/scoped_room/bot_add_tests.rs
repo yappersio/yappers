@@ -336,7 +336,8 @@ async fn a_member_cannot_borrow_another_accounts_invite_or_name() {
     );
 
     // The member names the owner as requester and signs with its own key
-    // (naming that key): the key is no device of the owner's in the room.
+    // (naming that key) over the owner's real invite: the invite was not made
+    // by the signing device, so it is refused before any join.
     let mut claimed = unsigned(&owner, bot.account_id(), room, &invite, 6_200);
     claimed.requester_device_id = member.identity.device_id();
     claimed.requester_device_generation = member.identity.device_generation();
@@ -345,9 +346,23 @@ async fn a_member_cannot_borrow_another_accounts_invite_or_name() {
         .device()
         .sign_bot_add_request(claimed)
         .expect("the member's device signs");
-    assert_eq!(crate::precheck_bot_add_request(&claimed), Ok(()));
+    assert_eq!(
+        crate::precheck_bot_add_request(&claimed),
+        Err(BotAddOutcome::Unverified)
+    );
     assert_eq!(
         verdict(&bot, room, &claimed),
+        Err(BotAddOutcome::Unverified)
+    );
+
+    // The owner's invite with its device signature broken: the invite itself
+    // must verify under the request's key.
+    let mut broken = invite.clone();
+    broken.invite_operation.device_signature =
+        hub_core::wire::Ed25519Signature::from_bytes([9; 64]);
+    let broken = request(&owner, &bot, room, &broken, 6_250);
+    assert_eq!(
+        crate::precheck_bot_add_request(&broken),
         Err(BotAddOutcome::Unverified)
     );
 

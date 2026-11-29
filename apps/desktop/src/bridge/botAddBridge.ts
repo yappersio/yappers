@@ -26,7 +26,6 @@ export interface BotAddPreview {
   automated: boolean;
   commands: BotAddCommand[];
   policy: BotAddPolicy;
-  mirrorAllowed: boolean;
 }
 
 /** Every closed refusal the bot may answer. */
@@ -75,7 +74,7 @@ function parseCommands(value: unknown): BotAddCommand[] {
 
 function parsePreview(value: unknown): BotAddPreview {
   const response = record(value, "Bot card");
-  if (typeof response.automated !== "boolean" || typeof response.mirrorAllowed !== "boolean") {
+  if (typeof response.automated !== "boolean") {
     throw new TypeError("Bot card flags are invalid");
   }
   const policy = response.policy;
@@ -88,7 +87,6 @@ function parsePreview(value: unknown): BotAddPreview {
     automated: response.automated,
     commands: parseCommands(response.commands),
     policy,
-    mirrorAllowed: response.mirrorAllowed,
   };
 }
 

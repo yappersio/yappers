@@ -9,8 +9,8 @@
 //!
 //! - [`precheck_bot_add_request`]: the request is signed by the key it names,
 //!   its invite is one targeted invite for this bot in the named room, and the
-//!   invite's author is the requester. A forged or mismatched request is
-//!   refused here, before any join.
+//!   invite was made and signed by the very device that signs the request. A
+//!   forged or mismatched request is refused here, before any join.
 //! - [`HubApp::bot_add_requester_device_known`]: the request's device is one
 //!   of the requester's current devices in this account's own copy of the
 //!   requester's governance (a paired owner is a friend). Only a request that
@@ -34,7 +34,7 @@ use crate::{HubApp, ScopedInviteLink, bot_command_files::read as read_command_fi
 /// The checks a bot runs on an add request before it joins anything, on the
 /// request alone: its device signature verifies under the key it names, its
 /// invite parses as a targeted invite for `request.unsigned.bot` in the named
-/// room, and the requester authored that invite. Anything else is refused with
+/// room, and the request's own device authored and signed that invite. Anything else is refused with
 /// the closed outcome the app shows. The requester's right and device are
 /// checked after the join, on the bot's own synced copy
 /// (`ScopedRoomUseCases::verify_bot_add_request`).
@@ -51,8 +51,21 @@ pub fn precheck_bot_add_request(request: &BotAddRequest) -> Result<(), BotAddOut
         return Err(BotAddOutcome::Invalid);
     }
     let operation = link.invite_operation();
-    if operation.unsigned.id_body.author_account_id != unsigned.requester {
+    let author = &operation.unsigned.id_body;
+    if author.author_account_id != unsigned.requester {
         return Err(BotAddOutcome::NotAllowed);
+    }
+    // The invite was made by the very device that signs the request: a
+    // request can never borrow, or forge, another device's invite.
+    if author.author_device_id != unsigned.requester_device_id
+        || author.author_device_generation != unsigned.requester_device_generation
+        || hub_crypto::verify_room_scoped_operation_signature(
+            unsigned.requester_public_key,
+            operation,
+        )
+        .is_err()
+    {
+        return Err(BotAddOutcome::Unverified);
     }
     match decode_room_scoped_control_action(operation) {
         Ok(DecodedRoomScopedControlAction::TargetInviteCreated(invite))

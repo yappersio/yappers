@@ -461,6 +461,9 @@ pub struct StrangerConnections {
     pub relayed: usize,
 }
 
+/// `/hub/bot-add/1`'s inbound connections at once.
+const BOT_ADD_CONNECTIONS: usize = 32;
+
 impl ProtocolLimits {
     #[must_use]
     pub const fn for_protocol(protocol: HubProtocol) -> Self {
@@ -530,12 +533,14 @@ impl ProtocolLimits {
         }
     }
 
-    /// A card or an add: an add may wait for the bot to join and sync the
-    /// room (the handler's own 120 s bound), so a connection lives a little
-    /// longer than that; the request itself must arrive within the read
-    /// timeout, so an idle connection never holds a slot.
+    /// A card or an add. Slots are many and cheap to hold only briefly: one
+    /// connection per endpoint, four per source, and the request must arrive
+    /// within 5 s of the handshake, so idle connections from a few endpoints
+    /// can never fill the table before an owner's request is read. Only an
+    /// admitted request lives up to the handler's 130 s (an add waits for the
+    /// bot to join and sync the room).
     const fn bot_add() -> Self {
-        let mut limits = Self::new(8, 2, 2, 5, 130, 15, 15);
+        let mut limits = Self::new(BOT_ADD_CONNECTIONS, 1, 1, 5, 130, 5, 15);
         limits.max_inbound_connections_per_source = Some(4);
         limits.receive_window_bytes = Some(
             (2 * (hub_core::bot_add::BOT_ADD_PREVIEW_RESPONSE_BYTES
@@ -2198,6 +2203,23 @@ mod authority_transfer_tests {
                 &inline,
             ),
             std::time::Duration::from_secs(120)
+        );
+    }
+
+    /// Idle bot-add connections cannot lock an owner out: the table is wide,
+    /// one endpoint holds one slot, and a connection that sends no request is
+    /// dropped within seconds.
+    #[test]
+    fn bot_add_slots_cannot_be_held_idle() {
+        let limits = ProtocolLimits::for_protocol(HubProtocol::BotAdd);
+        assert!(limits.max_connections >= 32);
+        assert_eq!(limits.max_inbound_connections_per_endpoint, 1);
+        assert_eq!(limits.max_inbound_connections_per_source, Some(4));
+        assert!(limits.frame_read_timeout <= std::time::Duration::from_secs(5));
+        assert!(limits.post_alpn_accept_timeout <= std::time::Duration::from_secs(5));
+        assert_eq!(
+            limits.handler_timeout,
+            Some(std::time::Duration::from_secs(130))
         );
     }
 

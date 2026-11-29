@@ -16,7 +16,7 @@ describe("botAddPreview", () => {
   it("reads the card without sending an add request", async () => {
     vi.mocked(invoke).mockResolvedValue({
       bot: BOT, name: "Helper", about: "Answers", avatarPng: "AAAA", automated: true,
-      commands: [{ name: "echo", description: "Repeat" }], policy: "public", mirrorAllowed: false,
+      commands: [{ name: "echo", description: "Repeat" }], policy: "public",
     });
     const card = await botAddPreview("ABCDE-FGHJK");
     expect(invoke).toHaveBeenCalledWith("bot_add_preview", { code: "ABCDE-FGHJK" });
@@ -27,7 +27,7 @@ describe("botAddPreview", () => {
   it("rejects a card with an unknown policy or a missing command field", async () => {
     vi.mocked(invoke).mockResolvedValue({
       bot: BOT, name: "Helper", about: null, avatarPng: null, automated: true,
-      commands: [{ name: "echo" }], policy: "everyone", mirrorAllowed: false,
+      commands: [{ name: "echo" }], policy: "everyone",
     });
     await expect(botAddPreview("ABCDE-FGHJK")).rejects.toThrow();
   });

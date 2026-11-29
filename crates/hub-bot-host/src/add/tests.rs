@@ -142,6 +142,10 @@ struct Host {
 }
 
 fn start_host(fixture: &Fixture, answers: AddAnswers) -> Host {
+    start_host_verifying(fixture, answers, Duration::from_millis(50))
+}
+
+fn start_host_verifying(fixture: &Fixture, answers: AddAnswers, verify: Duration) -> Host {
     let root = tempfile::tempdir().unwrap();
     let bots = root.path().join("bots");
     let bot_root = create_root(&bots, "helper").unwrap();
@@ -162,7 +166,7 @@ fn start_host(fixture: &Fixture, answers: AddAnswers) -> Host {
     )
     .unwrap();
     let mut service = AddService::new(account.clone(), Arc::clone(&bot));
-    Arc::get_mut(&mut service).unwrap().verify_within = Duration::from_millis(50);
+    Arc::get_mut(&mut service).unwrap().verify_within = verify;
     Host {
         _root: root,
         account,
@@ -421,7 +425,7 @@ async fn strangers_are_rate_limited_and_owners_are_not() {
 }
 
 #[tokio::test]
-async fn the_preview_answers_only_for_this_bot() {
+async fn the_preview_answers_only_a_live_code_of_this_bot() {
     let fixture = Fixture::new();
     let host = start_host(&fixture, answers());
     let request = |bot| BotAddPreviewRequest {
@@ -429,12 +433,12 @@ async fn the_preview_answers_only_for_this_bot() {
         request_id: [1; 16],
         bot,
         requester: fixture.requester.account(),
+        code: BoundedString::new("ABCDE-FGHJK".to_owned()).unwrap(),
         ext: OpaqueExtensions::default(),
     };
     let card = host.service.preview(request(fixture.bot)).await.unwrap();
     assert_eq!(card.name.as_str(), "Helper");
     assert_eq!(card.policy, BotAddPolicy::Owners);
-    assert!(!card.mirror_allowed);
     assert_eq!(card.commands.as_slice()[0].name.as_str(), "roll");
     assert!(
         host.service
@@ -442,23 +446,163 @@ async fn the_preview_answers_only_for_this_bot() {
             .await
             .is_none()
     );
+    // Knowing the bot's account without a live code of it reads nothing.
+    lock(&host.account.add).live = false;
+    assert!(host.service.preview(request(fixture.bot)).await.is_none());
+}
+
+#[tokio::test]
+async fn the_preview_never_says_whether_the_requester_is_an_owner() {
+    let fixture = Fixture::new();
+    let host = start_host(&fixture, answers());
+    let request = BotAddPreviewRequest {
+        version: WireVersion::new(),
+        request_id: [1; 16],
+        bot: fixture.bot,
+        requester: fixture.requester.account(),
+        code: BoundedString::new("ABCDE-FGHJK".to_owned()).unwrap(),
+        ext: OpaqueExtensions::default(),
+    };
+    let stranger = host.service.preview(request.clone()).await.unwrap();
+    host.bot
+        .add_owner_for_test(&hex(fixture.requester.account().as_bytes()));
+    let owner = host.service.preview(request).await.unwrap();
+    assert_eq!(stranger, owner);
+}
+
+/// Another device signs a request naming the requester's account over the
+/// requester's own real invite: refused before any join, so it never holds
+/// the room or a join slot while a verification runs.
+#[tokio::test]
+async fn a_borrowed_invite_never_joins_nor_holds_the_room() {
+    let fixture = Fixture::new();
+    let attacker = Person::create("add-attacker");
+    let identity = attacker.app.store().local_identity().unwrap().unwrap();
+    let mut unsigned = fixture.unsigned(1, BotAddMode::Standard);
+    unsigned.requester_device_id = identity.device_id();
+    unsigned.requester_device_generation = identity.device_generation();
+    unsigned.requester_public_key = attacker.device.signing_device().signing_key().public_key();
+    let forged = attacker
+        .device
+        .signing_device()
+        .sign_bot_add_request(unsigned)
+        .unwrap();
+    let host = start_host_verifying(
+        &fixture,
+        AddAnswers {
+            verified: false,
+            refusal: Some("not_allowed"),
+            ..answers()
+        },
+        Duration::from_secs(30),
+    );
+    host.bot.set_add_policy(BotAddPolicy::Public).unwrap();
+    let started = Instant::now();
+    assert_eq!(host.add(forged).await, BotAddOutcome::Unverified);
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(host.joins(), 0);
+    assert!(lock(&host.service.in_flight).is_empty());
+    assert_eq!(*lock(&host.service.stranger_joins), 0);
+}
+
+/// While the bot verifies a room it just joined, the room is pending: the
+/// script cannot send into it, and it is released after.
+#[tokio::test]
+async fn a_room_is_pending_until_the_requester_is_verified() {
+    let fixture = Fixture::new();
+    let host = Arc::new(start_host_verifying(
+        &fixture,
+        AddAnswers {
+            verified: false,
+            refusal: Some("not_allowed"),
+            ..answers()
+        },
+        Duration::from_secs(2),
+    ));
+    host.bot.set_add_policy(BotAddPolicy::Public).unwrap();
+    let room = hex(fixture.room.as_bytes());
+    let request = fixture.request(1, BotAddMode::Standard);
+    let running = {
+        let host = Arc::clone(&host);
+        tokio::spawn(async move { host.add(request).await })
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while host.joins() == 0 {
+        assert!(Instant::now() < deadline, "the add never joined");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(host.bot.host().is_room_pending(&room));
+    let refused = host
+        .bot
+        .host()
+        .execute(
+            "send_message",
+            serde_json::json!({"space": room, "channel": "c", "text": "hi"}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, crate::protocol::ErrorCode::Forbidden);
+    assert_eq!(running.await.unwrap(), BotAddOutcome::NotAllowed);
+    assert!(!host.bot.host().is_room_pending(&room));
+}
+
+/// A proven owner's mirror starts only once the room is verified.
+#[tokio::test]
+async fn an_owners_mirror_starts_after_verification() {
+    let fixture = Fixture::new();
+    let host = start_host(
+        &fixture,
+        AddAnswers {
+            known: true,
+            ..answers()
+        },
+    );
+    host.bot
+        .add_owner_for_test(&hex(fixture.requester.account().as_bytes()));
+    assert_eq!(
+        host.add(fixture.request(1, BotAddMode::Mirror)).await,
+        BotAddOutcome::Joined
+    );
+    let calls = lock(&host.account.calls);
+    let position = |pick: fn(&AccountCall) -> bool| calls.iter().position(pick);
+    let verified =
+        position(|call| matches!(call, AccountCall::VerifyBotAddRequest { .. })).unwrap();
+    let mirror =
+        position(|call| matches!(call, AccountCall::SetMirror { enabled: true, .. })).unwrap();
+    let joined = position(|call| matches!(call, AccountCall::Join { .. })).unwrap();
+    assert!(
+        joined < verified && verified < mirror,
+        "{joined} {verified} {mirror}"
+    );
 }
 
 #[test]
-fn strangers_are_rate_limited_per_requester_and_globally() {
+fn strangers_are_limited_per_signing_key() {
     let mut limits = Limits::default();
     let now = Instant::now();
-    let account = |byte: u8| AccountId::from_bytes([byte; 32]);
+    let key = |byte: u8| Ed25519PublicKey::from_bytes([byte; 32]);
     for _ in 0..PER_REQUESTER {
-        assert!(limits.admit(account(1), now));
+        assert!(limits.admit(key(1), now));
     }
-    assert!(!limits.admit(account(1), now));
-    assert!(limits.admit(account(2), now));
-    for index in 0..(GLOBAL - PER_REQUESTER - 1) {
-        assert!(limits.admit(account(10 + u8::try_from(index).unwrap()), now));
+    assert!(!limits.admit(key(1), now));
+    // One key's burst never locks out another stranger.
+    for byte in 2..40 {
+        assert!(limits.admit(key(byte), now));
     }
-    assert!(!limits.admit(account(200), now));
-    assert!(limits.admit(account(1), now + WINDOW));
+    assert!(limits.admit(key(1), now + WINDOW));
+}
+
+#[test]
+fn strangers_joins_in_flight_are_capped_and_given_back() {
+    let slots = Mutex::new(0);
+    let first = JoinSlot::take(&slots).unwrap();
+    let second = JoinSlot::take(&slots).unwrap();
+    assert!(JoinSlot::take(&slots).is_none());
+    drop(first);
+    let third = JoinSlot::take(&slots).unwrap();
+    drop(second);
+    drop(third);
+    assert_eq!(*lock(&slots), 0);
 }
 
 #[test]

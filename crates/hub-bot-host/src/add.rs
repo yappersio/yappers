@@ -6,8 +6,8 @@
 //!
 //! 1. Cheap checks on the request alone: it names this bot, it is fresh, its
 //!    device signature verifies under the key it names, its invite is a
-//!    targeted invite for this bot in the named room authored by the
-//!    requester (`hub_app::precheck_bot_add_request`), its id was not taken
+//!    targeted invite for this bot in the named room, made and signed by the
+//!    request's own device (`hub_app::precheck_bot_add_request`), its id was not taken
 //!    before, and its add code is a live code of this bot. A forged,
 //!    mismatched or replayed request never causes a join.
 //! 2. The requester counts as an owner only when it is a paired owner AND
@@ -16,12 +16,15 @@
 //!    an owner's account is refused, never treated as the owner's.
 //! 3. The add policy (`owners` refuses everyone else) and the mode (mirror
 //!    only for an owner).
-//! 4. Strangers are rate limited per requester and globally; a verified owner
-//!    is not (no caps on trusted actions).
-//! 5. The bot joins with the requester's invite, and stays only once its own
-//!    synced copy of the room says the requester is a current member holding
-//!    the invite right and signed with a current device; otherwise it leaves
-//!    the room this call joined.
+//! 4. Strangers are limited per signing key (a window) and by how many of
+//!    their joins run at once; a verified owner is not (no caps on trusted
+//!    actions).
+//! 5. The bot joins with the requester's invite in standard mode, the room
+//!    pending in the host (no events to the script, nothing sent into it), and
+//!    stays only once its own synced copy of the room says the requester is a
+//!    current member holding the invite right and signed with a current
+//!    device; otherwise it leaves the room this call joined. A proven owner's
+//!    mirror starts only after that.
 use crate::account::{AccountCall, BotAccount};
 use crate::bot::{Bot, Origin};
 use crate::control::{ControlCommand, ControlError, SpaceMode};
@@ -34,7 +37,7 @@ use hub_core::{
     bounded::{BoundedBytes, BoundedString, BoundedVec},
     codec::OpaqueExtensions,
     ids::{AccountId, RoomId},
-    wire::WireVersion,
+    wire::{Ed25519PublicKey, WireVersion},
 };
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -47,10 +50,14 @@ use std::{
 const VERIFY_WITHIN: Duration = Duration::from_secs(45);
 /// How often the room copy is read while waiting.
 const VERIFY_EVERY: Duration = Duration::from_millis(500);
-/// A stranger's add requests in one window, and all strangers' together.
+/// A stranger's add requests in one window, keyed by the device key that
+/// signed them (the key made the invite too, so it cannot be borrowed).
 const PER_REQUESTER: usize = 3;
-const GLOBAL: usize = 8;
 const WINDOW: Duration = Duration::from_secs(10 * 60);
+/// Strangers' adds joining or verifying at once. A cap on work in flight, not
+/// a window: one stranger's burst ends as soon as its joins end, and never
+/// locks out the others for minutes.
+const STRANGER_JOINS: usize = 2;
 /// The most requesters one window remembers before it forgets empty ones.
 const TRACKED_REQUESTERS: usize = 1_024;
 /// The most request ids the replay cache holds; the freshness window bounds
@@ -87,17 +94,15 @@ fn response(request_id: [u8; 16], outcome: BotAddOutcome) -> BotAddResponse {
     }
 }
 
-/// Per-requester and global windows for strangers.
+/// The per-key window for strangers.
 #[derive(Default)]
 struct Limits {
-    per: HashMap<AccountId, VecDeque<Instant>>,
-    global: VecDeque<Instant>,
+    per: HashMap<Ed25519PublicKey, VecDeque<Instant>>,
 }
 
 impl Limits {
-    fn admit(&mut self, requester: AccountId, now: Instant) -> bool {
+    fn admit(&mut self, requester: Ed25519PublicKey, now: Instant) -> bool {
         let live = |at: &Instant| now.saturating_duration_since(*at) < WINDOW;
-        self.global.retain(live);
         if self.per.len() >= TRACKED_REQUESTERS {
             self.per.retain(|_, window| {
                 window.retain(live);
@@ -106,11 +111,10 @@ impl Limits {
         }
         let entry = self.per.entry(requester).or_default();
         entry.retain(live);
-        if entry.len() >= PER_REQUESTER || self.global.len() >= GLOBAL {
+        if entry.len() >= PER_REQUESTER {
             return false;
         }
         entry.push_back(now);
-        self.global.push_back(now);
         true
     }
 }
@@ -146,6 +150,8 @@ pub struct AddService {
     /// Rooms an add is joining or verifying now: a second add for the same
     /// room waits for none of it and answers `unavailable`.
     in_flight: Mutex<HashSet<RoomId>>,
+    /// Strangers' adds joining or verifying now.
+    stranger_joins: Mutex<usize>,
     verify_within: Duration,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
@@ -159,6 +165,40 @@ struct RoomClaim<'a> {
 impl Drop for RoomClaim<'_> {
     fn drop(&mut self) {
         lock(self.rooms).remove(&self.room);
+    }
+}
+
+/// Holds one of the strangers' join slots and gives it back when dropped.
+struct JoinSlot<'a>(&'a Mutex<usize>);
+
+impl<'a> JoinSlot<'a> {
+    fn take(slots: &'a Mutex<usize>) -> Option<Self> {
+        let mut taken = lock(slots);
+        (*taken < STRANGER_JOINS).then(|| {
+            *taken += 1;
+            Self(slots)
+        })
+    }
+}
+
+impl Drop for JoinSlot<'_> {
+    fn drop(&mut self) {
+        let mut taken = lock(self.0);
+        *taken = taken.saturating_sub(1);
+    }
+}
+
+/// Keeps a room the add just joined pending in the host (no events to the
+/// script, no messages from it) until the requester is verified; dropped, it
+/// releases the room.
+struct PendingRoom<'a> {
+    bot: &'a Bot,
+    room: String,
+}
+
+impl Drop for PendingRoom<'_> {
+    fn drop(&mut self) {
+        self.bot.host().release_room(&self.room);
     }
 }
 
@@ -177,6 +217,7 @@ impl AddService {
             limits: Mutex::new(Limits::default()),
             replay: Mutex::new(ReplayCache::default()),
             in_flight: Mutex::new(HashSet::new()),
+            stranger_joins: Mutex::new(0),
             verify_within: VERIFY_WITHIN,
             task: Mutex::new(None),
         })
@@ -226,10 +267,22 @@ impl AddService {
         if self.own() != Some(request.bot) || request.bot == request.requester {
             return None;
         }
+        // Only someone holding a live code of this bot reads its card. The
+        // card says nothing about the requester: whether it is an owner is
+        // proved by the add, never answered to a mere claim.
+        let live = self
+            .ask(
+                AccountCall::BotAddCodeLives {
+                    code: request.code.as_str().to_owned(),
+                },
+                "live",
+            )
+            .await;
+        if !live {
+            return None;
+        }
         let card = self.account.call(AccountCall::BotCard).await.ok()?;
         let settings = self.bot.settings();
-        // Only a hint for the card: the add itself proves the owner's device.
-        let mirror_allowed = self.bot.is_owner(&hex(request.requester.as_bytes()));
         let name = BoundedString::new(card["name"].as_str().unwrap_or("Bot").to_owned()).ok()?;
         let about = card["about"]
             .as_str()
@@ -261,7 +314,6 @@ impl AddService {
             avatar,
             commands: BoundedVec::new(commands).ok()?,
             policy: settings.add_policy,
-            mirror_allowed,
             ext: OpaqueExtensions::default(),
         })
     }
@@ -335,9 +387,14 @@ impl AddService {
         if unsigned.mode == BotAddMode::Mirror && !owner {
             return Err(BotAddOutcome::MirrorNotAllowed);
         }
-        if !owner && !lock(&self.limits).admit(unsigned.requester, Instant::now()) {
+        if !owner && !lock(&self.limits).admit(unsigned.requester_public_key, Instant::now()) {
             return Err(BotAddOutcome::RateLimited);
         }
+        let _slot = if owner {
+            None
+        } else {
+            Some(JoinSlot::take(&self.stranger_joins).ok_or(BotAddOutcome::RateLimited)?)
+        };
         let _claim = {
             let mut rooms = lock(&self.in_flight);
             if !rooms.insert(unsigned.room_id) {
@@ -357,20 +414,25 @@ impl AddService {
                 "member",
             )
             .await;
+        // A room this call joins stays pending until the requester is verified:
+        // the script sees none of it and sends nothing into it, and a mirror
+        // starts only after.
+        let _pending = (!was_member).then(|| {
+            self.bot.host().hold_room(&room);
+            PendingRoom {
+                bot: &self.bot,
+                room: room.clone(),
+            }
+        });
         if !was_member {
-            let (origin, mode) = if unsigned.mode == BotAddMode::Mirror {
-                (Origin::Owner(requester), SpaceMode::Mirror)
-            } else {
-                (Origin::Local, SpaceMode::Standard)
-            };
             let joined = self
                 .bot
                 .execute(
                     ControlCommand::JoinSpace {
                         invite: unsigned.invite.as_str().to_owned(),
-                        mode: Some(mode),
+                        mode: Some(SpaceMode::Standard),
                     },
-                    &origin,
+                    &Origin::Local,
                 )
                 .await;
             match joined {
@@ -390,6 +452,24 @@ impl AddService {
                 self.leave(&room).await;
             }
             return Err(refusal);
+        }
+        if unsigned.mode == BotAddMode::Mirror {
+            // Only a proven owner reaches here asking for mirror.
+            if let Err(ControlError { code, .. }) = self
+                .bot
+                .execute(
+                    ControlCommand::MirrorSet {
+                        space: room.clone(),
+                        on: true,
+                        files: None,
+                        limit: None,
+                    },
+                    &Origin::Owner(requester),
+                )
+                .await
+            {
+                tracing::info!(bot = %self.bot.name(), %code, "bot add: mirror did not start");
+            }
         }
         Ok(if was_member {
             BotAddOutcome::AlreadyMember

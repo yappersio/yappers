@@ -160,6 +160,12 @@ pub(super) struct BotAddPreview {
     pub at: Instant,
 }
 
+/// Whether the targeted invite an add made for the bot must be cancelled:
+/// whenever the bot is not in the room by it (any refusal, or no answer).
+fn bot_add_invite_should_end(outcome: Option<hub_core::bot_add::BotAddOutcome>) -> bool {
+    !outcome.is_some_and(hub_core::bot_add::BotAddOutcome::is_success)
+}
+
 /// A bot's card as the "Add a bot" dialog shows it.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -171,7 +177,6 @@ pub struct BotAddPreviewDto {
     pub automated: bool,
     pub commands: Vec<BotAddCommandDto>,
     pub policy: String,
-    pub mirror_allowed: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -452,6 +457,8 @@ impl DesktopState {
                 request_id,
                 bot,
                 requester: local,
+                code: BoundedString::new(code.clone())
+                    .map_err(|_| DesktopStateError::CodeMalformed)?,
                 ext: OpaqueExtensions::default(),
             },
         )
@@ -480,7 +487,6 @@ impl DesktopState {
             automated: response.automated,
             commands,
             policy: response.policy.as_str().to_owned(),
-            mirror_allowed: response.mirror_allowed,
         };
         *self
             .bot_add_preview
@@ -618,10 +624,9 @@ impl DesktopState {
                 .map_err(map_short_code_error)?
         };
         let answer = hub_net::protocols::bot_add::add(&endpoint, preview.address, request).await;
-        let refused = answer
-            .as_ref()
-            .map_or(true, |answer| !answer.outcome.is_success());
-        if refused && let Some(invite_operation_id) = invite_operation_id {
+        if bot_add_invite_should_end(answer.as_ref().ok().map(|answer| answer.outcome))
+            && let Some(invite_operation_id) = invite_operation_id
+        {
             // The bot did not take the invite: it stops standing.
             if let Err(error) = self
                 .scoped_cancel_invite(space_id, invite_operation_id)
@@ -1176,6 +1181,24 @@ mod member_and_preview_tests {
 
 #[cfg(all(test, windows))]
 mod tests {
+    /// A refused or unanswered add never leaves the bot's invite standing.
+    #[test]
+    fn a_refused_add_cancels_its_invite() {
+        use hub_core::bot_add::BotAddOutcome;
+        assert!(super::bot_add_invite_should_end(None));
+        for value in 0..=11 {
+            let outcome = BotAddOutcome::from_u8(value).unwrap();
+            assert_eq!(
+                super::bot_add_invite_should_end(Some(outcome)),
+                !matches!(
+                    outcome,
+                    BotAddOutcome::Joined | BotAddOutcome::AlreadyMember
+                ),
+                "{outcome:?}"
+            );
+        }
+    }
+
     use super::*;
     use crate::state::ScopedErrorKind;
 

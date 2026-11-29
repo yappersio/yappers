@@ -186,7 +186,6 @@ export function BotAddDialog({
                 value: "mirror",
                 label: text.add.mirror,
                 description: text.add.mirrorHint,
-                disabled: !preview.mirrorAllowed,
               },
             ]}
           />
