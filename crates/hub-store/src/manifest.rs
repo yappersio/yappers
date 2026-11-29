@@ -19,8 +19,16 @@ mod state;
 
 const VALUE_VERSION: u16 = 1;
 const VALUE_HEADER_BYTES: usize = 2 + 4;
-pub const MAX_MANIFESTS_PER_ACCOUNT: usize = 4_096;
-pub const MAX_MANIFEST_BYTES_PER_ACCOUNT: usize = 64 * 1024 * 1024;
+/// Bound class: reachability ceiling (never-brick L5). One account's trusted manifests are at
+/// most one per accepted governance state plus its current one, and governance never exceeds
+/// [`hub_core::limits::GOVERNANCE_OPERATIONS_CEILING`] operations, so neither the local account
+/// nor a legitimate peer, however many devices it pairs, ever meets it. It only stops a peer
+/// whose governance would be refused by every reader anyway.
+pub const MAX_MANIFESTS_PER_ACCOUNT: usize = hub_core::limits::GOVERNANCE_OPERATIONS_CEILING + 1;
+/// Bound class: reachability ceiling, the byte companion of [`MAX_MANIFESTS_PER_ACCOUNT`]: the
+/// governance byte ceiling. A manifest of a few active devices is about 600 bytes, so a legitimate
+/// account fits hundreds of thousands of them.
+pub const MAX_MANIFEST_BYTES_PER_ACCOUNT: usize = hub_core::limits::GOVERNANCE_BYTES_CEILING;
 pub const MAX_MANIFEST_CANDIDATES_PER_ACCOUNT: usize = 512;
 pub const MAX_MANIFEST_CANDIDATE_BYTES_PER_ACCOUNT: usize = 16 * 1024 * 1024;
 pub const MAX_MANIFEST_PAGE_RECORDS: usize = 256;
@@ -231,6 +239,7 @@ impl<'store> ManifestRepository<'store> {
                 &read.open_table(schema::MANIFEST_CANDIDATE_STATE)?,
                 manifest,
                 false,
+                crate::peer_governance::account_is_held_in_read(&read, account_id)?,
             )?;
             drop(read);
             let write = crate::durable_write(&self.store.database())?;
@@ -570,6 +579,10 @@ pub(crate) fn prepare_trusted_in_read(
         &read.open_table(schema::MANIFEST_CANDIDATE_STATE)?,
         validated.manifest(),
         false,
+        crate::peer_governance::account_is_held_in_read(
+            read,
+            validated.manifest().id_body.account_id,
+        )?,
     )
 }
 
@@ -584,6 +597,10 @@ pub(crate) fn prepare_trusted_in_write(
         &write.open_table(schema::MANIFEST_CANDIDATE_STATE)?,
         validated.manifest(),
         false,
+        crate::peer_governance::account_is_held_in_write(
+            write,
+            validated.manifest().id_body.account_id,
+        )?,
     )
 }
 
@@ -598,6 +615,10 @@ fn prepare_candidate_promotion_in_read(
         &read.open_table(schema::MANIFEST_CANDIDATE_STATE)?,
         validated.manifest(),
         true,
+        crate::peer_governance::account_is_held_in_read(
+            read,
+            validated.manifest().id_body.account_id,
+        )?,
     )
 }
 
@@ -608,6 +629,7 @@ fn prepare_trusted_from_tables<M, C, S, CS>(
     candidate_states: &CS,
     manifest: &DeviceManifest,
     remove_candidate: bool,
+    held: bool,
 ) -> Result<PreparedTrustedManifestInsert, ManifestStoreError>
 where
     M: ReadableTable<&'static [u8], &'static [u8]>,
@@ -659,11 +681,13 @@ where
             revision,
             encoded.len(),
             false,
+            held,
         )?));
         global_guard.proposed = Some(state::encode(global_state.inserted(
             revision,
             encoded.len(),
             true,
+            held,
         )?));
     }
     let target = state::RawGuard {

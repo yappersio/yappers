@@ -571,7 +571,7 @@ fn derive_revoke_target_head(
         return Err(AccountViewEvidenceStoreError::InvalidCrossEvidence);
     }
     manifests
-        .validate_and_insert_from_trusted_anchor_batch(
+        .insert_store_trusted_batch(
             evidence
                 .manifests()
                 .iter()
@@ -2051,7 +2051,7 @@ pub(crate) fn raise_core_anchor_at_in_write(
         .get(account_id.as_bytes().as_slice())?
         .and_then(|value| decode_core_anchor(value.value()));
     let raised = stored.map_or(1, |(stored, _)| stored).max(generation);
-    if stored.is_none_or(|(stored, at)| raised > stored || at.is_none()) {
+    if stored.is_none_or(|(stored, _)| raised > stored) {
         table.insert(
             account_id.as_bytes().as_slice(),
             encode_core_anchor(raised, now_ms).as_slice(),
@@ -2060,8 +2060,7 @@ pub(crate) fn raise_core_anchor_at_in_write(
     Ok(())
 }
 
-/// An anchor row: the generation, then when it last rose. A row of the generation alone has
-/// no instant until its next raise.
+/// An anchor row: the generation, then when it last rose.
 fn encode_core_anchor(generation: u32, raised_at_ms: u64) -> [u8; 12] {
     let mut value = [0_u8; 12];
     value[..4].copy_from_slice(&generation.to_be_bytes());
@@ -2069,16 +2068,12 @@ fn encode_core_anchor(generation: u32, raised_at_ms: u64) -> [u8; 12] {
     value
 }
 
-fn decode_core_anchor(value: &[u8]) -> Option<(u32, Option<u64>)> {
-    let generation = u32::from_be_bytes(value.get(..4)?.try_into().ok()?);
-    match value.len() {
-        4 => Some((generation, None)),
-        12 => Some((
-            generation,
-            Some(u64::from_be_bytes(value[4..].try_into().ok()?)),
-        )),
-        _ => None,
-    }
+fn decode_core_anchor(value: &[u8]) -> Option<(u32, u64)> {
+    let value: &[u8; 12] = value.try_into().ok()?;
+    Some((
+        u32::from_be_bytes(value[..4].try_into().ok()?),
+        u64::from_be_bytes(value[4..].try_into().ok()?),
+    ))
 }
 
 /// The sticky anchor of `account_id` (one when none) and the anchor it reduces under now.
@@ -2093,7 +2088,7 @@ fn anchors_in_read(
     let anchor = stored.map_or(1, |(generation, _)| generation).max(1);
     let reduction = hub_viewbase::checkpoint::reduction_anchor(
         anchor,
-        stored.and_then(|(_, at)| at),
+        stored.map(|(_, at)| at),
         hub_core::time::unix_now_ms_saturating(),
     );
     Ok((anchor, reduction))

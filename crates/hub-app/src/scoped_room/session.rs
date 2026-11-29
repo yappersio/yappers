@@ -249,9 +249,10 @@ pub(super) const SCOPED_SESSION_ACCEPT_DEADLINE: Duration = Duration::from_secs(
 /// How long a responder refusing `BUSY` drains the initiator's remaining
 /// pages so the initiator reads its refusal ([`refuse_busy`]).
 const SCOPED_SESSION_BUSY_LINGER: Duration = Duration::from_secs(5);
-// The contract carries every closure the replay accepts (audit NET-02).
+// The replay never accepts a closure the contract cannot carry (audit NET-02); readers accept
+// more (the never-brick reachability ceiling) for governance moved by other protocols.
 const _: () = assert!(
-    ROOM_SCOPED_AUTHORITY_MAX_OPERATIONS == hub_viewbase::governance::MAX_GOVERNANCE_OPERATIONS
+    ROOM_SCOPED_AUTHORITY_MAX_OPERATIONS <= hub_viewbase::governance::MAX_GOVERNANCE_OPERATIONS
 );
 /// `RoomScopedHello.issued_at_ms`/`expires_at_ms` window this module issues
 /// its own Hellos with. Bounded well inside the carrier's own

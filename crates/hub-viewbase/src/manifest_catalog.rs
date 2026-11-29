@@ -20,9 +20,16 @@ use crate::{
     reduce_governance,
 };
 
-pub const MAX_MANIFEST_GOVERNANCE_OPERATIONS: usize = 100_000;
-pub const MAX_MANIFEST_GOVERNANCE_BYTES: usize = 64 * 1024 * 1024;
-pub const MAX_TRUSTED_MANIFESTS: usize = 4_096;
+pub const MAX_MANIFEST_GOVERNANCE_OPERATIONS: usize =
+    hub_core::limits::GOVERNANCE_OPERATIONS_CEILING;
+pub const MAX_MANIFEST_GOVERNANCE_BYTES: usize = hub_core::limits::GOVERNANCE_BYTES_CEILING;
+/// Bound class: reachability ceiling. A catalog holds at most one manifest per accepted
+/// governance state of one account, plus its current one, and governance never exceeds
+/// [`hub_core::limits::GOVERNANCE_OPERATIONS_CEILING`] operations.
+pub const MAX_TRUSTED_MANIFESTS: usize = hub_core::limits::GOVERNANCE_OPERATIONS_CEILING + 1;
+/// Bound class: per-exchange work bound. The most earlier manifests one Space account authority
+/// carries (ADR 0055 S37d); an exchange past it carries the newest. Nothing stored depends on it.
+pub const MAX_ROOM_AUTHORITY_HISTORICAL_MANIFESTS: usize = 4_095;
 
 #[derive(Clone, Copy)]
 pub(crate) struct ManifestCatalogLimits {
@@ -265,6 +272,57 @@ impl ManifestCatalog {
             &mut validation_work,
             MAX_MANIFEST_GOVERNANCE_OPERATIONS,
         )
+    }
+
+    /// Inserts manifests this device's store already holds as trusted, each validated against
+    /// governance when it was stored. A manifest is a pure function of the governance under its
+    /// heads, and governance operations are never removed, so a manifest once validated stays
+    /// valid for as long as its heads lie in the anchor's closure: that membership is all this
+    /// checks, at a cost linear in the heads. Re-deriving every stored manifest from its whole
+    /// ancestor closure summed `1 + 2 + ... + n` operations over an account's `n` pairings and
+    /// exhausted the validation work budget after a few hundred of them (never-brick L5): the
+    /// account's own view stopped building. Untrusted manifests (a peer's advertisement, an
+    /// imported backup) still take [`Self::validate_and_insert_from_trusted_anchor_batch`].
+    pub fn insert_store_trusted_batch<'a>(
+        &mut self,
+        stored: impl IntoIterator<Item = &'a DeviceManifest>,
+        anchor: &TrustedManifestAnchor,
+    ) -> Result<(), ManifestCatalogError> {
+        let trusted_anchor = self
+            .manifest(anchor.manifest_id)
+            .ok_or(ManifestCatalogError::UnknownTrustedAnchor)?;
+        if trusted_anchor.id_body.account_id != anchor.account_id {
+            return Err(ManifestCatalogError::AnchorAccountMismatch);
+        }
+        let anchor_generation = trusted_anchor.id_body.generation;
+        let mut candidate = BTreeMap::new();
+        for manifest in stored {
+            manifest
+                .validate_integrity()
+                .map_err(|_| ManifestCatalogError::InvalidAdvertisedManifest)?;
+            if manifest.id_body.account_id != anchor.account_id {
+                return Err(ManifestCatalogError::AnchorAccountMismatch);
+            }
+            for governance_op_id in manifest.id_body.governance_heads.as_slice() {
+                if !anchor.closure_ids.contains(governance_op_id) {
+                    return Err(ManifestCatalogError::EvidenceOutsideAnchor {
+                        governance_op_id: *governance_op_id,
+                    });
+                }
+            }
+            if manifest.id_body.generation > anchor_generation {
+                return Err(ManifestCatalogError::ManifestMismatch);
+            }
+            candidate.insert(manifest.manifest_id, manifest.clone());
+        }
+        let total = self.manifests.len().saturating_add(candidate.len());
+        if total > MAX_TRUSTED_MANIFESTS {
+            return Err(ManifestCatalogError::ManifestQuotaExceeded {
+                limit: MAX_TRUSTED_MANIFESTS,
+            });
+        }
+        self.manifests.extend(candidate);
+        Ok(())
     }
 
     /// Returns one exact historical manifest and its exact ancestor closure.

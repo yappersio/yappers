@@ -375,7 +375,7 @@ pub(crate) fn peer_reserved_in_write(
     )
 }
 
-fn peer_reserved_in_table<T>(
+pub(crate) fn peer_reserved_in_table<T>(
     table: &T,
     local_account: AccountId,
     peer_account: AccountId,

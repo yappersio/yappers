@@ -52,8 +52,9 @@ pub use prepared_delta::{
 const EVIDENCE_KEY_BYTES: usize = 96;
 const FRONTIER_KEY_BYTES: usize = 64;
 /// The most canonical bytes one peer's closure may hold, beside its record bound
-/// [`MAX_PEER_GOVERNANCE_RECORDS`].
-const MAX_BYTES_PER_PEER: u64 = 512 * 1024 * 1024;
+/// [`MAX_PEER_GOVERNANCE_RECORDS`]: both the reachability ceiling every governance reader shares
+/// (never-brick L6), so a legitimate peer, however long-lived, always fits.
+const MAX_BYTES_PER_PEER: u64 = hub_core::limits::GOVERNANCE_BYTES_CEILING as u64;
 /// The room budget (R-SYNC-4, R-SYNC-6): what every peer without a relationship reservation --
 /// Space members, peers met in a call -- holds together under one local account, about 16
 /// records for each member of eight 500-member Spaces. It is a cache: a write past it evicts the
@@ -65,15 +66,20 @@ const MAX_ROOM_BYTES_PER_ACCOUNT: u64 = 128 * 1024 * 1024;
 /// take the room budget alone. An ordinary account's closure is a handful of records.
 const MAX_ROOM_RECORDS_PER_PEER: u64 = 1_024;
 const MAX_ROOM_BYTES_PER_PEER: u64 = 1024 * 1024;
-/// One account's whole budget: a relationship budget of one complete governance beside the
-/// room budget and one room peer more, the most a room write holds before it evicts. Room peers
-/// can therefore never take what relationship peers need.
-const MAX_RECORDS_PER_ACCOUNT: u64 =
-    MAX_PEER_GOVERNANCE_RECORDS as u64 + MAX_ROOM_RECORDS_PER_ACCOUNT + MAX_ROOM_RECORDS_PER_PEER;
-const MAX_BYTES_PER_ACCOUNT: u64 =
-    MAX_BYTES_PER_PEER + MAX_ROOM_BYTES_PER_ACCOUNT + MAX_ROOM_BYTES_PER_PEER;
-const MAX_RECORDS_PER_DIRECTORY: u64 = 2 * MAX_RECORDS_PER_ACCOUNT;
-const MAX_BYTES_PER_DIRECTORY: u64 = 2 * MAX_BYTES_PER_ACCOUNT;
+/// One account's whole budget. Relationship peers are live state (at most
+/// `MAX_RELATIONSHIP_PEERS` of them, each at most one complete governance at the reachability
+/// ceiling), so they share no budget a long-lived friend list could fill; the room budget beside
+/// them is a cache. This bound only keeps the usage arithmetic total.
+const MAX_RECORDS_PER_ACCOUNT: u64 = (hub_core::limits::MAX_RELATIONSHIP_PEERS as u64 + 2)
+    * MAX_PEER_GOVERNANCE_RECORDS as u64
+    + MAX_ROOM_RECORDS_PER_ACCOUNT
+    + MAX_ROOM_RECORDS_PER_PEER;
+const MAX_BYTES_PER_ACCOUNT: u64 = (hub_core::limits::MAX_RELATIONSHIP_PEERS as u64 + 2)
+    * MAX_BYTES_PER_PEER
+    + MAX_ROOM_BYTES_PER_ACCOUNT
+    + MAX_ROOM_BYTES_PER_PEER;
+const MAX_RECORDS_PER_DIRECTORY: u64 = 4 * MAX_RECORDS_PER_ACCOUNT;
+const MAX_BYTES_PER_DIRECTORY: u64 = 4 * MAX_BYTES_PER_ACCOUNT;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PeerGovernanceReadSnapshot {
@@ -783,6 +789,83 @@ fn remove_pair_in_write(
     Ok(())
 }
 
+impl Store {
+    /// Drops `peer_account`'s trusted manifests when nothing on this device holds the account
+    /// any more ([`release_unheld_peer_manifests_in_write`]): a write that stored a peer's
+    /// manifest from a closure snapshot calls it, so a closure evicted in between never leaves
+    /// that manifest behind for good. A held peer is left alone. Returns whether they went.
+    pub fn release_peer_manifests_if_unheld(
+        &self,
+        peer_account: AccountId,
+    ) -> Result<bool, PeerGovernanceStoreError> {
+        let write = crate::durable_write(&self.database())?;
+        let released = release_unheld_peer_manifests_in_write(&write, peer_account)?;
+        write.commit()?;
+        Ok(released)
+    }
+}
+
+/// Whether `account` is the user's: a local account, or a relationship peer a local account
+/// reserves. Its trusted manifests are never refused by the stranger flood bounds
+/// (`manifest::state`); a peer cached only in the room budget is a stranger there.
+pub(crate) fn account_is_held_in_read(
+    read: &ReadTransaction,
+    account: AccountId,
+) -> Result<bool, crate::ManifestStoreError> {
+    account_is_held(
+        &read.open_table(schema::GOVERNANCE_FRONTIER)?,
+        &read.open_table(schema::PEER_GOVERNANCE_USAGE)?,
+        &read.open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?,
+        account,
+    )
+}
+
+/// [`account_is_held_in_read`] inside a write transaction.
+pub(crate) fn account_is_held_in_write(
+    write: &WriteTransaction,
+    account: AccountId,
+) -> Result<bool, crate::ManifestStoreError> {
+    account_is_held(
+        &write.open_table(schema::GOVERNANCE_FRONTIER)?,
+        &write.open_table(schema::PEER_GOVERNANCE_USAGE)?,
+        &write.open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?,
+        account,
+    )
+}
+
+fn account_is_held<G, U, R>(
+    governance: &G,
+    usage: &U,
+    reservations: &R,
+    account: AccountId,
+) -> Result<bool, crate::ManifestStoreError>
+where
+    G: ReadableTable<&'static [u8], &'static [u8]>,
+    U: ReadableTable<&'static [u8], &'static [u8]>,
+    R: ReadableTable<&'static [u8], &'static [u8]>,
+{
+    if governance.get(account.as_bytes().as_slice())?.is_some() {
+        return Ok(true);
+    }
+    let mut locals = std::collections::BTreeSet::new();
+    for entry in governance.iter()?.chain(usage.iter()?) {
+        let (key, _) = entry?;
+        if let Ok(local) = <[u8; 32]>::try_from(key.value()) {
+            locals.insert(AccountId::from_bytes(local));
+        }
+    }
+    for local in locals {
+        if crate::relationship::reservation::peer_reserved_in_table(reservations, local, account)
+            .map_err(|_| {
+                crate::ManifestStoreError::Corrupt("relationship reservation is unreadable")
+            })?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Drops `peer_account`'s trusted manifests once nothing on this device holds the account: it
 /// is no local account, no local account keeps its governance closure or a relationship
 /// reservation for it, and no HubCard of it is stored. Its manifests derive from the closure
@@ -1221,6 +1304,114 @@ mod tests {
             )
             .unwrap();
         (root.account_id(), vec![authorization])
+    }
+
+    /// A fresh account's linear closure of `length` operations: authorize and remove cycles.
+    fn peer_chain(
+        entropy: &mut CountingEntropy,
+        length: usize,
+    ) -> (AccountId, Vec<GovernanceEnvelope>) {
+        let root = AccountMnemonic::generate(entropy)
+            .unwrap()
+            .derive_root_signing_key()
+            .unwrap();
+        let mut operations: Vec<GovernanceEnvelope> = Vec::with_capacity(length);
+        let mut active: Option<DeviceKeyBundle> = None;
+        for index in 0..length {
+            let parents = GovernanceRefs::new(
+                operations
+                    .last()
+                    .map(|last| last.unsigned.governance_op_id)
+                    .into_iter()
+                    .collect(),
+            )
+            .unwrap();
+            let height = u64::try_from(index).unwrap();
+            let operation = match active.take() {
+                None => {
+                    let device = DeviceKeyBundle::generate(1, entropy).unwrap();
+                    let operation = root
+                        .authorize_device(
+                            &device,
+                            IrohEndpointId::from_bytes(device.device_id().into_bytes()),
+                            parents,
+                            height,
+                        )
+                        .unwrap();
+                    active = Some(device);
+                    operation
+                }
+                Some(device) => root
+                    .revoke_device(
+                        device.device_id(),
+                        device.generation(),
+                        0,
+                        None,
+                        parents,
+                        height,
+                    )
+                    .unwrap(),
+            };
+            operations.push(operation);
+        }
+        (root.account_id(), operations)
+    }
+
+    /// A stranger past the room per-peer flood bound is refused alone: the members already
+    /// cached, one of them just under that bound, stay.
+    #[test]
+    fn a_flooding_stranger_is_refused_alone() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let local = AccountId::from_bytes([91; 32]);
+        let mut entropy = CountingEntropy(1_000);
+        // An odd length ends on an authorization, so the member keeps an active device.
+        let (member, member_closure) = peer_chain(
+            &mut entropy,
+            usize::try_from(MAX_ROOM_RECORDS_PER_PEER).unwrap() - 1,
+        );
+        store
+            .peer_governance()
+            .merge_verified_closure(local, member, &member_closure)
+            .unwrap();
+        let (small, small_closure) = peer_closure(&mut entropy);
+        store
+            .peer_governance()
+            .merge_verified_closure(local, small, &small_closure)
+            .unwrap();
+        let flood_length = usize::try_from(MAX_ROOM_RECORDS_PER_PEER).unwrap() + 1;
+        let (stranger, flood) = peer_chain(&mut entropy, flood_length);
+        assert!(matches!(
+            store
+                .peer_governance()
+                .merge_verified_closure(local, stranger, &flood),
+            Err(PeerGovernanceStoreError::QuotaExceeded)
+        ));
+        assert!(
+            store
+                .peer_governance()
+                .snapshot(local, stranger)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            store
+                .peer_governance()
+                .snapshot(local, member)
+                .unwrap()
+                .unwrap()
+                .operations
+                .len(),
+            member_closure.len()
+        );
+        assert!(
+            store
+                .peer_governance()
+                .snapshot(local, small)
+                .unwrap()
+                .is_some()
+        );
+        audit(&store.database()).unwrap();
     }
 
     /// R-SYNC-6: past the room budget, the least recently used closure of a peer without a

@@ -1342,7 +1342,7 @@ fn peer_context(
             return Err(AccountViewPublicationError::EvidenceMismatch);
         }
     }
-    manifests.validate_and_insert_from_trusted_anchor_batch(
+    manifests.insert_store_trusted_batch(
         peer.manifests.iter().filter(|manifest| {
             let available = manifest
                 .id_body
@@ -1407,7 +1407,7 @@ fn extend_manifest_catalog(
             return Err(AccountViewPublicationError::EvidenceMismatch);
         }
     }
-    catalog.validate_and_insert_from_trusted_anchor_batch(
+    catalog.insert_store_trusted_batch(
         persisted
             .iter()
             .filter(|manifest| manifest.manifest_id != current_manifest_id),

@@ -5753,7 +5753,7 @@ impl ScopedRoomUseCases {
                 break;
             }
         }
-        historical_manifests.truncate(hub_viewbase::MAX_TRUSTED_MANIFESTS - 1);
+        historical_manifests.truncate(hub_viewbase::MAX_ROOM_AUTHORITY_HISTORICAL_MANIFESTS);
         accepted_authority_with_history(
             room_id,
             peer_account_id,
@@ -5979,7 +5979,23 @@ impl ScopedRoomUseCases {
             let validated = catalog
                 .validated_manifest(manifest_id)
                 .ok_or(ScopedRoomError::AccountAuthorityUnavailable)?;
-            store.manifests().put_trusted(&validated)?;
+            match store.manifests().put_trusted(&validated) {
+                Ok(_) => {}
+                // The stranger flood bounds (never-brick): a member's manifests past its share,
+                // or past the store-wide stranger gate, are not kept. Like a closure past the
+                // room cap, the session goes on and the next handshake brings them again.
+                Err(
+                    hub_store::ManifestStoreError::ManifestQuotaExceeded
+                    | hub_store::ManifestStoreError::ManifestByteQuotaExceeded,
+                ) => {
+                    tracing::warn!(
+                        peer = ?authority.account_id(),
+                        "scoped room: a member's manifests exceed the stranger share, not kept"
+                    );
+                    return Ok(());
+                }
+                Err(error) => return Err(error.into()),
+            }
         }
         Ok(())
     }
