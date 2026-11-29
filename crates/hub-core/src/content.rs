@@ -323,9 +323,9 @@ mod size_bound_tests {
     /// budget (`channel_message_payload`, `direct_message`).
     #[test]
     fn the_largest_file_fits_a_six_byte_varint() {
-        assert!(CONTENT_MAX_PLAINTEXT_BYTES < 1 << 42);
-        assert!(CONTENT_MAX_CIPHERTEXT_BYTES < 1 << 42);
-        assert!(CONTENT_MAX_PLAINTEXT_BYTES > 4_000_000_000_000);
+        const _: () = assert!(CONTENT_MAX_PLAINTEXT_BYTES < 1 << 42);
+        const _: () = assert!(CONTENT_MAX_CIPHERTEXT_BYTES < 1 << 42);
+        const _: () = assert!(CONTENT_MAX_PLAINTEXT_BYTES > 4_000_000_000_000);
         assert_eq!(
             content_chunk_count(CONTENT_MAX_PLAINTEXT_BYTES),
             Ok(CONTENT_MAX_CHUNKS)
