@@ -62,7 +62,9 @@ pub struct PendingPlatformVaultRecord {
 
 /// Exact encrypted record prepared before publication. Android wrapping creates
 /// its native alias during preparation; a guard deletes abandoned aliases.
-/// The caller must journal `record()` durably before calling `publish()`.
+/// The caller must journal `record()` durably before calling `publish()`, except for a
+/// record that seals nothing yet when it is published (the data folder's data key, whose
+/// record without a credential would refuse every start).
 #[must_use = "journal the prepared record before publishing its credential"]
 pub struct PreparedPlatformVaultRecord {
     record: VaultRecord,

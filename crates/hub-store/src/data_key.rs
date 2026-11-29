@@ -104,20 +104,24 @@ pub async fn unlock_or_create(data_dir: &Path) -> StoreResult<DataAtRestKey> {
         .map_err(StoreError::DataKey)?;
     crate::data_dir::create_private_dir_all(data_dir).map_err(StoreError::DataDir)?;
     let path = data_dir.join(DATA_KEY_FILE);
+    // Unlike a device vault, the keystore credential exists before the record is on disk. A
+    // crash between the two then leaves no `data-key`, and the next start seals a new key
+    // over a folder nothing was written to yet; the other order would leave a record whose
+    // credential never existed, which every start refuses. A credential a crash leaves
+    // behind seals a key that never sealed anything.
+    let pending = prepared.publish().await.map_err(StoreError::DataKey)?;
     let snapshot = VaultSnapshot {
         revision: 1,
-        record: prepared.record().clone(),
+        record: pending.record().clone(),
         throttle: hub_crypto::UnlockThrottle::default(),
     };
-    // The record is on disk before its keystore credential exists, as a device vault's is.
-    crate::vault::persist_bundle(&path, &crate::vault::encode_bundle(KEY, &snapshot)?)?;
-    let record = match prepared.publish().await {
-        Ok(pending) => pending.commit(),
-        Err(error) => {
-            let _ = std::fs::remove_file(&path);
-            return Err(StoreError::DataKey(error));
-        }
-    };
+    let persisted = crate::vault::encode_bundle(KEY, &snapshot)
+        .and_then(|encoded| crate::vault::persist_bundle(&path, &encoded));
+    if let Err(error) = persisted {
+        let _ = pending.discard().await;
+        return Err(error);
+    }
+    let record = pending.commit();
     keep(data_dir, Some(record_bytes(&record)?), &key);
     Ok(key)
 }

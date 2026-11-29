@@ -1547,6 +1547,9 @@ pub enum DesktopOpenError {
     Deadhand(#[from] hub_app::DeadhandError),
     #[error("the local account could not be activated: {0}")]
     AccountActivation(#[source] LocalAccountActivationError),
+    /// S1: the OS keystore refused the data key on [`KEYSTORE_RETRY_LIMIT`] earlier starts too.
+    #[error("the OS keystore refused the data key on several starts: {0}")]
+    DataKeyRefused(#[source] StoreError),
 }
 
 /// Runs `work` for at most `deadline`; `None` means the answer did not come in time.
@@ -1619,12 +1622,29 @@ fn device_vault_failure(error: &hub_app::LocalDeviceUnlockError) -> Option<Deskt
 
 /// S1: consecutive keystore refusals remembered across starts before Start fresh is offered.
 const KEYSTORE_RETRY_LIMIT: u32 = 3;
-/// S1: the failure count beside the data files, so a Start fresh moves it away with them and a new
-/// empty folder counts from zero.
-const KEYSTORE_RETRY_FILE: &str = "keystore-retry";
 
-fn keystore_retry_count(data_dir: &Path) -> u32 {
-    std::fs::read_to_string(data_dir.join(KEYSTORE_RETRY_FILE))
+/// S1: a keystore credential whose refusals are counted. Each keeps its own count beside the data
+/// files, so a Start fresh moves it away with them, a new empty folder counts from zero, and one
+/// credential opening never clears the other's refusals.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KeystoreCredential {
+    /// The account's device vault, checked once the store opened.
+    DeviceVault,
+    /// The data folder's data-at-rest key (ADR 0067), opened before the store.
+    DataKey,
+}
+
+impl KeystoreCredential {
+    const fn retry_file(self) -> &'static str {
+        match self {
+            Self::DeviceVault => "keystore-retry",
+            Self::DataKey => "data-key-retry",
+        }
+    }
+}
+
+fn keystore_retry_count(data_dir: &Path, credential: KeystoreCredential) -> u32 {
+    std::fs::read_to_string(data_dir.join(credential.retry_file()))
         .ok()
         .and_then(|text| text.trim().parse().ok())
         .unwrap_or(0)
@@ -1632,17 +1652,17 @@ fn keystore_retry_count(data_dir: &Path) -> u32 {
 
 /// Records one more failed keystore unlock and answers the new count. Best effort: a folder that
 /// cannot be written leaves the count as it was, so this start stays retryable.
-fn record_keystore_refusal(data_dir: &Path) -> u32 {
-    let next = keystore_retry_count(data_dir).saturating_add(1);
-    if let Err(error) = std::fs::write(data_dir.join(KEYSTORE_RETRY_FILE), next.to_string()) {
+fn record_keystore_refusal(data_dir: &Path, credential: KeystoreCredential) -> u32 {
+    let next = keystore_retry_count(data_dir, credential).saturating_add(1);
+    if let Err(error) = std::fs::write(data_dir.join(credential.retry_file()), next.to_string()) {
         tracing::warn!(%error, "the keystore retry count could not be saved");
     }
     next
 }
 
-/// A keystore that released the vault again: the earlier refusals were not permanent.
-fn clear_keystore_refusals(data_dir: &Path) {
-    match std::fs::remove_file(data_dir.join(KEYSTORE_RETRY_FILE)) {
+/// A keystore that released the credential again: the earlier refusals were not permanent.
+fn clear_keystore_refusals(data_dir: &Path, credential: KeystoreCredential) {
+    match std::fs::remove_file(data_dir.join(credential.retry_file())) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => tracing::warn!(%error, "the keystore retry count could not be cleared"),
@@ -1652,8 +1672,11 @@ fn clear_keystore_refusals(data_dir: &Path) {
 /// S1: one keystore refusal, counted durably. Past [`KEYSTORE_RETRY_LIMIT`] failed starts the
 /// refusal is persistent, so the screen offers Start fresh with stronger copy instead of only
 /// Retry.
-fn classify_keystore_refusal(data_dir: &Path) -> DesktopStartupFailure {
-    if record_keystore_refusal(data_dir) > KEYSTORE_RETRY_LIMIT {
+fn classify_keystore_refusal(
+    data_dir: &Path,
+    credential: KeystoreCredential,
+) -> DesktopStartupFailure {
+    if record_keystore_refusal(data_dir, credential) > KEYSTORE_RETRY_LIMIT {
         DesktopStartupFailure::KeystoreUnavailablePersistent
     } else {
         DesktopStartupFailure::KeystoreUnavailable
@@ -1722,6 +1745,7 @@ impl DesktopStartupFailure {
                 Self::from_store_error(error)
             }
             DesktopOpenError::AccountActivation(_) => Self::StoreCorrupt,
+            DesktopOpenError::DataKeyRefused(_) => Self::KeystoreUnavailablePersistent,
             DesktopOpenError::NetworkConfig(_) | DesktopOpenError::ContentStorage(_) => {
                 Self::StoreOpen
             }
@@ -2109,8 +2133,24 @@ impl DesktopState {
             );
         }
         // ADR 0067: the folder's data-at-rest key opens (or is made) before anything in the
-        // folder is read; a keystore that refuses it fails the start with Retry.
-        hub_store::data_key::unlock_or_create(resolved.path()).await?;
+        // folder is read. A keystore that refuses it fails the start with Retry, and with Start
+        // fresh too once it refused several starts (S1): a keystore that lost the key never
+        // gives it back.
+        match hub_store::data_key::unlock_or_create(resolved.path()).await {
+            Ok(_) => clear_keystore_refusals(resolved.path(), KeystoreCredential::DataKey),
+            Err(error) if error.failure_kind() == StoreFailureKind::KeystoreUnavailable => {
+                let failure =
+                    classify_keystore_refusal(resolved.path(), KeystoreCredential::DataKey);
+                return Err(
+                    if failure == DesktopStartupFailure::KeystoreUnavailablePersistent {
+                        DesktopOpenError::DataKeyRefused(error)
+                    } else {
+                        DesktopOpenError::Store(error)
+                    },
+                );
+            }
+            Err(error) => return Err(error.into()),
+        }
         if crate::log_capture::persist(resolved.path()).is_err() {
             tracing::warn!("persistent logs are unavailable");
         }
@@ -2175,7 +2215,10 @@ impl DesktopState {
                 None
             }
             Some(Ok(device)) => {
-                clear_keystore_refusals(self.app.store().data_dir());
+                clear_keystore_refusals(
+                    self.app.store().data_dir(),
+                    KeystoreCredential::DeviceVault,
+                );
                 device.lock();
                 None
             }
@@ -2183,7 +2226,10 @@ impl DesktopState {
             Some(Err(error)) => {
                 let mut failure = device_vault_failure(&error);
                 if failure == Some(DesktopStartupFailure::KeystoreUnavailable) {
-                    failure = Some(classify_keystore_refusal(self.app.store().data_dir()));
+                    failure = Some(classify_keystore_refusal(
+                        self.app.store().data_dir(),
+                        KeystoreCredential::DeviceVault,
+                    ));
                 }
                 match failure {
                     Some(DesktopStartupFailure::StoreCorrupt) => {
