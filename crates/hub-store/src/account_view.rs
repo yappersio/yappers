@@ -2081,6 +2081,21 @@ fn load_peer_evidence_from_read(
         .map(|value| reservation::decode(value.value()))
         .transpose()?
     else {
+        // A forgotten stranger's pair leaves no document or request rows either; anything
+        // left behind means a reservation went missing.
+        if crate::documents::load_relationship_document_in_read(
+            read,
+            &crate::documents::RelationshipDocumentDescriptor {
+                id_body: descriptor.clone(),
+                document_id,
+            },
+        )?
+        .is_some()
+        {
+            tracing::warn!(
+                "account view: a relationship document has no reservation; its row is left out"
+            );
+        }
         return Ok(None);
     };
     let reservation = Some(reservation)

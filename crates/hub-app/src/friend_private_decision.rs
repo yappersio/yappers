@@ -677,6 +677,16 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                     expired += 1;
                     continue;
                 }
+                // A stranger's pair held by a publication or hold just now is tried again on
+                // the next sweep; only a pair with history of its own is ignored and retired.
+                if self
+                    .app
+                    .store()
+                    .relationships()
+                    .is_stranger_pair(account, peer)?
+                {
+                    continue;
+                }
                 self.apply(
                     device,
                     peer,

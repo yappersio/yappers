@@ -30,7 +30,7 @@ crate::codec::extensions! {
         /// BKP-03: when each ignored request was ignored, by account, one per IGNORED contact,
         /// so a restored account keeps the ignore in force -- a new request inside its
         /// cooldown is filed with it -- without the old request itself.
-        8 => ignores: BoundedVec<ExportIgnore, { crate::limits::MAX_RELATIONSHIP_PEERS }>,
+        8 => ignores: BoundedVec<ExportIgnore, { crate::limits::MAX_RELATIONSHIP_ROWS }>,
         /// BKP-03: the owner's own root-signed backup-buddy statements, one per friend, so a
         /// restored device lists its buddies at once. Each is verified again on adoption.
         10 => buddy_trust: BoundedVec<
@@ -49,7 +49,7 @@ pub struct ExportIgnore {
 
 /// BKP-03: the encoded bytes all [`AccountStateExportExt::ignores`] may take: an account and
 /// a varint time each.
-pub const MAX_EXPORT_IGNORE_BYTES: usize = crate::limits::MAX_RELATIONSHIP_PEERS * (32 + 10) + 8;
+pub const MAX_EXPORT_IGNORE_BYTES: usize = crate::limits::MAX_RELATIONSHIP_ROWS * (32 + 10) + 8;
 
 /// BKP-03: the encoded bytes all [`AccountStateExportExt::buddy_trust`] may take: one signed
 /// statement (about 140 bytes) per friend.
@@ -148,9 +148,12 @@ pub struct AccountStateExport {
     pub owner: AccountId,
     pub profile: Option<ProfileView>,
     pub photo: Option<ProfileAvatarBlobRef>,
-    pub contacts: BoundedVec<ExportContact, { crate::limits::MAX_RELATIONSHIP_PEERS }>,
+    /// Every live relationship row can be one: friends, the user's own pending requests and
+    /// ignored, blocked or ended rows not yet retired, which may overshoot the friend slots
+    /// after a sibling race; the export never fails on the count.
+    pub contacts: BoundedVec<ExportContact, { crate::limits::MAX_RELATIONSHIP_ROWS }>,
     pub contact_reachability:
-        BoundedVec<ExportContactReachability, { crate::limits::MAX_RELATIONSHIP_PEERS }>,
+        BoundedVec<ExportContactReachability, { crate::limits::MAX_RELATIONSHIP_ROWS }>,
     pub blocks: BoundedVec<ExportBlock, 65536>,
     pub spaces: SpaceDirectoryViews,
     pub preferences: ExportPreferences,

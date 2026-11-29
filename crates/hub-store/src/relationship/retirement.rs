@@ -375,85 +375,12 @@ impl RelationshipRepository<'_> {
         account: AccountId,
         exclude: AccountId,
     ) -> Result<Option<AccountId>, RelationshipStoreError> {
-        let read = self.store.database().begin_read()?;
-        let order = read.open_table(schema::RELATIONSHIP_INBOUND_ORDER)?;
-        let sources = read.open_table(schema::RELATIONSHIP_INBOUND_SOURCES)?;
-        let mut start = account.as_bytes().to_vec();
-        start.extend(0_u64.to_be_bytes());
-        let mut end = account.as_bytes().to_vec();
-        end.extend(u64::MAX.to_be_bytes());
-        let mut entries = Vec::<([u8; 32], u64, AccountId, [u8; 16])>::new();
-        for entry in order.range(start.as_slice()..=end.as_slice())? {
-            let (key, value) = entry?;
-            if key.value().len() != 40 || value.value().len() != 80 {
-                return Err(RelationshipStoreError::Corrupt(
-                    "inbound order row is invalid",
-                ));
-            }
-            let sequence = u64::from_be_bytes(key.value()[32..].try_into().expect("checked key"));
-            let peer = AccountId::from_bytes(value.value()[..32].try_into().expect("checked peer"));
-            if peer == exclude {
-                continue;
-            }
-            let request = <[u8; 16]>::try_from(&value.value()[32..48]).expect("checked request");
-            let mut peer_key = account.as_bytes().to_vec();
-            peer_key.extend(peer.as_bytes());
-            let source = sources.get(peer_key.as_slice())?.map_or_else(
-                || *peer.as_bytes(),
-                |row| {
-                    let mut source = [0_u8; 32];
-                    source.copy_from_slice(row.value());
-                    source
-                },
-            );
-            entries.push((source, sequence, peer, request));
-        }
-        // The shared request-window rule (the mailbox pools use it too): the source holding
-        // the most pending requests loses its newest one. A pending row is the only copy but
-        // its sender may ask again, so a source's only request is never dropped.
-        let victim = hub_core::request_fairness::flood_victim(
-            &entries,
-            |entry| (entry.0, entry.1),
-            |_| Ok::<_, RelationshipStoreError>(hub_core::request_fairness::Custody::Local),
-        )?;
-        let Some(&(_, sequence, peer, request)) = victim.and_then(|index| entries.get(index))
-        else {
-            return Ok(None);
-        };
-        let mut peer_key = account.as_bytes().to_vec();
-        peer_key.extend(peer.as_bytes());
         let write = crate::durable_write(&self.store.database())?;
-        let mut key = account.as_bytes().to_vec();
-        key.extend(sequence.to_be_bytes());
-        let removed = {
-            let mut table = write.open_table(schema::RELATIONSHIP_INBOUND_ORDER)?;
-            table
-                .remove(key.as_slice())?
-                .map(|row| row.value().to_vec())
-                .ok_or(RelationshipStoreError::Corrupt("inbound order row missing"))?
-        };
-        if removed.len() != 80
-            || &removed[..32] != peer.as_bytes()
-            || &removed[32..48] != request.as_slice()
-        {
-            return Err(RelationshipStoreError::Corrupt(
-                "inbound order binding mismatches",
-            ));
+        let evicted = evict_newest_pending_in_write(&write, account, Some(exclude))?;
+        if evicted.is_some() {
+            write.commit()?;
         }
-        write
-            .open_table(schema::RELATIONSHIP_INBOUND_ORDER_PEERS)?
-            .remove(peer_key.as_slice())?;
-        write
-            .open_table(schema::RELATIONSHIP_INBOUND_SOURCES)?
-            .remove(peer_key.as_slice())?;
-        if !super::stranger_pair::forget_in_write(&write, account, peer)? {
-            let mut evicted_key = account.as_bytes().to_vec();
-            evicted_key.extend(peer.as_bytes());
-            let mut table = write.open_table(schema::RELATIONSHIP_EVICTED_INBOUND)?;
-            table.insert(evicted_key.as_slice(), request.as_slice())?;
-        }
-        write.commit()?;
-        Ok(Some(peer))
+        Ok(evicted)
     }
 
     /// R2/NET-10: forgets `peer`'s unanswered pair under `account` whole when it holds
@@ -806,6 +733,126 @@ pub(super) fn record_inbound_in_write(
         .insert(peer_key.as_slice(), binding.as_slice())?;
     Ok(())
 }
+/// [`RelationshipRepository::evict_newest_pending_from_hot_source`] in `write`; `exclude`
+/// names a peer never dropped.
+pub(super) fn evict_newest_pending_in_write(
+    write: &redb::WriteTransaction,
+    account: AccountId,
+    exclude: Option<AccountId>,
+) -> Result<Option<AccountId>, RelationshipStoreError> {
+    let entries = {
+        let order = write.open_table(schema::RELATIONSHIP_INBOUND_ORDER)?;
+        let sources = write.open_table(schema::RELATIONSHIP_INBOUND_SOURCES)?;
+        let nodes = write.open_table(schema::RELATIONSHIP_REQUEST_NODES)?;
+        let mut start = account.as_bytes().to_vec();
+        start.extend(0_u64.to_be_bytes());
+        let mut end = account.as_bytes().to_vec();
+        end.extend(u64::MAX.to_be_bytes());
+        // Ordered by the request's signed creation time, then its id, so every device of the
+        // account drops the same strangers (never by a device's own arrival order).
+        let mut entries = Vec::<([u8; 32], (u64, [u8; 16]), u64, AccountId, [u8; 16])>::new();
+        for entry in order.range(start.as_slice()..=end.as_slice())? {
+            let (key, value) = entry?;
+            if key.value().len() != 40 || value.value().len() != 80 {
+                return Err(RelationshipStoreError::Corrupt(
+                    "inbound order row is invalid",
+                ));
+            }
+            let sequence = u64::from_be_bytes(key.value()[32..].try_into().expect("checked key"));
+            let peer = AccountId::from_bytes(value.value()[..32].try_into().expect("checked peer"));
+            if Some(peer) == exclude {
+                continue;
+            }
+            let request = <[u8; 16]>::try_from(&value.value()[32..48]).expect("checked request");
+            let event = hub_core::ids::RelationshipEventId::from_bytes(
+                value.value()[48..80].try_into().expect("checked event"),
+            );
+            let signed = super::request_nodes::rows::get(account, peer, event, &nodes)?
+                .and_then(|bytes| bytes.decode_preserving_unknown().ok())
+                .map(|(plain, _)| (plain.created_at, request));
+            // A row with no stored request keeps its arrival place, oldest of all.
+            let created = signed.unwrap_or((0, {
+                let mut tie = [0_u8; 16];
+                tie[8..].copy_from_slice(&sequence.to_be_bytes());
+                tie
+            }));
+            let mut peer_key = account.as_bytes().to_vec();
+            peer_key.extend(peer.as_bytes());
+            let source = sources.get(peer_key.as_slice())?.map_or_else(
+                || *peer.as_bytes(),
+                |row| {
+                    let mut source = [0_u8; 32];
+                    source.copy_from_slice(row.value());
+                    source
+                },
+            );
+            entries.push((source, created, sequence, peer, request));
+        }
+        entries
+    };
+    // The shared request-window rule (the mailbox pools use it too): the source holding
+    // the most pending requests loses its newest one. A pending row is the only copy but
+    // its sender may ask again, so a source's only request is never dropped.
+    let victim = hub_core::request_fairness::flood_victim(
+        &entries,
+        |entry| (entry.0, entry.1),
+        |_| Ok::<_, RelationshipStoreError>(hub_core::request_fairness::Custody::Local),
+    )?;
+    let Some(&(_, _, sequence, peer, request)) = victim.and_then(|index| entries.get(index)) else {
+        return Ok(None);
+    };
+    let mut peer_key = account.as_bytes().to_vec();
+    peer_key.extend(peer.as_bytes());
+    let mut key = account.as_bytes().to_vec();
+    key.extend(sequence.to_be_bytes());
+    let removed = {
+        let mut table = write.open_table(schema::RELATIONSHIP_INBOUND_ORDER)?;
+        table
+            .remove(key.as_slice())?
+            .map(|row| row.value().to_vec())
+            .ok_or(RelationshipStoreError::Corrupt("inbound order row missing"))?
+    };
+    if removed.len() != 80
+        || &removed[..32] != peer.as_bytes()
+        || &removed[32..48] != request.as_slice()
+    {
+        return Err(RelationshipStoreError::Corrupt(
+            "inbound order binding mismatches",
+        ));
+    }
+    write
+        .open_table(schema::RELATIONSHIP_INBOUND_ORDER_PEERS)?
+        .remove(peer_key.as_slice())?;
+    write
+        .open_table(schema::RELATIONSHIP_INBOUND_SOURCES)?
+        .remove(peer_key.as_slice())?;
+    if !super::stranger_pair::forget_in_write(write, account, peer)? {
+        let mut evicted_key = account.as_bytes().to_vec();
+        evicted_key.extend(peer.as_bytes());
+        let mut table = write.open_table(schema::RELATIONSHIP_EVICTED_INBOUND)?;
+        table.insert(evicted_key.as_slice(), request.as_slice())?;
+    }
+    Ok(Some(peer))
+}
+
+/// How many arrival rows `account` holds: its window of others' unanswered requests.
+pub(super) fn inbound_count_in_write(
+    write: &redb::WriteTransaction,
+    account: AccountId,
+) -> Result<usize, RelationshipStoreError> {
+    let mut start = account.as_bytes().to_vec();
+    start.extend(0_u64.to_be_bytes());
+    let mut end = account.as_bytes().to_vec();
+    end.extend(u64::MAX.to_be_bytes());
+    let order = write.open_table(schema::RELATIONSHIP_INBOUND_ORDER)?;
+    let mut count = 0;
+    for entry in order.range(start.as_slice()..=end.as_slice())? {
+        entry?;
+        count += 1;
+    }
+    Ok(count)
+}
+
 /// Drops `peer`'s arrival order, source and evicted-request marker under `local`: the pair
 /// is forgotten (R1/R2).
 pub(super) fn forget_inbound_in_write(

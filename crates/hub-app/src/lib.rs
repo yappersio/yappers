@@ -2167,7 +2167,8 @@ impl HubApp {
         if let Some(owner) = locks.get(&key).and_then(Weak::upgrade) {
             return Some(owner);
         }
-        if locks.len() >= hub_core::limits::MAX_RELATIONSHIP_PEERS {
+        // Every live relationship row may hold one: pending strangers never take a friend's.
+        if locks.len() >= hub_core::limits::MAX_RELATIONSHIP_ROWS {
             return None;
         }
         let owner = Arc::new(Mutex::new(()));

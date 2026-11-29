@@ -16,7 +16,7 @@ mod scheduler;
 pub(crate) use device_hints::{ContactDeviceHint, ContactDeviceHints};
 
 pub const MAX_MANIFEST_REFRESH_RETRY_ROUTES: usize =
-    hub_core::limits::MAX_RELATIONSHIP_PEERS + hub_core::limits::ACTIVE_DEVICES;
+    hub_core::limits::MAX_RELATIONSHIP_ROWS + hub_core::limits::ACTIVE_DEVICES;
 const COMMAND_CAPACITY: usize = 32;
 
 type RouteKey = (AccountId, DeviceId, u32);

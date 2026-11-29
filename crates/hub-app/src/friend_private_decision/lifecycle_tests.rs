@@ -1307,6 +1307,14 @@ fn an_expired_stranger_request_leaves_no_trace() {
     );
     assert!(after.record_count < before.record_count);
     assert!(after.event_count < before.event_count);
+    assert!(
+        store
+            .mailbox()
+            .load_control_authority(account, peer)
+            .unwrap()
+            .is_none(),
+        "the stranger's authority rows leave the shared control pool"
+    );
     assert_eq!(
         pending
             .app
@@ -1317,6 +1325,102 @@ fn an_expired_stranger_request_leaves_no_trace() {
         0
     );
     store.audit_relationships_for_tests().unwrap();
+}
+
+/// A stranger's pending pair this device learns only from a sibling takes its own arrival
+/// here, so this device's 30-day expiry reaches it: a sibling's forgetting never syncs.
+#[test]
+fn a_stranger_request_synced_from_a_sibling_expires_here_too() {
+    let pending = AcceptedFixture::with_pending_request(true);
+    let account = pending.local.account_id();
+    let peer = pending.peer.account_id();
+    let descriptor = hub_store::RelationshipDocumentDescriptor::new(
+        hub_core::document::RelationshipDocumentIdBody {
+            version: hub_core::wire::WireVersion::new(),
+            owner_account: account,
+            peer_account: peer,
+            generation: 1,
+        },
+    )
+    .unwrap();
+    let snapshot = pending
+        .app
+        .store()
+        .documents()
+        .get_relationship(&descriptor)
+        .unwrap()
+        .expect("the sibling holds the pending pair");
+    let records =
+        hub_viewbase::RelationshipDocument::load(descriptor.id_body.clone(), &snapshot.bytes)
+            .unwrap()
+            .records()
+            .unwrap();
+    let (_directory, replica) = pending.install_second_device_app();
+    replica
+        .store()
+        .peer_governance()
+        .merge_verified_closure(account, peer, &pending.peer.governance)
+        .unwrap();
+    install_manifest(&replica, &pending.peer);
+    // Sibling sync reserves the catalog's pairs first, then their documents arrive.
+    replica
+        .store()
+        .relationships()
+        .reserve_sibling_catalog(
+            account,
+            &[hub_core::device_catalog::CatalogEntry {
+                version: hub_core::wire::WireVersion::new(),
+                document_id: descriptor.document_id,
+                descriptor: hub_core::document::SyncDocumentDescriptor::relationship(
+                    descriptor.id_body.clone(),
+                ),
+                heads: hub_core::bounded::BoundedVec::new(snapshot.heads.clone()).unwrap(),
+            }],
+        )
+        .unwrap();
+    replica.rebuild_account_view(account).unwrap();
+    assert!(
+        replica
+            .adopt_relationship_records(account, peer, &records)
+            .unwrap()
+    );
+    let arrivals = replica
+        .store()
+        .relationships()
+        .oldest_pending_inbound(account, None, 128)
+        .unwrap();
+    assert!(
+        arrivals
+            .entries
+            .iter()
+            .any(|entry| entry.peer_account == peer),
+        "the synced pending pair has its own arrival here"
+    );
+    assert!(
+        replica
+            .friend_private_decisions()
+            .unanswered_request_created_at(account, peer)
+            .unwrap()
+            .is_some(),
+        "the synced request waits here"
+    );
+    // The expiry sweep walks exactly these arrivals and forgets a stranger's pair whole (the
+    // fixture's replica holds no local identity to run the sweep itself).
+    let before = replica.store().relationships().usage(account).unwrap();
+    assert!(
+        replica
+            .store()
+            .relationships()
+            .forget_stranger_pair(account, peer)
+            .unwrap()
+    );
+    let after = replica.store().relationships().usage(account).unwrap();
+    assert_eq!(
+        after.peer_reservation_count + 1,
+        before.peer_reservation_count
+    );
+    assert_eq!(after.retired_peer_reservation_count, 0);
+    replica.store().audit_relationships_for_tests().unwrap();
 }
 
 /// R1/A2: a stranger's request evicted from a full window for a newcomer leaves nothing

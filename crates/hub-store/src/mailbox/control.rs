@@ -198,6 +198,37 @@ fn check_meta(row: &ClientAuthorityRow, account: AccountId, peer: AccountId) -> 
 fn prefix(tag: u8, account: AccountId, peer: AccountId) -> Vec<u8> {
     [&[tag], account.as_bytes().as_slice(), peer.as_bytes()].concat()
 }
+/// R1/R2 (never brick): drops `peer`'s authority rows under `account` -- governance
+/// operations, revocation floors and the meta row -- with their control-pool usage, when the
+/// pair it was held for is forgotten. A later request from the peer fetches it again.
+pub(crate) fn forget_peer_authority_in_write(
+    tx: &redb::WriteTransaction,
+    account: AccountId,
+    peer: AccountId,
+) -> MailboxResult<()> {
+    if account == peer {
+        return Ok(());
+    }
+    for tag in [1_u8, 2] {
+        let start = prefix(tag, account, peer);
+        let keys = {
+            let table = tx.open_table(schema::MAILBOX_AUTHORITIES)?;
+            let mut keys = Vec::new();
+            for entry in table.range(start.as_slice()..)? {
+                let (key, _) = entry?;
+                if !key.value().starts_with(&start) {
+                    break;
+                }
+                keys.push(key.value().to_vec());
+            }
+            keys
+        };
+        for key in keys {
+            persistence::remove(tx, schema::MAILBOX_AUTHORITIES, &key)?;
+        }
+    }
+    persistence::remove(tx, schema::MAILBOX_AUTHORITIES, &meta_key(account, peer))
+}
 pub(crate) fn meta_key(account: AccountId, peer: AccountId) -> Vec<u8> {
     prefix(0, account, peer)
 }

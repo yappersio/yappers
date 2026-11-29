@@ -604,6 +604,9 @@ mod tests {
                 4,
                 hub_core::limits::MAX_PENDING_INBOUND_REQUESTS,
             ),
+            // A sibling race (two devices accept the last slot at once) overshoots the friend
+            // slots: the view still builds and stays writable; only authoring refuses.
+            (hub_core::limits::MAX_RELATIONSHIP_PEERS + 1, 4, 0),
         ] {
             use hub_core::{
                 bounded::BoundedVec,
@@ -714,7 +717,6 @@ mod tests {
             let built = build_account_view(&base, &relationships, [0; 32]).unwrap();
             assert_eq!(built.live_friend_slots(), peer_count);
             assert_eq!(built.pending_inbound_slots(), pending);
-            assert!(peer_count <= hub_core::limits::MAX_RELATIONSHIP_PEERS);
             let frontier = AccountEvidenceFrontier {
                 version: WireVersion::new(),
                 account_id,

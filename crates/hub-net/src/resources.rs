@@ -60,6 +60,10 @@ const STRANGER_AUTHORITY_BYTES_PER_SOURCE: usize =
     hub_core::limits::ARTIFACT_AUTHORITY_COMBINED_CLOSURE_BYTES
         + hub_core::limits::ARTIFACT_AUTHORITY_COMBINED_CLOSURE_BYTES / 2;
 const _: () = assert!(STRANGER_AUTHORITY_BYTES_PER_SOURCE < STRANGER_AUTHORITY_BYTES);
+/// NET-1: what one relayed stranger (one endpoint id; relayed sources name no address) may
+/// hold: a real stranger's authority is a few megabytes, and one slow relayed transfer must
+/// not keep every other relayed stranger out for the whole exchange.
+const STRANGER_AUTHORITY_BYTES_PER_RELAYED_SOURCE: usize = STRANGER_AUTHORITY_BYTES / 8;
 
 /// Slowest admitted authority-page transfer rate. This is deliberately below
 /// normal relay throughput so valid large account closures have room to finish.
@@ -455,6 +459,9 @@ pub struct ProtocolLimits {
     /// count like the account's own devices and contacts. One person with
     /// many accounts in a public Space is otherwise a crowd of known peers.
     pub space_member_connections: Option<StrangerConnections>,
+    /// Own-device protocols (sync, catalog, governance, manifest refresh, pairing): a peer
+    /// known only as a Space member has no business here and counts as a stranger.
+    pub space_members_as_strangers: bool,
     /// BE-01: the protocol grants [`Self::max_uni_streams`] and
     /// [`Self::receive_window_bytes`] only once its handshake authenticated
     /// the peer ([`HubConnection::handshake_succeeded`]); until then the
@@ -540,13 +547,14 @@ impl ProtocolLimits {
                 EIGHT_SLOT_STRANGERS,
             ),
             HubProtocol::FriendPacket => Self::friend_packet(),
-            HubProtocol::DeviceSync => {
-                Self::with_strangers(Self::new(8, 2, 2, 10, 65, 15, 15), EIGHT_SLOT_STRANGERS)
-            }
+            HubProtocol::DeviceSync => Self::own_devices_with_strangers(
+                Self::new(8, 2, 2, 10, 65, 15, 15),
+                EIGHT_SLOT_STRANGERS,
+            ),
             HubProtocol::DmHistory | HubProtocol::DmHistoryShare => {
                 Self::with_strangers(Self::dm_history(), EIGHT_SLOT_STRANGERS)
             }
-            HubProtocol::Pairing => Self::with_strangers(
+            HubProtocol::Pairing => Self::own_devices_with_strangers(
                 Self::authority_transfer(8, 2, 2, 10, 120, 15, 15),
                 EIGHT_SLOT_STRANGERS,
             ),
@@ -573,7 +581,7 @@ impl ProtocolLimits {
                 ),
                 SIXTEEN_SLOT_STRANGERS,
             ),
-            HubProtocol::DeviceCatalog => Self::with_strangers(
+            HubProtocol::DeviceCatalog => Self::own_devices_with_strangers(
                 Self::authority_transfer_with_hard_max(
                     8,
                     2,
@@ -586,7 +594,7 @@ impl ProtocolLimits {
                 ),
                 EIGHT_SLOT_STRANGERS,
             ),
-            HubProtocol::PeerGovernance => Self::with_strangers(
+            HubProtocol::PeerGovernance => Self::own_devices_with_strangers(
                 Self::authority_transfer_with_hard_max(
                     8,
                     2,
@@ -599,7 +607,7 @@ impl ProtocolLimits {
                 ),
                 EIGHT_SLOT_STRANGERS,
             ),
-            HubProtocol::ManifestRefresh => Self::with_strangers(
+            HubProtocol::ManifestRefresh => Self::own_devices_with_strangers(
                 Self::authority_transfer(8, 2, 1, 10, 60, 15, 15),
                 EIGHT_SLOT_STRANGERS,
             ),
@@ -641,6 +649,14 @@ impl ProtocolLimits {
     /// `limits` with strangers held to `share` (NET-2); known peers keep the rest.
     const fn with_strangers(mut limits: Self, share: StrangerConnections) -> Self {
         limits.stranger_connections = Some(share);
+        limits
+    }
+
+    /// [`Self::with_strangers`] for a protocol only the account's own devices (and new devices
+    /// pairing) use: Space members count as strangers there.
+    const fn own_devices_with_strangers(limits: Self, share: StrangerConnections) -> Self {
+        let mut limits = Self::with_strangers(limits, share);
+        limits.space_members_as_strangers = true;
         limits
     }
 
@@ -779,6 +795,7 @@ impl ProtocolLimits {
             receive_window_bytes: None,
             stranger_connections: None,
             space_member_connections: None,
+            space_members_as_strangers: false,
             streams_after_handshake: false,
             post_alpn_accept_timeout: Duration::from_secs(handshake_seconds),
             handler_timeout: Some(Duration::from_secs(connection_seconds)),
@@ -1036,6 +1053,12 @@ impl ProtocolRuntime {
         direct_ip: Option<IpAddr>,
         standing: PeerStanding,
     ) -> Result<InboundConnectionPermit, ProtocolResourceError> {
+        let standing =
+            if self.limits.space_members_as_strangers && standing == PeerStanding::SpaceMember {
+                PeerStanding::Stranger
+            } else {
+                standing
+            };
         let known = standing != PeerStanding::Stranger;
         let mut counts = self
             .inbound_connections
@@ -1278,6 +1301,9 @@ pub struct AuthorityTransferResources {
 #[derive(Debug)]
 struct SourceShare {
     per_source: usize,
+    /// What one relayed source (one endpoint id) may hold; relayed sources share
+    /// `relayed_total` as well.
+    relayed_per_source: usize,
     relayed_total: usize,
     held: Mutex<HeldBySource>,
 }
@@ -1304,7 +1330,10 @@ impl TransferSource {
                 let prefix = u128::from(ip) & !((1_u128 << 64) - 1);
                 Self::Direct(IpAddr::V6(prefix.into()))
             }
-            Some(ip) => Self::Direct(ip),
+            Some(IpAddr::V4(ip)) => {
+                // One host holds a whole /24 as cheaply as one address.
+                Self::Direct(IpAddr::V4((u32::from(ip) & 0xffff_ff00).into()))
+            }
             None => Self::Relayed(remote),
         }
     }
@@ -1333,9 +1362,10 @@ impl AuthorityTransferResources {
     #[must_use]
     pub fn with_stranger_pool(max_bytes: usize) -> Self {
         Self {
-            strangers: Some(Arc::new(Self::with_source_share(
+            strangers: Some(Arc::new(Self::with_stranger_share(
                 STRANGER_AUTHORITY_BYTES,
                 STRANGER_AUTHORITY_BYTES_PER_SOURCE,
+                STRANGER_AUTHORITY_BYTES_PER_RELAYED_SOURCE,
                 STRANGER_AUTHORITY_BYTES_PER_SOURCE,
             ))),
             ..Self::new(max_bytes)
@@ -1354,10 +1384,32 @@ impl AuthorityTransferResources {
         Self {
             share: Some(Arc::new(SourceShare {
                 per_source,
+                relayed_per_source: per_source,
                 relayed_total,
                 held: Mutex::new(HeldBySource::default()),
             })),
             ..Self::new(max_bytes)
+        }
+    }
+
+    /// [`Self::with_source_share`] with one relayed source (an endpoint id) held to
+    /// `relayed_per_source`, so one slow relayed transfer never holds every relayed
+    /// stranger's room.
+    fn with_stranger_share(
+        max_bytes: usize,
+        per_source: usize,
+        relayed_per_source: usize,
+        relayed_total: usize,
+    ) -> Self {
+        let resources = Self::with_source_share(max_bytes, per_source, relayed_total);
+        Self {
+            share: Some(Arc::new(SourceShare {
+                per_source,
+                relayed_per_source,
+                relayed_total,
+                held: Mutex::new(HeldBySource::default()),
+            })),
+            ..resources
         }
     }
 
@@ -1459,7 +1511,11 @@ impl AuthorityTransferPermit {
                     TransferSource::Relayed(_) => held.relayed.checked_add(bytes),
                     TransferSource::Direct(_) => Some(0),
                 };
-                if source_after.is_none_or(|after| after > share.per_source)
+                let source_limit = match source {
+                    TransferSource::Relayed(_) => share.relayed_per_source,
+                    TransferSource::Direct(_) => share.per_source,
+                };
+                if source_after.is_none_or(|after| after > source_limit)
                     || relayed_after.is_none_or(|after| after > share.relayed_total)
                 {
                     return Err(ProtocolResourceError::AuthorityTransferByteLimit);
@@ -1942,6 +1998,45 @@ mod source_address_budget_tests {
         strangers_never_lock_out_a_relayed_friend(HubProtocol::AccountBackup);
     }
 
+    /// Own-device protocols count a Space member as a stranger: a crowd of one person's
+    /// accounts in a public Space never takes an own device's slot.
+    #[test]
+    fn space_members_are_strangers_on_own_device_protocols() {
+        for protocol in [
+            HubProtocol::DeviceSync,
+            HubProtocol::DeviceCatalog,
+            HubProtocol::PeerGovernance,
+            HubProtocol::ManifestRefresh,
+            HubProtocol::Pairing,
+        ] {
+            let limits = ProtocolLimits::for_protocol(protocol);
+            assert!(limits.space_members_as_strangers, "{protocol:?}");
+            let strangers = limits.stranger_connections.expect("a stranger share");
+            let runtime = ProtocolRuntime::new(limits);
+            let peer = |marker: u8| iroh::SecretKey::from_bytes(&[marker; 32]).public();
+            let members: Vec<_> = (1..=100)
+                .filter_map(|marker| {
+                    runtime
+                        .try_acquire_inbound_connection_as(
+                            peer(marker),
+                            Some(std::net::IpAddr::from([203, 0, marker, 7])),
+                            super::PeerStanding::SpaceMember,
+                        )
+                        .ok()
+                })
+                .collect();
+            assert_eq!(members.len(), strangers.total, "{protocol:?}");
+            let own = (0..limits.max_connections - strangers.total)
+                .map(|index| {
+                    runtime
+                        .try_acquire_inbound_connection(peer(200 + index as u8), None, true)
+                        .expect("an own device is admitted")
+                })
+                .collect::<Vec<_>>();
+            drop((members, own));
+        }
+    }
+
     /// NET-2: on every protocol an own device or a friend needs, strangers
     /// dialing with fresh endpoint ids hold only their share; known peers are
     /// still admitted while the share is full.
@@ -2190,7 +2285,14 @@ mod authority_transfer_resource_tests {
             Err(ProtocolResourceError::AuthorityTransferByteLimit)
         ));
         second.reserve_frame_bytes(10).unwrap();
-        let mut other = resources.begin_transfer_from(|| direct("198.51.100.8"));
+        // The same /24 is the same source.
+        assert!(matches!(
+            resources
+                .begin_transfer_from(|| direct("198.51.100.8"))
+                .reserve_frame_bytes(1),
+            Err(ProtocolResourceError::AuthorityTransferByteLimit)
+        ));
+        let mut other = resources.begin_transfer_from(|| direct("203.0.113.8"));
         other.reserve_frame_bytes(30).unwrap();
 
         let mut same_host = resources.begin_transfer_from(|| direct("2001:db8::1"));
@@ -2218,6 +2320,38 @@ mod authority_transfer_resource_tests {
         again.reserve_frame_bytes(20).unwrap();
         let mut fresh_c = resources.begin_transfer_from(|| relayed(4));
         fresh_c.reserve_frame_bytes(25).unwrap();
+    }
+
+    /// NET-1: in the strangers' pool one relayed stranger (one endpoint id) holds at most its
+    /// own small share, so others relayed still find room while one transfer stalls; one
+    /// direct /24 holds at most its share.
+    #[test]
+    fn one_relayed_stranger_never_holds_every_relayed_strangers_room() {
+        let resources = AuthorityTransferResources::default();
+        let relayed = |marker: u8| TransferSource::of(None, endpoint(marker));
+        let mut slow = resources.begin_stranger_transfer_from(relayed(2));
+        slow.reserve_frame_bytes(super::STRANGER_AUTHORITY_BYTES_PER_RELAYED_SOURCE)
+            .unwrap();
+        assert!(
+            slow.reserve_frame_bytes(1).is_err(),
+            "one relayed stranger stops at its share"
+        );
+        let mut other = resources.begin_stranger_transfer_from(relayed(3));
+        other
+            .reserve_frame_bytes(super::STRANGER_AUTHORITY_BYTES_PER_RELAYED_SOURCE)
+            .unwrap();
+        let direct = |ip: &str| TransferSource::of(Some(ip.parse().unwrap()), endpoint(9));
+        let mut place = resources.begin_stranger_transfer_from(direct("198.51.100.7"));
+        place
+            .reserve_frame_bytes(super::STRANGER_AUTHORITY_BYTES_PER_SOURCE - 1)
+            .unwrap();
+        assert!(
+            resources
+                .begin_stranger_transfer_from(direct("198.51.100.200"))
+                .reserve_frame_bytes(2)
+                .is_err(),
+            "one /24 is one source"
+        );
     }
 
     /// Without a share, a source is never even looked up.

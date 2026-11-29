@@ -234,7 +234,7 @@ impl HubApp {
             .collect();
         restored.sort_by_key(|(peer, at)| (std::cmp::Reverse(*at), *peer));
         for (peer, at) in restored {
-            if contacts.len() >= hub_core::limits::MAX_RELATIONSHIP_PEERS {
+            if contacts.len() >= hub_core::limits::MAX_RELATIONSHIP_ROWS {
                 break;
             }
             if let std::collections::btree_map::Entry::Vacant(entry) = contacts.entry(peer) {

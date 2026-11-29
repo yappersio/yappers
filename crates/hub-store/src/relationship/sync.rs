@@ -466,6 +466,7 @@ impl RelationshipRepository<'_> {
             &directory_usage,
             descriptor.id_body.peer_account,
         )?;
+        let mut learned_stranger = false;
         // A stranger's pending pair learned from a sibling takes its own arrival here, so this
         // device's window eviction and 30-day expiry reach it like one it admitted itself: a
         // sibling's forgetting never syncs, and the pair must never outlive it here.
@@ -490,6 +491,7 @@ impl RelationshipRepository<'_> {
                 false,
                 super::request_nodes::request_source(&request),
             )?;
+            learned_stranger = true;
         }
         persist_prepared_peer_states_in_transaction(
             &write,
@@ -497,6 +499,19 @@ impl RelationshipRepository<'_> {
             descriptor.document_id,
             &peer_states,
         )?;
+        // A learned stranger's pair counts in this device's own window: past it, the hot
+        // source's newest request goes, by the signed order every device shares, so siblings
+        // never hold the union of their windows.
+        if learned_stranger
+            && super::retirement::inbound_count_in_write(&write, descriptor.account_id())?
+                > hub_core::limits::MAX_PENDING_INBOUND_REQUESTS
+        {
+            super::retirement::evict_newest_pending_in_write(
+                &write,
+                descriptor.account_id(),
+                None,
+            )?;
+        }
         write.commit()?;
         let peer_state = peer_update
             .map(|update| committed_peer_state(peer_states, update))
