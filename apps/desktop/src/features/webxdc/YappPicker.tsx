@@ -9,6 +9,7 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 import { HubVisuallyHidden } from "../../shared/ui/primitive/HubVisuallyHidden";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { WebxdcAppIcon } from "./WebxdcCard";
 import { useYappPicker, type YappPick } from "./useYappPicker";
 
@@ -351,7 +352,7 @@ export function YappPickerView({
           >
             <span {...scope("drop-icon")} aria-hidden="true"><FileUp focusable={false} /></span>
             <p data-type="body" {...scope("drop-line")}>{text.addFromFileLine}</p>
-            <p data-type="caption" {...scope("drop-line")}>{text.pickerDrop}</p>
+            {!isMobileRuntime() && <p data-type="caption" {...scope("drop-line")}>{text.pickerDrop}</p>}
             <HubButton variant="secondary" size="sm" disabled={blocked} onClick={() => file.current?.click()}>
               {text.addFromFile}
             </HubButton>
