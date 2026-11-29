@@ -34,7 +34,8 @@
 //! ## Sending
 //!
 //! [`ScopedRoomUseCases::send_app_live`] needs what a typing signal needs plus
-//! `SEND_MESSAGE` ([`hub_room::GovernanceState::app_live_standing`]). The
+//! `SEND_MESSAGE` ([`hub_room::GovernanceState::app_live_standing`]), and no
+//! timeout in force. The
 //! sender's own byte bucket judges the frame first; then one
 //! [`AppRealtimeFrame`] is signed with the next sequence, its `join_id`
 //! carrying the `live_id`, and written to every session whose peer is live in
@@ -48,7 +49,9 @@
 //! channel; its sequence is newer than the watermark of its `(device,
 //! live_id)` and that live session was not stopped; the device signature
 //! verifies against an active device of the author's current manifest; the
-//! author has `app_live_standing`. A member the local account blocked is heard
+//! author has `app_live_standing` and is not in timeout
+//! (`super::member_moderation::timed_out_until`, as its reactions, votes,
+//! voice and app writes are refused). A member the local account blocked is heard
 //! and forwarded like any other: the app's state is one for every member, and
 //! a block only hides (`super::blocks`). Only then the bucket of the sender's
 //! device is charged, so a forwarder cannot drain an honest sender's bucket
@@ -59,7 +62,11 @@
 //! [`REALTIME_LARGE_FRAME_BYTES`] reaches direct live peers only and is not
 //! forwarded. A dropped frame is never forwarded. Three bucket strikes in a
 //! minute stop the sender's `live_id`: nothing more of it is taken or
-//! forwarded until it joins again under a new one.
+//! forwarded until it joins again under a new one. A device holds one live
+//! session per instance at a time, so a receiver keeps the watermarks of at
+//! most [`SENDER_LIVE_IDS`] `live_id`s per device, forgetting the one heard
+//! least recently: a device rotating `live_id`s grows nothing here, and its
+//! byte bucket, kept per device, holds it whatever `live_id` it names.
 //!
 //! ## Leaving
 //!
@@ -127,6 +134,10 @@ const SESSION_INSTANCES: usize = 16;
 
 /// The most accounts kept learned per joined instance.
 const LEARNED_PER_INSTANCE: usize = 64;
+
+/// The most `live_id`s whose watermarks a receiver keeps per sender device:
+/// one live session at a time, and a few rejoins.
+const SENDER_LIVE_IDS: usize = 4;
 
 /// The numbers sessions register under.
 static NEXT_APP_LIVE_SESSION: AtomicU64 = AtomicU64::new(1);
@@ -756,6 +767,8 @@ impl SessionAppLive {
             return;
         };
         if !state.app_live_standing(body.sender_account_id, body.channel_id)
+            || super::member_moderation::timed_out_until(&state, body.sender_account_id, now_ms)
+                .is_some()
             || !signed_by_sender(&self.app, &data)
         {
             return;
@@ -767,6 +780,9 @@ impl SessionAppLive {
             let Some(join) = book.joins.get_mut(&body.instance) else {
                 return;
             };
+            if !join.watermarks.contains_key(&sender) {
+                forget_least_recent_live_id(&mut join.watermarks, body.sender_device_id);
+            }
             let mark = join.watermarks.entry(sender).or_insert(Watermark {
                 last_sequence: 0,
                 stopped: false,
@@ -807,6 +823,25 @@ impl SessionAppLive {
         if !targets.is_empty() {
             send_data(targets, &frame(RoomScopedFrameKind::AppLiveData(data)));
         }
+    }
+}
+
+/// Makes room for one more `live_id` of `device`: past [`SENDER_LIVE_IDS`]
+/// less one, the watermark heard least recently goes.
+fn forget_least_recent_live_id(
+    watermarks: &mut BTreeMap<(DeviceId, [u8; 16]), Watermark>,
+    device: DeviceId,
+) {
+    let of_device = (device, [0; 16])..=(device, [0xff; 16]);
+    if watermarks.range(of_device.clone()).count() < SENDER_LIVE_IDS {
+        return;
+    }
+    if let Some(oldest) = watermarks
+        .range(of_device)
+        .min_by_key(|(_, mark)| mark.seen_ms)
+        .map(|(key, _)| *key)
+    {
+        watermarks.remove(&oldest);
     }
 }
 
@@ -1081,10 +1116,13 @@ impl ScopedRoomUseCases {
             .get(&instance)
             .map(|join| (join.room_id, join.channel_id, join.account_id))
             .ok_or(ScopedAppLiveError::NotJoined)?;
-        if !governance::state(&self.app, room_id)?.app_live_standing(account_id, channel_id) {
+        let now_ms = presence_now_ms().ok_or(ScopedAppLiveError::NotJoined)?;
+        let state = governance::state(&self.app, room_id)?;
+        if !state.app_live_standing(account_id, channel_id)
+            || super::member_moderation::timed_out_until(&state, account_id, now_ms).is_some()
+        {
             return Err(ScopedAppLiveError::NoStanding);
         }
-        let now_ms = presence_now_ms().ok_or(ScopedAppLiveError::NotJoined)?;
         let (data, targets) = {
             let mut guard = live.state();
             let book = &mut *guard;
@@ -1137,6 +1175,17 @@ pub(super) mod test_support {
             .get(instance)
             .map(|join| join.learned.keys().copied().collect())
             .unwrap_or_default()
+    }
+
+    /// Test-only: how many sender `(device, live_id)` watermarks `instance`
+    /// keeps.
+    pub(crate) fn sender_live_ids(app: &Arc<HubApp>, instance: &WebxdcInstanceId) -> usize {
+        app.scoped_room_runtime
+            .app_live()
+            .state()
+            .joins
+            .get(instance)
+            .map_or(0, |join| join.watermarks.len())
     }
 
     /// Test-only: this device's `live_id` in `instance`.
