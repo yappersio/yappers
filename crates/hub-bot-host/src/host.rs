@@ -2210,6 +2210,11 @@ mod tests {
         ) -> tokio::sync::broadcast::Receiver<hub_app::bot_owner::BotOwnerPacket> {
             tokio::sync::broadcast::channel(1).0.subscribe()
         }
+        fn subscribe_bot_add_calls(
+            &self,
+        ) -> tokio::sync::mpsc::UnboundedReceiver<hub_app::BotAddCall> {
+            tokio::sync::mpsc::unbounded_channel().1
+        }
         fn subscribe_yapp_updates(
             &self,
         ) -> tokio::sync::broadcast::Receiver<hub_app::webxdc::WebxdcUpdateNotice> {

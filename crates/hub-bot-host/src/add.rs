@@ -1,0 +1,444 @@
+//! "Add this bot" by code: the bot side of `/hub/bot-add/1`.
+//!
+//! The account's endpoint hands every call to this service. A preview reads
+//! the local profile and the bot's policy. An add runs in this order, every
+//! step fail closed:
+//!
+//! 1. Cheap checks on the request alone: it names this bot, it is fresh, its
+//!    device signature verifies under the key it names, its invite is a
+//!    targeted invite for this bot in the named room authored by the
+//!    requester (`hub_app::precheck_bot_add_request`), its id was not taken
+//!    before, and its add code is a live code of this bot. A forged,
+//!    mismatched or replayed request never causes a join.
+//! 2. The requester counts as an owner only when it is a paired owner AND
+//!    the request's device is one of that owner's current devices in this
+//!    account's own copy of the owner's governance. A request merely claiming
+//!    an owner's account is refused, never treated as the owner's.
+//! 3. The add policy (`owners` refuses everyone else) and the mode (mirror
+//!    only for an owner).
+//! 4. Strangers are rate limited per requester and globally; a verified owner
+//!    is not (no caps on trusted actions).
+//! 5. The bot joins with the requester's invite, and stays only once its own
+//!    synced copy of the room says the requester is a current member holding
+//!    the invite right and signed with a current device; otherwise it leaves
+//!    the room this call joined.
+use crate::account::{AccountCall, BotAccount};
+use crate::bot::{Bot, Origin};
+use crate::control::{ControlCommand, ControlError, SpaceMode};
+use hub_app::BotAddCall;
+use hub_core::{
+    bot_add::{
+        BOT_ADD_CARD_COMMANDS, BotAddCardCommand, BotAddMode, BotAddOutcome, BotAddPolicy,
+        BotAddPreviewRequest, BotAddPreviewResponse, BotAddRequest, BotAddResponse,
+    },
+    bounded::{BoundedBytes, BoundedString, BoundedVec},
+    codec::OpaqueExtensions,
+    ids::{AccountId, RoomId},
+    wire::WireVersion,
+};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant},
+};
+
+/// How long the bot waits for its copy of the room to show the requester's
+/// right after it joined.
+const VERIFY_WITHIN: Duration = Duration::from_secs(45);
+/// How often the room copy is read while waiting.
+const VERIFY_EVERY: Duration = Duration::from_millis(500);
+/// A stranger's add requests in one window, and all strangers' together.
+const PER_REQUESTER: usize = 3;
+const GLOBAL: usize = 8;
+const WINDOW: Duration = Duration::from_secs(10 * 60);
+/// The most requesters one window remembers before it forgets empty ones.
+const TRACKED_REQUESTERS: usize = 1_024;
+/// The most request ids the replay cache holds; the freshness window bounds
+/// it long before this.
+const REPLAY_IDS: usize = 4_096;
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+fn hex(bytes: &[u8; 32]) -> String {
+    data_encoding::HEXLOWER.encode(bytes)
+}
+
+/// Whether a requester may add the bot under `policy`.
+const fn policy_allows(policy: BotAddPolicy, owner: bool) -> bool {
+    owner || matches!(policy, BotAddPolicy::Public)
+}
+
+fn response(request_id: [u8; 16], outcome: BotAddOutcome) -> BotAddResponse {
+    BotAddResponse {
+        version: WireVersion::new(),
+        request_id,
+        outcome,
+        detail: BoundedString::new(outcome.as_str().to_owned())
+            .unwrap_or_else(|_| unreachable!("an outcome name fits the detail")),
+        ext: OpaqueExtensions::default(),
+    }
+}
+
+/// Per-requester and global windows for strangers.
+#[derive(Default)]
+struct Limits {
+    per: HashMap<AccountId, VecDeque<Instant>>,
+    global: VecDeque<Instant>,
+}
+
+impl Limits {
+    fn admit(&mut self, requester: AccountId, now: Instant) -> bool {
+        let live = |at: &Instant| now.saturating_duration_since(*at) < WINDOW;
+        self.global.retain(live);
+        if self.per.len() >= TRACKED_REQUESTERS {
+            self.per.retain(|_, window| {
+                window.retain(live);
+                !window.is_empty()
+            });
+        }
+        let entry = self.per.entry(requester).or_default();
+        entry.retain(live);
+        if entry.len() >= PER_REQUESTER || self.global.len() >= GLOBAL {
+            return false;
+        }
+        entry.push_back(now);
+        self.global.push_back(now);
+        true
+    }
+}
+
+/// The request ids taken in the freshness window, so a replay is refused.
+#[derive(Default)]
+struct ReplayCache {
+    seen: VecDeque<([u8; 16], Instant)>,
+}
+
+impl ReplayCache {
+    fn take(&mut self, request_id: [u8; 16], now: Instant) -> bool {
+        let window = Duration::from_millis(2 * hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
+        self.seen
+            .retain(|(_, at)| now.saturating_duration_since(*at) < window);
+        if self.seen.iter().any(|(id, _)| *id == request_id) {
+            return false;
+        }
+        if self.seen.len() >= REPLAY_IDS {
+            self.seen.pop_front();
+        }
+        self.seen.push_back((request_id, now));
+        true
+    }
+}
+
+/// One bot's add service.
+pub struct AddService {
+    account: Arc<dyn BotAccount>,
+    bot: Arc<Bot>,
+    limits: Mutex<Limits>,
+    replay: Mutex<ReplayCache>,
+    /// Rooms an add is joining or verifying now: a second add for the same
+    /// room waits for none of it and answers `unavailable`.
+    in_flight: Mutex<HashSet<RoomId>>,
+    verify_within: Duration,
+    task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+/// Takes a room for one add and gives it back when dropped.
+struct RoomClaim<'a> {
+    rooms: &'a Mutex<HashSet<RoomId>>,
+    room: RoomId,
+}
+
+impl Drop for RoomClaim<'_> {
+    fn drop(&mut self) {
+        lock(self.rooms).remove(&self.room);
+    }
+}
+
+impl AddService {
+    pub fn start(account: Arc<dyn BotAccount>, bot: Arc<Bot>) -> Arc<Self> {
+        let service = Self::new(account, bot);
+        let runner = Arc::clone(&service);
+        *lock(&service.task) = Some(tokio::spawn(async move { runner.run().await }));
+        service
+    }
+
+    fn new(account: Arc<dyn BotAccount>, bot: Arc<Bot>) -> Arc<Self> {
+        Arc::new(Self {
+            account,
+            bot,
+            limits: Mutex::new(Limits::default()),
+            replay: Mutex::new(ReplayCache::default()),
+            in_flight: Mutex::new(HashSet::new()),
+            verify_within: VERIFY_WITHIN,
+            task: Mutex::new(None),
+        })
+    }
+
+    pub fn stop(&self) {
+        if let Some(task) = lock(&self.task).take() {
+            task.abort();
+        }
+    }
+
+    /// Answers every call on its own task, so one slow join never holds a
+    /// preview or another room's add; the tasks end with this loop.
+    async fn run(self: Arc<Self>) {
+        let mut calls = self.account.subscribe_bot_add_calls();
+        let mut tasks = tokio::task::JoinSet::new();
+        loop {
+            tokio::select! {
+                call = calls.recv() => {
+                    let Some(call) = call else { break };
+                    let service = Arc::clone(&self);
+                    tasks.spawn(async move {
+                        match call {
+                            BotAddCall::Preview { request, reply } => {
+                                let _ = reply.send(service.preview(request).await);
+                            }
+                            BotAddCall::Add { request, reply } => {
+                                let _ = reply.send(service.add(request).await);
+                            }
+                        }
+                    });
+                }
+                Some(_) = tasks.join_next(), if !tasks.is_empty() => {}
+            }
+        }
+    }
+
+    fn own(&self) -> Option<AccountId> {
+        self.account
+            .account_id()
+            .and_then(|account| data_encoding::HEXLOWER.decode(account.as_bytes()).ok())
+            .and_then(|bytes| bytes.try_into().ok())
+            .map(AccountId::from_bytes)
+    }
+
+    async fn preview(&self, request: BotAddPreviewRequest) -> Option<BotAddPreviewResponse> {
+        if self.own() != Some(request.bot) || request.bot == request.requester {
+            return None;
+        }
+        let card = self.account.call(AccountCall::BotCard).await.ok()?;
+        let settings = self.bot.settings();
+        // Only a hint for the card: the add itself proves the owner's device.
+        let mirror_allowed = self.bot.is_owner(&hex(request.requester.as_bytes()));
+        let name = BoundedString::new(card["name"].as_str().unwrap_or("Bot").to_owned()).ok()?;
+        let about = card["about"]
+            .as_str()
+            .and_then(|about| BoundedString::new(about.to_owned()).ok());
+        let avatar = card["avatarPng"]
+            .as_str()
+            .and_then(|png| data_encoding::BASE64.decode(png.as_bytes()).ok())
+            .and_then(|bytes| BoundedBytes::new(bytes).ok());
+        let commands: Vec<BotAddCardCommand> = card["commands"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|command| {
+                Some(BotAddCardCommand {
+                    name: BoundedString::new(command["name"].as_str()?.to_owned()).ok()?,
+                    description: BoundedString::new(command["description"].as_str()?.to_owned())
+                        .ok()?,
+                })
+            })
+            .take(BOT_ADD_CARD_COMMANDS)
+            .collect();
+        Some(BotAddPreviewResponse {
+            version: WireVersion::new(),
+            request_id: request.request_id,
+            bot: request.bot,
+            name,
+            about,
+            automated: card["automated"].as_bool().unwrap_or(true),
+            avatar,
+            commands: BoundedVec::new(commands).ok()?,
+            policy: settings.add_policy,
+            mirror_allowed,
+            ext: OpaqueExtensions::default(),
+        })
+    }
+
+    async fn ask(&self, call: AccountCall, field: &str) -> bool {
+        self.account
+            .call(call)
+            .await
+            .ok()
+            .and_then(|value| value[field].as_bool())
+            .unwrap_or(false)
+    }
+
+    async fn add(&self, request: BotAddRequest) -> BotAddResponse {
+        let request_id = request.unsigned.request_id;
+        let outcome = match self.decide(&request).await {
+            Ok(outcome) | Err(outcome) => outcome,
+        };
+        tracing::info!(
+            bot = %self.bot.name(),
+            requester = %hex(request.unsigned.requester.as_bytes()),
+            room = %hex(request.unsigned.room_id.as_bytes()),
+            outcome = outcome.as_str(),
+            "bot add request"
+        );
+        response(request_id, outcome)
+    }
+
+    async fn decide(&self, request: &BotAddRequest) -> Result<BotAddOutcome, BotAddOutcome> {
+        let unsigned = &request.unsigned;
+        if self.own() != Some(unsigned.bot) {
+            return Err(BotAddOutcome::Unavailable);
+        }
+        if unsigned.issued_at_ms.abs_diff(now_ms()) > hub_core::limits::ALLOWED_CLOCK_SKEW_MS {
+            return Err(BotAddOutcome::Expired);
+        }
+        hub_app::precheck_bot_add_request(request)?;
+        if !lock(&self.replay).take(unsigned.request_id, Instant::now()) {
+            return Err(BotAddOutcome::Expired);
+        }
+        let live = self
+            .ask(
+                AccountCall::BotAddCodeLives {
+                    code: unsigned.code.as_str().to_owned(),
+                },
+                "live",
+            )
+            .await;
+        if !live {
+            return Err(BotAddOutcome::UnknownCode);
+        }
+        let requester = hex(unsigned.requester.as_bytes());
+        let claims_owner = self.bot.is_owner(&requester);
+        let owner = claims_owner
+            && self
+                .ask(
+                    AccountCall::BotAddRequesterKnown {
+                        request: request.clone(),
+                    },
+                    "known",
+                )
+                .await;
+        if claims_owner && !owner {
+            // An owner's account named by a device this account does not know
+            // as that owner's: never the owner's request.
+            return Err(BotAddOutcome::Unverified);
+        }
+        if !policy_allows(self.bot.settings().add_policy, owner) {
+            return Err(BotAddOutcome::OwnersOnly);
+        }
+        if unsigned.mode == BotAddMode::Mirror && !owner {
+            return Err(BotAddOutcome::MirrorNotAllowed);
+        }
+        if !owner && !lock(&self.limits).admit(unsigned.requester, Instant::now()) {
+            return Err(BotAddOutcome::RateLimited);
+        }
+        let _claim = {
+            let mut rooms = lock(&self.in_flight);
+            if !rooms.insert(unsigned.room_id) {
+                return Err(BotAddOutcome::Unavailable);
+            }
+            RoomClaim {
+                rooms: &self.in_flight,
+                room: unsigned.room_id,
+            }
+        };
+        let room = hex(unsigned.room_id.as_bytes());
+        let was_member = self
+            .ask(
+                AccountCall::IsMember {
+                    space: room.clone(),
+                },
+                "member",
+            )
+            .await;
+        if !was_member {
+            let (origin, mode) = if unsigned.mode == BotAddMode::Mirror {
+                (Origin::Owner(requester), SpaceMode::Mirror)
+            } else {
+                (Origin::Local, SpaceMode::Standard)
+            };
+            let joined = self
+                .bot
+                .execute(
+                    ControlCommand::JoinSpace {
+                        invite: unsigned.invite.as_str().to_owned(),
+                        mode: Some(mode),
+                    },
+                    &origin,
+                )
+                .await;
+            match joined {
+                Ok(value) if value["space"].as_str() == Some(room.as_str()) => {}
+                Ok(_) => {
+                    self.leave(&room).await;
+                    return Err(BotAddOutcome::JoinFailed);
+                }
+                Err(ControlError { code, .. }) => {
+                    tracing::info!(bot = %self.bot.name(), %code, "bot add: the join failed");
+                    return Err(BotAddOutcome::JoinFailed);
+                }
+            }
+        }
+        if let Err(refusal) = self.verify(&room, request).await {
+            if !was_member {
+                self.leave(&room).await;
+            }
+            return Err(refusal);
+        }
+        Ok(if was_member {
+            BotAddOutcome::AlreadyMember
+        } else {
+            BotAddOutcome::Joined
+        })
+    }
+
+    async fn leave(&self, room: &str) {
+        let _ = self
+            .bot
+            .execute(
+                ControlCommand::LeaveSpace {
+                    space: room.to_owned(),
+                },
+                &Origin::Local,
+            )
+            .await;
+    }
+
+    /// Reads the bot's own copy of the room until it proves the requester's
+    /// right, or the deadline passes; the last refusal it read is the answer.
+    async fn verify(&self, room: &str, request: &BotAddRequest) -> Result<(), BotAddOutcome> {
+        let deadline = Instant::now() + self.verify_within;
+        loop {
+            let answer = self
+                .account
+                .call(AccountCall::VerifyBotAddRequest {
+                    space: room.to_owned(),
+                    request: request.clone(),
+                })
+                .await
+                .ok();
+            let refusal = match answer {
+                Some(value) if value["verified"].as_bool() == Some(true) => return Ok(()),
+                Some(value) => value["refusal"]
+                    .as_str()
+                    .and_then(BotAddOutcome::parse)
+                    .filter(|outcome| !outcome.is_success())
+                    .unwrap_or(BotAddOutcome::NotAllowed),
+                None => BotAddOutcome::NotAllowed,
+            };
+            if Instant::now() >= deadline {
+                return Err(refusal);
+            }
+            tokio::time::sleep(VERIFY_EVERY).await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

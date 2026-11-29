@@ -110,6 +110,10 @@ pub struct Settings {
     /// choice (`bot owner allow-install`), off by default. A local bot never allows it.
     #[serde(default)]
     pub allow_owner_install: bool,
+    /// Who may add this bot by its add code: only its paired owners (the
+    /// default), or any Space or group admin holding the room's invite right.
+    #[serde(default)]
+    pub add_policy: hub_core::bot_add::BotAddPolicy,
     #[serde(default)]
     pub pending_owners: Vec<PendingOwner>,
     #[serde(default)]
@@ -579,6 +583,14 @@ impl Bot {
         self.update(|s| s.script_user = Some(user.to_owned()))
     }
 
+    /// The operator's `bot add-policy`: who may add this bot by its add code.
+    pub fn set_add_policy(
+        &self,
+        policy: hub_core::bot_add::BotAddPolicy,
+    ) -> Result<(), ControlError> {
+        self.update(|s| s.add_policy = policy)
+    }
+
     /// The operator lets owners install code on this server bot, or stops it. A local bot
     /// refuses: only its own user installs code, in the app.
     pub fn set_allow_owner_install(&self, on: bool) -> Result<(), ControlError> {
@@ -588,6 +600,19 @@ impl Bot {
             ));
         }
         self.update(|s| s.allow_owner_install = on)
+    }
+
+    /// Makes `account` a paired owner, as a confirmed pairing would.
+    #[cfg(test)]
+    pub(crate) fn add_owner_for_test(&self, account: &str) {
+        self.update(|s| {
+            s.owners.push(Owner {
+                account: account.to_owned(),
+                granted_at_ms: 1,
+                last_seq: BTreeMap::new(),
+            });
+        })
+        .unwrap();
     }
 
     fn update(&self, change: impl FnOnce(&mut Settings)) -> Result<(), ControlError> {
@@ -730,6 +755,7 @@ impl Bot {
             "host": self.host.counters(),
             "storage": self.storage(),
             "owners": settings.owners,
+            "addPolicy": settings.add_policy.as_str(),
         }))
     }
 
@@ -1086,6 +1112,7 @@ impl Bot {
                     "owners": settings.owners,
                     "pending": settings.pending_owners,
                     "allowInstall": settings.allow_owner_install,
+                    "addPolicy": settings.add_policy.as_str(),
                 }))
             }
             ControlCommand::OwnerRemove { account: owner } => {
@@ -1232,6 +1259,23 @@ pub(crate) mod fake {
         pub host_status: Mutex<hub_app::BotHostStatus>,
         /// Turning a mirror on fails (`forbidden`), as without the Mirror Space role.
         pub fail_mirror: std::sync::atomic::AtomicBool,
+        /// The account's hex id.
+        pub id: Mutex<String>,
+        /// What the "Add a bot" calls answer.
+        pub add: Mutex<AddAnswers>,
+    }
+
+    /// The answers of the "Add a bot" account calls.
+    #[derive(Clone, Debug, Default)]
+    pub struct AddAnswers {
+        pub live: bool,
+        pub member: bool,
+        pub known: bool,
+        pub verified: bool,
+        /// The refusal a failed verification names.
+        pub refusal: Option<&'static str>,
+        /// The Space a join lands in (the link itself when unset).
+        pub joined: Option<String>,
     }
 
     impl FakeAccount {
@@ -1247,13 +1291,15 @@ pub(crate) mod fake {
                 replies: Mutex::new(Vec::new()),
                 host_status: Mutex::new(hub_app::BotHostStatus::default()),
                 fail_mirror: std::sync::atomic::AtomicBool::new(false),
+                id: Mutex::new("ab".repeat(32)),
+                add: Mutex::new(AddAnswers::default()),
             })
         }
     }
 
     impl BotAccount for FakeAccount {
         fn account_id(&self) -> Option<String> {
-            Some("ab".repeat(32))
+            Some(lock(&self.id).clone())
         }
         fn subscribe(&self) -> tokio::sync::broadcast::Receiver<hub_app::StateInvalidation> {
             self.changes.subscribe()
@@ -1263,9 +1309,24 @@ pub(crate) mod fake {
             self.dir.clone()
         }
         fn call(&self, call: AccountCall) -> BoxFuture<'_, Result<Value, AccountError>> {
+            let add = lock(&self.add).clone();
             let answer = match &call {
-                // The link names the Space it joins.
-                AccountCall::Join { link } => Ok(json!({ "space": link })),
+                // The link names the Space it joins, unless a test says otherwise.
+                AccountCall::Join { link } => {
+                    Ok(json!({ "space": add.joined.clone().unwrap_or_else(|| link.clone()) }))
+                }
+                AccountCall::BotAddCodeLives { .. } => Ok(json!({ "live": add.live })),
+                AccountCall::IsMember { .. } => Ok(json!({ "member": add.member })),
+                AccountCall::BotAddRequesterKnown { .. } => Ok(json!({ "known": add.known })),
+                AccountCall::VerifyBotAddRequest { .. } => {
+                    Ok(json!({ "verified": add.verified, "refusal": add.refusal }))
+                }
+                AccountCall::BotCard => Ok(json!({
+                    "name": "Helper",
+                    "about": "Rolls dice",
+                    "automated": true,
+                    "commands": [{"name": "roll", "description": "Roll a die"}],
+                })),
                 AccountCall::SetMirror { enabled: true, .. }
                     if self.fail_mirror.load(std::sync::atomic::Ordering::Relaxed) =>
                 {
@@ -1280,6 +1341,11 @@ pub(crate) mod fake {
             &self,
         ) -> tokio::sync::broadcast::Receiver<hub_app::bot_owner::BotOwnerPacket> {
             self.packets.subscribe()
+        }
+        fn subscribe_bot_add_calls(
+            &self,
+        ) -> tokio::sync::mpsc::UnboundedReceiver<hub_app::BotAddCall> {
+            tokio::sync::mpsc::unbounded_channel().1
         }
         fn subscribe_yapp_updates(
             &self,

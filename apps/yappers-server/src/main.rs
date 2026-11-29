@@ -107,6 +107,16 @@ enum BotCommand {
     Status {
         bot: String,
     },
+    /// Print the bot's add codes: a permanent lookup code and a 24 hour short code.
+    AddCode {
+        bot: String,
+    },
+    /// Who may add the bot by its add code: `owners` (the default) or `public`.
+    AddPolicy {
+        bot: String,
+        #[arg(value_parser = ["public", "owners"])]
+        policy: String,
+    },
     /// The bot's log (its script's stderr and the supervisor's notes).
     Logs {
         bot: String,
@@ -864,6 +874,8 @@ async fn forward(paths: &Paths, request: Request) -> Result<String, String> {
         | Request::OwnerAdd { bot, .. }
         | Request::OwnerApprove { bot, .. }
         | Request::OwnerAllowInstall { bot, .. }
+        | Request::BotAddCode { bot }
+        | Request::BotAddPolicy { bot, .. }
         | Request::Delete { bot } => Some(bot.clone()),
     };
     match &name {
@@ -967,6 +979,42 @@ async fn execute(paths: &Paths, bots: &Bots, request: Request) -> Result<String,
             } else {
                 format!("Owners of {bot} may no longer install code.")
             })
+        }
+        Request::BotAddCode { bot } => {
+            let loaded = loaded(&bot)?;
+            let code = loaded
+                .account
+                .bot_add_code(loaded.bot.settings().add_policy)
+                .await
+                .map_err(|e| e.code)?;
+            let left_ms = code["shortExpiresAtMs"]
+                .as_u64()
+                .unwrap_or(0)
+                .saturating_sub(hub_core::time::unix_now_ms_saturating());
+            Ok(format!(
+                "Add code for {bot} (policy: {}):\n\nPermanent: {}\nShort (about {} h left): {}\n\nWho may add the bot by either code: `bot add-policy`.",
+                code["policy"].as_str().unwrap_or("owners"),
+                code["permanent"].as_str().unwrap_or_default(),
+                left_ms.div_ceil(3_600_000),
+                code["short"].as_str().unwrap_or_default(),
+            ))
+        }
+        Request::BotAddPolicy { bot, policy } => {
+            let loaded = loaded(&bot)?;
+            let policy = hub_core::bot_add::BotAddPolicy::parse(&policy)
+                .ok_or_else(|| format!("unknown add policy {policy}"))?;
+            loaded
+                .bot
+                .set_add_policy(policy)
+                .map_err(|e| e.to_string())?;
+            // Reseal the kept ticket with the new policy now, so a code already
+            // shown stands for the choice that is in force.
+            let _ = loaded
+                .account
+                .bot_add_code(policy)
+                .await
+                .map_err(|e| e.code)?;
+            Ok(format!("Add policy for {bot}: {}.", policy.as_str()))
         }
     }
 }
@@ -1150,6 +1198,10 @@ async fn bot_command(paths: &Paths, command: BotCommand) -> Result<String, Strin
             ))
         }
         BotCommand::Status { bot } => forward(paths, control(bot, ControlCommand::Status)).await,
+        BotCommand::AddCode { bot } => forward(paths, Request::BotAddCode { bot }).await,
+        BotCommand::AddPolicy { bot, policy } => {
+            forward(paths, Request::BotAddPolicy { bot, policy }).await
+        }
         BotCommand::Logs { bot, lines, follow } => {
             let tail = forward(
                 paths,
@@ -1617,6 +1669,17 @@ mod tests {
             }
         );
         assert_eq!(bot(&["list"]), BotCommand::List);
+        assert_eq!(
+            bot(&["add-code", "dice"]),
+            BotCommand::AddCode { bot: "dice".into() }
+        );
+        assert_eq!(
+            bot(&["add-policy", "dice", "public"]),
+            BotCommand::AddPolicy {
+                bot: "dice".into(),
+                policy: "public".into()
+            }
+        );
         assert!(matches!(bot(&["show", "dice"]), BotCommand::Show { .. }));
         assert!(matches!(
             bot(&["status", "dice"]),

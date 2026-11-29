@@ -56,6 +56,8 @@ windows-sys = { version = "=0.61.2", features = [
 ] }
 
 [dev-dependencies]
+# The add service's tests sign real add requests with a test account's device.
+hub-crypto.workspace = true
 # Test folders keep their data-at-rest key in memory.
 hub-store = { workspace = true, features = ["test-support"] }
 tempfile = "=3.20.0"

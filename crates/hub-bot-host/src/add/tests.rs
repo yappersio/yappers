@@ -1,0 +1,481 @@
+//! The add service's decisions with a scripted account: real signed requests
+//! over a real targeted invite, the account's answers (code, owner device,
+//! the room copy's verdict) set per test.
+use super::*;
+use crate::bot::fake::{AddAnswers, FakeAccount};
+use crate::bot::{ACCOUNT_DIR, create_root};
+use crate::mirrors::HostMirrors;
+use crate::supervisor;
+use hub_app::{
+    HubApp, InitialVaultProtector, ScopedEndpointHint, ScopedInviteLink, ScopedInviteTicket,
+    UnlockedLocalDevice,
+};
+use hub_core::bot_add::BotAddRequestUnsigned;
+use hub_core::ids::IrohEndpointId;
+
+struct Person {
+    _dir: tempfile::TempDir,
+    app: Arc<HubApp>,
+    device: UnlockedLocalDevice,
+}
+
+impl Person {
+    fn create(password: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let app = Arc::new(HubApp::open(Some(dir.path())).unwrap());
+        let password = hub_crypto::VaultPassword::new(password);
+        app.create_account(InitialVaultProtector::Password(&password))
+            .unwrap();
+        let device = app.unlock_local_device_password(&password, 1).unwrap();
+        Self {
+            _dir: dir,
+            app,
+            device,
+        }
+    }
+
+    fn account(&self) -> AccountId {
+        self.app
+            .store()
+            .local_identity()
+            .unwrap()
+            .unwrap()
+            .account_id()
+    }
+}
+
+/// One requester's Space, a targeted invite for `bot`, and the signed
+/// request built from it.
+struct Fixture {
+    requester: Person,
+    bot: AccountId,
+    room: RoomId,
+    link: String,
+    _bot_person: Person,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let requester = Person::create("add-requester");
+        let bot_person = Person::create("add-bot");
+        let bot = bot_person.account();
+        let room = requester
+            .app
+            .scoped_rooms()
+            .create_space(requester.device.signing_device(), "Space", 1_000)
+            .unwrap()
+            .room_id;
+        requester.app.scoped_rooms().register_account_authority(
+            bot_person
+                .app
+                .scoped_rooms()
+                .local_account_authority(room)
+                .unwrap(),
+        );
+        let ticket = requester
+            .app
+            .scoped_rooms()
+            .invite(requester.device.signing_device(), room, bot, 1_100)
+            .unwrap();
+        let address = hub_net::endpoint_addr_from_id(IrohEndpointId::from_bytes([9; 32]))
+            .unwrap()
+            .with_ip_addr(std::net::SocketAddr::from((
+                std::net::Ipv4Addr::LOCALHOST,
+                4_433,
+            )));
+        let link = ScopedInviteLink::from_ticket(ScopedInviteTicket {
+            issuer_endpoint_hint: Some(ScopedEndpointHint::from_endpoint_addr(&address).unwrap()),
+            ..ticket
+        })
+        .unwrap()
+        .into_text()
+        .unwrap();
+        Self {
+            requester,
+            bot,
+            room,
+            link,
+            _bot_person: bot_person,
+        }
+    }
+
+    fn unsigned(&self, request_id: u8, mode: BotAddMode) -> BotAddRequestUnsigned {
+        let identity = self
+            .requester
+            .app
+            .store()
+            .local_identity()
+            .unwrap()
+            .unwrap();
+        let device = self.requester.device.signing_device();
+        BotAddRequestUnsigned {
+            version: WireVersion::new(),
+            request_id: [request_id; 16],
+            bot: self.bot,
+            requester: self.requester.account(),
+            requester_device_id: identity.device_id(),
+            requester_device_generation: identity.device_generation(),
+            requester_public_key: device.signing_key().public_key(),
+            room_id: self.room,
+            invite: BoundedString::new(self.link.clone()).unwrap(),
+            mode,
+            code: BoundedString::new("ABCDE-FGHJK".to_owned()).unwrap(),
+            issued_at_ms: now_ms(),
+            ext: OpaqueExtensions::default(),
+        }
+    }
+
+    fn request(&self, request_id: u8, mode: BotAddMode) -> BotAddRequest {
+        self.requester
+            .device
+            .signing_device()
+            .sign_bot_add_request(self.unsigned(request_id, mode))
+            .unwrap()
+    }
+}
+
+struct Host {
+    _root: tempfile::TempDir,
+    account: Arc<FakeAccount>,
+    service: Arc<AddService>,
+    bot: Arc<Bot>,
+}
+
+fn start_host(fixture: &Fixture, answers: AddAnswers) -> Host {
+    let root = tempfile::tempdir().unwrap();
+    let bots = root.path().join("bots");
+    let bot_root = create_root(&bots, "helper").unwrap();
+    let account = FakeAccount::new(&bot_root.join(ACCOUNT_DIR));
+    *lock(&account.id) = hex(fixture.bot.as_bytes());
+    *lock(&account.add) = AddAnswers {
+        joined: Some(hex(fixture.room.as_bytes())),
+        ..answers
+    };
+    let bot = Bot::open(
+        "helper",
+        &bot_root,
+        &bots,
+        account.clone(),
+        supervisor::Limits::default(),
+        false,
+        Arc::new(HostMirrors::default()),
+    )
+    .unwrap();
+    let mut service = AddService::new(account.clone(), Arc::clone(&bot));
+    Arc::get_mut(&mut service).unwrap().verify_within = Duration::from_millis(50);
+    Host {
+        _root: root,
+        account,
+        service,
+        bot,
+    }
+}
+
+fn answers() -> AddAnswers {
+    AddAnswers {
+        live: true,
+        verified: true,
+        ..AddAnswers::default()
+    }
+}
+
+impl Host {
+    async fn add(&self, request: BotAddRequest) -> BotAddOutcome {
+        self.service.add(request).await.outcome
+    }
+
+    fn joins(&self) -> usize {
+        lock(&self.account.calls)
+            .iter()
+            .filter(|call| matches!(call, AccountCall::Join { .. }))
+            .count()
+    }
+
+    fn leaves(&self) -> usize {
+        lock(&self.account.calls)
+            .iter()
+            .filter(|call| matches!(call, AccountCall::Leave { .. }))
+            .count()
+    }
+}
+
+#[tokio::test]
+async fn public_policy_takes_a_verified_admin_and_joins_standard() {
+    let fixture = Fixture::new();
+    let host = start_host(&fixture, answers());
+    host.bot.set_add_policy(BotAddPolicy::Public).unwrap();
+    assert_eq!(
+        host.add(fixture.request(1, BotAddMode::Standard)).await,
+        BotAddOutcome::Joined
+    );
+    assert_eq!(host.joins(), 1);
+    assert_eq!(host.leaves(), 0);
+    // Standard mode: no mirror was turned on.
+    assert!(host.bot.settings().mirrors.is_empty());
+}
+
+#[tokio::test]
+async fn the_default_owners_policy_refuses_a_stranger_before_any_join() {
+    let fixture = Fixture::new();
+    let host = start_host(&fixture, answers());
+    assert_eq!(host.bot.settings().add_policy, BotAddPolicy::Owners);
+    assert_eq!(
+        host.add(fixture.request(1, BotAddMode::Standard)).await,
+        BotAddOutcome::OwnersOnly
+    );
+    assert_eq!(host.joins(), 0);
+}
+
+#[tokio::test]
+async fn an_owner_is_trusted_only_with_a_known_device() {
+    let fixture = Fixture::new();
+    // The requester's account is a paired owner, but this account does not
+    // know the request's device as that owner's: refused, nothing joined.
+    let host_unknown = start_host(&fixture, answers());
+    host_unknown
+        .bot
+        .add_owner_for_test(&hex(fixture.requester.account().as_bytes()));
+    assert_eq!(
+        host_unknown
+            .add(fixture.request(1, BotAddMode::Mirror))
+            .await,
+        BotAddOutcome::Unverified
+    );
+    assert_eq!(host_unknown.joins(), 0);
+
+    // With the device known, the owner may add under `owners` and mirror.
+    let host_known = start_host(
+        &fixture,
+        AddAnswers {
+            known: true,
+            ..answers()
+        },
+    );
+    host_known
+        .bot
+        .add_owner_for_test(&hex(fixture.requester.account().as_bytes()));
+    assert_eq!(
+        host_known.add(fixture.request(2, BotAddMode::Mirror)).await,
+        BotAddOutcome::Joined
+    );
+    assert_eq!(host_known.joins(), 1);
+}
+
+#[tokio::test]
+async fn a_stranger_may_not_ask_for_mirror_mode() {
+    let fixture = Fixture::new();
+    let host = start_host(&fixture, answers());
+    host.bot.set_add_policy(BotAddPolicy::Public).unwrap();
+    assert_eq!(
+        host.add(fixture.request(1, BotAddMode::Mirror)).await,
+        BotAddOutcome::MirrorNotAllowed
+    );
+    assert_eq!(host.joins(), 0);
+}
+
+#[tokio::test]
+async fn forged_replayed_stale_and_foreign_requests_are_refused_before_any_join() {
+    let fixture = Fixture::new();
+    let host = start_host(&fixture, answers());
+    host.bot.set_add_policy(BotAddPolicy::Public).unwrap();
+
+    let mut forged = fixture.request(1, BotAddMode::Standard);
+    forged.device_signature = hub_core::wire::Ed25519Signature::from_bytes([5; 64]);
+    assert_eq!(host.add(forged).await, BotAddOutcome::Unverified);
+
+    // The signed body changed after signing: the signature no longer holds.
+    let mut altered = fixture.request(2, BotAddMode::Standard);
+    altered.unsigned.mode = BotAddMode::Mirror;
+    assert_eq!(host.add(altered).await, BotAddOutcome::Unverified);
+
+    let mut stale = fixture.unsigned(3, BotAddMode::Standard);
+    stale.issued_at_ms = now_ms() - 2 * hub_core::limits::ALLOWED_CLOCK_SKEW_MS;
+    let stale = fixture
+        .requester
+        .device
+        .signing_device()
+        .sign_bot_add_request(stale)
+        .unwrap();
+    assert_eq!(host.add(stale).await, BotAddOutcome::Expired);
+
+    // A request for another bot is not this bot's to answer.
+    let mut foreign = fixture.unsigned(4, BotAddMode::Standard);
+    foreign.bot = AccountId::from_bytes([8; 32]);
+    let foreign = fixture
+        .requester
+        .device
+        .signing_device()
+        .sign_bot_add_request(foreign)
+        .unwrap();
+    assert_eq!(host.add(foreign).await, BotAddOutcome::Unavailable);
+    assert_eq!(host.joins(), 0);
+
+    // The first delivery joins; the very same request again is a replay.
+    let request = fixture.request(9, BotAddMode::Standard);
+    assert_eq!(host.add(request.clone()).await, BotAddOutcome::Joined);
+    assert_eq!(host.add(request).await, BotAddOutcome::Expired);
+    assert_eq!(host.joins(), 1);
+}
+
+#[tokio::test]
+async fn a_dead_or_foreign_code_is_refused() {
+    let fixture = Fixture::new();
+    let host = start_host(
+        &fixture,
+        AddAnswers {
+            live: false,
+            ..answers()
+        },
+    );
+    host.bot.set_add_policy(BotAddPolicy::Public).unwrap();
+    assert_eq!(
+        host.add(fixture.request(1, BotAddMode::Standard)).await,
+        BotAddOutcome::UnknownCode
+    );
+    assert_eq!(host.joins(), 0);
+}
+
+#[tokio::test]
+async fn a_requester_the_room_copy_refuses_is_left_behind() {
+    let fixture = Fixture::new();
+    let host = start_host(
+        &fixture,
+        AddAnswers {
+            verified: false,
+            refusal: Some("not_allowed"),
+            ..answers()
+        },
+    );
+    host.bot.set_add_policy(BotAddPolicy::Public).unwrap();
+    assert_eq!(
+        host.add(fixture.request(1, BotAddMode::Standard)).await,
+        BotAddOutcome::NotAllowed
+    );
+    // It joined to read the room, and left the room this call joined.
+    assert_eq!(host.joins(), 1);
+    assert_eq!(host.leaves(), 1);
+}
+
+#[tokio::test]
+async fn a_room_the_bot_is_in_stays_when_verification_fails() {
+    let fixture = Fixture::new();
+    let host = start_host(
+        &fixture,
+        AddAnswers {
+            member: true,
+            verified: false,
+            refusal: Some("unverified"),
+            ..answers()
+        },
+    );
+    host.bot.set_add_policy(BotAddPolicy::Public).unwrap();
+    assert_eq!(
+        host.add(fixture.request(1, BotAddMode::Standard)).await,
+        BotAddOutcome::Unverified
+    );
+    assert_eq!(host.joins(), 0);
+    assert_eq!(host.leaves(), 0);
+}
+
+#[tokio::test]
+async fn strangers_are_rate_limited_and_owners_are_not() {
+    let fixture = Fixture::new();
+    let host = start_host(
+        &fixture,
+        AddAnswers {
+            member: true,
+            ..answers()
+        },
+    );
+    host.bot.set_add_policy(BotAddPolicy::Public).unwrap();
+    for id in 1..=u8::try_from(PER_REQUESTER).unwrap() {
+        assert_eq!(
+            host.add(fixture.request(id, BotAddMode::Standard)).await,
+            BotAddOutcome::AlreadyMember
+        );
+    }
+    assert_eq!(
+        host.add(fixture.request(100, BotAddMode::Standard)).await,
+        BotAddOutcome::RateLimited
+    );
+
+    let owner_host = start_host(
+        &fixture,
+        AddAnswers {
+            member: true,
+            known: true,
+            ..answers()
+        },
+    );
+    owner_host
+        .bot
+        .add_owner_for_test(&hex(fixture.requester.account().as_bytes()));
+    for id in 1..=u8::try_from(PER_REQUESTER * 3).unwrap() {
+        assert_eq!(
+            owner_host
+                .add(fixture.request(id, BotAddMode::Standard))
+                .await,
+            BotAddOutcome::AlreadyMember
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_preview_answers_only_for_this_bot() {
+    let fixture = Fixture::new();
+    let host = start_host(&fixture, answers());
+    let request = |bot| BotAddPreviewRequest {
+        version: WireVersion::new(),
+        request_id: [1; 16],
+        bot,
+        requester: fixture.requester.account(),
+        ext: OpaqueExtensions::default(),
+    };
+    let card = host.service.preview(request(fixture.bot)).await.unwrap();
+    assert_eq!(card.name.as_str(), "Helper");
+    assert_eq!(card.policy, BotAddPolicy::Owners);
+    assert!(!card.mirror_allowed);
+    assert_eq!(card.commands.as_slice()[0].name.as_str(), "roll");
+    assert!(
+        host.service
+            .preview(request(AccountId::from_bytes([8; 32])))
+            .await
+            .is_none()
+    );
+}
+
+#[test]
+fn strangers_are_rate_limited_per_requester_and_globally() {
+    let mut limits = Limits::default();
+    let now = Instant::now();
+    let account = |byte: u8| AccountId::from_bytes([byte; 32]);
+    for _ in 0..PER_REQUESTER {
+        assert!(limits.admit(account(1), now));
+    }
+    assert!(!limits.admit(account(1), now));
+    assert!(limits.admit(account(2), now));
+    for index in 0..(GLOBAL - PER_REQUESTER - 1) {
+        assert!(limits.admit(account(10 + u8::try_from(index).unwrap()), now));
+    }
+    assert!(!limits.admit(account(200), now));
+    assert!(limits.admit(account(1), now + WINDOW));
+}
+
+#[test]
+fn owners_only_refuses_strangers_and_public_takes_anyone_with_the_right() {
+    assert!(policy_allows(BotAddPolicy::Owners, true));
+    assert!(!policy_allows(BotAddPolicy::Owners, false));
+    assert!(policy_allows(BotAddPolicy::Public, true));
+    assert!(policy_allows(BotAddPolicy::Public, false));
+}
+
+#[test]
+fn a_replayed_request_id_is_refused_while_it_could_still_be_fresh() {
+    let mut replay = ReplayCache::default();
+    let now = Instant::now();
+    assert!(replay.take([1; 16], now));
+    assert!(!replay.take([1; 16], now + Duration::from_secs(1)));
+    let window = Duration::from_millis(2 * hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
+    assert!(!replay.take([1; 16], now + window - Duration::from_secs(1)));
+    assert!(replay.take([1; 16], now + window + Duration::from_secs(1)));
+}

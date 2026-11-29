@@ -47,6 +47,10 @@ pub enum Request {
     OwnerApprove { bot: String, account: String },
     /// `bot owner allow-install`: whether owners may install code on the bot.
     OwnerAllowInstall { bot: String, on: bool },
+    /// `bot add-code`: the permanent and 24 hour short add codes.
+    BotAddCode { bot: String },
+    /// `bot add-policy`: who may add the bot by its add code.
+    BotAddPolicy { bot: String, policy: String },
 }
 
 #[derive(Serialize, Deserialize)]
