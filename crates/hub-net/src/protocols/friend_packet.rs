@@ -635,23 +635,43 @@ impl<S: FriendPacketService> FriendPacketHandler<S> {
                 .require_request_end(Duration::from_secs(2))
                 .await
                 .map_err(AcceptError::from_err)?;
-            // The receiver's opt-out and the peer's notice budget are checked before the body is decoded.
-            if typing.ready.load(std::sync::atomic::Ordering::Acquire)
-                && self.service.admit_live_notice(peer, LiveNoticeKind::Poke)
-                && let Ok(notice) = frame.decode::<hub_core::dm_poke::DmPokeNotice>()
-                && let Ok(secret) = poke_exporter(connection)
-                && secret.verify(&notice).is_ok()
-                && typing.last.fetch_max(
-                    notice.unsigned.sequence,
-                    std::sync::atomic::Ordering::AcqRel,
-                ) < notice.unsigned.sequence
-            {
-                // A refused poke is dropped silently; no receipt is manufactured.
-                let _ = timeout(
-                    Duration::from_secs(2),
-                    self.service.handle_poke(peer, notice),
-                )
-                .await;
+            // The receiver's opt-out and the peer's notice budget are checked before the body is
+            // decoded. A refused poke is dropped without a receipt; the log names the gate.
+            let dropped = if !typing.ready.load(std::sync::atomic::Ordering::Acquire) {
+                Some("connection_not_ready")
+            } else if !self.service.admit_live_notice(peer, LiveNoticeKind::Poke) {
+                Some("not_admitted")
+            } else {
+                match frame.decode::<hub_core::dm_poke::DmPokeNotice>() {
+                    Err(_) => Some("undecodable"),
+                    Ok(notice) => match poke_exporter(connection) {
+                        Err(_) => Some("no_exporter"),
+                        Ok(secret) if secret.verify(&notice).is_err() => Some("unverified"),
+                        Ok(_)
+                            if typing.last.fetch_max(
+                                notice.unsigned.sequence,
+                                std::sync::atomic::Ordering::AcqRel,
+                            ) >= notice.unsigned.sequence =>
+                        {
+                            Some("replayed_sequence")
+                        }
+                        Ok(_) => {
+                            match timeout(
+                                Duration::from_secs(2),
+                                self.service.handle_poke(peer, notice),
+                            )
+                            .await
+                            {
+                                Ok(Ok(())) => None,
+                                Ok(Err(_)) => Some("refused"),
+                                Err(_) => Some("timed_out"),
+                            }
+                        }
+                    },
+                }
+            };
+            if let Some(gate) = dropped {
+                tracing::info!(peer = ?peer.endpoint_id(), gate, "friend packet: a poke was dropped");
             }
             return stream
                 .finish_response(Duration::from_secs(2))

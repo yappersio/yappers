@@ -831,10 +831,14 @@ impl HubApp {
         else {
             return false;
         };
-        self.profile_accepts_pokes(account, profile.operation_id)
-            .ok()
-            .flatten()
-            .unwrap_or(false)
+        match self.profile_accepts_pokes(account, profile.operation_id) {
+            Ok(Some(accepts)) => accepts,
+            // The stored view still names a profile a newer revision replaced (the moment
+            // after a write, before the view is published again): the newest one decides, never
+            // a default that would turn a just-given opt-in off (rank 67).
+            Ok(None) => self.newest_profile_accepts_pokes(account).unwrap_or(false),
+            Err(_) => false,
+        }
     }
 
     /// Whether the friend's last fetched signed profile card accepts pokes.
@@ -952,10 +956,11 @@ impl HubApp {
             .live_notices
             .admit_account(body.from_account, std::time::Instant::now())
         {
+            tracing::info!("dm poke: a friend's poke was over the account's live notice budget");
             return Ok(());
         }
         let muted = self.dm_poke_mutes.is_muted(account, body.from_account);
-        let _ = self.dm_poke.receive_from(
+        let verdict = self.dm_poke.receive_from(
             epoch,
             identity,
             body.from_account,
@@ -966,6 +971,9 @@ impl HubApp {
             self.dm_poke.accepts_pokes(epoch),
             muted,
         )?;
+        if verdict != PokeVerdict::Accepted {
+            tracing::info!(?verdict, "dm poke: a friend's poke was not shown");
+        }
         Ok(())
     }
 }
@@ -1237,6 +1245,27 @@ mod tests {
             global_accepted: VecDeque::new(),
             events,
         });
+    }
+
+    /// Rank 67: the opt-in read back from the account's own profile follows every write, on
+    /// and off, and so does the running owner's cached opt-in once it rechecks.
+    #[test]
+    fn the_stored_opt_in_follows_each_profile_write() {
+        let fixture = crate::friend_private_decision::lifecycle_tests::AcceptedFixture::new();
+        own_owner(&fixture);
+        let identity = fixture.app.store().local_identity().unwrap().unwrap();
+        let account = identity.account_id();
+        let device = fixture.local.device(0);
+        for (at, accepts) in [(10_000, true), (11_000, false), (12_000, true)] {
+            fixture
+                .app
+                .profile_authoring()
+                .set_accepts_pokes(&device, accepts, at)
+                .unwrap();
+            assert_eq!(fixture.app.stored_accepts_pokes(account), accepts);
+            fixture.app.sync_dm_poke_acceptance(account);
+            assert_eq!(fixture.app.dm_poke.accepts_pokes(1), accepts);
+        }
     }
 
     #[tokio::test]
