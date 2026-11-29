@@ -74,25 +74,6 @@
       "category": "Voice channels"
     }
   ],
-  "roles": [
-    {
-      "name": "Moderator",
-      "color": "#ff8a3d",
-      "permissions": [
-        "delete_others_messages",
-        "kick",
-        "moderate_members",
-        "moderate_messages",
-        "view_channel"
-      ],
-      "hoist": true
-    },
-    {
-      "name": "Squad Leader",
-      "color": "#4f7cff",
-      "permissions": [],
-      "hoist": false
-    }
-  ],
+  "roles": [],
   "welcome": "Welcome! Read the rules, then say hi in #general."
 }

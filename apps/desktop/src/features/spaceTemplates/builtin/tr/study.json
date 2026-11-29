@@ -23,7 +23,7 @@
       "name": "duyurular",
       "kind": "text",
       "category": "Bilgi",
-      "topic": "Ders saatleri, teslim tarihleri ve sınav tarihleri.",
+      "topic": "Ders saatleri, teslim tarihleri ve sınavlar.",
       "read_only_for": [
         "@everyone"
       ]
@@ -41,7 +41,7 @@
       "name": "ödev-yardımı",
       "kind": "forum",
       "category": "Çalışma",
-      "topic": "Tek ve net bir soru sor, başkasına da yardım et.",
+      "topic": "Tek bir net soru sor, sen de başkasına yardım et.",
       "slow_mode": 30,
       "forum_tags": [
         "Matematik",
@@ -79,18 +79,6 @@
       "category": "Ses"
     }
   ],
-  "roles": [
-    {
-      "name": "Eğitmen",
-      "color": "#3aa675",
-      "permissions": [
-        "manage_threads",
-        "moderate_messages",
-        "pin_messages",
-        "view_channel"
-      ],
-      "hoist": true
-    }
-  ],
+  "roles": [],
   "welcome": "Hoş geldin! Kuralları oku, sonra #konu-dışı kanalında kendini tanıt."
 }

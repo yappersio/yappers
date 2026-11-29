@@ -72,7 +72,7 @@
       "name": "konu-dışı",
       "kind": "text",
       "category": "Kulüp",
-      "topic": "Molalar, meme'ler ve geri kalan her şey."
+      "topic": "Molalar, mizah ve geri kalan her şey."
     },
     {
       "name": "Toplantı Odası",
@@ -85,37 +85,15 @@
       "category": "Ses"
     }
   ],
-  "roles": [
-    {
-      "name": "Düzenleyici",
-      "color": "#c9a227",
-      "permissions": [
-        "manage_threads",
-        "moderate_messages",
-        "pin_messages",
-        "view_channel"
-      ],
-      "hoist": true
-    },
-    {
-      "name": "Üye",
-      "color": "#4f7cff",
-      "permissions": [],
-      "hoist": true
-    }
-  ],
+  "roles": [],
   "automod": {
     "link_mode": "block_all",
     "link_action": "hold",
-    "link_exempt_role": "Düzenleyici",
     "mention_limit": 6,
     "mention_action": "hold",
     "repeat_count": 4,
     "repeat_window_seconds": 20,
-    "rate_count": 20,
-    "exempt_roles": [
-      "Düzenleyici"
-    ]
+    "rate_count": 20
   },
   "join_guard": {
     "lockdown": false,

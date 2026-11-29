@@ -383,6 +383,24 @@ describe("the Space template format", () => {
     }
   });
 
+  it("creates no custom roles and no role-scoped access or AutoMod", () => {
+    for (const { path, source } of builtinSpaceTemplateSources()) {
+      const result = parseSpaceTemplate(JSON.stringify(source));
+      expect(result.ok, path).toBe(true);
+      if (!result.ok) continue;
+      expect(result.plan.roles, path).toEqual([]);
+      expect(result.plan.automod?.linkExemptRole ?? null, path).toBeNull();
+      expect(result.plan.automod?.exemptRoles ?? [], path).toEqual([]);
+      for (const channel of result.plan.channels) {
+        expect(channel.privateTo, `${path}/${channel.name}`).toEqual([]);
+        expect(
+          channel.readOnlyFor.filter((name) => name !== "@everyone"),
+          `${path}/${channel.name}`,
+        ).toEqual([]);
+      }
+    }
+  });
+
   it("topics every text channel and keeps a welcome line", () => {
     for (const { path, source } of builtinSpaceTemplateSources()) {
       const result = parseSpaceTemplate(JSON.stringify(source));

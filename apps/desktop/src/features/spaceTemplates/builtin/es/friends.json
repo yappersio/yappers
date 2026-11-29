@@ -14,7 +14,7 @@
       "name": "bienvenida",
       "kind": "text",
       "category": "Información",
-      "topic": "Empieza aquí y luego siéntate en #general.",
+      "topic": "Empieza aquí y ponte cómodo en #general.",
       "read_only_for": [
         "@everyone"
       ]

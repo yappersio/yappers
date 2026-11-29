@@ -90,34 +90,6 @@
       "category": "Voice"
     }
   ],
-  "roles": [
-    {
-      "name": "Creator",
-      "color": "#a855f7",
-      "permissions": [],
-      "hoist": true
-    },
-    {
-      "name": "Supporter",
-      "color": "#f59e0b",
-      "permissions": [],
-      "hoist": true
-    },
-    {
-      "name": "Moderator",
-      "color": "#ff5d5d",
-      "permissions": [
-        "ban",
-        "delete_others_messages",
-        "kick",
-        "manage_channels",
-        "manage_roles",
-        "moderate_members",
-        "moderate_messages",
-        "view_channel"
-      ],
-      "hoist": true
-    }
-  ],
+  "roles": [],
   "welcome": "Welcome! Read the pinned post, then share your first piece in #showcase."
 }

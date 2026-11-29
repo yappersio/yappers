@@ -85,37 +85,15 @@
       "category": "Voice"
     }
   ],
-  "roles": [
-    {
-      "name": "Organizer",
-      "color": "#c9a227",
-      "permissions": [
-        "manage_threads",
-        "moderate_messages",
-        "pin_messages",
-        "view_channel"
-      ],
-      "hoist": true
-    },
-    {
-      "name": "Member",
-      "color": "#4f7cff",
-      "permissions": [],
-      "hoist": true
-    }
-  ],
+  "roles": [],
   "automod": {
     "link_mode": "block_all",
     "link_action": "hold",
-    "link_exempt_role": "Organizer",
     "mention_limit": 6,
     "mention_action": "hold",
     "repeat_count": 4,
     "repeat_window_seconds": 20,
-    "rate_count": 20,
-    "exempt_roles": [
-      "Organizer"
-    ]
+    "rate_count": 20
   },
   "join_guard": {
     "lockdown": false,

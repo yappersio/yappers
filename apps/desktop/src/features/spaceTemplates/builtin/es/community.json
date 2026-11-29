@@ -23,7 +23,7 @@
       "name": "reglas",
       "kind": "text",
       "category": "Información",
-      "topic": "Sé amable, mantente en el tema y hazlo seguro para todos.",
+      "topic": "Sé amable, no te salgas del tema y haz que todos se sientan seguros.",
       "read_only_for": [
         "@everyone"
       ]
@@ -59,7 +59,7 @@
       "name": "ideas",
       "kind": "forum",
       "category": "Comunidad",
-      "topic": "Propón algo y vota lo siguiente.",
+      "topic": "Propón algo y vota lo que viene después.",
       "forum_tags": [
         "Idea",
         "Comentario",
@@ -90,52 +90,15 @@
       "category": "Voz"
     }
   ],
-  "roles": [
-    {
-      "name": "Moderador",
-      "color": "#ff5d5d",
-      "permissions": [
-        "ban",
-        "delete_others_messages",
-        "kick",
-        "manage_channels",
-        "manage_roles",
-        "moderate_members",
-        "moderate_messages",
-        "view_channel"
-      ],
-      "hoist": true
-    },
-    {
-      "name": "Habitual",
-      "color": "#4f7cff",
-      "permissions": [],
-      "hoist": true
-    },
-    {
-      "name": "Anfitrión de eventos",
-      "color": "#c9a227",
-      "permissions": [
-        "manage_threads",
-        "pin_messages",
-        "view_channel"
-      ],
-      "hoist": false
-    }
-  ],
+  "roles": [],
   "automod": {
     "link_mode": "block_all",
     "link_action": "hold",
-    "link_exempt_role": "Moderador",
     "mention_limit": 6,
     "mention_action": "hold",
     "repeat_count": 4,
     "repeat_window_seconds": 20,
-    "rate_count": 20,
-    "exempt_roles": [
-      "Moderador",
-      "Anfitrión de eventos"
-    ]
+    "rate_count": 20
   },
   "join_guard": {
     "lockdown": false,

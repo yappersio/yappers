@@ -72,7 +72,7 @@
       "name": "hors-sujet",
       "kind": "text",
       "category": "Club",
-      "topic": "Pauses, memes et tout le reste."
+      "topic": "Pauses, mèmes et tout le reste."
     },
     {
       "name": "Salle de réunion",
@@ -85,37 +85,15 @@
       "category": "Vocal"
     }
   ],
-  "roles": [
-    {
-      "name": "Organisateur",
-      "color": "#c9a227",
-      "permissions": [
-        "manage_threads",
-        "moderate_messages",
-        "pin_messages",
-        "view_channel"
-      ],
-      "hoist": true
-    },
-    {
-      "name": "Membre",
-      "color": "#4f7cff",
-      "permissions": [],
-      "hoist": true
-    }
-  ],
+  "roles": [],
   "automod": {
     "link_mode": "block_all",
     "link_action": "hold",
-    "link_exempt_role": "Organisateur",
     "mention_limit": 6,
     "mention_action": "hold",
     "repeat_count": 4,
     "repeat_window_seconds": 20,
-    "rate_count": 20,
-    "exempt_roles": [
-      "Organisateur"
-    ]
+    "rate_count": 20
   },
   "join_guard": {
     "lockdown": false,

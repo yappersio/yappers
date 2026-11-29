@@ -47,7 +47,7 @@
       "name": "fotos",
       "kind": "text",
       "category": "Conversa",
-      "topic": "Fotos recentes, bichos e lugares."
+      "topic": "Fotos recentes, pets e lugares."
     },
     {
       "name": "Ponto de encontro",
@@ -55,7 +55,7 @@
       "category": "Voz"
     },
     {
-      "name": "Noite de filme",
+      "name": "Noite de cinema",
       "kind": "voice",
       "category": "Voz"
     }

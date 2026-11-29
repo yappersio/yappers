@@ -14,7 +14,7 @@
       "name": "willkommen",
       "kind": "text",
       "category": "Informationen",
-      "topic": "Hier starten, dann in #allgemein dazusetzen.",
+      "topic": "Starte hier und gesell dich dann in #allgemein dazu.",
       "read_only_for": [
         "@everyone"
       ]
@@ -29,7 +29,7 @@
       "name": "memes",
       "kind": "text",
       "category": "Chat",
-      "topic": "Nur die guten. Fragwürdige auch."
+      "topic": "Nur die guten. Fragwürdige sind auch okay."
     },
     {
       "name": "pläne",

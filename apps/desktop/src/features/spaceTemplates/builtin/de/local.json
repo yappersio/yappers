@@ -14,7 +14,7 @@
       "name": "willkommen",
       "kind": "text",
       "category": "Informationen",
-      "topic": "Hier starten: die Regeln, dann in #vorstellungen Hallo sagen.",
+      "topic": "Starte hier mit den Regeln, dann stell dich in #vorstellungen vor.",
       "read_only_for": [
         "@everyone"
       ]
@@ -59,7 +59,7 @@
       "name": "empfehlungen",
       "kind": "forum",
       "category": "Nachbarschaft",
-      "topic": "Frag nach vertrauenswürdigen Tipps und teile deine.",
+      "topic": "Frag nach vertrauenswürdigen Tipps und teile deine eigenen.",
       "forum_tags": [
         "Essen",
         "Handwerk",
@@ -98,52 +98,15 @@
       "category": "Sprache"
     }
   ],
-  "roles": [
-    {
-      "name": "Moderator",
-      "color": "#ff5d5d",
-      "permissions": [
-        "ban",
-        "delete_others_messages",
-        "kick",
-        "manage_channels",
-        "manage_roles",
-        "moderate_members",
-        "moderate_messages",
-        "view_channel"
-      ],
-      "hoist": true
-    },
-    {
-      "name": "Nachbar",
-      "color": "#4f7cff",
-      "permissions": [],
-      "hoist": true
-    },
-    {
-      "name": "Event-Host",
-      "color": "#c9a227",
-      "permissions": [
-        "manage_threads",
-        "pin_messages",
-        "view_channel"
-      ],
-      "hoist": false
-    }
-  ],
+  "roles": [],
   "automod": {
     "link_mode": "block_all",
     "link_action": "hold",
-    "link_exempt_role": "Moderator",
     "mention_limit": 8,
     "mention_action": "hold",
     "repeat_count": 4,
     "repeat_window_seconds": 20,
-    "rate_count": 20,
-    "exempt_roles": [
-      "Moderator",
-      "Event-Host"
-    ]
+    "rate_count": 20
   },
   "join_guard": {
     "lockdown": false,

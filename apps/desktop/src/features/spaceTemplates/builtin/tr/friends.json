@@ -2,7 +2,7 @@
   "format": "yappers-space-template",
   "version": 1,
   "name": "Arkadaşlar",
-  "description": "Meme'ler, planlar ve takılmak için bir yer.",
+  "description": "Mizah, planlar ve takılmak için bir yer.",
   "locale": "tr",
   "categories": [
     "Bilgi",
@@ -26,7 +26,7 @@
       "topic": "Bugün neler oluyorsa."
     },
     {
-      "name": "meme-ler",
+      "name": "mizah",
       "kind": "text",
       "category": "Sohbet",
       "topic": "Sadece iyiler. Şüpheliler de kabul."

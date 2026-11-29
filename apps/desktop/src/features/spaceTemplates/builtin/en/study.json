@@ -79,18 +79,6 @@
       "category": "Voice"
     }
   ],
-  "roles": [
-    {
-      "name": "Tutor",
-      "color": "#3aa675",
-      "permissions": [
-        "manage_threads",
-        "moderate_messages",
-        "pin_messages",
-        "view_channel"
-      ],
-      "hoist": true
-    }
-  ],
+  "roles": [],
   "welcome": "Welcome! Read the rules, then introduce yourself in #off-topic."
 }

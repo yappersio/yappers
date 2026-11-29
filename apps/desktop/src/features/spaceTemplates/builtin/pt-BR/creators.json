@@ -58,7 +58,7 @@
       "name": "feedback",
       "kind": "text",
       "category": "Vitrine",
-      "topic": "Deixe uma observação gentil e específica antes de postar.",
+      "topic": "Deixe um comentário gentil e específico antes de postar.",
       "slow_mode": 120
     },
     {
@@ -90,34 +90,6 @@
       "category": "Voz"
     }
   ],
-  "roles": [
-    {
-      "name": "Criador",
-      "color": "#a855f7",
-      "permissions": [],
-      "hoist": true
-    },
-    {
-      "name": "Apoiador",
-      "color": "#f59e0b",
-      "permissions": [],
-      "hoist": true
-    },
-    {
-      "name": "Moderador",
-      "color": "#ff5d5d",
-      "permissions": [
-        "ban",
-        "delete_others_messages",
-        "kick",
-        "manage_channels",
-        "manage_roles",
-        "moderate_members",
-        "moderate_messages",
-        "view_channel"
-      ],
-      "hoist": true
-    }
-  ],
+  "roles": [],
   "welcome": "Boas-vindas! Leia a mensagem fixada e compartilhe sua primeira obra em #vitrine."
 }

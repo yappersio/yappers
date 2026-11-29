@@ -79,18 +79,6 @@
       "category": "Vocal"
     }
   ],
-  "roles": [
-    {
-      "name": "Tuteur",
-      "color": "#3aa675",
-      "permissions": [
-        "manage_threads",
-        "moderate_messages",
-        "pin_messages",
-        "view_channel"
-      ],
-      "hoist": true
-    }
-  ],
+  "roles": [],
   "welcome": "Bienvenue ! Lis les règles, puis présente-toi dans #hors-sujet."
 }

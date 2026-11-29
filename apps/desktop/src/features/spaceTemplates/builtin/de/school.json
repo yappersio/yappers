@@ -14,7 +14,7 @@
       "name": "willkommen",
       "kind": "text",
       "category": "Informationen",
-      "topic": "Hier starten, dann #ankündigungen für das nächste Treffen.",
+      "topic": "Starte hier und schau für das nächste Treffen in #ankündigungen.",
       "read_only_for": [
         "@everyone"
       ]
@@ -23,7 +23,7 @@
       "name": "ankündigungen",
       "kind": "text",
       "category": "Informationen",
-      "topic": "Treffenänderungen, Fristen und Anmeldungen.",
+      "topic": "Änderungen bei Treffen, Fristen und Anmeldungen.",
       "read_only_for": [
         "@everyone"
       ]
@@ -65,7 +65,7 @@
       "name": "hilfe",
       "kind": "text",
       "category": "Club",
-      "topic": "Hängst du fest? Frag hier, jemand hilft.",
+      "topic": "Hängst du fest? Frag hier, jemand hilft dir.",
       "slow_mode": 60
     },
     {
@@ -85,37 +85,15 @@
       "category": "Sprache"
     }
   ],
-  "roles": [
-    {
-      "name": "Organisator",
-      "color": "#c9a227",
-      "permissions": [
-        "manage_threads",
-        "moderate_messages",
-        "pin_messages",
-        "view_channel"
-      ],
-      "hoist": true
-    },
-    {
-      "name": "Mitglied",
-      "color": "#4f7cff",
-      "permissions": [],
-      "hoist": true
-    }
-  ],
+  "roles": [],
   "automod": {
     "link_mode": "block_all",
     "link_action": "hold",
-    "link_exempt_role": "Organisator",
     "mention_limit": 6,
     "mention_action": "hold",
     "repeat_count": 4,
     "repeat_window_seconds": 20,
-    "rate_count": 20,
-    "exempt_roles": [
-      "Organisator"
-    ]
+    "rate_count": 20
   },
   "join_guard": {
     "lockdown": false,

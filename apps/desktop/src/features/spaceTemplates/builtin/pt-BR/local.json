@@ -79,7 +79,7 @@
       "name": "achados-e-perdidos",
       "kind": "text",
       "category": "Vizinhança",
-      "topic": "Bichos, chaves e encomendas perdidos."
+      "topic": "Pets, chaves e encomendas perdidos."
     },
     {
       "name": "fotos",
@@ -98,52 +98,15 @@
       "category": "Voz"
     }
   ],
-  "roles": [
-    {
-      "name": "Moderador",
-      "color": "#ff5d5d",
-      "permissions": [
-        "ban",
-        "delete_others_messages",
-        "kick",
-        "manage_channels",
-        "manage_roles",
-        "moderate_members",
-        "moderate_messages",
-        "view_channel"
-      ],
-      "hoist": true
-    },
-    {
-      "name": "Vizinho",
-      "color": "#4f7cff",
-      "permissions": [],
-      "hoist": true
-    },
-    {
-      "name": "Anfitrião de eventos",
-      "color": "#c9a227",
-      "permissions": [
-        "manage_threads",
-        "pin_messages",
-        "view_channel"
-      ],
-      "hoist": false
-    }
-  ],
+  "roles": [],
   "automod": {
     "link_mode": "block_all",
     "link_action": "hold",
-    "link_exempt_role": "Moderador",
     "mention_limit": 8,
     "mention_action": "hold",
     "repeat_count": 4,
     "repeat_window_seconds": 20,
-    "rate_count": 20,
-    "exempt_roles": [
-      "Moderador",
-      "Anfitrião de eventos"
-    ]
+    "rate_count": 20
   },
   "join_guard": {
     "lockdown": false,

@@ -39,7 +39,7 @@
       "name": "escaparate",
       "kind": "forum",
       "category": "Escaparate",
-      "topic": "Obras terminadas: un hilo por pieza, por favor.",
+      "topic": "Obras terminadas: un hilo por obra, por favor.",
       "forum_tags": [
         "Arte",
         "Música",
@@ -58,7 +58,7 @@
       "name": "comentarios",
       "kind": "text",
       "category": "Escaparate",
-      "topic": "Da una nota amable y concreta antes de publicar.",
+      "topic": "Deja un comentario amable y concreto antes de publicar.",
       "slow_mode": 120
     },
     {
@@ -90,34 +90,6 @@
       "category": "Voz"
     }
   ],
-  "roles": [
-    {
-      "name": "Creador",
-      "color": "#a855f7",
-      "permissions": [],
-      "hoist": true
-    },
-    {
-      "name": "Seguidor",
-      "color": "#f59e0b",
-      "permissions": [],
-      "hoist": true
-    },
-    {
-      "name": "Moderador",
-      "color": "#ff5d5d",
-      "permissions": [
-        "ban",
-        "delete_others_messages",
-        "kick",
-        "manage_channels",
-        "manage_roles",
-        "moderate_members",
-        "moderate_messages",
-        "view_channel"
-      ],
-      "hoist": true
-    }
-  ],
+  "roles": [],
   "welcome": "¡Bienvenido! Lee el mensaje fijado y comparte tu primera obra en #escaparate."
 }

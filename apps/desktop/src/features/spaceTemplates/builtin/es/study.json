@@ -44,7 +44,7 @@
       "topic": "Haz una pregunta clara y ayuda a alguien más.",
       "slow_mode": 30,
       "forum_tags": [
-        "Mates",
+        "Matemáticas",
         "Ciencias",
         "Idiomas",
         "Historia",
@@ -79,18 +79,6 @@
       "category": "Voz"
     }
   ],
-  "roles": [
-    {
-      "name": "Tutor",
-      "color": "#3aa675",
-      "permissions": [
-        "manage_threads",
-        "moderate_messages",
-        "pin_messages",
-        "view_channel"
-      ],
-      "hoist": true
-    }
-  ],
+  "roles": [],
   "welcome": "¡Bienvenido! Lee las reglas y preséntate en #off-topic."
 }

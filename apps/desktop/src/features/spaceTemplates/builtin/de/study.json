@@ -2,7 +2,7 @@
   "format": "yappers-space-template",
   "version": 1,
   "name": "Lerngruppe",
-  "description": "Ressourcen, Hausaufgaben-Hilfe und ein ruhiger Lernraum.",
+  "description": "Ressourcen, Hausaufgabenhilfe und ein ruhiger Lernraum.",
   "locale": "de",
   "categories": [
     "Informationen",
@@ -14,7 +14,7 @@
       "name": "willkommen-und-regeln",
       "kind": "text",
       "category": "Informationen",
-      "topic": "Hier starten: die Regeln, dann in #off-topic vorstellen.",
+      "topic": "Starte hier mit den Regeln, dann stell dich in #off-topic vor.",
       "read_only_for": [
         "@everyone"
       ]
@@ -23,7 +23,7 @@
       "name": "ankündigungen",
       "kind": "text",
       "category": "Informationen",
-      "topic": "Termine, Fristen und Prüfungstermine.",
+      "topic": "Treffen, Fristen und Prüfungstermine.",
       "read_only_for": [
         "@everyone"
       ]
@@ -79,18 +79,6 @@
       "category": "Sprache"
     }
   ],
-  "roles": [
-    {
-      "name": "Tutor",
-      "color": "#3aa675",
-      "permissions": [
-        "manage_threads",
-        "moderate_messages",
-        "pin_messages",
-        "view_channel"
-      ],
-      "hoist": true
-    }
-  ],
+  "roles": [],
   "welcome": "Willkommen! Lies die Regeln und stell dich dann in #off-topic vor."
 }

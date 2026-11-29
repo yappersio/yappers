@@ -2,7 +2,7 @@
   "format": "yappers-space-template",
   "version": 1,
   "name": "Amis",
-  "description": "Memes, plans et un endroit où se retrouver.",
+  "description": "Mèmes, plans et un endroit où se retrouver.",
   "locale": "fr",
   "categories": [
     "Informations",
@@ -55,7 +55,7 @@
       "category": "Vocal"
     },
     {
-      "name": "Soirée film",
+      "name": "Soirée ciné",
       "kind": "voice",
       "category": "Vocal"
     }

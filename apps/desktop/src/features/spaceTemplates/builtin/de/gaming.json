@@ -14,7 +14,7 @@
       "name": "willkommen-und-regeln",
       "kind": "text",
       "category": "Informationen",
-      "topic": "Hier starten: die Regeln, Chat in #allgemein.",
+      "topic": "Starte hier mit den Regeln, gechattet wird in #allgemein.",
       "read_only_for": [
         "@everyone"
       ]
@@ -74,25 +74,6 @@
       "category": "Sprachkanäle"
     }
   ],
-  "roles": [
-    {
-      "name": "Moderator",
-      "color": "#ff8a3d",
-      "permissions": [
-        "delete_others_messages",
-        "kick",
-        "moderate_members",
-        "moderate_messages",
-        "view_channel"
-      ],
-      "hoist": true
-    },
-    {
-      "name": "Truppführer",
-      "color": "#4f7cff",
-      "permissions": [],
-      "hoist": false
-    }
-  ],
+  "roles": [],
   "welcome": "Willkommen! Lies die Regeln und sag dann Hallo in #allgemein."
 }

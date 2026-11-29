@@ -44,7 +44,7 @@
       "name": "buscar-grupo",
       "kind": "text",
       "category": "Canales de texto",
-      "topic": "Encuentra escuadrón para la partida de hoy."
+      "topic": "Encuentra un escuadrón para la partida de hoy."
     },
     {
       "name": "noticias-de-juegos",
@@ -74,25 +74,6 @@
       "category": "Canales de voz"
     }
   ],
-  "roles": [
-    {
-      "name": "Moderador",
-      "color": "#ff8a3d",
-      "permissions": [
-        "delete_others_messages",
-        "kick",
-        "moderate_members",
-        "moderate_messages",
-        "view_channel"
-      ],
-      "hoist": true
-    },
-    {
-      "name": "Líder de escuadrón",
-      "color": "#4f7cff",
-      "permissions": [],
-      "hoist": false
-    }
-  ],
+  "roles": [],
   "welcome": "¡Bienvenido! Lee las reglas y saluda en #general."
 }

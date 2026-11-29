@@ -15,7 +15,7 @@
       "name": "willkommen",
       "kind": "text",
       "category": "Informationen",
-      "topic": "Hier starten: die Regeln, dann #galerie für fertige Werke.",
+      "topic": "Starte hier mit den Regeln, dann geht es in #galerie um fertige Werke.",
       "read_only_for": [
         "@everyone"
       ]
@@ -39,7 +39,7 @@
       "name": "galerie",
       "kind": "forum",
       "category": "Galerie",
-      "topic": "Fertige Werke: bitte ein Thread pro Werk.",
+      "topic": "Fertige Werke: bitte pro Werk ein Thread.",
       "forum_tags": [
         "Kunst",
         "Musik",
@@ -85,39 +85,11 @@
       "category": "Sprache"
     },
     {
-      "name": "Kollaborationsraum",
+      "name": "Collab-Raum",
       "kind": "voice",
       "category": "Sprache"
     }
   ],
-  "roles": [
-    {
-      "name": "Creator",
-      "color": "#a855f7",
-      "permissions": [],
-      "hoist": true
-    },
-    {
-      "name": "Unterstützer",
-      "color": "#f59e0b",
-      "permissions": [],
-      "hoist": true
-    },
-    {
-      "name": "Moderator",
-      "color": "#ff5d5d",
-      "permissions": [
-        "ban",
-        "delete_others_messages",
-        "kick",
-        "manage_channels",
-        "manage_roles",
-        "moderate_members",
-        "moderate_messages",
-        "view_channel"
-      ],
-      "hoist": true
-    }
-  ],
+  "roles": [],
   "welcome": "Willkommen! Lies den angehefteten Beitrag und teile dann dein erstes Werk in #galerie."
 }

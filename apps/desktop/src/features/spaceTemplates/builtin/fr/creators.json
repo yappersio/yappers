@@ -2,7 +2,7 @@
   "format": "yappers-space-template",
   "version": 1,
   "name": "Créateurs",
-  "description": "Une vitrine, des retours et une scène pour votre public.",
+  "description": "Une vitrine, des retours et une scène pour ton public.",
   "locale": "fr",
   "categories": [
     "Informations",
@@ -85,39 +85,11 @@
       "category": "Vocal"
     },
     {
-      "name": "Salle de collab",
+      "name": "Salle de collaboration",
       "kind": "voice",
       "category": "Vocal"
     }
   ],
-  "roles": [
-    {
-      "name": "Créateur",
-      "color": "#a855f7",
-      "permissions": [],
-      "hoist": true
-    },
-    {
-      "name": "Soutien",
-      "color": "#f59e0b",
-      "permissions": [],
-      "hoist": true
-    },
-    {
-      "name": "Modérateur",
-      "color": "#ff5d5d",
-      "permissions": [
-        "ban",
-        "delete_others_messages",
-        "kick",
-        "manage_channels",
-        "manage_roles",
-        "moderate_members",
-        "moderate_messages",
-        "view_channel"
-      ],
-      "hoist": true
-    }
-  ],
+  "roles": [],
   "welcome": "Bienvenue ! Lis le message épinglé, puis partage ta première création dans #vitrine."
 }
