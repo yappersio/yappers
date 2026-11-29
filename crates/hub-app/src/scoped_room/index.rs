@@ -9927,6 +9927,15 @@ fn upgrade_work_range(room: RoomId, done: Option<bool>) -> (Vec<u8>, Vec<u8>) {
     end.extend([255; 65]);
     (start, end)
 }
+/// Space flood #1: the audit's receipt that it charged `digest` already, so an
+/// object two publications name is charged once, as admission charges it. It
+/// lies in [`upgrade_work_range`], which phase 0 and the last phase clear.
+fn upgrade_charged_key(room: RoomId, digest: ChannelObjectCommitmentDigest) -> Vec<u8> {
+    let mut key = room.as_bytes().to_vec();
+    key.extend([UPGRADE_WORK_TAG, 3]);
+    key.extend(digest.as_bytes());
+    key
+}
 fn upgrade_opened_key(room: RoomId, chain: &IndexChain) -> Vec<u8> {
     let mut key = room.as_bytes().to_vec();
     key.extend([UPGRADE_WORK_TAG, 2]);
@@ -10246,7 +10255,12 @@ pub(super) fn reconcile_index_upgrade_chunk(
                         .put(Table::IndexMeta, &upgrade_opened_key(room, &chain), vec![1]);
                 }
                 // Space flood #1: the budgets, cleared in phase 0, are charged
-                // again from the objects held, one per audited publication.
+                // again from the objects held, once per object. A live
+                // admission between chunks cannot be counted twice: every
+                // commit that stores an object or a publication bumps the
+                // room's revision (`hub_store`'s admission commit), and a job
+                // of another `source` starts over at phase 0, which clears the
+                // budgets, the references and these receipts again.
                 if matches!(parsed.kind, ContentKind::Create | ContentKind::Edit) {
                     batch.recharge_object(id, &content)?;
                     batch.recount_object_reference(id, &content)?;

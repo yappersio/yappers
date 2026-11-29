@@ -347,9 +347,10 @@ impl IndexBatch<'_> {
 
     /// Space flood #1, an index rebuild's audit: charges another account's
     /// stored publication
-    /// `operation_id`'s object, when this store holds it, to its author's
-    /// budgets, whatever their bound -- the counters are rebuilt from the
-    /// objects held, in the pass that rebuilds them.
+    /// `operation_id`'s object, when this store holds it and the audit has
+    /// not charged it for another publication, to its author's budgets,
+    /// whatever their bound -- the counters are rebuilt from the objects
+    /// held, in the pass that rebuilds them.
     pub(super) fn recharge_object(
         &mut self,
         operation_id: RoomOperationId,
@@ -374,6 +375,12 @@ impl IndexBatch<'_> {
         if !self.app.store().room_scoped_object_exists(digest)? {
             return Ok(());
         }
+        // One object, one charge, whatever publications name it.
+        let charged = upgrade_charged_key(self.room_id, digest);
+        if self.rows.get(Table::IndexMeta, &charged)?.is_some() {
+            return Ok(());
+        }
+        self.rows.put(Table::IndexMeta, &charged, vec![1]);
         let topic = channel_topic(self.room_id, row.chain.lane.channel_id)?;
         self.move_budget(topic, account, bytes, true)?;
         self.move_budget(space_budget_topic(self.room_id), account, bytes, true)

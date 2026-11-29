@@ -1906,3 +1906,55 @@ fn an_invalid_reclaim_survives_a_live_revision() {
         "a known-invalid digest keeps its reclaim row"
     );
 }
+
+/// A rebuild charges an object two publications name once, as admission
+/// does, so rebuild and incremental budgets agree.
+#[test]
+fn a_rebuild_charges_a_shared_object_once() {
+    let owner = TestAccount::create("flood-rebuild-twice-owner");
+    let member = TestAccount::create("flood-rebuild-twice-member");
+    let (room_id, channel_id) = room_with_members(&owner, &[&member], 1_000);
+    member.send(room_id, channel_id, "hello", 10_000);
+    let lane = lane_of(&member, room_id, channel_id, member.account_id());
+    import_scope(&member, &owner, room_id, lane);
+    let body = revision_plaintext("twice");
+    let (first, object) = message_with_raw_plaintext(&member, room_id, channel_id, &body, 20_000);
+    let (second, _) = message_after(
+        &member,
+        room_id,
+        channel_id,
+        &body,
+        Some((&first, &object)),
+        20_100,
+    );
+    let digest = object_of(&first).unwrap();
+    assert_eq!(object_of(&second), Some(digest));
+    let report = owner
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, vec![first, second], vec![object])
+        .expect("the receiver admits both");
+    assert!(report.rejected.is_empty(), "{report:?}");
+    let topic = index::channel_topic(room_id, channel_id).unwrap();
+    let budgets = |account: &TestAccount| {
+        let batch = index::IndexBatch::new(&account.app, room_id);
+        (
+            batch.budget(topic, member.account_id()).unwrap(),
+            batch.space_budget(member.account_id()).unwrap(),
+        )
+    };
+    let incremental = budgets(&owner);
+
+    super::test_support::finish_deferred_index(&owner.app, room_id);
+    index::force_stale_for_test(owner.app.store(), room_id).unwrap();
+    let lock = owner.app.scoped_rooms().room_owner(room_id).unwrap();
+    for _ in 0..8_192 {
+        let held = lock.lock().unwrap();
+        let done = index::reconcile_index_upgrade_chunk(&owner.app, room_id).unwrap();
+        drop(held);
+        if done {
+            break;
+        }
+    }
+    assert_eq!(budgets(&owner), incremental);
+}
