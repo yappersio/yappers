@@ -1841,6 +1841,12 @@ pub const ACCOUNT_CHECKPOINT_COVERED_HEADS: usize = 512;
 /// open. Honest devices stay within it; a device beyond it stops applying newer checkpoints until
 /// it is paired again.
 pub const CORE_GENERATION_WINDOW: u32 = 1_024;
+/// Rule G catch-up (L17): for each whole day since a device last raised its anchor, a checkpoint
+/// may open this many generations further above it. A device offline through any number of
+/// rotations catches up once it is back, with no re-pair; a compromised sibling still needs
+/// tens of thousands of years of a device's silence to push a generation near `u32::MAX`, which
+/// is what the window guards against.
+pub const CORE_GENERATION_CATCH_UP_PER_DAY: u32 = 65_536;
 /// Rule H (AP-5): the bytes of the bitmap marking covered-head indexes proof-only. One bit per
 /// covered head, so it can mark every head a checkpoint may cover.
 pub const ACCOUNT_CHECKPOINT_PROOF_ONLY_BITMAP_BYTES: usize =

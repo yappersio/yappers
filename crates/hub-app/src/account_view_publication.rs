@@ -1021,7 +1021,7 @@ fn prepare_account_view_from_evidence(
         },
         |catalog| catalog,
     );
-    let anchor_generation = evidence.anchor_generation();
+    let anchor_generation = evidence.reduction_anchor();
     let (applied_checkpoint, source_reductions, account_documents, rotation_diagnostics) =
         reduce_local_account_evidence(
             account_id,

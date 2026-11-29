@@ -175,7 +175,8 @@ mod tests {
                 .get(account.as_bytes().as_slice())
                 .unwrap()
                 .unwrap();
-            assert_eq!(value.value(), &5_u32.to_be_bytes());
+            assert_eq!(&value.value()[..4], &5_u32.to_be_bytes());
+            assert_eq!(value.value().len(), 12, "the anchor records when it rose");
         }
         assert!(first.matches(&view));
         assert!(store.account_views().receipt_is_current(&first).unwrap());
