@@ -362,9 +362,20 @@ async fn exercise(
             break log;
         }
         if Instant::now() >= folded_by {
+            // What the bot's own device holds of the instance: its boards written or not.
+            let own = match before["instance"].as_str() {
+                Some(instance) => xox
+                    .account
+                    .yapp_updates(instance.to_owned(), 0, 50)
+                    .await
+                    .map_or_else(|error| format!("{error:?}"), |held| held.to_string()),
+                None => "no instance".to_owned(),
+            };
             return Err(format!(
-                "the folded board {} differs from the referee's {}",
-                folded_board, before["board"]
+                "the folded board {} differs from the referee's {}; the bot's log ends: {:?};                  the bot holds: {own}",
+                folded_board,
+                before["board"],
+                xox.bot.host().logs().tail(20)
             ));
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
@@ -458,9 +469,10 @@ async fn exercise(
         &format!("vote:details:{vote_instance}"),
     )
     .await?;
-    let detail = press
-        .get("Ephemeral")
-        .and_then(|value| value["text"].as_str())
+    // The press answers `ScopedBotInteractionResponse`, tagged by `kind`.
+    let detail = (press["kind"] == "ephemeral")
+        .then(|| press["text"].as_str())
+        .flatten()
         .ok_or_else(|| format!("the details answer was {press}"))?;
     if !detail.contains("Pizza: 1") || !detail.contains("Salad: 1") {
         return Err(format!("the details were {detail}"));
