@@ -26,6 +26,7 @@ import dataclasses
 import inspect
 import json
 import os
+import re
 import sys
 from typing import Any, Awaitable, Callable
 
@@ -91,13 +92,36 @@ class BotError(Exception):
         self.reply = reply
 
 
-def create_bot() -> "Bot":
+# An interval such as `5m`, `1h30m` or `1d`; anything else is a cron expression.
+_INTERVAL = re.compile(r"^\s*(\d+[smhd])+\s*$")
+
+
+def _cron_fields(name: str, spec: Any) -> dict[str, Any]:
+    """A job's wire fields from ``(name, "5m" | "0 9 * * *" | {every|cron, tz, missed})``."""
+    if not isinstance(name, str) or not name:
+        raise BotError("invalid", "a scheduled job needs a name")
+    if isinstance(spec, str):
+        spec = {"every": spec} if _INTERVAL.match(spec) else {"cron": spec}
+    if not isinstance(spec, dict):
+        raise BotError("invalid", f"job {name} needs every or cron")
+    fields: dict[str, Any] = {"name": name}
+    for key in ("every", "cron", "tz", "missed"):
+        if spec.get(key) is not None:
+            fields[key] = spec[key]
+    return fields
+
+
+def create_bot(crons: list[dict[str, Any]] | None = None) -> "Bot":
     """Create a bot on the current stdin/stdout.
 
     Call this inside a running asyncio event loop, or call ``await bot.run()``
     before you need events. Handlers may be sync functions or coroutines.
+
+    ``crons`` declares the bot's scheduled jobs: ``[{"name", "every": "5m" |
+    "cron": "0 9 * * *", "tz"?, "missed"?, "run"}]``. The host keeps them and
+    sends a ``tick`` when one is due.
     """
-    bot = Bot(sys.stdin.buffer, sys.stdout.buffer)
+    bot = Bot(sys.stdin.buffer, sys.stdout.buffer, crons=crons)
     try:
         asyncio.get_running_loop()
     except RuntimeError:
@@ -107,7 +131,12 @@ def create_bot() -> "Bot":
 
 
 class Bot:
-    def __init__(self, input_stream: Any, output_stream: Any) -> None:
+    def __init__(
+        self,
+        input_stream: Any,
+        output_stream: Any,
+        crons: list[dict[str, Any]] | None = None,
+    ) -> None:
         self._input = input_stream
         self._output = output_stream
         self._next_id = 1
@@ -125,6 +154,22 @@ class Bot:
         self._write_lock: asyncio.Lock | None = None
         self._handler_tasks: set[asyncio.Future[Any]] = set()
         self._closed = False
+        self._stopping = False
+        # Scheduled jobs: name -> {"fields", "run", "declared"}.
+        self._crons: dict[str, dict[str, Any]] = {}
+        for job in crons or []:
+            spec = dict(job)
+            run = spec.pop("run", None)
+            name = spec.get("name")
+            if not callable(run):
+                raise BotError("invalid", f"job {name} needs a run function")
+            if name in self._crons:
+                raise BotError("invalid", f"job {name} is declared twice")
+            self._crons[name] = {
+                "fields": _cron_fields(name, spec),
+                "run": run,
+                "declared": True,
+            }
 
         self.hello: dict[str, Any] | None = None
         self.name: str | None = None
@@ -427,6 +472,98 @@ class Bot:
         """The host's counters: interactions received, delivered, replied, timed out and more."""
         return await self._request("status", {})
 
+    async def cron(self, name: str, spec: Any, run: Handler) -> dict[str, Any]:
+        """Schedules ``run`` at runtime: ``spec`` is "5m", "0 9 * * *" or a dict.
+
+        The host keeps the job across restarts; after a restart its ticks reach
+        ``run`` again only once this is called again (until then they reach
+        ``bot.on("tick")``).
+        """
+        if not callable(run):
+            raise BotError("invalid", f"job {name} needs a run function")
+        fields = _cron_fields(name, spec)
+        result = await self._request("schedule_set", fields)
+        self._crons[name] = {"fields": fields, "run": run, "declared": False}
+        return result
+
+    async def remove_cron(self, name: str) -> dict[str, Any]:
+        """Removes a scheduled job; returns ``{"removed": bool}``."""
+        self._crons.pop(name, None)
+        return await self._request("schedule_remove", {"name": name})
+
+    async def crons(self) -> dict[str, Any]:
+        """The host's scheduled jobs: ``{"jobs": [...], "max_jobs": n}``."""
+        return await self._request("schedule_list", {})
+
+    def _has_declared_crons(self) -> bool:
+        return any(job["declared"] for job in self._crons.values())
+
+    async def _declare_crons(self) -> None:
+        jobs = [job["fields"] for job in self._crons.values() if job["declared"]]
+        try:
+            await self._request("schedule_declare", {"jobs": jobs})
+        except BotError as error:
+            self._log(f"could not declare scheduled jobs: {_error_summary(error)}")
+
+    async def _dispatch_tick(self, event: dict[str, Any]) -> None:
+        """Runs a tick's handlers (its job's ``run`` and ``bot.on("tick")``), then
+        answers the host so the job may run again. A failing handler is logged
+        and reported; the bot goes on."""
+        handlers: list[Handler] = []
+        job = self._crons.get(event.get("name"))
+        if job is not None:
+            handlers.append(job["run"])
+        handlers.extend(self._handlers.get("tick", ()))
+        error: str | None = "no_handler" if not handlers else None
+        for handler in handlers:
+            try:
+                result = handler(event)
+                if inspect.isawaitable(result):
+                    await result
+            except Exception as failure:
+                error = _error_summary(failure)
+                self._log(f"job {event.get('name')} failed: {error}")
+        if error == "no_handler":
+            self._log(f"tick for {event.get('name')} has no handler")
+        fields: dict[str, Any] = {
+            "name": event.get("name"),
+            "tick": event.get("tick"),
+            "ok": error is None,
+        }
+        if error is not None:
+            fields["error"] = error
+        try:
+            await self._request("tick_done", fields)
+        except BotError:
+            pass
+
+    async def _handle_stop(self, event: dict[str, Any]) -> None:
+        """A graceful stop: the ``stop`` handlers get the host's grace, then the bot exits."""
+        if self._stopping:
+            return
+        self._stopping = True
+        grace = event.get("grace_ms")
+        grace = grace if isinstance(grace, (int, float)) else 3000
+
+        async def run_all() -> None:
+            for handler in list(self._handlers.get("stop", ())):
+                try:
+                    result = handler(event)
+                    if inspect.isawaitable(result):
+                        await result
+                except Exception as error:
+                    self._log(f"handler for stop failed: {_error_summary(error)}")
+
+        try:
+            await asyncio.wait_for(run_all(), timeout=max(0, grace - 250) / 1000)
+        except asyncio.TimeoutError:
+            pass
+        try:
+            sys.stdout.flush()
+            sys.stderr.flush()
+        finally:
+            os._exit(0)
+
     def _declare(self) -> None:
         """Tells the host what this script registered; called on every change."""
         try:
@@ -644,6 +781,12 @@ class Bot:
             spaces = message.get("spaces")
             self.spaces = spaces if isinstance(spaces, list) else []
             self._dispatch("hello", message)
+            # Declared jobs replace the ones an earlier run declared (the hello counts those).
+            declared_before = message.get("declared_crons")
+            if self._has_declared_crons() or (
+                isinstance(declared_before, int) and declared_before > 0
+            ):
+                self._watch_handler(self._declare_crons(), "schedule_declare")
             # The host forgets declarations when a script starts; register them again.
             if self._component_handlers or self._method_declarations:
                 self._declare()
@@ -654,6 +797,12 @@ class Bot:
             if isinstance(event_name, str) and event_name:
                 if event_name == "interaction":
                     self._dispatch_interaction(message)
+                    return
+                if event_name == "tick":
+                    self._watch_handler(self._dispatch_tick(message), "tick")
+                    return
+                if event_name == "stop":
+                    self._watch_handler(self._handle_stop(message), "stop")
                     return
                 self._dispatch(event_name, message)
                 if event_name == "message_created":

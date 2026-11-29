@@ -107,6 +107,10 @@ enum BotCommand {
     Status {
         bot: String,
     },
+    /// The bot's scheduled jobs: when each runs next and how its last run went.
+    Crons {
+        bot: String,
+    },
     /// Print the bot's add codes: a permanent lookup code and a 24 hour short code.
     AddCode {
         bot: String,
@@ -894,6 +898,56 @@ async fn forward(paths: &Paths, request: Request) -> Result<String, String> {
     result
 }
 
+/// `bot crons`: one line per job, with its schedule, next run and last result (UTC).
+fn format_crons(crons: &Value) -> String {
+    let jobs = crons["jobs"].as_array().cloned().unwrap_or_default();
+    if jobs.is_empty() {
+        return "no scheduled jobs".into();
+    }
+    let time = |value: &Value| {
+        value
+            .as_u64()
+            .map_or_else(|| "-".to_owned(), hub_bot_host::schedule::format_utc)
+    };
+    let mut lines = vec![format!(
+        "{} of {} jobs (times in UTC)",
+        jobs.len(),
+        crons["max_jobs"].as_u64().unwrap_or(0)
+    )];
+    for job in &jobs {
+        let schedule = match (job["every"].as_str(), job["cron"].as_str()) {
+            (Some(every), _) => format!("every {every}"),
+            (_, Some(cron)) => format!("cron \"{cron}\""),
+            _ => "?".into(),
+        };
+        let tz = job["tz"].as_str().unwrap_or("UTC");
+        let schedule = if tz == "UTC" {
+            schedule
+        } else {
+            format!("{schedule} {tz}")
+        };
+        let last = if job["running"] == true {
+            "running".to_owned()
+        } else {
+            job["last_result"]
+                .as_str()
+                .unwrap_or("never ran")
+                .to_owned()
+        };
+        lines.push(format!(
+            "{}  {schedule}  missed:{}  next {}  last {} ({last})",
+            job["name"].as_str().unwrap_or("?"),
+            job["missed"].as_str().unwrap_or("skip"),
+            time(&job["next_ms"]),
+            time(&job["last_run_ms"]),
+        ));
+    }
+    lines.join(
+        "
+",
+    )
+}
+
 fn pretty(value: &Value) -> String {
     serde_json::to_string_pretty(value).unwrap_or_default()
 }
@@ -1198,6 +1252,12 @@ async fn bot_command(paths: &Paths, command: BotCommand) -> Result<String, Strin
             ))
         }
         BotCommand::Status { bot } => forward(paths, control(bot, ControlCommand::Status)).await,
+        BotCommand::Crons { bot } => {
+            let status = forward(paths, control(bot, ControlCommand::Status)).await?;
+            let status: Value = serde_json::from_str(&status)
+                .map_err(|_| "the bot's status could not be read".to_owned())?;
+            Ok(format_crons(&status["crons"]))
+        }
         BotCommand::AddCode { bot } => forward(paths, Request::BotAddCode { bot }).await,
         BotCommand::AddPolicy { bot, policy } => {
             forward(paths, Request::BotAddPolicy { bot, policy }).await
@@ -1469,6 +1529,36 @@ async fn set_initial_profile(
 mod tests {
     use super::*;
 
+    #[test]
+    fn crons_print_one_line_per_job() {
+        assert_eq!(
+            format_crons(&serde_json::json!({"jobs": []})),
+            "no scheduled jobs"
+        );
+        let crons = serde_json::json!({"max_jobs": 64, "jobs": [
+            {"name": "count", "every": "5m", "tz": "UTC", "missed": "skip",
+             "next_ms": 1_795_910_700_000_u64, "last_run_ms": null, "last_result": null, "running": false},
+            {"name": "digest", "cron": "0 9 * * *", "tz": "+03:00", "missed": "once",
+             "next_ms": 1_795_932_000_000_u64, "last_run_ms": 1_795_845_600_000_u64,
+             "last_result": "error: boom", "running": false},
+        ]});
+        assert_eq!(
+            format_crons(&crons),
+            [
+                "2 of 64 jobs (times in UTC)",
+                "count  every 5m  missed:skip  next 2026-11-29 00:05  last - (never ran)",
+                concat!(
+                    "digest  cron \"0 9 * * *\" +03:00  missed:once  next 2026-11-29 06:00  ",
+                    "last 2026-11-28 06:00 (error: boom)"
+                ),
+            ]
+            .join(
+                "
+"
+            )
+        );
+    }
+
     /// The tests that touch the process-wide script-user gate run one at a time; otherwise a
     /// `try_lock` here would see another test's legitimate short hold.
     static GATE_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -1685,6 +1775,10 @@ mod tests {
             bot(&["status", "dice"]),
             BotCommand::Status { .. }
         ));
+        assert_eq!(
+            bot(&["crons", "dice"]),
+            BotCommand::Crons { bot: "dice".into() }
+        );
         assert_eq!(
             bot(&["logs", "dice", "--follow"]),
             BotCommand::Logs {

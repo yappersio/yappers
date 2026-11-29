@@ -661,10 +661,11 @@ impl Bot {
         }
     }
 
-    /// Stops the script and the event follower, and seals the kv store and log.
-    pub async fn shutdown(&self) {
-        // C3/C3a: wait for the supervisor's confirmation, but never forever; a timed-out
-        // shutdown kills the child and keeps its temporary files for the operator.
+    /// Stops the script gracefully: it gets its `stop` event and grace
+    /// ([`crate::supervisor::Limits::stop_grace`]); a script still there after
+    /// [`SHUTDOWN_WAIT`] is killed and its temporary files are kept for the operator.
+    async fn stop_script(&self) {
+        // C3/C3a: wait for the supervisor's confirmation, but never forever.
         self.host.request_stop();
         if self.host.wait_stopped(SHUTDOWN_WAIT).await {
             self.host.stop();
@@ -674,9 +675,14 @@ impl Bot {
             self.host.force_kill_script();
             self.host.stop_without_tmp();
             self.host.logs().append(
-                "[host] shutdown timed out; the script was killed and its temporary files are kept",
+                "[host] the stop timed out; the script was killed and its temporary files are kept",
             );
         }
+    }
+
+    /// Stops the script and the event follower, and seals the kv store and log.
+    pub async fn shutdown(&self) {
+        self.stop_script().await;
         if let Some(events) = lock(&self.events).take() {
             events.abort();
         }
@@ -754,6 +760,7 @@ impl Bot {
             "shouldRun": settings.running,
             "host": self.host.counters(),
             "storage": self.storage(),
+            "crons": self.host.schedules(),
             "owners": settings.owners,
             "addPolicy": settings.add_policy.as_str(),
         }))
@@ -1039,11 +1046,12 @@ impl Bot {
             }
             ControlCommand::Stop => {
                 self.update(|s| s.running = false)?;
+                self.stop_script().await;
                 self.apply_running();
                 Ok(json!({}))
             }
             ControlCommand::Restart => {
-                self.host.stop();
+                self.stop_script().await;
                 self.apply_running();
                 Ok(json!({}))
             }
@@ -1088,6 +1096,7 @@ impl Bot {
                 Ok(json!({"space": space, "mode": mode}))
             }
             ControlCommand::LeaveSpace { space } => {
+                self.host.note_leaving(&space);
                 call(AccountCall::Leave {
                     space: space.clone(),
                 })
@@ -1263,6 +1272,12 @@ pub(crate) mod fake {
         pub id: Mutex<String>,
         /// What the "Add a bot" calls answer.
         pub add: Mutex<AddAnswers>,
+        /// What `Spaces` answers.
+        pub spaces: Mutex<Value>,
+        /// What `Bans` answers.
+        pub bans: Mutex<Value>,
+        /// The network state `Status` reports (`full` is online).
+        pub network: Mutex<&'static str>,
     }
 
     /// The answers of the "Add a bot" account calls.
@@ -1295,6 +1310,9 @@ pub(crate) mod fake {
                 fail_mirror: std::sync::atomic::AtomicBool::new(false),
                 id: Mutex::new("ab".repeat(32)),
                 add: Mutex::new(AddAnswers::default()),
+                spaces: Mutex::new(json!({"spaces": [], "syncing": []})),
+                bans: Mutex::new(json!({"bans": []})),
+                network: Mutex::new("full"),
             })
         }
     }
@@ -1334,6 +1352,10 @@ pub(crate) mod fake {
                 {
                     Err(AccountError::new("forbidden"))
                 }
+                AccountCall::Spaces => Ok(lock(&self.spaces).clone()),
+                AccountCall::Bans { .. } => Ok(lock(&self.bans).clone()),
+                AccountCall::Status => Ok(json!({"account": "ab", "spaces": [], "friends": [],
+                    "network": {"state": *lock(&self.network)}})),
                 _ => Ok(json!({"account": "ab", "spaces": [], "friends": []})),
             };
             let delay = matches!(call, AccountCall::Join { .. })

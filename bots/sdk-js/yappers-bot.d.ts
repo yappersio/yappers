@@ -35,7 +35,106 @@ export interface Hello {
   bot: string;
   account: string;
   spaces: Space[];
+  /** How many jobs an earlier run declared (the SDK declares again when this is above 0). */
+  declared_crons?: number;
   [field: string]: unknown;
+}
+
+/** One Space or group in a lifecycle event. */
+export interface LifecycleSpace {
+  id: string;
+  name: string | null;
+  group?: boolean;
+}
+
+/** Once per script run: events are live and the network is up (or 30 s passed without it). */
+export interface ReadyEvent {
+  v: 1;
+  type: "event";
+  event: "ready";
+  /** Spaces this device holds. */
+  spaces: LifecycleSpace[];
+  /** Spaces the account is in that this device is still fetching. */
+  syncing: LifecycleSpace[];
+  online: boolean;
+  [field: string]: unknown;
+}
+
+export interface SpaceLifecycleEvent {
+  v: 1;
+  type: "event";
+  event: "space_joined" | "space_synced" | "space_left";
+  space: string;
+  name: string | null;
+  group: boolean;
+  /** `space_joined`: whether this device already holds the Space. */
+  synced?: boolean;
+  /** `space_left`: the bot left, was banned (when it can still read the ban list), or removed. */
+  reason?: "left" | "banned" | "removed";
+  [field: string]: unknown;
+}
+
+/** The script is being stopped; the bot exits after its handlers or `grace_ms`. */
+export interface StopEvent {
+  v: 1;
+  type: "event";
+  event: "stop";
+  grace_ms: number;
+  [field: string]: unknown;
+}
+
+/** A scheduled job is due. */
+export interface TickEvent {
+  v: 1;
+  type: "event";
+  event: "tick";
+  name: string;
+  /** The tick's id, answered by `tick_done` (the SDK does it). */
+  tick: string;
+  scheduled_at_ms: number;
+  /** Due times this tick also stands for (missed while down or while the last run ran). */
+  missed: number;
+  [field: string]: unknown;
+}
+
+/** What happens to runs missed while the bot was down or the previous run was still going. */
+export type MissedPolicy = "skip" | "once" | "all";
+
+/** When a job runs: an interval (`5m`, `1h30m`, `1d`; at least a minute) or a cron expression. */
+export interface CronSpec {
+  every?: string;
+  cron?: string;
+  /** `UTC` (default) or a fixed offset such as `+03:00`. */
+  tz?: string;
+  missed?: MissedPolicy;
+}
+
+export interface CronJob extends CronSpec {
+  name: string;
+  run: (tick: TickEvent) => void | Promise<void>;
+}
+
+export interface CronListing {
+  jobs: Array<{
+    name: string;
+    every?: string;
+    cron?: string;
+    tz: string;
+    missed: MissedPolicy;
+    declared: boolean;
+    next_ms: number;
+    last_scheduled_ms: number | null;
+    last_run_ms: number | null;
+    last_result: string | null;
+    last_duration_ms: number | null;
+    running: boolean;
+  }>;
+  max_jobs: number;
+}
+
+export interface CreateBotOptions {
+  /** Jobs declared at start; they replace what an earlier run declared. */
+  crons?: CronJob[];
 }
 
 export interface EventBase {
@@ -486,7 +585,24 @@ export interface Bot {
   on(event: "yapp_update", handler: BotEventHandler<YappUpdateEvent>): this;
   on(event: "poll_closed", handler: BotEventHandler<PollClosedEvent>): this;
   on(event: "interaction", handler: (interaction: Interaction) => void | Promise<void>): this;
+  on(event: "ready", handler: BotEventHandler<ReadyEvent>): this;
+  on(
+    event: "space_joined" | "space_synced" | "space_left",
+    handler: BotEventHandler<SpaceLifecycleEvent>
+  ): this;
+  on(event: "stop", handler: BotEventHandler<StopEvent>): this;
+  /** Every tick (a job's own `run` gets it first). */
+  on(event: "tick", handler: BotEventHandler<TickEvent>): this;
   on(event: string, handler: BotEventHandler<BotEvent | Hello>): this;
+
+  /** Schedules a job at runtime: `"5m"`, `"0 9 * * *"` or a {@link CronSpec}. */
+  cron(
+    name: string,
+    spec: string | CronSpec,
+    run: (tick: TickEvent) => void | Promise<void>
+  ): Promise<{ name: string; next_ms: number }>;
+  removeCron(name: string): Promise<{ removed: boolean }>;
+  crons(): Promise<CronListing>;
 
   send(options: SendOptions): Promise<SendResult>;
   /** Edits a message by its ids. */
@@ -550,6 +666,6 @@ export interface KeyValueStore {
   list(options?: KvListOptions): Promise<KvList>;
 }
 
-export function createBot(): Bot;
+export function createBot(options?: CreateBotOptions): Bot;
 
 export default createBot;

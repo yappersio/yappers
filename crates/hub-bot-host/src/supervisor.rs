@@ -11,6 +11,8 @@
 //!   [`Limits::event_queue`] and the ones that do not fit are dropped and counted, so a slow
 //!   bot never holds the server up; output over [`Limits::flood_bytes`] a second for
 //!   [`Limits::flood_seconds`] seconds in a row restarts the bot.
+//! - **Graceful stop:** a stopped script gets a `stop` event and [`Limits::stop_grace`] to
+//!   finish (its requests are still answered meanwhile); then it is killed.
 //! - **Isolation:** its environment is cleared to a short allowlist, so no server secret
 //!   (key file path, passphrase) reaches it, and its folder is its package. With
 //!   [`Limits::run_as`] (a server assigns each bot its own `yappers-bot-<n>` user, Unix) it
@@ -91,6 +93,9 @@ pub trait Host: Send + Sync + 'static {
         kind: &'a str,
         body: Value,
     ) -> BoxFuture<'a, Result<Value, Refusal>>;
+    /// One run of the script ended (it exited, misbehaved or was stopped) and its process is
+    /// gone; a restart greets the next run with [`Self::hello`] again.
+    fn ended(&self) {}
 }
 
 #[derive(Clone, Debug)]
@@ -108,6 +113,8 @@ pub struct Limits {
     pub sandbox: bool,
     /// The server's config folder, hidden by the sandbox (`control.sock`, `server.key`).
     pub config_dir: Option<std::path::PathBuf>,
+    /// How long a stopped script has after its `stop` event before it is killed.
+    pub stop_grace: Duration,
 }
 
 impl Default for Limits {
@@ -122,9 +129,13 @@ impl Default for Limits {
             run_as: None,
             sandbox: false,
             config_dir: None,
+            stop_grace: STOP_GRACE,
         }
     }
 }
+
+/// The default [`Limits::stop_grace`].
+pub const STOP_GRACE: Duration = Duration::from_secs(3);
 
 /// How to start a bot.
 #[derive(Clone, Debug)]
@@ -175,11 +186,13 @@ pub struct Handle {
 }
 
 impl Handle {
-    /// Queues an event; a full queue drops it (counted), never waits.
-    pub fn send_event(&self, event: Value) {
+    /// Queues an event; a full queue drops it (counted), never waits. False when dropped.
+    pub fn send_event(&self, event: Value) -> bool {
         if self.events.try_send(event).is_err() {
             self.dropped_events.fetch_add(1, Ordering::Relaxed);
+            return false;
         }
+        true
     }
 
     pub fn stop(&self) {
@@ -252,6 +265,7 @@ pub fn spawn(spec: Spec, limits: Limits, host: Arc<dyn Host>) -> Handle {
                         run(&spec, &limits, &host, &mut child, &mut queue, &mut stopped).await;
                     stop_child(child, &host).await;
                     pid.store(0, Ordering::Relaxed);
+                    host.ended();
                     ended
                 }
                 Err(error) => Ended::Failed(format!("cannot start: {error}")),
@@ -1361,6 +1375,33 @@ async fn run(
     {
         return end;
     }
+    let ended = serve(
+        spec, limits, host, child, &mut stdin, &mut lines, queue, stopped,
+    )
+    .await;
+    if matches!(ended, Ended::Stopped) {
+        drain(spec, limits, host, child, &mut stdin, &mut lines).await;
+    }
+    ended
+}
+
+/// Lines the bot sent, each read with the line bound (or why its output ended).
+type Lines = mpsc::Receiver<Result<Vec<u8>, String>>;
+
+/// The running script after its hello: events, pings and requests, until it ends or is
+/// stopped.
+#[allow(clippy::too_many_arguments)]
+async fn serve(
+    spec: &Spec,
+    limits: &Limits,
+    host: &Arc<dyn Host>,
+    child: &mut Child,
+    stdin: &mut tokio::process::ChildStdin,
+    lines: &mut Lines,
+    queue: &mut mpsc::Receiver<Value>,
+    stopped: &mut watch::Receiver<bool>,
+) -> Ended {
+    let stop_watch = stopped.clone();
     let mut bucket = TokenBucket::new(limits.rate, Instant::now());
     let mut ping = tokio::time::interval(limits.ping_interval);
     ping.tick().await;
@@ -1383,7 +1424,7 @@ async fn run(
                 awaiting_pong = Some(ping_counter);
                 if let Some(end) = write_end(
                     write_message(
-                        &mut stdin,
+                        stdin,
                         &protocol::encode(&protocol::ping(ping_counter)),
                         &stop_watch,
                     )
@@ -1395,7 +1436,7 @@ async fn run(
             event = queue.recv() => {
                 let Some(event) = event else { return Ended::Stopped };
                 if let Some(end) = write_end(
-                    write_message(&mut stdin, &protocol::encode(&event), &stop_watch).await,
+                    write_message(stdin, &protocol::encode(&event), &stop_watch).await,
                 ) {
                     return end;
                 }
@@ -1419,34 +1460,113 @@ async fn run(
                         continue;
                     }
                     Ok(Incoming::Request { id, kind, body }) => {
-                        if bucket.take(Instant::now()) {
-                            let handled = {
-                                let mut waiter = stop_watch.clone();
-                                if *waiter.borrow() {
-                                    return Ended::Stopped;
-                                }
-                                tokio::select! {
-                                    _ = waiter.changed() => return Ended::Stopped,
-                                    result = tokio::time::timeout(
-                                        REQUEST_DEADLINE,
-                                        host.handle(&spec.name, &kind, body),
-                                    ) => result,
-                                }
-                            };
-                            match handled {
-                                Ok(Ok(result)) => protocol::ok(&id, result),
-                                Ok(Err(refusal)) => protocol::error(&id, &refusal),
-                                Err(_) => protocol::error(&id, &Refusal::new(ErrorCode::TimedOut, "the request took too long")),
-                            }
-                        } else {
-                            protocol::error(&id, &Refusal::new(ErrorCode::RateLimited, "over 50 commands a second"))
+                        let mut waiter = stop_watch.clone();
+                        if *waiter.borrow() {
+                            return Ended::Stopped;
+                        }
+                        let cancelled = async move {
+                            let _ = waiter.changed().await;
+                        };
+                        match answer(spec, host, &mut bucket, &id, &kind, body, cancelled).await {
+                            Some(reply) => reply,
+                            None => return Ended::Stopped,
                         }
                     }
                 };
                 if let Some(end) = write_end(
-                    write_message(&mut stdin, &protocol::encode(&reply), &stop_watch).await,
+                    write_message(stdin, &protocol::encode(&reply), &stop_watch).await,
                 ) {
                     return end;
+                }
+            }
+        }
+    }
+}
+
+/// Answers one request (rate-limited, bounded by [`REQUEST_DEADLINE`]); `None` when
+/// `cancelled` finished first.
+async fn answer(
+    spec: &Spec,
+    host: &Arc<dyn Host>,
+    bucket: &mut TokenBucket,
+    id: &str,
+    kind: &str,
+    body: Value,
+    cancelled: impl std::future::Future<Output = ()>,
+) -> Option<Value> {
+    if !bucket.take(Instant::now()) {
+        return Some(protocol::error(
+            id,
+            &Refusal::new(ErrorCode::RateLimited, "over 50 commands a second"),
+        ));
+    }
+    let handled = tokio::select! {
+        () = cancelled => return None,
+        result = tokio::time::timeout(REQUEST_DEADLINE, host.handle(&spec.name, kind, body)) => result,
+    };
+    Some(match handled {
+        Ok(Ok(result)) => protocol::ok(id, result),
+        Ok(Err(refusal)) => protocol::error(id, &refusal),
+        Err(_) => protocol::error(
+            id,
+            &Refusal::new(ErrorCode::TimedOut, "the request took too long"),
+        ),
+    })
+}
+
+/// A stopped script's last moments: it gets a `stop` event and, until it exits or
+/// [`Limits::stop_grace`] passes, its requests are still answered (a goodbye, a last write).
+/// The caller kills it after.
+async fn drain(
+    spec: &Spec,
+    limits: &Limits,
+    host: &Arc<dyn Host>,
+    child: &mut Child,
+    stdin: &mut tokio::process::ChildStdin,
+    lines: &mut Lines,
+) {
+    if limits.stop_grace.is_zero() || matches!(child.try_wait(), Ok(Some(_))) {
+        return;
+    }
+    let deadline = tokio::time::Instant::now() + limits.stop_grace;
+    // The stop was seen already; these writes are bounded by the deadline instead.
+    let (_open, never) = watch::channel(false);
+    let grace_ms = u64::try_from(limits.stop_grace.as_millis()).unwrap_or(u64::MAX);
+    let stop = protocol::event("stop", serde_json::json!({"grace_ms": grace_ms}));
+    let wrote = tokio::time::timeout_at(
+        deadline,
+        write_message(stdin, &protocol::encode(&stop), &never),
+    )
+    .await;
+    if !matches!(wrote, Ok(StdinWrite::Written)) {
+        return;
+    }
+    let mut bucket = TokenBucket::new(limits.rate, Instant::now());
+    loop {
+        tokio::select! {
+            _ = child.wait() => return,
+            () = tokio::time::sleep_until(deadline) => {
+                host.log("[host] the script did not stop within its grace; stopping it");
+                return;
+            }
+            line = lines.recv() => {
+                let Some(Ok(line)) = line else { return };
+                let Ok(Incoming::Request { id, kind, body }) = protocol::decode(&line) else {
+                    continue;
+                };
+                let cancelled = tokio::time::sleep_until(deadline);
+                let Some(reply) =
+                    answer(spec, host, &mut bucket, &id, &kind, body, cancelled).await
+                else {
+                    return;
+                };
+                let wrote = tokio::time::timeout_at(
+                    deadline,
+                    write_message(stdin, &protocol::encode(&reply), &never),
+                )
+                .await;
+                if !matches!(wrote, Ok(StdinWrite::Written)) {
+                    return;
                 }
             }
         }
@@ -1510,7 +1630,7 @@ async fn read_lines(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use serde_json::json;
     use std::sync::Mutex;
@@ -1555,6 +1675,60 @@ mod tests {
                 // C3a: never reads stdin, so a full pipe stalls a host write.
                 std::thread::sleep(std::time::Duration::from_secs(1));
             },
+            "lifecycle" => {
+                // Keeps every event in the bot's kv store (`e0001`, ...), answers each tick
+                // (an error for a job named `fail*`), and exits once its stop note is stored.
+                let mut n = 0;
+                let mut stop_note = None;
+                for line in lines.by_ref() {
+                    let Ok(line) = line else { break };
+                    let value: Value = serde_json::from_str(&line).unwrap_or_default();
+                    if value["type"] == "ping" {
+                        say(json!({"v":1,"type":"pong","t":value["t"]}));
+                    }
+                    if value["type"] == "reply" && Some(&value["id"]) == stop_note.as_ref() {
+                        std::process::exit(0);
+                    }
+                    if value["type"] != "event" {
+                        continue;
+                    }
+                    n += 1;
+                    let id = json!(format!("kv{n}"));
+                    say(
+                        json!({"v":1,"type":"kv_set","id":id,"key":format!("e{n:04}"),
+                        "value":value}),
+                    );
+                    if value["event"] == "stop" {
+                        stop_note = Some(id);
+                    }
+                    if value["event"] == "tick" {
+                        let mut done = json!({"v":1,"type":"tick_done","id":format!("t{n}"),
+                            "name":value["name"],"tick":value["tick"]});
+                        if value["name"]
+                            .as_str()
+                            .is_some_and(|name| name.starts_with("fail"))
+                        {
+                            done["error"] = json!("it broke");
+                        }
+                        say(done);
+                    }
+                }
+                std::process::exit(0);
+            }
+            "goodbye" => {
+                // Answers a stop with one last request, then exits once it is answered.
+                for line in lines.by_ref() {
+                    let Ok(line) = line else { break };
+                    let value: Value = serde_json::from_str(&line).unwrap_or_default();
+                    if value["type"] == "event" && value["event"] == "stop" {
+                        say(json!({"v":1,"type":"bye","id":"bye","grace":value["grace_ms"]}));
+                    }
+                    if value["type"] == "reply" && value["id"] == "bye" {
+                        std::process::exit(0);
+                    }
+                }
+                std::process::exit(0);
+            }
             "overlong" => {
                 say(json!({"v":1,"type":"send_message","id":"big","text":"y".repeat(2048)}));
                 say(json!({"v":1,"type":"done","id":"after"}));
@@ -1592,6 +1766,9 @@ mod tests {
             if value["type"] == "reply" && value["id"] == "1" {
                 say(json!({"v":1,"type":"done","id":"2","echo":value["result"]}));
             }
+            if value["type"] == "event" && value["event"] == "stop" {
+                std::process::exit(0);
+            }
             if value["type"] == "event" {
                 say(json!({"v":1,"type":"seen","id":"3","event":value["event"]}));
             }
@@ -1625,6 +1802,7 @@ mod tests {
     #[derive(Default)]
     struct Recorder {
         hellos: AtomicU64,
+        ends: AtomicU64,
         requests: Mutex<Vec<(String, Value)>>,
     }
 
@@ -1643,9 +1821,12 @@ mod tests {
             self.requests.lock().unwrap().push((kind.to_owned(), body));
             Box::pin(async move { Ok(json!({"message_id": "m1"})) })
         }
+        fn ended(&self) {
+            self.ends.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
-    fn spec(mode: &str) -> Spec {
+    pub(crate) fn spec(mode: &str) -> Spec {
         Spec {
             name: format!("fake-{mode}"),
             program: std::env::current_exe().unwrap().display().to_string(),
@@ -2195,7 +2376,58 @@ mod tests {
         let handle = spawn(spec("crash"), Limits::default(), host.clone());
         until("a restart", || handle.starts.load(Ordering::Relaxed) >= 2).await;
         assert!(host.hellos.load(Ordering::Relaxed) >= 1);
+        // Every ended run is reported, before the next one says hello.
+        until("the first run's end", || {
+            host.ends.load(Ordering::Relaxed) >= 1
+        })
+        .await;
         handle.stop();
+    }
+
+    /// A stopped script gets a `stop` event and its requests are still answered until it
+    /// exits, well inside its grace.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stopped_script_gets_a_stop_event_and_may_say_goodbye() {
+        let host = Arc::new(Recorder::default());
+        let limits = Limits {
+            stop_grace: Duration::from_secs(20),
+            ..Limits::default()
+        };
+        let handle = spawn(spec("goodbye"), limits, host.clone());
+        until("the hello", || host.hellos.load(Ordering::Relaxed) >= 1).await;
+        let started = Instant::now();
+        handle.stop();
+        assert!(handle.wait_stopped(Duration::from_secs(15)).await);
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the script's own exit ended the stop, not the grace"
+        );
+        let requests = host.requests.lock().unwrap().clone();
+        assert_eq!(requests.len(), 1, "{requests:?}");
+        assert_eq!(requests[0].0, "bye");
+        assert_eq!(requests[0].1["grace"], 20_000);
+        assert_eq!(host.ends.load(Ordering::Relaxed), 1);
+    }
+
+    /// A script that ignores its `stop` is killed once its grace passes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_script_ignoring_its_stop_is_killed_after_the_grace() {
+        let host = Arc::new(Recorder::default());
+        let limits = Limits {
+            stop_grace: Duration::from_millis(500),
+            ..Limits::default()
+        };
+        let handle = spawn(spec("silent"), limits, host.clone());
+        until("the script to start", || {
+            handle.pid.load(Ordering::Relaxed) != 0
+        })
+        .await;
+        until("the hello", || host.hellos.load(Ordering::Relaxed) >= 1).await;
+        let started = Instant::now();
+        handle.stop();
+        assert!(handle.wait_stopped(Duration::from_secs(10)).await);
+        assert!(started.elapsed() >= Duration::from_millis(450));
+        assert_eq!(handle.pid.load(Ordering::Relaxed), 0);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
