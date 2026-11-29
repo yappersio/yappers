@@ -13,8 +13,11 @@ const ADA_ADDR = "1".repeat(32);
 const SELF_ADDR = "5".repeat(32);
 
 class FakeServer {
-  constructor({ kv = new Map() } = {}) {
+  constructor({ kv = new Map(), holdFirstUpdate = false } = {}) {
     this.kv = kv;
+    // Holds the reply to the first board, so a test can deliver a join first.
+    this.holdFirstUpdate = holdFirstUpdate;
+    this.held = null;
     this.updates = [];
     this.pending = [];
     this.waiters = [];
@@ -28,7 +31,7 @@ class FakeServer {
     this.child.stderr.on("data", (chunk) => { this.stderr += chunk; });
     this.child.on("exit", () => { this.closed = true; });
   }
-  send(message) { if (!this.closed) this.child.stdin.write(`${JSON.stringify(message)}\n`); }
+  send(message) { if (!this.closed && !this.child.stdin.writableEnded) this.child.stdin.write(`${JSON.stringify(message)}\n`); }
   reply(request, result = {}) { this.send({ v: 1, type: "reply", id: request.id, ok: true, result }); }
   _line(line) {
     let request;
@@ -67,7 +70,14 @@ class FakeServer {
         this.reply(request, { keys: page, next: page.length === limit ? page[page.length - 1] : null });
         return;
       }
-      case "update_yapp": case "declare_host": case "register_commands": case "send_message":
+      case "update_yapp":
+        if (this.holdFirstUpdate && !this.held) {
+          this.held = request;
+          return;
+        }
+        this.reply(request);
+        return;
+      case "declare_host": case "register_commands": case "send_message":
         this.reply(request);
         return;
       default: this.reply(request);
@@ -202,4 +212,19 @@ test("a restarted referee resumes the game", async (t) => {
   second.send(update(ADA, ADA_ADDR, request("move", { uci: "d2d4", round: 0, ply: 2 }), 3));
   await until(() => kv.get("chess:i1")?.moves?.length === 4);
   assert.equal(kv.get("chess:i1").moves[2], "d2d4");
+});
+
+test("a join that arrives before the first board is acknowledged is not dropped", async (t) => {
+  const server = new FakeServer({ holdFirstUpdate: true });
+  t.after(() => server.close());
+  server.send(hello());
+  server.reply(await server.next("register_commands"));
+  server.send(command());
+  server.reply(await server.next("send_yapp"));
+  await server.next("update_yapp", (r) => r.payload.seats?.b === SELF_ADDR);
+  server.send(update(ADA, ADA_ADDR, request("join", { color: "w" }), 1));
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  server.reply(server.held);
+  const joined = await server.next("update_yapp", (r) => r.payload.seats?.w === ADA_ADDR);
+  assert.equal(joined.payload.seats.w, ADA_ADDR);
 });
