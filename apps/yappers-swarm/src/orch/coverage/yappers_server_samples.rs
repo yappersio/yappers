@@ -191,6 +191,9 @@ async fn exercise(
         .ok_or("boncuk message")?
         .to_owned();
     wait_app(exec, &owner.devices[0], space, channel, &boncuk_message).await?;
+    // A member's host call comes from the Yapp it holds open: the member's device holds the
+    // instance once it read the app (a call from a device without it is `host_unavailable`).
+    wait_app(exec, &member.devices[0], space, channel, &boncuk_message).await?;
     update(
         exec,
         &owner.devices[0],
@@ -400,6 +403,7 @@ async fn exercise(
         .ok_or("vote message")?
         .to_owned();
     wait_app(exec, &owner.devices[0], space, channel, &vote_message).await?;
+    wait_app(exec, &member.devices[0], space, channel, &vote_message).await?;
     wait_host_call(
         exec,
         &owner.devices[0],

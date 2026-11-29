@@ -157,6 +157,18 @@ async fn exercise(
     )
     .await?;
     control(loaded, ControlCommand::Start).await?;
+    // A bot sees what happens after it started and read its channels: the giveaways start
+    // once it registered `/giveaway`, which it does when its host says hello.
+    let registered_by = Instant::now() + WAIT;
+    while !loaded.bot.host().counters()["commands"]
+        .as_array()
+        .is_some_and(|commands| commands.iter().any(|name| name == "giveaway"))
+    {
+        if Instant::now() >= registered_by {
+            return Err("the giveaway bot never registered /giveaway".into());
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
 
     // Concurrent giveaways: each started by a member, each announced by the bot.
     let kv = loaded.bot.host().kv();

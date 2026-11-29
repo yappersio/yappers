@@ -9,8 +9,12 @@
 //! 2. The receiver republishes its profile with pokes on. The sender learns the
 //!    flag from the profile card it already fetches; one poke arrives as an
 //!    event.
-//! 3. A scripted modified client floods fresh pokes: the receiver's per-friend
-//!    bucket caps delivery and auto-mutes the flooder.
+//! 3. A scripted modified client floods fresh pokes right after the accepted one:
+//!    the receiver's pre-authority check drops every one inside the friend's
+//!    30-second cooldown before any authority work and without touching its
+//!    per-friend state (`DmPokeRegistry::precheck`, since the admission hardening
+//!    784c23e8b: the claimed sender is not verified yet, so counting its drops
+//!    would let a forger get a friend auto-muted). Nothing more is delivered.
 //! 4. With the receiver offline the sender reports no live connection, and the
 //!    receiver sees nothing new when it returns (no offline queue).
 //! 5. After the friendship ends, the modified client's poke is dropped by the
@@ -19,6 +23,10 @@ use super::{call, online, pair, poll};
 use crate::orch::exec::Exec;
 use serde_json::{Value, json};
 use std::time::Duration;
+
+/// How soon after the accepted poke the flood must start: inside the receiver's 30-second
+/// per-friend cooldown (hub-app `dm_poke::SEND_COOLDOWN`), with room for the burst itself.
+const FLOOD_WITHIN: Duration = Duration::from_secs(20);
 
 pub(super) async fn run(exec: &Exec) -> Result<(), String> {
     let (a, b, aid, bid) = pair(exec)?;
@@ -61,6 +69,7 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
     // offered (`poke_state.online`).
     live_channel(exec, sender, &bid, "accepted").await?;
     let sent = call(exec, sender, "send_poke", json!({"peer": bid})).await?;
+    let accepted_at = std::time::Instant::now();
     if sent["outcome"] != "written" {
         return Err(format!("the first accepted poke did not go out: {sent}"));
     }
@@ -74,8 +83,14 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
         ));
     }
 
-    // 3. A modified client's burst: delivered once, dropped often, then muted.
+    // 3. A modified client's burst inside the cooldown: nothing more delivered, no state.
     live_channel(exec, sender, &bid, "flood").await?;
+    if accepted_at.elapsed() >= FLOOD_WITHIN {
+        return Err(format!(
+            "the flood started {}s after the accepted poke, past the cooldown it probes",
+            accepted_at.elapsed().as_secs()
+        ));
+    }
     let flood = call(
         exec,
         sender,
@@ -86,16 +101,17 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
     if flood["written"].as_u64().unwrap_or(0) == 0 {
         return Err(format!("the scripted client wrote no poke: {flood}"));
     }
-    let capped = poll(exec, receiver, "poke_stats", json!({"peer": aid}), |v| {
-        v["dropped"].as_u64().unwrap_or(0) > 0 && v["autoMuted"] == true
-    })
-    .await?;
-    if capped["autoMuted"] != true {
-        return Err(format!("the flood was not auto-muted: {capped}"));
-    }
-    if capped["delivered"].as_u64().unwrap_or(0) > 6 {
+    // Every flooded poke is answered (the stream ends) once the receiver judged it.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let capped = stats_of(exec, receiver, &aid).await?;
+    if capped["delivered"] != delivered["delivered"] {
         return Err(format!(
-            "the receiver delivered too many flood pokes: {capped}"
+            "a flood inside the cooldown delivered more pokes: {delivered} -> {capped}"
+        ));
+    }
+    if capped["dropped"].as_u64().unwrap_or(0) != 0 || capped["autoMuted"] == true {
+        return Err(format!(
+            "unverified flooded pokes changed the friend's poke state: {capped}"
         ));
     }
 
