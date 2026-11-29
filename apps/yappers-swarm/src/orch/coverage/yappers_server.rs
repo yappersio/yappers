@@ -117,6 +117,14 @@ async fn exercise(
     let hash = shown["hash"].as_str().ok_or("no manifest hash")?.to_owned();
     control(loaded, ControlCommand::ScriptConfirm { hash }).await?;
 
+    // The crowd's join link first, before the bot's adds touch the Space.
+    let crowd_link = call(
+        exec,
+        &owner.devices[0],
+        "join_link",
+        json!({"spaceId": space, "requiresApproval": false, "maxUses": crowd.len().max(1)}),
+    )
+    .await?;
     // The bot is added by its code: a Space admin enters it, sees the card,
     // and confirms. Standard mode is the lean storage the probe asserts.
     loaded
@@ -161,7 +169,10 @@ async fn exercise(
         json!({"name": "cov66-group", "members": []}),
     )
     .await?;
-    let group_id = group["groupId"].as_str().ok_or("group id")?.to_owned();
+    let group_id = group["group"]["groupId"]
+        .as_str()
+        .ok_or("group id")?
+        .to_owned();
     let group_preview = call(
         exec,
         &owner.devices[0],
@@ -186,13 +197,6 @@ async fn exercise(
             bot_log(loaded).await
         ));
     }
-    let crowd_link = call(
-        exec,
-        &owner.devices[0],
-        "join_link",
-        json!({"spaceId": space, "requiresApproval": false, "maxUses": crowd.len().max(1)}),
-    )
-    .await?;
     for person in &crowd {
         let input = json!({"spaceId": space, "linkText": crowd_link["linkText"], "joinHistory": "last_7_days"});
         // A member already in the Space (the fixture pair) refuses a second join: fine.
