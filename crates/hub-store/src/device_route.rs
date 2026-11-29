@@ -23,6 +23,8 @@ use crate::{
 
 pub(crate) mod prepared;
 pub(crate) mod state;
+#[cfg(test)]
+mod tests;
 
 const KEY_BYTES: usize = AccountId::BYTE_LEN + DeviceId::BYTE_LEN + 4;
 const ROUTE_STATE_VALUE_VERSION: u16 = 1;
@@ -33,9 +35,13 @@ const MAX_VALUE_BYTES: usize = ROUTE_STATE_FIXED_BYTES + DEVICE_ROUTE_ENVELOPE_B
 
 pub use hub_core::device_route_state::{DeviceRouteInstallOutcome, DeviceRouteState};
 
+/// Bound label (never-brick A6/ST-01, 2026-11-29): class = live state. A new row of an account
+/// first drops that account's rows whose device generation its current manifest no longer
+/// lists, so the rows follow the account's active devices, never its device history.
 pub const MAX_DEVICE_ROUTES_PER_ACCOUNT: usize = 1_024;
 /// Every relationship peer's devices (a few each): owner 2026-11-22, a full friend list never
-/// fills the route store.
+/// fills the route store. Bound label (never-brick A6): class = live state; a retired peer's
+/// rows go with its retirement unless another local account still holds that peer.
 pub const MAX_DEVICE_ROUTES_TOTAL: usize = 4 * hub_core::limits::MAX_RELATIONSHIP_PEERS;
 pub const MAX_DEVICE_ROUTE_BYTES_PER_ACCOUNT: usize = 2 * 1024 * 1024;
 pub const MAX_DEVICE_ROUTE_BYTES_TOTAL: usize = 128 * 1024 * 1024;
@@ -344,11 +350,14 @@ pub(crate) fn admit_in_write(
     let selector = validate_route_candidate(authority, route, observed_now_ms)?;
     let digest = derive_device_route_envelope_digest(route)?;
     let mut table = write.open_table(schema::DEVICE_ROUTES)?;
-    let usage = state::usage(&table)?;
     let key = selector_key(selector);
     let expected = table
         .get(key.as_slice())?
         .map(|value| value.value().to_vec());
+    if expected.is_none() {
+        prune_inactive_rows(&mut table, authority)?;
+    }
+    let usage = state::usage(&table)?;
     let current = expected
         .as_deref()
         .map(|encoded| decode_record(encoded, selector))
@@ -464,11 +473,14 @@ fn resolve_peer_route_in_write(
         .transpose()?;
 
     let mut table = write.open_table(schema::DEVICE_ROUTES)?;
-    let usage = state::usage(&table)?;
     let key = selector_key(selector);
     let expected = table
         .get(key.as_slice())?
         .map(|value| value.value().to_vec());
+    if expected.is_none() && advertised.is_some() {
+        prune_inactive_rows(&mut table, authority)?;
+    }
+    let usage = state::usage(&table)?;
     let current = expected
         .as_deref()
         .map(|encoded| decode_record(encoded, selector))
@@ -562,6 +574,87 @@ fn failover_route_rejection_in_write(
         }));
     }
     Ok(None)
+}
+
+/// Drops the rows of `authority`'s account whose device generation its current manifest does
+/// not list: such a route can never be admitted or dialled again (admission requires an active
+/// device), so it is history, not state.
+fn prune_inactive_rows(
+    table: &mut redb::Table<&[u8], &[u8]>,
+    authority: &GovernanceAuthoritySnapshot,
+) -> Result<(), DeviceRouteStoreError> {
+    let account = authority.account_id();
+    let active = authority.manifest().id_body.active_devices.as_slice();
+    let start = selector_key(DeviceRouteSelector {
+        account_id: account,
+        device_id: DeviceId::from_bytes([0; DeviceId::BYTE_LEN]),
+        device_generation: 0,
+    });
+    let mut inactive = Vec::new();
+    for entry in table.range(start.as_slice()..)? {
+        let (key, _) = entry?;
+        let key = key.value();
+        if !key.starts_with(account.as_bytes()) {
+            break;
+        }
+        // An unreadable key is the deferred audit's to repair, not this write's.
+        let Ok(selector) = selector_from_key(key) else {
+            continue;
+        };
+        if !active.iter().any(|entry| {
+            entry.device_id == selector.device_id
+                && entry.device_generation == selector.device_generation
+        }) {
+            inactive.push(key.to_vec());
+        }
+    }
+    for key in inactive {
+        table.remove(key.as_slice())?;
+    }
+    Ok(())
+}
+
+/// Never-brick A6: drops every route row of `peer` once `local`'s relationship with it
+/// retires, unless `peer` is itself an account of this store or another local account still
+/// holds an unretired relationship with it. A route dropped here is fetched again if the peer
+/// ever becomes a contact again.
+pub(crate) fn remove_retired_peer_routes_in_write(
+    write: &WriteTransaction,
+    local: AccountId,
+    peer: AccountId,
+) -> Result<(), StoreError> {
+    let locals: Vec<AccountId> = {
+        let usage = write.open_table(schema::RELATIONSHIP_USAGE)?;
+        let mut locals = Vec::new();
+        for entry in usage.iter()? {
+            let (key, _) = entry?;
+            if let Ok(bytes) = <[u8; AccountId::BYTE_LEN]>::try_from(key.value()) {
+                locals.push(AccountId::from_bytes(bytes));
+            }
+        }
+        locals
+    };
+    if locals.contains(&peer) {
+        return Ok(());
+    }
+    for other in locals.into_iter().filter(|other| *other != local) {
+        if crate::relationship::reservation::peer_live_in_write(write, other, peer)? {
+            return Ok(());
+        }
+    }
+    let mut table = write.open_table(schema::DEVICE_ROUTES)?;
+    let mut rows = Vec::new();
+    for entry in table.range(peer.as_bytes().as_slice()..)? {
+        let (key, _) = entry?;
+        if !key.value().starts_with(peer.as_bytes()) {
+            break;
+        }
+        rows.push(key.value().to_vec());
+    }
+    for key in rows {
+        table.remove(key.as_slice())?;
+    }
+    Ok(())
 }
 
 fn persist_expired_route(
