@@ -311,6 +311,38 @@ fn an_invite_claiming_a_future_generation_does_not_survive_a_raise() {
     assert_eq!(evaluator.membership(FOURTH), None);
 }
 
+/// An honest invite whose author's clock runs behind the moderator who
+/// raised the generation: signed eight minutes before the raise, yet the
+/// raise is in its causal past (through a third member's record signed four
+/// minutes before it). Its claimed generation stands by that causal past,
+/// so a join through it after the raise has effect; a claim with no such
+/// past stays capped by the guards signed by its time. Evaluator and fold
+/// agree in every order.
+#[test]
+fn a_skewed_inviter_that_saw_the_raise_keeps_its_generation() {
+    let cast = cast_with_fourth();
+    let mut story = Story::new(&cast, 468, member_bits().union(RoomPermissions::INVITE));
+    let (member, third) = join_both(&mut story);
+    story.builder.step += 2 * PHASE;
+    let lockdown = guard_record(&mut story, 0, true, 1, vec![member, third]);
+    let raised_at = story.builder.step;
+    let reopened = guard_record(&mut story, 0, false, 1, vec![lockdown]);
+    // Four minutes behind: a third member's record naming the reopening.
+    story.builder.step = raised_at - 480_000;
+    let relay = invite_under(&mut story, 4, OWNER, 1, vec![reopened]);
+    // Eight minutes behind: the invite names the relay only.
+    story.builder.step = raised_at - 960_000;
+    let skewed = invite_under(&mut story, 2, FOURTH, 1, vec![relay]);
+    story.builder.step = raised_at + PHASE;
+    let join = story.accept(5, skewed, vec![skewed, reopened]);
+    let evaluator = assert_order_independent(&story, 468);
+    let state = fold(&story);
+    for effective in [lockdown, reopened, relay, skewed, join] {
+        assert_verdict_matches_fold(&evaluator, &state, effective, GovernanceVerdict::Effective);
+    }
+    assert_eq!(evaluator.membership(FOURTH), Some(join));
+}
+
 /// Forward compatibility: a build that does not know a moderation pack kind
 /// -- here the next odd code, as an older build reads 69 or 71 -- stores
 /// the record without effect, reports that the Space needs an update, and

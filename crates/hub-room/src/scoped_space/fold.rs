@@ -4063,9 +4063,8 @@ fn authorize_target_invite_created(
 
 /// Moderation pack: why `operation`, a join through an invite (and link)
 /// minted under `generations`, has no effect, as `Ctx::join_refused` reads
-/// it: by its signed time, the latest effective join guard signed no later
-/// than that plus the skew is in lockdown, or any guard signed by then names
-/// a later invite generation; whatever its time, a guard signed after it
+/// it: of the join guards in force for it ([`guard_in_force`]) the latest
+/// is in lockdown, or one names a later invite generation; any other guard
 /// whose causal past does not hold it refuses it by its own lockdown or
 /// later generation.
 fn join_refused_at(
@@ -4073,17 +4072,13 @@ fn join_refused_at(
     operation: &SignedRoomScopedOperation,
     generations: &[u32],
 ) -> Option<ScopedRejectReason> {
-    let bound = operation
-        .unsigned
-        .id_body
-        .created_at_ms
-        .saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
     let oldest = generations.iter().copied().min();
     let mut latest: Option<((u64, RoomOperationId), bool)> = None;
     let mut generation = 0_u32;
     let (mut unseen_lockdown, mut unseen_generation) = (false, false);
+    let mut past = None;
     for (id, guard) in join_guards(state) {
-        if guard.created_at_ms <= bound {
+        if guard_in_force(state, operation, id, &guard, &mut past) {
             generation = generation.max(guard.invite_generation);
             let key = (guard.created_at_ms, id);
             if latest.is_none_or(|(latest, _)| key > latest) {
@@ -4109,9 +4104,47 @@ fn join_refused_at(
     unseen_generation.then_some(ScopedRejectReason::InviteFromBeforeLockdown)
 }
 
+/// Whether the join guard `guard` (operation `id`) is in force for
+/// `operation`, as `Ctx::guard_in_force` reads it: signed no later than the
+/// operation's signed time plus the skew, or in its causal past (`past`
+/// caches that walk, taken only for a guard signed after it).
+fn guard_in_force(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    id: RoomOperationId,
+    guard: &ScopedJoinGuard,
+    past: &mut Option<BTreeSet<RoomOperationId>>,
+) -> bool {
+    let bound = operation
+        .unsigned
+        .id_body
+        .created_at_ms
+        .saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
+    guard.created_at_ms <= bound
+        || past
+            .get_or_insert_with(|| causal_past(state, operation))
+            .contains(&id)
+}
+
+/// The invite generation in force for `operation`: the highest of every
+/// join guard in force for it, 0 for none, as `Ctx::generation_for` reads it.
+fn generation_for(
+    state: &ScopedSpaceState,
+    guards: &BTreeMap<RoomOperationId, ScopedJoinGuard>,
+    operation: &SignedRoomScopedOperation,
+) -> u32 {
+    let mut past = None;
+    guards
+        .iter()
+        .filter(|(id, guard)| guard_in_force(state, operation, **id, guard, &mut past))
+        .map(|(_, guard)| guard.invite_generation)
+        .max()
+        .unwrap_or(0)
+}
+
 /// The invite generations a join through `invitation` rests on: its own
-/// and its join link's, each no higher than the generation in force at its
-/// record's own signed time, as `Ctx::invite_generations` reads them.
+/// and its join link's, each claim standing up to the generation in force
+/// for its record, as `Ctx::invite_generations` reads them.
 fn invite_generations_of(
     state: &ScopedSpaceState,
     invitation: &SignedRoomScopedOperation,
@@ -4122,34 +4155,17 @@ fn invite_generations_of(
         return Vec::new();
     };
     let guards = join_guards(state);
-    let generation_at = |at_ms: u64| {
-        let bound = at_ms.saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
-        guards
-            .values()
-            .filter(|guard| guard.created_at_ms <= bound)
-            .map(|guard| guard.invite_generation)
-            .max()
-            .unwrap_or(0)
+    let claimed = |claim: Option<u32>, record: &SignedRoomScopedOperation| match claim {
+        None | Some(0) => 0,
+        Some(claim) => claim.min(generation_for(state, &guards, record)),
     };
-    let mut generations = vec![
-        invite
-            .ext
-            .generation
-            .unwrap_or(0)
-            .min(generation_at(invitation.unsigned.id_body.created_at_ms)),
-    ];
+    let mut generations = vec![claimed(invite.ext.generation, invitation)];
     if let Some(link) = invite.ext.link
         && let Some(record) = state.admitted.get(&link)
         && let Ok(DecodedRoomScopedControlAction::JoinLinkCreated(created)) =
             decode_room_scoped_control_action(record)
     {
-        generations.push(
-            created
-                .ext
-                .generation
-                .unwrap_or(0)
-                .min(generation_at(record.unsigned.id_body.created_at_ms)),
-        );
+        generations.push(claimed(created.ext.generation, record));
     }
     generations
 }

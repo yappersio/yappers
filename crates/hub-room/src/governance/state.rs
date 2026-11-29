@@ -142,6 +142,10 @@ pub struct GovernanceJoinLink {
     /// The invite generation the link was created under (moderation pack):
     /// once a lockdown raises it, the link admits nobody.
     pub generation: u32,
+    /// The highest invite generation of the join guards in the link's causal
+    /// past: with those signed by its time, how far [`Self::generation`]
+    /// stands ([`GovernanceState::join_link_admits`]).
+    pub seen_generation: u32,
 }
 
 /// An open offer of the Space's ownership (ADR 0063): its id, the account
@@ -3422,12 +3426,14 @@ impl GovernanceState {
         let used_up = link
             .max_uses
             .is_some_and(|max_uses| self.join_link_uses(link_operation_id) >= u32::from(max_uses));
-        // A link counts as minted under no higher generation than the one
-        // in force at its own signed time, as governance judges its joins.
+        // A link's claimed generation stands up to the one in force for it --
+        // the guards signed by its time and those in its causal past -- as
+        // governance judges its joins.
         let generation = link.generation.min(
             self.moderation
                 .join_guard_at(link.created_at_ms)
-                .map_or(0, |guard| guard.invite_generation),
+                .map_or(0, |guard| guard.invite_generation)
+                .max(link.seen_generation),
         );
         link.mirror_role.is_none()
             && generation
