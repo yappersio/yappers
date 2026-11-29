@@ -43,6 +43,7 @@ fn the_root_signs_pending_slots_and_certificate_without_deriving_joiner_seeds() 
         Some(owner_image(&f, 1, 1, 1)),
         |store| f.local.mnemonic.derive_mailbox_root(store),
         |_| Some(owner_service().public_key()),
+        |_, _| false,
     )
     .unwrap();
     assert!(result.skipped.is_empty());
@@ -113,6 +114,7 @@ fn a_foreign_seed_never_signs_a_slot_and_missing_rosters_remain_pending() {
         Some(original.clone()),
         |store| f.peer.mnemonic.derive_mailbox_root(store),
         |_| Some(owner_service().public_key()),
+        |_, _| false,
     )
     .unwrap();
     assert_eq!(foreign.skipped, vec![RootSlotSkip::ForeignAllocation; 2]);
@@ -136,6 +138,7 @@ fn a_foreign_seed_never_signs_a_slot_and_missing_rosters_remain_pending() {
         Some(missing),
         |store| f.local.mnemonic.derive_mailbox_root(store),
         |_| Some(owner_service().public_key()),
+        |_, _| false,
     )
     .unwrap();
     assert_eq!(missing.skipped, vec![RootSlotSkip::MissingRoster]);
@@ -148,6 +151,7 @@ fn a_foreign_seed_never_signs_a_slot_and_missing_rosters_remain_pending() {
         None,
         |store| f.local.mnemonic.derive_mailbox_root(store),
         |_| Some(owner_service().public_key()),
+        |_, _| false,
     )
     .unwrap();
     assert_eq!(absent.skipped, vec![RootSlotSkip::MissingRoster; 2]);
@@ -196,6 +200,7 @@ fn a_store_added_after_the_challenge_gets_no_unsigned_slot() {
         Some(owner_image(&f, 1, 1, 1)),
         |store| f.local.mnemonic.derive_mailbox_root(store),
         |_| Some(owner_service().public_key()),
+        |_, _| false,
     )
     .unwrap();
     assert_eq!(result.skipped, vec![RootSlotSkip::NoProposal]);
@@ -210,5 +215,126 @@ fn a_store_added_after_the_challenge_gets_no_unsigned_slot() {
     assert_eq!(
         encode_canonical_body(&state.root_bootstrap.decode().unwrap()).unwrap(),
         state.root_bootstrap.as_bytes()
+    );
+}
+
+/// `state` as an account that paired and retired `retired` more devices over its life: each
+/// left a certificate and a slot in every roster.
+fn with_retired_devices(f: &Fixture, mut state: MailboxSyncState, retired: u8) -> MailboxSyncState {
+    use hub_core::mailbox::provisioning::RootSlotRoster;
+    let service = owner_service();
+    let mut rosters = Vec::new();
+    for exact in state.rosters.as_slice() {
+        let mut roster: RootSlotRoster = exact.decode().unwrap();
+        let mut slots = roster.slots.as_slice().to_vec();
+        for index in 0..retired {
+            let key = hub_crypto::mailbox::MailboxSigningKey::from_seed([100 + index; 32].into());
+            slots.push(
+                CanonicalBytes::from_value(
+                    &RosterSlot {
+                        slot: hub_crypto::mailbox::slot_id(key.public_key(), roster.store_id)
+                            .unwrap(),
+                        slot_key: key.public_key().into_bytes(),
+                        pending: false,
+                        activation_rule: None,
+                        ext: Default::default(),
+                    }
+                    .bound_to(retired_device(index), 1),
+                )
+                .unwrap(),
+            );
+        }
+        slots.sort_by_key(|slot| slot.decode().unwrap().slot);
+        roster.slots = BoundedVec::new(slots).unwrap();
+        roster.revision += 1;
+        let signed = f
+            .local
+            .mnemonic
+            .derive_mailbox_root(roster.store_id)
+            .unwrap()
+            .recovery_signing()
+            .sign_root_slot_roster(service.public_key(), roster)
+            .unwrap();
+        rosters.push(CanonicalBytes::from_value(&signed).unwrap());
+    }
+    state.rosters = BoundedVec::new(rosters).unwrap();
+    let mut certificates = state.certificates.as_slice().to_vec();
+    for index in 0..retired {
+        let certificate = f
+            .local
+            .root
+            .sign_mailbox_device_certificate(DeviceCertificate {
+                device_id: retired_device(index),
+                device_generation: 1,
+                signing_key: [index + 1; 32],
+                encryption_key: [index + 1; 32],
+                pending: false,
+                authorization_id: [index + 1; 32],
+                root_signature: Ed25519Signature::from_bytes([0; 64]),
+                ext: Default::default(),
+            })
+            .unwrap();
+        certificates.push(CanonicalBytes::from_value(&certificate).unwrap());
+    }
+    state.certificates = BoundedVec::new(certificates).unwrap();
+    state
+}
+
+fn retired_device(index: u8) -> hub_core::ids::DeviceId {
+    hub_core::ids::DeviceId::from_bytes([0xd0u8.wrapping_add(index); 32])
+}
+
+/// Claim 6 (external review): every device the account ever paired left its certificate and
+/// its slot behind, revoked or not, so after 32 of them over the account's life the next
+/// pairing failed for good. Pairing drops what belongs to revoked devices, so the lifetime
+/// device count is unbounded while the active ones stay within the roster's bound.
+#[test]
+fn pairing_after_thirty_one_retired_devices_still_signs() {
+    let f = Fixture::new();
+    let (proposal, operation) = ceremony(&f);
+    let state = with_retired_devices(&f, owner_image(&f, 1, 1, 1), 31);
+    assert_eq!(state.certificates.len(), 32);
+    let result = approve(
+        &f.local.root,
+        &proposal,
+        &operation,
+        true,
+        Some(state),
+        |store| f.local.mnemonic.derive_mailbox_root(store),
+        |_| Some(owner_service().public_key()),
+        |device, generation| {
+            generation == 1 && (0..31).any(|index| retired_device(index) == device)
+        },
+    )
+    .expect("a pairing after many retired devices still signs");
+    let state = result.state.unwrap();
+    // The local device's and the new device's certificates stay; the retired ones go.
+    assert_eq!(state.certificates.len(), 2);
+    for exact in state.rosters.as_slice() {
+        let roster = exact.decode().unwrap();
+        // The local device's slot and the new device's, bound to it.
+        assert_eq!(roster.slots.len(), 2);
+        assert!(roster.slots.as_slice().iter().any(|slot| {
+            slot.decode().unwrap().device()
+                == Some((
+                    f.peer.device.device_id(),
+                    proposal.proposal().proposed_device_generation,
+                ))
+        }));
+    }
+    // Only revocation evidence drops anything: with none, the same roster is refused at its bound
+    // rather than silently losing a live device's slot.
+    assert!(
+        approve(
+            &f.local.root,
+            &proposal,
+            &operation,
+            true,
+            Some(with_retired_devices(&f, owner_image(&f, 1, 1, 1), 31)),
+            |store| f.local.mnemonic.derive_mailbox_root(store),
+            |_| Some(owner_service().public_key()),
+            |_, _| false,
+        )
+        .is_err()
     );
 }
