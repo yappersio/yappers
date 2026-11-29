@@ -519,6 +519,19 @@ impl IndexBatch<'_> {
         self.settle_winner(before, after)
     }
 
+    /// Queues and drains a recount of `target`'s winning edit under the
+    /// reconciliation gate, for a test of the queued runner.
+    #[cfg(test)]
+    pub(in crate::scoped_room) fn recount_aggregate_for_test(
+        &mut self,
+        target: RoomOperationId,
+    ) -> Result<(), ScopedRoomError> {
+        self.permission_reconciling = true;
+        self.queue_aggregate(target, false);
+        while !self.run_fallout(usize::MAX)? {}
+        Ok(())
+    }
+
     /// [`Self::settle_winner_for_test`] that also writes `after` as the
     /// message's winning edit, for a test that stages a recount.
     #[cfg(test)]

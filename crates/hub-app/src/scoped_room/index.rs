@@ -947,6 +947,13 @@ enum FalloutTask {
         latest: Option<(u64, RoomOperationId)>,
         cursor: Option<Vec<u8>>,
     },
+    /// The edits a finished [`Self::Aggregate`] recount left below its
+    /// winner, reclaimed a chunk at a time.
+    AggregateReclaim {
+        target: RoomOperationId,
+        latest: (u64, RoomOperationId),
+        cursor: Option<Vec<u8>>,
+    },
     Permissions {
         channel: Option<RoomChannelId>,
         revision: u64,
@@ -991,6 +998,17 @@ impl FalloutTask {
                 out.u32(*count);
                 out.optional_u64(latest.map(|(time, _)| time));
                 out.optional_id(latest.as_ref().map(|(_, id)| id.as_bytes()));
+                write_cursor(&mut out, cursor.as_deref());
+            }
+            Self::AggregateReclaim {
+                target,
+                latest,
+                cursor,
+            } => {
+                out.u8(5);
+                out.bytes(target.as_bytes());
+                out.u64(latest.0);
+                out.bytes(latest.1.as_bytes());
                 write_cursor(&mut out, cursor.as_deref());
             }
             Self::Chain {
@@ -1084,6 +1102,11 @@ impl FalloutTask {
                     cursor: read_cursor(&mut input)?,
                 })
             }
+            5 => Self::AggregateReclaim {
+                target: RoomOperationId::from_bytes(input.id()?),
+                latest: (input.u64()?, RoomOperationId::from_bytes(input.id()?)),
+                cursor: read_cursor(&mut input)?,
+            },
             _ => return Err(corrupt()),
         };
         input.finish()?;
@@ -4493,11 +4516,11 @@ impl<'a> IndexBatch<'a> {
             );
             return Ok(false);
         }
-        self.rows.delete(Table::Fallout, key);
         let Some(create) = self
             .content(target)?
             .filter(|row| row.kind == ContentKind::Create)
         else {
+            self.rows.delete(Table::Fallout, key);
             return Ok(true);
         };
         let mut message = self.message(target, &create)?;
@@ -4508,7 +4531,76 @@ impl<'a> IndexBatch<'a> {
             message.edit = latest;
         }
         self.write_aggregate(target, &create, before, message, tombstone)?;
+        if !tombstone && let Some(latest) = latest {
+            // The inline aggregate reclaims the losing edits after the row
+            // moves; the queued runner finishes that here, a chunk at a time.
+            self.rows.put(
+                Table::Fallout,
+                key,
+                FalloutTask::AggregateReclaim {
+                    target,
+                    latest,
+                    cursor: None,
+                }
+                .encode(),
+            );
+            return Ok(false);
+        }
+        self.rows.delete(Table::Fallout, key);
         Ok(true)
+    }
+
+    /// Reclaims the effective edits below `latest` that [`Self::Aggregate`]
+    /// left, one touch chunk per call.
+    fn run_aggregate_reclaim_task(
+        &mut self,
+        key: &[u8],
+        target: RoomOperationId,
+        latest: (u64, RoomOperationId),
+        cursor: Option<Vec<u8>>,
+    ) -> Result<bool, ScopedRoomError> {
+        let start = touches_key(
+            target,
+            ContentKind::Edit.code(),
+            0,
+            RoomOperationId::from_bytes(ZERO_ID),
+        )
+        .to_vec();
+        let end = touches_key(
+            target,
+            ContentKind::Edit.code(),
+            u64::MAX,
+            RoomOperationId::from_bytes(MAX_ID),
+        );
+        let from = cursor.as_deref().map_or(start, after);
+        let rows = self
+            .rows
+            .range(Table::Touches, &from, &end, PERMISSION_PAIR_CHUNK)?;
+        let mut done = cursor;
+        for (row_key, value) in &rows {
+            if TouchRow::decode(value)?.effect {
+                let (_, _, edit) = touch_of(row_key)?;
+                if edit != latest.1 {
+                    self.reclaim_object(edit, flood::Reclaim::Superseded)?;
+                }
+            }
+            done = Some(row_key.clone());
+        }
+        if rows.is_empty() {
+            self.rows.delete(Table::Fallout, key);
+            return Ok(true);
+        }
+        self.rows.put(
+            Table::Fallout,
+            key,
+            FalloutTask::AggregateReclaim {
+                target,
+                latest,
+                cursor: done,
+            }
+            .encode(),
+        );
+        Ok(false)
     }
 
     /// OR-3: writes `operation_id`'s due row while `row`, its content row,
@@ -5960,6 +6052,14 @@ impl<'a> IndexBatch<'a> {
                 cursor.clone(),
             );
         }
+        if let FalloutTask::AggregateReclaim {
+            target,
+            latest,
+            cursor,
+        } = &task
+        {
+            return self.run_aggregate_reclaim_task(key, *target, *latest, cursor.clone());
+        }
         if let FalloutTask::Permissions {
             channel,
             revision,
@@ -5971,6 +6071,7 @@ impl<'a> IndexBatch<'a> {
         let (table, start, end, cursor) = match &task {
             FalloutTask::Permissions { .. }
             | FalloutTask::Aggregate { .. }
+            | FalloutTask::AggregateReclaim { .. }
             | FalloutTask::Derived(_) => {
                 unreachable!("handled above")
             }
@@ -6043,6 +6144,7 @@ impl<'a> IndexBatch<'a> {
                     }
                     FalloutTask::Permissions { .. }
                     | FalloutTask::Aggregate { .. }
+                    | FalloutTask::AggregateReclaim { .. }
                     | FalloutTask::Derived(_) => {
                         unreachable!("handled above")
                     }
@@ -6091,6 +6193,9 @@ impl<'a> IndexBatch<'a> {
                 latest: *latest,
                 cursor,
             },
+            FalloutTask::AggregateReclaim { .. } => {
+                unreachable!("aggregate reclaim keeps its own cursor")
+            }
             FalloutTask::Permissions {
                 channel, revision, ..
             } => FalloutTask::Permissions {

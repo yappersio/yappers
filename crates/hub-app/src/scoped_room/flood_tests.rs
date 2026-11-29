@@ -851,6 +851,122 @@ fn a_released_edit_joins_the_objectless_list() {
     );
 }
 
+/// A queued recount (permission reconciliation) must reclaim every superseded
+/// edit's object and budget, not just write the new winner.
+#[test]
+fn a_queued_recount_reclaims_superseded_objects_and_budgets() {
+    let owner = TestAccount::create("flood-queued-owner");
+    let member = TestAccount::create("flood-queued-member");
+    let (room_id, channel_id) = room_with_members(&owner, &[&member], 1_000);
+    let create = member.send(room_id, channel_id, "original", 10_000);
+    let lane = lane_of(&member, room_id, channel_id, member.account_id());
+    let create_operation = authoring::find_scope_operation(member.app.store(), lane, create)
+        .unwrap()
+        .expect("the create is stored");
+    let publication = decode_scoped_channel_publication(&create_operation).unwrap();
+    let message = publication.commitment.identity.message.unwrap();
+    let mut edits = Vec::new();
+    let mut objects = Vec::new();
+    for (index, nonce) in [81_u8, 82, 83].into_iter().enumerate() {
+        let (object, epoch) = revision_object(
+            &member,
+            room_id,
+            channel_id,
+            message,
+            [nonce; 32],
+            &revision_plaintext(&format!("edit {index}")),
+        );
+        let previous = edits.last().unwrap_or(&create_operation);
+        let operation = message_publication_after(
+            &member,
+            room_id,
+            channel_id,
+            Some(previous),
+            ChannelPublicationKind::MESSAGE_EDITED,
+            Some(create),
+            &object,
+            epoch,
+            20_000 + index as u64 * 10_000,
+        );
+        edits.push(operation);
+        objects.push(object);
+    }
+    let topic = index::channel_topic(room_id, channel_id).unwrap();
+    let budgets = |account: &TestAccount| {
+        index::IndexBatch::new(&account.app, room_id)
+            .budget(topic, member.account_id())
+            .unwrap()
+    };
+    import_scope(&member, &owner, room_id, lane);
+    for (operation, object) in edits.iter().cloned().zip(objects.iter().cloned()) {
+        let report = owner
+            .app
+            .scoped_rooms()
+            .import_operations(room_id, vec![operation], vec![object])
+            .expect("the receiver admits the edit");
+        assert!(report.rejected.is_empty(), "{report:?}");
+    }
+    let winner_budget = budgets(&owner);
+    let digests: Vec<_> = edits
+        .iter()
+        .map(|operation| object_of(operation).expect("an edit object"))
+        .collect();
+    // Simulate the reconciliation the queued task sees: every edit object is
+    // still held, though only the last edit wins.
+    let mut batch = index::IndexBatch::new(&owner.app, room_id);
+    batch
+        .release_object(edits[0].unsigned.operation_id)
+        .unwrap();
+    batch
+        .release_object(edits[1].unsigned.operation_id)
+        .unwrap();
+    owner
+        .app
+        .store()
+        .commit_room_scoped_index(&batch.into_delta().unwrap())
+        .unwrap();
+    let report = owner
+        .app
+        .scoped_rooms()
+        .import_operations(
+            room_id,
+            vec![edits[0].clone(), edits[1].clone()],
+            vec![objects[0].clone(), objects[1].clone()],
+        )
+        .expect("the receiver holds the superseded objects");
+    assert!(report.rejected.is_empty(), "{report:?}");
+    for digest in &digests[..2] {
+        assert!(
+            owner
+                .app
+                .store()
+                .room_scoped_object_exists(*digest)
+                .unwrap()
+        );
+    }
+    let restored_budget = budgets(&owner);
+    assert!(restored_budget > winner_budget);
+
+    let mut batch = index::IndexBatch::new(&owner.app, room_id);
+    batch.recount_aggregate_for_test(create).unwrap();
+    owner
+        .app
+        .store()
+        .commit_room_scoped_index(&batch.into_delta().unwrap())
+        .unwrap();
+    for digest in &digests[..2] {
+        assert!(
+            !owner
+                .app
+                .store()
+                .room_scoped_object_exists(*digest)
+                .unwrap(),
+            "a superseded edit's object is reclaimed by the queued recount"
+        );
+    }
+    assert_eq!(budgets(&owner), winner_budget);
+}
+
 /// An object two of an author's publications name is stored and charged
 /// once: a batch carrying both neither charges it twice nor, past the budget,
 /// charges it while storing nothing.
