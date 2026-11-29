@@ -1,7 +1,7 @@
-// The five starter templates as bundled v1 JSON files. What a template creates (the Space's
-// name, its channels) is English whatever the interface language; only the chooser's labels
-// (`firstSpace.templates`) follow it. The plan comes from these files, the same reader an
-// imported template uses.
+// The five starter templates as bundled v1 JSON files, one per language.
+// The chooser's labels stay in `firstSpace.templates`; the plan (names,
+// channels, ordering) comes from these files, the same reader an imported
+// template uses.
 
 import { parseSpaceTemplate } from "./parseSpaceTemplate";
 import type { SpaceTemplatePlan } from "./format";
@@ -9,22 +9,24 @@ import type { SpaceTemplatePlan } from "./format";
 export const BUILTIN_TEMPLATE_IDS = ["gaming", "friends", "study", "community", "creators"] as const;
 export type BuiltinTemplateId = (typeof BUILTIN_TEMPLATE_IDS)[number];
 
-const SOURCES = import.meta.glob<unknown>("./builtin/*.json", {
+const SOURCES = import.meta.glob<unknown>("./builtin/*/*.json", {
   eager: true,
   import: "default",
 });
 
 const cache = new Map<string, SpaceTemplatePlan>();
 
-/** The bundled plan for `id`. */
-export function builtinSpaceTemplate(id: BuiltinTemplateId): SpaceTemplatePlan {
-  const cached = cache.get(id);
+/** The bundled plan for `locale` and `id`, falling back to English. */
+export function builtinSpaceTemplate(locale: string, id: BuiltinTemplateId): SpaceTemplatePlan {
+  const key = `${locale}:${id}`;
+  const cached = cache.get(key);
   if (cached !== undefined) return cached;
-  const source = SOURCES[`./builtin/${id}.json`];
-  if (source === undefined) throw new Error(`built-in template ${id} is missing`);
+  const source = SOURCES[`./builtin/${locale}/${id}.json`]
+    ?? SOURCES[`./builtin/en/${id}.json`];
+  if (source === undefined) throw new Error(`built-in template ${locale}/${id} is missing`);
   const parsed = parseSpaceTemplate(JSON.stringify(source));
-  if (!parsed.ok) throw new Error(`built-in template ${id} is invalid: ${parsed.code}`);
-  cache.set(id, parsed.plan);
+  if (!parsed.ok) throw new Error(`built-in template ${locale}/${id} is invalid: ${parsed.code}`);
+  cache.set(key, parsed.plan);
   return parsed.plan;
 }
 

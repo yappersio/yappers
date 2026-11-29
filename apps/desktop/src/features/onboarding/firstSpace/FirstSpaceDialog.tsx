@@ -57,7 +57,7 @@ export function FirstSpaceDialog({
   /** `false`: a static specimen (markup tests), rendered in place. */
   portal?: boolean;
 }) {
-  const { localeTag, messages } = useI18n();
+  const { localeTag, messages, locale } = useI18n();
   const text = messages.firstSpace;
   const navigate = useNavigate();
   const travel = useSpaceTravel();
@@ -91,7 +91,7 @@ export function FirstSpaceDialog({
   }, [open, step]);
 
   function startTemplate(id: FirstSpaceTemplateId) {
-    const plan = builtinSpaceTemplate(id);
+    const plan = builtinSpaceTemplate(locale, id);
     dispatch({ kind: "open" });
     dispatch({ kind: "name", value: plan.name });
     setTemplate(plan);

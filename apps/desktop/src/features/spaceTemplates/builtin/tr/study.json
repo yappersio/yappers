@@ -1,0 +1,27 @@
+{
+  "format": "yappers-space-template",
+  "version": 1,
+  "name": "Çalışma grubu",
+  "description": "Kaynaklar, ödev yardımı ve sakin bir çalışma odası.",
+  "locale": "tr",
+  "categories": [],
+  "channels": [
+    {
+      "name": "genel",
+      "kind": "text"
+    },
+    {
+      "name": "kaynaklar",
+      "kind": "text"
+    },
+    {
+      "name": "ödev-yardımı",
+      "kind": "text"
+    },
+    {
+      "name": "Çalışma odası",
+      "kind": "voice"
+    }
+  ],
+  "roles": []
+}

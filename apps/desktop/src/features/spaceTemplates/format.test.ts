@@ -331,14 +331,14 @@ describe("the Space template format", () => {
 
   it("validates every bundled starter template", () => {
     const sources = builtinSpaceTemplateSources();
-    expect(sources).toHaveLength(5);
+    expect(sources).toHaveLength(30);
     for (const { path, source } of sources) {
       const result = parseSpaceTemplate(JSON.stringify(source));
       expect(result, path).toMatchObject({ ok: true });
     }
   });
 
-  it("keeps Community's welcome read-only as bundled", () => {
+  it("keeps Community's welcome read-only in every language", () => {
     for (const { path, source } of builtinSpaceTemplateSources()) {
       if (!path.includes("/community.json")) continue;
       const result = parseSpaceTemplate(JSON.stringify(source));
