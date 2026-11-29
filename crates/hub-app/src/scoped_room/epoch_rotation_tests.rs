@@ -4057,3 +4057,172 @@ fn private_channel_parts_are_never_pruned() {
             .expect("prune");
     assert_eq!(pruned, 0, "a private channel's parts are never pruned");
 }
+
+/// External review (perf #1): a rotation seals off the room lock against the
+/// governance it read, and commits only while that is still the room's. A
+/// governance change that lands between the sealing and the commit -- here a
+/// member's leave another session admits -- leaves nothing committed, and the
+/// rotation that follows seals against the new governance.
+#[test]
+fn an_off_lock_rotation_commits_only_under_the_governance_it_sealed() {
+    let owner = TestAccount::create("perf1-recheck-owner");
+    let bob = TestAccount::create("perf1-recheck-bob");
+    let carol = TestAccount::create("perf1-recheck-carol");
+    let dave = TestAccount::create("perf1-recheck-dave");
+    let (room_id, general) = room_with_members(&owner, &[&bob, &carol, &dave], 1_000);
+    let before = current_epoch(&owner, room_id, general);
+    let scoped = owner.app.scoped_rooms();
+    scoped
+        .kick_member(owner.device(), room_id, bob.account_id(), 2_000)
+        .expect("owner kicks bob");
+    // Dave leaves on his own device; his leave reaches the owner while the
+    // owner's rotation is sealing.
+    dave.app
+        .scoped_rooms()
+        .leave_space(dave.device(), room_id, 2_002)
+        .expect("dave leaves");
+    let leave =
+        authoring::fetch_scope_operations(dave.app.store(), authoring::space_scope(room_id))
+            .expect("read dave's space scope");
+    let app = Arc::clone(&owner.app);
+    super::epoch_rotation::set_before_off_lock_commit_for_test(move || {
+        app.scoped_rooms()
+            .import_operations(room_id, leave, Vec::new())
+            .expect("the owner admits dave's leave");
+    });
+    let sealed_against = space_state(&owner, room_id);
+    assert!(sealed_against.is_member(dave.account_id()));
+    let committed = scoped
+        .rotate_channel_epoch_off_lock(owner.device(), &sealed_against, general, 2_010)
+        .expect("the off-lock rotation runs");
+    assert!(
+        !committed,
+        "governance moved under the sealing: nothing commits"
+    );
+    assert_eq!(current_epoch(&owner, room_id, general), before);
+    assert!(!space_state(&owner, room_id).is_member(dave.account_id()));
+
+    let state = space_state(&owner, room_id);
+    let committed = scoped
+        .rotate_channel_epoch_off_lock(owner.device(), &state, general, 2_020)
+        .expect("the off-lock rotation runs");
+    assert!(committed, "unchanged governance: the sealed epoch commits");
+    let rotated = rotated_epoch(&owner, room_id, general, &before);
+    let state = space_state(&owner, room_id);
+    assert_eq!(
+        sealed_accounts(&owner, &state, rotated.epoch_id),
+        BTreeSet::from([owner.account_id(), carol.account_id()]),
+        "neither the kicked nor the departed member holds the new key"
+    );
+    assert_eq!(refresh(&owner, &state, general), EpochRefresh::Fresh);
+}
+
+/// External review (perf #1): a manager's send pays a due rotation off the
+/// room lock, before its own locked refresh, for a private channel too, with
+/// the same result as the locked rotation: every remaining reader sealed.
+#[test]
+fn a_send_pays_a_private_channels_due_rotation_off_the_lock() {
+    let owner = TestAccount::create("perf1-private-owner");
+    let bob = TestAccount::create("perf1-private-bob");
+    let carol = TestAccount::create("perf1-private-carol");
+    let (room_id, _) = room_with_members(&owner, &[&bob, &carol], 1_000);
+    let scoped = owner.app.scoped_rooms();
+    let random = scoped
+        .create_channel_with_access(owner.device(), room_id, "random", &[], 1_500)
+        .expect("create a private channel");
+    scoped
+        .grant_channel_access_to_members(owner.device(), room_id, random, 1_510)
+        .expect("grant the members the channel");
+    let before = current_epoch(&owner, room_id, random);
+    scoped
+        .kick_member(owner.device(), room_id, bob.account_id(), 2_000)
+        .expect("owner kicks bob");
+    scoped.pay_due_rotation_before_lock(owner.device(), room_id, random, 2_010);
+    let rotated = rotated_epoch(&owner, room_id, random, &before);
+    let state = space_state(&owner, room_id);
+    assert_eq!(
+        sealed_accounts(&owner, &state, rotated.epoch_id),
+        BTreeSet::from([owner.account_id(), carol.account_id()])
+    );
+    send(&owner, room_id, random, "after the kick", 2_020);
+    assert_eq!(
+        current_epoch(&owner, room_id, random),
+        rotated,
+        "the locked refresh finds the channel fresh and rotates no more"
+    );
+}
+
+/// External review (perf #1), measured: how long a rotation holds the room
+/// lock -- what every admission and send of the Space waits for -- before
+/// and after the sealing moved off it, in a Space of `HUB_ROTATION_MEMBERS`
+/// members (default 1,000) and 50 public channels. Every member is a real
+/// account (created without a password, so no vault KDF runs) whose
+/// authority the owner holds; the roster is shaped onto the owner's
+/// governance, so no join is replayed. Before, the lock covered the sealing
+/// and the finish (signing, the bundle's write); after, only the finish.
+/// Each phase is timed alone, three times.
+#[test]
+#[ignore = "measurement: creates HUB_ROTATION_MEMBERS accounts; run with --ignored --nocapture"]
+fn rotation_lock_hold_before_and_after_at_scale() {
+    use std::time::Instant;
+
+    let members: usize = std::env::var("HUB_ROTATION_MEMBERS")
+        .ok()
+        .and_then(|text| text.parse().ok())
+        .unwrap_or(1_000);
+    let owner = TestAccount::create("perf1-bench-owner");
+    let (room_id, _) = room_with_members(&owner, &[], 1_000);
+    let scoped = owner.app.scoped_rooms();
+    let mut channels = Vec::new();
+    for index in 0..50_u64 {
+        channels.push(
+            scoped
+                .create_channel(owner.device(), room_id, &format!("c{index}"), 1_100 + index)
+                .expect("create a public channel"),
+        );
+    }
+    let created = Instant::now();
+    let mut roster = BTreeSet::from([owner.account_id()]);
+    for _ in 0..members.saturating_sub(1) {
+        let dir = tempfile::tempdir().expect("member directory");
+        let app = Arc::new(HubApp::open(Some(dir.path())).expect("open member app"));
+        app.create_account(InitialVaultProtector::WindowsUser)
+            .expect("create member account");
+        scoped.register_account_authority(
+            app.scoped_rooms()
+                .local_account_authority(room_id)
+                .expect("member authority"),
+        );
+        roster.insert(app.store().local_identity().unwrap().unwrap().account_id());
+    }
+    let shaped = space_state(&owner, room_id).with_member_roster_for_test(roster);
+    assert_eq!(shaped.members().count(), members);
+    let channel = channels[0];
+    let author = scoped
+        .local_account_authority(room_id)
+        .expect("owner authority");
+    println!(
+        "PERF1 members={members} channels={} setup_s={}",
+        channels.len(),
+        created.elapsed().as_secs()
+    );
+    let bundles = super::key_bundle::BUNDLE_ROTATIONS_ENABLED;
+    for round in 0..3_u64 {
+        let started = Instant::now();
+        let sealed = scoped
+            .seal_channel_epoch(owner.device(), &author, &shaped, channel, &[], bundles)
+            .expect("seal");
+        let seal_ms = started.elapsed().as_millis();
+        let finishing = Instant::now();
+        let _owner_lock = scoped.room_owner(room_id).expect("room lock");
+        let _guard = _owner_lock.lock().unwrap();
+        scoped
+            .finish_channel_epoch(owner.device(), &author, &shaped, sealed, &[], 3_000 + round)
+            .expect("finish");
+        let finish_ms = finishing.elapsed().as_millis();
+        println!(
+            "PERF1 round={round} seal_ms={seal_ms} finish_ms={finish_ms} lock_held_before_ms={} lock_held_after_ms={finish_ms}",
+            seal_ms + finish_ms
+        );
+    }
+}

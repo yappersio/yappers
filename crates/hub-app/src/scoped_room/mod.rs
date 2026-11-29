@@ -4356,6 +4356,7 @@ impl ScopedRoomUseCases {
         enforce_word_filter: bool,
         poll: Option<&polls::PollDraft>,
     ) -> Result<ScopedMessageSent, ScopedRoomError> {
+        self.pay_due_rotation_before_lock(device, room_id, channel_id, now_ms);
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
         self.settle_permissions_held(room_id, PermissionTarget::Channel(channel_id))?;
@@ -4739,6 +4740,7 @@ impl ScopedRoomUseCases {
         rich: Option<ScopedBotRich>,
         now_ms: u64,
     ) -> Result<ScopedMessageSent, ScopedRoomError> {
+        self.pay_due_rotation_before_lock(device, room_id, channel_id, now_ms);
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
         self.settle_permissions_held(room_id, PermissionTarget::Channel(channel_id))?;

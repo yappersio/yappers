@@ -409,6 +409,7 @@ impl ScopedRoomUseCases {
             operations: Vec::new(),
         };
         let held = index::counted_key_holders(self.app.store(), state, epoch.epoch_id)?;
+        let space_channels = space_line_channels(state);
         let mut grants = Vec::new();
         for (account, membership) in recipients {
             if state.membership(*account) != Some(*membership) {
@@ -420,9 +421,15 @@ impl ScopedRoomUseCases {
                 Err(error) => return Err(error),
             };
             // At most the recipient's served devices; never enumerate other members on join.
-            for grant in
-                seal_root_to_account(device, author, state, &material, &recipient, *membership)?
-            {
+            for grant in seal_root_to_account(
+                device,
+                author,
+                state,
+                &material,
+                &recipient,
+                *membership,
+                &space_channels,
+            )? {
                 let target = &grant.entry.device;
                 if !held.contains(&(*account, target.device_id, target.device_generation)) {
                     grants.push(grant);
@@ -489,6 +496,27 @@ impl ScopedRoomUseCases {
         link_history: bool,
         now_ms: u64,
     ) -> Result<Option<AudienceEpoch>, ScopedRoomError> {
+        self.seal_audience_epoch(device, state, channel, pending, link_history)?
+            .map(|sealed| self.finish_audience_epoch(device, state, sealed, pending, now_ms))
+            .transpose()
+    }
+
+    /// [`Self::prepare_audience_epoch`]'s part that needs no room lock: the
+    /// new root, or the current one when it can be reused, and a new root
+    /// sealed to every member's served devices, assembled as a bundle above
+    /// a small one. It reads `state` and the store and writes nothing but
+    /// the key caches, so a rotation runs it against a governance snapshot
+    /// with no lock held and commits with
+    /// [`Self::finish_audience_epoch`] only while that snapshot is still the
+    /// room's governance.
+    pub(super) fn seal_audience_epoch(
+        &self,
+        device: &DeviceKeyBundle,
+        state: &GovernanceState,
+        channel: &ChannelKeyEpochIdBody,
+        pending: &[SignedRoomScopedOperation],
+        link_history: bool,
+    ) -> Result<Option<SealedAudienceEpoch>, ScopedRoomError> {
         let Some(audience_id) = state.channel_audience(channel.channel_id) else {
             return Ok(None);
         };
@@ -511,13 +539,13 @@ impl ScopedRoomUseCases {
             let mut binding = carrier.audience.unwrap();
             binding.operation = Some(carrier.operation_id);
             binding.policy_stamp = state.channel_policy_stamp(channel.channel_id);
-            return Ok(Some(AudienceEpoch {
+            return Ok(Some(SealedAudienceEpoch::Reused(Box::new(AudienceEpoch {
                 binding,
                 root: (**carrier.audience_root.as_ref().unwrap()).clone(),
                 key,
                 history,
                 operations: Vec::new(),
-            }));
+            }))));
         }
         let mut entropy = OsEntropy;
         let key = AudienceRootKey::generate(&mut entropy)?;
@@ -592,7 +620,7 @@ impl ScopedRoomUseCases {
             .app
             .scoped_room_runtime
             .cache_audience_roots(root_id, (key, Some(history)));
-        let mut material = AudienceEpoch {
+        let material = AudienceEpoch {
             binding,
             root,
             key,
@@ -612,6 +640,7 @@ impl ScopedRoomUseCases {
         action.ext.audience = Some(binding);
         action.ext.audience_root = Some(material.root.clone());
         let author = self.local_account_authority(state.room_id())?;
+        let space_channels = space_line_channels(state);
         let mut grants = Vec::new();
         let mut skipped = Vec::new();
         for (account, membership) in state.members() {
@@ -624,7 +653,13 @@ impl ScopedRoomUseCases {
                 Err(error) => return Err(error),
             };
             grants.extend(seal_root_to_account(
-                device, &author, state, &material, &recipient, membership,
+                device,
+                &author,
+                state,
+                &material,
+                &recipient,
+                membership,
+                &space_channels,
             )?);
         }
         // The Space root seals to every member. Above a small bundle, publish
@@ -656,6 +691,47 @@ impl ScopedRoomUseCases {
             action.ext.key_bundle = Some(bundle.commitment().map_err(|_| {
                 ScopedRoomError::Rejected(hub_room::ScopedRejectReason::InvalidPayload)
             })?);
+        }
+        Ok(Some(SealedAudienceEpoch::Fresh(Box::new(
+            FreshAudienceEpoch {
+                material,
+                action,
+                line,
+                channel_id: channel.channel_id,
+                grants,
+                skipped,
+                bundle,
+            },
+        ))))
+    }
+
+    /// [`Self::prepare_audience_epoch`]'s part under the room lock: what
+    /// [`Self::seal_audience_epoch`] sealed, its owed readers noted, its root
+    /// announcement signed after `pending`, and its bundle kept or its seals
+    /// authored. Cheap: one signature per operation and the bundle's write.
+    pub(super) fn finish_audience_epoch(
+        &self,
+        device: &DeviceKeyBundle,
+        state: &GovernanceState,
+        sealed: SealedAudienceEpoch,
+        pending: &[SignedRoomScopedOperation],
+        now_ms: u64,
+    ) -> Result<AudienceEpoch, ScopedRoomError> {
+        let fresh = match sealed {
+            SealedAudienceEpoch::Reused(material) => return Ok(*material),
+            SealedAudienceEpoch::Fresh(fresh) => *fresh,
+        };
+        let FreshAudienceEpoch {
+            mut material,
+            action,
+            line,
+            channel_id,
+            grants,
+            skipped,
+            bundle,
+        } = fresh;
+        let author = self.local_account_authority(state.room_id())?;
+        if bundle.is_some() {
             // Review R5: a member skipped for want of its authority stays
             // owed the root, never silently a holder.
             epoch_rotation::note_skipped(self.app.store(), material.binding.epoch, &skipped)?;
@@ -709,7 +785,7 @@ impl ScopedRoomUseCases {
                 device,
                 &author,
                 state,
-                channel.channel_id,
+                channel_id,
                 &batch,
                 grants,
                 now_ms,
@@ -719,9 +795,50 @@ impl ScopedRoomUseCases {
             material.operations.extend(sealed);
         }
         material.binding.operation = Some(announcement.unsigned.operation_id);
-        material.binding.policy_stamp = state.channel_policy_stamp(channel.channel_id);
-        Ok(Some(material))
+        material.binding.policy_stamp = state.channel_policy_stamp(channel_id);
+        Ok(material)
     }
+}
+
+/// What [`ScopedRoomUseCases::seal_audience_epoch`] prepares without the
+/// room lock.
+pub(super) enum SealedAudienceEpoch {
+    /// The current root, still unexposed: nothing to seal or announce.
+    Reused(Box<AudienceEpoch>),
+    /// A new root, sealed to every member it could resolve.
+    Fresh(Box<FreshAudienceEpoch>),
+}
+
+impl SealedAudienceEpoch {
+    /// The root's material: its binding, context and keys.
+    pub(super) fn material(&self) -> &AudienceEpoch {
+        match self {
+            Self::Reused(material) => material.as_ref(),
+            Self::Fresh(fresh) => &fresh.material,
+        }
+    }
+}
+
+/// A new audience root, sealed and not yet announced.
+pub(super) struct FreshAudienceEpoch {
+    material: AudienceEpoch,
+    action: hub_core::room_scoped_control::ChannelKeyEpochAnnouncementAction,
+    line: hub_core::ids::RoomChannelId,
+    channel_id: hub_core::ids::RoomChannelId,
+    grants: Vec<authoring::SealedEpochKey>,
+    skipped: Vec<hub_core::ids::AccountId>,
+    bundle: Option<hub_core::key_bundle::KeyBundle>,
+}
+
+/// The channels on the Space's key line: the public ones, whose whole
+/// history a reader must hold for the root's history key to be sealed to
+/// it. Read once per rotation, never once per member.
+pub(super) fn space_line_channels(state: &GovernanceState) -> Vec<hub_core::ids::RoomChannelId> {
+    state
+        .channels()
+        .filter(|(id, _)| state.channel_line(*id) == Some(state.space_line()))
+        .map(|(id, _)| id)
+        .collect()
 }
 
 pub(super) fn seal_root_to_account(
@@ -731,13 +848,13 @@ pub(super) fn seal_root_to_account(
     material: &AudienceEpoch,
     recipient: &AcceptedRoomAccountAuthority,
     membership: RoomOperationId,
+    space_channels: &[hub_core::ids::RoomChannelId],
 ) -> Result<Vec<authoring::SealedEpochKey>, ScopedRoomError> {
     let mut grants = Vec::new();
     let mut entropy = OsEntropy;
-    let history = state
-        .channels()
-        .filter(|(id, _)| state.channel_line(*id) == Some(state.space_line()))
-        .all(|(id, _)| epoch_rotation::reads_whole_history(state, recipient.account_id(), id))
+    let history = space_channels
+        .iter()
+        .all(|id| epoch_rotation::reads_whole_history(state, recipient.account_id(), *id))
         .then_some(material.history.as_deref())
         .flatten();
     for entry in epoch_rotation::served_devices(recipient) {

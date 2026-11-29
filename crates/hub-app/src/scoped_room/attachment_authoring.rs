@@ -1053,6 +1053,7 @@ impl ScopedRoomUseCases {
         // every attachment's own origin publication (each depending on the
         // one before it as its causal predecessor), then the referencing
         // message. No `.await` occurs anywhere in this method.
+        self.pay_due_rotation_before_lock(device, room_id, channel_id, now_ms);
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
         self.settle_permissions_held(room_id, PermissionTarget::Channel(channel_id))?;
