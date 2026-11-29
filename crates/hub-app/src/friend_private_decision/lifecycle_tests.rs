@@ -303,7 +303,8 @@ fn ended_pair_retires_only_after_owned_control_finishes_and_new_public_head_reac
             .flat_map(|source| source.accepted())
             .any(|operation| operation.operation().unsigned.operation_id == ignored.operation_id)
     );
-    // The R4 path uses the same actual IGNORE+RETIRE with local admission order.
+    // The R4 path frees the oldest stranger's slot in local admission order; a stranger's
+    // pair is forgotten whole, so it costs no retired slot (NET-10).
     let oldest = AcceptedFixture::with_pending_request(true);
     assert!(
         oldest
@@ -334,7 +335,7 @@ fn ended_pair_retires_only_after_owned_control_finishes_and_new_public_head_reac
             .usage(oldest.local.account_id())
             .unwrap()
             .retired_peer_reservation_count,
-        1
+        0
     );
     // A source holding only one pending request is never evicted for a newcomer, and the
     // local drop writes no signed IGNORE or RETIRE.
@@ -1299,6 +1300,105 @@ fn install_manifest(app: &HubApp, account: &AccountFixture) {
         account.proof.manifest.decode().unwrap().manifest_id,
     )
     .unwrap();
+}
+
+/// R2/NET-10: an expired stranger's request leaves nothing behind -- no live or retired peer
+/// slot, no relationship document, no usage -- however many strangers expire.
+#[test]
+fn an_expired_stranger_request_leaves_no_trace() {
+    let pending = AcceptedFixture::with_pending_request(true);
+    let account = pending.local.account_id();
+    let peer = pending.peer.account_id();
+    let store = pending.app.store();
+    let before = store.relationships().usage(account).unwrap();
+    let (_, created_at) = pending
+        .app
+        .friend_private_decisions()
+        .unanswered_request_created_at(account, peer)
+        .unwrap()
+        .expect("the request waits");
+    assert_eq!(
+        pending
+            .app
+            .friend_private_decisions()
+            .expire_unanswered_requests(
+                &pending.local.device(0),
+                created_at + crate::friend_private_decision::UNANSWERED_REQUEST_LIFETIME_MS,
+            )
+            .unwrap(),
+        1
+    );
+    let after = store.relationships().usage(account).unwrap();
+    assert_eq!(after.retired_peer_reservation_count, 0, "no retired slot");
+    assert_eq!(
+        after.peer_reservation_count + 1,
+        before.peer_reservation_count,
+        "the stranger's live slot is free"
+    );
+    assert_eq!(
+        after.materialized_document_count + 1,
+        before.materialized_document_count
+    );
+    assert!(after.record_count < before.record_count);
+    assert!(after.event_count < before.event_count);
+    assert_eq!(
+        pending
+            .app
+            .action_projection(account)
+            .unwrap()
+            .0
+            .pending_inbound_slots(),
+        0
+    );
+    store.audit_relationships_for_tests().unwrap();
+}
+
+/// R1/A2: a stranger's request evicted from a full window for a newcomer leaves nothing
+/// behind: no live peer slot it can never give back, no document, no evicted marker.
+#[test]
+fn an_evicted_stranger_request_leaves_no_trace() {
+    let pending = AcceptedFixture::with_pending_request(true);
+    let account = pending.local.account_id();
+    let peer = pending.peer.account_id();
+    let store = pending.app.store();
+    // An older request from the same source makes it the hot one; the real pending request
+    // is that source's newest, so it is the one evicted.
+    store
+        .relationships()
+        .insert_older_inbound_for_test(account, AccountId::from_bytes([0xE1; 32]), peer)
+        .unwrap();
+    let before = store.relationships().usage(account).unwrap();
+    assert!(
+        pending
+            .app
+            .friend_private_decisions()
+            .evict_newest_pending_for_incoming(AccountId::from_bytes([0xF4; 32]))
+            .unwrap()
+    );
+    let after = store.relationships().usage(account).unwrap();
+    assert_eq!(
+        after.peer_reservation_count + 1,
+        before.peer_reservation_count,
+        "the evicted stranger keeps no live slot"
+    );
+    assert_eq!(after.retired_peer_reservation_count, 0);
+    assert_eq!(
+        store
+            .relationships()
+            .evicted_inbound_request(account, peer)
+            .unwrap(),
+        None,
+        "no evicted marker stays"
+    );
+    assert!(
+        pending
+            .app
+            .friend_private_decisions()
+            .unanswered_request_created_at(account, peer)
+            .unwrap()
+            .is_none()
+    );
+    store.audit_relationships_for_tests().unwrap();
 }
 
 /// Owner 2026-11-22: a stranger's request left unanswered for a month expires on its own,

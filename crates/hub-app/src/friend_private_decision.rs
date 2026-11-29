@@ -624,10 +624,13 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
     }
 
     /// Owner 2026-11-22: a stranger's request left unanswered for
-    /// [`UNANSWERED_REQUEST_LIFETIME_MS`] is ignored and retired, oldest arrival first, at most
+    /// [`UNANSWERED_REQUEST_LIFETIME_MS`] expires, oldest arrival first, at most
     /// [`EXPIRY_SWEEP_REQUESTS`] a pass, so the pending window frees itself without anyone's
     /// action. The walk stops at the first request still inside its lifetime: arrival order
     /// follows creation closely enough, and a request that arrived late only expires later.
+    /// A stranger's pair (nothing but the peer's own requests) is forgotten whole, so an
+    /// expired stranger keeps no live or retired peer slot (R2/NET-10); any other pair is
+    /// ignored and retired. Every device reaches the same end at the same signed time.
     /// Returns how many expired.
     pub(crate) fn expire_unanswered_requests(
         &self,
@@ -660,6 +663,19 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                 };
                 if now_ms.saturating_sub(created_at) < UNANSWERED_REQUEST_LIFETIME_MS {
                     return Ok(expired);
+                }
+                if self
+                    .app
+                    .store()
+                    .relationships()
+                    .forget_stranger_pair(account, peer)?
+                {
+                    self.app
+                        .account_view_after_write(account)
+                        .map_err(|error| end_friendship_error(error.into()))?;
+                    self.app.notify_account_state_changed(account);
+                    expired += 1;
+                    continue;
                 }
                 self.apply(
                     device,
@@ -754,6 +770,25 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                 .eviction_cursor(account, page.next_sequence);
             return Ok(false);
         };
+        // NET-10: a stranger's pair is forgotten whole, so the replacement costs
+        // no retired peer slot.
+        if self
+            .app
+            .store()
+            .relationships()
+            .forget_stranger_pair(account, peer)?
+        {
+            budget.spend();
+            self.app.action_slots.eviction_cursor(account, None);
+            self.app
+                .action_slots
+                .set_synced_eviction_cursor(account, None);
+            self.app
+                .account_view_after_write(account)
+                .map_err(|error| end_friendship_error(error.into()))?;
+            self.app.notify_account_state_changed(account);
+            return Ok(true);
+        }
         // A signed IGNORE is a real mutation even if a racing metadata quota
         // later prevents RETIRE; charge it and refuse the replacement honestly.
         self.apply(

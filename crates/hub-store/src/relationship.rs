@@ -13,6 +13,7 @@ pub(crate) mod reservation;
 pub(crate) mod retirement;
 #[cfg(all(test, windows))]
 mod retirement_tests;
+mod stranger_pair;
 mod sync;
 pub use request_nodes::MIN_RENEWAL_INTERVAL_MS;
 pub use retirement::RelationshipSyncedInboundOrderPage;

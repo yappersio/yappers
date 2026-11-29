@@ -684,6 +684,43 @@ pub(super) fn release_usage(
     Ok(())
 }
 
+/// Gives back one forgotten peer reservation (R1/R2: a stranger's unanswered pair), with its
+/// materialized document when it had one.
+pub(super) fn release_reservation(
+    account: &mut repository_usage::RelationshipUsage,
+    directory: &mut repository_usage::RelationshipDirectoryUsage,
+    materialized: bool,
+) -> Result<(), RelationshipStoreError> {
+    let corrupt = || RelationshipStoreError::Corrupt("released reservation exceeds usage");
+    account.peer_reservation_count = account
+        .peer_reservation_count
+        .checked_sub(1)
+        .ok_or_else(corrupt)?;
+    directory.peer_reservation_count = directory
+        .peer_reservation_count
+        .checked_sub(1)
+        .ok_or_else(corrupt)?;
+    account.peer_reservation_bytes = account
+        .peer_reservation_bytes
+        .checked_sub(reservation::RESERVATION_QUOTA_BYTES)
+        .ok_or_else(corrupt)?;
+    directory.peer_reservation_bytes = directory
+        .peer_reservation_bytes
+        .checked_sub(reservation::RESERVATION_QUOTA_BYTES)
+        .ok_or_else(corrupt)?;
+    if materialized {
+        account.materialized_document_count = account
+            .materialized_document_count
+            .checked_sub(1)
+            .ok_or_else(corrupt)?;
+        directory.materialized_document_count = directory
+            .materialized_document_count
+            .checked_sub(1)
+            .ok_or_else(corrupt)?;
+    }
+    Ok(())
+}
+
 /// Writes the account and directory usage. The caller names the view touch the write makes:
 /// [`persist_peer_usage`] for one pair's evidence, [`persist_account_usage`] for the account's
 /// own. The reservations, publications and staging the view reads move together with the usage.

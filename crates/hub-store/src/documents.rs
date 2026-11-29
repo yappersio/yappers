@@ -1441,6 +1441,31 @@ pub(crate) fn replace_relationship_document_in_transaction(
     })
 }
 
+/// Removes a relationship document with its checkpoint and peer sync states in `write`
+/// (R1/R2: a stranger's unanswered pair is forgotten whole). The caller releases the
+/// relationship usage the document held. Returns whether there was one.
+pub(crate) fn remove_relationship_document_in_transaction(
+    write: &redb::WriteTransaction,
+    descriptor: &RelationshipDocumentDescriptor,
+) -> Result<bool, DocumentStoreError> {
+    validate_relationship_descriptor(descriptor)?;
+    let account_id = descriptor.account_id();
+    let key = document_key(account_id, descriptor.document_id);
+    if !account_state::remove_in_write(
+        write,
+        account_id,
+        key.as_slice(),
+        Some(descriptor.id_body.peer_account),
+    )? {
+        return Ok(false);
+    }
+    write
+        .open_table(schema::CHECKPOINTS)?
+        .remove(key.as_slice())?;
+    remove_peer_states(write, account_id, descriptor.document_id)?;
+    Ok(true)
+}
+
 pub(crate) fn load_relationship_document_in_read(
     read: &redb::ReadTransaction,
     descriptor: &RelationshipDocumentDescriptor,
