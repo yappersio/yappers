@@ -8,10 +8,12 @@ import type { ScopedPermission } from "../../bridge/scopedRolesBridge";
 import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 import { SCOPED_PERMISSIONS } from "../../bridge/scopedValidation";
 import { I18nProvider } from "../../i18n/I18nProvider";
+import { enCatalog } from "../../i18n/catalogs/en";
+import { trCatalog } from "../../i18n/catalogs/tr";
 import type { ExperienceId } from "../../shared/theme/experiences";
 import { getThemePack } from "../../shared/theme/packRegistry";
 
-import { MeshFoot, ScopedMemberPanel } from "./ScopedMemberPanel";
+import { MeshFoot, ScopedMemberPanel, memberCountBreakdown } from "./ScopedMemberPanel";
 import { ScopedMemberSections } from "./ScopedMemberSections";
 import type { ScopedMemberPaging } from "./scopedMemberPaging";
 
@@ -903,17 +905,30 @@ describe("bots in the member list (docs/design/bot-accounts.md)", () => {
     expect(render(false)).not.toContain('data-scope="bot-badge"');
   });
 
-  it("says under its header how many bots the Space has, and nothing without one", () => {
+  it("puts the people and bot breakdown on the count's hover tip, and draws no bots row", () => {
     paging.current = { next: null, total: withBot.members.length, bots: 1 };
     const html = render(false, withBot);
-    // A row of its own right after the header: the heading keeps its count whole in every look.
     const header = html.slice(html.indexOf('data-part="header"'), html.indexOf("</header>"));
-    expect(header).not.toContain('data-part="bots"');
-    const after = html.slice(html.indexOf("</header>"));
-    expect(after.indexOf('data-part="bots-row"')).toBeGreaterThan(-1);
-    expect(after.indexOf('data-part="bots-row"')).toBeLessThan(after.indexOf('data-part="row"'));
-    expect(after).toContain("1 bot");
+    const countStart = header.indexOf('data-part="count"');
+    const count = header.slice(countStart, header.indexOf(">", countStart) + 1);
+    expect(count).toContain('data-tooltip="description"');
+    expect(count).toContain('tabindex="0"');
+    expect(header).not.toContain('data-part="bots-row"');
+    expect(html).not.toContain('data-part="bots-row"');
+    expect(html).not.toContain('data-part="bots"');
+    // The tip's copy, opened by hover or focus through HubTooltip, names both kinds of member.
+    expect(memberCountBreakdown(withBot.members.length, 1, enCatalog.spaceAdmin)).toBe(
+      "3 members (2 people · 1 bot)",
+    );
+    expect(memberCountBreakdown(withBot.members.length, 1, trCatalog.spaceAdmin)).toBe(
+      "3 üye (2 kişi · 1 bot)",
+    );
+    // With no bots the tip would only repeat the count, so the count stays a plain readout.
+    expect(memberCountBreakdown(withBot.members.length, 0, enCatalog.spaceAdmin)).toBeNull();
     paging.current = { next: null, total: readyEntry.members.length, bots: 0 };
-    expect(render(false)).not.toContain('data-part="bots"');
+    const plain = render(false);
+    const plainStart = plain.indexOf('data-part="count"');
+    expect(plain.slice(plainStart, plain.indexOf(">", plainStart) + 1)).not.toContain("data-tooltip");
+    expect(plain).not.toContain('data-part="bots-row"');
   });
 });

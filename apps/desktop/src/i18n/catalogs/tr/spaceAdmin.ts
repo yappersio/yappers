@@ -130,7 +130,8 @@ export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
   showAll: (total: number) => (total === 1 ? "1 üyeyi göster" : `${total} üyenin tümünü göster`),
   showHereNow: "Burada olanları göster",
   botsCount: (count: number) => `${count} bot`,
-  botsCountHelp: "Botlar bu Space'teki mesajları üyeler gibi okur.",
+  membersBreakdown: (total: number, people: number, bots: number) =>
+    `${total} üye (${people} kişi · ${bots} bot)`,
   spaceIdLabel: "Space kimliği",
   linkedPeers: (count: number) => (count === 0 ? "Şu an canlı bağlantı yok" : `${count} kişiye bağlı`),
   directCount: (count: number) => `${count} doğrudan`,
