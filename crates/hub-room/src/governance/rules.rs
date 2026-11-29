@@ -5515,14 +5515,16 @@ impl<'a> Ctx<'a> {
     /// `node`'s causal past (graph structure, the same on every peer: an
     /// author whose clock runs behind the moderator's still saw the guard,
     /// and a record backdated under a guard cannot name what came after it).
-    /// The walk runs only for a guard signed after `node`'s claimed time.
+    /// The walk runs only for a guard signed after `node`'s claimed time, and
+    /// is memoised per guard ([`Graph::reaches_memo`]): a chain of backdated
+    /// records walks each record above the guard once, never once per record.
     pub(super) fn guard_in_force(&self, node: NodeId, guard: NodeId) -> bool {
         let bound = self
             .record(node)
             .body()
             .created_at_ms
             .saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
-        self.record(guard).body().created_at_ms <= bound || self.graph.reaches(node, guard)
+        self.record(guard).body().created_at_ms <= bound || self.graph.reaches_memo(node, guard)
     }
 
     fn group_approval_required(&self, at: NodeId) -> bool {

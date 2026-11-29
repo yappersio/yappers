@@ -343,6 +343,43 @@ fn a_skewed_inviter_that_saw_the_raise_keeps_its_generation() {
     assert_eq!(evaluator.membership(FOURTH), Some(join));
 }
 
+/// Cost (no super-linear governance): `count` invites a member signs on
+/// one chain, each dated well before a join guard signed later and each
+/// deeper than it, ask whether the guard is in their causal past. The
+/// ancestry visits that costs over the whole history.
+fn backdated_chain_visits(count: usize) -> u64 {
+    let cast = cast_with_fourth();
+    let mut story = Story::new(&cast, 469, member_bits().union(RoomPermissions::INVITE));
+    let (member, third) = join_both(&mut story);
+    let claimed = story.builder.step;
+    story.builder.step += 2 * PHASE;
+    let _guard = guard_record(&mut story, 0, false, 1, vec![member, third]);
+    let after = story.builder.step;
+    story.builder.step = claimed;
+    let mut previous = member;
+    for _ in 0..count {
+        previous = invite_under(&mut story, 2, FOURTH, 1, vec![previous]);
+    }
+    story.builder.step = after;
+    let inputs = story.inputs();
+    let _no_oracles = super::without_oracles();
+    evaluate(&inputs).ancestry_walk_visits()
+}
+
+/// A member with the invite right signing a long chain of backdated
+/// invites costs ancestry visits linear in the chain: twice the invites
+/// cost about twice the visits, never a walk per invite down the chain.
+#[test]
+fn backdated_invites_cost_linear_guard_checks() {
+    let few = backdated_chain_visits(150);
+    let many = backdated_chain_visits(300);
+    eprintln!("backdated invite chain: 150 -> {few} visits, 300 -> {many} visits");
+    assert!(
+        many * 2 <= few * 5,
+        "guard checks of backdated invites grew super-linearly: {few} -> {many}"
+    );
+}
+
 /// Forward compatibility: a build that does not know a moderation pack kind
 /// -- here the next odd code, as an older build reads 69 or 71 -- stores
 /// the record without effect, reports that the Space needs an update, and
