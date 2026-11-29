@@ -1181,14 +1181,24 @@ async fn admit_scoped_attachment_get(
     intent: hub_core::space_blob_get::SpaceBlobGetIntentV1,
     class: ServeClass,
 ) -> Result<ServeAdmission, AbortReason> {
+    let digest = intent.digest().map_err(|_| AbortReason::Permission)?;
     if class == ServeClass::Policy {
+        // M20: only a requester holding this GET's permit hears that a held copy is busy; any
+        // other peer is refused as for a blob this device does not hold.
+        let now_ms = system_now_ms().map_err(|_| AbortReason::Permission)?;
+        if !app
+            .scoped_room_runtime
+            .attachment_permits()
+            .holds(endpoint_id, digest, &intent, now_ms)
+        {
+            return Err(AbortReason::Permission);
+        }
         require_policy_admission(
             app,
             *signals.borrow(),
             active_policy_serves.load(Ordering::Acquire),
         )?;
     }
-    let digest = intent.digest().map_err(|_| AbortReason::Permission)?;
     let mut bytes = [0_u8; 16];
     OsEntropy
         .fill(&mut bytes)

@@ -1758,6 +1758,29 @@ async fn a_copy_is_served_only_while_resharing_is_on_and_not_paused() {
     assert_eq!(active.load(Ordering::Acquire), 0);
 }
 
+/// M20: a peer holding no permit learns nothing of a held copy -- a paused or busy copy
+/// refuses it as a blob this device does not hold, never as `RateLimited`.
+#[tokio::test]
+async fn a_peer_without_a_permit_cannot_tell_a_held_copy_from_none() {
+    let fixture = setup_scoped_attachment_fixture().await;
+    make_copy(&fixture);
+    let stranger = IrohEndpointId::from_bytes([0x77; 32]);
+    let active = Arc::new(AtomicU16::new(0));
+    change_policy(&fixture, |policy| policy.paused = true);
+    let refused = admit(&fixture, &allowed_signals(), &active, stranger).await;
+    assert_eq!(refused.err(), Some(AbortReason::Permission));
+    change_policy(&fixture, |policy| policy.paused = false);
+    let busy = Arc::new(AtomicU16::new(u16::MAX));
+    let refused = admit(&fixture, &allowed_signals(), &busy, stranger).await;
+    assert_eq!(refused.err(), Some(AbortReason::Permission));
+    let constrained = signals(
+        crate::ContentResourceCondition::Constrained,
+        crate::ContentResourceCondition::Allowed,
+    );
+    let refused = admit(&fixture, &constrained, &active, stranger).await;
+    assert_eq!(refused.err(), Some(AbortReason::Permission));
+}
+
 #[tokio::test]
 async fn own_uploads_are_served_whatever_the_settings_say() {
     let fixture = setup_scoped_attachment_fixture().await;
