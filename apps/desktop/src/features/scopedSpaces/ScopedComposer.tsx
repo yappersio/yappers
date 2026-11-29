@@ -9,6 +9,7 @@ import {
   subscribeWebxdcDrafts,
 } from "../webxdc/webxdcDraft";
 import { useMergeRefs } from "@floating-ui/react";
+import { appLockCovers } from "../lock/appLockStore";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { MESSAGE_COUNTER_FROM, MESSAGE_TEXT_MAX_CHARACTERS, utf8ByteLength } from "../../shared/format/textLimits";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
@@ -34,6 +35,7 @@ import {
   type ComposerFeedback,
   type ComposerSendState,
 } from "../../shared/ui/composite/HubComposer";
+import { insertDroppedText } from "../../shared/ui/composite/composerDropModel";
 import type { ComposerCounter } from "../../shared/ui/composite/sendMorphModel";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { askAboutUnstrippedAttachments } from "../composer/unstrippedAttachments";
@@ -615,8 +617,8 @@ export function ScopedComposer({
   }
   usePerfReportDelivery(replyKey, addFiles);
 
-  async function dropFiles(paths: string[]) {
-    if (readOnly) return;
+  async function dropFilePaths(paths: string[]) {
+    if (appLockCovers() || readOnly) return;
     if (!attachAllowed) {
       setFeedback({ tone: "danger", text: newcomer !== null && canAttach ? text.attachNewcomer(newcomer) : text.attachFilesNotAllowed });
       return;
@@ -626,6 +628,17 @@ export function ScopedComposer({
       return;
     }
     report(await addDroppedFiles(paths, adder));
+  }
+
+  // A text dropped on the composer goes into the draft at its caret (or at the end), never out.
+  function dropText(text: string, start: number, end: number) {
+    if (appLockCovers() || readOnly) return;
+    const inserted = insertDroppedText(latestValue.current, text, start, end, SCOPED_MESSAGE_MAX_LENGTH);
+    if (inserted === null) return;
+    logoComposerInput();
+    wordFilter.typed();
+    if (sendState === "failed" || sendState === "confirmed") setSendState("idle");
+    edit(inserted.value, inserted.caret);
   }
 
   const onPaste = useComposerPaste({
@@ -639,10 +652,16 @@ export function ScopedComposer({
     addFiles,
   });
 
-  // Files dropped on the channel, its timeline or its composer, land in the tray.
+  // Files dropped on the channel, its timeline or its composer, land in the tray. A text drop on
+  // the composer is the draft's; the app lock and a locked chat have no input to write into.
   const drop = useFileDrop({
     zone: () => root.current?.closest<HTMLElement>("[data-chat-surface]") ?? root.current,
-    onDrop: (paths) => void dropFiles(paths),
+    enabled: !readOnly,
+    onDrop: (files) => {
+      if (appLockCovers()) return;
+      void addFiles(files.map(browserFileSource));
+    },
+    onDropPaths: (paths) => void dropFilePaths(paths),
   });
 
   function sendGif(gif: PickedGif) {
@@ -995,6 +1014,7 @@ export function ScopedComposer({
             space={{ spaceId, canManageExpressions, canManageChannels }} />
         </>}
         onPaste={onPaste}
+        onDropText={dropText}
         onInputKeyDown={(event) => {
           if (!slash.onKeyDown(event)) mention.onKeyDown(event);
         }}
