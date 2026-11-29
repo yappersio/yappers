@@ -2332,6 +2332,11 @@ mod tests {
                         },
                         {
                             "url": "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera"
+                        },
+                        // The clock warning's "Open date & time settings".
+                        { "url": "ms-settings:dateandtime" },
+                        {
+                            "url": "x-apple.systempreferences:com.apple.Date-Time-Settings.extension"
                         }
                     ]
                 }
@@ -2359,7 +2364,7 @@ mod tests {
     }
 
     #[test]
-    fn the_opener_allow_list_holds_only_web_links_and_the_fixed_privacy_pages() {
+    fn the_opener_allow_list_holds_only_web_links_and_the_fixed_settings_pages() {
         let capability: serde_json::Value =
             serde_json::from_str(include_str!("../capabilities/main.json")).unwrap();
         let opener = capability["permissions"]
@@ -2376,7 +2381,9 @@ mod tests {
                 { "url": "ms-settings:privacy-microphone" },
                 { "url": "ms-settings:privacy-webcam" },
                 { "url": "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone" },
-                { "url": "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera" }
+                { "url": "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera" },
+                { "url": "ms-settings:dateandtime" },
+                { "url": "x-apple.systempreferences:com.apple.Date-Time-Settings.extension" }
             ])
         );
     }

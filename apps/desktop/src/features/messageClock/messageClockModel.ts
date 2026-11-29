@@ -3,6 +3,8 @@
 // behind) once that is worth telling; the notice shows at most once a day, from 10 s on. Pure
 // rules, tested on their own.
 
+import type { AppSettingsPlatform } from "../../shared/platform/appSettings";
+
 export const CLOCK_NOTICE_THRESHOLD_MS = 10_000;
 export const CLOCK_NOTICE_EVERY_MS = 24 * 60 * 60 * 1_000;
 
@@ -21,13 +23,28 @@ export function clockAmountParts(offsetMs: number): { unit: "second" | "minute" 
   return { unit: "hour", value: Math.round(minutes / 60) };
 }
 
-export type ClockPlatform = "windows" | "macos" | "linux" | "android" | "ios";
+/** The Windows date and time page, exactly as the opener allow-list names it. */
+export const WINDOWS_DATE_TIME_URL = "ms-settings:dateandtime";
+/** The macOS Date & Time settings pane, exactly as the opener allow-list names it. */
+export const MACOS_DATE_TIME_URL = "x-apple.systempreferences:com.apple.Date-Time-Settings.extension";
 
-/** The platform whose steps the help shows, from the user agent. */
-export function clockPlatform(userAgent: string): ClockPlatform {
-  if (/Android/iu.test(userAgent)) return "android";
-  if (/iPhone|iPad|iPod/iu.test(userAgent)) return "ios";
-  if (/Windows/iu.test(userAgent)) return "windows";
-  if (/Mac OS X|Macintosh/iu.test(userAgent)) return "macos";
-  return "linux";
+/**
+ * Where "Open date & time settings" goes on `platform`: an OS settings link on Windows and
+ * macOS, the Android date settings through the native bridge, or nothing where no page can be
+ * opened (Linux has no standard one, iOS no deep link), so only the steps show there.
+ */
+export type ClockSettingsTarget = { kind: "url"; url: string } | { kind: "android" } | null;
+
+export function clockSettingsTarget(platform: AppSettingsPlatform): ClockSettingsTarget {
+  switch (platform) {
+    case "windows":
+      return { kind: "url", url: WINDOWS_DATE_TIME_URL };
+    case "macos":
+      return { kind: "url", url: MACOS_DATE_TIME_URL };
+    case "android":
+      return { kind: "android" };
+    case "ios":
+    case "linux":
+      return null;
+  }
 }
