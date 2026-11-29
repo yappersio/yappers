@@ -46,8 +46,10 @@
 //! create -- a modified client claiming a time before the timeout reached it,
 //! from an anchor that does not hold it -- stands, as its chain time allows
 //! (ADR 0066 "Open"); a moderator can still delete it. A timed-out member's
-//! reactions, poll votes, voice and app writes are refused by the same
-//! version in force ([`SpaceModeration::timeout_until_at`]).
+//! reactions, poll votes, voice, streams, soundboard plays and app writes are
+//! refused by the same version in force ([`SpaceModeration::timeout_until_at`]),
+//! and its `THREAD_CREATED` and `THREAD_UPDATED` records have no effect in
+//! governance, judged by the record's signed time the same way.
 //!
 //! # Join guard
 //!

@@ -5879,11 +5879,14 @@ impl<'a> Ctx<'a> {
                 self.channel_setting(node, Reason::SlowModePermissionDenied)
             }
             Action::ChannelAppSet(_) => self.channel_install_app(node),
-            Action::ThreadCreated(_) => self.channel_action(
-                node,
-                RoomPermissions::CREATE_THREADS,
-                Reason::ThreadPermissionDenied,
-            ),
+            Action::ThreadCreated(_) => {
+                let verdict = self.channel_action(
+                    node,
+                    RoomPermissions::CREATE_THREADS,
+                    Reason::ThreadPermissionDenied,
+                )?;
+                Ok(self.unless_timed_out(node, verdict))
+            }
             Action::ThreadUpdated(update) => self.thread_updated(node, update),
             Action::ForumTagsSet(_) => self.forum_tags_set(node),
             Action::NewMemberWaitSet(_) => self.require(
@@ -7491,10 +7494,12 @@ impl<'a> Ctx<'a> {
     }
 
     /// A thread's settings change (docs/design/threads.md): it had seen the
-    /// thread's `THREAD_CREATED` in its own channel. Locking or hiding, or
-    /// changing a thread its author did not start, needs `manage_threads`;
-    /// the creator's own title, archive, auto-archive and tags need only
-    /// access to the channel.
+    /// thread's `THREAD_CREATED` in its own channel. Locking or hiding,
+    /// changing a thread its author did not start, or changing one that is
+    /// locked or hidden as the record had seen it, needs `manage_threads`;
+    /// the creator's own title, archive, auto-archive and tags of an open
+    /// thread need only access to the channel. A record its author signed in
+    /// timeout has no effect.
     fn thread_updated(
         &self,
         node: NodeId,
@@ -7512,12 +7517,110 @@ impl<'a> Ctx<'a> {
             return Ok(reject(ScopedRejectReason::UnknownThread));
         }
         self.rests_on(created)?;
-        let needed = if update.moderates() || self.record(node).author() != creation.author() {
+        let needed = if update.moderates()
+            || self.record(node).author() != creation.author()
+            || self.thread_flag_seen(node, subject, |update| update.locked)
+            || self.thread_flag_seen(node, subject, |update| update.hidden)
+        {
             RoomPermissions::MANAGE_THREADS
         } else {
             RoomPermissions::NONE
         };
-        self.channel_action(node, needed, ScopedRejectReason::ThreadPermissionDenied)
+        let verdict =
+            self.channel_action(node, needed, ScopedRejectReason::ThreadPermissionDenied)?;
+        Ok(self.unless_timed_out(node, verdict))
+    }
+
+    /// A thread's `locked` or `hidden` (`field`) as `node` had seen it: of
+    /// the effective `THREAD_UPDATED`s in its causal past that set it, those
+    /// no other such update had seen, the greatest by the conflict order --
+    /// what `super::state`'s thread view reads, at the record's own
+    /// position. False when none set it. Read from the thread's lock and
+    /// hide bucket alone, so an ordinary update costs nothing per other
+    /// update of the thread.
+    fn thread_flag_seen(
+        &self,
+        node: NodeId,
+        subject: SubjectId,
+        field: fn(&hub_core::room_scoped_control::RoomThreadUpdatedAction) -> Option<bool>,
+    ) -> bool {
+        let value = |update: NodeId| match &self.record(update).action {
+            Action::ThreadUpdated(action) => field(action),
+            _ => None,
+        };
+        let SubjectId::Thread(thread) = subject else {
+            return false;
+        };
+        let seen: Vec<NodeId> = self
+            .effective_in(Watch::ThreadFlags(thread))
+            .filter(|update| {
+                *update != node
+                    && value(*update).is_some()
+                    && self.dominates(node, subject, *update)
+            })
+            .collect();
+        let seen_set: BTreeSet<NodeId> = seen.iter().copied().collect();
+        // An update its direct namer (a later update's header) dominates needs
+        // no pairwise scan: a sequential history stays linear.
+        let dominated = |update: NodeId| {
+            let named_by_a_dominant = self
+                .graph
+                .namers
+                .get(&self.record(update).id())
+                .is_some_and(|namers| {
+                    namers.iter().any(|namer| {
+                        seen_set.contains(namer) && self.dominates(*namer, subject, update)
+                    })
+                });
+            named_by_a_dominant
+                || seen
+                    .iter()
+                    .any(|other| *other != update && self.dominates(*other, subject, update))
+        };
+        seen.iter()
+            .copied()
+            .filter(|update| !dominated(*update))
+            .max_by_key(|update| self.conflict_key(*update))
+            .and_then(value)
+            .unwrap_or(false)
+    }
+
+    /// Moderation pack: `verdict`, unless `node`'s author was in timeout when
+    /// it signed it -- by the timeout version in force at its signed time,
+    /// the latest effective one signed no later than it plus the skew, as
+    /// [`crate::content_moderation::SpaceModeration::timeout_until_at`] reads
+    /// it -- when it has no effect. Read from the author's timeout bucket, so
+    /// a timeout arriving later judges the record again; one compare per
+    /// version, nothing walks the graph.
+    fn unless_timed_out(&self, node: NodeId, verdict: GovernanceVerdict) -> GovernanceVerdict {
+        if !verdict.is_effective() {
+            return verdict;
+        }
+        let record = self.record(node);
+        let at_ms = record.body().created_at_ms;
+        let bound = at_ms.saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
+        let in_force = self
+            .effective_in(Watch::TimeoutsOf(record.author()))
+            .filter_map(|timeout| {
+                let timeout = self.record(timeout);
+                let created_at_ms = timeout.body().created_at_ms;
+                match &timeout.action {
+                    Action::MemberTimedOut(action) if created_at_ms <= bound => {
+                        Some(crate::content_moderation::ModerationTimeout {
+                            operation_id: timeout.id(),
+                            created_at_ms,
+                            until_ms: action.until_ms,
+                        })
+                    }
+                    _ => None,
+                }
+            })
+            .max_by_key(|timeout| (timeout.created_at_ms, timeout.operation_id));
+        if in_force.is_some_and(|timeout| timeout.covers(at_ms)) {
+            no_effect(ScopedRejectReason::AuthorTimedOut)
+        } else {
+            verdict
+        }
     }
 
     /// A forum's tag list: `manage_channels` in a forum channel.

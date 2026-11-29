@@ -1763,7 +1763,11 @@ impl ScopedRoomUseCases {
         Ok(participants
             .into_iter()
             .map(|participant| {
-                let can_stream = state.stream_standing(participant.account_id, channel_id);
+                let can_stream = super::member_moderation::streams_now(
+                    &state,
+                    participant.account_id,
+                    channel_id,
+                );
                 ScopedVoiceParticipant {
                     can_stream,
                     video: participant.video && can_stream,

@@ -6,8 +6,10 @@
 //! `MEMBER_TIMED_OUT` naming its subject and when it ends; lifting early is
 //! one more record ending at 0. Every device judges what the subject signs by
 //! the version in force (`hub_room::content_moderation`): its messages, thread
-//! replies included, have no effect while it lasts, and its reactions, poll
-//! votes, voice and app writes are refused by [`timed_out_until`]. It keeps
+//! replies included, have no effect while it lasts, nor have its thread
+//! records (judged by governance at their signed time), and its reactions,
+//! poll votes, voice, streams, soundboard plays and app writes are refused by
+//! [`timed_out_until`]. It keeps
 //! its membership, roles and reading. An honest client refuses its own sends
 //! (`ScopedSendPace::TimedOut`) and shows the composer banner from it.
 //!
@@ -67,6 +69,26 @@ pub(crate) fn speaks_now(
     channel_id: hub_core::ids::RoomChannelId,
 ) -> bool {
     state.voice_standing(account_id, channel_id) == Some(hub_room::ScopedVoiceStanding::Speak)
+        && timed_out_until(
+            state,
+            account_id,
+            hub_core::time::unix_now_ms().unwrap_or_default(),
+        )
+        .is_none()
+}
+
+/// Whether `account_id` may stream in `channel_id` now -- screen, camera and
+/// screen audio: its stream standing, and not in timeout by this device's
+/// clock, as [`speaks_now`] reads voice. What voice links, the participant
+/// list, a group's summary and its call read for the local account and each
+/// peer.
+#[must_use]
+pub(crate) fn streams_now(
+    state: &GovernanceState,
+    account_id: AccountId,
+    channel_id: hub_core::ids::RoomChannelId,
+) -> bool {
+    state.stream_standing(account_id, channel_id)
         && timed_out_until(
             state,
             account_id,
