@@ -2,7 +2,15 @@
 // "Create your first Space" and when the dock pulses. The starter templates
 // themselves are the bundled v1 JSON files under `features/spaceTemplates`.
 
-export const FIRST_SPACE_TEMPLATE_IDS = ["gaming", "friends", "study", "community", "creators"] as const;
+export const FIRST_SPACE_TEMPLATE_IDS = [
+  "gaming",
+  "friends",
+  "study",
+  "community",
+  "creators",
+  "school",
+  "local",
+] as const;
 export type FirstSpaceTemplateId = (typeof FIRST_SPACE_TEMPLATE_IDS)[number];
 
 /** The window's two panes: the list of choices, then the name and icon. */

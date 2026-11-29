@@ -7,12 +7,16 @@ export const firstSpaceMessages: MessageCatalog["firstSpace"] = {
   makeMyOwn: "Selbst erstellen",
   makeMyOwnDescription: "Leer starten und alles selbst festlegen.",
   templatesHeading: "Mit einer Vorlage starten",
+  templateLanguageLabel: "Vorlagensprache",
+  templateLanguageHint: "Kanäle, Themen und die Begrüßung werden in dieser Sprache erstellt.",
   templates: {
     gaming: "Gaming",
     friends: "Freunde",
     study: "Lerngruppe",
     community: "Community",
     creators: "Creator",
+    school: "Schul-AG",
+    local: "Nachbarschaft",
   },
   templateDescriptions: {
     gaming: "Clips, Trupps und eine Lobby für den Spieleabend.",
@@ -20,6 +24,8 @@ export const firstSpaceMessages: MessageCatalog["firstSpace"] = {
     study: "Ressourcen, Hausaufgaben-Hilfe und ein ruhiger Lernraum.",
     community: "Ankündigungen, Willkommen und Off-Topic-Geplauder.",
     creators: "Eine Galerie, Feedback und eine Bühne für dein Publikum.",
+    school: "Treffen, Projekte und ein Ort zum gemeinsamen Lernen.",
+    local: "Nachbarn, Empfehlungen und lokale Treffen.",
   },
   channels: {
     general: "allgemein",

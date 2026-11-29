@@ -2,26 +2,94 @@
   "format": "yappers-space-template",
   "version": 1,
   "name": "Créateurs",
-  "description": "Une vitrine, des retours et une scène pour votre public.",
+  "description": "Une vitrine, des retours et une scène pour ton public.",
   "locale": "fr",
-  "categories": [],
+  "categories": [
+    "Informations",
+    "Vitrine",
+    "Communauté",
+    "Vocal"
+  ],
   "channels": [
     {
-      "name": "général",
-      "kind": "text"
+      "name": "bienvenue",
+      "kind": "text",
+      "category": "Informations",
+      "topic": "Commence ici : les règles, puis #vitrine pour les œuvres finies.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "annonces",
+      "kind": "text",
+      "category": "Informations",
+      "topic": "Nouvelles créations, streams et changements d'agenda.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "liens",
+      "kind": "text",
+      "category": "Informations",
+      "topic": "Ton portfolio, ta boutique et tes réseaux au même endroit."
     },
     {
       "name": "vitrine",
-      "kind": "text"
+      "kind": "forum",
+      "category": "Vitrine",
+      "topic": "Œuvres finies : un fil par création, merci.",
+      "forum_tags": [
+        "Art",
+        "Musique",
+        "Vidéo",
+        "Écriture",
+        "Code"
+      ]
+    },
+    {
+      "name": "en-cours",
+      "kind": "text",
+      "category": "Vitrine",
+      "topic": "Aperçus et brouillons qui ont besoin d'un regard neuf."
     },
     {
       "name": "retours",
-      "kind": "text"
+      "kind": "text",
+      "category": "Vitrine",
+      "topic": "Laisse un retour gentil et précis avant de poster.",
+      "slow_mode": 120
     },
     {
-      "name": "Scène",
-      "kind": "voice"
+      "name": "collaborations",
+      "kind": "text",
+      "category": "Vitrine",
+      "topic": "Trouve quelqu'un avec qui créer."
+    },
+    {
+      "name": "general",
+      "kind": "text",
+      "category": "Communauté",
+      "topic": "Discussion quotidienne entre créateurs et fans."
+    },
+    {
+      "name": "fan-art",
+      "kind": "text",
+      "category": "Communauté",
+      "topic": "Créations de fans inspirées par la communauté."
+    },
+    {
+      "name": "Rendez-vous live",
+      "kind": "voice",
+      "category": "Vocal"
+    },
+    {
+      "name": "Salle de collaboration",
+      "kind": "voice",
+      "category": "Vocal"
     }
   ],
-  "roles": []
+  "roles": [],
+  "welcome": "Bienvenue ! Lis le message épinglé, puis partage ta première création dans #vitrine."
 }

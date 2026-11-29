@@ -4,24 +4,92 @@
   "name": "Creators",
   "description": "A showcase, feedback and a stage for your audience.",
   "locale": "en",
-  "categories": [],
+  "categories": [
+    "Information",
+    "Showcase",
+    "Community",
+    "Voice"
+  ],
   "channels": [
     {
-      "name": "general",
-      "kind": "text"
+      "name": "welcome",
+      "kind": "text",
+      "category": "Information",
+      "topic": "Start here: the rules, then #showcase for finished work.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "announcements",
+      "kind": "text",
+      "category": "Information",
+      "topic": "New work, streams and schedule changes.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "links",
+      "kind": "text",
+      "category": "Information",
+      "topic": "Your portfolio, shop and social links in one place."
     },
     {
       "name": "showcase",
-      "kind": "text"
+      "kind": "forum",
+      "category": "Showcase",
+      "topic": "Finished work: one thread per piece, please.",
+      "forum_tags": [
+        "Art",
+        "Music",
+        "Video",
+        "Writing",
+        "Code"
+      ]
+    },
+    {
+      "name": "works-in-progress",
+      "kind": "text",
+      "category": "Showcase",
+      "topic": "Sneak peeks and drafts that need fresh eyes."
     },
     {
       "name": "feedback",
-      "kind": "text"
+      "kind": "text",
+      "category": "Showcase",
+      "topic": "Give one kind, specific note before you post.",
+      "slow_mode": 120
     },
     {
-      "name": "Stage",
-      "kind": "voice"
+      "name": "collabs",
+      "kind": "text",
+      "category": "Showcase",
+      "topic": "Find someone to build with."
+    },
+    {
+      "name": "general",
+      "kind": "text",
+      "category": "Community",
+      "topic": "Daily chat for creators and fans."
+    },
+    {
+      "name": "fan-art",
+      "kind": "text",
+      "category": "Community",
+      "topic": "Fan work inspired by the community."
+    },
+    {
+      "name": "Live Hangout",
+      "kind": "voice",
+      "category": "Voice"
+    },
+    {
+      "name": "Collab Room",
+      "kind": "voice",
+      "category": "Voice"
     }
   ],
-  "roles": []
+  "roles": [],
+  "welcome": "Welcome! Read the pinned post, then share your first piece in #showcase."
 }
