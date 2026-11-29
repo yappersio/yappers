@@ -109,7 +109,7 @@ impl RelationshipRepository<'_> {
             .iter()
             .filter(|row| !row.retired)
             .count();
-        if live.saturating_add(new) > limits::MAX_RELATIONSHIP_PEERS {
+        if live.saturating_add(new) > limits::MAX_RELATIONSHIP_ROWS {
             return Err(RelationshipStoreError::PeerQuotaExceeded);
         }
         let retired_documents = candidate
@@ -253,7 +253,7 @@ impl RelationshipRepository<'_> {
                 .iter()
                 .filter(|row| !row.retired)
                 .count()
-                >= limits::MAX_RELATIONSHIP_PEERS
+                >= limits::MAX_RELATIONSHIP_ROWS
         {
             return Err(RelationshipStoreError::PeerQuotaExceeded);
         }

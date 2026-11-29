@@ -85,3 +85,50 @@ pub(super) fn forget_in_write(
     }
     Ok(true)
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::Store;
+    use hub_core::{
+        ids::AccountId,
+        limits::{MAX_PENDING_INBOUND_REQUESTS, MAX_RELATIONSHIP_PEERS, MAX_RELATIONSHIP_ROWS},
+    };
+
+    fn peer(index: usize) -> AccountId {
+        let mut bytes = [0_u8; 32];
+        bytes[..8].copy_from_slice(&(index as u64 + 1).to_be_bytes());
+        AccountId::from_bytes(bytes)
+    }
+
+    /// Owner 2026-11-29: strangers' pending pairs live in their own window beside the friend
+    /// slots. A user with one friend slot left and a full window of strangers' requests can
+    /// still add a friend; the reservation bound refuses only past both.
+    #[test]
+    fn a_full_stranger_window_never_takes_the_last_friend_slot() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let account = AccountId::from_bytes([0xA1; 32]);
+        let write = crate::durable_write(&store.database()).unwrap();
+        let filled = MAX_RELATIONSHIP_PEERS - 1 + MAX_PENDING_INBOUND_REQUESTS;
+        for index in 0..filled {
+            super::super::reservation::install_reserved_for_test(&write, account, peer(index));
+        }
+        // The new friend takes the last friend slot beside the full stranger window.
+        super::super::reservation::install_reserved_for_test(&write, account, peer(filled));
+        assert_eq!(filled + 1, MAX_RELATIONSHIP_ROWS);
+        let mut usage = super::repository::read_account_usage(&write, account).unwrap();
+        let mut directory_usage = super::repository::read_directory_usage(&write).unwrap();
+        assert!(matches!(
+            super::repository::apply_usage_delta(
+                &write,
+                &mut usage,
+                &mut directory_usage,
+                0,
+                0,
+                true,
+            ),
+            Err(super::RelationshipStoreError::PeerQuotaExceeded)
+        ));
+        drop(write);
+    }
+}

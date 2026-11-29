@@ -1887,8 +1887,19 @@ pub const MAX_RELATIONSHIP_PEERS: usize = 16_384;
 /// Retained retired evidence has an independent storage bound. Canonical byte
 /// limits still apply; reaching this count is not an encoding guarantee.
 pub const MAX_RETIRED_RELATIONSHIP_PEERS: usize = 65_536;
+/// Owner 2026-11-22: unanswered requests from others awaiting a local decision. A storage bound
+/// on strangers' requests, never a rate; the oldest of the hottest source is forgotten for a
+/// newcomer, and every one is forgotten when it expires.
+pub const MAX_PENDING_INBOUND_REQUESTS: usize = 4_096;
+/// Owner 2026-11-29 (never brick): the live relationship rows one account holds. Strangers
+/// never take the user's own capacity: the [`MAX_RELATIONSHIP_PEERS`] friend slots (accepted
+/// friends and the user's own pending requests) are the user's, and unanswered inbound requests
+/// live only in their own [`MAX_PENDING_INBOUND_REQUESTS`] window beside them. A request takes
+/// a friend slot only when it is accepted. Every row, contact, reservation and catalog bound
+/// that counts live pairs uses this; the friend-slot refusal uses `MAX_RELATIONSHIP_PEERS`.
+pub const MAX_RELATIONSHIP_ROWS: usize = MAX_RELATIONSHIP_PEERS + MAX_PENDING_INBOUND_REQUESTS;
 pub const MAX_RETAINED_RELATIONSHIP_PEERS: usize =
-    MAX_RELATIONSHIP_PEERS + MAX_RETIRED_RELATIONSHIP_PEERS;
+    MAX_RELATIONSHIP_ROWS + MAX_RETIRED_RELATIONSHIP_PEERS;
 pub const RELATIONSHIP_SNAPSHOT_ADMISSION_BYTES: usize = ACCOUNT_VIEW_SNAPSHOT_BYTES / 4 * 3;
 /// The most account documents (account core, notes, activity) one account holds beside its
 /// relationship documents; a relationship reservation is refused once they exceed it.

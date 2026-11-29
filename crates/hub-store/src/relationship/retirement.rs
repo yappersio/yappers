@@ -10,7 +10,7 @@ use redb::{ReadableDatabase, ReadableTable};
 
 pub const MAX_RETIRED_RELATIONSHIP_PEERS: usize = 65_536;
 pub const MAX_RETAINED_RELATIONSHIP_PEERS: usize =
-    hub_core::limits::MAX_RELATIONSHIP_PEERS + MAX_RETIRED_RELATIONSHIP_PEERS;
+    hub_core::limits::MAX_RELATIONSHIP_ROWS + MAX_RETIRED_RELATIONSHIP_PEERS;
 const MAX_INBOUND_PAGE: usize = 128;
 const DIRECTORY_KEY: &[u8] = b"";
 fn order_allocator_key(account: AccountId) -> [u8; 33] {
@@ -50,12 +50,6 @@ pub struct RelationshipInboundOrderPage {
     pub evidence_revision: u64,
     pub entries: Vec<RelationshipInboundOrderEntry>,
     pub next_sequence: Option<u64>,
-}
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RelationshipSyncedInboundOrderPage {
-    pub evidence_revision: u64,
-    pub peer_accounts: Vec<AccountId>,
-    pub next_document_id: Option<DocumentId>,
 }
 
 fn decode_count(bytes: &[u8]) -> Result<u64, RelationshipStoreError> {
@@ -222,67 +216,6 @@ impl RelationshipRepository<'_> {
             .collect::<Result<Vec<_>, _>>()?;
         write.commit()?;
         Ok(outcomes)
-    }
-    /// The live reservations with no inbound arrival row, in reservation
-    /// order. Only an inbound admission on this device records arrival
-    /// order; a pending request this device learned from a sibling's synced
-    /// relationship document has none, and this page is its eviction path.
-    /// The App rechecks these bounded candidates against the trusted pending
-    /// contact.
-    pub fn synced_inbound_order(
-        &self,
-        account: AccountId,
-        after: Option<DocumentId>,
-        limit: usize,
-    ) -> Result<RelationshipSyncedInboundOrderPage, RelationshipStoreError> {
-        if limit == 0 || limit > MAX_INBOUND_PAGE {
-            return Err(RelationshipStoreError::InvalidPageRequest);
-        }
-        let read = self.store.database().begin_read()?;
-        let revision = crate::account_evidence::revision_in_read(&read, account)?;
-        let table = read.open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?;
-        let order = read.open_table(schema::RELATIONSHIP_INBOUND_ORDER_PEERS)?;
-        let (mut start, end) = keys::reservation_account_range(account);
-        if let Some(after) = after {
-            start = keys::reservation_key(account, after);
-        }
-        let mut peers = Vec::new();
-        let mut examined = 0;
-        let mut last = None;
-        let mut more = false;
-        for entry in table.range(start.as_slice()..=end.as_slice())? {
-            let (key, value) = entry?;
-            let (owner, document) = keys::decode_reservation_key(key.value())?;
-            if owner != account {
-                return Err(RelationshipStoreError::Corrupt(
-                    "synced order escapes account",
-                ));
-            }
-            if Some(document) == after {
-                continue;
-            }
-            if examined == limit {
-                more = true;
-                break;
-            }
-            examined += 1;
-            last = Some(document);
-            let row = reservation::decode(value.value())?;
-            let mut peer_key = account.as_bytes().to_vec();
-            peer_key.extend(row.descriptor.peer_account.as_bytes());
-            if !row.is_retired()
-                && row.publication_gate_count == 0
-                && row.hold.is_none()
-                && order.get(peer_key.as_slice())?.is_none()
-            {
-                peers.push(row.descriptor.peer_account);
-            }
-        }
-        Ok(RelationshipSyncedInboundOrderPage {
-            evidence_revision: revision,
-            peer_accounts: peers,
-            next_document_id: if more { last } else { None },
-        })
     }
     /// Prepare a local RETIRE before publishing its source operation. The
     /// existing signed public heads and ended contact are checked here, and

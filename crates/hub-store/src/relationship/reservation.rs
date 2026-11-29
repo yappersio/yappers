@@ -249,7 +249,7 @@ pub(crate) fn reserve_sibling_catalog_in_write(
     let mut directory_usage = read_directory_usage(write)?;
     if admission.is_none()
         && (account_usage.peer_reservation_count as usize).saturating_add(additions.len())
-            > hub_core::limits::MAX_RELATIONSHIP_PEERS
+            > hub_core::limits::MAX_RELATIONSHIP_ROWS
     {
         return Err(RelationshipStoreError::SnapshotSizeQuota);
     }

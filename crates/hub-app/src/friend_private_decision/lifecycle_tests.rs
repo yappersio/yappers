@@ -303,40 +303,6 @@ fn ended_pair_retires_only_after_owned_control_finishes_and_new_public_head_reac
             .flat_map(|source| source.accepted())
             .any(|operation| operation.operation().unsigned.operation_id == ignored.operation_id)
     );
-    // The R4 path frees the oldest stranger's slot in local admission order; a stranger's
-    // pair is forgotten whole, so it costs no retired slot (NET-10).
-    let oldest = AcceptedFixture::with_pending_request(true);
-    assert!(
-        oldest
-            .app
-            .friend_private_decisions()
-            .evict_oldest_pending(
-                &oldest.local.device(0),
-                AccountId::from_bytes([0xF3; 32]),
-                2_700,
-                crate::SettleWait::Wait,
-            )
-            .unwrap()
-    );
-    assert_eq!(
-        oldest
-            .app
-            .action_projection(oldest.local.account_id())
-            .unwrap()
-            .0
-            .pending_inbound_slots(),
-        0
-    );
-    assert_eq!(
-        oldest
-            .app
-            .store()
-            .relationships()
-            .usage(oldest.local.account_id())
-            .unwrap()
-            .retired_peer_reservation_count,
-        0
-    );
     // A source holding only one pending request is never evicted for a newcomer, and the
     // local drop writes no signed IGNORE or RETIRE.
     let replacement = AcceptedFixture::with_pending_request(true);

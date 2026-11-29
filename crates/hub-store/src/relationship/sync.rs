@@ -466,6 +466,31 @@ impl RelationshipRepository<'_> {
             &directory_usage,
             descriptor.id_body.peer_account,
         )?;
+        // A stranger's pending pair learned from a sibling takes its own arrival here, so this
+        // device's window eviction and 30-day expiry reach it like one it admitted itself: a
+        // sibling's forgetting never syncs, and the pair must never outlive it here.
+        if !reservation.is_retired()
+            && let Some(latest) = hub_viewbase::relationship_document::latest_pending_inbound(
+                &records,
+                &descriptor.id_body,
+            )
+        {
+            let (request, _) = hub_core::codec::decode_canonical_body_preserving_unknown::<
+                hub_core::mailbox::request::RequestPlain,
+            >(latest.value.as_slice())
+            .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?;
+            super::retirement::record_inbound_in_write(
+                &write,
+                descriptor.account_id(),
+                descriptor.id_body.peer_account,
+                hub_core::ids::FriendRequestId::from_bytes(request.request_id),
+                latest
+                    .event_id
+                    .ok_or(RelationshipStoreError::InvalidDocumentPublication)?,
+                false,
+                super::request_nodes::request_source(&request),
+            )?;
+        }
         persist_prepared_peer_states_in_transaction(
             &write,
             descriptor.account_id(),

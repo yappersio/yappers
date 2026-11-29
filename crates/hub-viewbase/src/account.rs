@@ -7,7 +7,7 @@ use hub_core::{
     },
     bounded::LimitError,
     ids::{AccountId, OperationId, RelationshipEventId},
-    limits::{MAX_RELATIONSHIP_PEERS, TRUSTED_RELATIONSHIP_LANE_HEADS},
+    limits::{MAX_RELATIONSHIP_ROWS, TRUSTED_RELATIONSHIP_LANE_HEADS},
     view::{ContactView, TrustedRelationshipLaneHead},
     wire::{ContactState, WireVersion},
 };
@@ -293,10 +293,10 @@ pub fn build_account_view(
         .iter()
         .filter(|pair| pair.retired.is_none())
         .count();
-    if live_pairs > MAX_RELATIONSHIP_PEERS {
+    if live_pairs > MAX_RELATIONSHIP_ROWS {
         return Err(AccountViewBuildError::RelationshipPeerLimit {
             actual: live_pairs,
-            limit: MAX_RELATIONSHIP_PEERS,
+            limit: MAX_RELATIONSHIP_ROWS,
         });
     }
     for relationship in relationships {
@@ -361,10 +361,10 @@ pub fn build_account_view(
             {
                 live_friend_slots += 1;
             }
-            if contacts.len() == MAX_RELATIONSHIP_PEERS {
+            if contacts.len() == MAX_RELATIONSHIP_ROWS {
                 return Err(AccountViewBuildError::ContactLimit {
                     actual: contacts.len().saturating_add(1),
-                    limit: MAX_RELATIONSHIP_PEERS,
+                    limit: MAX_RELATIONSHIP_ROWS,
                 });
             }
             contacts.push(contact.clone());
@@ -592,11 +592,18 @@ mod tests {
         // the count limits bind, and the encoder still bounds the body.
         // Owner 2026-11-22: a full friend list (two devices a side) fits the snapshot bytes, so
         // the count binds, never the encoder.
-        for (peer_count, heads_per_pair) in [
-            (1024usize, 64usize),
-            (3000, 12),
-            (3000, 32),
-            (hub_core::limits::MAX_RELATIONSHIP_PEERS, 4),
+        // Owner 2026-11-29: a full friend list beside a full window of strangers' pending
+        // requests still builds; the requests take no friend slot.
+        for (peer_count, heads_per_pair, pending) in [
+            (1024usize, 64usize, 0usize),
+            (3000, 12, 0),
+            (3000, 32, 0),
+            (hub_core::limits::MAX_RELATIONSHIP_PEERS, 4, 0),
+            (
+                hub_core::limits::MAX_RELATIONSHIP_PEERS,
+                4,
+                hub_core::limits::MAX_PENDING_INBOUND_REQUESTS,
+            ),
         ] {
             use hub_core::{
                 bounded::BoundedVec,
@@ -615,13 +622,14 @@ mod tests {
             let mut relationships = Vec::new();
             let mut documents = Vec::new();
             let mut peer_frontiers = Vec::new();
-            for index in 1..=peer_count {
+            for index in 1..=peer_count + pending {
+                let stranger = index > peer_count;
                 let mut peer_bytes = [0u8; 32];
                 peer_bytes[24..].copy_from_slice(&(index as u64).to_be_bytes());
                 let peer = AccountId::from_bytes(peer_bytes);
                 let mut heads = Vec::new();
                 for direction in 0..2 {
-                    for lane in 0..heads_per_pair / 2 {
+                    for lane in 0..if stranger { 0 } else { heads_per_pair / 2 } {
                         let mut device = [0u8; 32];
                         device[24..].copy_from_slice(&((lane + 1) as u64).to_be_bytes());
                         heads.push(TrustedRelationshipLaneHead {
@@ -658,14 +666,18 @@ mod tests {
                     local_account: account_id,
                     peer_account: peer,
                     relationship_heads: heads,
-                    pending_inbound: false,
+                    pending_inbound: stranger,
                     contact: Some(ContactView {
                         version: WireVersion::new(),
                         peer_account: peer,
-                        state: ContactState::ACCEPTED,
+                        state: if stranger {
+                            ContactState::PENDING
+                        } else {
+                            ContactState::ACCEPTED
+                        },
                         request_id: Some(FriendRequestId::from_bytes([8; 16])),
-                        requested: Some(provenance(account_id)),
-                        accepted: Some(provenance(peer)),
+                        requested: Some(provenance(if stranger { peer } else { account_id })),
+                        accepted: (!stranger).then(|| provenance(peer)),
                         private_policy_operation_id: None,
                     }),
                     retired: None,
@@ -700,7 +712,8 @@ mod tests {
             }
             documents.sort_by_key(|document| document.document_id);
             let built = build_account_view(&base, &relationships, [0; 32]).unwrap();
-            assert_eq!(built.live_friend_slots(), peer_count,);
+            assert_eq!(built.live_friend_slots(), peer_count);
+            assert_eq!(built.pending_inbound_slots(), pending);
             assert!(peer_count <= hub_core::limits::MAX_RELATIONSHIP_PEERS);
             let frontier = AccountEvidenceFrontier {
                 version: WireVersion::new(),

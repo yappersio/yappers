@@ -44,7 +44,7 @@ pub const MAX_DOCUMENTS_PER_ACCOUNT: usize = hub_core::limits::ACCOUNT_DOCUMENT_
 /// document): owner 2026-11-22, a large circle never fills the document store.
 pub const MAX_DOCUMENTS_TOTAL: usize = 4
     * (hub_core::limits::ACCOUNT_DOCUMENTS_BESIDE_RELATIONSHIPS
-        + hub_core::limits::MAX_RELATIONSHIP_PEERS);
+        + hub_core::limits::MAX_RELATIONSHIP_ROWS);
 // The total binds before one account's count can, so creating a document reads one table
 // length, never every document of its account.
 const _: () = assert!(MAX_DOCUMENTS_TOTAL <= MAX_DOCUMENTS_PER_ACCOUNT);

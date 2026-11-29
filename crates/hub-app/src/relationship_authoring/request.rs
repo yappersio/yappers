@@ -208,7 +208,7 @@ impl FriendRequestAuthoring<'_> {
         let mut retries = 2;
         let authored = loop {
             let result = (|| -> Result<_, AcceptFriendRequestError> {
-                let growth = self.prepare_growth(device, account, peer, created_at_ms)?;
+                let growth = self.prepare_growth(account, peer)?;
                 #[cfg(test)]
                 crate::friend_test_hooks::reached(
                     crate::friend_test_hooks::Keyed::BeforeFriendControlCommit,

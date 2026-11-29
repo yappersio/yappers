@@ -16,7 +16,6 @@ mod retirement_tests;
 mod stranger_pair;
 mod sync;
 pub use request_nodes::MIN_RENEWAL_INTERVAL_MS;
-pub use retirement::RelationshipSyncedInboundOrderPage;
 
 pub(crate) use audit::audit;
 pub(crate) use publication::{
