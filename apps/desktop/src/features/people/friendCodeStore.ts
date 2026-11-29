@@ -5,7 +5,10 @@
 // reads it again quietly every `FRIEND_CODE_REFRESH_MS` (it changes every
 // day); Change code replaces it. The permanent code (QR, link): read when
 // first shown; Change link replaces it. An answer for an account no longer
-// on screen never lands.
+// on screen never lands. A locked app asks for neither (each read publishes a
+// fresh invite, which the host refuses while locked): the shown code stays and
+// the card reads again at the unlock; the host's republisher keeps live codes
+// resolvable meanwhile.
 
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
@@ -17,6 +20,7 @@ import {
   rotateFriendShortCode,
   rotatePermanentFriendCode,
 } from "../../bridge/shortCodesBridge";
+import { appLockPhaseOf, appLockStore } from "../lock/appLockStore";
 
 /** How often a shown short code is read again: well within the hour a code keeps at least. */
 export const FRIEND_CODE_REFRESH_MS = 20 * 60 * 1_000;
@@ -31,6 +35,11 @@ export const friendCodeStore = createStore<{ entry: FriendCodeEntry | null }>(()
 }));
 
 let requestGeneration = 0;
+
+/** The app is locked while mounted: no code is asked for until the unlock. */
+function appLocked(): boolean {
+  return appLockPhaseOf(appLockStore.getState()) === "locked";
+}
 let rotatingGeneration: number | null = null;
 
 function isCurrent(accountId: string, generation: number): boolean {
@@ -46,6 +55,7 @@ export function adoptFriendCode(accountId: string, code: string): void {
 
 /** Screen entry revalidates a ready code; concurrent initial reads share their pending request. */
 export async function loadFriendCode(accountId: string, retry = false): Promise<void> {
+  if (appLocked()) return;
   const entry = friendCodeStore.getState().entry;
   if (!retry && entry?.accountId === accountId) {
     if (entry.phase === "loading") return;
@@ -88,6 +98,7 @@ export async function rotateFriendCode(accountId: string): Promise<string | null
  * top of this file); an unverifiable code is hidden after a failed refresh.
  */
 export async function refreshFriendCode(accountId: string): Promise<void> {
+  if (appLocked()) return;
   const entry = friendCodeStore.getState().entry;
   if (rotatingGeneration === requestGeneration || entry === null ||
     entry.accountId !== accountId || entry.phase !== "ready") return;
@@ -119,6 +130,7 @@ function permanentIsCurrent(accountId: string): boolean {
 
 /** Reads the permanent code for `accountId` unless it is already read or on its way. */
 export async function loadPermanentFriendCode(accountId: string, retry = false): Promise<void> {
+  if (appLocked()) return;
   const entry = permanentFriendCodeStore.getState().entry;
   if (!retry && entry !== null && entry.accountId === accountId && entry.phase !== "failed") return;
   permanentFriendCodeStore.setState({ entry: { accountId, phase: "loading" } });
