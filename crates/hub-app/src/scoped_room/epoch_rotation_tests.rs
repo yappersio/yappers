@@ -4152,24 +4152,92 @@ fn a_send_pays_a_private_channels_due_rotation_off_the_lock() {
     );
 }
 
-/// External review (perf #1), measured: how long a rotation holds the room
-/// lock -- what every admission and send of the Space waits for -- before
-/// and after the sealing moved off it, in a Space of `HUB_ROTATION_MEMBERS`
-/// members (default 1,000) and 50 public channels. Every member is a real
-/// account (created without a password, so no vault KDF runs) whose
-/// authority the owner holds; the roster is shaped onto the owner's
-/// governance, so no join is replayed. Before, the lock covered the sealing
-/// and the finish (signing, the bundle's write); after, only the finish.
-/// Each phase is timed alone, three times.
+/// An account of `devices` devices, built from its governance alone (no app,
+/// no vault), as the room-scoped authority a member's handshake hands over:
+/// what a rotation reads and seals to.
+fn synthetic_authority(
+    room_id: RoomId,
+    devices: usize,
+    marker: u32,
+) -> Arc<hub_room::AcceptedRoomAccountAuthority> {
+    use hub_core::{
+        governance::GovernanceRefs, ids::IrohEndpointId,
+        manifest_authority::ManifestAuthorityCommitment,
+    };
+    use hub_crypto::{AccountMnemonic, OsEntropy};
+    let root = AccountMnemonic::generate(&mut OsEntropy)
+        .expect("a mnemonic")
+        .derive_root_signing_key()
+        .expect("a root key");
+    let account_id = root.account_id();
+    let mut operations: Vec<hub_core::governance::GovernanceEnvelope> = Vec::new();
+    for index in 0..devices {
+        let device = DeviceKeyBundle::generate(1, &mut OsEntropy).expect("a device");
+        let mut endpoint = [0_u8; 32];
+        endpoint[..4].copy_from_slice(&marker.to_be_bytes());
+        endpoint[4] = u8::try_from(index).expect("a device index");
+        endpoint[31] = 1;
+        let parents = operations
+            .last()
+            .map(|last| vec![last.unsigned.governance_op_id])
+            .unwrap_or_default();
+        operations.push(
+            root.authorize_device(
+                &device,
+                IrohEndpointId::from_bytes(endpoint),
+                GovernanceRefs::new(parents).expect("parents"),
+                u64::try_from(index).expect("a height"),
+            )
+            .expect("authorize a device"),
+        );
+    }
+    operations.sort_unstable_by_key(|operation| operation.unsigned.governance_op_id);
+    let governance = hub_viewbase::validate_complete_governance(account_id, &operations)
+        .expect("the governance validates");
+    let manifest = governance
+        .authority_snapshot()
+        .expect("an authority")
+        .manifest()
+        .clone();
+    let commitment =
+        ManifestAuthorityCommitment::from_manifest_and_envelopes(&manifest, &operations)
+            .expect("a commitment");
+    Arc::new(
+        hub_room::AcceptedRoomAccountAuthority::new(
+            room_id,
+            account_id,
+            commitment,
+            operations,
+            Vec::new(),
+        )
+        .expect("the authority is accepted"),
+    )
+}
+
+/// External review (perf #1), measured: how long a public channel's rotation
+/// holds the room lock -- what every admission and send of the Space waits
+/// for -- in a Space of `HUB_ROTATION_MEMBERS` members (default 1,000) of
+/// `HUB_ROTATION_DEVICES` devices each (default 2) and 50 public channels,
+/// and what the locked part spends its time on. Members are accounts built
+/// from their governance, whose authorities the owner holds; the roster is
+/// shaped onto the owner's governance, so no join is replayed. Each round
+/// seals, then takes the lock, finishes and commits, as
+/// `rotate_channel_epoch_off_lock` does; "before" is the old arrangement,
+/// all of it under the lock. Run in release:
+/// `cargo test --release -p hub-app --lib -- --ignored --nocapture rotation_lock_hold`.
 #[test]
-#[ignore = "measurement: creates HUB_ROTATION_MEMBERS accounts; run with --ignored --nocapture"]
+#[ignore = "measurement: run with --release --ignored --nocapture"]
 fn rotation_lock_hold_before_and_after_at_scale() {
     use std::time::Instant;
 
-    let members: usize = std::env::var("HUB_ROTATION_MEMBERS")
-        .ok()
-        .and_then(|text| text.parse().ok())
-        .unwrap_or(1_000);
+    let env = |name: &str, default: usize| -> usize {
+        std::env::var(name)
+            .ok()
+            .and_then(|text| text.parse().ok())
+            .unwrap_or(default)
+    };
+    let members = env("HUB_ROTATION_MEMBERS", 1_000);
+    let devices = env("HUB_ROTATION_DEVICES", 2);
     let owner = TestAccount::create("perf1-bench-owner");
     let (room_id, _) = room_with_members(&owner, &[], 1_000);
     let scoped = owner.app.scoped_rooms();
@@ -4183,46 +4251,82 @@ fn rotation_lock_hold_before_and_after_at_scale() {
     }
     let created = Instant::now();
     let mut roster = BTreeSet::from([owner.account_id()]);
-    for _ in 0..members.saturating_sub(1) {
-        let dir = tempfile::tempdir().expect("member directory");
-        let app = Arc::new(HubApp::open(Some(dir.path())).expect("open member app"));
-        app.create_account(InitialVaultProtector::WindowsUser)
-            .expect("create member account");
-        scoped.register_account_authority(
-            app.scoped_rooms()
-                .local_account_authority(room_id)
-                .expect("member authority"),
-        );
-        roster.insert(app.store().local_identity().unwrap().unwrap().account_id());
+    for marker in 0..u32::try_from(members.saturating_sub(1)).expect("a member count") {
+        let authority = synthetic_authority(room_id, devices, marker);
+        roster.insert(authority.account_id());
+        scoped.register_account_authority(authority);
     }
-    let shaped = space_state(&owner, room_id).with_member_roster_for_test(roster);
-    assert_eq!(shaped.members().count(), members);
     let channel = channels[0];
     let author = scoped
         .local_account_authority(room_id)
         .expect("owner authority");
     println!(
-        "PERF1 members={members} channels={} setup_s={}",
+        "PERF1 members={members} devices={devices} channels={} setup_s={} build={}",
         channels.len(),
-        created.elapsed().as_secs()
+        created.elapsed().as_secs(),
+        if cfg!(debug_assertions) {
+            "debug"
+        } else {
+            "release"
+        }
     );
     let bundles = super::key_bundle::BUNDLE_ROTATIONS_ENABLED;
+    let owner_lock = scoped.room_owner(room_id).expect("room lock");
     for round in 0..3_u64 {
+        let shaped = Arc::new(
+            space_state(&owner, room_id).with_member_roster_for_test(roster.iter().copied()),
+        );
+        assert_eq!(shaped.members().count(), members);
+        let _ = super::epoch_rotation::take_locked_phases_for_test();
         let started = Instant::now();
         let sealed = scoped
             .seal_channel_epoch(owner.device(), &author, &shaped, channel, &[], bundles)
             .expect("seal");
-        let seal_ms = started.elapsed().as_millis();
-        let finishing = Instant::now();
-        let _owner_lock = scoped.room_owner(room_id).expect("room lock");
-        let _guard = _owner_lock.lock().unwrap();
-        scoped
-            .finish_channel_epoch(owner.device(), &author, &shaped, sealed, &[], 3_000 + round)
+        let seal_ms = started.elapsed().as_secs_f64() * 1e3;
+        let locked = Instant::now();
+        let guard = owner_lock.lock().unwrap();
+        let mut stale = Vec::new();
+        let epoch = scoped
+            .finish_channel_epoch(
+                owner.device(),
+                &author,
+                &shaped,
+                sealed,
+                &[],
+                3_000 + round,
+                &mut stale,
+            )
             .expect("finish");
-        let finish_ms = finishing.elapsed().as_millis();
+        let finish_ms = locked.elapsed().as_secs_f64() * 1e3;
+        let mut authorities = BTreeMap::new();
+        authorities.insert((room_id, author.account_id()), Arc::clone(&author));
+        let committing = Instant::now();
+        scoped
+            .commit_operations(
+                room_id,
+                epoch.operations,
+                Vec::new(),
+                &authorities,
+                Vec::new(),
+            )
+            .expect("commit the rotation");
+        let commit_ms = committing.elapsed().as_secs_f64() * 1e3;
+        drop(guard);
+        let held_ms = locked.elapsed().as_secs_f64() * 1e3;
+        owner
+            .app
+            .store()
+            .delete_room_scoped_key_bundle_parts(&stale)
+            .expect("delete what the listing pushed out");
+        let phases: Vec<String> = super::epoch_rotation::take_locked_phases_for_test()
+            .into_iter()
+            .map(|(phase, took)| format!("{phase}={:.1}", took.as_secs_f64() * 1e3))
+            .collect();
         println!(
-            "PERF1 round={round} seal_ms={seal_ms} finish_ms={finish_ms} lock_held_before_ms={} lock_held_after_ms={finish_ms}",
-            seal_ms + finish_ms
+            "PERF1 round={round} seal_ms={seal_ms:.1} finish_ms={finish_ms:.1} commit_ms={commit_ms:.1} \
+lock_held_before_ms={:.1} lock_held_after_ms={held_ms:.1} phases=[{}]",
+            seal_ms + held_ms,
+            phases.join(" ")
         );
     }
 }

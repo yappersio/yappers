@@ -496,9 +496,18 @@ impl ScopedRoomUseCases {
         link_history: bool,
         now_ms: u64,
     ) -> Result<Option<AudienceEpoch>, ScopedRoomError> {
-        self.seal_audience_epoch(device, state, channel, pending, link_history)?
-            .map(|sealed| self.finish_audience_epoch(device, state, sealed, pending, now_ms))
-            .transpose()
+        let Some(sealed) =
+            self.seal_audience_epoch(device, state, channel, pending, link_history)?
+        else {
+            return Ok(None);
+        };
+        let mut stale = Vec::new();
+        let material =
+            self.finish_audience_epoch(device, state, sealed, pending, now_ms, &mut stale);
+        self.app
+            .store()
+            .delete_room_scoped_key_bundle_parts(&stale)?;
+        material.map(Some)
     }
 
     /// [`Self::prepare_audience_epoch`]'s part that needs no room lock: the
@@ -692,6 +701,15 @@ impl ScopedRoomUseCases {
                 ScopedRoomError::Rejected(hub_room::ScopedRejectReason::InvalidPayload)
             })?);
         }
+        // The bundle's bulk, its parts, is written here, unlisted; the locked
+        // part lists it (`finish_audience_epoch`).
+        let staged = match &bundle {
+            Some(bundle) => self.app.store().stage_room_scoped_key_bundle_parts(
+                bundle,
+                super::key_bundle_holders::held_bundle_budget(state, line),
+            )?,
+            None => false,
+        };
         Ok(Some(SealedAudienceEpoch::Fresh(Box::new(
             FreshAudienceEpoch {
                 material,
@@ -701,14 +719,17 @@ impl ScopedRoomUseCases {
                 grants,
                 skipped,
                 bundle,
+                staged,
             },
         ))))
     }
 
     /// [`Self::prepare_audience_epoch`]'s part under the room lock: what
     /// [`Self::seal_audience_epoch`] sealed, its owed readers noted, its root
-    /// announcement signed after `pending`, and its bundle kept or its seals
-    /// authored. Cheap: one signature per operation and the bundle's write.
+    /// announcement signed after `pending`, and its staged bundle listed or
+    /// its seals authored. Cheap: one signature per operation and a few line
+    /// rows. The bundles the listing pushed out go into `stale`, whose parts
+    /// the caller deletes once it no longer holds the room lock.
     pub(super) fn finish_audience_epoch(
         &self,
         device: &DeviceKeyBundle,
@@ -716,6 +737,7 @@ impl ScopedRoomUseCases {
         sealed: SealedAudienceEpoch,
         pending: &[SignedRoomScopedOperation],
         now_ms: u64,
+        stale: &mut Vec<[u8; 32]>,
     ) -> Result<AudienceEpoch, ScopedRoomError> {
         let fresh = match sealed {
             SealedAudienceEpoch::Reused(material) => return Ok(*material),
@@ -729,35 +751,47 @@ impl ScopedRoomUseCases {
             grants,
             skipped,
             bundle,
+            staged,
         } = fresh;
         let author = self.local_account_authority(state.room_id())?;
         if bundle.is_some() {
             // Review R5: a member skipped for want of its authority stays
             // owed the root, never silently a holder.
-            epoch_rotation::note_skipped(self.app.store(), material.binding.epoch, &skipped)?;
+            epoch_rotation::locked_phase("note_skipped", || {
+                epoch_rotation::note_skipped(self.app.store(), material.binding.epoch, &skipped)
+            })?;
         }
         let control =
             hub_core::room_scoped_control::RoomScopedControlAction::channel_key_epoch(&action)?
                 .anchored(material.root.anchor.clone());
-        let announcement = governance::sign(
-            &self.app,
-            device,
-            authoring::space_scope(state.room_id()),
-            &author,
-            &control,
-            pending,
-            now_ms,
-        )?;
+        let announcement = epoch_rotation::locked_phase("sign_root", || {
+            governance::sign(
+                &self.app,
+                device,
+                authoring::space_scope(state.room_id()),
+                &author,
+                &control,
+                pending,
+                now_ms,
+            )
+        })?;
         if let Some(bundle) = &bundle {
-            let budget = super::key_bundle_holders::held_bundle_budget(state, line);
-            let _held = self.app.store().put_room_scoped_key_bundle(
-                state.room_id(),
-                line,
-                bundle,
-                u64::from(material.root.epoch.epoch),
-                budget,
-            )?;
-            if let Some(index) = bundle.header.chunk_for(device.device_id()) {
+            if staged {
+                let budget = super::key_bundle_holders::held_bundle_budget(state, line);
+                stale.extend(epoch_rotation::locked_phase("bundle_list", || {
+                    self.app.store().list_room_scoped_key_bundle(
+                        state.room_id(),
+                        line,
+                        bundle,
+                        u64::from(material.root.epoch.epoch),
+                        budget,
+                    )
+                })?);
+            }
+            let own = epoch_rotation::locked_phase("own_part_find", || {
+                bundle.header.chunk_for(device.device_id())
+            });
+            if let Some(index) = own {
                 let chunk = hub_core::codec::decode_canonical_body::<
                     hub_core::key_bundle::KeyBundleChunk,
                 >(&bundle.chunks[index])?;
@@ -810,6 +844,19 @@ pub(super) enum SealedAudienceEpoch {
 }
 
 impl SealedAudienceEpoch {
+    /// The hash of the bundle whose parts the sealing staged, if any: what a
+    /// rotation that does not commit deletes.
+    pub(super) fn staged_bundle(&self) -> Option<[u8; 32]> {
+        match self {
+            Self::Reused(_) => None,
+            Self::Fresh(fresh) => fresh
+                .bundle
+                .as_ref()
+                .filter(|_| fresh.staged)
+                .map(|bundle| hub_core::key_bundle::derive_key_bundle_hash(&bundle.header_bytes)),
+        }
+    }
+
     /// The root's material: its binding, context and keys.
     pub(super) fn material(&self) -> &AudienceEpoch {
         match self {
@@ -828,6 +875,8 @@ pub(super) struct FreshAudienceEpoch {
     grants: Vec<authoring::SealedEpochKey>,
     skipped: Vec<hub_core::ids::AccountId>,
     bundle: Option<hub_core::key_bundle::KeyBundle>,
+    /// Its bundle's parts are written, unlisted.
+    staged: bool,
 }
 
 /// The channels on the Space's key line: the public ones, whose whole

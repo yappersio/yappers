@@ -1133,6 +1133,19 @@ impl HubApp {
                 tracing::warn!(?error, "startup: leftover authority refresh cleanup failed");
             }
         }
+        // A crash between an off-lock rotation's bundle staging and its listing, or between a
+        // listing and the deletion of what it pushed out, leaves parts no line lists; no
+        // rotation is staging before the app starts.
+        match store.reclaim_unlisted_room_scoped_key_bundle_parts() {
+            Ok(0) => {}
+            Ok(reclaimed) => {
+                tracing::info!(reclaimed, "startup: reclaimed unlisted key bundle parts")
+            }
+            Err(error) => tracing::warn!(
+                ?error,
+                "startup: unlisted key bundle parts were not reclaimed"
+            ),
+        }
         let app = Self::from_shared_store(Arc::new(store));
         // A crash mid photo write leaves a staging copy; publish or remove it (ADR 0067).
         profile_photo::clean_profile_photo_staging(&app);

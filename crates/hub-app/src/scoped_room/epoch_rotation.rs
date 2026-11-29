@@ -649,7 +649,52 @@ pub(super) struct SealedChannelEpoch {
     grants: Vec<SealedEpochKey>,
     missing_authority: Vec<AccountId>,
     bundle: Option<hub_core::key_bundle::KeyBundle>,
+    /// Its bundle's parts are written, unlisted.
+    staged: bool,
     bundles: bool,
+}
+
+impl SealedChannelEpoch {
+    /// The hashes of the bundles whose parts the sealing staged: what a
+    /// rotation that does not commit deletes.
+    pub(super) fn staged_bundles(&self) -> Vec<[u8; 32]> {
+        let own = self
+            .bundle
+            .as_ref()
+            .filter(|_| self.staged)
+            .map(|bundle| hub_core::key_bundle::derive_key_bundle_hash(&bundle.header_bytes));
+        own.into_iter()
+            .chain(
+                self.audience
+                    .as_ref()
+                    .and_then(|audience| audience.staged_bundle()),
+            )
+            .collect()
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only: the phases a rotation's locked part spent its time on, on this thread.
+    static LOCKED_PHASES: std::cell::RefCell<Vec<(&'static str, std::time::Duration)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Runs `work`, the locked part's phase `phase`; a test reads the phases back
+/// ([`take_locked_phases_for_test`]) to see where the room lock's time goes.
+#[cfg_attr(not(test), allow(unused_variables))]
+pub(super) fn locked_phase<T>(phase: &'static str, work: impl FnOnce() -> T) -> T {
+    #[cfg(test)]
+    let started = std::time::Instant::now();
+    let result = work();
+    #[cfg(test)]
+    LOCKED_PHASES.with(|phases| phases.borrow_mut().push((phase, started.elapsed())));
+    result
+}
+
+#[cfg(test)]
+pub(super) fn take_locked_phases_for_test() -> Vec<(&'static str, std::time::Duration)> {
+    LOCKED_PHASES.with(|phases| std::mem::take(&mut *phases.borrow_mut()))
 }
 
 #[cfg(test)]
@@ -732,7 +777,13 @@ impl ScopedRoomUseCases {
     ) -> Result<AuthoredChannelEpoch, ScopedRoomError> {
         let sealed =
             self.seal_channel_epoch(device, author, state, channel_id, context, bundles)?;
-        self.finish_channel_epoch(device, author, state, sealed, context, now_ms)
+        let mut stale = Vec::new();
+        let epoch =
+            self.finish_channel_epoch(device, author, state, sealed, context, now_ms, &mut stale);
+        self.app
+            .store()
+            .delete_room_scoped_key_bundle_parts(&stale)?;
+        epoch
     }
 
     /// [`Self::author_channel_epoch_with_bundles`]'s part that needs no room
@@ -811,6 +862,7 @@ impl ScopedRoomUseCases {
                 grants: Vec::new(),
                 missing_authority: Vec::new(),
                 bundle: None,
+                staged: false,
                 bundles,
             });
         }
@@ -863,6 +915,15 @@ impl ScopedRoomUseCases {
         } else {
             None
         };
+        // The bundle's bulk, its parts, is written here, unlisted; the locked
+        // part lists it (`finish_channel_epoch`).
+        let staged = match &bundle {
+            Some(bundle) => self.app.store().stage_room_scoped_key_bundle_parts(
+                bundle,
+                super::key_bundle_holders::held_bundle_budget(state, channel_id),
+            )?,
+            None => false,
+        };
         Ok(SealedChannelEpoch {
             channel_id,
             epoch,
@@ -873,14 +934,21 @@ impl ScopedRoomUseCases {
             grants,
             missing_authority,
             bundle,
+            staged,
             bundles,
         })
     }
 
     /// [`Self::author_channel_epoch_with_bundles`]'s part under the room
     /// lock: what [`Self::seal_channel_epoch`] sealed against `state`, its
-    /// announcements signed after `context`, its bundle kept or its seals
-    /// authored. One signature per operation and the bundle's write.
+    /// announcements signed after `context`, its staged bundle listed or its
+    /// seals authored. One signature per operation and a few line rows. The
+    /// bundles a listing pushed out go into `stale`, whose parts the caller
+    /// deletes once it no longer holds the room lock.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The locked part takes the sealed epoch, its snapshot and context, and hands back what it pushed out."
+    )]
     pub(super) fn finish_channel_epoch(
         &self,
         device: &DeviceKeyBundle,
@@ -889,6 +957,7 @@ impl ScopedRoomUseCases {
         sealed: SealedChannelEpoch,
         context: &[SignedRoomScopedOperation],
         now_ms: u64,
+        stale: &mut Vec<[u8; 32]>,
     ) -> Result<AuthoredChannelEpoch, ScopedRoomError> {
         let SealedChannelEpoch {
             channel_id,
@@ -900,18 +969,21 @@ impl ScopedRoomUseCases {
             grants,
             missing_authority,
             bundle,
+            staged,
             bundles,
         } = sealed;
         let room_id = state.room_id();
         let channel = authoring::channel_scope(room_id, channel_id);
         if let Some(sealed) = audience {
-            let material = self.finish_audience_epoch(device, state, sealed, context, now_ms)?;
+            let material =
+                self.finish_audience_epoch(device, state, sealed, context, now_ms, stale)?;
             action.ext.audience = Some(material.binding);
             let control = RoomScopedControlAction::channel_key_epoch(&action)?;
             let mut batch = context.to_vec();
             batch.extend(material.operations.clone());
-            let announcement =
-                governance::sign(&self.app, device, channel, author, &control, &batch, now_ms)?;
+            let announcement = locked_phase("sign_channel", || {
+                governance::sign(&self.app, device, channel, author, &control, &batch, now_ms)
+            })?;
             let mut operations = material.operations;
             operations.push(announcement);
             return Ok(AuthoredChannelEpoch {
@@ -935,14 +1007,18 @@ impl ScopedRoomUseCases {
                 &self.app, device, channel, author, &control, context, now_ms,
             )?;
             // Derived HPKE ciphertext custody, never governance authority.
-            let budget = super::key_bundle_holders::held_bundle_budget(state, channel_id);
-            let _held = self.app.store().put_room_scoped_key_bundle(
-                room_id,
-                channel_id,
-                &bundle,
-                u64::from(epoch),
-                budget,
-            )?;
+            if staged {
+                let budget = super::key_bundle_holders::held_bundle_budget(state, channel_id);
+                stale.extend(locked_phase("bundle_list", || {
+                    self.app.store().list_room_scoped_key_bundle(
+                        room_id,
+                        channel_id,
+                        &bundle,
+                        u64::from(epoch),
+                        budget,
+                    )
+                })?);
+            }
             if let Some(index) = bundle.header.chunk_for(device.device_id()) {
                 let chunk = hub_core::codec::decode_canonical_body::<
                     hub_core::key_bundle::KeyBundleChunk,
@@ -1012,21 +1088,57 @@ impl ScopedRoomUseCases {
         )?;
         #[cfg(test)]
         run_before_off_lock_commit_for_test();
+        let staged = sealed.staged_bundles();
+        let mut stale = Vec::new();
+        let committed =
+            self.commit_sealed_channel_epoch(device, &author, state, sealed, now_ms, &mut stale);
+        // Off the lock again: what the listing pushed out, and, when nothing
+        // committed, the staged parts no line will ever list.
+        if !matches!(committed, Ok(true)) {
+            stale.extend(staged);
+        }
+        if let Err(error) = self.app.store().delete_room_scoped_key_bundle_parts(&stale) {
+            tracing::warn!(
+                room = ?room_id,
+                ?error,
+                "scoped rotation: unlisted bundle parts wait for the next open"
+            );
+        }
+        committed
+    }
+
+    /// [`Self::rotate_channel_epoch_off_lock`]'s locked part: under the room
+    /// lock, `sealed` finished and committed while `state` is still the
+    /// room's governance; `Ok(false)`, nothing written, once it is not.
+    fn commit_sealed_channel_epoch(
+        &self,
+        device: &DeviceKeyBundle,
+        author: &Arc<AcceptedRoomAccountAuthority>,
+        state: &Arc<GovernanceState>,
+        sealed: SealedChannelEpoch,
+        now_ms: u64,
+        stale: &mut Vec<[u8; 32]>,
+    ) -> Result<bool, ScopedRoomError> {
+        let room_id = state.room_id();
         let owner = self.room_owner(room_id)?;
-        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+        let _guard = locked_phase("lock_wait", || {
+            owner.lock().unwrap_or_else(PoisonError::into_inner)
+        });
         if !Arc::ptr_eq(state, &governance::state(&self.app, room_id)?) {
             return Ok(false);
         }
-        let epoch = self.finish_channel_epoch(device, &author, state, sealed, &[], now_ms)?;
+        let epoch = self.finish_channel_epoch(device, author, state, sealed, &[], now_ms, stale)?;
         let mut authorities = BTreeMap::new();
-        authorities.insert((room_id, author.account_id()), author);
-        self.commit_operations(
-            room_id,
-            epoch.operations,
-            Vec::new(),
-            &authorities,
-            Vec::new(),
-        )?;
+        authorities.insert((room_id, author.account_id()), Arc::clone(author));
+        locked_phase("commit", || {
+            self.commit_operations(
+                room_id,
+                epoch.operations,
+                Vec::new(),
+                &authorities,
+                Vec::new(),
+            )
+        })?;
         self.app
             .scoped_room_runtime
             .cache_channel_epoch_key(epoch.epoch_id, epoch.epoch_key);

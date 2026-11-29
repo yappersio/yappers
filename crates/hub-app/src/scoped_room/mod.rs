@@ -6098,7 +6098,7 @@ impl ScopedRoomUseCases {
         }
         // Malformed derived jobs are isolated by drain and replaced with scope repair.
         // Storage/authority failures still stop this primary commit.
-        index::drain(&self.app, room_id)?;
+        epoch_rotation::locked_phase("commit.drain_before", || index::drain(&self.app, room_id))?;
         let mut verified = Vec::with_capacity(operations.len());
         for operation in &operations {
             let body = &operation.unsigned.id_body;
@@ -6127,15 +6127,19 @@ impl ScopedRoomUseCases {
             .store()
             .room_scoped_revision(room_id)?
             .saturating_add(1);
-        let authored = governance::authored(&self.app, room_id, &authored_governance, revision)?;
+        let authored = epoch_rotation::locked_phase("commit.governance_authored", || {
+            governance::authored(&self.app, room_id, &authored_governance, revision)
+        })?;
         let mut index_batch = index::IndexBatch::new(&self.app, room_id);
         let mut governance_rows = None;
         if let Some(authored) = authored {
-            index_batch.plan_governance(
-                &authored.changed_epochs,
-                &authored_governance,
-                &authored.changed_content,
-            )?;
+            epoch_rotation::locked_phase("commit.plan_governance", || {
+                index_batch.plan_governance(
+                    &authored.changed_epochs,
+                    &authored_governance,
+                    &authored.changed_content,
+                )
+            })?;
             governance_rows = Some(authored.rows);
         }
         for operation in &content {
@@ -6175,7 +6179,7 @@ impl ScopedRoomUseCases {
             rows: mut index_rows,
             fallout_left,
             own_read_candidates,
-        } = index_batch.finish()?;
+        } = epoch_rotation::locked_phase("commit.index_finish", || index_batch.finish())?;
         index_rows.extend(governance_rows.unwrap_or_default());
         let batch = RoomScopedAdmissionBatch {
             room_id,
@@ -6228,9 +6232,11 @@ impl ScopedRoomUseCases {
                     due_at_ms,
                 )?
         } else {
-            self.app
-                .store()
-                .commit_room_scoped_admission(&batch, authoring::SCOPED_ROOM_WORK_LIMIT)?
+            epoch_rotation::locked_phase("commit.store", || {
+                self.app
+                    .store()
+                    .commit_room_scoped_admission(&batch, authoring::SCOPED_ROOM_WORK_LIMIT)
+            })?
         };
         governance::note_mirror_commit(&self.app, room_id, &outcome);
         if let (Some(live), Some(occupancy)) = (membership, occupancy.as_mut()) {
@@ -6238,7 +6244,9 @@ impl ScopedRoomUseCases {
         }
         drop(occupancy);
         let commit_us = crate::latency_trace::micros_since(committing);
-        governance::committed(&self.app, room_id, &authored_governance);
+        epoch_rotation::locked_phase("commit.governance_committed", || {
+            governance::committed(&self.app, room_id, &authored_governance);
+        });
         if !authored_governance.is_empty() {
             viewing::mirror_standing_changed(&self.app, room_id);
         }
@@ -6262,7 +6270,7 @@ impl ScopedRoomUseCases {
         let drained = if post_commit_fails {
             Err(hub_store::StoreError::Corrupt("test: a step after the commit").into())
         } else if fallout_left {
-            index::drain(&self.app, room_id)
+            epoch_rotation::locked_phase("commit.drain_after", || index::drain(&self.app, room_id))
         } else {
             Ok(())
         };
