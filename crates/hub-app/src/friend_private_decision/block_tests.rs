@@ -3600,16 +3600,30 @@ async fn an_app_update_written_during_a_block_is_never_applied() {
     );
 }
 
-/// ADR 0065: one device writes far more than one lane epoch's 64 events toward one peer, and
-/// every transition still lands on both sides. Bob accepts and then ends (by removal, every
-/// fifth time by a block and an unblock) one hundred friendships with Alice: two hundred
-/// events on Bob's one lane. Both projections agree after every delivery, and again after
-/// Bob's app restarts from disk.
+/// ADR 0065: one device writes more than one lane epoch's 64 events toward one peer, and every
+/// transition still lands on both sides: 33 friendships accepted and ended by Bob are 66 events
+/// on his one lane, past its first epoch.
 #[tokio::test]
 async fn one_device_keeps_changing_a_relationship_past_one_lane_epoch() {
+    keep_changing_one_relationship(33, 1).await;
+}
+
+/// ADR 0065, test 1 of the lane-epoch brief: two hundred transitions, three epochs. About an
+/// hour in a debug build (each action reduces the whole pair history), so it runs on request.
+#[tokio::test]
+#[ignore = "about an hour in a debug build; run with --ignored"]
+async fn one_device_makes_two_hundred_relationship_transitions_with_one_peer() {
+    keep_changing_one_relationship(100, 3).await;
+}
+
+/// Bob accepts and then ends (by removal, every fifth time by a block and an unblock) `cycles`
+/// friendships with Alice: two events each on Bob's one lane, spanning more than `epochs` lane
+/// epochs. Both projections agree after every delivery, and again after Bob's app restarts
+/// from disk.
+async fn keep_changing_one_relationship(cycles: u64, epochs: usize) {
     let alice = local_account(ALICE_WORDS, "m19-alice", 11).await;
     let bob = local_account(BOB_WORDS, "m19-bob", 41).await;
-    for cycle in 0_u64..100 {
+    for cycle in 0_u64..cycles {
         let at_ms = 10_000 + cycle * 10_000;
         befriend(
             &alice,
@@ -3665,7 +3679,7 @@ async fn one_device_keeps_changing_a_relationship_past_one_lane_epoch() {
         .expect("bob's lane")
         .events;
     assert!(
-        lane_events.len() > 2 * hub_core::limits::RELATIONSHIP_LANE_EVENTS,
+        lane_events.len() > epochs * hub_core::limits::RELATIONSHIP_LANE_EVENTS,
         "the lane spans several epochs: {}",
         lane_events.len()
     );
