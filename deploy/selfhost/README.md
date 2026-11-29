@@ -2,9 +2,12 @@
 
 To keep mailbox allocations private, add `--allow-account <account ID>` to the installer command.
 Repeat it for each account. Find your ID in Settings > Mailbox > Advanced. Friends still deliver
-with their grants without signing up here. With no list, signup is open. Upgrades preserve the
-saved list; passing the option again replaces it. The mailbox binary accepts the same repeatable
-option. Restart the service after changing its list; removed accounts cannot use their allocation.
+with their grants without signing up here. With no list, signup is open (`--mode public`); a list
+means `--mode private`, which the installer passes to the mailbox (the mailbox refuses a list
+without it) and saves with the list. If a saved private mailbox ever has no accounts left, the
+installer stops instead of starting it public; `--mode public` opens it on purpose. Upgrades
+preserve the saved list; passing the option again replaces it. Restart the service after
+changing its list; removed accounts cannot use their allocation.
 
 After account setup, open **Settings > Mailbox > Advanced** on your main device.
 Choose **My server**, or the recommended **My server + one Yappers mailbox**, and
@@ -29,12 +32,14 @@ To run the same services with Docker instead, see the
   The relay stores nothing.
 - Traffic: text costs little. Calls and files between devices that cannot connect directly
   pass through the relay. The configured limit is 2 MiB/s received from each client connection,
-  with an 8 MiB burst; it does not cap the server's total egress.
-- Optionally a DNS name (`--domain`) with an A record (and AAAA for IPv6) pointing at the
-  server. Without one the installer uses a free `sslip.io` name made from the server's IPv4
-  address, such as `203-0-113-7.sslip.io`. sslip.io is a public DNS service that answers such
-  names with the address in them; a real domain is better for long-term use, because a new
-  address means a new name, and every device must then add the new server link.
+  with an 8 MiB burst; it does not cap the server's total egress. For that reason the relay
+  accepts only the endpoints you list (see "Who may use the relay"); a public relay is opt-in.
+- A DNS name (`--domain`) with an A record (and AAAA for IPv6) pointing at the server. Without
+  one the installer stops: a name made from the IPv4 address (`203-0-113-7.sslip.io`) would go
+  into your server link and the mailbox's signed descriptor, so every contact, and anyone who
+  asks your mailbox, would learn this server's IP address. If you accept that, say so with
+  `--dns-suffix sslip.io` (or `nip.io`); the installer then warns on every run. A real domain
+  hides the address and survives an address change.
 
 ## Install
 
@@ -56,8 +61,7 @@ Mailbox signup: by default anyone may sign up for a mailbox allocation (`--mode 
 restrict allocations to those accounts; friends still deliver with their grants. `--mode
 private` without an account ID is refused, and `--mode public` clears a saved list.
 
-Leave out `--domain` to use the sslip.io name, and `--email` if you don't want Let's Encrypt
-to have a contact address. Other options: `--with-pkarr` (an address lookup server, below),
+Leave out `--email` if you don't want Let's Encrypt to have a contact address. Other options: `--with-pkarr` (an address lookup server, below),
 `--ip <public IPv4>` for a server behind NAT, `--dns-suffix nip.io`,
 `--yes` to skip the question before it changes anything. `install.sh --help` lists them.
 
@@ -113,6 +117,20 @@ health check or diagnostic is unavailable. Server commands require root (includi
 and `status`, which read protected service data); help and the menu itself do not.
 Without arguments and without a terminal on stdin, the CLI prints help.
 
+## Who may use the relay
+
+`iroh-relay` 1.3.0 has no total egress or connection cap, so the installer's cap is an access
+list: the relay lets only the listed endpoints relay (`access.allowlist` in
+`/etc/yappers/relay.toml`). The mailbox's own endpoint is added automatically after its first
+start; add your devices with `--relay-allow-endpoint <endpoint ID>` (repeatable; the ID is in
+Settings > Connections on a device). Strangers cannot then spend your uplink. The cost: friends
+cannot reach you *through your relay*; they still reach you directly and through the mailbox.
+`--public-relay` opens the relay to everyone (`--private-relay` closes it again): do that only
+on a server whose bandwidth you can give away, and consider a host shaper such as `tc` to cap its
+total rate. IPv6 sources are limited per /64 by the firewall below; the rules only see *new*
+connections, so a flow that is already established (a QUIC call) is not limited by them, and
+per-connection limits are the app's and the relay's `rx` limit's job.
+
 ## What it opens
 
 | Port | Protocol | Service |
@@ -124,7 +142,7 @@ Without arguments and without a terminal on stdin, the CLI prints help.
 | 8443 | TCP | pkarr server, only with `--with-pkarr` |
 
 An nftables table (`inet yappers`, loaded by `yappers-firewall.service`) limits new connections
-per address on these ports: 30 a second (burst 60) on the web ports, 50 (100) on 7842, 20 (40)
+per source on these ports (an IPv4 address, or an IPv6 /64): 30 a second (burst 60) on the web ports, 50 (100) on 7842, 20 (40)
 on 7843. It changes nothing else; SSH and every other port stay as they were. With ufw or
 firewalld active, the installer allows the ports there too. Open them in your provider's
 firewall as well. Relay and pkarr metrics stay on loopback (9090 and 9117). The mailbox has no HTTP health or metrics listener.

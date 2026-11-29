@@ -45,7 +45,60 @@ if valid_account "$account_one --no-push"; then exit 1; fi
     parse_args --allow-account "$account_one" --allow-account="$account_two"
     assert_eq "${OPT_ALLOW_ACCOUNTS[*]}" "$account_one $account_two"
     ALLOW_ACCOUNTS=("${OPT_ALLOW_ACCOUNTS[@]}")
-    assert_eq "$(mailbox_account_flags)" " --allow-account $account_one --allow-account $account_two"
+    # MB-4: the mailbox refuses a list without --mode private, so the flags always carry the mode.
+    MAILBOX_MODE=private
+    assert_eq "$(mailbox_account_flags)" " --mode private --allow-account $account_one --allow-account $account_two"
+    # MB-8: a private mailbox without its list is refused, never started public.
+    ALLOW_ACCOUNTS=()
+    output=$( (mailbox_account_flags) 2>&1) && exit 1
+    contains "$output" 'refusing to start it public'
+    MAILBOX_MODE=public
+    assert_eq "$(mailbox_account_flags)" " --mode public"
+    ALLOW_ACCOUNTS=("$account_one")
+    if (mailbox_account_flags) >/dev/null 2>&1; then exit 1; fi
+    MAILBOX_MODE=""
+    if (mailbox_account_flags) >/dev/null 2>&1; then exit 1; fi
+)
+# MB-4/MB-8 through merge_options: the saved mode decides, and a lost list is an error.
+(
+    STATE_FILE="$TEST_DIR/mode-state"
+    OPT_ALLOW_ACCOUNTS=()
+    OPT_DOMAIN=x.example.org
+    printf 'MAILBOX_MODE=private\nALLOW_ACCOUNT=%s\n' "$account_one" >"$STATE_FILE"
+    (merge_options; assert_eq "$MAILBOX_MODE ${#ALLOW_ACCOUNTS[@]}" 'private 1')
+    printf 'MAILBOX_MODE=private\n' >"$STATE_FILE"
+    output=$( (merge_options) 2>&1) && exit 1
+    contains "$output" 'the mailbox is private but no account is allowed'
+    (OPT_MODE=public; merge_options; assert_eq "$MAILBOX_MODE ${#ALLOW_ACCOUNTS[@]}" 'public 0')
+    printf 'ALLOW_ACCOUNT=%s\n' "$account_one" >"$STATE_FILE"
+    (merge_options; assert_eq "$MAILBOX_MODE" private)
+    : >"$STATE_FILE"
+    (merge_options; assert_eq "$MAILBOX_MODE" public)
+    (OPT_ALLOW_ACCOUNTS=("$account_one"); merge_options; assert_eq "$MAILBOX_MODE" private)
+    output=$( (OPT_MODE=public; OPT_ALLOW_ACCOUNTS=("$account_one"); merge_options) 2>&1) && exit 1
+    contains "$output" '--mode public takes no --allow-account'
+    # MB-10: the relay lists endpoints by default and is open only with --public-relay.
+    id1=$(printf 'c%.0s' {1..64})
+    RELAY_PUBLIC=0
+    RELAY_ENDPOINTS=("$id1")
+    MAILBOX_ENDPOINT=""
+    contains "$(relay_config relay.example.org acme owner@example.org)" "access.allowlist = [\"$id1\"]"
+    RELAY_ENDPOINTS=()
+    contains "$(relay_config relay.example.org acme owner@example.org)" 'access.allowlist = []'
+    if contains "$(relay_config relay.example.org acme owner@example.org)" 'access = "everyone"'; then exit 1; fi
+    RELAY_PUBLIC=1
+    contains "$(relay_config relay.example.org acme owner@example.org)" 'access = "everyone"'
+    # MB-9: no name made from the IP address unless --dns-suffix says so.
+    PUBLIC_IP=203.0.113.7
+    DOMAIN=""
+    DNS_SUFFIX=""
+    PREVIOUS_DOMAIN=""
+    output=$( (derive_domain) 2>&1) && exit 1
+    contains "$output" 'publish that address to every contact'
+    DNS_SUFFIX=sslip.io
+    output=$( (derive_domain; echo "$DOMAIN") 2>&1)
+    contains "$output" '203-0-113-7.sslip.io'
+    contains "$output" 'named after its IP address'
 )
 (
     fw=$(firewall_rules 0)

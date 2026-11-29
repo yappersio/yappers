@@ -132,7 +132,10 @@ to `docker-compose.yml`.
 | `RELAY_HTTPS_PORT` | `443` | Host port for HTTPS and WebSocket |
 | `RELAY_QUIC_PORT` | `7842` | Host UDP port for QUIC address discovery |
 | `MAILBOX_PORT` | `7843` | Host UDP port for direct mailbox connections |
-| `ALLOW_ACCOUNTS` | empty | Comma- or semicolon-separated account IDs allowed to own a mailbox; empty is open (public mode), a list makes the mailbox private |
+| `ALLOW_ACCOUNTS` | empty | Comma- or semicolon-separated account IDs allowed to own a mailbox; a list makes the mailbox private |
+| `MAILBOX_MODE` | derived | `public` or `private`; remembered in the mailbox volume. A private mailbox whose list is empty or lost refuses to start; set `public` to open it on purpose |
+| `RELAY_ALLOW_ENDPOINTS` | empty | Comma-separated endpoint IDs (64 hex) allowed to use the relay: your devices and the mailbox. Empty allows nobody |
+| `RELAY_PUBLIC` | `0` | `1` lets any endpoint use the relay, on your bandwidth |
 | `HUB_MAILBOX_STORE_ID` | generated | 32 lowercase hex characters; leave empty to keep the volume's value |
 | `HUB_MAILBOX_PUSH_GATEWAY` | empty | Push gateway URL; empty disables push |
 | `HUB_MAILBOX_STATS_LISTEN` | empty | Loopback stats listener, for example `127.0.0.1:9465`; empty disables it |
@@ -145,9 +148,30 @@ to `docker-compose.yml`.
 
 The mailbox is **public** by default: anyone may sign up for an allocation. To make it
 **private**, set `ALLOW_ACCOUNTS` to your account IDs (Settings > Mailbox > Advanced) and
-recreate it with `docker compose up -d`; friends still deliver with their grants. Clear the
-variable to return to public. This is the same switch as `--mode public|private` with
-`--allow-account` in the systemd installer.
+recreate it with `docker compose up -d`; friends still deliver with their grants. The entrypoint
+passes `--mode private` (or `public`) to the mailbox and remembers the mode in the volume: if a
+private mailbox later loses its list (an empty or mistyped `ALLOW_ACCOUNTS`), it refuses to
+start instead of opening up. To go public again on purpose, set `MAILBOX_MODE=public`. This is
+the same switch as `--mode public|private` with `--allow-account` in the systemd installer.
+(The mailbox itself does not yet remember the mode in its store; the entrypoint and the
+installer do.)
+
+## Who may use the relay
+
+The relay accepts **only the endpoints you list** (`RELAY_ALLOW_ENDPOINTS`), so a stranger
+cannot spend your server's bandwidth; `iroh-relay` has no total egress or connection cap of its
+own, so this list is the cap. The mailbox connects to the relay too: after the first start, add
+its ID, and your devices' IDs, then recreate the relay:
+
+```bash
+docker compose logs --no-log-prefix mailbox | grep mailbox_endpoint_id
+export RELAY_ALLOW_ENDPOINTS=<mailbox id>,<device id>,...
+docker compose up -d relay
+```
+
+Friends reach you through your relay only if it is public (`RELAY_PUBLIC=1`); they also reach
+you directly, and through the mailbox. A public relay uses your uplink for anyone: keep it to a
+server with bandwidth to spare, and limit it with the host firewall below or `tc`.
 
 ## Abuse limits and firewall
 
