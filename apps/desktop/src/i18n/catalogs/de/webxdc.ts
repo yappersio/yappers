@@ -43,7 +43,7 @@ export const webxdcMessages = {
   trustDirect: "Direktnachricht",
   trustChanged: "Dies ist eine andere Version als die, der du vertraut hast.",
   trustOfficial: "Offizieller Katalog ✓",
-  trustOpen: "Ich vertraue dieser App — öffnen",
+  trustOpen: "Ich vertraue dieser App und öffne sie",
   paneOpening: "App wird gestartet",
   paneFailed: "Die App wurde nicht gestartet",
   paneRetry: "Erneut versuchen",

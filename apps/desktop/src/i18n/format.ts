@@ -26,16 +26,16 @@ export function clockTimeFormat(localeTag: string, timeZone?: string): Intl.Date
 
 /** The calendar date in the language's own style ("22 Jul 2026"); `null` reads as a dash. */
 export function formatDate(value: number | null, localeTag: string): string {
-  if (value === null) return "—";
+  if (value === null) return "–";
   const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "—";
+  if (Number.isNaN(date.getTime())) return "–";
   return new Intl.DateTimeFormat(localeTag, { dateStyle: "medium" }).format(date);
 }
 
 export function formatDateTime(value: number | null, localeTag: string): string {
-  if (value === null) return "—";
+  if (value === null) return "–";
   const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "—";
+  if (Number.isNaN(date.getTime())) return "–";
   return new Intl.DateTimeFormat(localeTag, {
     dateStyle: "short",
     timeStyle: "medium",

@@ -119,7 +119,7 @@ export const peopleMessages = {
     bannedBefore: "Banned here before",
     removedBefore: "Removed from here before",
     noteLabel: "Their note",
-    notFriendLabel: (name: string) => `Different account — same name as your friend ${name}`,
+    notFriendLabel: (name: string) => `Different account, same name as your friend ${name}`,
     sameNameMember: "Same name as a member here",
   },
   contextEmpty: "Select a person to see their profile here.",

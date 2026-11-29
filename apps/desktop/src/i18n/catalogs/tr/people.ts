@@ -117,7 +117,7 @@ export const peopleMessages: MessageCatalog["people"] = {
     bannedBefore: "Daha önce burada yasaklandı",
     removedBefore: "Daha önce buradan çıkarıldı",
     noteLabel: "Notu",
-    notFriendLabel: (name: string) => `Başka hesap — arkadaşın ${name} ile aynı ad`,
+    notFriendLabel: (name: string) => `Başka hesap: arkadaşın ${name} ile aynı ad`,
     sameNameMember: "Burada aynı adda bir üye var",
   },
   contextEmpty: "Bir kişiyi seç, profili burada görünsün.",

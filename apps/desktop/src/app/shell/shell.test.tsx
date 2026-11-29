@@ -264,7 +264,7 @@ describe("status pill", () => {
     expect(words(online)).toEqual(words(limited));
     expect(words(online)).toHaveLength(11);
     expect(words(online)).toContain("Device revoked");
-    expect(words(online)).toContain("Some data is still on its way — retrying");
+    expect(words(online)).toContain("Some data is still on its way. Retrying.");
     expect(words(online)).toContain("Some data is still on its way");
     expect(words(online)).toContain("Restore incomplete");
     expect([current(online), current(failed), current(limited)]).toEqual(["Online", "Network error", "Storage limited"]);
