@@ -1267,6 +1267,8 @@ pub(crate) mod fake {
         pub members: Mutex<BTreeMap<String, Value>>,
         /// The message id a `Send` answers, when set.
         pub sent: Mutex<Option<String>>,
+        /// What a `MessageAround` answers, when set.
+        pub around: Mutex<Option<Value>>,
     }
 
     /// The answers of the "Add a bot" account calls.
@@ -1301,6 +1303,7 @@ pub(crate) mod fake {
                 add: Mutex::new(AddAnswers::default()),
                 members: Mutex::new(BTreeMap::new()),
                 sent: Mutex::new(None),
+                around: Mutex::new(None),
             })
         }
     }
@@ -1347,6 +1350,9 @@ pub(crate) mod fake {
                         .filter_map(|account| members.get(account).cloned())
                         .collect();
                     Ok(json!({ "members": rows }))
+                }
+                AccountCall::MessageAround { .. } if lock(&self.around).is_some() => {
+                    Ok(lock(&self.around).clone().unwrap_or_default())
                 }
                 AccountCall::Send { .. } if lock(&self.sent).is_some() => {
                     Ok(json!({ "message_id": lock(&self.sent).clone() }))

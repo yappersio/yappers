@@ -45,6 +45,9 @@ pub const STOP: &str = "yappers.mcp.stop";
 pub const AI_OFF: &str = "ai-off";
 pub const AI_STATUS: &str = "ai-status";
 const VERSION: u32 = 1;
+/// Earlier cards kept per Space (scripts may not touch them): the newest this many. A card older
+/// than that only exists after the operator re-asked more often; its buttons never count.
+pub const MAX_PAST_CARDS: usize = 16;
 
 /// What the future MCP server checks before any read in a Space.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
