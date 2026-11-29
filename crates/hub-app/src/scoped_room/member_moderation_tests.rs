@@ -359,6 +359,60 @@ fn a_timeout_hides_what_is_signed_while_it_lasts_in_every_arrival_order() {
     );
 }
 
+/// A timed-out member plays no soundboard clip -- neither its own device
+/// signs one nor does any device take one -- while it lasts; a lift
+/// restores it.
+#[test]
+fn a_timed_out_member_plays_no_soundboard_clip() {
+    let owner = TestAccount::create("mp-sound-owner");
+    let member = TestAccount::create("mp-sound-member");
+    let (room_id, _) = room_with_members(&owner, &[&member], 1_000);
+    let voice = owner
+        .app
+        .scoped_rooms()
+        .create_voice_channel(
+            owner.device(),
+            room_id,
+            "lounge",
+            &[(
+                RoomChannelAccessGrantee::Everyone,
+                RoomChannelAccessMode::READ_WRITE,
+            )],
+            5_000,
+        )
+        .expect("create the voice channel");
+    let may_play = || {
+        let state = governance::state(&owner.app, room_id).unwrap();
+        super::voice_soundboard::may_play(&state, voice, member.account_id())
+    };
+    assert!(may_play(), "the member plays before its timeout");
+    let now_ms = hub_core::time::unix_now_ms().expect("the wall clock is available");
+    owner
+        .app
+        .scoped_rooms()
+        .time_out_member(
+            owner.device(),
+            room_id,
+            member.account_id(),
+            Some(HOUR),
+            now_ms,
+        )
+        .expect("owner times the member out");
+    assert!(!may_play(), "a timed-out member plays nothing");
+    owner
+        .app
+        .scoped_rooms()
+        .time_out_member(
+            owner.device(),
+            room_id,
+            member.account_id(),
+            None,
+            now_ms + 1,
+        )
+        .expect("owner lifts the timeout");
+    assert!(may_play(), "the lift restores it");
+}
+
 /// Only a `moderate_members` holder times out, never the owner.
 #[test]
 fn a_timeout_is_refused_without_the_bit_and_of_the_owner() {
