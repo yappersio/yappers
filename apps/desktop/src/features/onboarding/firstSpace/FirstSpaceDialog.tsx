@@ -10,6 +10,7 @@ import { useNavigate } from "react-router";
 import { buildSpaceRoute, productLocationState } from "../../../app/router/routeDescriptors";
 import { useSpaceTravel } from "../../../app/shell/spaceTravel";
 import { useI18n } from "../../../i18n/I18nProvider";
+import type { Locale } from "../../../i18n/locale";
 import { toast } from "../../../shared/ui/overlay/toast";
 import { PhotoCropDialog } from "../../../shared/ui/photo/PhotoCropDialog";
 import { useObjectUrl } from "../../../shared/ui/photo/useObjectUrl";
@@ -26,11 +27,14 @@ import { SCOPED_SPACE_LIST_KEY } from "../../scopedSpaces/scopedSpaceQueryRuntim
 import { scopedSpaceQueryStore } from "../../scopedSpaces/scopedSpaceQueryStore";
 import { spaceIconSpec } from "../../scopedSpaces/spaceIconPhoto";
 import { iconFromAvatar } from "../../spaceTemplates/icon";
-import { builtinSpaceTemplate } from "../../spaceTemplates/builtinSpaceTemplates";
 import { createSpaceFromTemplatePlan } from "../../spaceTemplates/applySpaceTemplate";
 import type { SpaceTemplatePlan } from "../../spaceTemplates/format";
 
 import { FirstSpaceDialogView } from "./FirstSpaceDialogView";
+import {
+  templateDraftForLanguage,
+  withTemplateLanguage,
+} from "./firstSpaceTemplateLanguage";
 import type { FirstSpaceChoice, FirstSpaceStep, FirstSpaceTemplateId } from "./firstRunModel";
 
 export function FirstSpaceDialog({
@@ -65,6 +69,7 @@ export function FirstSpaceDialog({
   const [step, setStep] = useState<FirstSpaceStep>("list");
   const [choice, setChoice] = useState<FirstSpaceChoice | null>(null);
   const [template, setTemplate] = useState<SpaceTemplatePlan | null>(null);
+  const [nameEdited, setNameEdited] = useState(false);
   const [state, dispatch] = useReducer(createSpaceReducer, CREATE_SPACE_START);
   const [busy, setBusy] = useState(false);
   const [picked, setPicked] = useState<File | null>(null);
@@ -76,6 +81,7 @@ export function FirstSpaceDialog({
     setStep("list");
     setChoice(null);
     setTemplate(null);
+    setNameEdited(false);
     setBusy(false);
     setPicked(null);
     setCropOpen(false);
@@ -91,11 +97,12 @@ export function FirstSpaceDialog({
   }, [open, step]);
 
   function startTemplate(id: FirstSpaceTemplateId) {
-    const plan = builtinSpaceTemplate(locale, id);
+    const draft = templateDraftForLanguage(locale, id);
     dispatch({ kind: "open" });
-    dispatch({ kind: "name", value: plan.name });
-    setTemplate(plan);
+    dispatch({ kind: "name", value: draft.name });
+    setTemplate(draft.plan);
     setChoice(id);
+    setNameEdited(false);
     setStep("details");
   }
 
@@ -103,7 +110,15 @@ export function FirstSpaceDialog({
     dispatch({ kind: "open" });
     setTemplate(null);
     setChoice("own");
+    setNameEdited(false);
     setStep("details");
+  }
+
+  function changeTemplateLanguage(next: Locale) {
+    if (template === null || choice === null || choice === "own") return;
+    const draft = withTemplateLanguage({ plan: template, name: state.name }, next, choice, nameEdited);
+    setTemplate(draft.plan);
+    if (draft.name !== state.name) dispatch({ kind: "name", value: draft.name });
   }
 
   function openSpace(spaceId: string) {
@@ -215,7 +230,11 @@ export function FirstSpaceDialog({
         onChooseTemplate={startTemplate}
         onChooseOwn={startOwn}
         onBack={() => setStep("list")}
-        onNameChange={(value) => dispatch({ kind: "name", value })}
+        onNameChange={(value) => {
+          setNameEdited(true);
+          dispatch({ kind: "name", value });
+        }}
+        onTemplateLocaleChange={changeTemplateLanguage}
         onAdmissionChange={(value) => dispatch({ kind: "admission", value })}
         onIconPick={(file) => {
           setPicked(file);

@@ -5,6 +5,8 @@ export const firstSpaceMessages = {
   makeMyOwn: "Make my own",
   makeMyOwnDescription: "Start empty and choose everything yourself.",
   templatesHeading: "Start from a template",
+  templateLanguageLabel: "Template language",
+  templateLanguageHint: "Channels, topics and the welcome are created in this language.",
   templates: {
     gaming: "Gaming",
     friends: "Friends",

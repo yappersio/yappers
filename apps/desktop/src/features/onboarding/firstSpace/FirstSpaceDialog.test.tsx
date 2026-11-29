@@ -26,6 +26,7 @@ function render(step: "list" | "details" = "list") {
         onChooseOwn={() => {}}
         onBack={() => {}}
         onNameChange={() => {}}
+        onTemplateLocaleChange={() => {}}
         onAdmissionChange={() => {}}
         onIconPick={() => {}}
         onIconRemove={() => {}}
@@ -56,6 +57,8 @@ describe("the first-Space window", () => {
     const html = render("details");
     expect(byRole(html, "heading", "Name your Space")).not.toBeNull();
     expect(byRole(html, "textbox", "Space name")?.attrs.value).toBe("Gaming");
+    expect(byRole(html, "combobox", "Template language")).not.toBeNull();
+    expect(html).toContain("Channels, topics and the welcome are created in this language.");
     expect(html).toContain("Channels in this template");
     for (const category of ["Information", "Text channels", "Voice channels"]) {
       expect(html, category).toContain(category);

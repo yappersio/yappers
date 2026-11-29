@@ -7,6 +7,8 @@ export const firstSpaceMessages: MessageCatalog["firstSpace"] = {
   makeMyOwn: "Crear el mío",
   makeMyOwnDescription: "Empezar de cero y elegirlo todo tú.",
   templatesHeading: "Empezar con una plantilla",
+  templateLanguageLabel: "Idioma de la plantilla",
+  templateLanguageHint: "Los canales, los temas y la bienvenida se crean en este idioma.",
   templates: {
     gaming: "Gaming",
     friends: "Amigos",

@@ -50,6 +50,20 @@ export const PEOPLE_HOME_SCENARIOS = [
     ],
   },
   {
+    id: "first-space-template-language",
+    world: "empty",
+    route: "/home",
+    steps: [
+      { kind: "navigate", route: "/home" },
+      { kind: "wait-for", selector: '[data-first-space] [data-template="gaming"]' },
+      { kind: "click-target", selector: '[data-first-space] [data-template="gaming"]' },
+      { kind: "wait-for", selector: '[data-first-space] [data-part="template-language"] [role="combobox"]' },
+      { kind: "click-target", selector: '[data-first-space] [data-part="template-language"] [role="combobox"]' },
+      { kind: "wait-for", selector: '[data-scope="select"] [role="listbox"]' },
+      { kind: "wait", ms: 400 },
+    ],
+  },
+  {
     id: "first-space-import",
     world: "empty",
     route: "/home",

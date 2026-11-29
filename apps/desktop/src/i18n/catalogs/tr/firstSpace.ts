@@ -7,6 +7,8 @@ export const firstSpaceMessages: MessageCatalog["firstSpace"] = {
   makeMyOwn: "Kendim oluşturayım",
   makeMyOwnDescription: "Boş başla, her şeyi kendin seç.",
   templatesHeading: "Şablondan başla",
+  templateLanguageLabel: "Şablon dili",
+  templateLanguageHint: "Kanallar, konular ve karşılama bu dilde oluşturulur.",
   templates: {
     gaming: "Oyun",
     friends: "Arkadaşlar",

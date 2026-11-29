@@ -189,6 +189,16 @@
   background: var(--hub-surface-sunken, var(--hub-surface-raised));
 }
 
+.hub-scope-first-space.hub-part-template-language {
+  display: grid;
+  gap: var(--hub-space-1);
+}
+
+.hub-scope-first-space.hub-part-template-language-hint {
+  margin: 0;
+  color: var(--hub-text-tertiary);
+}
+
 .hub-scope-first-space.hub-part-channel-list {
   display: grid;
   gap: var(--hub-space-1);
