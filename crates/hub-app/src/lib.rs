@@ -863,6 +863,8 @@ pub struct HubApp {
     friend_resync: friend_resync::FriendResyncState,
     /// LOW-5 (TH-32): each inbound protocol's work permits.
     responder_work: responder_work::ResponderWork,
+    /// M20: what this account's served sticker pack manifests name, kept between requests.
+    sticker_pack_index: Arc<sticker_pack_net::StickerPackIndex>,
     delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry,
     /// Report A: the peer devices a dial just failed to reach, which wait for their mailbox copy.
     unreachable_devices: delivery_retry::unreachable_devices::UnreachableDevices,
@@ -1178,6 +1180,7 @@ impl HubApp {
             unverified_authority_wake: Mutex::new(None),
             friend_resync: Default::default(),
             responder_work: Default::default(),
+            sticker_pack_index: Arc::default(),
             delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry::new(),
             unreachable_devices: Default::default(),
             network_route_changes: network_route_changes::NetworkRouteChanges::default(),
