@@ -1451,6 +1451,7 @@ fn map_profile_authoring_error(error: ProfileAuthoringError) -> DesktopStateErro
         ProfileAuthoringError::AccountNotInitialized => "account_not_initialized",
         ProfileAuthoringError::ProfileUnavailable => "profile_unavailable",
         ProfileAuthoringError::NoProfile => "no_profile",
+        ProfileAuthoringError::NotAutomated => "not_automated",
         ProfileAuthoringError::CommandFile(_) => "bot_commands_unavailable",
         ProfileAuthoringError::InvalidAvatar(_) => "invalid_avatar",
         ProfileAuthoringError::LocalDeviceMismatch => "local_device_mismatch",

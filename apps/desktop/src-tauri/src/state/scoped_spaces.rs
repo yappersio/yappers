@@ -751,6 +751,8 @@ pub(super) struct ScopedSpaceMemberDto {
     photo_hash: Option<String>,
     /// The member's account declares itself automated (a bot): a BOT badge by its name.
     automated: bool,
+    /// An AI model operates the bot (docs/design/bot-mcp.md 5.8): an AI badge by the BOT badge.
+    ai_operated: bool,
 }
 
 /// `delivery` is the double tick (ADR 0055 plan slices M07e1 and M07e2,
@@ -1135,6 +1137,7 @@ pub(super) fn scoped_space_member_dto(member: ScopedSpaceMember) -> ScopedSpaceM
         profile_revision: member.profile_revision,
         photo_hash: member.photo_hash.map(|hash| encode_id(&hash)),
         automated: member.automated,
+        ai_operated: member.ai_operated,
     }
 }
 
@@ -4623,6 +4626,7 @@ mod tests {
             profile_revision: None,
             photo_hash: None,
             automated: false,
+            ai_operated: false,
         };
 
         let named = serde_json::to_value(scoped_space_member_dto(member(Some("Ada")))).unwrap();
@@ -4638,6 +4642,7 @@ mod tests {
             keys,
             [
                 "accountId",
+                "aiOperated",
                 "automated",
                 "displayName",
                 "hasAvatar",

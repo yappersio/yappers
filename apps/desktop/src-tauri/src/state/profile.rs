@@ -112,6 +112,30 @@ impl DesktopState {
         Ok(())
     }
 
+    /// Declares the local bot account AI-operated or not
+    /// (`hub_app::ProfileAuthoring::set_ai_operated`, docs/design/bot-mcp.md 5.8): the bot host
+    /// sets it while an MCP grant is active.
+    pub async fn set_ai_operated(&self, ai_operated: bool) -> Result<(), DesktopStateError> {
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
+        let _operation = self.operations.write().await;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(DesktopStateError::ProfileUpdate);
+        }
+        let result = self.app.profile_authoring().set_ai_operated(
+            device.signing_device(),
+            ai_operated,
+            now_ms()?,
+        );
+        device.lock();
+        result.map_err(map_profile_authoring_error)?;
+        self.revision
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        Ok(())
+    }
+
     /// Swarm hooks: publishes the local account's slash commands, as the bot runtime does
     /// through `hub_app::ProfileAuthoring::set_bot_commands`.
     #[cfg(feature = "swarm-hooks")]
