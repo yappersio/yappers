@@ -52,7 +52,7 @@ describe("first-run copy in all six catalogs", () => {
       expect(text.pulseFriendsLine.length, locale).toBeGreaterThan(0);
       for (const id of FIRST_SPACE_TEMPLATE_IDS) {
         expect(text.templates[id].length, `${locale}.${id}`).toBeGreaterThan(0);
-        const template = builtinSpaceTemplate(locale, id);
+        const template = builtinSpaceTemplate(id);
         for (const channel of template.channels) {
           expect(channel.name.length, `${locale}.${id}.${channel.kind}`).toBeGreaterThan(0);
         }

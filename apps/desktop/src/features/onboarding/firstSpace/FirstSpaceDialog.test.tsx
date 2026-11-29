@@ -9,7 +9,7 @@ import { FirstSpaceDialogView } from "./FirstSpaceDialogView";
 import { builtinSpaceTemplate } from "../../spaceTemplates/builtinSpaceTemplates";
 
 function render(step: "list" | "details" = "list") {
-  const template = step === "details" ? builtinSpaceTemplate("en", "gaming") : null;
+  const template = step === "details" ? builtinSpaceTemplate("gaming") : null;
   return renderToStaticMarkup(
     <I18nProvider initialPreference="en" systemLanguages={["en"]}>
       <FirstSpaceDialogView
