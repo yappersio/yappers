@@ -8,13 +8,21 @@ import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
 let current: MessageCatalog["lock"] = enCatalog.lock;
 let currentChatLock: MessageCatalog["chatLock"] = enCatalog.chatLock;
+let currentAppLockedNotice: string = enCatalog.notifications.toast.lockedBody;
 
 export function setLockCopy(
   copy: MessageCatalog["lock"],
   chatLock: MessageCatalog["chatLock"] = enCatalog.chatLock,
+  appLockedNotice: string = enCatalog.notifications.toast.lockedBody,
 ): void {
   current = copy;
   currentChatLock = chatLock;
+  currentAppLockedNotice = appLockedNotice;
+}
+
+/** H6: the body of the one notice a locked app shows, which the host puts on every notice then. */
+export function appLockedNoticeBody(): string {
+  return currentAppLockedNotice;
 }
 
 export function lockCopy(): MessageCatalog["lock"] {
