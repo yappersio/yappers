@@ -688,7 +688,9 @@ mod tests {
         )
         .await;
         assert_eq!(response.content_length(), None);
-        let read = tokio::time::timeout(Duration::from_secs(20), read_json(response)).await;
+        // Under the client's own request timeout, which would end a whole-body read too.
+        const { assert!(REQUEST_TIMEOUT.as_secs() > 10) };
+        let read = tokio::time::timeout(Duration::from_secs(10), read_json(response)).await;
         assert!(matches!(read, Ok(None)), "the read stops at the bound");
     }
 }
