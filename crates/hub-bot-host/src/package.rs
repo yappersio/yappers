@@ -140,6 +140,12 @@ fn github_reference(reference: &str) -> bool {
 
 /// Whether `reference` may name a commit by (a prefix of) its sha: GitHub resolves those in
 /// the whole fork network, so the commit may come from any fork.
+/// Whether a fetched reference's commit must be checked against the default branch before
+/// the preview may drop the fork warning: every reference but `HEAD` (the default branch).
+fn needs_default_branch_check(reference: &str) -> bool {
+    !reference.eq_ignore_ascii_case("HEAD")
+}
+
 fn names_a_sha(reference: &str) -> bool {
     reference.len() >= 4
         && reference.len() <= 40
@@ -325,13 +331,14 @@ pub async fn fetch(source: &Source, staging: &Path) -> Result<Fetched, String> {
             let zip = bounded_body(response, MAX_ZIP_BYTES).await?;
             // The codeload zip holds one top folder, `<repo>-<sha>/`.
             unpack(&zip, staging, Some(path))?;
-            // A commit named by its sha, whole or a prefix, may come from any fork: unless
-            // GitHub says the default branch contains it (one bounded request), the preview
-            // says so.
-            let on_default_branch =
-                named_sha && on_default_branch(&client, owner, repo, &sha).await;
+            // Any reference other than `HEAD` can name a commit from any fork: a sha (whole
+            // or a prefix), and also a pull request's `refs/pull/N/head`, which GitHub resolves
+            // inside this repository to a commit pushed to someone's fork. Unless GitHub says
+            // the default branch contains the commit (one bounded request), the preview says so.
+            let checked = needs_default_branch_check(reference);
+            let on_default_branch = checked && on_default_branch(&client, owner, repo, &sha).await;
             let mut fetched = finish(staging, sha)?;
-            fetched.commit_from_any_fork = named_sha && !on_default_branch;
+            fetched.commit_from_any_fork = checked && !on_default_branch;
             Ok(fetched)
         }
         Source::ZipUrl(url) => {
@@ -824,6 +831,18 @@ mod tests {
         }
         assert!(Source::parse("github:org/repo@feature/new-ui").is_ok());
         assert!(Source::parse("github:org/repo@v1.2.3").is_ok());
+    }
+
+    /// A pull request ref resolves inside the trusted repository to a commit from a fork, so it
+    /// keeps the default-branch check (and the warning) like a sha does.
+    #[test]
+    fn a_pull_request_ref_keeps_the_fork_check() {
+        assert!(Source::parse("github:org/repo@refs/pull/7/head").is_ok());
+        assert!(needs_default_branch_check("refs/pull/7/head"));
+        assert!(needs_default_branch_check("pull/7/merge"));
+        assert!(needs_default_branch_check("main"));
+        assert!(needs_default_branch_check("deadbeef"));
+        assert!(!needs_default_branch_check("HEAD"));
     }
 
     /// GitHub resolves a sha prefix across the fork network as it does a whole sha, so either
