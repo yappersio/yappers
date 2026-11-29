@@ -1696,16 +1696,26 @@ export function removeSpaceAttachmentSelectionFile(
 
 export { commandErrorCode } from "./commandErrors";
 
+/** #37: the device clock warning (`getMessageClockNotice`). */
+export interface MessageClockNotice {
+  /** How far off this device's clock is, in ms (positive: behind). */
+  offsetMs: number;
+  /** Whether message stamps use our servers' time meanwhile. */
+  corrected: boolean;
+}
+
 /**
- * #37: how far off this device's clock is against our servers, in ms (positive: behind),
- * when that is worth telling the user, else null. A `messageClock` invalidation says when
- * it changed.
+ * #37: how far off this device's clock is against our servers or, without them, signed peer
+ * times, when that is worth telling the user, else null. A `messageClock` invalidation says
+ * when it changed.
  */
-export async function getMessageClockNotice(): Promise<number | null> {
+export async function getMessageClockNotice(): Promise<MessageClockNotice | null> {
   const value = await invoke<unknown>("message_clock_notice");
   if (value === null) return null;
-  if (typeof value !== "number" || !Number.isSafeInteger(value)) {
+  if (typeof value !== "object") throw new BridgeValidationError("Message clock notice is invalid");
+  const { offsetMs, corrected } = value as Record<string, unknown>;
+  if (typeof offsetMs !== "number" || !Number.isSafeInteger(offsetMs) || typeof corrected !== "boolean") {
     throw new BridgeValidationError("Message clock notice is invalid");
   }
-  return value;
+  return { offsetMs, corrected };
 }

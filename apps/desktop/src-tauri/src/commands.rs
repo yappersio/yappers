@@ -2946,10 +2946,11 @@ pub async fn swarm_poke_stats(
     }
 }
 
-/// #37: how far off this device's clock is against our servers, in ms (positive: behind),
-/// when that is worth telling the user; `null` otherwise. The `messageClock` invalidation
-/// scope says when it changed.
+/// #37: how far off this device's clock is against our servers or, without them, signed peer
+/// times, in ms (positive: behind), and whether message stamps are corrected meanwhile, when
+/// that is worth telling the user; `null` otherwise. The `messageClock` invalidation scope says
+/// when it changed.
 #[tauri::command]
-pub fn message_clock_notice(state: Active) -> Option<i64> {
+pub fn message_clock_notice(state: Active) -> Option<crate::state::MessageClockNotice> {
     state.message_clock_notice()
 }

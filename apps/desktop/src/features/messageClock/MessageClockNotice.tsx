@@ -1,8 +1,9 @@
-// #37: the clock notice on every route. The backend reports this device's clock offset against our
-// servers (`getMessageClockNotice`, read at start and on every `messageClock` invalidation); from
-// 10 s on, at most once a day, a warning toast says how far off it is, that messages use the
-// server's time meanwhile, and offers "How to fix": a small help dialog with this platform's steps
-// to turn on automatic date and time.
+// #37: the device clock warning on every route, desktop and mobile. The backend reports this
+// device's clock offset against our servers or, without them, signed peer times
+// (`getMessageClockNotice`, read at start and on every `messageClock` invalidation); from 10 s on,
+// at most once a day, a warning toast says how far off it is, whether messages use the server's
+// time meanwhile, and offers "How to fix": a small help dialog with this platform's steps to turn
+// on automatic date and time. The app keeps working meanwhile.
 
 import { useEffect, useState } from "react";
 
@@ -12,7 +13,7 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { toast } from "../../shared/ui/overlay/toast";
 
-import { clockAmountParts, clockCorrected, clockNoticeDue, clockPlatform } from "./messageClockModel";
+import { clockAmountParts, clockNoticeDue, clockPlatform } from "./messageClockModel";
 import { accountStorage } from "../../shared/storage/scopedStorage";
 
 const LAST_SHOWN_KEY = "hub.messageClock.noticeShownMs.v1";
@@ -43,18 +44,19 @@ export function MessageClockNotice({ accountId }: { accountId: string }) {
   useEffect(() => {
     let alive = true;
     const read = async () => {
-      let offset: number | null;
+      let notice: Awaited<ReturnType<typeof getMessageClockNotice>>;
       try {
-        offset = await getMessageClockNotice();
+        notice = await getMessageClockNotice();
       } catch {
         return;
       }
       const now = Date.now();
-      if (!alive || !clockNoticeDue(offset, readLastShown(), now) || offset === null) return;
+      if (!alive || notice === null || !clockNoticeDue(notice.offsetMs, readLastShown(), now)) return;
+      const offset = notice.offsetMs;
       writeLastShown(now);
       const parts = clockAmountParts(offset);
       const amount = text.clockAmount(parts.unit, parts.value);
-      const description = clockCorrected(offset) ? text.clockOffDetail : text.clockOffUncorrected(amount);
+      const description = notice.corrected ? text.clockOffDetail : text.clockOffUncorrected(amount);
       setDetail(description);
       toast.show({
         tone: "warning",

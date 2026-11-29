@@ -83,7 +83,6 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::PlatformVaultAccessFailed => "platform_vault_access_failed",
             DesktopStateError::AccountProjection(_) => "account_projection_failed",
             DesktopStateError::DeviceProjection => "device_projection_failed",
-            DesktopStateError::ClockUnavailable => "clock_unavailable",
             DesktopStateError::InvalidAccountId => "invalid_account_id",
             DesktopStateError::InvalidRequestId => "invalid_request_id",
             DesktopStateError::DmHistoryShare(code) => code,

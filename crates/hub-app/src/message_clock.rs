@@ -61,10 +61,38 @@ struct Agreed {
     at: Instant,
 }
 
-/// The agreed offset of this device's clock (see the module doc).
+/// How far ahead of this device's clock one peer account signed a record, as last seen.
+#[derive(Clone, Copy, Debug)]
+struct PeerAhead {
+    ahead_ms: u64,
+    raw_at_ms: u64,
+    at: Instant,
+}
+
+/// How many distinct peer accounts must sign ahead of this clock by more than the allowed skew
+/// before the device is told its clock is behind without our servers: one peer's clock may be
+/// wrong, two agreeing are evidence.
+const PEER_EVIDENCE_ACCOUNTS: usize = 2;
+/// How long one peer's evidence stands.
+const PEER_EVIDENCE_MAX_AGE: Duration = Duration::from_secs(60 * 60);
+/// The peer accounts whose evidence is kept; the oldest goes first. Memory only.
+const PEER_EVIDENCE_KEPT: usize = 16;
+
+/// What the clock notice says (#37, the device clock warning): how far off this device's clock
+/// is (server or peers minus local, ms; positive: behind) and whether message stamps are
+/// corrected meanwhile (only by an agreed server offset under a day).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClockNotice {
+    pub offset_ms: i64,
+    pub corrected: bool,
+}
+
+/// The agreed offset of this device's clock (see the module doc), and signed peer times that
+/// put it behind.
 #[derive(Debug, Default)]
 pub struct MessageClock {
     agreed: Mutex<Option<Agreed>>,
+    peers_ahead: Mutex<std::collections::BTreeMap<AccountId, PeerAhead>>,
     lapsed: Arc<tokio::sync::Notify>,
 }
 
@@ -99,6 +127,23 @@ impl MessageClock {
             .map_or(raw_ms, |offset| corrected(raw_ms, offset))
     }
 
+    /// CLK-2: the local time `raw_ms`, or our servers' time while an agreed offset stands and
+    /// puts it later, however far: the clock governance judges records dated ahead against.
+    /// It is never earlier than `raw_ms`, so a server pair can make this device admit a record
+    /// dated ahead sooner, never refuse one its own clock admits; the offset's day bound
+    /// ([`Self::offset_ms`]) guards stamps, which this does not move.
+    #[must_use]
+    pub fn gate_now_ms(&self, raw_ms: u64) -> u64 {
+        self.held_offset_ms(raw_ms)
+            .map_or(raw_ms, |offset| raw_ms.max(corrected(raw_ms, offset)))
+    }
+
+    /// CLK-1: whether our servers agree on the time at the local time `raw_ms`, by any offset.
+    #[must_use]
+    pub fn agrees(&self, raw_ms: u64) -> bool {
+        self.held_offset_ms(raw_ms).is_some()
+    }
+
     /// The stamp of a message written at the local time `raw_ms` in a conversation whose
     /// newest shown stamp is `greatest_seen` (`hub_core::message_clock::author_stamp`).
     #[must_use]
@@ -111,6 +156,83 @@ impl MessageClock {
     pub fn notice_offset_ms(&self, raw_ms: u64) -> Option<i64> {
         self.held_offset_ms(raw_ms)
             .filter(|offset| offset.unsigned_abs() >= CLOCK_NOTICE_MS.unsigned_abs())
+    }
+
+    /// The device clock warning at the local time `raw_ms`: the agreed server offset when it is
+    /// worth telling, else, without our servers, how far behind signed peer times put this
+    /// clock once [`PEER_EVIDENCE_ACCOUNTS`] peers signed more than the allowed skew ahead of
+    /// it ([`Self::note_peer_signed`]). The app keeps working either way.
+    #[must_use]
+    pub fn notice(&self, raw_ms: u64) -> Option<ClockNotice> {
+        if let Some(offset_ms) = self.notice_offset_ms(raw_ms) {
+            return Some(ClockNotice {
+                offset_ms,
+                corrected: self.offset_ms(raw_ms).is_some(),
+            });
+        }
+        if self.held_offset_ms(raw_ms).is_some() {
+            return None;
+        }
+        self.peer_behind_ms(raw_ms).map(|behind_ms| ClockNotice {
+            offset_ms: i64::try_from(behind_ms).unwrap_or(i64::MAX),
+            corrected: false,
+        })
+    }
+
+    /// The device clock warning: a record `peer` signed at `signed_ms` arrived at the local
+    /// time `raw_ms`. Only a record dated more than the allowed skew ahead counts. Returns
+    /// whether the warning changed.
+    pub fn note_peer_signed(&self, peer: AccountId, signed_ms: u64, raw_ms: u64) -> bool {
+        let ahead_ms = signed_ms.saturating_sub(raw_ms);
+        if ahead_ms <= hub_core::limits::ALLOWED_CLOCK_SKEW_MS {
+            return false;
+        }
+        let before = self.notice(raw_ms);
+        {
+            let mut peers = self
+                .peers_ahead
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            peers.insert(
+                peer,
+                PeerAhead {
+                    ahead_ms,
+                    raw_at_ms: raw_ms,
+                    at: Instant::now(),
+                },
+            );
+            while peers.len() > PEER_EVIDENCE_KEPT {
+                let Some(oldest) = peers
+                    .iter()
+                    .min_by_key(|(_, seen)| seen.at)
+                    .map(|(account, _)| *account)
+                else {
+                    break;
+                };
+                peers.remove(&oldest);
+            }
+        }
+        self.notice(raw_ms) != before
+    }
+
+    /// How far behind the peers' evidence puts this clock at `raw_ms`: the least any of them
+    /// saw, while enough distinct peers' evidence stands. Evidence lapses with age and when the
+    /// wall clock stepped since (the user fixing it).
+    fn peer_behind_ms(&self, raw_ms: u64) -> Option<u64> {
+        let mut peers = self
+            .peers_ahead
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        peers.retain(|_, seen| {
+            let elapsed = seen.at.elapsed();
+            let wall_ms = i128::from(raw_ms) - i128::from(seen.raw_at_ms);
+            let monotonic_ms = i128::try_from(elapsed.as_millis()).unwrap_or(i128::MAX);
+            elapsed < PEER_EVIDENCE_MAX_AGE && wall_ms.abs_diff(monotonic_ms) <= WALL_STEP_MS
+        });
+        if peers.len() < PEER_EVIDENCE_ACCOUNTS {
+            return None;
+        }
+        peers.values().map(|seen| seen.ahead_ms).min()
     }
 
     #[cfg(test)]
@@ -461,6 +583,52 @@ mod tests {
     use super::*;
 
     const RAW: u64 = 1_760_000_000_000;
+
+    /// The device clock warning without our servers: two peers signing well ahead of this
+    /// clock say it is behind; one does not, nor records within the skew; the warning lapses
+    /// when the clock is set right, and an agreed server time speaks instead of peers.
+    #[test]
+    fn two_peers_signing_ahead_warn_of_a_clock_behind() {
+        let clock = MessageClock::default();
+        let hour = 60 * 60 * 1_000;
+        let first = AccountId::from_bytes([1; 32]);
+        let second = AccountId::from_bytes([2; 32]);
+        assert!(
+            !clock.note_peer_signed(first, RAW + 60_000, RAW),
+            "within the skew"
+        );
+        assert!(
+            !clock.note_peer_signed(first, RAW + 2 * hour, RAW),
+            "one peer"
+        );
+        assert_eq!(clock.notice(RAW), None);
+        assert!(clock.note_peer_signed(second, RAW + hour, RAW));
+        assert_eq!(
+            clock.notice(RAW),
+            Some(ClockNotice {
+                offset_ms: i64::try_from(hour).unwrap(),
+                corrected: false
+            })
+        );
+        // The user sets the clock right: the evidence described the old clock.
+        assert_eq!(clock.notice(RAW + hour), None);
+        clock.note_peer_signed(first, RAW + 2 * hour, RAW);
+        clock.note_peer_signed(second, RAW + 2 * hour, RAW);
+        clock.set(Some(-60_000), RAW);
+        assert_eq!(
+            clock.notice(RAW),
+            Some(ClockNotice {
+                offset_ms: -60_000,
+                corrected: true
+            })
+        );
+        clock.set(Some(0), RAW);
+        assert_eq!(
+            clock.notice(RAW),
+            None,
+            "our servers say the clock is right"
+        );
+    }
 
     #[test]
     fn an_offset_a_day_or_more_is_shown_but_never_applied() {

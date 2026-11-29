@@ -1100,7 +1100,6 @@ pub enum DesktopStateError {
     PlatformVaultAccessFailed,
     AccountProjection(Box<AccountProjectionError>),
     DeviceProjection,
-    ClockUnavailable,
     InvalidAccountId,
     InvalidRequestId,
     /// #182: a DM-history share refusal, named by its command error code.
@@ -2945,8 +2944,13 @@ impl DesktopState {
 
     /// #37: `HubApp::message_clock_notice`.
     #[must_use]
-    pub fn message_clock_notice(&self) -> Option<i64> {
-        self.app.message_clock_notice()
+    pub fn message_clock_notice(&self) -> Option<MessageClockNotice> {
+        self.app
+            .message_clock_notice()
+            .map(|notice| MessageClockNotice {
+                offset_ms: notice.offset_ms,
+                corrected: notice.corrected,
+            })
     }
 
     #[must_use]
@@ -5213,8 +5217,21 @@ fn parse_delivery_id(value: &str) -> Result<DeliveryId, DesktopStateError> {
         .map_err(|_| DesktopStateError::InvalidDeliveryId)?;
     Ok(DeliveryId::from_bytes(bytes))
 }
+/// #37, the device clock warning: how far off this device's clock is (positive: behind), by
+/// our servers or, without them, by signed peer times; and whether message stamps are corrected
+/// meanwhile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageClockNotice {
+    pub offset_ms: i64,
+    pub corrected: bool,
+}
+
+/// The system clock in Unix milliseconds. D14: a clock before 1970 (a reset RTC) reads as 0
+/// instead of failing, so unlocking, the app password and every write keep working while the
+/// date is wrong; the clock notice tells the user. `Ok` always: callers keep their `?`.
 fn now_ms() -> Result<u64, DesktopStateError> {
-    hub_core::time::unix_now_ms().map_err(|_| DesktopStateError::ClockUnavailable)
+    Ok(hub_core::time::unix_now_ms_saturating())
 }
 
 fn serialize_secret<S>(value: &Zeroizing<String>, serializer: S) -> Result<S::Ok, S::Error>

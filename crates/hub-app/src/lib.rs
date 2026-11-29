@@ -159,7 +159,7 @@ mod manifest_authority;
 mod manifest_refresh;
 mod manifest_refresh_runtime;
 mod message_clock;
-pub use message_clock::MessageClock;
+pub use message_clock::{ClockNotice, MessageClock};
 /// Current mailbox client reducers, prepared without product runtime wiring.
 pub mod mailbox;
 mod message_history;
@@ -2397,9 +2397,9 @@ impl HubApp {
     /// #37: how far off this device's clock is, when that is worth telling its user; a
     /// [`StateInvalidationScope::MessageClock`] tells when it changed.
     #[must_use]
-    pub fn message_clock_notice(&self) -> Option<i64> {
+    pub fn message_clock_notice(&self) -> Option<message_clock::ClockNotice> {
         self.message_clock
-            .notice_offset_ms(hub_core::time::unix_now_ms_saturating())
+            .notice(hub_core::time::unix_now_ms_saturating())
     }
 }
 

@@ -1664,6 +1664,158 @@ fn future_dated_governance_waits_for_the_clock() {
     assert!(space_state(&member, room_id).is_effective(dated_id));
 }
 
+/// The ids of `account`'s Space scope records of `room_id`.
+fn space_ids(account: &TestAccount, room_id: RoomId) -> BTreeSet<RoomOperationId> {
+    authoring::fetch_scope_operations(account.app.store(), authoring::space_scope(room_id))
+        .expect("read the Space scope")
+        .into_iter()
+        .map(|operation| operation.unsigned.operation_id)
+        .collect()
+}
+
+/// CLK-1 / SP-5: a governance act signed while the owner's clock was years
+/// ahead does not wedge the owner's chain once the clock is set right and
+/// our servers agree on the time. The
+/// next act is signed within the corrected clock, rests on nothing dated past
+/// it, has effect on the owner's own device after a restart, and the member
+/// admits it at once; the act after it chains on it. The far-dated record
+/// stays held by both until its time.
+#[test]
+fn a_governance_act_on_a_clock_far_ahead_does_not_wedge_the_chain() {
+    const NOW_MS: u64 = 10_000_000;
+    const FAR_MS: u64 = NOW_MS + 4 * 365 * 24 * 60 * 60 * 1_000;
+    let owner = TestAccount::create("clk1-wedge-owner");
+    let member = TestAccount::create("clk1-wedge-member");
+    let room_id = space_with_member(&owner, &member, 1_000);
+    let rooms = owner.app.scoped_rooms();
+
+    governance::set_admission_clock(&owner.app, FAR_MS);
+    governance::reload(&owner.app, room_id);
+    let before = space_ids(&owner, room_id);
+    rooms
+        .create_category(owner.device(), room_id, "Far", FAR_MS)
+        .expect("act while the clock is far ahead");
+    let far: Vec<RoomOperationId> = space_ids(&owner, room_id)
+        .difference(&before)
+        .copied()
+        .collect();
+    assert!(!far.is_empty());
+
+    // The clock is set right and the app restarts.
+    for account in [&owner, &member] {
+        governance::set_admission_clock(&account.app, NOW_MS);
+        governance::reload(&account.app, room_id);
+    }
+    // Our servers agree the corrected clock is right.
+    owner.app.message_clock().set_for_test(0, NOW_MS);
+    let before = space_ids(&owner, room_id);
+    rooms
+        .create_category(owner.device(), room_id, "Now", NOW_MS)
+        .expect("act on the corrected clock");
+    let now: Vec<RoomOperationId> = space_ids(&owner, room_id)
+        .difference(&before)
+        .copied()
+        .collect();
+    assert!(!now.is_empty());
+    let space = authoring::space_scope(room_id);
+    let signed =
+        authoring::fetch_scope_operations(owner.app.store(), space).expect("read the Space scope");
+    for operation in &signed {
+        if now.contains(&operation.unsigned.operation_id) {
+            assert!(
+                operation.unsigned.id_body.created_at_ms <= NOW_MS + FUTURE_DATED_MS,
+                "signed within the corrected clock"
+            );
+        }
+    }
+    let state = space_state(&owner, room_id);
+    for id in &now {
+        assert!(state.is_effective(*id), "effective on the owner's device");
+    }
+
+    let report = admit(&owner, &member, room_id, signed);
+    for id in &now {
+        assert!(report.admitted.contains(id), "{report:?}");
+        assert!(space_state(&member, room_id).is_effective(*id));
+    }
+    for id in &far {
+        assert!(!holds(&member, space, *id), "the far-dated record waits");
+    }
+
+    // The next act chains on the corrected one.
+    owner.app.message_clock().set_for_test(0, NOW_MS);
+    let before = space_ids(&owner, room_id);
+    rooms
+        .create_category(owner.device(), room_id, "Next", NOW_MS + 1_000)
+        .expect("act again");
+    let next: Vec<RoomOperationId> = space_ids(&owner, room_id)
+        .difference(&before)
+        .copied()
+        .collect();
+    let signed =
+        authoring::fetch_scope_operations(owner.app.store(), space).expect("read the Space scope");
+    let report = admit(&owner, &member, room_id, signed);
+    for id in &next {
+        assert!(report.admitted.contains(id), "{report:?}");
+        assert!(space_state(&member, room_id).is_effective(*id));
+    }
+}
+
+/// CLK-2: a device whose clock fell years behind (a reset clock) after it
+/// held the Space keeps authoring governance once our servers agree on the
+/// time: the record it signs rests on the Space's real-time records, its own
+/// evaluator judges it against the agreed time instead of holding it, and
+/// the member admits it.
+#[test]
+fn a_clock_far_behind_authors_governance_on_the_agreed_time() {
+    const NOW_MS: u64 = 2_000_000_000_000;
+    const YEAR_MS: u64 = 365 * 24 * 60 * 60 * 1_000;
+    let owner = TestAccount::create("clk2-behind-owner");
+    let member = TestAccount::create("clk2-behind-member");
+    let room_id = space_with_member(&owner, &member, NOW_MS);
+    let behind_ms = NOW_MS - YEAR_MS;
+    governance::set_admission_clock(&owner.app, behind_ms);
+    governance::reload(&owner.app, room_id);
+    // Without our servers the clock cannot be told wrong: the act is refused
+    // politely and nothing is signed, never a chain restarted below the Space.
+    let untouched = space_ids(&owner, room_id);
+    assert!(
+        owner
+            .app
+            .scoped_rooms()
+            .create_category(owner.device(), room_id, "Alone", behind_ms)
+            .is_err()
+    );
+    assert_eq!(space_ids(&owner, room_id), untouched);
+    owner
+        .app
+        .message_clock()
+        .set_for_test(i64::try_from(YEAR_MS + 60_000).unwrap(), behind_ms);
+    governance::reload(&owner.app, room_id);
+    let before = space_ids(&owner, room_id);
+    owner
+        .app
+        .scoped_rooms()
+        .create_category(owner.device(), room_id, "Behind", behind_ms)
+        .expect("author on a clock far behind");
+    let new: Vec<RoomOperationId> = space_ids(&owner, room_id)
+        .difference(&before)
+        .copied()
+        .collect();
+    assert!(!new.is_empty());
+    let state = space_state(&owner, room_id);
+    for id in &new {
+        assert!(state.is_effective(*id));
+    }
+    let space = authoring::space_scope(room_id);
+    let signed =
+        authoring::fetch_scope_operations(owner.app.store(), space).expect("read the Space scope");
+    let report = admit(&owner, &member, room_id, signed);
+    for id in &new {
+        assert!(report.admitted.contains(id), "{report:?}");
+    }
+}
+
 /// P-SPACE-CHECKPOINTS SC4: no checkpoint is due before 256 records; once
 /// they are, the owner writes one with effect on its own device and on a
 /// member's, which attests it once; the owner keeps that attestation, sends

@@ -43,10 +43,6 @@ impl DesktopState {
             .ok_or(DesktopStateError::FriendNetworkUnavailable)
     }
 
-    fn share_now_ms() -> Result<u64, DesktopStateError> {
-        hub_core::time::unix_now_ms().map_err(|_| DesktopStateError::ClockUnavailable)
-    }
-
     /// The requester's and the friend's rows for one contact, as the profile drawer shows them.
     pub async fn dm_history_share_state(
         &self,
@@ -55,7 +51,7 @@ impl DesktopState {
         let peer = super::parse_account_id(&peer_account_id)?;
         let _operation = self.operations.read().await;
         let account = self.share_account()?;
-        let now = Self::share_now_ms()?;
+        let now = super::now_ms()?;
         let outgoing = self
             .app
             .store()
@@ -81,7 +77,7 @@ impl DesktopState {
     ) -> Result<Vec<DmHistoryShareIncoming>, DesktopStateError> {
         let _operation = self.operations.read().await;
         let account = self.share_account()?;
-        let now = Self::share_now_ms()?;
+        let now = super::now_ms()?;
         let rows = self
             .app
             .store()
@@ -124,7 +120,7 @@ impl DesktopState {
                 return Err(DesktopStateError::FriendNetworkUnavailable);
             }
             let account = device.identity().account_id();
-            let now = Self::share_now_ms()?;
+            let now = super::now_ms()?;
             let mut entropy = hub_crypto::OsEntropy;
             let row = share::ask(
                 &self.app,
@@ -138,7 +134,7 @@ impl DesktopState {
             device.lock();
             row
         };
-        let now = Self::share_now_ms()?;
+        let now = super::now_ms()?;
         result
             .map(|row| outgoing_dto(&row, now))
             .map_err(share_state_error)
@@ -161,7 +157,7 @@ impl DesktopState {
                 return Err(DesktopStateError::FriendNetworkUnavailable);
             }
             let identity = device.identity();
-            let now = Self::share_now_ms()?;
+            let now = super::now_ms()?;
             let mut entropy = hub_crypto::OsEntropy;
             let row = share::approve(
                 &self.app,
@@ -189,7 +185,7 @@ impl DesktopState {
         let request = super::parse_request_id(&request_id)?;
         let _operation = self.operations.write().await;
         let account = self.share_account()?;
-        let now = Self::share_now_ms()?;
+        let now = super::now_ms()?;
         share::decline(&self.app, account, peer, *request.as_bytes(), now)
             .map_err(share_state_error)
     }
@@ -201,7 +197,7 @@ impl DesktopState {
         let peer = super::parse_account_id(&peer_account_id)?;
         let _operation = self.operations.write().await;
         let account = self.share_account()?;
-        let now = Self::share_now_ms()?;
+        let now = super::now_ms()?;
         let row = share::stop(&self.app, account, peer, now).map_err(share_state_error)?;
         incoming_dto(&self.app, &row)
     }

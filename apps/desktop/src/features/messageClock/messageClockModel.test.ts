@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { clockAmountParts, clockCorrected, clockNoticeDue, clockPlatform } from "./messageClockModel";
+import { clockAmountParts, clockNoticeDue, clockPlatform } from "./messageClockModel";
 
 describe("the clock notice (#37)", () => {
   it("shows from 10 s on, at most once a day", () => {
@@ -19,14 +19,6 @@ describe("the clock notice (#37)", () => {
     expect(clockAmountParts(-119_000)).toEqual({ unit: "second", value: 119 });
     expect(clockAmountParts(150_000)).toEqual({ unit: "minute", value: 3 });
     expect(clockAmountParts(3 * 3_600_000)).toEqual({ unit: "hour", value: 3 });
-  });
-
-  it("tells a day or more apart: messages then keep this device's time", () => {
-    const day = 24 * 60 * 60 * 1_000;
-    expect(clockCorrected(day - 1)).toBe(true);
-    expect(clockCorrected(-(day - 1))).toBe(true);
-    expect(clockCorrected(day)).toBe(false);
-    expect(clockCorrected(-3 * day)).toBe(false);
   });
 
   it("finds the platform whose steps help", () => {

@@ -687,30 +687,54 @@ pub(super) fn take_bundle_listings(
     })
 }
 
-/// The time an admission judges future-dated records against (ADR 0055
-/// design section 3.1.6): this device's clock when it admits. An author's
-/// own records move the evaluator's clock to the time they are signed at,
-/// at most [`FUTURE_DATED_MS`] past this one ([`sign`]); the clock never
-/// moves back.
+/// This device's clock as admissions read it, before any server agreement
+/// ([`admission_now_ms`]). A clock before 1970 reads as 0 (D14).
 #[cfg(not(test))]
-fn admission_now_ms(_app: &HubApp) -> Result<u64, ScopedRoomError> {
-    let elapsed = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|_| ScopedRoomError::ClockUnavailable)?;
-    u64::try_from(elapsed.as_millis()).map_err(|_| ScopedRoomError::ClockUnavailable)
+fn admission_raw_ms(_app: &HubApp) -> Option<u64> {
+    Some(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| {
+                u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+            }),
+    )
 }
 
-/// Test-only: the clock a test set ([`set_admission_clock`]), else the end
-/// of time, so a test's fixtures, whatever times they carry, never wait.
+/// Test-only: the clock a test set ([`set_admission_clock`]), if any.
 #[cfg(test)]
-fn admission_now_ms(app: &HubApp) -> Result<u64, ScopedRoomError> {
-    let clock = app
-        .scoped_room_runtime
+fn admission_raw_ms(app: &HubApp) -> Option<u64> {
+    *app.scoped_room_runtime
         .governances()
         .clock
         .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    Ok(clock.unwrap_or(u64::MAX))
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The time an admission judges future-dated records against (ADR 0055
+/// design section 3.1.6): this device's clock when it admits, or our servers'
+/// time when they agree it is later
+/// ([`crate::message_clock::MessageClock::gate_now_ms`], CLK-2): a clock far
+/// behind would otherwise hold every record of the Space, and refuse every
+/// own record signed after them, until it is set right. An author's own
+/// records move the evaluator's clock to the time they are signed at, at
+/// most [`FUTURE_DATED_MS`] past this one ([`sign`]); the clock never moves
+/// back. In a test that set no clock, the end of time, so a test's
+/// fixtures, whatever times they carry, never wait.
+fn admission_now_ms(app: &HubApp) -> Result<u64, ScopedRoomError> {
+    Ok(admission_raw_ms(app).map_or(u64::MAX, |raw_ms| app.message_clock().gate_now_ms(raw_ms)))
+}
+
+/// CLK-1: the latest time an own governance record may rest on
+/// ([`authoring::governance_step`]): the admission clock plus the
+/// future-dated slack, only while our servers agree on the time, so this
+/// clock is known to be right. Without that agreement a clock far behind
+/// could not be told from records signed far ahead, and nothing is moved.
+fn own_chain_bound_ms(app: &HubApp) -> Option<u64> {
+    let raw_ms = admission_raw_ms(app)?;
+    let clock = app.message_clock();
+    clock
+        .agrees(raw_ms)
+        .then(|| clock.gate_now_ms(raw_ms).saturating_add(FUTURE_DATED_MS))
 }
 
 /// ADR 0066 key custody: the time a device that holds nothing of a Space yet
@@ -1607,6 +1631,22 @@ fn sign_with_pending(
         }
         None => causal_parents,
     };
+    let real_ms = admission_now_ms(app)?;
+    let bound_ms = own_chain_bound_ms(app);
+    let authoring::GovernanceStep {
+        author_seq,
+        previous,
+        causal_parents,
+        floor_ms,
+    } = authoring::governance_step(
+        app.store(),
+        scope,
+        account_id,
+        device,
+        batch,
+        (author_seq, previous, causal_parents),
+        bound_ms,
+    )?;
     let envelope = match scope.channel_id {
         Some(channel_id) if control.kind != RoomScopedControlKind::CHANNEL_CREATED => {
             authoring::channel_grant_authority(room_id, channel_id)?
@@ -1614,7 +1654,6 @@ fn sign_with_pending(
         _ => authoring::space_authority(room_id)?,
     };
     let action = control.decode()?;
-    let real_ms = admission_now_ms(app)?;
     let chained: BTreeSet<RoomOperationId> = batch
         .iter()
         .map(|operation| operation.unsigned.operation_id)
@@ -1664,8 +1703,7 @@ fn sign_with_pending(
         _ => control.clone(),
     };
     // ADR 0062 H4: never dated before what it names, whatever this clock says.
-    let stamp = authoring::chain_stamp(app.store(), scope, &causal_parents, batch, now_ms)?;
-    let stamp = authoring::previous_stamp(app.store(), scope, previous, batch, stamp)?;
+    let stamp = now_ms.max(floor_ms);
     // Review G2: a loss is never dated before what it names, beyond the
     // slack, which every member refuses.
     let stamp = if has_frontier(&action) {
@@ -2141,6 +2179,33 @@ fn lacking(
     }
 }
 
+/// The device clock warning: what `candidates`' signed times, other accounts' only, say of
+/// this device's raw clock ([`crate::message_clock::MessageClock::note_peer_signed`]); the
+/// account's runtime is told when the warning changed.
+fn note_peer_times(app: &HubApp, candidates: &[SignedRoomScopedOperation]) {
+    let Some(raw_ms) = admission_raw_ms(app) else {
+        return;
+    };
+    let Ok(local) = app.scoped_room_runtime.local_account_id(app.store()) else {
+        return;
+    };
+    let mut changed = false;
+    for operation in candidates {
+        let body = &operation.unsigned.id_body;
+        if body.author_account_id != local {
+            changed |= app.message_clock().note_peer_signed(
+                body.author_account_id,
+                body.created_at_ms,
+                raw_ms,
+            );
+        }
+    }
+    if changed {
+        let _ =
+            app.publish_state_invalidation(local, [crate::StateInvalidationScope::MessageClock]);
+    }
+}
+
 /// Admission's stage 2 for `candidates`, the governance candidates whose
 /// signatures verified (see the module documentation). `origins` names the
 /// peer each candidate came from, if any -- over this call's session, or an
@@ -2153,6 +2218,7 @@ pub(super) fn admit(
     candidates: Vec<SignedRoomScopedOperation>,
     origins: &BTreeMap<RoomOperationId, AccountId>,
 ) -> Result<AdmittedGovernance, ScopedRoomError> {
+    note_peer_times(app, &candidates);
     let governances = app.scoped_room_runtime.governances();
     let now = Instant::now();
     // What each peer may still have rejected this window, spent as the
