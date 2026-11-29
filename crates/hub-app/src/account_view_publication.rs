@@ -679,17 +679,6 @@ impl HubApp {
             .map(|facts| facts.accepts_pokes))
     }
 
-    /// Whether `account_id`'s newest selected profile accepts pokes, read from the account's
-    /// own reduction: what a caller reads when the stored view still names an older profile
-    /// ([`Self::profile_accepts_pokes`] answers `None` then).
-    pub(crate) fn newest_profile_accepts_pokes(
-        &self,
-        account_id: AccountId,
-    ) -> Result<bool, RebuildAccountViewError> {
-        let reduction = retry_view_publication(|| self.rebuild_account_reduction(account_id))?;
-        Ok(reduction.profile().accepts_pokes)
-    }
-
     /// The facts of `account_id`'s profile operation `operation_id` the stored view does not
     /// carry: kept in memory for each published view's profile, and read here; a cold app
     /// rebuilds the view once. `None` when a newer profile replaced that operation: the caller

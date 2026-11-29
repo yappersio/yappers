@@ -819,26 +819,13 @@ impl Drop for DmPokeRuntime {
 }
 
 impl HubApp {
-    /// Whether this account's stored signed profile accepts pokes (absent means false).
+    /// Whether this account's newest signed profile accepts pokes (absent means false), read
+    /// from the account's own reduction as a profile write reads it. The stored account view is
+    /// published only on a later read, while the write already announced the change (rank 67):
+    /// reading that view here would turn a just-given opt-in off again.
     pub fn stored_accepts_pokes(&self, account: AccountId) -> bool {
-        let Some(profile) = self
-            .store()
-            .account_views()
-            .current_view(account)
-            .ok()
-            .flatten()
-            .and_then(|view| view.profile().cloned())
-        else {
-            return false;
-        };
-        match self.profile_accepts_pokes(account, profile.operation_id) {
-            Ok(Some(accepts)) => accepts,
-            // The stored view still names a profile a newer revision replaced (the moment
-            // after a write, before the view is published again): the newest one decides, never
-            // a default that would turn a just-given opt-in off (rank 67).
-            Ok(None) => self.newest_profile_accepts_pokes(account).unwrap_or(false),
-            Err(_) => false,
-        }
+        self.prepare_account_authoring(account)
+            .is_ok_and(|prepared| prepared.reduction().profile().accepts_pokes)
     }
 
     /// Whether the friend's last fetched signed profile card accepts pokes.
