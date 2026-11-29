@@ -1209,7 +1209,7 @@ impl ShareHub {
                 generation,
                 encoding,
             } => {
-                self.publication_keyframe_request(track, generation, encoding);
+                self.publication_keyframe_request(from, track, generation, encoding);
             }
             StreamControl::Report { track, report } => {
                 self.upload_report(serial, track, report.clone());
@@ -1301,19 +1301,25 @@ impl ShareHub {
                 self.release_control(from, track, generation);
             }
             // From the link that feeds the watch: its publisher, or its
-            // relay parent.
+            // relay parent. A relay names no publisher, and one parent may
+            // feed several watches of the track: the watch whose publisher
+            // signed it takes it.
             StreamControl::DrawRelay { track, relay } => {
-                let fed = self
+                let fed: Vec<_> = self
                     .subscriptions
                     .iter()
-                    .find(|((_, watched), viewer)| {
+                    .filter(|((_, watched), viewer)| {
                         *watched == track && viewer.fed_by() == Some(from)
                     })
-                    .map(|(key, _)| *key);
-                if let Some(key) = fed {
-                    let _ = self.with_subscription(key, |hub| {
-                        hub.viewer_draw_relay(relay);
-                    });
+                    .map(|(key, _)| *key)
+                    .collect();
+                let fed_any = !fed.is_empty();
+                let taken = fed.into_iter().any(|key| {
+                    self.with_subscription(key, |hub| hub.viewer_draw_relay(&relay))
+                        .unwrap_or(false)
+                });
+                if fed_any && !taken {
+                    super::log::media_error(&super::log::short_peer(from), "draw-signature");
                 }
             }
             // The link reader never decodes one; nothing to do.
