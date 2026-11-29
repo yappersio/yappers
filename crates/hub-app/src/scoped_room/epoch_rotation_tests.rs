@@ -4285,30 +4285,15 @@ fn rotation_lock_hold_before_and_after_at_scale() {
         let seal_ms = started.elapsed().as_secs_f64() * 1e3;
         let locked = Instant::now();
         let guard = owner_lock.lock().unwrap();
-        let mut stale = Vec::new();
         let epoch = scoped
-            .finish_channel_epoch(
-                owner.device(),
-                &author,
-                &shaped,
-                sealed,
-                &[],
-                3_000 + round,
-                &mut stale,
-            )
+            .finish_channel_epoch(owner.device(), &author, &shaped, sealed, &[], 3_000 + round)
             .expect("finish");
         let finish_ms = locked.elapsed().as_secs_f64() * 1e3;
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, author.account_id()), Arc::clone(&author));
         let committing = Instant::now();
-        scoped
-            .commit_operations(
-                room_id,
-                epoch.operations,
-                Vec::new(),
-                &authorities,
-                Vec::new(),
-            )
+        let stale = scoped
+            .commit_operations_keeping_stale_bundles(room_id, epoch.operations, &authorities)
             .expect("commit the rotation");
         let commit_ms = committing.elapsed().as_secs_f64() * 1e3;
         drop(guard);
@@ -4329,4 +4314,103 @@ lock_held_before_ms={:.1} lock_held_after_ms={held_ms:.1} phases=[{}]",
             phases.join(" ")
         );
     }
+}
+
+/// External review (perf #1): a rotation's staged key bundle is listed only
+/// in the write that commits its announcement. A rotation finished under the
+/// lock whose commit never lands -- an error, a crash -- leaves its line as it
+/// was: no row names its bundle, and no listed bundle of the line is pushed
+/// out; the next rotation that commits lists its own beside the line's
+/// current one. A Space of 70 members seals a root bundle (above 64 grants).
+#[test]
+fn a_rotation_whose_commit_does_not_land_leaves_its_bundle_line_unchanged() {
+    let owner = TestAccount::create("perf1-listing-owner");
+    let (room_id, _) = room_with_members(&owner, &[], 1_000);
+    let scoped = owner.app.scoped_rooms();
+    let channel = scoped
+        .create_channel(owner.device(), room_id, "general", 1_100)
+        .expect("create a public channel");
+    let mut roster = BTreeSet::from([owner.account_id()]);
+    for marker in 0..69 {
+        let authority = synthetic_authority(room_id, 1, marker);
+        roster.insert(authority.account_id());
+        scoped.register_account_authority(authority);
+    }
+    let author = scoped
+        .local_account_authority(room_id)
+        .expect("owner authority");
+    let mut authorities = BTreeMap::new();
+    authorities.insert((room_id, author.account_id()), Arc::clone(&author));
+    let line = space_state(&owner, room_id).space_line();
+    let bundles = super::key_bundle::BUNDLE_ROTATIONS_ENABLED;
+    let rotate = |now_ms: u64, commit: bool| {
+        let shaped = Arc::new(
+            space_state(&owner, room_id).with_member_roster_for_test(roster.iter().copied()),
+        );
+        let sealed = scoped
+            .seal_channel_epoch(owner.device(), &author, &shaped, channel, &[], bundles)
+            .expect("seal");
+        let staged = sealed.staged_bundles();
+        assert_eq!(staged.len(), 1, "the root travels as one staged bundle");
+        let owner_lock = scoped.room_owner(room_id).expect("room lock");
+        let guard = owner_lock.lock().unwrap();
+        let epoch = scoped
+            .finish_channel_epoch(owner.device(), &author, &shaped, sealed, &[], now_ms)
+            .expect("finish");
+        if commit {
+            let stale = scoped
+                .commit_operations_keeping_stale_bundles(room_id, epoch.operations, &authorities)
+                .expect("commit");
+            drop(guard);
+            owner
+                .app
+                .store()
+                .delete_room_scoped_key_bundle_parts(&stale)
+                .unwrap();
+        } else {
+            // The commit never lands: the lock drops with the announcement
+            // uncommitted, as an error or a crash would leave it.
+            drop(guard);
+        }
+        staged[0]
+    };
+    let listed = || {
+        owner
+            .app
+            .store()
+            .room_scoped_key_bundles_of_line(room_id, line)
+            .unwrap()
+    };
+
+    let first = rotate(3_000, true);
+    assert_eq!(listed(), vec![first]);
+    let lost = rotate(3_100, false);
+    assert_eq!(
+        listed(),
+        vec![first],
+        "a rotation that did not commit lists nothing and pushes nothing out"
+    );
+    // Its staged parts are no line's: an open reclaims them.
+    assert_eq!(
+        owner
+            .app
+            .store()
+            .reclaim_unlisted_room_scoped_key_bundle_parts()
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        owner
+            .app
+            .store()
+            .room_scoped_key_bundle_part(&lost, 0)
+            .unwrap(),
+        None
+    );
+    let second = rotate(3_200, true);
+    assert_eq!(
+        listed(),
+        vec![second, first],
+        "the next commit lists its own bundle beside the current one, never the lost one"
+    );
 }

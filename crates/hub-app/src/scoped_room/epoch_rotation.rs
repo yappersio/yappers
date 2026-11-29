@@ -777,13 +777,7 @@ impl ScopedRoomUseCases {
     ) -> Result<AuthoredChannelEpoch, ScopedRoomError> {
         let sealed =
             self.seal_channel_epoch(device, author, state, channel_id, context, bundles)?;
-        let mut stale = Vec::new();
-        let epoch =
-            self.finish_channel_epoch(device, author, state, sealed, context, now_ms, &mut stale);
-        self.app
-            .store()
-            .delete_room_scoped_key_bundle_parts(&stale)?;
-        epoch
+        self.finish_channel_epoch(device, author, state, sealed, context, now_ms)
     }
 
     /// [`Self::author_channel_epoch_with_bundles`]'s part that needs no room
@@ -941,14 +935,10 @@ impl ScopedRoomUseCases {
 
     /// [`Self::author_channel_epoch_with_bundles`]'s part under the room
     /// lock: what [`Self::seal_channel_epoch`] sealed against `state`, its
-    /// announcements signed after `context`, its staged bundle listed or its
-    /// seals authored. One signature per operation and a few line rows. The
-    /// bundles a listing pushed out go into `stale`, whose parts the caller
-    /// deletes once it no longer holds the room lock.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "The locked part takes the sealed epoch, its snapshot and context, and hands back what it pushed out."
-    )]
+    /// announcements signed after `context`, its staged bundle held for the
+    /// commit that carries its announcement (`governance::hold_bundle_listing`:
+    /// listed in that commit's own write, so a commit that does not land
+    /// lists nothing) or its seals authored. One signature per operation.
     pub(super) fn finish_channel_epoch(
         &self,
         device: &DeviceKeyBundle,
@@ -957,7 +947,6 @@ impl ScopedRoomUseCases {
         sealed: SealedChannelEpoch,
         context: &[SignedRoomScopedOperation],
         now_ms: u64,
-        stale: &mut Vec<[u8; 32]>,
     ) -> Result<AuthoredChannelEpoch, ScopedRoomError> {
         let SealedChannelEpoch {
             channel_id,
@@ -975,8 +964,7 @@ impl ScopedRoomUseCases {
         let room_id = state.room_id();
         let channel = authoring::channel_scope(room_id, channel_id);
         if let Some(sealed) = audience {
-            let material =
-                self.finish_audience_epoch(device, state, sealed, context, now_ms, stale)?;
+            let material = self.finish_audience_epoch(device, state, sealed, context, now_ms)?;
             action.ext.audience = Some(material.binding);
             let control = RoomScopedControlAction::channel_key_epoch(&action)?;
             let mut batch = context.to_vec();
@@ -1008,16 +996,18 @@ impl ScopedRoomUseCases {
             )?;
             // Derived HPKE ciphertext custody, never governance authority.
             if staged {
-                let budget = super::key_bundle_holders::held_bundle_budget(state, channel_id);
-                stale.extend(locked_phase("bundle_list", || {
-                    self.app.store().list_room_scoped_key_bundle(
+                governance::hold_bundle_listing(
+                    &self.app,
+                    room_id,
+                    announcement.unsigned.operation_id,
+                    hub_store::KeyBundleListing::of(
                         room_id,
                         channel_id,
                         &bundle,
                         u64::from(epoch),
-                        budget,
-                    )
-                })?);
+                        super::key_bundle_holders::held_bundle_budget(state, channel_id),
+                    ),
+                )?;
             }
             if let Some(index) = bundle.header.chunk_for(device.device_id()) {
                 let chunk = hub_core::codec::decode_canonical_body::<
@@ -1127,18 +1117,14 @@ impl ScopedRoomUseCases {
         if !Arc::ptr_eq(state, &governance::state(&self.app, room_id)?) {
             return Ok(false);
         }
-        let epoch = self.finish_channel_epoch(device, author, state, sealed, &[], now_ms, stale)?;
+        let epoch = self.finish_channel_epoch(device, author, state, sealed, &[], now_ms)?;
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, author.account_id()), Arc::clone(author));
-        locked_phase("commit", || {
-            self.commit_operations(
-                room_id,
-                epoch.operations,
-                Vec::new(),
-                &authorities,
-                Vec::new(),
-            )
-        })?;
+        // The staged bundle is listed in this commit's own write; the parts of
+        // what that listing pushed out are deleted after the lock.
+        stale.extend(locked_phase("commit", || {
+            self.commit_operations_keeping_stale_bundles(room_id, epoch.operations, &authorities)
+        })?);
         self.app
             .scoped_room_runtime
             .cache_channel_epoch_key(epoch.epoch_id, epoch.epoch_key);

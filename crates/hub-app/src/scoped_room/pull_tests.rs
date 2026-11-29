@@ -4393,6 +4393,7 @@ async fn a_verified_history_first_floor_rolls_back_with_a_stale_window_and_commi
         objects: hub_core::bounded::BoundedVec::new(Vec::new()).unwrap(),
         index: hub_store::RoomScopedIndexDelta::for_room(room),
         deletion_work: false,
+        key_bundle_listings: Vec::new(),
     };
     let claim = hub_core::room_scoped_session::RoomScopedHistoryFloor {
         chain: hub_core::room_scoped_governance::derive_room_scoped_chain_ref(

@@ -501,13 +501,8 @@ impl ScopedRoomUseCases {
         else {
             return Ok(None);
         };
-        let mut stale = Vec::new();
-        let material =
-            self.finish_audience_epoch(device, state, sealed, pending, now_ms, &mut stale);
-        self.app
-            .store()
-            .delete_room_scoped_key_bundle_parts(&stale)?;
-        material.map(Some)
+        self.finish_audience_epoch(device, state, sealed, pending, now_ms)
+            .map(Some)
     }
 
     /// [`Self::prepare_audience_epoch`]'s part that needs no room lock: the
@@ -726,10 +721,10 @@ impl ScopedRoomUseCases {
 
     /// [`Self::prepare_audience_epoch`]'s part under the room lock: what
     /// [`Self::seal_audience_epoch`] sealed, its owed readers noted, its root
-    /// announcement signed after `pending`, and its staged bundle listed or
-    /// its seals authored. Cheap: one signature per operation and a few line
-    /// rows. The bundles the listing pushed out go into `stale`, whose parts
-    /// the caller deletes once it no longer holds the room lock.
+    /// announcement signed after `pending`, and its staged bundle held for
+    /// the commit that carries the announcement
+    /// (`governance::hold_bundle_listing`) or its seals authored. Cheap: one
+    /// signature per operation.
     pub(super) fn finish_audience_epoch(
         &self,
         device: &DeviceKeyBundle,
@@ -737,7 +732,6 @@ impl ScopedRoomUseCases {
         sealed: SealedAudienceEpoch,
         pending: &[SignedRoomScopedOperation],
         now_ms: u64,
-        stale: &mut Vec<[u8; 32]>,
     ) -> Result<AudienceEpoch, ScopedRoomError> {
         let fresh = match sealed {
             SealedAudienceEpoch::Reused(material) => return Ok(*material),
@@ -777,16 +771,18 @@ impl ScopedRoomUseCases {
         })?;
         if let Some(bundle) = &bundle {
             if staged {
-                let budget = super::key_bundle_holders::held_bundle_budget(state, line);
-                stale.extend(epoch_rotation::locked_phase("bundle_list", || {
-                    self.app.store().list_room_scoped_key_bundle(
+                governance::hold_bundle_listing(
+                    &self.app,
+                    state.room_id(),
+                    announcement.unsigned.operation_id,
+                    hub_store::KeyBundleListing::of(
                         state.room_id(),
                         line,
                         bundle,
                         u64::from(material.root.epoch.epoch),
-                        budget,
-                    )
-                })?);
+                        super::key_bundle_holders::held_bundle_budget(state, line),
+                    ),
+                )?;
             }
             let own = epoch_rotation::locked_phase("own_part_find", || {
                 bundle.header.chunk_for(device.device_id())

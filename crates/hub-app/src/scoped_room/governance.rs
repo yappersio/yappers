@@ -133,6 +133,10 @@ pub(super) struct RoomGovernance {
     // Only checked ciphertext-derived absence/reach proofs; never an unknown.
     bundle_device_exposure:
         BTreeMap<hub_core::ids::ChannelKeyEpochId, super::key_bundle::DeviceExposureMemo>,
+    /// Perf #1: per authored, uncommitted epoch announcement, the staged key
+    /// bundle it names, listed by the commit that carries the announcement
+    /// ([`take_bundle_listings`]) and dropped with it when it does not land.
+    bundle_listings: BTreeMap<RoomOperationId, hub_store::KeyBundleListing>,
     /// ADR 0066 key custody: the stored records this device first stored
     /// after it already held a loss of their author's standing signed later
     /// than they claim -- the "arrived after removal" note. Local only,
@@ -639,8 +643,48 @@ impl Drop for RoomLock<'_> {
             .is_some_and(|governance| governance.uncommitted.is_some())
         {
             *governance = None;
+        } else if let Some(governance) = governance.as_mut() {
+            // A listing whose announcement no commit carried under this lock
+            // is never written.
+            governance.bundle_listings.clear();
         }
     }
+}
+
+/// Perf #1: holds `listing`, the staged key bundle the authored, uncommitted
+/// announcement `announcement` names, for the commit that carries the
+/// announcement: it is listed in that commit's write, never before
+/// ([`take_bundle_listings`]). Dropped with the room lock when no commit
+/// carries the announcement.
+pub(super) fn hold_bundle_listing(
+    app: &HubApp,
+    room_id: RoomId,
+    announcement: RoomOperationId,
+    listing: hub_store::KeyBundleListing,
+) -> Result<(), ScopedRoomError> {
+    with(app, room_id, |governance| {
+        governance.bundle_listings.insert(announcement, listing);
+        Ok(())
+    })
+}
+
+/// Perf #1: the listings held for the announcements among `operations`,
+/// taken for the commit that writes them.
+pub(super) fn take_bundle_listings(
+    app: &HubApp,
+    room_id: RoomId,
+    operations: &[SignedRoomScopedOperation],
+) -> Result<Vec<hub_store::KeyBundleListing>, ScopedRoomError> {
+    with(app, room_id, |governance| {
+        Ok(operations
+            .iter()
+            .filter_map(|operation| {
+                governance
+                    .bundle_listings
+                    .remove(&operation.unsigned.operation_id)
+            })
+            .collect())
+    })
 }
 
 /// The time an admission judges future-dated records against (ADR 0055
@@ -1098,6 +1142,7 @@ fn load_in_store(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, Scoped
         line_cache: BTreeMap::new(),
         bundle_cache: BTreeMap::new(),
         bundle_device_exposure: BTreeMap::new(),
+        bundle_listings: BTreeMap::new(),
         arrived_after_removal: Arc::new(arrived_after_removal),
         held_since: held_since(store, room_id)?,
         held_since_unwritten: false,

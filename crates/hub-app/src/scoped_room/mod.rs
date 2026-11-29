@@ -6047,6 +6047,29 @@ impl ScopedRoomUseCases {
         )
     }
 
+    /// [`Self::commit_operations`] for an off-lock rotation: the parts of
+    /// the key bundles its listings pushed out are returned for the caller to
+    /// delete once it no longer holds the room lock, instead of being deleted
+    /// under it.
+    fn commit_operations_keeping_stale_bundles(
+        &self,
+        room_id: RoomId,
+        operations: Vec<SignedRoomScopedOperation>,
+        authorities: &BTreeMap<(RoomId, AccountId), Arc<AcceptedRoomAccountAuthority>>,
+    ) -> Result<Vec<[u8; 32]>, ScopedRoomError> {
+        self.commit_operations_writing(
+            room_id,
+            operations,
+            Vec::new(),
+            authorities,
+            Vec::new(),
+            None,
+            None,
+            None,
+            None,
+        )
+    }
+
     fn commit_operations_with_custody(
         &self,
         room_id: RoomId,
@@ -6072,8 +6095,48 @@ impl ScopedRoomUseCases {
     /// [`Self::commit_operations_with_custody`], completing the send request
     /// `completes` names with its receipt in the same write when given
     /// (FE-02, `hub_store::Store::commit_room_scoped_admission_completing_send`).
+    /// The parts of key bundles its listings pushed out are deleted here.
     #[allow(clippy::too_many_arguments)]
     fn commit_operations_inner(
+        &self,
+        room_id: RoomId,
+        operations: Vec<SignedRoomScopedOperation>,
+        objects: Vec<RoomScopedAdmissionObject>,
+        authorities: &BTreeMap<(RoomId, AccountId), Arc<AcceptedRoomAccountAuthority>>,
+        invalidation_scopes: Vec<StateInvalidationScope>,
+        attachment_custody_at_ms: Option<u64>,
+        completes: Option<(hub_store::PendingSendRequest, hub_store::SendReceipt)>,
+        owed_rotation: Option<OwedRotation>,
+        own_poll: Option<poll_states::OwnDefinition>,
+    ) -> Result<(), ScopedRoomError> {
+        let stale = self.commit_operations_writing(
+            room_id,
+            operations,
+            objects,
+            authorities,
+            invalidation_scopes,
+            attachment_custody_at_ms,
+            completes,
+            owed_rotation,
+            own_poll,
+        )?;
+        if let Err(error) = self.app.store().delete_room_scoped_key_bundle_parts(&stale) {
+            tracing::warn!(
+                room = ?room_id,
+                ?error,
+                "scoped commit: pushed-out bundle parts wait for the next open"
+            );
+        }
+        Ok(())
+    }
+
+    /// The one commit of locally signed operations, returning the key bundles
+    /// the listings it wrote pushed out ([`hub_store::KeyBundleListing`]):
+    /// each staged bundle an announcement in `operations` names is listed in
+    /// the same write as the announcement (`governance::take_bundle_listings`),
+    /// so a commit that does not land lists nothing.
+    #[allow(clippy::too_many_arguments)]
+    fn commit_operations_writing(
         &self,
         room_id: RoomId,
         operations: Vec<SignedRoomScopedOperation>,
@@ -6084,12 +6147,12 @@ impl ScopedRoomUseCases {
         completes: Option<(hub_store::PendingSendRequest, hub_store::SendReceipt)>,
         owed_rotation: Option<OwedRotation>,
         own_poll: Option<poll_states::OwnDefinition>,
-    ) -> Result<(), ScopedRoomError> {
+    ) -> Result<Vec<[u8; 32]>, ScopedRoomError> {
         let Some(author_account_id) = operations
             .first()
             .map(|operation| operation.unsigned.id_body.author_account_id)
         else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         // Multi-account Seeder: the one commit path of locally signed operations refuses them
         // on a serving-only app, whatever background job signed them.
@@ -6187,6 +6250,11 @@ impl ScopedRoomUseCases {
             objects: BoundedVec::new(objects)?,
             index: index_rows,
             deletion_work: false,
+            key_bundle_listings: governance::take_bundle_listings(
+                &self.app,
+                room_id,
+                &authored_governance,
+            )?,
         };
         // A commit that does not land leaves its governance uncommitted,
         // which the room's lock drops (`governance::RoomLock`).
@@ -6344,7 +6412,7 @@ impl ScopedRoomUseCases {
                 .app
                 .publish_state_invalidation(author_account_id, scopes.iter().copied());
         }
-        Ok(())
+        Ok(outcome.stale_key_bundles)
     }
 }
 
