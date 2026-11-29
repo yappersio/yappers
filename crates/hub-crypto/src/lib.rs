@@ -225,8 +225,9 @@ pub use signing::{
     verify_voice_link_device_proof_signature, verify_voice_state_signature,
 };
 pub use space_avatar::{
-    EncryptedSpaceAvatar, SpaceAvatarCryptoError, derive_space_avatar_content_id,
-    encrypt_space_avatar, open_space_avatar,
+    CoverSlot, EncryptedSpaceAvatar, SpaceAvatarCryptoError, derive_space_avatar_content_id,
+    derive_space_cover_content_id, encrypt_space_avatar, encrypt_space_cover, open_space_avatar,
+    open_space_cover,
 };
 pub use vault::{
     DeviceRecoveryMaterial, DeviceVaultSession, MAX_PASSWORD_VERIFIER_BYTES,

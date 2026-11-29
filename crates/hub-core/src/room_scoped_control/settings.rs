@@ -52,12 +52,23 @@ pub struct RoomScopedSpaceAvatar {
 
 impl RoomScopedSpaceAvatar {
     pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
-        self.image.validate_shape().map_err(|error| match error {
-            RoomMetadataShapeError::UnknownAvatarMediaType(code) => {
-                RoomScopedControlShapeError::UnknownKind(code)
-            }
-            _ => RoomScopedControlShapeError::InvalidSpaceAvatarImage,
-        })?;
+        self.validate_within(RoomImageBounds::AVATAR)
+    }
+
+    /// The shape check against `bounds`: the avatar's own, or a cover's
+    /// ([`RoomScopedCover`]).
+    pub fn validate_within(
+        &self,
+        bounds: RoomImageBounds,
+    ) -> Result<(), RoomScopedControlShapeError> {
+        self.image
+            .validate_within(bounds)
+            .map_err(|error| match error {
+                RoomMetadataShapeError::UnknownAvatarMediaType(code) => {
+                    RoomScopedControlShapeError::UnknownKind(code)
+                }
+                _ => RoomScopedControlShapeError::InvalidSpaceAvatarImage,
+            })?;
         if self.content_key.as_bytes() == &[0; 32]
             || self.ciphertext_blob_hash.as_bytes() == &[0; 32]
         {
@@ -77,6 +88,32 @@ impl RoomScopedSpaceAvatar {
             .ok_or(RoomScopedControlShapeError::InvalidCiphertextSize)?;
         if self.ciphertext_bytes != expected_ciphertext_bytes {
             return Err(RoomScopedControlShapeError::InvalidCiphertextSize);
+        }
+        Ok(())
+    }
+}
+
+/// A channel's cover or a Space's banner (2026-11-29 covers): an encrypted
+/// image carried exactly like the Space avatar ([`RoomScopedSpaceAvatar`],
+/// its key in the clear inside the signed record, so whoever receives the
+/// record -- a channel's readers for a cover, the Space's members and an
+/// invitee for a banner, as for the avatar -- opens it), bounded by
+/// [`RoomImageBounds::COVER`], and the focal point the header keeps in view,
+/// an integer percent of each side. Latest-state: the next set or clear of
+/// the same subject replaces it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomScopedCover {
+    pub version: WireVersion,
+    pub image: RoomScopedSpaceAvatar,
+    pub focal_x: u8,
+    pub focal_y: u8,
+}
+
+impl RoomScopedCover {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        self.image.validate_within(RoomImageBounds::COVER)?;
+        if self.focal_x > ROOM_COVER_FOCAL_MAX || self.focal_y > ROOM_COVER_FOCAL_MAX {
+            return Err(RoomScopedControlShapeError::InvalidCoverFocalPoint);
         }
         Ok(())
     }
@@ -171,6 +208,10 @@ extensions! {
         /// checkpoint commits, so a reader that ignored it would compute
         /// another state root.
         1 => chat: Option<RoomChannelId>,
+        /// 2026-11-29 covers: sets (`Some`) or clears (`None`) the
+        /// channel's cover. Absent: unchanged. Odd and critical for the
+        /// reason `chat` is: a governance checkpoint commits it.
+        3 => cover: Option<RoomScopedCover>,
     }
 }
 
@@ -199,8 +240,12 @@ impl RoomChannelUpdatedAction {
             && self.topic.is_none()
             && self.icon.is_none()
             && self.ext.chat.is_none()
+            && self.ext.cover.is_none()
         {
             return Err(RoomScopedControlShapeError::EmptyChannelUpdate);
+        }
+        if let Some(Some(cover)) = &self.ext.cover {
+            cover.validate_shape()?;
         }
         if let Some(Some(icon)) = &self.icon {
             icon.validate_shape()?;
@@ -250,11 +295,14 @@ pub const GROUP_DESCRIPTION_BYTES: usize = 1024;
 pub type RoomDescription = BoundedString<GROUP_DESCRIPTION_BYTES>;
 
 extensions! {
-    /// A Space update's extension region. Its one field is the Space-wide
-    /// GIPHY content rating; even, so an older client keeps it and uses
-    /// GIPHY's `pg-13` default.
+    /// A Space update's extension region. Field 2 is the Space-wide GIPHY
+    /// content rating; even, so an older client keeps it and uses GIPHY's
+    /// `pg-13` default. Field 3 (2026-11-29 covers) sets (`Some`) or clears
+    /// (`None`) the Space's banner; odd and critical, as a governance
+    /// checkpoint commits it.
     pub struct RoomSpaceUpdatedExt {
         2 => giphy_rating: GiphyRating,
+        3 => banner: Option<RoomScopedCover>,
     }
 }
 
@@ -268,8 +316,15 @@ pub struct RoomSpaceUpdatedAction {
 
 impl RoomSpaceUpdatedAction {
     pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
-        if self.name.is_none() && self.description.is_none() && self.ext.giphy_rating.is_none() {
+        if self.name.is_none()
+            && self.description.is_none()
+            && self.ext.giphy_rating.is_none()
+            && self.ext.banner.is_none()
+        {
             return Err(RoomScopedControlShapeError::InvalidDisplayName);
+        }
+        if let Some(Some(banner)) = &self.ext.banner {
+            banner.validate_shape()?;
         }
         // An empty name unnames a group; a Space rename refuses one before it signs.
         if let Some(name) = &self.name {

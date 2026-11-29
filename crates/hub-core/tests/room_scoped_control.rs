@@ -4421,3 +4421,143 @@ fn the_moderation_pack_records_match_their_golden_vectors() {
         DecodedRoomScopedControlAction::SpaceJoinGuardSet(space_join_guard_set())
     );
 }
+
+// ---- 2026-11-29 covers: a channel's cover and the Space's banner ----------
+
+/// A maximal cover: a 1600x400 image at the cover byte bound, whose
+/// ciphertext size follows the container formula.
+fn maximal_cover(focal_x: u8, focal_y: u8) -> RoomScopedCover {
+    let image = RoomAvatarContentRef {
+        encoded_bytes: hub_core::limits::ROOM_COVER_ENCODED_BYTES as u32,
+        pixel_width: 1_600,
+        pixel_height: 400,
+        ..maximal_space_avatar_image()
+    };
+    let chunk_count = content_chunk_count(u64::from(image.encoded_bytes)).unwrap();
+    let ciphertext_bytes = CONTENT_CONTAINER_PREFIX_BYTES as u64
+        + u64::from(image.encoded_bytes)
+        + chunk_count * CONTENT_AEAD_TAG_BYTES as u64;
+    RoomScopedCover {
+        version: WireVersion::new(),
+        image: RoomScopedSpaceAvatar {
+            image,
+            ciphertext_bytes,
+            ..maximal_space_avatar()
+        },
+        focal_x,
+        focal_y,
+    }
+}
+
+fn channel_cover_updated(cover: Option<RoomScopedCover>) -> RoomChannelUpdatedAction {
+    RoomChannelUpdatedAction {
+        version: WireVersion::new(),
+        name: None,
+        topic: None,
+        icon: None,
+        ext: ChannelUpdatedExt {
+            cover: Some(cover),
+            ..Default::default()
+        },
+    }
+}
+
+fn space_banner_updated(banner: Option<RoomScopedCover>) -> RoomSpaceUpdatedAction {
+    RoomSpaceUpdatedAction {
+        version: WireVersion::new(),
+        name: None,
+        description: None,
+        ext: RoomSpaceUpdatedExt {
+            banner: Some(banner),
+            ..Default::default()
+        },
+    }
+}
+
+#[test]
+fn a_cover_and_a_banner_round_trip_set_and_cleared_and_fit_beside_every_other_field() {
+    for cover in [Some(maximal_cover(100, 0)), None] {
+        let update = channel_cover_updated(cover.clone());
+        update.validate_shape().unwrap();
+        let encoded = encode_canonical_body(&update).unwrap();
+        assert_eq!(
+            decode_canonical_body::<RoomChannelUpdatedAction>(&encoded).unwrap(),
+            update
+        );
+        assert!(RoomScopedControlAction::channel_updated(&update).is_ok());
+
+        let banner = space_banner_updated(cover);
+        banner.validate_shape().unwrap();
+        let encoded = encode_canonical_body(&banner).unwrap();
+        assert_eq!(
+            decode_canonical_body::<RoomSpaceUpdatedAction>(&encoded).unwrap(),
+            banner
+        );
+        assert!(RoomScopedControlAction::space_updated(&banner).is_ok());
+    }
+    // The largest channel update: every core field at its bound, the chat
+    // and a maximal cover in the extension region.
+    let mut full = channel_cover_updated(Some(maximal_cover(50, 50)));
+    full.name = Some(RoomChannelName::new("n".repeat(ROOM_CHANNEL_NAME_BYTES)).unwrap());
+    full.topic = Some(RoomChannelTopic::new("t".repeat(ROOM_CHANNEL_TOPIC_BYTES)).unwrap());
+    full.ext.chat = Some(Some(RoomChannelId::from_bytes([2; 32])));
+    let encoded = encode_canonical_body(&full).unwrap();
+    assert_eq!(
+        decode_canonical_body::<RoomChannelUpdatedAction>(&encoded).unwrap(),
+        full
+    );
+}
+
+#[test]
+fn a_cover_past_its_bounds_or_focal_range_is_invalid() {
+    assert_eq!(
+        channel_cover_updated(Some(maximal_cover(101, 0))).validate_shape(),
+        Err(RoomScopedControlShapeError::InvalidCoverFocalPoint)
+    );
+    assert_eq!(
+        space_banner_updated(Some(maximal_cover(0, 101))).validate_shape(),
+        Err(RoomScopedControlShapeError::InvalidCoverFocalPoint)
+    );
+    let mut too_many_pixels = maximal_cover(0, 0);
+    too_many_pixels.image.image.pixel_height = 401;
+    assert!(
+        channel_cover_updated(Some(too_many_pixels))
+            .validate_shape()
+            .is_err()
+    );
+    let mut too_wide = maximal_cover(0, 0);
+    too_wide.image.image.pixel_width = 1_601;
+    too_wide.image.image.pixel_height = 1;
+    assert!(
+        channel_cover_updated(Some(too_wide))
+            .validate_shape()
+            .is_err()
+    );
+    // An avatar-sized image past the cover byte bound (512 KB > 400 KB).
+    let mut too_big = maximal_cover(0, 0);
+    too_big.image = maximal_space_avatar();
+    assert!(
+        space_banner_updated(Some(too_big))
+            .validate_shape()
+            .is_err()
+    );
+    // The wide cover image is no valid Space avatar.
+    assert!(maximal_cover(0, 0).image.validate_shape().is_err());
+}
+
+#[test]
+fn an_update_with_only_a_cover_or_only_a_banner_is_not_empty() {
+    channel_cover_updated(None).validate_shape().unwrap();
+    space_banner_updated(None).validate_shape().unwrap();
+}
+
+#[test]
+fn the_cover_and_banner_fields_and_subjects_are_odd_and_critical() {
+    use hub_core::room_scoped_governance::{ChannelField, SpaceField};
+    assert_eq!(ChannelField::Cover.code() % 2, 1);
+    assert_eq!(SpaceField::Banner.code() % 2, 1);
+    // Field 3 of each region: odd, so a reader without it treats the
+    // record as critical rather than computing another checkpoint root.
+    let encoded = encode_canonical_body(&channel_cover_updated(None)).unwrap();
+    assert!(encoded.windows(2).any(|window| window == [3, 1]));
+}

@@ -8,6 +8,7 @@ use crate::{
     ids::{RoomBrandingBlobHash, RoomBrandingId},
     limits::{
         ROOM_AVATAR_ENCODED_BYTES, ROOM_AVATAR_MAX_DIMENSION, ROOM_AVATAR_MAX_PIXELS,
+        ROOM_COVER_ENCODED_BYTES, ROOM_COVER_MAX_DIMENSION, ROOM_COVER_MAX_PIXELS,
         ROOM_METADATA_ACTION_BYTES,
     },
     wire::WireVersion,
@@ -36,8 +37,40 @@ pub struct RoomAvatarContentRef {
     pub pixel_height: u16,
 }
 
+/// The bounds an image reference is checked against: the Space avatar's, or
+/// a channel cover's and Space banner's (2026-11-29 covers).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoomImageBounds {
+    pub encoded_bytes: usize,
+    pub max_dimension: u16,
+    pub max_pixels: u32,
+    /// Whether the image must carry no metadata (EXIF, XMP, text chunks):
+    /// a cover is always re-encoded by its author, so one that carries any
+    /// is refused before it is signed.
+    pub forbid_metadata: bool,
+}
+
+impl RoomImageBounds {
+    pub const AVATAR: Self = Self {
+        encoded_bytes: ROOM_AVATAR_ENCODED_BYTES,
+        max_dimension: ROOM_AVATAR_MAX_DIMENSION,
+        max_pixels: ROOM_AVATAR_MAX_PIXELS,
+        forbid_metadata: false,
+    };
+    pub const COVER: Self = Self {
+        encoded_bytes: ROOM_COVER_ENCODED_BYTES,
+        max_dimension: ROOM_COVER_MAX_DIMENSION,
+        max_pixels: ROOM_COVER_MAX_PIXELS,
+        forbid_metadata: true,
+    };
+}
+
 impl RoomAvatarContentRef {
     pub fn validate_shape(&self) -> Result<(), RoomMetadataShapeError> {
+        self.validate_within(RoomImageBounds::AVATAR)
+    }
+
+    pub fn validate_within(&self, bounds: RoomImageBounds) -> Result<(), RoomMetadataShapeError> {
         if !self.media_type.is_known() {
             return Err(RoomMetadataShapeError::UnknownAvatarMediaType(
                 self.media_type.code(),
@@ -49,16 +82,16 @@ impl RoomAvatarContentRef {
         if self.blob_hash.as_bytes() == &[0; RoomBrandingBlobHash::BYTE_LEN] {
             return Err(RoomMetadataShapeError::ZeroBlobHash);
         }
-        let max_bytes = u32::try_from(ROOM_AVATAR_ENCODED_BYTES)
+        let max_bytes = u32::try_from(bounds.encoded_bytes)
             .map_err(|_| RoomMetadataShapeError::InvalidAvatarSize)?;
         if !(1..=max_bytes).contains(&self.encoded_bytes) {
             return Err(RoomMetadataShapeError::InvalidAvatarSize);
         }
-        if !(1..=ROOM_AVATAR_MAX_DIMENSION).contains(&self.pixel_width)
-            || !(1..=ROOM_AVATAR_MAX_DIMENSION).contains(&self.pixel_height)
+        if !(1..=bounds.max_dimension).contains(&self.pixel_width)
+            || !(1..=bounds.max_dimension).contains(&self.pixel_height)
             || u32::from(self.pixel_width)
                 .checked_mul(u32::from(self.pixel_height))
-                .is_none_or(|pixels| pixels > ROOM_AVATAR_MAX_PIXELS)
+                .is_none_or(|pixels| pixels > bounds.max_pixels)
         {
             return Err(RoomMetadataShapeError::InvalidAvatarDimensions);
         }

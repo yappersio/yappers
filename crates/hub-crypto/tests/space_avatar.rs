@@ -129,3 +129,47 @@ fn space_avatar_ciphertext_is_bound_to_its_room() {
         Err(SpaceAvatarCryptoError::RoomMismatch)
     ));
 }
+
+// 2026-11-29 covers: a cover rides the avatar's encryption under its own
+// content id, bound to its Space and its slot, and to the cover bounds.
+#[test]
+fn a_cover_opens_only_in_its_own_slot_and_takes_a_wide_image() {
+    use hub_core::ids::RoomChannelId;
+    use hub_crypto::{CoverSlot, encrypt_space_cover, open_space_cover};
+
+    let room_id = RoomId::from_bytes([7; 32]);
+    let (mut image, encoded) = image_and_bytes(9, 300);
+    image.pixel_width = 1_600;
+    image.pixel_height = 400;
+    // Too wide for an avatar, fine for a cover.
+    assert!(matches!(
+        encrypt_space_avatar(room_id, &image, &encoded, &mut PatternEntropy(1)),
+        Err(SpaceAvatarCryptoError::InvalidReference)
+    ));
+    let channel = CoverSlot::Channel(RoomChannelId::from_bytes([3; 32]));
+    let encrypted = encrypt_space_cover(room_id, channel, &image, &encoded, &mut PatternEntropy(1))
+        .expect("encrypt cover");
+    assert_eq!(
+        open_space_cover(room_id, channel, &encrypted.avatar, &encrypted.ciphertext)
+            .expect("open cover"),
+        encoded
+    );
+    for other in [
+        CoverSlot::SpaceBanner,
+        CoverSlot::Channel(RoomChannelId::from_bytes([4; 32])),
+    ] {
+        assert!(matches!(
+            open_space_cover(room_id, other, &encrypted.avatar, &encrypted.ciphertext),
+            Err(SpaceAvatarCryptoError::RoomMismatch)
+        ));
+    }
+    assert!(
+        open_space_cover(
+            RoomId::from_bytes([8; 32]),
+            channel,
+            &encrypted.avatar,
+            &encrypted.ciphertext
+        )
+        .is_err()
+    );
+}

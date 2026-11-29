@@ -134,6 +134,9 @@ pub enum SpaceField {
     /// The join guard, lockdown and join rate (moderation pack,
     /// 2026-11-27): an odd code, as it changes who joins.
     JoinGuard,
+    /// 2026-11-29 covers: the Space's banner, written by `SPACE_UPDATED`'s
+    /// `ext.banner`; an odd code, as a governance checkpoint commits it.
+    Banner,
     /// A field this build does not know, by its code.
     Unknown(u16),
 }
@@ -153,6 +156,7 @@ open_field!(
     GiphyRating = 11,
     AutoMod = 12,
     JoinGuard = 13,
+    Banner = 15,
 );
 
 /// The channel setting a [`SubjectKey::ChannelField`] subject names (ADR
@@ -179,6 +183,10 @@ pub enum ChannelField {
     App,
     /// Threads: `FORUM_TAGS_SET`, a forum channel's tag list.
     ForumTags,
+    /// 2026-11-29 covers: the channel's cover, written by
+    /// `CHANNEL_UPDATED`'s `ext.cover`; an odd code, as a governance
+    /// checkpoint commits it.
+    Cover,
     /// A field this build does not know, by its code.
     Unknown(u16),
 }
@@ -195,6 +203,7 @@ open_field!(
     Chat = 9,
     App = 11,
     ForumTags = 12,
+    Cover = 13,
 );
 
 /// The body of a subject this build does not know, kept byte for byte so a
