@@ -47,6 +47,13 @@ if valid_account "$account_one --no-push"; then exit 1; fi
     ALLOW_ACCOUNTS=("${OPT_ALLOW_ACCOUNTS[@]}")
     assert_eq "$(mailbox_account_flags)" " --allow-account $account_one --allow-account $account_two"
 )
+(
+    fw=$(firewall_rules 0)
+    contains "$fw" 'update @web_v6 { ip6 saddr & ffff:ffff:ffff:ffff:: limit rate over 30/second'
+    contains "$fw" 'update @quic_v6 { ip6 saddr & ffff:ffff:ffff:ffff:: limit rate over 50/second'
+    contains "$fw" 'update @mailbox_v6 { ip6 saddr & ffff:ffff:ffff:ffff:: limit rate over 20/second'
+    if grep -q 'size 65536' <<<"$fw"; then exit 1; fi
+)
 if valid_domain 'bad/name'; then exit 1; fi
 contains "$(firewall_rules 1)" '80, 443, 8443'
 

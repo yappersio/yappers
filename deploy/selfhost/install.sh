@@ -14,10 +14,10 @@ umask 022
 
 # -- Release ----------------------------------------------------------------------------------
 
-# Where the binaries come from: the latest release of this repository, or --version. Each
-# release carries hub-mailbox, iroh-relay and iroh-dns-server for Linux x86_64 and aarch64, built
+# Where the binaries come from: the latest release of the public releases repository (the source
+# repository stays private until the beta ends), or --version. Each release carries hub-mailbox, iroh-relay and iroh-dns-server for Linux x86_64 and aarch64, built
 # by its release workflow (which pins the relay's version), and SHA256SUMS over its files.
-RELEASES_REPO="${YAPPERS_RELEASES_REPO:-yappersio/yappers}"
+RELEASES_REPO="${YAPPERS_RELEASES_REPO:-yappersio/yappers-releases}"
 
 # -- Layout -----------------------------------------------------------------------------------
 
@@ -64,6 +64,7 @@ OPT_EMAIL=""
 OPT_PKARR=""
 OPT_VERSION=""
 OPT_ALLOW_ACCOUNTS=()
+OPT_MODE=""
 ASSUME_YES=0
 
 # The options of the last run, read from $STATE_FILE.
@@ -99,6 +100,9 @@ Installs or upgrades a Yappers relay and mailbox on this server.
   --version TAG          Install from this Yappers release instead of the latest.
   --allow-account ID     Only this account may own a mailbox allocation (repeatable).
                          Friends can still deliver. Omit on upgrades to keep the list.
+  --mode public|private  public: anyone may sign up for a mailbox allocation (no list).
+                         private: only the --allow-account list may; needs at least one ID
+                         (new or saved). Without --mode, a list means private, none public.
   --yes                  Do not ask before changing anything.
   -h, --help             Show this help.
 
@@ -309,26 +313,27 @@ firewall_rules() {
     fi
     cat <<EOF
 #!/usr/sbin/nft -f
-# Written by deploy/selfhost/install.sh; loaded by $FIREWALL_UNIT.
+# Written by deploy/selfhost/install.sh; loaded by $FIREWALL_UNIT. IPv6 sources are grouped by
+# /64 so one allocation cannot dodge a limit by rotating addresses. Reference: deploy/firewall/nftables.conf.tmpl.
 table inet yappers {}
 delete table inet yappers
 
 table inet yappers {
-    set web_v4 { type ipv4_addr; size 65536; flags dynamic, timeout; timeout 1m; }
-    set web_v6 { type ipv6_addr; size 65536; flags dynamic, timeout; timeout 1m; }
-    set quic_v4 { type ipv4_addr; size 65536; flags dynamic, timeout; timeout 1m; }
-    set quic_v6 { type ipv6_addr; size 65536; flags dynamic, timeout; timeout 1m; }
-    set mailbox_v4 { type ipv4_addr; size 65536; flags dynamic, timeout; timeout 1m; }
-    set mailbox_v6 { type ipv6_addr; size 65536; flags dynamic, timeout; timeout 1m; }
+    set web_v4 { type ipv4_addr; size 262144; flags dynamic, timeout; timeout 1m; }
+    set web_v6 { type ipv6_addr; size 262144; flags dynamic, timeout; timeout 1m; }
+    set quic_v4 { type ipv4_addr; size 262144; flags dynamic, timeout; timeout 1m; }
+    set quic_v6 { type ipv6_addr; size 262144; flags dynamic, timeout; timeout 1m; }
+    set mailbox_v4 { type ipv4_addr; size 262144; flags dynamic, timeout; timeout 1m; }
+    set mailbox_v6 { type ipv6_addr; size 262144; flags dynamic, timeout; timeout 1m; }
 
     chain input {
         type filter hook input priority filter - 10; policy accept;
         tcp dport { $web_ports } ct state new update @web_v4 { ip saddr limit rate over 30/second burst 60 packets } drop
-        tcp dport { $web_ports } ct state new update @web_v6 { ip6 saddr limit rate over 30/second burst 60 packets } drop
+        tcp dport { $web_ports } ct state new update @web_v6 { ip6 saddr & ffff:ffff:ffff:ffff:: limit rate over 30/second burst 60 packets } drop
         udp dport $QUIC_PORT ct state new update @quic_v4 { ip saddr limit rate over 50/second burst 100 packets } drop
-        udp dport $QUIC_PORT ct state new update @quic_v6 { ip6 saddr limit rate over 50/second burst 100 packets } drop
+        udp dport $QUIC_PORT ct state new update @quic_v6 { ip6 saddr & ffff:ffff:ffff:ffff:: limit rate over 50/second burst 100 packets } drop
         udp dport $MAILBOX_PORT ct state new update @mailbox_v4 { ip saddr limit rate over 20/second burst 40 packets } drop
-        udp dport $MAILBOX_PORT ct state new update @mailbox_v6 { ip6 saddr limit rate over 20/second burst 40 packets } drop
+        udp dport $MAILBOX_PORT ct state new update @mailbox_v6 { ip6 saddr & ffff:ffff:ffff:ffff:: limit rate over 20/second burst 40 packets } drop
         tcp dport { $web_ports } accept
         udp dport { $QUIC_PORT, $MAILBOX_PORT } accept
     }
@@ -427,6 +432,8 @@ parse_args() {
             --version=*) OPT_VERSION=${1#*=} ;;
             --allow-account) OPT_ALLOW_ACCOUNTS+=("${2:?--allow-account needs an account ID}"); shift ;;
             --allow-account=*) OPT_ALLOW_ACCOUNTS+=("${1#*=}") ;;
+            --mode) OPT_MODE=${2:?--mode needs public or private}; shift ;;
+            --mode=*) OPT_MODE=${1#*=} ;;
             --yes | -y) ASSUME_YES=1 ;;
             -h | --help) usage; exit 0 ;;
             *) usage >&2; die "unknown option: $1" ;;
@@ -461,6 +468,18 @@ merge_options() {
     if ((${#OPT_ALLOW_ACCOUNTS[@]})); then
         ALLOW_ACCOUNTS=("${OPT_ALLOW_ACCOUNTS[@]}")
     fi
+    case $OPT_MODE in
+        "") ;;
+        public)
+            ((${#OPT_ALLOW_ACCOUNTS[@]} == 0)) || die "--mode public takes no --allow-account"
+            ALLOW_ACCOUNTS=()
+            ;;
+        private)
+            ((${#ALLOW_ACCOUNTS[@]})) ||
+                die "--mode private needs at least one --allow-account <account ID>"
+            ;;
+        *) die "--mode takes public or private, not '$OPT_MODE'" ;;
+    esac
     mailbox_account_flags >/dev/null
     PREVIOUS_DOMAIN=$DOMAIN
     if [[ -n $OPT_DOMAIN ]]; then

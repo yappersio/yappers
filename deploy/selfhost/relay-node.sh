@@ -208,8 +208,8 @@ table inet filter {}
 delete table inet filter
 
 table inet filter {
-    set ssh_v4 { type ipv4_addr; size 65535; flags dynamic, timeout; timeout 2m; }
-    set ssh_v6 { type ipv6_addr; size 65535; flags dynamic, timeout; timeout 2m; }
+    set ssh_v4 { type ipv4_addr; size 262144; flags dynamic, timeout; timeout 2m; }
+    set ssh_v6 { type ipv6_addr; size 262144; flags dynamic, timeout; timeout 2m; }
 
     chain input {
         type filter hook input priority filter; policy drop;
@@ -219,7 +219,7 @@ table inet filter {
         meta l4proto icmp limit rate 50/second accept
         meta l4proto ipv6-icmp accept
         tcp dport $ssh_port ct state new update @ssh_v4 { ip saddr limit rate over 30/minute burst 30 packets } drop
-        tcp dport $ssh_port ct state new update @ssh_v6 { ip6 saddr limit rate over 30/minute burst 30 packets } drop
+        tcp dport $ssh_port ct state new update @ssh_v6 { ip6 saddr & ffff:ffff:ffff:ffff:: limit rate over 30/minute burst 30 packets } drop
         tcp dport $ssh_port accept
         tcp dport { 80, 443, $PKARR_PORT } accept
         udp dport { $udp } accept

@@ -39,16 +39,22 @@ To run the same services with Docker instead, see the
 ## Install
 
 ```bash
-(
-  set -e
-  version=v0.1.0 # choose the published release to install
-  base="https://github.com/yappersio/yappers/releases/download/$version"
-  curl --proto '=https' --tlsv1.2 -fsSLO "$base/SHA256SUMS"
-  curl --proto '=https' --tlsv1.2 -fsSLO "$base/selfhost-install.sh"
-  awk '$2 == "selfhost-install.sh" || $2 == "*selfhost-install.sh" {print}' SHA256SUMS | sha256sum -c -
-  sudo bash selfhost-install.sh --version "$version" --domain relay.example.org --email you@example.org
-)
+v=v0.0.2 # the published release tag to install
+b=https://github.com/yappersio/yappers-releases/releases/download/$v
+curl --proto '=https' --tlsv1.2 -fsSL -O "$b/selfhost-install.sh" -O "$b/SHA256SUMS" \
+  && grep -E ' \*?selfhost-install\.sh$' SHA256SUMS | sha256sum -c - \
+  && sudo bash selfhost-install.sh --version "$v" --domain relay.example.org --email you@example.org
 ```
+
+The downloads come from the public releases repository `yappersio/yappers-releases` (the
+source repository stays private until the beta ends); the installer is the only file you run
+before its checksum is checked, and it checks every binary it fetches the same way. The
+one-liner stops at the first failed step, so a bad checksum runs nothing.
+
+Mailbox signup: by default anyone may sign up for a mailbox allocation (`--mode public`). Add
+`--mode private --allow-account <account ID>` (repeat the account option for each account) to
+restrict allocations to those accounts; friends still deliver with their grants. `--mode
+private` without an account ID is refused, and `--mode public` clears a saved list.
 
 Leave out `--domain` to use the sslip.io name, and `--email` if you don't want Let's Encrypt
 to have a contact address. Other options: `--with-pkarr` (an address lookup server, below),
@@ -57,7 +63,7 @@ to have a contact address. Other options: `--with-pkarr` (an address lookup serv
 
 The installer checks the system, that the name points at this server and that the ports are
 free; downloads `iroh-relay`, `hub-mailbox` and, with `--with-pkarr`, `iroh-dns-server` from
-this repository's latest release (or `--version`), each checked against its `SHA256SUMS`, and
+the releases repository's latest release (or `--version`), each checked against its `SHA256SUMS`, and
 keeps the previous release binaries; gets a Let's Encrypt
 certificate and keeps it renewed; writes the configuration to `/etc/yappers` and hardened
 systemd services (`yappers-relay`, `yappers-mailbox`, `yappers-pkarr`); and checks that they
