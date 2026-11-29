@@ -881,8 +881,11 @@ impl BotHost {
                     }
                     continue;
                 }
-                routed = source.next(self.account.as_ref(), &mut changes, None) => {
-                    let Some(routed) = routed else { return };
+                // Only the wait for a batch races the other wake-ups; its reads run in the arm,
+                // never cancelled half way (that dropped the batch's events).
+                batch = EventSource::next_batch(&mut changes) => {
+                    let Some(batch) = batch else { return };
+                    let routed = source.read_batch(self.account.as_ref(), &batch, None).await;
                     if !self.is_running() {
                         continue;
                     }
@@ -2189,6 +2192,56 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(10));
         assert_eq!(kept(&host, "stop").len(), 1);
         assert_eq!(kept(&host, "stop")[0]["grace_ms"], 20_000);
+        host.stop();
+        events.abort();
+    }
+
+    /// A batch of changes whose channel read is still running when another wake-up (a Yapp
+    /// notice) arrives is read to the end: its events reach the script, never dropped with a
+    /// cancelled read.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_wake_up_during_a_channel_read_loses_no_event() {
+        let space = "11".repeat(32);
+        let root = tempfile::tempdir().unwrap().keep();
+        let account = crate::bot::fake::FakeAccount::new(&root);
+        *lock(&account.spaces) = space_list(&[space.as_str()], &[]);
+        let host = BotHost::new("race", account.clone(), Limits::default());
+        let events = tokio::spawn(Arc::clone(&host).run_events());
+        host.start(supervisor::tests::spec("lifecycle"));
+        until("ready", || !kept(&host, "ready").is_empty()).await;
+
+        *lock(&account.messages) = json!({"messages": [{
+            "createOperationId": "op1",
+            "messageId": "m1",
+            "authorAccountId": "cd".repeat(32),
+            "content": {"text": "hello"},
+            "createdAtMs": crate::events::now_ms(),
+        }]});
+        *lock(&account.messages_delay) = Some(Duration::from_millis(600));
+        let _ = account.changes.send(StateInvalidation {
+            sequence: 2,
+            account_id: AccountId::from_bytes([0xab; 32]),
+            scopes: hub_app::BoundedInvalidationScopes::try_from_scopes([
+                StateInvalidationScope::SpaceChannel {
+                    room_id: RoomId::from_bytes([0x11; 32]),
+                    channel_id: hub_core::ids::RoomChannelId::from_bytes([0x22; 32]),
+                },
+            ])
+            .unwrap(),
+        });
+        // The read is under way when the notice arrives.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let _ = account.yapps.send(hub_app::webxdc::WebxdcUpdateNotice {
+            account: AccountId::from_bytes([0xab; 32]),
+            instance: [0x33; 16],
+        });
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while kept(&host, "message_created").is_empty() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let created = kept(&host, "message_created");
+        assert_eq!(created.len(), 1, "the batch's message reached the script");
+        assert_eq!(created[0]["message"]["text"], "hello");
         host.stop();
         events.abort();
     }

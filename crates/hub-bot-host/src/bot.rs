@@ -1337,6 +1337,9 @@ pub(crate) mod fake {
         pub bans: Mutex<Value>,
         /// The network state `Status` reports (`full` is online).
         pub network: Mutex<&'static str>,
+        /// What `Messages` answers, and how long it takes.
+        pub messages: Mutex<Value>,
+        pub messages_delay: Mutex<Option<std::time::Duration>>,
     }
 
     /// The answers of the "Add a bot" account calls.
@@ -1372,6 +1375,8 @@ pub(crate) mod fake {
                 spaces: Mutex::new(json!({"spaces": [], "syncing": []})),
                 bans: Mutex::new(json!({"bans": []})),
                 network: Mutex::new("full"),
+                messages: Mutex::new(json!({"messages": []})),
+                messages_delay: Mutex::new(None),
             })
         }
     }
@@ -1412,14 +1417,17 @@ pub(crate) mod fake {
                     Err(AccountError::new("forbidden"))
                 }
                 AccountCall::Spaces => Ok(lock(&self.spaces).clone()),
+                AccountCall::Messages { .. } => Ok(lock(&self.messages).clone()),
                 AccountCall::Bans { .. } => Ok(lock(&self.bans).clone()),
                 AccountCall::Status => Ok(json!({"account": "ab", "spaces": [], "friends": [],
                     "network": {"state": *lock(&self.network)}})),
                 _ => Ok(json!({"account": "ab", "spaces": [], "friends": []})),
             };
-            let delay = matches!(call, AccountCall::Join { .. })
-                .then_some(add.join_delay)
-                .flatten();
+            let delay = match call {
+                AccountCall::Join { .. } => add.join_delay,
+                AccountCall::Messages { .. } => *lock(&self.messages_delay),
+                _ => None,
+            };
             lock(&self.calls).push(call);
             Box::pin(async move {
                 if let Some(delay) = delay {
