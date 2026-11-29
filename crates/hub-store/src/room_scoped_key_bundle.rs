@@ -982,8 +982,9 @@ mod tests {
     /// External review (perf #1): a rotation lists its staged bundle only in
     /// the write that commits its announcement. A commit that fails -- here a
     /// write fault, as a full disk or a crash leaves it -- lists nothing and
-    /// pushes nothing out; after a reopen the staged parts are gone or
-    /// reclaimed, and the line still holds its two bundles with their parts.
+    /// pushes nothing out; after a reopen the staged parts are no line's and
+    /// are reclaimed, and the line still holds its two bundles with their
+    /// parts.
     #[test]
     fn a_failed_commit_lists_nothing_and_a_reopen_reclaims_the_staged_parts() {
         use std::sync::{
@@ -1040,15 +1041,14 @@ mod tests {
                 "the failed commit listed nothing and pushed nothing out"
             );
         }
-        // The process ends before anything else. Staged parts no durable
-        // write followed are gone with it; any that survived are no line's,
-        // and the open's reclaim takes them.
+        // The process ends before anything else. The staged parts were
+        // written durably and no line lists them: the open's reclaim takes them.
         let store = Store::open(Some(directory.path())).unwrap();
-        assert!(
+        assert_eq!(
             store
                 .reclaim_unlisted_room_scoped_key_bundle_parts()
-                .unwrap()
-                <= 1
+                .unwrap(),
+            1
         );
         assert_eq!(
             store
