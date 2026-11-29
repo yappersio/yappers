@@ -695,6 +695,27 @@ fn a_seal_from_a_reader_does_not_count_for_another_account() {
     assert_eq!(holders(&owner, &state, epoch), vec![bob_key, bob_key]);
 }
 
+/// Never-brick SP-7: a device whose key does not open while no manager is
+/// connected sends nothing and notes nothing, so it asks again once one is,
+/// instead of never until a restart.
+#[tokio::test]
+async fn key_wanted_with_no_manager_connected_is_asked_again_later() {
+    let owner = TestAccount::create("sp7-wanted-owner");
+    let bob = TestAccount::create("sp7-wanted-bob");
+    let (room_id, general) = room_with_members(&owner, &[&bob], 1_000);
+    let epoch = current_epoch(&bob, room_id, general);
+    let state = space_state(&bob, room_id);
+    super::key_wanted::want(&bob.app, &state, &epoch, bob.device());
+    assert!(
+        bob.app.scoped_room_runtime.note_key_wanted(
+            epoch.epoch_id,
+            bob.device().device_id(),
+            bob.device().generation()
+        ),
+        "a request no manager received is not noted as asked"
+    );
+}
+
 /// Review finding 2: a device whose counted key does not open asks once per
 /// epoch; a `manage_channels` holder stops counting that device's seals of
 /// the epoch, once per (epoch, device), and its reseal counts again.

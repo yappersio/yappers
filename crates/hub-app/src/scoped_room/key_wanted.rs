@@ -6,7 +6,8 @@
 //! but that its device cannot open -- junk from a manager, or a seal gone
 //! wrong -- would still count, and nobody would seal that device again. So a
 //! device whose counted keys of the current epoch all fail to open says so
-//! once per epoch to its session peers ([`want`]): a `KeyWanted` frame. A
+//! once per epoch to its session peers ([`want`]): a `KeyWanted` frame, noted
+//! as asked only once it was queued to a manager. A
 //! `manage_channels` holder that receives it from the device itself
 //! ([`received`]) stops counting those seals for that device -- a row per
 //! seal in the index meta, written once per (epoch, device) -- and seals it
@@ -100,16 +101,30 @@ pub(super) fn want(
         .audience
         .filter(|b| state.audience_grantable(b.root_id, b.audience_id))
         .map_or(epoch.epoch_id, |b| b.epoch);
-    if !app
-        .scoped_room_runtime
-        .note_key_wanted(epoch_id, device.device_id(), device.generation())
-    {
-        return;
-    }
     let room_id = state.room_id();
     let Ok(topic) = index::channel_topic(room_id, channel_id) else {
         return;
     };
+    // Never-brick SP-7: the request is noted only once a frame went to a
+    // manager, so a device with no manager session now asks again on its next
+    // failed open, once one is connected.
+    let managers: Vec<_> = app
+        .scoped_room_runtime
+        .viewing()
+        .session_queues(room_id)
+        .into_iter()
+        .filter(|(peer, _)| manages_channels(state, *peer))
+        .map(|(_, queue)| queue)
+        .collect();
+    if managers.is_empty()
+        || !app.scoped_room_runtime.note_key_wanted(
+            epoch_id,
+            device.device_id(),
+            device.generation(),
+        )
+    {
+        return;
+    }
     let frame = RoomScopedFrame {
         version: WireVersion::new(),
         kind: RoomScopedFrameKind::KeyWanted {
@@ -119,10 +134,16 @@ pub(super) fn want(
             device_generation: device.generation(),
         },
     };
-    for (peer, queue) in app.scoped_room_runtime.viewing().session_queues(room_id) {
-        if manages_channels(state, peer) {
-            let _ = queue.enqueue_live(frame.clone());
-        }
+    let sent = managers
+        .iter()
+        .filter(|queue| matches!(queue.enqueue_live(frame.clone()), Ok(true)))
+        .count();
+    if sent == 0 {
+        app.scoped_room_runtime.forget_key_wanted(
+            epoch_id,
+            device.device_id(),
+            device.generation(),
+        );
     }
 }
 

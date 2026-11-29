@@ -2609,6 +2609,20 @@ impl ScopedRoomRuntime {
         wanted.insert(request)
     }
 
+    /// Never-brick SP-7: forgets a request [`Self::note_key_wanted`] noted but
+    /// no session took, so the next failed open asks again.
+    pub(super) fn forget_key_wanted(
+        &self,
+        epoch: ChannelKeyEpochId,
+        device: DeviceId,
+        generation: u32,
+    ) {
+        self.keys_wanted
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&(epoch, device, generation));
+    }
+
     /// #35: wakes the task asking about this device's pending join requests
     /// (`super::outgoing_join`) when a row changes.
     pub(super) const fn outgoing_join_wake(&self) -> &tokio::sync::Notify {
