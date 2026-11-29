@@ -783,6 +783,142 @@ async fn the_operators_join_space_takes_the_room_from_a_cut_off_watch() {
     assert_eq!(host.leaves(), 1, "the operator's room was left");
 }
 
+/// A watch's leave already under way and an operator's join of the same
+/// room: the room's lock orders them, so the join lands after the leave and
+/// the bot ends in the room the operator chose.
+#[tokio::test]
+async fn a_leave_under_way_lands_before_an_operators_join_never_after() {
+    use crate::control::BotController;
+    let fixture = Fixture::new();
+    let host = cut_off_host(&fixture, Duration::from_millis(50)).await;
+    let room = hex(fixture.room.as_bytes());
+    {
+        let mut add = lock(&host.account.add);
+        add.join_delay = None;
+        add.leave_delay = Some(Duration::from_millis(600));
+        add.member = true;
+    }
+    // The watch sees the membership and starts its (paused) leave.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    crate::bot::LocalController(Arc::clone(&host.bot))
+        .control(ControlCommand::JoinSpace {
+            invite: fixture.link.clone(),
+            mode: Some(SpaceMode::Standard),
+        })
+        .await
+        .unwrap();
+    // Let any leave still in flight land before reading the order.
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    let calls = lock(&host.account.calls);
+    let last = |pick: fn(&AccountCall) -> bool| calls.iter().rposition(pick).unwrap();
+    let left = last(|call| matches!(call, AccountCall::Leave { .. }));
+    let joined = last(|call| matches!(call, AccountCall::Join { .. }));
+    assert!(left < joined, "the leave landed after the operator's join");
+    assert!(!host.bot.host().is_room_pending(&room));
+}
+
+/// The cut-off rooms are kept on disk: a restart watches them again, and a
+/// cut-off join that landed meanwhile is left.
+#[tokio::test]
+async fn a_restart_still_leaves_a_cut_off_join_that_landed() {
+    let fixture = Fixture::new();
+    let host = cut_off_host(&fixture, Duration::from_secs(10)).await;
+    let room = hex(fixture.room.as_bytes());
+    host.service.stop();
+    assert_eq!(
+        crate::cut_off::CutOffRooms::open(&host.account.dir).rooms(),
+        vec![room.clone()],
+        "kept on disk"
+    );
+    // The join lands while the bot is down; the next start watches again.
+    lock(&host.account.add).member = true;
+    let mut restarted = AddService::new(host.account.clone(), Arc::clone(&host.bot));
+    Arc::get_mut(&mut restarted).unwrap().cut_off_poll = Duration::from_millis(20);
+    restarted.resume_cut_offs();
+    assert!(host.bot.host().is_room_pending(&room));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while host.bot.host().is_room_pending(&room) {
+        assert!(Instant::now() < deadline, "the landed room was never left");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(host.leaves(), 2);
+    assert!(
+        crate::cut_off::CutOffRooms::open(&host.account.dir)
+            .rooms()
+            .is_empty()
+    );
+}
+
+/// An operator's claim between the cut-off and a restart is kept: the next
+/// start does not leave the operator's room.
+#[tokio::test]
+async fn a_claim_before_a_restart_keeps_the_room() {
+    use crate::control::BotController;
+    let fixture = Fixture::new();
+    let host = cut_off_host(&fixture, Duration::from_secs(10)).await;
+    host.service.stop();
+    lock(&host.account.add).join_delay = None;
+    crate::bot::LocalController(Arc::clone(&host.bot))
+        .control(ControlCommand::JoinSpace {
+            invite: fixture.link.clone(),
+            mode: Some(SpaceMode::Standard),
+        })
+        .await
+        .unwrap();
+    assert!(
+        crate::cut_off::CutOffRooms::open(&host.account.dir)
+            .rooms()
+            .is_empty()
+    );
+    lock(&host.account.add).member = true;
+    let mut restarted = AddService::new(host.account.clone(), Arc::clone(&host.bot));
+    Arc::get_mut(&mut restarted).unwrap().cut_off_poll = Duration::from_millis(20);
+    restarted.resume_cut_offs();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(host.leaves(), 1, "the operator's room was left");
+}
+
+/// At its deadline a watch resolves the room: left if the bot is a member,
+/// released and forgotten either way.
+#[tokio::test]
+async fn a_watch_resolves_its_room_at_the_deadline() {
+    let fixture = Fixture::new();
+    let mut host = start_host(
+        &fixture,
+        AddAnswers {
+            join_delay: Some(Duration::from_secs(30)),
+            ..answers()
+        },
+    );
+    {
+        let service = Arc::get_mut(&mut host.service).unwrap();
+        service.stranger_join_within = Duration::from_millis(200);
+        service.cut_off_poll = Duration::from_secs(60);
+        service.cut_off_watch = Duration::from_millis(300);
+    }
+    host.bot.set_add_policy(BotAddPolicy::Public).unwrap();
+    let room = hex(fixture.room.as_bytes());
+    assert_eq!(
+        host.add(fixture.request(1, BotAddMode::Standard)).await,
+        BotAddOutcome::JoinFailed
+    );
+    lock(&host.account.add).member = true;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while host.bot.host().is_room_pending(&room) {
+        assert!(
+            Instant::now() < deadline,
+            "the deadline never resolved the room"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(host.leaves(), 2, "a member at the deadline is left");
+    assert!(
+        crate::cut_off::CutOffRooms::open(&host.account.dir)
+            .rooms()
+            .is_empty()
+    );
+}
+
 /// A later add that inherits a cut-off join's membership but is refused
 /// leaves that membership: it was never verified.
 #[tokio::test]

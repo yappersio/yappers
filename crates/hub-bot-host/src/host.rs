@@ -113,14 +113,11 @@ pub struct BotHost {
     /// verified: the script gets no event from them and sends nothing into
     /// them (`crate::add`).
     pending_rooms: Mutex<BTreeSet<String>>,
-    /// The cut-off join watches running (`crate::add`), by room: whoever
-    /// takes a room over (a later add, an owner's `join_space`) ends its watch.
-    cut_off_watches: CutOffWatches,
-    next_cut_off_watch: std::sync::atomic::AtomicU64,
+    /// The rooms an add's join was cut off for (`crate::cut_off`): whoever
+    /// takes a room over (a later add, an owner's or the operator's
+    /// `join_space`) claims it.
+    cut_offs: crate::cut_off::CutOffRooms,
 }
-
-/// Running cut-off watches by room: each one's id and abort handle.
-pub(crate) type CutOffWatches = Arc<Mutex<BTreeMap<String, (u64, tokio::task::AbortHandle)>>>;
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -572,8 +569,7 @@ impl BotHost {
             limits,
             stop_failures: std::sync::atomic::AtomicU64::new(0),
             pending_rooms: Mutex::new(BTreeSet::new()),
-            cut_off_watches: Arc::new(Mutex::new(BTreeMap::new())),
-            next_cut_off_watch: std::sync::atomic::AtomicU64::new(0),
+            cut_offs: crate::cut_off::CutOffRooms::open(&dir),
         })
     }
 
@@ -593,32 +589,15 @@ impl BotHost {
         lock(&self.pending_rooms).contains(room)
     }
 
-    /// The running cut-off watches, and a fresh id for a new one.
-    pub(crate) fn cut_off_watches(&self) -> (&CutOffWatches, u64) {
-        (
-            &self.cut_off_watches,
-            self.next_cut_off_watch
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-        )
+    /// The rooms an add's join was cut off for.
+    pub fn cut_offs(&self) -> &crate::cut_off::CutOffRooms {
+        &self.cut_offs
     }
 
-    /// Ends `room`'s cut-off watch, if one runs, leaving the room held for
-    /// the caller to take over. True when one ran.
-    pub fn end_cut_off_watch(&self, room: &str) -> bool {
-        match lock(&self.cut_off_watches).remove(room) {
-            Some((_, watch)) => {
-                watch.abort();
-                true
-            }
-            None => false,
-        }
-    }
-
-    /// Ends every cut-off watch and releases its room.
+    /// Ends every cut-off watch and releases its room; the rooms stay noted
+    /// for the next start, which watches them again.
     pub fn end_all_cut_off_watches(&self) {
-        let watches = std::mem::take(&mut *lock(&self.cut_off_watches));
-        for (room, (_, watch)) in watches {
-            watch.abort();
+        for room in self.cut_offs.stop() {
             self.release_room(&room);
         }
     }

@@ -311,9 +311,18 @@ impl AddService {
         self.bot.host().end_all_cut_off_watches();
     }
 
+    /// Watches again every room a cut-off join left unresolved (kept across
+    /// restarts): each stays pending, and is left once the bot is a member.
+    pub fn resume_cut_offs(&self) {
+        for room in self.bot.host().cut_offs().rooms() {
+            self.watch_cut_off(room);
+        }
+    }
+
     /// Answers every call on its own task, so one slow join never holds a
     /// preview or another room's add; the tasks end with this loop.
     async fn run(self: Arc<Self>) {
+        self.resume_cut_offs();
         let mut calls = self.account.subscribe_bot_add_calls();
         let mut tasks = tokio::task::JoinSet::new();
         loop {
@@ -506,7 +515,11 @@ impl AddService {
         // A cut-off join of this room may still be landing: this add takes its
         // room over, so the old watch can never leave a room this add verified,
         // and a membership it finds counts as the cut-off join's, not its own.
-        let inherited = self.bot.host().end_cut_off_watch(&room);
+        let inherited = {
+            let room_lock = self.bot.host().cut_offs().room_lock(&room);
+            let _guard = room_lock.lock().await;
+            self.bot.host().cut_offs().claim(&room).0
+        };
         let was_member = self
             .ask(
                 AccountCall::IsMember {
@@ -628,21 +641,23 @@ impl AddService {
     }
 
     /// Keeps a cut-off join's room pending (no script events, no messages,
-    /// no mirror) and leaves it as soon as this account's copy shows it a
-    /// member, for [`CUT_OFF_WATCH`]; then releases it.
+    /// no mirror), noted on disk, and leaves it as soon as this account's copy
+    /// shows it a member, or at [`CUT_OFF_WATCH`]'s end if it is one then;
+    /// then releases it. A claim of the room (`crate::cut_off`) ends the
+    /// watch; the room's lock keeps a leave from landing after one.
     fn watch_cut_off(&self, room: String) {
         let account = Arc::clone(&self.account);
         let bot = Arc::clone(&self.bot);
-        let (watchers, id) = self.bot.host().cut_off_watches();
-        let watchers = Arc::clone(watchers);
         let (watch, poll) = (self.cut_off_watch, self.cut_off_poll);
-        let registry_handle = Arc::clone(&watchers);
-        let mut registry = lock(&registry_handle);
+        bot.host().hold_room(&room);
+        let id = bot.host().cut_offs().begin(&room);
         let key = room.clone();
         let task = tokio::spawn(async move {
             let deadline = Instant::now() + watch;
-            while Instant::now() < deadline {
-                tokio::time::sleep(poll).await;
+            loop {
+                tokio::time::sleep(poll.min(deadline.saturating_duration_since(Instant::now())))
+                    .await;
+                let at_deadline = Instant::now() >= deadline;
                 let member = account
                     .call(AccountCall::IsMember {
                         space: room.clone(),
@@ -651,6 +666,16 @@ impl AddService {
                     .ok()
                     .and_then(|value| value["member"].as_bool())
                     .unwrap_or(false);
+                if !member && !at_deadline {
+                    continue;
+                }
+                let cut_offs = bot.host().cut_offs();
+                let room_lock = cut_offs.room_lock(&room);
+                let _guard = room_lock.lock().await;
+                if !cut_offs.is_current(&room, id) {
+                    // Claimed meanwhile: the room is someone else's now.
+                    return;
+                }
                 if member {
                     tracing::info!(bot = %bot.name(), "bot add: a cut-off join landed; leaving");
                     let _ = bot
@@ -661,19 +686,17 @@ impl AddService {
                             &Origin::Local,
                         )
                         .await;
-                    break;
                 }
-            }
-            // Only this watch's own entry: a newer one for the room stays.
-            let mut registry = lock(&watchers);
-            if registry.get(&room).is_some_and(|(owner, _)| *owner == id) {
-                registry.remove(&room);
-                bot.host().release_room(&room);
+                if cut_offs.resolve(&room, id) {
+                    bot.host().release_room(&room);
+                }
+                return;
             }
         });
-        if let Some((_, older)) = registry.insert(key, (id, task.abort_handle())) {
-            older.abort();
-        }
+        self.bot
+            .host()
+            .cut_offs()
+            .watching(&key, id, task.abort_handle());
     }
 
     async fn leave(&self, room: &str) {
