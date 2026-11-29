@@ -14,6 +14,15 @@
 //! revocation froze it. A carried operation such a freeze excludes leaves the current set (D6);
 //! any other missing one makes the checkpoint wait. Generation outranks the covered sum. A
 //! retained-history recomputation mismatch is reported, never a rejection.
+//!
+//! H22: a selector governance revoked leaves the covered set once its whole accepted history is
+//! folded and none of its operations is current: the checkpoint lists it as retired (extension
+//! field 3) at its head. A retired selector accepts nothing under that checkpoint, Rule M accepts
+//! the retirement in place of coverage, and the entry lives in the retiring checkpoint and its
+//! successor only. A revoked selector that the applied checkpoint neither covers nor lists, and
+//! that the manifest which signed the checkpoint no longer names, also accepts nothing, so a
+//! dropped entry never lets its old operations back. Before retiring, a live sibling re-signs a
+//! revoked writer's still-current records under its own selector ([`retirement_adoptions`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -21,12 +30,13 @@ use hub_core::{
     bounded::BoundedVec,
     codec::{CanonicalWireError, UnknownPart, decode_canonical_body, encode_canonical_body},
     domain::{
-        AccountCheckpoint, AccountCheckpointCoveredHead, AccountCheckpointProofOnlyHeads,
-        AccountOperationPayload, derive_account_checkpoint_current_digest,
+        AccountCheckpoint, AccountCheckpointCoveredHead, AccountCheckpointExt,
+        AccountCheckpointProofOnlyHeads, AccountOperationPayload,
+        derive_account_checkpoint_current_digest,
     },
     governance::SignedOp,
-    ids::{AccountId, DeviceId, OperationId},
-    limits::CORE_GENERATION_WINDOW,
+    ids::{AccountId, DeviceId, ManifestId, OperationId},
+    limits::{ACCOUNT_CHECKPOINT_RETIRED_HEADS, CORE_GENERATION_WINDOW},
     wire::{AccountOperationKind, DeviceOperationKind, DocumentKind, WireVersion},
 };
 
@@ -43,6 +53,41 @@ use crate::{
 
 /// A source selector: device and device generation.
 pub type SourceSelectorKey = (DeviceId, u32);
+
+/// H22: every device generation complete governance revoked -- an accepted removal froze it and it
+/// is neither active nor pending, the evidence pairing and the device roster already trust --
+/// with the lowest sequence a removal froze it at. Its source accepts nothing above that sequence.
+pub type RevokedSelectors = BTreeMap<SourceSelectorKey, u64>;
+
+/// The [`RevokedSelectors`] of `governance`.
+#[must_use]
+pub fn revoked_selectors(governance: &CompleteGovernance) -> RevokedSelectors {
+    governance
+        .reduction()
+        .devices
+        .iter()
+        .flat_map(|device| {
+            device
+                .generations
+                .iter()
+                .filter(|generation| !generation.active && !generation.pending)
+                .filter_map(move |generation| {
+                    generation
+                        .freezes
+                        .iter()
+                        .map(|freeze| freeze.frozen_seq)
+                        .min()
+                        .map(|frozen| ((device.device_id, generation.device_generation), frozen))
+                })
+        })
+        .collect()
+}
+
+/// The selector that signed `operation`.
+fn author(operation: &SignedOp) -> SourceSelectorKey {
+    let body = &operation.unsigned.id_body;
+    (body.author_device_id, body.author_device_generation)
+}
 
 /// The checkpoint a reduction applied: the winning valid one.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -148,6 +193,11 @@ pub enum RotationDiagnostic {
     GenerationBeyondAnchorWindow {
         checkpoint: OperationId,
     },
+    /// H22: a checkpoint retires a selector governance has not revoked, below the sequence a
+    /// removal froze it at, or while its container still carries one of its operations.
+    InvalidRetirement {
+        checkpoint: OperationId,
+    },
     /// Forward compatibility: a checkpoint carries a critical extension field this build does not
     /// know, so it cannot judge it. Rotation stops until this build is updated.
     UnknownToThisBuild {
@@ -225,16 +275,22 @@ impl AppliedAccountCheckpoint {
         &self.checkpoint
     }
 
-    /// Whether a store may prune `operation`: a covered operation the rotation superseded.
+    /// Whether a store may prune `operation`: a covered operation the rotation superseded, or one
+    /// of a selector it retired (H22).
     #[must_use]
     pub fn prunes(&self, operation: &SignedOp) -> bool {
         let body = &operation.unsigned.id_body;
+        let at_or_below = |head: &AccountCheckpointCoveredHead| body.source_seq <= head.source_seq;
         body.account_id == self.account_id
             && !self.current.contains(&operation.unsigned.operation_id)
-            && self
+            && (self
                 .checkpoint
                 .covered_head(body.author_device_id, body.author_device_generation)
-                .is_some_and(|head| body.source_seq <= head.source_seq)
+                .is_some_and(at_or_below)
+                || self
+                    .checkpoint
+                    .retired_head(body.author_device_id, body.author_device_generation)
+                    .is_some_and(at_or_below))
     }
 }
 
@@ -273,75 +329,21 @@ impl AccountSourceReductions {
     }
 }
 
-/// The covered heads of the checkpoint a device holding `sources` under `applied` authors: every
-/// selector it holds is covered at its head. `None` when no selector has a head, or the selectors
-/// exceed what one checkpoint covers. The second value is the head operation of every covered
-/// selector, which the author carries into the new container (rule H). The caller pins the
-/// rotation's current set.
-fn prepare_account_checkpoint(
-    applied: Option<&AppliedAccountCheckpoint>,
-    sources: &[SourceReduction],
-) -> Option<(AccountCheckpoint, Vec<OperationId>)> {
-    let mut covered = Vec::new();
-    let mut heads = Vec::new();
-    let mut current = BTreeSet::new();
-    for reduction in sources {
-        let accepted_head = reduction
-            .accepted()
-            .iter()
-            .map(|accepted| {
-                let unsigned = &accepted.operation().unsigned;
-                (unsigned.id_body.source_seq, unsigned.operation_id)
-            })
-            .max();
-        let covered_head = reduction
-            .covered()
-            .map(|head| (head.source_seq, head.operation_id));
-        let Some((source_seq, operation_id)) = accepted_head.max(covered_head) else {
-            continue;
-        };
-        covered.push(AccountCheckpointCoveredHead {
-            device_id: reduction.device_id(),
-            device_generation: reduction.device_generation(),
-            source_seq,
-            operation_id,
-        });
-        heads.push(operation_id);
-        current.extend(
-            reduction
-                .accepted()
-                .iter()
-                .map(|accepted| accepted.operation().unsigned.operation_id),
-        );
-    }
-    if covered.is_empty() {
-        return None;
-    }
-    covered.sort_by_key(|head| (head.device_id, head.device_generation));
-    heads.sort_unstable();
-    heads.dedup();
-    Some((
-        AccountCheckpoint {
-            version: WireVersion::new(),
-            previous: applied.map(|applied| applied.operation_id),
-            covered: BoundedVec::new(covered).ok()?,
-            current_count: u64::try_from(current.len()).ok()?,
-            current_digest: derive_account_checkpoint_current_digest(&current),
-            ext: Default::default(),
-        },
-        heads,
-    ))
-}
-
 /// AL6 current operations at the supplied covered heads. Policies, unknown kinds and
 /// legacy contacts are retained; directory selection reads every live incarnation. Original
 /// signed Left operations remain current until an authenticated incarnation floor permits
 /// retirement; carrying another hash-identified incarnation alone proves no succession.
+///
+/// H22: a revoked writer's own device records (features, wake state, ring holds) decide nothing
+/// and are never current; its read-receipt setting is current only while it is the account's
+/// newest. A revoked writer's operation that a live writer re-signed verbatim (same payload bytes,
+/// same signed time) is not current either: the copy decides state exactly like it.
 #[must_use]
 pub fn rotating_current_set(
     sources: &[SourceReduction],
     profile_heads: &[OperationId],
     previous: Option<OperationId>,
+    revoked: &RevokedSelectors,
 ) -> BTreeSet<OperationId> {
     rotating_current_set_from_operations(
         sources.iter().flat_map(|source| {
@@ -352,16 +354,78 @@ pub fn rotating_current_set(
         }),
         profile_heads,
         previous,
+        revoked,
     )
 }
+
+/// The domain payload of `operation`, when it is a version-one domain operation.
+fn domain_payload(operation: &SignedOp) -> Option<&[u8]> {
+    let body = &operation.unsigned.id_body;
+    (body.carrier_kind == DeviceOperationKind::DOMAIN_OPERATION && body.schema_version == 1)
+        .then(|| body.payload.as_slice())
+}
+
+/// H22: what makes two domain operations one record: the payload bytes and the signed time.
+fn copy_key(operation: &SignedOp) -> Option<(&[u8], u64)> {
+    domain_payload(operation).map(|payload| (payload, operation.unsigned.id_body.created_at_ms))
+}
+
 fn rotating_current_set_from_operations<'a>(
     operations: impl IntoIterator<Item = &'a SignedOp>,
     profile_heads: &[OperationId],
     previous: Option<OperationId>,
+    revoked: &RevokedSelectors,
 ) -> BTreeSet<OperationId> {
-    let mut current: BTreeSet<_> = profile_heads.iter().copied().collect();
+    let decoded: Vec<(&SignedOp, Option<AccountOperationPayload>)> = operations
+        .into_iter()
+        .map(|op| {
+            let payload = domain_payload(op)
+                .and_then(|bytes| decode_canonical_body::<AccountOperationPayload>(bytes).ok());
+            (op, payload)
+        })
+        .collect();
+    let is_revoked = |op: &SignedOp| revoked.contains_key(&author(op));
+    // H22: the records live writers hold, by payload and signed time.
+    let live_copies: BTreeSet<(&[u8], u64)> = decoded
+        .iter()
+        .filter(|(op, _)| !is_revoked(op))
+        .filter_map(|(op, _)| copy_key(op))
+        .collect();
+    let adopted = |op: &SignedOp| {
+        is_revoked(op) && copy_key(op).is_some_and(|key| live_copies.contains(&key))
+    };
+    let adopted_ids: BTreeSet<OperationId> = decoded
+        .iter()
+        .filter(|(op, _)| adopted(op))
+        .map(|(op, _)| op.unsigned.operation_id)
+        .collect();
+    // H22: the account's newest read-receipt setting, which a revoked writer may still hold.
+    let latest_receipts = decoded
+        .iter()
+        .filter(|(op, payload)| {
+            !adopted_ids.contains(&op.unsigned.operation_id)
+                && payload.as_ref().is_some_and(|payload| {
+                    payload.operation_kind == AccountOperationKind::READ_RECEIPTS
+                        && decode_canonical_body::<hub_core::read_receipts::ReadReceipts>(
+                            payload.operation_body.as_slice(),
+                        )
+                        .is_ok()
+                })
+        })
+        .map(|(op, _)| (op.unsigned.id_body.created_at_ms, op.unsigned.operation_id))
+        .max()
+        .map(|(_, id)| id);
+    let mut current: BTreeSet<_> = profile_heads
+        .iter()
+        .copied()
+        .filter(|id| !adopted_ids.contains(id))
+        .collect();
     let mut joined = BTreeMap::<_, ((u64, OperationId), (u64, OperationId))>::new();
-    let mut left = BTreeSet::new();
+    // Each incarnation's newest Left record, every Left record by id, and every Joined record
+    // that relists a Left one, by rank: the directory fold's own inputs.
+    let mut left = BTreeMap::<_, (u64, OperationId)>::new();
+    let mut left_records = BTreeMap::<OperationId, (_, (u64, OperationId))>::new();
+    let mut relists = Vec::new();
     let mut features = BTreeMap::<(hub_core::ids::DeviceId, u32, u16), (u64, OperationId)>::new();
     let mut wake_reads = BTreeMap::<
         _,
@@ -371,17 +435,13 @@ fn rotating_current_set_from_operations<'a>(
             std::cmp::Reverse<OperationId>,
         ),
     >::new();
-    for op in operations {
+    for (op, payload) in &decoded {
         let unsigned = &op.unsigned;
         let body = &unsigned.id_body;
         let id = unsigned.operation_id;
-        let payload = if body.carrier_kind == DeviceOperationKind::DOMAIN_OPERATION
-            && body.schema_version == 1
-        {
-            decode_canonical_body::<AccountOperationPayload>(body.payload.as_slice()).ok()
-        } else {
-            None
-        };
+        if adopted_ids.contains(&id) {
+            continue;
+        }
         let Some(payload) = payload else {
             current.insert(id);
             continue;
@@ -412,6 +472,7 @@ fn rotating_current_set_from_operations<'a>(
             ) {
                 let rank = (body.created_at_ms, id);
                 let key = (record.room_id, record.membership_operation_id);
+                relists.extend(record.ext.relists_left.map(|left| (key, left, id)));
                 joined
                     .entry(key)
                     .and_modify(|(first, last)| {
@@ -425,7 +486,12 @@ fn rotating_current_set_from_operations<'a>(
             if let Ok(record) = decode_canonical_body::<hub_core::domain::SpaceDirectoryLeft>(
                 payload.operation_body.as_slice(),
             ) {
-                left.insert((record.room_id, record.membership_operation_id));
+                let rank = (body.created_at_ms, id);
+                let key = (record.room_id, record.membership_operation_id);
+                left.entry(key)
+                    .and_modify(|latest| *latest = (*latest).max(rank))
+                    .or_insert(rank);
+                left_records.insert(id, (key, rank));
                 // Preserve the original signed ending evidence, including when no Joined
                 // is held. Late Joined operations above a covered head or from an
                 // uncovered selector must not revive this incarnation after rotation.
@@ -455,6 +521,13 @@ fn rotating_current_set_from_operations<'a>(
                 )
                 .is_ok())
         {
+            // H22: a revoked device's own records decide nothing; its read-receipt setting stays
+            // only while it is the account's newest.
+            if is_revoked(op)
+                && (kind != AccountOperationKind::READ_RECEIPTS || latest_receipts != Some(id))
+            {
+                continue;
+            }
             let rank = (body.source_seq, id);
             features
                 .entry((
@@ -468,22 +541,47 @@ fn rotating_current_set_from_operations<'a>(
         }
         current.insert(id);
     }
+    // As the directory folds: an incarnation stays live over its newest Left record when a Joined
+    // record relists that record (or a later one). The relisting Joined record with the newest
+    // relisted Left stays current with the first and last Joined, or rotation would end the
+    // incarnation again.
+    let mut relisted = BTreeMap::<_, ((u64, OperationId), OperationId)>::new();
+    for (incarnation, named, joined_id) in relists {
+        if let Some((named_incarnation, rank)) = left_records.get(&named)
+            && *named_incarnation == incarnation
+        {
+            relisted
+                .entry(incarnation)
+                .and_modify(|best| *best = (*best).max((*rank, joined_id)))
+                .or_insert((*rank, joined_id));
+        }
+    }
+    let live = |incarnation: &_| {
+        left.get(incarnation).is_none_or(|latest| {
+            relisted
+                .get(incarnation)
+                .is_some_and(|(through, _)| through >= latest)
+        })
+    };
     // Wake read receipts end with the Space: a room with a LEFT record (a leave, deletion or
     // removal) and no live incarnation keeps none.
     let live_rooms: BTreeSet<_> = joined
         .keys()
-        .filter(|incarnation| !left.contains(incarnation))
+        .filter(|incarnation| live(incarnation))
         .map(|(room, _)| *room)
         .collect();
     let departed: BTreeSet<_> = left
-        .iter()
+        .keys()
         .map(|(room, _)| *room)
         .filter(|room| !live_rooms.contains(room))
         .collect();
-    for (incarnation, (first, last)) in joined {
-        if !left.contains(&incarnation) {
+    for (incarnation, (first, last)) in &joined {
+        if live(incarnation) {
             current.insert(first.1);
             current.insert(last.1);
+            if let Some((_, relisting)) = relisted.get(incarnation) {
+                current.insert(*relisting);
+            }
         }
     }
     current.extend(features.into_values().map(|(_, id)| id));
@@ -497,27 +595,241 @@ fn rotating_current_set_from_operations<'a>(
     current
 }
 
-/// Pins S without the checkpoint's own id; its signed id cannot hash itself.
+/// H22: a revoked writer's still-current operation a live sibling re-signs under its own selector
+/// before it retires the writer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RetirementAdoption {
+    /// The original account-operation payload bytes, re-signed unchanged.
+    pub payload: Vec<u8>,
+    /// The signed time of the copy: the original's, so the copy decides state exactly like it;
+    /// one millisecond later for the account-wide read-receipt setting, so the live copy is the
+    /// newest setting instead of the revoked writer's (same value, same order against the rest).
+    pub created_at_ms: u64,
+}
+
+/// H22: the operations a live device re-signs so that no revoked writer stays pinned in the
+/// covered set by a current operation. Every current operation of a revoked writer is adopted
+/// except a checkpoint (the previous one leaves the current set at the next rotation), and a
+/// Left record a Joined record names in `relists_left`: the directory fold finds that record by
+/// its own id, so no copy can stand in for it and its writer stays covered.
+#[must_use]
+pub fn retirement_adoptions(
+    sources: &[SourceReduction],
+    profile_heads: &[OperationId],
+    previous: Option<OperationId>,
+    revoked: &RevokedSelectors,
+) -> Vec<RetirementAdoption> {
+    if revoked.is_empty() {
+        return Vec::new();
+    }
+    let current = rotating_current_set(sources, profile_heads, previous, revoked);
+    let accepted: Vec<&SignedOp> = sources
+        .iter()
+        .flat_map(SourceReduction::accepted)
+        .map(AcceptedSourceOperation::operation)
+        .collect();
+    let payload_of = |op: &SignedOp| {
+        domain_payload(op)
+            .and_then(|bytes| decode_canonical_body::<AccountOperationPayload>(bytes).ok())
+    };
+    let relisted: BTreeSet<OperationId> = accepted
+        .iter()
+        .filter_map(|op| payload_of(op))
+        .filter(|payload| payload.operation_kind == AccountOperationKind::SPACE_DIRECTORY_JOINED)
+        .filter_map(|payload| {
+            decode_canonical_body::<hub_core::domain::SpaceDirectoryJoined>(
+                payload.operation_body.as_slice(),
+            )
+            .ok()?
+            .ext
+            .relists_left
+        })
+        .collect();
+    let mut seen = BTreeSet::new();
+    let mut adoptions = Vec::new();
+    for op in accepted {
+        let id = op.unsigned.operation_id;
+        if !current.contains(&id) || Some(id) == previous || !revoked.contains_key(&author(op)) {
+            continue;
+        }
+        let Some(bytes) = domain_payload(op) else {
+            continue;
+        };
+        let kind = payload_of(op).map(|payload| payload.operation_kind);
+        // A checkpoint, readable or not, is never re-signed: it would open a rotation.
+        if payload_names_account_checkpoint(bytes)
+            || (kind == Some(AccountOperationKind::SPACE_DIRECTORY_LEFT) && relisted.contains(&id))
+        {
+            continue;
+        }
+        let original = op.unsigned.id_body.created_at_ms;
+        let created_at_ms = if kind == Some(AccountOperationKind::READ_RECEIPTS) {
+            original.saturating_add(1)
+        } else {
+            original
+        };
+        if seen.insert((bytes.to_vec(), created_at_ms)) {
+            adoptions.push(RetirementAdoption {
+                payload: bytes.to_vec(),
+                created_at_ms,
+            });
+        }
+    }
+    adoptions
+}
+
+/// The checkpoint body `operation` carries, when it is an account checkpoint.
+fn checkpoint_body(operation: &SignedOp) -> Option<AccountCheckpoint> {
+    let payload =
+        decode_canonical_body::<AccountOperationPayload>(domain_payload(operation)?).ok()?;
+    (payload.operation_kind == AccountOperationKind::ACCOUNT_CHECKPOINT)
+        .then(|| decode_canonical_body(payload.operation_body.as_slice()).ok())
+        .flatten()
+}
+
+/// The checkpoint a device holding `sources` under `applied` authors, and the head operation of
+/// every covered selector, which the author carries into the new container (rule H). Every
+/// selector with a head is covered at it, except a revoked one whose head reaches the sequence a
+/// removal froze it at and none of whose operations is current: that one is retired (H22). The
+/// entries `applied` itself retired first ride along once more, when they fit. Pins S without the
+/// checkpoint's own id; its signed id cannot hash itself. `None` when no selector has a head, the
+/// selectors exceed what one checkpoint holds, or the result would not cover `applied` (Rule M).
 pub fn prepare_rotating_account_checkpoint(
     applied: Option<&AppliedAccountCheckpoint>,
     sources: &[SourceReduction],
     profile_heads: &[OperationId],
+    revoked: &RevokedSelectors,
 ) -> Option<(AccountCheckpoint, Vec<OperationId>)> {
-    let (mut checkpoint, heads) = prepare_account_checkpoint(applied, sources)?;
-    let current = rotating_current_set(
-        sources,
-        profile_heads,
-        applied.map(AppliedAccountCheckpoint::operation_id),
-    );
-    let mut proof_only = AccountCheckpointProofOnlyHeads::default();
-    for (index, head) in checkpoint.covered.as_slice().iter().enumerate() {
-        if !current.contains(&head.operation_id) && !proof_only.mark(index) {
-            return None;
+    let previous = applied.map(AppliedAccountCheckpoint::operation_id);
+    let current = rotating_current_set(sources, profile_heads, previous, revoked);
+    let pinned: BTreeSet<SourceSelectorKey> = sources
+        .iter()
+        .flat_map(SourceReduction::accepted)
+        .map(AcceptedSourceOperation::operation)
+        .filter(|op| current.contains(&op.unsigned.operation_id))
+        .map(author)
+        .collect();
+    let mut covered = Vec::new();
+    let mut retired = Vec::new();
+    for reduction in sources {
+        let accepted_head = reduction
+            .accepted()
+            .iter()
+            .map(|accepted| {
+                let unsigned = &accepted.operation().unsigned;
+                (unsigned.id_body.source_seq, unsigned.operation_id)
+            })
+            .max();
+        let covered_head = reduction
+            .covered()
+            .map(|head| (head.source_seq, head.operation_id));
+        let Some((source_seq, operation_id)) = accepted_head.max(covered_head) else {
+            continue;
+        };
+        let selector = (reduction.device_id(), reduction.device_generation());
+        let head = AccountCheckpointCoveredHead {
+            device_id: selector.0,
+            device_generation: selector.1,
+            source_seq,
+            operation_id,
+        };
+        let retires = !pinned.contains(&selector)
+            && revoked
+                .get(&selector)
+                .is_some_and(|frozen| source_seq >= *frozen);
+        if retires {
+            retired.push(head);
+        } else {
+            covered.push(head);
         }
     }
-    checkpoint.ext.proof_only = (!proof_only.is_empty()).then_some(proof_only);
-    checkpoint.current_count = u64::try_from(current.len()).ok()?;
-    checkpoint.current_digest = derive_account_checkpoint_current_digest(&current);
+    let key = |head: &AccountCheckpointCoveredHead| (head.device_id, head.device_generation);
+    retired.sort_by_key(key);
+    // A checkpoint covers at least one selector, and lists at most the retired bound: what does
+    // not fit stays covered, which is always valid.
+    while retired.len() > ACCOUNT_CHECKPOINT_RETIRED_HEADS
+        || (covered.is_empty() && !retired.is_empty())
+    {
+        covered.extend(retired.pop());
+    }
+    if covered.is_empty() {
+        return None;
+    }
+    covered.sort_by_key(key);
+    let mut heads: Vec<_> = covered.iter().map(|head| head.operation_id).collect();
+    heads.sort_unstable();
+    heads.dedup();
+    // The entries `applied` retired first (absent from its own previous checkpoint's list) live
+    // through this checkpoint too, so a device that judges this one against the checkpoint below
+    // `applied` still finds them.
+    let carried: Vec<_> = applied
+        .map(|applied| {
+            let below = applied.checkpoint.previous.and_then(|previous| {
+                sources
+                    .iter()
+                    .flat_map(SourceReduction::accepted)
+                    .map(AcceptedSourceOperation::operation)
+                    .find(|op| op.unsigned.operation_id == previous)
+                    .and_then(checkpoint_body)
+            });
+            applied
+                .checkpoint
+                .retired()
+                .iter()
+                .filter(|head| {
+                    below.as_ref().is_none_or(|below| {
+                        below
+                            .retired_head(head.device_id, head.device_generation)
+                            .is_none()
+                    })
+                })
+                .filter(|head| {
+                    let selector = key(head);
+                    covered.binary_search_by_key(&selector, key).is_err()
+                        && retired.binary_search_by_key(&selector, key).is_err()
+                })
+                .copied()
+                .collect()
+        })
+        .unwrap_or_default();
+    let build = |retired: Vec<AccountCheckpointCoveredHead>| -> Option<AccountCheckpoint> {
+        let mut proof_only = AccountCheckpointProofOnlyHeads::default();
+        for (index, head) in covered.iter().enumerate() {
+            if !current.contains(&head.operation_id) && !proof_only.mark(index) {
+                return None;
+            }
+        }
+        let checkpoint = AccountCheckpoint {
+            version: WireVersion::new(),
+            previous,
+            covered: BoundedVec::new(covered.clone()).ok()?,
+            current_count: u64::try_from(current.len()).ok()?,
+            current_digest: derive_account_checkpoint_current_digest(&current),
+            ext: AccountCheckpointExt {
+                proof_only: (!proof_only.is_empty()).then_some(proof_only),
+                retired: if retired.is_empty() {
+                    None
+                } else {
+                    Some(BoundedVec::new(retired).ok()?)
+                },
+                ..Default::default()
+            },
+        };
+        // Covered and retired heads share the body bound.
+        encode_canonical_body(&checkpoint).ok()?;
+        Some(checkpoint)
+    };
+    let with_carried = {
+        let mut all = retired.clone();
+        all.extend(carried.iter().copied());
+        all.sort_by_key(key);
+        all
+    };
+    let checkpoint = (!carried.is_empty()
+        && with_carried.len() <= ACCOUNT_CHECKPOINT_RETIRED_HEADS)
+        .then(|| build(with_carried))
+        .flatten()
+        .or_else(|| build(retired))?;
     if applied.is_some_and(|applied| !covers_at_least(&checkpoint, applied.checkpoint())) {
         return None;
     }
@@ -526,17 +838,21 @@ pub fn prepare_rotating_account_checkpoint(
 
 /// Rule M (AP-5): whether `candidate` covers at least what `below` covers: every head of
 /// `below` has a head in `candidate` for the same selector at a greater source sequence, or at
-/// the same sequence with the same operation.
+/// the same sequence with the same operation -- covered, or retired (H22). A selector `below`
+/// neither covers nor retires asks nothing of `candidate`.
 #[must_use]
 pub fn covers_at_least(candidate: &AccountCheckpoint, below: &AccountCheckpoint) -> bool {
     below.covered.as_slice().iter().all(|lower| {
+        let reaches = |head: &AccountCheckpointCoveredHead| {
+            head.source_seq > lower.source_seq
+                || (head.source_seq == lower.source_seq && head.operation_id == lower.operation_id)
+        };
         candidate
             .covered_head(lower.device_id, lower.device_generation)
-            .is_some_and(|head| {
-                head.source_seq > lower.source_seq
-                    || (head.source_seq == lower.source_seq
-                        && head.operation_id == lower.operation_id)
-            })
+            .is_some_and(reaches)
+            || candidate
+                .retired_head(lower.device_id, lower.device_generation)
+                .is_some_and(reaches)
     })
 }
 
@@ -712,6 +1028,8 @@ fn accepted_checkpoint(
 struct Candidate {
     operation_id: OperationId,
     selector: SourceSelectorKey,
+    /// The manifest the checkpoint was signed under (H22: which selectors its author had removed).
+    author_manifest_id: ManifestId,
     source_seq: u64,
     checkpoint: AccountCheckpoint,
     core_generation: u32,
@@ -830,6 +1148,7 @@ fn reduce_account_sources_inner(
     anchor_generation: u32,
 ) -> AccountSourceReductions {
     let mut diagnostics = Vec::new();
+    let revoked = revoked_selectors(governance);
     let (mut candidates, unreadable) = documents.map_or_else(
         || (Vec::new(), BTreeSet::new()),
         |documents| checkpoint_candidates(account_id, chains, documents),
@@ -856,12 +1175,14 @@ fn reduce_account_sources_inner(
             });
             continue;
         }
+        let rejected = rejected_selectors(&candidate, chains, manifests, &revoked);
         let reductions = reduce_chains(
             account_id,
             governance,
             chains,
             manifests,
             Some(&candidate.checkpoint),
+            &rejected,
             admission,
         );
         let Some(rotation) = rotations
@@ -888,6 +1209,12 @@ fn reduce_account_sources_inner(
             });
             continue;
         }
+        if !retirement_holds(&candidate.checkpoint, &revoked, rotation) {
+            diagnostics.push(RotationDiagnostic::InvalidRetirement {
+                checkpoint: candidate.operation_id,
+            });
+            continue;
+        }
         if let Some(below) = &best
             && !covers_at_least(&candidate.checkpoint, &below.candidate.checkpoint)
         {
@@ -909,7 +1236,15 @@ fn reduce_account_sources_inner(
         mut current,
     }) = best
     else {
-        let reductions = reduce_chains(account_id, governance, chains, manifests, None, admission);
+        let reductions = reduce_chains(
+            account_id,
+            governance,
+            chains,
+            manifests,
+            None,
+            &BTreeSet::new(),
+            admission,
+        );
         report_unknown_checkpoints(
             account_id,
             governance,
@@ -969,6 +1304,7 @@ fn reduce_account_sources_inner(
                     accepted.iter().map(|accepted| accepted.operation()),
                     &profile.heads,
                     candidate.checkpoint.previous,
+                    &revoked,
                 );
                 if recomputed != current {
                     diagnostics.push(RotationDiagnostic::RecomputedCurrentSetMismatch {
@@ -1061,6 +1397,7 @@ fn checkpoint_candidates(
                 .or_insert(Candidate {
                     operation_id: operation.unsigned.operation_id,
                     selector: *selector,
+                    author_manifest_id: body.author_manifest_id,
                     source_seq: body.source_seq,
                     checkpoint,
                     core_generation: generation,
@@ -1188,12 +1525,75 @@ fn head_proofs_hold(
     })
 }
 
+/// H22: every selector `checkpoint` retires is revoked by the complete governance the device
+/// trusts, retired at or above the lowest sequence a removal froze it at (so its whole acceptable
+/// history is folded), and has no operation in the checkpoint's container (so nothing of it is
+/// current). Only signed data is read: the checkpoint, its container and governance.
+fn retirement_holds(
+    checkpoint: &AccountCheckpoint,
+    revoked: &RevokedSelectors,
+    rotation: &RotatingCheckpointDocument,
+) -> bool {
+    let retired = checkpoint.retired();
+    if retired.is_empty() {
+        return true;
+    }
+    let carried: BTreeSet<SourceSelectorKey> = rotation
+        .carried
+        .values()
+        .map(|(selector, _)| *selector)
+        .collect();
+    retired.iter().all(|head| {
+        let selector = (head.device_id, head.device_generation);
+        revoked
+            .get(&selector)
+            .is_some_and(|frozen| head.source_seq >= *frozen)
+            && !carried.contains(&selector)
+    })
+}
+
+/// H22: the selectors that accept nothing under `candidate`: those it retires, and every revoked
+/// selector it leaves uncovered while the manifest that signed it no longer names that selector.
+/// The second rule outlives the retired list: after a later checkpoint drops an entry, its writer
+/// is still revoked, still uncovered and still outside the manifest, so its old operations never
+/// come back. Its author covers every selector it holds an operation of, so a selector it leaves
+/// out was retired or was never held by it.
+fn rejected_selectors(
+    candidate: &Candidate,
+    chains: &BTreeMap<SourceSelectorKey, Vec<SignedOp>>,
+    manifests: &ManifestCatalog,
+    revoked: &RevokedSelectors,
+) -> BTreeSet<SourceSelectorKey> {
+    let checkpoint = &candidate.checkpoint;
+    let mut rejected: BTreeSet<SourceSelectorKey> = checkpoint
+        .retired()
+        .iter()
+        .map(|head| (head.device_id, head.device_generation))
+        .collect();
+    if let Some(manifest) = manifests.manifest(candidate.author_manifest_id) {
+        let active: BTreeSet<SourceSelectorKey> = manifest
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .map(|entry| (entry.device_id, entry.device_generation))
+            .collect();
+        rejected.extend(chains.keys().copied().filter(|selector| {
+            revoked.contains_key(selector)
+                && !active.contains(selector)
+                && checkpoint.covered_head(selector.0, selector.1).is_none()
+        }));
+    }
+    rejected
+}
+
 fn reduce_chains(
     account_id: AccountId,
     governance: &CompleteGovernance,
     chains: &BTreeMap<SourceSelectorKey, Vec<SignedOp>>,
     manifests: &ManifestCatalog,
     checkpoint: Option<&AccountCheckpoint>,
+    rejected: &BTreeSet<SourceSelectorKey>,
     admission: SourceAdmission<'_>,
 ) -> BTreeMap<SourceSelectorKey, Result<SourceReduction, SourceReduceError>> {
     // A covered selector whose every operation was pruned still holds its covered head.
@@ -1226,6 +1626,11 @@ fn reduce_chains(
                 covered,
                 admission,
             );
+            let reduction = if rejected.contains(&(device_id, device_generation)) {
+                reduction.map(SourceReduction::into_retired)
+            } else {
+                reduction
+            };
             ((device_id, device_generation), reduction)
         })
         .collect()

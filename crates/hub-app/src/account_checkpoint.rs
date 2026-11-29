@@ -51,8 +51,9 @@ use hub_viewbase::{
     AppliedAccountCheckpoint, CompleteGovernanceError, DocumentCatalog, DocumentCatalogError,
     SourceReduction, SourceSelectorKey,
     checkpoint::{
-        RotationDiagnostic, RotationRetention, prepare_rotating_account_checkpoint,
-        rotating_current_set, rotation_backlog, rotation_retention, rotation_trails,
+        RetirementAdoption, RotationDiagnostic, RotationRetention,
+        prepare_rotating_account_checkpoint, retirement_adoptions, rotating_current_set,
+        rotation_backlog, rotation_retention, rotation_trails,
     },
     domain::DecodedDomainBody,
     profile::ProfileRejectionReason,
@@ -160,6 +161,9 @@ enum Step {
     Wrote(OperationId),
     /// The local source head moved: prepare the view again and retry.
     Conflict,
+    /// H22: a revoked writer's current records were re-signed; prepare the view again and retry,
+    /// so the same pass rotates and retires the writer.
+    Adopted,
     /// Rule G (AP-5): the next generation is beyond the anchor window.
     WindowExceeded,
     /// A checkpoint this build cannot read blocks rotation until this build is updated.
@@ -549,7 +553,7 @@ impl<'app> AccountCheckpointUseCases<'app> {
                     *prepared = self.app.prepare_rebuilt_account_view(account_id)?;
                     return Ok(Some(operation_id));
                 }
-                Step::Conflict => {
+                Step::Conflict | Step::Adopted => {
                     *prepared = self.app.prepare_rebuilt_account_view(account_id)?;
                 }
             }
@@ -743,6 +747,7 @@ impl<'app> AccountCheckpointUseCases<'app> {
             &prepared.sources,
             heads,
             applied.map(AppliedAccountCheckpoint::operation_id),
+            &prepared.revoked,
         );
         let catalog = DocumentCatalog::new(account_id, &account_descriptors(prepared))?;
         let (superseded, superseded_bytes) =
@@ -768,9 +773,29 @@ impl<'app> AccountCheckpointUseCases<'app> {
         if own_head(&prepared.sources, selector) != expected_head {
             return Ok(Step::Conflict);
         }
-        let Some((checkpoint, head_ids)) =
-            prepare_rotating_account_checkpoint(applied, &prepared.sources, heads)
-        else {
+        // H22: a revoked writer's still-current records are re-signed first; the retried step
+        // then rotates and retires the writer.
+        let adoptions = retirement_adoptions(
+            &prepared.sources,
+            heads,
+            applied.map(AppliedAccountCheckpoint::operation_id),
+            &prepared.revoked,
+        );
+        if !adoptions.is_empty() {
+            return self.adopt_revoked_records(
+                selector,
+                device,
+                prepared,
+                expected_head,
+                &adoptions,
+            );
+        }
+        let Some((checkpoint, head_ids)) = prepare_rotating_account_checkpoint(
+            applied,
+            &prepared.sources,
+            heads,
+            &prepared.revoked,
+        ) else {
             tracing::warn!(
                 selectors = prepared.sources.len(),
                 limit = ACCOUNT_CHECKPOINT_COVERED_HEADS,
@@ -889,6 +914,57 @@ impl<'app> AccountCheckpointUseCases<'app> {
             }
             Err(error) => Err(AccountCheckpointError::Publication(Box::new(error))),
         }
+    }
+
+    /// H22: re-signs each adoption under this device, one after another on its own source chain,
+    /// into the account core it writes to. The copies decide state exactly like the revoked
+    /// writer's originals, which then leave the current set.
+    fn adopt_revoked_records(
+        &self,
+        selector: SourceSelector,
+        device: &DeviceKeyBundle,
+        prepared: &PreparedAccountViewPublication,
+        mut expected_head: Option<SourceHead>,
+        adoptions: &[RetirementAdoption],
+    ) -> Result<Step, AccountCheckpointError> {
+        let identity = self.local_identity(device)?;
+        let target = prepared.core_authoring_target()?;
+        self.app
+            .recover_local_account_core_target(identity, &target)?;
+        let manifest = &prepared.base.snapshot().id_body.manifest;
+        for adoption in adoptions {
+            let operation = build_operation_with_payload(
+                device,
+                manifest.manifest_id,
+                target.descriptor(),
+                expected_head,
+                adoption.payload.clone(),
+                adoption.created_at_ms,
+            )?;
+            match self.app.local_documents().publish_at_governance_frontier(
+                &operation,
+                expected_head,
+                manifest.id_body.governance_heads.as_slice(),
+                target.descriptor().clone(),
+                DocumentActor::new(selector.device_id, selector.device_generation)?,
+                DocumentLimits::production(),
+            ) {
+                Ok(_) => {}
+                Err(PublicationError::Source(SourceStoreError::HeadConflict { .. })) => {
+                    return Ok(Step::Conflict);
+                }
+                Err(error) => return Err(AccountCheckpointError::Publication(Box::new(error))),
+            }
+            expected_head = Some(SourceHead {
+                source_seq: operation.unsigned.id_body.source_seq,
+                operation_id: operation.unsigned.operation_id,
+            });
+        }
+        tracing::info!(
+            records = adoptions.len(),
+            "account core rotation re-signed a revoked device's current records before retiring it"
+        );
+        Ok(Step::Adopted)
     }
 
     /// Detaches every account-core generation the retention rule lets go (F1). Each one first

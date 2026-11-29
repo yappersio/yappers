@@ -87,7 +87,12 @@ async fn sibling_wake_reads_beyond_a_batch_survive_preferences_and_checkpoint_se
         2,
         "unchanged positions are not reauthored"
     );
-    let current = hub_viewbase::checkpoint::rotating_current_set(&prepared.sources, &[], None);
+    let current = hub_viewbase::checkpoint::rotating_current_set(
+        &prepared.sources,
+        &[],
+        None,
+        &prepared.revoked,
+    );
     let kept: Vec<_> = prepared
         .base
         .domain()
@@ -268,7 +273,12 @@ async fn sibling_wake_reads_of_a_left_space_leave_the_rotated_core_and_are_not_r
         .unwrap();
     let prepared = a.app.prepare_rebuilt_account_view(a.account_id()).unwrap();
     assert!(prepared.base.space_directory().is_departed(left_room));
-    let current = hub_viewbase::checkpoint::rotating_current_set(&prepared.sources, &[], None);
+    let current = hub_viewbase::checkpoint::rotating_current_set(
+        &prepared.sources,
+        &[],
+        None,
+        &prepared.revoked,
+    );
     let kept: Vec<_> = prepared
         .base
         .domain()
@@ -444,7 +454,12 @@ async fn sibling_wake_interests_and_reads_sync_and_the_read_moves_the_siblings_u
         .declare_device(&a.device, at + 503)
         .unwrap();
     let prepared = a.app.prepare_rebuilt_account_view(a.account_id()).unwrap();
-    let current = hub_viewbase::checkpoint::rotating_current_set(&prepared.sources, &[], None);
+    let current = hub_viewbase::checkpoint::rotating_current_set(
+        &prepared.sources,
+        &[],
+        None,
+        &prepared.revoked,
+    );
     assert!(!current.contains(&old));
     assert!(current.contains(&newest));
     let features = &prepared.base.device_features()[&(a.device_id(), a.device.generation())];
