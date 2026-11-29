@@ -128,7 +128,7 @@ import { scopedChannelCapabilities } from "./scopedChannelPermissionsModel";
 import { jumpToScopedMessage, type ScopedJumpOutcome, type ScopedJumpTarget } from "./scopedSearchJump";
 import { clearScopedSearch, scopedSearchStore } from "./scopedSearchQuery";
 import { leaveOnScreen, showOnScreen } from "./scopedOnScreen";
-import { scopedMayMirror, scopedSpaceCapabilities, usableScopedPermissions } from "./scopedSpaceCapabilities";
+import { scopedMayInstallApps, scopedMayMirror, scopedSpaceCapabilities, usableScopedPermissions } from "./scopedSpaceCapabilities";
 import {
   fetchScopedChannelAccess,
   fetchScopedJoinRequests,
@@ -1404,6 +1404,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
             spaceId={spaceId}
             open={createChannelOpen}
             initialCategoryId={createChannelCategory}
+            canInstallApps={scopedMayInstallApps(space)}
             onClose={() => setCreateChannelOpen(false)}
           />
           <ScopedCreateCategoryPrompt
