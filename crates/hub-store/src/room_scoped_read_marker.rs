@@ -29,7 +29,7 @@
 //! a marker but through a durable commit after it, which carries it.
 
 use hub_core::ids::{AccountId, RoomChannelId, RoomId, RoomOperationId};
-use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
+use redb::{ReadableDatabase, ReadableTable};
 
 use crate::{
     RoomScopedAdmissionError, RoomScopedIndexDelta, RoomScopedIndexTable, Store, StoreError,
@@ -40,13 +40,6 @@ use crate::{
 const KEY_BYTES: usize = AccountId::BYTE_LEN + RoomId::BYTE_LEN + RoomChannelId::BYTE_LEN;
 const VALUE_VERSION: u16 = 1;
 const VALUE_BYTES: usize = size_of::<u16>() + size_of::<u64>() + RoomOperationId::BYTE_LEN;
-
-/// Per-store cap on distinct (local account, room, channel) read markers,
-/// so a runaway caller cannot grow this table without bound. A new channel's
-/// marker past it evicts the marker with the oldest read position instead
-/// of failing: that channel, if it ever gets
-/// a new message, counts as unread again from the start.
-pub const MAX_ROOM_SCOPED_READ_MARKERS: usize = 8_192;
 
 /// Cheap account metadata sampled before a verified read-hint decision.
 /// A view publication can change presence without changing the evidence revision.
@@ -115,8 +108,8 @@ impl Store {
     /// `local_account_id`'s current read-marker position for `room_id`'s
     /// `channel_id`, or `None` if this device has never marked anything
     /// read there.
-    /// Bounded replay for the account-private read receipts siblings adopt. A corrupt row is
-    /// skipped.
+    /// Every read position of `account`, for the account-private read receipts siblings
+    /// adopt; callers bound what they send. A corrupt row is skipped.
     pub fn room_scoped_read_markers(
         &self,
         account: AccountId,
@@ -125,10 +118,7 @@ impl Store {
         let read = self.database().begin_read()?;
         let table = read.open_table(schema::ROOM_SCOPED_READ_MARKERS)?;
         let mut result = Vec::new();
-        for row in table
-            .range::<&[u8]>(account.as_bytes().as_slice()..)?
-            .take(MAX_ROOM_SCOPED_READ_MARKERS)
-        {
+        for row in table.range::<&[u8]>(account.as_bytes().as_slice()..)? {
             let Ok((key, value)) = row else { continue };
             let key = key.value();
             if !key.starts_with(account.as_bytes()) {
@@ -335,10 +325,9 @@ impl Store {
                     Some(current) if current >= candidate => current,
                     _ => candidate,
                 };
+                // One row per channel the account holds; a departed Space's rows go at its
+                // leave (`reclaim_departed_in_write`), so no count caps them.
                 if current != Some(selected) {
-                    if current.is_none() && at_capacity(table.len()?)? {
-                        evict_oldest_read_position(&mut table)?;
-                    }
                     table.insert(key.as_slice(), encode_value(selected).as_slice())?;
                 }
                 (selected, current != Some(selected))
@@ -460,39 +449,6 @@ fn validate_position(
     Ok(())
 }
 
-/// Whether the table holds its cap; past it the table is corrupt.
-fn at_capacity(count: u64) -> Result<bool, RoomScopedReadMarkerError> {
-    let maximum = u64::try_from(MAX_ROOM_SCOPED_READ_MARKERS)
-        .expect("room-scoped read-marker bound fits u64");
-    if count > maximum {
-        return Err(RoomScopedReadMarkerError::Corrupt);
-    }
-    Ok(count == maximum)
-}
-
-/// Removes the marker with the oldest position, a row that does not decode
-/// first. One pass over the full table, only when a new channel's marker
-/// meets the cap.
-fn evict_oldest_read_position(
-    table: &mut redb::Table<&[u8], &[u8]>,
-) -> Result<(), RoomScopedReadMarkerError> {
-    let mut oldest: Option<(Option<RoomScopedReadMarkerPosition>, Vec<u8>)> = None;
-    for row in table.iter()? {
-        let (key, value) = row?;
-        let position = decode_value(value.value()).ok();
-        if oldest.as_ref().is_none_or(|(held, _)| position < *held) {
-            oldest = Some((position, key.value().to_vec()));
-            if position.is_none() {
-                break;
-            }
-        }
-    }
-    if let Some((_, key)) = oldest {
-        table.remove(key.as_slice())?;
-    }
-    Ok(())
-}
-
 fn encode_key(
     account_id: AccountId,
     room_id: RoomId,
@@ -526,37 +482,6 @@ pub(crate) fn reclaim_departed_in_write(
         }
     }
     Ok(removed)
-}
-
-#[cfg(any(test, feature = "test-support"))]
-impl Store {
-    /// Valid-row cap fixture in one transaction, without a long series of fsyncs.
-    pub fn fill_room_read_marker_capacity_for_test(
-        &self,
-        account: AccountId,
-        room: RoomId,
-    ) -> Result<(), StoreError> {
-        let write = self.database().begin_write()?;
-        {
-            let mut table = write.open_table(schema::ROOM_SCOPED_READ_MARKERS)?;
-            let held = table.len()? as usize;
-            for index in held..MAX_ROOM_SCOPED_READ_MARKERS {
-                let mut bytes = [0x7d; 32];
-                bytes[..8].copy_from_slice(&(index as u64).to_be_bytes());
-                let key = encode_key(account, room, RoomChannelId::from_bytes(bytes));
-                table.insert(
-                    key.as_slice(),
-                    encode_value(RoomScopedReadMarkerPosition::new(
-                        1,
-                        RoomOperationId::from_bytes([0x7d; 32]),
-                    ))
-                    .as_slice(),
-                )?;
-            }
-        }
-        write.commit()?;
-        Ok(())
-    }
 }
 
 fn encode_value(position: RoomScopedReadMarkerPosition) -> [u8; VALUE_BYTES] {
@@ -650,8 +575,12 @@ mod tests {
         );
     }
 
+    /// Review (brick-start): read positions are the account's own, and a departed Space's go
+    /// at its leave (`reclaim_departed_in_write`), so no count caps the channels an account
+    /// still holds (owner rule: no caps on self actions). A device holding more channels than
+    /// the old 8,192 cap records a new channel's marker without dropping another channel's.
     #[test]
-    fn a_new_channel_past_the_cap_evicts_the_oldest_read_position() {
+    fn a_new_channel_never_drops_another_channels_read_position() {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(Some(directory.path())).unwrap();
         let (account, room, _) = scope();
@@ -660,12 +589,12 @@ mod tests {
             bytes[..8].copy_from_slice(&(index as u64).to_be_bytes());
             RoomChannelId::from_bytes(bytes)
         };
-        // Seed valid rows in one transaction, channel 7 at the oldest read position; the public call
-        // exercises admission at the cap.
+        let held = 8_192;
+        // Seed valid rows in one transaction, channel 7 at the oldest read position.
         let write = store.database().begin_write().unwrap();
         {
             let mut table = write.open_table(schema::ROOM_SCOPED_READ_MARKERS).unwrap();
-            for index in 0..MAX_ROOM_SCOPED_READ_MARKERS {
+            for index in 0..held {
                 let read_at = if index == 7 { 1 } else { 5 };
                 table
                     .insert(
@@ -676,7 +605,7 @@ mod tests {
             }
         }
         write.commit().unwrap();
-        let fresh = channel(MAX_ROOM_SCOPED_READ_MARKERS);
+        let fresh = channel(held);
         assert_eq!(
             store
                 .advance_room_scoped_read_marker(account, room, fresh, position(9, 2))
@@ -687,25 +616,12 @@ mod tests {
             store
                 .room_scoped_read_marker(account, room, channel(7))
                 .unwrap(),
-            None,
-            "the oldest read position went"
+            Some(position(1, 1)),
+            "the oldest read position stays"
         );
         assert_eq!(
             store.room_scoped_read_markers(account).unwrap().len(),
-            MAX_ROOM_SCOPED_READ_MARKERS
-        );
-        // An existing marker advances without evicting anything.
-        assert_eq!(
-            store
-                .advance_room_scoped_read_marker(account, room, channel(0), position(9, 3))
-                .unwrap(),
-            position(9, 3)
-        );
-        assert_eq!(
-            store
-                .room_scoped_read_marker(account, room, channel(1))
-                .unwrap(),
-            Some(position(5, 1))
+            held + 1
         );
     }
 

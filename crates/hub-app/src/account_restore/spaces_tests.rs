@@ -323,3 +323,53 @@ async fn many_directory_changes_ask_for_one_republish() {
     tokio::time::sleep(REPUBLISH_DEBOUNCE + Duration::from_secs(1)).await;
     assert_eq!(republishes(), 2);
 }
+
+/// Review (brick-start, claim 5): a words-only restore keeps its recovery record's Spaces
+/// before its identity exists, so a retry that skips the install after the identity commit
+/// still has them. The account it restores is the local one then and never a hint; an abandoned
+/// restore drops them, since they belong to no account on this device.
+#[tokio::test]
+async fn a_pending_restore_keeps_its_spaces_before_its_identity_and_an_abandon_drops_them() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    let mnemonic = hub_crypto::AccountMnemonic::generate(&mut hub_crypto::OsEntropy).unwrap();
+    let password = hub_crypto::VaultPassword::new("pending restore spaces");
+    let words = mnemonic.expose_words();
+    app.import_account(
+        words.as_str(),
+        crate::InitialVaultProtector::Password(&password),
+    )
+    .unwrap();
+    assert!(app.store().local_identity().unwrap().is_none());
+    let restored = app
+        .store()
+        .pending_account_restore()
+        .unwrap()
+        .unwrap()
+        .account_id;
+    let other = AccountId::from_bytes([2; 32]);
+    let mut own = entry(5, restored);
+    own.hints = BoundedVec::new(vec![
+        hint(restored, IrohEndpointId::from_bytes([5; 32]), None, true),
+        hint(other, IrohEndpointId::from_bytes([6; 32]), None, true),
+    ])
+    .unwrap();
+    let recovered = SpaceRecoveryDirectory::from_entries(vec![own]).unwrap();
+    merge(&app, &recovered, SpacesSource::MailboxRecord, None);
+    merge(&app, &recovered, SpacesSource::MailboxRecord, None);
+    let room = RoomId::from_bytes([5; 32]);
+    let held = candidates_for(&app, room);
+    assert_eq!(held.len(), 1, "a repeated merge keeps the candidate once");
+    assert_eq!(
+        held[0].1,
+        vec![(other, IrohEndpointId::from_bytes([6; 32]))],
+        "the restored account is never its own hint"
+    );
+    drop(held);
+    let data_dir = app.store().data_dir().to_path_buf();
+    assert_eq!(load(&data_dir).len(), 1, "the candidate is on disk");
+
+    app.abandon_account_restore().await.unwrap();
+    assert!(candidate_rooms(&app).is_empty());
+    assert!(load(&data_dir).is_empty(), "the file follows");
+}

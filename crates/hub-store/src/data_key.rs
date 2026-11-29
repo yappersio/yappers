@@ -104,20 +104,37 @@ pub async fn unlock_or_create(data_dir: &Path) -> StoreResult<DataAtRestKey> {
         .map_err(StoreError::DataKey)?;
     crate::data_dir::create_private_dir_all(data_dir).map_err(StoreError::DataDir)?;
     let path = data_dir.join(DATA_KEY_FILE);
+    // Unlike a device vault, the keystore credential exists before the record is on disk. A
+    // crash between the two then leaves no `data-key`, and the next start seals a new key
+    // over a folder nothing was written to yet; the other order would leave a record whose
+    // credential never existed, which every start refuses. A credential a crash leaves
+    // behind seals a key that never sealed anything.
+    let pending = prepared.publish().await.map_err(StoreError::DataKey)?;
     let snapshot = VaultSnapshot {
         revision: 1,
-        record: prepared.record().clone(),
+        record: pending.record().clone(),
         throttle: hub_crypto::UnlockThrottle::default(),
     };
-    // The record is on disk before its keystore credential exists, as a device vault's is.
-    crate::vault::persist_bundle(&path, &crate::vault::encode_bundle(KEY, &snapshot)?)?;
-    let record = match prepared.publish().await {
-        Ok(pending) => pending.commit(),
-        Err(error) => {
-            let _ = std::fs::remove_file(&path);
-            return Err(StoreError::DataKey(error));
+    let persisted = crate::vault::encode_bundle(KEY, &snapshot)
+        .and_then(|encoded| crate::vault::persist_bundle(&path, &encoded));
+    if let Err(error) = persisted {
+        // The write can fail after its replace landed (a directory sync that fails). The
+        // credential goes only once no file names it; a file that stays keeps its credential
+        // and opens at the next start, its key having sealed nothing.
+        match std::fs::remove_file(&path) {
+            Ok(()) => {
+                let _ = pending.discard().await;
+            }
+            Err(remove) if remove.kind() == std::io::ErrorKind::NotFound => {
+                let _ = pending.discard().await;
+            }
+            Err(_) => {
+                let _ = pending.commit();
+            }
         }
-    };
+        return Err(error);
+    }
+    let record = pending.commit();
     keep(data_dir, Some(record_bytes(&record)?), &key);
     Ok(key)
 }
@@ -322,6 +339,24 @@ mod tests {
             for_data_dir(directory.path()).unwrap().log_tag(b"x"),
             other.log_tag(b"x")
         );
+    }
+
+    /// Review (brick-start): a write of a new `data-key` that fails after its replace landed
+    /// (a directory sync that fails) leaves no file behind, since the credential it names is
+    /// discarded with it; the next start seals a new key. A file left whose credential was
+    /// discarded would be refused by every start on Linux and macOS.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_key_file_whose_write_failed_after_the_replace_is_not_left_behind() {
+        let directory = tempfile::tempdir().unwrap();
+        crate::vault::FAIL_AFTER_REPLACE.with(|fail| fail.set(true));
+        assert!(unlock_or_create(directory.path()).await.is_err());
+        assert!(
+            !directory.path().join(DATA_KEY_FILE).exists(),
+            "the key file went with its credential"
+        );
+        unlock_or_create(directory.path()).await.unwrap();
+        assert!(directory.path().join(DATA_KEY_FILE).exists());
     }
 
     /// The real keystore path: Windows DPAPI needs no prompt, so the test runs there.

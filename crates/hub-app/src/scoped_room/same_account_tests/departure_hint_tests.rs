@@ -635,15 +635,11 @@ async fn departed_space_hints_are_reclaimed_at_leave_and_full_caps_recover_witho
         .unwrap();
     let saved_history = history(&member, departed, channel);
     store
-        .fill_room_read_marker_capacity_for_test(member.account_id(), departed)
-        .unwrap();
-    store
         .fill_room_delivery_capacity_for_test(departed, departed_chain.scope_id, member.device_id())
         .unwrap();
     let new_channel = RoomChannelId::from_bytes([70; 32]);
     let position = RoomScopedReadMarkerPosition::new(base, RoomOperationId::from_bytes([71; 32]));
-    // A full marker table takes a new channel's marker by evicting the oldest read
-    // position, one of the fillers.
+    // A new channel's marker records however many the account holds.
     assert_eq!(
         store
             .advance_room_scoped_read_marker(member.account_id(), active, new_channel, position)
