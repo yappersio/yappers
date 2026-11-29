@@ -946,6 +946,626 @@ fn admission_charges_none_of_the_local_accounts_own_objects() {
     assert_eq!(batch.space_budget(owner.account_id()).unwrap(), 0);
 }
 
+/// A fresh `MESSAGE_REVISION` object for `author` carrying `plaintext` under
+/// `message`, encrypted with the channel's current epoch key.
+fn revision_object(
+    author: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    message: RoomScopedMessageIdBody,
+    object_nonce: [u8; 32],
+    plaintext: &[u8],
+) -> (RoomScopedAdmissionObject, hub_core::ids::ChannelKeyEpochId) {
+    let account_id = author.account_id();
+    let lane = governance::state(&author.app, room_id)
+        .unwrap()
+        .channel_lane_basis(channel_id, account_id)
+        .unwrap();
+    let writer = authoring::writer_scope(room_id, channel_id, account_id, lane);
+    let epoch_id = author
+        .app
+        .scoped_rooms()
+        .channel_current_epoch_id(room_id, channel_id)
+        .unwrap()
+        .expect("channel has an admitted epoch");
+    let epoch_key = author
+        .app
+        .scoped_rooms()
+        .resolve_channel_epoch_key(room_id, channel_id, author.device(), epoch_id)
+        .unwrap()
+        .expect("the author holds the epoch key");
+    let identity = ChannelObjectIdentity {
+        version: WireVersion::new(),
+        scope: writer,
+        kind: ChannelObjectKind::MESSAGE_REVISION,
+        author_account_id: account_id,
+        author_device_id: author.device().device_id(),
+        author_device_generation: author.device().generation(),
+        object_nonce,
+        message: Some(message),
+    };
+    let encrypted = hub_crypto::encrypt_channel_object_with_epoch(
+        &epoch_key,
+        &identity,
+        plaintext,
+        &mut OsEntropy,
+    )
+    .expect("encrypt the revision");
+    (
+        RoomScopedAdmissionObject {
+            commitment: encrypted.commitment,
+            ciphertext: encrypted.ciphertext,
+        },
+        epoch_id,
+    )
+}
+
+/// `author`'s `MESSAGE` operation right after `previous`, publishing `object`
+/// as `kind` -- a create when `create` is `None`, an edit of `create`
+/// otherwise. What only a modified client signs when `object` belongs to
+/// another publication.
+#[allow(clippy::too_many_arguments)]
+fn message_publication_after(
+    author: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    previous: Option<&SignedRoomScopedOperation>,
+    kind: ChannelPublicationKind,
+    create: Option<RoomOperationId>,
+    object: &RoomScopedAdmissionObject,
+    epoch_id: hub_core::ids::ChannelKeyEpochId,
+    created_at_ms: u64,
+) -> SignedRoomScopedOperation {
+    let local_authority = author
+        .app
+        .scoped_rooms()
+        .local_account_authority(room_id)
+        .unwrap();
+    let account_id = local_authority.account_id();
+    let manifest_id = local_authority.current_manifest().manifest_id;
+    let lane = governance::state(&author.app, room_id)
+        .unwrap()
+        .channel_lane_basis(channel_id, account_id)
+        .unwrap();
+    let writer = authoring::writer_scope(room_id, channel_id, account_id, lane);
+    let (author_seq, previous_operation_id, causal_parents) = match previous {
+        Some(previous) => (
+            previous.unsigned.id_body.author_seq + 1,
+            Some(previous.unsigned.operation_id),
+            previous.unsigned.id_body.causal_parents.clone(),
+        ),
+        None => {
+            let (author_seq, previous) = authoring::next_author_step(
+                author.app.store(),
+                writer,
+                account_id,
+                author.device().device_id(),
+                author.device().generation(),
+            )
+            .unwrap();
+            let causal_parents =
+                authoring::causal_parents_excluding(author.app.store(), writer, previous).unwrap();
+            (author_seq, previous, causal_parents)
+        }
+    };
+    let publication = ChannelObjectPublication {
+        ext: Default::default(),
+        version: WireVersion::new(),
+        kind,
+        commitment: object.commitment.clone(),
+        original_create_operation_id: create,
+        epoch_id,
+    };
+    let id_body = RoomScopedOperationIdBody {
+        ext: Default::default(),
+        version: WireVersion::new(),
+        scope: writer,
+        author_account_id: account_id,
+        author_device_id: author.device().device_id(),
+        author_device_generation: author.device().generation(),
+        author_manifest_id: manifest_id,
+        author_seq,
+        previous_operation_id,
+        causal_parents,
+        authority: authoring::writer_authority(room_id, channel_id, lane).unwrap(),
+        created_at_ms,
+        operation_kind: RoomOperationKind::MESSAGE,
+        operation_body: BoundedBytes::new(encode_canonical_body(&publication).unwrap()).unwrap(),
+    };
+    let operation_id = derive_room_scoped_operation_id(&id_body).unwrap();
+    author
+        .device()
+        .sign_room_scoped_operation(RoomScopedOperationUnsigned {
+            version: WireVersion::new(),
+            operation_id,
+            id_body,
+        })
+        .unwrap()
+}
+
+fn create_publication_of(
+    account: &TestAccount,
+    lane: RoomScopeIdBody,
+    create: RoomOperationId,
+) -> ChannelObjectPublication {
+    let operation = authoring::find_scope_operation(account.app.store(), lane, create)
+        .unwrap()
+        .expect("the create is stored");
+    decode_scoped_channel_publication(&operation).expect("a valid create")
+}
+
+fn revision_plaintext(text: &str) -> Vec<u8> {
+    hub_core::channel_message_payload::ChannelMessageBody {
+        payload: hub_core::channel_message_payload::ChannelMessagePayload {
+            version: WireVersion::new(),
+            text: Some(hub_core::bounded::BoundedString::new(text.to_owned()).unwrap()),
+            attachments: hub_core::bounded::BoundedVec::new(Vec::new()).unwrap(),
+            ext: Default::default(),
+        },
+        reply_to: None,
+    }
+    .encode()
+    .unwrap()
+}
+
+/// An edit that names its own create's exact object commitment decodes, but
+/// `validate_channel_message_edit_context` refuses to join it (its content id
+/// equals the create's), so it never becomes the winning revision and never
+/// reclaims the create's object.
+#[test]
+fn an_edit_reusing_its_own_creates_object_keeps_the_create_object() {
+    let owner = TestAccount::create("reclaim-own-owner");
+    let member = TestAccount::create("reclaim-own-member");
+    let (room_id, channel_id) = room_with_members(&owner, &[&member], 1_000);
+    let create = member.send(room_id, channel_id, "original", 10_000);
+    let lane = lane_of(&member, room_id, channel_id, member.account_id());
+    let create_operation = authoring::find_scope_operation(member.app.store(), lane, create)
+        .unwrap()
+        .expect("the create is stored");
+    let publication = decode_scoped_channel_publication(&create_operation).unwrap();
+    let digest = derive_channel_object_commitment_digest(&publication.commitment).unwrap();
+    let object = member
+        .app
+        .store()
+        .room_scoped_object(digest)
+        .unwrap()
+        .expect("the create's object");
+    let hostile = message_publication_after(
+        &member,
+        room_id,
+        channel_id,
+        Some(&create_operation),
+        ChannelPublicationKind::MESSAGE_EDITED,
+        Some(create),
+        &object,
+        publication.epoch_id,
+        20_000,
+    );
+    import_scope(&member, &owner, room_id, lane);
+    let report = owner
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, vec![hostile], vec![object])
+        .expect("the receiver admits the operation");
+    assert!(report.rejected.is_empty(), "{report:?}");
+    assert!(
+        owner.app.store().room_scoped_object_exists(digest).unwrap(),
+        "the create's object survives its superseded self-edit"
+    );
+    assert_eq!(owner.text_of(room_id, channel_id, create), "original");
+}
+
+/// A create and an edit of a sibling create for the same message identity may
+/// name the same object. Superseding the edit must not delete the live
+/// create's object.
+#[test]
+fn a_superseded_edit_reusing_a_live_creates_object_keeps_it() {
+    let owner = TestAccount::create("reclaim-create-owner");
+    let member = TestAccount::create("reclaim-create-member");
+    let (room_id, channel_id) = room_with_members(&owner, &[&member], 1_000);
+    let first_create = member.send(room_id, channel_id, "first", 10_000);
+    let lane = lane_of(&member, room_id, channel_id, member.account_id());
+    let first_operation = authoring::find_scope_operation(member.app.store(), lane, first_create)
+        .unwrap()
+        .expect("the first create is stored");
+    let first_publication = decode_scoped_channel_publication(&first_operation).unwrap();
+    let message = first_publication.commitment.identity.message.unwrap();
+    let (second_object, epoch_id) = revision_object(
+        &member,
+        room_id,
+        channel_id,
+        message,
+        [41; 32],
+        &revision_plaintext("second"),
+    );
+    let second_operation = message_publication_after(
+        &member,
+        room_id,
+        channel_id,
+        Some(&first_operation),
+        ChannelPublicationKind::MESSAGE_CREATED,
+        None,
+        &second_object,
+        epoch_id,
+        10_100,
+    );
+    let second_digest = object_of(&second_operation).expect("the second create's object");
+    let second_operation_id = second_operation.unsigned.operation_id;
+    let colliding_edit = message_publication_after(
+        &member,
+        room_id,
+        channel_id,
+        Some(&second_operation),
+        ChannelPublicationKind::MESSAGE_EDITED,
+        Some(first_create),
+        &second_object,
+        epoch_id,
+        20_000,
+    );
+    let (winner_object, winner_epoch) = revision_object(
+        &member,
+        room_id,
+        channel_id,
+        message,
+        [43; 32],
+        &revision_plaintext("winner"),
+    );
+    let winning_edit = message_publication_after(
+        &member,
+        room_id,
+        channel_id,
+        Some(&colliding_edit),
+        ChannelPublicationKind::MESSAGE_EDITED,
+        Some(first_create),
+        &winner_object,
+        winner_epoch,
+        30_000,
+    );
+    import_scope(&member, &owner, room_id, lane);
+    for (operation, object) in [
+        (second_operation, second_object.clone()),
+        (colliding_edit, second_object),
+        (winning_edit, winner_object),
+    ] {
+        let report = owner
+            .app
+            .scoped_rooms()
+            .import_operations(room_id, vec![operation], vec![object])
+            .expect("the receiver admits the operation");
+        assert!(report.rejected.is_empty(), "{report:?}");
+    }
+    assert!(
+        owner
+            .app
+            .store()
+            .room_scoped_object_exists(second_digest)
+            .unwrap(),
+        "the live sibling create's object survives the superseded edit"
+    );
+    assert_eq!(
+        owner.text_of(room_id, channel_id, second_operation_id),
+        "second"
+    );
+    assert_eq!(owner.text_of(room_id, channel_id, first_create), "winner");
+}
+
+/// An index upgrade recounts the live references: a sibling create's object
+/// stays protected after the room's counts are cleared and rebuilt.
+#[test]
+fn an_upgrade_recounts_live_object_references() {
+    let owner = TestAccount::create("reclaim-upgrade-owner");
+    let member = TestAccount::create("reclaim-upgrade-member");
+    let (room_id, channel_id) = room_with_members(&owner, &[&member], 1_000);
+    let first_create = member.send(room_id, channel_id, "first", 10_000);
+    let lane = lane_of(&member, room_id, channel_id, member.account_id());
+    let first_operation = authoring::find_scope_operation(member.app.store(), lane, first_create)
+        .unwrap()
+        .expect("the first create is stored");
+    let first_publication = decode_scoped_channel_publication(&first_operation).unwrap();
+    let message = first_publication.commitment.identity.message.unwrap();
+    let (second_object, epoch_id) = revision_object(
+        &member,
+        room_id,
+        channel_id,
+        message,
+        [61; 32],
+        &revision_plaintext("second"),
+    );
+    let second_operation = message_publication_after(
+        &member,
+        room_id,
+        channel_id,
+        Some(&first_operation),
+        ChannelPublicationKind::MESSAGE_CREATED,
+        None,
+        &second_object,
+        epoch_id,
+        10_100,
+    );
+    let second_digest = object_of(&second_operation).expect("the second create's object");
+    let colliding_edit = message_publication_after(
+        &member,
+        room_id,
+        channel_id,
+        Some(&second_operation),
+        ChannelPublicationKind::MESSAGE_EDITED,
+        Some(first_create),
+        &second_object,
+        epoch_id,
+        20_000,
+    );
+    let (winner_object, winner_epoch) = revision_object(
+        &member,
+        room_id,
+        channel_id,
+        message,
+        [62; 32],
+        &revision_plaintext("winner"),
+    );
+    let winning_edit = message_publication_after(
+        &member,
+        room_id,
+        channel_id,
+        Some(&colliding_edit),
+        ChannelPublicationKind::MESSAGE_EDITED,
+        Some(first_create),
+        &winner_object,
+        winner_epoch,
+        30_000,
+    );
+    import_scope(&member, &owner, room_id, lane);
+    for (operation, object) in [
+        (second_operation.clone(), second_object.clone()),
+        (colliding_edit, second_object.clone()),
+        (winning_edit.clone(), winner_object),
+    ] {
+        let report = owner
+            .app
+            .scoped_rooms()
+            .import_operations(room_id, vec![operation], vec![object])
+            .expect("the receiver admits the operation");
+        assert!(report.rejected.is_empty(), "{report:?}");
+    }
+
+    super::test_support::finish_deferred_index(&owner.app, room_id);
+    index::force_stale_for_test(owner.app.store(), room_id).unwrap();
+    let lock = owner.app.scoped_rooms().room_owner(room_id).unwrap();
+    for _ in 0..8_192 {
+        let held = lock.lock().unwrap();
+        let done = index::reconcile_index_upgrade_chunk(&owner.app, room_id).unwrap();
+        drop(held);
+        if done {
+            break;
+        }
+    }
+
+    // Supersede an edit naming the sibling create's object: the recounted
+    // create reference must keep that object after the edit stops winning.
+    let reused_edit = message_publication_after(
+        &member,
+        room_id,
+        channel_id,
+        Some(&winning_edit),
+        ChannelPublicationKind::MESSAGE_EDITED,
+        Some(first_create),
+        &second_object,
+        epoch_id,
+        40_000,
+    );
+    let (last_object, last_epoch) = revision_object(
+        &member,
+        room_id,
+        channel_id,
+        message,
+        [64; 32],
+        &revision_plaintext("last"),
+    );
+    let last_edit = message_publication_after(
+        &member,
+        room_id,
+        channel_id,
+        Some(&reused_edit),
+        ChannelPublicationKind::MESSAGE_EDITED,
+        Some(first_create),
+        &last_object,
+        last_epoch,
+        50_000,
+    );
+    for (operation, object) in [(reused_edit, second_object), (last_edit, last_object)] {
+        let report = owner
+            .app
+            .scoped_rooms()
+            .import_operations(room_id, vec![operation], vec![object])
+            .expect("the receiver admits the operation");
+        assert!(report.rejected.is_empty(), "{report:?}");
+    }
+    assert!(
+        owner
+            .app
+            .store()
+            .room_scoped_object_exists(second_digest)
+            .unwrap(),
+        "the sibling create's object survives after the upgrade recounted it"
+    );
+    assert_eq!(
+        owner.text_of(room_id, channel_id, second_operation.unsigned.operation_id),
+        "second"
+    );
+    assert_eq!(owner.text_of(room_id, channel_id, first_create), "last");
+}
+
+/// Two sibling creates for one message identity may each keep a winning edit
+/// on the same object. Superseding one edit must not delete the other
+/// message's winning object.
+#[test]
+fn a_superseded_edit_sharing_a_winning_edits_object_keeps_it() {
+    let owner = TestAccount::create("reclaim-winner-owner");
+    let member = TestAccount::create("reclaim-winner-member");
+    let (room_id, channel_id) = room_with_members(&owner, &[&member], 1_000);
+    let first_create = member.send(room_id, channel_id, "first", 10_000);
+    let lane = lane_of(&member, room_id, channel_id, member.account_id());
+    let first_operation = authoring::find_scope_operation(member.app.store(), lane, first_create)
+        .unwrap()
+        .expect("the first create is stored");
+    let first_publication = decode_scoped_channel_publication(&first_operation).unwrap();
+    let message = first_publication.commitment.identity.message.unwrap();
+    let (second_object, epoch_id) = revision_object(
+        &member,
+        room_id,
+        channel_id,
+        message,
+        [51; 32],
+        &revision_plaintext("second"),
+    );
+    let second_operation = message_publication_after(
+        &member,
+        room_id,
+        channel_id,
+        Some(&first_operation),
+        ChannelPublicationKind::MESSAGE_CREATED,
+        None,
+        &second_object,
+        epoch_id,
+        10_100,
+    );
+    let second_operation_id = second_operation.unsigned.operation_id;
+    let (shared_object, shared_epoch) = revision_object(
+        &member,
+        room_id,
+        channel_id,
+        message,
+        [52; 32],
+        &revision_plaintext("shared"),
+    );
+    let shared_digest = derive_channel_object_commitment_digest(&shared_object.commitment).unwrap();
+    let first_edit = message_publication_after(
+        &member,
+        room_id,
+        channel_id,
+        Some(&second_operation),
+        ChannelPublicationKind::MESSAGE_EDITED,
+        Some(first_create),
+        &shared_object,
+        shared_epoch,
+        20_000,
+    );
+    let second_edit = message_publication_after(
+        &member,
+        room_id,
+        channel_id,
+        Some(&first_edit),
+        ChannelPublicationKind::MESSAGE_EDITED,
+        Some(second_operation_id),
+        &shared_object,
+        shared_epoch,
+        20_100,
+    );
+    let (winner_object, winner_epoch) = revision_object(
+        &member,
+        room_id,
+        channel_id,
+        message,
+        [53; 32],
+        &revision_plaintext("winner"),
+    );
+    let winning_edit = message_publication_after(
+        &member,
+        room_id,
+        channel_id,
+        Some(&second_edit),
+        ChannelPublicationKind::MESSAGE_EDITED,
+        Some(first_create),
+        &winner_object,
+        winner_epoch,
+        30_000,
+    );
+    import_scope(&member, &owner, room_id, lane);
+    for (operation, object) in [
+        (second_operation, second_object),
+        (first_edit, shared_object.clone()),
+        (second_edit, shared_object),
+        (winning_edit, winner_object),
+    ] {
+        let report = owner
+            .app
+            .scoped_rooms()
+            .import_operations(room_id, vec![operation], vec![object])
+            .expect("the receiver admits the operation");
+        assert!(report.rejected.is_empty(), "{report:?}");
+    }
+    assert!(
+        owner
+            .app
+            .store()
+            .room_scoped_object_exists(shared_digest)
+            .unwrap(),
+        "the sibling message's winning object survives the superseded edit"
+    );
+    assert_eq!(
+        owner.text_of(room_id, channel_id, second_operation_id),
+        "shared"
+    );
+    assert_eq!(owner.text_of(room_id, channel_id, first_create), "winner");
+}
+
+/// A member cannot make an operation claim another member's object
+/// commitment: the publication's identity is bound to its envelope's author
+/// and writer lane, so admission refuses it before the object is stored.
+#[test]
+fn another_authors_object_digest_is_refused_at_admission() {
+    let owner = TestAccount::create("reclaim-cross-owner");
+    let alice = TestAccount::create("reclaim-cross-alice");
+    let bob = TestAccount::create("reclaim-cross-bob");
+    let (room_id, channel_id) = room_with_members(&owner, &[&alice, &bob], 1_000);
+    let create = alice.send(room_id, channel_id, "alice", 10_000);
+    let alice_lane = lane_of(&alice, room_id, channel_id, alice.account_id());
+    import_scope(&alice, &owner, room_id, alice_lane);
+    let alice_publication = create_publication_of(&alice, alice_lane, create);
+    let alice_digest =
+        derive_channel_object_commitment_digest(&alice_publication.commitment).unwrap();
+    let alice_object = alice
+        .app
+        .store()
+        .room_scoped_object(alice_digest)
+        .unwrap()
+        .expect("alice's object");
+    let bob_lane = lane_of(&bob, room_id, channel_id, bob.account_id());
+    import_scope(&bob, &owner, room_id, bob_lane);
+    let bob_previous = authoring::fetch_scope_operations(bob.app.store(), bob_lane)
+        .unwrap()
+        .into_iter()
+        .filter(|operation| operation.unsigned.id_body.operation_kind == RoomOperationKind::MESSAGE)
+        .max_by_key(|operation| operation.unsigned.id_body.author_seq);
+    let hostile = message_publication_after(
+        &bob,
+        room_id,
+        channel_id,
+        bob_previous.as_ref(),
+        ChannelPublicationKind::MESSAGE_EDITED,
+        Some(create),
+        &alice_object,
+        alice_publication.epoch_id,
+        20_000,
+    );
+    let report = owner
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, vec![hostile], vec![alice_object])
+        .expect("the receiver judges the operation");
+    assert!(
+        !report.rejected.is_empty(),
+        "a cross-author object claim is refused: {report:?}"
+    );
+    assert!(
+        owner
+            .app
+            .store()
+            .room_scoped_object_exists(alice_digest)
+            .unwrap(),
+        "alice's object survives"
+    );
+}
+
 /// No caps on self actions: a rebuild charges none of the local account's
 /// own objects, so an author whose own messages are far past the budget
 /// still holds and shows every one of them after a rebuild.

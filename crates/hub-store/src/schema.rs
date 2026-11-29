@@ -161,6 +161,8 @@ pub(crate) const ROOM_SCOPED_AUTOMOD_FINGERPRINTS: TableDefinition<&[u8], &[u8]>
 // retained object bytes per channel.
 pub(crate) const ROOM_SCOPED_OBJECT_RECLAIMS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::OBJECT_RECLAIMS;
+pub(crate) const ROOM_SCOPED_OBJECT_REFERENCES: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::OBJECT_REFERENCES;
 pub(crate) const ROOM_SCOPED_OBJECT_BUDGETS: TableDefinition<&[u8], &[u8]> =
     crate::room_scoped_index::OBJECT_BUDGETS;
 // Schema 131 (store consolidation): the consolidated index tables. Content and

@@ -41,14 +41,17 @@
 //!
 //! A reclaim is one `OBJECT_RECLAIMS` row; applying the delta that writes
 //! it deletes the object in the same write (`hub_store`), and admission
-//! stores no object such a row names.
+//! stores no object such a row names. The object goes only when no live
+//! revision -- every stored create, and a message's current edit -- still
+//! names it: `OBJECT_REFERENCES` keeps one count per room and digest, so a
+//! superseded edit cannot delete an object a sibling create still shows.
 
 use hub_core::{
     channel_object::derive_channel_object_commitment_digest,
     channel_publication::decode_scoped_channel_publication,
     ids::{AccountId, ChannelObjectCommitmentDigest, RoomId, RoomOperationId, RoomScopeId},
 };
-use hub_store::{object_budgets_key, object_reclaims_key};
+use hub_store::{object_budgets_key, object_reclaims_key, object_references_key};
 
 use super::*;
 
@@ -147,6 +150,151 @@ impl IndexBatch<'_> {
             .is_some())
     }
 
+    /// How many live revisions -- every stored create, and every message's
+    /// current edit -- this device stores under `digest` (see
+    /// [`object_references_key`]).
+    pub(in crate::scoped_room) fn object_references(
+        &self,
+        digest: ChannelObjectCommitmentDigest,
+    ) -> Result<u64, ScopedRoomError> {
+        Ok(self
+            .rows
+            .get(
+                Table::ObjectReferences,
+                &object_references_key(self.room_id, digest),
+            )?
+            .and_then(|raw| <[u8; 8]>::try_from(raw.as_slice()).ok())
+            .map_or(0, u64::from_be_bytes))
+    }
+
+    /// Records `operation_id`, a create, as a live revision naming its object
+    /// (see [`object_references_key`]), and clears any reclaim row a previous
+    /// edit left there: a create keeps its object.
+    pub(in crate::scoped_room) fn hold_create_object(
+        &mut self,
+        operation_id: RoomOperationId,
+    ) -> Result<(), ScopedRoomError> {
+        let Some(row) = self.content(operation_id)? else {
+            return Ok(());
+        };
+        let Some(operation) = self.operation(row.chain.lane_scope, operation_id)? else {
+            return Ok(());
+        };
+        let Some((digest, _)) = self.publication_object(row.chain.lane_scope, operation_id)? else {
+            return Ok(());
+        };
+        self.move_object_reference(digest, true)?;
+        self.clear_object_reclaim(&operation, digest)
+    }
+
+    /// Records `operation_id`, a newly current edit, as a live revision
+    /// naming its object.
+    pub(in crate::scoped_room) fn hold_current_object(
+        &mut self,
+        operation_id: RoomOperationId,
+    ) -> Result<(), ScopedRoomError> {
+        let Some(row) = self.content(operation_id)? else {
+            return Ok(());
+        };
+        if let Some((digest, _)) = self.publication_object(row.chain.lane_scope, operation_id)? {
+            self.move_object_reference(digest, true)?;
+        }
+        Ok(())
+    }
+
+    /// Stops counting `operation_id`, an edit that is no longer a message's
+    /// current revision, as a live revision naming its object.
+    pub(in crate::scoped_room) fn drop_current_object(
+        &mut self,
+        operation_id: RoomOperationId,
+    ) -> Result<(), ScopedRoomError> {
+        let Some(row) = self.content(operation_id)? else {
+            return Ok(());
+        };
+        if let Some((digest, _)) = self.publication_object(row.chain.lane_scope, operation_id)? {
+            self.move_object_reference(digest, false)?;
+        }
+        Ok(())
+    }
+
+    /// Whether `operation_id` is a live revision now: a stored create, or
+    /// the current edit of its message.
+    fn is_live_revision(&self, operation_id: RoomOperationId) -> Result<bool, ScopedRoomError> {
+        let Some(row) = self.content(operation_id)? else {
+            return Ok(false);
+        };
+        match row.kind {
+            ContentKind::Create => Ok(true),
+            ContentKind::Edit => {
+                let Some(target) = row.target else {
+                    return Ok(false);
+                };
+                let Some(create) = self
+                    .content(target)?
+                    .filter(|create| create.kind == ContentKind::Create)
+                else {
+                    return Ok(false);
+                };
+                let Some(raw) = self.rows.get(Table::Messages, &messages_key(target))? else {
+                    return Ok(false);
+                };
+                let message = MessageRow::decode(&raw, &create)?;
+                Ok(message.edit.map(|(_, edit)| edit) == Some(operation_id))
+            }
+            _ => Ok(false),
+        }
+    }
+
+    fn move_object_reference(
+        &mut self,
+        digest: ChannelObjectCommitmentDigest,
+        hold: bool,
+    ) -> Result<(), ScopedRoomError> {
+        let held = self.object_references(digest)?;
+        let next = if hold {
+            held.saturating_add(1)
+        } else {
+            held.saturating_sub(1)
+        };
+        let key = object_references_key(self.room_id, digest);
+        if next == 0 {
+            self.rows.delete(Table::ObjectReferences, &key);
+        } else {
+            self.rows
+                .put(Table::ObjectReferences, &key, next.to_be_bytes().to_vec());
+        }
+        Ok(())
+    }
+
+    /// Clears `digest`'s reclaim row, which a live revision naming the object
+    /// makes stale, and queues the object again when it is not held.
+    fn clear_object_reclaim(
+        &mut self,
+        operation: &SignedRoomScopedOperation,
+        digest: ChannelObjectCommitmentDigest,
+    ) -> Result<(), ScopedRoomError> {
+        let Some(reason) = self
+            .rows
+            .get(Table::ObjectReclaims, &object_reclaims_key(digest))?
+        else {
+            return Ok(());
+        };
+        // A moderation reclaim is not a flood decision a live revision may
+        // undo: a purge or prune keeps the object deleted.
+        if reason.first() == Some(&(Reclaim::Moderated as u8)) {
+            return Ok(());
+        }
+        self.rows
+            .delete(Table::ObjectReclaims, &object_reclaims_key(digest));
+        if !self.app.store().room_scoped_object_exists(digest)?
+            && let Some((key, value)) =
+                super::super::objects::objectless_row(self.room_id, operation)?
+        {
+            self.rows.put(Table::Objectless, &key, value);
+        }
+        Ok(())
+    }
+
     /// Reclaims the object of the stored revision `operation_id` (see the
     /// module doc): writes its reclaim row, which deletes the object when
     /// the batch commits, and credits its author's budget when this store
@@ -166,6 +314,20 @@ impl IndexBatch<'_> {
         let key = object_reclaims_key(digest);
         if self.rows.get(Table::ObjectReclaims, &key)?.is_some() {
             return Ok(());
+        }
+        // Space flood #1: the object goes only when no live revision still
+        // names it. A superseded edit is not live; an invalid object's
+        // revision is, so only another live reference keeps that one.
+        if reason != Reclaim::Moderated {
+            let live = self.object_references(digest)?;
+            let own = if reason == Reclaim::Invalid && self.is_live_revision(operation_id)? {
+                1
+            } else {
+                0
+            };
+            if live > own {
+                return Ok(());
+            }
         }
         self.rows
             .put(Table::ObjectReclaims, &key, vec![reason as u8]);
@@ -214,6 +376,32 @@ impl IndexBatch<'_> {
         self.move_budget(space_budget_topic(self.room_id), account, bytes, true)
     }
 
+    /// Space flood #1, an index rebuild's audit: counts `operation_id`'s
+    /// reference to its object when it is a live revision, while the room's
+    /// references are rebuilt from the operations and rows held.
+    pub(super) fn recount_object_reference(
+        &mut self,
+        operation_id: RoomOperationId,
+        row: &ContentRow,
+    ) -> Result<(), ScopedRoomError> {
+        let live = match row.kind {
+            ContentKind::Create => true,
+            ContentKind::Edit => self.is_live_revision(operation_id)?,
+            _ => false,
+        };
+        if !live {
+            return Ok(());
+        }
+        let Some((digest, _)) = self.publication_object(row.chain.lane_scope, operation_id)? else {
+            return Ok(());
+        };
+        self.move_object_reference(digest, true)?;
+        if let Some(operation) = self.operation(row.chain.lane_scope, operation_id)? {
+            self.clear_object_reclaim(&operation, digest)?;
+        }
+        Ok(())
+    }
+
     /// Lets the object of `operation_id`, an edit that is its message's
     /// current revision again, be stored once more.
     pub(in crate::scoped_room) fn release_object(
@@ -227,15 +415,8 @@ impl IndexBatch<'_> {
             return Ok(());
         };
         if let Some((digest, _)) = self.publication_object(row.chain.lane_scope, operation_id)? {
-            self.rows
-                .delete(Table::ObjectReclaims, &object_reclaims_key(digest));
             // Fetched again on its own: it joins the objectless list.
-            if !self.app.store().room_scoped_object_exists(digest)?
-                && let Some((key, value)) =
-                    super::super::objects::objectless_row(self.room_id, &operation)?
-            {
-                self.rows.put(Table::Objectless, &key, value);
-            }
+            self.clear_object_reclaim(&operation, digest)?;
         }
         Ok(())
     }
@@ -348,6 +529,14 @@ impl IndexBatch<'_> {
     ) -> Result<(), ScopedRoomError> {
         if before == after {
             return Ok(());
+        }
+        // The live-reference count moves before the old object is reclaimed,
+        // so an object the new winner also names stays.
+        if let Some((_, old)) = before {
+            self.drop_current_object(old)?;
+        }
+        if let Some((_, new)) = after {
+            self.hold_current_object(new)?;
         }
         if let Some((_, old)) = before {
             self.reclaim_object(old, Reclaim::Superseded)?;

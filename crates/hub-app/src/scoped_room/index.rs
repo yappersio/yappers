@@ -213,7 +213,7 @@ pub(super) const EDIT_WINNER_WALK_ROWS: usize = 32;
 /// built under another version read differently. A room whose meta row names
 /// any other version, or none, rebuilds before this device serves another
 /// read of it ([`ensure_index_ready`]).
-const INDEX_VERSION: u32 = 3;
+const INDEX_VERSION: u32 = 4;
 
 /// How many of one (account, room, channel)'s late unread arrivals this
 /// device keeps (design section 3.7, M8), the oldest dropped past it.
@@ -3602,6 +3602,10 @@ impl<'a> IndexBatch<'a> {
             &position_key,
             encode_position(row.kind, previous),
         );
+        let already_stored = self
+            .rows
+            .get(Table::Content, &content_key(operation_id))?
+            .is_some();
         self.rows
             .put(Table::Content, &content_key(operation_id), row.encode());
         if row.standing == ContentStanding::NotDue {
@@ -3647,7 +3651,7 @@ impl<'a> IndexBatch<'a> {
         }
 
         match row.kind {
-            ContentKind::Create => self.store_create(operation_id, &row)?,
+            ContentKind::Create => self.store_create(operation_id, &row, already_stored)?,
             ContentKind::Edit | ContentKind::Tombstone => {
                 self.store_touch(operation_id, &row)?;
             }
@@ -3763,6 +3767,7 @@ impl<'a> IndexBatch<'a> {
         &mut self,
         operation_id: RoomOperationId,
         row: &ContentRow,
+        already_stored: bool,
     ) -> Result<(), ScopedRoomError> {
         let live = self.judging != Judging::Rebuild;
         let arrived_after_removal = live && !self.backfill && {
@@ -3798,6 +3803,11 @@ impl<'a> IndexBatch<'a> {
             &messages_key(operation_id),
             message.encode(),
         );
+        // Space flood #1: a create keeps its object, however many edits name
+        // the same one.
+        if !already_stored {
+            self.hold_create_object(operation_id)?;
+        }
         #[cfg(feature = "swarm-hooks")]
         if self.judging != Judging::Rebuild && row.listed() {
             crate::swarm_hooks::note_message_projected(
@@ -4234,11 +4244,14 @@ impl<'a> IndexBatch<'a> {
             message.edit = previous;
         }
         // Space flood #1: an edit that is not the current revision keeps no
-        // object.
-        if !tombstone && message.edit != Some(touch) {
+        // object. Reclaim after the message row moves: the outgoing winner is
+        // still counted as live until `settle_winner` drops it.
+        let superseded = !tombstone && message.edit != Some(touch);
+        self.write_aggregate(target, &create, before, message, tombstone)?;
+        if superseded {
             self.reclaim_object(touch.1, flood::Reclaim::Superseded)?;
         }
-        self.write_aggregate(target, &create, before, message, tombstone)
+        Ok(())
     }
 
     /// The greatest edit of `target` with effect below `below`, walking down at most
@@ -9986,7 +9999,32 @@ pub(super) fn reconcile_index_upgrade_chunk(
                         batch.rows.delete(Table::ObjectBudgets, key);
                     }
                     if rows.is_empty() {
-                        job.phase = 1;
+                        // Space flood #1: the room's live object references,
+                        // too, start again from nothing; the audit below
+                        // counts each create and each current edit anew.
+                        let (start, end) = (
+                            hub_store::object_references_key(
+                                room,
+                                ChannelObjectCommitmentDigest::from_bytes(ZERO_ID),
+                            ),
+                            hub_store::object_references_key(
+                                room,
+                                ChannelObjectCommitmentDigest::from_bytes(MAX_ID),
+                            ),
+                        );
+                        let rows = upgrade_rows(
+                            &batch.rows,
+                            Table::ObjectReferences,
+                            &start,
+                            &end,
+                            PERMISSION_PAIR_CHUNK,
+                        )?;
+                        for (key, _) in &rows {
+                            batch.rows.delete(Table::ObjectReferences, key);
+                        }
+                        if rows.is_empty() {
+                            job.phase = 1;
+                        }
                     }
                 }
             }
@@ -10088,6 +10126,7 @@ pub(super) fn reconcile_index_upgrade_chunk(
                 // again from the objects held, one per audited publication.
                 if matches!(parsed.kind, ContentKind::Create | ContentKind::Edit) {
                     batch.recharge_object(id, &content)?;
+                    batch.recount_object_reference(id, &content)?;
                 }
                 // ADR 0066: the chain's times are derived from its stored
                 // positions; the chain's header is judged after them.
@@ -11169,7 +11208,7 @@ pub(super) fn anchor_times_rows_for_test(store: &Store) -> Result<usize, ScopedR
 /// content table, not the fallout queue, the index meta or this device's
 /// own snapshots and refusals.
 #[cfg(test)]
-pub(super) const REBUILT_TABLES: [RoomScopedIndexTable; 18] = [
+pub(super) const REBUILT_TABLES: [RoomScopedIndexTable; 19] = [
     Table::ChainPositions,
     Table::ChainTimes,
     Table::LaneAnchors,
@@ -11188,6 +11227,7 @@ pub(super) const REBUILT_TABLES: [RoomScopedIndexTable; 18] = [
     Table::KeyHistoryGrants,
     Table::SealHolders,
     Table::Fingerprints,
+    Table::ObjectReferences,
 ];
 
 /// A [`MessageRow`] value without its trailing receive time.
