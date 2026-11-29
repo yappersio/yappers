@@ -91,6 +91,12 @@ pub(crate) fn install(app: &AppHandle) {
 /// The drop id and real paths of a message that carries `ICoreWebView2File` objects. A message of
 /// the right shape with no file, or a non-file additional object, grants nothing.
 fn read_drop(args: &ICoreWebView2WebMessageReceivedEventArgs) -> Option<(String, Vec<PathBuf>)> {
+    // Only the app's own page may grant a drop, even if the main frame ever showed other content.
+    let mut source = PWSTR::null();
+    unsafe { args.Source(&mut source) }.ok()?;
+    if !app_origin(&take_pwstr(source)) {
+        return None;
+    }
     let mut json = PWSTR::null();
     unsafe { args.WebMessageAsJson(&mut json) }.ok()?;
     let drop_id = drop_message_id(&take_pwstr(json))?;
@@ -120,6 +126,17 @@ fn read_drop(args: &ICoreWebView2WebMessageReceivedEventArgs) -> Option<(String,
     drop_grant(drop_id, paths)
 }
 
+/// Whether `source` (the posting document's URL) is the app's own page.
+fn app_origin(source: &str) -> bool {
+    [
+        "tauri://localhost/",
+        "http://tauri.localhost/",
+        "https://tauri.localhost/",
+    ]
+    .iter()
+    .any(|origin| source == origin.trim_end_matches('/') || source.starts_with(origin))
+}
+
 /// A drop id and its real paths, or nothing for a message that carried no file.
 fn drop_grant(drop_id: String, paths: Vec<PathBuf>) -> Option<(String, Vec<PathBuf>)> {
     (!paths.is_empty()).then_some((drop_id, paths))
@@ -128,6 +145,15 @@ fn drop_grant(drop_id: String, paths: Vec<PathBuf>) -> Option<(String, Vec<PathB
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_apps_own_page_may_grant_a_drop() {
+        assert!(app_origin("tauri://localhost"));
+        assert!(app_origin("http://tauri.localhost/spaces"));
+        assert!(!app_origin("https://tauri.localhost.evil.example/"));
+        assert!(!app_origin("https://example.com/"));
+        assert!(!app_origin("http://127.0.0.1:1420/"));
+    }
 
     fn id() -> String {
         "ab".repeat(16)
