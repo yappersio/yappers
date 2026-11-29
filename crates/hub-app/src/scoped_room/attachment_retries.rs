@@ -390,6 +390,27 @@ impl AttachmentRetryBook {
         self.lock().contains_key(&origin_operation_id)
     }
 
+    /// Test support: runs the due retry as the worker would, with `during` happening while it
+    /// runs, ending with no holder reached; when the download is next due, if it still waits.
+    #[cfg(test)]
+    pub(crate) fn retry_offline_for_test(
+        &self,
+        now: Instant,
+        during: impl FnOnce(),
+    ) -> Option<Instant> {
+        let (request, _, generation) = self.take_due(now, false)?;
+        during();
+        self.finish(
+            request.origin_operation_id,
+            generation,
+            Some(RetryOutcome::HoldersOffline(WaitProgress::default())),
+            now,
+        );
+        self.lock()
+            .get(&request.origin_operation_id)
+            .map(|entry| entry.due)
+    }
+
     /// How the attachment `origin_operation_id`'s wait for a holder reads, when it waits.
     pub(crate) fn wait_status(
         &self,

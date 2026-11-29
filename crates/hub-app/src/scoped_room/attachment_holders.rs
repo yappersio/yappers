@@ -107,7 +107,7 @@ struct Announced {
 
 impl Announcements {
     /// `peer`'s session `number` in `room_id` announced `objects` at
-    /// `now_ms`.
+    /// `now_ms`; the ones it did not already hold announced, which are news.
     fn record(
         &mut self,
         room_id: RoomId,
@@ -115,7 +115,7 @@ impl Announcements {
         peer: AccountId,
         objects: &[ContentId],
         now_ms: u64,
-    ) {
+    ) -> Vec<ContentId> {
         let announced = self
             .sessions
             .entry(room_id)
@@ -127,6 +127,7 @@ impl Announcements {
             });
         announced.held.retain(|_, until_ms| now_ms < *until_ms);
         let until_ms = now_ms.saturating_add(OBJECT_HAVE_EXPIRY_MS);
+        let mut news = Vec::new();
         for object in objects {
             if announced.held.len() >= HELD_PER_SESSION && !announced.held.contains_key(object) {
                 let first = announced
@@ -138,8 +139,11 @@ impl Announcements {
                     announced.held.remove(&first);
                 }
             }
-            announced.held.insert(*object, until_ms);
+            if announced.held.insert(*object, until_ms).is_none() {
+                news.push(*object);
+            }
         }
+        news
     }
 
     /// Session `number` of `room_id` ended.
@@ -293,8 +297,9 @@ impl SessionHolders {
 
     /// Takes the peer's `ObjectHave` naming `objects` on `topic` (see the
     /// module doc): kept when the peer reads `topic` and it is one of the
-    /// Space's channels, and a download of one of them waiting for a holder
-    /// is due at once.
+    /// Space's channels, and a download waiting for a holder of one this
+    /// session did not already announce is due at once. A repeated notice only
+    /// renews its announcement (M20): it never makes a retry skip its backoff.
     pub(super) fn received(&self, topic: RoomScopeId, objects: Vec<ContentId>) {
         if !self.readers.reads(self.peer, &topic)
             || channel_of(&self.app, self.room_id, &topic).is_none()
@@ -304,18 +309,22 @@ impl SessionHolders {
         let Some(now_ms) = presence_now_ms() else {
             return;
         };
-        self.app
+        let news = self
+            .app
             .scoped_room_runtime
             .attachment_holders()
             .state()
             .announced
             .record(self.room_id, self.number, self.peer, &objects, now_ms);
+        if news.is_empty() {
+            return;
+        }
         let room_id = self.room_id;
         self.app
             .scoped_room_runtime
             .attachment_retries()
             .wake_where(tokio::time::Instant::now(), |request| {
-                request.room_id == room_id && objects.contains(&request.content_id)
+                request.room_id == room_id && news.contains(&request.content_id)
             });
         // A mirror here fetches the files it waits for from the peer that holds some.
         self.app
