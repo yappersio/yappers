@@ -685,6 +685,91 @@ async fn a_cut_off_join_that_lands_later_is_left_while_still_pending() {
     assert_eq!(host.leaves(), 2);
 }
 
+/// A host whose stranger joins are cut off quickly and whose cut-off watch
+/// polls fast, with a stranger's add already cut off.
+async fn cut_off_host(fixture: &Fixture, poll: Duration) -> Host {
+    let mut host = start_host(
+        fixture,
+        AddAnswers {
+            join_delay: Some(Duration::from_secs(30)),
+            known: true,
+            ..answers()
+        },
+    );
+    {
+        let service = Arc::get_mut(&mut host.service).unwrap();
+        service.stranger_join_within = Duration::from_millis(200);
+        service.cut_off_poll = poll;
+        service.cut_off_watch = Duration::from_secs(30);
+    }
+    host.bot.set_add_policy(BotAddPolicy::Public).unwrap();
+    assert_eq!(
+        host.add(fixture.request(1, BotAddMode::Standard)).await,
+        BotAddOutcome::JoinFailed
+    );
+    assert_eq!(host.leaves(), 1);
+    host
+}
+
+/// External finding 4: a stranger's cut-off add must not make the bot leave
+/// a room a verified add (here its owner's) brings it into within the hour.
+#[tokio::test]
+async fn a_later_verified_add_takes_the_room_from_a_cut_off_watch() {
+    let fixture = Fixture::new();
+    let host = cut_off_host(&fixture, Duration::from_millis(300)).await;
+    let room = hex(fixture.room.as_bytes());
+    // The owner adds the bot to the same room; its join goes through now.
+    lock(&host.account.add).join_delay = None;
+    host.bot
+        .add_owner_for_test(&hex(fixture.requester.account().as_bytes()));
+    assert_eq!(
+        host.add(fixture.request(2, BotAddMode::Standard)).await,
+        BotAddOutcome::Joined
+    );
+    assert!(!host.bot.host().is_room_pending(&room));
+    // The bot is a member by the verified add; the old watch never sees it.
+    lock(&host.account.add).member = true;
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert_eq!(host.leaves(), 1, "the verified room was left");
+    assert!(!host.bot.host().is_room_pending(&room));
+}
+
+/// A later add that inherits a cut-off join's membership but is refused
+/// leaves that membership: it was never verified.
+#[tokio::test]
+async fn an_inherited_cut_off_membership_is_left_when_the_later_add_is_refused() {
+    let fixture = Fixture::new();
+    let host = cut_off_host(&fixture, Duration::from_secs(10)).await;
+    let room = hex(fixture.room.as_bytes());
+    // The cut-off join landed meanwhile; the next add's requester is refused.
+    {
+        let mut add = lock(&host.account.add);
+        add.member = true;
+        add.verified = false;
+        add.refusal = Some("not_allowed");
+    }
+    assert_eq!(
+        host.add(fixture.request(2, BotAddMode::Standard)).await,
+        BotAddOutcome::NotAllowed
+    );
+    assert_eq!(host.leaves(), 2);
+    assert!(host.bot.host().is_room_pending(&room), "watched again");
+}
+
+/// Stopping the service ends its cut-off watches and lets their rooms go.
+#[tokio::test]
+async fn stop_ends_the_cut_off_watches() {
+    let fixture = Fixture::new();
+    let host = cut_off_host(&fixture, Duration::from_millis(100)).await;
+    let room = hex(fixture.room.as_bytes());
+    assert!(host.bot.host().is_room_pending(&room));
+    host.service.stop();
+    assert!(!host.bot.host().is_room_pending(&room));
+    lock(&host.account.add).member = true;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(host.leaves(), 1, "a stopped watch left the room");
+}
+
 #[test]
 fn every_join_ends_before_the_app_stops_waiting() {
     // The app waits 110 s for an answer; a join plus a full verification
