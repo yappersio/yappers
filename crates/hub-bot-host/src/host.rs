@@ -113,7 +113,14 @@ pub struct BotHost {
     /// verified: the script gets no event from them and sends nothing into
     /// them (`crate::add`).
     pending_rooms: Mutex<BTreeSet<String>>,
+    /// The cut-off join watches running (`crate::add`), by room: whoever
+    /// takes a room over (a later add, an owner's `join_space`) ends its watch.
+    cut_off_watches: CutOffWatches,
+    next_cut_off_watch: std::sync::atomic::AtomicU64,
 }
+
+/// Running cut-off watches by room: each one's id and abort handle.
+pub(crate) type CutOffWatches = Arc<Mutex<BTreeMap<String, (u64, tokio::task::AbortHandle)>>>;
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -565,6 +572,8 @@ impl BotHost {
             limits,
             stop_failures: std::sync::atomic::AtomicU64::new(0),
             pending_rooms: Mutex::new(BTreeSet::new()),
+            cut_off_watches: Arc::new(Mutex::new(BTreeMap::new())),
+            next_cut_off_watch: std::sync::atomic::AtomicU64::new(0),
         })
     }
 
@@ -582,6 +591,36 @@ impl BotHost {
     /// Whether `room` is held pending.
     pub fn is_room_pending(&self, room: &str) -> bool {
         lock(&self.pending_rooms).contains(room)
+    }
+
+    /// The running cut-off watches, and a fresh id for a new one.
+    pub(crate) fn cut_off_watches(&self) -> (&CutOffWatches, u64) {
+        (
+            &self.cut_off_watches,
+            self.next_cut_off_watch
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        )
+    }
+
+    /// Ends `room`'s cut-off watch, if one runs, leaving the room held for
+    /// the caller to take over. True when one ran.
+    pub fn end_cut_off_watch(&self, room: &str) -> bool {
+        match lock(&self.cut_off_watches).remove(room) {
+            Some((_, watch)) => {
+                watch.abort();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Ends every cut-off watch and releases its room.
+    pub fn end_all_cut_off_watches(&self) {
+        let watches = std::mem::take(&mut *lock(&self.cut_off_watches));
+        for (room, (_, watch)) in watches {
+            watch.abort();
+            self.release_room(&room);
+        }
     }
 
     pub fn name(&self) -> &str {

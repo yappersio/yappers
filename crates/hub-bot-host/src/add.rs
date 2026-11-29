@@ -218,10 +218,6 @@ pub struct AddService {
     /// Rooms an add is joining or verifying now: a second add for the same
     /// room waits for none of it and answers `unavailable`.
     in_flight: Mutex<HashSet<RoomId>>,
-    /// The cut-off watches running, by room: a later add of that room takes
-    /// its room over (aborting it), and [`Self::stop`] aborts them all.
-    watchers: Arc<Mutex<HashMap<String, (u64, tokio::task::AbortHandle)>>>,
-    next_watch: std::sync::atomic::AtomicU64,
     /// Strangers' adds joining or verifying now.
     stranger_joins: Mutex<usize>,
     verify_within: Duration,
@@ -298,8 +294,6 @@ impl AddService {
             sources: Mutex::new(SourceLimits::default()),
             replay: Mutex::new(ReplayCache::default()),
             in_flight: Mutex::new(HashSet::new()),
-            watchers: Arc::new(Mutex::new(HashMap::new())),
-            next_watch: std::sync::atomic::AtomicU64::new(0),
             stranger_joins: Mutex::new(0),
             verify_within: VERIFY_WITHIN,
             stranger_join_within: STRANGER_JOIN_WITHIN,
@@ -314,24 +308,7 @@ impl AddService {
         if let Some(task) = lock(&self.task).take() {
             task.abort();
         }
-        let watchers: Vec<_> = lock(&self.watchers).drain().collect();
-        for (room, (_, watch)) in watchers {
-            watch.abort();
-            self.bot.host().release_room(&room);
-        }
-    }
-
-    /// Ends the cut-off watch of `room`, if one runs, leaving the room held
-    /// pending for the caller. True when one ran: the room's membership may
-    /// then be the cut-off join's, never yet verified.
-    fn take_over_watch(&self, room: &str) -> bool {
-        match lock(&self.watchers).remove(room) {
-            Some((_, watch)) => {
-                watch.abort();
-                true
-            }
-            None => false,
-        }
+        self.bot.host().end_all_cut_off_watches();
     }
 
     /// Answers every call on its own task, so one slow join never holds a
@@ -529,7 +506,7 @@ impl AddService {
         // A cut-off join of this room may still be landing: this add takes its
         // room over, so the old watch can never leave a room this add verified,
         // and a membership it finds counts as the cut-off join's, not its own.
-        let inherited = self.take_over_watch(&room);
+        let inherited = self.bot.host().end_cut_off_watch(&room);
         let was_member = self
             .ask(
                 AccountCall::IsMember {
@@ -656,12 +633,11 @@ impl AddService {
     fn watch_cut_off(&self, room: String) {
         let account = Arc::clone(&self.account);
         let bot = Arc::clone(&self.bot);
-        let watchers = Arc::clone(&self.watchers);
-        let id = self
-            .next_watch
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let (watchers, id) = self.bot.host().cut_off_watches();
+        let watchers = Arc::clone(watchers);
         let (watch, poll) = (self.cut_off_watch, self.cut_off_poll);
-        let mut registry = lock(&self.watchers);
+        let registry_handle = Arc::clone(&watchers);
+        let mut registry = lock(&registry_handle);
         let key = room.clone();
         let task = tokio::spawn(async move {
             let deadline = Instant::now() + watch;

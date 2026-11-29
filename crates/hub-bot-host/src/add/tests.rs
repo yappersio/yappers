@@ -734,6 +734,33 @@ async fn a_later_verified_add_takes_the_room_from_a_cut_off_watch() {
     assert!(!host.bot.host().is_room_pending(&room));
 }
 
+/// An owner's My bots `join_space` of a room under a cut-off watch takes the
+/// room over: the watch ends, the room is released, and the bot stays.
+#[tokio::test]
+async fn an_owners_join_space_takes_the_room_from_a_cut_off_watch() {
+    let fixture = Fixture::new();
+    let host = cut_off_host(&fixture, Duration::from_millis(300)).await;
+    let room = hex(fixture.room.as_bytes());
+    lock(&host.account.add).join_delay = None;
+    let owner = hex(fixture.requester.account().as_bytes());
+    host.bot.add_owner_for_test(&owner);
+    host.bot
+        .execute(
+            ControlCommand::JoinSpace {
+                invite: fixture.link.clone(),
+                mode: Some(SpaceMode::Standard),
+            },
+            &Origin::Owner(owner),
+        )
+        .await
+        .unwrap();
+    assert!(!host.bot.host().is_room_pending(&room));
+    lock(&host.account.add).member = true;
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert_eq!(host.leaves(), 1, "the owner's room was left");
+    assert!(!host.bot.host().is_room_pending(&room));
+}
+
 /// A later add that inherits a cut-off join's membership but is refused
 /// leaves that membership: it was never verified.
 #[tokio::test]

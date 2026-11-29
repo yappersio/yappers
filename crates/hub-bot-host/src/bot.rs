@@ -1067,6 +1067,16 @@ impl Bot {
                 .await
             }
             ControlCommand::JoinSpace { invite, mode } => {
+                // An owner's join takes the room over from a stranger's cut-off
+                // add: the room is the owner's choice, so the cut-off watch
+                // ends and nothing leaves it later (`crate::add`). An add's own
+                // join runs as `Local` and keeps its watch handling.
+                if matches!(origin, Origin::Owner(_))
+                    && let Some(space) = invited_space(&invite)
+                    && self.host.end_cut_off_watch(&space)
+                {
+                    self.host.release_room(&space);
+                }
                 let joined = call(AccountCall::Join { link: invite }).await?;
                 let space = joined["space"].as_str().unwrap_or_default().to_owned();
                 let held_elsewhere = !space.is_empty()
@@ -1233,6 +1243,16 @@ pub fn list_roots(bots_dir: &Path) -> Vec<(String, PathBuf)> {
         .collect();
     bots.sort();
     bots
+}
+
+/// The room an invite or join link names, as its hex id.
+fn invited_space(link: &str) -> Option<String> {
+    let link = link.trim();
+    let room = hub_app::ScopedInviteLink::parse(link)
+        .map(|link| link.room_id())
+        .or_else(|_| hub_app::ScopedJoinLink::parse(link).map(|link| link.room_id()))
+        .ok()?;
+    Some(data_encoding::HEXLOWER.encode(room.as_bytes()))
 }
 
 #[cfg(test)]
