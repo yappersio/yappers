@@ -1046,7 +1046,7 @@ pub(crate) fn validated_sync_frontier_shared(
 ) -> Result<hub_store::PeerCommitAuthority, SyncAuthorityStateError> {
     let account_id = context.account_id();
     let before = store.governance().persisted_frontier_token(account_id)?;
-    {
+    let active = {
         let mut owners = owners
             .lock()
             .map_err(|_| SyncAuthorityStateError::Unavailable)?;
@@ -1055,11 +1055,13 @@ pub(crate) fn validated_sync_frontier_shared(
             .ok_or(SyncAuthorityStateError::AccountNotInstalled)?;
         state.owner.ensure_durable_frontier(&before)?;
         state.owner.revalidate(context)?;
-    }
+        state.owner.active_devices()
+    };
     if store.governance().persisted_frontier_token(account_id)? != before {
         return Err(sync::AuthorizedPeerError::DurableGovernanceChanged.into());
     }
-    Ok(hub_store::PeerCommitAuthority::new(before)?)
+    // The commit retires peer states of device generations outside this frontier's manifest.
+    Ok(hub_store::PeerCommitAuthority::new(before)?.with_active_devices(active)?)
 }
 
 impl HubApp {
