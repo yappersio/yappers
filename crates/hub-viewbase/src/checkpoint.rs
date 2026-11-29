@@ -599,19 +599,93 @@ fn rotating_current_set_from_operations<'a>(
 /// before it retires the writer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RetirementAdoption {
-    /// The original account-operation payload bytes, re-signed unchanged.
+    /// The original account-operation payload bytes, re-signed unchanged unless
+    /// `relists_previous` is set.
     pub payload: Vec<u8>,
     /// The signed time of the copy: the original's, so the copy decides state exactly like it;
     /// one millisecond later for the account-wide read-receipt setting, so the live copy is the
     /// newest setting instead of the revoked writer's (same value, same order against the rest).
     pub created_at_ms: u64,
+    /// A relisting Joined record's copy: its `relists_left` must name the copy signed just before
+    /// it, the re-signed Left record it relists ([`Self::payload_after`]).
+    pub relists_previous: bool,
+}
+
+impl RetirementAdoption {
+    /// The payload to sign, given the operation id of the adoption signed just before this one.
+    /// `None` when a relisting copy has no previous copy to name, or its payload does not decode.
+    #[must_use]
+    pub fn payload_after(&self, previous: Option<OperationId>) -> Option<Vec<u8>> {
+        if !self.relists_previous {
+            return Some(self.payload.clone());
+        }
+        let mut payload = decode_canonical_body::<AccountOperationPayload>(&self.payload).ok()?;
+        let mut joined = decode_canonical_body::<hub_core::domain::SpaceDirectoryJoined>(
+            payload.operation_body.as_slice(),
+        )
+        .ok()?;
+        joined.ext.relists_left = Some(previous?);
+        payload.operation_body =
+            hub_core::domain::AccountOperationBody::new(encode_canonical_body(&joined).ok()?)
+                .ok()?;
+        encode_canonical_body(&payload).ok()
+    }
+}
+
+/// What a record competes with in the folds: Joined and Left records within their incarnation,
+/// every other kind (or an undecodable payload) with its own kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum RecordKey {
+    Incarnation(u16, hub_core::ids::RoomId, hub_core::ids::RoomOperationId),
+    Kind(Option<u16>),
+}
+
+/// A decoded account operation's kind, its [`RecordKey`] and, for a Joined record, the Left
+/// record it relists.
+fn record_key(op: &SignedOp) -> (Option<AccountOperationKind>, RecordKey, Option<OperationId>) {
+    let Some(payload) = domain_payload(op)
+        .and_then(|bytes| decode_canonical_body::<AccountOperationPayload>(bytes).ok())
+    else {
+        return (None, RecordKey::Kind(None), None);
+    };
+    let kind = payload.operation_kind;
+    let body = payload.operation_body.as_slice();
+    if kind == AccountOperationKind::SPACE_DIRECTORY_JOINED
+        && let Ok(joined) = decode_canonical_body::<hub_core::domain::SpaceDirectoryJoined>(body)
+    {
+        return (
+            Some(kind),
+            RecordKey::Incarnation(kind.code(), joined.room_id, joined.membership_operation_id),
+            joined.ext.relists_left,
+        );
+    }
+    if kind == AccountOperationKind::SPACE_DIRECTORY_LEFT
+        && let Ok(left) = decode_canonical_body::<hub_core::domain::SpaceDirectoryLeft>(body)
+    {
+        return (
+            Some(kind),
+            RecordKey::Incarnation(kind.code(), left.room_id, left.membership_operation_id),
+            None,
+        );
+    }
+    (Some(kind), RecordKey::Kind(Some(kind.code())), None)
 }
 
 /// H22: the operations a live device re-signs so that no revoked writer stays pinned in the
-/// covered set by a current operation. Every current operation of a revoked writer is adopted
-/// except a checkpoint (the previous one leaves the current set at the next rotation), and a
-/// Left record a Joined record names in `relists_left`: the directory fold finds that record by
-/// its own id, so no copy can stand in for it and its writer stays covered.
+/// covered set by a current operation. Every current operation of a revoked writer is adopted,
+/// except:
+///
+/// - a checkpoint: the previous one leaves the current set at the next rotation;
+/// - a profile edit: later edits name it by id in `profile_parents`, so a copy would orphan a
+///   sibling's edit written against the original. Its writer stays covered until an edit
+///   supersedes it;
+/// - a record whose copy would tie with another current record of the same kind (and
+///   incarnation) at the same signed time: the folds break such ties by operation id, which a
+///   copy changes. Its writer stays covered.
+///
+/// A Left record that a Joined record relists by id is adopted as a pair: the Left copy, then a
+/// copy of the relisting Joined record (same body and time) whose `relists_left` names the Left
+/// copy. The directory fold reads the same incarnation from either pair, and from both.
 #[must_use]
 pub fn retirement_adoptions(
     sources: &[SourceReduction],
@@ -628,26 +702,67 @@ pub fn retirement_adoptions(
         .flat_map(SourceReduction::accepted)
         .map(AcceptedSourceOperation::operation)
         .collect();
-    let payload_of = |op: &SignedOp| {
-        domain_payload(op)
-            .and_then(|bytes| decode_canonical_body::<AccountOperationPayload>(bytes).ok())
-    };
-    let relisted: BTreeSet<OperationId> = accepted
+    let keyed: BTreeMap<
+        OperationId,
+        (Option<AccountOperationKind>, RecordKey, Option<OperationId>),
+    > = accepted
         .iter()
-        .filter_map(|op| payload_of(op))
-        .filter(|payload| payload.operation_kind == AccountOperationKind::SPACE_DIRECTORY_JOINED)
-        .filter_map(|payload| {
-            decode_canonical_body::<hub_core::domain::SpaceDirectoryJoined>(
-                payload.operation_body.as_slice(),
-            )
-            .ok()?
-            .ext
-            .relists_left
-        })
+        .map(|op| (op.unsigned.operation_id, record_key(op)))
+        .collect();
+    let time = |op: &SignedOp| op.unsigned.id_body.created_at_ms;
+    // Current records by key and signed time, for the equal-time guard.
+    let mut taken = BTreeMap::<(RecordKey, u64), BTreeSet<OperationId>>::new();
+    for op in &accepted {
+        let id = op.unsigned.operation_id;
+        if current.contains(&id) {
+            taken
+                .entry((keyed[&id].1, time(op)))
+                .or_default()
+                .insert(id);
+        }
+    }
+    let ties = |key: RecordKey, at: u64, except: OperationId| {
+        taken
+            .get(&(key, at))
+            .is_some_and(|ids| ids.iter().any(|id| *id != except))
+    };
+    // The newest Joined record of the same incarnation that relists each Left record.
+    let mut relisting = BTreeMap::<OperationId, (u64, OperationId)>::new();
+    for op in &accepted {
+        let id = op.unsigned.operation_id;
+        let (_, RecordKey::Incarnation(_, room, membership), Some(named)) = keyed[&id] else {
+            continue;
+        };
+        let same_incarnation = keyed.get(&named).is_some_and(|(_, key, _)| {
+            matches!(key, RecordKey::Incarnation(_, left_room, left_membership)
+                if *left_room == room && *left_membership == membership)
+        });
+        if same_incarnation {
+            let rank = (time(op), id);
+            relisting
+                .entry(named)
+                .and_modify(|best| *best = (*best).max(rank))
+                .or_insert(rank);
+        }
+    }
+    let by_id: BTreeMap<OperationId, &SignedOp> = accepted
+        .iter()
+        .map(|op| (op.unsigned.operation_id, *op))
         .collect();
     let mut seen = BTreeSet::new();
     let mut adoptions = Vec::new();
-    for op in accepted {
+    let mut push = |adoption: RetirementAdoption, adoptions: &mut Vec<RetirementAdoption>| {
+        let new = seen.insert((
+            adoption.payload.clone(),
+            adoption.created_at_ms,
+            adoption.relists_previous,
+        ));
+        if new {
+            adoptions.push(adoption);
+        }
+        new
+    };
+    for op in &accepted {
         let id = op.unsigned.operation_id;
         if !current.contains(&id) || Some(id) == previous || !revoked.contains_key(&author(op)) {
             continue;
@@ -655,25 +770,58 @@ pub fn retirement_adoptions(
         let Some(bytes) = domain_payload(op) else {
             continue;
         };
-        let kind = payload_of(op).map(|payload| payload.operation_kind);
+        let (kind, key, _) = keyed[&id];
         // A checkpoint, readable or not, is never re-signed: it would open a rotation.
         if payload_names_account_checkpoint(bytes)
-            || (kind == Some(AccountOperationKind::SPACE_DIRECTORY_LEFT) && relisted.contains(&id))
+            || kind == Some(AccountOperationKind::PROFILE_SET)
         {
             continue;
         }
-        let original = op.unsigned.id_body.created_at_ms;
+        let original = time(op);
+        if kind == Some(AccountOperationKind::SPACE_DIRECTORY_LEFT)
+            && let Some((_, joined_id)) = relisting.get(&id)
+        {
+            let joined = by_id[joined_id];
+            let joined_key = keyed[joined_id].1;
+            let Some(joined_bytes) = domain_payload(joined) else {
+                continue;
+            };
+            if ties(key, original, id) || ties(joined_key, time(joined), *joined_id) {
+                continue;
+            }
+            // The Joined copy must directly follow the Left copy it relists.
+            if push(
+                RetirementAdoption {
+                    payload: bytes.to_vec(),
+                    created_at_ms: original,
+                    relists_previous: false,
+                },
+                &mut adoptions,
+            ) {
+                adoptions.push(RetirementAdoption {
+                    payload: joined_bytes.to_vec(),
+                    created_at_ms: time(joined),
+                    relists_previous: true,
+                });
+            }
+            continue;
+        }
         let created_at_ms = if kind == Some(AccountOperationKind::READ_RECEIPTS) {
             original.saturating_add(1)
         } else {
             original
         };
-        if seen.insert((bytes.to_vec(), created_at_ms)) {
-            adoptions.push(RetirementAdoption {
+        if ties(key, created_at_ms, id) {
+            continue;
+        }
+        push(
+            RetirementAdoption {
                 payload: bytes.to_vec(),
                 created_at_ms,
-            });
-        }
+                relists_previous: false,
+            },
+            &mut adoptions,
+        );
     }
     adoptions
 }
@@ -839,7 +987,8 @@ pub fn prepare_rotating_account_checkpoint(
 /// Rule M (AP-5): whether `candidate` covers at least what `below` covers: every head of
 /// `below` has a head in `candidate` for the same selector at a greater source sequence, or at
 /// the same sequence with the same operation -- covered, or retired (H22). A selector `below`
-/// neither covers nor retires asks nothing of `candidate`.
+/// retired is never covered again; one `below` neither covers nor retires asks nothing of
+/// `candidate`.
 #[must_use]
 pub fn covers_at_least(candidate: &AccountCheckpoint, below: &AccountCheckpoint) -> bool {
     below.covered.as_slice().iter().all(|lower| {
@@ -853,6 +1002,10 @@ pub fn covers_at_least(candidate: &AccountCheckpoint, below: &AccountCheckpoint)
             || candidate
                 .retired_head(lower.device_id, lower.device_generation)
                 .is_some_and(reaches)
+    }) && below.retired().iter().all(|retired| {
+        candidate
+            .covered_head(retired.device_id, retired.device_generation)
+            .is_none()
     })
 }
 

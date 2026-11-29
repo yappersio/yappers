@@ -566,7 +566,7 @@ impl Device {
                 self.index,
                 source_seq,
                 self.head.map(|(_, id)| id),
-                adoption.payload.clone(),
+                adoption.payload_after(self.head.map(|(_, id)| id)).unwrap(),
                 generation,
                 adoption.created_at_ms,
             );
@@ -2358,10 +2358,11 @@ fn a_checkpoint_retiring_a_live_writer_is_refused_and_its_operations_stay() {
     }
 }
 
-/// H22: a revoked writer's still-current records -- the first Joined of a live Space, a Left,
-/// the profile head -- are re-signed by the rotating sibling under its own selector with the same
-/// payload and signed time; the next rotation retires the writer and every device folds the same
-/// directory and profile as before, whichever order the containers reach them in.
+/// H22: a revoked writer's still-current records -- the first Joined of a live Space, a Left --
+/// are re-signed by the rotating sibling under its own selector with the same payload and signed
+/// time. Its profile edit is not (later edits name it by id): the writer stays covered until a
+/// sibling's edit supersedes it, then the next rotation retires it, and every device folds the same
+/// directory as before, whichever order the containers reach them in.
 #[test]
 fn a_revoked_writers_current_records_are_adopted_and_it_retires() {
     let room = (
@@ -2381,22 +2382,24 @@ fn a_revoked_writers_current_records_are_adopted_and_it_retires() {
     let remaining = &mut devices[..2];
     settle(&world, remaining, &[(0, 1)]);
 
-    // The first rotation adopts the records; the writer stays covered while they are current.
     remaining[0].rotate(&world);
     let first = settle(&world, remaining, &[(0, 1)]);
+    assert_eq!(first.profile_name(), "named on the old phone");
     assert!(
         first
             .rotating()
             .unwrap()
             .checkpoint()
             .covered_head(revoked.0, revoked.1)
-            .is_none(),
-        "the adopted records free the writer at once"
+            .is_some(),
+        "its profile head keeps the writer covered"
     );
+    remaining[1].edit_profile(&world, "renamed");
+    settle(&world, remaining, &[(0, 1)]);
     for _ in 0..3 {
         remaining[0].rotate(&world);
         let view = settle(&world, remaining, &[(0, 1)]);
-        assert_eq!(view.profile_name(), "named on the old phone");
+        assert_eq!(view.profile_name(), "renamed");
         assert_eq!(
             view.reduction.space_directory().entries(),
             before.reduction.space_directory().entries()
@@ -2428,11 +2431,12 @@ fn a_revoked_writers_current_records_are_adopted_and_it_retires() {
     }
 }
 
-/// H22 limit: a revoked writer's Left that a later Joined relists by its operation id cannot be
-/// re-signed (the directory finds it by id), so the writer stays covered and the Space stays
-/// listed.
+/// H22: a revoked writer's Left record that a sibling's Joined record relists by id is re-signed
+/// as a pair: the Left copy, and a copy of the relisting Joined record naming it. A device holding
+/// both pairs folds the same directory, and so does one holding only the copies once the writer is
+/// retired.
 #[test]
-fn a_relisted_left_keeps_its_revoked_writer_covered() {
+fn a_relisted_left_is_adopted_as_a_pair_and_its_writer_retires() {
     let room = (
         RoomId::from_bytes([71; 32]),
         RoomOperationId::from_bytes([72; 32]),
@@ -2442,6 +2446,7 @@ fn a_relisted_left_keeps_its_revoked_writer_covered() {
     devices[1].join(&world, room);
     let left = devices[1].leave(&world, room);
     settle(&world, &mut devices, &[(0, 1)]);
+    devices[0].edit_profile(&world, "zero");
     let mut rejoin = SpaceDirectoryJoined {
         version: WireVersion::new(),
         room_id: room.0,
@@ -2456,17 +2461,89 @@ fn a_relisted_left_keeps_its_revoked_writer_covered() {
         &[],
         encode_canonical_body(&rejoin).unwrap(),
     );
-    let frozen = devices[1].edit_profile(&world, "old");
     let listed = settle(&world, &mut devices, &[(0, 1)]);
     assert_eq!(listed.reduction.space_directory().entries().len(), 1);
-    world.revoke(1, &frozen);
+    assert!(!listed.reduction.space_directory().has_left(room.0, room.1));
+    world.revoke(1, &left);
+    let revoked = (world.keys[1].device_id(), world.keys[1].generation());
     let remaining = &mut devices[..1];
-    let revoked_view = settle(&world, remaining, &[]);
-    assert_eq!(revoked_view.reduction.space_directory().entries().len(), 1);
+
+    // Both pairs held: the same directory.
+    assert_eq!(
+        remaining[0].adopt(&world),
+        3,
+        "the Joined record and the Left pair"
+    );
+    let both = remaining[0].view(&world);
+    assert_eq!(
+        both.reduction.space_directory().entries(),
+        listed.reduction.space_directory().entries()
+    );
+    assert!(!both.reduction.space_directory().has_left(room.0, room.1));
+    assert_eq!(
+        remaining[0].adopt(&world),
+        0,
+        "nothing of the writer is current any more"
+    );
+
     for _ in 0..3 {
         remaining[0].rotate(&world);
         let view = settle(&world, remaining, &[]);
-        assert_eq!(view.reduction.space_directory().entries().len(), 1);
+        assert_eq!(
+            view.reduction.space_directory().entries(),
+            listed.reduction.space_directory().entries()
+        );
+        assert!(!view.reduction.space_directory().has_left(room.0, room.1));
+        assert!(
+            view.rotating()
+                .unwrap()
+                .checkpoint()
+                .covered_head(revoked.0, revoked.1)
+                .is_none()
+        );
+        assert!(
+            !view
+                .reduction
+                .accepts_source_operation(left.unsigned.operation_id)
+        );
+    }
+}
+
+/// H22: a revoked writer's record whose copy would tie with another current record of its
+/// incarnation at the same signed time is not re-signed (the fold breaks such ties by operation
+/// id): the writer stays covered.
+#[test]
+fn a_record_tied_at_its_signed_time_keeps_its_writer_covered() {
+    let room = (
+        RoomId::from_bytes([73; 32]),
+        RoomOperationId::from_bytes([74; 32]),
+    );
+    let mut world = World::new(2);
+    let mut devices = vec![Device::new(0), Device::new(1)];
+    // Both first operations, so the same signed time; different bodies (the reasons differ), so
+    // neither is a copy of the other.
+    let left = devices[1].leave(&world, room);
+    devices[0].author(
+        &world,
+        AccountOperationKind::SPACE_DIRECTORY_LEFT,
+        &[],
+        encode_canonical_body(&SpaceDirectoryLeft {
+            version: WireVersion::new(),
+            room_id: room.0,
+            membership_operation_id: room.1,
+            reason: SpaceDirectoryLeftReason::REMOVED,
+            ext: Default::default(),
+        })
+        .unwrap(),
+    );
+    settle(&world, &mut devices, &[(0, 1)]);
+    world.revoke(1, &left);
+    let remaining = &mut devices[..1];
+    assert_eq!(remaining[0].adopt(&world), 0);
+    for _ in 0..2 {
+        remaining[0].rotate(&world);
+        let view = settle(&world, remaining, &[]);
+        assert!(view.reduction.space_directory().has_left(room.0, room.1));
         assert!(
             view.rotating()
                 .unwrap()
@@ -2475,6 +2552,53 @@ fn a_relisted_left_keeps_its_revoked_writer_covered() {
                 .is_some()
         );
     }
+}
+
+/// H22 B1: a revoked writer's profile edit is never re-signed, so a sibling that was offline
+/// while the others rotated still writes an edit naming the original, and that edit stands.
+#[test]
+fn an_offline_siblings_edit_naming_a_revoked_writers_profile_stands() {
+    let mut world = World::new(3);
+    let mut devices = vec![Device::new(0), Device::new(1), Device::new(2)];
+    let original = devices[2].edit_profile(&world, "from the old phone");
+    settle(&world, &mut devices, &pairs(3));
+    world.revoke(2, &original);
+    let revoked = (world.keys[2].device_id(), world.keys[2].generation());
+    // Device one is away while device zero rotates. The profile edit is not re-signed, so the
+    // revoked writer stays covered and its edit stays the head.
+    devices[0].rotate(&world);
+    assert!(
+        devices[0]
+            .view(&world)
+            .rotating()
+            .unwrap()
+            .checkpoint()
+            .covered_head(revoked.0, revoked.1)
+            .is_some()
+    );
+    assert_eq!(
+        devices[1].view(&world).reduction.profile().heads,
+        vec![original.unsigned.operation_id]
+    );
+    let edit = devices[1].edit_profile(&world, "written offline");
+    let remaining = &mut devices[..2];
+    let view = settle(&world, remaining, &[(0, 1)]);
+    assert_eq!(view.profile_name(), "written offline");
+    assert!(
+        view.reduction
+            .accepts_source_operation(edit.unsigned.operation_id),
+        "the offline edit naming the original stands"
+    );
+    // Once superseded, the revoked writer retires.
+    remaining[0].rotate(&world);
+    let view = settle(&world, remaining, &[(0, 1)]);
+    assert!(
+        view.rotating()
+            .unwrap()
+            .checkpoint()
+            .covered_head(revoked.0, revoked.1)
+            .is_none()
+    );
 }
 
 /// A rotation keeps a Space a Joined record relisted over its Left record listed: the relisting

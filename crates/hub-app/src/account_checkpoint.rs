@@ -932,13 +932,19 @@ impl<'app> AccountCheckpointUseCases<'app> {
         self.app
             .recover_local_account_core_target(identity, &target)?;
         let manifest = &prepared.base.snapshot().id_body.manifest;
+        let mut written = 0_usize;
         for adoption in adoptions {
+            // A relisting Joined copy names the Left copy signed just before it.
+            let Some(payload) = adoption.payload_after(expected_head.map(|head| head.operation_id))
+            else {
+                break;
+            };
             let operation = build_operation_with_payload(
                 device,
                 manifest.manifest_id,
                 target.descriptor(),
                 expected_head,
-                adoption.payload.clone(),
+                payload,
                 adoption.created_at_ms,
             )?;
             match self.app.local_documents().publish_at_governance_frontier(
@@ -959,9 +965,13 @@ impl<'app> AccountCheckpointUseCases<'app> {
                 source_seq: operation.unsigned.id_body.source_seq,
                 operation_id: operation.unsigned.operation_id,
             });
+            written += 1;
+        }
+        if written == 0 {
+            return Ok(Step::Idle);
         }
         tracing::info!(
-            records = adoptions.len(),
+            records = written,
             "account core rotation re-signed a revoked device's current records before retiring it"
         );
         Ok(Step::Adopted)

@@ -381,6 +381,15 @@ fn an_applied_checkpoint_of_512_revoked_writers_is_retired_by_the_next_rotation(
     retired.remove(0);
     dropped.ext.retired = Some(BoundedVec::new(retired).unwrap());
     assert!(!covers_at_least(&dropped, applied.checkpoint()));
+
+    // A selector retired below is never covered again (N3).
+    let mut covered_again = checkpoint.covered.as_slice().to_vec();
+    covered_again.push(checkpoint.retired()[0]);
+    covered_again.sort_by_key(|head| (head.device_id, head.device_generation));
+    let mut resurrecting = checkpoint.clone();
+    resurrecting.covered = BoundedVec::new(covered_again).unwrap();
+    resurrecting.ext.retired = None;
+    assert!(!covers_at_least(&resurrecting, &checkpoint));
 }
 
 /// H22: 2,000 lifetime device generations, each one writing, rotating and being revoked by its
