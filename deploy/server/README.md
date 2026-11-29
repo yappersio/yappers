@@ -259,7 +259,8 @@ operator.
 The update public key (`aQLkivKnkSRMANMAr2MIk+dQ8rTZwwOAdRgn1vw+DNI=`) is compiled into `crates/hub-self-update` and set in `install.sh`. The release owner keeps the private key offline. Sign each binary with:
 
 ```sh
-python deploy/server/sign-release.py --key /path/to/update-signing.key \n  --version 0.0.2 --target x86_64-unknown-linux-gnu yappers-server
+python deploy/server/sign-release.py --key /path/to/update-signing.key \
+  --version 0.0.2 --target x86_64-unknown-linux-gnu yappers-server
 ```
 
 Publish the binary and its `.sig` together.
