@@ -1743,6 +1743,30 @@ impl GovernanceState {
             })
     }
 
+    /// The accounts whose membership incarnation differs from `other`'s --
+    /// joined, left or rejoined -- with the incarnation they hold here
+    /// (`None` for no member), in account order; parts both share are
+    /// skipped unread. `None` once more than `limit` differ.
+    #[must_use]
+    pub fn membership_source_changes(
+        &self,
+        other: &Self,
+        limit: usize,
+    ) -> Option<Vec<(AccountId, Option<RoomOperationId>)>> {
+        if self.room_id != other.room_id {
+            return None;
+        }
+        Some(
+            self.members
+                .changes_by(&other.members, limit, |left, right| {
+                    left.membership == right.membership
+                })?
+                .into_iter()
+                .map(|(account, member)| (*account, member.map(|member| member.membership)))
+                .collect(),
+        )
+    }
+
     /// Samples current members in AccountId order from an inclusive start, wrapping once.
     /// The examined-member budget applies before a caller filters busy/self/cooldown entries,
     /// so even an entirely rejected sample cannot turn into a full member walk.

@@ -2111,6 +2111,64 @@ fn a_bundle_root_ignores_an_open_space_leave_and_rotates_on_a_kick() {
     );
 }
 
+/// A manager's send right after a member joins a Space whose root is a
+/// bundle resolves at once: the one new member's bundle source is captured
+/// on the send path, without waiting for the sweep's next source pass.
+#[test]
+fn a_manager_send_right_after_a_join_to_a_bundle_root_space_resolves() {
+    let (owner, members, room, general, _root) = bundle_root_space("kb-join-send");
+    super::key_bundle_sources::drain_for_test(&owner.app, room).unwrap();
+    send(&owner, room, general, "before the join", 10_100);
+    let late = TestAccount::create("kb-join-send-late");
+    // The Space scope the late member imports holds every earlier join.
+    for member in &members {
+        late.app.scoped_rooms().register_account_authority(
+            member
+                .app
+                .scoped_rooms()
+                .local_account_authority(room)
+                .expect("member authority"),
+        );
+    }
+    owner.app.scoped_rooms().register_account_authority(
+        late.app
+            .scoped_rooms()
+            .local_account_authority(room)
+            .expect("late authority"),
+    );
+    late.app.scoped_rooms().register_account_authority(
+        owner
+            .app
+            .scoped_rooms()
+            .local_account_authority(room)
+            .expect("owner authority"),
+    );
+    let ticket = owner
+        .app
+        .scoped_rooms()
+        .invite(owner.device(), room, late.account_id(), 20_000)
+        .expect("invite the late member");
+    import_scope(&owner, &late, room, authoring::space_scope(room));
+    let request = late
+        .app
+        .scoped_rooms()
+        .request_join(late.device(), &ticket, 20_010)
+        .expect("build join request");
+    let acceptance = late
+        .app
+        .scoped_rooms()
+        .accept_join(late.device(), &ticket, request, 20_020)
+        .expect("accept the invite");
+    let report = owner
+        .app
+        .scoped_rooms()
+        .import_operations(room, vec![acceptance.clone()], Vec::new())
+        .expect("owner imports the acceptance");
+    assert!(report.admitted.contains(&acceptance.unsigned.operation_id));
+    // No source pass runs between the join and the send.
+    send(&owner, room, general, "right after the join", 20_100);
+}
+
 /// A Space root published as a bundle (more than 64 devices) is exposed by a
 /// kick inside the coalescing window just as an inline one is: a public
 /// channel opened before the lazy rotation must get a new root, never the

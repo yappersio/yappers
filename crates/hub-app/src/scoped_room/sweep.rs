@@ -1024,7 +1024,20 @@ async fn watch_room(
             {
                 source_due = None;
                 if let Some(job) = source_jobs.take() {
-                    match app.scoped_room_runtime.bundle_sources().run(&app, job) {
+                    // Metadata reads and governance locks: off the async
+                    // runtime like the sweep steps beside it.
+                    let kept = job.clone();
+                    let ran = tokio::task::spawn_blocking({
+                        let app = Arc::clone(&app);
+                        move || app.scoped_room_runtime.bundle_sources().run(&app, job)
+                    })
+                    .await
+                    .unwrap_or_else(|error| {
+                        tracing::warn!(?error, "scoped sweep: a source capture task failed");
+                        app.scoped_room_runtime.bundle_sources().abandon(&kept);
+                        Ok(Vec::new())
+                    });
+                    match ran {
                         Ok(accounts) => {
                             if !accounts.is_empty() {
                                 let accounts = Some(accounts.into_iter().collect());
