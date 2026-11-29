@@ -35,6 +35,12 @@ pub(crate) fn contact_grant_share(plan: &Plan) -> Option<(u16, u32)> {
 /// Prepares durable reply authorization for the current own request stores.
 /// Only an explicit request action may reactivate a revoked grant.
 /// No root key, network operation or received ticket is used.
+///
+/// Grant follows friendship (lifetime caps audit 2026-11-29, L12): an automatic refresh
+/// (`allow_reactivate == false`) refuses a peer whose relationship is retired, or whose row in
+/// the settled account view no longer lists an accepted or pending contact (a removed, ignored
+/// or blocked peer). A peer the view holds no row for was never related here. A revoked grant's row leaves the ledger once its store applies the
+/// revocation, so this, not the row, is what keeps a refresh from re-granting a former friend.
 pub fn prepare_reply_grants(
     allow_reactivate: bool,
     store: &hub_store::Store,
@@ -51,6 +57,12 @@ pub fn prepare_reply_grants(
     {
         return Err(hub_store::mailbox::MailboxError::InvalidInput(
             "reply grant peer is blocked or local",
+        )
+        .into());
+    }
+    if !allow_reactivate && !live_contact(store, account, peer)? {
+        return Err(hub_store::mailbox::MailboxError::InvalidInput(
+            "reply grant peer is not a live contact",
         )
         .into());
     }
@@ -147,6 +159,65 @@ pub fn prepare_reply_grants(
         return Err(TicketIssueError::GrantsFull);
     }
     Ok(granted)
+}
+
+/// Whether an automatic refresh may grant `peer`: its relationship is not retired, and the
+/// settled account view (when one is current) holds no row for it or lists it as an accepted
+/// or pending contact.
+pub(crate) fn live_contact(
+    store: &hub_store::Store,
+    account: AccountId,
+    peer: AccountId,
+) -> Result<bool, TicketIssueError> {
+    if store
+        .relationships()
+        .peer_is_retired(account, peer)
+        .map_err(hub_store::mailbox::MailboxError::from)?
+    {
+        return Ok(false);
+    }
+    let view = store
+        .account_views()
+        .current_view(account)
+        .map_err(|_| hub_store::mailbox::MailboxError::PendingAuthority)?;
+    Ok(view.is_none_or(|view| {
+        view.peer(peer).is_none()
+            || view.contact(peer).is_some_and(|contact| {
+                matches!(
+                    contact.state,
+                    hub_core::wire::ContactState::ACCEPTED | hub_core::wire::ContactState::PENDING
+                )
+            })
+    }))
+}
+
+/// Whether `account` holds an ACTIVE contact WRITE grant for `peer` at `source`.
+pub(crate) fn holds_active_grant(
+    store: &hub_store::Store,
+    account: AccountId,
+    peer: AccountId,
+    source: StoreId,
+) -> Result<bool, TicketIssueError> {
+    let Some(current) = store.mailbox().current_control_image(account)? else {
+        return Ok(false);
+    };
+    let Some(control) = store.mailbox().store_control(account, source)? else {
+        return Ok(false);
+    };
+    let secret = MailboxSecret::from_bytes(current.row().mrs.into());
+    let id = secret.grant_id(source, control.roster.decode()?.allocation, peer)?;
+    let Some(decision) =
+        store
+            .mailbox()
+            .own_grant_decision(account, source, GrantKind::WRITE, id)?
+    else {
+        return Ok(false);
+    };
+    let update = decision.decode()?;
+    Ok(
+        hub_core::codec::decode_canonical_body::<Grant>(update.payload.as_slice())?.state
+            == GrantState::ACTIVE,
+    )
 }
 
 #[cfg(test)]

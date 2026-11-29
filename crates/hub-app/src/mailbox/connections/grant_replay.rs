@@ -5,13 +5,10 @@ use crate::mailbox::resources::{AccountResources, GrantReplay};
 use hub_core::{
     bounded::BoundedVec,
     mailbox::{
-        grants::{GrantKind, GrantState},
-        inbox::GrantResultState,
-        replies::ControlState,
-        requests::GrantBatch,
+        grants::GrantState, inbox::GrantResultState, replies::ControlState, requests::GrantBatch,
     },
 };
-use hub_store::mailbox::control::{OwnGrantSnapshot, OwnerReconciliation};
+use hub_store::mailbox::control::{GrantAcknowledgement, OwnGrantSnapshot, OwnerReconciliation};
 
 impl SlotConnection {
     /// Repairs at most one roster and one grant page, never allocating a new opportunity.
@@ -52,9 +49,8 @@ impl SlotConnection {
             }
             progressed = true;
             if retired {
-                // A revoked WAKE decision just left the ledger; the store
-                // dropped its own row in the same apply, so the fresh digest
-                // is what marks it ready.
+                // A revoked or retired decision just left the ledger; the store holds
+                // no row for it either, so the fresh digest is what marks it ready.
                 let prepared = Arc::clone(&self.prepared);
                 snapshot = self
                     .own_disk(opportunity, move |store, device| {
@@ -147,31 +143,40 @@ impl SlotConnection {
             let result = result.decode()?;
             let (update, decision) = hub_core::mailbox::grants::inspect_decision(sent)?;
             let revision = decision.map_or(0, |value| value.0);
-            if result.revision != revision
-                || !matches!(
-                    result.state,
-                    GrantResultState::APPLIED | GrantResultState::STALE
-                )
-            {
-                return Ok((false, retired));
-            }
-            // The store drops a revoked WAKE row when it applies it; the
-            // ledger keeps it only until this acknowledgement. Retire it here
-            // so the next Auth digest matches the store's.
-            if result.state == GrantResultState::APPLIED
-                && update.kind == GrantKind::WAKE
-                && decision.is_some_and(|(_, state)| state == GrantState::REVOKED)
-            {
+            // The store holds no row for this grant and its revision floor covers the sent
+            // revision: the grant was revoked and dropped there (possibly by a sibling), so
+            // the decision can never apply. The ledger drops its row and takes the floor.
+            let acknowledgement =
+                if result.state == GrantResultState::RETIRED && result.revision >= revision {
+                    Some(GrantAcknowledgement::Retired(result.revision))
+                } else if result.revision != revision
+                    || !matches!(
+                        result.state,
+                        GrantResultState::APPLIED | GrantResultState::STALE
+                    )
+                {
+                    return Ok((false, retired));
+                } else if result.state == GrantResultState::APPLIED
+                    && decision.is_some_and(|(_, state)| state == GrantState::REVOKED)
+                {
+                    // The store drops a revoked row when it applies it; the ledger keeps it
+                    // only until this acknowledgement.
+                    Some(GrantAcknowledgement::Applied(result.revision))
+                } else {
+                    None
+                };
+            if let Some(acknowledgement) = acknowledgement {
                 let account = self.account;
                 let store_id = self.prepared.store_id();
-                let id = update.id;
+                let (kind, id) = (update.kind, update.id);
                 retired |= self
                     .own_disk(opportunity, move |store, _device| {
-                        store.mailbox().retire_space_wake_grant(
+                        store.mailbox().retire_acknowledged_grant(
                             account,
                             store_id,
+                            kind,
                             id,
-                            result.revision,
+                            acknowledgement,
                         )
                     })
                     .await?;

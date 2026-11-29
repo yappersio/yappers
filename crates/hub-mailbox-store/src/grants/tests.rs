@@ -244,5 +244,7 @@ fn unknown_known_kind_policy_and_revocation_fail_each_writer_authorization() {
         .store
         .read(|tx| Ok(tables::get(tx, schema::USAGE, &usage_key(f.allocation))?.unwrap()))
         .unwrap();
-    assert_eq!((usage.active, usage.retired), (0, 2));
+    // The opaque decision stays retired; the revoked contact left and raised the floor.
+    assert_eq!((usage.active, usage.retired), (0, 1));
+    assert_eq!(usage.ext.grant_floor, Some(2));
 }
