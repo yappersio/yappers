@@ -863,6 +863,8 @@ pub struct HubApp {
     friend_resync: friend_resync::FriendResyncState,
     /// LOW-5 (TH-32): each inbound protocol's work permits.
     responder_work: responder_work::ResponderWork,
+    /// M20: what this account's served sticker pack manifests name, kept between requests.
+    sticker_pack_index: Arc<sticker_pack_net::StickerPackIndex>,
     delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry,
     /// Report A: the peer devices a dial just failed to reach, which wait for their mailbox copy.
     unreachable_devices: delivery_retry::unreachable_devices::UnreachableDevices,
@@ -1046,7 +1048,7 @@ pub(crate) fn validated_sync_frontier_shared(
 ) -> Result<hub_store::PeerCommitAuthority, SyncAuthorityStateError> {
     let account_id = context.account_id();
     let before = store.governance().persisted_frontier_token(account_id)?;
-    {
+    let active = {
         let mut owners = owners
             .lock()
             .map_err(|_| SyncAuthorityStateError::Unavailable)?;
@@ -1055,11 +1057,13 @@ pub(crate) fn validated_sync_frontier_shared(
             .ok_or(SyncAuthorityStateError::AccountNotInstalled)?;
         state.owner.ensure_durable_frontier(&before)?;
         state.owner.revalidate(context)?;
-    }
+        state.owner.active_devices()
+    };
     if store.governance().persisted_frontier_token(account_id)? != before {
         return Err(sync::AuthorizedPeerError::DurableGovernanceChanged.into());
     }
-    Ok(hub_store::PeerCommitAuthority::new(before)?)
+    // The commit retires peer states of device generations outside this frontier's manifest.
+    Ok(hub_store::PeerCommitAuthority::new(before)?.with_active_devices(active)?)
 }
 
 impl HubApp {
@@ -1176,6 +1180,7 @@ impl HubApp {
             unverified_authority_wake: Mutex::new(None),
             friend_resync: Default::default(),
             responder_work: Default::default(),
+            sticker_pack_index: Arc::default(),
             delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry::new(),
             unreachable_devices: Default::default(),
             network_route_changes: network_route_changes::NetworkRouteChanges::default(),

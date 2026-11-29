@@ -205,4 +205,26 @@ fn revocation_key(account: AccountId, peer: AccountId, device: DeviceId) -> Vec<
     [prefix(2, account, peer).as_slice(), device.as_bytes()].concat()
 }
 
+/// Whether the account's own installed authority holds accepted revocation evidence covering
+/// `device` at `generation`: the floor index the authority install keeps, never cache absence.
+fn own_device_revoked_in_write(
+    tx: &redb::WriteTransaction,
+    account: AccountId,
+    device: DeviceId,
+    generation: u32,
+) -> MailboxResult<bool> {
+    let floor = tx
+        .open_table(schema::MAILBOX_AUTHORITIES)?
+        .get(revocation_key(account, account, device).as_slice())?
+        .map(|v| decode_canonical_body::<ClientRevocationRow>(v.value()))
+        .transpose()?;
+    match floor {
+        Some(row) if row.account != account || row.peer != account || row.device != device => {
+            Err(MailboxError::Integrity("revocation index identity"))
+        }
+        Some(row) => Ok(generation <= row.generation),
+        None => Ok(false),
+    }
+}
+
 mod removal;

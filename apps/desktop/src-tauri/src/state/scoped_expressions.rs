@@ -271,7 +271,7 @@ impl DesktopState {
     /// This account's stickers and pack manifests, sealed at rest under the
     /// data folder key (ADR 0067) and opened in memory.
     fn sticker_folders(&self) -> hub_app::StickerPackFolders {
-        hub_app::StickerPackFolders::of(self.app.store())
+        hub_app::StickerPackFolders::of(&self.app)
     }
 
     /// The reference a sticker sent from this account's pack `pack_id`

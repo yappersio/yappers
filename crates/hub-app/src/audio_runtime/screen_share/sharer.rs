@@ -1507,15 +1507,21 @@ impl ShareHub {
         }
     }
 
+    /// `from` asks a keyframe of `track`: only a viewer in its tree, one the
+    /// local account has not blocked, is heard.
     pub(super) fn publication_keyframe_request(
         &mut self,
+        from: StreamPeer,
         track: TrackKind,
         generation: u64,
         encoding: u8,
     ) {
-        let matches = self.published.get(&track).is_some_and(|sharer| {
-            sharer.generation == generation && sharer.encoding_exists(encoding)
-        });
+        let matches = !self.is_blocked(from)
+            && self.published.get(&track).is_some_and(|sharer| {
+                sharer.tree.contains(from)
+                    && sharer.generation == generation
+                    && sharer.encoding_exists(encoding)
+            });
         if matches {
             self.request_keyframe(track, encoding);
         }

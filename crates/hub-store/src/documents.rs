@@ -10,7 +10,7 @@ use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     document::{PersistedDocumentDescriptor, RelationshipDocumentIdBody, SyncDocumentDescriptor},
     governance::{DocumentIdBody, ScopeIdBody, derive_document_id, derive_scope_id},
-    ids::{AccountId, DocumentId, GovernanceOpId},
+    ids::{AccountId, DeviceId, DocumentId, GovernanceOpId},
     wire::{DocumentKind, WireVersion},
 };
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
@@ -241,6 +241,11 @@ pub struct RelationshipDocumentPeerCommit {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PeerCommitAuthority {
     governance_frontier: Vec<GovernanceOpId>,
+    /// The account's active (device, generation) pairs under `governance_frontier`, sorted and
+    /// unique. When present, a peer-state merge retires the states of every other device
+    /// generation in the same write: they are a bandwidth cache for devices that can no longer
+    /// sync, and keeping them would let lifetime device churn fill the per-document bound.
+    active_devices: Option<Vec<(DeviceId, u32)>>,
 }
 
 impl PeerCommitAuthority {
@@ -258,7 +263,25 @@ impl PeerCommitAuthority {
         validate_expected_governance_frontier(&governance_frontier)?;
         Ok(Self {
             governance_frontier,
+            active_devices: None,
         })
+    }
+
+    /// Pins the account's active devices under this frontier, so a merge retires the peer
+    /// states of every device generation outside them. The frontier check of the same write
+    /// keeps the set current.
+    pub fn with_active_devices(
+        mut self,
+        devices: impl IntoIterator<Item = (DeviceId, u32)>,
+    ) -> Result<Self, DocumentStoreError> {
+        let mut devices = devices.into_iter().collect::<Vec<_>>();
+        devices.sort_unstable();
+        devices.dedup();
+        if devices.len() > hub_core::limits::ACTIVE_DEVICES {
+            return Err(DocumentStoreError::PeerSyncStateQuotaExceeded);
+        }
+        self.active_devices = Some(devices);
+        Ok(self)
     }
 }
 
@@ -366,23 +389,7 @@ impl<'store> DocumentRepository<'store> {
         let document = read
             .open_table(schema::DOCUMENTS)?
             .get(key.as_slice())?
-            .map(|value| -> Result<DocumentSummary, DocumentStoreError> {
-                let metadata =
-                    decode_stored_document_metadata(account_id, document_id, value.value())?;
-                Ok(DocumentSummary {
-                    descriptor: DocumentDescriptor {
-                        account_id,
-                        document_id,
-                        id_body: metadata
-                            .descriptor
-                            .account
-                            .ok_or(DocumentStoreError::DescriptorConflict)?,
-                    },
-                    revision: metadata.revision,
-                    heads: metadata.heads,
-                    byte_len: value.value().len() - metadata.payload_offset,
-                })
-            })
+            .map(|value| summary_of(account_id, document_id, value.value()))
             .transpose()?;
         let peer_state = read
             .open_table(schema::PEER_SYNC_STATES)?
@@ -426,6 +433,40 @@ impl<'store> DocumentRepository<'store> {
     ) -> Result<DocumentSnapshot, DocumentStoreError> {
         self.compare_and_replace_with_peer_states(descriptor, expected_revision, heads, bytes, &[])
             .map(|commit| commit.document)
+    }
+
+    /// Replaces a stored document with one that holds every change of it plus new ones (a
+    /// local append). Every peer's sync state stays: the heads both sides shared are still in
+    /// the document, exactly as a sibling's sync commit keeps the other siblings' states.
+    pub fn compare_and_extend(
+        &self,
+        descriptor: &DocumentDescriptor,
+        expected_revision: u64,
+        heads: &[DocumentHead],
+        bytes: &[u8],
+    ) -> Result<DocumentSnapshot, DocumentStoreError> {
+        self.compare_and_replace_peer_states(
+            descriptor,
+            Some(expected_revision),
+            heads,
+            bytes,
+            PeerStateWrite::Keep,
+        )
+        .map(|commit| commit.document)
+    }
+
+    /// The stored document's revision, heads and payload length, without its payload.
+    pub fn summary(
+        &self,
+        account_id: AccountId,
+        document_id: DocumentId,
+    ) -> Result<Option<DocumentSummary>, DocumentStoreError> {
+        let read = self.store.database().begin_read()?;
+        let key = document_key(account_id, document_id);
+        read.open_table(schema::DOCUMENTS)?
+            .get(key.as_slice())?
+            .map(|value| summary_of(account_id, document_id, value.value()))
+            .transpose()
     }
 
     pub fn compare_and_replace_with_peer_states(
@@ -535,6 +576,7 @@ impl<'store> DocumentRepository<'store> {
             descriptor.account_id,
             descriptor.document_id,
             peer_update,
+            expected_authority,
         )?;
         let peer_state = peer_states
             .iter()
@@ -608,6 +650,7 @@ impl<'store> DocumentRepository<'store> {
             descriptor.account_id,
             descriptor.document_id,
             peer_update,
+            expected_authority,
         )?;
         remove_peer_states(&write, descriptor.account_id, descriptor.document_id)?;
         persist_peer_states(&write, &peer_states)?;
@@ -668,6 +711,7 @@ impl<'store> DocumentRepository<'store> {
             descriptor.account_id,
             descriptor.document_id,
             peer_update,
+            expected_authority,
         )?;
         let committed = peer_states
             .iter()
@@ -738,13 +782,22 @@ impl<'store> DocumentRepository<'store> {
                 actual: current_revision,
             });
         }
+        let keep_peer_states = matches!(peer_write, PeerStateWrite::Keep);
         let peer_states = match peer_write {
+            PeerStateWrite::Keep => Vec::new(),
             PeerStateWrite::Replace(updates) => {
                 prepare_peer_updates(&write, account_id, descriptor.document_id, updates)?
             }
-            PeerStateWrite::MergeOne { update, .. } => {
-                prepare_merged_peer_update(&write, account_id, descriptor.document_id, update)?
-            }
+            PeerStateWrite::MergeOne {
+                update,
+                expected_authority,
+            } => prepare_merged_peer_update(
+                &write,
+                account_id,
+                descriptor.document_id,
+                update,
+                expected_authority,
+            )?,
         };
         let document = replace_relationship_document_in_transaction(
             &write,
@@ -753,7 +806,9 @@ impl<'store> DocumentRepository<'store> {
             heads,
             bytes,
         )?;
-        remove_peer_states(&write, account_id, descriptor.document_id)?;
+        if !keep_peer_states {
+            remove_peer_states(&write, account_id, descriptor.document_id)?;
+        }
         persist_peer_states(&write, &peer_states)?;
         write.commit()?;
         Ok(RelationshipDocumentPeerCommit {
@@ -822,21 +877,29 @@ impl<'store> DocumentRepository<'store> {
                 .checked_add(1)
                 .ok_or(DocumentStoreError::RevisionExhausted)?;
         }
+        let keep_peer_states = matches!(peer_write, PeerStateWrite::Keep);
         let peer_states = match peer_write {
+            PeerStateWrite::Keep => Vec::new(),
             PeerStateWrite::Replace(updates) => prepare_peer_updates(
                 &write,
                 descriptor.account_id,
                 descriptor.document_id,
                 updates,
             )?,
-            PeerStateWrite::MergeOne { update, .. } => prepare_merged_peer_update(
+            PeerStateWrite::MergeOne {
+                update,
+                expected_authority,
+            } => prepare_merged_peer_update(
                 &write,
                 descriptor.account_id,
                 descriptor.document_id,
                 update,
+                expected_authority,
             )?,
         };
-        remove_peer_states(&write, descriptor.account_id, descriptor.document_id)?;
+        if !keep_peer_states {
+            remove_peer_states(&write, descriptor.account_id, descriptor.document_id)?;
+        }
         let encoded = encode_document(descriptor, next_revision, heads, bytes)?;
         account_state::upsert_in_write(
             &write,
@@ -1585,7 +1648,30 @@ fn validate_peer_updates(
     Ok(())
 }
 
+fn summary_of(
+    account_id: AccountId,
+    document_id: DocumentId,
+    value: &[u8],
+) -> Result<DocumentSummary, DocumentStoreError> {
+    let metadata = decode_stored_document_metadata(account_id, document_id, value)?;
+    Ok(DocumentSummary {
+        descriptor: DocumentDescriptor {
+            account_id,
+            document_id,
+            id_body: metadata
+                .descriptor
+                .account
+                .ok_or(DocumentStoreError::DescriptorConflict)?,
+        },
+        revision: metadata.revision,
+        heads: metadata.heads,
+        byte_len: value.len() - metadata.payload_offset,
+    })
+}
+
 enum PeerStateWrite<'update> {
+    /// The document grows by new changes only: every stored peer state stays.
+    Keep,
     Replace(&'update [PeerSyncStateUpdate]),
     MergeOne {
         update: &'update PeerSyncStateUpdate,
@@ -1596,6 +1682,7 @@ enum PeerStateWrite<'update> {
 impl PeerStateWrite<'_> {
     fn updates(&self) -> &[PeerSyncStateUpdate] {
         match self {
+            Self::Keep => &[],
             Self::Replace(updates) => updates,
             Self::MergeOne { update, .. } => std::slice::from_ref(update),
         }
@@ -1603,7 +1690,7 @@ impl PeerStateWrite<'_> {
 
     fn expected_authority(&self) -> Option<&PeerCommitAuthority> {
         match self {
-            Self::Replace(_) => None,
+            Self::Keep | Self::Replace(_) => None,
             Self::MergeOne {
                 expected_authority, ..
             } => Some(expected_authority),
@@ -1692,6 +1779,7 @@ fn prepare_merged_peer_update(
     account_id: AccountId,
     document_id: DocumentId,
     update: &PeerSyncStateUpdate,
+    authority: &PeerCommitAuthority,
 ) -> Result<Vec<PeerSyncStateSnapshot>, DocumentStoreError> {
     let states = write.open_table(schema::PEER_SYNC_STATES)?;
     let (start, end) = peer_state::document_range(account_id, document_id);
@@ -1710,6 +1798,15 @@ fn prepare_merged_peer_update(
         }
     }
 
+    if let Some(active) = &authority.active_devices {
+        // Retire removed device generations; the writer itself was authorized as active.
+        merged.retain(|key, _| {
+            *key == update.key
+                || active
+                    .binary_search(&(key.peer_device_id, key.peer_generation))
+                    .is_ok()
+        });
+    }
     let current_revision = merged.get(&update.key).map(|state| state.revision);
     if current_revision != update.expected_revision {
         return Err(DocumentStoreError::PeerSyncStateConflict {
@@ -1757,6 +1854,7 @@ pub(crate) fn prepare_relationship_peer_merge_in_transaction(
         descriptor.account_id(),
         descriptor.document_id,
         update,
+        expected_authority,
     )
 }
 

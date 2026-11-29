@@ -133,7 +133,9 @@ impl DesktopState {
             device.lock();
             return Err(scoped_stale_binding());
         };
-        let result = match selected {
+        // Every Space's store reads, permission settling and index builds hand the worker's
+        // other tasks on, as every other store read does (code review P5 #5).
+        let result = hub_app::run_store_work(|| match selected {
             Some(rooms) => self.app.scoped_rooms().spaces_dashboard_for(
                 device.signing_device(),
                 &rooms.into_iter().collect::<Vec<_>>(),
@@ -142,7 +144,7 @@ impl DesktopState {
                 .app
                 .scoped_rooms()
                 .spaces_dashboard(device.signing_device()),
-        };
+        });
         device.lock();
         let spaces = result.map_err(map_scoped_projection_error)?;
         // Keep signed author times within this display clock and JavaScript's exact integer range.

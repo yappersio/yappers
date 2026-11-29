@@ -45,7 +45,10 @@ use windows::{
 
 use std::time::{Duration, Instant};
 
-use windows::{Win32::Foundation::E_FAIL, core::HRESULT};
+use windows::{
+    Win32::Foundation::{E_FAIL, E_INVALIDARG},
+    core::HRESULT,
+};
 
 use super::super::{CaptureConfig, NativeFrame, RateTargets, plan::AvcLevel};
 use super::capture::Encode;
@@ -384,10 +387,13 @@ impl Mft {
         }
     }
 
-    /// A memory sample of `picture` at `timestamp_us`.
+    /// A memory sample of `picture` at `timestamp_us`. A picture past what one Media Foundation
+    /// buffer holds (`u32` bytes) is refused rather than copied into a shorter buffer.
     fn sample(&self, picture: &Nv12, timestamp_us: u64) -> windows::core::Result<IMFSample> {
-        let length = u32::try_from(picture.data.len()).unwrap_or(u32::MAX);
-        // SAFETY: a buffer of `length` bytes, written only while locked.
+        let length = u32::try_from(picture.data.len())
+            .map_err(|_| windows::core::Error::from(E_INVALIDARG))?;
+        // SAFETY: a buffer of `length` bytes, exactly `picture.data.len()`, written only while
+        // locked.
         unsafe {
             let buffer = MFCreateMemoryBuffer(length)?;
             let mut bytes = std::ptr::null_mut();
@@ -458,7 +464,12 @@ impl Mft {
             let mut bytes = std::ptr::null_mut();
             let mut length = 0;
             buffer.Lock(&mut bytes, None, Some(&mut length))?;
-            let data = std::slice::from_raw_parts(bytes, length as usize).to_vec();
+            // An empty buffer may lock to a null pointer, which a slice may never hold.
+            let data = if bytes.is_null() || length == 0 {
+                Vec::new()
+            } else {
+                std::slice::from_raw_parts(bytes, length as usize).to_vec()
+            };
             buffer.Unlock()?;
             let keyframe = keyframe || nal_types(&data).contains(&5);
             Ok(Some((keyframe, time, data)))

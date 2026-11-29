@@ -286,6 +286,131 @@ async fn a_soundboard_control_flood_closes_only_the_space_link() {
     session.abort();
 }
 
+/// Each media key grant costs the voice session a signature check and a key
+/// decapsulation, so grants share the link's stream-control budget: a flood of
+/// them closes only that link.
+#[tokio::test(start_paused = true)]
+async fn a_media_key_grant_flood_closes_only_the_space_link() {
+    use hub_core::ids::{ManifestId, RoomChannelId, RoomId};
+    use hub_crypto::{DeviceKeyBundle, IrohEndpointSecret, OsEntropy};
+    use hub_net::voice_link::{
+        MemoryVoiceNetwork, VoiceLinkCapacity, VoiceLinkParticipant, accept_voice_link,
+        dial_voice_link,
+    };
+    use std::sync::atomic::AtomicBool;
+
+    let room = RoomId::from_bytes([61; 32]);
+    let channel = RoomChannelId::from_bytes([62; 32]);
+    let participant = |marker: u8| VoiceLinkParticipant {
+        room_id: room,
+        channel_id: channel,
+        account_id: account(marker),
+        manifest_id: ManifestId::from_bytes([marker; 32]),
+        join_id: VoiceJoinId::from_bytes([marker; 16]),
+        device: Arc::new(DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap()),
+    };
+    let local = participant(1);
+    let remote = participant(2);
+    let endpoints: Vec<_> = (1..=2u8)
+        .map(|marker| IrohEndpointSecret::from_bytes([marker; 32]).endpoint_id())
+        .collect();
+    let network = MemoryVoiceNetwork::new();
+    let incoming = network.listen(endpoints[0]);
+    let capacity = VoiceLinkCapacity::new();
+    let remote_capacity = VoiceLinkCapacity::new();
+    let dialer = network.dialer(endpoints[1]);
+    let local_authority = FairnessAuthority {
+        local: local.clone(),
+        peer: remote.clone(),
+        peer_endpoint: endpoints[1],
+    };
+    let remote_authority = FairnessAuthority {
+        local: remote.clone(),
+        peer: local.clone(),
+        peer_endpoint: endpoints[0],
+    };
+    let (dialed, accepted) = tokio::join!(
+        dial_voice_link(
+            dialer.as_ref(),
+            hub_net::endpoint_addr_from_id(endpoints[0]).unwrap(),
+            &remote_capacity,
+            &remote,
+            &remote_authority,
+        ),
+        async {
+            let inbound = capacity
+                .admit_inbound(incoming.accept().await.unwrap(), true)
+                .unwrap();
+            accept_voice_link(inbound, &local_authority).await
+        }
+    );
+    let remote_link = Arc::new(dialed.unwrap());
+    let (forward_inbox, _forward_receiver) = super::super::forward_control::forward_control_inbox();
+    let (ended, _ended) = mpsc::unbounded_channel();
+    // The session takes each admitted grant off the reader, as it would.
+    let (events, mut taken) = mpsc::channel(8);
+    let session = tokio::spawn(async move { while taken.recv().await.is_some() {} });
+    let space = SpaceLink::start(
+        SpaceLinkSetup {
+            link: Arc::new(accepted.unwrap()),
+            local_device: Arc::clone(&local.device),
+            peer_encryption_public_key: remote.device.encryption_key().public_key(),
+            peer_heard: Arc::new(AtomicBool::new(true)),
+            ended,
+            stream_inbox: None,
+            forward_inbox,
+        },
+        local.device.device_id(),
+        VoiceLinkId::new(1),
+        events,
+    )
+    .unwrap();
+
+    // The peer's genuine grant, replayed at the link again and again.
+    let (_cipher, grant) = crate::audio_runtime::AudioMediaCipher::bootstrap_in(
+        Arc::clone(&remote.device),
+        remote.account_id,
+        crate::audio_runtime::MediaPeer {
+            account_id: local.account_id,
+            device_id: local.device.device_id(),
+            device_generation: local.device.generation(),
+            signing_public_key: local.device.signing_key().public_key(),
+            encryption_public_key: local.device.encryption_key().public_key(),
+        },
+        crate::audio_runtime::MediaScope {
+            session_id: remote_link.media_session_id(),
+            room_id: room,
+            channel_id: channel,
+            codec: hub_core::wire::AudioCodecProfile::OPUS_VOIP_MONO_48K_20MS,
+        },
+        &mut OsEntropy,
+        runtime_time_ms().unwrap(),
+    )
+    .unwrap();
+    for _ in 0..=crate::audio_runtime::STREAM_CONTROL_BURST {
+        remote_link
+            .send_media_key_grant(grant.clone())
+            .await
+            .unwrap();
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            match remote_link.recv_control().await {
+                Ok(_) => continue,
+                Err(hub_net::voice_link::VoiceLinkError::ClosedByPeer { reason, .. }) => {
+                    assert_eq!(reason, hub_core::voice_link::VoiceLinkCloseReason::DONE);
+                    break;
+                }
+                Err(error) => panic!("unexpected error {error}"),
+            }
+        }
+    })
+    .await
+    .expect("a grant flood closes the link");
+    drop(space);
+    session.abort();
+}
+
 #[tokio::test(start_paused = true)]
 async fn authenticated_media_and_command_flood_preserves_actual_playout_flush_remove_and_stop() {
     use super::super::{

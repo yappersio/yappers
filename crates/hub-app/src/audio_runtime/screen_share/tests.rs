@@ -3783,3 +3783,28 @@ async fn a_control_of_an_unknown_track_is_ignored() {
         "the unknown track started no watch"
     );
 }
+
+/// A linked peer that watches nothing asks no keyframe of the share: only a
+/// viewer in its tree does.
+#[tokio::test(start_paused = true)]
+async fn a_peer_outside_the_tree_asks_no_keyframe() {
+    let sharer = Node::new(0, relay(WIDE_UPLOAD));
+    let outsider = RawPeer::new(4);
+    let to_outsider = connect_raw(&sharer, &outsider);
+    let (generation, encoder) = go_live(&sharer, 1_000).await;
+    sleep(Duration::from_secs(3)).await;
+    let wanted = encoder.keyframes_wanted();
+    for _ in 0..10 {
+        to_outsider.inbox.deliver(StreamControl::KeyframeRequest {
+            track: TRACK,
+            generation,
+            encoding: 0,
+        });
+        sleep(Duration::from_secs(3)).await;
+    }
+    assert_eq!(
+        encoder.keyframes_wanted(),
+        wanted,
+        "a peer outside the tree asks no keyframe"
+    );
+}

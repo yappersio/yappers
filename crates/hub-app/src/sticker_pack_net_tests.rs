@@ -234,6 +234,49 @@ fn only_public_pack_items_are_served() {
     );
 }
 
+/// M20: a request for an item this device does not serve opens no manifest once the index is
+/// read; the index is read again only after a writer changed the manifests.
+#[test]
+fn a_miss_opens_no_manifest_until_the_manifests_change() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = folders_in(root.path());
+    let packs: Vec<_> = (11..14).map(|pack| publish(&folders, pack)).collect();
+    let opens = || super::MANIFEST_OPENS.with(std::cell::Cell::get);
+    let missing = [0xee; 32];
+    let before = opens();
+    for _ in 0..10 {
+        assert!(
+            folders
+                .public_item(StickerPackItemKind::STICKER, &missing)
+                .is_none()
+        );
+        assert!(
+            folders
+                .public_item(StickerPackItemKind::MANIFEST, &missing)
+                .is_none()
+        );
+    }
+    assert_eq!(opens() - before, 3, "the three manifests are opened once");
+
+    // A hit still serves; a change of the manifests is seen at once.
+    assert!(
+        folders
+            .public_item(StickerPackItemKind::STICKER, &id(&packs[0].stickers[0]))
+            .is_some()
+    );
+    folders.remove_published_manifest(&[11; 16]).unwrap();
+    assert!(
+        folders
+            .public_item(StickerPackItemKind::STICKER, &id(&packs[0].stickers[0]))
+            .is_none()
+    );
+    assert!(
+        folders
+            .public_item(StickerPackItemKind::MANIFEST, &packs[1].reference.manifest)
+            .is_some()
+    );
+}
+
 /// Pin and unpin: publishing serves a pack, unpublishing stops it; a copied
 /// pack is served while kept and not after it is forgotten.
 #[test]

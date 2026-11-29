@@ -74,11 +74,6 @@ pub(crate) fn alias(state: &DesktopState) -> Result<String, CommandError> {
 pub(crate) fn delete(alias: String) {
     invoke(3, &alias, &empty_copy(), &[], &mut []);
 }
-pub(crate) fn forget(state: &DesktopState) {
-    if let Ok(alias) = alias(state) {
-        delete(alias);
-    }
-}
 // CallKit reads Rust's setting when each action is requested, so no second copy is needed.
 pub(crate) fn mirror_calls_require_unlock(_: bool) {}
 fn refusal(status: i32) -> (u8, &'static str) {

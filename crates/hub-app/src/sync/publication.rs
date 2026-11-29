@@ -6,6 +6,7 @@ use crate::HubApp;
 use super::{
     AccountDocumentDescriptor, AppendOutcome, DocumentActor, DocumentError, DocumentLimits,
     DocumentRegistry, DocumentRegistryError,
+    cache::CachedUpdate,
     registry::{canonical_heads, to_store_descriptor},
 };
 
@@ -13,12 +14,25 @@ pub const MAX_RECOVERY_BATCH_RECORDS: usize = 64;
 
 pub(crate) struct LocalDocumentPublisher<'store> {
     store: &'store Store,
+    cache: Option<&'store super::VerifiedDocumentCache>,
 }
 
 impl<'store> LocalDocumentPublisher<'store> {
     #[must_use]
     pub(crate) const fn new(store: &'store Store) -> Self {
-        Self { store }
+        Self { store, cache: None }
+    }
+
+    /// A publisher whose writes read and keep the app's verified document cache.
+    #[must_use]
+    pub(crate) const fn cached(
+        store: &'store Store,
+        cache: &'store super::VerifiedDocumentCache,
+    ) -> Self {
+        Self {
+            store,
+            cache: Some(cache),
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -66,15 +80,63 @@ impl<'store> LocalDocumentPublisher<'store> {
         actor: DocumentActor,
         limits: DocumentLimits,
     ) -> Result<LocalPublishOutcome, PublicationError> {
-        let registry = DocumentRegistry::new(self.store);
-        let mut persisted = registry.load_or_create(descriptor, actor, limits)?;
-        persisted.document().validate_operation(local_operation)?;
-        let document_append = persisted.document_mut().append(local_operation)?;
+        let registry = match self.cache {
+            Some(cache) => DocumentRegistry::cached(self.store, cache),
+            None => DocumentRegistry::new(self.store),
+        };
+        let (actor_key, limits_key) = (actor.clone(), limits);
+        registry.with_local_document(&descriptor, &actor_key, limits_key, |document, summary| {
+            let outcome = self.publish_on(
+                document,
+                summary,
+                local_operation,
+                expected_source_head,
+                expected_governance_frontier,
+            );
+            match outcome {
+                Ok((outcome, update)) => (Ok(outcome), update),
+                // A document changed in memory but not stored never stays cached.
+                Err(failure) => {
+                    let (error, changed) = *failure;
+                    (
+                        Err(error),
+                        if changed {
+                            CachedUpdate::Discard
+                        } else {
+                            CachedUpdate::Unchanged
+                        },
+                    )
+                }
+            }
+        })?
+    }
 
-        if persisted.revision().is_none() {
-            let descriptor = to_store_descriptor(persisted.document().descriptor())?;
-            let heads = canonical_heads(persisted.document_mut().heads());
-            let bytes = persisted.document_mut().save()?;
+    /// One local publish on the verified `document` stored at `summary` (`None`: not stored
+    /// yet). An error says whether `document` was changed in memory.
+    fn publish_on(
+        &self,
+        document: &mut super::SignedOpDocument,
+        summary: Option<&hub_store::DocumentSummary>,
+        local_operation: &SignedOp,
+        expected_source_head: Option<SourceHead>,
+        expected_governance_frontier: Option<&[GovernanceOpId]>,
+    ) -> Result<(LocalPublishOutcome, CachedUpdate), Box<(PublicationError, bool)>> {
+        let unchanged = |error: PublicationError| Box::new((error, false));
+        let changed = |error: PublicationError| Box::new((error, true));
+        document
+            .validate_operation(local_operation)
+            .map_err(|error| unchanged(error.into()))?;
+        let document_append = document
+            .append(local_operation)
+            .map_err(|error| unchanged(error.into()))?;
+        let inserted = document_append == AppendOutcome::Inserted;
+        let after_append = |error: PublicationError| Box::new((error, inserted));
+
+        let Some(summary) = summary else {
+            let descriptor = to_store_descriptor(document.descriptor())
+                .map_err(|error| changed(error.into()))?;
+            let heads = canonical_heads(document.heads());
+            let bytes = document.save().map_err(|error| changed(error.into()))?;
             let commit = match expected_governance_frontier {
                 Some(frontier) => self
                     .store
@@ -86,23 +148,32 @@ impl<'store> LocalDocumentPublisher<'store> {
                         &descriptor,
                         &heads,
                         &bytes,
-                    )?,
+                    ),
                 None => self.store.local_sources().append_with_new_document(
                     local_operation,
                     expected_source_head,
                     &descriptor,
                     &heads,
                     &bytes,
-                )?,
+                ),
+            }
+            .map_err(|error| changed(error.into()))?;
+            let stored = hub_store::DocumentSummary {
+                descriptor: commit.document.descriptor.clone(),
+                revision: commit.document.revision,
+                heads: commit.document.heads.clone(),
+                byte_len: commit.document.bytes.len(),
             };
-            persisted.set_revision(commit.document.revision);
-            return Ok(LocalPublishOutcome {
-                source_head: commit.source.head(),
-                source_append: commit.source,
-                document_revision: commit.document.revision,
-                document_append,
-            });
-        }
+            return Ok((
+                LocalPublishOutcome {
+                    source_head: commit.source.head(),
+                    source_append: commit.source,
+                    document_revision: commit.document.revision,
+                    document_append,
+                },
+                CachedUpdate::Committed(stored),
+            ));
+        };
 
         let source = match expected_governance_frontier {
             Some(frontier) => self
@@ -112,24 +183,31 @@ impl<'store> LocalDocumentPublisher<'store> {
                     local_operation,
                     expected_source_head,
                     frontier,
-                )?,
+                ),
             None => self
                 .store
                 .local_sources()
-                .append_idempotent(local_operation, expected_source_head)?,
+                .append_idempotent(local_operation, expected_source_head),
+        }
+        .map_err(|error| after_append(error.into()))?;
+        let (document_revision, update) = if inserted {
+            let registry = DocumentRegistry::new(self.store);
+            let stored = registry
+                .persist_local_append(document, summary)
+                .map_err(|error| changed(error.into()))?;
+            (stored.revision, CachedUpdate::Committed(stored))
+        } else {
+            (summary.revision, CachedUpdate::Unchanged)
         };
-        let document_revision = match document_append {
-            AppendOutcome::Inserted => registry.persist_and_clear_peer_states(&mut persisted)?,
-            AppendOutcome::AlreadyPresent => persisted
-                .revision()
-                .ok_or(PublicationError::MissingPersistedDocument)?,
-        };
-        Ok(LocalPublishOutcome {
-            source_head: source.head(),
-            source_append: source,
-            document_revision,
-            document_append,
-        })
+        Ok((
+            LocalPublishOutcome {
+                source_head: source.head(),
+                source_append: source,
+                document_revision,
+                document_append,
+            },
+            update,
+        ))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -247,7 +325,7 @@ impl<'app> LocalDocumentUseCases<'app> {
         let _guard = owner
             .lock()
             .map_err(|_| PublicationError::DocumentOwnerUnavailable)?;
-        LocalDocumentPublisher::new(self.app.store()).publish(
+        LocalDocumentPublisher::cached(self.app.store(), &self.app.document_cache).publish(
             local_operation,
             expected_source_head,
             None,
@@ -274,7 +352,7 @@ impl<'app> LocalDocumentUseCases<'app> {
         let _guard = owner
             .lock()
             .map_err(|_| PublicationError::DocumentOwnerUnavailable)?;
-        LocalDocumentPublisher::new(self.app.store()).publish(
+        LocalDocumentPublisher::cached(self.app.store(), &self.app.document_cache).publish(
             local_operation,
             expected_source_head,
             Some(expected_governance_frontier),

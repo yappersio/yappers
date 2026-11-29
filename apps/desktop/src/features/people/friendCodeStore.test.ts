@@ -1,6 +1,9 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { friendShortCode, rotateFriendShortCode } from "../../bridge/shortCodesBridge";
-import { adoptFriendCode, friendCodeStore, loadFriendCode, refreshFriendCode, rotateFriendCode } from "./friendCodeStore";
+import { friendShortCode, permanentFriendCode, rotateFriendShortCode } from "../../bridge/shortCodesBridge";
+import { appLockStore } from "../lock/appLockStore";
+import {
+  adoptFriendCode, friendCodeStore, loadFriendCode, loadPermanentFriendCode, refreshFriendCode, rotateFriendCode,
+} from "./friendCodeStore";
 
 vi.mock("../../bridge/shortCodesBridge", () => ({
   friendShortCode: vi.fn(), rotateFriendShortCode: vi.fn(),
@@ -77,4 +80,21 @@ it("invalidates a refresh when the current-code owner adopts a new code", async 
   old.resolve({ code: "old" });
   await refreshing;
   expect(friendCodeStore.getState().entry).toMatchObject({ code: "adopted" });
+});
+
+it("asks for no friend code while the app is locked and keeps the code shown", async () => {
+  appLockStore.setState({
+    status: { passwordSet: true, locked: true, keysSealed: false, retryAtMs: null, seq: 1 },
+  });
+  try {
+    await refreshFriendCode("a");
+    await loadFriendCode("a");
+    await loadFriendCode("b");
+    await loadPermanentFriendCode("a");
+    expect(friendShortCode).not.toHaveBeenCalled();
+    expect(permanentFriendCode).not.toHaveBeenCalled();
+    expect(friendCodeStore.getState().entry).toMatchObject({ accountId: "a", phase: "ready", code: "old" });
+  } finally {
+    appLockStore.setState({ status: null });
+  }
 });

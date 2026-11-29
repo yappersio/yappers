@@ -98,6 +98,15 @@ impl From<SpacesSource> for Owner {
     }
 }
 
+/// How a hint address was learned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Learned {
+    /// The answering endpoint was the hinted endpoint: the connection proved the address.
+    Replied,
+    /// A source only named it.
+    Named,
+}
+
 /// One Space a source named and governance has not verified yet.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Candidate {
@@ -119,8 +128,9 @@ impl Candidate {
 /// The app's Space recovery state.
 #[derive(Default)]
 pub(crate) struct SpaceRecoveryState {
-    /// Addresses learned with recovered hints, by endpoint, with whose share they count against.
-    addresses: Mutex<BTreeMap<IrohEndpointId, (IrohEndpointAddr, Owner)>>,
+    /// Addresses learned with recovered hints, by endpoint, with whose share they count against
+    /// and whether that endpoint itself replied with it ([`Learned::Replied`]).
+    addresses: Mutex<BTreeMap<IrohEndpointId, (IrohEndpointAddr, Owner, Learned)>>,
     /// The candidates, read from disk on first use.
     candidates: Mutex<Option<Vec<Candidate>>>,
     /// Friends asked for their shared Spaces this run; each is asked once.
@@ -139,29 +149,44 @@ impl SpaceRecoveryState {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(&endpoint)
-            .map(|(address, _)| address.clone())
+            .map(|(address, _, _)| address.clone())
     }
 
-    /// Keeps `address` for `endpoint` within `owner`'s share. A friend's never replaces one the
-    /// account's own sources gave.
-    fn remember(&self, endpoint: IrohEndpointId, address: IrohEndpointAddr, owner: Owner) {
+    /// Keeps `address` for `endpoint` within `owner`'s share. The address must name `endpoint`
+    /// itself. A friend's never replaces one the account's own sources gave, and never one
+    /// another friend gave unless the endpoint replied with this one itself while the held one
+    /// was only named: a friend's hint is unchecked until the Space's governance verifies, so
+    /// one friend naming another's endpoint as its own must not redirect that endpoint.
+    fn remember(
+        &self,
+        endpoint: IrohEndpointId,
+        address: IrohEndpointAddr,
+        owner: Owner,
+        learned: Learned,
+    ) {
+        if address.id.as_bytes() != endpoint.as_bytes() {
+            return;
+        }
         let mut addresses = self
             .addresses
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if let Some((_, held)) = addresses.get(&endpoint) {
+        if let Some((_, held, held_learned)) = addresses.get(&endpoint) {
             if *held == Owner::Account && owner != Owner::Account {
                 return;
             }
             if *held == owner || owner == Owner::Account {
-                addresses.insert(endpoint, (address, owner));
+                addresses.insert(endpoint, (address, owner, learned));
+                return;
+            }
+            if !(learned == Learned::Replied && *held_learned == Learned::Named) {
                 return;
             }
         }
         let count = |matches: &dyn Fn(Owner) -> bool| {
             addresses
                 .values()
-                .filter(|(_, held)| matches(*held))
+                .filter(|(_, held, _)| matches(*held))
                 .count()
         };
         let fits = match owner {
@@ -172,7 +197,7 @@ impl SpaceRecoveryState {
             }
         };
         if fits {
-            addresses.insert(endpoint, (address, owner));
+            addresses.insert(endpoint, (address, owner, learned));
         }
     }
 
@@ -506,19 +531,24 @@ pub(crate) fn merge(
             {
                 continue;
             }
-            let address = match (source, reached) {
-                (SpacesSource::Friend(friend), Some(reached)) if friend == hint.account_id => {
+            // The address a friend's reply came over stands only for the endpoint that replied;
+            // a hint naming any other endpoint gets what the hint itself says, relay-only.
+            let (address, learned) = match (source, reached) {
+                (SpacesSource::Friend(friend), Some(reached))
+                    if friend == hint.account_id
+                        && reached.id.as_bytes() == hint.endpoint_id.as_bytes() =>
+                {
                     let mut relayed = IrohEndpointAddr::new(reached.id);
                     for relay in reached.relay_urls() {
                         relayed = relayed.with_relay_url(relay.clone());
                     }
-                    (!relayed.is_empty()).then_some(relayed)
+                    ((!relayed.is_empty()).then_some(relayed), Learned::Replied)
                 }
-                (SpacesSource::Friend(_), _) => address(hint, true),
-                _ => address(hint, false),
+                (SpacesSource::Friend(_), _) => (address(hint, true), Learned::Named),
+                _ => (address(hint, false), Learned::Named),
             };
             if let Some(address) = address {
-                state.remember(hint.endpoint_id, address, owner);
+                state.remember(hint.endpoint_id, address, owner, learned);
             }
             hints.push((hint.account_id, hint.endpoint_id));
         }

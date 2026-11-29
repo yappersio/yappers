@@ -338,7 +338,7 @@ impl ScopedRoomUseCases {
             can_edit_info: management_ready
                 && (mask.contains(RoomPermissions::EDIT_INFO)
                     || mask.contains(RoomPermissions::MANAGE_SPACE)),
-            can_stream: state.stream_standing(local, voice),
+            can_stream: super::member_moderation::streams_now(&state, local, voice),
             member_permissions: state.everyone_permissions().standing,
             requires_approval: state.join_policy() == RoomScopedJoinPolicy::APPROVAL,
             history: state.history_policy(),

@@ -197,6 +197,9 @@ fn install(tx: &redb::WriteTransaction, prepared: &PreparedAuthority) -> Mailbox
             &encode_canonical_body(&row)?,
         )?;
     }
+    if prepared.account == prepared.peer {
+        super::owner::certificates::release_revoked_in_write(tx, prepared.account)?;
+    }
     persistence::put(
         tx,
         schema::MAILBOX_AUTHORITIES,

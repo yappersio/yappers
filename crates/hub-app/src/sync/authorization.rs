@@ -215,6 +215,17 @@ impl AccountAuthorityOwner {
         }))
     }
 
+    /// The (device, generation) pairs active in the current manifest.
+    pub(crate) fn active_devices(&self) -> Vec<(DeviceId, u32)> {
+        self.current_manifest
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .map(|entry| (entry.device_id, entry.device_generation))
+            .collect()
+    }
+
     pub(crate) fn revalidate(
         &self,
         context: &AuthorizedPeerContext,

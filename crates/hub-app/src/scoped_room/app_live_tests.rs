@@ -958,6 +958,117 @@ async fn a_kicked_members_frames_stop_at_once() {
     peer_a.stop().await;
 }
 
+/// A member in timeout keeps reading but its app frames, like its reactions,
+/// votes and voice, are refused here and never forwarded.
+#[tokio::test(start_paused = true)]
+async fn a_timed_out_members_frames_are_dropped_and_not_forwarded() {
+    let owner = TestAccount::create("live-timeout-owner").await;
+    let a = TestAccount::create("live-timeout-a").await;
+    let b = TestAccount::create("live-timeout-b").await;
+    let (room_id, channel_id, instance) = live_room(&owner, &[&a, &b], false).await;
+    let mut channel = join(&owner, room_id, channel_id, instance);
+    let network = MemoryNetwork::new();
+    let mut peer_a =
+        live_member(&network, &a, &owner, room_id, channel_id, instance, [1; 16]).await;
+    let mut peer_b =
+        live_member(&network, &b, &owner, room_id, channel_id, instance, [2; 16]).await;
+    peer_a
+        .write(data(signed_frame(
+            &a,
+            room_id,
+            channel_id,
+            instance,
+            [1; 16],
+            1,
+            b"before".to_vec(),
+        )))
+        .await;
+    assert!(
+        eventually(LIVE_BOUND, || received(&mut channel)
+            == vec![b"before".to_vec()])
+        .await
+    );
+    assert_eq!(peer_b.drain(carried), vec![b"before".to_vec()]);
+
+    let now_ms = super::voice_presence::presence_now_ms().expect("a presence clock");
+    owner
+        .app
+        .scoped_rooms()
+        .time_out_member(
+            &owner.device,
+            room_id,
+            a.account_id(),
+            Some(600_000),
+            now_ms,
+        )
+        .expect("time the member out");
+    peer_a
+        .write(data(signed_frame(
+            &a,
+            room_id,
+            channel_id,
+            instance,
+            [1; 16],
+            2,
+            b"after".to_vec(),
+        )))
+        .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(
+        received(&mut channel).is_empty(),
+        "a timed-out member is not heard"
+    );
+    assert!(
+        peer_b.drain(carried).is_empty(),
+        "a timed-out member's frame is not forwarded"
+    );
+    peer_a.stop().await;
+    peer_b.stop().await;
+}
+
+/// A member's device that floods empty frames under ever new live ids is held
+/// by its byte bucket, and what this device keeps of it stays a few live ids.
+#[tokio::test(start_paused = true)]
+async fn empty_frames_under_rotating_live_ids_stay_bounded() {
+    let owner = TestAccount::create("live-flood-owner").await;
+    let a = TestAccount::create("live-flood-a").await;
+    let b = TestAccount::create("live-flood-b").await;
+    let (room_id, channel_id, instance) = live_room(&owner, &[&a, &b], false).await;
+    let _channel = join(&owner, room_id, channel_id, instance);
+    let network = MemoryNetwork::new();
+    let mut peer_a =
+        live_member(&network, &a, &owner, room_id, channel_id, instance, [1; 16]).await;
+    let mut peer_b =
+        live_member(&network, &b, &owner, room_id, channel_id, instance, [2; 16]).await;
+
+    let sent: u16 = 3_000;
+    for n in 0..sent {
+        let mut live_id = [7; 16];
+        live_id[..2].copy_from_slice(&n.to_be_bytes());
+        peer_a
+            .write(data(signed_frame(
+                &a,
+                room_id,
+                channel_id,
+                instance,
+                live_id,
+                1,
+                Vec::new(),
+            )))
+            .await;
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let kept = app_live::test_support::sender_live_ids(&owner.app, &instance);
+    assert!(kept <= 8, "the live ids kept stay bounded: {kept}");
+    let forwarded = peer_b.drain(carried).len();
+    assert!(
+        forwarded < usize::from(sent),
+        "empty frames are charged to the bucket: {forwarded} of {sent} forwarded"
+    );
+    peer_a.stop().await;
+    peer_b.stop().await;
+}
+
 /// Owner decision 2026-11-26: a block only hides, so a blocked member's frames are delivered
 /// and forwarded like anyone's and the app's live state stays one for every member.
 #[tokio::test(start_paused = true)]

@@ -26,7 +26,7 @@ use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
 
 use super::{
     ScopedAdmissionReport, ScopedForumTag, ScopedForumTags, ScopedMessagePageRequest,
-    ScopedRoomError, ScopedThreadUpdate, authoring,
+    ScopedRoomError, ScopedSendPace, ScopedThreadUpdate, authoring,
 };
 
 struct TestAccount {
@@ -549,6 +549,31 @@ fn locking_archiving_and_hiding_need_the_right_permission() {
         ),
         Err(ScopedRoomError::ThreadClosed)
     ));
+    // Nor may its creator rename or reopen the thread while it is locked.
+    for update in [
+        ScopedThreadUpdate {
+            title: Some("Renamed while locked".to_owned()),
+            ..Default::default()
+        },
+        ScopedThreadUpdate {
+            archived: Some(false),
+            ..Default::default()
+        },
+    ] {
+        assert!(matches!(
+            member_rooms.update_thread(
+                member.device(),
+                room_id,
+                channel_id,
+                thread_id,
+                &update,
+                4_450,
+            ),
+            Err(ScopedRoomError::Rejected(
+                ScopedRejectReason::ThreadPermissionDenied
+            ))
+        ));
+    }
     // The moderator may still write there.
     send(
         &owner,
@@ -588,6 +613,81 @@ fn locking_archiving_and_hiding_need_the_right_permission() {
         .unwrap();
     assert_eq!(listed.len(), 1);
     assert!(listed[0].hidden && listed[0].can_manage);
+}
+
+/// Moderation pack: a timed-out member neither starts a thread on a message
+/// nor changes its own thread -- refused before anything is signed, as its
+/// sends are.
+#[test]
+fn a_timed_out_member_neither_starts_nor_changes_a_thread() {
+    const HOUR: u64 = 3_600_000;
+    // Past the allowed clock skew after the member's messages, which a
+    // timeout signed within it would cover.
+    const TIMEOUT_AT: u64 = 400_000;
+    let owner = TestAccount::create("threads-timeout-owner");
+    let member = TestAccount::create("threads-timeout-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, 4_000);
+    let anchor = send(&member, room_id, channel_id, "mine", None, None, 4_100).unwrap();
+    let other = send(&member, room_id, channel_id, "other", None, None, 4_120).unwrap();
+    let member_rooms = member.app.scoped_rooms();
+    let thread_id = member_rooms
+        .create_thread(
+            member.device(),
+            room_id,
+            channel_id,
+            anchor,
+            "Member's",
+            4_150,
+        )
+        .unwrap();
+    catch_up(&member, &owner, room_id, channel_id);
+    owner
+        .app
+        .scoped_rooms()
+        .time_out_member(
+            owner.device(),
+            room_id,
+            member.account_id(),
+            Some(HOUR),
+            TIMEOUT_AT,
+        )
+        .expect("the owner times the member out");
+    catch_up(&owner, &member, room_id, channel_id);
+    let timed_out = |result: Result<RoomOperationId, ScopedRoomError>| {
+        matches!(
+            result,
+            Err(ScopedRoomError::SendPaced {
+                pace: ScopedSendPace::TimedOut,
+                retry_at_ms,
+                ..
+            }) if retry_at_ms == TIMEOUT_AT + HOUR
+        )
+    };
+    assert!(timed_out(member_rooms.create_thread(
+        member.device(),
+        room_id,
+        channel_id,
+        other,
+        "Late",
+        TIMEOUT_AT + 100,
+    )));
+    assert!(timed_out(member_rooms.update_thread(
+        member.device(),
+        room_id,
+        channel_id,
+        thread_id,
+        &ScopedThreadUpdate {
+            title: Some("Renamed in timeout".to_owned()),
+            ..Default::default()
+        },
+        TIMEOUT_AT + 100,
+    )));
+    let state = super::governance::state(&member.app, room_id).unwrap();
+    assert_eq!(
+        state.thread(channel_id, thread_id).unwrap().title.as_str(),
+        "Member's"
+    );
+    assert!(state.thread_of_anchor(channel_id, other).is_none());
 }
 
 #[test]

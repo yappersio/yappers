@@ -178,13 +178,39 @@ impl ScopedAttachmentPermitBook {
         intent: &SpaceBlobGetIntentV1,
         now_ms: u64,
     ) -> Result<ScopedAttachmentPermitAuthority, ScopedAttachmentPermitError> {
+        let mut state = self.matching(endpoint_id, digest, intent, now_ms)?;
+        state
+            .remove(&(endpoint_id, digest))
+            .map(|record| record.authority)
+    }
+
+    /// Whether [`Self::consume`] would take a permit for this GET now, spending nothing: a serve
+    /// that may refuse before spending it tells a busy answer only to a requester holding one,
+    /// so a peer without one cannot learn whether this device holds the blob (M20).
+    pub fn holds(
+        &self,
+        endpoint_id: IrohEndpointId,
+        digest: SpaceBlobGetIntentDigest,
+        intent: &SpaceBlobGetIntentV1,
+        now_ms: u64,
+    ) -> bool {
+        self.matching(endpoint_id, digest, intent, now_ms).is_ok()
+    }
+
+    /// The locked book, once it holds an unexpired permit exactly matching this GET.
+    fn matching(
+        &self,
+        endpoint_id: IrohEndpointId,
+        digest: SpaceBlobGetIntentDigest,
+        intent: &SpaceBlobGetIntentV1,
+        now_ms: u64,
+    ) -> Result<std::sync::MutexGuard<'_, PermitState>, ScopedAttachmentPermitError> {
         let calculated = intent
             .digest()
             .map_err(|_| ScopedAttachmentPermitError::InvalidIntent)?;
         if calculated != digest {
             return Err(ScopedAttachmentPermitError::Mismatch);
         }
-        let key = (endpoint_id, digest);
         let mut state = self
             .state
             .lock()
@@ -192,7 +218,7 @@ impl ScopedAttachmentPermitBook {
         state.prune(now_ms)?;
         let record = state
             .entries
-            .get(&key)
+            .get(&(endpoint_id, digest))
             .ok_or(ScopedAttachmentPermitError::Missing)?;
         if record.digest != digest
             || record.intent != *intent
@@ -200,7 +226,7 @@ impl ScopedAttachmentPermitBook {
         {
             return Err(ScopedAttachmentPermitError::Mismatch);
         }
-        state.remove(&key).map(|record| record.authority)
+        Ok(state)
     }
 
     /// Whether a [`Self::reserve`] for this requester could succeed now, checked before the

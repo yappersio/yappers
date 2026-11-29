@@ -1,6 +1,6 @@
 use std::{
     sync::{Arc, Mutex},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use automerge::sync::{Capability, MessageVersion, State};
@@ -15,7 +15,8 @@ use hub_store::{
 
 use super::{
     AuthorizedPeerContext, DocumentOwnerError, DocumentSyncSessionError,
-    RelationshipDocumentRegistry, RelationshipDocumentRegistryError,
+    PersistedRelationshipDocument, RelationshipDocumentRegistry, RelationshipDocumentRegistryError,
+    cpu_lane::{CallerCancellation, CommitAdmission, JobControl},
     session::{
         BudgetExceeded, OwnedDocumentContext, SessionBudget, decode_message_exact,
         encode_bounded_message, encode_state_checked, load_peer_state,
@@ -41,6 +42,13 @@ struct RelationshipSyncCore {
     // Held for the session. A later rebuild may happen after drop; the
     // invalidated account checkpoint keeps delivery closed until then.
     close_intent: Option<RelationshipCloseIntent>,
+    /// The document as the last turn left it, reused while the store holds the same revision
+    /// and heads, so each turn does not parse the whole history again.
+    document: Option<Box<PersistedRelationshipDocument>>,
+    /// The running turn's cancellation: a turn the caller abandoned commits nothing.
+    worker_control: Option<Arc<JobControl>>,
+    #[cfg(test)]
+    before_commit: Option<Arc<super::session::WorkerCommitPause>>,
 }
 
 impl RelationshipSyncSession {
@@ -54,36 +62,42 @@ impl RelationshipSyncSession {
         let budget = app
             .validate_relationship_sync_open(&context, open, &descriptor, local_budget)?
             .get();
-        let peer_key = PeerSyncKey::new(
-            context.account_id(),
-            descriptor.document_id,
-            context.peer_device_id(),
-            context.peer_device_generation(),
-        )?;
-        let owner = app
-            .document_owners
-            .owner(descriptor.account_id(), descriptor.document_id)
-            .map_err(RelationshipSyncSessionError::from)?;
-        let (peer_state, peer_state_revision) = {
-            let _guard = owner
-                .lock()
-                .map_err(|_| RelationshipSyncSessionError::DocumentOwnerUnavailable)?;
-            app.revalidate_sync_peer(&context)?;
-            let registry = RelationshipDocumentRegistry::new(app.store());
-            let (_, stored_state) = registry.load_for_peer(descriptor.clone(), peer_key)?;
-            load_peer_state(stored_state).map_err(RelationshipSyncSessionError::from)?
-        };
-        let core = RelationshipSyncCore {
-            app: OwnedDocumentContext::from_app(app),
+        let core = RelationshipSyncCore::open(
+            OwnedDocumentContext::from_app(app),
             context,
             descriptor,
-            owner,
-            peer_key,
-            peer_state,
-            peer_state_revision,
-            budget: SessionBudget::new(budget, Instant::now()),
-            close_intent: None,
-        };
+            budget,
+            Instant::now(),
+        )?;
+        Ok(Self { core: Some(core) })
+    }
+
+    /// [`Self::open`] with its document load in the document CPU lane, never on an async
+    /// worker, as account documents open.
+    pub(crate) async fn open_on_cpu(
+        app: &HubApp,
+        context: AuthorizedPeerContext,
+        open: &SyncOpen,
+        descriptor: RelationshipDocumentDescriptor,
+        local_budget: SyncBudget,
+    ) -> Result<Self, RelationshipSyncSessionError> {
+        let budget = app
+            .validate_relationship_sync_open(&context, open, &descriptor, local_budget)?
+            .get();
+        let started = Instant::now();
+        let deadline = started + Duration::from_millis(budget.max_session_duration_ms);
+        let shared = OwnedDocumentContext::from_app(app);
+        let admission = shared
+            .cpu_lane()
+            .admit(deadline)
+            .await
+            .map_err(|_| DocumentSyncSessionError::CpuUnavailable)?;
+        let core = admission
+            .run_until(deadline, move || {
+                RelationshipSyncCore::open(shared, context, descriptor, budget, started)
+            })
+            .await
+            .map_err(|_| DocumentSyncSessionError::CpuUnavailable)??;
         Ok(Self { core: Some(core) })
     }
 
@@ -140,23 +154,114 @@ impl RelationshipSyncSession {
             .core
             .take()
             .ok_or(RelationshipSyncSessionError::SessionTerminated)?;
+        let control = Arc::new(JobControl::default());
+        core.worker_control = Some(Arc::clone(&control));
+        // Dropped with an abandoned turn: the job then commits nothing it had not begun.
+        let mut cancellation = CallerCancellation::new(control);
         let (core, result) = admission
             .run_until(deadline, move || {
                 let result = work(&mut core);
+                #[cfg(test)]
+                if let Some(pause) = core.before_commit.as_ref() {
+                    pause.finish();
+                }
+                core.worker_control = None;
                 (core, result)
             })
             .await
             .map_err(|_| DocumentSyncSessionError::CpuUnavailable)?;
+        cancellation.disarm();
         self.core = Some(core);
         result
     }
 }
 
 impl RelationshipSyncCore {
+    fn open(
+        app: OwnedDocumentContext,
+        context: AuthorizedPeerContext,
+        descriptor: RelationshipDocumentDescriptor,
+        budget: SyncBudget,
+        started_at: Instant,
+    ) -> Result<Self, RelationshipSyncSessionError> {
+        let peer_key = PeerSyncKey::new(
+            context.account_id(),
+            descriptor.document_id,
+            context.peer_device_id(),
+            context.peer_device_generation(),
+        )?;
+        let owner = app
+            .document_owners()
+            .owner(descriptor.account_id(), descriptor.document_id)
+            .map_err(RelationshipSyncSessionError::from)?;
+        let (document, peer_state, peer_state_revision) = {
+            let _guard = owner
+                .lock()
+                .map_err(|_| RelationshipSyncSessionError::DocumentOwnerUnavailable)?;
+            app.revalidate_sync_peer(&context)?;
+            let registry = RelationshipDocumentRegistry::new(app.store());
+            let (document, stored_state) = registry.load_for_peer(descriptor.clone(), peer_key)?;
+            let (state, revision) =
+                load_peer_state(stored_state).map_err(RelationshipSyncSessionError::from)?;
+            (document, state, revision)
+        };
+        Ok(Self {
+            app,
+            context,
+            descriptor,
+            owner,
+            peer_key,
+            peer_state,
+            peer_state_revision,
+            budget: SessionBudget::new(budget, started_at),
+            close_intent: None,
+            document: Some(Box::new(document)),
+            worker_control: None,
+            #[cfg(test)]
+            before_commit: None,
+        })
+    }
+
+    /// The turn's stored document and peer state, reusing the document the last turn kept.
+    fn load(
+        &mut self,
+        registry: &RelationshipDocumentRegistry<'_>,
+    ) -> Result<PersistedRelationshipDocument, RelationshipSyncSessionError> {
+        let (persisted, stored_state) = registry.load_for_peer_reusing(
+            self.descriptor.clone(),
+            self.peer_key,
+            self.document.take().map(|held| *held),
+        )?;
+        self.ensure_peer_revision(stored_state.as_ref())?;
+        Ok(persisted)
+    }
+
+    fn ensure_active(&self) -> Result<(), RelationshipSyncSessionError> {
+        if self
+            .worker_control
+            .as_ref()
+            .is_some_and(|control| control.cancelled())
+        {
+            return Err(DocumentSyncSessionError::CpuUnavailable.into());
+        }
+        Ok(self.budget.ensure_active()?)
+    }
+
+    fn admit_commit(&self) -> Result<Option<CommitAdmission>, RelationshipSyncSessionError> {
+        self.worker_control
+            .as_ref()
+            .map(|control| {
+                control
+                    .admit_commit()
+                    .map_err(|_| DocumentSyncSessionError::CpuUnavailable.into())
+            })
+            .transpose()
+    }
+
     fn next_message(
         &mut self,
     ) -> Result<Option<AutomergeSyncMessage>, RelationshipSyncSessionError> {
-        self.budget.ensure_active()?;
+        self.ensure_active()?;
         self.budget.ensure_time()?;
         let owner = Arc::clone(&self.owner);
         let _guard = owner
@@ -166,15 +271,14 @@ impl RelationshipSyncCore {
         // Its own handle: the registry borrows the store while the session charges its budget.
         let app = self.app.clone();
         let registry = RelationshipDocumentRegistry::new(app.store());
-        let (mut persisted, stored_state) =
-            registry.load_for_peer(self.descriptor.clone(), self.peer_key)?;
-        self.ensure_peer_revision(stored_state.as_ref())?;
+        let mut persisted = self.load(&registry)?;
         let mut candidate_state = self.peer_state.clone();
         let sent_before = candidate_state.sent_hashes.clone();
-        let Some(message) = persisted
+        let generated = persisted
             .document_mut()
-            .generate_sync_message(&mut candidate_state)
-        else {
+            .generate_sync_message(&mut candidate_state);
+        self.document = Some(Box::new(persisted));
+        let Some(message) = generated else {
             self.peer_state = candidate_state;
             return Ok(None);
         };
@@ -204,7 +308,7 @@ impl RelationshipSyncCore {
         &mut self,
         incoming: &AutomergeSyncMessage,
     ) -> Result<u32, RelationshipSyncSessionError> {
-        self.budget.ensure_active()?;
+        self.ensure_active()?;
         self.budget.ensure_time()?;
         self.app.revalidate_sync_peer(&self.context)?;
         let encoded = incoming.message.as_slice();
@@ -233,6 +337,10 @@ impl RelationshipSyncCore {
                 &self.descriptor.id_body,
             )?;
         }
+        #[cfg(test)]
+        if let Some(pause) = self.before_commit.as_ref() {
+            pause.wait();
+        }
         let owner = Arc::clone(&self.owner);
         let _guard = owner
             .lock()
@@ -241,9 +349,7 @@ impl RelationshipSyncCore {
         // Its own handle: the registry borrows the store while the session charges its budget.
         let app = self.app.clone();
         let registry = RelationshipDocumentRegistry::new(app.store());
-        let (mut persisted, stored_state) =
-            registry.load_for_peer(self.descriptor.clone(), self.peer_key)?;
-        self.ensure_peer_revision(stored_state.as_ref())?;
+        let mut persisted = self.load(&registry)?;
         let mut candidate = persisted.document_mut().fork_candidate();
         let mut candidate_state = self.peer_state.clone();
         let received = match candidate.receive_sync_message(&mut candidate_state, message) {
@@ -262,6 +368,7 @@ impl RelationshipSyncCore {
         // persists with the document, which a later turn's changes bring.
         if persisted.revision().is_none() && received.processed_changes == 0 {
             self.peer_state = candidate_state;
+            self.document = Some(Box::new(persisted));
             return Ok(0);
         }
         let state_bytes =
@@ -276,6 +383,9 @@ impl RelationshipSyncCore {
                     self.descriptor.id_body.peer_account,
                 )
             });
+        // A turn its caller abandoned before this point writes nothing; one admitted here
+        // finishes its one atomic write.
+        let commit_admission = self.admit_commit()?;
         let committed = registry.commit_peer_candidate(
             &mut persisted,
             candidate,
@@ -286,6 +396,8 @@ impl RelationshipSyncCore {
                 bytes: state_bytes,
             },
         )?;
+        drop(commit_admission);
+        self.document = Some(Box::new(persisted));
         if let Some(close_intent) = close_intent {
             self.close_intent = Some(close_intent);
         }

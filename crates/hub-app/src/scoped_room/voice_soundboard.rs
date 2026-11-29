@@ -1,7 +1,8 @@
 //! A Space voice call's soundboard authority (2026-11-18 design, sections
 //! 1.4 and 3.3): what the voice session reads of the Space when it plays or
 //! checks a play -- the sender device's key in its account's current
-//! manifest, its `USE_SOUNDBOARD` and voice standing, and the playable pack.
+//! manifest, its `USE_SOUNDBOARD` and voice standing (and no timeout), the
+//! playable pack, and whether the local account blocked the sender.
 //! Each answer reads the Space's current state when asked, so a role change
 //! or a removed sound takes effect on the next play; nothing is kept per
 //! member.
@@ -15,7 +16,9 @@ use hub_core::{
     wire::Ed25519PublicKey,
 };
 
-use super::{governance, voice_presence::LocalVoiceParticipation};
+use hub_room::GovernanceState;
+
+use super::{blocks, governance, member_moderation, voice_presence::LocalVoiceParticipation};
 use crate::{
     HubApp,
     audio_runtime::{SoundboardAuthority, SoundboardSetup},
@@ -54,12 +57,13 @@ impl SoundboardAuthority for SpaceSoundboard {
         let Some(app) = self.app.upgrade() else {
             return false;
         };
-        governance::state(&app, room_id).is_ok_and(|state| {
-            state
-                .permission_of(account_id)
-                .is_some_and(|permissions| permissions.contains(RoomPermissions::USE_SOUNDBOARD))
-                && state.voice_standing(account_id, channel_id).is_some()
-        })
+        governance::state(&app, room_id).is_ok_and(|state| may_play(&state, channel_id, account_id))
+    }
+
+    fn blocked(&self, account_id: AccountId) -> bool {
+        self.app
+            .upgrade()
+            .is_some_and(|app| blocks::blocked_accounts(&app).contains(&account_id))
     }
 
     fn playable_clip(&self, room_id: RoomId, sound_id: RoomOperationId) -> Option<[u8; 32]> {
@@ -70,6 +74,26 @@ impl SoundboardAuthority for SpaceSoundboard {
             .find(|sound| sound.sound_id == sound_id)
             .map(|sound| sound.clip.blob_hash)
     }
+}
+
+/// Whether `account_id` may play in `channel_id` now: a member with
+/// `USE_SOUNDBOARD` and voice standing there, and not in timeout by this
+/// device's clock -- a clip is heard as its voice would be.
+pub(super) fn may_play(
+    state: &GovernanceState,
+    channel_id: RoomChannelId,
+    account_id: AccountId,
+) -> bool {
+    state
+        .permission_of(account_id)
+        .is_some_and(|permissions| permissions.contains(RoomPermissions::USE_SOUNDBOARD))
+        && state.voice_standing(account_id, channel_id).is_some()
+        && member_moderation::timed_out_until(
+            state,
+            account_id,
+            hub_core::time::unix_now_ms().unwrap_or_default(),
+        )
+        .is_none()
 }
 
 /// The soundboard of `local`'s voice session: the voice channel is the

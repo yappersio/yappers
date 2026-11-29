@@ -85,6 +85,12 @@ impl DocumentActor {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Test-only: whole-document saves this thread made.
+    pub(super) static FULL_SAVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub struct SignedOpDocument {
     descriptor: AccountDocumentDescriptor,
     actor: DocumentActor,
@@ -99,6 +105,9 @@ pub struct SignedOpDocument {
     // Leading compact document chunk of the payload last loaded or saved;
     // incremental persistence appends change chunks after it.
     compact_bytes: usize,
+    // The bytes an append's validation already saved, at the heads they hold, so persisting
+    // that append saves the document once.
+    appended_save: Option<(Vec<automerge::ChangeHash>, Vec<u8>)>,
 }
 
 impl SignedOpDocument {
@@ -130,6 +139,7 @@ impl SignedOpDocument {
             schema_stamp: None,
             last_validation_work: AccountDocumentValidationWork::default(),
             compact_bytes: 0,
+            appended_save: None,
         })
     }
 
@@ -193,6 +203,7 @@ impl SignedOpDocument {
             schema_stamp: None,
             last_validation_work: AccountDocumentValidationWork::default(),
             compact_bytes: leading_document_chunk_len(bytes),
+            appended_save: None,
         };
         let origins = explicit_origins(&loaded.document, &loaded.descriptor)?;
         if !origins.is_empty() {
@@ -228,7 +239,14 @@ impl SignedOpDocument {
     }
 
     pub fn save(&mut self) -> Result<Vec<u8>, DocumentError> {
-        let bytes = self.document.save_nocompress();
+        let bytes = match self.appended_save.take() {
+            Some((heads, bytes)) if heads == self.document.get_heads() => bytes,
+            _ => {
+                #[cfg(test)]
+                FULL_SAVES.with(|saves| saves.set(saves.get() + 1));
+                self.document.save_nocompress()
+            }
+        };
         if bytes.len() > self.limits.max_document_bytes() {
             return Err(DocumentError::DocumentBytesLimit {
                 actual: bytes.len(),
@@ -291,7 +309,8 @@ impl SignedOpDocument {
                 .merge(&mut branch)
                 .map_err(DocumentError::Automerge)?;
         }
-        self.validate_candidate(candidate)?;
+        let bytes = self.validate_candidate(candidate)?;
+        self.appended_save = Some((self.document.get_heads(), bytes));
         Ok(AppendOutcome::Inserted)
     }
 
@@ -305,7 +324,7 @@ impl SignedOpDocument {
         candidate
             .merge(&mut incoming)
             .map_err(DocumentError::Automerge)?;
-        self.validate_candidate(candidate)
+        self.validate_candidate(candidate).map(drop)
     }
 
     pub fn extract(&mut self) -> Result<ExtractedDocument, DocumentError> {
@@ -515,7 +534,8 @@ impl SignedOpDocument {
         document
     }
 
-    fn validate_candidate(&mut self, mut candidate: AutoCommit) -> Result<(), DocumentError> {
+    /// Validates `candidate` and adopts it, answering the bytes it saved to check its size.
+    fn validate_candidate(&mut self, mut candidate: AutoCommit) -> Result<Vec<u8>, DocumentError> {
         let mut work = AccountDocumentValidationWork::default();
         let before_heads = self.document.get_heads();
         let validated = match self.schema_stamp.as_ref() {
@@ -540,6 +560,9 @@ impl SignedOpDocument {
         };
         self.last_validation_work = work;
         let schema = validated?;
+        self.appended_save = None;
+        #[cfg(test)]
+        FULL_SAVES.with(|saves| saves.set(saves.get() + 1));
         let bytes = candidate.save_nocompress();
         if bytes.len() > self.limits.max_document_bytes() {
             return Err(DocumentError::DocumentBytesLimit {
@@ -550,7 +573,7 @@ impl SignedOpDocument {
         self.metrics = DocumentMetrics::from_schema(bytes.len(), schema.counts());
         self.document = candidate;
         self.schema_stamp = Some(schema);
-        Ok(())
+        Ok(bytes)
     }
 
     pub(crate) fn set_origin_catalog(&mut self, catalog: DocumentCatalog) {
@@ -810,6 +833,24 @@ mod tests {
             },
             device_signature: Ed25519Signature::from_bytes([byte; 64]),
         }
+    }
+
+    /// #6: persisting an append reuses the bytes its validation saved: one whole save.
+    #[test]
+    fn an_append_and_its_save_serialize_the_document_once() {
+        let mut document = document(1);
+        let operation = operation(document.descriptor(), 9);
+        let start = FULL_SAVES.with(std::cell::Cell::get);
+        assert_eq!(
+            document.append(&operation).unwrap(),
+            AppendOutcome::Inserted
+        );
+        let bytes = document.save().unwrap();
+        assert_eq!(FULL_SAVES.with(std::cell::Cell::get) - start, 1);
+        assert_eq!(bytes, document.document.save_nocompress());
+        // A later save without a new append serializes afresh.
+        document.save().unwrap();
+        assert_eq!(FULL_SAVES.with(std::cell::Cell::get) - start, 2);
     }
 
     fn document(actor_byte: u8) -> SignedOpDocument {

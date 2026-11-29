@@ -245,7 +245,7 @@ describe("a click on the notification the desktop showed", () => {
       title: "Yappers",
       body: "You have new activity. Unlock Yappers to see it.",
       target: null,
-      copy: { noticeOne: "New message", noticeMany: "{count} new messages" },
+      copy: { noticeOne: "New message", noticeMany: "{count} new messages", appLocked: "You have new activity. Unlock Yappers to see it." },
     });
     stop();
   });

@@ -1224,7 +1224,11 @@ pub(super) fn audit_polls(read: &redb::ReadTransaction) -> Result<u64, MessageAr
     }
     for row in votes.iter()? {
         let (key, value) = row?;
-        let (account, peer, target) = decode_target_key(&key.value()[..TARGET_KEY_BYTES])?;
+        let (account, peer, target) = decode_target_key(
+            key.value()
+                .get(..TARGET_KEY_BYTES)
+                .ok_or(MessageArchiveStoreError::InvalidRecord)?,
+        )?;
         let voter = AccountId::from_bytes(
             key.value()[TARGET_KEY_BYTES..]
                 .try_into()

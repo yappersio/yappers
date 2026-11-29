@@ -43,6 +43,16 @@ pub(in crate::mailbox) fn retain(
     certificate: &CanonicalBytes<DeviceCertificate, 262>,
 ) -> MailboxResult<()> {
     let cert = certificate.decode()?;
+    // A revoked device's certificate is never kept again: a stale image naming it would
+    // otherwise bring back what the revocation released (claim 6).
+    if super::super::own_device_revoked_in_write(
+        tx,
+        account,
+        cert.device_id,
+        cert.device_generation,
+    )? {
+        return Ok(());
+    }
     let key = [
         b"certificate/".as_slice(),
         account.as_bytes(),
@@ -78,5 +88,39 @@ pub(in crate::mailbox) fn retain(
         super::super::revision::bump(tx, account)?;
     }
     persistence::put(tx, schema::MAILBOX_CONTROL, &key, certificate.as_bytes())?;
+    Ok(())
+}
+
+/// Drops every certificate row of the account's own devices that installed revocation evidence
+/// covers. Lifetime device churn then never grows the rows: only devices still authorized keep
+/// one, within the sync image's certificate bound. Runs in the authority install, after its
+/// revocation floors are written, so every device converges on the same rows.
+pub(in crate::mailbox) fn release_revoked_in_write(
+    tx: &redb::WriteTransaction,
+    account: AccountId,
+) -> MailboxResult<()> {
+    let prefix = [b"certificate/".as_slice(), account.as_bytes()].concat();
+    let mut held = Vec::new();
+    {
+        let table = tx.open_table(schema::MAILBOX_CONTROL)?;
+        for entry in table.range(prefix.as_slice()..)? {
+            let (key, value) = entry?;
+            if !key.value().starts_with(prefix.as_slice()) {
+                break;
+            }
+            let cert = decode_canonical_body::<DeviceCertificate>(value.value())?;
+            held.push((key.value().to_vec(), cert.device_id, cert.device_generation));
+        }
+    }
+    let mut released = false;
+    for (key, device, generation) in held {
+        if super::super::own_device_revoked_in_write(tx, account, device, generation)? {
+            persistence::remove(tx, schema::MAILBOX_CONTROL, &key)?;
+            released = true;
+        }
+    }
+    if released {
+        super::super::revision::bump(tx, account)?;
+    }
     Ok(())
 }

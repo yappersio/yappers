@@ -917,6 +917,56 @@ async fn a_session_peer_announcing_a_waiting_file_wakes_its_wait() {
     );
 }
 
+/// M20: a peer repeating its `ObjectHave` of a file it already announced wakes the waiting
+/// download no more: the retry that ran while it repeated backs off as one that found no holder,
+/// so a session cannot drive back-to-back fetches with repeated notices.
+#[tokio::test]
+async fn a_repeated_object_have_does_not_bypass_the_retry_backoff() {
+    use hub_core::{ids::AccountId, room_scope::derive_room_scope_id};
+
+    use super::{attachment_holders::SessionHolders, gossip::GossipReaders};
+
+    let owner = TestAccount::create("m20-object-have-repeat").await;
+    let (room, channel) = setup_owned_channel(&owner, 1_000);
+    let request = waiting_file(&owner, room, channel, AccountId::from_bytes([0x41; 32]));
+    let woken = || {
+        owner
+            .app
+            .scoped_rooms()
+            .attachment_retry_stats()
+            .woken_early
+    };
+    let topic = derive_room_scope_id(&authoring::channel_scope(room, channel)).unwrap();
+    let peer = AccountId::from_bytes([0x42; 32]);
+    let session =
+        SessionHolders::for_test(&owner.app, room, peer, GossipReaders::reading(peer, topic));
+    session.received(topic, vec![request.content_id]);
+    assert_eq!(woken(), 1, "the first notice of the file wakes its wait");
+
+    let book = owner.app.scoped_room_runtime.attachment_retries();
+    let now = tokio::time::Instant::now();
+    let due = book
+        .retry_offline_for_test(now, || {
+            for _ in 0..100 {
+                session.received(topic, vec![request.content_id]);
+            }
+        })
+        .expect("the download still waits");
+    assert_eq!(woken(), 1, "a repeated notice wakes nothing");
+    assert!(due > now, "the retry backs off as one that found no holder");
+
+    // Another peer's first notice of the file is news, and wakes it again.
+    let other = AccountId::from_bytes([0x45; 32]);
+    let fresh = SessionHolders::for_test(
+        &owner.app,
+        room,
+        other,
+        GossipReaders::reading(other, topic),
+    );
+    fresh.received(topic, vec![request.content_id]);
+    assert_eq!(woken(), 2);
+}
+
 /// The presence book's `came_online` wakes a waiting download when its uploader comes online,
 /// and leaves it waiting for anyone else.
 #[tokio::test]

@@ -27,7 +27,7 @@ use hub_core::{
 };
 use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy};
 use hub_net::{
-    FrameIoError, FriendControlBody, FriendPacketClient, FriendPacketClientError,
+    DialClass, FrameIoError, FriendControlBody, FriendPacketClient, FriendPacketClientError,
     FriendRequestClient, FriendRequestClientError, HubConnectError, HubStreamError, IrohEndpoint,
     IrohEndpointAddr, ProtocolResourceError, endpoint_addr_from_device_route,
 };
@@ -548,6 +548,14 @@ impl<'app> DeliveryRetry<'app> {
     #[must_use]
     pub fn with_policy(mut self, policy: RetryPolicy) -> Self {
         self.policy = policy;
+        self
+    }
+
+    /// Scheduled route flushes dial on the background lane; a person's
+    /// explicit send keeps the interactive lane, so offline peers retried in
+    /// the background cannot spend its dial places.
+    pub(crate) fn with_dial_class(mut self, class: DialClass) -> Self {
+        self.friend_packet = self.friend_packet.with_dial_class(class);
         self
     }
 
