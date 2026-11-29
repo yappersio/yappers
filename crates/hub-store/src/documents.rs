@@ -366,23 +366,7 @@ impl<'store> DocumentRepository<'store> {
         let document = read
             .open_table(schema::DOCUMENTS)?
             .get(key.as_slice())?
-            .map(|value| -> Result<DocumentSummary, DocumentStoreError> {
-                let metadata =
-                    decode_stored_document_metadata(account_id, document_id, value.value())?;
-                Ok(DocumentSummary {
-                    descriptor: DocumentDescriptor {
-                        account_id,
-                        document_id,
-                        id_body: metadata
-                            .descriptor
-                            .account
-                            .ok_or(DocumentStoreError::DescriptorConflict)?,
-                    },
-                    revision: metadata.revision,
-                    heads: metadata.heads,
-                    byte_len: value.value().len() - metadata.payload_offset,
-                })
-            })
+            .map(|value| summary_of(account_id, document_id, value.value()))
             .transpose()?;
         let peer_state = read
             .open_table(schema::PEER_SYNC_STATES)?
@@ -426,6 +410,40 @@ impl<'store> DocumentRepository<'store> {
     ) -> Result<DocumentSnapshot, DocumentStoreError> {
         self.compare_and_replace_with_peer_states(descriptor, expected_revision, heads, bytes, &[])
             .map(|commit| commit.document)
+    }
+
+    /// Replaces a stored document with one that holds every change of it plus new ones (a
+    /// local append). Every peer's sync state stays: the heads both sides shared are still in
+    /// the document, exactly as a sibling's sync commit keeps the other siblings' states.
+    pub fn compare_and_extend(
+        &self,
+        descriptor: &DocumentDescriptor,
+        expected_revision: u64,
+        heads: &[DocumentHead],
+        bytes: &[u8],
+    ) -> Result<DocumentSnapshot, DocumentStoreError> {
+        self.compare_and_replace_peer_states(
+            descriptor,
+            Some(expected_revision),
+            heads,
+            bytes,
+            PeerStateWrite::Keep,
+        )
+        .map(|commit| commit.document)
+    }
+
+    /// The stored document's revision, heads and payload length, without its payload.
+    pub fn summary(
+        &self,
+        account_id: AccountId,
+        document_id: DocumentId,
+    ) -> Result<Option<DocumentSummary>, DocumentStoreError> {
+        let read = self.store.database().begin_read()?;
+        let key = document_key(account_id, document_id);
+        read.open_table(schema::DOCUMENTS)?
+            .get(key.as_slice())?
+            .map(|value| summary_of(account_id, document_id, value.value()))
+            .transpose()
     }
 
     pub fn compare_and_replace_with_peer_states(
@@ -738,7 +756,9 @@ impl<'store> DocumentRepository<'store> {
                 actual: current_revision,
             });
         }
+        let keep_peer_states = matches!(peer_write, PeerStateWrite::Keep);
         let peer_states = match peer_write {
+            PeerStateWrite::Keep => Vec::new(),
             PeerStateWrite::Replace(updates) => {
                 prepare_peer_updates(&write, account_id, descriptor.document_id, updates)?
             }
@@ -753,7 +773,9 @@ impl<'store> DocumentRepository<'store> {
             heads,
             bytes,
         )?;
-        remove_peer_states(&write, account_id, descriptor.document_id)?;
+        if !keep_peer_states {
+            remove_peer_states(&write, account_id, descriptor.document_id)?;
+        }
         persist_peer_states(&write, &peer_states)?;
         write.commit()?;
         Ok(RelationshipDocumentPeerCommit {
@@ -822,7 +844,9 @@ impl<'store> DocumentRepository<'store> {
                 .checked_add(1)
                 .ok_or(DocumentStoreError::RevisionExhausted)?;
         }
+        let keep_peer_states = matches!(peer_write, PeerStateWrite::Keep);
         let peer_states = match peer_write {
+            PeerStateWrite::Keep => Vec::new(),
             PeerStateWrite::Replace(updates) => prepare_peer_updates(
                 &write,
                 descriptor.account_id,
@@ -836,7 +860,9 @@ impl<'store> DocumentRepository<'store> {
                 update,
             )?,
         };
-        remove_peer_states(&write, descriptor.account_id, descriptor.document_id)?;
+        if !keep_peer_states {
+            remove_peer_states(&write, descriptor.account_id, descriptor.document_id)?;
+        }
         let encoded = encode_document(descriptor, next_revision, heads, bytes)?;
         account_state::upsert_in_write(
             &write,
@@ -1585,7 +1611,30 @@ fn validate_peer_updates(
     Ok(())
 }
 
+fn summary_of(
+    account_id: AccountId,
+    document_id: DocumentId,
+    value: &[u8],
+) -> Result<DocumentSummary, DocumentStoreError> {
+    let metadata = decode_stored_document_metadata(account_id, document_id, value)?;
+    Ok(DocumentSummary {
+        descriptor: DocumentDescriptor {
+            account_id,
+            document_id,
+            id_body: metadata
+                .descriptor
+                .account
+                .ok_or(DocumentStoreError::DescriptorConflict)?,
+        },
+        revision: metadata.revision,
+        heads: metadata.heads,
+        byte_len: value.len() - metadata.payload_offset,
+    })
+}
+
 enum PeerStateWrite<'update> {
+    /// The document grows by new changes only: every stored peer state stays.
+    Keep,
     Replace(&'update [PeerSyncStateUpdate]),
     MergeOne {
         update: &'update PeerSyncStateUpdate,
@@ -1596,6 +1645,7 @@ enum PeerStateWrite<'update> {
 impl PeerStateWrite<'_> {
     fn updates(&self) -> &[PeerSyncStateUpdate] {
         match self {
+            Self::Keep => &[],
             Self::Replace(updates) => updates,
             Self::MergeOne { update, .. } => std::slice::from_ref(update),
         }
@@ -1603,7 +1653,7 @@ impl PeerStateWrite<'_> {
 
     fn expected_authority(&self) -> Option<&PeerCommitAuthority> {
         match self {
-            Self::Replace(_) => None,
+            Self::Keep | Self::Replace(_) => None,
             Self::MergeOne {
                 expected_authority, ..
             } => Some(expected_authority),
