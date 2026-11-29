@@ -682,6 +682,10 @@ pub enum ScopedRejectReason {
     /// signed time plus the allowed clock skew.
     #[error("the timeout ends later than the longest timeout after it was signed")]
     TimeoutTooLong,
+    /// A thread record whose author was in timeout when it was signed, by
+    /// the timeout version in force at its signed time.
+    #[error("the record's author was in timeout when it signed it")]
+    AuthorTimedOut,
     #[error("issuer lacks manage_space permission for the join guard")]
     JoinGuardPermissionDenied,
     /// Moderation pack: an invite whose issuer had seen the Space's lockdown

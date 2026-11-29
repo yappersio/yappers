@@ -97,6 +97,9 @@ pub(super) enum Watch {
     IncarnationEnds(RoomOperationId),
     /// Every void of one loss (ADR 0066 section 7).
     LossVoids(RoomOperationId),
+    /// Every `MEMBER_TIMED_OUT` of one account (moderation pack): what a
+    /// thread record of that account is judged against.
+    TimeoutsOf(AccountId),
 }
 
 impl Watch {
@@ -3199,7 +3202,8 @@ impl Graph {
 
     /// The buckets a present record writes into: its written subjects and
     /// their families, [`Watch::ChainTitles`] for a title record,
-    /// [`Watch::ForeignDenial`] for a denial of another account, and for a
+    /// [`Watch::ForeignDenial`] for a denial of another account,
+    /// [`Watch::TimeoutsOf`] for a timeout, and for a
     /// critical record this build cannot apply,
     /// [`Watch::CriticalUnknown`].
     pub(super) fn touched(&self, node: NodeId) -> Vec<Watch> {
@@ -3266,6 +3270,9 @@ impl Graph {
                 if denial.subject_account_id != record.author() =>
             {
                 touched.push(Watch::ForeignDenial(denial.subject_account_id));
+            }
+            DecodedRoomScopedControlAction::MemberTimedOut(timeout) => {
+                touched.push(Watch::TimeoutsOf(timeout.subject_account_id));
             }
             _ => {}
         }

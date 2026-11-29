@@ -234,3 +234,218 @@ fn an_older_build_stores_a_moderation_pack_record_without_effect() {
     assert_eq!(evaluator.membership(MEMBER), Some(member));
     assert!(evaluator.state().moderation().is_empty());
 }
+
+/// `author`'s `THREAD_CREATED` in `channel`.
+fn thread_record(
+    story: &mut Story<'_>,
+    author: usize,
+    channel: RoomChannelId,
+    parents: Vec<RoomOperationId>,
+) -> RoomOperationId {
+    use hub_core::room_scoped_control::{
+        RoomThreadCreatedAction, ThreadAutoArchive, ThreadTags, ThreadTitle,
+    };
+    story.tick();
+    let action = RoomThreadCreatedAction {
+        version: WireVersion::new(),
+        anchor: RoomOperationId::from_bytes([7; 32]),
+        title: ThreadTitle::new("Thread".to_string()).unwrap(),
+        auto_archive: ThreadAutoArchive::DAY,
+        tags: ThreadTags::default(),
+        ext: Default::default(),
+    };
+    let control = RoomScopedControlAction::thread_created(&action).unwrap();
+    story.channel_record(author, channel, &control, parents)
+}
+
+/// What one `THREAD_UPDATED` sets.
+#[derive(Default)]
+struct ThreadChange {
+    title: Option<&'static str>,
+    archived: Option<bool>,
+    locked: Option<bool>,
+    hidden: Option<bool>,
+}
+
+/// `author`'s `THREAD_UPDATED` of `thread` in `channel`.
+fn thread_update(
+    story: &mut Story<'_>,
+    author: usize,
+    channel: RoomChannelId,
+    thread: RoomOperationId,
+    change: ThreadChange,
+    parents: Vec<RoomOperationId>,
+) -> RoomOperationId {
+    use hub_core::room_scoped_control::{RoomThreadUpdatedAction, ThreadTitle};
+    story.tick();
+    let action = RoomThreadUpdatedAction {
+        version: WireVersion::new(),
+        thread_id: thread,
+        title: change
+            .title
+            .map(|title| ThreadTitle::new(title.to_string()).unwrap()),
+        archived: change.archived,
+        locked: change.locked,
+        hidden: change.hidden,
+        auto_archive: None,
+        tags: None,
+        ext: Default::default(),
+    };
+    let control = RoomScopedControlAction::thread_updated(&action).unwrap();
+    story.channel_record(author, channel, &control, parents)
+}
+
+fn rename(title: &'static str) -> ThreadChange {
+    ThreadChange {
+        title: Some(title),
+        ..ThreadChange::default()
+    }
+}
+
+/// A channel every member reads and writes, the owner creates. Returns the
+/// channel and the grant.
+fn open_channel(story: &mut Story<'_>) -> (RoomChannelId, RoomOperationId) {
+    let (channel, creation) = story.create_channel(0);
+    let grant = story.grant(
+        0,
+        channel,
+        RoomChannelAccessGrantee::Everyone,
+        vec![creation],
+    );
+    (channel, grant)
+}
+
+/// A thread's creator without `manage_threads` changes its own open thread,
+/// but nothing of one that is locked or hidden as its record had seen it --
+/// neither its title nor reopening it -- until a moderator lifts that; an
+/// update concurrent with the lock, which had not seen it, stands. The same
+/// in every order.
+#[test]
+fn a_creator_changes_no_thread_it_had_seen_locked_or_hidden() {
+    let cast = cast();
+    let bits = member_bits().union(RoomPermissions::CREATE_THREADS);
+    let mut story = Story::new(&cast, 470, bits);
+    join_both(&mut story);
+    let (channel, grant) = open_channel(&mut story);
+    // Thread A, MEMBER's: locked, renamed concurrently, refused while
+    // locked, renamed again once unlocked, refused once hidden. A refused
+    // record ends its device chain, which nothing then rests on.
+    let thread = thread_record(&mut story, 2, channel, vec![grant]);
+    let open_rename = thread_update(&mut story, 2, channel, thread, rename("A"), vec![thread]);
+    let lock = ThreadChange {
+        locked: Some(true),
+        ..ThreadChange::default()
+    };
+    let lock = thread_update(&mut story, 0, channel, thread, lock, vec![open_rename]);
+    let concurrent = thread_update(
+        &mut story,
+        3,
+        channel,
+        thread,
+        rename("B"),
+        vec![open_rename],
+    );
+    let locked_rename = thread_update(
+        &mut story,
+        3,
+        channel,
+        thread,
+        rename("C"),
+        vec![lock, concurrent],
+    );
+    let unlock = ThreadChange {
+        locked: Some(false),
+        ..ThreadChange::default()
+    };
+    let unlock = thread_update(&mut story, 0, channel, thread, unlock, vec![lock]);
+    let unlocked_rename = thread_update(&mut story, 2, channel, thread, rename("D"), vec![unlock]);
+    let hide = ThreadChange {
+        hidden: Some(true),
+        ..ThreadChange::default()
+    };
+    let hide = thread_update(&mut story, 0, channel, thread, hide, vec![unlocked_rename]);
+    let hidden_rename = thread_update(&mut story, 2, channel, thread, rename("E"), vec![hide]);
+    // Thread B, THIRD's: a moderator archives and locks it; its creator
+    // cannot reopen it.
+    let other = thread_record(&mut story, 4, channel, vec![grant]);
+    let close = ThreadChange {
+        archived: Some(true),
+        locked: Some(true),
+        ..ThreadChange::default()
+    };
+    let close = thread_update(&mut story, 0, channel, other, close, vec![other, hide]);
+    let reopen = ThreadChange {
+        archived: Some(false),
+        ..ThreadChange::default()
+    };
+    let locked_reopen = thread_update(&mut story, 4, channel, other, reopen, vec![close]);
+
+    let evaluator = assert_order_independent(&story, 470);
+    for effective in [
+        thread,
+        open_rename,
+        lock,
+        concurrent,
+        unlock,
+        unlocked_rename,
+        hide,
+        other,
+        close,
+    ] {
+        assert_eq!(verdict(&evaluator, effective), GovernanceVerdict::Effective);
+    }
+    for refused in [locked_rename, locked_reopen, hidden_rename] {
+        assert_eq!(
+            verdict(&evaluator, refused),
+            GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+                ScopedRejectReason::ThreadPermissionDenied,
+            ))
+        );
+    }
+    let governance = evaluator.state();
+    let shown = governance.thread(channel, thread).unwrap();
+    assert_eq!(shown.title.as_str(), "D");
+    assert!(shown.hidden && !shown.locked);
+}
+
+/// A timed-out member's thread records -- a new thread, or a change to its
+/// own -- signed while the timeout lasts have no effect; what it signed
+/// before the timeout, and after a lift, stands. Judged by signed time in
+/// every order, a timeout arriving after the records included.
+#[test]
+fn a_timed_out_members_thread_records_have_no_effect() {
+    let cast = cast();
+    let bits = member_bits().union(RoomPermissions::CREATE_THREADS);
+    let mut story = Story::new(&cast, 471, bits);
+    join_both(&mut story);
+    let (channel, grant) = open_channel(&mut story);
+    let before = thread_record(&mut story, 4, channel, vec![grant]);
+    // Past the allowed skew after the thread.
+    story.builder.step += PHASE;
+    let until = story.builder.clock() + 3_600_000;
+    let timeout = timeout_record(&mut story, 0, THIRD, until, vec![]);
+    let during = thread_record(&mut story, 4, channel, vec![before]);
+    let during_update = thread_update(&mut story, 4, channel, before, rename("X"), vec![during]);
+    // A lift signed within the skew of a record would be in force for it.
+    story.builder.step += PHASE;
+    let lift = timeout_record(&mut story, 0, THIRD, 0, vec![timeout]);
+    let after = thread_record(&mut story, 4, channel, vec![during_update]);
+    let after_update = thread_update(&mut story, 4, channel, before, rename("Y"), vec![after]);
+
+    let evaluator = assert_order_independent(&story, 471);
+    for effective in [before, timeout, lift, after, after_update] {
+        assert_eq!(verdict(&evaluator, effective), GovernanceVerdict::Effective);
+    }
+    for covered in [during, during_update] {
+        assert_eq!(
+            verdict(&evaluator, covered),
+            no_effect(ScopedRejectReason::AuthorTimedOut)
+        );
+    }
+    let governance = evaluator.state();
+    assert!(governance.thread(channel, during).is_none());
+    assert_eq!(
+        governance.thread(channel, before).unwrap().title.as_str(),
+        "Y"
+    );
+}
