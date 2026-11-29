@@ -11,6 +11,7 @@ import {
   useFriendCode,
   usePermanentFriendCode,
 } from "../features/people/friendCodeStore";
+import { useAppLockPhase } from "../features/lock/appLockStore";
 import { friendCodeMasked, useFriendCodeMasked } from "../features/people/friendCodeMask";
 import { shareLinkFor } from "../features/shortCodes/shortCode";
 import { useI18n } from "../i18n/I18nProvider";
@@ -42,7 +43,11 @@ export function useMobileFriendCode(accountId: string) {
   const copyGeneration = useRef(0);
   useEffect(() => { copyGeneration.current++; return () => { copyGeneration.current++; }; }, [accountId]);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
-  useEffect(() => { if (network !== "connecting") void loadFriendCode(accountId); }, [accountId, network]);
+  // A locked app asks for no code (`friendCodeStore.ts`); the unlock reads it again.
+  const locked = useAppLockPhase() === "locked";
+  useEffect(() => {
+    if (network !== "connecting" && !locked) void loadFriendCode(accountId);
+  }, [accountId, network, locked]);
   useEffect(() => {
     const refresh = setInterval(() => void refreshFriendCode(accountId), FRIEND_CODE_REFRESH_MS);
     return () => clearInterval(refresh);

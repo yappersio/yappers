@@ -17,6 +17,7 @@ import {
   type SystemNotificationRequest,
 } from "../../bridge/notificationBridge";
 import { encodeNoticeTarget } from "./noticeTarget";
+import { appLockedNoticeBody } from "../../features/lock/lockCopy";
 import type { ChatLockNoticeCopy, Notice } from "./notificationText";
 import { logSuppressed } from "./notificationGateLog";
 
@@ -40,7 +41,8 @@ const nativeApi: NotificationApi = {
 /**
  * The desktop notifier. `chatLockCopy` gives the reader's two content-free words; every notice
  * carries them, so the host can rewrite a locked chat's toast even when the page did not know
- * the chat is locked.
+ * the chat is locked, and the locked app's notice body, which the host puts on every notice
+ * while the app is locked (H6).
  */
 export function createOsNotifier(
   chatLockCopy: () => ChatLockNoticeCopy,
@@ -75,7 +77,7 @@ export function createOsNotifier(
           body: notice.body,
           target: notice.target === undefined ? null : encodeNoticeTarget(notice.target),
           ...(notice.history ? { history: notice.history } : {}),
-          copy: chatLockCopy(),
+          copy: { ...chatLockCopy(), appLocked: appLockedNoticeBody() },
         };
         try {
           void Promise.resolve(api.sendNotification(request)).catch(() => undefined);

@@ -36,7 +36,7 @@ it.each([
   expect(invoke).toHaveBeenCalledExactlyOnceWith("show_system_notification", {
     title: copy.lockedTitle, body: copy.lockedBody, target: null,
     history: { accountId: "account", target },
-    copy: { noticeOne: "New message", noticeMany: "{count} new messages" },
+    copy: { noticeOne: "New message", noticeMany: "{count} new messages", appLocked: "You have new activity. Unlock Yappers to see it." },
   });
 });
 

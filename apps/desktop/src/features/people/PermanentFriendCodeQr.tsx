@@ -10,6 +10,7 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
 import { HubDisclosure } from "../../shared/ui/primitive/HubDisclosure";
 import { HubQrFrame } from "../../shared/ui/primitive/HubQrFrame";
+import { useAppLockPhase } from "../lock/appLockStore";
 import { shareLinkFor } from "../shortCodes/shortCode";
 
 import {
@@ -61,9 +62,11 @@ export function PermanentFriendCodeQr({
   const confirm = useConfirm();
   const entry = usePermanentFriendCode(accountId);
   const [fullOpen, setFullOpen] = useState(false);
+  // A locked app asks for no code (`friendCodeStore.ts`); the unlock reads it again.
+  const locked = useAppLockPhase() === "locked";
   useEffect(() => {
-    void loadPermanentFriendCode(accountId);
-  }, [accountId]);
+    if (!locked) void loadPermanentFriendCode(accountId);
+  }, [accountId, locked]);
 
   if (entry === null || entry.phase === "loading") {
     return <NetworkLoader label={text.friendCodePreparing} />;

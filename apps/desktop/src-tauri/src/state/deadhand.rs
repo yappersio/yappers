@@ -394,9 +394,12 @@ impl DesktopState {
 
     /// The running inactivity timer: locked past the period it answers
     /// [`DeadhandTick::Wipe`]; unlocked it records the presence the timer
-    /// counts from every [`PRESENCE_INTERVAL_MS`], or after a backward clock correction.
+    /// counts from every [`PRESENCE_INTERVAL_MS`], or after a backward clock correction. Its file
+    /// reads, writes and write retries run as store work, never holding a runtime worker.
     pub(crate) fn deadhand_tick_now(&self) -> DeadhandTick {
-        now_ms().map_or(DeadhandTick::Idle, |now| self.deadhand_tick(now))
+        hub_app::run_store_work(|| {
+            now_ms().map_or(DeadhandTick::Idle, |now| self.deadhand_tick(now))
+        })
     }
 
     fn deadhand_tick(&self, now_ms: u64) -> DeadhandTick {
@@ -430,14 +433,17 @@ impl DesktopState {
     }
 
     /// Records that the app is unlocked at `now_ms`, for the inactivity timer.
-    /// The core retains failed writes as pending activity and retries them even locked.
+    /// The core retains failed writes as pending activity and retries them even locked; an
+    /// unwritten presence is not the last one, so the timer looks again after
+    /// [`MIN_DEADHAND_WAIT`] rather than a whole [`PRESENCE_INTERVAL_MS`].
     pub(super) fn record_deadhand_presence(&self, now_ms: u64) {
-        if let Err(error) = self.app.record_deadhand_presence(now_ms) {
-            tracing::warn!(%error, "the deadhand presence write is pending");
+        match self.app.record_deadhand_presence(now_ms) {
+            Ok(()) => self
+                .deadhand
+                .last_presence_ms
+                .store(now_ms, Ordering::Release),
+            Err(error) => tracing::warn!(%error, "the deadhand presence write is pending"),
         }
-        self.deadhand
-            .last_presence_ms
-            .store(now_ms, Ordering::Release);
     }
 
     pub(crate) fn flush_deadhand_activity(&self) {
@@ -463,8 +469,13 @@ impl DesktopState {
         &self.deadhand.wake
     }
 
-    /// How long the inactivity timer sleeps now; `None` until [`Self::deadhand_woken`].
+    /// How long the inactivity timer sleeps now; `None` until [`Self::deadhand_woken`]. Its
+    /// settings read (which may retry a pending activity write) runs as store work.
     pub(crate) fn deadhand_next_wait(&self) -> Option<Duration> {
+        hub_app::run_store_work(|| self.deadhand_next_wait_inline())
+    }
+
+    fn deadhand_next_wait_inline(&self) -> Option<Duration> {
         let Ok(now) = now_ms() else {
             return Some(MAX_DEADHAND_WAIT);
         };

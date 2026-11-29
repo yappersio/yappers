@@ -354,8 +354,17 @@ fn clip(text: &str) -> String {
     text.chars().take(MAX_TEXT_CHARS).collect()
 }
 
-/// #173: the whole locked-notice decision: the chat the notification names, whether it is
-/// locked, and the host's own content-free words. A locked chat is rewritten whatever the
+/// The webview's content-free words when they are usable: not blank and short.
+fn content_free(words: &str) -> Option<&str> {
+    let words = words.trim();
+    (!words.is_empty() && words.chars().count() <= 256).then_some(words)
+}
+
+/// The whole locked-notice decision. H6: while the app is locked every notice is the locked
+/// app's, with no click target, whatever the webview sent: the notice engine already sends that
+/// one, and the host keeps it so even when a caller does not (`state/app_lock.rs`: a locked app's
+/// notifications carry no content). #173: otherwise the chat the notification names, whether it
+/// is locked, and the host's own content-free words. A locked chat is rewritten whatever the
 /// session's state, because a toast outlives the Locked view.
 fn locked_rewrite(
     state: &DesktopState,
@@ -363,6 +372,11 @@ fn locked_rewrite(
     target: Option<String>,
     copy: &crate::background_notify::ChatLockNoticeCopy,
 ) -> Option<(String, String, Option<String>)> {
+    let notice = content_free(&copy.notice_one).unwrap_or("New message");
+    if state.app_ui_locked() {
+        let body = content_free(&copy.app_locked).unwrap_or(notice);
+        return Some(("Yappers".to_owned(), body.to_owned(), None));
+    }
     let locked = history
         .and_then(|history| locked_target(&history.target))
         .or_else(|| {
@@ -374,12 +388,6 @@ fn locked_rewrite(
     if !state.chat_lock_is_locked(locked) {
         return None;
     }
-    let notice = copy.notice_one.trim();
-    let notice = if notice.is_empty() || notice.chars().count() > 256 {
-        "New message"
-    } else {
-        notice
-    };
     Some(locked_notice(
         target,
         state.chat_lock_entry_hidden(),
@@ -796,6 +804,7 @@ mod tests {
         let copy = crate::background_notify::ChatLockNoticeCopy {
             notice_one: "Yeni mesaj".to_owned(),
             notice_many: "Yeni mesajlar".to_owned(),
+            ..Default::default()
         };
 
         let (title, body, kept) =
@@ -809,6 +818,7 @@ mod tests {
         let empty = crate::background_notify::ChatLockNoticeCopy {
             notice_one: "   ".to_owned(),
             notice_many: String::new(),
+            ..Default::default()
         };
         assert_eq!(
             locked_rewrite(&state, Some(&history), target.clone(), &empty)
@@ -819,6 +829,7 @@ mod tests {
         let over_long = crate::background_notify::ChatLockNoticeCopy {
             notice_one: "x".repeat(257),
             notice_many: String::new(),
+            ..Default::default()
         };
         assert_eq!(
             locked_rewrite(&state, Some(&history), target.clone(), &over_long)
@@ -834,6 +845,51 @@ mod tests {
                 .unwrap()
                 .2,
             None
+        );
+    }
+
+    /// H6: while the app is locked every notice is content-free and opens nothing, whatever the
+    /// webview sent and whether or not its chat is locked.
+    #[tokio::test]
+    async fn an_app_lock_makes_every_notice_content_free() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = crate::state::DesktopState::open(Some(directory.path())).unwrap();
+        state
+            .create_account_with_password(Some("app password".to_owned()))
+            .await
+            .unwrap();
+        let peer = crate::state::encode_id(&[7; 32]);
+        let history: NotificationHistory = serde_json::from_value(serde_json::json!({
+            "accountId": "owner",
+            "target": {"kind": "direct", "peerAccountId": peer}
+        }))
+        .unwrap();
+        let target = Some(format!(
+            "{{\"kind\":\"direct\",\"peerAccountId\":\"{peer}\"}}"
+        ));
+        let copy = crate::background_notify::ChatLockNoticeCopy {
+            notice_one: "Yeni mesaj".to_owned(),
+            notice_many: "Yeni mesajlar".to_owned(),
+            ..Default::default()
+        };
+        state.app_lock().unwrap();
+        assert_eq!(
+            locked_rewrite(&state, Some(&history), target.clone(), &copy),
+            Some(("Yappers".to_owned(), "Yeni mesaj".to_owned(), None))
+        );
+        // A notice that names no conversation is still rewritten.
+        assert_eq!(
+            locked_rewrite(&state, None, None, &copy),
+            Some(("Yappers".to_owned(), "Yeni mesaj".to_owned(), None))
+        );
+        // The locked app's own words win when the webview sends them.
+        let words = crate::background_notify::ChatLockNoticeCopy {
+            app_locked: "Yeni bir şey var.".to_owned(),
+            ..copy.clone()
+        };
+        assert_eq!(
+            locked_rewrite(&state, Some(&history), target, &words),
+            Some(("Yappers".to_owned(), "Yeni bir şey var.".to_owned(), None))
         );
     }
 

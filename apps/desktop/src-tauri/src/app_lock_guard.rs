@@ -56,7 +56,6 @@ pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[
     "dm_history_share_pending",
     "dm_history_share_state",
     "friend_request_sources",
-    "friend_short_code",
     "get_account_sync_diagnostic",
     "get_activity_page",
     "get_app_health",
@@ -89,7 +88,6 @@ pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[
     "pending_sends_discard",
     "pending_sends_list",
     "pending_sends_mark",
-    "permanent_friend_code",
     "profile_avatar",
     "push_settings_get",
     "push_token_updated",
@@ -202,6 +200,9 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "gif_provider_key_test",
     "gif_provider_page",
     "scoped_set_automod",
+    // Each read may make a code and always publishes a fresh friend invite under it.
+    "friend_short_code",
+    "permanent_friend_code",
     "bot_owner_confirm",
     "bot_owner_issue_code",
     "bot_owner_enter_code",
@@ -780,5 +781,18 @@ mod tests {
             assert!(REFUSED_WHILE_LOCKED.contains(&command), "{command}");
             assert!(!ALLOWED_WHILE_LOCKED.contains(&command), "{command}");
         }
+    }
+
+    /// H5: a locked app publishes no friend invite: asking for the short or the permanent friend
+    /// code may make one and always publishes a fresh invite under it. Only the local read of the
+    /// code already made stays allowed (the hidden identity strip); the republisher keeps live
+    /// codes resolvable on its own.
+    #[test]
+    fn friend_code_publication_is_refused_while_locked() {
+        for command in ["friend_short_code", "permanent_friend_code"] {
+            assert!(REFUSED_WHILE_LOCKED.contains(&command), "{command}");
+            assert!(!ALLOWED_WHILE_LOCKED.contains(&command), "{command}");
+        }
+        assert!(ALLOWED_WHILE_LOCKED.contains(&"current_friend_short_code"));
     }
 }

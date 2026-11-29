@@ -37,6 +37,16 @@ fn unavailable() -> CommandError {
     CommandError::from_code("biometric_unavailable")
 }
 
+/// Deletes this account's biometric platform key (Android Keystore, iOS Keychain). Setting,
+/// changing or removing the app password re-seals the vault and turns the biometric unlock off
+/// (`hub_app::app_password`): the wrap the key opened is gone, so the key goes too. Nothing here
+/// on a platform without a biometric unlock.
+pub(crate) fn forget_platform_key(state: &crate::state::DesktopState) {
+    if let Ok(alias) = native::alias(state) {
+        native::delete(alias);
+    }
+}
+
 #[tauri::command]
 pub async fn lock_settings_status(state: Active) -> Result<LockSettingsStatus, CommandError> {
     let offer = state.biometric_offer().map_err(CommandError::from)?;

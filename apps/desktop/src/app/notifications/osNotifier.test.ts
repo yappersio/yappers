@@ -31,6 +31,8 @@ function fakeApi(overrides: Partial<NotificationApi> = {}): NotificationApi {
 
 const notice = { title: "Atlas", body: "hello" };
 const words = { noticeOne: "New message", noticeMany: "{count} new messages" };
+/** The locked app's notice body every request carries (H6), English until the lock owner sets it. */
+const APP_LOCKED = "You have new activity. Unlock Yappers to see it.";
 
 describe("the system notifier", () => {
   it("sends the reader's two locked-chat words with a plain direct notice", async () => {
@@ -44,7 +46,7 @@ describe("the system notifier", () => {
     createOsNotifier(() => turkish, api).show(notice);
     await flush();
     expect(api.sendNotification).toHaveBeenCalledWith(
-      expect.objectContaining({ copy: turkish }),
+      expect.objectContaining({ copy: { ...turkish, appLocked: APP_LOCKED } }),
     );
   });
 
@@ -56,7 +58,7 @@ describe("the system notifier", () => {
       title: "Atlas",
       body: "hello",
       target: null,
-      copy: words,
+      copy: { ...words, appLocked: APP_LOCKED },
     });
   });
 
@@ -73,13 +75,13 @@ describe("the system notifier", () => {
       title: "Atlas",
       body: "hello",
       target: encodeNoticeTarget({ kind: "direct", peerAccountId: "peer-1" }),
-      copy: words,
+      copy: { ...words, appLocked: APP_LOCKED },
     });
     expect(api.sendNotification).toHaveBeenNthCalledWith(2, {
       title: "Atlas",
       body: "hello",
       target: encodeNoticeTarget({ kind: "channel", spaceId: "space-1", channelId: "channel-1" }),
-      copy: words,
+      copy: { ...words, appLocked: APP_LOCKED },
     });
   });
 
@@ -157,7 +159,7 @@ describe("the native functions", () => {
       title: "Atlas",
       body: "hello",
       target: encodeNoticeTarget({ kind: "person", accountId: "friend-1" }),
-      copy: words,
+      copy: { ...words, appLocked: APP_LOCKED },
     });
   });
 });

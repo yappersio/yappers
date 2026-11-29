@@ -688,3 +688,76 @@ async fn the_unlocked_owner_heals_a_saved_forward_clock_excursion_on_its_next_ti
     assert_eq!(settings.last_unlocked_at_ms, Some(corrected));
     assert_eq!(settings.wipe_due_at_ms, Some(corrected + 4 * DAY_MS));
 }
+
+/// Turns the inactivity timer on, then makes the activity record unwritable: a non-empty
+/// directory stands where it goes. Returns the directory and when the timer was turned on.
+async fn timer_with_unwritable_activity(
+    directory: &Path,
+) -> (DesktopState, u64, std::path::PathBuf) {
+    let state = password_state(directory).await;
+    let proof = words_proof(&state).await;
+    let start = state
+        .deadhand_set_inactivity(PASSWORD.to_owned(), Some(3), Some(proof))
+        .await
+        .unwrap()
+        .last_unlocked_at_ms
+        .unwrap();
+    let blocked = directory.join("deadhand.activity");
+    if blocked.is_file() {
+        std::fs::remove_file(&blocked).unwrap();
+    }
+    std::fs::create_dir(&blocked).unwrap();
+    std::fs::write(blocked.join("keep"), b"x").unwrap();
+    (state, start, blocked)
+}
+
+/// M20: a presence that could not be written is looked at again after the shortest wait, not
+/// after the hour a recorded one waits; once written it is the one the timer counts from.
+#[tokio::test]
+async fn a_presence_that_could_not_be_written_is_retried_after_a_minute() {
+    let directory = tempfile::tempdir().unwrap();
+    let (state, start, blocked) = timer_with_unwritable_activity(directory.path()).await;
+    let now = start + PRESENCE_INTERVAL_MS;
+    assert_eq!(state.deadhand_tick(now), DeadhandTick::Idle);
+    let last = state.deadhand.last_presence_ms.load(Ordering::Acquire);
+    assert_ne!(last, now, "an unwritten presence is not the last one");
+    assert_eq!(
+        next_deadhand_wait(now, Some(false), true, None, last),
+        Some(MIN_DEADHAND_WAIT)
+    );
+    std::fs::remove_dir_all(&blocked).unwrap();
+    let retry = now + MIN_DEADHAND_WAIT.as_millis() as u64;
+    assert_eq!(state.deadhand_tick(retry), DeadhandTick::Idle);
+    assert_eq!(
+        state.deadhand.last_presence_ms.load(Ordering::Acquire),
+        retry
+    );
+    assert_eq!(
+        state.deadhand_status().unwrap().last_unlocked_at_ms,
+        Some(retry)
+    );
+}
+
+/// H23: the timer's tick writes and retries files; on a one-worker runtime another task still
+/// runs while it does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn a_slow_timer_tick_leaves_the_worker_to_other_tasks() {
+    let directory = tempfile::tempdir().unwrap();
+    let (state, _, _blocked) = timer_with_unwritable_activity(directory.path()).await;
+    let ticker = tokio::spawn(async move {
+        let ticked = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // Spawned from the worker that runs the tick, so it waits for that worker.
+        let other = tokio::spawn({
+            let ticked = std::sync::Arc::clone(&ticked);
+            async move { ticked.load(Ordering::Acquire) }
+        });
+        // The failing write retries with sleeps between its attempts, as a busy disk makes it.
+        assert_eq!(state.deadhand_tick_now(), DeadhandTick::Idle);
+        ticked.store(true, Ordering::Release);
+        other.await.unwrap()
+    });
+    assert!(
+        !ticker.await.unwrap(),
+        "no other task ran while the tick was still working"
+    );
+}

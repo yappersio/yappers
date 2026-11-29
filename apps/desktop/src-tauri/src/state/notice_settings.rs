@@ -4,7 +4,9 @@
 //! must follow that account's settings, not the one the page has open. The page writes the
 //! policy and the notice language here whenever it saves them; the light runtime reads the same
 //! per-slot file before it starts its watchers. A missing file is the default: direct-message
-//! notices are on, content shows, and the system language applies. A light runtime only serves
+//! notices are on, content shows, and the system language applies. A file that exists but cannot
+//! be read (damaged, or written by a newer app) may have turned content off, so it reads as the
+//! default with content hidden until the page saves again. A light runtime only serves
 //! direct messages and calls, so "direct" is the only open policy it can use.
 
 use std::{collections::BTreeMap, io, path::Path, sync::Mutex};
@@ -148,7 +150,8 @@ impl AccountNoticeSettings {
 
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
 
-/// Reads the slot's notice settings; a missing file is the default and a damaged one is logged.
+/// Reads the slot's notice settings; a missing file is the default, and an unreadable one is
+/// logged and hides content.
 pub(crate) fn read(data_dir: &Path) -> AccountNoticeSettings {
     match read_settings_file_with_limit::<AccountNoticeSettings>(
         &data_dir.join(NOTICE_SETTINGS_FILE),
@@ -157,8 +160,11 @@ pub(crate) fn read(data_dir: &Path) -> AccountNoticeSettings {
         Ok(Some(settings)) => settings.bounded(),
         Ok(None) => AccountNoticeSettings::default(),
         Err(error) => {
-            tracing::warn!(%error, "notice settings could not be read; using the defaults");
-            AccountNoticeSettings::default()
+            tracing::warn!(%error, "notice settings could not be read; notices show no content");
+            AccountNoticeSettings {
+                show_content: false,
+                ..AccountNoticeSettings::default()
+            }
         }
     }
 }
@@ -277,16 +283,34 @@ mod tests {
         assert_eq!(settings.policy, NoticePolicy::None);
     }
 
+    /// M20: a file that exists but cannot be read (damaged, or written by a newer app) may hold
+    /// "content off": its light runtime still notifies of direct messages, but with no content.
     #[test]
-    fn a_damaged_file_reads_as_the_defaults() {
+    fn an_unreadable_file_notifies_without_content() {
+        for bytes in [
+            &b"{\"version\":1,\"value\":{\"policy\":\"bogus\"}}"[..],
+            &b"not json"[..],
+            &b"{\"version\":999,\"value\":{}}"[..],
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            std::fs::write(directory.path().join(NOTICE_SETTINGS_FILE), bytes).unwrap();
+            let settings = read(directory.path());
+            assert!(!settings.show_content, "{}", String::from_utf8_lossy(bytes));
+            assert!(settings.notifies());
+        }
+    }
+
+    /// The page's next save replaces what the unreadable file left.
+    #[test]
+    fn a_save_over_an_unreadable_file_takes_the_page_policy() {
         let directory = tempfile::tempdir().unwrap();
-        std::fs::write(
-            directory.path().join(NOTICE_SETTINGS_FILE),
-            b"{\"version\":1,\"value\":{\"policy\":\"bogus\"}}",
-        )
+        std::fs::write(directory.path().join(NOTICE_SETTINGS_FILE), b"not json").unwrap();
+        update(directory.path(), |settings| {
+            settings.policy = NoticePolicy::Direct;
+            settings.show_content = true;
+        })
         .unwrap();
-        let settings = read(directory.path());
-        assert_eq!(settings, AccountNoticeSettings::default());
+        assert!(read(directory.path()).show_content);
     }
 
     #[test]

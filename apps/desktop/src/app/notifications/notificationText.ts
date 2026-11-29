@@ -33,6 +33,8 @@ export function notificationCopy(locale: Locale): NotificationCopy {
 export interface ChatLockNoticeCopy {
   noticeOne: string;
   noticeMany: string;
+  /** H6: the locked app's notice body; the host puts it on every notice while the app is locked. */
+  appLocked?: string;
 }
 
 export interface Notice {
