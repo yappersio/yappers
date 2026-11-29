@@ -964,10 +964,7 @@ fn format_crons(crons: &Value) -> String {
             time(&job["last_run_ms"]),
         ));
     }
-    lines.join(
-        "
-",
-    )
+    lines.join("\n")
 }
 
 fn pretty(value: &Value) -> String {
@@ -1610,10 +1607,7 @@ mod tests {
                     "last 2026-11-28 06:00 (error: boom)"
                 ),
             ]
-            .join(
-                "
-"
-            )
+            .join("\n")
         );
     }
 

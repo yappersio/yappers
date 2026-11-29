@@ -1649,11 +1649,7 @@ pub(crate) mod tests {
         use std::io::{BufRead, Write};
         let mut out = std::io::stdout();
         // The harness has printed `test ... ` without a newline: end that line first.
-        out.write_all(
-            b"
-",
-        )
-        .unwrap();
+        out.write_all(b"\n").unwrap();
         let mut say = |value: Value| {
             let mut line = serde_json::to_vec(&value).unwrap();
             line.push(b'\n');
