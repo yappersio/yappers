@@ -1387,6 +1387,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
           channelId={settingsChannelId}
           channelName={settingsTarget?.name ?? ""}
           channelIcon={settingsTarget?.icon ?? null}
+          channelCover={settingsTarget?.cover ?? null}
           channelType={settingsTarget?.channelType ?? null}
           accessEntry={accessEntry}
           categoryName={categories.find((category) => category.categoryId === settingsTarget?.categoryId)?.name ?? null}

@@ -56,6 +56,8 @@ const TOKYO_CREW = {
     ],
   },
   avatar: { from: "#ff5f6d", to: "#ffc371", glyph: "TC", available: true },
+  // The banner across the top of the Space's channel list (fixtures/covers.mjs).
+  banner: { from: "#ff5f6d", to: "#3a1c71", accent: "#ffd27a", focalX: 50, focalY: 50 },
   joinPolicy: "approval",
   historyPolicy: "all_retained",
   members: ["aiko", "deniz", "kenji", "elif", "mert", "sofia", "noah"],
@@ -108,6 +110,8 @@ const TOKYO_CREW = {
       access: open,
       unread: 3,
       topic: "Trip planning, food and everyday chatter for the crew",
+      // The cover behind the channel header (fixtures/covers.mjs).
+      cover: { from: "#1fa2ff", to: "#a259ff", accent: "#ffe27a", focalX: 70, focalY: 30 },
     },
     {
       key: "trip-planning",

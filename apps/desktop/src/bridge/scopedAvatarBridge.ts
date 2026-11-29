@@ -77,14 +77,14 @@ function parseScopedSpaceAvatarImage(value: unknown): ScopedSpaceAvatarImage {
   };
 }
 
-function parseScopedSpaceAvatarImageResponse(value: unknown): ScopedSpaceAvatarImageResponse {
+export function parseScopedSpaceAvatarImageResponse(value: unknown): ScopedSpaceAvatarImageResponse {
   const response = record(value, "Scoped space avatar image response");
   exactKeys(response, ["image"], "Scoped space avatar image response");
   const image = response.image === null ? null : parseScopedSpaceAvatarImage(response.image);
   return { image };
 }
 
-function parseScopedFetchSpaceAvatarResponse(value: unknown): ScopedFetchSpaceAvatarResponse {
+export function parseScopedFetchSpaceAvatarResponse(value: unknown): ScopedFetchSpaceAvatarResponse {
   const response = record(value, "Scoped fetch space avatar response");
   exactKeys(response, ["fetched"], "Scoped fetch space avatar response");
   assertBoolean(response.fetched, "Scoped fetch space avatar response fetched");
