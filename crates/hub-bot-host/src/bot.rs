@@ -122,6 +122,28 @@ pub struct Settings {
     /// its user and no two bots share one.
     #[serde(default)]
     pub script_user: Option<String>,
+    /// The kv store's total set for this bot by its operator (`bot set --kv-limit`); `None`
+    /// follows the host's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kv_limit: Option<KvLimit>,
+}
+
+/// A kv limit an operator set: bytes, or no limit but the disk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KvLimit {
+    Bytes(u64),
+    Unlimited,
+}
+
+impl KvLimit {
+    /// `None` for unlimited, as [`crate::kv::KvStore::set_limit`] takes it.
+    pub fn bytes(self) -> Option<u64> {
+        match self {
+            Self::Bytes(bytes) => Some(bytes),
+            Self::Unlimited => None,
+        }
+    }
 }
 
 /// The user a bot gets from `pool`: a never-used one first, then the one freed longest ago
@@ -298,7 +320,11 @@ impl Bot {
             settings.save(root)?;
         }
         account.set_mirror_file_modes(&settings.mirrors);
+        let kv_limit = settings.kv_limit;
         let host = BotHost::new(name, account, limits);
+        if let Some(limit) = kv_limit {
+            host.kv().set_limit(limit.bytes());
+        }
         let wanted: Vec<String> = settings.mirrors.keys().cloned().collect();
         let bot = Arc::new_cyclic(|me: &Weak<Self>| Self {
             name: name.to_owned(),
@@ -593,6 +619,18 @@ impl Bot {
 
     /// The operator lets owners install code on this server bot, or stops it. A local bot
     /// refuses: only its own user installs code, in the app.
+    /// The operator sets this bot's kv limit (`None`: back to the host's default). It applies
+    /// at once; a store already past a lowered limit keeps its data and takes only writes that
+    /// shrink it.
+    pub fn set_kv_limit(&self, limit: Option<KvLimit>) -> Result<(), ControlError> {
+        self.update(|s| s.kv_limit = limit)?;
+        self.host.kv().set_limit(match limit {
+            Some(limit) => limit.bytes(),
+            None => self.host.limits().kv_limit,
+        });
+        Ok(())
+    }
+
     pub fn set_allow_owner_install(&self, on: bool) -> Result<(), ControlError> {
         if on && self.local {
             return Err(forbidden(
@@ -718,6 +756,7 @@ impl Bot {
             "historyBytes": total.saturating_sub(files).saturating_sub(kv).saturating_sub(logs),
             "filesBytes": files,
             "kvBytes": kv,
+            "kvLimit": self.host.kv().limit(),
             "logBytes": logs,
             "packageBytes": tree_bytes(&self.root.join(PACKAGE_DIR)),
         })
@@ -1175,9 +1214,31 @@ impl Bot {
 
 /// `--limit`: bytes, with an optional K/M/G/T suffix (powers of 1024), or `unlimited`; at
 /// least 1G.
+/// A kv limit: `unlimited`, or a size of at least 1M (`64M`, `4G`, ...).
+pub fn parse_kv_limit(text: &str) -> Result<KvLimit, String> {
+    match parse_size(text) {
+        Some(None) => Ok(KvLimit::Unlimited),
+        Some(Some(bytes)) if bytes >= 1 << 20 => Ok(KvLimit::Bytes(bytes)),
+        _ => Err(format!(
+            "the kv limit must be at least 1M (e.g. 256M, 4G) or unlimited, not {text}"
+        )),
+    }
+}
+
 pub fn parse_limit(text: &str) -> Result<Option<u64>, String> {
-    if text.eq_ignore_ascii_case("unlimited") {
-        return Ok(None);
+    match parse_size(text) {
+        Some(None) => Ok(None),
+        Some(Some(bytes)) if bytes >= 1 << 30 => Ok(Some(bytes)),
+        _ => Err(format!(
+            "the limit must be at least 1G (e.g. 25G) or unlimited, not {text}"
+        )),
+    }
+}
+
+/// `unlimited` (`Some(None)`) or a size such as `512K`, `64M`, `25G`, `2T` (`Some(Some(n))`).
+fn parse_size(text: &str) -> Option<Option<u64>> {
+    if text.trim().eq_ignore_ascii_case("unlimited") {
+        return Some(None);
     }
     let upper = text.trim().to_ascii_uppercase();
     let trimmed = upper.trim_end_matches('B');
@@ -1193,9 +1254,7 @@ pub fn parse_limit(text: &str) -> Result<Option<u64>, String> {
         .parse::<u64>()
         .ok()
         .and_then(|n| n.checked_mul(unit))
-        .filter(|bytes| *bytes >= 1 << 30)
         .map(Some)
-        .ok_or_else(|| format!("the limit must be at least 1G (e.g. 25G) or unlimited, not {text}"))
 }
 
 /// A bot managed in-process: the CLI, and the desktop app for its local bots.
@@ -2077,6 +2136,50 @@ mod tests {
         std::fs::create_dir_all(bots.join("sdk-js")).unwrap();
         let names: Vec<String> = list_roots(&bots).into_iter().map(|(n, _)| n).collect();
         assert_eq!(names, ["dice", "echo"]);
+    }
+
+    /// The operator's kv limit is kept in the bot's settings, applies at once and after a
+    /// reopen, and `default` goes back to the host's.
+    #[tokio::test]
+    async fn the_kv_limit_is_set_kept_and_reset() {
+        let root = tempfile::tempdir().unwrap();
+        let (bot, _account) = open_bot(root.path()).await;
+        assert_eq!(bot.host().kv().limit(), Some(crate::kv::DEFAULT_LIMIT));
+        assert_eq!(bot.storage()["kvLimit"], crate::kv::DEFAULT_LIMIT);
+        bot.set_kv_limit(Some(parse_kv_limit("4G").unwrap()))
+            .unwrap();
+        assert_eq!(bot.host().kv().limit(), Some(4 << 30));
+        bot.set_kv_limit(Some(parse_kv_limit("unlimited").unwrap()))
+            .unwrap();
+        assert_eq!(bot.host().kv().limit(), None);
+        assert!(bot.storage()["kvLimit"].is_null());
+        bot.shutdown().await;
+        drop(bot);
+        let (reopened, _account) = open_bot_again(root.path()).await;
+        assert_eq!(reopened.host().kv().limit(), None, "kept across a reopen");
+        reopened.set_kv_limit(None).unwrap();
+        assert_eq!(reopened.host().kv().limit(), Some(crate::kv::DEFAULT_LIMIT));
+        reopened.shutdown().await;
+        assert_eq!(parse_kv_limit("256M").unwrap(), KvLimit::Bytes(256 << 20));
+        assert!(parse_kv_limit("512K").is_err());
+        assert!(parse_kv_limit("lots").is_err());
+    }
+
+    async fn open_bot_again(root: &Path) -> (Arc<Bot>, Arc<fake::FakeAccount>) {
+        let bots = root.join("bots");
+        let bot_root = bots.join("echo");
+        let account = fake::FakeAccount::new(&bot_root.join(ACCOUNT_DIR));
+        let bot = Bot::open(
+            "echo",
+            &bot_root,
+            &bots,
+            account.clone(),
+            Limits::default(),
+            false,
+            Arc::default(),
+        )
+        .unwrap();
+        (bot, account)
     }
 
     #[test]

@@ -114,7 +114,8 @@ class Bot {
     this.name = null;
     this.account = null;
     this.spaces = [];
-    // The bot's own key-value storage on the server: sealed, kept across restarts, 1 MiB.
+    // The bot's own key-value storage on the server: sealed, kept across restarts, 256 MiB
+    // unless the operator set another total.
     this.kv = {
       get: (key) => this._request("kv_get", { key }).then((r) => r.value ?? null),
       set: (key, value) => this._request("kv_set", { key, value }),

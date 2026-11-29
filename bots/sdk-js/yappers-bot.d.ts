@@ -640,7 +640,7 @@ export interface Bot {
   subscribe(options?: SubscribeOptions): Promise<SubscriptionResult>;
   /** One Yapp's updates, dispatched on `payload.type`. */
   yapp(instance: string): YappHandle;
-  /** The bot's own key-value storage on the server (1 MiB; keys up to 128 bytes). */
+  /** The bot's own key-value storage on the server (256 MiB by default; keys up to 128 bytes). */
   readonly kv: KeyValueStore;
 }
 
@@ -660,7 +660,7 @@ export interface KvList {
 export interface KeyValueStore {
   /** The stored value, or null. */
   get(key: string): Promise<unknown>;
-  /** Fails with code `quota` past 1 MiB in total, `invalid` past 64 KiB per value. */
+  /** Fails with code `quota` past the bot's total (or a full disk), `invalid` past 64 KiB per value. */
   set(key: string, value: unknown): Promise<unknown>;
   delete(key: string): Promise<unknown>;
   list(options?: KvListOptions): Promise<KvList>;

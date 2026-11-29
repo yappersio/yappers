@@ -670,7 +670,8 @@ class Bot:
 
     @property
     def kv(self) -> "KeyValueStore":
-        """The bot's own key-value storage on the server: sealed, kept across restarts, 1 MiB."""
+        """The bot's own key-value storage on the server: sealed, kept across restarts, 256 MiB
+        unless the operator set another total."""
         return KeyValueStore(self)
 
     async def _request(self, type_name: str, fields: dict[str, Any]) -> Any:
@@ -1053,8 +1054,9 @@ class MessageRef(dict):
 
 
 class KeyValueStore:
-    """`bot.kv`: keys are 1-128 UTF-8 bytes, a value is any JSON up to 64 KiB, 1 MiB in total.
-    A full store raises BotError with code `quota`."""
+    """`bot.kv`: keys are 1-128 UTF-8 bytes, a value is any JSON up to 64 KiB,
+    256 MiB in total unless the operator set another. A full store (or disk)
+    raises BotError with code `quota`."""
 
     def __init__(self, bot: Any) -> None:
         self._bot = bot

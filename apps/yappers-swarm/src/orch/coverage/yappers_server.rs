@@ -337,7 +337,7 @@ async fn exercise(
     let status = control(loaded, ControlCommand::Status).await?;
     let storage = &status["storage"];
     let kv_bytes = storage["kvBytes"].as_u64().ok_or("no kv bytes")?;
-    if kv_bytes > hub_bot_host::kv::MAX_TOTAL_BYTES as u64 {
+    if kv_bytes > hub_bot_host::kv::DEFAULT_LIMIT {
         return Err(format!("kv over quota: {kv_bytes}"));
     }
     if storage["filesBytes"].as_u64() != Some(0) {

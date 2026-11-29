@@ -15,6 +15,8 @@ default = ["host"]
 host = [
     "dep:data-encoding",
     "dep:hub-store",
+    "dep:hub-crypto",
+    "dep:redb",
     "dep:hub-net",
     "dep:reqwest",
     "dep:sha2",
@@ -32,6 +34,9 @@ data-encoding = { workspace = true, optional = true }
 hub-app.workspace = true
 hub-core.workspace = true
 hub-store = { workspace = true, optional = true }
+# The kv store: its own redb database, pages encrypted under the folder's data-at-rest key.
+hub-crypto = { workspace = true, optional = true }
+redb = { workspace = true, optional = true }
 # The TLS roots and provider for plain HTTPS (bot package downloads), as the desktop's link fetch.
 hub-net = { workspace = true, optional = true }
 reqwest = { version = "=0.13.4", default-features = false, features = ["rustls-no-provider"], optional = true }
@@ -56,8 +61,6 @@ windows-sys = { version = "=0.61.2", features = [
 ] }
 
 [dev-dependencies]
-# The add service's tests sign real add requests with a test account's device.
-hub-crypto.workspace = true
 # Test folders keep their data-at-rest key in memory.
 hub-store = { workspace = true, features = ["test-support"] }
 tempfile = "=3.20.0"

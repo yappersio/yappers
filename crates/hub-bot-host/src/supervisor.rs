@@ -115,6 +115,8 @@ pub struct Limits {
     pub config_dir: Option<std::path::PathBuf>,
     /// How long a stopped script has after its `stop` event before it is killed.
     pub stop_grace: Duration,
+    /// The kv store's total unless the bot's own setting says otherwise; `None` is unlimited.
+    pub kv_limit: Option<u64>,
 }
 
 impl Default for Limits {
@@ -130,6 +132,7 @@ impl Default for Limits {
             sandbox: false,
             config_dir: None,
             stop_grace: STOP_GRACE,
+            kv_limit: Some(crate::kv::DEFAULT_LIMIT),
         }
     }
 }

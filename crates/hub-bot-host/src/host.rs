@@ -578,9 +578,11 @@ impl BotHost {
     /// The host of `account`'s bot; its kv store and log live sealed in the account's folder.
     pub fn new(name: &str, account: Arc<dyn BotAccount>, limits: Limits) -> Arc<Self> {
         let dir = account.data_dir();
+        let kv = KvStore::open(&dir);
+        kv.set_limit(limits.kv_limit);
         Arc::new(Self {
             name: name.to_owned(),
-            kv: KvStore::open(&dir),
+            kv,
             logs: LogRing::open(&dir),
             account,
             running: Mutex::new(None),
@@ -749,7 +751,6 @@ impl BotHost {
                 .append(&format!("[host] the script's temporary files: {error}"));
         }
         lock(&self.commands).clear();
-        let _ = self.kv.flush();
         let _ = lock(&self.schedules).flush();
         let _ = self.logs.flush();
     }
@@ -855,7 +856,6 @@ impl BotHost {
         let mut yapp_serials = self.prime_yapps().await;
         self.primed.store(true, Ordering::Relaxed);
         let mut dirty_yapps: BTreeSet<String> = BTreeSet::new();
-        let mut flush = tokio::time::interval(crate::kv::FLUSH_EVERY);
         let mut polls = tokio::time::interval(Duration::from_secs(15));
         loop {
             if self.listen_dirty.swap(false, Ordering::Relaxed) {
@@ -872,10 +872,6 @@ impl BotHost {
                 continue;
             }
             tokio::select! {
-                _ = flush.tick() => {
-                    self.kv.flush_if_due();
-                    continue;
-                }
                 _ = polls.tick() => {
                     if !self.is_running() {
                         continue;
@@ -1442,9 +1438,19 @@ impl BotHost {
             .ok_or_else(|| Refusal::new(ErrorCode::NotFound, "no such message"))
     }
 
-    fn kv_refused(error: KvError) -> Refusal {
+    fn kv_refused(&self, error: KvError) -> Refusal {
         match error {
-            KvError::Quota => Refusal::new(ErrorCode::Quota, "the bot's store is full (1 MiB)"),
+            KvError::Quota => Refusal::new(
+                ErrorCode::Quota,
+                format!(
+                    "the bot's store is full ({} bytes); its operator can raise the limit",
+                    self.kv.limit().unwrap_or(u64::MAX)
+                ),
+            ),
+            KvError::Unwritable => Refusal::new(
+                ErrorCode::Quota,
+                "the bot's store could not be written (the disk may be full)",
+            ),
             KvError::Invalid(reason) => Refusal::invalid(reason),
         }
     }
@@ -1807,7 +1813,10 @@ impl BotHost {
                 )
             }
             "kv_get" => {
-                let value = self.kv.get(text(&body, "key")?).map_err(Self::kv_refused)?;
+                let value = self
+                    .kv
+                    .get(text(&body, "key")?)
+                    .map_err(|e| self.kv_refused(e))?;
                 Ok(json!({"value": value}))
             }
             "kv_set" => {
@@ -1816,14 +1825,14 @@ impl BotHost {
                 }
                 self.kv
                     .set(text(&body, "key")?, body["value"].clone())
-                    .map_err(Self::kv_refused)?;
+                    .map_err(|e| self.kv_refused(e))?;
                 Ok(json!({}))
             }
             "kv_delete" => {
                 let deleted = self
                     .kv
                     .delete(text(&body, "key")?)
-                    .map_err(Self::kv_refused)?;
+                    .map_err(|e| self.kv_refused(e))?;
                 Ok(json!({"deleted": deleted}))
             }
             "kv_list" => {

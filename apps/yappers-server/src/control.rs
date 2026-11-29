@@ -51,6 +51,8 @@ pub enum Request {
     BotAddCode { bot: String },
     /// `bot add-policy`: who may add the bot by its add code.
     BotAddPolicy { bot: String, policy: String },
+    /// `bot set --kv-limit`: the bot's kv store total (`4G`, `unlimited`, or `default`).
+    BotKvLimit { bot: String, limit: String },
 }
 
 #[derive(Serialize, Deserialize)]
