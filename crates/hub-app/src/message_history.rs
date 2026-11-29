@@ -430,7 +430,7 @@ impl<'app> MessageHistoryUseCases<'app> {
             .store()
             .message_archive()
             .page(local_account, peer, before, limit)?;
-        self.open_page(device, local_account, peer, page)
+        self.open_page(device, local_account, peer, page, true)
     }
 
     /// The newest page of the conversation with `peer` cut to what a DM list row shows: its
@@ -447,6 +447,12 @@ impl<'app> MessageHistoryUseCases<'app> {
             .store()
             .message_archive()
             .page(local_account, peer, None, limit)?;
+        // A device none of the whole page was sealed for opens no row, as it opens no page;
+        // told from the rows' device binding, which opens nothing.
+        let for_this_device = page
+            .messages
+            .iter()
+            .any(|message| message.binding(device).is_ok());
         // H24: chosen from the sealed rows' own metadata, so a read DM is never opened.
         let (seq, created) = (page.read_through_seq, page.read_through_created_at_ms);
         let mut newest = true;
@@ -460,7 +466,7 @@ impl<'app> MessageHistoryUseCases<'app> {
                 .iter()
                 .any(|message| message.delivery_id() == edit.target())
         });
-        self.open_page(device, local_account, peer, page)
+        self.open_page(device, local_account, peer, page, !for_this_device)
     }
 
     /// The DMs `peer` sent `local_account` that this build parked and a
@@ -497,7 +503,7 @@ impl<'app> MessageHistoryUseCases<'app> {
             return Ok(None);
         };
         Ok(Some(ConversationAroundPage {
-            page: self.open_page(device, local_account, peer, page)?,
+            page: self.open_page(device, local_account, peer, page, true)?,
             has_newer,
         }))
     }
@@ -555,6 +561,7 @@ impl<'app> MessageHistoryUseCases<'app> {
                 read_through_seq: None,
                 read_through_created_at_ms: None,
             },
+            true,
         )?;
         let pinned = opened
             .messages
@@ -1634,13 +1641,16 @@ impl<'app> MessageHistoryUseCases<'app> {
 
     /// Opens every message of `page` with its newest edit, then resolves
     /// each reply's target: from the page itself when it is there, else with
-    /// one archive read and one open per target.
+    /// one archive read and one open per target. With `refuse_wrong_device`, a page none of
+    /// which was sealed for `device` is [`MessageArchiveStoreError::WrongDevice`]; without, its
+    /// rows are unreadable placeholders.
     fn open_page(
         &self,
         device: &DeviceKeyBundle,
         local_account: AccountId,
         peer: AccountId,
         page: MessageArchivePage,
+        refuse_wrong_device: bool,
     ) -> Result<ConversationHistoryPage, MessageHistoryError> {
         let mut edits: BTreeMap<DeliveryId, ArchivedEdit> = page
             .edits
@@ -1666,7 +1676,7 @@ impl<'app> MessageHistoryUseCases<'app> {
             opened.push((message, body, edit.map(|edit| edit.edited_at_ms())));
         }
         // A device none of the page was sealed for opens no page at all.
-        if wrong_device && opened.iter().all(|(_, body, _)| body.is_none()) {
+        if refuse_wrong_device && wrong_device && opened.iter().all(|(_, body, _)| body.is_none()) {
             return Err(MessageArchiveStoreError::WrongDevice.into());
         }
         let mut targets: BTreeMap<
@@ -2256,6 +2266,65 @@ mod tests {
         assert_eq!(shown, [1_053, 1_052, 1_051]);
         assert!(unread.next_before.is_some(), "the page's cursor is kept");
         assert_eq!(opened, 3);
+    }
+
+    /// H24 follow-up: a read conversation whose newest DM was sealed for another device shows
+    /// it as an unreadable row, as the whole page did, never an error for the row.
+    #[test]
+    fn a_summary_whose_newest_dm_is_for_another_device_shows_a_placeholder() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = HubApp::open(Some(directory.path())).unwrap();
+        let device = DeviceKeyBundle::generate(1, &mut Entropy(10)).unwrap();
+        let other = DeviceKeyBundle::generate(1, &mut Entropy(40)).unwrap();
+        assert_ne!(device.device_id(), other.device_id());
+        let account = AccountId::from_bytes([1; 32]);
+        let peer = AccountId::from_bytes([2; 32]);
+        for marker in 1..=4_u8 {
+            archive(
+                &app,
+                &device,
+                account,
+                peer,
+                marker,
+                LocalMessageDirection::Incoming,
+            );
+        }
+        let newest = archive(
+            &app,
+            &other,
+            account,
+            peer,
+            5,
+            LocalMessageDirection::Incoming,
+        );
+        app.store()
+            .message_archive()
+            .mark_read_through(account, peer, newest)
+            .unwrap();
+        // The whole page opens: the older DMs read, the newest is a placeholder.
+        let page = app
+            .message_history()
+            .page(&device, account, peer, None, 50)
+            .unwrap();
+        assert!(page.messages[0].unreadable);
+
+        let summary = app
+            .message_history()
+            .summary_page(&device, account, peer, 50)
+            .expect("the row is a placeholder, not an error");
+        assert_eq!(summary.messages.len(), 1);
+        assert!(summary.messages[0].unreadable);
+        assert_eq!(summary.messages[0].created_at_ms, 1_005);
+
+        // A device none of the conversation was sealed for is still refused, as its page is.
+        let stranger = DeviceKeyBundle::generate(1, &mut Entropy(70)).unwrap();
+        assert!(matches!(
+            app.message_history()
+                .summary_page(&stranger, account, peer, 50),
+            Err(MessageHistoryError::Store(
+                MessageArchiveStoreError::WrongDevice
+            ))
+        ));
     }
 
     /// M26: the cursor comes from IPC input; a 32-byte non-ASCII string is invalid, never a
