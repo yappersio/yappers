@@ -12,6 +12,8 @@ pub mod add;
 pub mod bot;
 pub mod control;
 #[cfg(feature = "host")]
+pub mod cut_off;
+#[cfg(feature = "host")]
 pub mod events;
 #[cfg(feature = "host")]
 pub mod files;

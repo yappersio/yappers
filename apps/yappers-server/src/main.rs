@@ -939,7 +939,7 @@ async fn execute(paths: &Paths, bots: &Bots, request: Request) -> Result<String,
         Request::Control { bot, command } => {
             let answer = loaded(&bot)?
                 .bot
-                .execute(command, &Origin::Local)
+                .execute(command, &Origin::Operator)
                 .await
                 .map_err(|e| e.to_string())?;
             Ok(pretty(&answer))

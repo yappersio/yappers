@@ -113,6 +113,10 @@ pub struct BotHost {
     /// verified: the script gets no event from them and sends nothing into
     /// them (`crate::add`).
     pending_rooms: Mutex<BTreeSet<String>>,
+    /// The rooms an add's join was cut off for (`crate::cut_off`): whoever
+    /// takes a room over (a later add, an owner's or the operator's
+    /// `join_space`) claims it.
+    cut_offs: crate::cut_off::CutOffRooms,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -565,6 +569,7 @@ impl BotHost {
             limits,
             stop_failures: std::sync::atomic::AtomicU64::new(0),
             pending_rooms: Mutex::new(BTreeSet::new()),
+            cut_offs: crate::cut_off::CutOffRooms::open(&dir),
         })
     }
 
@@ -582,6 +587,19 @@ impl BotHost {
     /// Whether `room` is held pending.
     pub fn is_room_pending(&self, room: &str) -> bool {
         lock(&self.pending_rooms).contains(room)
+    }
+
+    /// The rooms an add's join was cut off for.
+    pub fn cut_offs(&self) -> &crate::cut_off::CutOffRooms {
+        &self.cut_offs
+    }
+
+    /// Ends every cut-off watch and releases its room; the rooms stay noted
+    /// for the next start, which watches them again.
+    pub fn end_all_cut_off_watches(&self) {
+        for room in self.cut_offs.stop() {
+            self.release_room(&room);
+        }
     }
 
     pub fn name(&self) -> &str {

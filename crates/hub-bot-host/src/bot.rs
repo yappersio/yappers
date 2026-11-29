@@ -205,11 +205,14 @@ pub fn manifest_hash(manifest: &package::Manifest, from: &str, pin: &str) -> Str
     data_encoding::HEXLOWER.encode(&hasher.finalize())
 }
 
-/// Who asks: the bot's own operator (the CLI, the desktop app that hosts a local bot) or a
-/// paired owner over the control channel.
+/// Who asks: the bot itself (its add service's own steps), its operator (the CLI, the
+/// desktop app that hosts a local bot), or a paired owner over the control channel.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Origin {
+    /// The bot's own steps, such as the add service joining and leaving a room it verifies.
     Local,
+    /// The bot's operator: `yappers-server`'s control, the desktop app's local bots.
+    Operator,
     Owner(String),
 }
 
@@ -414,7 +417,7 @@ impl Bot {
             return true;
         }
         match origin {
-            Origin::Local => true,
+            Origin::Local | Origin::Operator => true,
             Origin::Owner(owner) => {
                 self.is_owner(owner)
                     && Settings::load(&self.bots_dir.join(&holder)).is_ok_and(|settings| {
@@ -1067,6 +1070,25 @@ impl Bot {
                 .await
             }
             ControlCommand::JoinSpace { invite, mode } => {
+                // An owner's or the operator's join takes the room over from a
+                // stranger's cut-off add: the room is their choice, so the
+                // cut-off watch ends and nothing leaves it later (`crate::add`).
+                // An add's own join runs as `Local` and keeps its watch handling.
+                // The room's lock is held across the join, so a watch's leave
+                // that was already under way lands before it, never after.
+                let _claimed = match invited_space(&invite) {
+                    Some(space) if matches!(origin, Origin::Owner(_) | Origin::Operator) => {
+                        let scope = self.host.cut_offs().scope(&space);
+                        let room_lock = self.host.cut_offs().room_lock(&space);
+                        let guard = room_lock.lock_owned().await;
+                        if self.host.cut_offs().claim(&space).0 {
+                            self.host.release_room(&space);
+                        }
+                        // The guard drops before the scope that prunes its entry.
+                        Some((guard, scope))
+                    }
+                    _ => None,
+                };
                 let joined = call(AccountCall::Join { link: invite }).await?;
                 let space = joined["space"].as_str().unwrap_or_default().to_owned();
                 let held_elsewhere = !space.is_empty()
@@ -1194,7 +1216,7 @@ pub struct LocalController(pub Arc<Bot>);
 
 impl BotController for LocalController {
     fn control(&self, command: ControlCommand) -> BoxFuture<'_, Result<Value, ControlError>> {
-        Box::pin(self.0.execute(command, &Origin::Local))
+        Box::pin(self.0.execute(command, &Origin::Operator))
     }
 }
 
@@ -1235,6 +1257,16 @@ pub fn list_roots(bots_dir: &Path) -> Vec<(String, PathBuf)> {
     bots
 }
 
+/// The room an invite or join link names, as its hex id.
+fn invited_space(link: &str) -> Option<String> {
+    let link = link.trim();
+    let room = hub_app::ScopedInviteLink::parse(link)
+        .map(|link| link.room_id())
+        .or_else(|_| hub_app::ScopedJoinLink::parse(link).map(|link| link.room_id()))
+        .ok()?;
+    Some(data_encoding::HEXLOWER.encode(room.as_bytes()))
+}
+
 #[cfg(test)]
 pub(crate) mod fake {
     use super::*;
@@ -1242,7 +1274,7 @@ pub(crate) mod fake {
     /// An account that answers every call with `{}` and records them.
     pub struct FakeAccount {
         pub dir: PathBuf,
-        pub calls: Mutex<Vec<AccountCall>>,
+        pub calls: Arc<Mutex<Vec<AccountCall>>>,
         pub changes: tokio::sync::broadcast::Sender<hub_app::StateInvalidation>,
         pub packets: tokio::sync::broadcast::Sender<hub_app::bot_owner::BotOwnerPacket>,
         pub yapps: tokio::sync::broadcast::Sender<hub_app::webxdc::WebxdcUpdateNotice>,
@@ -1278,13 +1310,15 @@ pub(crate) mod fake {
         pub joined: Option<String>,
         /// How long a join takes.
         pub join_delay: Option<std::time::Duration>,
+        /// How long a leave takes; it is recorded once it is done.
+        pub leave_delay: Option<std::time::Duration>,
     }
 
     impl FakeAccount {
         pub fn new(dir: &Path) -> Arc<Self> {
             Arc::new(Self {
                 dir: dir.to_path_buf(),
-                calls: Mutex::new(Vec::new()),
+                calls: Arc::new(Mutex::new(Vec::new())),
                 changes: tokio::sync::broadcast::channel(16).0,
                 packets: tokio::sync::broadcast::channel(16).0,
                 yapps: tokio::sync::broadcast::channel(16).0,
@@ -1339,6 +1373,21 @@ pub(crate) mod fake {
             let delay = matches!(call, AccountCall::Join { .. })
                 .then_some(add.join_delay)
                 .flatten();
+            if let (AccountCall::Leave { .. }, Some(delay)) = (&call, add.leave_delay) {
+                // A leave once sent completes even if its caller is dropped,
+                // as a real account's network call does.
+                let calls = Arc::clone(&self.calls);
+                let (done, finished) = tokio::sync::oneshot::channel();
+                tokio::spawn(async move {
+                    tokio::time::sleep(delay).await;
+                    lock(&calls).push(call);
+                    let _ = done.send(());
+                });
+                return Box::pin(async move {
+                    let _ = finished.await;
+                    answer
+                });
+            }
             lock(&self.calls).push(call);
             Box::pin(async move {
                 if let Some(delay) = delay {
