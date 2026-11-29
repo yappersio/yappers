@@ -730,8 +730,7 @@ impl<'app> DeliveryRetry<'app> {
                 peer_account,
                 limit
                     .saturating_add(1)
-                    .max(CONTROL_FIRST_WINDOW)
-                    .min(MAX_DUE_QUERY_LIMIT),
+                    .clamp(CONTROL_FIRST_WINDOW, MAX_DUE_QUERY_LIMIT),
             )?,
         };
         // A deferral waits its backoff from when its attempt ended, not from when this batch

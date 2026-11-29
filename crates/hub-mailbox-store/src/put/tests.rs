@@ -451,10 +451,12 @@ fn ordinary_bodies_use_the_inbox_reserve_but_leave_the_body_floor() {
     ));
     free.store(config.body_floor_bytes, std::sync::atomic::Ordering::SeqCst);
     let request = copy_request(&f, 73, Wake::NONE);
-    let Err(error) = f.store.put(f.clock, None, &f.context(0, 50), &request) else {
-        panic!("a body at the floor was accepted");
-    };
-    assert_eq!(error.code(), hub_core::mailbox::error::STORE_FULL);
+    assert!(
+        f.store
+            .put(f.clock, None, &f.context(0, 50), &request)
+            .is_err_and(|error| error.code() == hub_core::mailbox::error::STORE_FULL),
+        "a body at the floor was accepted or refused for another reason"
+    );
 }
 
 #[test]
