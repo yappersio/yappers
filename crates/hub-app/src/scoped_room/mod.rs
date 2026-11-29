@@ -1066,20 +1066,16 @@ pub enum ScopedRoomError {
     Pending { missing: usize },
     #[error("newly authored scoped operation was rejected: {0}")]
     Rejected(#[from] ScopedRejectReason),
-    /// ADR 0055 plan slice S20: the fractional-index generator
-    /// (`hub_core::fractional_index::OrderKey::before`/`after`/`between`)
-    /// could not produce a key for the position
-    /// [`ScopedRoomUseCases::create_category`]/[`ScopedRoomUseCases::move_channel`]
-    /// asked for -- see [`ScopedRoomUseCases::move_channel`]'s own doc for
-    /// the two distinct generator failures this folds together (running out
-    /// of room entirely, or the two supplied neighbours no longer sorting
-    /// in that order) and why a caller would act on them identically either
-    /// way. Rare -- it takes many insertions crowded into the same spot to
-    /// reach -- but permanent for that exact request: retrying with the
-    /// same neighbours fails again, so this is a typed refusal, never a
-    /// panic and never a silent fallback to some other position the caller
-    /// did not ask for. The caller should re-read the current order and
-    /// retry against different (or freshly re-resolved) neighbours.
+    /// ADR 0055 plan slice S20: [`ScopedRoomUseCases::move_channel`] was
+    /// given neighbours that no longer sort in that order, or no longer sit
+    /// next to each other where the move had to respace its siblings,
+    /// because a concurrent move changed one of them since the caller read
+    /// the list (see that method's own doc). Running out of room is never
+    /// the reason any more: a crowded spot is respaced instead. Retrying
+    /// with the same neighbours fails again, so this is a typed refusal,
+    /// never a panic and never a silent fallback to some other position the
+    /// caller did not ask for. The caller should re-read the current order
+    /// and retry against freshly resolved neighbours.
     #[error("room {room_id:?}: no order key is available for the requested position")]
     OrderKeyBoundReached { room_id: RoomId },
     /// ADR 0055 plan slice S20: [`ScopedRoomUseCases::move_channel`]'s own
@@ -1855,12 +1851,15 @@ impl ScopedRoomUseCases {
     /// `manage_channels` holder outside the owner and Admin class founds a
     /// channel it reads; one `CHANNEL_ACCESS_GRANTED` per entry of `access`,
     /// in order; its `CHANNEL_PLACEMENT_SET` at the end of the uncategorised
-    /// channels (`authoring::next_channel_order_key`), so the Space lists
+    /// channels (`authoring::next_channel_placements`), so the Space lists
     /// channels in the order they were made; and the channel's first key
     /// epoch (`CHANNEL_KEY_EPOCH`,
     /// reason `INITIAL`, [`Self::author_channel_epoch`]) sealed to every
     /// current member those grants, the owner and the Admin class give
-    /// access, whose key this device keeps for its own next write.
+    /// access, whose key this device keeps for its own next write. When the
+    /// last uncategorised channel's key has no room left after it, the batch
+    /// also re-places the run of uncategorised channels respaced with the
+    /// new one, so creating never runs out of keys.
     ///
     /// The channel is open iff `access` holds a grant to everyone
     /// ([`Self::create_channel`]), private otherwise: then only the owner,
@@ -2088,10 +2087,11 @@ impl ScopedRoomUseCases {
         // Test round 1, backlog item D: the channel lands at the end of the
         // uncategorised bucket, so channels list in the order they were
         // created and every move finds a key between two of them.
+        let (order_key, respaced) = authoring::next_channel_placements(&space_state, room_id)?;
         let placement = RoomChannelPlacementSetAction {
             version: WireVersion::new(),
             category_id: None,
-            order_key: authoring::next_channel_order_key(&space_state, room_id)?,
+            order_key,
             ext: Default::default(),
         };
         let control = RoomScopedControlAction::channel_placement_set(&placement)?;
@@ -2115,24 +2115,42 @@ impl ScopedRoomUseCases {
             now_ms,
         )?;
         batch.extend(epoch.operations);
+        // ADR 0055 plan slice S18: a new channel changes this Space's own
+        // channel list and is now a valid target for the channel itself.
+        let mut scopes = vec![
+            StateInvalidationScope::Space { room_id },
+            StateInvalidationScope::SpaceChannel {
+                room_id,
+                channel_id,
+            },
+        ];
+        for (sibling_id, order_key) in respaced {
+            let action = RoomChannelPlacementSetAction {
+                version: WireVersion::new(),
+                category_id: None,
+                order_key,
+                ext: Default::default(),
+            };
+            let control = RoomScopedControlAction::channel_placement_set(&action)?;
+            let signed = governance::sign(
+                &self.app,
+                device,
+                authoring::channel_scope(room_id, sibling_id),
+                &local_authority,
+                &control,
+                &batch,
+                now_ms,
+            )?;
+            batch.push(signed);
+            scopes.push(StateInvalidationScope::SpaceChannel {
+                room_id,
+                channel_id: sibling_id,
+            });
+        }
 
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);
-        // ADR 0055 plan slice S18: a new channel changes this Space's own
-        // channel list and is now a valid target for the channel itself.
-        self.commit_operations(
-            room_id,
-            batch,
-            Vec::new(),
-            &authorities,
-            vec![
-                StateInvalidationScope::Space { room_id },
-                StateInvalidationScope::SpaceChannel {
-                    room_id,
-                    channel_id,
-                },
-            ],
-        )?;
+        self.commit_operations(room_id, batch, Vec::new(), &authorities, scopes)?;
         self.app
             .scoped_room_runtime
             .cache_channel_epoch_key(epoch.epoch_id, epoch.epoch_key);
@@ -2784,15 +2802,16 @@ impl ScopedRoomUseCases {
     /// way any existing category is reordered (nothing in ADR 0055 pins
     /// this down further; this is this slice's own conventional MVP
     /// choice). `order_key` is generated from the current active category
-    /// list's own maximum key ([`authoring::next_category_order_key`]); an
+    /// list's own maximum key ([`authoring::next_category_placements`]); an
     /// archived category's key is excluded from that computation for the
     /// same reason [`Self::categories`] excludes it from what it returns --
     /// it is dead weight that should never influence where a new, live
-    /// category lands.
+    /// category lands. When that maximum key has no room left after it, the
+    /// same batch re-keys the run of active categories respaced with the
+    /// new one (`CATEGORY_UPDATED` with only `order_key`), so creating never
+    /// runs out of keys.
     ///
-    /// Fails with [`ScopedRoomError::OrderKeyBoundReached`] in the
-    /// vanishingly rare case where the current maximum key already has no
-    /// room after it (see that variant's own doc). Fails with
+    /// Fails with
     /// `ScopedRejectReason::CategoryCreatePermissionDenied` (surfaced as
     /// [`ScopedRoomError::Rejected`]) if the caller's account does not hold
     /// `manage_channels` in the room's governance.
@@ -2812,7 +2831,7 @@ impl ScopedRoomUseCases {
         let space = authoring::space_scope(room_id);
         let state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&state, room_id, account_id)?;
-        let order_key = authoring::next_category_order_key(&state, room_id)?;
+        let (order_key, respaced) = authoring::next_category_placements(&state, room_id)?;
 
         let mut entropy = OsEntropy;
         let mut nonce = [0_u8; 32];
@@ -2842,6 +2861,27 @@ impl ScopedRoomUseCases {
             &[],
             now_ms,
         )?;
+        let mut batch = vec![signed];
+        for (sibling_id, order_key) in respaced {
+            let update = RoomCategoryUpdatedAction {
+                version: WireVersion::new(),
+                category_id: sibling_id,
+                name: None,
+                order_key: Some(order_key),
+                ext: Default::default(),
+            };
+            let control = RoomScopedControlAction::category_updated(&update)?;
+            let signed = governance::sign(
+                &self.app,
+                device,
+                space,
+                &local_authority,
+                &control,
+                &batch,
+                now_ms,
+            )?;
+            batch.push(signed);
+        }
 
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);
@@ -2851,9 +2891,9 @@ impl ScopedRoomUseCases {
         // channel list changed"; a category is now part of what that list
         // groups by, and it is also this new query's own
         // `ScopedRoomUseCases::categories` result.
-        self.commit_one(
+        self.commit_operations(
             room_id,
-            signed,
+            batch,
             Vec::new(),
             &authorities,
             vec![StateInvalidationScope::Space { room_id }],
@@ -3013,7 +3053,7 @@ impl ScopedRoomUseCases {
     /// [`hub_core::fractional_index::OrderKey`] -- a UI knows "put this
     /// channel after #general", never a byte string. The fresh key is
     /// generated from the neighbours' own *current* keys
-    /// ([`authoring::resolve_move_order_key`]), read fresh from the room's
+    /// ([`authoring::resolve_move_placements`]), read fresh from the room's
     /// governance immediately before signing -- never stale, and never
     /// supplied by the caller.
     ///
@@ -3032,17 +3072,19 @@ impl ScopedRoomUseCases {
     ///   other neighbour's bucket instead, ...); both are a precise refusal
     ///   naming exactly which neighbour was the problem.
     ///
-    /// Equal-key neighbours in the current `(key, id)` order are repaired
-    /// with an atomic batch of placements for just that tied group. Each
-    /// placement still requires the channel's ordinary management permission.
-    /// **Order key exhaustion.** [`ScopedRoomError::OrderKeyBoundReached`]
-    /// when the generator finds no room at the requested position -- either
-    /// genuinely out of room, or the two neighbours are no longer in that
-    /// relative order because a concurrent move already changed one of them
-    /// since the caller last read the list. See
-    /// [`authoring::resolve_move_order_key`]'s own doc for why both fold
-    /// into the one refusal. Never panics and never silently places the
-    /// channel somewhere the caller did not ask for.
+    /// **No room at the spot.** When no single key fits -- the spot has run
+    /// out of room, or the neighbours share one key from concurrent moves
+    /// or an older store -- the move becomes an atomic batch of placements
+    /// that respaces the smallest run of siblings around the spot
+    /// ([`authoring::resolve_move_placements`]). Each placement still
+    /// requires the channel's ordinary management permission. So no number
+    /// of moves can leave the order stuck.
+    /// **Stale neighbours.** [`ScopedRoomError::OrderKeyBoundReached`] when
+    /// the two neighbours are no longer in that relative order, or no
+    /// longer adjacent where a respacing is needed, because a concurrent
+    /// move already changed one of them since the caller last read the
+    /// list. Never panics and never silently places the channel somewhere
+    /// the caller did not ask for.
     ///
     /// **Permission.** Fails with
     /// `ScopedRejectReason::ChannelPlacementPermissionDenied` (surfaced as
