@@ -25,6 +25,8 @@
 //! admission pipeline itself; `index` the content index every writer-lane
 //! operation is judged and stored by (ADR 0055 plan slice S46d).
 
+// Debug log targets of the rank 59 / rank 69 swarm diagnostics.
+mod diag;
 mod group_calls;
 #[cfg(feature = "swarm-hooks")]
 mod swarm_coverage;

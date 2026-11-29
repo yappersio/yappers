@@ -7431,6 +7431,13 @@ async fn run_redemption_attempt(
         .as_ref()
         .ok_or(ScopedInviteRedemptionError::NoEndpointHint)?
         .endpoint_addr()?;
+    tracing::debug!(
+        target: super::diag::JOIN,
+        room = %crate::latency_trace::Short(ticket.room_id.as_bytes()),
+        issuer = %crate::latency_trace::Short(issuer_account_id.as_bytes()),
+        endpoint = %crate::latency_trace::Short(remote.id.as_bytes()),
+        "invite redemption: dialing the issuer's hint"
+    );
     // Audit NET-02: the handshake's authority exchange stretches the deadline.
     let allowance = AuthorityAllowance::default();
     allowance
@@ -7484,8 +7491,21 @@ async fn redeem_over_dial(
     // hinted address -- an out-of-band hint is, unlike `peer_active_endpoint_ids`'
     // own already-accepted authority, entirely unverified before this dial.
     if session.peer_account_id != issuer_account_id {
+        tracing::debug!(
+            target: super::diag::JOIN,
+            room = %crate::latency_trace::Short(ticket.room_id.as_bytes()),
+            issuer = %crate::latency_trace::Short(issuer_account_id.as_bytes()),
+            answered = %crate::latency_trace::Short(session.peer_account_id.as_bytes()),
+            "invite redemption: another account answered the issuer's hint"
+        );
         return Err(ScopedInviteRedemptionError::IssuerMismatch);
     }
+    tracing::debug!(
+        target: super::diag::JOIN,
+        room = %crate::latency_trace::Short(ticket.room_id.as_bytes()),
+        issuer = %crate::latency_trace::Short(issuer_account_id.as_bytes()),
+        "invite redemption: the issuer answered; join exchange starts"
+    );
     establish_and_join_scoped_session(
         Arc::clone(app),
         link,
@@ -7858,6 +7878,13 @@ async fn run_inbound_accept_inner(
         None
     };
     let (slot, evict) = slot.map_or((None, None), |(slot, evict)| (Some(slot), evict));
+    tracing::debug!(
+        target: super::diag::JOIN,
+        room = %crate::latency_trace::Short(room_id.as_bytes()),
+        peer = %crate::latency_trace::Short(peer_account_id.as_bytes()),
+        visibility = ?session.visibility,
+        "inbound session: the dialer is classified"
+    );
     // Multi-account Seeder: an issuer pays the joiner's key seals, which is authoring, so a
     // serving-only app answers an `Invitee` or a `Requester` with the typed `BUSY` and the
     // joiner tries another member.
