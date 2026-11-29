@@ -96,6 +96,7 @@ pub(crate) fn typing_reaches_ui(
     !active || !state.chat_lock_blocks(hub_store::ChatLockTarget::dm(peer))
 }
 
+#[cfg(feature = "gui")]
 pub(crate) fn spawn_typing_forwarder(
     app: AppHandle,
     runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,
