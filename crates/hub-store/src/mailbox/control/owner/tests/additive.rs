@@ -223,6 +223,45 @@ fn additive_version_may_drop_a_revoked_devices_bound_slot() {
     roster.slots = BoundedVec::new(slots).unwrap();
     before.rosters = BoundedVec::new(vec![sign_roster(&f, roster)]).unwrap();
     fixtures::install(&f, before.clone());
+    let mut after = fixtures::image(&f, 1, 1, 2);
+    after.authority_epoch = 2;
+    after.ext.key_epoch = Some(1);
+    sign_version(&f, &mut after);
+    let mut rosters = after.rosters.clone().into_inner();
+    let mut pruned = rosters[0].decode().unwrap();
+    pruned.revision = before.rosters.as_slice()[0].decode().unwrap().revision;
+    rosters[0] = sign_roster(&f, pruned);
+    after.rosters = BoundedVec::new(rosters).unwrap();
+    // The sibling that pruned the slot already holds the revocation; this device does not yet.
+    // Its install is deferred, never refused, and the staged sync digest stays retryable.
+    let pages = sync_pages(&after);
+    let digest = pages[0].digest;
+    assert_eq!(offer(&f, &pages), Some(digest));
+    let early = f
+        .store
+        .mailbox()
+        .prepare_control_image(account, after.clone(), |_| {
+            Some(fixtures::service().public_key())
+        })
+        .unwrap();
+    assert!(matches!(
+        f.store.mailbox().install_control_image(early),
+        Err(MailboxError::PendingAuthority)
+    ));
+    // Every sibling session start re-installs the retained complete transfer
+    // (`retained_sync_state`); a refused digest would be gone from it for good.
+    let retained = |f: &Fixture| {
+        f.store
+            .mailbox()
+            .retained_sync_state(account, f.sibling.device_id())
+            .unwrap()
+            .map(|(page, _)| page.digest)
+    };
+    assert_eq!(
+        retained(&f),
+        Some(digest),
+        "a deferred image stays retained for the next session"
+    );
     let mut operations = f.local.authority.operations().to_vec();
     let height = operations
         .iter()
@@ -259,15 +298,6 @@ fn additive_version_may_drop_a_revoked_devices_bound_slot() {
         .mailbox()
         .install_control_authority(prepared)
         .unwrap();
-    let mut after = fixtures::image(&f, 1, 1, 2);
-    after.authority_epoch = 2;
-    after.ext.key_epoch = Some(1);
-    sign_version(&f, &mut after);
-    let mut rosters = after.rosters.clone().into_inner();
-    let mut pruned = rosters[0].decode().unwrap();
-    pruned.revision = before.rosters.as_slice()[0].decode().unwrap().revision;
-    rosters[0] = sign_roster(&f, pruned);
-    after.rosters = BoundedVec::new(rosters).unwrap();
     let prepared = f
         .store
         .mailbox()
@@ -284,4 +314,45 @@ fn additive_version_may_drop_a_revoked_devices_bound_slot() {
             .authority_epoch,
         2
     );
+}
+
+/// `state` as the sync pages a sibling offers.
+fn sync_pages(state: &MailboxSyncState) -> Vec<hub_core::mailbox::sync_types::MailboxStatePage> {
+    let bytes = encode_canonical_body(state).unwrap();
+    let digest = *blake3::hash(&bytes).as_bytes();
+    let count = u32::try_from(bytes.len().div_ceil(1000)).unwrap();
+    bytes
+        .chunks(1000)
+        .enumerate()
+        .map(
+            |(index, payload)| hub_core::mailbox::sync_types::MailboxStatePage {
+                state_id: digest,
+                publisher_revision: state.publisher_revision,
+                index: u32::try_from(index).unwrap(),
+                count,
+                total_bytes: u32::try_from(bytes.len()).unwrap(),
+                digest,
+                payload: hub_core::bounded::BoundedBytes::new(payload.to_vec()).unwrap(),
+                ext: Default::default(),
+            },
+        )
+        .collect()
+}
+
+/// Offers every page of a transfer; the complete state's digest once all are staged.
+fn offer(
+    f: &Fixture,
+    pages: &[hub_core::mailbox::sync_types::MailboxStatePage],
+) -> Option<[u8; 32]> {
+    let mut complete = None;
+    for page in pages {
+        complete = f
+            .store
+            .mailbox()
+            .stage_sync_page(f.local.account(), f.sibling.device_id(), page)
+            .unwrap()
+            .map(|bytes| *blake3::hash(&bytes).as_bytes())
+            .or(complete);
+    }
+    complete
 }

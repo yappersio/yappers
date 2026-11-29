@@ -86,17 +86,17 @@ fn retains_device_slots(
                         && candidate.activation_rule == slot.activation_rule
                 })
             });
-            let revoked = match slot.device() {
-                Some((device, generation)) => super::super::own_device_revoked_in_write(
-                    tx,
-                    state.account,
-                    device,
-                    generation,
-                )?,
-                None => false,
-            };
-            if !rebound && !revoked {
+            if rebound {
+                continue;
+            }
+            let Some((device, generation)) = slot.device() else {
                 return Err(MailboxError::Conflict);
+            };
+            // The image's signer may hold the revocation before this device does: defer it
+            // (retained, retried once the authority catches up) instead of refusing it, since a
+            // refused sync digest is never interpreted again at this format level.
+            if !super::super::own_device_revoked_in_write(tx, state.account, device, generation)? {
+                return Err(MailboxError::PendingAuthority);
             }
         }
     }
