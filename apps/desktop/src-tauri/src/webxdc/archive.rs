@@ -31,6 +31,10 @@ const MAX_ICON_PATH_BYTES: usize = 256;
 const MAX_MANIFEST_LANGUAGES: usize = 16;
 /// The fixed `[yappers] categories` list; anything else is ignored.
 const MANIFEST_CATEGORIES: &[&str] = &["games", "productivity", "social", "tools", "fun"];
+/// The most `[yappers] permissions` entries read; the rest are ignored.
+///
+/// bound: object -- the shape of one manifest; nothing accumulates.
+const MAX_MANIFEST_PERMISSIONS: usize = 32;
 
 /// The scheme wry serves the desktop view from; Tauri never registers it. The
 /// mobile views serve the same origin natively.
@@ -80,6 +84,21 @@ impl XdcArchive {
         self.manifest
             .as_ref()
             .and_then(|manifest| manifest.name.clone())
+    }
+
+    /// The known permissions the manifest asks for.
+    pub(crate) fn permissions(&self) -> &[YappPermission] {
+        self.manifest
+            .as_ref()
+            .map_or(&[][..], |manifest| manifest.metadata.permissions.as_slice())
+    }
+
+    /// What the page learns about `webxdc.notifications` before its first line runs.
+    pub(crate) fn set_notifications(
+        &mut self,
+        notifications: Option<super::notify::PermissionState>,
+    ) {
+        self.initial.notifications = notifications;
     }
 
     /// The engine self-test's one-page archive. It carries an empty initial
@@ -157,6 +176,31 @@ pub(crate) struct ManifestMetadata {
     #[serde(skip)]
     pub(crate) icon: Option<String>,
     pub(crate) l10n: BTreeMap<String, ManifestLocalized>,
+    /// The `[yappers] permissions` this host knows, in the order the manifest names them, each
+    /// once. An id this host does not know is dropped here and shown nowhere.
+    pub(crate) permissions: Vec<YappPermission>,
+}
+
+/// A permission a Yapp may ask for in `[yappers] permissions` (one string per id). The set only
+/// grows; an id an older host does not know is ignored, never a reason to refuse the Yapp.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum YappPermission {
+    /// `webxdc.notifications`: reminders on this device only.
+    Notifications,
+}
+
+impl YappPermission {
+    /// The permission of a manifest id (also the id the UI and the stored grants use, through
+    /// serde), or none for an id this build does not know.
+    pub(crate) fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "notifications" => Some(Self::Notifications),
+            _ => None,
+        }
+    }
 }
 
 /// One `[yappers.l10n.<lang>]` table; either field may be absent, in which case
@@ -231,6 +275,7 @@ fn manifest_metadata(table: &toml::Table, entries: &BTreeMap<String, Vec<u8>>) -
         categories: manifest_categories(table.get("categories")),
         icon: None,
         l10n: BTreeMap::new(),
+        permissions: manifest_permissions(table.get("permissions")),
     };
     metadata.icon = table
         .get("icon")
@@ -282,6 +327,27 @@ fn manifest_categories(value: Option<&toml::Value>) -> Vec<String> {
         }
     }
     categories
+}
+
+/// `[yappers] permissions = ["notifications", ...]`: the known ids, each once. Anything else (an
+/// unknown id, a non-string, a list that is not a list) is ignored: permissions only ever add.
+fn manifest_permissions(value: Option<&toml::Value>) -> Vec<YappPermission> {
+    let Some(values) = value.and_then(toml::Value::as_array) else {
+        return Vec::new();
+    };
+    let mut permissions = Vec::new();
+    for id in values
+        .iter()
+        .take(MAX_MANIFEST_PERMISSIONS)
+        .filter_map(toml::Value::as_str)
+    {
+        if let Some(permission) = YappPermission::from_id(id.trim())
+            && !permissions.contains(&permission)
+        {
+            permissions.push(permission);
+        }
+    }
+    permissions
 }
 
 /// A declared icon path is a plain relative bundle path: no root, no `..`, no
@@ -1502,6 +1568,71 @@ name = "Schach"
         .expect("summarizes");
         assert_eq!(summary.metadata.categories, ["games", "tools"]);
         assert_eq!(summary.metadata.icon.as_deref(), Some("assets/icon.svg"));
+    }
+
+    #[test]
+    fn manifest_permissions_keep_known_ids_once_and_ignore_the_rest() {
+        let metadata = metadata_of(
+            "name = \"Events\"
+[yappers]
+permissions = [\"notifications\", \"net\", 7, \" notifications \", \"wallet.sign\"]
+",
+        );
+        assert_eq!(metadata.permissions, [YappPermission::Notifications]);
+        // An unknown permission never refuses the Yapp: only `required` binds an older host.
+        assert!(!manifest_refused(
+            "name = \"A\"
+[yappers]
+permissions = [\"camera\", \"net\"]
+"
+        ));
+        assert!(
+            metadata_of(
+                "name = \"A\"
+[yappers]
+permissions = [\"net\"]
+"
+            )
+            .permissions
+            .is_empty()
+        );
+        // Not a list, or outside `[yappers]`: no permission.
+        assert!(
+            metadata_of(
+                "name = \"A\"
+[yappers]
+permissions = \"notifications\"
+"
+            )
+            .permissions
+            .is_empty()
+        );
+        assert!(
+            metadata_of(
+                "name = \"A\"
+permissions = [\"notifications\"]
+"
+            )
+            .permissions
+            .is_empty()
+        );
+        let archive = archive(&[
+            ("index.html", b"ok".as_slice(), None),
+            (
+                "manifest.toml",
+                b"name = \"E\"
+[yappers]
+permissions = [\"notifications\"]
+"
+                .as_slice(),
+                None,
+            ),
+        ]);
+        assert_eq!(archive.permissions(), [YappPermission::Notifications]);
+        assert_eq!(
+            serde_json::to_value(&archive.manifest.as_ref().unwrap().metadata.permissions).unwrap(),
+            serde_json::json!(["notifications"])
+        );
     }
 
     #[test]

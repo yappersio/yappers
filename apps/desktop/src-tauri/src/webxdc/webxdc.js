@@ -746,6 +746,105 @@
     }
   }
 
+  // Yapp reminders (`notify.rs`): `webxdc.notifications` exists only for a Yapp whose manifest
+  // asks for `[yappers] permissions = ["notifications"]`. A reminder shows on this device alone at
+  // `at` (Unix ms, UTC), even when the Yapp is closed; nothing goes on the network. Every call
+  // resolves or rejects with a NotificationsError whose `code` is one of NOTIFY_CODES; the host
+  // checks everything again. `permission` is what the Yapp had when it opened.
+  var NOTIFY_CODES = ["not_granted", "notifications_off", "invalid_id", "invalid_time",
+    "in_the_past", "too_far_ahead", "invalid_title", "title_too_long", "body_too_long",
+    "too_many", "rate_limited", "unavailable"];
+  var MAX_NOTIFY_CALLS = 16;
+  var MAX_NOTIFY_ID_CHARS = 64;
+  var MAX_NOTIFY_TITLE_CHARS = 64;
+  var MAX_NOTIFY_BODY_CHARS = 200;
+  var MAX_NOTIFY_AHEAD_MS = 366 * 24 * 60 * 60 * 1000;
+  var pendingNotify = Object.create(null);
+  var notifyInFlight = 0;
+
+  function notifyError(code) {
+    var known = NOTIFY_CODES.indexOf(code) >= 0 ? code : "unavailable";
+    var error = new Error("webxdc.notifications refused: " + known);
+    error.name = "NotificationsError";
+    error.code = known;
+    return error;
+  }
+
+  function charCount(text) {
+    return Array.from(text).length;
+  }
+
+  function notifyCall(message) {
+    if (notifyInFlight >= MAX_NOTIFY_CALLS) {
+      return Promise.reject(notifyError("rate_limited"));
+    }
+    var id = requestId();
+    message.id = id;
+    notifyInFlight += 1;
+    return new Promise(function (resolve, reject) {
+      pendingNotify[id] = { resolve: resolve, reject: reject };
+      post(message);
+    });
+  }
+
+  function settleNotify(id, ok, value) {
+    var entry = pendingNotify[id];
+    if (!entry) return;
+    delete pendingNotify[id];
+    notifyInFlight -= 1;
+    if (ok === true) {
+      entry.resolve(value);
+    } else {
+      entry.reject(notifyError(value));
+    }
+  }
+
+  function validNotifyId(id) {
+    return typeof id === "string" && charCount(id) >= 1 && charCount(id) <= MAX_NOTIFY_ID_CHARS &&
+      !hasForbiddenControl(id);
+  }
+
+  function scheduleNotification(options) {
+    if (typeof options !== "object" || options === null) {
+      return Promise.reject(new TypeError("webxdc.notifications.schedule needs an object"));
+    }
+    if (!validNotifyId(options.id)) return Promise.reject(notifyError("invalid_id"));
+    var at = options.at;
+    if (typeof at !== "number" || !isFinite(at) || Math.floor(at) !== at || at < 0) {
+      return Promise.reject(notifyError("invalid_time"));
+    }
+    var now = Date.now();
+    if (at <= now) return Promise.reject(notifyError("in_the_past"));
+    if (at - now > MAX_NOTIFY_AHEAD_MS) return Promise.reject(notifyError("too_far_ahead"));
+    if (typeof options.title !== "string" || options.title.trim() === "") {
+      return Promise.reject(notifyError("invalid_title"));
+    }
+    if (charCount(options.title) > MAX_NOTIFY_TITLE_CHARS) {
+      return Promise.reject(notifyError("title_too_long"));
+    }
+    var body = options.body === undefined ? "" : options.body;
+    if (typeof body !== "string") return Promise.reject(new TypeError("webxdc.notifications body must be a string"));
+    if (charCount(body) > MAX_NOTIFY_BODY_CHARS) return Promise.reject(notifyError("body_too_long"));
+    return notifyCall({ type: "notify-schedule", nid: options.id, at: at, title: options.title, body: body })
+      .then(function () {});
+  }
+
+  function cancelNotification(id) {
+    if (!validNotifyId(id)) return Promise.reject(notifyError("invalid_id"));
+    return notifyCall({ type: "notify-cancel", nid: id }).then(function (removed) {
+      return removed === true;
+    });
+  }
+
+  function listNotifications() {
+    return notifyCall({ type: "notify-list" }).then(function (listed) {
+      if (!Array.isArray(listed)) return [];
+      return listed.map(function (entry) {
+        return Object.freeze({ id: entry.id, at: entry.at, title: entry.title, body: entry.body });
+      });
+    });
+  }
+
   var api = {
     selfAddr: initial.selfAddr,
     selfName: initial.selfName,
@@ -758,6 +857,17 @@
     importFiles: importFiles,
     host: Object.freeze({ call: hostCall })
   };
+  if (typeof initial.notifications === "string") {
+    var notificationsPermission = initial.notifications;
+    api.notifications = Object.freeze({
+      get permission() {
+        return notificationsPermission;
+      },
+      schedule: scheduleNotification,
+      cancel: cancelNotification,
+      list: listNotifications
+    });
+  }
   // The host's quota: once the stored updates are full, no new update (the app's own or a
   // peer's) is saved on this device until checkpoints exist. Nothing stored is deleted.
   var storageFull = false;
@@ -849,6 +959,7 @@
 
   var importHooks = {
     __webxdcHostCallResult: settleHostCall,
+    __webxdcNotificationsResult: settleNotify,
     __webxdcImportFilesResult: settleImportFiles,
     __webxdcImportBegin: beginImport,
     __webxdcImportChunk: importChunk,

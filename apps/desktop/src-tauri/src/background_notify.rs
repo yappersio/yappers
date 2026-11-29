@@ -76,6 +76,17 @@ pub(crate) struct NoticeCopy {
     /// #173: the content-free notice of a locked chat, one message or several.
     notice_one: String,
     notice_many: String,
+    /// A Yapp reminder's title: `{app}` and the reminder's `{title}` (`webxdc/reminders.rs`).
+    #[serde(default)]
+    yapp_title: String,
+    /// A Yapp reminder's body while message text is hidden.
+    #[serde(default)]
+    yapp_hidden_body: String,
+    /// The one summary of late Yapp reminders: `{count}` and `{apps}`.
+    #[serde(default)]
+    yapp_missed_title: String,
+    #[serde(default)]
+    yapp_missed_body: String,
 }
 
 /// #173: the localized words a locked chat's content-free notice uses. Desktop only:
@@ -361,6 +372,168 @@ pub(crate) fn shown_caller<'p>(
 #[cfg(target_os = "ios")]
 pub(crate) fn ios_caller(peer: &str, locked: bool) -> Option<String> {
     shown_caller(policy().as_deref(), peer, locked).cloned()
+}
+
+/// Whether the window is in the background now (Android pauses its webview there).
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn in_background() -> bool {
+    background_since().is_some()
+}
+
+/// A Yapp reminder may notify: notifications on, no Do Not Disturb, and its chat, channel and
+/// Space not muted. A Space's level does not apply: the person asked for the reminder.
+pub(crate) fn yapp_reminder_open(
+    policy: &Policy,
+    target: &crate::webxdc::notify::ReminderTarget,
+) -> bool {
+    use crate::webxdc::notify::ReminderTarget;
+    if !policy.open() {
+        return false;
+    }
+    match target {
+        ReminderTarget::Direct {
+            peer_account_id, ..
+        } => !policy.chat_muted(&format!("dm:{peer_account_id}")),
+        ReminderTarget::Channel {
+            space_id,
+            channel_id,
+            ..
+        } => {
+            !policy.muted_spaces.iter().any(|muted| muted == space_id)
+                && !policy
+                    .muted_channels
+                    .iter()
+                    .any(|muted| muted.split_once('/') == Some((space_id, channel_id)))
+                && !policy.chat_muted(&format!("group:{space_id}"))
+        }
+    }
+}
+
+/// The tap target of a Yapp reminder, as `noticeTarget.ts` reads it (the conversation, plus
+/// the Yapp to open there).
+pub(crate) fn yapp_target(
+    target: &crate::webxdc::notify::ReminderTarget,
+    instance: &str,
+) -> String {
+    let mut value = serde_json::to_value(target).unwrap_or_default();
+    if let Some(object) = value.as_object_mut() {
+        object.insert("yapp".to_owned(), serde_json::Value::from(instance));
+    }
+    value.to_string()
+}
+
+/// The notices of `due` while the webview is paused: each fired reminder that may notify, then
+/// at most one summary of the late ones. `chat_locked` names a locked chat's reminders, which
+/// show the content-free notice; while the app is locked every notice is the locked one.
+pub(crate) fn yapp_reminder_notices(
+    policy: &Policy,
+    due: &crate::webxdc::notify::Due,
+    app_locked: bool,
+    entry_hidden: bool,
+    chat_locked: impl Fn(&crate::webxdc::notify::ReminderTarget) -> bool,
+) -> Vec<Notice> {
+    let copy = &policy.copy;
+    let mut notices = Vec::new();
+    for reminder in &due.fire {
+        if !yapp_reminder_open(policy, &reminder.target) {
+            continue;
+        }
+        let target = yapp_target(&reminder.target, &reminder.instance);
+        notices.push(if app_locked {
+            locked_notice(policy)
+        } else if chat_locked(&reminder.target) {
+            chat_locked_notice(policy, (!entry_hidden).then_some(target), 1)
+        } else {
+            Notice {
+                title: render(
+                    &copy.yapp_title,
+                    &[("app", &reminder.app), ("title", &reminder.title)],
+                ),
+                body: if policy.show_content {
+                    reminder.body.clone()
+                } else {
+                    copy.yapp_hidden_body.clone()
+                },
+                target: Some(target),
+            }
+        });
+    }
+    let open: Vec<_> = due
+        .missed
+        .iter()
+        .filter(|reminder| yapp_reminder_open(policy, &reminder.target))
+        .cloned()
+        .collect();
+    if let Some(summary) = crate::webxdc::reminders::missed_summary(&open) {
+        notices.push(if app_locked {
+            locked_notice(policy)
+        } else {
+            let locked_chat = open.iter().any(|reminder| chat_locked(&reminder.target));
+            Notice {
+                title: copy.yapp_missed_title.clone(),
+                body: render(
+                    &copy.yapp_missed_body,
+                    &[
+                        ("count", &summary.count().to_string()),
+                        // A locked chat's Yapp is not named.
+                        (
+                            "apps",
+                            &if locked_chat {
+                                String::new()
+                            } else {
+                                summary.apps().join(", ")
+                            },
+                        ),
+                    ],
+                ),
+                target: if locked_chat && entry_hidden {
+                    None
+                } else {
+                    summary.target_text()
+                },
+            }
+        });
+    }
+    notices
+}
+
+/// Shows `due` natively while the webview is paused (`webxdc/reminders.rs`).
+#[cfg(target_os = "android")]
+pub(crate) fn tell_yapp_reminders(
+    state: &crate::state::DesktopState,
+    due: &crate::webxdc::notify::Due,
+) {
+    let Some(account) = state.event_account_id() else {
+        return;
+    };
+    let account = crate::state::encode_id(account.as_bytes());
+    let Some(policy) = policy().filter(|policy| policy.account_id == account) else {
+        tracing::info!("Yapp reminder: suppressed, no notification policy from the app");
+        return;
+    };
+    let app_locked = state
+        .app_lock_status()
+        .map_or(true, |status| status.locked());
+    let chat_locked = |target: &crate::webxdc::notify::ReminderTarget| {
+        let key = match target {
+            crate::webxdc::notify::ReminderTarget::Direct {
+                peer_account_id, ..
+            } => format!("dm:{peer_account_id}"),
+            crate::webxdc::notify::ReminderTarget::Channel { space_id, .. } => {
+                format!("group:{space_id}")
+            }
+        };
+        crate::state::parse_chat_key(&key).is_some_and(|target| state.chat_lock_is_locked(target))
+    };
+    for notice in yapp_reminder_notices(
+        &policy,
+        due,
+        app_locked,
+        state.chat_lock_entry_hidden(),
+        chat_locked,
+    ) {
+        crate::android_background::notify(&account, &notice);
+    }
 }
 
 /// The window went to the background (`now_ms`) or came back (`None`).

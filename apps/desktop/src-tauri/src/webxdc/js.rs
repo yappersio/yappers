@@ -30,6 +30,9 @@ pub(crate) struct InitialData {
     pub(crate) api: u16,
     pub(crate) local: BTreeMap<String, String>,
     pub(crate) storage_quota_bytes: usize,
+    /// `webxdc.notifications` exists only for a Yapp whose manifest asks for it; this is its
+    /// permission when the view opened (every call is checked again by the host).
+    pub(crate) notifications: Option<super::notify::PermissionState>,
 }
 
 impl InitialData {
@@ -49,6 +52,7 @@ impl InitialData {
             api: hub_core::webxdc::MINIAPP_HOST_API,
             local,
             storage_quota_bytes: WEBXDC_STORAGE_QUOTA_BYTES,
+            notifications: None,
         }
     }
 

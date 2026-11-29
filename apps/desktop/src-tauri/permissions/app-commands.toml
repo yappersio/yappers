@@ -598,6 +598,8 @@ permissions = [
   "allow-webxdc-instances",
   "allow-webxdc-manifest",
   "allow-webxdc-open",
+  "allow-webxdc-permission-answer",
+  "allow-webxdc-permissions",
   "allow-webxdc-platform-status",
   "allow-webxdc-remove-instance",
   "allow-webxdc-send-channel-instance",
@@ -606,4 +608,6 @@ permissions = [
   "allow-webxdc-set-channel-app",
   "allow-webxdc-set-visible",
   "allow-webxdc-status",
+  "allow-yapp-notifications-set-enabled",
+  "allow-yapp-notifications-setting",
 ]
