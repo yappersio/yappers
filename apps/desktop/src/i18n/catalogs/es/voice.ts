@@ -102,7 +102,6 @@ export const voiceMessages = {
       : `En la llamada desde hace ${minutes} minutos`;
   },
   stageMetaLoading: "Voz",
-  kickerChannel: (number: string) => `VC ${number}`,
   kickerVoice: "Voz",
   participantsError: "No se pudo cargar quién está en este canal.",
   rttShort: (ms: number) => `${ms} ms`,

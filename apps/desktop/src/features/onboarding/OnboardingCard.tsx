@@ -305,15 +305,6 @@ export function OnboardingCard({
         "data-type": titleRole,
         "className": titleHidden ? "hub-visually-hidden" : undefined,
       })} >
-            {number > 0 ? (
-              <span {...anatomyProps("span", {
-        "data-scope": "onboarding-card",
-        "data-part": "step-number",
-        "aria-hidden": "true",
-      })} >
-                {String(number).padStart(2, "0")}
-              </span>
-            ) : null}
             {title}
           </h1>
           {lead !== undefined ? (

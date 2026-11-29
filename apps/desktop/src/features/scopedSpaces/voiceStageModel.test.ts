@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 
-import type { ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
 import type { ScopedVoiceParticipant } from "../../bridge/scopedVoiceBridge";
 
 import { scopedMemberNames } from "./scopedTimelineAdapter";
@@ -10,7 +9,6 @@ import {
   formatVoiceClock,
   formatVoiceDuration,
   voiceChannelLiveSince,
-  voiceChannelNumber,
   voiceDeviceCode,
   voiceFirstName,
   voiceJoinOrder,
@@ -195,24 +193,8 @@ describe("the stage's crowd and counts", () => {
     expect(formatVoiceClock(4324)).toBe("01:12:04");
   });
 
-  it("numbers a voice channel among the Space's voice channels", () => {
-    const channel = (channelId: string, channelType: "text" | "voice"): ScopedChannelSummary => ({
-      channelId,
-      name: channelId,
-      mode: "read_write",
-      channelType,
-      isPrivate: false,
-      unreadCount: 0,
-      categoryId: null,
-      topic: null,
-      icon: null,
-      pinnedCount: 0,
-      removedMemberMayRead: false,
-    });
-    const channels = [channel("t1", "text"), channel("v1", "voice"), channel("v2", "voice")];
-    expect(voiceChannelNumber(channels, "v2")).toBe("02");
-    expect(voiceChannelNumber(channels, "t1")).toBeNull();
-  });
+  // The header's channel index ("VC 01") was removed with Relay's other decorative
+  // numerals (2026-11-29); it was a position label, not a keyboard shortcut.
 });
 
 describe("naming", () => {
