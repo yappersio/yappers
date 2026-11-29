@@ -8,6 +8,9 @@
 // generation it last saw), or start one, and answer with the selection as the pickers do
 // (`SpaceAttachmentSelection`), so a send consumes it like a picked one.
 //
+// A paste is a `Blob`: each request reads only its own `PASTE_PIECE_BYTES` slice, so a film of
+// several gigabytes never has to fit in the page's memory.
+//
 // Errors are the backend's `{ code }` untouched (`commandErrorCode` reads it): the picker's
 // `space_attachment_selection_*` codes, and `space_attachment_selection_full`,
 // `space_attachment_paste_too_large`, `space_attachment_paste_invalid`,
@@ -15,6 +18,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 
+import { ATTACHMENT_MAX_FILE_BYTES } from "../shared/format/attachmentLimits";
 import { isAndroidRuntime } from "../shared/platform/mobileRuntime";
 import {
   assertSpaceAttachmentSelectionToken,
@@ -25,8 +29,11 @@ import { encodeBase64 } from "./base64";
 import { BridgeValidationError } from "./commandErrors";
 import { assertSafeCount, assertScopedId, exactKeys, record, U32_MAX } from "./scopedValidation";
 
-/** The most bytes one pasted file may hold (`PASTED_ATTACHMENT_MAX_BYTES`). */
-export const PASTE_MAX_BYTES = 32 * 1024 * 1024;
+/**
+ * The most bytes one pasted or dropped file may hold: the attachment content bound
+ * (`hub_app::SCOPED_ATTACHMENT_MAX_FILE_BYTES`), not a share cap.
+ */
+export const PASTE_MAX_BYTES = ATTACHMENT_MAX_FILE_BYTES;
 
 /** The most files one message carries (`ROOM_ATTACHMENT_REFS`). */
 export const ATTACHMENT_MAX_FILES = 8;
@@ -109,37 +116,38 @@ function parseProgress(value: unknown): { upload: string } | { selection: SpaceA
 }
 
 /**
- * Copies pasted `bytes` into a file named `fileName` in the app's data directory and adds it to
+ * Copies pasted `content` into a file named `fileName` in the app's data directory and adds it to
  * the tray of `target`. The bytes go as raw request bodies, never as text, in pieces of
- * `PASTE_PIECE_BYTES`, so no single call holds the page or the window; on Android, where the
- * webview has no raw body, each piece goes as one base64 string beside its header. The backend
- * refuses an empty paste and one over `PASTE_MAX_BYTES`, and a tray that holds
- * `ATTACHMENT_MAX_FILES` already.
+ * `PASTE_PIECE_BYTES` read from the Blob one at a time, so no single call holds the page or the
+ * window and the whole file is never in memory; on Android, where the webview has no raw body,
+ * each piece goes as one base64 string beside its header. The backend refuses an empty paste and
+ * one over `PASTE_MAX_BYTES`, and a tray that holds `ATTACHMENT_MAX_FILES` already.
  */
 export async function stagePastedAttachment(
   target: FilesTarget,
   base: AttachmentBase | null,
   fileName: string,
-  bytes: Uint8Array,
+  content: Blob,
 ): Promise<SpaceAttachmentSelection> {
   assertTarget(target);
   assertBase(base);
+  if (content.size <= 0) throw new BridgeValidationError("A paste needs bytes");
   const android = isAndroidRuntime();
   let upload: string | null = null;
-  let offset = 0;
-  for (;;) {
-    const piece = bytes.subarray(offset, offset + PASTE_PIECE_BYTES);
-    offset += piece.length;
-    const header = pasteHeader({ target, base, fileName, size: bytes.length, upload });
+  for (let offset = 0; offset < content.size; offset += PASTE_PIECE_BYTES) {
+    const end = Math.min(offset + PASTE_PIECE_BYTES, content.size);
+    const piece = new Uint8Array(await content.slice(offset, end).arrayBuffer());
+    const header = pasteHeader({ target, base, fileName, size: content.size, upload });
     const answer = parseProgress(await (android
       ? invoke<unknown>("stage_pasted_attachment", { header, piece: encodeBase64(piece) })
       : invoke<unknown>("stage_pasted_attachment", piece, {
           headers: { [PASTE_HEADER]: header },
         })));
     if ("selection" in answer) return answer.selection;
-    if (offset >= bytes.length) throw new BridgeValidationError("Paste ended before the backend took it whole");
+    if (end >= content.size) throw new BridgeValidationError("Paste ended before the backend took it whole");
     upload = answer.upload;
   }
+  throw new BridgeValidationError("Paste ended before the backend took it whole");
 }
 
 /**

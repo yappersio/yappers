@@ -9,11 +9,12 @@
 //! - A paste arrives as the command's raw body (its target in a header) and is copied into a file of its own,
 //!   `pasted-attachments/<random>/<name>` under the data directory: nothing else is ever written
 //!   and nothing outside it is read. The name is made safe as an exported file's is
-//!   (`sanitize_export_file_name`), so it can never leave its folder. One paste is bounded
-//!   ([`PASTED_ATTACHMENT_MAX_BYTES`]), so are the files of a selection (what a message carries)
-//!   and the copies of every selection together (`attachment_selections.rs`). The registry deletes
-//!   a copy when its selection lets go of it, a refused paste deletes its own, and the start of a
-//!   run deletes what an earlier run left ([`sweep_staged_files`]): no selection outlives a run.
+//!   (`sanitize_export_file_name`), so it can never leave its folder. One paste is bounded by the
+//!   attachment content limit ([`hub_app::SCOPED_ATTACHMENT_MAX_FILE_BYTES`]), and a copy starts
+//!   only when the volume has room for it beside a headroom (never by a cap on how much a person
+//!   may share); the files of one message are bounded by their count. The registry deletes a copy
+//!   when its selection lets go of it, a refused paste deletes its own, and the start of a run
+//!   deletes what an earlier run left ([`sweep_staged_files`]): no selection outlives a run.
 //! - A drop names files where they are, exactly as the picker's pick does, and copies nothing. The
 //!   page never names a path of its own: only the window's own drop event grants one
 //!   ([`DesktopState::grant_dropped_paths`], called from `lib.rs`), a granted path can be added
@@ -39,9 +40,10 @@ use super::{DesktopState, DesktopStateError, now_ms, parse_account_id};
 /// Under the data directory: one folder per pasted file, each holding the file.
 const PASTED_ATTACHMENT_DIRECTORY: &str = "pasted-attachments";
 
-/// The most bytes one pasted file may hold. A paste is read whole into the webview's memory, and a
-/// larger file has better ways in: the picker, or a drop, which name it where it is.
-pub(super) const PASTED_ATTACHMENT_MAX_BYTES: usize = 32 * 1024 * 1024;
+/// Room left on the data volume after a staged copy starts: less than this refuses the paste before
+/// a single byte is written (`space_attachment_staging_unavailable`), so a full disk never leaves
+/// the app itself without room to work.
+const STAGING_FREE_SPACE_HEADROOM_BYTES: u64 = 1024 * 1024 * 1024;
 
 /// How many dropped paths stay granted at once; the oldest is forgotten first.
 #[cfg_attr(target_os = "android", allow(dead_code))]
@@ -123,7 +125,7 @@ pub struct PastedPiece {
 
 impl PastedPiece {
     /// A piece the webxdc bridge stages for `target`: the app's `sendToChat`
-    /// file, already bounded to the same size a pasted attachment allows.
+    /// file, already bounded by the bridge's own chat-file limit.
     pub(crate) fn webxdc(
         target: PastedTarget,
         file_name: String,
@@ -260,21 +262,17 @@ impl DesktopState {
 
     /// The paste a piece continues, taken out of the open ones, or a new one for a first piece.
     fn take_pending_paste(&self, piece: &PastedPiece) -> Result<PendingPaste, DesktopStateError> {
-        if piece.size == 0 {
-            return Err(DesktopStateError::SpaceAttachmentPasteInvalid);
-        }
-        if piece.size > PASTED_ATTACHMENT_MAX_BYTES as u64 {
-            return Err(DesktopStateError::SpaceAttachmentPasteTooLarge);
-        }
+        admit_paste_size(piece.size)?;
         let name = sanitize_export_file_name(&piece.file_name);
         ContentFileName::new(name.clone())
             .map_err(|_| DesktopStateError::SpaceAttachmentPasteInvalid)?;
         let Some(upload) = &piece.upload else {
-            let root = self
-                .app
-                .store()
-                .data_dir()
-                .join(PASTED_ATTACHMENT_DIRECTORY);
+            let data_dir = self.app.store().data_dir();
+            admit_paste(piece.size, || {
+                hub_store::salvage::free_space(data_dir)
+                    .map_err(|_| DesktopStateError::SpaceAttachmentStagingUnavailable)
+            })?;
+            let root = data_dir.join(PASTED_ATTACHMENT_DIRECTORY);
             let path = write_staged_file(&root, &name, &[])
                 .map_err(|_| DesktopStateError::SpaceAttachmentStagingUnavailable)?;
             return Ok(PendingPaste {
@@ -490,8 +488,33 @@ fn map_add_error(error: AttachmentAddError) -> DesktopStateError {
     match error {
         AttachmentAddError::Selection(error) => map_attachment_selection_error(error),
         AttachmentAddError::TooManyFiles => DesktopStateError::SpaceAttachmentSelectionFull,
-        AttachmentAddError::StagedTooLarge => DesktopStateError::SpaceAttachmentPasteTooLarge,
     }
+}
+
+/// Whether `size` may be one staged file: non-empty and no larger than any attachment.
+fn admit_paste_size(size: u64) -> Result<(), DesktopStateError> {
+    if size == 0 {
+        return Err(DesktopStateError::SpaceAttachmentPasteInvalid);
+    }
+    if size > hub_app::SCOPED_ATTACHMENT_MAX_FILE_BYTES {
+        return Err(DesktopStateError::SpaceAttachmentPasteTooLarge);
+    }
+    Ok(())
+}
+
+/// Whether a new staged copy of `size` may start: its size is admitted, and the volume has room
+/// for it plus [`STAGING_FREE_SPACE_HEADROOM_BYTES`]. `free_bytes` is the check's one outside
+/// input, so a test can refuse the disk without filling it.
+fn admit_paste(
+    size: u64,
+    free_bytes: impl FnOnce() -> Result<u64, DesktopStateError>,
+) -> Result<(), DesktopStateError> {
+    admit_paste_size(size)?;
+    let free = free_bytes()?;
+    if free < size.saturating_add(STAGING_FREE_SPACE_HEADROOM_BYTES) {
+        return Err(DesktopStateError::SpaceAttachmentStagingUnavailable);
+    }
+    Ok(())
 }
 
 /// Appends one piece to a paste's copy; more bytes than the paste said it holds refuse it.
@@ -809,23 +832,61 @@ mod tests {
         assert_eq!(staged_files(&state).len(), 1);
     }
 
-    #[tokio::test]
-    async fn a_paste_is_bounded_and_a_refused_one_leaves_nothing_on_disk() {
-        let (_directory, state) = ready_state().await;
-        let one = |bytes: &[u8]| paste(&state, channel_id(), None, "image.png", bytes);
+    #[test]
+    fn a_paste_is_admitted_to_the_attachment_bound_and_needs_disk_headroom() {
+        let bound = hub_app::SCOPED_ATTACHMENT_MAX_FILE_BYTES;
+        assert!(admit_paste(100 * 1024 * 1024, || Ok(4 * 1024 * 1024 * 1024)).is_ok());
+        assert!(admit_paste(bound, || Ok(bound + STAGING_FREE_SPACE_HEADROOM_BYTES)).is_ok());
         assert!(matches!(
-            one(b""),
-            Err(DesktopStateError::SpaceAttachmentPasteInvalid)
-        ));
-        let largest = vec![7_u8; PASTED_ATTACHMENT_MAX_BYTES];
-        assert!(one(&largest).is_ok());
-        let too_large = vec![7_u8; PASTED_ATTACHMENT_MAX_BYTES + 1];
-        assert!(matches!(
-            one(&too_large),
+            admit_paste(bound + 1, || Ok(u64::MAX)),
             Err(DesktopStateError::SpaceAttachmentPasteTooLarge)
         ));
-        // Only the accepted paste is on disk.
-        assert_eq!(staged_files(&state).len(), 1);
+        assert!(matches!(
+            admit_paste(0, || Ok(u64::MAX)),
+            Err(DesktopStateError::SpaceAttachmentPasteInvalid)
+        ));
+        assert!(matches!(
+            admit_paste(100, || Ok(
+                STAGING_FREE_SPACE_HEADROOM_BYTES.saturating_add(99)
+            )),
+            Err(DesktopStateError::SpaceAttachmentStagingUnavailable)
+        ));
+        assert!(matches!(
+            admit_paste(1, || Err(
+                DesktopStateError::SpaceAttachmentStagingUnavailable
+            )),
+            Err(DesktopStateError::SpaceAttachmentStagingUnavailable)
+        ));
+    }
+
+    #[test]
+    fn the_paste_bound_is_the_attachment_content_bound() {
+        // The TS bridge pins the same number (`PASTE_MAX_BYTES`).
+        assert_eq!(hub_app::SCOPED_ATTACHMENT_MAX_FILE_BYTES, 68_719_476_370);
+    }
+
+    #[tokio::test]
+    async fn a_write_that_fails_mid_paste_discards_the_partial_copy() {
+        let (_directory, state) = ready_state().await;
+        let PasteProgress::Partial { upload } = state
+            .stage_pasted(
+                piece(space(channel_id()), None, "film.mp4", 8, None),
+                b"abc",
+            )
+            .unwrap()
+        else {
+            panic!("half a paste is partial");
+        };
+        let staged = staged_files(&state);
+        assert_eq!(staged.len(), 1);
+        // The next append cannot open the copy any more: the whole partial paste goes.
+        std::fs::remove_file(&staged[0]).unwrap();
+        let next = piece(space(channel_id()), None, "film.mp4", 8, Some(upload));
+        assert!(matches!(
+            state.stage_pasted(next, b"def"),
+            Err(DesktopStateError::SpaceAttachmentStagingUnavailable)
+        ));
+        assert!(staged_files(&state).is_empty());
     }
 
     #[tokio::test]

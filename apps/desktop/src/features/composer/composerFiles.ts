@@ -39,9 +39,9 @@ export interface FileAdder {
   adopt: Adopt;
 }
 
-/** A file to paste: its facts, and its bytes once they are wanted. */
+/** A file to paste: its facts, and the Blob whose pieces are read one at a time. */
 export interface PastedSource extends PastedFileFacts {
-  bytes(): Promise<Uint8Array>;
+  content: Blob;
 }
 
 /**
@@ -66,9 +66,10 @@ function fits(adder: FileAdder, count: number): boolean {
 
 /**
  * Adds pasted or picked files to the tray, one staging call each, in order, as one piece of tray
- * work. All of them are checked first: an empty file, one over `PASTE_MAX_BYTES` or more than the
- * tray has room for refuses the whole paste, so a paste lands whole or not at all (bar a failure
- * part-way, which keeps the files that landed and refuses with its code). A busy tray takes none.
+ * work. All of them are checked first: an empty file, one over the attachment content bound
+ * (`PASTE_MAX_BYTES`) or more than the tray has room for refuses the whole paste, so a paste lands
+ * whole or not at all (bar a failure part-way, which keeps the files that landed and refuses with
+ * its code). A busy tray takes none.
  */
 export async function addPastedFiles(files: readonly PastedSource[], adder: FileAdder): Promise<AddOutcome> {
   if (files.length === 0) return { kind: "refused", code: "space_attachment_paste_invalid" };
@@ -84,7 +85,7 @@ export async function addPastedFiles(files: readonly PastedSource[], adder: File
     let current = held;
     for (const file of files) {
       try {
-        current = await stagePastedAttachment(adder.target, baseOf(current), pastedFileName(file), await file.bytes());
+        current = await stagePastedAttachment(adder.target, baseOf(current), pastedFileName(file), file.content);
       } catch (error) {
         // The first file failing is the tray's to show; after that, the files that landed stay.
         if (current === held) throw error;
@@ -108,16 +109,11 @@ export async function addDroppedFiles(paths: readonly string[], adder: FileAdder
 
 /** A text as a file to paste: `name` holds its UTF-8 bytes. */
 export function textFileSource(text: string, name: string): PastedSource {
-  const bytes = new TextEncoder().encode(text);
-  return { name, type: "text/plain", size: bytes.length, bytes: () => Promise.resolve(bytes) };
+  const content = new Blob([text], { type: "text/plain" });
+  return { name, type: "text/plain", size: content.size, content };
 }
 
-/** A clipboard file as a source to paste. */
+/** A clipboard or dropped file as a source to paste: its Blob is read piece by piece. */
 export function browserFileSource(file: File): PastedSource {
-  return {
-    name: file.name,
-    type: file.type,
-    size: file.size,
-    bytes: async () => new Uint8Array(await file.arrayBuffer()),
-  };
+  return { name: file.name, type: file.type, size: file.size, content: file };
 }

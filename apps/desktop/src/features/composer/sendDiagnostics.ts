@@ -67,11 +67,11 @@ export async function attachDiagnostics(
     },
   });
   if (answer.status !== "confirmed" || answer.value === undefined) return "cancelled";
-  const bytes = answer.value;
+  const content = new Blob([answer.value as BlobPart], { type: "application/zip" });
   return add([{
     name: diagnosticsFileName(new Date()),
     type: "application/zip",
-    size: bytes.length,
-    bytes: () => Promise.resolve(bytes),
+    size: content.size,
+    content,
   }]);
 }
