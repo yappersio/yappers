@@ -162,7 +162,7 @@ pub fn relationship_lane_evidence(
                     body.author_device_generation,
                 ))
                 .or_default()
-                .entry(body.lane_seq)
+                .entry(body.lane_position())
                 .or_default()
                 .insert(sync_trace_hex(event.unsigned.event_id.as_bytes()));
         }
@@ -173,8 +173,9 @@ pub fn relationship_lane_evidence(
         let forks = sequences
             .iter()
             .filter(|(_, event_ids)| event_ids.len() > 1)
-            .map(|(lane_seq, event_ids)| {
+            .map(|((lane_epoch, lane_seq), event_ids)| {
                 serde_json::json!({
+                    "laneEpoch": lane_epoch,
                     "laneSeq": lane_seq,
                     "eventIds": event_ids.iter().collect::<Vec<_>>(),
                 })

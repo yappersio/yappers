@@ -3599,3 +3599,104 @@ async fn an_app_update_written_during_a_block_is_never_applied() {
         ]
     );
 }
+
+/// ADR 0065: one device writes far more than one lane epoch's 64 events toward one peer, and
+/// every transition still lands on both sides. Bob accepts and then ends (by removal, every
+/// fifth time by a block and an unblock) one hundred friendships with Alice: two hundred
+/// events on Bob's one lane. Both projections agree after every delivery, and again after
+/// Bob's app restarts from disk.
+#[tokio::test]
+async fn one_device_keeps_changing_a_relationship_past_one_lane_epoch() {
+    let alice = local_account(ALICE_WORDS, "m19-alice", 11).await;
+    let bob = local_account(BOB_WORDS, "m19-bob", 41).await;
+    for cycle in 0_u64..100 {
+        let at_ms = 10_000 + cycle * 10_000;
+        befriend(
+            &alice,
+            &bob,
+            at_ms,
+            (cycle as u8).wrapping_mul(3).wrapping_add(90),
+        );
+        let ended = if cycle % 5 == 4 {
+            let mut blocked = bob
+                .app
+                .friend_private_decisions()
+                .block_ending_friendship(&bob.device, alice.account_id, at_ms + 2_000)
+                .unwrap();
+            assert_eq!(
+                blocked.ended.len(),
+                1,
+                "cycle {cycle}: one friendship stood"
+            );
+            blocked.ended.remove(0)
+        } else {
+            let mut ended = bob
+                .app
+                .friend_private_decisions()
+                .remove_friend(&bob.device, alice.account_id, at_ms + 2_000)
+                .unwrap();
+            assert_eq!(ended.len(), 1, "cycle {cycle}: one friendship stood");
+            ended.remove(0)
+        };
+        deliver_removal(&alice, ended);
+        if cycle % 5 == 4 {
+            bob.app
+                .friend_private_decisions()
+                .unblock(&bob.device, alice.account_id, at_ms + 3_000)
+                .unwrap();
+        }
+        assert_eq!(contact_state(&bob, alice.account_id), None, "cycle {cycle}");
+        assert_eq!(contact_state(&alice, bob.account_id), None, "cycle {cycle}");
+    }
+    let lane_events = bob
+        .app
+        .store()
+        .relationships()
+        .load_lane(
+            bob.account_id,
+            hub_viewbase::RelationshipLaneSelector {
+                event_account: bob.account_id,
+                peer_account: alice.account_id,
+                device_id: bob.device.device_id(),
+                device_generation: bob.device.generation(),
+            },
+        )
+        .unwrap()
+        .expect("bob's lane")
+        .events;
+    assert!(
+        lane_events.len() > 2 * hub_core::limits::RELATIONSHIP_LANE_EVENTS,
+        "the lane spans several epochs: {}",
+        lane_events.len()
+    );
+
+    befriend(&alice, &bob, 2_000_000, 7);
+    let LocalAccount {
+        mnemonic,
+        _directory,
+        app,
+        account_id,
+        device,
+        authority,
+        card,
+    } = bob;
+    drop(app);
+    let app = Arc::new(HubApp::open(Some(_directory.path())).unwrap());
+    let bob = LocalAccount {
+        mnemonic,
+        _directory,
+        app,
+        account_id,
+        device,
+        authority,
+        card,
+    };
+    bob.app.rebuild_account_view(bob.account_id).unwrap();
+    alice.app.rebuild_account_view(alice.account_id).unwrap();
+    for (local, peer) in [(&alice, &bob), (&bob, &alice)] {
+        assert_eq!(
+            contact_state(local, peer.account_id),
+            Some(AccountContactState::Accepted)
+        );
+    }
+}
