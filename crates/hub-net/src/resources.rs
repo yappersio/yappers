@@ -47,6 +47,19 @@ const DEFAULT_PAIRING_PRE_AUTHORIZED_SESSIONS: usize = 2;
 const DEFAULT_PAIRING_PRE_AUTHORIZED_SESSIONS_PER_ENDPOINT: usize = 1;
 const DEFAULT_PAIRING_PRE_AUTHORIZED_BYTES: usize = 128 * 1024 * 1024;
 const DEFAULT_AUTHORITY_TRANSFER_BYTES: usize = ARTIFACT_AUTHORITY_SESSION_BYTES;
+/// NET-1: what every inbound stranger together may hold of retained authority
+/// bytes, in a pool apart from the known peers' [`DEFAULT_AUTHORITY_TRANSFER_BYTES`].
+const STRANGER_AUTHORITY_BYTES: usize = ARTIFACT_AUTHORITY_SESSION_BYTES;
+/// NET-1: what one stranger source (a direct /24 or /64 address, or every
+/// relayed source together) may hold of [`STRANGER_AUTHORITY_BYTES`]: the
+/// largest canonical closure an exchange carries
+/// ([`hub_core::limits::ARTIFACT_AUTHORITY_COMBINED_CLOSURE_BYTES`]) with half
+/// as much again for page framing and metadata, so one real stranger's largest
+/// transfer still fits, and one place never holds every stranger's room.
+const STRANGER_AUTHORITY_BYTES_PER_SOURCE: usize =
+    hub_core::limits::ARTIFACT_AUTHORITY_COMBINED_CLOSURE_BYTES
+        + hub_core::limits::ARTIFACT_AUTHORITY_COMBINED_CLOSURE_BYTES / 2;
+const _: () = assert!(STRANGER_AUTHORITY_BYTES_PER_SOURCE < STRANGER_AUTHORITY_BYTES);
 
 /// Slowest admitted authority-page transfer rate. This is deliberately below
 /// normal relay throughput so valid large account closures have room to finish.
@@ -396,13 +409,15 @@ pub(crate) const FRIEND_PACKET_REQUEST_BYTES: usize = {
         ARTIFACT_AUTHORITY_SESSION_BYTES
     }
 };
-const FRIEND_PACKET_STRANGER_AUTHORITY_BYTES: usize =
-    ARTIFACT_AUTHORITY_DIRECTION_BYTE_LIMIT as usize;
-// One full-sized stranger transfer fits without spending the known-peer pool.
+/// NET-4: what senders the router does not know hold of FriendPacket's sixteen
+/// connections: half, two from one place and four relayed, so one stranger
+/// slowly sending never holds every stranger's slot (their authority bytes
+/// come from the router's strangers' pool, NET-1); contacts and own devices
+/// keep the other half.
 const FRIEND_PACKET_STRANGERS: StrangerConnections = StrangerConnections {
-    total: 1,
-    per_source: 1,
-    relayed: 1,
+    total: 8,
+    per_source: 2,
+    relayed: 4,
 };
 
 /// Process-local limits for one registered protocol handler.
@@ -487,24 +502,54 @@ const BOT_ADD_STRANGERS: StrangerConnections = StrangerConnections {
     relayed: 12,
 };
 
+/// NET-2: what strangers -- peers the router's known peers do not name --
+/// may hold of an eight-connection protocol a known peer also needs (own
+/// devices' sync, catalog and governance, a friend's decision or history,
+/// pairing): six in all, two from one source address prefix and three relayed,
+/// so endpoint ids minted in one place, or a relayed flood, never hold the
+/// slots an own device or a friend needs. Strangers with a real reason (a new
+/// device pairing, a stranger's friend request, a restoring device) still find
+/// room from any other place.
+const EIGHT_SLOT_STRANGERS: StrangerConnections = StrangerConnections {
+    total: 6,
+    per_source: 2,
+    relayed: 3,
+};
+/// [`EIGHT_SLOT_STRANGERS`] for FriendRecovery's sixteen connections.
+const SIXTEEN_SLOT_STRANGERS: StrangerConnections = StrangerConnections {
+    total: 12,
+    per_source: 4,
+    relayed: 6,
+};
+
 impl ProtocolLimits {
     #[must_use]
     pub const fn for_protocol(protocol: HubProtocol) -> Self {
         match protocol {
-            HubProtocol::FriendRequest => Self::authority_transfer_with_hard_max(
-                8,
-                2,
-                1,
-                5,
-                125,
-                15,
-                15,
-                ARTIFACT_AUTHORITY_EXCHANGE_HARD_MAX,
+            HubProtocol::FriendRequest => Self::with_strangers(
+                Self::authority_transfer_with_hard_max(
+                    8,
+                    2,
+                    1,
+                    5,
+                    125,
+                    15,
+                    15,
+                    ARTIFACT_AUTHORITY_EXCHANGE_HARD_MAX,
+                ),
+                EIGHT_SLOT_STRANGERS,
             ),
             HubProtocol::FriendPacket => Self::friend_packet(),
-            HubProtocol::DeviceSync => Self::new(8, 2, 2, 10, 65, 15, 15),
-            HubProtocol::DmHistory | HubProtocol::DmHistoryShare => Self::dm_history(),
-            HubProtocol::Pairing => Self::authority_transfer(8, 2, 2, 10, 120, 15, 15),
+            HubProtocol::DeviceSync => {
+                Self::with_strangers(Self::new(8, 2, 2, 10, 65, 15, 15), EIGHT_SLOT_STRANGERS)
+            }
+            HubProtocol::DmHistory | HubProtocol::DmHistoryShare => {
+                Self::with_strangers(Self::dm_history(), EIGHT_SLOT_STRANGERS)
+            }
+            HubProtocol::Pairing => Self::with_strangers(
+                Self::authority_transfer(8, 2, 2, 10, 120, 15, 15),
+                EIGHT_SLOT_STRANGERS,
+            ),
             HubProtocol::Mailbox => Self::authority_transfer_with_hard_max(
                 16,
                 4,
@@ -515,40 +560,55 @@ impl ProtocolLimits {
                 15,
                 ARTIFACT_AUTHORITY_EXCHANGE_HARD_MAX,
             ),
-            HubProtocol::FriendRecovery => Self::authority_transfer_with_hard_max(
-                16,
-                4,
-                4,
-                10,
-                60,
-                15,
-                15,
-                ARTIFACT_AUTHORITY_EXCHANGE_HARD_MAX,
+            HubProtocol::FriendRecovery => Self::with_strangers(
+                Self::authority_transfer_with_hard_max(
+                    16,
+                    4,
+                    4,
+                    10,
+                    60,
+                    15,
+                    15,
+                    ARTIFACT_AUTHORITY_EXCHANGE_HARD_MAX,
+                ),
+                SIXTEEN_SLOT_STRANGERS,
             ),
-            HubProtocol::DeviceCatalog => Self::authority_transfer_with_hard_max(
-                8,
-                2,
-                1,
-                10,
-                60,
-                15,
-                15,
-                DEVICE_CATALOG_EXCHANGE_HARD_MAX,
+            HubProtocol::DeviceCatalog => Self::with_strangers(
+                Self::authority_transfer_with_hard_max(
+                    8,
+                    2,
+                    1,
+                    10,
+                    60,
+                    15,
+                    15,
+                    DEVICE_CATALOG_EXCHANGE_HARD_MAX,
+                ),
+                EIGHT_SLOT_STRANGERS,
             ),
-            HubProtocol::PeerGovernance => Self::authority_transfer_with_hard_max(
-                8,
-                2,
-                1,
-                10,
-                60,
-                15,
-                15,
-                PEER_GOVERNANCE_EXCHANGE_HARD_MAX,
+            HubProtocol::PeerGovernance => Self::with_strangers(
+                Self::authority_transfer_with_hard_max(
+                    8,
+                    2,
+                    1,
+                    10,
+                    60,
+                    15,
+                    15,
+                    PEER_GOVERNANCE_EXCHANGE_HARD_MAX,
+                ),
+                EIGHT_SLOT_STRANGERS,
             ),
-            HubProtocol::ManifestRefresh => Self::authority_transfer(8, 2, 1, 10, 60, 15, 15),
+            HubProtocol::ManifestRefresh => Self::with_strangers(
+                Self::authority_transfer(8, 2, 1, 10, 60, 15, 15),
+                EIGHT_SLOT_STRANGERS,
+            ),
             HubProtocol::LiveAudio => Self::live_audio(),
             HubProtocol::RestoreRendezvous => Self::restore_rendezvous(),
-            HubProtocol::AccountRecoveryPaged => Self::authority_transfer(8, 2, 1, 5, 60, 15, 15),
+            HubProtocol::AccountRecoveryPaged => Self::with_strangers(
+                Self::authority_transfer(8, 2, 1, 5, 60, 15, 15),
+                EIGHT_SLOT_STRANGERS,
+            ),
             HubProtocol::ProfilePhoto => Self::profile_photo(),
             HubProtocol::AccountBackup => Self::account_backup(),
             HubProtocol::StickerPack => Self::sticker_pack(),
@@ -575,6 +635,12 @@ impl ProtocolLimits {
             (2 * (hub_core::bot_add::BOT_ADD_PREVIEW_RESPONSE_BYTES
                 + hub_core::frame::FRAME_HEADER_LEN)) as u32,
         );
+        limits
+    }
+
+    /// `limits` with strangers held to `share` (NET-2); known peers keep the rest.
+    const fn with_strangers(mut limits: Self, share: StrangerConnections) -> Self {
+        limits.stranger_connections = Some(share);
         limits
     }
 
@@ -877,7 +943,6 @@ pub struct ProtocolRuntime {
     /// sets one.
     strangers: Option<(Arc<Semaphore>, Arc<SourceAddressBudget>)>,
     space_members: Option<(Arc<Semaphore>, Arc<SourceAddressBudget>)>,
-    stranger_authority: AuthorityTransferResources,
     /// The protocol's streams across all its connections; each connection
     /// also holds its own share ([`ConnectionStreams`], TH-32).
     streams: Arc<Semaphore>,
@@ -925,11 +990,6 @@ impl ProtocolRuntime {
             }),
             strangers: limits.stranger_connections.map(share_budget),
             space_members: limits.space_member_connections.map(share_budget),
-            stranger_authority: AuthorityTransferResources::with_source_share(
-                FRIEND_PACKET_STRANGERS.total * FRIEND_PACKET_STRANGER_AUTHORITY_BYTES,
-                FRIEND_PACKET_STRANGERS.per_source * FRIEND_PACKET_STRANGER_AUTHORITY_BYTES,
-                FRIEND_PACKET_STRANGERS.relayed * FRIEND_PACKET_STRANGER_AUTHORITY_BYTES,
-            ),
             streams: Arc::new(Semaphore::new(limits.max_streams)),
         }
     }
@@ -1048,12 +1108,6 @@ impl ProtocolRuntime {
             _space_member: space_member,
             known,
         })
-    }
-
-    fn begin_stranger_authority_transfer(&self, source: TransferSource) -> AuthorityTransferPermit {
-        let mut permit = self.stranger_authority.begin_transfer_from(|| source);
-        permit.retained_limit = FRIEND_PACKET_STRANGER_AUTHORITY_BYTES as u64;
-        permit
     }
 
     /// The stream permits of one new connection (TH-32).
@@ -1213,6 +1267,10 @@ pub struct PairingPreAuthorizationSessionPermit {
 pub struct AuthorityTransferResources {
     bytes: Arc<Semaphore>,
     share: Option<Arc<SourceShare>>,
+    /// NET-1: the pool inbound strangers (peers the router's known peers do
+    /// not name) draw from instead, split by source; `None` when strangers
+    /// count against `bytes` like anyone else.
+    strangers: Option<Arc<AuthorityTransferResources>>,
 }
 
 /// What one source, and all relayed sources together, may hold of a router's
@@ -1262,6 +1320,25 @@ impl AuthorityTransferResources {
         Self {
             bytes: Arc::new(Semaphore::new(max_bytes)),
             share: None,
+            strangers: None,
+        }
+    }
+
+    /// NET-1: `max_bytes` for known peers, with strangers kept to a pool of
+    /// their own, of which one source (or every relayed source together)
+    /// holds at most [`STRANGER_AUTHORITY_BYTES_PER_SOURCE`]. However many
+    /// endpoint ids strangers mint, an own device's or a friend's authority
+    /// transfer never waits on them, and one place never holds every
+    /// stranger's room.
+    #[must_use]
+    pub fn with_stranger_pool(max_bytes: usize) -> Self {
+        Self {
+            strangers: Some(Arc::new(Self::with_source_share(
+                STRANGER_AUTHORITY_BYTES,
+                STRANGER_AUTHORITY_BYTES_PER_SOURCE,
+                STRANGER_AUTHORITY_BYTES_PER_SOURCE,
+            ))),
+            ..Self::new(max_bytes)
         }
     }
 
@@ -1312,6 +1389,19 @@ impl AuthorityTransferResources {
         }
     }
 
+    /// A transfer from the stranger `source`: counted against the strangers'
+    /// pool and its per-source share when there is one (NET-1).
+    #[must_use]
+    pub(crate) fn begin_stranger_transfer_from(
+        &self,
+        source: TransferSource,
+    ) -> AuthorityTransferPermit {
+        match &self.strangers {
+            Some(strangers) => strangers.begin_transfer_from(|| source),
+            None => self.begin_transfer_from(|| source),
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn available_bytes(&self) -> usize {
         self.bytes.available_permits()
@@ -1320,7 +1410,7 @@ impl AuthorityTransferResources {
 
 impl Default for AuthorityTransferResources {
     fn default() -> Self {
-        Self::new(DEFAULT_AUTHORITY_TRANSFER_BYTES)
+        Self::with_stranger_pool(DEFAULT_AUTHORITY_TRANSFER_BYTES)
     }
 }
 
@@ -1794,25 +1884,29 @@ mod source_address_budget_tests {
         );
         // Space members (one person's many accounts in a public Space) take
         // only their own share, never a contact's place.
-        let members = limits
-            .space_member_connections
-            .expect("a Space members' share");
-        let space: Vec<_> = (0..20u8)
-            .map_while(|index| {
-                runtime
-                    .try_acquire_inbound_connection_as(
-                        peer(220 + index),
-                        None,
-                        super::PeerStanding::SpaceMember,
-                    )
-                    .ok()
-            })
-            .collect();
-        assert_eq!(
-            space.len(),
-            members.relayed.min(members.total),
-            "{protocol:?}"
-        );
+        // A protocol with no Space members' share counts them as known.
+        let space: Vec<_> = match limits.space_member_connections {
+            Some(members) => {
+                let space: Vec<_> = (0..20u8)
+                    .map_while(|index| {
+                        runtime
+                            .try_acquire_inbound_connection_as(
+                                peer(220 + index),
+                                None,
+                                super::PeerStanding::SpaceMember,
+                            )
+                            .ok()
+                    })
+                    .collect();
+                assert_eq!(
+                    space.len(),
+                    members.relayed.min(members.total),
+                    "{protocol:?}"
+                );
+                space
+            }
+            None => Vec::new(),
+        };
         let friends: Vec<_> = (0..limits.max_connections - strangers.total - space.len())
             .map(|index| {
                 let source = if index % 2 == 0 {
@@ -1846,6 +1940,27 @@ mod source_address_budget_tests {
     #[test]
     fn account_backup_strangers_never_lock_out_a_relayed_friend() {
         strangers_never_lock_out_a_relayed_friend(HubProtocol::AccountBackup);
+    }
+
+    /// NET-2: on every protocol an own device or a friend needs, strangers
+    /// dialing with fresh endpoint ids hold only their share; known peers are
+    /// still admitted while the share is full.
+    #[test]
+    fn known_peers_never_compete_with_strangers_on_device_and_friend_protocols() {
+        for protocol in [
+            HubProtocol::Pairing,
+            HubProtocol::FriendRequest,
+            HubProtocol::DeviceSync,
+            HubProtocol::DmHistory,
+            HubProtocol::DmHistoryShare,
+            HubProtocol::DeviceCatalog,
+            HubProtocol::PeerGovernance,
+            HubProtocol::ManifestRefresh,
+            HubProtocol::AccountRecoveryPaged,
+            HubProtocol::FriendRecovery,
+        ] {
+            strangers_never_lock_out_a_relayed_friend(protocol);
+        }
     }
 }
 
@@ -1928,15 +2043,9 @@ mod authority_transfer_resource_tests {
             assert!(hub_core::frame::FrameHeader::new(kind, maximum).is_ok());
             assert!(hub_core::frame::FrameHeader::new(kind, maximum + 1).is_err());
         }
-        let runtime = super::ProtocolRuntime::new(super::ProtocolLimits::for_protocol(
-            super::HubProtocol::FriendPacket,
-        ));
-        let endpoint = iroh::SecretKey::from_bytes(&[90; 32]).public();
         let ip = "192.0.2.1".parse().unwrap();
-        let _connection = runtime
-            .try_acquire_inbound_connection(endpoint, Some(ip), false)
-            .unwrap();
-        let mut authority = runtime.begin_stranger_authority_transfer(TransferSource::Direct(ip));
+        let resources = AuthorityTransferResources::default();
+        let mut authority = resources.begin_stranger_transfer_from(TransferSource::Direct(ip));
         // The conservative selected-body + metadata sum also fits, including framing.
         let selected_and_metadata = MAX_ACCOUNT_GOVERNANCE_SELECTED_BODY_BYTES
             + MAX_ACCOUNT_GOVERNANCE_PAGE_METADATA_BYTES
@@ -1950,11 +2059,10 @@ mod authority_transfer_resource_tests {
             .reserve_frame_bytes(FRAME_HEADER_LEN + PACKET_BODY_BYTES)
             .unwrap();
         request.reserve_frame_bytes(selected_and_metadata).unwrap();
-        // FriendPacket also permits much larger, multi-page authority closures.
+        // A stranger also gets the largest closure an exchange carries, with
+        // its paging, up to its source's share of the strangers' pool.
         authority
-            .reserve_frame_bytes(
-                super::FRIEND_PACKET_STRANGER_AUTHORITY_BYTES - selected_and_metadata,
-            )
+            .reserve_frame_bytes(super::STRANGER_AUTHORITY_BYTES_PER_SOURCE - selected_and_metadata)
             .unwrap();
         assert!(matches!(
             authority.reserve_frame_bytes(1),
@@ -1969,36 +2077,46 @@ mod authority_transfer_resource_tests {
         ));
     }
 
+    /// NET-1: strangers dialing any authority protocol with ids they mint
+    /// hold only the strangers' pool -- one place at most its share of it --
+    /// and never the bytes an own device's or a friend's transfer needs.
     #[test]
     fn full_stranger_pool_cannot_consume_known_capacity_and_releases_its_bytes() {
-        let runtime = super::ProtocolRuntime::new(super::ProtocolLimits::for_protocol(
-            super::HubProtocol::FriendPacket,
-        ));
-        let known = AuthorityTransferResources::default();
-        let source = TransferSource::Direct("192.0.2.1".parse().unwrap());
-        let mut held = Vec::new();
-        for _ in 0..super::FRIEND_PACKET_STRANGERS.total {
-            let mut permit = runtime.begin_stranger_authority_transfer(source);
-            permit
-                .reserve_frame_bytes(super::FRIEND_PACKET_STRANGER_AUTHORITY_BYTES)
-                .unwrap();
-            held.push(permit);
-        }
+        let resources = AuthorityTransferResources::default();
+        let one_place = TransferSource::Direct("192.0.2.1".parse().unwrap());
+        let mut held = resources.begin_stranger_transfer_from(one_place);
+        held.reserve_frame_bytes(super::STRANGER_AUTHORITY_BYTES_PER_SOURCE)
+            .unwrap();
         assert!(
-            runtime
-                .begin_stranger_authority_transfer(source)
+            resources
+                .begin_stranger_transfer_from(one_place)
                 .reserve_frame_bytes(1)
-                .is_err()
+                .is_err(),
+            "one place holds at most its share"
         );
-        known
+        let elsewhere = TransferSource::Direct("203.0.113.7".parse().unwrap());
+        let room = super::STRANGER_AUTHORITY_BYTES - super::STRANGER_AUTHORITY_BYTES_PER_SOURCE;
+        let mut other = resources.begin_stranger_transfer_from(elsewhere);
+        other.reserve_frame_bytes(room).unwrap();
+        assert!(
+            resources
+                .begin_stranger_transfer_from(TransferSource::Direct(
+                    "198.51.100.7".parse().unwrap()
+                ))
+                .reserve_frame_bytes(1)
+                .is_err(),
+            "strangers stop at their pool"
+        );
+        // A known peer's largest transfer still fits while strangers fill theirs.
+        resources
             .begin_transfer()
             .reserve_frame_bytes(ARTIFACT_AUTHORITY_DIRECTION_BYTE_LIMIT as usize)
             .unwrap();
-        drop(held);
+        drop((held, other));
         assert!(
-            runtime
-                .begin_stranger_authority_transfer(source)
-                .reserve_frame_bytes(super::FRIEND_PACKET_STRANGER_AUTHORITY_BYTES)
+            resources
+                .begin_stranger_transfer_from(one_place)
+                .reserve_frame_bytes(super::STRANGER_AUTHORITY_BYTES_PER_SOURCE)
                 .is_ok()
         );
     }
@@ -2835,28 +2953,20 @@ impl HubConnection {
     /// share when the router splits its budget by source.
     #[must_use]
     pub(crate) fn begin_authority_transfer(&self) -> AuthorityTransferPermit {
-        self.authority_transfer_resources.begin_transfer_from(|| {
-            TransferSource::of(self.selected_transport().direct_ip, self.remote_id())
-        })
+        let source = || TransferSource::of(self.selected_transport().direct_ip, self.remote_id());
+        if self.unknown_inbound() {
+            // NET-1: strangers draw on their own pool, never the known peers'.
+            self.authority_transfer_resources
+                .begin_stranger_transfer_from(source())
+        } else {
+            self.authority_transfer_resources
+                .begin_transfer_from(source)
+        }
     }
 
     #[must_use]
     pub fn selected_transport(&self) -> HubTransportObservation {
         selected_transport(&self.inner)
-    }
-
-    /// Unknown FriendPacket senders use a separate small pool, so they cannot
-    /// consume the authority bytes reserved for known contacts and siblings.
-    pub(crate) fn begin_friend_packet_authority_transfer(&self) -> AuthorityTransferPermit {
-        if self.unknown_inbound() {
-            self.runtime
-                .begin_stranger_authority_transfer(TransferSource::of(
-                    self.selected_transport().direct_ip,
-                    self.remote_id(),
-                ))
-        } else {
-            self.begin_authority_transfer()
-        }
     }
 
     pub(crate) fn unknown_inbound(&self) -> bool {

@@ -448,3 +448,40 @@ async fn an_accepted_blob_connection_buffers_at_most_256_kib_unread() {
     connection.close(0u8.into(), b"done");
     fixture.shutdown().await;
 }
+
+/// NET-3: a peer that keeps opening streams that never pass the pre-auth
+/// check does not keep its connection: it idles out 30 s after its start, as
+/// a connection with no stream does, so strangers cannot hold every blob
+/// connection slot by trickling streams.
+#[tokio::test]
+async fn streams_that_are_never_admitted_do_not_keep_a_blob_connection() {
+    let fixture = Fixture::start(
+        0x3d,
+        MIB,
+        limits(Duration::from_secs(15), Duration::from_secs(10), 1),
+        Duration::ZERO,
+    )
+    .await;
+    let connection = fixture.connect(&fixture.reader).await;
+    let started = Instant::now();
+    let mut streams = Vec::new();
+    while connection.close_reason().is_none() && started.elapsed() < Duration::from_secs(45) {
+        if let Ok((mut send, recv)) = connection.open_bi().await {
+            // A GET's type byte and nothing more: never admitted.
+            let _ = send.write_all(&[0]).await;
+            streams.push((send, recv));
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+    let closed_after = started.elapsed();
+    assert!(
+        connection.close_reason().is_some(),
+        "never-admitted streams kept the connection for {closed_after:?}"
+    );
+    assert!(
+        closed_after < Duration::from_secs(40),
+        "closed only after {closed_after:?}"
+    );
+    drop(streams);
+    fixture.shutdown().await;
+}

@@ -398,7 +398,7 @@ async fn handle_pairing<S: PairingBootstrapService>(
     limits: ProtocolLimits,
 ) -> Result<(), PairingServiceError> {
     let peer = AuthenticatedTransportPeer::from_connection(connection);
-    let (stream, first) = tokio::time::timeout(limits.connection_timeout, async {
+    let (stream, first) = tokio::time::timeout(first_frame_timeout(limits), async {
         let mut stream = accept_pairing_stream(connection, peer, service).await?;
         let first = read_pairing_body(&mut stream, limits).await?;
         Ok::<_, PairingServiceError>((stream, first))
@@ -419,6 +419,17 @@ async fn handle_pairing<S: PairingBootstrapService>(
     )
     .await
     .map_err(|_| PairingServiceError::Timeout)?
+}
+
+/// NET-2: how long a pairing connection may take to open its first stream and
+/// send its first frame. Every dialer writes its first frame as soon as the
+/// connection is up, so a connection that sends nothing (a stranger holding a
+/// slot) ends after the handshake allowance and one frame's read time, not the
+/// whole exchange's.
+pub(super) const fn first_frame_timeout(limits: ProtocolLimits) -> std::time::Duration {
+    limits
+        .post_alpn_accept_timeout
+        .saturating_add(limits.frame_read_timeout)
 }
 
 /// The first stream of a pairing connection. A connection its approver closed with
