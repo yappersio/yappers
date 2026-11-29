@@ -87,6 +87,52 @@ impl FriendRequestAuthoring<'_> {
             peer_account,
         )
         .map_err(|_| AcceptFriendRequestError::PeerRouteUnavailable)?;
+        // The requests the friendship leaves open beside it.
+        let open_requests = open_own_requests(self.app, local_account, peer_account)?;
+        // The friendship's end withdraws them, so neither a removal's skew window nor a crossed
+        // request of the peer's revives them as this account's consent. Each travels as an
+        // ordinary withdrawal through the outbox, like a renewed request's; they go first, so a
+        // retry after a failed removal still finds the friendship standing and ends it.
+        for (request_id, requested_event_id) in open_requests {
+            self.enqueue_decision(
+                device,
+                local,
+                local_hub_card,
+                &peer_manifest,
+                DecisionDraft {
+                    peer_account,
+                    request_id,
+                    decision_kind: FriendDecisionKind::WITHDRAWN,
+                    event_kind: RelationshipEventKind::REQUEST_WITHDRAWN,
+                    event_body: encode_canonical_body(&RelationshipRequestWithdrawn {
+                        version: WireVersion::new(),
+                        request_id,
+                        peer_account,
+                        requested_event_id,
+                        ext: Default::default(),
+                    })?,
+                    causal_parent: requested_event_id,
+                    history: None,
+                    acceptance: None,
+                },
+                created_at_ms,
+                entropy,
+            )?;
+            if self
+                .app
+                .store()
+                .mailbox()
+                .request_intent(local_account, request_id.into_bytes())
+                .map_err(crate::mailbox::requests::RequestAuthorError::from)?
+                .is_some()
+            {
+                self.app
+                    .store()
+                    .mailbox()
+                    .cancel_request_intent(local_account, request_id.into_bytes())
+                    .map_err(crate::mailbox::requests::RequestAuthorError::from)?;
+            }
+        }
         let mut ended = Vec::with_capacity(standing.len());
         for (accepted_event_id, request_id) in standing {
             let (event, delivery) = self.enqueue_decision(
