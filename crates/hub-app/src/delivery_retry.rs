@@ -728,6 +728,16 @@ impl<'app> DeliveryRetry<'app> {
                 limit.saturating_add(1).min(MAX_DUE_QUERY_LIMIT),
             )?,
         };
+        // A deferral waits its backoff from when its attempt ended, not from when this batch
+        // began: an attempt whose dials and refreshes outlast the backoff (a dead device's dial
+        // deadline is longer than the first backoffs) would otherwise be due again before the
+        // flush returns, and, first in queue order, be taken again ahead of every later delivery.
+        let batch_started = std::time::Instant::now();
+        let attempt_ended_ms = || {
+            now_ms.saturating_add(
+                u64::try_from(batch_started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            )
+        };
         let mut report = DeliveryRetryReport::default();
         let mut due = due;
         if delivery_id.is_none() && due.len() > limit {
@@ -854,7 +864,7 @@ impl<'app> DeliveryRetry<'app> {
                             let refresh_exit =
                                 if let Some(current) = self.current_if_exact(snapshot)? {
                                     report.mailbox_failed = report.mailbox_failed.saturating_add(1);
-                                    self.record_deferred(&current, now_ms)?;
+                                    self.record_deferred(&current, attempt_ended_ms())?;
                                     report.deferred = report.deferred.saturating_add(1);
                                     ManifestRefreshExit::Deferred
                                 } else {
@@ -1251,7 +1261,7 @@ impl<'app> DeliveryRetry<'app> {
                     Err(DeliveryRetryError::Outbox(error)) => return Err(error.into()),
                     Err(_) => report.mailbox_failed = report.mailbox_failed.saturating_add(1),
                 }
-                self.record_deferred(&current, now_ms)?;
+                self.record_deferred(&current, attempt_ended_ms())?;
                 report.deferred = report.deferred.saturating_add(1);
                 if !undialed_unreachable {
                     self.record_direct_diagnostic(
@@ -1306,7 +1316,10 @@ impl<'app> DeliveryRetry<'app> {
                         ?error,
                         "delivery retry: one delivery failed; the route goes on"
                     );
-                    if self.defer_failed_delivery(delivery_id, now_ms).await? {
+                    if self
+                        .defer_failed_delivery(delivery_id, attempt_ended_ms())
+                        .await?
+                    {
                         report.deferred = report.deferred.saturating_add(1);
                         self.note_next_retry(&mut report, delivery_id)?;
                     }
@@ -2995,6 +3008,66 @@ mod tests {
                     code: NonZeroU16::new(41).unwrap(),
                 }
             ))
+        );
+        endpoint.close().await;
+    }
+
+    /// A deferred delivery waits its backoff from when its attempt ended. An attempt that
+    /// outlasts the backoff (a dead device's dial deadline is longer than the first ones) would
+    /// otherwise be due again before its flush returned, and, first in queue order, be taken
+    /// again ahead of every delivery queued behind it (a friend's acceptance behind a packet
+    /// the requester's device turns down).
+    #[tokio::test]
+    async fn a_deferral_waits_its_backoff_from_the_end_of_a_slow_attempt() {
+        const STALL: Duration = Duration::from_millis(300);
+        let fixture = Arc::new(AcceptedDeliveryFixture::new());
+        let delivery = fixture.enqueue_generic(112);
+        let endpoint = test_endpoint(75).await;
+        let destination = endpoint.addr();
+        let slow_failure: DirectSendHook = Arc::new(
+            |_: hub_net::IrohEndpointAddr, _: &hub_core::packet::PacketEnvelope| {
+                Box::pin(async {
+                    tokio::time::sleep(STALL).await;
+                    Err(DirectSendFailure::FriendPacket(Box::new(
+                        hub_net::FriendPacketClientError::Timeout,
+                    )))
+                })
+            },
+        );
+        let now_ms = 20;
+        let report = fixture
+            .app
+            .delivery_retry()
+            .with_policy(RetryPolicy::new(10, 50).unwrap())
+            .with_direct_send_hook(slow_failure)
+            .with_contact_acceptance_hook(Arc::new(|_, _| true))
+            .flush_route_configured(
+                &endpoint,
+                DeliveryRetryTarget {
+                    destination: &destination,
+                    mailbox: None,
+                    local_device: fixture.local_device.as_ref(),
+                    local_account: fixture.local_account,
+                    peer_account: fixture.peer_account,
+                },
+                None,
+                DeliveryRetryBatch::route(now_ms, 10, true),
+            )
+            .await
+            .unwrap();
+        assert_eq!((report.attempted, report.deferred), (1, 1));
+        let deferred = fixture
+            .app
+            .store()
+            .outbox()
+            .get(delivery.envelope.delivery_id)
+            .unwrap()
+            .unwrap();
+        let stall_ms = u64::try_from(STALL.as_millis()).unwrap();
+        assert!(
+            deferred.next_retry_at_ms >= now_ms + stall_ms,
+            "the retry is due {} ms after the attempt began, inside the attempt",
+            deferred.next_retry_at_ms - now_ms
         );
         endpoint.close().await;
     }

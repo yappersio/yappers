@@ -326,8 +326,11 @@ fn asks_friend_recovery(report: &DeliveryRetryRuntimeReport) -> bool {
 /// pending deliveries whatever their own backoff, so those its mailbox holds
 /// settle through the peer's receipts. While more deliveries are due than
 /// the flush took, a peer that turned out unreachable, or a mailbox batch
-/// that met no refusal, is followed by the next mailbox batch. Anything else
-/// asks for nothing.
+/// that met no refusal, is followed by the next mailbox batch, and a direct
+/// flush that reached the peer without a receipt is followed by the next due
+/// delivery: the one it deferred is no longer due, so a packet the peer turns
+/// down cannot hold the ones queued behind it until it is due again. Anything
+/// else asks for nothing.
 fn observe_peer_flush(
     peer_backoff: &mut PeerDirectBackoffs,
     key: RetryRouteKey,
@@ -360,7 +363,11 @@ fn observe_peer_flush(
         );
         return report.more_due.then_some(DeliveryRetryTrigger::Continue);
     }
-    (skip_direct && report.more_due && report.mailbox_failed == 0 && report.failed_routes == 0)
+    if skip_direct {
+        return (report.more_due && report.mailbox_failed == 0 && report.failed_routes == 0)
+            .then_some(DeliveryRetryTrigger::Continue);
+    }
+    (report.more_due && report.deferred > 0 && report.failed_routes == 0)
         .then_some(DeliveryRetryTrigger::Continue)
 }
 
