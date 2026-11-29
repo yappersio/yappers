@@ -123,8 +123,9 @@ impl Store {
                 // when this page is deferred; it does not accept that page.
                 match self.apply_group_member(tx, sample, now, item) {
                     // MS-3: a member that grows protected data where the disk
-                    // has no reserve left fails alone, before it is accepted,
-                    // so the rest of the group still commits.
+                    // has no reserve left, or inbox bodies where it has no body
+                    // floor left, fails alone before it is accepted, so the
+                    // rest of the group still commits.
                     Ok(_) if !self.member_has_headroom(tx)? => {
                         tx.reject_request()?;
                         results.push(Err(StoreError::Full));
@@ -145,13 +146,14 @@ impl Store {
     }
 
     /// Whether the group can still commit with the current member: always for
-    /// a member that grows nothing protected; for one that does, whether the
-    /// message disk keeps its reserve after the whole group so far.
+    /// a member that grows nothing protected and no inbox body; for one that
+    /// does, whether the message disk keeps the whole group's reserve after the
+    /// whole group so far.
     fn member_has_headroom(&self, tx: &WriteTransaction) -> Result<bool> {
-        if !tx.request_protected()? {
+        if !tx.request_protected()? && !tx.request_grows_bodies()? {
             return Ok(true);
         }
-        let _protection = self.message_disk.protect(self.config.inbox_reserve_bytes);
+        let _protection = self.message_disk.protect(self.message_reserve(tx)?);
         match self.message_disk.check_write(tx.preflight_bytes()?) {
             Ok(()) => Ok(true),
             Err(error) if error.kind() == std::io::ErrorKind::StorageFull => Ok(false),

@@ -293,9 +293,10 @@ impl Store {
                 &mut budget,
             )?;
         }
-        // Resident body growth is physical protected growth too: it must leave
-        // the configured inbox/control headroom instead of consuming the disk.
-        tx.mark_control_growth()?;
+        // Resident body growth may use the inbox reserve (it exists for inbox
+        // acceptance) but leaves the body floor, so a disk filled by bodies
+        // still commits ACK, expiry and control maintenance.
+        tx.mark_body_growth()?;
         let mut usage = counters::allocation_usage(tx, placement.allocation)?;
         let sequence = usage.next_sequence;
         usage.next_sequence = sequence.checked_add(1).ok_or(StoreError::Integrity)?;
