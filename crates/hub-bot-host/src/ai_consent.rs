@@ -104,6 +104,10 @@ pub struct SpaceConsent {
     /// Who made the last decision (allow, refuse or stop).
     #[serde(default)]
     pub decided: Option<Decider>,
+    /// The Space's earlier cards (replaced by a new ask, or re-posted after a delete): their
+    /// buttons no longer count, and a script may not edit, delete or react to them either.
+    #[serde(default)]
+    pub past_cards: Vec<String>,
 }
 
 /// A button on the card, by its custom id.
@@ -135,12 +139,16 @@ pub enum Refused {
     NotTheCard,
     /// The presser is neither the Space owner nor an Admin.
     NotAnAdmin,
+    /// The card was posted in an earlier membership of the bot (it was kicked, banned or left
+    /// and joined again): only a new card counts (E1).
+    StaleMembership,
 }
 
 /// The next state after `press` by a member, or why it is refused. A pure function: every check
 /// a press needs that does not read the account.
 pub fn decide(
     current: Option<&SpaceConsent>,
+    membership: Option<&str>,
     message: &str,
     press: Press,
     owner_or_admin: bool,
@@ -148,6 +156,9 @@ pub fn decide(
     let current = current.ok_or(Refused::NoCard)?;
     if current.card != message {
         return Err(Refused::NotTheCard);
+    }
+    if membership != Some(current.membership.as_str()) {
+        return Err(Refused::StaleMembership);
     }
     if !owner_or_admin {
         return Err(Refused::NotAnAdmin);
@@ -166,12 +177,15 @@ pub fn decide(
 /// Every Space's consent, sealed in the account folder.
 pub struct Consents {
     dir: PathBuf,
-    spaces: Mutex<BTreeMap<String, SpaceConsent>>,
+    state: Mutex<Document>,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct Document {
     v: u32,
+    /// Whether the host shows the AI badge (and publishes `/ai-off` and `/ai-status`).
+    #[serde(default)]
+    badge: bool,
     #[serde(default)]
     spaces: BTreeMap<String, SpaceConsent>,
 }
@@ -181,55 +195,80 @@ impl Consents {
     /// empty (no Space consented).
     #[must_use]
     pub fn open(dir: &Path) -> Self {
-        let spaces = hub_store::data_key::read_document(dir, DOCUMENT)
+        let state = hub_store::data_key::read_document(dir, DOCUMENT)
             .and_then(|bytes| serde_json::from_slice::<Document>(&bytes).ok())
             .filter(|document| document.v == VERSION)
-            .map(|document| document.spaces)
-            .unwrap_or_default();
+            .unwrap_or(Document {
+                v: VERSION,
+                ..Document::default()
+            });
         Self {
             dir: dir.to_path_buf(),
-            spaces: Mutex::new(spaces),
+            state: Mutex::new(state),
         }
     }
 
-    fn spaces(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, SpaceConsent>> {
-        self.spaces.lock().unwrap_or_else(PoisonError::into_inner)
+    fn state(&self) -> std::sync::MutexGuard<'_, Document> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     #[must_use]
     pub fn get(&self, space: &str) -> Option<SpaceConsent> {
-        self.spaces().get(space).cloned()
+        self.state().spaces.get(space).cloned()
     }
 
     #[must_use]
     pub fn all(&self) -> BTreeMap<String, SpaceConsent> {
-        self.spaces().clone()
+        self.state().spaces.clone()
     }
 
-    /// Replaces `space`'s record and seals the document at once (decisions are rare).
-    pub fn put(&self, space: &str, record: SpaceConsent) -> std::io::Result<()> {
-        let mut spaces = self.spaces();
-        let previous = spaces.insert(space.to_owned(), record);
-        let bytes = serde_json::to_vec(&Document {
-            v: VERSION,
-            spaces: spaces.clone(),
+    /// Whether `message` is one of the host's consent cards, current or earlier, in any Space.
+    #[must_use]
+    pub fn is_card(&self, message: &str) -> bool {
+        self.state().spaces.values().any(|record| {
+            record.card.eq_ignore_ascii_case(message)
+                || record
+                    .past_cards
+                    .iter()
+                    .any(|card| card.eq_ignore_ascii_case(message))
         })
-        .map_err(std::io::Error::other)?;
-        if let Err(error) = hub_store::data_key::write_document(&self.dir, DOCUMENT, &bytes) {
-            match previous {
-                Some(previous) => spaces.insert(space.to_owned(), previous),
-                None => spaces.remove(space),
-            };
-            return Err(error);
-        }
+    }
+
+    /// Whether the host shows the AI badge.
+    #[must_use]
+    pub fn badge(&self) -> bool {
+        self.state().badge
+    }
+
+    /// Applies `change` and seals the document at once (changes are rare); a failed seal keeps
+    /// the document as it was.
+    fn change(&self, change: impl FnOnce(&mut Document)) -> std::io::Result<()> {
+        let mut state = self.state();
+        let mut next = state.clone();
+        change(&mut next);
+        let bytes = serde_json::to_vec(&next).map_err(std::io::Error::other)?;
+        hub_store::data_key::write_document(&self.dir, DOCUMENT, &bytes)?;
+        *state = next;
         Ok(())
+    }
+
+    /// Replaces `space`'s record.
+    pub fn put(&self, space: &str, record: SpaceConsent) -> std::io::Result<()> {
+        self.change(|document| {
+            document.spaces.insert(space.to_owned(), record);
+        })
+    }
+
+    /// Records whether the host shows the AI badge.
+    pub fn set_badge(&self, on: bool) -> std::io::Result<()> {
+        self.change(|document| document.badge = on)
     }
 
     /// Whether `space` is consented for the bot's membership `membership` (its current one).
     #[must_use]
     pub fn allows(&self, space: &str, membership: Option<&str>) -> AiConsent {
-        let spaces = self.spaces();
-        match (spaces.get(space), membership) {
+        let state = self.state();
+        match (state.spaces.get(space), membership) {
             (Some(record), Some(membership))
                 if record.state == ConsentState::Allowed && record.membership == membership =>
             {
@@ -355,6 +394,28 @@ pub fn status_text(record: Option<&SpaceConsent>, consent: AiConsent) -> String 
     }
 }
 
+/// The commands the host publishes for an AI-operated bot, first in its list.
+#[must_use]
+pub fn host_commands() -> Vec<crate::protocol::SlashCommand> {
+    [
+        (
+            AI_OFF,
+            "Stop AI access to this Space (a Space owner or Admin)",
+        ),
+        (
+            AI_STATUS,
+            "Whether an AI model may read this Space through this bot",
+        ),
+    ]
+    .into_iter()
+    .map(|(name, description)| crate::protocol::SlashCommand {
+        name: name.to_owned(),
+        description: description.to_owned(),
+        options: Vec::new(),
+    })
+    .collect()
+}
+
 /// Whether a script's components JSON names the host's reserved prefix anywhere.
 #[must_use]
 pub fn names_reserved(components: &Value) -> bool {
@@ -379,7 +440,38 @@ mod tests {
             asked_at_ms: 1,
             allowed: None,
             decided: None,
+            past_cards: Vec::new(),
         }
+    }
+
+    /// `decide` for the record's own membership.
+    fn decide(
+        current: Option<&SpaceConsent>,
+        message: &str,
+        press: Press,
+        owner_or_admin: bool,
+    ) -> Result<ConsentState, Refused> {
+        super::decide(
+            current,
+            Some(&"j".repeat(64)),
+            message,
+            press,
+            owner_or_admin,
+        )
+    }
+
+    #[test]
+    fn a_press_on_a_card_of_an_earlier_membership_is_refused() {
+        let record = asked();
+        let card = record.card.clone();
+        assert_eq!(
+            super::decide(Some(&record), Some("k"), &card, Press::Allow, true),
+            Err(Refused::StaleMembership)
+        );
+        assert_eq!(
+            super::decide(Some(&record), None, &card, Press::Allow, true),
+            Err(Refused::StaleMembership)
+        );
     }
 
     #[test]
@@ -448,6 +540,11 @@ mod tests {
         // A rejoin is a new membership; no membership (not a member) is never consented.
         assert_eq!(reopened.allows(&space, Some("k")), AiConsent::NotAllowed);
         assert_eq!(reopened.allows(&space, None), AiConsent::NotAllowed);
+        assert!(reopened.is_card(&"M".repeat(64)));
+        assert!(!reopened.is_card(&"x".repeat(64)));
+        assert!(!reopened.badge());
+        reopened.set_badge(true).unwrap();
+        assert!(Consents::open(dir.path()).badge());
     }
 
     #[test]

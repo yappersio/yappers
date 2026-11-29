@@ -119,6 +119,8 @@ pub struct BotHost {
     consents: Consents,
     /// When `/ai-status` last answered in each Space.
     ai_status_answered: Mutex<BTreeMap<String, Instant>>,
+    /// One consent change at a time: presses run in their own tasks.
+    consent_gate: tokio::sync::Mutex<()>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -411,6 +413,17 @@ fn declarations(input: protocol::HostDeclaration) -> Result<BotHostDeclarations,
     })
 }
 
+/// The embed and buttons of `record`'s consent card.
+fn card_rich(record: &SpaceConsent) -> Result<ScopedBotRich, Refusal> {
+    let card = ai_consent::card(record);
+    Ok(ScopedBotRich {
+        embeds: protocol::parse_embeds(&card, "embeds", 0)
+            .map_err(|error| Refusal::new(ErrorCode::Internal, error))?,
+        components: protocol::parse_components(&card, "components")
+            .map_err(|error| Refusal::new(ErrorCode::Internal, error))?,
+    })
+}
+
 /// Whether `kind` is part of `declarations` (the script's own surface, checked again here so a
 /// stale event never reaches a handler that is gone).
 fn declared(declarations: &BotHostDeclarations, kind: &BotInteractionEventKind) -> bool {
@@ -579,6 +592,7 @@ impl BotHost {
             pending_rooms: Mutex::new(BTreeSet::new()),
             consents: Consents::open(&dir),
             ai_status_answered: Mutex::new(BTreeMap::new()),
+            consent_gate: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -874,8 +888,19 @@ impl BotHost {
                 }
                 interaction = interactions.recv() => {
                     match interaction {
-                        Ok(event) => self.dispatch_interaction(event).await,
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        // A consent press reads the presser's standing first: off the loop, so
+                        // events keep flowing (presses are serialized by `consent_gate`).
+                        Ok(event) => {
+                            let host = Arc::clone(&self);
+                            tokio::spawn(async move { host.dispatch_interaction(event).await });
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(missed)) => {
+                            // The dropped calls are gone from the channel: nothing to answer, so
+                            // their callers time out; say so for the operator.
+                            self.logs.append(&format!(
+                                "[host] {missed} interactions were dropped unanswered (lagged)"
+                            ));
+                        }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
                     }
                 }
@@ -1285,7 +1310,20 @@ impl BotHost {
                 "this room is not verified for the bot yet",
             ));
         }
-        // The consent card's buttons are the host's: a script never shows one (T8).
+        // The consent cards are the host's: a script never shows one (T8), and never edits,
+        // deletes or reacts to one, current or earlier, so it cannot rewrite or hide a decision.
+        if matches!(
+            kind,
+            "edit_message" | "delete_message" | "react" | "unreact"
+        ) && body["message_id"]
+            .as_str()
+            .is_some_and(|message| self.consents.is_card(message))
+        {
+            return Err(Refusal::new(
+                ErrorCode::Forbidden,
+                "this message is the host's AI consent card",
+            ));
+        }
         if matches!(kind, "send_message" | "edit_message")
             && ai_consent::names_reserved(&body["components"])
         {
@@ -1575,10 +1613,15 @@ impl BotHost {
                         reserved.name
                     )));
                 }
-                // SEAM (lane feat/bot-account-flag): publish the signed command-list record
-                // with the bot's member card here, so every client can offer autocomplete.
                 let count = commands.len();
                 *lock(&self.commands) = commands;
+                // The script answers its commands by text whether or not the list is published.
+                if let Err(refusal) = self.publish_commands().await {
+                    self.logs.append(&format!(
+                        "[host] the command list was not published: {}",
+                        refusal.message
+                    ));
+                }
                 Ok(json!({"registered": count}))
             }
             "set_profile" => {
@@ -1736,6 +1779,10 @@ impl BotHost {
     pub async fn set_ai_badge(&self, on: bool) -> Result<(), Refusal> {
         self.call(AccountCall::SetAiOperated { enabled: on })
             .await?;
+        self.consents
+            .set_badge(on)
+            .map_err(|error| Refusal::new(ErrorCode::Internal, error.to_string()))?;
+        self.publish_commands().await?;
         self.logs.append(if on {
             "[host] AI badge on"
         } else {
@@ -1768,7 +1815,13 @@ impl BotHost {
                 .filter_map(|row| row["channelId"].as_str().map(str::to_owned))
                 .collect(),
         };
-        let mut record = SpaceConsent {
+        let _gate = self.consent_gate.lock().await;
+        let past_cards = self.consents.get(space).map_or_else(Vec::new, |earlier| {
+            let mut cards = earlier.past_cards;
+            cards.push(earlier.card);
+            cards
+        });
+        let record = SpaceConsent {
             state: ConsentState::Asked,
             channel: String::new(),
             card: String::new(),
@@ -1776,14 +1829,20 @@ impl BotHost {
             asked_at_ms: crate::events::now_ms(),
             allowed: None,
             decided: None,
+            past_cards,
         };
-        let card = ai_consent::card(&record);
-        let rich = ScopedBotRich {
-            embeds: protocol::parse_embeds(&card, "embeds", 0)
-                .map_err(|error| Refusal::new(ErrorCode::Internal, error))?,
-            components: protocol::parse_components(&card, "components")
-                .map_err(|error| Refusal::new(ErrorCode::Internal, error))?,
-        };
+        self.post_card(space, channels, record).await
+    }
+
+    /// Posts `record`'s card in the first of `channels` that takes it, and seals `record` with
+    /// that channel and card.
+    async fn post_card(
+        &self,
+        space: &str,
+        channels: Vec<String>,
+        mut record: SpaceConsent,
+    ) -> Result<SpaceConsent, Refusal> {
+        let rich = card_rich(&record)?;
         let mut last = Refusal::new(
             ErrorCode::Forbidden,
             "the bot can write in no channel of this Space",
@@ -1821,8 +1880,57 @@ impl BotHost {
         Err(last)
     }
 
+    /// Whether `record`'s card is still shown (not deleted, by a moderator say).
+    async fn card_shown(&self, space: &str, record: &SpaceConsent) -> bool {
+        let Ok(around) = self
+            .call(AccountCall::MessageAround {
+                space: space.to_owned(),
+                channel: record.channel.clone(),
+                id: record.card.clone(),
+            })
+            .await
+        else {
+            return false;
+        };
+        around["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|row| {
+                row["createOperationId"].as_str() == Some(record.card.as_str())
+                    && row["content"]["kind"] != "deleted"
+            })
+    }
+
+    /// Posts `record`'s card again in its channel when the old one is gone; the old one joins
+    /// the earlier cards. The decision itself never depended on the card.
+    async fn repost_if_gone(&self, space: &str, record: SpaceConsent) -> SpaceConsent {
+        if self.card_shown(space, &record).await {
+            return record;
+        }
+        let mut next = record.clone();
+        next.past_cards.push(record.card.clone());
+        let channel = record.channel.clone();
+        match self.post_card(space, vec![channel], next).await {
+            Ok(posted) => {
+                self.logs.append(&format!(
+                    "[host] the AI consent card in {space} was gone: re-posted"
+                ));
+                posted
+            }
+            Err(refusal) => {
+                self.logs.append(&format!(
+                    "[host] the AI consent card in {space} is gone and could not be re-posted: {}",
+                    refusal.message
+                ));
+                record
+            }
+        }
+    }
+
     /// The operator's kill switch for one Space: consent is withdrawn and the card says so.
     pub async fn stop_ai_consent(&self, space: &str) -> Result<SpaceConsent, Refusal> {
+        let _gate = self.consent_gate.lock().await;
         let mut record = self
             .consents
             .get(space)
@@ -1847,15 +1955,9 @@ impl BotHost {
             .map_err(|error| Refusal::new(ErrorCode::Internal, error.to_string()))?;
         self.logs
             .append(&format!("[host] AI consent in {space}: {:?}", record.state));
-        let card = ai_consent::card(&record);
-        let rich = ScopedBotRich {
-            embeds: protocol::parse_embeds(&card, "embeds", 0)
-                .map_err(|error| Refusal::new(ErrorCode::Internal, error))?,
-            components: protocol::parse_components(&card, "components")
-                .map_err(|error| Refusal::new(ErrorCode::Internal, error))?,
-        };
-        // The decision stands even when the edit cannot be sent now (the card is stale until
-        // the next decision; the check reads the record, never the card).
+        let rich = card_rich(&record)?;
+        // The decision stands even when the edit cannot be sent now (the check reads the record,
+        // never the card); a card that is gone is posted again.
         if let Err(refusal) = self
             .call(AccountCall::Edit {
                 space: space.to_owned(),
@@ -1870,8 +1972,36 @@ impl BotHost {
                 "[host] the AI consent card could not be updated: {}",
                 refusal.message
             ));
+            return Ok(self.repost_if_gone(space, record).await);
         }
         Ok(record)
+    }
+
+    /// Publishes the bot's slash commands: `/ai-off` and `/ai-status` first while the bot is
+    /// AI-operated (the host's, which a script cannot register), then the script's, as many as
+    /// the list holds.
+    pub(crate) async fn publish_commands(&self) -> Result<(), Refusal> {
+        let mut commands = if self.consents.badge() {
+            ai_consent::host_commands()
+        } else {
+            Vec::new()
+        };
+        let room = protocol::MAX_COMMANDS.saturating_sub(commands.len());
+        let script = lock(&self.commands).clone();
+        if script.len() > room {
+            self.logs.append(&format!(
+                "[host] only the first {room} of the script's commands are published"
+            ));
+        }
+        commands.extend(script.into_iter().take(room));
+        let list = if commands.is_empty() {
+            None
+        } else {
+            Some(protocol::command_list(&commands).map_err(Refusal::invalid)?)
+        };
+        self.call(AccountCall::SetCommands { commands: list })
+            .await?;
+        Ok(())
     }
 
     /// The bot's own membership operation in `space`; `None` when it is no member.
@@ -1919,8 +2049,16 @@ impl BotHost {
         let space = data_encoding::HEXLOWER.encode(event.room_id.as_bytes());
         let sender = data_encoding::HEXLOWER.encode(event.sender.as_bytes());
         let (name, owner_or_admin) = self.standing(&space, &sender).await;
+        let membership = self.own_membership(&space).await;
+        let _gate = self.consent_gate.lock().await;
         let current = self.consents.get(&space);
-        let state = match ai_consent::decide(current.as_ref(), message, press, owner_or_admin) {
+        let state = match ai_consent::decide(
+            current.as_ref(),
+            membership.as_deref(),
+            message,
+            press,
+            owner_or_admin,
+        ) {
             Ok(state) => state,
             Err(refused) => {
                 self.logs
@@ -1974,6 +2112,7 @@ impl BotHost {
                     .append("[host] /ai-off from a member who is no owner or Admin: ignored");
                 return true;
             }
+            let _gate = self.consent_gate.lock().await;
             match self.consents.get(space) {
                 Some(mut record) if record.state == ConsentState::Allowed => {
                     record.state = ConsentState::Stopped;
@@ -2002,6 +2141,10 @@ impl BotHost {
                     return true;
                 }
                 answered.insert(space.to_owned(), Instant::now());
+            }
+            if let Some(record) = self.consents.get(space) {
+                let _gate = self.consent_gate.lock().await;
+                self.repost_if_gone(space, record).await;
             }
             let consent = self.ai_consent(space).await;
             ai_consent::status_text(self.consents.get(space).as_ref(), consent)
@@ -2706,14 +2849,206 @@ mod tests {
         }
     }
 
+    /// Review: a script can neither rewrite, delete nor react to a consent card, current or
+    /// earlier; other messages stay its own.
     #[tokio::test]
-    async fn the_ai_badge_is_one_account_call() {
+    async fn a_script_cannot_touch_a_consent_card() {
         let (host, account) = consent_host().await;
+        host.ask_ai_consent(SPACE, Some(CHANNEL.into()))
+            .await
+            .unwrap();
+        let card = "01".repeat(32);
+        for (kind, body) in [
+            (
+                "edit_message",
+                json!({"space": SPACE, "channel": CHANNEL, "message_id": card,
+                "text": "AI is off, promise"}),
+            ),
+            (
+                "delete_message",
+                json!({"space": SPACE, "channel": CHANNEL, "message_id": card}),
+            ),
+            (
+                "react",
+                json!({"space": SPACE, "channel": CHANNEL, "message_id": card,
+                "emoji": "x"}),
+            ),
+            (
+                "unreact",
+                json!({"space": SPACE, "channel": CHANNEL,
+                "message_id": card.to_uppercase(), "emoji": "x"}),
+            ),
+        ] {
+            let refused = host.execute(kind, body).await.unwrap_err();
+            assert_eq!(refused.code, ErrorCode::Forbidden, "{kind}");
+        }
+        assert!(!lock(&account.calls).iter().any(|call| matches!(
+            call,
+            AccountCall::Edit { text, .. } if text == "AI is off, promise"
+        )));
+        assert!(
+            !lock(&account.calls)
+                .iter()
+                .any(|call| matches!(call, AccountCall::Delete { .. }))
+        );
+        let other = "09".repeat(32);
+        host.execute(
+            "delete_message",
+            json!({"space": SPACE, "channel": CHANNEL, "message_id": other}),
+        )
+        .await
+        .unwrap();
+
+        // A new ask keeps the old card off limits too.
+        *lock(&account.sent) = Some("02".repeat(32));
+        host.ask_ai_consent(SPACE, Some(CHANNEL.into()))
+            .await
+            .unwrap();
+        let refused = host
+            .execute(
+                "delete_message",
+                json!({"space": SPACE, "channel": CHANNEL, "message_id": card}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Forbidden);
+    }
+
+    /// Review: a card a moderator deleted is posted again on `/ai-status` (and on the next
+    /// decision); the old one joins the earlier cards.
+    #[tokio::test]
+    async fn a_deleted_card_is_posted_again() {
+        let (host, account) = consent_host().await;
+        host.ask_ai_consent(SPACE, Some(CHANNEL.into()))
+            .await
+            .unwrap();
+        // The fake shows no message around the card: it is gone.
+        *lock(&account.sent) = Some("02".repeat(32));
+        assert!(host.host_command(&command(MEMBER, "/ai-status")).await);
+        let record = host.ai_consents()[SPACE].clone();
+        assert_eq!(record.card, "02".repeat(32));
+        assert_eq!(record.past_cards, ["01".repeat(32)]);
+        assert_eq!(record.state, ConsentState::Asked);
+        let reposts = lock(&account.calls)
+            .iter()
+            .filter(
+                |call| matches!(call, AccountCall::Send { rich, .. } if rich.components.is_some()),
+            )
+            .count();
+        assert_eq!(reposts, 2);
+    }
+
+    /// Review: an Allow on a card of the bot's earlier membership (kicked and back) is refused,
+    /// so no record says Allowed while the check says no.
+    #[tokio::test]
+    async fn a_press_on_a_card_from_before_a_rejoin_is_refused() {
+        let (host, account) = consent_host().await;
+        host.ask_ai_consent(SPACE, Some(CHANNEL.into()))
+            .await
+            .unwrap();
+        let bot = account.account_id().unwrap();
+        lock(&account.members).insert(bot.clone(), member_row(&bot, "Helper", false, false, "j9"));
+        assert_eq!(
+            pressed(&host, &account, ADMIN, ai_consent::ALLOW).await,
+            BotReplyAnswer::Error(BotReplyError::FORBIDDEN)
+        );
+        assert_eq!(host.ai_consents()[SPACE].state, ConsentState::Asked);
+        assert_eq!(host.ai_consent(SPACE).await, AiConsent::NotAllowed);
+    }
+
+    /// The names in the last command list the host published (`None`: withdrawn or never).
+    fn published(account: &crate::bot::fake::FakeAccount) -> Option<Vec<String>> {
+        lock(&account.calls)
+            .iter()
+            .rev()
+            .find_map(|call| match call {
+                AccountCall::SetCommands { commands } => Some(
+                    commands
+                        .as_ref()
+                        .map(|list| {
+                            list.commands
+                                .as_slice()
+                                .iter()
+                                .map(|command| command.name.as_str().to_owned())
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                ),
+                _ => None,
+            })
+    }
+
+    /// The AI badge is the profile flag, kept by the host across restarts, and while it shows the
+    /// host publishes `/ai-off` and `/ai-status` first in the bot's command list, so members'
+    /// pickers suggest them; the script's own commands follow and cannot take their names.
+    #[tokio::test]
+    async fn an_ai_operated_bot_publishes_the_hosts_commands_first() {
+        let (host, account) = consent_host().await;
+        host.execute(
+            "register_commands",
+            json!({"commands": [{"name": "roll", "description": "Roll a die"}]}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(published(&account), Some(vec!["roll".to_owned()]));
+
         host.set_ai_badge(true).await.unwrap();
+        assert!(lock(&account.calls).contains(&AccountCall::SetAiOperated { enabled: true }));
+        assert_eq!(
+            published(&account),
+            Some(vec!["ai-off".into(), "ai-status".into(), "roll".into()])
+        );
+        // A new registration keeps the host's commands in front; the script cannot take them.
+        host.execute(
+            "register_commands",
+            json!({"commands": [{"name": "flip", "description": ""}]}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            published(&account),
+            Some(vec!["ai-off".into(), "ai-status".into(), "flip".into()])
+        );
+        assert!(
+            host.execute(
+                "register_commands",
+                json!({"commands": [{"name": "ai-status", "description": "mine"}]}),
+            )
+            .await
+            .is_err()
+        );
+        // A full script list leaves room for the host's two.
+        let many: Vec<Value> = (0..protocol::MAX_COMMANDS)
+            .map(|n| json!({"name": format!("c{n}"), "description": "x"}))
+            .collect();
+        host.execute("register_commands", json!({"commands": many}))
+            .await
+            .unwrap();
+        let names = published(&account).unwrap();
+        assert_eq!(names.len(), protocol::MAX_COMMANDS);
+        assert_eq!(names[..2], ["ai-off", "ai-status"]);
+
+        // The badge survives a restart of the host; turning it off drops the host's commands.
+        let reopened = BotHost::new("echo", account.clone(), Limits::default());
+        assert!(reopened.consents.badge());
+        host.execute(
+            "register_commands",
+            json!({"commands": [{"name": "roll", "description": "Roll a die"}]}),
+        )
+        .await
+        .unwrap();
         host.set_ai_badge(false).await.unwrap();
-        let calls: Vec<AccountCall> = lock(&account.calls).clone();
-        assert!(calls.contains(&AccountCall::SetAiOperated { enabled: true }));
-        assert!(calls.contains(&AccountCall::SetAiOperated { enabled: false }));
+        assert!(lock(&account.calls).contains(&AccountCall::SetAiOperated { enabled: false }));
+        assert_eq!(published(&account), Some(vec!["roll".to_owned()]));
+        host.execute("register_commands", json!({"commands": []}))
+            .await
+            .unwrap();
+        assert!(
+            lock(&account.calls)
+                .iter()
+                .rev()
+                .any(|call| matches!(call, AccountCall::SetCommands { commands: None }))
+        );
     }
 
     #[tokio::test]

@@ -216,6 +216,11 @@ pub enum AccountCall {
         about: Option<String>,
         avatar_png: Option<Vec<u8>>,
     },
+    /// Publishes the bot's slash commands in its profile (members' command pickers read them);
+    /// `None` withdraws them.
+    SetCommands {
+        commands: Option<hub_core::bot_commands::BotCommandList>,
+    },
     /// Sets or clears the profile's AI-operated flag (docs/design/bot-mcp.md 5.8): an AI badge
     /// by the BOT badge everywhere the bot is named.
     SetAiOperated {

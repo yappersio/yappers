@@ -136,10 +136,10 @@ impl DesktopState {
         Ok(())
     }
 
-    /// Swarm hooks: publishes the local account's slash commands, as the bot runtime does
-    /// through `hub_app::ProfileAuthoring::set_bot_commands`.
-    #[cfg(feature = "swarm-hooks")]
-    pub async fn swarm_set_bot_commands(
+    /// Publishes the local bot account's slash commands
+    /// (`hub_app::ProfileAuthoring::set_bot_commands`); `None` withdraws them. The bot host calls
+    /// it with the script's commands and its own (`/ai-off`, `/ai-status` while AI-operated).
+    pub async fn set_bot_commands(
         &self,
         commands: Option<hub_core::bot_commands::BotCommandList>,
     ) -> Result<(), DesktopStateError> {

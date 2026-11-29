@@ -625,7 +625,7 @@ pub async fn set_bot_commands(
     state: &DesktopState,
     commands: Option<hub_core::bot_commands::BotCommandList>,
 ) -> Result<(), DesktopStateError> {
-    state.swarm_set_bot_commands(commands).await
+    state.set_bot_commands(commands).await
 }
 
 /// Runs the slash command `name` of `bot_account_id` in `channel_id` of `space_id`, as the
