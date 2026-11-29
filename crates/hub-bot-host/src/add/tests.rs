@@ -761,6 +761,28 @@ async fn an_owners_join_space_takes_the_room_from_a_cut_off_watch() {
     assert!(!host.bot.host().is_room_pending(&room));
 }
 
+/// The operator's `join_space` (yappers-server's control, through
+/// `LocalController`) takes a room over from a cut-off watch like an owner's.
+#[tokio::test]
+async fn the_operators_join_space_takes_the_room_from_a_cut_off_watch() {
+    use crate::control::BotController;
+    let fixture = Fixture::new();
+    let host = cut_off_host(&fixture, Duration::from_millis(300)).await;
+    let room = hex(fixture.room.as_bytes());
+    lock(&host.account.add).join_delay = None;
+    crate::bot::LocalController(Arc::clone(&host.bot))
+        .control(ControlCommand::JoinSpace {
+            invite: fixture.link.clone(),
+            mode: Some(SpaceMode::Standard),
+        })
+        .await
+        .unwrap();
+    assert!(!host.bot.host().is_room_pending(&room));
+    lock(&host.account.add).member = true;
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert_eq!(host.leaves(), 1, "the operator's room was left");
+}
+
 /// A later add that inherits a cut-off join's membership but is refused
 /// leaves that membership: it was never verified.
 #[tokio::test]

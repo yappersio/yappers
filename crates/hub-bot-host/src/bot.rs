@@ -205,11 +205,14 @@ pub fn manifest_hash(manifest: &package::Manifest, from: &str, pin: &str) -> Str
     data_encoding::HEXLOWER.encode(&hasher.finalize())
 }
 
-/// Who asks: the bot's own operator (the CLI, the desktop app that hosts a local bot) or a
-/// paired owner over the control channel.
+/// Who asks: the bot itself (its add service's own steps), its operator (the CLI, the
+/// desktop app that hosts a local bot), or a paired owner over the control channel.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Origin {
+    /// The bot's own steps, such as the add service joining and leaving a room it verifies.
     Local,
+    /// The bot's operator: `yappers-server`'s control, the desktop app's local bots.
+    Operator,
     Owner(String),
 }
 
@@ -414,7 +417,7 @@ impl Bot {
             return true;
         }
         match origin {
-            Origin::Local => true,
+            Origin::Local | Origin::Operator => true,
             Origin::Owner(owner) => {
                 self.is_owner(owner)
                     && Settings::load(&self.bots_dir.join(&holder)).is_ok_and(|settings| {
@@ -1067,11 +1070,11 @@ impl Bot {
                 .await
             }
             ControlCommand::JoinSpace { invite, mode } => {
-                // An owner's join takes the room over from a stranger's cut-off
-                // add: the room is the owner's choice, so the cut-off watch
-                // ends and nothing leaves it later (`crate::add`). An add's own
-                // join runs as `Local` and keeps its watch handling.
-                if matches!(origin, Origin::Owner(_))
+                // An owner's or the operator's join takes the room over from a
+                // stranger's cut-off add: the room is their choice, so the
+                // cut-off watch ends and nothing leaves it later (`crate::add`).
+                // An add's own join runs as `Local` and keeps its watch handling.
+                if matches!(origin, Origin::Owner(_) | Origin::Operator)
                     && let Some(space) = invited_space(&invite)
                     && self.host.end_cut_off_watch(&space)
                 {
@@ -1204,7 +1207,7 @@ pub struct LocalController(pub Arc<Bot>);
 
 impl BotController for LocalController {
     fn control(&self, command: ControlCommand) -> BoxFuture<'_, Result<Value, ControlError>> {
-        Box::pin(self.0.execute(command, &Origin::Local))
+        Box::pin(self.0.execute(command, &Origin::Operator))
     }
 }
 
