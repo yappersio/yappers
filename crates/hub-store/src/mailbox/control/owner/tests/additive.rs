@@ -194,3 +194,94 @@ fn content_version_cannot_be_inflated_without_root_approval() {
         );
     }
 }
+
+/// Claim 6: a newer access version may drop a slot only when it is bound to a device whose
+/// revocation the account's installed authority holds, so a sibling's image that pruned a
+/// revoked device's slot still converges here instead of failing as a removed device slot.
+#[test]
+fn additive_version_may_drop_a_revoked_devices_bound_slot() {
+    let f = Fixture::new();
+    let account = f.local.account();
+    let mut before = one_source(&f);
+    let mut roster = before.rosters.as_slice()[0].decode().unwrap();
+    let extra = MailboxSigningKey::from_seed([198; 32].into());
+    let mut slots = roster.slots.clone().into_inner();
+    slots.push(
+        CanonicalBytes::from_value(
+            &RosterSlot {
+                slot: slot_id(extra.public_key(), roster.store_id).unwrap(),
+                slot_key: extra.public_key().into_bytes(),
+                pending: false,
+                activation_rule: None,
+                ext: Default::default(),
+            }
+            .bound_to(f.sibling.device_id(), f.sibling.generation()),
+        )
+        .unwrap(),
+    );
+    slots.sort_by_key(|slot| slot.decode().unwrap().slot);
+    roster.slots = BoundedVec::new(slots).unwrap();
+    before.rosters = BoundedVec::new(vec![sign_roster(&f, roster)]).unwrap();
+    fixtures::install(&f, before.clone());
+    let mut operations = f.local.authority.operations().to_vec();
+    let height = operations
+        .iter()
+        .map(|op| op.unsigned.id_body.logical_height)
+        .max()
+        .unwrap()
+        + 1;
+    operations.push(
+        f.local
+            .root
+            .revoke_device_with_lanes(
+                f.sibling.device_id(),
+                f.sibling.generation(),
+                0,
+                None,
+                hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]),
+                None,
+                hub_core::governance::GovernanceRefs::new(
+                    f.local.authority.governance_heads().to_vec(),
+                )
+                .unwrap(),
+                height,
+                1,
+            )
+            .unwrap(),
+    );
+    let current = hub_viewbase::ValidatedMailboxAuthority::validate(account, operations).unwrap();
+    let prepared = f
+        .store
+        .mailbox()
+        .prepare_control_authority(account, current)
+        .unwrap();
+    f.store
+        .mailbox()
+        .install_control_authority(prepared)
+        .unwrap();
+    let mut after = fixtures::image(&f, 1, 1, 2);
+    after.authority_epoch = 2;
+    after.ext.key_epoch = Some(1);
+    sign_version(&f, &mut after);
+    let mut rosters = after.rosters.clone().into_inner();
+    let mut pruned = rosters[0].decode().unwrap();
+    pruned.revision = before.rosters.as_slice()[0].decode().unwrap().revision;
+    rosters[0] = sign_roster(&f, pruned);
+    after.rosters = BoundedVec::new(rosters).unwrap();
+    let prepared = f
+        .store
+        .mailbox()
+        .prepare_control_image(account, after, |_| Some(fixtures::service().public_key()))
+        .unwrap();
+    f.store.mailbox().install_control_image(prepared).unwrap();
+    assert_eq!(
+        f.store
+            .mailbox()
+            .current_control_image(account)
+            .unwrap()
+            .unwrap()
+            .row()
+            .authority_epoch,
+        2
+    );
+}

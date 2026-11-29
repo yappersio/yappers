@@ -70,13 +70,34 @@ fn retains_device_slots(
         if incoming.revision < prior.revision {
             continue;
         }
-        if !prior
-            .slots
-            .as_slice()
-            .iter()
-            .all(|slot| incoming.slots.as_slice().contains(slot))
-        {
-            return Err(MailboxError::Conflict);
+        for exact in prior.slots.as_slice() {
+            if incoming.slots.as_slice().contains(exact) {
+                continue;
+            }
+            let slot = exact.decode()?;
+            // Claim 6: a newer roster may bind a held slot to its device, and may drop a slot
+            // whose bound device installed revocation evidence covers; nothing else leaves.
+            let rebound = incoming.slots.as_slice().iter().any(|candidate| {
+                candidate.decode().is_ok_and(|candidate| {
+                    slot.device().is_none()
+                        && candidate.slot == slot.slot
+                        && candidate.slot_key == slot.slot_key
+                        && candidate.pending == slot.pending
+                        && candidate.activation_rule == slot.activation_rule
+                })
+            });
+            let revoked = match slot.device() {
+                Some((device, generation)) => super::super::own_device_revoked_in_write(
+                    tx,
+                    state.account,
+                    device,
+                    generation,
+                )?,
+                None => false,
+            };
+            if !rebound && !revoked {
+                return Err(MailboxError::Conflict);
+            }
         }
     }
     Ok(())
