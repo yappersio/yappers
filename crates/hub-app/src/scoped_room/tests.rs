@@ -2907,6 +2907,116 @@ fn governance_heads_past_the_bound_are_refused_alone() {
     assert!(heads.len() <= BOUND, "{heads:?}");
 }
 
+/// Never-brick ST-06: with the Space scope at its head bound, a batch holding
+/// an honest merge -- naming the heads -- and siblings that only add heads
+/// keeps the merge and refuses the siblings, whatever their ids: crowding the
+/// scope never gets an honest record refused in its place.
+#[test]
+fn an_honest_merge_is_kept_over_crowding_siblings() {
+    const BOUND: usize = 2;
+    let owner = TestAccount::create("st06-owner");
+    let importer = TestAccount::create("st06-importer");
+    let room_id = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap()
+        .room_id;
+    owner
+        .app
+        .scoped_rooms()
+        .rename_space(owner.device(), room_id, "Renamed", 2_000)
+        .unwrap();
+    importer.app.scoped_rooms().register_account_authority(
+        owner
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+    let (genesis, rename): (Vec<_>, Vec<_>) =
+        space_ops(&owner.app, room_id)
+            .into_iter()
+            .partition(|operation| {
+                matches!(
+                    decode_room_scoped_control_action(operation),
+                    Ok(DecodedRoomScopedControlAction::SpaceCreated(_))
+                )
+            });
+    let rooms = importer.app.scoped_rooms();
+    rooms.admit_batch(room_id, genesis, Vec::new()).unwrap();
+    importer
+        .app
+        .scoped_room_runtime
+        .index_knobs()
+        .lower_governance_heads(BOUND);
+    let sign = |id_body: RoomScopedOperationIdBody| {
+        owner
+            .device()
+            .sign_room_scoped_operation(RoomScopedOperationUnsigned {
+                version: WireVersion::new(),
+                operation_id: derive_room_scoped_operation_id(&id_body).unwrap(),
+                id_body,
+            })
+            .unwrap()
+    };
+    let sibling = |later: u64| {
+        let mut id_body = rename[0].unsigned.id_body.clone();
+        id_body.created_at_ms += later;
+        sign(id_body)
+    };
+    let heads: Vec<SignedRoomScopedOperation> = (0..2).map(sibling).collect();
+    rooms
+        .admit_batch(room_id, heads.clone(), Vec::new())
+        .unwrap();
+    let crowding: Vec<SignedRoomScopedOperation> = (10..30).map(sibling).collect();
+    let crowding_top = crowding
+        .iter()
+        .map(|operation| operation.unsigned.operation_id)
+        .max()
+        .unwrap();
+    // The merge is signed at the first time its id is the largest of the batch's
+    // new heads: the record a largest-id-first refusal would take.
+    let merge = (100..)
+        .map(|later| {
+            let mut merge_body = rename[0].unsigned.id_body.clone();
+            merge_body.author_seq += 1;
+            merge_body.created_at_ms += later;
+            merge_body.previous_operation_id = Some(heads[0].unsigned.operation_id);
+            merge_body.causal_parents =
+                hub_core::bounded::BoundedVec::new(vec![heads[1].unsigned.operation_id]).unwrap();
+            sign(merge_body)
+        })
+        .find(|merge| merge.unsigned.operation_id > crowding_top)
+        .unwrap();
+    let mut batch = crowding.clone();
+    batch.push(merge.clone());
+    let report = rooms
+        .admit_batch(room_id, batch, Vec::new())
+        .expect("crowding heads never fail the admission");
+    let refused: BTreeSet<RoomOperationId> = report
+        .rejected
+        .iter()
+        .filter(|rejection| {
+            rejection.reason == admission::ScopedAdmissionRejectReason::HostileChainCapacity
+        })
+        .map(|rejection| rejection.operation_id)
+        .collect();
+    assert!(
+        !refused.contains(&merge.unsigned.operation_id),
+        "{report:?}"
+    );
+    let space =
+        hub_core::room_scope::derive_room_scope_id(&authoring::space_scope(room_id)).unwrap();
+    let stored = importer
+        .app
+        .store()
+        .room_scoped_heads(space, authoring::genesis_generation_id(space).unwrap())
+        .unwrap();
+    assert!(stored.len() <= BOUND, "{stored:?}");
+    assert!(stored.contains(&merge.unsigned.operation_id), "{stored:?}");
+}
+
 /// S3: a Space scope with 40 heads is still written in: the next record
 /// names the 32 smallest heads, so 8 old heads remain beside the new one.
 #[test]

@@ -665,6 +665,47 @@ fn an_author_past_the_byte_budget_stores_no_more_objects() {
     assert_eq!(pending, 5 - stored);
 }
 
+/// Never-brick SP-2 (owner decision 2026-11-29): the byte budget is a rate,
+/// not a lifetime count. A publication past it is listed objectless -- wanted
+/// again, not withheld -- and once the level drains with time the objects
+/// are stored when they come again, so a prolific author is never silenced
+/// for good.
+#[test]
+fn an_author_past_the_byte_rate_is_stored_once_it_drains() {
+    let owner = TestAccount::create("flood-rate-owner");
+    let member = TestAccount::create("flood-rate-member");
+    let (room_id, channel_id) = room_with_members(&owner, &[&member], 1_000);
+    let big = 12 * 1_024;
+    for index in 0..5 {
+        member.send(
+            room_id,
+            channel_id,
+            &text(index, big),
+            10_000 + index * 60_000,
+        );
+    }
+    let lane = lane_of(&member, room_id, channel_id, member.account_id());
+    let operations = lane_operations(&member, lane);
+    flood::BUDGET_OVERRIDE.with(|limit| limit.set(Some(40 * 1_024)));
+    import_scope(&member, &owner, room_id, lane);
+    let stored = held(&owner, &operations);
+    assert!((1..5).contains(&stored), "{stored} of 5 objects stored");
+    let topic = index::channel_topic(room_id, channel_id).unwrap();
+    let wanted = super::objects::objectless_from(owner.app.store(), room_id, topic, 0, 16).unwrap();
+    assert_eq!(wanted.len(), 5 - stored, "{wanted:?}");
+    // An hour later the level has drained: the objects come again and stay.
+    flood::BUDGET_CLOCK_MS.with(|clock| clock.set(flood::OBJECT_BUDGET_WINDOW_MS));
+    import_scope(&member, &owner, room_id, lane);
+    flood::BUDGET_CLOCK_MS.with(|clock| clock.set(0));
+    flood::BUDGET_OVERRIDE.with(|limit| limit.set(None));
+    assert_eq!(held(&owner, &operations), 5);
+    assert!(
+        super::objects::objectless_from(owner.app.store(), room_id, topic, 0, 16)
+            .unwrap()
+            .is_empty()
+    );
+}
+
 /// Red team finding 8: a received body whose text is past the character
 /// limit -- 4,500 characters, within the byte bound -- is malformed and
 /// reclaimed when the worker derives it, as an invalid object is.

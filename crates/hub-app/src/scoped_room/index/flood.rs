@@ -24,18 +24,21 @@
 //!   the container's length is the plaintext's plus a fixed overhead,
 //!   checked when it opens, and the body's decoder refuses every byte past
 //!   its bounded fields.
-//! - **Two byte budgets per author.** Admission charges each object it
+//! - **Two byte rates per author.** Admission charges each object it
 //!   stores to `OBJECT_BUDGETS` twice: under (channel, author), at most
 //!   [`OBJECT_BUDGET_BYTES`] (32 MiB), and under (Space, author), at most
 //!   [`SPACE_OBJECT_BUDGET_BYTES`] (256 MiB), so a flood spread over many
-//!   channels stops too. Each is one latest-state counter; past either, the
-//!   object is not stored. A reclaim, a purge's or prune's deletion and an
-//!   unopened app room's drop credit both for each object the store held;
-//!   an index rebuild charges them again from the objects held, in the pass
-//!   that rebuilds. The budgets bound this device's storage only: an object
-//!   it does not store is held as a publication without its object, which a
-//!   device may fetch again once a budget has room. What shows does not
-//!   depend on them.
+//!   channels stops too. Each is one latest-state row, a level and the time
+//!   it was written, that drains over [`OBJECT_BUDGET_WINDOW_MS`] of this
+//!   device's clock (never-brick SP-2, owner decision 2026-11-29: no
+//!   lifetime per-member budget): a rate, not a count, so a prolific author
+//!   is never silenced for good. Past either, the object is not stored yet:
+//!   its publication joins the objectless list, and sync fetches it again on
+//!   a later pass, once the level has drained. A reclaim, a purge's or
+//!   prune's deletion and an unopened app room's drop credit both for each
+//!   object the store held; an index rebuild charges them again from the
+//!   objects held, in the pass that rebuilds. The rates bound this device's
+//!   intake only. What shows does not depend on them.
 //!
 //! [`MESSAGE_TEXT_CHARS`]: hub_core::limits::MESSAGE_TEXT_CHARS
 //!
@@ -64,6 +67,10 @@ pub(in crate::scoped_room) const OBJECT_BUDGET_BYTES: u64 = 32 * 1_024 * 1_024;
 /// channel budget alone multiplies.
 pub(in crate::scoped_room) const SPACE_OBJECT_BUDGET_BYTES: u64 = 256 * 1_024 * 1_024;
 
+/// The time a full budget takes to drain: one hour of this device's clock.
+/// Class: rate limit against a member's object flood; time frees it.
+pub(in crate::scoped_room) const OBJECT_BUDGET_WINDOW_MS: u64 = 60 * 60 * 1_000;
+
 /// The derive-key context of the Space budget's pseudo-topic.
 const SPACE_BUDGET_CONTEXT: &str = "hub.room-scoped-space-object-budget.v1";
 
@@ -89,6 +96,26 @@ thread_local! {
     /// [`OBJECT_BUDGET_BYTES`], so a test reaches it with a few objects.
     pub(in crate::scoped_room) static BUDGET_OVERRIDE: std::cell::Cell<Option<u64>> =
         const { std::cell::Cell::new(None) };
+    /// Test-only: the clock the budgets drain by; it stands still unless a
+    /// test moves it.
+    pub(in crate::scoped_room) static BUDGET_CLOCK_MS: std::cell::Cell<u64> =
+        const { std::cell::Cell::new(0) };
+}
+
+/// The clock the budgets drain by: this device's wall clock.
+fn budget_now_ms() -> u64 {
+    #[cfg(test)]
+    {
+        BUDGET_CLOCK_MS.with(std::cell::Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| {
+                u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+            })
+    }
 }
 
 /// The budgets in force, channel and Space: [`OBJECT_BUDGET_BYTES`] and
@@ -279,20 +306,35 @@ impl IndexBatch<'_> {
         )
     }
 
-    /// The object bytes of `account`'s in `topic` this device retains.
+    /// The level of `account`'s budget in `topic` now: the bytes charged,
+    /// less what drained since, at the budget's limit per
+    /// [`OBJECT_BUDGET_WINDOW_MS`].
     pub(in crate::scoped_room) fn budget(
         &self,
         topic: RoomScopeId,
         account: AccountId,
     ) -> Result<u64, ScopedRoomError> {
-        Ok(self
-            .rows
-            .get(
-                Table::ObjectBudgets,
-                &object_budgets_key(self.room_id, topic, account),
-            )?
-            .and_then(|raw| <[u8; 8]>::try_from(raw.as_slice()).ok())
-            .map_or(0, u64::from_be_bytes))
+        let Some(row) = self.rows.get(
+            Table::ObjectBudgets,
+            &object_budgets_key(self.room_id, topic, account),
+        )?
+        else {
+            return Ok(0);
+        };
+        let Ok(row) = <[u8; 16]>::try_from(row.as_slice()) else {
+            return Ok(0);
+        };
+        let level = u64::from_be_bytes(row[..8].try_into().unwrap_or([0; 8]));
+        let at_ms = u64::from_be_bytes(row[8..].try_into().unwrap_or([0; 8]));
+        let (channel_limit, space_limit) = budget_limits();
+        let limit = if topic == space_budget_topic(self.room_id) {
+            space_limit
+        } else {
+            channel_limit
+        };
+        let elapsed = budget_now_ms().saturating_sub(at_ms);
+        let drained = u128::from(elapsed) * u128::from(limit) / u128::from(OBJECT_BUDGET_WINDOW_MS);
+        Ok(level.saturating_sub(u64::try_from(drained).unwrap_or(u64::MAX)))
     }
 
     /// The object bytes of `account`'s across the whole Space this device
@@ -322,8 +364,9 @@ impl IndexBatch<'_> {
         if next == 0 {
             self.rows.delete(Table::ObjectBudgets, &key);
         } else {
-            self.rows
-                .put(Table::ObjectBudgets, &key, next.to_be_bytes().to_vec());
+            let mut row = next.to_be_bytes().to_vec();
+            row.extend_from_slice(&budget_now_ms().to_be_bytes());
+            self.rows.put(Table::ObjectBudgets, &key, row);
         }
         Ok(())
     }
