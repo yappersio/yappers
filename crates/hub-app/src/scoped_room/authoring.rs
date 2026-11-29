@@ -1802,4 +1802,39 @@ mod tests {
             .is_none()
         );
     }
+
+    /// Review follow-up: a bucket of nothing but hidden channels, all frozen
+    /// on the same largest key, still takes a create: the first one lands
+    /// first, on `before` of that key, and later ones keep landing just
+    /// before the hidden run, the same way every time.
+    #[test]
+    fn appending_to_an_all_hidden_bucket_at_the_largest_key_lands_first() {
+        let room_id = RoomId::from_bytes([1; 32]);
+        let frozen = order_key(&[b'~'; ROOM_SCOPED_ORDER_KEY_BYTES]);
+        let movable = |id: u32| id < 90;
+        let mut bucket: Vec<(u32, OrderKey)> = (97..100).map(|id| (id, frozen.clone())).collect();
+        let plan = append_placements(&bucket, movable, room_id).unwrap();
+        assert_eq!(plan, append_placements(&bucket, movable, room_id).unwrap());
+        assert_eq!(plan, (frozen.before().unwrap(), Vec::new()));
+        let (own, changed) = plan;
+        apply(&mut bucket, 0, own, changed);
+        assert_eq!(
+            bucket.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            vec![0, 97, 98, 99]
+        );
+        for item in 1..50 {
+            let plan = append_placements(&bucket, movable, room_id).unwrap();
+            assert_eq!(plan, append_placements(&bucket, movable, room_id).unwrap());
+            let (own, changed) = plan;
+            assert!(changed.iter().all(|(id, _)| movable(*id)), "{changed:?}");
+            apply(&mut bucket, item, own, changed);
+            let listed: Vec<u32> = bucket.iter().map(|(id, _)| *id).collect();
+            assert_eq!(listed[listed.len() - 4..], [item, 97, 98, 99]);
+            assert!(
+                bucket[bucket.len() - 3..]
+                    .iter()
+                    .all(|(_, key)| *key == frozen)
+            );
+        }
+    }
 }
