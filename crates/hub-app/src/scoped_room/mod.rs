@@ -1070,9 +1070,12 @@ pub enum ScopedRoomError {
     /// given neighbours that no longer sort in that order, or no longer sit
     /// next to each other where the move had to respace its siblings,
     /// because a concurrent move changed one of them since the caller read
-    /// the list (see that method's own doc). Running out of room is never
-    /// the reason any more: a crowded spot is respaced instead. Retrying
-    /// with the same neighbours fails again, so this is a typed refusal,
+    /// the list (see that method's own doc); or every gap between them is
+    /// hemmed in by channels this account does not read, whose keys it
+    /// cannot change, too tightly to fit a key (a crowded spot among
+    /// channels it reads is respaced instead). Creating a channel or a
+    /// category never fails this way. Retrying with the same neighbours
+    /// fails again, so this is a typed refusal,
     /// never a panic and never a silent fallback to some other position the
     /// caller did not ask for. The caller should re-read the current order
     /// and retry against freshly resolved neighbours.
@@ -1858,8 +1861,10 @@ impl ScopedRoomUseCases {
     /// current member those grants, the owner and the Admin class give
     /// access, whose key this device keeps for its own next write. When the
     /// last uncategorised channel's key has no room left after it, the batch
-    /// also re-places the run of uncategorised channels respaced with the
-    /// new one, so creating never runs out of keys.
+    /// also re-places a run of the uncategorised channels this account
+    /// reads, respaced with the new one; when channels it does not read
+    /// close the bucket, the new channel lands just before them. Either way
+    /// creating never runs out of keys.
     ///
     /// The channel is open iff `access` holds a grant to everyone
     /// ([`Self::create_channel`]), private otherwise: then only the owner,
@@ -3082,8 +3087,10 @@ impl ScopedRoomUseCases {
     /// or an older store -- the move becomes an atomic batch of placements
     /// that respaces the smallest run of siblings around the spot
     /// ([`authoring::resolve_move_placements`]). Each placement still
-    /// requires the channel's ordinary management permission. So no number
-    /// of moves can leave the order stuck.
+    /// requires the channel's ordinary management permission, and channels
+    /// the account does not read are never re-placed, only kept as fixed
+    /// bounds. So no number of moves can leave the order stuck, short of a
+    /// spot hemmed in by such channels (below).
     /// **Stale neighbours.** [`ScopedRoomError::OrderKeyBoundReached`] when
     /// the two neighbours are no longer in that relative order, or no
     /// longer adjacent where a respacing is needed, because a concurrent

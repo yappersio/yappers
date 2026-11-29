@@ -269,10 +269,17 @@ pub(super) fn resolved_channel_bucket(
 /// Keys that land a new item at the end of `siblings` (one bucket's current
 /// `(key, id)` order): [`OrderKey::after`] of the last key, or
 /// [`OrderKey::first`] for an empty bucket, with no sibling touched; or,
-/// once that last key has no room left after it, a respaced tail
-/// ([`respace_around`]) -- the new item's key plus the siblings whose keys
-/// change with it. `movable` says which siblings the author may re-place
-/// ([`respace_around`]).
+/// once that last key has no room left after it, the latest gap that does
+/// have room, respaced ([`respace_around`]) -- the new item's key plus the
+/// siblings whose keys change with it. `movable` says which siblings the
+/// author may re-place.
+///
+/// Never fails. `after` only fails on a key of nothing but `MAX_DIGIT`
+/// bytes at the full length, and no other key shares that key's value, so
+/// the gap just before the first sibling holding it always takes a single
+/// key. That is where a new item lands when siblings the author cannot
+/// re-place (channels it was revoked from, whose keys its view keeps
+/// frozen) close the bucket: just before them, on every replica alike.
 fn append_placements<I: Copy>(
     siblings: &[(I, OrderKey)],
     movable: impl Fn(I) -> bool,
@@ -284,16 +291,19 @@ fn append_placements<I: Copy>(
     if let Ok(key) = fast {
         return Ok((key, Vec::new()));
     }
-    respace_around(siblings, siblings.len(), movable)
+    (0..=siblings.len())
+        .rev()
+        .find_map(|gap| respace_around(siblings, gap, &movable))
         .ok_or(ScopedRoomError::OrderKeyBoundReached { room_id })
 }
 
 /// Places one item at `insert_at` of `siblings` (one bucket's current
-/// `(key, id)` order, the item itself left out) when no single fresh key
-/// fits there: the smallest run of siblings around that spot, widened
-/// step by step, that [`OrderKey::spread`] can respace together with the
-/// item. Returns the item's key and the siblings whose keys change; every
-/// sibling outside the run keeps its key and its place.
+/// `(key, id)` order, the item itself left out): a single fresh key between
+/// its two neighbours when one fits, otherwise the smallest run of siblings
+/// around that spot, widened step by step, that [`OrderKey::spread`] can
+/// respace together with the item. Returns the item's key and the siblings
+/// whose keys change; every sibling outside the run keeps its key and its
+/// place.
 ///
 /// Only siblings `movable` accepts ever join the run -- for channels, the
 /// ones the author reads (`movable_channel`): a placement on a channel the
@@ -302,6 +312,12 @@ fn append_placements<I: Copy>(
 /// ends always fits, so the order can never get stuck; `None` only when
 /// unmovable siblings hem the spot in so tightly that no respacing between
 /// them fits.
+///
+/// Respacing by an author who does not read some siblings can change where
+/// the channels it reads sit relative to those hidden ones, as other
+/// readers see the list. That is inherent to not seeing them: it reveals
+/// nothing to the author, and every replica folds the same placements to
+/// the same order.
 pub(super) fn respace_around<I: Copy>(
     siblings: &[(I, OrderKey)],
     insert_at: usize,
@@ -320,6 +336,17 @@ pub(super) fn respace_around<I: Copy>(
     loop {
         let lo = start.checked_sub(1).map(|index| &siblings[index].1);
         let hi = siblings.get(end).map(|(_, key)| key);
+        if start == end {
+            let single = match (lo, hi) {
+                (None, None) => Ok(OrderKey::first()),
+                (Some(lo), None) => lo.after(),
+                (None, Some(hi)) => hi.before(),
+                (Some(lo), Some(hi)) => OrderKey::between(lo, hi),
+            };
+            if let Ok(key) = single {
+                return Some((key, Vec::new()));
+            }
+        }
         if let Ok(mut keys) = OrderKey::spread(lo, hi, end - start + 1) {
             let own = keys.remove(insert_at - start);
             let changed = siblings[start..end]
@@ -504,10 +531,13 @@ pub(super) fn resolve_move_placements(
 /// store -- the item goes in by the neighbours' positions and the run
 /// around it is respaced ([`respace_around`]), which always fits, so no
 /// number of moves can leave a bucket where a valid move finds no keys.
-/// That fallback needs the neighbours still adjacent (or the one named
-/// neighbour still present); `None` for a stale pair, never a placement
-/// somewhere the caller did not ask for, and `None` when siblings `movable`
-/// refuses hem the spot in too tightly.
+/// That fallback needs the neighbours still adjacent as the author sees
+/// them -- only siblings `movable` refuses (channels it does not read, which
+/// its list hides) may sit between them -- or the one named neighbour still
+/// present; the item then takes the first gap there with room, nearest the
+/// named neighbour. `None` for a stale pair, never a placement somewhere the
+/// caller did not ask for, and `None` when siblings `movable` refuses hem
+/// every such gap in too tightly.
 pub(super) fn plan_move<I: Copy + PartialEq>(
     siblings: &[(I, OrderKey)],
     after: Option<(I, OrderKey)>,
@@ -528,13 +558,32 @@ pub(super) fn plan_move<I: Copy + PartialEq>(
             .as_ref()
             .map(|(id, _)| siblings.iter().position(|(candidate, _)| candidate == id))
     };
-    let insert_at = match (position(&after), position(&before)) {
-        (Some(Some(after)), Some(Some(before))) if after + 1 == before => before,
-        (Some(Some(after)), None) => after + 1,
-        (None, Some(Some(before))) => before,
+    let hidden = |(id, _): &(I, OrderKey)| !movable(*id);
+    let gaps: Vec<usize> = match (position(&after), position(&before)) {
+        (Some(Some(after)), Some(Some(before)))
+            if after < before && siblings[after + 1..before].iter().all(hidden) =>
+        {
+            (after + 1..=before).collect()
+        }
+        (Some(Some(after)), None) => {
+            let hidden_run = siblings[after + 1..]
+                .iter()
+                .take_while(|s| hidden(s))
+                .count();
+            (after + 1..=after + 1 + hidden_run).collect()
+        }
+        (None, Some(Some(before))) => {
+            let hidden_run = siblings[..before]
+                .iter()
+                .rev()
+                .take_while(|s| hidden(s))
+                .count();
+            (before - hidden_run..=before).rev().collect()
+        }
         _ => return None,
     };
-    respace_around(siblings, insert_at, movable)
+    gaps.into_iter()
+        .find_map(|gap| respace_around(siblings, gap, &movable))
 }
 
 /// This device's next `author_seq`/`previous_operation_id` pair for `scope`:
@@ -1669,5 +1718,88 @@ mod tests {
         assert!(respace_around(&siblings, 1, |id| !unmovable(id)).is_none());
         // The same pair, movable, is respaced.
         assert!(respace_around(&siblings, 1, |_| true).is_some());
+    }
+
+    /// Applies one plan's placements to `bucket` and re-sorts it.
+    fn apply(
+        bucket: &mut Vec<(u32, OrderKey)>,
+        item: u32,
+        own: OrderKey,
+        changed: Vec<(u32, OrderKey)>,
+    ) {
+        bucket.retain(|(id, _)| *id != item);
+        bucket.push((item, own));
+        for (id, key) in changed {
+            bucket
+                .iter_mut()
+                .find(|(candidate, _)| *candidate == id)
+                .unwrap()
+                .1 = key;
+        }
+        sorted(bucket);
+    }
+
+    /// Review follow-up (major): a channel the author was revoked from keeps
+    /// its key frozen in the author's view. Frozen last at the largest key,
+    /// it used to refuse every create by that author for good; the new
+    /// channel now lands just before it, every time, the same way on every
+    /// replica.
+    #[test]
+    fn appending_past_a_frozen_largest_key_lands_just_before_it() {
+        let room_id = RoomId::from_bytes([1; 32]);
+        let frozen = order_key(&[b'~'; ROOM_SCOPED_ORDER_KEY_BYTES]);
+        let movable = |id: u32| id != 99;
+        for start in [vec![(0, order_key(b"O")), (1, order_key(b"P"))], Vec::new()] {
+            let mut bucket = start;
+            bucket.push((99, frozen.clone()));
+            sorted(&mut bucket);
+            for item in 100..600 {
+                let plan = append_placements(&bucket, movable, room_id).unwrap();
+                assert_eq!(plan, append_placements(&bucket, movable, room_id).unwrap());
+                let (own, changed) = plan;
+                assert!(changed.iter().all(|(id, _)| movable(*id)), "{changed:?}");
+                apply(&mut bucket, item, own, changed);
+                let listed: Vec<u32> = bucket.iter().map(|(id, _)| *id).collect();
+                assert_eq!(listed[listed.len() - 2..], [item, 99]);
+                assert_eq!(bucket.last().unwrap().1, frozen);
+            }
+        }
+    }
+
+    /// Review follow-up: neighbours that are adjacent in what the author
+    /// sees -- a channel it does not read sits between them in its state --
+    /// still take a move when no single key fits, and the hidden channel is
+    /// never re-placed.
+    #[test]
+    fn a_move_between_visible_neighbours_crosses_a_hidden_sibling() {
+        let key = order_key(b"O");
+        let hidden = |id: u32| id == 2;
+        let siblings = vec![(1_u32, key.clone()), (2, key.clone()), (3, key.clone())];
+        let (own, changed) = plan_move(
+            &siblings,
+            Some((1, key.clone())),
+            Some((3, key.clone())),
+            |id| !hidden(id),
+        )
+        .expect("adjacent in the author's view");
+        assert!(changed.iter().all(|(id, _)| !hidden(*id)), "{changed:?}");
+        let mut bucket = siblings.clone();
+        apply(&mut bucket, 4, own, changed);
+        let visible: Vec<u32> = bucket
+            .iter()
+            .map(|(id, _)| *id)
+            .filter(|id| !hidden(*id))
+            .collect();
+        assert_eq!(visible, vec![1, 4, 3]);
+        // A visible channel between the two is a stale pair, as before.
+        assert!(
+            plan_move(
+                &siblings,
+                Some((1, key.clone())),
+                Some((3, key.clone())),
+                |_| true
+            )
+            .is_none()
+        );
     }
 }
