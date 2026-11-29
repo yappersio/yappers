@@ -151,13 +151,32 @@ variable to return to public. This is the same switch as `--mode public|private`
 
 ## Abuse limits and firewall
 
-Docker publishes the ports through its own iptables rules, so a host firewall written for
-the systemd layout does not see them the usual way. The per-source rate limits the systemd
-installer sets (new connections per address, IPv6 grouped by /64) live in
-[`deploy/firewall/nftables.conf.tmpl`](../firewall/nftables.conf.tmpl), the reference
-ruleset. Adapt it for Docker by hooking its `input` rules into a `forward` chain for the
-published ports, or run the relay and mailbox on the host with the systemd installer if you
-need those limits. At minimum, open only the four ports above in the provider firewall.
+Docker publishes ports by DNAT, so that traffic skips the host's `input` chain: a host
+firewall written for the systemd layout (`deploy/firewall/nftables.conf.tmpl`) never sees it.
+`deploy/firewall/docker-ratelimit.nft` limits new connections for the published ports with the
+same rates as the systemd installer (web TCP 80/443: 30/s burst 60; relay QUIC UDP 7842: 50/s
+burst 100; mailbox UDP 7843: 20/s burst 40 per source), IPv6 sources grouped by /64, in
+dynamic sets that live in kernel memory only (nothing logged or stored). It is its own nft
+table (`inet yappers_docker`) with only drop rules at `forward` and `input` priority
+`filter - 10`, so it runs before Docker's iptables-nft rules and `DOCKER-USER`, never flushes
+anything and does not change what Docker, ufw or your provider firewall accept. Forwarded
+traffic is matched by the original destination port, so list your host ports, not the
+container's.
+
+```bash
+cd deploy/firewall                       # the folder next to docker/ in a checkout; or fetch the two files
+sudo nft -c -f docker-ratelimit.nft      # parse only
+sudo install -m 0644 docker-ratelimit.nft /etc/yappers-docker-ratelimit.nft
+sudo install -m 0644 docker-ratelimit.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now docker-ratelimit.service
+sudo nft list table inet yappers_docker  # dynamic sets fill as clients connect
+```
+
+If you changed `RELAY_HTTP_PORT`, `RELAY_HTTPS_PORT`, `RELAY_QUIC_PORT` or `MAILBOX_PORT`,
+edit the port numbers in both chains of the file first. Remove it with
+`sudo systemctl disable --now docker-ratelimit.service`. The same ruleset also applies when you
+run the images with `docker run -p`. Besides this, open only the four ports above in the
+provider firewall.
 
 ## Data and backups
 
