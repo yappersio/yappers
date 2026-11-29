@@ -455,3 +455,90 @@ fn two_thousand_lifetime_generations_keep_rotating_within_the_body_bound() {
         state = Some((applied(account_id, &operation, checkpoint, 2), next_held));
     }
 }
+
+/// H22: a revocation burst past one checkpoint's body. The applied checkpoint covers 300
+/// selectors, all since revoked, and 400 more revoked selectors it never covered wrote too.
+/// Listing all 699 retirements does not fit the body bound, so the checkpoint lists the 299 Rule M
+/// asks for and as many of the others as fit, never failing; the rest retire without an entry.
+#[test]
+fn a_revocation_burst_past_one_body_still_prepares_within_the_bound() {
+    let account_id = AccountId::from_bytes([9; 32]);
+    let covered: Vec<_> = (0..300).map(indexed_device).collect();
+    let fresh: Vec<_> = (1_000..1_400).map(indexed_device).collect();
+    let below = AccountCheckpoint {
+        version: WireVersion::new(),
+        previous: None,
+        covered: BoundedVec::new(
+            covered
+                .iter()
+                .map(|device| AccountCheckpointCoveredHead {
+                    device_id: *device,
+                    device_generation: 1,
+                    source_seq: 1,
+                    operation_id: profile_edit(account_id, *device, 1).unsigned.operation_id,
+                })
+                .collect(),
+        )
+        .unwrap(),
+        current_count: 0,
+        current_digest: derive_account_checkpoint_current_digest(&BTreeSet::new()),
+        ext: Default::default(),
+    };
+    let below_operation = authored_operation(
+        account_id,
+        covered[0],
+        2,
+        AccountOperationKind::ACCOUNT_CHECKPOINT,
+        encode_canonical_body(&below).unwrap(),
+    );
+    let applied = applied(account_id, &below_operation, below, 2);
+    let mut sources: Vec<_> = covered
+        .iter()
+        .chain(&fresh)
+        .map(|device| {
+            let mut operations = vec![profile_edit(account_id, *device, 1)];
+            if *device == covered[0] {
+                operations.push(below_operation.clone());
+            }
+            source(account_id, *device, operations)
+        })
+        .collect();
+    let live = DeviceId::from_bytes([0xff; 32]);
+    sources.push(source(
+        account_id,
+        live,
+        vec![profile_edit(account_id, live, 1)],
+    ));
+    let revoked: RevokedSelectors = covered
+        .iter()
+        .chain(&fresh)
+        .map(|device| ((*device, 1), 1))
+        .collect();
+
+    let (checkpoint, _) =
+        prepare_rotating_account_checkpoint(Some(&applied), &sources, &[], &revoked)
+            .expect("a burst never stalls rotation");
+    assert!(encode_canonical_body(&checkpoint).unwrap().len() <= ACCOUNT_CHECKPOINT_BODY_BYTES);
+    assert!(covers_at_least(&checkpoint, applied.checkpoint()));
+    for device in &covered[1..] {
+        assert!(checkpoint.retired_head(*device, 1).is_some());
+    }
+    let listed_fresh = fresh
+        .iter()
+        .filter(|device| checkpoint.retired_head(**device, 1).is_some())
+        .count();
+    assert!(
+        listed_fresh > 0 && listed_fresh < fresh.len(),
+        "{listed_fresh}"
+    );
+    for device in &fresh {
+        assert!(checkpoint.covered_head(*device, 1).is_none());
+    }
+    // Deterministic: the same sources give the same checkpoint.
+    assert_eq!(
+        prepare_rotating_account_checkpoint(Some(&applied), &sources, &[], &revoked)
+            .unwrap()
+            .0,
+        checkpoint
+    );
+}

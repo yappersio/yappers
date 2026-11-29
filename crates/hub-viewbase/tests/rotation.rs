@@ -548,6 +548,11 @@ impl Device {
     /// H22: re-signs every still-current record of a revoked writer under this device, as the
     /// hub-app rotation does before it retires the writer. Returns how many it wrote.
     fn adopt(&mut self, world: &World) -> usize {
+        self.adopt_first(world, usize::MAX)
+    }
+
+    /// [`Self::adopt`] that stops after `limit` copies, as an interrupted pass would.
+    fn adopt_first(&mut self, world: &World, limit: usize) -> usize {
         let view = self.view(world);
         let adoptions = retirement_adoptions(
             &view.sources,
@@ -560,6 +565,7 @@ impl Device {
         let generation = view
             .rotating()
             .map_or(1, AppliedAccountCheckpoint::core_generation);
+        let adoptions: Vec<_> = adoptions.into_iter().take(limit).collect();
         for adoption in &adoptions {
             let source_seq = self.head.map_or(1, |(seq, _)| seq + 1);
             let operation = world.sign_payload_at(
@@ -2721,6 +2727,148 @@ fn a_revoked_devices_declaration_is_dropped_and_its_newest_setting_kept() {
                 .reduction
                 .device_features()
                 .contains_key(&(world.keys[1].device_id(), world.keys[1].generation()))
+        );
+    }
+}
+
+/// The SPACE_DIRECTORY_JOINED body of `room` relisting `left`.
+fn relisting_body(room: (RoomId, RoomOperationId), left: &SignedOp) -> Vec<u8> {
+    let mut rejoin = SpaceDirectoryJoined {
+        version: WireVersion::new(),
+        room_id: room.0,
+        membership_operation_id: room.1,
+        bootstrap: BoundedVec::new(Vec::new()).unwrap(),
+        ext: Default::default(),
+    };
+    rejoin.ext.relists_left = Some(left.unsigned.operation_id);
+    encode_canonical_body(&rejoin).unwrap()
+}
+
+/// H22: a pass interrupted after the Left copy: a device holding the original Left record, its
+/// copy and the relisting Joined record still lists the Space, the revoked Left record stays
+/// current so its writer stays covered, the next pass plans only the Joined copy naming the held
+/// Left copy, and then the writer retires with the Space still listed.
+#[test]
+fn an_interrupted_relisted_left_pair_is_completed_on_the_next_pass() {
+    let room = (
+        RoomId::from_bytes([75; 32]),
+        RoomOperationId::from_bytes([76; 32]),
+    );
+    let mut world = World::new(2);
+    let mut devices = vec![Device::new(0), Device::new(1)];
+    devices[1].join(&world, room);
+    let left = devices[1].leave(&world, room);
+    settle(&world, &mut devices, &[(0, 1)]);
+    devices[0].edit_profile(&world, "zero");
+    devices[0].author(
+        &world,
+        AccountOperationKind::SPACE_DIRECTORY_JOINED,
+        &[],
+        relisting_body(room, &left),
+    );
+    let listed = settle(&world, &mut devices, &[(0, 1)]);
+    world.revoke(1, &left);
+    let revoked = (world.keys[1].device_id(), world.keys[1].generation());
+    let revoked_set = revoked_selectors(&world.governance);
+    let remaining = &mut devices[..1];
+
+    // The Joined record copy is first, the Left copy second: stop right after the Left copy.
+    assert_eq!(remaining[0].adopt_first(&world, 2), 2);
+    let interrupted = remaining[0].view(&world);
+    assert_eq!(
+        interrupted.reduction.space_directory().entries(),
+        listed.reduction.space_directory().entries(),
+        "a device holding the Left record, its copy and the relisting record lists the Space"
+    );
+    assert!(
+        !interrupted
+            .reduction
+            .space_directory()
+            .has_left(room.0, room.1)
+    );
+    let current = rotating_current_set(
+        &interrupted.sources,
+        &interrupted.reduction.profile().heads,
+        None,
+        &revoked_set,
+    );
+    assert!(
+        current.contains(&left.unsigned.operation_id),
+        "the revoked Left record stays current while no Joined record relists its copy"
+    );
+    let next = retirement_adoptions(
+        &interrupted.sources,
+        &interrupted.reduction.profile().heads,
+        None,
+        &revoked_set,
+    );
+    assert_eq!(next.len(), 1, "only the Joined copy is planned again");
+    assert!(matches!(
+        next[0].relists,
+        hub_viewbase::checkpoint::AdoptionRelists::Copy(_)
+    ));
+
+    for _ in 0..3 {
+        remaining[0].rotate(&world);
+        let view = settle(&world, remaining, &[]);
+        assert_eq!(
+            view.reduction.space_directory().entries(),
+            listed.reduction.space_directory().entries()
+        );
+        assert!(
+            view.rotating()
+                .unwrap()
+                .checkpoint()
+                .covered_head(revoked.0, revoked.1)
+                .is_none()
+        );
+    }
+}
+
+/// H22: the revoked writer left and rejoined a Space itself, relisting its own Left record. The
+/// pair re-signs both (the relisting record's copy names the Left copy); no verbatim copy of the
+/// relisting record is made; the writer retires and the Space stays listed.
+#[test]
+fn a_revoked_writers_own_relisting_record_is_adopted_with_its_left_record() {
+    let room = (
+        RoomId::from_bytes([77; 32]),
+        RoomOperationId::from_bytes([78; 32]),
+    );
+    let mut world = World::new(2);
+    let mut devices = vec![Device::new(0), Device::new(1)];
+    devices[1].join(&world, room);
+    let left = devices[1].leave(&world, room);
+    let rejoin = devices[1].author(
+        &world,
+        AccountOperationKind::SPACE_DIRECTORY_JOINED,
+        &[],
+        relisting_body(room, &left),
+    );
+    devices[0].edit_profile(&world, "zero");
+    let listed = settle(&world, &mut devices, &[(0, 1)]);
+    assert_eq!(listed.reduction.space_directory().entries().len(), 1);
+    world.revoke(1, &rejoin);
+    let revoked = (world.keys[1].device_id(), world.keys[1].generation());
+    let remaining = &mut devices[..1];
+    assert_eq!(
+        remaining[0].adopt(&world),
+        3,
+        "the first Joined record, then the Left and relisting pair"
+    );
+    assert_eq!(remaining[0].adopt(&world), 0);
+    for _ in 0..3 {
+        remaining[0].rotate(&world);
+        let view = settle(&world, remaining, &[]);
+        assert_eq!(
+            view.reduction.space_directory().entries(),
+            listed.reduction.space_directory().entries()
+        );
+        assert!(
+            view.rotating()
+                .unwrap()
+                .checkpoint()
+                .covered_head(revoked.0, revoked.1)
+                .is_none()
         );
     }
 }
