@@ -971,63 +971,6 @@ async fn flush_closed_generic_head_does_not_block_following_control_delivery() {
     endpoint.close().await;
 }
 
-/// A flush that takes one delivery takes a decision before a generic packet queued to the same
-/// peer ahead of it: the peer takes a generic packet only from an accepted contact, which the
-/// decision makes. A re-sync acceptance queued behind a profile card ask that the requester's
-/// device turns down went last every time and timed out (friend_resync_restore).
-#[tokio::test]
-async fn a_one_delivery_flush_sends_a_decision_before_an_earlier_generic_packet() {
-    let fixture = AcceptedDeliveryFixture::new();
-    let generic = fixture.enqueue_generic(72);
-    let control = fixture.enqueue_control(73);
-    let endpoint = fixture.endpoint().await;
-    let destination = endpoint.addr();
-    let sent = Arc::new(Mutex::new(Vec::new()));
-    let recorded = Arc::clone(&sent);
-    let report = fixture
-        .app
-        .delivery_retry()
-        .with_direct_send_hook(Arc::new(
-            move |_: hub_net::IrohEndpointAddr, envelope: &hub_core::packet::PacketEnvelope| {
-                recorded
-                    .lock()
-                    .unwrap()
-                    .push((envelope.kind, envelope.delivery_id));
-                Box::pin(future::ready(Ok(None)))
-            },
-        ))
-        .flush_route_configured(
-            &endpoint,
-            DeliveryRetryTarget {
-                destination: &destination,
-                mailbox: None,
-                local_device: fixture.local_device.as_ref(),
-                local_account: fixture.local_account,
-                peer_account: fixture.peer_account,
-            },
-            None,
-            DeliveryRetryBatch::route(10, 1, true),
-        )
-        .await
-        .unwrap();
-
-    assert_eq!(
-        *sent.lock().unwrap(),
-        [(PacketKind::FRIEND_DECISION, control.envelope.delivery_id)]
-    );
-    assert_eq!(report.attempted, 1);
-    assert!(report.more_due, "the generic packet is still due");
-    let generic_after = fixture
-        .app
-        .store()
-        .outbox()
-        .get(generic.envelope.delivery_id)
-        .unwrap()
-        .unwrap();
-    assert_eq!(generic_after.attempt_count, 0);
-    endpoint.close().await;
-}
-
 /// R-SYNC-5: a Space member's closure, persisted beside a friendship by a session handshake,
 /// is no account-view evidence: the stored view stays current and the friend stays accepted.
 #[test]

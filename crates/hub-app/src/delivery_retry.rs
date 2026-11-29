@@ -752,12 +752,16 @@ impl<'app> DeliveryRetry<'app> {
             )
         };
         let mut report = DeliveryRetryReport::default();
-        let mut due = due;
-        // A friend's decision goes before the generic packets queued to the same peer ahead of
-        // it: the peer takes a generic packet only from an accepted contact, which the decision
-        // makes, so a refused packet does not hold back the one that would let it through. Each
-        // kind keeps its queue order (a stable sort).
-        due.sort_by_key(|delivery| delivery.envelope.kind == PacketKind::GENERIC);
+        // A friend's acceptance goes before what is queued to the same peer ahead of it: the
+        // peer takes a generic packet only from an accepted contact, which the acceptance makes,
+        // so a refused packet does not hold back the one that would let it through. A removal or
+        // a withdrawal keeps its place, so messages queued before it still arrive first. The
+        // rest keep their queue order.
+        let (mut due, rest): (Vec<_>, Vec<_>) = due.into_iter().partition(|delivery| {
+            delivery_id.is_none()
+                && Self::is_own_acceptance(self.app, local_device, local_account, delivery)
+        });
+        due.extend(rest);
         if delivery_id.is_none() && due.len() > limit {
             due.truncate(limit);
             report.more_due = true;
@@ -2187,6 +2191,39 @@ impl<'app> DeliveryRetry<'app> {
             );
         }
         Ok(())
+    }
+
+    /// Whether `delivery` is a friend acceptance this device queued, read from its local payload
+    /// source (the decision kind is sealed in the packet). Anything unreadable counts as no
+    /// acceptance and keeps its queue place.
+    fn is_own_acceptance(
+        app: &HubApp,
+        local_device: &DeviceKeyBundle,
+        local_account: AccountId,
+        delivery: &hub_store::OutboxDelivery,
+    ) -> bool {
+        if delivery.envelope.kind != PacketKind::FRIEND_DECISION {
+            return false;
+        }
+        let delivery_id = delivery.envelope.delivery_id;
+        let Ok(Some(source)) = app.store().outbox().payload_source(delivery_id) else {
+            return false;
+        };
+        hub_crypto::SealedOutboxPayload::decode(&source)
+            .ok()
+            .and_then(|sealed| {
+                hub_crypto::open_outbox_payload(local_device, local_account, delivery_id, &sealed)
+                    .ok()
+            })
+            .and_then(|plaintext| {
+                hub_core::codec::decode_canonical_body::<hub_core::friend::FriendDecisionPayload>(
+                    &plaintext,
+                )
+                .ok()
+            })
+            .is_some_and(|payload| {
+                payload.decision_kind == hub_core::wire::FriendDecisionKind::ACCEPTED
+            })
     }
 
     /// Defers a delivery whose attempt failed, under its lock, if it is still pending; says
