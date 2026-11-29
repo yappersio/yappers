@@ -433,6 +433,36 @@ impl<'app> MessageHistoryUseCases<'app> {
         self.open_page(device, local_account, peer, page)
     }
 
+    /// The newest page of the conversation with `peer` cut to what a DM list row shows: its
+    /// newest DM and the unread incoming DMs past both read marks (D4-02).
+    pub fn summary_page(
+        &self,
+        device: &DeviceKeyBundle,
+        local_account: AccountId,
+        peer: AccountId,
+        limit: usize,
+    ) -> Result<ConversationHistoryPage, MessageHistoryError> {
+        let mut page = self
+            .app
+            .store()
+            .message_archive()
+            .page(local_account, peer, None, limit)?;
+        // H24: chosen from the sealed rows' own metadata, so a read DM is never opened.
+        let (seq, created) = (page.read_through_seq, page.read_through_created_at_ms);
+        let mut newest = true;
+        page.messages.retain(|message| {
+            let keep = newest || unread_incoming(message, seq, created);
+            newest = false;
+            keep
+        });
+        page.edits.retain(|edit| {
+            page.messages
+                .iter()
+                .any(|message| message.delivery_id() == edit.target())
+        });
+        self.open_page(device, local_account, peer, page)
+    }
+
     /// The DMs `peer` sent `local_account` that this build parked and a
     /// newer one shows (see [`ConversationPlaceholder`]), oldest parked
     /// first, deduplicated across live and mailbox custody. Each retained carrier
@@ -1934,11 +1964,30 @@ pub(crate) fn open_archived(
 /// Opens `message` as [`open_archived`] does, its text or caption replaced
 /// by `edit`'s, its newest edit (P-MULTI-DEVICE-DM, D4).
 /// An edit this device cannot open leaves the original text (code review app-sync-dm #4).
+/// An incoming DM past both read marks (D4-02); a friend's copy is never unread.
+fn unread_incoming(
+    message: &ArchivedMessage,
+    read_through_seq: Option<u64>,
+    read_through_created_at_ms: Option<u64>,
+) -> bool {
+    message.direction() == LocalMessageDirection::Incoming
+        && !message.is_friend_copy()
+        && read_through_seq.is_none_or(|through| message.archive_seq() > through)
+        && read_through_created_at_ms.is_none_or(|through| message.created_at_ms() > through)
+}
+
+#[cfg(test)]
+thread_local! {
+    static OPENED_MESSAGES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn open_edited(
     device: &DeviceKeyBundle,
     message: &ArchivedMessage,
     edit: Option<&ArchivedEdit>,
 ) -> Result<OpenedDirectMessage, MessageHistoryError> {
+    #[cfg(test)]
+    OPENED_MESSAGES.with(|opened| opened.set(opened.get() + 1));
     let mut opened = open_archived(device, message)?;
     if let Some(edit) = edit {
         match edit.binding(device).and_then(|binding| {
@@ -2080,6 +2129,134 @@ fn fresh_id_salt() -> Result<hub_core::direct_message::DeliveryIdSalt, MessageHi
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hub_crypto::{EntropyError, EntropySource};
+    use hub_store::CopiedArchiveMessage;
+
+    struct Entropy(u8);
+    impl EntropySource for Entropy {
+        fn fill(&mut self, bytes: &mut [u8]) -> Result<(), EntropyError> {
+            bytes.fill(self.0);
+            self.0 = self.0.wrapping_add(1);
+            Ok(())
+        }
+    }
+
+    /// Archives one DM of the conversation `account`/`peer` as `direction`, created at
+    /// `1_000 + marker`, and returns its archive sequence.
+    fn archive(
+        app: &HubApp,
+        device: &DeviceKeyBundle,
+        account: AccountId,
+        peer: AccountId,
+        marker: u8,
+        direction: LocalMessageDirection,
+    ) -> u64 {
+        let author = if direction == LocalMessageDirection::Outgoing {
+            account
+        } else {
+            peer
+        };
+        let outcome = app
+            .store()
+            .message_archive()
+            .admit_copied(
+                device,
+                account,
+                CopiedArchiveMessage {
+                    sibling_device_id: device.device_id(),
+                    sibling_device_generation: 1,
+                    peer_account_id: peer,
+                    direction,
+                    delivery_id: hub_store::dm_id_fixtures::bound_id(author, marker),
+                    packet_id: PacketId::from_bytes([marker; 32]),
+                    created_at_ms: 1_000 + u64::from(marker),
+                    content_type: DIRECT_MESSAGE_CONTENT_TYPE,
+                    body: &DirectMessage::encode_text(
+                        "summary test message",
+                        None,
+                        hub_store::dm_id_fixtures::fixture_salt(marker),
+                    )
+                    .unwrap(),
+                },
+                2_000,
+                &mut Entropy(marker),
+            )
+            .unwrap();
+        match outcome {
+            hub_store::MessageArchiveInsertOutcome::Inserted { archive_seq } => archive_seq,
+            other => panic!("archived {other:?}"),
+        }
+    }
+
+    /// H24: a DM list row opens only the DMs it shows -- the newest and the unread incoming
+    /// ones -- never the whole newest page of read history.
+    #[test]
+    fn a_summary_page_opens_only_the_newest_and_the_unread_dms() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = HubApp::open(Some(directory.path())).unwrap();
+        let device = DeviceKeyBundle::generate(1, &mut Entropy(10)).unwrap();
+        let account = AccountId::from_bytes([1; 32]);
+        let peer = AccountId::from_bytes([2; 32]);
+        let mut newest_incoming = 0;
+        for marker in 1..=50_u8 {
+            let direction = if marker % 5 == 0 {
+                LocalMessageDirection::Outgoing
+            } else {
+                LocalMessageDirection::Incoming
+            };
+            let seq = archive(&app, &device, account, peer, marker, direction);
+            if direction == LocalMessageDirection::Incoming {
+                newest_incoming = seq;
+            }
+        }
+        let read_through = app
+            .store()
+            .message_archive()
+            .mark_read_through(account, peer, newest_incoming)
+            .unwrap();
+        let history = app.message_history();
+
+        OPENED_MESSAGES.with(|opened| opened.set(0));
+        let read = history.summary_page(&device, account, peer, 50).unwrap();
+        let opened = OPENED_MESSAGES.with(std::cell::Cell::get);
+        assert_eq!(
+            read.messages.len(),
+            1,
+            "a read conversation shows its newest DM"
+        );
+        assert_eq!(read.messages[0].created_at_ms, 1_050);
+        assert_eq!(read.messages[0].text, "summary test message");
+        // The newest own DM (seq 50) is a read floor past the incoming mark.
+        assert!(read.read_through_seq >= Some(read_through));
+        assert!(
+            read.next_before.is_none(),
+            "the whole conversation fits one page"
+        );
+        assert_eq!(opened, 1, "a read conversation opens its newest DM alone");
+
+        // Three DMs arrive unread: the row shows them and opens nothing else.
+        for marker in 51..=53_u8 {
+            archive(
+                &app,
+                &device,
+                account,
+                peer,
+                marker,
+                LocalMessageDirection::Incoming,
+            );
+        }
+        OPENED_MESSAGES.with(|opened| opened.set(0));
+        let unread = history.summary_page(&device, account, peer, 50).unwrap();
+        let opened = OPENED_MESSAGES.with(std::cell::Cell::get);
+        let shown: Vec<u64> = unread
+            .messages
+            .iter()
+            .map(|message| message.created_at_ms)
+            .collect();
+        assert_eq!(shown, [1_053, 1_052, 1_051]);
+        assert!(unread.next_before.is_some(), "the page's cursor is kept");
+        assert_eq!(opened, 3);
+    }
 
     /// M26: the cursor comes from IPC input; a 32-byte non-ASCII string is invalid, never a
     /// slicing panic on a character boundary.

@@ -1037,7 +1037,7 @@ impl DesktopState {
             let local_account = device.identity().account_id();
             for target in locked_dms {
                 let peer = AccountId::from_bytes(target.id());
-                if let Ok(page) = self.read_conversation_page(&device, local_account, peer, None) {
+                if let Ok(page) = self.read_conversation_summary(&device, local_account, peer) {
                     let unread = page.unread_incoming_since(0);
                     total = total.saturating_add(u32::try_from(unread).unwrap_or(u32::MAX));
                 }
