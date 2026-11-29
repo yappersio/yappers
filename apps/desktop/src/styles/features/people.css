@@ -749,7 +749,8 @@
 /* "N bots" in its member list header (features/scopedSpaces/ScopedBotsCount.tsx): the design   */
 /* system's label badge, which each look styles; these only keep it on the name's line.         */
 
-:is(.hub-scope-bot-badge.hub-part-root, .hub-scope-space-members.hub-part-bots) {
+/* The AI badge (docs/design/bot-mcp.md 5.8) follows the BOT badge on the same line.          */
+:is(.hub-scope-bot-badge.hub-part-root, .hub-scope-ai-badge.hub-part-root, .hub-scope-space-members.hub-part-bots) {
   display: inline-flex;
   flex: none;
   align-items: center;
@@ -759,6 +760,8 @@
 }
 
 /* "N bots" sits on a row of its own under the member list's header, at the header's inset. */
+.hub-scope-bot-badge.hub-part-root + .hub-scope-ai-badge.hub-part-root { margin-inline-start: var(--hub-space-1); }
+
 .hub-scope-space-members.hub-part-bots-row {
   display: flex;
   flex: none;

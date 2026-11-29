@@ -74,6 +74,7 @@ export function PersonCard({
         aboutLabel={text.aboutLabel}
         banner={contact.profile?.banner}
         bot={contact.profile?.automated === true}
+        ai={contact.profile?.aiOperated === true}
         fields={
           <div data-scope="person-card" data-part="field" data-field="account"
             className="hub-has-scope hub-scope-person-card hub-has-part hub-part-field"

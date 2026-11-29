@@ -223,6 +223,8 @@ export interface ProfileSnapshot {
   banner: string | null;
   /** The account declares itself automated (a bot). */
   automated: boolean;
+  /** An AI model operates the bot (docs/design/bot-mcp.md 5.8); absent means no. */
+  aiOperated?: boolean;
   revision: number;
   /** Whether friends may poke this account; absent means off. */
   acceptsPokes?: boolean;

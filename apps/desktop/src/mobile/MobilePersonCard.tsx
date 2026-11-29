@@ -39,17 +39,19 @@ export function MobilePersonCard({ contact, name, status, presence, busy, onMess
 }
 
 /** A profile opened from a message/member, with only the fields this device actually knows. */
-export function MobilePublicProfile({ accountId, name, status, about, banner, presence, bot = false }: {
+export function MobilePublicProfile({ accountId, name, status, about, banner, presence, bot = false, ai = false }: {
   accountId: string; name: string; status: string | null; about: string | null;
   banner: string | null | undefined; presence: "online" | "offline" | null;
   /** The account declares itself automated: a BOT badge after the name. */
   bot?: boolean;
+  /** An AI model operates the bot: an AI badge after the BOT badge. */
+  ai?: boolean;
 }) {
   const shownName = useMobilePersonName(name, accountId);
   return <section className="mobile-person-card">
     <ProfileBannerArt accountId={accountId} banner={banner} />
     <div className="mobile-person-identity"><ProfileAvatar accountId={accountId} name={shownName} size="xl" presence={presence} />
-      <div><h3 dir="auto" data-user-text="">{shownName}{bot && <> <BotBadge /></>}</h3>{status && <p dir="auto" data-user-text="">{status}</p>}</div>
+      <div><h3 dir="auto" data-user-text="">{shownName}{bot && <> <BotBadge ai={ai} /></>}</h3>{status && <p dir="auto" data-user-text="">{status}</p>}</div>
     </div>
     <AccountIdentity accountId={accountId} claimedName={name} />
     {about && <p className="mobile-person-about" dir="auto" data-user-text="">{about}</p>}

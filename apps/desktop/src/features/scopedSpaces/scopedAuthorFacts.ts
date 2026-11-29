@@ -17,6 +17,8 @@ export interface AuthorFacts {
   sameNameMember: boolean;
   /** The author's account declares itself automated: a BOT badge by the name. */
   bot: boolean;
+  /** An AI model operates the bot: an AI badge by the BOT badge (docs/design/bot-mcp.md 5.8). */
+  ai?: boolean;
 }
 
 const facts = new Map<string, AuthorFacts>();
@@ -34,7 +36,8 @@ function sameFacts(a: AuthorFacts | undefined, b: AuthorFacts): boolean {
   return a !== undefined && a.name === b.name && a.roleLabel === b.roleLabel &&
     a.roleIsUserText === b.roleIsUserText && a.color === b.color &&
     a.badge?.icon === b.badge?.icon && a.badge?.roleName === b.badge?.roleName &&
-    a.copiedName === b.copiedName && a.sameNameMember === b.sameNameMember && a.bot === b.bot;
+    a.copiedName === b.copiedName && a.sameNameMember === b.sameNameMember && a.bot === b.bot &&
+    (a.ai === true) === (b.ai === true);
 }
 
 /** Sets one key's newest facts; returns whether the visible facts changed. */
