@@ -13,7 +13,7 @@
 //! coverage log. Scale: `HUB_SWARM_BOT_LOAD_MEMBERS` (default 12, at most the plan's accounts)
 //! and `HUB_SWARM_BOT_LOAD_GIVEAWAYS` (default 3). The bot account is on the product network
 //! like a server's; `node` must be on the PATH.
-use super::{call, pair, poll, spaces::space_pair};
+use super::{call, pair, poll, spaces::space_pair_with};
 use crate::orch::exec::Exec;
 use hub_bot_host::bot::LocalController;
 use hub_bot_host::control::{BotController, ControlCommand};
@@ -44,7 +44,16 @@ fn giveaway_example() -> PathBuf {
 
 pub(super) async fn run(exec: &Exec) -> Result<(), String> {
     let (owner, member, _, member_id) = pair(exec)?;
-    let (space, channel) = space_pair(exec, &owner, &member, &member_id).await?;
+    // Everyone else joins by join link, which a Space admits only under the open policy (the
+    // default is invite-only: `ScopedJoinLinkCreateError::PolicyIsInviteOnly`).
+    let (space, channel) = space_pair_with(
+        exec,
+        &owner,
+        &member,
+        &member_id,
+        json!({"name":"coverage", "joinPolicy":"open"}),
+    )
+    .await?;
     let space_id = space.as_str().ok_or("space id")?.to_owned();
     let channel_id = channel.as_str().ok_or("channel id")?.to_owned();
     let root = exec
@@ -219,6 +228,18 @@ async fn exercise(
         .set_add_policy(hub_core::bot_add::BotAddPolicy::Public)
         .map_err(|e| e.message)?;
     control(loaded, ControlCommand::Start).await?;
+    // A bot sees what happens after it started and read its channels: the giveaways start
+    // once it registered `/giveaway`, which it does when its host says hello.
+    let registered_by = Instant::now() + WAIT;
+    while !loaded.bot.host().counters()["commands"]
+        .as_array()
+        .is_some_and(|commands| commands.iter().any(|name| name == "giveaway"))
+    {
+        if Instant::now() >= registered_by {
+            return Err("the giveaway bot never registered /giveaway".into());
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
 
     // Concurrent giveaways: each started by a member, each announced by the bot.
     let kv = loaded.bot.host().kv();
@@ -264,14 +285,28 @@ async fn exercise(
             continue;
         };
         for (index, record) in records.iter().enumerate() {
-            call(
-                exec,
-                &person.devices[0],
-                "react_space_id",
-                json!({"spaceId": space, "channelId": channel,
-                    "messageId": record["message_id"], "emoji": EMOJI}),
-            )
-            .await?;
+            // The bot's store names its announcement by its create operation id (the bot
+            // protocol's `message_id`) as soon as the bot sent it; a member reacts once the
+            // announcement reached it (`scoped_not_found` until then), as a person reacts to
+            // what it sees.
+            let deadline = Instant::now() + WAIT;
+            loop {
+                match call(
+                    exec,
+                    &person.devices[0],
+                    "react_space_op",
+                    json!({"spaceId": space, "channelId": channel,
+                        "operationId": record["message_id"], "emoji": EMOJI}),
+                )
+                .await
+                {
+                    Ok(_) => break,
+                    Err(code) if code.ends_with("not_found") && Instant::now() < deadline => {
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                    }
+                    Err(code) => return Err(code),
+                }
+            }
             expected[index].insert(account.clone());
         }
     }

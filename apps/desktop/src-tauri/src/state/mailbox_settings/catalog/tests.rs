@@ -102,6 +102,33 @@ fn configuration_enforces_source_and_file_bounds_and_refuses_endpoint_only_route
     assert!(decode(br#"[{"endpoint_id":"00","direct_addresses":[],"relay_urls":[]}]"#).is_err());
 }
 
+/// Rank 54: an operator-published catalog (the installed resource, a `HUB_MAILBOX_CATALOG`
+/// file) is the bare array the bundled copy is; the app-written envelope is no operator file.
+#[test]
+fn an_operator_published_catalog_is_read_as_the_bundled_copy() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("mailbox-catalog.json");
+    assert!(read_published(&path).unwrap().is_none());
+    let expected = BoundedVec::new(vec![source(43)]).unwrap();
+    std::fs::write(&path, serde_json::to_vec(&expected).unwrap()).unwrap();
+    assert!(read_published(&path).unwrap() == Some(expected.clone()));
+    std::fs::write(
+        &path,
+        serde_json::to_vec(&serde_json::json!({
+            "version": CATALOG_FILE_VERSION,
+            "value": &expected,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(
+        read_published(&path),
+        Err(CatalogFileError::Json(_))
+    ));
+    std::fs::write(&path, super::configuration::BUNDLED_CATALOG).unwrap();
+    assert_eq!(read_published(&path).unwrap().unwrap().as_slice().len(), 2);
+}
+
 #[test]
 fn local_file_loading_distinguishes_missing_configuration_and_keeps_exact_sources() {
     let directory = tempfile::tempdir().unwrap();

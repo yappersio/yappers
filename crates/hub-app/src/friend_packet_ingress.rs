@@ -1170,6 +1170,7 @@ impl FriendPacketService for FriendPacketIngress {
             body.unsigned.from_account,
             at,
         ) {
+            tracing::debug!("dm poke: a muted, cooling or over-budget friend's poke was dropped");
             return Ok(());
         }
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);

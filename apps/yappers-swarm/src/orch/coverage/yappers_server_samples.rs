@@ -12,7 +12,7 @@
 //! the official-yapps tests). Scale and kind mirror rank 66's local bot host;
 //! the coordinator runs the real network.
 
-use super::{call, pair, poll, refused, spaces::space_pair};
+use super::{call, pair, poll, refused, spaces::space_pair_with};
 use crate::orch::exec::Exec;
 use hub_bot_host::bot::LocalController;
 use hub_bot_host::control::{BotController, ControlCommand};
@@ -41,7 +41,16 @@ async fn control(bot: &LoadedBot, command: ControlCommand) -> Result<Value, Stri
 
 pub(super) async fn run(exec: &Exec) -> Result<(), String> {
     let (owner, member, owner_id, member_id) = pair(exec)?;
-    let (space, channel) = space_pair(exec, &owner, &member, &member_id).await?;
+    // The sample bots join by join link, which a Space admits only under the open policy (the
+    // default is invite-only: `ScopedJoinLinkCreateError::PolicyIsInviteOnly`).
+    let (space, channel) = space_pair_with(
+        exec,
+        &owner,
+        &member,
+        &member_id,
+        json!({"name":"coverage", "joinPolicy":"open"}),
+    )
+    .await?;
     let space_id = space.as_str().ok_or("space id")?.to_owned();
     let channel_id = channel.as_str().ok_or("channel id")?.to_owned();
     let bots_dir = exec
@@ -182,6 +191,9 @@ async fn exercise(
         .ok_or("boncuk message")?
         .to_owned();
     wait_app(exec, &owner.devices[0], space, channel, &boncuk_message).await?;
+    // A member's host call comes from the Yapp it holds open: the member's device holds the
+    // instance once it read the app (a call from a device without it is `host_unavailable`).
+    wait_app(exec, &member.devices[0], space, channel, &boncuk_message).await?;
     update(
         exec,
         &owner.devices[0],
@@ -340,22 +352,51 @@ async fn exercise(
             "a forged board changed the referee's state: {after}"
         ));
     }
-    let xox_log = update_log(exec, &owner.devices[0], space, channel, &xox_message).await?;
-    let folded_board = fold_board(&xox_log["updates"], deployer);
-    if folded_board != before["board"] {
-        return Err(format!(
-            "the folded board {} differs from the referee's {}",
-            folded_board, before["board"]
-        ));
-    }
+    // The referee's published board after the O move reaches the owner some time after the
+    // bot stored it: the owner's fold is judged once it caught up, within the bound.
+    let folded_by = Instant::now() + WAIT;
+    let xox_log = loop {
+        let log = update_log(exec, &owner.devices[0], space, channel, &xox_message).await?;
+        let folded_board = fold_board(&log["updates"], deployer);
+        if folded_board == before["board"] {
+            break log;
+        }
+        if Instant::now() >= folded_by {
+            // What the bot's own device holds of the instance: its boards written or not.
+            let own = match before["instance"].as_str() {
+                Some(instance) => xox
+                    .account
+                    .yapp_updates(instance.to_owned(), 0, 50)
+                    .await
+                    .map_or_else(|error| format!("{error:?}"), |held| held.to_string()),
+                None => "no instance".to_owned(),
+            };
+            return Err(format!(
+                "the folded board {} differs from the referee's {}; the bot's log ends: {:?};                  the bot holds: {own}",
+                folded_board,
+                before["board"],
+                xox.bot.host().logs().tail(20)
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    };
     let seat_x = before["seats"]["x"].as_str().ok_or("seat x")?;
-    let joined_x = xox_log["updates"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|update| update["payload"]["kind"] == "join" && update["payload"]["forged"].is_null())
+    // X is the invited member (`/xox opponent:`). Its keyed address is the sender of its
+    // first move (cell 0); the order of the two joins in the owner's log is its local arrival
+    // order (its own join first), so the first join is no stand-in for the member's.
+    let updates = xox_log["updates"].as_array().cloned().unwrap_or_default();
+    let joined_x = updates
+        .iter()
+        .find(|update| update["payload"]["kind"] == "move" && update["payload"]["cell"] == 0)
         .and_then(|update| update["sender_addr"].as_str())
-        .ok_or("the first join's keyed sender")?;
+        .ok_or("the X player's first move")?;
+    if !updates.iter().any(|update| {
+        update["payload"]["kind"] == "join"
+            && update["payload"]["forged"].is_null()
+            && update["sender_addr"].as_str() == Some(joined_x)
+    }) {
+        return Err(format!("the X player {joined_x} never joined"));
+    }
     if joined_x != seat_x {
         return Err(format!(
             "the page seat {seat_x} is not the joining player's keyed {joined_x}"
@@ -391,6 +432,7 @@ async fn exercise(
         .ok_or("vote message")?
         .to_owned();
     wait_app(exec, &owner.devices[0], space, channel, &vote_message).await?;
+    wait_app(exec, &member.devices[0], space, channel, &vote_message).await?;
     wait_host_call(
         exec,
         &owner.devices[0],
@@ -427,9 +469,10 @@ async fn exercise(
         &format!("vote:details:{vote_instance}"),
     )
     .await?;
-    let detail = press
-        .get("Ephemeral")
-        .and_then(|value| value["text"].as_str())
+    // The press answers `ScopedBotInteractionResponse`, tagged by `kind`.
+    let detail = (press["kind"] == "ephemeral")
+        .then(|| press["text"].as_str())
+        .flatten()
         .ok_or_else(|| format!("the details answer was {press}"))?;
     if !detail.contains("Pizza: 1") || !detail.contains("Salad: 1") {
         return Err(format!("the details were {detail}"));

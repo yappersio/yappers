@@ -631,8 +631,8 @@ pub use scoped_room::{
 pub use scoped_room::{
     AppCarryRequest, BOT_INTERACTION_TIMEOUT_MS, BotCallWaiter, BotHostDeclarations, BotHostStatus,
     BotInteractionEvent, BotInteractionEventKind, BotInteractionOutcome, BotMethodCounts,
-    BotReplyAnswer, ChannelAppPin, ChannelAppPinRequest, ChannelAppSync, EstablishedScopedSession,
-    HostValueKind, JoinWorkError, MAX_SCOPED_CHANNEL_UNREAD_COUNT,
+    BotReplyAnswer, ChannelAppCarryFiles, ChannelAppPin, ChannelAppPinRequest, ChannelAppSync,
+    EstablishedScopedSession, HostValueKind, JoinWorkError, MAX_SCOPED_CHANNEL_UNREAD_COUNT,
     MAX_SCOPED_MESSAGE_PAGE_MESSAGES, MAX_SCOPED_MESSAGE_REACTORS,
     MAX_SCOPED_MESSAGE_SEARCH_PAGE_RESULTS, MAX_SCOPED_PINNED_PAGE_MESSAGES,
     MAX_SCOPED_POLL_VOTERS, MAX_SCOPED_REACTION_CHIPS, SCOPED_ATTACHMENT_MAX_FILE_BYTES,

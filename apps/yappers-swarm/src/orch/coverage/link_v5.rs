@@ -1,11 +1,19 @@
 //! Coverage 52: the join-link text codec and its two refusals. An app-built
-//! link is version 5 and joins; a version-4 link fails as `UnsupportedVersion`;
+//! link is the current version and joins; a link of any other version fails as
+//! `UnsupportedVersion`;
 //! a link whose signed record names a mirror role is refused at intake and by
 //! the evaluator, and nobody joins through it.
 
 use super::{call, poll, refused, spaces};
 use crate::orch::{exec::Exec, plan::PlanAccount};
 use serde_json::{Value, json};
+
+/// The join-link version this build writes (`hub_app::scoped_join_link`'s
+/// `SCOPED_JOIN_LINK_VERSION`). Every backend and wire format restarted at version one
+/// before the release (b3220fd46, 2026-11-25); the rank once named its version 5.
+const CURRENT_VERSION: u8 = 1;
+/// A version this build does not read: the next one.
+const OTHER_VERSION: u8 = CURRENT_VERSION + 1;
 
 fn as_version(link: &str, version: u8) -> Result<String, String> {
     let body = link
@@ -65,12 +73,14 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
         json!({"linkText":link}),
     )
     .await?;
-    if info["ok"] != true || info["version"] != 5 {
-        return Err(format!("the app-built link is not version 5: {info}"));
+    if info["ok"] != true || info["version"] != CURRENT_VERSION {
+        return Err(format!(
+            "the app-built link is not version {CURRENT_VERSION}: {info}"
+        ));
     }
 
-    // Version 4 is refused before the checksum is even read.
-    let old = as_version(&link, 4)?;
+    // Another version is refused before the checksum is even read.
+    let old = as_version(&link, OTHER_VERSION)?;
     let old_info = call(
         exec,
         &a.devices[0],
@@ -80,7 +90,7 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
     .await?;
     if old_info["ok"] != false || old_info["error"] != "UnsupportedVersion" {
         return Err(format!(
-            "a version-4 link did not fail as UnsupportedVersion: {old_info}"
+            "a version-{OTHER_VERSION} link did not fail as UnsupportedVersion: {old_info}"
         ));
     }
     let v4_intake = refused(
@@ -93,11 +103,13 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
         .await,
     )?;
     if v4_intake != "scoped_invalid_input" {
-        return Err(format!("a version-4 link was refused as {v4_intake}"));
+        return Err(format!(
+            "a version-{OTHER_VERSION} link was refused as {v4_intake}"
+        ));
     }
     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
     if has_space(exec, &b.devices[0], &space).await? {
-        return Err("the version-4 link joined the Space".into());
+        return Err(format!("the version-{OTHER_VERSION} link joined the Space"));
     }
 
     // The current version joins.
@@ -145,7 +157,7 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
         json!({"linkText":mirror_text}),
     )
     .await?;
-    if mirror_info["ok"] != true || mirror_info["version"] != 5 {
+    if mirror_info["ok"] != true || mirror_info["version"] != CURRENT_VERSION {
         return Err(format!("the mirror-role link is malformed: {mirror_info}"));
     }
     let state = poll(
@@ -183,7 +195,7 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
 
     exec.log.write(&json!({
         "event": "coverage_52_link_v5",
-        "version": 5,
+        "version": CURRENT_VERSION,
         "v4Error": old_info["error"],
         "v4Intake": v4_intake,
         "mirrorState": state,

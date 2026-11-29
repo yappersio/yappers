@@ -538,8 +538,34 @@ impl InactiveRuntime {
         // A task the runtimes ended may still drop its app clone a moment later on its own
         // runtime (the seeder's run on the shared pool): wait for the last one, within the bound.
         let app = Arc::downgrade(self.state.app());
+        let data_dir = self.state.app().data_dir().to_path_buf();
         drop(self.state);
         wait_store_released(&app, &self.slot, deadline).await;
+        // Rank 41: the last app clone going is not yet the store's instance lock going (a
+        // store clone that work outside the app held, such as the blob store's, drops a moment
+        // later on its own runtime), and the full open that follows needs exactly that lock.
+        wait_instance_lock_free(&data_dir, &self.slot, deadline).await;
+    }
+}
+
+/// Waits, until `deadline`, until the slot's store instance lock (`.hub.lock`) can be taken,
+/// and lets it go at once: what the next full open of the slot takes.
+async fn wait_instance_lock_free(data_dir: &Path, slot: &SlotId, deadline: tokio::time::Instant) {
+    loop {
+        match hub_store::lock_instance(data_dir) {
+            Ok(lock) => {
+                drop(lock);
+                return;
+            }
+            Err(hub_store::StoreError::DataDirLocked(_)) => {}
+            // Anything else (the directory gone) is the open's own error to report.
+            Err(_) => return,
+        }
+        if tokio::time::Instant::now() >= deadline {
+            tracing::warn!(slot = %slot.as_str(), "inactive runtime: the store's lock was still held at the stop bound");
+            return;
+        }
+        tokio::time::sleep(STORE_RELEASE_POLL).await;
     }
 }
 
@@ -778,6 +804,34 @@ fn spawn_call_watcher(
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    /// Rank 41: a stop returns only once the slot's instance lock can be taken again, and a
+    /// lock that never goes ends the wait at the stop bound.
+    #[tokio::test]
+    async fn a_stop_waits_for_the_instance_lock_to_go() {
+        let directory = tempfile::tempdir().unwrap();
+        let slot = SlotId::parse("0001020304050607").unwrap();
+        let held = hub_store::lock_instance(directory.path()).unwrap();
+        let release = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            drop(held);
+        });
+        let started = tokio::time::Instant::now();
+        wait_instance_lock_free(directory.path(), &slot, started + Duration::from_secs(5)).await;
+        assert!(started.elapsed() >= Duration::from_millis(150));
+        release.await.unwrap();
+        assert!(hub_store::lock_instance(directory.path()).is_ok());
+
+        let _kept = hub_store::lock_instance(directory.path()).unwrap();
+        let started = tokio::time::Instant::now();
+        wait_instance_lock_free(
+            directory.path(),
+            &slot,
+            started + Duration::from_millis(100),
+        )
+        .await;
+        assert!(started.elapsed() >= Duration::from_millis(100));
+    }
 
     struct SilentSink;
 
