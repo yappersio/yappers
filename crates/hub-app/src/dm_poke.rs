@@ -943,7 +943,7 @@ impl HubApp {
             .live_notices
             .admit_account(body.from_account, std::time::Instant::now())
         {
-            tracing::info!("dm poke: a friend's poke was over the account's live notice budget");
+            tracing::debug!("dm poke: a friend's poke was over the account's live notice budget");
             return Ok(());
         }
         let muted = self.dm_poke_mutes.is_muted(account, body.from_account);
@@ -959,7 +959,7 @@ impl HubApp {
             muted,
         )?;
         if verdict != PokeVerdict::Accepted {
-            tracing::info!(?verdict, "dm poke: a friend's poke was not shown");
+            tracing::debug!(?verdict, "dm poke: a friend's poke was not shown");
         }
         Ok(())
     }

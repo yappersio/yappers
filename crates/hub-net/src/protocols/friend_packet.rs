@@ -671,7 +671,7 @@ impl<S: FriendPacketService> FriendPacketHandler<S> {
                 }
             };
             if let Some(gate) = dropped {
-                tracing::info!(peer = ?peer.endpoint_id(), gate, "friend packet: a poke was dropped");
+                tracing::debug!(peer = ?peer.endpoint_id(), gate, "friend packet: a poke was dropped");
             }
             return stream
                 .finish_response(Duration::from_secs(2))
