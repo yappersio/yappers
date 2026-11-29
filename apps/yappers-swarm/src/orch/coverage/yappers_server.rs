@@ -202,22 +202,23 @@ async fn exercise(
             continue;
         };
         for (index, record) in records.iter().enumerate() {
-            // The bot's store names its announcement as soon as the bot sent it; a member
-            // reacts once the announcement reached it (a reaction to a message this device
-            // does not hold yet is `scoped_not_found`), as a person reacts to what it sees.
+            // The bot's store names its announcement by its create operation id (the bot
+            // protocol's `message_id`) as soon as the bot sent it; a member reacts once the
+            // announcement reached it (`scoped_not_found` until then), as a person reacts to
+            // what it sees.
             let deadline = Instant::now() + WAIT;
             loop {
                 match call(
                     exec,
                     &person.devices[0],
-                    "react_space_id",
+                    "react_space_op",
                     json!({"spaceId": space, "channelId": channel,
-                        "messageId": record["message_id"], "emoji": EMOJI}),
+                        "operationId": record["message_id"], "emoji": EMOJI}),
                 )
                 .await
                 {
                     Ok(_) => break,
-                    Err(code) if code == "scoped_not_found" && Instant::now() < deadline => {
+                    Err(code) if code.ends_with("not_found") && Instant::now() < deadline => {
                         tokio::time::sleep(Duration::from_millis(500)).await;
                     }
                     Err(code) => return Err(code),

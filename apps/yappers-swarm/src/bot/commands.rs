@@ -470,7 +470,9 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
             a.str("params")?,
         )
         .await
-        .map_err(|e| CmdError::new("yapp_host_call", e))?),
+        // The host's own refusal is the code (`host_unavailable`, `unknown_method`,
+        // `invalid_params`, ...), as the probes judge it.
+        .map_err(|code| CmdError::new(&code, "yapp_host_call"))?),
         "webxdc_create_app_room" => Ok(json!({
             "channelId": swarm_hooks::webxdc_create_app_room(
                 &bot.state,
@@ -611,6 +613,10 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
                 )
                 .await?,
         ),
+        // A reaction to the message a bot's send named: the bot protocol's `message_id` is the
+        // message's create operation id, which a reaction resolves to its message id first, as
+        // the bot host does for the bot's own reactions.
+        "react_space_op" => react_space_op(bot, &a).await,
         "pin_space" => pin_space(bot, &a).await,
         "unpin_space" => {
             let message = view::find_space_message(
@@ -1772,6 +1778,37 @@ async fn redeem_invite(bot: &Bot, a: &Args<'_>) -> CmdResult {
     to_json(
         &bot.state
             .scoped_redeem_invite_link(a.str("linkText")?)
+            .await?,
+    )
+}
+
+async fn react_space_op(bot: &Bot, a: &Args<'_>) -> CmdResult {
+    let (space, channel, operation) = (
+        a.str("spaceId")?,
+        a.str("channelId")?,
+        a.str("operationId")?,
+    );
+    let around = to_json(
+        &bot.state
+            .scoped_channel_messages_around(space.clone(), channel.clone(), operation.clone(), 1)
+            .await?,
+    )?;
+    let message_id = around["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|message| message["createOperationId"].as_str() == Some(operation.as_str()))
+        .and_then(|message| message["messageId"].as_str().map(str::to_owned))
+        .ok_or_else(|| CmdError::new("scoped_not_found", "no such message here yet"))?;
+    to_json(
+        &bot.state
+            .scoped_set_reaction(
+                space,
+                channel,
+                message_id,
+                a.str("emoji")?,
+                a.bool_or("present", true),
+            )
             .await?,
     )
 }
