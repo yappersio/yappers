@@ -3970,6 +3970,11 @@ impl Graph {
     /// than `other` -- walks each record above `other` once, never once per
     /// record asked from. Only records deeper than `other` are entered, as
     /// in [`Self::reaches`].
+    ///
+    /// The memo stays exact because a present record never gains a new
+    /// same-scope ancestor (later arrivals are descendants) and a stub's
+    /// recorded frontier is never edited in place. A path that breaks either
+    /// must clear `reach_memo`, as [`Self::remove_one`] does.
     pub(super) fn reaches_memo(&self, node: NodeId, other: NodeId) -> bool {
         if node == other {
             return false;
