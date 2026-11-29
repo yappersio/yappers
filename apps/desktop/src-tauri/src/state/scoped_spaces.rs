@@ -1612,7 +1612,7 @@ pub(super) fn map_scoped_room_error(error: ScopedRoomError) -> DesktopStateError
     let kind = scoped_room_error_kind(&error);
     if matches!(
         kind,
-        ScopedErrorKind::Internal | ScopedErrorKind::StorageUnavailable
+        ScopedErrorKind::Internal | ScopedErrorKind::StorageUnavailable | ScopedErrorKind::Rejected
     ) {
         // The UI shows one generic message for each of these kinds, which
         // fold many failures together; the log names the cause.
