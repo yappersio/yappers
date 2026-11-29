@@ -222,6 +222,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::MESSAGE_ARCHIVE_POLL_OWED)?;
     write.open_table(schema::MESSAGE_ARCHIVE_DM_PINS)?;
     write.open_table(schema::MESSAGE_ARCHIVE_DM_PINNED_BY_TIME)?;
+    write.open_table(schema::MESSAGE_ARCHIVE_DM_PIN_FLOORS)?;
     write.open_table(schema::MESSAGE_ARCHIVE_EDITS)?;
     write.open_table(schema::MESSAGE_ARCHIVE_TOMBSTONES)?;
     write.open_table(schema::MESSAGE_ARCHIVE_PENDING)?;

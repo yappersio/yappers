@@ -18,6 +18,11 @@ const KEY_BYTES: usize = 32 + 32 + 16;
 const VALUE_FIXED_BYTES: usize = 2 + 1 + 8 + 16 + 32;
 /// The most pin register rows one conversation keeps, pinned and unpinned together: a remote
 /// pin names any target it likes, so the registers need a bound of their own.
+///
+/// Bound label (never-brick R9): class = history window, freed by eviction. A full register
+/// drops its oldest unpinned row (else its oldest pin whose target never arrived) and raises
+/// the conversation's floor to it, so history never blocks a new pin. Only 4,096 live pins of
+/// held messages refuse a new pin (polite refuse; unpinning one frees a row).
 pub(super) const MAX_DM_PIN_ROWS: usize = 4_096;
 const CHECKSUM_CONTEXT: &str = "hub.message-archive-dm-pin.v1";
 const ROW_VERSION: u16 = 1;
@@ -184,25 +189,23 @@ pub(super) fn apply_pin_in_write(
         return Ok(PinOutcome::MissingTarget);
     }
     let row_key = key(account, peer, pin.target);
-    let mut table = write.open_table(schema::MESSAGE_ARCHIVE_DM_PINS)?;
-    let held = table
+    let held = write
+        .open_table(schema::MESSAGE_ARCHIVE_DM_PINS)?
         .get(row_key.as_slice())?
         .map(|row| decode(row_key.as_slice(), row.value()))
         .transpose()?;
     if held.is_none() {
-        let prefix = conversation_prefix(account, peer);
-        let mut rows = 0_usize;
-        for row in table.range(prefix.as_slice()..)? {
-            let (key, _) = row?;
-            if !key.value().starts_with(&prefix) {
-                break;
-            }
-            rows += 1;
-            if rows >= MAX_DM_PIN_ROWS {
-                return Ok(PinOutcome::OverCap);
-            }
+        let order = (pin.changed_at_ms, pin.pin_delivery_id);
+        if floor_in_write(write, account, peer)?.is_some_and(|floor| order <= floor) {
+            return Ok(PinOutcome::Older);
+        }
+        match make_room_in_write(write, account, peer, &pin)? {
+            Room::Free => {}
+            Room::IncomingIsOldest => return Ok(PinOutcome::Older),
+            Room::Full => return Ok(PinOutcome::OverCap),
         }
     }
+    let mut table = write.open_table(schema::MESSAGE_ARCHIVE_DM_PINS)?;
     if held.is_some_and(|held| {
         (pin.changed_at_ms, pin.pin_delivery_id) <= (held.changed_at_ms, held.pin_delivery_id)
     }) {
@@ -236,6 +239,122 @@ pub(super) fn apply_pin_in_write(
         },
     )?;
     Ok(PinOutcome::Applied)
+}
+
+enum Room {
+    Free,
+    /// The incoming unpin is the oldest droppable row, so it is the one dropped.
+    IncomingIsOldest,
+    /// Every row is a live pin of a held message.
+    Full,
+}
+
+fn floor_in_write(
+    write: &redb::WriteTransaction,
+    account: AccountId,
+    peer: AccountId,
+) -> Result<Option<(u64, DeliveryId)>, MessageArchiveStoreError> {
+    let table = write.open_table(schema::MESSAGE_ARCHIVE_DM_PIN_FLOORS)?;
+    let Some(row) = table.get(conversation_prefix(account, peer).as_slice())? else {
+        return Ok(None);
+    };
+    let value = row.value();
+    if value.len() != 8 + 16 {
+        return Err(MessageArchiveStoreError::Corrupt(
+            "DM pin floor has the wrong length",
+        ));
+    }
+    let mut reader = SliceReader::new(value);
+    let changed_at_ms = reader.u64()?;
+    let pin_delivery_id = DeliveryId::from_bytes(reader.array::<16>()?);
+    Ok(Some((changed_at_ms, pin_delivery_id)))
+}
+
+fn raise_floor_in_write(
+    write: &redb::WriteTransaction,
+    account: AccountId,
+    peer: AccountId,
+    order: (u64, DeliveryId),
+) -> Result<(), MessageArchiveStoreError> {
+    if floor_in_write(write, account, peer)?.is_some_and(|floor| floor >= order) {
+        return Ok(());
+    }
+    let mut value = Vec::with_capacity(8 + 16);
+    value.extend_from_slice(&order.0.to_be_bytes());
+    value.extend_from_slice(order.1.as_bytes());
+    write
+        .open_table(schema::MESSAGE_ARCHIVE_DM_PIN_FLOORS)?
+        .insert(
+            conversation_prefix(account, peer).as_slice(),
+            value.as_slice(),
+        )?;
+    Ok(())
+}
+
+/// Frees one register row for a new target when the conversation is full: the oldest unpinned
+/// row goes first (the incoming unpin counts as one), else the oldest pin of a message this
+/// device never received. The floor rises to what was dropped, so a replay of it stays dropped.
+fn make_room_in_write(
+    write: &redb::WriteTransaction,
+    account: AccountId,
+    peer: AccountId,
+    incoming: &ArchivedPin,
+) -> Result<Room, MessageArchiveStoreError> {
+    let prefix = conversation_prefix(account, peer);
+    let mut rows = 0_usize;
+    let mut oldest_unpinned: Option<ArchivedPin> = None;
+    let mut pinned = Vec::new();
+    {
+        let table = write.open_table(schema::MESSAGE_ARCHIVE_DM_PINS)?;
+        for row in table.range(prefix.as_slice()..)? {
+            let (key, value) = row?;
+            if !key.value().starts_with(&prefix) {
+                break;
+            }
+            rows += 1;
+            let held = decode(key.value(), value.value())?;
+            if held.pinned {
+                pinned.push(held);
+            } else if oldest_unpinned.is_none_or(|oldest| order_of(&held) < order_of(&oldest)) {
+                oldest_unpinned = Some(held);
+            }
+        }
+    }
+    if rows < MAX_DM_PIN_ROWS {
+        return Ok(Room::Free);
+    }
+    let victim = match oldest_unpinned {
+        Some(oldest) if incoming.pinned || order_of(&oldest) < order_of(incoming) => oldest,
+        Some(_) => {
+            raise_floor_in_write(write, account, peer, order_of(incoming))?;
+            return Ok(Room::IncomingIsOldest);
+        }
+        None => {
+            pinned.sort_by_key(order_of);
+            let mut orphan = None;
+            for held in pinned {
+                if record_in_write(write, account, held.target)?.is_none() {
+                    orphan = Some(held);
+                    break;
+                }
+            }
+            match orphan {
+                Some(orphan) => orphan,
+                None if !incoming.pinned => {
+                    raise_floor_in_write(write, account, peer, order_of(incoming))?;
+                    return Ok(Room::IncomingIsOldest);
+                }
+                None => return Ok(Room::Full),
+            }
+        }
+    };
+    remove_target_in_write(write, account, peer, victim.target)?;
+    raise_floor_in_write(write, account, peer, order_of(&victim))?;
+    Ok(Room::Free)
+}
+
+fn order_of(pin: &ArchivedPin) -> (u64, DeliveryId) {
+    (pin.changed_at_ms, pin.pin_delivery_id)
 }
 
 /// Removes one target's register row and its index row, if held.

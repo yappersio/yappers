@@ -492,6 +492,11 @@ pub(crate) const MESSAGE_ARCHIVE_DM_PINS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("message_archive_dm_pins");
 pub(crate) const MESSAGE_ARCHIVE_DM_PINNED_BY_TIME: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("message_archive_dm_pinned_by_time");
+// R9 (never-brick): per (account, peer), the newest `(changed_at_ms, pin_delivery_id)` of a
+// register row evicted from a full conversation; a record for an unheld target at or below it
+// is older than what was evicted and stays dropped.
+pub(crate) const MESSAGE_ARCHIVE_DM_PIN_FLOORS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_dm_pin_floors");
 pub(crate) const MESSAGE_ARCHIVE_EDITS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("message_archive_edits");
 pub(crate) const MESSAGE_ARCHIVE_TOMBSTONES: TableDefinition<&[u8], &[u8]> =

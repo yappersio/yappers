@@ -207,21 +207,28 @@ fn deleting_a_pinned_message_keeps_the_history_page_readable() {
     );
 }
 
-/// A friend cannot grow one conversation's pin register without bound; a full register drops
-/// the new target, while a held target can still change.
-#[test]
-fn a_pin_register_past_its_cap_is_dropped() {
-    let (_dir, store, account, peer, _targets) = fixture(1);
+fn target_of(index: usize) -> DeliveryId {
+    let mut bytes = [0_u8; 16];
+    bytes[..4].copy_from_slice(&u32::try_from(index).unwrap().to_be_bytes());
+    DeliveryId::from_bytes(bytes)
+}
+
+/// Writes `count` register rows straight into the table, `pinned(index)` deciding each flag.
+fn fill(
+    store: &Store,
+    account: AccountId,
+    peer: AccountId,
+    count: usize,
+    pinned: impl Fn(usize) -> bool,
+) {
     let write = store.database().begin_write().unwrap();
     {
         let mut table = write.open_table(schema::MESSAGE_ARCHIVE_DM_PINS).unwrap();
-        for index in 0..super::super::pins::MAX_DM_PIN_ROWS {
-            let mut bytes = [0_u8; 16];
-            bytes[..2].copy_from_slice(&(index as u16).to_be_bytes());
-            let target = DeliveryId::from_bytes(bytes);
+        for index in 0..count {
+            let target = target_of(index);
             let pin = ArchivedPin {
                 target,
-                pinned: index % 2 == 0,
+                pinned: pinned(index),
                 changed_at_ms: 1_000 + index as u64,
                 pin_delivery_id: DeliveryId::from_bytes([200; 16]),
                 actor: account,
@@ -235,31 +242,124 @@ fn a_pin_register_past_its_cap_is_dropped() {
         }
     }
     write.commit().unwrap();
+}
 
+fn rows(store: &Store, account: AccountId, peer: AccountId) -> usize {
+    let read = store.database().begin_read().unwrap();
+    let table = read.open_table(schema::MESSAGE_ARCHIVE_DM_PINS).unwrap();
+    let prefix = [account.as_bytes().as_slice(), peer.as_bytes().as_slice()].concat();
+    table
+        .range(prefix.as_slice()..)
+        .unwrap()
+        .take_while(|row| row.as_ref().unwrap().0.value().starts_with(&prefix))
+        .count()
+}
+
+/// R9 (never-brick 2026-11-29): a full register drops its oldest unpinned row for a new target,
+/// so pin history never blocks a new pin; the dropped row's time becomes a floor, so an older
+/// pin of the dropped target cannot come back.
+#[test]
+fn a_full_pin_register_drops_its_oldest_unpinned_row() {
+    let max = super::super::pins::MAX_DM_PIN_ROWS;
+    let (_dir, store, account, peer, _targets) = fixture(1);
+    fill(&store, account, peer, max, |index| index % 2 == 0);
+    let fresh = DeliveryId::from_bytes([201; 16]);
     assert_eq!(
-        apply(
-            &store,
-            account,
-            peer,
-            DeliveryId::from_bytes([201; 16]),
-            false,
-            9_000,
-            99,
-        ),
-        PinOutcome::OverCap
+        apply(&store, account, peer, fresh, true, 9_000, 99),
+        PinOutcome::Applied
     );
+    assert_eq!(row(&store, account, peer, fresh), Some(true));
+    // Index 1 (time 1,001) was the oldest unpinned row.
+    assert_eq!(row(&store, account, peer, target_of(1)), None);
+    assert_eq!(row(&store, account, peer, target_of(0)), Some(true));
+    assert_eq!(rows(&store, account, peer), max);
+    assert_eq!(
+        apply(&store, account, peer, target_of(1), true, 1_000, 98),
+        PinOutcome::Older
+    );
+    // A held target still changes in place.
+    assert_eq!(
+        apply(&store, account, peer, target_of(2), false, 9_001, 100),
+        PinOutcome::Applied
+    );
+}
+
+/// R9: twice the bound of distinct targets pinned and unpinned over a conversation's life
+/// never refuses the newest one.
+#[test]
+fn pin_history_past_twice_the_bound_never_refuses() {
+    let max = super::super::pins::MAX_DM_PIN_ROWS;
+    let (_dir, store, account, peer, _targets) = fixture(1);
+    fill(&store, account, peer, max, |_| false);
+    for index in max..2 * max + 1 {
+        assert_eq!(
+            apply(
+                &store,
+                account,
+                peer,
+                target_of(index),
+                false,
+                1_000 + index as u64,
+                7
+            ),
+            PinOutcome::Applied
+        );
+    }
+    let newest = target_of(2 * max + 1);
+    assert_eq!(
+        apply(&store, account, peer, newest, true, 100_000, 8),
+        PinOutcome::Applied
+    );
+    assert_eq!(row(&store, account, peer, newest), Some(true));
+    assert_eq!(rows(&store, account, peer), max);
+}
+
+/// R9: a friend's pins of messages that never arrive cannot hold the register; the oldest is
+/// dropped. Only live pins of held messages refuse (polite refuse).
+#[test]
+fn orphan_pins_give_way_but_live_pins_refuse() {
+    let max = super::super::pins::MAX_DM_PIN_ROWS;
+    let (_dir, store, account, peer, targets) = fixture(1);
+    fill(&store, account, peer, max - 1, |_| true);
+    assert_eq!(
+        apply(&store, account, peer, targets[0], true, 500, 1),
+        PinOutcome::Applied
+    );
+    let fresh = DeliveryId::from_bytes([202; 16]);
+    assert_eq!(
+        apply(&store, account, peer, fresh, true, 9_000, 2),
+        PinOutcome::Applied
+    );
+    // The oldest pin (the held message at time 500) stays; the oldest orphan went.
+    assert_eq!(row(&store, account, peer, targets[0]), Some(true));
+    assert_eq!(row(&store, account, peer, target_of(0)), None);
+    // A new unpin also takes the next orphan's row; one below the floor stays dropped.
     assert_eq!(
         apply(
             &store,
             account,
             peer,
-            DeliveryId::from_bytes([0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+            DeliveryId::from_bytes([203; 16]),
             false,
-            9_000,
-            100,
+            9_500,
+            3
         ),
         PinOutcome::Applied
     );
+    assert_eq!(row(&store, account, peer, target_of(1)), None);
+    assert_eq!(
+        apply(
+            &store,
+            account,
+            peer,
+            DeliveryId::from_bytes([204; 16]),
+            true,
+            1_000,
+            4
+        ),
+        PinOutcome::Older
+    );
+    assert_eq!(rows(&store, account, peer), max);
 }
 
 #[test]
