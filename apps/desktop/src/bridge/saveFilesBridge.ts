@@ -80,6 +80,14 @@ export async function saveSpaceTemplate(
 }
 
 /**
+ * Saves a sticker pack zip (the sticker pack maker's file) to a file the user picks, named
+ * `<packId>.zip`. Desktop only; `null`: the user cancelled.
+ */
+export async function saveStickerPack(bytes: Uint8Array, packId: string): Promise<SavedFile | null> {
+  return invoke<unknown>("save_sticker_pack", bytes, { headers: { "x-yappers-pack-id": packId } }).then(parseSavedFile);
+}
+
+/**
  * Saves the recovery `words` (12 or 24, separated by blanks) under `header` (the warning, in the
  * reader's language) to a file the user picks. The desktop checks that the words are a recovery
  * phrase before it asks where to save. `null`: the user cancelled.

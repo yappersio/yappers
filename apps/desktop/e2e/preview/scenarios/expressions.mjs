@@ -92,6 +92,35 @@ export const EXPRESSIONS_SCENARIOS = [
     ],
   },
   {
+    id: "gifs-sticker-import-file",
+    world: "gifs",
+    route: "/settings/stickers",
+    params: { run: "none" },
+    steps: [
+      { kind: "wait-for", selector: "#settings-stickers-title" },
+      { kind: "click", role: "button", nameKey: "expressions.importFile.open" },
+      { kind: "wait-for", selector: '[data-scope="dialog"][data-part="body"]' },
+    ],
+  },
+  {
+    id: "gifs-sticker-import-file-preview",
+    world: "gifs",
+    route: "/settings/stickers",
+    params: { run: "none" },
+    steps: [
+      { kind: "wait-for", selector: "#settings-stickers-title" },
+      { kind: "click", role: "button", nameKey: "expressions.importFile.open" },
+      { kind: "wait-for", selector: '[data-scope="dialog"][data-part="body"]' },
+      {
+        kind: "files",
+        selector: '[data-scope="dialog"] input[type="file"]',
+        files: ["src/assets/stickers/yappers-mascot/hi.webp"],
+      },
+      { kind: "wait-for", selector: ".hub-sticker-import-question" },
+      { kind: "wait", ms: 400 },
+    ],
+  },
+  {
     id: "gifs-picker-privacy",
     world: "gifs-privacy",
     route: general,

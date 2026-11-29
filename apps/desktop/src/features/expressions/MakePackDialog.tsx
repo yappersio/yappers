@@ -2,6 +2,7 @@ import { ArrowDown, ArrowUp, ImagePlus, Star, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { commandErrorCode } from "../../bridge/commandErrors";
+import { saveStickerPack } from "../../bridge/saveFilesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { commandErrorMessage } from "../../i18n/commandErrors";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
@@ -152,16 +153,12 @@ export function MakePackDialog({
       return;
     }
     setError(null);
-    const copy = new Uint8Array(result.zip.byteLength);
-    copy.set(result.zip);
-    const url = URL.createObjectURL(new Blob([copy.buffer], { type: "application/zip" }));
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `${result.id}.zip`;
-    document.body.append(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    // The desktop asks where to save (its own save dialog), as the other file saves do.
+    void saveStickerPack(result.zip, result.id)
+      .then((saved) => {
+        if (saved !== null) toast.show({ tone: "positive", title: text.fileSaved, owner: "expressions" });
+      })
+      .catch((failure: unknown) => setError(commandErrorMessage(locale, commandErrorCode(failure))));
   };
 
   const nameProblem = tried && problems.some((problem) => problem.field === "title");

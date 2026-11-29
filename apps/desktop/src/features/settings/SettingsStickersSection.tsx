@@ -36,7 +36,7 @@ export function SettingsStickersSection() {
   const document = usePersonalStickers((state) => state.document);
   const autoUpdate = useStickerCatalogSettings((state) => state.preferences.autoUpdate);
   const [adding, setAdding] = useState<{ packId?: string } | null>(null);
-  const [importing, setImporting] = useState(false);
+  const [importing, setImporting] = useState<"link" | "file" | null>(null);
   const [cataloging, setCataloging] = useState(false);
   const [making, setMaking] = useState(false);
   useEffect(() => {
@@ -61,7 +61,10 @@ export function SettingsStickersSection() {
           <HubButton type="button" variant="ghost" size="sm" onClick={() => setCataloging(true)}>
             {text.catalog.check}
           </HubButton>
-          <HubButton type="button" variant="ghost" size="sm" onClick={() => setImporting(true)}>
+          <HubButton type="button" variant="ghost" size="sm" onClick={() => setImporting("file")}>
+            {text.importFile.open}
+          </HubButton>
+          <HubButton type="button" variant="ghost" size="sm" onClick={() => setImporting("link")}>
             {text.importLink.open}
           </HubButton>
           <HubButton
@@ -114,7 +117,7 @@ export function SettingsStickersSection() {
           }}
         />
       )}
-      {importing && <ImportPackDialog open onClose={() => setImporting(false)} />}
+      {importing !== null && <ImportPackDialog open from={importing} onClose={() => setImporting(null)} />}
       {making && <MakePackDialog open onClose={() => setMaking(false)} />}
       {cataloging && <StickerCatalogDialog open onClose={() => setCataloging(false)} />}
     </SettingsPage>

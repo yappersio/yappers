@@ -66,6 +66,8 @@ pub(crate) enum SaveFileError {
     InvalidRecoveryWords,
     #[error("the Space template is too large")]
     SpaceTemplateTooLarge,
+    #[error("the sticker pack is too large")]
+    StickerPackTooLarge,
     #[error("the file could not be written")]
     WriteFailed,
 }
@@ -79,6 +81,7 @@ impl SaveFileError {
             Self::DiagnosticsTooLarge => "save_logs_diagnostics_too_large",
             Self::InvalidRecoveryWords => "recovery_words_invalid",
             Self::SpaceTemplateTooLarge => "space_template_too_large",
+            Self::StickerPackTooLarge => "sticker_pack_too_large",
             Self::WriteFailed => "save_file_write_failed",
         }
     }
@@ -397,6 +400,63 @@ pub async fn save_space_template(
     };
     tokio::task::spawn_blocking(move || {
         write_private_file(&path, &content)?;
+        Ok::<_, SaveFileError>(Some(SavedFile::at(&path)))
+    })
+    .await
+    .map_err(|_| SaveFileError::WriteFailed)?
+    .map_err(Into::into)
+}
+
+/// The largest sticker pack zip saved: the zip the pack import reads at most.
+const MAX_STICKER_PACK_BYTES: usize = crate::sticker_pack_file::PACK_ARCHIVE_MAX_BYTES;
+/// The request header that names the pack (its id; the file is `<id>.zip`).
+pub(crate) const STICKER_PACK_ID_HEADER: &str = "x-yappers-pack-id";
+
+/// Saves a sticker pack zip (the request's raw body, written by the sticker pack maker) to a file
+/// the user picks, named after the pack id the `x-yappers-pack-id` header carries. The size is
+/// checked before the dialog opens.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[tauri::command]
+pub async fn save_sticker_pack(
+    request: tauri::ipc::Request<'_>,
+    app: AppHandle,
+) -> Result<Option<SavedFile>, SaveFileCommandError> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err(SaveFileError::Unavailable.into());
+    };
+    if bytes.is_empty() || bytes.len() > MAX_STICKER_PACK_BYTES {
+        return Err(SaveFileError::StickerPackTooLarge.into());
+    }
+    let header = |name: &str| {
+        request
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let id: String = header(STICKER_PACK_ID_HEADER)
+        .chars()
+        .filter(|char| char.is_ascii_alphanumeric() || *char == '-')
+        .take(48)
+        .collect();
+    let file_name = format!(
+        "{}.zip",
+        if id.is_empty() {
+            "sticker-pack"
+        } else {
+            id.as_str()
+        }
+    );
+    let bytes = bytes.clone();
+    let _dialog = DialogGuard::take()?;
+    let Some(path) = pick_destination(app, file_name, "ZIP".to_owned()).await? else {
+        return Ok(None);
+    };
+    tokio::task::spawn_blocking(move || {
+        write_private_file_with(&path, |file| {
+            file.write_all(&bytes).and_then(|()| file.sync_all())
+        })?;
         Ok::<_, SaveFileError>(Some(SavedFile::at(&path)))
     })
     .await

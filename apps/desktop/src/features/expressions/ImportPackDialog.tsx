@@ -3,6 +3,9 @@ import { useEffect, useRef, useState } from "react";
 import {
   expressionsDelete,
   expressionsStoreSticker,
+  stickerPackFileClose,
+  stickerPackFileOpen,
+  stickerPackFileSticker,
   stickerPackLinkPreview,
   stickerPackLinkSticker,
   type PackLinkPreview,
@@ -14,6 +17,7 @@ import type { Locale } from "../../i18n/locale";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { toast } from "../../shared/ui/overlay/toast";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubFileTrigger } from "../../shared/ui/primitive/HubFileTrigger";
 import { HubProgress } from "../../shared/ui/primitive/HubProgress";
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
 import { giphyAllowed } from "./expressionSessionStore";
@@ -93,23 +97,49 @@ export function linkedPackTitle(preview: PackLinkPreview, locale: Locale): strin
   return titles.get(locale) ?? titles.get("en") ?? preview.manifest.title[0]?.[1] ?? preview.manifest.id;
 }
 
-/**
- * Downloads every sticker of a linked pack (the host fetches and converts
- * each), stores it and saves the pack; `signal` cancels between stickers.
- */
-export async function addLinkedPack(
+/** Reads one image of the pack being imported, converted by the host. */
+export type PackReader = (file: string) => Promise<Uint8Array>;
+
+/** Reads a linked pack's images from its host. */
+export function linkReader(link: string): PackReader {
+  return (file) => stickerPackLinkSticker(link, file);
+}
+
+/** Reads an opened pack file's images from the desktop. */
+export function fileReader(token: string): PackReader {
+  return (file) => stickerPackFileSticker(token, file);
+}
+
+/** Downloads every sticker of a linked pack into a new pack (see `addPack`). */
+export function addLinkedPack(
   link: string,
   preview: PackLinkPreview,
   title: string,
   onProgress: (done: number) => void,
   signal: AbortSignal,
 ): Promise<"added" | "cancelled"> {
+  return addPack(linkReader(link), preview, title, onProgress, signal, link);
+}
+
+/**
+ * Reads every sticker of a pack (a link's host, or an opened pack file; the host converts each),
+ * stores it and saves the pack; `signal` cancels between stickers. `source` is the link a
+ * linked pack keeps.
+ */
+export async function addPack(
+  read: PackReader,
+  preview: PackLinkPreview,
+  title: string,
+  onProgress: (done: number) => void,
+  signal: AbortSignal,
+  source?: string,
+): Promise<"added" | "cancelled"> {
   const stored: { sticker: Awaited<ReturnType<typeof expressionsStoreSticker>>; title: string; emoji: string[] }[] = [];
   try {
     let total = 0;
     for (const [index, entry] of preview.manifest.stickers.entries()) {
       if (signal.aborted) return "cancelled";
-      const bytes = await stickerPackLinkSticker(link, entry.file);
+      const bytes = await read(entry.file);
       total += bytes.length;
       if (total > LINKED_PACK_MAX_BYTES) throw Object.assign(new Error("too large"), { code: "sticker_pack_too_large" });
       stored.push({ sticker: await expressionsStoreSticker(bytes), title: entry.title, emoji: entry.emoji });
@@ -117,7 +147,7 @@ export async function addLinkedPack(
     }
     if (signal.aborted) return "cancelled";
     const store = usePersonalStickers.getState();
-    const packId = store.createPack(title, { source: link });
+    const packId = store.createPack(title, source === undefined ? undefined : { source });
     for (const { sticker, title: name, emoji } of stored) {
       usePersonalStickers.getState().add({
         id: sticker.stickerId,
@@ -140,7 +170,7 @@ export async function addLinkedPack(
 }
 
 /** The preview's first thumbnails, loading as they arrive. */
-function Thumbnails({ link, preview }: { link: string; preview: PackLinkPreview }) {
+function Thumbnails({ read, preview }: { read: PackReader; preview: PackLinkPreview }) {
   const [pictures, setPictures] = useState<StickerSource[]>([]);
   useEffect(() => {
     let live = true;
@@ -148,7 +178,7 @@ function Thumbnails({ link, preview }: { link: string; preview: PackLinkPreview 
     void (async () => {
       for (const entry of preview.manifest.stickers.slice(0, PREVIEW_THUMBNAILS)) {
         try {
-          const bytes = await stickerPackLinkSticker(link, entry.file);
+          const bytes = await read(entry.file);
           // Closing the dialog stops the downloads; a result that lands after cleanup is never made.
           if (!live) break;
           const loaded = stickerSource(bytes);
@@ -164,7 +194,9 @@ function Thumbnails({ link, preview }: { link: string; preview: PackLinkPreview 
       live = false;
       for (const url of created) URL.revokeObjectURL(url);
     };
-  }, [link, preview]);
+    // The reader follows the preview: a new preview is a new pack.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [preview]);
   return (
     <div className="hub-expression-sticker-grid">
       {pictures.map((picture) => (
@@ -188,21 +220,28 @@ export function ImportPackDialog({
   onClose,
   portal,
   initial,
+  from = "link",
 }: {
   open: boolean;
   onClose(): void;
   portal?: boolean;
   initial?: ImportPackState;
+  /** `file`: pick a pack zip (the sticker pack maker's file) instead of pasting a link. */
+  from?: "link" | "file";
 }) {
   const { locale, messages } = useI18n();
   const text = messages.expressions.importLink;
+  const fileText = messages.expressions.importFile;
+  const fileToken = useRef<string | null>(null);
+  const reader = (link: string): PackReader =>
+    from === "file" && fileToken.current !== null ? fileReader(fileToken.current) : linkReader(link);
   const { settings } = useConnectionPrivacy();
   const [state, setState] = useState<ImportPackState>(initial ?? { kind: "link", link: "" });
   const dispatch = (event: ImportPackEvent) => setState((current) => importPackStep(current, event));
   const abort = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    if (state.kind !== "loading" || initial !== undefined) return undefined;
+    if (state.kind !== "loading" || initial !== undefined || from === "file") return undefined;
     let live = true;
     stickerPackLinkPreview(state.link)
       .then((preview) => {
@@ -216,8 +255,28 @@ export function ImportPackDialog({
     };
   }, [state.kind, initial]);
 
+  const forgetFile = () => {
+    if (fileToken.current !== null) void stickerPackFileClose(fileToken.current).catch(() => undefined);
+    fileToken.current = null;
+  };
+  useEffect(() => forgetFile, []);
+  const openFile = (files: FileList) => {
+    const file = files[0];
+    if (file === undefined) return;
+    forgetFile();
+    dispatch({ kind: "edit", link: file.name });
+    dispatch({ kind: "submit", ask: false });
+    void file.arrayBuffer()
+      .then((buffer) => stickerPackFileOpen(new Uint8Array(buffer)))
+      .then(({ token, manifest }) => {
+        fileToken.current = token;
+        dispatch({ kind: "previewed", preview: { host: "", manifest } });
+      })
+      .catch((error: unknown) => dispatch({ kind: "failed", code: commandErrorCode(error) }));
+  };
   const close = () => {
     abort.current?.abort();
+    forgetFile();
     setState({ kind: "link", link: "" });
     onClose();
   };
@@ -225,7 +284,8 @@ export function ImportPackDialog({
     dispatch({ kind: "add" });
     const controller = new AbortController();
     abort.current = controller;
-    addLinkedPack(link, preview, linkedPackTitle(preview, locale), (done) => dispatch({ kind: "progress", done }), controller.signal)
+    addPack(reader(link), preview, linkedPackTitle(preview, locale), (done) => dispatch({ kind: "progress", done }), controller.signal,
+      from === "link" ? link : undefined)
       .then((result) => {
         if (result === "added") {
           toast.show({ tone: "positive", title: text.done, owner: "expressions" });
@@ -241,6 +301,19 @@ export function ImportPackDialog({
   switch (state.kind) {
     case "link":
     case "error":
+      if (from === "file") {
+        body = (
+          <>
+            <p className="hub-sticker-import-note">{fileText.hint}</p>
+            <HubFileTrigger label={fileText.pick} accept=".zip,application/zip" onFiles={openFile} />
+            {state.kind === "error" && (
+              <p role="alert" className="hub-sticker-import-error">{commandErrorMessage(locale, state.code)}</p>
+            )}
+          </>
+        );
+        footer = <HubButton type="button" variant="secondary" onClick={close}>{text.cancel}</HubButton>;
+        break;
+      }
       body = (
         <>
           <HubTextField
@@ -298,7 +371,7 @@ export function ImportPackDialog({
           <p className="hub-sticker-import-title" data-type="body">{linkedPackTitle(state.preview, locale)}</p>
           <p className="hub-sticker-import-note">{text.byline(manifest.author, manifest.license)}</p>
           <p className="hub-sticker-import-note">{messages.expressions.packs.count(manifest.stickers.length)}</p>
-          <Thumbnails link={state.link} preview={state.preview} />
+          <Thumbnails read={reader(state.link)} preview={state.preview} />
           {state.kind === "adding" ? (
             <HubProgress
               value={state.done / manifest.stickers.length}

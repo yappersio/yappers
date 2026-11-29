@@ -28,6 +28,59 @@ pub async fn expressions_store_sticker(
         .map_err(Into::into)
 }
 
+/// A sticker pack zip the person picked, opened for import (see `sticker_pack_file.rs`): the
+/// request's raw body, or one base64 string in `archive` where the webview has no raw body
+/// (Android). Answers a token for the reads and the pack's manifest, as the link preview does.
+#[tauri::command]
+pub async fn sticker_pack_file_open(
+    request: tauri::ipc::Request<'_>,
+    _state: Active,
+) -> Result<PackFilePreview, CommandError> {
+    let bytes = match request.body() {
+        tauri::ipc::InvokeBody::Raw(bytes) => bytes.clone(),
+        tauri::ipc::InvokeBody::Json(value) => crate::commands::json_body_bytes(
+            value,
+            "archive",
+            crate::sticker_pack_file::PACK_ARCHIVE_MAX_BYTES,
+        )
+        .ok_or_else(|| {
+            CommandError::from_code(crate::sticker_pack_link::PackLinkError::NotAPack.code())
+        })?,
+    };
+    crate::sticker_pack_file::open_pack(bytes)
+        .await
+        .map(|(token, manifest)| PackFilePreview { token, manifest })
+        .map_err(|error| CommandError::from_code(error.code()))
+}
+
+/// What opening a pack file answers: the token its reads name, and its manifest.
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PackFilePreview {
+    token: String,
+    manifest: crate::sticker_pack_link::PackLinkManifest,
+}
+
+/// One image of the open pack file, converted into a canonical sticker.
+#[tauri::command]
+pub async fn sticker_pack_file_sticker(
+    token: String,
+    file: String,
+    _state: Active,
+) -> Result<tauri::ipc::Response, CommandError> {
+    crate::sticker_pack_file::pack_sticker(&token, &file)
+        .await
+        .map(|sticker| tauri::ipc::Response::new(sticker.bytes))
+        .map_err(|error| CommandError::from_code(error.code()))
+}
+
+/// Forgets the open pack file (after Add, Cancel or closing the dialog).
+#[tauri::command]
+pub async fn sticker_pack_file_close(token: String, _state: Active) -> Result<(), CommandError> {
+    crate::sticker_pack_file::close_pack(&token);
+    Ok(())
+}
+
 /// The manifest of the sticker pack a link names (see `sticker_pack_link.rs`).
 #[tauri::command]
 pub async fn sticker_pack_link_preview(
