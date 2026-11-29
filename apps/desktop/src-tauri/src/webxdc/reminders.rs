@@ -53,8 +53,13 @@ pub(crate) const NEUTRAL_YAPP_NAME: &str = "Yapp";
 /// compared on a folded skeleton (case, common look-alike letters and digits, full-width forms,
 /// doubled letters and anything that is not a letter dropped).
 pub(crate) fn poses_as_product(name: &str) -> bool {
+    use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
     let mut skeleton = String::new();
-    for character in name.chars() {
+    // Compatibility forms (circled, mathematical, full-width letters) and accents fold away first.
+    for character in name
+        .nfkd()
+        .filter(|character| !is_combining_mark(*character))
+    {
         let character = match u32::from(character) {
             // Full-width ASCII.
             0xFF01..=0xFF5E => char::from_u32(u32::from(character) - 0xFEE0).unwrap_or(character),
@@ -283,6 +288,8 @@ pub(crate) fn yapp_notifications_set_enabled(
 #[serde(rename_all = "camelCase")]
 pub(crate) struct FiredDto {
     instance: String,
+    /// The Yapp's own id for the reminder: with `instance`, its acknowledgement key.
+    id: String,
     app: String,
     title: String,
     body: String,
@@ -367,6 +374,7 @@ impl DueEvent {
                 .iter()
                 .map(|reminder| FiredDto {
                     instance: reminder.instance.clone(),
+                    id: reminder.id.clone(),
                     app: reminder.app.clone(),
                     title: reminder.title.clone(),
                     body: reminder.body.clone(),
@@ -576,6 +584,7 @@ mod tests {
         let json = serde_json::to_value(&event).unwrap();
         assert_eq!(json["takenAtMs"], 9);
         assert_eq!(json["fire"][0]["target"]["kind"], "channel");
+        assert_eq!(json["fire"][0]["id"], "r");
         assert_eq!(json["fire"][0]["target"]["spaceId"], "aa".repeat(32));
         assert_eq!(json["missed"]["count"], 5);
         assert_eq!(json["missed"]["groups"][0]["target"]["kind"], "channel");
@@ -596,6 +605,10 @@ mod tests {
             "Ｙａｐｐｅｒｓ",
             "Y.a.p.p.e.r.s",
             "Official Yappers",
+            "Yáppérs",
+            "Yappe\u{301}rs",
+            "ⓨⓐⓟⓟⓔⓡⓢ",
+            "𝐘𝐚𝐩𝐩𝐞𝐫𝐬",
         ] {
             assert!(poses_as_product(name), "{name}");
             assert_eq!(shown_app_name(name), NEUTRAL_YAPP_NAME);

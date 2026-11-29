@@ -21,7 +21,7 @@ const LOOK_ALIKES: Readonly<Record<string, string>> = {
 /** Whether `name` poses as the product, compared on a folded skeleton. */
 export function posesAsProduct(name: string): boolean {
   let skeleton = "";
-  for (const raw of name) {
+  for (const raw of name.normalize("NFKD").replace(/\p{M}/gu, "")) {
     const code = raw.codePointAt(0)!;
     const ascii = code >= 0xff01 && code <= 0xff5e ? String.fromCodePoint(code - 0xfee0) : raw;
     const lower = ascii.toLowerCase();

@@ -20,6 +20,70 @@ use crate::command_error::CommandError;
 /// The kit, compiled into the binary and served at `yappers-theme.css`.
 pub(crate) const YAPPERS_THEME_CSS: &str = include_str!("yappers-theme.css");
 
+/// The `@font-face` rules of the app's bundled fonts, served at `yappers-fonts.css`.
+pub(crate) const YAPPERS_FONTS_CSS: &str = include_str!("yappers-fonts.css");
+
+/// Where the bundled font files are served from, under the Yapp's own origin.
+pub(crate) const FONTS_DIRECTORY: &str = "yappers-fonts/";
+
+/// The app's bundled fonts (`apps/desktop/src/shared/fonts`): file, the family the app's stacks
+/// name, and the bytes, compiled in so nothing is fetched.
+const FONTS: &[(&str, &str, &[u8])] = &[
+    (
+        "inter-latin.woff2",
+        "Inter",
+        include_bytes!("../../../src/shared/fonts/inter-latin.woff2"),
+    ),
+    (
+        "inter-latin-ext.woff2",
+        "Inter",
+        include_bytes!("../../../src/shared/fonts/inter-latin-ext.woff2"),
+    ),
+    (
+        "monda-latin.woff2",
+        "Monda",
+        include_bytes!("../../../src/shared/fonts/monda-latin.woff2"),
+    ),
+    (
+        "monda-latin-ext.woff2",
+        "Monda",
+        include_bytes!("../../../src/shared/fonts/monda-latin-ext.woff2"),
+    ),
+    (
+        "saira-latin.woff2",
+        "Hub Bahnschrift",
+        include_bytes!("../../../src/shared/fonts/saira-latin.woff2"),
+    ),
+    (
+        "saira-latin-ext.woff2",
+        "Hub Bahnschrift",
+        include_bytes!("../../../src/shared/fonts/saira-latin-ext.woff2"),
+    ),
+    (
+        "fira-code-latin.woff2",
+        "Fira Code",
+        include_bytes!("../../../src/shared/fonts/fira-code-latin.woff2"),
+    ),
+    (
+        "fira-code-latin-ext.woff2",
+        "Fira Code",
+        include_bytes!("../../../src/shared/fonts/fira-code-latin-ext.woff2"),
+    ),
+];
+
+/// The bytes of bundled font `file` when the look `theme` names its family in a font stack;
+/// `None` for any other file or family, so a themed Yapp gets only the faces its look uses.
+pub(crate) fn font_file(theme: Option<&YappTheme>, file: &str) -> Option<&'static [u8]> {
+    let theme = theme?;
+    let (_, family, bytes) = FONTS.iter().find(|(name, _, _)| *name == file)?;
+    let quoted = format!("\"{family}\"");
+    ["font-body", "font-heading"]
+        .iter()
+        .filter_map(|name| theme.vars.get(*name))
+        .any(|stack| stack.contains(&quoted))
+        .then_some(*bytes)
+}
+
 /// The one property set the main window may hand over; anything else is refused.
 pub(crate) const THEME_VARS: &[&str] = &[
     "bg",
@@ -75,9 +139,11 @@ pub(crate) struct YappTheme {
     pub(crate) vars: BTreeMap<String, String>,
 }
 
-/// A value is text CSS can only read as a value: no block, rule or escape characters.
+/// A value is text CSS can only read as a value: no block, rule or escape characters, and no
+/// `url(` that could name anything to load.
 fn safe_value(value: &str) -> bool {
     value.chars().count() <= MAX_VALUE_CHARS
+        && !value.to_ascii_lowercase().contains("url(")
         && !value.chars().any(|character| {
             character.is_control() || matches!(character, '{' | '}' | ';' | '<' | '>' | '\\' | '@')
         })
@@ -178,6 +244,12 @@ mod tests {
         );
         assert!(theme(&[("accent", "</style><script>")]).checked().is_err());
         assert!(theme(&[("accent", "url(\\61 )")]).checked().is_err());
+        assert!(theme(&[("bg", "URL(x.png) center")]).checked().is_err());
+        assert!(
+            theme(&[("bg", "url(yappers-fonts/inter-latin.woff2)")])
+                .checked()
+                .is_err()
+        );
         assert!(
             theme(&[("accent", &"x".repeat(MAX_VALUE_CHARS + 1))])
                 .checked()
@@ -189,6 +261,34 @@ mod tests {
         let mut bad_scheme = theme(&[]);
         bad_scheme.scheme = "sepia".to_owned();
         assert!(bad_scheme.checked().is_err());
+    }
+
+    #[test]
+    fn a_themed_yapp_gets_only_the_bundled_faces_its_look_names() {
+        let pixel = theme(&[
+            (
+                "font-body",
+                "\"Segoe UI Variable Text\", \"Inter\", system-ui",
+            ),
+            ("font-heading", "\"Monda\", \"Segoe UI\", sans-serif"),
+        ]);
+        assert!(
+            font_file(Some(&pixel), "monda-latin.woff2")
+                .is_some_and(|bytes| bytes.starts_with(b"wOF2"))
+        );
+        assert!(font_file(Some(&pixel), "inter-latin-ext.woff2").is_some());
+        assert!(font_file(Some(&pixel), "saira-latin.woff2").is_none());
+        assert!(font_file(Some(&pixel), "fira-code-latin.woff2").is_none());
+        assert!(font_file(Some(&pixel), "../fonts.css").is_none());
+        assert!(font_file(None, "monda-latin.woff2").is_none());
+        // Every face the stylesheet declares is one the host serves, and the other way round.
+        for (file, _, _) in FONTS {
+            assert!(
+                YAPPERS_FONTS_CSS.contains(&format!("url(\"{FONTS_DIRECTORY}{file}\")")),
+                "{file}"
+            );
+        }
+        assert_eq!(YAPPERS_FONTS_CSS.matches("url(").count(), FONTS.len());
     }
 
     #[test]

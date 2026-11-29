@@ -32,6 +32,8 @@ const MAX_MANIFEST_LANGUAGES: usize = 16;
 /// The host's theme kit (`theme.rs`), served like `webxdc.js`: the host's file wins over an
 /// archive entry of the same name.
 pub(crate) const THEME_FILE: &str = "yappers-theme.css";
+/// The `@font-face` rules of the app's bundled fonts, for a themed Yapp (`theme.rs`).
+pub(crate) const FONTS_FILE: &str = "yappers-fonts.css";
 /// The fixed `[yappers] categories` list; anything else is ignored.
 const MANIFEST_CATEGORIES: &[&str] = &["games", "productivity", "social", "tools", "fun"];
 /// The most `[yappers] permissions` entries read; the rest are ignored.
@@ -610,6 +612,19 @@ pub(crate) fn serve(archive: &XdcArchive, request: Request<Vec<u8>>) -> Response
             "text/css; charset=utf-8",
             super::theme::YAPPERS_THEME_CSS.as_bytes().to_vec(),
         )
+    } else if name == FONTS_FILE && archive.wants_theme() {
+        (
+            "text/css; charset=utf-8",
+            super::theme::YAPPERS_FONTS_CSS.as_bytes().to_vec(),
+        )
+    } else if let Some(file) = name.strip_prefix(super::theme::FONTS_DIRECTORY)
+        && archive.wants_theme()
+    {
+        // The app's bundled fonts, only for a themed Yapp and only the faces its look names.
+        let Some(bytes) = super::theme::font_file(archive.initial.theme.as_ref(), file) else {
+            return not_found();
+        };
+        ("font/woff2", bytes.to_vec())
     } else {
         let Some(bytes) = archive.entries.get(&name) else {
             return not_found();
@@ -852,7 +867,10 @@ fn with_prelude(html: &[u8], prelude: &str, theme: bool) -> Option<Vec<u8>> {
     let text = std::str::from_utf8(&neutralized).ok()?;
     // A themed Yapp's kit comes before every style of its own, so its own styles still win.
     let theme = if theme {
-        format!("<link data-yappers-theme rel=\"stylesheet\" href=\"{THEME_FILE}\">")
+        format!(
+            "<link data-yappers-theme rel=\"stylesheet\" href=\"{THEME_FILE}\">\
+<link data-yappers-fonts rel=\"stylesheet\" href=\"{FONTS_FILE}\">"
+        )
     } else {
         String::new()
     };
@@ -1667,6 +1685,51 @@ permissions = [\"notifications\"]
     }
 
     #[test]
+    fn a_themed_yapp_gets_the_bundled_faces_its_look_names_and_nothing_else() {
+        let get = |archive: &XdcArchive, path: &str| {
+            serve(
+                archive,
+                Request::get(format!("xdc://localhost/{path}"))
+                    .body(Vec::new())
+                    .unwrap(),
+            )
+        };
+        let entries = |manifest: &'static str| {
+            [
+                ("index.html", b"ok".as_slice(), None),
+                ("manifest.toml", manifest.as_bytes(), None),
+            ]
+        };
+        let mut themed = archive(&entries("name = \"E\"\n[yappers]\ntheme = \"app\"\n"));
+        themed.set_theme(Some(super::super::theme::YappTheme {
+            look: "pixel-dark".to_owned(),
+            scheme: "dark".to_owned(),
+            vars: BTreeMap::from([(
+                "font-heading".to_owned(),
+                "\"Monda\", sans-serif".to_owned(),
+            )]),
+        }));
+        let font = get(&themed, "yappers-fonts/monda-latin.woff2");
+        assert_eq!(font.status(), StatusCode::OK);
+        assert!(font.body().starts_with(b"wOF2"));
+        assert_eq!(
+            get(&themed, "yappers-fonts/inter-latin.woff2").status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(get(&themed, "yappers-fonts.css").status(), StatusCode::OK);
+        // A Yapp that did not opt in gets neither the faces nor their rules.
+        let plain = archive(&entries("name = \"P\"\n"));
+        assert_eq!(
+            get(&plain, "yappers-fonts/monda-latin.woff2").status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            get(&plain, "yappers-fonts.css").status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+
+    #[test]
     fn a_themed_yapp_gets_the_kit_before_its_own_styles_and_others_never() {
         let page = b"<!doctype html><html><head><link rel=\"stylesheet\" href=\"style.css\"></head><body></body></html>";
         let themed = archive(&[
@@ -1691,6 +1754,7 @@ permissions = [\"notifications\"]
         .unwrap();
         let kit = html.find("data-yappers-theme").expect("the kit is linked");
         assert!(kit < html.find("style.css").unwrap());
+        assert!(html.contains("data-yappers-fonts"));
         // The host's kit wins over an archive entry of the same name.
         let css = serve(
             &themed,

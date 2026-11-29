@@ -39,6 +39,8 @@ export type ReminderPlace =
 
 export interface FiredReminder {
   instance: string;
+  /** The Yapp's own id: with `instance`, the key the window acknowledges and dedupes by. */
+  id: string;
   app: string;
   title: string;
   body: string;
@@ -122,9 +124,9 @@ export function parseRemindersDue(value: unknown): RemindersDueEvent | null {
     if (typeof entry !== "object" || entry === null) continue;
     const item = entry as Record<string, unknown>;
     const target = place(item.target);
-    if (target === null || !instanceId(item.instance) || !text(item.app, 200)
+    if (target === null || !instanceId(item.instance) || !text(item.id, 256) || !text(item.app, 200)
       || !text(item.title, 200) || !text(item.body, 400)) continue;
-    fire.push({ instance: item.instance, app: item.app, title: item.title, body: item.body, target });
+    fire.push({ instance: item.instance, id: item.id, app: item.app, title: item.title, body: item.body, target });
   }
   let missed: MissedReminders | null = null;
   if (typeof fields.missed === "object" && fields.missed !== null) {
@@ -240,6 +242,48 @@ function preferencesOpen(facts: Pick<ReminderFacts, "preferences">): boolean {
   return facts.preferences.desktop && !facts.preferences.doNotDisturb;
 }
 
+/** Events heard within this window of each other are shown as one (a phone resuming hears every
+ * event the host sent meanwhile at once: one missed summary, never one each). */
+export const COALESCE_MS = 250;
+/** The most acknowledgement keys remembered as handled in one session. */
+const MAX_HANDLED = 4_096;
+
+function keyOf(instance: string, id: string): string {
+  return `${instance}\u0000${id}`;
+}
+
+/**
+ * Several events as one, leaving out what this session already handled (a reminder offered again
+ * because its acknowledgement was lost is never shown twice). Every key stays, to acknowledge.
+ */
+export function coalesceReminderEvents(
+  events: readonly RemindersDueEvent[],
+  handled: ReadonlySet<string>,
+): RemindersDueEvent {
+  const fire: FiredReminder[] = [];
+  const groups = new Map<string, MissedGroup>();
+  let count = 0;
+  const keys: Array<[string, string]> = [];
+  for (const event of events) {
+    keys.push(...event.keys);
+    fire.push(...event.fire.filter((reminder) => !handled.has(keyOf(reminder.instance, reminder.id))));
+    // A summary is per event: one whose every key was handled already is left out whole.
+    if (event.missed !== null && !event.keys.every(([instance, id]) => handled.has(keyOf(instance, id)))) {
+      count += event.missed.count;
+      for (const group of event.missed.groups) {
+        const held = groups.get(group.instance);
+        groups.set(group.instance, held === undefined ? { ...group } : { ...held, count: held.count + group.count });
+      }
+    }
+  }
+  return {
+    takenAtMs: Math.min(...events.map((event) => event.takenAtMs)),
+    fire,
+    missed: count > 0 ? { count, groups: [...groups.values()] } : null,
+    keys,
+  };
+}
+
 /**
  * Shows the reminders the host sends for `accountId` until the returned stop is called, and
  * acknowledges each event once handled. `show` is the platform's notifier; `facts` is read when
@@ -253,13 +297,29 @@ export function startYappReminders(
 ): () => void {
   let stopped = false;
   let unlisten: (() => void) | null = null;
+  const handled = new Set<string>();
+  let queued: RemindersDueEvent[] = [];
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const flush = () => {
+    timer = null;
+    const events = queued;
+    queued = [];
+    if (stopped || events.length === 0) return;
+    const event = coalesceReminderEvents(events, handled);
+    const notices = reminderNotices(event, { ...facts(), mutedChats: readChatPreferences(accountId).muted });
+    for (const notice of notices) show(notice);
+    for (const [instance, id] of event.keys) {
+      handled.add(keyOf(instance, id));
+      if (handled.size > MAX_HANDLED) handled.delete(handled.values().next().value!);
+    }
+    if (event.keys.length > 0) void acknowledge(event.keys).catch(() => undefined);
+  };
   void listen<unknown>(YAPP_REMINDERS_EVENT, (message) => {
     if (stopped) return;
     const event = parseRemindersDue(message.payload);
     if (event === null) return;
-    const notices = reminderNotices(event, { ...facts(), mutedChats: readChatPreferences(accountId).muted });
-    for (const notice of notices) show(notice);
-    if (event.keys.length > 0) void acknowledge(event.keys).catch(() => undefined);
+    queued.push(event);
+    timer ??= setTimeout(flush, COALESCE_MS);
   }).then(
     (stop) => {
       if (stopped) stop();
@@ -269,6 +329,7 @@ export function startYappReminders(
   );
   return () => {
     stopped = true;
+    if (timer !== null) clearTimeout(timer);
     unlisten?.();
   };
 }

@@ -1015,8 +1015,9 @@
     __webxdcImportChunk: importChunk,
     __webxdcImportEnd: endImport
   };
-  // A Yapp that did not ask for the theme has no hook: the host's look never reaches it.
-  if (themed) importHooks.__webxdcTheme = receiveTheme;
+  // Every Yapp gets the hook, locked before its own code runs, so a Yapp that did not ask for the
+  // theme cannot plant its own and read the host's look: for it the hook does nothing.
+  importHooks.__webxdcTheme = themed ? receiveTheme : function () {};
   Object.keys(importHooks).forEach(function (name) {
     try {
       Object.defineProperty(window, name, {

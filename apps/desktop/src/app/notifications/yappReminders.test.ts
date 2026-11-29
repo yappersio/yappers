@@ -4,6 +4,7 @@ import { enCatalog } from "../../i18n/catalogs/en";
 import { parseNoticeTarget, encodeNoticeTarget } from "./noticeTarget";
 import { DEFAULT_NOTIFICATION_PREFERENCES, type NotificationPreferences } from "./notificationPreferences";
 import {
+  coalesceReminderEvents,
   parseRemindersDue,
   reminderNotices,
   STALE_EVENT_MS,
@@ -20,7 +21,7 @@ const I2 = "2".repeat(32);
 const NOW = 1_800_000_000_000;
 
 function fired(instance: string, target: FiredReminder["target"], app = "Events"): FiredReminder {
-  return { instance, app, title: "Board games", body: "Sat 17:00 · Moda", target };
+  return { instance, id: "r", app, title: "Board games", body: "Sat 17:00 · Moda", target };
 }
 
 const dm: FiredReminder["target"] = { kind: "direct", peerAccountId: PEER, message: "d".repeat(32) };
@@ -119,7 +120,7 @@ describe("Yapp reminders on screen", () => {
     const parsed = parseRemindersDue({
       takenAtMs: NOW,
       fire: [
-        { instance: I1, app: "Events", title: "t", body: "", target: { kind: "direct", peerAccountId: PEER, message: "m" } },
+        { instance: I1, id: "r", app: "Events", title: "t", body: "", target: { kind: "direct", peerAccountId: PEER, message: "m" } },
         { instance: "../x", app: "Events", title: "t", body: "", target: { kind: "direct", peerAccountId: PEER, message: "m" } },
         { instance: I2, app: "Events", title: "t", body: "", target: { kind: "person", accountId: PEER } },
       ],
@@ -131,8 +132,28 @@ describe("Yapp reminders on screen", () => {
     expect(parsed?.keys).toEqual([[I1, "r"]]);
   });
 
+  it("shows a resume's queued events as one, and never a reminder twice", () => {
+    const missedOne = { count: 2, groups: [{ instance: I1, app: "Events", target: dm, count: 2 }] };
+    const merged = coalesceReminderEvents([
+      { takenAtMs: NOW, fire: [], missed: missedOne, keys: [[I1, "a"], [I1, "b"]] },
+      { takenAtMs: NOW + 30_000, fire: [fired(I2, channel)], missed: { count: 1, groups: [{ instance: I1, app: "Events", target: dm, count: 1 }] }, keys: [[I2, "r"], [I1, "c"]] },
+    ], new Set());
+    expect(merged.missed).toEqual({ count: 3, groups: [{ instance: I1, app: "Events", target: dm, count: 3 }] });
+    expect(merged.keys).toHaveLength(4);
+    expect(merged.takenAtMs).toBe(NOW);
+    const shown = reminderNotices(merged, facts());
+    expect(shown.filter((notice) => notice.title === "Missed Yapp reminders")).toHaveLength(1);
+    // Offered again after a lost acknowledgement: not shown again, still acknowledged.
+    const again = coalesceReminderEvents([
+      { takenAtMs: NOW, fire: [fired(I2, channel)], missed: missedOne, keys: [[I2, "r"], [I1, "a"], [I1, "b"]] },
+    ], new Set([`${I2}\u0000r`, `${I1}\u0000a`, `${I1}\u0000b`]));
+    expect(again.fire).toEqual([]);
+    expect(again.missed).toBeNull();
+    expect(again.keys).toHaveLength(3);
+  });
+
   it("acknowledges every event it handled, shown or silenced", async () => {
-    const { startYappReminders } = await import("./yappReminders");
+    vi.useFakeTimers();
     const listeners: Array<(message: { payload: unknown }) => void> = [];
     vi.doMock("@tauri-apps/api/event", () => ({ listen: async (_name: string, handler: (message: { payload: unknown }) => void) => {
       listeners.push(handler);
@@ -148,11 +169,12 @@ describe("Yapp reminders on screen", () => {
     }, async (keys) => {
       acknowledged.push(keys);
     });
-    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(0);
     listeners[0]!({ payload: { takenAtMs: NOW, fire: [fired(I1, dm)], missed: null, keys: [[I1, "r"]] } });
+    await vi.advanceTimersByTimeAsync(fresh.COALESCE_MS);
     expect(shown).toEqual([]);
     expect(acknowledged).toEqual([[[I1, "r"]]]);
     vi.doUnmock("@tauri-apps/api/event");
-    expect(startYappReminders).toBeTypeOf("function");
+    vi.useRealTimers();
   });
 });

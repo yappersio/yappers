@@ -852,7 +852,8 @@
 }
 
 .hub-scope-webxdc-pins.hub-part-root[data-enter] {
-  animation: webxdc-pins-open var(--hub-motion-control) var(--hub-ease-standard) both;
+  /* backwards: the morph starts closed, and once done nothing caps the row's height. */
+  animation: webxdc-pins-open var(--hub-motion-control) var(--hub-ease-standard) backwards;
 }
 
 @keyframes webxdc-pins-open {

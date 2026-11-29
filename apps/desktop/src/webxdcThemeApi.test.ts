@@ -74,11 +74,22 @@ describe("the Yappers theme in a Yapp", () => {
     expect(heard).toHaveLength(1);
   });
 
-  it("never reaches a Yapp that did not ask", () => {
+  it("never reaches a Yapp that did not ask, even one that plants its own hook", () => {
     const { page, root } = load();
     expect(page.webxdc.yappers.theme).toBeNull();
-    expect(page.__webxdcTheme).toBeUndefined();
+    // The host's hook is locked in place before the Yapp runs: a planted one never replaces it.
+    const planted = vi.fn();
+    try {
+      (page as unknown as Record<string, unknown>).__webxdcTheme = planted;
+    } catch {
+      // Strict code throws on the locked property; either way the hook stays the host's.
+    }
+    vi.stubGlobal("document", { documentElement: root.element });
+    page.__webxdcTheme!(HORIZON);
+    vi.unstubAllGlobals();
+    expect(planted).not.toHaveBeenCalled();
     expect(root.properties).toEqual({});
+    expect(page.webxdc.yappers.theme).toBeNull();
     expect(typeof page.webxdc.yappers.onThemeChange(() => undefined)).toBe("function");
   });
 });

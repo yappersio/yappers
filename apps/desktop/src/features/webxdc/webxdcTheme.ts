@@ -46,7 +46,7 @@ export const YAPP_THEME_TOKENS: Readonly<Record<string, string>> = {
 
 /** A value the host keeps: plain CSS value text (the host checks again). */
 function plainValue(value: string): boolean {
-  return value !== "" && value.length <= 400 && !/[{};<>\\@\u0000-\u001f]/u.test(value);
+  return value !== "" && value.length <= 400 && !/[{};<>\\@\u0000-\u001f]/u.test(value) && !/url\(/iu.test(value);
 }
 
 /** The look as a themed Yapp sees it, from the resolved tokens of `root`. */

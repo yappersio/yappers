@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { NEUTRAL_YAPP_NAME, posesAsProduct, shownYappName } from "./yappName";
 
 describe("a Yapp's shown name", () => {
-  it.each(["Yappers", "yappers", "YAPPERS Team", "Yapers", "Y4ppers", "Yаppers", "Ｙａｐｐｅｒｓ", "Y.a.p.p.e.r.s", "Official Yappers"])(
+  it.each(["Yappers", "yappers", "YAPPERS Team", "Yapers", "Y4ppers", "Yаppers", "Ｙａｐｐｅｒｓ", "Y.a.p.p.e.r.s", "Official Yappers", "Yáppérs", "Yappe\u0301rs", "ⓨⓐⓟⓟⓔⓡⓢ", "𝐘𝐚𝐩𝐩𝐞𝐫𝐬"])(
     "never poses as the product: %s",
     (name) => {
       expect(posesAsProduct(name)).toBe(true);
