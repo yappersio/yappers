@@ -299,7 +299,7 @@ impl GroupCalls {
             .any(|peer| {
                 peer.video
                     && state.is_member(peer.account_id)
-                    && state.stream_standing(peer.account_id, voice)
+                    && super::member_moderation::streams_now(&state, peer.account_id, voice)
             });
         let view = self.sample_started(
             room,

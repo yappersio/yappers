@@ -1956,6 +1956,95 @@ async fn a_listen_standing_ends_the_share_and_a_blocked_viewer_is_refused() {
     let _ = owner_session.stop().await;
 }
 
+/// Moderation pack: a timed-out member streams nothing. Its share ends as
+/// if it had lost Speak standing, a new share is refused, peers drop its
+/// LIVE badge and show it unable to stream; its standing itself is
+/// untouched.
+#[tokio::test(start_paused = true)]
+async fn a_timeout_ends_the_members_share_and_refuses_a_new_one() {
+    let owner = TestAccount::create("t13-timeout-owner").await;
+    let member = TestAccount::create("t13-timeout-member").await;
+    let (room_id, _) = space_with_members(&owner, &[&member], 1_000);
+    let voice = open_voice_channel(&owner, room_id, "lounge", 1_500);
+
+    let network = MemoryNetwork::new();
+    let (member_session, owner_session) =
+        session_with_owner(&network, &member, &owner, room_id, (126, 127)).await;
+    let sessions = [&member_session, &owner_session];
+    wait_known(&[&member], &sessions, room_id, voice).await;
+
+    let voice_network = MemoryVoiceNetwork::new();
+    let everyone = [&owner, &member];
+    for account in everyone {
+        attach_transport(&voice_network, account);
+    }
+    let _media = everyone.map(|account| join_with_media(account, room_id, voice));
+    assert!(
+        eventually(LINK_BOUND, &sessions, || fully_linked(&everyone)).await,
+        "the two devices never linked"
+    );
+    settle().await;
+
+    let share = member
+        .app
+        .screen_share()
+        .start(share_settings())
+        .await
+        .expect("the member goes live");
+    let encoder = encode(&member.app, share.events, 2_000);
+    let live = || streamers(&owner, room_id, voice).contains(&member.key());
+    assert!(
+        eventually(LIVE_BOUND, &sessions, live).await,
+        "the owner never saw the member live"
+    );
+
+    let now_ms = hub_core::time::unix_now_ms().expect("the wall clock is available");
+    owner
+        .app
+        .scoped_rooms()
+        .time_out_member(
+            &owner.device,
+            room_id,
+            member.account_id(),
+            Some(3_600_000),
+            now_ms,
+        )
+        .expect("the owner times the member out");
+    assert_eq!(
+        tokio::time::timeout(LIVE_BOUND, encoder)
+            .await
+            .expect("the share ends in time")
+            .expect("the encoder ran"),
+        Some(ShareEnd::ListenStanding)
+    );
+    let gone = || !streamers(&owner, room_id, voice).contains(&member.key());
+    assert!(
+        eventually(LIVE_BOUND, &sessions, gone).await,
+        "the member's LIVE badge stayed"
+    );
+    assert_eq!(
+        member
+            .app
+            .screen_share()
+            .start(share_settings())
+            .await
+            .err(),
+        Some(ScreenShareError::NoSpeakStanding)
+    );
+    let member_can_stream = owner
+        .app
+        .scoped_rooms()
+        .voice_participants(room_id, voice)
+        .expect("the owner reads the participants")
+        .into_iter()
+        .find(|participant| participant.account_id == member.account_id())
+        .map(|participant| participant.can_stream);
+    assert_eq!(member_can_stream, Some(false));
+
+    let _ = member_session.stop().await;
+    let _ = owner_session.stop().await;
+}
+
 /// T13: voice stays clear under video. The sharer's upload is throttled far
 /// below what its stream needs and every third frame's stream is lost, yet
 /// what it says still reaches the viewer at once, and video keeps coming,
