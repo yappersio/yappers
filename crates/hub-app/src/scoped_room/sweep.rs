@@ -1777,14 +1777,28 @@ impl ScopedRoomUseCases {
         pass: SweepPass,
         now_ms: u64,
     ) -> Result<Vec<DeferredSteps>, ScopedRoomError> {
+        let channel_ids: Vec<RoomChannelId> = match &target.channels {
+            SweptChannels::Every => projection::known_channel_ids(&self.app, room_id)?,
+            SweptChannels::Only(channel_ids) => channel_ids.iter().copied().collect(),
+        };
+        if let Err(error) = self.pay_sweep_rotations_before_lock(
+            device,
+            room_id,
+            &channel_ids,
+            target.accounts.as_ref(),
+            pass,
+            now_ms,
+        ) {
+            tracing::debug!(
+                room = ?room_id,
+                ?error,
+                "scoped sweep: the unlocked rotations left them to the locked pass"
+            );
+        }
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
 
         let author = self.local_account_authority(room_id)?;
-        let channel_ids = match &target.channels {
-            SweptChannels::Every => projection::known_channel_ids(&self.app, room_id)?,
-            SweptChannels::Only(channel_ids) => channel_ids.iter().copied().collect(),
-        };
         // ADR 0055 plan slice S37e: each checked account's authority is
         // resolved once, for every channel; `None` checks every member's.
         // A sweep that checks every member's devices resolves them once, not
@@ -1834,6 +1848,113 @@ impl ScopedRoomUseCases {
             deferred.extend(gate.into_deferred());
         }
         Ok(deferred)
+    }
+
+    /// Step 5's rotation reason: `channel_id`'s current epoch, under `state`,
+    /// reached a revoked device of one of `accounts`, by the seals in
+    /// `holders` or, on a bundle line, by the bundle's own exposure. Only a
+    /// bundle epoch can reach a revoked recipient that never authored Room
+    /// work (so has no Space device-loss Original), and only this targeted
+    /// account set is inspected. An inline epoch, all of them while bundle
+    /// rotations are off, asks no account: one ORIGINAL read.
+    fn revoked_device_reached(
+        &self,
+        state: &GovernanceState,
+        channel_id: RoomChannelId,
+        accounts: &[Arc<AcceptedRoomAccountAuthority>],
+        holders: &epoch_rotation::EpochDeviceHolders,
+    ) -> Result<bool, ScopedRoomError> {
+        let bundle_line =
+            super::key_bundle::current_sealing_epoch(state, channel_id).is_some_and(|epoch| {
+                !matches!(
+                    super::key_bundle::epoch_sealing(&self.app, state, epoch),
+                    Ok(super::key_bundle::EpochSealing::Inline)
+                )
+            });
+        if bundle_line {
+            for account in accounts {
+                if super::key_bundle::current_account_revocation_exposure(
+                    &self.app, state, channel_id, account,
+                )?
+                .is_some()
+                {
+                    return Ok(true);
+                }
+            }
+            if super::key_bundle::current_device_exposure(&self.app, state, channel_id)?.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(accounts.iter().any(|account| {
+            let devices = epoch_rotation::AccountDevices::of(account);
+            epoch_rotation::reached_revoked_device(
+                state,
+                channel_id,
+                account.account_id(),
+                &devices,
+                holders,
+            )
+        }))
+    }
+
+    /// External review (perf #1): the sweep's rotations, before it takes the
+    /// room lock. Each of `channel_ids` whose current epoch a manager's sweep
+    /// would rotate -- reached by an account without access, or by a revoked
+    /// device of one of the checked accounts (`devices`, every member's for
+    /// `None`) -- and which `pass` lets this device rotate (the same ranking
+    /// the locked pass uses), is sealed off the lock and committed only
+    /// while the governance it was sealed against holds
+    /// (`rotate_channel_epoch_off_lock`). The locked pass that follows reads
+    /// the state again and finds such a channel rotated; anything this pass
+    /// leaves -- moved governance, an error -- that pass decides as before.
+    fn pay_sweep_rotations_before_lock(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_ids: &[RoomChannelId],
+        devices: Option<&BTreeSet<AccountId>>,
+        pass: SweepPass,
+        now_ms: u64,
+    ) -> Result<(), ScopedRoomError> {
+        let mut state = governance::state(&self.app, room_id)?;
+        let local_account_id = self.local_account_id()?;
+        if state.is_archived() || !super::epoch_rotation::may_rotate(&state, local_account_id) {
+            return Ok(());
+        }
+        let accounts = match devices {
+            Some(accounts) => self.device_authorities(room_id, accounts.iter().copied())?,
+            None => {
+                self.device_authorities(room_id, state.members().map(|(account, _)| account))?
+            }
+        };
+        let store = self.app.store();
+        for channel_id in channel_ids.iter().copied() {
+            if state
+                .channel_lane_basis(channel_id, local_account_id)
+                .is_none()
+                || state.is_channel_archived(channel_id)
+                || !super::denial::line_rotation_due_for(&state, channel_id, now_ms)
+            {
+                continue;
+            }
+            let owed = epoch_rotation::epoch_refresh_with_bundles(&self.app, &state, channel_id)?
+                == EpochRefresh::Rotate
+                || {
+                    let holders =
+                        epoch_rotation::EpochDeviceHolders::of(store, &state, channel_id)?;
+                    self.revoked_device_reached(&state, channel_id, &accounts, &holders)?
+                };
+            let mut gate = StepGate::new(pass, channel_id, device.device_id());
+            if owed
+                && gate.acts(RankedSteps::ROTATE, || {
+                    eligible_devices(store, &state, channel_id, true)
+                })?
+                && self.rotate_channel_epoch_off_lock(device, &state, channel_id, now_ms)?
+            {
+                state = governance::state(&self.app, room_id)?;
+            }
+        }
+        Ok(())
     }
 
     /// R2-C-01: step 5 for this device's own account alone, in each of
@@ -2041,39 +2162,8 @@ impl ScopedRoomUseCases {
         } else {
             epoch_rotation::EpochDeviceHolders::own(self.app.store(), &state, channel_id, author)?
         };
-        // Only a bundle epoch can reach a revoked recipient that never
-        // authored Room work (so has no Space device-loss Original), and only
-        // this targeted account set is inspected. An inline epoch, all of them
-        // while bundle rotations are off, asks no account: one ORIGINAL read.
-        let bundle_line = manages_channels
-            && super::key_bundle::current_sealing_epoch(&state, channel_id).is_some_and(|epoch| {
-                !matches!(
-                    super::key_bundle::epoch_sealing(&self.app, &state, epoch),
-                    Ok(super::key_bundle::EpochSealing::Inline)
-                )
-            });
-        let mut account_bundle_exposed = false;
-        if bundle_line {
-            for account in accounts {
-                account_bundle_exposed |= super::key_bundle::current_account_revocation_exposure(
-                    &self.app, &state, channel_id, account,
-                )?
-                .is_some();
-            }
-        }
-        let bundle_exposed = account_bundle_exposed
-            || (bundle_line
-                && super::key_bundle::current_device_exposure(&self.app, &state, channel_id)?
-                    .is_some());
         let revoked = manages_channels
-            && (bundle_exposed
-                || accounts.iter().any(|account| {
-                    let devices = epoch_rotation::AccountDevices::of(account);
-                    let account_id = account.account_id();
-                    epoch_rotation::reached_revoked_device(
-                        &state, channel_id, account_id, &devices, &holders,
-                    )
-                }));
+            && self.revoked_device_reached(&state, channel_id, accounts, &holders)?;
         let store = self.app.store();
         if manages_channels
             && revoked

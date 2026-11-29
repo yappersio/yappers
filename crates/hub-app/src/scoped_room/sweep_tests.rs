@@ -539,6 +539,50 @@ fn an_in_window_kick_rotates_when_the_kickers_sweep_is_due() {
     );
 }
 
+/// External review (perf #1): a due sweep seals its rotation off the room
+/// lock and takes the lock only to commit it. The off-lock rotation's hook
+/// runs between the sealing and the commit: it runs at all only on that path,
+/// and a sweep still holding the lock there would deadlock on the commit's
+/// own lock.
+#[test]
+fn a_due_sweep_seals_its_rotation_off_the_room_lock() {
+    let owner = TestAccount::create("perf1-sweep-owner");
+    let bob = TestAccount::create("perf1-sweep-bob");
+    let carol = TestAccount::create("perf1-sweep-carol");
+    let room_id = space_with_members(&owner, &[&bob, &carol], 1_000);
+    let channel = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_100)
+        .expect("create a public channel");
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, bob.account_id(), 700_000)
+        .expect("the owner kicks bob");
+    let before = current_epoch(&owner, room_id, channel);
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(owner.device(), room_id, carol.account_id(), 700_010)
+        .expect("the owner kicks carol inside the window");
+    let sealed_off_lock = std::rc::Rc::new(std::cell::Cell::new(false));
+    let seen = std::rc::Rc::clone(&sealed_off_lock);
+    super::epoch_rotation::set_before_off_lock_commit_for_test(move || seen.set(true));
+
+    sweep(
+        &owner,
+        room_id,
+        700_000 + super::denial::rotation_window_ms() + 1,
+    );
+
+    assert!(
+        sealed_off_lock.get(),
+        "the sweep sealed its rotation off the lock"
+    );
+    assert_ne!(current_epoch(&owner, room_id, channel), before);
+}
+
 /// Creates a Space whose public channel is exposed by two kicks: the first
 /// rotates in its batch, the second inside the window leaves an owed rotation
 /// due a minute after `now_ms`.
