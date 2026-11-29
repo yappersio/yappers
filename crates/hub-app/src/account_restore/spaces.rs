@@ -476,12 +476,21 @@ pub(crate) fn merge(
 ) -> usize {
     let state = &app.account_restore.spaces;
     let owner = Owner::from(source);
+    // A words-only restore merges before its identity exists: the account it restores is the
+    // local one then.
     let local = app
         .store()
         .local_identity()
         .ok()
         .flatten()
-        .map(|identity| identity.account_id());
+        .map(|identity| identity.account_id())
+        .or_else(|| {
+            app.store()
+                .pending_account_restore()
+                .ok()
+                .flatten()
+                .map(|status| status.account_id)
+        });
     let now_ms = hub_core::time::unix_now_ms_saturating();
     let mut incoming = Vec::new();
     let mut refused = 0_usize;
@@ -656,6 +665,22 @@ pub(crate) fn settle(app: &HubApp, settled: impl Fn(RoomId, RoomOperationId) -> 
                 save(&data_dir, candidates);
             }
         });
+}
+
+/// Drops every candidate and every address learned with them: an abandoned restore installed
+/// nothing, so what its sources named belongs to no account on this device.
+pub(crate) fn clear(app: &HubApp) {
+    let state = &app.account_restore.spaces;
+    state
+        .addresses
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+    let data_dir = app.store().data_dir().to_path_buf();
+    state.with_candidates(&data_dir, |candidates| {
+        candidates.clear();
+        save(&data_dir, candidates);
+    });
 }
 
 #[cfg(test)]

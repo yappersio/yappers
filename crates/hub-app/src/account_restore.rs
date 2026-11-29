@@ -246,6 +246,8 @@ impl crate::HubApp {
         self.account_restore
             .proven_holders
             .clear(self.store().data_dir());
+        // The Spaces its recovery record named were kept before any identity existed.
+        spaces::clear(self);
         for record in [dropped.root_vault(), dropped.device_vault()] {
             let _ = record.discard_platform_credential().await;
         }
