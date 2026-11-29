@@ -129,7 +129,7 @@ export const peopleMessages = {
     bannedBefore: "Se le baneó aquí antes",
     removedBefore: "Se le expulsó de aquí antes",
     noteLabel: "Su nota",
-    notFriendLabel: (name: string) => `Cuenta distinta — mismo nombre que tu amigo ${name}`,
+    notFriendLabel: (name: string) => `Cuenta distinta, mismo nombre que tu amigo ${name}`,
     sameNameMember: "Mismo nombre que un miembro de aquí",
   },
   contextEmpty: "Elige a una persona para ver su perfil aquí.",

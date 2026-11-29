@@ -103,6 +103,7 @@ export const commonMessages: MessageCatalog["common"] = {
     kibibyte: "KB",
     mebibyte: "MB",
     gibibyte: "GB",
+    tebibyte: "TB",
     mebibytesPerSecond: "MB/sn",
     day: "gün",
   },

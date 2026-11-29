@@ -260,7 +260,12 @@ pub(crate) fn parse_manifest(bytes: &[u8]) -> Result<PackLinkManifest, PackLinkE
             emoji,
         });
     }
-    let cover = body.get("cover").and_then(Value::as_str).map(str::to_owned);
+    // The cover names one of the pack's own stickers, never an arbitrary string.
+    let cover = body
+        .get("cover")
+        .and_then(Value::as_str)
+        .filter(|cover| parsed.iter().any(|sticker| sticker.file == *cover))
+        .map(str::to_owned);
     Ok(PackLinkManifest {
         id,
         title,

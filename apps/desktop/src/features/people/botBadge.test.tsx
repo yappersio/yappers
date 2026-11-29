@@ -20,7 +20,6 @@ import { MentionSuggestionList } from "../composer/MentionSuggestionList";
 import { mentionCandidates } from "../composer/mentionModel";
 import { ConversationHeader } from "../messages/ConversationHeader";
 import { ProfileSummary } from "../profile/ProfileSummary";
-import { ScopedBotsCount } from "../scopedSpaces/ScopedBotsCount";
 import {
   authorFactsFor,
   publishAuthorFacts,
@@ -192,14 +191,5 @@ describe("the DM header", () => {
     expect(html).toContain(BADGE);
     expect(html.indexOf(">Helper<")).toBeLessThan(html.indexOf(BADGE));
     expect(header(false)).not.toContain(BADGE);
-  });
-});
-
-describe("a Space's member list header", () => {
-  it("says how many bots are present, and nothing without one", () => {
-    expect(en(<ScopedBotsCount count={2} />)).toContain("2 bots");
-    expect(en(<ScopedBotsCount count={1} />)).toContain("1 bot");
-    expect(en(<ScopedBotsCount count={0} />)).toBe("");
-    expect(en(<ScopedBotsCount count={3} />, "tr")).toContain("3 bot");
   });
 });

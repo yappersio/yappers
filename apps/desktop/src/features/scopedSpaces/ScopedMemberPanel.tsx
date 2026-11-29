@@ -28,6 +28,7 @@ import {
   type ScopedSpaceMember,
 } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
+import type { MessageCatalog } from "../../i18n/types";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
 import { useDecor } from "../../shared/theme/decorSlots";
@@ -39,6 +40,7 @@ import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { HubSearchField } from "../../shared/ui/primitive/HubSearchField";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
+import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import { useLayer } from "../../shared/ui/overlay/layerStack";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 
@@ -83,7 +85,6 @@ import { voiceDeviceCode } from "./voiceStageModel";
 import { ScopedJoinRequestsNotice } from "./ScopedJoinRequestsSheet";import { useMemberSearch } from "./useMemberSearch";
 
 import { rememberScopedMemberOnScreen, useScopedMemberPaging } from "./scopedMemberPaging";
-import { ScopedBotsCount } from "./ScopedBotsCount";
 
 const NO_CONTACTS: readonly ContactSnapshot[] = [];
 const NO_MEMBERS: readonly ScopedSpaceMember[] = [];
@@ -392,7 +393,6 @@ export function ScopedMemberPanel({
 
   if (mobile) return <>
     <MobileMembers items={mobileItems} phase={phase} error={phase === "error" ? text.errorMessage(entry?.errorCode ?? null) : null}
-      bots={paging?.bots ?? 0}
       searchComplete={!searching || search.complete}
       query={query} onQuery={setQuery} onRetry={() => void fetchScopedSpaceMembers(scopedSpaceQueryStore, spaceId)}
       onShown={onShown} onOpen={view => openPersonProfile(view.accountId, spaceId)}
@@ -469,18 +469,11 @@ export function ScopedMemberPanel({
           <h2 data-scope="space-members" data-part="title" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-title">
             {title}
           </h2>
-          {normalPhase === "ready" && <MembersCount panel={dialect} tally={tally} />}
+          {normalPhase === "ready" && <MembersCount panel={dialect} tally={tally} bots={paging?.bots ?? 0} />}
         </div>
         {trailing === null && <>{selectControl}{actionControl}</>}
       </header>
       {trailing !== null && (action !== "close" || selectControl !== null) && createPortal(<>{selectControl}{action !== "close" && actionControl}</>, trailing)}
-      {/* A row of its own under the header, so no look's heading gives up its count to it. */}
-      {normalPhase === "ready" && (paging?.bots ?? 0) > 0 && (
-        <div data-scope="space-members" data-part="bots-row"
-          className="hub-has-scope hub-scope-space-members hub-has-part hub-part-bots-row">
-          <ScopedBotsCount count={paging?.bots ?? 0} />
-        </div>
-      )}
       <ScopedJoinRequestsNotice spaceId={spaceId} />
 
       {selecting && (
@@ -644,8 +637,14 @@ function SpaceKicker({ name }: { name: string }) {
   );
 }
 
+/** The count's hover breakdown, or null when the Space has no bots to name. */
+export function memberCountBreakdown(total: number, bots: number, admin: MessageCatalog["spaceAdmin"]): string | null {
+  if (bots <= 0) return null;
+  return admin.membersBreakdown(total, Math.max(0, total - bots), bots);
+}
+
 /** The header's count as each concept prints it; online only once presence answered. */
-function MembersCount({ panel, tally }: { panel: MemberPanelTrait; tally: MemberTally }) {
+function MembersCount({ panel, tally, bots }: { panel: MemberPanelTrait; tally: MemberTally; bots: number }) {
   const { messages } = useI18n();
   const admin = messages.spaceAdmin;
   const { online, total } = tally;
@@ -687,15 +686,24 @@ function MembersCount({ panel, tally }: { panel: MemberPanelTrait; tally: Member
     default:
       content = String(total);
   }
-  return (
+  const count = (
     <span
       data-scope="space-members"
       data-part="count"
       data-numeric=""
-      aria-label={online === null ? admin.membersCount(total) : admin.onlineAndTotal(online, total)} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-count"
+      aria-label={online === null ? admin.membersCount(total) : admin.onlineAndTotal(online, total)}
+      tabIndex={bots > 0 ? 0 : undefined} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-count"
     >
       {content}
     </span>
+  );
+  // Hovering or focusing the count breaks the Space down: how many people, and how many bots.
+  const breakdown = memberCountBreakdown(total, bots, admin);
+  if (breakdown === null) return count;
+  return (
+    <HubTooltip kind="description" content={breakdown}>
+      {count}
+    </HubTooltip>
   );
 }
 

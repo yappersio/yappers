@@ -1,11 +1,11 @@
 // What the composer tray can tell about a picked file from its size alone.
 
 /**
- * The most bytes one attached file may hold: 64 GiB less the room a file's
+ * The most bytes one attached file may hold: about 4 TiB less the room a file's
  * identity takes inside the content container (the backend's
- * `SCOPED_ATTACHMENT_MAX_FILE_BYTES`, 1 MiB x 65,536 chunks - 366).
+ * `SCOPED_ATTACHMENT_MAX_FILE_BYTES`, 1 MiB x (2^22 - 64) chunks - 366).
  */
-export const ATTACHMENT_MAX_FILE_BYTES = 68_719_476_370;
+export const ATTACHMENT_MAX_FILE_BYTES = 4_397_979_401_874;
 
 /** Why a picked file cannot be sent; the send refuses the whole message until it is removed. */
 export type TrayProblem = "empty" | "too_large";

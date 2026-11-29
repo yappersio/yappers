@@ -387,7 +387,7 @@ export const helpMessages: MessageCatalog["help"] = {
         },
         fileSize: {
           q: "Bir dosya çok büyükse",
-          a: "Bir dosya en fazla 64 GiB olabilir. Yappers onu 1 MiB'lik şifreli parçalara böler ve indirirken her parçayı kontrol eder.",
+          a: "Bir dosya en fazla 4 TiB olabilir. Yappers onu 1 MiB'lik şifreli parçalara böler ve indirirken her parçayı kontrol eder.",
         },
         messageRate: {
           q: "Mesajları çok hızlı gönderirsen",

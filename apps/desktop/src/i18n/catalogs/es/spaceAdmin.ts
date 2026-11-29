@@ -140,7 +140,12 @@ export const spaceAdminMessages = {
   },
   showHereNow: "Mostrar quién está aquí",
   botsCount: (count: number) => (count === 1 ? "1 bot" : `${count} bots`),
-  botsCountHelp: "Los bots leen los mensajes de este Space como los miembros.",
+  membersBreakdown: (total: number, people: number, bots: number) => {
+    const rules = new Intl.PluralRules("es-ES");
+    const members = rules.select(total) === "one" ? "1 miembro" : `${total} miembros`;
+    const persons = rules.select(people) === "one" ? "1 persona" : `${people} personas`;
+    return `${members} (${persons} · ${bots === 1 ? "1 bot" : `${bots} bots`})`;
+  },
   spaceIdLabel: "ID del Space",
   linkedPeers: (count: number) => {
     const rules = new Intl.PluralRules("es-ES");
