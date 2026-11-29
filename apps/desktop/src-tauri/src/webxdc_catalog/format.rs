@@ -2,18 +2,21 @@
 //! verified apps out. The network and command layers live in `fetch.rs` and
 //! `mod.rs`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
-use ed25519_dalek::{Signature, VerifyingKey};
+use ed25519_dalek::VerifyingKey;
 use hub_core::webxdc::MINIAPP_HOST_API;
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+
+pub(crate) use crate::signed_catalog::Localized;
+use crate::signed_catalog::{
+    self, TrustError, https_host, is_https_on, parse_https, sanitize_localized, valid_id,
+    valid_localized, valid_sha256, valid_version,
+};
 
 /// The signed `catalog.json` byte bound.
 pub(crate) const MAX_CATALOG_BYTES: usize = 256 * 1024;
-/// The `catalog.sig` file bound; the signature itself is 128 hex characters.
-pub(crate) const MAX_SIGNATURE_BYTES: usize = 512;
 /// The number of app entries one catalog may carry.
 pub(crate) const MAX_CATALOG_APPS: usize = 500;
 /// The S2 archive bound, compressed.
@@ -21,27 +24,17 @@ pub(crate) const MAX_APP_BYTES: u64 = 10 * 1024 * 1024;
 /// The host's `webxdc.yappers.api`.
 pub(crate) const MAX_API: u16 = 1_000;
 
-const MAX_ID_BYTES: usize = 64;
 const MAX_NAME_CHARS: usize = 80;
 const MAX_NAME_BYTES: usize = 240;
 const MAX_DESCRIPTION_CHARS: usize = 500;
 const MAX_DESCRIPTION_BYTES: usize = 2_000;
-const MAX_VERSION_BYTES: usize = 32;
-const MAX_URL_BYTES: usize = 2_048;
 const MAX_LICENCE_BYTES: usize = 64;
-const MAX_LANGUAGES: usize = 16;
 
 /// Every catalog-supplied icon and bundle is on our own domain, the one the privacy notice names:
 /// no third party sees which Yapp a person looks at or downloads.
 const ASSET_HOSTS: &[&str] = &["yappers.io"];
 /// The only path prefix `yappers.io` may serve an icon or a bundle from.
 const YAPPERS_APP_PREFIX: &str = "/yapps/";
-
-/// The catalog's localized text: a map of BCP-47-ish language key to text.
-/// `en` is required; any other language is kept, and the renderer picks the
-/// person's locale with English as the fallback.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-pub(crate) struct Localized(pub(crate) BTreeMap<String, String>);
 
 /// One signed catalog entry. Unknown fields are ignored: a later catalog may
 /// add `permissions`, a BLAKE3 hash or another language without breaking this
@@ -172,11 +165,13 @@ pub(crate) fn verify_catalog(
     if bytes.len() > MAX_CATALOG_BYTES {
         return Err(CatalogError::OversizeCatalog);
     }
-    let signature = decode_signature(signature)?;
-    let key = keys
-        .iter()
-        .find(|key| key.verify_strict(bytes, &signature).is_ok())
-        .ok_or(CatalogError::BadSignature)?;
+    let key =
+        signed_catalog::verify_signature(bytes, signature, keys, None).map_err(
+            |error| match error {
+                TrustError::OversizeSignature => CatalogError::OversizeSignature,
+                TrustError::BadSignature => CatalogError::BadSignature,
+            },
+        )?;
 
     #[derive(Deserialize)]
     struct CatalogFile {
@@ -205,30 +200,9 @@ pub(crate) fn verify_catalog(
     }
     Ok(VerifiedCatalog {
         apps: kept,
-        key: *key,
+        key,
         generation: file.generation,
     })
-}
-
-/// `catalog.sig` is 128 lowercase hex characters and may end with whitespace.
-fn decode_signature(bytes: &[u8]) -> Result<Signature, CatalogError> {
-    if bytes.len() > MAX_SIGNATURE_BYTES {
-        return Err(CatalogError::OversizeSignature);
-    }
-    let text = std::str::from_utf8(bytes).map_err(|_| CatalogError::BadSignature)?;
-    let text = text.trim_end_matches(['\r', '\n']);
-    if text.len() != 128
-        || !text
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    {
-        return Err(CatalogError::BadSignature);
-    }
-    let decoded = data_encoding::HEXLOWER
-        .decode(text.as_bytes())
-        .map_err(|_| CatalogError::BadSignature)?;
-    let decoded: [u8; 64] = decoded.try_into().map_err(|_| CatalogError::BadSignature)?;
-    Ok(Signature::from_bytes(&decoded))
 }
 
 fn validate_app(app: &CatalogApp) -> Result<(), CatalogError> {
@@ -268,97 +242,6 @@ fn validate_app(app: &CatalogApp) -> Result<(), CatalogError> {
     Ok(())
 }
 
-pub(crate) fn valid_id(id: &str) -> bool {
-    let bytes = id.as_bytes();
-    if bytes.is_empty() || bytes.len() > MAX_ID_BYTES {
-        return false;
-    }
-    let allowed = |byte: u8| {
-        byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'.' | b'_' | b'-')
-    };
-    let edge = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
-    edge(bytes[0]) && edge(bytes[bytes.len() - 1]) && bytes.iter().copied().all(allowed)
-}
-
-fn bounded_text(value: &str, max_chars: usize, max_bytes: usize) -> bool {
-    !value.is_empty()
-        && value.chars().count() <= max_chars
-        && value.len() <= max_bytes
-        && !value.chars().any(char::is_control)
-}
-
-/// Keep English and as many other valid-tag languages as the cap allows. Extra
-/// languages and bad tags are dropped silently; text bounds are checked when
-/// the app is validated, so a bad `en` makes the app invalid.
-fn sanitize_localized(value: &mut Localized) {
-    let mut kept = BTreeMap::new();
-    if let Some(en) = value.0.remove("en") {
-        kept.insert("en".to_owned(), en);
-    }
-    for (language, text) in std::mem::take(&mut value.0) {
-        if kept.len() >= MAX_LANGUAGES {
-            break;
-        }
-        if valid_language(&language) {
-            kept.insert(language, text);
-        }
-    }
-    value.0 = kept;
-}
-
-/// Every language's text obeys the same bound; `en` must be present and every
-/// key is one BCP-47-ish tag. A future `de` or `pt-BR` is just another entry.
-fn valid_localized(value: &Localized, max_chars: usize, max_bytes: usize) -> bool {
-    (1..=MAX_LANGUAGES).contains(&value.0.len())
-        && value
-            .0
-            .get("en")
-            .is_some_and(|text| bounded_text(text, max_chars, max_bytes))
-        && value.0.iter().all(|(language, text)| {
-            valid_language(language) && bounded_text(text, max_chars, max_bytes)
-        })
-}
-
-fn valid_language(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    (2..=35).contains(&bytes.len())
-        && bytes[0].is_ascii_alphabetic()
-        && bytes
-            .iter()
-            .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
-}
-
-pub(crate) fn valid_version(value: &str) -> bool {
-    if value.len() > MAX_VERSION_BYTES || value.chars().any(char::is_control) {
-        return false;
-    }
-    let (core, pre_release) = match value.split_once('-') {
-        Some((core, pre_release)) => (core, Some(pre_release)),
-        None => (value, None),
-    };
-    if let Some(pre_release) = pre_release
-        && (pre_release.is_empty()
-            || pre_release.len() > 16
-            || !pre_release
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-')))
-    {
-        return false;
-    }
-    let parts: Vec<&str> = core.split('.').collect();
-    parts.len() == 3
-        && parts.iter().all(|part| {
-            !part.is_empty() && part.len() <= 5 && part.bytes().all(|byte| byte.is_ascii_digit())
-        })
-}
-
-pub(crate) fn valid_sha256(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
-
 fn valid_licence(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= MAX_LICENCE_BYTES
@@ -390,46 +273,14 @@ fn yappers_path(url: &Url) -> bool {
     url.path().starts_with(YAPPERS_APP_PREFIX) && url.path().len() > YAPPERS_APP_PREFIX.len()
 }
 
-/// Whether `url` is `https` on one of `hosts`, at the default port, without
-/// credentials or a fragment.
-pub(crate) fn is_https_on(url: &Url, hosts: &[&str]) -> bool {
-    url.scheme() == "https"
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.port().is_none_or(|port| port == 443)
-        && https_host(url, hosts)
-}
-
-pub(crate) fn https_host(url: &Url, hosts: &[&str]) -> bool {
-    url.fragment().is_none() && url.host_str().is_some_and(|host| hosts.contains(&host))
-}
-
-fn parse_https(value: &str) -> Option<Url> {
-    if value.is_empty() || value.len() > MAX_URL_BYTES || value.chars().any(char::is_control) {
-        return None;
-    }
-    let url = Url::parse(value).ok()?;
-    if url.scheme() != "https"
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.host_str().is_none()
-        || url.port().is_some_and(|port| port != 443)
-    {
-        return None;
-    }
-    Some(url)
-}
-
-/// Lowercase SHA-256 hex of arbitrary bytes.
-pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
-    data_encoding::HEXLOWER.encode(&Sha256::digest(bytes))
-}
-
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use ed25519_dalek::{Signer, SigningKey};
 
     use super::*;
+    use crate::signed_catalog::{MAX_LANGUAGES, STICKER_CATALOG_DOMAIN, domain_message};
 
     fn signing_key(seed: u8) -> SigningKey {
         SigningKey::from_bytes(&[seed; 32])
@@ -527,6 +378,24 @@ mod tests {
         let (bytes, signature) = signed(&apps);
         assert_eq!(
             verify_catalog(&bytes, &signature, &[signing_key(8).verifying_key()], 0),
+            Err(CatalogError::BadSignature)
+        );
+    }
+
+    #[test]
+    fn a_sticker_catalog_signed_payload_is_refused_as_a_yapp_catalog() {
+        let apps = vec![sample_app("org.yappers.checklist")];
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "generation": 1,
+            "apps": apps,
+        }))
+        .unwrap();
+        let signature = signing_key(7).sign(&domain_message(STICKER_CATALOG_DOMAIN, &bytes));
+        let signature = data_encoding::HEXLOWER
+            .encode(signature.to_bytes().as_ref())
+            .into_bytes();
+        assert_eq!(
+            verify_catalog(&bytes, &signature, &[signing_key(7).verifying_key()], 0),
             Err(CatalogError::BadSignature)
         );
     }

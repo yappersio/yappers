@@ -4393,6 +4393,7 @@ async fn a_verified_history_first_floor_rolls_back_with_a_stale_window_and_commi
         objects: hub_core::bounded::BoundedVec::new(Vec::new()).unwrap(),
         index: hub_store::RoomScopedIndexDelta::for_room(room),
         deletion_work: false,
+        key_bundle_listings: Vec::new(),
     };
     let claim = hub_core::room_scoped_session::RoomScopedHistoryFloor {
         chain: hub_core::room_scoped_governance::derive_room_scoped_chain_ref(
@@ -9653,5 +9654,119 @@ async fn an_author_anchors_every_twenty_four_operations() {
     assert!(
         tip - last <= 24,
         "the tip lies {tip} above its last anchor {last}"
+    );
+}
+
+/// One full topic pull of `topic` a hostile member can send: every tips page the protocol
+/// allows, each of the most tips a page holds, none of them held here.
+fn full_tip_pull(topic: RoomScopeId, salt: u8) -> Vec<RoomScopedTopicPull> {
+    use hub_core::{ids::DeviceId, room_scoped_session::RoomScopedTopicPullTip};
+    let pages = sync::SCOPED_SYNC_MAX_PULL_TIP_PAGES;
+    let per_page = hub_core::limits::ROOM_SCOPED_SESSION_TOPIC_PULL_TIPS;
+    (0..pages)
+        .map(|page| {
+            let tips = (0..per_page)
+                .map(|index| {
+                    let mut chain = [salt; 32];
+                    chain[..2].copy_from_slice(&page.to_be_bytes());
+                    chain[2..4].copy_from_slice(&u16::try_from(index).unwrap().to_be_bytes());
+                    RoomScopedTopicPullTip {
+                        chain: RoomScopeId::from_bytes(chain),
+                        device_id: DeviceId::from_bytes([7; 32]),
+                        device_generation: 1,
+                        seq: 9,
+                        operation_id: RoomOperationId::from_bytes([9; 32]),
+                    }
+                })
+                .collect();
+            RoomScopedTopicPull {
+                topic,
+                part: RoomScopedTopicPullPart::ALL,
+                tips: RoomScopedTopicPullTips::new(tips).expect("a full tips page"),
+                tips_page: page,
+                last_tips_page: page + 1 == pages,
+                window: 16,
+                continuation: false,
+                objects_from: None,
+                objects_until: None,
+            }
+        })
+        .collect()
+}
+
+/// External review (perf #2): serving topic pulls reads the store for as long as the
+/// requester's tips make it, so a session serves them off the async workers, in a bounded
+/// lane. On a two-worker runtime, four sessions each serving full pulls leave a heartbeat on
+/// time; served on the workers, two at once would stall it for a whole serve.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn serving_full_topic_pulls_never_stalls_the_async_workers() {
+    let owner = TestAccount::create("perf-pull-owner").await;
+    let member = TestAccount::create("perf-pull-member").await;
+    let rooms = owner.app.scoped_rooms();
+    let room_id = rooms
+        .create_space(&owner.device, "Space", 1_000)
+        .expect("create space")
+        .room_id;
+    register_all(&[&owner, &member], room_id);
+    invite_and_join(&owner, &member, room_id, 1_100);
+    let channel = rooms
+        .create_channel(&owner.device, room_id, "general", 1_500)
+        .expect("create a channel");
+    let topic = channel_topic(room_id, channel);
+    let member_id = member.account_id();
+
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let worst_lag = Arc::new(AtomicU64::new(0));
+    let heartbeat = tokio::spawn({
+        let stop = Arc::clone(&stop);
+        let worst_lag = Arc::clone(&worst_lag);
+        async move {
+            let tick = Duration::from_millis(2);
+            while !stop.load(Ordering::Acquire) {
+                let before = std::time::Instant::now();
+                tokio::time::sleep(tick).await;
+                let lag = before.elapsed().saturating_sub(tick);
+                worst_lag.fetch_max(u64::try_from(lag.as_millis()).unwrap(), Ordering::AcqRel);
+            }
+        }
+    });
+    let started = std::time::Instant::now();
+    // More sessions than workers: served on the workers, two pulls at once would hold both.
+    let sessions: Vec<_> = (0..4_u8)
+        .map(|session| {
+            let app = Arc::clone(&owner.app);
+            tokio::spawn(async move {
+                let (queue, _frames) = sync::WriterQueue::new_for_test();
+                for round in 0..2_u8 {
+                    sync::serve_topic_pulls_as_session_for_test(
+                        &app,
+                        room_id,
+                        member_id,
+                        &queue,
+                        full_tip_pull(topic, 1 + session * 2 + round),
+                    )
+                    .await
+                    .expect("serve the pull");
+                }
+            })
+        })
+        .collect();
+    for session in sessions {
+        session.await.unwrap();
+    }
+    let served_in = started.elapsed();
+    stop.store(true, Ordering::Release);
+    heartbeat.await.unwrap();
+    let lag = worst_lag.load(Ordering::Acquire);
+    println!("served eight full pulls in {served_in:?}; worst heartbeat lag {lag} ms");
+    assert!(
+        served_in >= Duration::from_millis(100),
+        "the pulls were too cheap to measure a stall: {served_in:?}"
+    );
+    // Served on the workers, each pull would hold one for its whole serve, so the heartbeat
+    // would wait about a quarter of the run at least; scheduler noise stays far below that.
+    assert!(
+        u128::from(lag) * 4 < served_in.as_millis(),
+        "the async workers stalled {lag} ms of a {served_in:?} serve"
     );
 }

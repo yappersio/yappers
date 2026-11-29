@@ -30,7 +30,7 @@ use super::{
     artifact_authority::{
         InboundArtifactAuthority, OutboundArtifactAuthority, invalid_artifact_authority,
     },
-    connection_pool::{CONNECTION_IDLE_TIMEOUT, ConnectionPool, PooledRequest},
+    connection_pool::{CONNECTION_IDLE_TIMEOUT, ConnectionPool, DialClass, PooledRequest},
     friend_request::{FriendReceipt, PreparedFriendReceipt},
 };
 mod receipt_privacy;
@@ -51,6 +51,7 @@ pub struct FriendPacketClient {
     dialer: HubDialer,
     deadline_policy: AuthorityExchangePolicy,
     connections: ConnectionPool,
+    dial_class: DialClass,
 }
 
 impl FriendPacketClient {
@@ -60,6 +61,7 @@ impl FriendPacketClient {
             dialer: HubDialer::new(HubProtocol::FriendPacket),
             deadline_policy: crate::resources::artifact_authority_exchange_policy(),
             connections: ConnectionPool::default(),
+            dial_class: DialClass::Interactive,
         }
     }
 
@@ -84,6 +86,14 @@ impl FriendPacketClient {
     #[must_use]
     pub fn with_connection_pool(mut self, connections: ConnectionPool) -> Self {
         self.connections = connections;
+        self
+    }
+
+    /// Files this client's new dials under `class`: scheduled retries use the
+    /// background lane so unreachable peers cannot starve a person's send.
+    #[must_use]
+    pub fn with_dial_class(mut self, class: DialClass) -> Self {
+        self.dial_class = class;
         self
     }
 
@@ -286,7 +296,12 @@ impl FriendPacketClient {
             }
             let _dial = self
                 .connections
-                .dial_guard(local, destination.id, HubProtocol::FriendPacket)
+                .dial_guard(
+                    self.dial_class,
+                    local,
+                    destination.id,
+                    HubProtocol::FriendPacket,
+                )
                 .await
                 .map_err(HubConnectError::from)?;
             if let Some(connection) =

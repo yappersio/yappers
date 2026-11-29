@@ -5,7 +5,7 @@ use std::{
 
 use hub_core::ids::{AccountId, DeliveryId};
 use hub_core::time::unix_now_ms_saturating;
-use hub_net::{IrohEndpoint, wait_for_endpoint_addr_change};
+use hub_net::{DialClass, IrohEndpoint, wait_for_endpoint_addr_change};
 use tokio::{
     sync::{Semaphore, mpsc, oneshot, watch},
     task::JoinHandle,
@@ -913,6 +913,7 @@ fn spawn_available_peer_owners_at(
                             now_ms,
                             config,
                             trigger.resets_backoff(),
+                            trigger.dial_class(),
                             skip_direct,
                             tails,
                             report_tx,
@@ -1021,7 +1022,10 @@ async fn flush_explicit_delivery(
     tails: RouteTails,
     report_tx: oneshot::Sender<DeliveryRetryRuntimeReport>,
 ) {
-    let retry = app.delivery_retry().with_policy(config.policy);
+    let retry = app
+        .delivery_retry()
+        .with_policy(config.policy)
+        .with_dial_class(DialClass::Interactive);
     let mut report = DeliveryRetryRuntimeReport {
         routes_considered: 1,
         ..DeliveryRetryRuntimeReport::default()
@@ -1088,6 +1092,7 @@ async fn flush_route(
     now_ms: u64,
     config: DeliveryRetryRuntimeConfig,
     reset_backoff: bool,
+    dial_class: DialClass,
     skip_direct: bool,
     tails: RouteTails,
     report_tx: oneshot::Sender<DeliveryRetryRuntimeReport>,
@@ -1109,7 +1114,10 @@ async fn flush_route(
         routes_considered: 1,
         ..DeliveryRetryRuntimeReport::default()
     };
-    let retry = app.delivery_retry().with_policy(config.policy);
+    let retry = app
+        .delivery_retry()
+        .with_policy(config.policy)
+        .with_dial_class(dial_class);
     let (result, fan_out_tails) = route
         .flush(
             &retry,

@@ -47,6 +47,7 @@ pub struct LoadedBot {
     pub account: Arc<HeadlessAccount>,
     pub bot: Arc<hub_bot_host::bot::Bot>,
     pub owner: Arc<hub_bot_host::owner::OwnerService>,
+    pub add: Arc<hub_bot_host::add::AddService>,
 }
 
 impl LoadedBot {
@@ -105,16 +106,19 @@ impl LoadedBot {
         )
         .map_err(AccountError::new)?;
         let owner = hub_bot_host::owner::OwnerService::start(account.clone(), Arc::clone(&bot));
+        let add = hub_bot_host::add::AddService::start(account.clone(), Arc::clone(&bot));
         Ok(Self {
             account,
             bot,
             owner,
+            add,
         })
     }
 
-    /// Stops the owner service, the script and the account.
+    /// Stops the owner service, the add service, the script and the account.
     pub async fn close(&self) {
         self.owner.stop();
+        self.add.stop();
         self.bot.shutdown().await;
         self.account.shutdown().await;
     }
@@ -387,7 +391,28 @@ impl HeadlessAccount {
     }
 
     pub async fn spaces(&self) -> Result<Value, AccountError> {
-        value(self.state.scoped_list_spaces().await?)
+        // A group chat is a scoped room on the same engine, so a bot's Spaces
+        // are its Spaces and groups together: events, commands and replies
+        // must reach both.
+        let mut listed = value(self.state.scoped_list_spaces().await?)?;
+        let groups = self.state.scoped_list_groups().await?;
+        let rows = listed["spaces"]
+            .as_array_mut()
+            .ok_or_else(|| AccountError::new("state_unavailable"))?;
+        for group in groups {
+            if rows
+                .iter()
+                .any(|row| row["spaceId"] == group.group_id.as_str())
+            {
+                continue;
+            }
+            rows.push(json!({
+                "spaceId": group.group_id,
+                "name": group.name,
+                "isGroup": true,
+            }));
+        }
+        Ok(listed)
     }
 
     pub async fn channels(&self, space_id: String) -> Result<Value, AccountError> {
@@ -970,6 +995,101 @@ impl HeadlessAccount {
         Ok(json!({ "invite": invite }))
     }
 
+    /// The bot's add codes: the permanent lookup code and the 24 hour short
+    /// code, published under the bot-add subject.
+    pub async fn bot_add_code(
+        &self,
+        policy: hub_core::bot_add::BotAddPolicy,
+    ) -> Result<Value, AccountError> {
+        value(self.state.bot_add_code(policy).await?)
+    }
+
+    /// The local profile pieces an "Add a bot" card shows.
+    pub fn bot_card(&self) -> Result<Value, AccountError> {
+        let account = self
+            .state
+            .event_account_id()
+            .ok_or_else(|| AccountError::new("state_unavailable"))?;
+        let card = self
+            .state
+            .app()
+            .local_bot_card(account)
+            .ok_or_else(|| AccountError::new("state_unavailable"))?;
+        let commands: Vec<Value> = card
+            .commands
+            .iter()
+            .map(|command| {
+                json!({
+                    "name": command.name.as_str(),
+                    "description": command.description.as_str(),
+                })
+            })
+            .collect();
+        Ok(json!({
+            "name": card.name,
+            "about": card.about,
+            "automated": card.automated,
+            "avatarPng": card.avatar.map(|avatar| data_encoding::BASE64.encode(&avatar)),
+            "commands": commands,
+        }))
+    }
+
+    /// Whether this account is currently a member of `space`.
+    pub fn is_member(&self, space: String) -> Result<Value, AccountError> {
+        let room = parse_room(&space).ok_or_else(|| AccountError::new("invalid"))?;
+        let account = self
+            .state
+            .event_account_id()
+            .ok_or_else(|| AccountError::new("state_unavailable"))?;
+        let member = self
+            .state
+            .app()
+            .scoped_rooms()
+            .is_member(room, account)
+            .map_err(|_| AccountError::new("state_unavailable"))?;
+        Ok(json!({ "member": member }))
+    }
+
+    /// Whether `code` is a live bot add code of this account.
+    pub fn bot_add_code_lives(&self, code: String) -> Result<Value, AccountError> {
+        let live = self
+            .state
+            .app()
+            .short_codes()
+            .bot_add_code_lives(&code, now_ms())
+            .map_err(|_| AccountError::new("state_unavailable"))?;
+        Ok(json!({ "live": live }))
+    }
+
+    /// Whether `request`'s device is a current device of its requester in
+    /// this account's own copy of the requester's governance.
+    pub fn bot_add_requester_known(&self, request: &hub_core::bot_add::BotAddRequest) -> Value {
+        json!({ "known": self.state.app().bot_add_requester_device_known(request) })
+    }
+
+    /// Verifies one add request against this device's own synced room copy.
+    pub fn verify_bot_add_request(
+        &self,
+        space: String,
+        request: hub_core::bot_add::BotAddRequest,
+    ) -> Result<Value, AccountError> {
+        let room = parse_room(&space).ok_or_else(|| AccountError::new("invalid"))?;
+        // A copy this device cannot read yet answers "not yet": the bot polls
+        // until its deadline and then refuses (fail closed).
+        Ok(
+            match self
+                .state
+                .app()
+                .scoped_rooms()
+                .verify_bot_add_request(room, &request)
+            {
+                Ok(Ok(())) => json!({ "verified": true }),
+                Ok(Err(refusal)) => json!({ "verified": false, "refusal": refusal.as_str() }),
+                Err(_) => json!({ "verified": false }),
+            },
+        )
+    }
+
     /// One friend packet of `content_type` to the friend `account`.
     pub async fn send_packet(
         &self,
@@ -1012,6 +1132,10 @@ impl BotAccount for HeadlessAccount {
 
     fn subscribe_owner_packets(&self) -> broadcast::Receiver<hub_app::bot_owner::BotOwnerPacket> {
         self.state.app().subscribe_bot_owner_packets()
+    }
+
+    fn subscribe_bot_add_calls(&self) -> tokio::sync::mpsc::UnboundedReceiver<hub_app::BotAddCall> {
+        self.state.app().subscribe_bot_add_calls()
     }
 
     fn subscribe_yapp_updates(&self) -> broadcast::Receiver<hub_app::webxdc::WebxdcUpdateNotice> {
@@ -1205,10 +1329,25 @@ impl BotAccount for HeadlessAccount {
                     .send_packet(account, content_type, payload)
                     .await
                     .map(|()| done),
+                AccountCall::BotCard => self.bot_card(),
+                AccountCall::IsMember { space } => self.is_member(space),
+                AccountCall::BotAddCodeLives { code } => self.bot_add_code_lives(code),
+                AccountCall::BotAddRequesterKnown { request } => {
+                    Ok(self.bot_add_requester_known(&request))
+                }
+                AccountCall::VerifyBotAddRequest { space, request } => {
+                    self.verify_bot_add_request(space, request)
+                }
                 AccountCall::Status => self.status().await,
             }
         })
     }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 fn parse_room(space_id: &str) -> Option<RoomId> {

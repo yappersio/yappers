@@ -125,7 +125,7 @@ impl<'de, const N: usize> Visitor<'de> for BytesVisitor<N> {
         A: SeqAccess<'de>,
     {
         let declared = checked_size_hint::<A::Error>(sequence.size_hint(), N, LimitKind::Bytes)?;
-        let mut bytes = Vec::with_capacity(declared.unwrap_or(0));
+        let mut bytes = Vec::with_capacity(cautious_capacity::<u8>(declared));
 
         while bytes.len() < N {
             match sequence.next_element()? {
@@ -325,7 +325,7 @@ where
         A: SeqAccess<'de>,
     {
         let declared = checked_size_hint::<A::Error>(sequence.size_hint(), N, LimitKind::Items)?;
-        let mut items = Vec::with_capacity(declared.unwrap_or(0));
+        let mut items = Vec::with_capacity(cautious_capacity::<T>(declared));
 
         while items.len() < N {
             match sequence.next_element()? {
@@ -400,6 +400,18 @@ where
     Ok(size_hint)
 }
 
+/// The most memory a sequence's declared length reserves up front. A declared length is the
+/// sender's word, bounded only by the bytes left in the message, which an element's minimum
+/// encoding (one byte) undercuts by its in-memory size; past this, the vector grows as elements
+/// actually decode (serde's own `size_hint::cautious` rule).
+const MAX_PREALLOCATED_BYTES: usize = 1024 * 1024;
+
+fn cautious_capacity<T>(declared: Option<usize>) -> usize {
+    declared
+        .unwrap_or(0)
+        .min(MAX_PREALLOCATED_BYTES / std::mem::size_of::<T>().max(1))
+}
+
 fn check_bytes<const N: usize>(actual: usize) -> Result<(), LimitError> {
     if actual > N {
         return Err(LimitError::Bytes { actual, limit: N });
@@ -419,4 +431,43 @@ fn check_items<const N: usize>(actual: usize) -> Result<(), LimitError> {
         return Err(LimitError::Items { actual, limit: N });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde::de::value::SeqDeserializer;
+
+    use super::*;
+
+    /// A sequence that declares `declared` elements and holds none, as a hostile message's
+    /// length prefix does.
+    struct Declares(usize);
+
+    impl Iterator for Declares {
+        type Item = u8;
+        fn next(&mut self) -> Option<u8> {
+            None
+        }
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            (self.0, Some(self.0))
+        }
+    }
+
+    #[test]
+    fn a_declared_length_reserves_no_more_than_the_cautious_bound() {
+        type Wide = BoundedVec<[u64; 32], 1_048_576>;
+        let deserializer: SeqDeserializer<_, de::value::Error> =
+            SeqDeserializer::new(Declares(1_048_576));
+        let wide = Wide::deserialize(deserializer).unwrap();
+        assert!(wide.as_slice().is_empty());
+        assert!(
+            wide.into_inner().capacity() * 256 <= MAX_PREALLOCATED_BYTES,
+            "a declared length reserved more than the cautious bound"
+        );
+
+        let deserializer: SeqDeserializer<_, de::value::Error> =
+            SeqDeserializer::new(Declares(8_000_000));
+        let bytes = BoundedBytes::<8_000_000>::deserialize(deserializer).unwrap();
+        assert!(bytes.into_inner().capacity() <= MAX_PREALLOCATED_BYTES);
+    }
 }

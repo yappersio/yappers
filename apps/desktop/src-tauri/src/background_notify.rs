@@ -86,6 +86,10 @@ pub(crate) struct NoticeCopy {
 pub(crate) struct ChatLockNoticeCopy {
     pub notice_one: String,
     pub notice_many: String,
+    /// H6: the locked app's notice body, put on every notice while the app is locked; when absent
+    /// the content-free `notice_one` stands in.
+    #[serde(default)]
+    pub app_locked: String,
 }
 
 /// What the device knows of a Space or a group: its name, its channels' names, whether it is a

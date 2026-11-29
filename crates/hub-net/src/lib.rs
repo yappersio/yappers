@@ -49,10 +49,10 @@ pub mod swarm_hooks;
 pub mod voice_link;
 
 use hub_core::{
-    ALPN_ACCOUNT_BACKUP, ALPN_ACCOUNT_RECOVERY_PAGED, ALPN_DEVICE_CATALOG, ALPN_DEVICE_SYNC,
-    ALPN_DM_HISTORY, ALPN_FRIEND_PACKET, ALPN_FRIEND_REQUEST, ALPN_LIVE_AUDIO, ALPN_MAILBOX,
-    ALPN_MANIFEST_REFRESH, ALPN_PAIRING, ALPN_PEER_GOVERNANCE, ALPN_PROFILE_PHOTO, ALPN_VOICE_LINK,
-    MVP_ALPNS,
+    ALPN_ACCOUNT_BACKUP, ALPN_ACCOUNT_RECOVERY_PAGED, ALPN_BOT_ADD, ALPN_DEVICE_CATALOG,
+    ALPN_DEVICE_SYNC, ALPN_DM_HISTORY, ALPN_FRIEND_PACKET, ALPN_FRIEND_REQUEST, ALPN_LIVE_AUDIO,
+    ALPN_MAILBOX, ALPN_MANIFEST_REFRESH, ALPN_PAIRING, ALPN_PEER_GOVERNANCE, ALPN_PROFILE_PHOTO,
+    ALPN_VOICE_LINK, MVP_ALPNS,
 };
 
 pub type IrohEndpoint = iroh::Endpoint;
@@ -92,6 +92,7 @@ pub use connection_observer::{
     ConnectedEndpointObservation, ConnectionPurpose, ConnectionPurposeKind, DirectPathClass,
     EndpointConnectionSnapshot, clear_endpoint_purpose, direct_live_connections,
     endpoint_connection_snapshot, endpoint_purpose, relay_host_label, tag_endpoint_purpose,
+    tag_unverified_endpoint_purpose,
 };
 #[cfg(feature = "swarm-hooks")]
 pub use connection_observer::{
@@ -128,8 +129,9 @@ pub use protocols::friend_recovery;
 /// Bounded mailbox transport and connection-bound reader sessions.
 pub use protocols::mailbox;
 pub use protocols::{
-    CONNECTION_IDLE_TIMEOUT, ConnectionPool, DeviceCatalogClient, DeviceCatalogClientError,
-    DeviceCatalogHandler, DeviceCatalogService, DeviceCatalogServiceError, FriendControlBody,
+    BotAddClientError, BotAddHandler, BotAddService, BotAddServiceError, CONNECTION_IDLE_TIMEOUT,
+    ConnectionPool, DeviceCatalogClient, DeviceCatalogClientError, DeviceCatalogHandler,
+    DeviceCatalogService, DeviceCatalogServiceError, DialClass, FriendControlBody,
     FriendPacketClient, FriendPacketClientError, FriendPacketHandler, FriendPacketService,
     FriendPacketServiceError, FriendReceipt, FriendRequestClient, FriendRequestClientError,
     FriendRequestHandler, FriendRequestService, FriendRequestServiceError, FriendTypingSendError,
@@ -171,8 +173,9 @@ pub use resources::{
     AuthorityExchangeDeadline, AuthorityExchangePolicy, AuthorityTransferPermit,
     AuthorityTransferResources, ConnectionStreams, DEVICE_CATALOG_EXCHANGE_HARD_MAX,
     PEER_GOVERNANCE_EXCHANGE_HARD_MAX, PairingPreAuthorizationResources,
-    PairingPreAuthorizationSessionPermit, ProtocolLimits, ProtocolResourceError, ProtocolRuntime,
-    SourceAddress, StrangerConnections, StreamPermit, manifest_authority_exchange_timeout,
+    PairingPreAuthorizationSessionPermit, PeerStanding, ProtocolLimits, ProtocolResourceError,
+    ProtocolRuntime, SourceAddress, StrangerConnections, StreamPermit,
+    manifest_authority_exchange_timeout,
 };
 pub use resources::{
     HubBiStream, HubConnectError, HubConnection, HubConnectionEvent, HubConnectionEvents,
@@ -226,6 +229,7 @@ pub fn alpn_label(alpn: &[u8]) -> Option<&'static str> {
         ALPN_MANIFEST_REFRESH => Some("manifest-refresh"),
         ALPN_LIVE_AUDIO => Some("live-audio"),
         ALPN_ACCOUNT_RECOVERY_PAGED => Some("account-recovery-paged"),
+        ALPN_BOT_ADD => Some("bot-add"),
         ALPN_VOICE_LINK => Some("voice-link"),
         _ => None,
     }

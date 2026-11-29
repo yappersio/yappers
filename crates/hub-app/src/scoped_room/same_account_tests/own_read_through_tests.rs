@@ -314,6 +314,7 @@ async fn a_valid_old_ready_store_reconciles_held_own_records_on_first_read_and_r
                     objects: BoundedVec::new(vec![object]).unwrap(),
                     index: finished.rows,
                     deletion_work: false,
+                    key_bundle_listings: Vec::new(),
                 },
                 authoring::SCOPED_ROOM_WORK_LIMIT,
             )

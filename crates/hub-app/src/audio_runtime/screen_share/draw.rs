@@ -719,20 +719,21 @@ impl ShareHub {
     /// A relayed stroke batch from the link that feeds the focused watch
     /// (the caller routes by it): checked against the publisher device's
     /// signature, forwarded verbatim to this device's children, and shown
-    /// unless this device drew it.
-    pub(super) fn viewer_draw_relay(&mut self, relay: DrawRelay) {
+    /// unless this device drew it. Whether it was this watch's: of its
+    /// generation and signed by its publisher.
+    pub(super) fn viewer_draw_relay(&mut self, relay: &DrawRelay) -> bool {
         let local = self.scope.local;
         let Some(viewer) = self.focus.as_ref() else {
-            return;
+            return false;
         };
         if viewer.generation() != Some(relay.stroke.generation) {
-            return;
+            return false;
         }
         let Some(sharer_key) = self
             .link_of(viewer.sharer)
             .map(|link| link.peer.signing_public_key)
         else {
-            return;
+            return false;
         };
         let origin = relay.origin(
             self.scope.room_id,
@@ -741,8 +742,7 @@ impl ShareHub {
             viewer.track,
         );
         if verify_draw_relay_signature(sharer_key, &origin, relay.signature).is_err() {
-            super::log::media_error(&super::log::short_peer(viewer.sharer), "draw-signature");
-            return;
+            return false;
         }
         let track = viewer.track;
         for child in &viewer.children {
@@ -754,14 +754,14 @@ impl ShareHub {
                 },
             );
         }
-        if relay.drawer == local {
-            return;
+        if relay.drawer != local {
+            viewer.emit(ViewerEvent::Stroke(DrawnStroke::of(
+                relay.drawer,
+                relay.color,
+                &relay.stroke,
+            )));
         }
-        viewer.emit(ViewerEvent::Stroke(DrawnStroke::of(
-            relay.drawer,
-            relay.color,
-            &relay.stroke,
-        )));
+        true
     }
 
     /// The application's batch of a stroke this device draws on the

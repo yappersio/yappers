@@ -85,11 +85,22 @@ pub(super) enum DirectSendFailure {
 impl DirectSendFailure {
     /// Whether the dial failed to reach the peer's device at all (the
     /// transport, a deadline), as opposed to an answer or a local refusal.
-    pub(super) const fn is_unreachable(&self) -> bool {
-        matches!(
-            self,
-            Self::Deadline | Self::FriendControl(_) | Self::FriendPacket(_)
-        )
+    /// A dial this device refused for its own capacity (a full dial lane or
+    /// connection budget) never left it, so it says nothing about the peer:
+    /// marking a healthy device unreachable for it would back its peer off.
+    pub(super) fn is_unreachable(&self) -> bool {
+        match self {
+            Self::Deadline => true,
+            Self::FriendControl(error) => !matches!(
+                **error,
+                FriendRequestClientError::Connect(HubConnectError::Resource(_))
+            ),
+            Self::FriendPacket(error) => !matches!(
+                **error,
+                FriendPacketClientError::Connect(HubConnectError::Resource(_))
+            ),
+            Self::Authority | Self::Unsupported => false,
+        }
     }
 
     pub(super) fn diagnostic(&self, lane: ExactDeliveryLane) -> ExactDeliveryFailure {
@@ -212,5 +223,40 @@ pub(super) fn exact_backoff(
         lane,
         attempt_count,
         deadline_bucket,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_local_dial_refusal_is_not_peer_unreachability() {
+        for refusal in [
+            ProtocolResourceError::ConnectionLimit,
+            ProtocolResourceError::EndpointConnectionLimit,
+        ] {
+            let failure = DirectSendFailure::FriendPacket(Box::new(
+                FriendPacketClientError::Connect(HubConnectError::Resource(refusal)),
+            ));
+            assert!(
+                !failure.is_unreachable(),
+                "a full local dial lane marked a healthy device unreachable"
+            );
+        }
+        let control =
+            DirectSendFailure::FriendControl(Box::new(FriendRequestClientError::Connect(
+                HubConnectError::Resource(ProtocolResourceError::ConnectionLimit),
+            )));
+        assert!(!control.is_unreachable());
+        // A dial that left the device and failed still counts against the peer.
+        assert!(
+            DirectSendFailure::FriendPacket(Box::new(FriendPacketClientError::Connect(
+                HubConnectError::Timeout
+            )))
+            .is_unreachable()
+        );
+        assert!(DirectSendFailure::Deadline.is_unreachable());
+        assert!(!DirectSendFailure::Authority.is_unreachable());
     }
 }

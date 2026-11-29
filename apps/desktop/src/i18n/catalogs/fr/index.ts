@@ -53,6 +53,7 @@ import { roleLooksMessages } from "./roleLooks";
 import { scopedSpacesMessages } from "./scopedSpaces";
 import { botCommandsMessages } from "./botCommands";
 import { botMessagesMessages } from "./botMessages";
+import { botsMessages } from "./bots";
 import { threadsMessages } from "./threads";
 import { screenShareMessages } from "./screenShare";
 import { settingsMessages } from "./settings";
@@ -100,6 +101,7 @@ export const frCatalog: MessageCatalog = isolateCatalog({
   scopedSpaces: scopedSpacesMessages,
   botCommands: botCommandsMessages,
   botMessages: botMessagesMessages,
+  bots: botsMessages,
   threads: threadsMessages,
   dmFiles: dmFilesMessages,
   downloads: downloadsMessages,

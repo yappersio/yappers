@@ -32,6 +32,7 @@ import { useScopedSpaceQuery } from "../../features/scopedSpaces/scopedSpaceQuer
 import { useScopedDeletedSpaces } from "../../features/scopedSpaces/useScopedDeletedSpaces";
 import { useScopedSpaceListOwner } from "../../features/scopedSpaces/useScopedSpaceListOwner";
 import { FirstRunHintHost } from "../../features/onboarding/firstSpace/FirstRunHintHost";
+import { StickerCatalogAutoUpdate } from "../../features/expressions/StickerCatalogAutoUpdate";
 import { clearForumThumbCache } from "../../features/scopedSpaces/threads/ScopedForumThumb";
 import {
   useScopedSpacesInvalidationOwner,
@@ -167,6 +168,7 @@ function ReadyDesktopShell({ backend, account, revision }: ReadyDesktopShellProp
   return (
     <>
       <ManagedBackgroundLifecycleOwner />
+      <StickerCatalogAutoUpdate accountId={account.accountId} />
       <CurrentDeviceRevocationOwner />
       <NotificationOwner key={inboxLifetimeKey(account)} accountId={account.accountId} />
       <PokeOwner accountId={account.accountId} />

@@ -155,7 +155,7 @@ impl FriendRequestClient {
         .await;
         drop(authority_admission);
         if result.is_ok() {
-            crate::connection_observer::tag_endpoint_purpose(
+            crate::connection_observer::tag_unverified_endpoint_purpose(
                 destination_id,
                 crate::connection_observer::ConnectionPurpose::friend_request(),
             );
@@ -314,7 +314,7 @@ impl<S> FriendRequestHandler<S> {
 impl<S: FriendRequestService> HubProtocolHandler for FriendRequestHandler<S> {
     async fn accept(&self, connection: HubConnection) -> Result<(), AcceptError> {
         let peer = AuthenticatedTransportPeer::from_connection(&connection);
-        crate::connection_observer::tag_endpoint_purpose(
+        crate::connection_observer::tag_unverified_endpoint_purpose(
             connection.remote_id(),
             crate::connection_observer::ConnectionPurpose::friend_request(),
         );

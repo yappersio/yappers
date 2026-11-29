@@ -450,6 +450,77 @@ fn automerge_sync_limits_history_growth() {
     }
 }
 
+/// #6: a local publish keeps a sibling's stored sync state (the append only adds changes), and
+/// the next sync from that kept state still converges.
+#[test]
+fn a_local_publish_keeps_sibling_sync_state_and_sync_still_converges() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let fixture = fixture(dir_a.path(), dir_b.path());
+    let note = AccountDocumentDescriptor::note(fixture.descriptor.account_id, 7, 1).unwrap();
+    let first = opaque_operation(&fixture.device_b, &note, fixture.manifest_id, 1, None);
+    let first_outcome = fixture
+        .app_b
+        .local_documents()
+        .publish(
+            &first,
+            None,
+            note.clone(),
+            actor(&fixture.device_b),
+            DocumentLimits::production(),
+        )
+        .unwrap();
+    exchange_document(&fixture, &note);
+    let peer_key = PeerSyncKey::new(
+        note.account_id,
+        note.document_id,
+        fixture.device_a.device_id(),
+        fixture.device_a.generation(),
+    )
+    .unwrap();
+    let state = |app: &HubApp| app.store().documents().peer_sync_state(peer_key).unwrap();
+    let before = state(&fixture.app_b).expect("the sync stored the sibling's state");
+
+    let second = opaque_operation(
+        &fixture.device_b,
+        &note,
+        fixture.manifest_id,
+        2,
+        Some(first.unsigned.operation_id),
+    );
+    fixture
+        .app_b
+        .local_documents()
+        .publish(
+            &second,
+            Some(first_outcome.source_head),
+            note.clone(),
+            actor(&fixture.device_b),
+            DocumentLimits::production(),
+        )
+        .unwrap();
+    assert_eq!(
+        state(&fixture.app_b),
+        Some(before),
+        "the local append kept the sibling's sync state"
+    );
+
+    exchange_document(&fixture, &note);
+    let mut persisted = DocumentRegistry::new(fixture.app_a.store())
+        .load_or_create(
+            note.clone(),
+            actor(&fixture.device_a),
+            DocumentLimits::production(),
+        )
+        .unwrap();
+    let operations = persisted.document_mut().extract().unwrap().operations;
+    assert_eq!(
+        operations.len(),
+        2,
+        "the sibling received the new operation"
+    );
+}
+
 #[test]
 fn note_partition_evidence_rebuilds_one_cross_document_source_chain() {
     let dir_a = tempfile::tempdir().unwrap();

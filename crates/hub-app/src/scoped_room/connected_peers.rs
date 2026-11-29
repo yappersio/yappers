@@ -18,6 +18,9 @@ pub struct ScopedConnectedPeerIdentity {
     /// A display label only; membership and mirror authority were checked
     /// against the same current governance state as the identity.
     pub mirror_space_name: Option<String>,
+    /// The Spaces whose live session proved this identity, so a reader can
+    /// hide a peer it met only through a chat-locked Space.
+    pub room_ids: Vec<RoomId>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -144,6 +147,7 @@ impl ScopedRoomUseCases {
                 device_generation: device.device_generation,
                 display_name: name.clone(),
                 mirror_space_name,
+                room_ids: vec![room],
             };
             if result.identities.get(&endpoint).is_some_and(|old| {
                 old.account_id != account
@@ -160,10 +164,19 @@ impl ScopedRoomUseCases {
                         .get(&endpoint)
                         .and_then(|old| old.mirror_space_name.clone())
                 });
+                let mut room_ids = result
+                    .identities
+                    .get(&endpoint)
+                    .map(|old| old.room_ids.clone())
+                    .unwrap_or_default();
+                if !room_ids.contains(&room) {
+                    room_ids.push(room);
+                }
                 result.identities.insert(
                     endpoint,
                     ScopedConnectedPeerIdentity {
                         mirror_space_name,
+                        room_ids,
                         ..identity
                     },
                 );

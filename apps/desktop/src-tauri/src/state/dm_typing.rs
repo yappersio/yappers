@@ -85,6 +85,18 @@ impl DesktopState {
     }
 }
 #[cfg(feature = "gui")]
+/// Whether a friend's typing change reaches the UI: a chat-locked DM's
+/// "typing" never does while the Locked chats session is closed, as its row
+/// is hidden; a "stopped" still does, so no stale typing outlives the lock.
+pub(crate) fn typing_reaches_ui(
+    state: &DesktopState,
+    peer: hub_core::ids::AccountId,
+    active: bool,
+) -> bool {
+    !active || !state.chat_lock_blocks(hub_store::ChatLockTarget::dm(peer))
+}
+
+#[cfg(feature = "gui")]
 pub(crate) fn spawn_typing_forwarder(
     app: AppHandle,
     runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,
@@ -169,6 +181,7 @@ pub(crate) fn spawn_typing_forwarder(
                         || state.event_account_id() != account
                         || state.event_session_id() != session
                         || !state.network_generation_is_current(generation)
+                        || !typing_reaches_ui(&state, notice.peer_account_id, notice.active)
                     {
                         continue;
                     }
@@ -186,4 +199,41 @@ pub(crate) fn spawn_typing_forwarder(
             }
         }
     });
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    /// A chat-locked DM's typing reaches no UI while the session is closed;
+    /// its "stopped" still does, and an open session lets typing through.
+    #[tokio::test]
+    async fn typing_in_a_chat_locked_dm_reaches_no_ui() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        state
+            .create_account_with_password(Some("gate-pass".to_owned()))
+            .await
+            .unwrap();
+        let peer = hub_core::ids::AccountId::from_bytes([8; 32]);
+        assert!(typing_reaches_ui(&state, peer, true));
+        let key = crate::state::chat_lock::chat_key(hub_store::ChatLockTarget::dm(peer));
+        state
+            .chat_lock_set(
+                &key,
+                true,
+                crate::state::ChatLockGate {
+                    password: Some("gate-pass".to_owned()),
+                    use_password: true,
+                    reason: "typinglock".to_owned(),
+                },
+            )
+            .await
+            .unwrap();
+        state.chat_lock_set_session_for_test(false);
+        assert!(!typing_reaches_ui(&state, peer, true));
+        assert!(typing_reaches_ui(&state, peer, false));
+        state.chat_lock_set_session_for_test(true);
+        assert!(typing_reaches_ui(&state, peer, true));
+    }
 }

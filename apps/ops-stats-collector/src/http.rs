@@ -3,13 +3,28 @@
 /// Largest accepted local stats body; the stock Prometheus text is far smaller.
 pub const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
 
-/// Fetches one local URL body. Only `http://` loopback URLs are accepted.
-pub async fn get(client: &reqwest::Client, url: &str) -> Result<String, String> {
+/// Checks that `url` is a plain `http://` URL on a loopback host: an IPv4 or IPv6 loopback
+/// address, or `localhost`.
+fn loopback_url(url: &str) -> Result<(), String> {
     let parsed = url::Url::parse(url).map_err(|_| format!("{url}: invalid URL"))?;
-    let host = parsed.host_str().unwrap_or("");
-    if host != "127.0.0.1" && host != "::1" && host != "localhost" {
+    if parsed.scheme() != "http" {
+        return Err(format!("{url}: only an http:// loopback URL is allowed"));
+    }
+    let loopback = match parsed.host() {
+        Some(url::Host::Ipv4(address)) => address.is_loopback(),
+        Some(url::Host::Ipv6(address)) => address.is_loopback(),
+        Some(url::Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+        None => false,
+    };
+    if !loopback {
         return Err(format!("{url}: only a loopback URL is allowed"));
     }
+    Ok(())
+}
+
+/// Fetches one local URL body. Only `http://` loopback URLs are accepted.
+pub async fn get(client: &reqwest::Client, url: &str) -> Result<String, String> {
+    loopback_url(url)?;
     let mut response = client
         .get(url)
         .send()
@@ -56,5 +71,16 @@ mod tests {
                 .unwrap_err()
                 .contains("loopback")
         );
+    }
+
+    #[test]
+    fn only_http_loopback_urls_pass() {
+        assert!(loopback_url("http://127.0.0.1:9090/metrics").is_ok());
+        assert!(loopback_url("http://[::1]:9090/metrics").is_ok());
+        assert!(loopback_url("http://localhost:9090/metrics").is_ok());
+        assert!(loopback_url("https://127.0.0.1:9090/metrics").is_err());
+        assert!(loopback_url("file:///etc/passwd").is_err());
+        assert!(loopback_url("http://10.0.0.1:9090/metrics").is_err());
+        assert!(loopback_url("http://localhost.example.com/metrics").is_err());
     }
 }

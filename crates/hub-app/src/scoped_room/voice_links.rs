@@ -990,7 +990,7 @@ fn channel_peers(
     };
     // Moderation pack: a member in timeout is heard by nobody.
     let local_speaks = member_moderation::speaks_now(&state, local.account_id, channel_id);
-    let local_streams = state.stream_standing(local.account_id, channel_id);
+    let local_streams = member_moderation::streams_now(&state, local.account_id, channel_id);
     let blocked = blocks::blocked_accounts(app);
     let rooms = app.scoped_rooms();
     let peers: ChannelPeers = app
@@ -1012,7 +1012,11 @@ fn channel_peers(
                     participation,
                     speaks,
                     heard,
-                    streams: state.stream_standing(participation.account_id, channel_id),
+                    streams: member_moderation::streams_now(
+                        &state,
+                        participation.account_id,
+                        channel_id,
+                    ),
                 },
             ))
         })

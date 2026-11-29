@@ -1,7 +1,10 @@
 //! The life section of the report: what the loop did, what the oracle
 //! checked, the findings, and the resource budgets.
 
-use std::{collections::BTreeMap, fmt::Write as _};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+};
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -30,6 +33,9 @@ pub struct LifeReport {
     pub checkpoints: usize,
     pub required_actions: usize,
     pub required_not_run: usize,
+    /// Accounts the swarm did not create that a member list showed; they are
+    /// ignored by the membership checks.
+    pub outside_members: BTreeSet<String>,
     pub findings: Vec<Finding>,
 }
 
@@ -132,6 +138,7 @@ pub fn analyze(
         checkpoints: ledger.checkpoints.len(),
         required_actions,
         required_not_run,
+        outside_members: ledger.outside_members.clone(),
         findings,
     }
 }
@@ -156,6 +163,7 @@ pub fn attach(
         "checkpoints": report.checkpoints,
         "requiredActions": report.required_actions,
         "requiredNotRun": report.required_not_run,
+        "outsideMembers": report.outside_members,
         "actions": report.actions,
         "findings": report.findings,
     });
@@ -174,7 +182,21 @@ pub fn attach(
     );
     let _ = writeln!(
         markdown,
-        "\nThe oracle checks each bot's own answers at the checkpoints and at the end: a blocked account's DM never reaches the blocker and its code cannot befriend it; a kicked or banned member reads nothing posted after the removal; a banned member's old link is void and a new link works after the unban; every online member shows the same member, role and channel lists; every message reaches every eligible device of every reader, including devices that were offline at send, after they return, and no outsider receives it; a join through a link found in a message lands in the right Space with the right history window. Resource growth is checked against the configured budgets.\n"
+        "\nThe oracle checks each bot's own answers at the checkpoints and at the end: a blocked account's DM never reaches the blocker and its code cannot befriend it; a kicked or banned member reads nothing posted after the removal; a banned member's old link is void and a new link works after the unban; every online member shows the same member, role and channel lists; every message reaches every eligible device of every reader, including devices that were offline at send, after they return, and no outsider receives it; a join through a link found in a message lands in the right Space with the right history window. Accounts the swarm did not create (a person who joined from the real app) are outside members: membership checks ignore them. Resource growth is checked against the configured budgets.\n"
+    );
+    let outside = if report.outside_members.is_empty() {
+        "none".to_owned()
+    } else {
+        report
+            .outside_members
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let _ = writeln!(
+        markdown,
+        "Outside members (ignored by membership checks): {outside}\n"
     );
     let _ = writeln!(
         markdown,

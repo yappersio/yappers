@@ -12,20 +12,12 @@
 //! floor.
 
 use hub_core::ids::RoomId;
-use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
+use redb::{ReadableDatabase, ReadableTable};
 
 use crate::{Store, StoreError, schema};
 
 const VALUE_VERSION: u16 = 1;
 const VALUE_BYTES: usize = size_of::<u16>() + size_of::<u8>() + size_of::<u64>();
-
-/// Generous per-store cap on recorded room origins, following the same
-/// defensive-quota convention as
-/// [`crate::room_scoped_read_marker::MAX_ROOM_SCOPED_READ_MARKERS`]: four
-/// times the Spaces one account's directory may list at once
-/// ([`hub_core::limits::SPACE_DIRECTORY_ROOMS`]), since a Space a device left
-/// keeps its local data and its row.
-pub const MAX_ROOM_SCOPED_ROOM_ORIGINS: usize = 4 * hub_core::limits::SPACE_DIRECTORY_ROOMS;
 
 /// How this device came to hold a Space.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,8 +94,9 @@ impl Store {
                 .transpose()?;
             match existing {
                 Some(existing) => existing,
+                // One row per Space this device ever held, beside the local data it keeps
+                // of each: no count caps it (owner rule: no caps on self actions).
                 None => {
-                    ensure_capacity(table.len()?)?;
                     let value = encode_value(record);
                     table.insert(room_id.as_bytes().as_slice(), value.as_slice())?;
                     record
@@ -113,18 +106,6 @@ impl Store {
         write.commit()?;
         Ok(current)
     }
-}
-
-fn ensure_capacity(count: u64) -> Result<(), RoomScopedRoomOriginError> {
-    let maximum =
-        u64::try_from(MAX_ROOM_SCOPED_ROOM_ORIGINS).expect("room-scoped origin bound fits u64");
-    if count > maximum {
-        return Err(RoomScopedRoomOriginError::Corrupt);
-    }
-    if count == maximum {
-        return Err(RoomScopedRoomOriginError::QuotaExceeded);
-    }
-    Ok(())
 }
 
 fn encode_value(record: RoomScopedRoomOriginRecord) -> [u8; VALUE_BYTES] {
@@ -163,8 +144,6 @@ pub(crate) fn decode_value(
 pub enum RoomScopedRoomOriginError {
     #[error("room-scoped room origin record is invalid")]
     InvalidRecord,
-    #[error("room-scoped room origin table is full")]
-    QuotaExceeded,
     #[error("room-scoped room origin table is corrupt")]
     Corrupt,
     #[error(transparent)]
@@ -216,6 +195,34 @@ mod tests {
         );
         let other = RoomId::from_bytes([2; 32]);
         assert_eq!(reopened.room_scoped_room_origin(other).unwrap(), None);
+    }
+
+    /// Review (brick-start, claim 7): the Spaces a device held are its own actions, so no count
+    /// caps their origins (owner rule: no caps on self actions). A device that held four times
+    /// a directory's Spaces over its life still records a new one's read baseline.
+    #[test]
+    fn a_device_that_held_many_spaces_still_records_a_new_origin() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let held = u32::try_from(4 * hub_core::limits::SPACE_DIRECTORY_ROOMS).unwrap();
+        let write = crate::durable_write(&store.database()).unwrap();
+        {
+            let mut table = write.open_table(schema::ROOM_SCOPED_ROOM_ORIGIN).unwrap();
+            let value = encode_value(record(RoomScopedRoomOrigin::Joined, 1));
+            for index in 0..held {
+                let mut room = [0_u8; 32];
+                room[..4].copy_from_slice(&index.to_be_bytes());
+                table.insert(room.as_slice(), value.as_slice()).unwrap();
+            }
+        }
+        write.commit().unwrap();
+        let new = RoomId::from_bytes([0xff; 32]);
+        let synced = record(RoomScopedRoomOrigin::Synced, 5_000);
+        assert_eq!(
+            store.record_room_scoped_room_origin(new, synced).unwrap(),
+            synced
+        );
+        assert_eq!(store.room_scoped_room_origin(new).unwrap(), Some(synced));
     }
 
     #[test]

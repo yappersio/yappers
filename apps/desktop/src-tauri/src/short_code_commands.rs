@@ -10,9 +10,10 @@ use crate::account_host::Active;
 use crate::command_error::CommandError;
 use crate::commands::emit_friend_result;
 use crate::state::{
-    CurrentFriendShortCodeResponse, FriendControlResponse, FriendShortCodeResponse,
-    PermanentFriendCodeResponse, ResolvedShortCodeResponse, RevokeSpaceShortCodeResponse,
-    ScopedRedeemJoinLinkResponse, SpaceShortCodeDto, SpaceShortCodesResponse,
+    BotAddOutcomeDto, BotAddPreviewDto, CurrentFriendShortCodeResponse, FriendControlResponse,
+    FriendShortCodeResponse, PermanentFriendCodeResponse, ResolvedShortCodeResponse,
+    RevokeSpaceShortCodeResponse, ScopedRedeemJoinLinkResponse, SpaceShortCodeDto,
+    SpaceShortCodesResponse,
 };
 
 #[tauri::command]
@@ -136,6 +137,28 @@ pub async fn request_friend_from_space(
             .request_friend_from_space(space_id, account_id, display_name)
             .await,
     )
+}
+
+#[tauri::command]
+pub async fn bot_add_preview(
+    code: String,
+    state: Active,
+) -> Result<BotAddPreviewDto, CommandError> {
+    state.bot_add_preview(code).await.map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn bot_add_request(
+    code: String,
+    space_id: String,
+    mode: String,
+    expected_bot: String,
+    state: Active,
+) -> Result<BotAddOutcomeDto, CommandError> {
+    state
+        .bot_add_request(code, space_id, mode, expected_bot)
+        .await
+        .map_err(Into::into)
 }
 
 #[tauri::command]

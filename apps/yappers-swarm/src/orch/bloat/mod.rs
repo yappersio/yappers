@@ -298,6 +298,9 @@ pub struct Records {
     pub typing: u64,
     pub digest_rounds: Vec<DigestRound>,
     pub digests: BTreeMap<String, Value>,
+    /// Account ids a digest showed that the swarm did not create; membership
+    /// checks ignore them.
+    pub outside_members: BTreeSet<String>,
     pub converged_after_ms: Option<u64>,
     pub reference: Option<String>,
     pub cleanup: Vec<String>,
@@ -495,6 +498,7 @@ impl Bloat {
         exec.friends_setup().await;
         phase("spaces");
         exec.spaces_setup().await;
+        exec.share_plan_spaces().await;
         if self.space_id().is_none() {
             self.progress("the Space was not created; stopping");
             return;
@@ -1839,6 +1843,10 @@ impl Bloat {
     }
 
     async fn digests(self: &Arc<Self>, devices: &[String], space: &str) -> BTreeMap<String, Value> {
+        let known: Vec<String> = ledger::lock(&self.ledger)
+            .known_account_ids()
+            .into_iter()
+            .collect();
         let slots = Arc::new(tokio::sync::Semaphore::new(8));
         let mut tasks = tokio::task::JoinSet::new();
         for device in devices {
@@ -1846,6 +1854,7 @@ impl Bloat {
             let slots = Arc::clone(&slots);
             let device = device.clone();
             let space = space.to_owned();
+            let known = known.clone();
             tasks.spawn(async move {
                 let _slot = slots.acquire_owned().await;
                 let Some(slot) = me.fleet.slot(&device) else {
@@ -1859,7 +1868,7 @@ impl Bloat {
                     .call(
                         &slot,
                         "space_digest",
-                        json!({ "spaceId": space }),
+                        json!({ "spaceId": space, "knownAccounts": known }),
                         Duration::from_secs(me.config.timeouts.dump_s),
                     )
                     .await;
@@ -1873,10 +1882,22 @@ impl Bloat {
             });
         }
         let mut digests = BTreeMap::new();
+        let mut outside = BTreeSet::new();
         while let Some(joined) = tasks.join_next().await {
             if let Ok((device, digest)) = joined {
+                outside.extend(
+                    digest["outsideMembers"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned),
+                );
                 digests.insert(device, digest);
             }
+        }
+        if !outside.is_empty() {
+            self.records().outside_members.extend(outside);
         }
         digests
     }

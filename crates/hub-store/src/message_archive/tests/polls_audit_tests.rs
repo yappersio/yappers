@@ -358,3 +358,28 @@ fn friend_shared_poll_rows_admit_through_the_public_copied_repository() {
     assert_eq!(tally.voters(), 1);
     assert_eq!(tally.ended_at_ms(), 40_000);
 }
+
+/// M20: a vote row whose key is cut short is corrupt evidence the audit reports, never a panic,
+/// and the repair quarantines it so the store opens again.
+#[test]
+fn a_truncated_poll_vote_key_is_corrupt_not_a_panic() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    {
+        let write = store.database().begin_write().unwrap();
+        write
+            .open_table(crate::schema::MESSAGE_ARCHIVE_POLL_VOTES)
+            .unwrap()
+            .insert([7_u8; 10].as_slice(), [1_u8; 4].as_slice())
+            .unwrap();
+        write.commit().unwrap();
+    }
+    assert!(matches!(
+        crate::message_archive::audit(&store.database()),
+        Err(MessageArchiveStoreError::Corrupt(_))
+    ));
+    crate::message_archive::repair(&store).unwrap();
+    crate::message_archive::audit(&store.database()).unwrap();
+    drop(store);
+    Store::open(Some(directory.path())).unwrap();
+}

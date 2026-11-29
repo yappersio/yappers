@@ -220,6 +220,21 @@ fn install(
             .commit(app.store())
             .map_err(|_| Reason::InvalidHistory)?;
     }
+    // Rank 35: the Spaces go to their candidates file before the identity commits. A retry
+    // after that commit skips this install, so a failure or a crash in the steps after it
+    // would otherwise lose the Spaces only the recovery record named. A merge repeated by a
+    // retry before the commit keeps each candidate once.
+    if recovered_spaces.is_empty() {
+        tracing::info!("restore: the mailbox recovery record brought no Spaces");
+    }
+    for directory in &recovered_spaces {
+        crate::account_restore::spaces::merge(
+            app,
+            directory,
+            crate::account_restore::spaces::SpacesSource::MailboxRecord,
+            None,
+        );
+    }
     let binding = keys.device.opened_binding().ok_or(Reason::InvalidHistory)?;
     let finalized = app
         .store()
@@ -247,16 +262,5 @@ fn install(
     }
     app.rebuild_account_view(input.status.account_id)
         .map_err(|_| Reason::ActivationFailed)?;
-    if recovered_spaces.is_empty() {
-        tracing::info!("restore: the mailbox recovery record brought no Spaces");
-    }
-    for directory in recovered_spaces {
-        crate::account_restore::spaces::merge(
-            app,
-            &directory,
-            crate::account_restore::spaces::SpacesSource::MailboxRecord,
-            None,
-        );
-    }
     Ok(finalized)
 }

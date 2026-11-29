@@ -886,6 +886,7 @@ pub(crate) const PASSIVE: &[&str] = &[
 /// (created, started, given code, paired) while one is locked.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const REFUSED_WHILE_CHATS_LOCKED: &[&str] = &[
+    "bot_add_request",
     "local_bot_create",
     "local_bot_list",
     "local_bot_control",
@@ -905,6 +906,7 @@ pub(crate) fn refused_while_chats_locked(command: &str, chats_locked: bool) -> b
 /// Every other registered command: it names no chat target.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const FREE: &[&str] = &[
+    "bot_add_preview",
     "bot_owner_confirm",
     "bot_owner_issue_code",
     "bot_owner_enter_code",
@@ -1272,6 +1274,9 @@ pub(crate) const FREE: &[&str] = &[
     "start_account_restore_empty",
     "start_device_pairing",
     "start_device_pairing_from_code",
+    "sticker_catalog_cover",
+    "sticker_catalog_fetch",
+    "sticker_catalog_install",
     "sticker_pack_copy",
     "sticker_pack_copy_cancel",
     "sticker_pack_copy_progress",
@@ -1515,11 +1520,15 @@ mod tests {
             .collect()
     }
 
-    /// M2: managing a local bot is refused while a chat is locked, allowed otherwise.
+    /// M2: managing a local bot, or adding any bot to a chat, is refused while
+    /// a chat is locked, allowed otherwise.
     #[test]
     fn local_bot_commands_are_refused_while_a_chat_is_locked() {
         for command in REFUSED_WHILE_CHATS_LOCKED {
-            assert!(command.starts_with("local_bot_"));
+            assert!(
+                command.starts_with("local_bot_") || *command == "bot_add_request",
+                "{command}"
+            );
             assert!(refused_while_chats_locked(command, true));
             assert!(!refused_while_chats_locked(command, false));
         }

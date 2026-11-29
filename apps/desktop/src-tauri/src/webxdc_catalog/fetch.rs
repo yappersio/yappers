@@ -5,10 +5,10 @@ use std::time::Duration;
 
 use reqwest::{Client, Response, Url};
 
+use crate::signed_catalog::{self, MAX_SIGNATURE_BYTES};
 use crate::webxdc_catalog::format::{
-    self, CatalogApp, CatalogError, MAX_APP_BYTES, MAX_CATALOG_BYTES, MAX_SIGNATURE_BYTES,
+    self, CatalogApp, CatalogError, MAX_APP_BYTES, MAX_CATALOG_BYTES,
 };
-use crate::webxdc_catalog::key;
 
 /// The catalog release location on our own domain; no renderer input can
 /// change either URL.
@@ -29,7 +29,7 @@ const MAX_REDIRECTS: usize = 5;
 pub(crate) async fn fetch_catalog(
     min_generation: u64,
 ) -> Result<(format::VerifiedCatalog, String, String), CatalogError> {
-    let keys = key::pinned_keys();
+    let keys = signed_catalog::pinned_keys();
     if keys.is_empty() {
         return Err(CatalogError::NotConfigured);
     }
@@ -51,8 +51,8 @@ pub(crate) async fn fetch_catalog(
     )
     .await?;
     let verified = format::verify_catalog(&bytes, &signature, &keys, min_generation)?;
-    let fingerprint = key::fingerprint(&verified.key);
-    Ok((verified, format::sha256_hex(&bytes), fingerprint))
+    let fingerprint = signed_catalog::fingerprint(&verified.key);
+    Ok((verified, signed_catalog::sha256_hex(&bytes), fingerprint))
 }
 
 /// Download one app from the URL inside the signed entry, then require the
@@ -99,7 +99,7 @@ fn check_download(bytes: &[u8], app: &CatalogApp) -> Result<(), CatalogError> {
     if bytes.len() as u64 != app.size {
         return Err(CatalogError::SizeMismatch);
     }
-    if format::sha256_hex(bytes) != app.sha256 {
+    if signed_catalog::sha256_hex(bytes) != app.sha256 {
         return Err(CatalogError::HashMismatch);
     }
     Ok(())
@@ -145,7 +145,7 @@ fn client(total: Option<Duration>, read: Option<Duration>) -> Result<Client, Cat
 }
 
 fn catalog_host(url: &Url) -> bool {
-    format::is_https_on(url, CATALOG_HOSTS)
+    signed_catalog::is_https_on(url, CATALOG_HOSTS)
 }
 
 async fn get_bytes(
@@ -300,10 +300,10 @@ mod tests {
     #[test]
     fn a_download_must_match_the_signed_size_and_hash() {
         let bytes = b"xdc bytes";
-        let good = app_with(format::sha256_hex(bytes), bytes.len() as u64);
+        let good = app_with(signed_catalog::sha256_hex(bytes), bytes.len() as u64);
         assert_eq!(check_download(bytes, &good), Ok(()));
 
-        let wrong_size = app_with(format::sha256_hex(bytes), bytes.len() as u64 + 1);
+        let wrong_size = app_with(signed_catalog::sha256_hex(bytes), bytes.len() as u64 + 1);
         assert_eq!(
             check_download(bytes, &wrong_size),
             Err(CatalogError::SizeMismatch)

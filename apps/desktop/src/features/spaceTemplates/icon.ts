@@ -1,6 +1,8 @@
 // The template icon is a PNG or WebP data URL. The Space avatar pipeline
 // accepts PNG/JPEG, so a WebP is drawn once and encoded as PNG before it is
-// saved; the preview uses a blob URL because the CSP allows blob:, not data:.
+// saved; a PNG is decoded once too, so a broken image is refused before a
+// Space is made. The preview uses a blob URL because the CSP allows blob:,
+// not data:.
 
 import type { ScopedSpaceAvatarImage } from "../../bridge/scopedAvatarBridge";
 import type { SpaceTemplateIcon } from "./format";
@@ -34,13 +36,20 @@ function loadImage(url: string): Promise<HTMLImageElement> {
   });
 }
 
+/** The Space avatar's bounds: each side and the pixel count. */
+const AVATAR_MAX_SIDE = 1024;
+const AVATAR_MAX_PIXELS = 1_048_576;
+
 async function pngBase64(dataBase64: string, mediaType: string): Promise<string | null> {
-  if (mediaType === "image/png") return dataBase64;
   let url: string | null = null;
   try {
     const blob = new Blob([blobBytes(base64Bytes(dataBase64))], { type: mediaType });
     url = URL.createObjectURL(blob);
     const image = await loadImage(url);
+    const { naturalWidth: width, naturalHeight: height } = image;
+    if (width < 1 || height < 1 || width > AVATAR_MAX_SIDE || height > AVATAR_MAX_SIDE
+      || width * height > AVATAR_MAX_PIXELS) return null;
+    if (mediaType === "image/png") return dataBase64;
     const canvas = document.createElement("canvas");
     canvas.width = image.naturalWidth;
     canvas.height = image.naturalHeight;

@@ -28,6 +28,7 @@ describe("settings sections", () => {
       "chat",
       "voice",
       "stickers",
+      "bots",
       "workspaces",
       "notifications",
       "mailbox",

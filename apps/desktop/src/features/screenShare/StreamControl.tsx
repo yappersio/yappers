@@ -29,6 +29,7 @@ import {
   TouchGesture,
   controlButton,
   controlKeyOf,
+  controlKeyUpOf,
   committedText,
   controlModifiers,
   controlPoint,
@@ -224,7 +225,7 @@ export function useStreamControl(
         }
       }}
       onKeyUp={(event) => {
-        const code = controlKeyOf(event.key, controlModifiers(event));
+        const code = controlKeyUpOf(event.key, controlModifiers(event), (held) => batch.current.holds(held));
         if (code !== null) {
           event.preventDefault();
           batch.current.key(false, code, controlModifiers(event));
@@ -265,7 +266,7 @@ export function useStreamControl(
           if (isTextKey(event) === false && event.key !== "Unidentified") return;
         }}
         onKeyUp={(event) => {
-          const code = controlKeyOf(event.key, controlModifiers(event));
+          const code = controlKeyUpOf(event.key, controlModifiers(event), (held) => batch.current.holds(held));
           if (code !== null) {
             event.preventDefault();
             batch.current.key(false, code, controlModifiers(event));
@@ -291,7 +292,8 @@ export function useStreamControl(
 /**
  * The layer's text field. It never takes focus on its own: only an explicit pointer-down on the
  * layer (or the phone's keyboard toggle) focuses it, so a grant cannot capture typing aimed
- * elsewhere.
+ * elsewhere. Its keys stop here: the layer around it handles keys too, and one press must count
+ * once (a single Escape must never read as the two that release control).
  */
 export function ControlTextArea({
   inputRef,
@@ -311,7 +313,14 @@ export function ControlTextArea({
   return (
     <textarea ref={inputRef} className="call-tile-control-input" value="" aria-hidden={!phone}
       onChange={onChange} onCompositionEnd={onCompositionEnd}
-      onKeyDown={onKeyDown} onKeyUp={onKeyUp} />
+      onKeyDown={(event) => {
+        event.stopPropagation();
+        onKeyDown(event);
+      }}
+      onKeyUp={(event) => {
+        event.stopPropagation();
+        onKeyUp(event);
+      }} />
   );
 }
 

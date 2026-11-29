@@ -56,6 +56,24 @@ describe("Add your pack", () => {
     expect(html).toContain("Add sticker");
     expect(html).toContain("Import pack from link");
   });
+
+  it("puts Browse packs beside the two personal-pack flows when the catalog is offered", () => {
+    const html = renderToStaticMarkup(
+      <I18nProvider initialPreference="en" systemLanguages={["en"]}>
+        <AddPackDialog
+          open
+          portal={false}
+          onClose={() => {}}
+          onAddSticker={() => {}}
+          onImport={() => {}}
+          onBrowsePacks={() => {}}
+        />
+      </I18nProvider>,
+    );
+    expect(html).toContain("Browse packs");
+    expect(html).toContain("Add sticker");
+    expect(html).toContain("Import pack from link");
+  });
 });
 
 describe("Sticker guide", () => {

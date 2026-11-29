@@ -898,8 +898,9 @@ impl SessionCore {
     }
 
     /// Takes a play that arrived on `link`: once admitted, a forwarder
-    /// relays it to every listener it feeds but `link`, and it plays here.
-    /// Returns the links it was relayed on.
+    /// relays it to every listener it feeds but `link`, and it plays here
+    /// unless the local account blocked its sender -- relayed all the same,
+    /// so the block shows to nobody. Returns the links it was relayed on.
     fn receive_play(
         &mut self,
         link: VoiceLinkId,
@@ -922,7 +923,9 @@ impl SessionCore {
             .filter(|listener| *listener != link)
             .collect();
         self.send_play(&relayed, play);
-        self.play_admitted(admitted);
+        if !self.soundboard.blocks_sender(admitted.sender.account_id) {
+            self.play_admitted(admitted);
+        }
         relayed
     }
 

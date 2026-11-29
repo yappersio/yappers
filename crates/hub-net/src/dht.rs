@@ -26,7 +26,8 @@
 //! our pkarr servers alone.
 
 use std::{
-    path::PathBuf,
+    io::Write,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
@@ -41,6 +42,10 @@ pub const DHT_PUT_TIMEOUT: Duration = Duration::from_secs(20);
 pub const DHT_GET_TIMEOUT: Duration = Duration::from_secs(15);
 /// The most cached nodes kept to bootstrap from.
 const MAX_CACHED_NODES: usize = 64;
+/// Successful puts and gets can be frequent, and every one once wrote the
+/// same small file on an async worker. The routing table changes slowly, so
+/// a few minutes of staleness costs nothing.
+const NODE_CACHE_WRITE_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
 /// How the process's node starts.
 #[derive(Clone, Debug, Default)]
@@ -91,6 +96,9 @@ pub struct DhtNode {
     /// The running node; `None` once [`DhtNode::stop`]ped.
     dht: Mutex<Option<AsyncDht>>,
     node_cache: Option<PathBuf>,
+    /// When the cache was last written; a failure clears it so the next
+    /// successful call retries instead of waiting out the whole interval.
+    last_save: Mutex<Option<std::time::Instant>>,
 }
 
 static INSTALLED: Mutex<Option<Arc<DhtNode>>> = Mutex::new(None);
@@ -173,6 +181,7 @@ impl DhtNode {
         Ok(Self {
             dht: Mutex::new(Some(dht)),
             node_cache: settings.node_cache.clone(),
+            last_save: Mutex::new(None),
         })
     }
 
@@ -242,21 +251,86 @@ impl DhtNode {
     }
 
     /// Keeps the routing table's nodes of `dht`, this node's handle, for the
-    /// next start; a failure is logged and changes nothing.
+    /// next start at most once per [`NODE_CACHE_WRITE_INTERVAL`], in a
+    /// blocking task and through one atomic rename. A failure is logged,
+    /// changes the old cache not at all and lets the next success retry.
     async fn save_nodes(&self, dht: &AsyncDht) {
         let Some(path) = &self.node_cache else {
             return;
         };
+        if !self.begin_save() {
+            return;
+        }
         let mut nodes = dht.to_bootstrap().await;
         nodes.truncate(MAX_CACHED_NODES);
         if nodes.is_empty() {
+            self.save_failed();
             return;
         }
         let text = nodes.join("\n");
-        if let Err(error) = std::fs::write(path, text) {
-            tracing::debug!(%error, "dht: the node cache was not written");
+        let path = path.clone();
+        let result = tokio::task::spawn_blocking(move || write_node_cache(&path, &text)).await;
+        match result {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                self.save_failed();
+                tracing::debug!(%error, "dht: the node cache was not written");
+            }
+            Err(error) => {
+                self.save_failed();
+                tracing::debug!(%error, "dht: the node cache task did not finish");
+            }
         }
     }
+
+    fn begin_save(&self) -> bool {
+        let mut last = self
+            .last_save
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let now = std::time::Instant::now();
+        if last.is_some_and(|at| now.saturating_duration_since(at) < NODE_CACHE_WRITE_INTERVAL) {
+            return false;
+        }
+        *last = Some(now);
+        true
+    }
+
+    fn save_failed(&self) {
+        *self
+            .last_save
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+    }
+}
+
+/// Replaces `path` with `text` through a temporary file in the same
+/// directory and one rename, so a concurrent reader sees either the old list
+/// or the new one, never a partial write.
+fn write_node_cache(path: &Path, text: &str) -> std::io::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let name = path.file_name().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "the node cache path has no file name",
+        )
+    })?;
+    // One fixed name: `begin_save` lets one write run at a time, and a file
+    // left by a crash is simply overwritten by the next write.
+    let temp = parent.join(format!(".{}.tmp", name.to_string_lossy()));
+    let result = (|| {
+        let mut file = std::fs::File::create(&temp)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        std::fs::rename(&temp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
 }
 
 /// The nodes kept in `path`, one `ip:port` per line; none when it does not
@@ -373,6 +447,7 @@ mod tests {
             DhtNode {
                 dht: Mutex::new(Some(builder.build().unwrap().as_async())),
                 node_cache: None,
+                last_save: Mutex::new(None),
             }
         };
         let writer = node(0);
@@ -421,6 +496,7 @@ mod tests {
             DhtNode {
                 dht: Mutex::new(Some(builder.build().unwrap().as_async())),
                 node_cache: None,
+                last_save: Mutex::new(None),
             }
         };
         let reader = DhtNode::start(&DhtSettings {
@@ -444,6 +520,49 @@ mod tests {
                 .iter()
                 .all(|node| node.parse::<std::net::SocketAddr>().is_ok()),
             "every kept node is an address"
+        );
+        assert!(
+            !directory.path().read_dir().unwrap().any(|entry| entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".tmp")),
+            "the atomic replace leaves no temporary file"
+        );
+    }
+
+    #[test]
+    fn the_node_cache_write_interval_is_at_least_five_minutes() {
+        assert!(NODE_CACHE_WRITE_INTERVAL >= Duration::from_secs(5 * 60));
+    }
+
+    #[test]
+    fn the_node_cache_skips_successes_inside_the_write_interval() {
+        let node = DhtNode {
+            dht: Mutex::new(None),
+            node_cache: Some(PathBuf::from("unused")),
+            last_save: Mutex::new(None),
+        };
+        assert!(node.begin_save(), "the first success writes");
+        assert!(
+            !node.begin_save(),
+            "a success inside the interval is skipped"
+        );
+        node.save_failed();
+        assert!(node.begin_save(), "a failed write retries next time");
+    }
+
+    #[test]
+    fn the_node_cache_is_replaced_through_a_temporary_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("dht-nodes.txt");
+        std::fs::write(&path, "old").unwrap();
+        write_node_cache(&path, "127.0.0.1:1\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "127.0.0.1:1\n");
+        assert_eq!(
+            directory.path().read_dir().unwrap().count(),
+            1,
+            "only the cache file remains"
         );
     }
 

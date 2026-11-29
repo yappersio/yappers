@@ -915,7 +915,26 @@ fn decode_bundle_body(encoded: &[u8]) -> StoreResult<VaultSnapshot> {
 }
 
 pub(crate) fn persist_bundle(path: &Path, encoded: &[u8]) -> StoreResult<()> {
-    persist_bundle_with_hook(path, encoded, |_| Ok(()))
+    persist_bundle_with_hook(path, encoded, |_stage| {
+        #[cfg(test)]
+        if _stage == AtomicWriteStage::Replaced
+            && FAIL_AFTER_REPLACE.with(|fail| fail.replace(false))
+        {
+            return Err(vault_io(
+                "injected fault",
+                path,
+                std::io::Error::other("injected fault after the replace"),
+            ));
+        }
+        Ok(())
+    })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test fault: the next [`persist_bundle`] on this thread fails after its replace landed,
+    /// as a directory sync that fails does.
+    pub(crate) static FAIL_AFTER_REPLACE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

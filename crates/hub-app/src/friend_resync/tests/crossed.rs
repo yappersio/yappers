@@ -741,3 +741,114 @@ async fn a_block_supersedes_a_crossing_own_request() {
         "a later block supersedes the own request"
     );
 }
+
+fn contact_of(
+    app: &HubApp,
+    local: AccountId,
+    peer: AccountId,
+) -> Option<hub_core::view::ContactView> {
+    let (view, _) = app.friend_view(local, SettleWait::Wait).unwrap();
+    view.checkpoint()
+        .snapshot
+        .id_body
+        .contacts
+        .as_slice()
+        .iter()
+        .find(|contact| contact.peer_account == peer)
+        .cloned()
+}
+
+/// Claim 5 (external review): the requests crossed, Alice accepted Bob's by hand, and her own
+/// request stayed unanswered. Removing Bob a few seconds later -- inside the clock-skew window
+/// of her own request -- must not bring that request back as pending, and it is no consent
+/// for Bob's next request either: that one waits for Alice to answer.
+#[tokio::test]
+async fn removing_a_friend_after_a_crossing_leaves_no_pending_own_request() {
+    let crossing = crossing(false);
+    let Crossing { alice, bob, .. } = &crossing;
+    let now = hub_core::time::unix_now_ms_saturating();
+    let checkpoint = pending_inbound(&crossing);
+    let (bob_request, _) = crate::friend_resync::scan::crossed_request(
+        &alice.app,
+        &checkpoint,
+        alice.account_id,
+        bob.account_id,
+        now,
+    )
+    .unwrap()
+    .expect("the requests cross");
+    alice
+        .app
+        .friend_authoring()
+        .accept(
+            alice.device.as_ref(),
+            alice.authority.clone(),
+            &alice.card,
+            bob.account_id,
+            bob_request,
+            now + 100,
+            &mut PatternEntropy(250),
+        )
+        .unwrap();
+    assert!(accepted_by_peer(
+        &alice.app,
+        alice.account_id,
+        bob.account_id
+    ));
+
+    let ended = alice
+        .app
+        .friend_private_decisions()
+        .remove_friend(alice.device.as_ref(), bob.account_id, now + 1_000)
+        .unwrap();
+    assert!(!ended.is_empty());
+    let contact = contact_of(&alice.app, alice.account_id, bob.account_id);
+    assert!(
+        contact
+            .as_ref()
+            .is_none_or(|contact| contact.state != ContactState::PENDING),
+        "the removal revived the own crossed request as pending: {contact:?}"
+    );
+
+    // Bob asks again with a fresh request (his device never heard of the friendship); Alice's
+    // old request is no consent for it.
+    let again = bob
+        .app
+        .friend_authoring()
+        .request_with_work(
+            bob.device.as_ref(),
+            bob.authority.clone(),
+            &bob.card,
+            &alice.card,
+            FriendDisplayName::new("Bob".to_owned()).unwrap(),
+            None,
+            true,
+            now + 2_000,
+            &mut PatternEntropy(251),
+        )
+        .unwrap();
+    crate::friend_test_support::admit_request(
+        &alice.app,
+        &alice.device,
+        &again.request,
+        bob.authority.operations(),
+        now + 2_001,
+    )
+    .expect("Bob's renewed request is a new one");
+    let (view, _) = alice
+        .app
+        .friend_view(alice.account_id, SettleWait::Wait)
+        .unwrap();
+    assert!(
+        crate::friend_resync::scan::crossed_request(
+            &alice.app,
+            view.checkpoint(),
+            alice.account_id,
+            bob.account_id,
+            now + 3_000,
+        )
+        .unwrap()
+        .is_none(),
+        "the removed friend's new request was auto-accepted on the old consent"
+    );
+}

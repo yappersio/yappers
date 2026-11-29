@@ -62,9 +62,9 @@ pub(crate) struct UpdateDocument {
 pub(crate) fn parse_update_document(bytes: &[u8]) -> Result<UpdateDocument, CatalogError> {
     let document: UpdateDocument =
         serde_json::from_slice(bytes).map_err(|_| CatalogError::InvalidJson)?;
-    if !format::valid_id(&document.id)
-        || !format::valid_version(&document.version)
-        || !format::valid_sha256(&document.sha256)
+    if !crate::signed_catalog::valid_id(&document.id)
+        || !crate::signed_catalog::valid_version(&document.version)
+        || !crate::signed_catalog::valid_sha256(&document.sha256)
         || !(1..=MAX_APP_BYTES).contains(&document.size)
         || !(1..=format::MAX_API).contains(&document.min_api)
     {
@@ -116,7 +116,7 @@ fn check_bundle(bytes: &[u8], document: &UpdateDocument) -> Result<(), CatalogEr
     if bytes.len() as u64 != document.size {
         return Err(CatalogError::SizeMismatch);
     }
-    if format::sha256_hex(bytes) != document.sha256 {
+    if crate::signed_catalog::sha256_hex(bytes) != document.sha256 {
         return Err(CatalogError::HashMismatch);
     }
     Ok(())
@@ -219,7 +219,7 @@ mod tests {
         )
         .unwrap();
         document.size = bytes.len() as u64;
-        document.sha256 = format::sha256_hex(&bytes);
+        document.sha256 = crate::signed_catalog::sha256_hex(&bytes);
         assert_eq!(check_bundle(&bytes, &document), Ok(()));
         assert_eq!(
             check_bundle(b"PK", &document),

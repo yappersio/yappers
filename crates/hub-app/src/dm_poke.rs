@@ -211,6 +211,16 @@ impl DmPokeRegistry {
             .is_some_and(|o| o.generation == epoch && o.accepts_pokes)
     }
 
+    /// The current owner's cached opt-in for `account`; false without one.
+    fn cached_accepts_pokes(&self, account: AccountId) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .owner
+            .as_ref()
+            .is_some_and(|o| o.identity.account_id() == account && o.accepts_pokes)
+    }
+
     fn set_accepts_pokes(&self, account: AccountId, accepts: bool) {
         let mut state = self
             .state
@@ -722,7 +732,9 @@ impl DmPokeRuntime {
         endpoint: IrohEndpoint,
     ) -> Result<Self, DmPokeError> {
         let registry = Arc::clone(&app.dm_poke);
-        let accepts_pokes = app.stored_accepts_pokes(identity.account_id());
+        let accepts_pokes = app
+            .read_stored_accepts_pokes(identity.account_id())
+            .unwrap_or(false);
         let epoch = {
             let mut state = registry
                 .state
@@ -765,10 +777,7 @@ impl DmPokeRuntime {
                             Err(broadcast::error::RecvError::Closed)=>break,
                         };
                         if recheck && let Some(app)=views.upgrade() {
-                            registry.set_accepts_pokes(
-                                identity.account_id(),
-                                app.stored_accepts_pokes(identity.account_id()),
-                            );
+                            app.sync_dm_poke_acceptance(identity.account_id());
                             registry.clear_ended(epoch,&app);
                         }
                     }
@@ -819,13 +828,28 @@ impl Drop for DmPokeRuntime {
 }
 
 impl HubApp {
-    /// Whether this account's newest signed profile accepts pokes (absent means false), read
-    /// from the account's own reduction as a profile write reads it. The stored account view is
-    /// published only on a later read, while the write already announced the change (rank 67):
-    /// reading that view here would turn a just-given opt-in off again.
+    /// Whether this account's stored signed profile accepts pokes (absent means false).
+    /// While the stored view is being rebuilt it answers the receiver's cached opt-in.
     pub fn stored_accepts_pokes(&self, account: AccountId) -> bool {
-        self.prepare_account_authoring(account)
-            .is_ok_and(|prepared| prepared.reduction().profile().accepts_pokes)
+        self.read_stored_accepts_pokes(account)
+            .unwrap_or_else(|| self.dm_poke.cached_accepts_pokes(account))
+    }
+
+    /// The stored profile's opt-in, or `None` while the current view is not
+    /// readable (a rebuild after a profile edit or a dirty peer): unknown, not off.
+    fn read_stored_accepts_pokes(&self, account: AccountId) -> Option<bool> {
+        let view = self
+            .store()
+            .account_views()
+            .current_view(account)
+            .ok()
+            .flatten()?;
+        let Some(profile) = view.profile().cloned() else {
+            return Some(false);
+        };
+        self.profile_accepts_pokes(account, profile.operation_id)
+            .ok()
+            .flatten()
     }
 
     /// Whether the friend's last fetched signed profile card accepts pokes.
@@ -891,10 +915,12 @@ impl HubApp {
         self.dm_poke_mutes.set(account, peer, muted);
     }
 
-    /// Refreshes the receiver's cached opt-in from the stored profile projection.
+    /// Refreshes the receiver's cached opt-in from the stored profile projection; a view
+    /// still being rebuilt leaves the cached opt-in as it is.
     pub fn sync_dm_poke_acceptance(&self, account: AccountId) {
-        self.dm_poke
-            .set_accepts_pokes(account, self.stored_accepts_pokes(account));
+        if let Some(accepts) = self.read_stored_accepts_pokes(account) {
+            self.dm_poke.set_accepts_pokes(account, accepts);
+        }
     }
 
     /// Applies an opt-in this device just wrote, before the projection catches up.
@@ -1270,6 +1296,31 @@ mod tests {
             fixture.app.sync_dm_poke_acceptance(account);
             assert_eq!(fixture.app.dm_poke.accepts_pokes(1), accepts);
         }
+    }
+
+    /// M9: a profile edit drops the stored view until its rebuild; a recheck in that window
+    /// keeps the receiver's opt-in instead of turning it off.
+    #[test]
+    fn a_view_being_rebuilt_keeps_the_cached_poke_opt_in() {
+        let fixture = crate::friend_private_decision::lifecycle_tests::AcceptedFixture::new();
+        own_owner(&fixture);
+        let account = fixture.local.account_id();
+        hub_store::touch_account_evidence_for_test(fixture.app.store(), account);
+        assert!(
+            fixture
+                .app
+                .store()
+                .account_views()
+                .current_view(account)
+                .unwrap()
+                .is_none(),
+            "the evidence write dropped the stored view"
+        );
+
+        fixture.app.sync_dm_poke_acceptance(account);
+
+        assert!(fixture.app.dm_poke.accepts_pokes(1));
+        assert!(fixture.app.stored_accepts_pokes(account));
     }
 
     #[tokio::test]

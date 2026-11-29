@@ -6,6 +6,7 @@ extern crate self as hub_app;
 mod account_attachment_fetcher;
 mod account_backup;
 mod account_state_export;
+mod bot_add;
 mod bot_command_files;
 pub mod bot_owner;
 #[cfg(any(test, feature = "scale-lab"))]
@@ -385,6 +386,7 @@ pub use audio_runtime::{FakeIdle, FakeInjector, FakeWindows};
 pub use biometric_unlock::{
     BiometricMaterial, BiometricOffer, BiometricWrap, MAX_BIOMETRIC_FAILURES,
 };
+pub use bot_add::{BotAddCall, LocalBotCard, precheck_bot_add_request};
 pub use content_contact::{ACCOUNT_VIEW_WAIT, ContentContactError};
 pub use content_gc::{
     ContentGcError, ContentGcPassReport, ContentGcRecoveryFailure, ContentGcRecoveryReport,
@@ -714,9 +716,9 @@ pub use shared_content::{
     ScopedSharedItem, SharedContentError, SharedContentKind, scoped_channel_shared_content,
 };
 pub use short_codes::{
-    FRIEND_CODE_LIFETIME_MS, FRIEND_CODE_RENEW_BEFORE_MS, MAX_SPACE_CODES, ResolvedShortCode,
-    SHORT_CODE_REPUBLISH_EVERY, ShortCodeRepublishReport, ShortCodeUseError, ShortCodes,
-    SpaceShortCode, spawn_short_code_republisher,
+    BOT_ADD_CODE_LIFETIME_MS, BotAddCode, FRIEND_CODE_LIFETIME_MS, FRIEND_CODE_RENEW_BEFORE_MS,
+    MAX_SPACE_CODES, ResolvedShortCode, SHORT_CODE_REPUBLISH_EVERY, ShortCodeRepublishReport,
+    ShortCodeUseError, ShortCodes, SpaceShortCode, spawn_short_code_republisher,
 };
 pub use state_invalidation::{
     BoundedInvalidationScopes, MAX_STATE_INVALIDATION_SCOPES, StateInvalidation,
@@ -863,6 +865,8 @@ pub struct HubApp {
     friend_resync: friend_resync::FriendResyncState,
     /// LOW-5 (TH-32): each inbound protocol's work permits.
     responder_work: responder_work::ResponderWork,
+    /// M20: what this account's served sticker pack manifests name, kept between requests.
+    sticker_pack_index: Arc<sticker_pack_net::StickerPackIndex>,
     delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry,
     /// Report A: the peer devices a dial just failed to reach, which wait for their mailbox copy.
     unreachable_devices: delivery_retry::unreachable_devices::UnreachableDevices,
@@ -1001,6 +1005,8 @@ pub struct HubApp {
     /// Plan slice FF1: the short codes this device shares, read from disk
     /// once.
     short_codes: short_codes::ShortCodeState,
+    /// "Add a bot": the running bot host's inbox, when one is open.
+    bot_add_sender: Mutex<Option<tokio::sync::mpsc::UnboundedSender<bot_add::BotAddCall>>>,
     /// Test round 1, T30: the device vault the app password opened.
     app_password: app_password::AppPasswordState,
     /// A password unlock holds the root open for its restore grants and the
@@ -1046,7 +1052,7 @@ pub(crate) fn validated_sync_frontier_shared(
 ) -> Result<hub_store::PeerCommitAuthority, SyncAuthorityStateError> {
     let account_id = context.account_id();
     let before = store.governance().persisted_frontier_token(account_id)?;
-    {
+    let active = {
         let mut owners = owners
             .lock()
             .map_err(|_| SyncAuthorityStateError::Unavailable)?;
@@ -1055,11 +1061,13 @@ pub(crate) fn validated_sync_frontier_shared(
             .ok_or(SyncAuthorityStateError::AccountNotInstalled)?;
         state.owner.ensure_durable_frontier(&before)?;
         state.owner.revalidate(context)?;
-    }
+        state.owner.active_devices()
+    };
     if store.governance().persisted_frontier_token(account_id)? != before {
         return Err(sync::AuthorizedPeerError::DurableGovernanceChanged.into());
     }
-    Ok(hub_store::PeerCommitAuthority::new(before)?)
+    // The commit retires peer states of device generations outside this frontier's manifest.
+    Ok(hub_store::PeerCommitAuthority::new(before)?.with_active_devices(active)?)
 }
 
 impl HubApp {
@@ -1133,6 +1141,19 @@ impl HubApp {
                 tracing::warn!(?error, "startup: leftover authority refresh cleanup failed");
             }
         }
+        // A crash between an off-lock rotation's bundle staging and its listing, or between a
+        // listing and the deletion of what it pushed out, leaves parts no line lists; no
+        // rotation is staging before the app starts.
+        match store.reclaim_unlisted_room_scoped_key_bundle_parts() {
+            Ok(0) => {}
+            Ok(reclaimed) => {
+                tracing::info!(reclaimed, "startup: reclaimed unlisted key bundle parts")
+            }
+            Err(error) => tracing::warn!(
+                ?error,
+                "startup: unlisted key bundle parts were not reclaimed"
+            ),
+        }
         let app = Self::from_shared_store(Arc::new(store));
         // A crash mid photo write leaves a staging copy; publish or remove it (ADR 0067).
         profile_photo::clean_profile_photo_staging(&app);
@@ -1176,6 +1197,7 @@ impl HubApp {
             unverified_authority_wake: Mutex::new(None),
             friend_resync: Default::default(),
             responder_work: Default::default(),
+            sticker_pack_index: Arc::default(),
             delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry::new(),
             unreachable_devices: Default::default(),
             network_route_changes: network_route_changes::NetworkRouteChanges::default(),
@@ -1253,6 +1275,7 @@ impl HubApp {
             mailbox_acquisition,
             mailbox_request_sender: mailbox::requests::RequestSendCoordinator::default(),
             short_codes: short_codes::ShortCodeState::default(),
+            bot_add_sender: Mutex::new(None),
             app_password: app_password::AppPasswordState::default(),
             unlock_root_held: std::sync::atomic::AtomicBool::new(false),
             store_audits: store_audits::DeferredStoreAudits::default(),

@@ -260,6 +260,9 @@ mod join_tests;
 // of a Space -- redacted, device-signed member profile cards exchanged over
 // the Space's sessions and kept per Space.
 mod bot_commands;
+// "Add a bot" by code: the bot's verification on its own synced copy.
+#[cfg(test)]
+mod bot_add_tests;
 // Bot interactions: presses, choices and Yapp host calls over the member session.
 mod bot_interactions;
 #[cfg(test)]
@@ -4357,6 +4360,7 @@ impl ScopedRoomUseCases {
         enforce_word_filter: bool,
         poll: Option<&polls::PollDraft>,
     ) -> Result<ScopedMessageSent, ScopedRoomError> {
+        self.pay_due_rotation_before_lock(device, room_id, channel_id, now_ms);
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
         self.settle_permissions_held(room_id, PermissionTarget::Channel(channel_id))?;
@@ -4740,6 +4744,7 @@ impl ScopedRoomUseCases {
         rich: Option<ScopedBotRich>,
         now_ms: u64,
     ) -> Result<ScopedMessageSent, ScopedRoomError> {
+        self.pay_due_rotation_before_lock(device, room_id, channel_id, now_ms);
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
         self.settle_permissions_held(room_id, PermissionTarget::Channel(channel_id))?;
@@ -5457,6 +5462,87 @@ impl ScopedRoomUseCases {
             .map(|entry| entry.signing_public_key)
     }
 
+    /// Whether `account` is a current member of `room_id` on this device's
+    /// own synced copy.
+    pub fn is_member(&self, room_id: RoomId, account: AccountId) -> Result<bool, ScopedRoomError> {
+        let state = governance::committed_state(&self.app, room_id)?;
+        Ok(state.is_member(account))
+    }
+
+    /// Whether `account` is a current member of `room_id` holding the
+    /// room's invite right (the Space's `INVITE`, which every group's
+    /// add-member permission is): the "Add a bot" check, fail closed on a
+    /// state this device cannot read.
+    pub(crate) fn member_can_invite(
+        &self,
+        room_id: RoomId,
+        account: AccountId,
+    ) -> Result<bool, ScopedRoomError> {
+        let state = governance::committed_state(&self.app, room_id)?;
+        authoring::require_space_member(&state, room_id, self.local_account_id()?)?;
+        Ok(state.is_member(account)
+            && state.permission_of(account).is_some_and(|permissions| {
+                permissions.contains(RoomPermissions::INVITE)
+                    || permissions.contains(RoomPermissions::MANAGE_SPACE)
+            }))
+    }
+
+    /// Verifies one "Add a bot" request against this device's own synced
+    /// copy of `room_id`, after the bot joined with the request's invite:
+    /// the request passes [`crate::precheck_bot_add_request`], the invite is
+    /// one this copy holds and it targets the local bot, the requester is a
+    /// current member holding the invite right (`NotAllowed` otherwise), and
+    /// the request's device is one of the requester's current devices there
+    /// with the key it names (`Unverified` otherwise). Any missing fact
+    /// refuses: fail closed.
+    pub fn verify_bot_add_request(
+        &self,
+        room_id: RoomId,
+        request: &hub_core::bot_add::BotAddRequest,
+    ) -> Result<Result<(), hub_core::bot_add::BotAddOutcome>, ScopedRoomError> {
+        use hub_core::bot_add::BotAddOutcome;
+        let unsigned = &request.unsigned;
+        if unsigned.room_id != room_id {
+            return Ok(Err(BotAddOutcome::Invalid));
+        }
+        if let Err(refusal) = crate::precheck_bot_add_request(request) {
+            return Ok(Err(refusal));
+        }
+        let local = self.local_account_id()?;
+        if unsigned.bot != local {
+            return Ok(Err(BotAddOutcome::Invalid));
+        }
+        let Ok(link) = crate::scoped_invite_link::ScopedInviteLink::parse(unsigned.invite.as_str())
+        else {
+            return Ok(Err(BotAddOutcome::Invalid));
+        };
+        let invite_operation_id = link.invite_operation().unsigned.operation_id;
+        let state = governance::committed_state(&self.app, room_id)?;
+        let Some(invite) = state.invite(invite_operation_id) else {
+            return Ok(Err(BotAddOutcome::NotAllowed));
+        };
+        if invite.target_account_id != local {
+            return Ok(Err(BotAddOutcome::Invalid));
+        }
+        if !self.member_can_invite(room_id, unsigned.requester)? {
+            return Ok(Err(BotAddOutcome::NotAllowed));
+        }
+        let Some(key) = self.member_device_signing_key(
+            room_id,
+            unsigned.requester,
+            unsigned.requester_device_id,
+            unsigned.requester_device_generation,
+        ) else {
+            return Ok(Err(BotAddOutcome::Unverified));
+        };
+        if key != unsigned.requester_public_key
+            || hub_crypto::verify_bot_add_request_signature(key, request).is_err()
+        {
+            return Ok(Err(BotAddOutcome::Unverified));
+        }
+        Ok(Ok(()))
+    }
+
     /// [`Self::peer_active_endpoint_ids`] with each endpoint's device, in
     /// the manifest's order (SW-4b).
     pub(super) fn peer_active_devices(
@@ -6046,6 +6132,29 @@ impl ScopedRoomUseCases {
         )
     }
 
+    /// [`Self::commit_operations`] for an off-lock rotation: the parts of
+    /// the key bundles its listings pushed out are returned for the caller to
+    /// delete once it no longer holds the room lock, instead of being deleted
+    /// under it.
+    fn commit_operations_keeping_stale_bundles(
+        &self,
+        room_id: RoomId,
+        operations: Vec<SignedRoomScopedOperation>,
+        authorities: &BTreeMap<(RoomId, AccountId), Arc<AcceptedRoomAccountAuthority>>,
+    ) -> Result<Vec<[u8; 32]>, ScopedRoomError> {
+        self.commit_operations_writing(
+            room_id,
+            operations,
+            Vec::new(),
+            authorities,
+            Vec::new(),
+            None,
+            None,
+            None,
+            None,
+        )
+    }
+
     fn commit_operations_with_custody(
         &self,
         room_id: RoomId,
@@ -6071,8 +6180,48 @@ impl ScopedRoomUseCases {
     /// [`Self::commit_operations_with_custody`], completing the send request
     /// `completes` names with its receipt in the same write when given
     /// (FE-02, `hub_store::Store::commit_room_scoped_admission_completing_send`).
+    /// The parts of key bundles its listings pushed out are deleted here.
     #[allow(clippy::too_many_arguments)]
     fn commit_operations_inner(
+        &self,
+        room_id: RoomId,
+        operations: Vec<SignedRoomScopedOperation>,
+        objects: Vec<RoomScopedAdmissionObject>,
+        authorities: &BTreeMap<(RoomId, AccountId), Arc<AcceptedRoomAccountAuthority>>,
+        invalidation_scopes: Vec<StateInvalidationScope>,
+        attachment_custody_at_ms: Option<u64>,
+        completes: Option<(hub_store::PendingSendRequest, hub_store::SendReceipt)>,
+        owed_rotation: Option<OwedRotation>,
+        own_poll: Option<poll_states::OwnDefinition>,
+    ) -> Result<(), ScopedRoomError> {
+        let stale = self.commit_operations_writing(
+            room_id,
+            operations,
+            objects,
+            authorities,
+            invalidation_scopes,
+            attachment_custody_at_ms,
+            completes,
+            owed_rotation,
+            own_poll,
+        )?;
+        if let Err(error) = self.app.store().delete_room_scoped_key_bundle_parts(&stale) {
+            tracing::warn!(
+                room = ?room_id,
+                ?error,
+                "scoped commit: pushed-out bundle parts wait for the next open"
+            );
+        }
+        Ok(())
+    }
+
+    /// The one commit of locally signed operations, returning the key bundles
+    /// the listings it wrote pushed out ([`hub_store::KeyBundleListing`]):
+    /// each staged bundle an announcement in `operations` names is listed in
+    /// the same write as the announcement (`governance::take_bundle_listings`),
+    /// so a commit that does not land lists nothing.
+    #[allow(clippy::too_many_arguments)]
+    fn commit_operations_writing(
         &self,
         room_id: RoomId,
         operations: Vec<SignedRoomScopedOperation>,
@@ -6083,12 +6232,12 @@ impl ScopedRoomUseCases {
         completes: Option<(hub_store::PendingSendRequest, hub_store::SendReceipt)>,
         owed_rotation: Option<OwedRotation>,
         own_poll: Option<poll_states::OwnDefinition>,
-    ) -> Result<(), ScopedRoomError> {
+    ) -> Result<Vec<[u8; 32]>, ScopedRoomError> {
         let Some(author_account_id) = operations
             .first()
             .map(|operation| operation.unsigned.id_body.author_account_id)
         else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         // Multi-account Seeder: the one commit path of locally signed operations refuses them
         // on a serving-only app, whatever background job signed them.
@@ -6097,7 +6246,7 @@ impl ScopedRoomUseCases {
         }
         // Malformed derived jobs are isolated by drain and replaced with scope repair.
         // Storage/authority failures still stop this primary commit.
-        index::drain(&self.app, room_id)?;
+        epoch_rotation::locked_phase("commit.drain_before", || index::drain(&self.app, room_id))?;
         let mut verified = Vec::with_capacity(operations.len());
         for operation in &operations {
             let body = &operation.unsigned.id_body;
@@ -6126,15 +6275,19 @@ impl ScopedRoomUseCases {
             .store()
             .room_scoped_revision(room_id)?
             .saturating_add(1);
-        let authored = governance::authored(&self.app, room_id, &authored_governance, revision)?;
+        let authored = epoch_rotation::locked_phase("commit.governance_authored", || {
+            governance::authored(&self.app, room_id, &authored_governance, revision)
+        })?;
         let mut index_batch = index::IndexBatch::new(&self.app, room_id);
         let mut governance_rows = None;
         if let Some(authored) = authored {
-            index_batch.plan_governance(
-                &authored.changed_epochs,
-                &authored_governance,
-                &authored.changed_content,
-            )?;
+            epoch_rotation::locked_phase("commit.plan_governance", || {
+                index_batch.plan_governance(
+                    &authored.changed_epochs,
+                    &authored_governance,
+                    &authored.changed_content,
+                )
+            })?;
             governance_rows = Some(authored.rows);
         }
         for operation in &content {
@@ -6174,7 +6327,7 @@ impl ScopedRoomUseCases {
             rows: mut index_rows,
             fallout_left,
             own_read_candidates,
-        } = index_batch.finish()?;
+        } = epoch_rotation::locked_phase("commit.index_finish", || index_batch.finish())?;
         index_rows.extend(governance_rows.unwrap_or_default());
         let batch = RoomScopedAdmissionBatch {
             room_id,
@@ -6182,6 +6335,11 @@ impl ScopedRoomUseCases {
             objects: BoundedVec::new(objects)?,
             index: index_rows,
             deletion_work: false,
+            key_bundle_listings: governance::take_bundle_listings(
+                &self.app,
+                room_id,
+                &authored_governance,
+            )?,
         };
         // A commit that does not land leaves its governance uncommitted,
         // which the room's lock drops (`governance::RoomLock`).
@@ -6227,9 +6385,11 @@ impl ScopedRoomUseCases {
                     due_at_ms,
                 )?
         } else {
-            self.app
-                .store()
-                .commit_room_scoped_admission(&batch, authoring::SCOPED_ROOM_WORK_LIMIT)?
+            epoch_rotation::locked_phase("commit.store", || {
+                self.app
+                    .store()
+                    .commit_room_scoped_admission(&batch, authoring::SCOPED_ROOM_WORK_LIMIT)
+            })?
         };
         governance::note_mirror_commit(&self.app, room_id, &outcome);
         if let (Some(live), Some(occupancy)) = (membership, occupancy.as_mut()) {
@@ -6237,7 +6397,9 @@ impl ScopedRoomUseCases {
         }
         drop(occupancy);
         let commit_us = crate::latency_trace::micros_since(committing);
-        governance::committed(&self.app, room_id, &authored_governance);
+        epoch_rotation::locked_phase("commit.governance_committed", || {
+            governance::committed(&self.app, room_id, &authored_governance);
+        });
         if !authored_governance.is_empty() {
             viewing::mirror_standing_changed(&self.app, room_id);
         }
@@ -6261,7 +6423,7 @@ impl ScopedRoomUseCases {
         let drained = if post_commit_fails {
             Err(hub_store::StoreError::Corrupt("test: a step after the commit").into())
         } else if fallout_left {
-            index::drain(&self.app, room_id)
+            epoch_rotation::locked_phase("commit.drain_after", || index::drain(&self.app, room_id))
         } else {
             Ok(())
         };
@@ -6335,7 +6497,7 @@ impl ScopedRoomUseCases {
                 .app
                 .publish_state_invalidation(author_account_id, scopes.iter().copied());
         }
-        Ok(())
+        Ok(outcome.stale_key_bundles)
     }
 }
 

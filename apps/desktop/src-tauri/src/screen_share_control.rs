@@ -219,6 +219,68 @@ pub(crate) fn hook_stalled(last_event_ms: u64, last_input_ms: u64) -> bool {
     last_input_ms > last_event_ms.saturating_add(1_000)
 }
 
+/// A virtual-desktop coordinate as `SendInput`'s 0..=65535 absolute value.
+/// A span of one pixel or less (a disconnected or switching session) maps to
+/// 0 rather than dividing by zero.
+#[cfg(any(target_os = "windows", test))]
+#[must_use]
+pub(crate) fn normalise_virtual_coord(value: i32, from: i32, span: i32) -> i32 {
+    if span <= 1 {
+        return 0;
+    }
+    let last = i64::from(span) - 1;
+    let offset = (i64::from(value) - i64::from(from)).clamp(0, last);
+    i32::try_from(offset * 65_535 / last).unwrap_or(0)
+}
+
+/// The last input's time in `GetTickCount64` millis, from `GetLastInputInfo`'s
+/// 32-bit tick. The age is taken modulo 2^32, so the 49.7-day wrap of the
+/// 32-bit tick never turns it into a huge age.
+#[cfg(any(target_os = "windows", test))]
+#[must_use]
+pub(crate) fn last_input_ms(now: u64, last_input_tick: u32) -> u64 {
+    let now32 = u32::try_from(now & 0xffff_ffff).unwrap_or(u32::MAX);
+    now.saturating_sub(u64::from(now32.wrapping_sub(last_input_tick)))
+}
+
+/// The X11 keycode whose keysym list holds `keysym`, from a
+/// `GetKeyboardMapping` reply. A reply with no keysyms per keycode maps
+/// nothing instead of panicking.
+#[cfg(any(target_os = "linux", test))]
+#[must_use]
+pub(crate) fn keycode_in_mapping(keysyms: &[u32], per: usize, min: u8, keysym: u32) -> Option<u8> {
+    if per == 0 {
+        return None;
+    }
+    keysyms
+        .chunks(per)
+        .position(|symbols| symbols.contains(&keysym))
+        .and_then(|index| u8::try_from(usize::from(min) + index).ok())
+}
+
+/// The X11 button for a control button code: left 1, right 3, middle 2.
+/// Any other code is not a button (and never a scroll).
+#[cfg(any(target_os = "linux", test))]
+#[must_use]
+pub(crate) const fn x11_button(code: u16) -> Option<u8> {
+    match code {
+        1 => Some(1),
+        2 => Some(3),
+        3 => Some(2),
+        _ => None,
+    }
+}
+
+/// The X11 scroll button and click count for a wheel delta; nothing for 0.
+#[cfg(any(target_os = "linux", test))]
+#[must_use]
+pub(crate) fn x11_wheel(delta: i32) -> Option<(u8, u32)> {
+    if delta == 0 {
+        return None;
+    }
+    Some((if delta > 0 { 4 } else { 5 }, delta.unsigned_abs().min(10)))
+}
+
 /// The build flag that enables remote control on platforms the coordinator
 /// has not verified on real hardware yet.
 #[cfg_attr(target_os = "windows", allow(dead_code))]
@@ -723,14 +785,11 @@ mod platform {
             };
             let (width, height) = unsafe {
                 (
-                    GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1),
-                    GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1),
+                    GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                    GetSystemMetrics(SM_CYVIRTUALSCREEN),
                 )
             };
-            let normalised = |value: i32, from: i32, span: i32| -> i32 {
-                let offset = (value - from).clamp(0, span - 1);
-                i32::try_from(i64::from(offset) * 65_535 / i64::from(span - 1)).unwrap_or(0)
-            };
+            let normalised = super::super::normalise_virtual_coord;
             // A button up or a wheel keeps the pointer where it is; only a
             // move names an absolute virtual-desktop point.
             let flags = if flags.0 & MOUSEEVENTF_MOVE.0 != 0 {
@@ -1087,8 +1146,7 @@ mod platform {
                 return false;
             }
             let now = unsafe { GetTickCount64() };
-            let age = (now & 0xffff_ffff).wrapping_sub(u64::from(info.dwTime));
-            let last_input = now.saturating_sub(age);
+            let last_input = super::super::last_input_ms(now, info.dwTime);
             super::super::hook_stalled(last, last_input)
         }
 
@@ -1164,9 +1222,10 @@ mod platform {
             };
             if unsafe { GetLastInputInfo(&mut info) }.as_bool() {
                 let now = unsafe { GetTickCount64() };
-                let now32 = now & 0xffff_ffff;
-                let age = now32.wrapping_sub(u64::from(info.dwTime));
-                HOOK_LAST_REAL_MS.store(now.saturating_sub(age), Ordering::Relaxed);
+                HOOK_LAST_REAL_MS.store(
+                    super::super::last_input_ms(now, info.dwTime),
+                    Ordering::Relaxed,
+                );
             }
         }
 
@@ -2052,11 +2111,22 @@ mod platform {
                     };
                     match control.kind {
                         ControlEvent::MOVE => xtest(6, 0, clamp_i16(event.x), clamp_i16(event.y)),
-                        ControlEvent::BUTTON_DOWN => xtest(4, clamped_button(control.code), 0, 0),
-                        ControlEvent::BUTTON_UP => xtest(5, clamped_button(control.code), 0, 0),
+                        ControlEvent::BUTTON_DOWN | ControlEvent::BUTTON_UP => {
+                            let Some(button) = super::super::x11_button(control.code) else {
+                                return Ok(());
+                            };
+                            let kind = if control.kind == ControlEvent::BUTTON_DOWN {
+                                4
+                            } else {
+                                5
+                            };
+                            xtest(kind, button, 0, 0)
+                        }
                         ControlEvent::WHEEL => {
-                            let button = if control.x > 0 { 4 } else { 5 };
-                            for _ in 0..control.x.unsigned_abs().clamp(1, 10) {
+                            let Some((button, clicks)) = super::super::x11_wheel(control.x) else {
+                                return Ok(());
+                            };
+                            for _ in 0..clicks {
                                 xtest(4, button, 0, 0)?;
                                 xtest(5, button, 0, 0)?;
                             }
@@ -2090,10 +2160,6 @@ mod platform {
 
         fn clamp_i16(value: i32) -> i16 {
             i16::try_from(value.clamp(i32::from(i16::MIN), i32::from(i16::MAX))).unwrap_or(0)
-        }
-
-        fn clamped_button(button: u16) -> u8 {
-            u8::try_from(button.clamp(1, 5)).unwrap_or(1)
         }
 
         fn keycode(x11: &X11, key: ControlKey) -> Option<u8> {
@@ -2165,12 +2231,12 @@ mod platform {
                 .ok()?
                 .reply()
                 .ok()?;
-            let per = usize::from(mapping.keysyms_per_keycode);
-            mapping
-                .keysyms
-                .chunks(per)
-                .position(|symbols| symbols.contains(&keysym))
-                .and_then(|index| u8::try_from(usize::from(min) + index).ok())
+            super::super::keycode_in_mapping(
+                &mapping.keysyms,
+                usize::from(mapping.keysyms_per_keycode),
+                min,
+                keysym,
+            )
         }
 
         #[derive(Default)]
@@ -2611,6 +2677,16 @@ mod platform {
                 let _ = ready.send(false);
                 return;
             }
+            // XI2 requests need the version announced first; without 2.0 the
+            // raw events never come and local input would never win.
+            let version = connection
+                .xinput_xi_query_version(2, 0)
+                .ok()
+                .and_then(|cookie| cookie.reply().ok());
+            if version.is_none_or(|version| version.major_version < 2) {
+                let _ = ready.send(false);
+                return;
+            }
             let root = connection.setup().roots[screen].root;
             let mask = [EventMask {
                 // XIAllMasterDevices: raw events from real devices, not XTest.
@@ -2622,8 +2698,13 @@ mod platform {
                         | XIEventMask::RAW_BUTTON_PRESS,
                 ],
             }];
-            if connection.xinput_xi_select_events(root, &mask).is_err()
-                || connection.flush().is_err()
+            // A void request's error arrives later: check it, so a refused
+            // selection refuses control instead of leaving the clock deaf.
+            if connection
+                .xinput_xi_select_events(root, &mask)
+                .ok()
+                .and_then(|cookie| cookie.check().ok())
+                .is_none()
             {
                 let _ = ready.send(false);
                 return;
@@ -2776,6 +2857,51 @@ mod tests {
             "120 s of silence still fires"
         );
         assert!(hook_stalled(0xffff_ff00, 0x1_0000_0400));
+    }
+
+    #[test]
+    fn a_collapsed_virtual_desktop_never_divides_by_zero() {
+        assert_eq!(normalise_virtual_coord(0, 0, 1), 0);
+        assert_eq!(normalise_virtual_coord(5, 0, 0), 0);
+        assert_eq!(normalise_virtual_coord(500, 0, -3), 0);
+        assert_eq!(normalise_virtual_coord(0, 0, 1_920), 0);
+        assert_eq!(normalise_virtual_coord(1_919, 0, 1_920), 65_535);
+        assert_eq!(normalise_virtual_coord(-1_920, -1_920, 3_840), 0);
+        assert_eq!(normalise_virtual_coord(i32::MAX, i32::MIN, 3_840), 65_535);
+    }
+
+    #[test]
+    fn the_last_input_tick_survives_the_32_bit_wrap() {
+        // 49.7 days in: the 32-bit tick wrapped to 10 while the input was at
+        // u32::MAX - 5, 16 ms ago.
+        let now = (1_u64 << 32) + 10;
+        assert_eq!(last_input_ms(now, u32::MAX - 5), now - 16);
+        assert_eq!(last_input_ms(5_000, 4_000), 4_000);
+        assert_eq!(last_input_ms(5_000, 5_000), 5_000);
+    }
+
+    #[test]
+    fn an_empty_keyboard_mapping_maps_nothing() {
+        assert_eq!(keycode_in_mapping(&[], 0, 8, 0x61), None);
+        assert_eq!(keycode_in_mapping(&[0x61, 0x41], 0, 8, 0x61), None);
+        assert_eq!(
+            keycode_in_mapping(&[0xff0d, 0, 0x61, 0x41], 2, 8, 0x61),
+            Some(9)
+        );
+        assert_eq!(keycode_in_mapping(&[0x61], 1, 8, 0x62), None);
+    }
+
+    #[test]
+    fn x11_buttons_and_wheels_map_exactly() {
+        assert_eq!(x11_button(1), Some(1));
+        assert_eq!(x11_button(2), Some(3), "right is X11 button 3");
+        assert_eq!(x11_button(3), Some(2), "middle is X11 button 2");
+        for code in [0, 4, 5, 9, u16::MAX] {
+            assert_eq!(x11_button(code), None, "{code} is never a scroll");
+        }
+        assert_eq!(x11_wheel(0), None);
+        assert_eq!(x11_wheel(3), Some((4, 3)));
+        assert_eq!(x11_wheel(-30), Some((5, 10)));
     }
 
     #[test]

@@ -310,6 +310,46 @@ fn unaligned_reads_and_writes_keep_their_neighbours() {
 
 const SECTOR: usize = SECTOR_BYTES;
 
+/// A read-only view that shrinks its file and grows it again reads the regrown space as
+/// zeros, as the file itself would, never as the sectors the shrink dropped.
+#[test]
+fn a_snapshot_regrown_after_a_shrink_reads_zeros() {
+    use redb::StorageBackend;
+    let scratch = Scratch::new("snapshot-regrow");
+    let path = scratch.path().join("raw.bin");
+    let open = || {
+        fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .unwrap()
+    };
+    let key = DataAtRestKey::generate(&mut OsEntropy).unwrap();
+    let writer =
+        EncryptedFileBackend::new(open(), key.sector_cipher(DataPurpose::DbPages, "raw")).unwrap();
+    writer.set_len(2 * SECTOR as u64).unwrap();
+    writer.write(0, &[7_u8; 2 * SECTOR]).unwrap();
+    drop(writer);
+
+    let snapshot =
+        SnapshotBackend::new(open(), key.sector_cipher(DataPurpose::DbPages, "raw")).unwrap();
+    let mut second = vec![0_u8; SECTOR];
+    snapshot.read(SECTOR as u64, &mut second).unwrap();
+    assert!(second.iter().all(|byte| *byte == 7));
+    snapshot.set_len(SECTOR as u64).unwrap();
+    snapshot.set_len(2 * SECTOR as u64).unwrap();
+    snapshot.read(SECTOR as u64, &mut second).unwrap();
+    assert!(
+        second.iter().all(|byte| *byte == 0),
+        "stale sector came back"
+    );
+    let mut first = vec![0_u8; SECTOR];
+    snapshot.read(0, &mut first).unwrap();
+    assert!(first.iter().all(|byte| *byte == 7));
+}
+
 /// The cost of the encrypted backend: a database open, 10 000 messages written in 100 durable
 /// commits, and all of them read back, plain file against encrypted. Run it in release:
 /// `cargo test -p hub-crypto --release --lib data_at_rest::tests::bench -- --ignored --nocapture`.

@@ -15,6 +15,7 @@ UPDATE_TIMER='yappers-server-update.timer'
 
 with_systemd=0
 with_timer=0
+skip_verify=0
 
 usage() {
     cat <<'EOF'
@@ -25,9 +26,11 @@ Usage:
   curl -fsSL https://github.com/yappersio/yappers-releases/releases/latest/download/install.sh | sudo sh -s -- --systemd --timer
 
 Options:
-  --systemd   install and enable the systemd service (requires root)
-  --timer     install the weekly update-check timer (implies --systemd)
-  -h, --help  show this help
+  --systemd     install and enable the systemd service (requires root)
+  --timer       install the weekly update-check timer (implies --systemd)
+  --no-verify   install without checking the release signature (when OpenSSL 3 is missing;
+                not recommended)
+  -h, --help    show this help
 EOF
 }
 
@@ -40,6 +43,7 @@ for argument in "$@"; do
     case "$argument" in
         --systemd) with_systemd=1 ;;
         --timer) with_timer=1 ;;
+        --no-verify) skip_verify=1 ;;
         -h|--help) usage; exit 0 ;;
         *) usage >&2; fail "unknown option: $argument" ;;
     esac
@@ -84,6 +88,86 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
+
+# The systemd units ship inside this script, so the script is the only file a --systemd install
+# trusts besides the signed binary: nothing unverified is fetched and run as root.
+write_service() {
+    cat <<'UNIT'
+[Unit]
+Description=Yappers server (mirror and bots)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=yappers
+Group=yappers
+# Config (server.key, the control socket) and data (each bot's encrypted account and package)
+# stay apart. The config folder is the server user's only (0700).
+Environment=YAPPERS_SERVER_CONFIG_DIR=/var/lib/yappers-server/config
+Environment=YAPPERS_SERVER_DATA_DIR=/var/lib/yappers-server/data
+# The key reaches the server as a credential only this service reads, not as a path a script
+# could find.
+LoadCredential=server-key:/var/lib/yappers-server/config/server.key
+Environment=YAPPERS_SERVER_KEY_FILE=%d/server-key
+# Each bot's script runs as its own low-privilege user (yappers-bot-1, -2, ...), which cannot
+# read the key, the control socket, the accounts or another bot's script and files. The server
+# needs CAP_SETUID/CAP_SETGID to switch to it, CAP_CHOWN to give a bot's package and temporary
+# folder to that user and take it back before clearing it, and CAP_KILL to stop the scripts and
+# every process they forked; a script itself starts with none. CAP_DAC_OVERRIDE is deliberately
+# not granted (R7-5).
+Environment=YAPPERS_SERVER_SCRIPT_USER=yappers-bot
+AmbientCapabilities=CAP_SETUID CAP_SETGID CAP_CHOWN CAP_KILL
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_CHOWN CAP_KILL
+# Defence in depth if a future path needs to read outside the data folder.
+InaccessiblePaths=/etc/shadow /root /home
+StateDirectory=yappers-server
+# Passable (not listable) so the scripts' user reaches its package; config and accounts stay 0700.
+StateDirectoryMode=0711
+ExecStart=/usr/local/bin/yappers-server run
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/yappers-server
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+}
+
+write_update_service() {
+    cat <<'UNIT'
+[Unit]
+Description=Check for a Yappers server update
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=yappers
+Group=yappers
+# Reports only. Installing an update stays an operator's `sudo yappers-server update`.
+ExecStart=/usr/local/bin/yappers-server update --check
+UNIT
+}
+
+write_update_timer() {
+    cat <<'UNIT'
+[Unit]
+Description=Weekly Yappers server update check
+
+[Timer]
+OnCalendar=weekly
+Persistent=true
+RandomizedDelaySec=1h
+
+[Install]
+WantedBy=timers.target
+UNIT
+}
 
 fetch() {
     curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-delay 2 \
@@ -134,17 +218,18 @@ verify_with_openssl() {
         >/dev/null 2>&1 || fail "signature verification failed for $asset"
 }
 
-if verify_with_openssl; then
-    printf 'Signature verified.\n'
-else
-    verification_status=$?
-    if [ "$verification_status" -ne 2 ]; then
-        exit "$verification_status"
-    fi
-    printf '%s\n' \
-        'OpenSSL 3 is not available: skipping installer-side verification.' \
-        'The first "yappers-server update --check" verifies signatures before any update is installed.' >&2
-fi
+verification_status=0
+verify_with_openssl || verification_status=$?
+case "$verification_status" in
+    0) printf 'Signature verified.\n' ;;
+    2)
+        # Fail closed: an unverified binary is installed only when the operator asks for it.
+        [ "$skip_verify" -eq 1 ] \
+            || fail "OpenSSL 3 is needed to verify $asset; install it (or pass --no-verify to install unverified)"
+        printf '%s\n' 'OpenSSL 3 is not available: installing WITHOUT checking the signature (--no-verify).' >&2
+        ;;
+    *) exit "$verification_status" ;;
+esac
 
 if [ "$(id -u)" -eq 0 ]; then
     install_dir='/usr/local/bin'
@@ -197,7 +282,7 @@ if [ "$with_systemd" -eq 1 ]; then
     install -d -m 0711 -o yappers -g yappers /var/lib/yappers-server/data \
         || fail "could not create /var/lib/yappers-server/data"
 
-    fetch "$base/$SERVICE" "$downloads/$SERVICE"
+    write_service > "$downloads/$SERVICE" || fail "could not write $SERVICE"
     install -m 0644 "$downloads/$SERVICE" "/etc/systemd/system/$SERVICE" \
         || fail "could not install $SERVICE"
     systemctl daemon-reload || fail "systemctl daemon-reload failed"
@@ -208,8 +293,8 @@ if [ "$with_systemd" -eq 1 ]; then
 ' "$SERVICE" "$BINARY" "$SERVICE"
 
     if [ "$with_timer" -eq 1 ]; then
-        fetch "$base/$UPDATE_SERVICE" "$downloads/$UPDATE_SERVICE"
-        fetch "$base/$UPDATE_TIMER" "$downloads/$UPDATE_TIMER"
+        write_update_service > "$downloads/$UPDATE_SERVICE" || fail "could not write $UPDATE_SERVICE"
+        write_update_timer > "$downloads/$UPDATE_TIMER" || fail "could not write $UPDATE_TIMER"
         install -m 0644 "$downloads/$UPDATE_SERVICE" "/etc/systemd/system/$UPDATE_SERVICE" \
             || fail "could not install $UPDATE_SERVICE"
         install -m 0644 "$downloads/$UPDATE_TIMER" "/etc/systemd/system/$UPDATE_TIMER" \

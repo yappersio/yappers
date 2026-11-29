@@ -10,6 +10,7 @@ import type { ConfirmRequest } from "../../shared/ui/overlay/confirmQueue";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
+import { useAppLockPhase } from "../lock/appLockStore";
 import { ShortCodeCard } from "../shortCodes/ShortCodeCard";
 
 import { friendCodeMasked, useFriendCodeMasked } from "./friendCodeMask";
@@ -84,9 +85,11 @@ export function FriendCodeCard({
 
   // The code needs the network: it is asked for once the network runs (again after a failure).
   const network = useNetworkPhase();
+  // A locked app asks for no code (`friendCodeStore.ts`); the unlock reads it again.
+  const locked = useAppLockPhase() === "locked";
   useEffect(() => {
-    if (network !== "connecting") void loadFriendCode(accountId);
-  }, [accountId, network]);
+    if (network !== "connecting" && !locked) void loadFriendCode(accountId);
+  }, [accountId, network, locked]);
   useEffect(() => {
     const timer = setInterval(() => void refreshFriendCode(accountId), FRIEND_CODE_REFRESH_MS);
     return () => clearInterval(timer);

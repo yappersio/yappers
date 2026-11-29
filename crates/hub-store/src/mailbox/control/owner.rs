@@ -16,7 +16,7 @@ use hub_core::{
 use hub_crypto::mailbox::{verify_certificate, verify_roster};
 
 mod additive;
-mod certificates;
+pub(super) mod certificates;
 mod components;
 pub(in crate::mailbox) use certificates::retain as retain_certificate_in_write;
 mod grants;

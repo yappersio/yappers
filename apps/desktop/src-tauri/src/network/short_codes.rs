@@ -30,6 +30,19 @@ impl DesktopNetwork {
             .short_code_client()?)
     }
 
+    /// The running account endpoint, for a direct account protocol call.
+    pub async fn account_endpoint(
+        &mut self,
+        app: Arc<HubApp>,
+    ) -> Result<hub_net::IrohEndpoint, DesktopShortCodeNetworkError> {
+        if !self.ensure_running(app).await? {
+            return Err(DesktopShortCodeNetworkError::Unconfigured);
+        }
+        self.full_supervisor_mut()
+            .and_then(|supervisor| supervisor.mailbox_endpoint())
+            .ok_or(DesktopShortCodeNetworkError::Unconfigured)
+    }
+
     /// A fresh friend invite, which the personal friend code publishes, and
     /// the client to publish it with.
     pub async fn friend_code_publication(

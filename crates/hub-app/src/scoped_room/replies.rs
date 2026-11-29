@@ -65,7 +65,8 @@ enum ReplyTarget {
         excerpt: String,
         has_attachments: bool,
         expression: Option<ScopedMessageExpression>,
-        command: Option<String>,
+        /// The slash command the target runs: the bot it names and the command's name.
+        command: Option<(AccountId, String)>,
     },
     Deleted {
         author_account_id: AccountId,
@@ -183,9 +184,16 @@ impl ScopedRoomUseCases {
                 ReplyTarget::Available { expression, .. } => *expression,
                 ReplyTarget::Deleted { .. } | ReplyTarget::Missing => None,
             };
+            // Only the bot a command names answers it: anyone else's reply quotes the
+            // command's text, never a "used /<command>" line that reads as the bot's answer.
             reply.command = match &targets[&target_operation_id] {
-                ReplyTarget::Available { command, .. } => command.clone(),
-                ReplyTarget::Deleted { .. } | ReplyTarget::Missing => None,
+                ReplyTarget::Available {
+                    command: Some((bot, name)),
+                    ..
+                } if *bot == reply_author => Some(name.clone()),
+                ReplyTarget::Available { .. }
+                | ReplyTarget::Deleted { .. }
+                | ReplyTarget::Missing => None,
             };
             reply.state = match &targets[&target_operation_id] {
                 ReplyTarget::Available {
@@ -301,7 +309,7 @@ impl ScopedRoomUseCases {
             .bot_command
             .as_ref()
             .filter(|invocation| invocation.validate_shape().is_ok())
-            .map(|invocation| invocation.name.as_str().to_owned());
+            .map(|invocation| (invocation.bot, invocation.name.as_str().to_owned()));
         Ok(ReplyTarget::Available {
             command,
             author_account_id,

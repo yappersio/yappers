@@ -1,4 +1,5 @@
 use hub_core::ids::AccountId;
+use hub_net::DialClass;
 use std::num::NonZeroU16;
 
 use super::super::{
@@ -10,6 +11,27 @@ use super::{
     PeerDirectBackoffs, PeerOwnerQueue, asks_friend_recovery, merge_report, observe_peer_flush,
     publish_snapshot, run_cancellable_peer_work, skips_direct,
 };
+
+#[test]
+fn only_new_work_and_a_manual_retry_use_the_interactive_lane() {
+    assert_eq!(
+        DeliveryRetryTrigger::NewWork.dial_class(),
+        DialClass::Interactive
+    );
+    assert_eq!(
+        DeliveryRetryTrigger::Manual.dial_class(),
+        DialClass::Interactive
+    );
+    for trigger in [
+        DeliveryRetryTrigger::Startup,
+        DeliveryRetryTrigger::Interval,
+        DeliveryRetryTrigger::EndpointAddressChanged,
+        DeliveryRetryTrigger::RecoveryCoalesced,
+        DeliveryRetryTrigger::Continue,
+    ] {
+        assert_eq!(trigger.dial_class(), DialClass::Background);
+    }
+}
 
 #[test]
 fn idle_pending_selection_is_flat_from_64_to_512_real_routes() {

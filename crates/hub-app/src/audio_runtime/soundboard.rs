@@ -153,6 +153,9 @@ pub(crate) trait SoundboardAuthority: Send + Sync {
     /// `account_id` is a member with `USE_SOUNDBOARD` and voice standing in
     /// `channel_id` now.
     fn may_play(&self, room_id: RoomId, channel_id: RoomChannelId, account_id: AccountId) -> bool;
+    /// The local account blocked `account_id`: its plays are still relayed,
+    /// so the block shows nowhere, but never play here.
+    fn blocked(&self, account_id: AccountId) -> bool;
     /// The blob hash of `sound_id`'s clip, when it is in `room_id`'s
     /// playable pack.
     fn playable_clip(&self, room_id: RoomId, sound_id: RoomOperationId) -> Option<[u8; 32]>;
@@ -168,6 +171,10 @@ impl SoundboardAuthority for DirectCall {
     }
 
     fn may_play(&self, _: RoomId, _: RoomChannelId, _: AccountId) -> bool {
+        false
+    }
+
+    fn blocked(&self, _: AccountId) -> bool {
         false
     }
 
@@ -559,6 +566,12 @@ impl Soundboard {
     /// Stops this device's preview, if one plays.
     pub(super) fn stop_preview(&mut self) {
         self.player.stop(SoundSender::LocalPreview);
+    }
+
+    /// Whether the local account blocked `account_id`, whose admitted plays
+    /// are relayed but never played here.
+    pub(super) fn blocks_sender(&self, account_id: AccountId) -> bool {
+        self.setup.authority.blocked(account_id)
     }
 
     /// Checks one play that arrived on a link (see the module doc's

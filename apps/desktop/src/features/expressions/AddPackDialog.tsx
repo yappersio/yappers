@@ -1,4 +1,4 @@
-import { Link2, Plus } from "lucide-react";
+import { Link2, Plus, Store } from "lucide-react";
 
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
@@ -15,12 +15,15 @@ export function AddPackDialog({
   onClose,
   onAddSticker,
   onImport,
+  onBrowsePacks,
   portal,
 }: {
   open: boolean;
   onClose(): void;
   onAddSticker(): void;
   onImport(): void;
+  /** Opens the signed catalog, when this build has one to offer. */
+  onBrowsePacks?: () => void;
   /** `false` renders it in place (tests). */
   portal?: boolean;
 }) {
@@ -58,6 +61,16 @@ export function AddPackDialog({
         >
           {text.importLink.open}
         </HubButton>
+        {onBrowsePacks !== undefined && (
+          <HubButton
+            type="button"
+            variant="ghost"
+            icon={<Store aria-hidden="true" size={16} />}
+            onClick={onBrowsePacks}
+          >
+            {text.catalog.browse}
+          </HubButton>
+        )}
       </div>
     </HubDialog>
   );

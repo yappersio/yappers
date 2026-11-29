@@ -549,6 +549,7 @@ fn stale_single_peer_state_cas_rolls_back_document() {
     );
 }
 
+/// Without an active device set nothing is retired, so the per-document bound still holds.
 #[test]
 fn single_peer_state_update_rejects_thirty_third_peer() {
     let temp = tempfile::tempdir().unwrap();
@@ -763,5 +764,92 @@ fn detach_removes_every_peer_state() {
         .unwrap();
     for key in keys {
         assert!(store.documents().peer_sync_state(key).unwrap().is_none());
+    }
+}
+
+/// The peer commit authority of a sync with `active` as the account's active devices.
+fn authority_with_active(
+    authority: &PeerCommitAuthority,
+    active: &[(DeviceId, u32)],
+) -> PeerCommitAuthority {
+    authority
+        .clone()
+        .with_active_devices(active.iter().copied())
+        .unwrap()
+}
+
+/// Lifetime churn: 32 sibling device generations synced this document one after another and
+/// were removed again. The next active device's sync still commits, and only active devices'
+/// states stay.
+#[test]
+fn retired_sibling_states_do_not_block_a_new_device_sync() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let (descriptor, current_key, authority) = authorized_document(&store);
+    let mut document = store
+        .documents()
+        .compare_and_replace(&descriptor, None, &[], b"v0")
+        .unwrap();
+    for index in 0..MAX_PEER_SYNC_STATES_PER_DOCUMENT {
+        // Each earlier device was the active sibling while it synced.
+        let key = peer(&descriptor, index as u8, 1);
+        let synced = authority_with_active(&authority, &[(key.peer_device_id, 1)]);
+        let body = format!("v{}", index + 1);
+        document = store
+            .documents()
+            .compare_and_replace_with_peer_state(
+                &descriptor,
+                Some(document.revision),
+                &synced,
+                &[],
+                body.as_bytes(),
+                &update(key, None, b"state"),
+            )
+            .unwrap()
+            .document;
+    }
+    // The last of them is still an active sibling; the rest were removed.
+    let survivor = peer(
+        &descriptor,
+        (MAX_PEER_SYNC_STATES_PER_DOCUMENT - 1) as u8,
+        1,
+    );
+    let current = authority_with_active(
+        &authority,
+        &[
+            (survivor.peer_device_id, survivor.peer_generation),
+            (current_key.peer_device_id, current_key.peer_generation),
+        ],
+    );
+    let commit = store
+        .documents()
+        .compare_and_replace_with_peer_state(
+            &descriptor,
+            Some(document.revision),
+            &current,
+            &[],
+            b"incoming changes",
+            &update(current_key, None, b"new device"),
+        )
+        .expect("a new active device's sync commits after lifetime churn");
+    assert_eq!(commit.document.bytes, b"incoming changes");
+    let mut expected = vec![survivor, current_key];
+    expected.sort();
+    assert_eq!(
+        commit
+            .peer_states
+            .iter()
+            .map(|state| state.key)
+            .collect::<Vec<_>>(),
+        expected
+    );
+    for index in 0..MAX_PEER_SYNC_STATES_PER_DOCUMENT - 1 {
+        assert_eq!(
+            store
+                .documents()
+                .peer_sync_state(peer(&descriptor, index as u8, 1))
+                .unwrap(),
+            None
+        );
     }
 }

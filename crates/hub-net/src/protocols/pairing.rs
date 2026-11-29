@@ -357,7 +357,7 @@ impl<S> PairingHandler<S> {
 
 impl<S: PairingBootstrapService> HubProtocolHandler for PairingHandler<S> {
     async fn accept(&self, connection: HubConnection) -> Result<(), AcceptError> {
-        crate::connection_observer::tag_endpoint_purpose(
+        crate::connection_observer::tag_unverified_endpoint_purpose(
             connection.remote_id(),
             crate::connection_observer::ConnectionPurpose::pairing(),
         );
@@ -1132,7 +1132,7 @@ impl PairingClient {
         };
         let result = result.map_err(map_session_finished);
         if result.is_ok() {
-            crate::connection_observer::tag_endpoint_purpose(
+            crate::connection_observer::tag_unverified_endpoint_purpose(
                 destination_id,
                 crate::connection_observer::ConnectionPurpose::pairing(),
             );

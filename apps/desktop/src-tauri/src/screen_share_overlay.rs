@@ -34,7 +34,7 @@
 //! exclusion: there the overlay may also show in the shared picture, a moment
 //! behind each viewer's own copy.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use hub_app::MonitorRect;
 use serde::{Deserialize, Serialize};
@@ -46,6 +46,12 @@ const LABEL: &str = "draw-overlay";
 /// The newest show or hide; a show whose number is no longer current closes
 /// the window it built instead of leaving it over the share.
 static EPOCH: AtomicU64 = AtomicU64::new(0);
+/// The newest control indicator change or close; a control show that is no
+/// longer current closes what it built, so no glow or pill outlives a share.
+static CONTROL_EPOCH: AtomicU64 = AtomicU64::new(0);
+/// Whether the newest control call wants the indicator shown; a superseded
+/// show closes what it built only when a close came after it.
+static CONTROL_WANTED: AtomicBool = AtomicBool::new(false);
 const PAGE: &str = "draw-overlay.html";
 /// The most batches one call hands the overlay.
 const MAX_BATCHES: usize = 64;
@@ -245,18 +251,18 @@ pub async fn screen_share_overlay_show(
         .flatten()
         .and_then(|shared| pick_area(&screens, shared));
     let Some(area) = area else {
-        close(&app);
+        close_draw(&app);
         return Ok(false);
     };
     let window = match app.get_webview_window(LABEL) {
         Some(window) => window,
-        None => match build_named(&app, LABEL, PAGE, true) {
+        None => match build_named(&app, LABEL, PAGE, true, None) {
             Some(window) => window,
             None => return Ok(false),
         },
     };
     if EPOCH.load(Ordering::Acquire) != epoch {
-        close(&app);
+        close_draw(&app);
         return Ok(false);
     }
     let placed = window
@@ -272,16 +278,17 @@ pub async fn screen_share_overlay_show(
         macos::over_every_space(&window);
     }
     if !placed || EPOCH.load(Ordering::Acquire) != epoch {
-        close(&app);
+        close_draw(&app);
         return Ok(false);
     }
     Ok(true)
 }
 
-/// Closes the overlay, if it shows.
+/// Closes the draw overlay, if it shows. Drawing ending never touches the
+/// control glow or the Stop pill: control may still be live.
 #[tauri::command]
 pub async fn screen_share_overlay_hide(app: AppHandle) {
-    close(&app);
+    close_draw(&app);
 }
 
 /// Hands the overlay stroke batches to draw; nothing while it is closed.
@@ -311,11 +318,20 @@ pub fn screen_share_overlay_draw(
 /// host when the screen publication ends. A show still building sees this
 /// epoch and closes what it opened.
 pub(crate) fn close(app: &AppHandle) {
+    close_draw(app);
+    close_control(app);
+}
+
+/// The windows the draw overlay owns; drawing ending closes only these.
+const DRAW_LABELS: [&str; 1] = [LABEL];
+/// The windows remote control owns.
+const CONTROL_LABELS: [&str; 2] = [CONTROL_LABEL, PILL_LABEL];
+
+/// Closes the draw overlay only.
+fn close_draw(app: &AppHandle) {
     EPOCH.fetch_add(1, Ordering::AcqRel);
-    for label in [LABEL, CONTROL_LABEL, PILL_LABEL] {
-        if let Some(window) = app.get_webview_window(label) {
-            let _ = window.destroy();
-        }
+    for label in DRAW_LABELS {
+        close_window(app, label);
     }
 }
 
@@ -367,10 +383,13 @@ pub async fn screen_share_overlay_control(
     indicator: ControlIndicatorInput,
     state: crate::account_host::Active,
 ) -> Result<(), CommandError> {
-    if !active {
+    // A call racing the share's end never opens an indicator after it.
+    if !active || !state.screen_share_state().shares_screen() {
         close_control(&app);
         return Ok(());
     }
+    CONTROL_WANTED.store(true, Ordering::Release);
+    let epoch = CONTROL_EPOCH.fetch_add(1, Ordering::AcqRel) + 1;
     let Some(area) = monitor_area(&app, target, &state) else {
         // The page calls this only while a monitor share runs; a late call
         // after it ended closes anything left.
@@ -382,24 +401,34 @@ pub async fn screen_share_overlay_control(
     let label: String = indicator.label.chars().take(MAX_NAME_LEN * 2).collect();
     let color = safe_color(&indicator.color);
     let glow = indicator.glow;
+    let state_json = serde_json::to_string(&ControlGlow {
+        name,
+        color,
+        stop,
+        label,
+    })
+    .ok();
+    // A window built now reads its state before its own script runs, so the
+    // first pill never shows a blank name while `eval` races the page load.
+    let initial = state_json.as_deref().map(initial_state_script);
     if glow {
         let window = match app.get_webview_window(CONTROL_LABEL) {
             Some(window) => window,
-            None => match build_named(&app, CONTROL_LABEL, CONTROL_PAGE, true) {
-                Some(window) => window,
-                None => return Ok(()),
-            },
+            None => {
+                match build_named(&app, CONTROL_LABEL, CONTROL_PAGE, true, initial.as_deref()) {
+                    Some(window) => window,
+                    None => return Ok(()),
+                }
+            }
         };
+        if superseded(&app, epoch) {
+            return Ok(());
+        }
         let _ = window.set_position(tauri::PhysicalPosition::new(area.x, area.y));
         let _ = window.set_size(tauri::PhysicalSize::new(area.width, area.height));
         let _ = window.set_ignore_cursor_events(true);
         let _ = window.show();
-        if let Ok(json) = serde_json::to_string(&ControlGlow {
-            name: name.clone(),
-            color: color.clone(),
-            stop: stop.clone(),
-            label: label.clone(),
-        }) {
+        if let Some(json) = &state_json {
             let _ = window.eval(format!(
                 "window.yappersControl && window.yappersControl({json});"
             ));
@@ -409,11 +438,14 @@ pub async fn screen_share_overlay_control(
     }
     let pill = match app.get_webview_window(PILL_LABEL) {
         Some(window) => window,
-        None => match build_named(&app, PILL_LABEL, PILL_PAGE, false) {
+        None => match build_named(&app, PILL_LABEL, PILL_PAGE, false, initial.as_deref()) {
             Some(window) => window,
             None => return Ok(()),
         },
     };
+    if superseded(&app, epoch) {
+        return Ok(());
+    }
     let _ = pill.set_position(tauri::PhysicalPosition::new(
         area.x + i32::try_from(area.width).unwrap_or(0)
             - i32::try_from(PILL_WIDTH).unwrap_or(0)
@@ -422,21 +454,40 @@ pub async fn screen_share_overlay_control(
     ));
     let _ = pill.set_size(tauri::PhysicalSize::new(PILL_WIDTH, PILL_HEIGHT));
     let _ = pill.show();
-    if let Ok(json) = serde_json::to_string(&ControlGlow {
-        name,
-        color,
-        stop,
-        label,
-    }) {
+    if let Some(json) = &state_json {
         let _ = pill.eval(format!("window.yappersPill && window.yappersPill({json});"));
     }
     Ok(())
 }
 
+/// The script a new glow or pill window runs before its page: the state its
+/// page script applies on load. `json` is serde's output of [`ControlGlow`].
+fn initial_state_script(json: &str) -> String {
+    format!("window.__yappersOverlayState = {json};")
+}
+
+/// Whether a newer control call replaced the one numbered `epoch`. A newer
+/// show owns the windows; a newer close means nothing this call built may
+/// stay.
+fn superseded(app: &AppHandle, epoch: u64) -> bool {
+    if CONTROL_EPOCH.load(Ordering::Acquire) == epoch {
+        return false;
+    }
+    if !CONTROL_WANTED.load(Ordering::Acquire) {
+        for label in CONTROL_LABELS {
+            close_window(app, label);
+        }
+    }
+    true
+}
+
 /// Closes the control glow and the Stop pill.
 pub(crate) fn close_control(app: &AppHandle) {
-    close_window(app, CONTROL_LABEL);
-    close_window(app, PILL_LABEL);
+    CONTROL_WANTED.store(false, Ordering::Release);
+    CONTROL_EPOCH.fetch_add(1, Ordering::AcqRel);
+    for label in CONTROL_LABELS {
+        close_window(app, label);
+    }
 }
 
 fn close_window(app: &AppHandle, label: &str) {
@@ -455,13 +506,37 @@ pub(crate) fn control_monitor(
     state: &crate::account_host::Active,
     app: &AppHandle,
 ) -> Option<MonitorRect> {
-    let area = monitor_area(app, target, state)?;
-    Some(MonitorRect {
-        x: area.x,
-        y: area.y,
-        width: area.width,
-        height: area.height,
-    })
+    let screen = monitor_screen(app, target, state)?;
+    // macOS posts and hit-tests in global points; Windows and X11 in
+    // physical pixels.
+    #[cfg(target_os = "macos")]
+    {
+        Some(logical_rect(screen.area, screen.scale_milli))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let area = screen.area;
+        Some(MonitorRect {
+            x: area.x,
+            y: area.y,
+            width: area.width,
+            height: area.height,
+        })
+    }
+}
+
+/// A monitor's physical rectangle in logical points, as macOS's
+/// `CGEvent`/`CGWindowList` coordinates name it.
+#[cfg(any(target_os = "macos", test))]
+fn logical_rect(area: Area, scale_milli: u32) -> MonitorRect {
+    let scale = i64::from(scale_milli.max(1));
+    let down = |value: i64| value * 1_000 / scale;
+    MonitorRect {
+        x: i32::try_from(down(i64::from(area.x))).unwrap_or(0),
+        y: i32::try_from(down(i64::from(area.y))).unwrap_or(0),
+        width: u32::try_from(down(i64::from(area.width))).unwrap_or(0),
+        height: u32::try_from(down(i64::from(area.height))).unwrap_or(0),
+    }
 }
 
 fn monitor_area(
@@ -469,6 +544,14 @@ fn monitor_area(
     target: OverlayTargetInput,
     state: &crate::account_host::Active,
 ) -> Option<Area> {
+    monitor_screen(app, target, state).map(|screen| screen.area)
+}
+
+fn monitor_screen(
+    app: &AppHandle,
+    target: OverlayTargetInput,
+    state: &crate::account_host::Active,
+) -> Option<Screen> {
     if target.surface != OverlaySurface::Monitor {
         return None;
     }
@@ -489,7 +572,8 @@ fn monitor_area(
                 .clamp(1.0, 100_000.0) as u32,
         })
         .collect();
-    pick_area(&screens, shared)
+    let area = pick_area(&screens, shared)?;
+    screens.into_iter().find(|screen| screen.area == area)
 }
 
 fn safe_color(color: &str) -> String {
@@ -511,6 +595,7 @@ fn build_named(
     label: &str,
     page: &str,
     _interactive: bool,
+    initial: Option<&str>,
 ) -> Option<tauri::WebviewWindow> {
     let mut config = app
         .config()
@@ -548,8 +633,11 @@ fn build_named(
     config.background_color = None;
     config.drag_drop_enabled = false;
     config.devtools = Some(false);
-    let window = tauri::WebviewWindowBuilder::from_config(app, &config)
-        .ok()?
+    let mut builder = tauri::WebviewWindowBuilder::from_config(app, &config).ok()?;
+    if let Some(script) = initial {
+        builder = builder.initialization_script(script);
+    }
+    let window = builder
         .build()
         .inspect_err(|error| tracing::warn!(?error, "screen share: the draw overlay did not open"))
         .ok()?;
@@ -722,14 +810,55 @@ mod tests {
     }
 
     #[test]
+    fn ending_drawing_never_closes_the_control_indicator() {
+        assert_eq!(DRAW_LABELS, ["draw-overlay"]);
+        assert_eq!(CONTROL_LABELS, ["control-glow", "control-pill"]);
+        for label in CONTROL_LABELS {
+            assert!(!DRAW_LABELS.contains(&label), "{label}");
+        }
+    }
+
+    #[test]
+    fn a_retina_monitor_maps_to_logical_points() {
+        let area = Area {
+            x: 2_880,
+            y: 0,
+            width: 2_880,
+            height: 1_800,
+        };
+        let logical = logical_rect(area, 2_000);
+        assert_eq!(
+            logical,
+            MonitorRect {
+                x: 1_440,
+                y: 0,
+                width: 1_440,
+                height: 900,
+            }
+        );
+        assert_eq!(logical_rect(area, 1_000).width, 2_880);
+    }
+
+    #[test]
+    fn a_new_indicator_window_reads_its_state_before_its_page_runs() {
+        let script = initial_state_script(r#"{"name":"Ada"}"#);
+        assert_eq!(script, r#"window.__yappersOverlayState = {"name":"Ada"};"#);
+        for page in [
+            include_str!("../../public/control-pill.js"),
+            include_str!("../../public/control-overlay.js"),
+        ] {
+            assert!(page.contains("window.__yappersOverlayState"));
+        }
+    }
+
+    #[test]
     fn the_overlay_capability_allows_only_the_stop_command() {
         let capability: serde_json::Value =
             serde_json::from_str(include_str!("../capabilities/overlays.json"))
                 .expect("the overlay capability is JSON");
-        assert_eq!(
-            capability["windows"],
-            serde_json::json!(["draw-overlay", "control-glow", "control-pill"])
-        );
+        // Only the pill invokes anything; the draw overlay and the glow get
+        // no IPC at all.
+        assert_eq!(capability["windows"], serde_json::json!(["control-pill"]));
         assert_eq!(
             capability["permissions"],
             serde_json::json!(["allow-screen-share-stop-control"])

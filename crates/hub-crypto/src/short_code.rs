@@ -228,6 +228,9 @@ pub enum CodeSubject {
     Account(AccountId),
     /// A Space code: the Space whose invite or join link it stands for.
     Room(RoomId),
+    /// A bot add code: the bot whose card and endpoint it stands for. A
+    /// distinct tag keeps it from ever opening as a friend code.
+    BotAdd(AccountId),
 }
 
 impl CodeSubject {
@@ -239,6 +242,7 @@ impl CodeSubject {
             Self::None => 0,
             Self::Account(_) => 1,
             Self::Room(_) => 2,
+            Self::BotAdd(_) => 3,
         }
     }
 
@@ -249,7 +253,7 @@ impl CodeSubject {
         bytes[0] = self.tag();
         let id = match self {
             Self::None => return bytes,
-            Self::Account(account) => account.into_bytes(),
+            Self::Account(account) | Self::BotAdd(account) => account.into_bytes(),
             Self::Room(room) => room.into_bytes(),
         };
         bytes[1..].copy_from_slice(&id);
@@ -268,6 +272,7 @@ impl CodeSubject {
             0 if id == [0; 32] => Some(Self::None),
             1 => Some(Self::Account(AccountId::from_bytes(id))),
             2 => Some(Self::Room(RoomId::from_bytes(id))),
+            3 => Some(Self::BotAdd(AccountId::from_bytes(id))),
             _ => None,
         }
     }
@@ -327,6 +332,9 @@ pub enum ShortTicketKind {
     /// UX-2: a device pairing code's text (`hubpair:` or `hubjoin:`). A guessed code only
     /// reads that code; joining still needs both people to compare the four words.
     Pairing,
+    /// A bot add code's ticket (`hub_core::bot_add::BotAddTicket`). A
+    /// distinct kind keeps it from ever opening as a friend code.
+    BotAdd,
 }
 
 impl ShortTicketKind {
@@ -337,6 +345,7 @@ impl ShortTicketKind {
             Self::SpaceJoin => 3,
             Self::Retired => 4,
             Self::Pairing => 5,
+            Self::BotAdd => 6,
         }
     }
 
@@ -347,6 +356,7 @@ impl ShortTicketKind {
             3 => Some(Self::SpaceJoin),
             4 => Some(Self::Retired),
             5 => Some(Self::Pairing),
+            6 => Some(Self::BotAdd),
             _ => None,
         }
     }

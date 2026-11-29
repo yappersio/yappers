@@ -423,7 +423,9 @@ async fn resolve_code(
     let resolved = match tokio::time::timeout(CODE_RESOLVE_DEADLINE, resolving).await {
         Ok(Ok(ResolvedShortCode::SpaceInvite { link_text }))
         | Ok(Ok(ResolvedShortCode::SpaceJoin { link_text })) => Ok(link_text),
-        Ok(Ok(ResolvedShortCode::FriendInvite { .. })) => Err(ScopedJoinPreviewStatus::Invalid),
+        Ok(Ok(ResolvedShortCode::FriendInvite { .. } | ResolvedShortCode::BotAdd { .. })) => {
+            Err(ScopedJoinPreviewStatus::Invalid)
+        }
         Ok(Err(error)) => Err(code_error_status(error)),
         Err(_elapsed) => Err(ScopedJoinPreviewStatus::Unreachable),
     };

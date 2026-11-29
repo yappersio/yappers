@@ -943,6 +943,17 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
                 )?),
             }
         }
+        "bot_add_preview" => Ok(to_json(&bot.state.bot_add_preview(a.str("code")?).await?)?),
+        "bot_add_request" => Ok(to_json(
+            &bot.state
+                .bot_add_request(
+                    a.str("code")?,
+                    a.str("spaceId")?,
+                    a.str("mode")?,
+                    a.str("expectedBot")?,
+                )
+                .await?,
+        )?),
         "group_create" => Ok(to_json(
             &bot.state
                 .scoped_create_group(a.str("name")?, a.strings("members"))

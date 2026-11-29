@@ -75,6 +75,7 @@ use hub_core::{
         derive_account_governance_request_id,
     },
     audio_session::{AudioSessionProof, AudioSessionProofUnsigned},
+    bot_add::{BotAddRequest, BotAddRequestUnsigned},
     codec::{CanonicalBody, encode_canonical_body},
     device_catalog::{
         CatalogPage, CatalogPageUnsigned, CatalogRequest, CatalogRequestUnsigned,
@@ -155,6 +156,15 @@ signed_body! {
     BotInteraction,
     device_signature;
     validate_shape, InvalidProtocolBody; pub verify_bot_interaction_signature;
+    [] []
+}
+
+signed_body! {
+    BotAddRequest,
+    BotAddRequestUnsigned,
+    BotAddRequest,
+    device_signature;
+    validate_shape, InvalidProtocolBody; pub verify_bot_add_request_signature;
     [] []
 }
 

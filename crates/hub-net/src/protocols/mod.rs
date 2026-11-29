@@ -1,4 +1,5 @@
 mod artifact_authority;
+pub mod bot_add;
 mod connection_pool;
 mod device_catalog;
 mod friend_packet;
@@ -14,7 +15,8 @@ mod pairing_dispatch;
 mod pairing_recovery;
 mod peer_governance;
 
-pub use connection_pool::{CONNECTION_IDLE_TIMEOUT, ConnectionPool};
+pub use bot_add::{BotAddClientError, BotAddHandler, BotAddService, BotAddServiceError};
+pub use connection_pool::{CONNECTION_IDLE_TIMEOUT, ConnectionPool, DialClass};
 pub use device_catalog::{
     DeviceCatalogClient, DeviceCatalogClientError, DeviceCatalogHandler, DeviceCatalogService,
     DeviceCatalogServiceError, MAX_DEVICE_CATALOG_RESPONSE_BYTES,

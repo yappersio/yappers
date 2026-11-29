@@ -231,6 +231,9 @@ pub struct RoomScopedAdmissionBatch {
     /// S6: this batch carries a purge or prune, so the room's durable deletion work is recorded
     /// in the same write as its operations.
     pub deletion_work: bool,
+    /// Key bundles whose parts were staged unlisted, listed for their lines in the same write
+    /// as the announcements that name them: a commit that does not land lists none.
+    pub key_bundle_listings: Vec<crate::KeyBundleListing>,
 }
 
 /// Per-item admission result: whether this exact item was newly written by
@@ -282,6 +285,10 @@ pub struct RoomScopedAdmissionOutcome {
     pub operations: Vec<RoomScopedAdmissionItem>,
     pub objects: Vec<RoomScopedAdmissionItem>,
     pub heads: Vec<RoomScopedAdmissionScopeHeads>,
+    /// The bundles the batch's listings pushed out of their lines, whose parts the caller
+    /// deletes ([`crate::Store::delete_room_scoped_key_bundle_parts`]) once it no longer
+    /// holds its room's lock.
+    pub stale_key_bundles: Vec<[u8; 32]>,
 }
 impl RoomScopedAdmissionOutcome {
     pub fn mirror_governance_commit(&self) -> Option<crate::MirrorGovernanceCommit> {
@@ -1287,6 +1294,23 @@ impl Store {
         Ok(table.get(object_id.as_bytes().as_slice())?.is_some())
     }
 
+    /// Which of `object_ids` this store holds, read in one transaction.
+    pub fn room_scoped_objects_held(
+        &self,
+        object_ids: impl IntoIterator<Item = ChannelObjectCommitmentDigest>,
+    ) -> Result<std::collections::BTreeSet<ChannelObjectCommitmentDigest>, RoomScopedAdmissionError>
+    {
+        let read = self.database().begin_read()?;
+        let table = read.open_table(schema::ROOM_SCOPED_ADMISSION_OBJECTS)?;
+        let mut held = std::collections::BTreeSet::new();
+        for object_id in object_ids {
+            if table.get(object_id.as_bytes().as_slice())?.is_some() {
+                held.insert(object_id);
+            }
+        }
+        Ok(held)
+    }
+
     /// Deletes the durable channel objects `object_ids` names, those this
     /// store holds, in one durable write (P-MODERATION-SCALE: content a
     /// purge or prune covers keeps its signed operations as chain evidence
@@ -1827,6 +1851,13 @@ fn commit_batch_in_transaction(
 
     apply_index_delta_with_chain_rows(write, &batch.index, &mut chain_rows)?;
 
+    let mut stale_key_bundles = Vec::new();
+    for listing in &batch.key_bundle_listings {
+        stale_key_bundles.extend(crate::room_scoped_key_bundle::list_in_write(
+            write, listing,
+        )?);
+    }
+
     if batch.deletion_work && any_operation_committed {
         // S6: the room's deletion work joins the admission's own write, so a commit that does not
         // land never leaves the room marked, and a marked room never lacks the operations that
@@ -1856,6 +1887,7 @@ fn commit_batch_in_transaction(
         operations: operation_outcomes,
         objects: object_outcomes,
         heads: outcome_heads,
+        stale_key_bundles,
     })
 }
 
@@ -1926,6 +1958,8 @@ pub enum RoomScopedAdmissionError {
     /// its rows could not be read; nothing was written.
     #[error(transparent)]
     PendingSend(#[from] crate::PendingSendError),
+    #[error(transparent)]
+    KeyBundle(#[from] crate::RoomScopedKeyBundleError),
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error(transparent)]
@@ -2183,6 +2217,7 @@ mod tests {
             objects: BoundedVec::new(Vec::new()).unwrap(),
             index: RoomScopedIndexDelta::default(),
             deletion_work: false,
+            key_bundle_listings: Vec::new(),
         }
     }
 

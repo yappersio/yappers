@@ -69,7 +69,7 @@
 //! Owner decision 2026-10-24: photos are latest-state only, as cards are. A
 //! fetched copy of a photo goes once no stored card of its member in any
 //! Space names it -- a newer card names another, or the member's cards were
-//! dropped ([`release_member_photos`]) -- and the local account's own old
+//! dropped ([`release_member_blobs`]) -- and the local account's own old
 //! photos go once its profile shows another ([`custody_own_member_photo`]).
 //!
 //! ## The friend invite
@@ -118,6 +118,7 @@ use std::{
 };
 
 use hub_core::{
+    bot_commands::{BotCommandsRef, derive_bot_commands_content_id},
     domain::ProfileSmallAvatar,
     ids::{AccountId, CiphertextBlobHash, ContentId, RoomId, RoomOperationId, RoomScopeId},
     limits::{
@@ -780,7 +781,7 @@ impl SessionMemberProfiles {
                 return;
             }
         };
-        release_member_photos(&self.app, puts.replaced_photos);
+        release_member_blobs(&self.app, puts.replaced_photos, puts.replaced_commands);
         for (card, outcome) in checked.into_iter().zip(puts.outcomes) {
             let unsigned = &card.unsigned;
             match outcome {
@@ -1349,46 +1350,68 @@ fn release_own_old_member_photos(
 }
 
 /// Owner decision 2026-10-24: releases this device's fetched copy of each of
-/// `photos` -- a member's photo that a newer card of it, or the removal of
-/// its card, left unnamed in one Space -- unless a stored card of that member
-/// in any Space still names it. Only the copy goes
+/// `photos` and `commands` -- a member's photo or bot command list that a
+/// newer card of it, the cache's eviction or the removal of its card left
+/// unnamed in one Space -- unless a stored card of that member in any Space
+/// still names it. Only the copy goes
 /// (`PhysicalBlobOwnerKind::ScopedAttachmentCopy`); a mirrored Space's
 /// files stay. The blob then waits for the content collection, as a copy the
-/// cache settings release does. Best effort: a photo kept by mistake is still
+/// cache settings release does. Best effort: a blob kept by mistake is still
 /// a copy those settings bound.
-fn release_member_photos(app: &HubApp, photos: Vec<(AccountId, MemberPhoto)>) {
-    if photos.is_empty() {
+fn release_member_blobs(
+    app: &HubApp,
+    photos: Vec<(AccountId, MemberPhoto)>,
+    commands: Vec<(AccountId, BotCommandsRef)>,
+) {
+    if photos.is_empty() && commands.is_empty() {
         return;
     }
     let Some(now_ms) = presence_now_ms() else {
         return;
     };
-    let photos: BTreeSet<_> = photos
-        .into_iter()
-        .map(|(account_id, photo)| (account_id, photo.hash, photo.bytes))
-        .collect();
-    let mut removals = Vec::new();
-    for (account_id, hash, bytes) in photos {
-        match app.store().room_scoped_member_photo_named(account_id, hash) {
-            Ok(false) => {}
-            Ok(true) => continue,
-            Err(error) => {
-                tracing::debug!(
-                    ?error,
-                    "scoped member profiles: a photo's cards were not read"
-                );
-                continue;
-            }
-        }
-        let content_id = derive_member_photo_content_id(account_id, &MemberPhoto { hash, bytes });
-        removals.push(PhysicalBlobOwnerRemoval {
+    let still_named = |named: Result<bool, hub_store::RoomScopedMemberProfileError>| {
+        named.unwrap_or_else(|error| {
+            tracing::debug!(
+                ?error,
+                "scoped member profiles: a member blob's cards were not read"
+            );
+            true
+        })
+    };
+    let copy =
+        |hash: CiphertextBlobHash, bytes: u32, content_id: ContentId| PhysicalBlobOwnerRemoval {
             key: PhysicalBlobKey::from_bytes(*hash.as_bytes()),
             exact_bytes: u64::from(bytes),
             owners: vec![PhysicalBlobOwner {
                 kind: PhysicalBlobOwnerKind::ScopedAttachmentCopy(content_id),
             }],
             now_ms,
-        });
+        };
+    let photos: BTreeSet<_> = photos
+        .into_iter()
+        .map(|(account_id, photo)| (account_id, photo.hash, photo.bytes))
+        .collect();
+    let commands: BTreeSet<_> = commands
+        .into_iter()
+        .map(|(account_id, commands)| (account_id, commands.hash, commands.bytes))
+        .collect();
+    let mut removals = Vec::new();
+    for (account_id, hash, bytes) in photos {
+        if !still_named(app.store().room_scoped_member_photo_named(account_id, hash)) {
+            let content_id =
+                derive_member_photo_content_id(account_id, &MemberPhoto { hash, bytes });
+            removals.push(copy(hash, bytes, content_id));
+        }
+    }
+    for (account_id, hash, bytes) in commands {
+        if !still_named(
+            app.store()
+                .room_scoped_member_commands_named(account_id, hash),
+        ) {
+            let content_id =
+                derive_bot_commands_content_id(account_id, &BotCommandsRef { hash, bytes });
+            removals.push(copy(hash, bytes, content_id));
+        }
     }
     remove_photo_owners(app, &removals);
 }
@@ -1700,18 +1723,28 @@ pub(super) fn local_member_name(app: &HubApp, local_account_id: AccountId) -> Op
 /// `state` any more (see the module doc's "Removal").
 pub(super) fn drop_lost(app: &HubApp, room_id: RoomId, state: &GovernanceState) {
     let profiles = app.scoped_room_runtime.member_profiles();
-    let (lost, photos): (Vec<AccountId>, Vec<_>) = profiles.with_held(app, room_id, |names| {
-        let lost: Vec<_> = names
-            .by_account
-            .values()
-            .filter(|name| !state.is_member(name.account_id))
-            .collect();
-        let photos = lost
-            .iter()
-            .filter_map(|name| Some((name.account_id, name.photo?)))
-            .collect();
-        (lost.iter().map(|name| name.account_id).collect(), photos)
-    });
+    #[allow(clippy::type_complexity)]
+    let (lost, photos, commands): (Vec<AccountId>, Vec<_>, Vec<_>) =
+        profiles.with_held(app, room_id, |names| {
+            let lost: Vec<_> = names
+                .by_account
+                .values()
+                .filter(|name| !state.is_member(name.account_id))
+                .collect();
+            let photos = lost
+                .iter()
+                .filter_map(|name| Some((name.account_id, name.photo?)))
+                .collect();
+            let commands = lost
+                .iter()
+                .filter_map(|name| Some((name.account_id, name.commands?)))
+                .collect();
+            (
+                lost.iter().map(|name| name.account_id).collect(),
+                photos,
+                commands,
+            )
+        });
     if lost.is_empty() {
         return;
     }
@@ -1721,7 +1754,7 @@ pub(super) fn drop_lost(app: &HubApp, room_id: RoomId, state: &GovernanceState) 
     {
         Ok(_) => {
             profiles.note_dropped(room_id, &lost);
-            release_member_photos(app, photos);
+            release_member_blobs(app, photos, commands);
         }
         Err(error) => {
             tracing::debug!(
@@ -1736,15 +1769,20 @@ pub(super) fn drop_lost(app: &HubApp, room_id: RoomId, state: &GovernanceState) 
 /// Drops every stored card of `room_id`, which the local account left or was
 /// removed from (see the module doc's "Removal").
 pub(super) fn clear(app: &HubApp, room_id: RoomId) {
-    let photos: Vec<_> = app
+    let names = app
         .store()
         .room_scoped_member_names(room_id)
-        .unwrap_or_default()
-        .into_iter()
+        .unwrap_or_default();
+    let photos: Vec<_> = names
+        .iter()
         .filter_map(|name| Some((name.account_id, name.photo?)))
         .collect();
+    let commands: Vec<_> = names
+        .iter()
+        .filter_map(|name| Some((name.account_id, name.commands?)))
+        .collect();
     match app.store().clear_room_scoped_member_profiles(room_id) {
-        Ok(_) => release_member_photos(app, photos),
+        Ok(_) => release_member_blobs(app, photos, commands),
         Err(error) => tracing::debug!(
             ?error,
             "scoped member profiles: clearing a left Space failed"
@@ -2142,7 +2180,7 @@ mod tests {
             .store()
             .put_room_scoped_member_profiles(&[card])
             .unwrap();
-        release_member_photos(app, puts.replaced_photos);
+        release_member_blobs(app, puts.replaced_photos, puts.replaced_commands);
     }
 
     /// Owner decision 2026-10-24: a replaced photo's copy goes once no card of
@@ -2195,6 +2233,52 @@ mod tests {
         put(&app, &photo_card(1, 9, 2, None));
         assert!(!holds(&app, photo(3), copy_of(9, photo(3))));
         assert!(holds(&app, photo(3), mirror_of(9, photo(3))));
+    }
+
+    /// A remote bot's fetched command list goes as its photo does: once a
+    /// newer card names another list, and once its card is dropped, unless a
+    /// card of it in another Space still names it.
+    #[tokio::test]
+    async fn an_old_bot_command_list_copy_is_released() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = HubApp::open(Some(directory.path())).unwrap();
+        let list = |byte: u8| BotCommandsRef {
+            hash: CiphertextBlobHash::from_bytes([byte; 32]),
+            bytes: 100,
+        };
+        let card = |room: u8, revision: u64, commands: BotCommandsRef| {
+            let mut card = photo_card(room, 7, revision, None);
+            card.unsigned.ext.automated = Some(true);
+            card.unsigned.ext.commands = Some(commands);
+            card
+        };
+        let copy_of = |commands: BotCommandsRef| {
+            PhysicalBlobOwnerKind::ScopedAttachmentCopy(derive_bot_commands_content_id(
+                AccountId::from_bytes([7; 32]),
+                &commands,
+            ))
+        };
+        // `hold` and `holds` key a blob by a photo's hash and length.
+        let as_photo = |commands: BotCommandsRef| MemberPhoto {
+            hash: commands.hash,
+            bytes: commands.bytes,
+        };
+        put(&app, &card(1, 1, list(1)));
+        put(&app, &card(2, 1, list(3)));
+        hold(&app, as_photo(list(1)), copy_of(list(1)));
+        hold(&app, as_photo(list(3)), copy_of(list(3)));
+
+        put(&app, &card(1, 2, list(2)));
+        assert!(
+            !holds(&app, as_photo(list(1)), copy_of(list(1))),
+            "a replaced list goes"
+        );
+
+        clear(&app, RoomId::from_bytes([2; 32]));
+        assert!(
+            !holds(&app, as_photo(list(3)), copy_of(list(3))),
+            "a dropped card's list goes"
+        );
     }
 
     /// Owner decision 2026-10-24: the local account keeps only the photo its

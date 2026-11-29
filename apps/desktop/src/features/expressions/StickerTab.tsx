@@ -20,13 +20,15 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubSearchField } from "../../shared/ui/primitive/HubSearchField";
 import { toast } from "../../shared/ui/overlay/toast";
 import { AddPackDialog } from "./AddPackDialog";
-import { AddStickerDialog, packTitle } from "./AddStickerDialog";
+import { AddStickerDialog } from "./AddStickerDialog";
 import { ImportPackDialog } from "./ImportPackDialog";
 import {
+  packDisplayTitle,
   packStickers,
   spaceStickerKey,
   usePersonalStickers,
 } from "./personalStickerStore";
+import { StickerCatalogDialog } from "./StickerCatalogDialog";
 import {
   BUILTIN_STICKER_PACKS,
   builtinStickerBytes,
@@ -83,6 +85,7 @@ export function StickerTab({
   const [choosingPack, setChoosingPack] = useState(false);
   const [adding, setAdding] = useState(false);
   const [importingPack, setImportingPack] = useState(false);
+  const [cataloging, setCataloging] = useState(false);
 
   useEffect(() => {
     usePersonalStickers.getState().reload();
@@ -215,11 +218,11 @@ export function StickerTab({
         {personalPacks.map(({ pack: own, stickers }) => (
           <section key={own.id} className="hub-expression-sticker-section">
             <h3 data-type="caption" className="hub-expression-sticker-heading">
-              {packTitle(own, text.packs.defaultTitle)}
+              {packDisplayTitle(own, locale, text.packs.defaultTitle)}
             </h3>
             <div
               role="grid"
-              aria-label={packTitle(own, text.packs.defaultTitle)}
+              aria-label={packDisplayTitle(own, locale, text.packs.defaultTitle)}
               aria-rowcount={Math.ceil(stickers.length / 4)}
               aria-colcount={4}
               className="hub-expression-sticker-grid"
@@ -321,10 +324,24 @@ export function StickerTab({
             setChoosingPack(false);
             setImportingPack(true);
           }}
+          onBrowsePacks={() => {
+            setChoosingPack(false);
+            setCataloging(true);
+          }}
         />
       )}
-      {adding && <AddStickerDialog open onClose={() => setAdding(false)} />}
+      {adding && (
+        <AddStickerDialog
+          open
+          onClose={() => setAdding(false)}
+          onBrowsePacks={() => {
+            setAdding(false);
+            setCataloging(true);
+          }}
+        />
+      )}
       {importingPack && <ImportPackDialog open onClose={() => setImportingPack(false)} />}
+      {cataloging && <StickerCatalogDialog open onClose={() => setCataloging(false)} />}
     </div>
   );
 }

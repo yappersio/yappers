@@ -263,8 +263,8 @@ async fn check_provider(
                 .proposals
                 .as_slice()
                 .iter()
-                .map(|slot| slot.decode())
-                .collect::<Result<Vec<_>, _>>()?;
+                .map(|slot| Ok((slot.decode()?, batch.device, batch.generation)))
+                .collect::<Result<Vec<_>, hub_core::codec::CanonicalWireError>>()?;
             let epoch = app
                 .store()
                 .mailbox()

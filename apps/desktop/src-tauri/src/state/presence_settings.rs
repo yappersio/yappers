@@ -317,11 +317,15 @@ impl DesktopState {
             .map(super::scoped_spaces::parse_scoped_operation_id)
             .transpose()?;
         self.ready_account()?;
-        let account_ids = self
-            .app
-            .scoped_rooms()
-            .thread_typers(room_id, channel_id, thread)
-            .map_err(map_scoped_room_error)?;
+        // A chat-locked Space names no typer while the Locked chats session is closed.
+        let account_ids = if self.chat_lock_blocks(hub_store::ChatLockTarget::room(room_id)) {
+            Vec::new()
+        } else {
+            self.app
+                .scoped_rooms()
+                .thread_typers(room_id, channel_id, thread)
+                .map_err(map_scoped_room_error)?
+        };
         Ok(ScopedChannelTypers::from(&ScopedTypingChange {
             room_id,
             channel_id,

@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "overlays",
-  "description": "The draw overlay, the control glow and the Stop pill: static pages that hold no application state. Only the pill may invoke the one command that stops control.",
-  "windows": ["draw-overlay", "control-glow", "control-pill"],
+  "description": "The Stop pill: a static page that holds no application state and may invoke only the one command that stops control. The draw overlay and the control glow get no IPC at all.",
+  "windows": ["control-pill"],
   "platforms": ["macOS", "windows", "linux"],
   "permissions": ["allow-screen-share-stop-control"]
 }

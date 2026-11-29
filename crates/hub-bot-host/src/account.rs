@@ -256,6 +256,29 @@ pub enum AccountCall {
         content_type: String,
         payload: Vec<u8>,
     },
+    /// The profile pieces of an "Add a bot" card:
+    /// `{"name", "about", "automated", "avatarPng", "commands": [{"name","description"}]}`.
+    BotCard,
+    /// Whether this account is currently a member of `space`.
+    IsMember {
+        space: String,
+    },
+    /// Whether `request`'s device is one of its requester's current devices
+    /// in this account's own copy of the requester's governance (`{"known"}`):
+    /// the proof that an add request claiming an owner is that owner's.
+    BotAddRequesterKnown {
+        request: hub_core::bot_add::BotAddRequest,
+    },
+    /// Whether `code` is a live bot add code of this account.
+    BotAddCodeLives {
+        code: String,
+    },
+    /// Whether `request`'s device signature matches one of the requester's
+    /// current devices in `space`.
+    VerifyBotAddRequest {
+        space: String,
+        request: hub_core::bot_add::BotAddRequest,
+    },
     /// The account, Spaces, mirrors and network.
     Status,
 }
@@ -275,6 +298,8 @@ pub trait BotAccount: Send + Sync + 'static {
     fn subscribe_owner_packets(
         &self,
     ) -> tokio::sync::broadcast::Receiver<hub_app::bot_owner::BotOwnerPacket>;
+    /// Every "Add a bot" call this account's endpoint receives.
+    fn subscribe_bot_add_calls(&self) -> tokio::sync::mpsc::UnboundedReceiver<hub_app::BotAddCall>;
     /// Every channel Yapp update this device stores, after the host subscribed.
     fn subscribe_yapp_updates(
         &self,

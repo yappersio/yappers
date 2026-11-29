@@ -1,5 +1,6 @@
 import { create } from "zustand";
 
+import type { Locale } from "../../i18n/locale";
 import { accountStorage } from "../../shared/storage/scopedStorage";
 import {
   expressionsDelete,
@@ -22,6 +23,36 @@ export interface PersonalSticker {
   keywords: string[];
 }
 
+/** The signed catalog a downloaded pack came from; its id+version make updates replace it. */
+export interface CatalogPackInfo {
+  id: string;
+  version: string;
+  /** The catalog's title per language, so a locale change keeps the name. */
+  title: Record<string, string>;
+  author: string;
+  license: string;
+}
+
+/** One catalog sticker ready to join the document. */
+export interface CatalogPackSticker {
+  stickerId: string;
+  title: string;
+  keywords: string[];
+  width: number;
+  height: number;
+  encodedBytes: number;
+}
+
+/** One installed catalog pack: what `sticker_catalog_install` answers. */
+export interface CatalogPackInstall {
+  id: string;
+  version: string;
+  title: Record<string, string>;
+  author: string;
+  license: string;
+  stickers: CatalogPackSticker[];
+}
+
 /** One of the person's own packs: an ordered list of their stickers. */
 export interface PersonalPack {
   id: string;
@@ -34,6 +65,8 @@ export interface PersonalPack {
   source?: string;
   /** The manifest hash of a public pack copied from its peers, which this device then serves. */
   copiedFrom?: string;
+  /** A pack downloaded from the signed catalog. */
+  catalog?: CatalogPackInfo;
 }
 
 export interface PersonalStickerDocument {
@@ -63,6 +96,19 @@ function validSticker(value: unknown): value is PersonalSticker {
   );
 }
 
+const CATALOG_PACK_ID = /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/u;
+
+function validCatalogPack(value: unknown): value is CatalogPackInfo {
+  if (typeof value !== "object" || value === null) return false;
+  const catalog = value as Record<string, unknown>;
+  if (typeof catalog.id !== "string" || !CATALOG_PACK_ID.test(catalog.id)) return false;
+  if (typeof catalog.version !== "string" || catalog.version.length === 0) return false;
+  if (typeof catalog.author !== "string" || typeof catalog.license !== "string") return false;
+  if (typeof catalog.title !== "object" || catalog.title === null || Array.isArray(catalog.title)) return false;
+  const title = catalog.title as Record<string, unknown>;
+  return typeof title.en === "string" && Object.values(title).every((text) => typeof text === "string");
+}
+
 function validPack(value: unknown): value is PersonalPack {
   if (typeof value !== "object" || value === null) return false;
   const pack = value as Record<string, unknown>;
@@ -74,7 +120,8 @@ function validPack(value: unknown): value is PersonalPack {
     Array.isArray(pack.stickerIds) &&
     pack.stickerIds.every((id) => typeof id === "string") &&
     (pack.source === undefined || typeof pack.source === "string") &&
-    (pack.copiedFrom === undefined || (typeof pack.copiedFrom === "string" && /^[0-9a-f]{64}$/.test(pack.copiedFrom)))
+    (pack.copiedFrom === undefined || (typeof pack.copiedFrom === "string" && /^[0-9a-f]{64}$/.test(pack.copiedFrom))) &&
+    (pack.catalog === undefined || validCatalogPack(pack.catalog))
   );
 }
 
@@ -125,6 +172,14 @@ function writePersonalStickers(document: PersonalStickerDocument): void {
 export function newPackId(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(16));
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/** A pack's shown name: a catalog pack follows the current locale; a personal one keeps its title. */
+export function packDisplayTitle(pack: PersonalPack, locale: Locale, fallback: string): string {
+  if (pack.catalog !== undefined) {
+    return pack.catalog.title[locale] ?? pack.catalog.title.en ?? (pack.title === "" ? fallback : pack.title);
+  }
+  return pack.title === "" ? fallback : pack.title;
 }
 
 /** The stickers of `pack`, in its order. */
@@ -235,6 +290,12 @@ interface PersonalStickerState {
   toggleFavourite(key: string): void;
   /** Makes a pack and answers its id. */
   createPack(title: string, options?: { public?: boolean; source?: string; copiedFrom?: string }): string;
+  /**
+   * Adds or replaces one downloaded catalog pack. An update keeps its place,
+   * swaps its stickers and deletes files no pack holds any more; stickers
+   * already sent in chats are untouched.
+   */
+  upsertCatalogPack(pack: CatalogPackInstall): string;
   renamePack(id: string, title: string): void;
   movePack(id: string, delta: -1 | 1): void;
   setPackPublic(id: string, value: boolean): void;
@@ -346,6 +407,55 @@ export const usePersonalStickers = create<PersonalStickerState>((set, get) => {
           },
         ],
       });
+      return id;
+    },
+    upsertCatalogPack(pack) {
+      const document = get().document;
+      const existing = document.packs.find((entry) => entry.catalog?.id === pack.id);
+      const stickerIds = pack.stickers.map((sticker) => sticker.stickerId);
+      const held = new Set(document.stickers.map((sticker) => sticker.id));
+      const added = pack.stickers
+        .filter((sticker) => !held.has(sticker.stickerId))
+        .map((sticker) => ({
+          id: sticker.stickerId,
+          title: stickerTitle(sticker.title),
+          width: sticker.width,
+          height: sticker.height,
+          encodedBytes: sticker.encodedBytes,
+          createdAtMs: Date.now(),
+          keywords: sticker.keywords.slice(0, 8),
+        }));
+      const stickers = [...document.stickers, ...added];
+      const catalog = {
+        id: pack.id,
+        version: pack.version,
+        title: pack.title,
+        author: pack.author,
+        license: pack.license,
+      };
+      if (existing !== undefined) {
+        commit(prune({
+          ...document,
+          stickers,
+          packs: document.packs.map((entry) =>
+            entry.id === existing.id
+              ? { ...entry, title: pack.title.en ?? entry.title, stickerIds, catalog }
+              : entry),
+        }));
+        return existing.id;
+      }
+      const id = newPackId();
+      commit(prune({
+        ...document,
+        stickers,
+        packs: [...document.packs, {
+          id,
+          title: pack.title.en ?? "",
+          public: false,
+          stickerIds,
+          catalog,
+        }],
+      }));
       return id;
     },
     renamePack(id, title) {

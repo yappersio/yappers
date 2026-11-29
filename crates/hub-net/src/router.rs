@@ -200,6 +200,26 @@ impl KnownPeerEndpoints {
             .contains(endpoint)
     }
 
+    /// How `endpoint` is known: through the account (its devices, its
+    /// contacts), only as a Space member, or not at all.
+    #[must_use]
+    pub fn standing(&self, endpoint: &iroh::EndpointId) -> crate::PeerStanding {
+        let state = self.state.read().unwrap_or_else(|error| error.into_inner());
+        let named = |group| {
+            state
+                .groups
+                .get(&group)
+                .is_some_and(|endpoints| endpoints.contains(endpoint))
+        };
+        if named(KnownPeerGroup::Account) {
+            crate::PeerStanding::Account
+        } else if named(KnownPeerGroup::Spaces) {
+            crate::PeerStanding::SpaceMember
+        } else {
+            crate::PeerStanding::Stranger
+        }
+    }
+
     fn knows_address(&self, ip: IpAddr, now: Instant) -> bool {
         self.state
             .read()
@@ -259,11 +279,13 @@ pub enum HubProtocol {
     AccountBackup,
     /// Stickers: public sticker pack items by hash, from any holder.
     StickerPack,
+    /// Bots: the card preview and the signed add request.
+    BotAdd,
 }
 
 impl HubProtocol {
     /// Every Hub protocol.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::FriendRequest,
         Self::FriendPacket,
         Self::DeviceSync,
@@ -281,6 +303,7 @@ impl HubProtocol {
         Self::ProfilePhoto,
         Self::AccountBackup,
         Self::StickerPack,
+        Self::BotAdd,
     ];
 
     #[must_use]
@@ -303,6 +326,7 @@ impl HubProtocol {
             Self::ProfilePhoto => ALPN_PROFILE_PHOTO,
             Self::AccountBackup => ALPN_ACCOUNT_BACKUP,
             Self::StickerPack => hub_core::ALPN_STICKER_PACK,
+            Self::BotAdd => hub_core::ALPN_BOT_ADD,
         }
     }
 
@@ -326,6 +350,7 @@ impl HubProtocol {
             Self::ProfilePhoto => "profile-photo",
             Self::AccountBackup => "account-backup",
             Self::StickerPack => "sticker-pack",
+            Self::BotAdd => "bot-add",
         }
     }
 }
@@ -757,11 +782,11 @@ impl<H: HubProtocolHandler> ProtocolHandler for BoundedProtocolHandler<H> {
         if let Some(ip) = direct_ip {
             known_peers.note_direct_connection(connection.remote_id(), ip, Instant::now());
         }
-        let known = known_peers.contains(&connection.remote_id());
-        let permit = match self.runtime.try_acquire_inbound_connection(
+        let standing = known_peers.standing(&connection.remote_id());
+        let permit = match self.runtime.try_acquire_inbound_connection_as(
             connection.remote_id(),
             direct_ip,
-            known,
+            standing,
         ) {
             Ok(permit) => permit,
             Err(error) => {

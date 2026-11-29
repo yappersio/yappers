@@ -56,7 +56,6 @@ pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[
     "dm_history_share_pending",
     "dm_history_share_state",
     "friend_request_sources",
-    "friend_short_code",
     "get_account_sync_diagnostic",
     "get_activity_page",
     "get_app_health",
@@ -77,11 +76,7 @@ pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[
     "get_start_with_windows",
     "get_startup_phase",
     "get_startup_store_notice",
-    "gif_provider_key_clear",
     "gif_provider_key_presence",
-    "gif_provider_key_set",
-    "gif_provider_key_test",
-    "gif_provider_page",
     "link_previews_get",
     "lock_indicators",
     "lock_settings_status",
@@ -93,7 +88,6 @@ pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[
     "pending_sends_discard",
     "pending_sends_list",
     "pending_sends_mark",
-    "permanent_friend_code",
     "profile_avatar",
     "push_settings_get",
     "push_token_updated",
@@ -162,7 +156,6 @@ pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[
     "scoped_voice_state",
     "scoped_word_filter",
     "scoped_automod",
-    "scoped_set_automod",
     "screen_share_disarm_capture",
     "screen_share_subscription_status",
     "screen_share_report_media_error",
@@ -202,12 +195,22 @@ pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[
 /// Kept for the exhaustive split; the guard itself only reads the allow list.
 #[cfg(test)]
 pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
+    "gif_provider_key_clear",
+    "gif_provider_key_set",
+    "gif_provider_key_test",
+    "gif_provider_page",
+    "scoped_set_automod",
+    // Each read may make a code and always publishes a fresh friend invite under it.
+    "friend_short_code",
+    "permanent_friend_code",
     "bot_owner_confirm",
     "bot_owner_issue_code",
     "bot_owner_enter_code",
     "bot_owner_bots",
     "bot_owner_control",
     "bot_owner_unpair",
+    "bot_add_preview",
+    "bot_add_request",
     "local_bot_create",
     "local_bot_list",
     "local_bot_control",
@@ -570,6 +573,9 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "start_account_restore_empty",
     "start_device_pairing",
     "start_device_pairing_from_code",
+    "sticker_catalog_cover",
+    "sticker_catalog_fetch",
+    "sticker_catalog_install",
     "sticker_pack_copy",
     "sticker_pack_copy_cancel",
     "sticker_pack_copy_progress",
@@ -760,5 +766,35 @@ mod tests {
         // Stopping a preview only silences this device, so a lock never
         // keeps one playing.
         assert!(ALLOWED_WHILE_LOCKED.contains(&"soundboard_stop_preview"));
+    }
+
+    /// A locked app changes no Space rule and neither changes, uses nor sends the stored GIF
+    /// provider key; only whether a key is set stays readable.
+    #[test]
+    fn rule_and_provider_key_commands_are_refused_while_locked() {
+        for command in [
+            "scoped_set_automod",
+            "scoped_set_word_filter",
+            "gif_provider_key_set",
+            "gif_provider_key_clear",
+            "gif_provider_key_test",
+            "gif_provider_page",
+        ] {
+            assert!(REFUSED_WHILE_LOCKED.contains(&command), "{command}");
+            assert!(!ALLOWED_WHILE_LOCKED.contains(&command), "{command}");
+        }
+    }
+
+    /// H5: a locked app publishes no friend invite: asking for the short or the permanent friend
+    /// code may make one and always publishes a fresh invite under it. Only the local read of the
+    /// code already made stays allowed (the hidden identity strip); the republisher keeps live
+    /// codes resolvable on its own.
+    #[test]
+    fn friend_code_publication_is_refused_while_locked() {
+        for command in ["friend_short_code", "permanent_friend_code"] {
+            assert!(REFUSED_WHILE_LOCKED.contains(&command), "{command}");
+            assert!(!ALLOWED_WHILE_LOCKED.contains(&command), "{command}");
+        }
+        assert!(ALLOWED_WHILE_LOCKED.contains(&"current_friend_short_code"));
     }
 }

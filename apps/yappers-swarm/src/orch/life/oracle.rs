@@ -283,6 +283,9 @@ pub struct MembershipExpectation {
     pub members: BTreeSet<String>,
     pub roles: BTreeMap<String, String>,
     pub channels: BTreeSet<String>,
+    /// The app account ids the swarm created; any other id a device lists is
+    /// an outside member and is ignored.
+    pub known: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -293,6 +296,8 @@ pub struct MembershipObservation {
     pub members: BTreeSet<String>,
     pub roles: BTreeMap<String, String>,
     pub channels: BTreeSet<String>,
+    /// Members the swarm did not create (ignored by the check).
+    pub outside_members: BTreeSet<String>,
 }
 
 #[must_use]
@@ -314,7 +319,15 @@ pub fn check_membership(
         ));
         return findings;
     }
-    if observation.members != expectation.members {
+    // Accounts the swarm did not create (a person who joined from the real
+    // app) are outside members: they are listed, never a mismatch.
+    let members: BTreeSet<String> = observation
+        .members
+        .iter()
+        .filter(|account| expectation.known.contains(*account))
+        .cloned()
+        .collect();
+    if members != expectation.members {
         findings.push(hard(
             "life_membership",
             Some(&observation.device),
@@ -325,19 +338,19 @@ pub fn check_membership(
                 expectation.space,
                 observation.device,
                 expectation.members,
-                observation.members,
-                expectation
-                    .members
-                    .difference(&observation.members)
-                    .collect::<Vec<_>>(),
-                observation
-                    .members
-                    .difference(&expectation.members)
-                    .collect::<Vec<_>>()
+                members,
+                expectation.members.difference(&members).collect::<Vec<_>>(),
+                members.difference(&expectation.members).collect::<Vec<_>>()
             ),
         ));
     }
-    if observation.roles != expectation.roles {
+    let roles: BTreeMap<String, String> = observation
+        .roles
+        .iter()
+        .filter(|(account, _)| expectation.known.contains(*account))
+        .map(|(account, role)| (account.clone(), role.clone()))
+        .collect();
+    if roles != expectation.roles {
         findings.push(hard(
             "life_roles",
             Some(&observation.device),
@@ -345,7 +358,7 @@ pub fn check_membership(
             Some(&expectation.space),
             format!(
                 "{} at {}: expected roles {:?}; saw {:?}",
-                expectation.space, observation.device, expectation.roles, observation.roles
+                expectation.space, observation.device, expectation.roles, roles
             ),
         ));
     }
@@ -571,6 +584,7 @@ mod tests {
             members: BTreeSet::from(["a00".to_owned(), "a01".to_owned()]),
             roles: BTreeMap::new(),
             channels: BTreeSet::new(),
+            known: BTreeSet::from(["a00".to_owned(), "a01".to_owned()]),
         };
         let observation = MembershipObservation {
             device: "a00-d1".to_owned(),
@@ -696,12 +710,41 @@ mod tests {
     }
 
     #[test]
+    fn a_human_member_is_an_outside_member_not_a_violation() {
+        let expectation = MembershipExpectation {
+            space: "s1".to_owned(),
+            members: BTreeSet::from(["a00".to_owned(), "a01".to_owned()]),
+            roles: BTreeMap::new(),
+            channels: BTreeSet::from(["c1".to_owned()]),
+            known: BTreeSet::from(["a00".to_owned(), "a01".to_owned()]),
+        };
+        let observation = MembershipObservation {
+            device: "a00-d1".to_owned(),
+            account: "a00".to_owned(),
+            listed: true,
+            members: BTreeSet::from([
+                "a00".to_owned(),
+                "a01".to_owned(),
+                "human-account".to_owned(),
+            ]),
+            roles: BTreeMap::from([("human-account".to_owned(), "role-1".to_owned())]),
+            channels: expectation.channels.clone(),
+            outside_members: BTreeSet::from(["human-account".to_owned()]),
+        };
+        assert!(
+            check_membership(&expectation, &observation).is_empty(),
+            "the human's id must not count as an extra member or role"
+        );
+    }
+
+    #[test]
     fn membership_must_match_members_roles_and_channels() {
         let expectation = MembershipExpectation {
             space: "s1".to_owned(),
             members: BTreeSet::from(["a00".to_owned(), "a01".to_owned()]),
             roles: BTreeMap::from([("a01".to_owned(), "role-1".to_owned())]),
             channels: BTreeSet::from(["c1".to_owned()]),
+            known: BTreeSet::from(["a00".to_owned(), "a01".to_owned()]),
         };
         let good = MembershipObservation {
             device: "a00-d1".to_owned(),
@@ -710,6 +753,7 @@ mod tests {
             members: expectation.members.clone(),
             roles: expectation.roles.clone(),
             channels: expectation.channels.clone(),
+            ..MembershipObservation::default()
         };
         assert!(check_membership(&expectation, &good).is_empty());
         let bad = MembershipObservation {

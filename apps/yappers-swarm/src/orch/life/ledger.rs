@@ -21,6 +21,10 @@ pub struct LifeLedger {
     pub seed: u64,
     /// Plan account -> app account id, seeded after setup.
     pub account_ids: BTreeMap<String, String>,
+    /// Account ids a bot's member list showed that the swarm did not create
+    /// (a person who joined from the real app); membership checks ignore
+    /// them and the report lists them.
+    pub outside_members: BTreeSet<String>,
     pub actions: Vec<LifeActionRecord>,
     /// Accepted friend pairs, canonical.
     pub friends: BTreeSet<(String, String)>,

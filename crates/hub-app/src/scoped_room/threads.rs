@@ -34,8 +34,9 @@ use hub_store::{
 
 use super::{
     ScopedMessageContent, ScopedMessageCursor, ScopedMessagePage, ScopedProjectionError,
-    ScopedRoomError, ScopedRoomUseCases, authoring, channel_settings, derived, governance, index,
-    index::PermissionTarget, projection::MAX_SCOPED_MESSAGE_PAGE_MESSAGES,
+    ScopedRoomError, ScopedRoomUseCases, ScopedSendPace, authoring, channel_settings, derived,
+    governance, index, index::PermissionTarget, member_moderation,
+    projection::MAX_SCOPED_MESSAGE_PAGE_MESSAGES,
 };
 use crate::StateInvalidationScope;
 
@@ -777,9 +778,9 @@ impl ScopedRoomUseCases {
     }
 
     /// Changes the settings of the thread `thread_id` (its `THREAD_CREATED`)
-    /// in `channel_id` (`THREAD_UPDATED`): locking or hiding, or changing a
-    /// thread another member started, needs `manage_threads`. Returns the
-    /// update's own id.
+    /// in `channel_id` (`THREAD_UPDATED`): locking or hiding, changing a
+    /// thread another member started, or changing a locked or hidden one,
+    /// needs `manage_threads`. Returns the update's own id.
     pub fn update_thread(
         &self,
         device: &DeviceKeyBundle,
@@ -805,11 +806,13 @@ impl ScopedRoomUseCases {
             ext: Default::default(),
         };
         let account_id = self.local_account_id()?;
-        let needed = if action.moderates() || thread.creator != account_id {
-            RoomPermissions::MANAGE_THREADS
-        } else {
-            RoomPermissions::NONE
-        };
+        let needed =
+            if action.moderates() || thread.creator != account_id || thread.locked || thread.hidden
+            {
+                RoomPermissions::MANAGE_THREADS
+            } else {
+                RoomPermissions::NONE
+            };
         self.author_thread_record(
             device,
             room_id,
@@ -976,7 +979,8 @@ impl ScopedRoomUseCases {
 
     /// Signs and commits one thread or forum governance record of
     /// `channel_id` after the checks every one runs: membership, a live text
-    /// or forum channel the account reads, and `needed` there.
+    /// or forum channel the account reads, `needed` there, and no timeout --
+    /// a thread record signed in one has no effect on any device.
     fn author_thread_record(
         &self,
         device: &DeviceKeyBundle,
@@ -1013,6 +1017,14 @@ impl ScopedRoomUseCases {
             return Err(ScopedRoomError::Rejected(
                 ScopedRejectReason::ThreadPermissionDenied,
             ));
+        }
+        if let Some(retry_at_ms) = member_moderation::timed_out_until(&state, account_id, now_ms) {
+            return Err(ScopedRoomError::SendPaced {
+                room_id,
+                channel_id,
+                pace: ScopedSendPace::TimedOut,
+                retry_at_ms,
+            });
         }
         let channel = authoring::channel_scope(room_id, channel_id);
         let operation = governance::sign(

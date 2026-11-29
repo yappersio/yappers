@@ -189,7 +189,8 @@ pub use room_scoped_join_request::{
 };
 mod room_scoped_key_bundle;
 pub use room_scoped_key_bundle::{
-    HELD_BUNDLES_PER_LINE, HeldBundleBudget, RoomScopedKeyBundleError, RoomScopedKeyPart,
+    HELD_BUNDLES_PER_LINE, HeldBundleBudget, KeyBundleListing, RoomScopedKeyBundleError,
+    RoomScopedKeyPart,
 };
 mod room_scoped_deletion_rooms;
 mod room_scoped_last_seen;
@@ -212,8 +213,8 @@ pub use room_scoped_outgoing_join::{
 pub use room_scoped_owed_join_seals::MAX_OWED_JOIN_SEAL_FAILURES;
 mod room_scoped_read_marker;
 pub use room_scoped_read_marker::{
-    MAX_ROOM_SCOPED_READ_MARKERS, RoomScopedChannelRead, RoomScopedReadHintEvidence,
-    RoomScopedReadMarkerError, RoomScopedReadMarkerPosition,
+    RoomScopedChannelRead, RoomScopedReadHintEvidence, RoomScopedReadMarkerError,
+    RoomScopedReadMarkerPosition,
 };
 mod parked_history;
 mod parked_unknown;
@@ -234,8 +235,7 @@ mod room_scoped_pending_leave;
 pub use room_scoped_pending_leave::{MAX_PENDING_LEAVES, RoomScopedPendingLeaveError};
 mod room_scoped_room_origin;
 pub use room_scoped_room_origin::{
-    MAX_ROOM_SCOPED_ROOM_ORIGINS, RoomScopedRoomOrigin, RoomScopedRoomOriginError,
-    RoomScopedRoomOriginRecord,
+    RoomScopedRoomOrigin, RoomScopedRoomOriginError, RoomScopedRoomOriginRecord,
 };
 mod space_wake;
 pub use space_wake::{

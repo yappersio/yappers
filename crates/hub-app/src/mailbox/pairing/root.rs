@@ -44,6 +44,10 @@ pub(crate) struct RootPairingCredentials {
 
 /// Signs a pending slot only after seed, current roster and possession checks.
 /// Root derivation is supplied by its unlocked session; a joiner seed is never derived.
+/// Every roster it signs and the certificate list drop what belongs to a device `revoked`
+/// names (claim 6): only accepted revocation evidence drops anything, so lifetime device churn
+/// never fills the 32-entry bounds while the devices still authorized keep theirs.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn approve(
     root: &RootSigningKey,
     proposal: &VerifiedPairingAuthorizationProposal,
@@ -52,6 +56,7 @@ pub(crate) fn approve(
     mut current: Option<MailboxSyncState>,
     mut roots: impl FnMut(StoreId) -> Result<MailboxRootSecrets, CryptoError>,
     pins: impl Fn(StoreId) -> Option<Ed25519PublicKey>,
+    revoked: impl Fn(hub_core::ids::DeviceId, u32) -> bool,
 ) -> Result<RootPairingCredentials, CryptoError> {
     let proposed = proposal.proposal();
     let account = root.account_id();
@@ -163,6 +168,13 @@ pub(crate) fn approve(
             }
             verify_roster(&roster, pin, slot.store_id, slot.allocation)?;
             let mut entries = roster.slots.as_slice().to_vec();
+            let held = entries.len();
+            entries.retain(|entry| {
+                entry
+                    .decode()
+                    .is_ok_and(|entry| entry.slot == slot.slot || !entry.is_revoked(&revoked))
+            });
+            let pruned = entries.len() != held;
             let existing = entries
                 .iter()
                 .position(|entry| entry.decode().is_ok_and(|entry| entry.slot == slot.slot));
@@ -177,7 +189,11 @@ pub(crate) fn approve(
                     pending,
                     activation_rule: None,
                     ext: Default::default(),
-                });
+                })
+                .bound_to(
+                    proposed.initiator_device_id,
+                    proposed.proposed_device_generation,
+                );
             if entry.slot_key != slot.slot_key {
                 return Err(CryptoError::SelectorMismatch);
             }
@@ -201,7 +217,7 @@ pub(crate) fn approve(
             let unchanged = existing
                 .and_then(|index| entries.get(index))
                 .is_some_and(|old| *old == exact);
-            if unchanged {
+            if unchanged && !pruned {
                 continue;
             }
             if let Some(index) = existing {
@@ -248,7 +264,12 @@ pub(crate) fn approve(
         .as_slice()
         .iter()
         .filter_map(|exact| match exact.decode() {
-            Ok(value) if value.device_id == target => None,
+            Ok(value)
+                if value.device_id == target
+                    || revoked(value.device_id, value.device_generation) =>
+            {
+                None
+            }
             _ => Some(exact.clone()),
         })
         .collect::<Vec<_>>();

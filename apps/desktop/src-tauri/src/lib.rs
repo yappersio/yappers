@@ -198,6 +198,8 @@ mod seeder_pool;
 mod server_link_commands;
 #[cfg(feature = "gui")]
 mod short_code_commands;
+#[cfg(feature = "gui")]
+mod signed_catalog;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod single_instance;
 #[cfg(feature = "gui")]
@@ -210,6 +212,8 @@ mod space_template_link;
 mod startup_notice_commands;
 mod startup_recovery;
 mod state;
+#[cfg(feature = "gui")]
+mod sticker_catalog;
 mod sticker_pack_link;
 #[cfg(feature = "gui")]
 mod storage_compaction_commands;
@@ -759,6 +763,9 @@ pub fn run() {
             webxdc::webxdc_app_room,
             webxdc::webxdc_set_channel_app,
             webxdc_catalog::webxdc_catalog_fetch,
+            sticker_catalog::sticker_catalog_fetch,
+            sticker_catalog::sticker_catalog_cover,
+            sticker_catalog::sticker_catalog_install,
             #[cfg(feature = "runtime-e2e")]
             webxdc::webxdc_e2e_open_hostile,
             #[cfg(feature = "runtime-e2e")]
@@ -1330,6 +1337,8 @@ pub fn run() {
             friend_safety_commands::set_friend_safety_verified,
             short_code_commands::request_friend_by_code,
             short_code_commands::request_friend_from_space,
+            short_code_commands::bot_add_preview,
+            short_code_commands::bot_add_request,
             short_code_commands::join_space_by_code,
             link_preview_commands::scoped_preview_join,
             link_preview_commands::fetch_link_image,

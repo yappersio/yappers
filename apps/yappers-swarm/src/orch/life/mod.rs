@@ -1725,31 +1725,43 @@ impl Life {
                 ))
             })
             .collect();
-        let mut ledger = self.lock();
-        ledger.spaces.insert(
-            action.space.clone(),
-            LifeSpace {
-                life_id: action.space.clone(),
-                space_id: Some(space_id),
-                owner: action.actor.clone(),
-                name,
-                history: action.history.clone(),
-                join_policy: action.method.clone(),
-                channels,
-                voice_channels,
-                members: BTreeMap::from([(
-                    action.actor.clone(),
-                    MemberState {
-                        joined_at: Some(done.answer.finished_ms),
-                        via: "owner".to_owned(),
-                        history: action.history.clone(),
-                        ..MemberState::default()
-                    },
-                )]),
-                created_at: Some(done.answer.finished_ms),
-                error: None,
-            },
-        );
+        let share_space_id = space_id.clone();
+        let share_name = name.clone();
+        {
+            let mut ledger = self.lock();
+            ledger.spaces.insert(
+                action.space.clone(),
+                LifeSpace {
+                    life_id: action.space.clone(),
+                    space_id: Some(space_id),
+                    owner: action.actor.clone(),
+                    name,
+                    history: action.history.clone(),
+                    join_policy: action.method.clone(),
+                    channels,
+                    voice_channels,
+                    members: BTreeMap::from([(
+                        action.actor.clone(),
+                        MemberState {
+                            joined_at: Some(done.answer.finished_ms),
+                            via: "owner".to_owned(),
+                            history: action.history.clone(),
+                            ..MemberState::default()
+                        },
+                    )]),
+                    created_at: Some(done.answer.finished_ms),
+                    error: None,
+                },
+            );
+        }
+        exec.share_link_for(
+            &action.id,
+            &action.actor,
+            action.device.as_deref(),
+            &share_space_id,
+            &share_name,
+        )
+        .await;
         Ok(None)
     }
 
@@ -3344,6 +3356,7 @@ impl Life {
             members,
             roles,
             channels,
+            known: ledger.account_ids.values().cloned().collect(),
         }
     }
 
@@ -3376,6 +3389,7 @@ impl Life {
         space: &str,
     ) -> MembershipObservation {
         let account = self.account_of(device);
+        let known: BTreeSet<String> = self.lock().account_ids.values().cloned().collect();
         let mut observation = MembershipObservation {
             device: device.to_owned(),
             account: account.clone(),
@@ -3425,6 +3439,10 @@ impl Life {
             {
                 for member in members["members"].as_array().into_iter().flatten() {
                     if let Some(id) = member["accountId"].as_str() {
+                        if !known.contains(id) {
+                            observation.outside_members.insert(id.to_owned());
+                            continue;
+                        }
                         observation.members.insert(id.to_owned());
                         if member["isAdmin"] == true {
                             observation.roles.insert(id.to_owned(), "admin".to_owned());
@@ -3432,6 +3450,7 @@ impl Life {
                     }
                 }
             }
+            self.record_outside_members(&observation);
             observation
         } else {
             let space_id = self
@@ -3463,6 +3482,10 @@ impl Life {
             {
                 for member in members["members"].as_array().into_iter().flatten() {
                     if let Some(id) = member["accountId"].as_str() {
+                        if !known.contains(id) {
+                            observation.outside_members.insert(id.to_owned());
+                            continue;
+                        }
                         observation.members.insert(id.to_owned());
                         if let Some(role) =
                             member["roleIds"].as_array().and_then(|roles| roles.first())
@@ -3489,7 +3512,16 @@ impl Life {
                     }
                 }
             }
+            self.record_outside_members(&observation);
             observation
+        }
+    }
+
+    fn record_outside_members(&self, observation: &MembershipObservation) {
+        if !observation.outside_members.is_empty() {
+            self.lock()
+                .outside_members
+                .extend(observation.outside_members.iter().cloned());
         }
     }
 

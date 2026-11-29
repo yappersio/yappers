@@ -398,3 +398,89 @@ async fn a_forged_or_altered_relay_is_dropped_and_never_forwarded() {
         }
     }
 }
+
+/// One relay parent feeding two watched screen shares: each share's relayed
+/// strokes reach its own watch, whichever share the parent's link feeds first.
+#[tokio::test(start_paused = true)]
+async fn a_parent_feeding_two_watched_shares_relays_strokes_to_each() {
+    use hub_core::{
+        bounded::BoundedVec,
+        video_media::{DrawRelay, DrawRelayOrigin},
+    };
+    let viewer = Node::new(1, relay(WIDE_UPLOAD));
+    let first = RawPeer::new(0);
+    let second = RawPeer::new(6);
+    let parent = RawPeer::new(2);
+    let mut to_first = connect_raw(&viewer, &first);
+    let mut to_second = connect_raw(&viewer, &second);
+    let to_parent = connect_raw(&viewer, &parent);
+    let mut watches = Vec::new();
+    let generation = 81;
+    for (sharer, link) in [(&first, &mut to_first), (&second, &mut to_second)] {
+        let watch = keeping_up(
+            viewer
+                .runtime
+                .watch(sharer.peer, TrackKind::SCREEN, both(), WatchAsk::MAIN)
+                .await
+                .unwrap(),
+        );
+        assert!(matches!(
+            link.next_control().await,
+            StreamControl::Subscribe { .. }
+        ));
+        link.inbox
+            .deliver(info_control(TRACK, stream_info(generation, false)));
+        link.inbox.deliver(parent_control(
+            TRACK,
+            StreamParent {
+                generation,
+                parent: Some(parent.peer),
+                depth: 2,
+            },
+        ));
+        watches.push(watch);
+    }
+    sleep(Duration::from_secs(1)).await;
+    for watch in &mut watches {
+        while watch.events.try_recv().is_ok() {}
+    }
+
+    let drawer = RawPeer::new(5).peer;
+    for (index, sharer) in [&first, &second].into_iter().enumerate() {
+        let color = u8::try_from(index).unwrap() + 1;
+        let stroke = DrawStroke {
+            generation,
+            stroke: 1,
+            width: 4,
+            end: true,
+            points: BoundedVec::new(vec![DrawPoint { x: 7, y: 8 }]).unwrap(),
+        };
+        let origin = DrawRelayOrigin::new(
+            ROOM,
+            CHANNEL,
+            sharer.peer.device_id,
+            TRACK,
+            drawer,
+            color,
+            stroke.clone(),
+        );
+        to_parent.inbox.deliver(StreamControl::DrawRelay {
+            track: TRACK,
+            relay: DrawRelay {
+                drawer,
+                color,
+                stroke,
+                signature: sharer.device.sign_draw_relay(&origin).unwrap(),
+            },
+        });
+    }
+    for (index, watch) in watches.iter_mut().enumerate() {
+        let color = u8::try_from(index).unwrap() + 1;
+        match tokio::time::timeout(Duration::from_secs(5), next_draw(watch)).await {
+            Ok(ViewerEvent::Stroke(shown)) => {
+                assert_eq!((shown.drawer, shown.color), (drawer, color));
+            }
+            other => panic!("watch {index}: a relayed stroke, not {other:?}"),
+        }
+    }
+}

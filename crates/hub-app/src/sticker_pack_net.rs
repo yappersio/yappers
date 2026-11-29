@@ -30,7 +30,7 @@
 //! is verified by [`crate::copy_sticker_pack`].
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -79,6 +79,12 @@ const GLOBAL_BYTES_PER_MINUTE: u64 = 128 * 1024 * 1024;
 const MAX_BUDGET_PEERS: usize = 1024;
 const BUDGET_WINDOW: Duration = Duration::from_secs(60);
 
+#[cfg(test)]
+thread_local! {
+    /// How many sealed manifests this thread opened to answer requests.
+    pub(crate) static MANIFEST_OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The sealed-file purpose of a personal sticker's canonical WebP.
 pub const STICKER_FILE_PURPOSE: &str = "personal-sticker";
 /// The sealed-file purpose of a public pack's signed manifest.
@@ -91,6 +97,40 @@ pub struct StickerPackFolders {
     pub stickers: PathBuf,
     pub manifests: PathBuf,
     files: SealedFiles,
+    index: Arc<StickerPackIndex>,
+}
+
+/// What the manifests one account serves name (M20): each manifest's BLAKE3 hash and the file
+/// that holds it, and every sticker they list. Read from the sealed manifests once, then kept
+/// until one of [`StickerPackFolders`]' manifest writers changes them, so a request opens no
+/// manifest it does not answer with. Memory only, one per [`HubApp`].
+#[derive(Default)]
+pub(crate) struct StickerPackIndex {
+    state: Mutex<IndexState>,
+}
+
+#[derive(Default)]
+struct IndexState {
+    /// Bumped by every manifest change, so an index read across one is not kept.
+    generation: u64,
+    index: Option<Arc<ManifestIndex>>,
+}
+
+#[derive(Default)]
+struct ManifestIndex {
+    manifests: HashMap<[u8; 32], PathBuf>,
+    stickers: HashSet<[u8; 32]>,
+}
+
+impl StickerPackIndex {
+    fn changed(&self) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.generation = state.generation.wrapping_add(1);
+        state.index = None;
+    }
 }
 
 impl std::fmt::Debug for StickerPackFolders {
@@ -104,19 +144,26 @@ impl std::fmt::Debug for StickerPackFolders {
 }
 
 impl StickerPackFolders {
-    /// The folders of the account `store` opens, under its data folder key.
+    /// The folders of the account `app` opens, under its data folder key, sharing `app`'s
+    /// served-manifest index.
     #[must_use]
-    pub fn of(store: &hub_store::Store) -> Self {
-        Self::with_key(store.data_dir(), store.data_key())
+    pub fn of(app: &HubApp) -> Self {
+        let store = app.store();
+        Self {
+            index: Arc::clone(&app.sticker_pack_index),
+            ..Self::with_key(store.data_dir(), store.data_key())
+        }
     }
 
-    /// The folders under `data_dir`, sealed with `key`'s personal-file subkey.
+    /// The folders under `data_dir`, sealed with `key`'s personal-file subkey, with an index of
+    /// their own.
     #[must_use]
     pub fn with_key(data_dir: &Path, key: &DataAtRestKey) -> Self {
         Self {
             stickers: data_dir.join(STICKER_DIRECTORY),
             manifests: data_dir.join(PACK_MANIFEST_DIRECTORY),
             files: key.sealed_files(DataPurpose::Avatars),
+            index: Arc::default(),
         }
     }
 
@@ -167,24 +214,54 @@ impl StickerPackFolders {
         bytes: &[u8],
     ) -> std::io::Result<()> {
         std::fs::create_dir_all(&self.manifests)?;
-        self.files.write(
+        let written = self.files.write(
             &self.published_path(pack_id),
             PACK_MANIFEST_FILE_PURPOSE,
             bytes,
-        )
+        );
+        self.index.changed();
+        written
     }
 
     /// Unpublishes pack `pack_id`: this device no longer serves it.
     pub fn remove_published_manifest(&self, pack_id: &[u8; 16]) -> std::io::Result<()> {
-        match std::fs::remove_file(self.published_path(pack_id)) {
+        let removed = std::fs::remove_file(self.published_path(pack_id));
+        self.index.changed();
+        match removed {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
             _ => Ok(()),
         }
     }
 
-    /// The manifests this device serves, opened: published ones, then copied ones.
-    fn manifests(&self) -> Vec<Vec<u8>> {
-        let mut found = Vec::new();
+    /// The index of the manifests this device serves: the kept one, or read now from the sealed
+    /// manifests (published ones, then copied ones) and kept unless they changed meanwhile.
+    fn index(&self) -> Arc<ManifestIndex> {
+        let generation = {
+            let state = self
+                .index
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(index) = &state.index {
+                return Arc::clone(index);
+            }
+            state.generation
+        };
+        let index = Arc::new(self.read_index());
+        let mut state = self
+            .index
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.generation == generation {
+            state.index = Some(Arc::clone(&index));
+        }
+        index
+    }
+
+    fn read_index(&self) -> ManifestIndex {
+        let mut index = ManifestIndex::default();
+        let mut read = 0_usize;
         for folder in [
             self.manifests.clone(),
             self.manifests.join(COPIED_PACK_DIRECTORY),
@@ -193,48 +270,54 @@ impl StickerPackFolders {
                 continue;
             };
             for entry in entries.flatten() {
-                if found.len() >= MAX_INDEXED_MANIFESTS {
-                    return found;
+                if read >= MAX_INDEXED_MANIFESTS {
+                    return index;
                 }
                 let path = entry.path();
                 if path.extension().and_then(|value| value.to_str()) != Some("manifest") {
                     continue;
                 }
-                if let Ok(Some(bytes)) = self.files.read(&path, PACK_MANIFEST_FILE_PURPOSE)
-                    && !bytes.is_empty()
-                    && bytes.len() <= STICKER_PACK_MANIFEST_BYTES
-                {
-                    found.push(bytes.to_vec());
+                let Some(bytes) = self.manifest_at(&path) else {
+                    continue;
+                };
+                read += 1;
+                if let Ok(manifest) = decode_canonical_body::<StickerPackManifest>(&bytes) {
+                    index.stickers.extend(
+                        manifest
+                            .unsigned
+                            .stickers
+                            .as_slice()
+                            .iter()
+                            .map(|entry| entry.sticker_id),
+                    );
                 }
+                index
+                    .manifests
+                    .insert(*blake3::hash(&bytes).as_bytes(), path);
             }
         }
-        found
+        index
+    }
+
+    /// The opened manifest at `path`, when it opens and fits.
+    fn manifest_at(&self, path: &Path) -> Option<Vec<u8>> {
+        #[cfg(test)]
+        MANIFEST_OPENS.with(|opens| opens.set(opens.get() + 1));
+        let bytes = self.files.read(path, PACK_MANIFEST_FILE_PURPOSE).ok()??;
+        (!bytes.is_empty() && bytes.len() <= STICKER_PACK_MANIFEST_BYTES).then(|| bytes.to_vec())
     }
 
     /// The public item `kind` / `hash` names, if this device serves it:
     /// opened in memory and re-hashed before it is answered.
     #[must_use]
     pub fn public_item(&self, kind: StickerPackItemKind, hash: &[u8; 32]) -> Option<Vec<u8>> {
-        let manifests = self.manifests();
+        let index = self.index();
         if kind == StickerPackItemKind::MANIFEST {
-            return manifests
-                .into_iter()
-                .find(|bytes| blake3::hash(bytes).as_bytes() == hash);
+            return self
+                .manifest_at(index.manifests.get(hash)?)
+                .filter(|bytes| blake3::hash(bytes).as_bytes() == hash);
         }
-        if kind != StickerPackItemKind::STICKER {
-            return None;
-        }
-        let listed = manifests.iter().any(|bytes| {
-            decode_canonical_body::<StickerPackManifest>(bytes).is_ok_and(|manifest| {
-                manifest
-                    .unsigned
-                    .stickers
-                    .as_slice()
-                    .iter()
-                    .any(|entry| &entry.sticker_id == hash)
-            })
-        });
-        if !listed {
+        if kind != StickerPackItemKind::STICKER || !index.stickers.contains(hash) {
             return None;
         }
         self.sticker(hash, STICKER_PACK_ITEM_MAX_BYTES)
@@ -246,11 +329,13 @@ impl StickerPackFolders {
         let folder = self.manifests.join(COPIED_PACK_DIRECTORY);
         std::fs::create_dir_all(&folder)?;
         let name = hex(blake3::hash(bytes).as_bytes());
-        self.files.write(
+        let written = self.files.write(
             &folder.join(format!("{name}.manifest")),
             PACK_MANIFEST_FILE_PURPOSE,
             bytes,
-        )
+        );
+        self.index.changed();
+        written
     }
 
     /// Forgets a copied public pack: this device no longer serves it.
@@ -259,7 +344,9 @@ impl StickerPackFolders {
             .manifests
             .join(COPIED_PACK_DIRECTORY)
             .join(format!("{}.manifest", hex(manifest_hash)));
-        match std::fs::remove_file(path) {
+        let removed = std::fs::remove_file(path);
+        self.index.changed();
+        match removed {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
             _ => Ok(()),
         }
@@ -364,7 +451,7 @@ impl StickerPackHandler {
                 .admit(crate::responder_work::ResponderProtocol::StickerPack)
                 .await
                 .ok_or(StickerPackError::OwnerOffline)?;
-            let folders = StickerPackFolders::of(self.app.store());
+            let folders = StickerPackFolders::of(&self.app);
             let item = tokio::task::spawn_blocking(move || {
                 folders.public_item(request.kind, &request.hash)
             })

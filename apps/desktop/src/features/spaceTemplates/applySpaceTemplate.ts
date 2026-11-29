@@ -1,8 +1,9 @@
 // The one applier: build the Space from a plan through the blueprint command
 // (roles, categories, channels, access and overrides), then apply the parts
 // that have their own ordinary calls: icon, slow modes, forum tags, AutoMod,
-// join guard and welcome. Every post-step is best effort; the Space opens
-// and the dialog names what could not be added.
+// join guard and welcome. The icon is decoded before the Space is made, so a
+// broken image creates nothing. Every post-step is best effort; the Space
+// opens and the dialog names what could not be added.
 
 import { scopedSetAutomod } from "../../bridge/scopedAutoModBridge";
 import { scopedSetJoinGuard } from "../../bridge/scopedModerationBridge";
@@ -42,6 +43,9 @@ export async function createSpaceFromTemplatePlan(
   name: string,
   icon: SpaceTemplatePlan["icon"] = null,
 ): Promise<SpaceTemplateApplyResult | SpaceTemplateApplyFailure> {
+  const chosenIcon = icon ?? plan.icon;
+  const iconBase64 = chosenIcon === null ? null : await iconAvatarBase64(chosenIcon);
+  if (chosenIcon !== null && iconBase64 === null) return { ok: false, errorCode: "scoped_invalid_input" };
   let created;
   try {
     created = await scopedCreateSpaceFromTemplatePlan({ ...plan, name: name.trim() });
@@ -60,17 +64,12 @@ export async function createSpaceFromTemplatePlan(
   }
   const roles = await scopedSpaceRoles(spaceId).then((response) => response.roles).catch(() => []);
 
-  const chosenIcon = icon ?? plan.icon;
-  if (chosenIcon !== null) {
-    const base64 = await iconAvatarBase64(chosenIcon);
-    if (base64 === null) missing.push("icon");
-    else {
-      try {
-        const applied = await setScopedSpaceAvatarAction(scopedSpaceQueryStore, spaceId, base64);
-        if (!applied.ok) missing.push("icon");
-      } catch {
-        missing.push("icon");
-      }
+  if (iconBase64 !== null) {
+    try {
+      const applied = await setScopedSpaceAvatarAction(scopedSpaceQueryStore, spaceId, iconBase64);
+      if (!applied.ok) missing.push("icon");
+    } catch {
+      missing.push("icon");
     }
   }
 

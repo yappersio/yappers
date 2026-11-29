@@ -72,6 +72,9 @@ impl OwnedDocumentContext {
     pub(super) fn relationship_delivery(&self) -> &crate::RelationshipDeliveryCoordinator {
         &self.delivery
     }
+    pub(super) fn document_owners(&self) -> &super::DocumentOwners {
+        &self.document_owners
+    }
 }
 
 pub struct DocumentSyncSession {
@@ -1042,14 +1045,14 @@ fn validate_hashes(hashes: &[ChangeHash], limit: usize) -> Result<(), DocumentSy
 }
 
 #[cfg(test)]
-struct WorkerCommitPause {
-    entered: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
-    proceed: Mutex<std::sync::mpsc::Receiver<()>>,
-    finished: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+pub(super) struct WorkerCommitPause {
+    pub(super) entered: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    pub(super) proceed: Mutex<std::sync::mpsc::Receiver<()>>,
+    pub(super) finished: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
 }
 #[cfg(test)]
 impl WorkerCommitPause {
-    fn wait(&self) {
+    pub(super) fn wait(&self) {
         if let Some(signal) = self.entered.lock().unwrap().take() {
             let _ = signal.send(());
             self.proceed
@@ -1059,7 +1062,7 @@ impl WorkerCommitPause {
                 .unwrap();
         }
     }
-    fn finish(&self) {
+    pub(super) fn finish(&self) {
         if let Some(signal) = self.finished.lock().unwrap().take() {
             let _ = signal.send(());
         }

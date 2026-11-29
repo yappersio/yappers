@@ -12,8 +12,9 @@ const fn ticket_prefix(kind: ShortTicketKind) -> &'static str {
         ShortTicketKind::FriendInvite => FRIEND_INVITE_PREFIX,
         ShortTicketKind::SpaceInvite => SCOPED_INVITE_LINK_PREFIX,
         ShortTicketKind::SpaceJoin => SCOPED_JOIN_LINK_PREFIX,
-        // A retirement stands for no link; a pairing code carries its own prefix.
-        ShortTicketKind::Retired | ShortTicketKind::Pairing => "",
+        // A retirement stands for no link; a pairing code and a bot add code
+        // carry their own canonical bodies.
+        ShortTicketKind::Retired | ShortTicketKind::Pairing | ShortTicketKind::BotAdd => "",
     }
 }
 

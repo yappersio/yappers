@@ -131,9 +131,21 @@ mailbox_body! {
     }; validate = validate_activation_rule
 }
 
+crate::codec::extensions! {
+    /// The device a slot belongs to, so a roster can drop a revoked device's slot: a slot key is
+    /// derived from the device's secret, and nothing else ties the slot to its device. Ignorable
+    /// fields: a reader that does not know them keeps the slot as it is.
+    pub struct RosterSlotExtensions {
+        /// The device that holds the slot key.
+        2 => device: DeviceId,
+        /// That device's generation.
+        4 => device_generation: u32,
+    }
+}
+
 mailbox_body! {
     /// One slot's verifier and optional root-free activation predicate.
-    RosterSlot, max = 313, ext = 64, {
+    RosterSlot, max = 313, ext = 64, ext_type=RosterSlotExtensions, {
         /// Store-scoped identity derived from the slot key.
         slot: SlotId,
         /// Device-held slot verification key.
@@ -143,6 +155,29 @@ mailbox_body! {
         /// Present exactly for pending authorization.
         activation_rule: Option<CanonicalBytes<ActivationRule, 197>>,
     }; validate = validate_roster_slot
+}
+
+impl RosterSlot {
+    /// The device and generation the slot is bound to, when its signer named them.
+    #[must_use]
+    pub fn device(&self) -> Option<(DeviceId, u32)> {
+        Some((self.ext.device?, self.ext.device_generation?))
+    }
+
+    /// The slot bound to `device` at `generation`.
+    #[must_use]
+    pub fn bound_to(mut self, device: DeviceId, generation: u32) -> Self {
+        self.ext.device = Some(device);
+        self.ext.device_generation = Some(generation);
+        self
+    }
+
+    /// Whether the slot belongs to a device `revoked` names at its generation. A slot no signer
+    /// bound is never judged revoked.
+    pub fn is_revoked(&self, revoked: impl Fn(DeviceId, u32) -> bool) -> bool {
+        self.device()
+            .is_some_and(|(device, generation)| revoked(device, generation))
+    }
 }
 
 mailbox_body! {

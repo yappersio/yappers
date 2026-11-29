@@ -1318,12 +1318,12 @@ impl ShareHub {
     /// its feed stops, its children, each with its subtree, are placed
     /// again, and the queue gets the place it left.
     pub(super) fn remove_viewer(&mut self, track: TrackKind, viewer: StreamPeer) {
-        let Some((generation, parent, orphans, was_controller)) = self
-            .with_publication(track, |hub, sharer| {
+        let Some((generation, was_controller, placed)) =
+            self.with_publication(track, |hub, sharer| {
                 if sharer.draw.remove(viewer) {
                     sharer.emit(SharerEvent::Drawers(sharer.draw.drawers()));
                 }
-                let was_controller = sharer.control.remove(viewer);
+                let was_controller = sharer.control.remove(viewer, Instant::now());
                 if was_controller {
                     hub.scope.control.control_ended();
                     sharer.emit(SharerEvent::ControlEnded(super::ControlEnd::ControllerLeft));
@@ -1336,7 +1336,9 @@ impl ShareHub {
                 if !sharer.tree.contains(viewer) {
                     sharer.wish.remove(&viewer);
                     sharer.max_height.remove(&viewer);
-                    return None;
+                    // A queued viewer may hold control too: everyone still
+                    // hears that it ended.
+                    return (sharer.generation, was_controller, None);
                 }
                 let parent = sharer
                     .tree
@@ -1350,17 +1352,19 @@ impl ShareHub {
                 sharer.max_height.remove(&viewer);
                 sharer.paused.remove(&viewer);
                 sharer.lagging.remove(&viewer);
-                Some((sharer.generation, parent, orphans, was_controller))
+                (sharer.generation, was_controller, Some((parent, orphans)))
             })
-            .flatten()
         else {
+            return;
+        };
+        if was_controller {
+            self.broadcast_control(track, generation);
+        }
+        let Some((parent, orphans)) = placed else {
             return;
         };
         self.stop_own_lanes(track, viewer);
         self.metadata_dirty |= parent.is_none();
-        if was_controller {
-            self.broadcast_control(track, generation);
-        }
         if let Some(parent) = parent {
             self.send_to(
                 parent,
@@ -1503,15 +1507,21 @@ impl ShareHub {
         }
     }
 
+    /// `from` asks a keyframe of `track`: only a viewer in its tree, one the
+    /// local account has not blocked, is heard.
     pub(super) fn publication_keyframe_request(
         &mut self,
+        from: StreamPeer,
         track: TrackKind,
         generation: u64,
         encoding: u8,
     ) {
-        let matches = self.published.get(&track).is_some_and(|sharer| {
-            sharer.generation == generation && sharer.encoding_exists(encoding)
-        });
+        let matches = !self.is_blocked(from)
+            && self.published.get(&track).is_some_and(|sharer| {
+                sharer.tree.contains(from)
+                    && sharer.generation == generation
+                    && sharer.encoding_exists(encoding)
+            });
         if matches {
             self.request_keyframe(track, encoding);
         }

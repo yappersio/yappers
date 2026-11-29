@@ -105,6 +105,8 @@ impl Participant {
 struct Space {
     keys: BTreeMap<AccountId, (DeviceId, u32, Ed25519PublicKey)>,
     players: BTreeSet<AccountId>,
+    /// The accounts the reading device's account blocked.
+    blocked: BTreeSet<AccountId>,
 }
 
 impl SoundboardAuthority for Space {
@@ -125,6 +127,10 @@ impl SoundboardAuthority for Space {
 
     fn may_play(&self, room_id: RoomId, channel_id: RoomChannelId, account_id: AccountId) -> bool {
         room_id == ROOM && channel_id == CHANNEL && self.players.contains(&account_id)
+    }
+
+    fn blocked(&self, account_id: AccountId) -> bool {
+        self.blocked.contains(&account_id)
     }
 
     fn playable_clip(&self, room_id: RoomId, sound_id: RoomOperationId) -> Option<[u8; 32]> {
@@ -171,6 +177,7 @@ fn space_call(markers: &[u8], missing: &[u8], silent: &[u8]) -> Vec<Participant>
             .filter(|marker| !silent.contains(marker))
             .map(|marker| account(*marker))
             .collect(),
+        blocked: BTreeSet::new(),
     });
     devices
         .into_iter()
@@ -479,6 +486,106 @@ fn soundboard_play_reaches_a_listener_through_a_forwarder_unforgeable_and_once()
     );
     assert_eq!(call[2].counters().dropped_invalid, 3);
     assert!(call[2].heard(20) > 50_000.0);
+}
+
+/// A play from an account the local one blocked is never heard here, yet a
+/// forwarder still relays it to its listeners, so the block shows to
+/// nobody; the listener, which blocked nobody, hears it.
+#[test]
+fn soundboard_play_of_a_blocked_sender_is_relayed_but_never_heard() {
+    let mut call = space_call(&[1, 2, 3], &[], &[]);
+    let space = Arc::new(Space {
+        keys: call
+            .iter()
+            .map(|member| {
+                (
+                    member.account_id,
+                    (
+                        member.device.device_id(),
+                        member.device.generation(),
+                        member.device.signing_key().public_key(),
+                    ),
+                )
+            })
+            .collect(),
+        players: call.iter().map(|member| member.account_id).collect(),
+        blocked: BTreeSet::from([account(1)]),
+    });
+    let clips = Arc::new(SoundboardClips::default());
+    clips.set_defaults(BTreeMap::from([(1, clip())]));
+    call[1] = participant(SoundboardSetup {
+        scope: SoundboardScope::space(ROOM, CHANNEL),
+        run_id: run(account(2)),
+        account_id: account(2),
+        device: Arc::clone(&call[1].device),
+        authority: space,
+        clips,
+    });
+    let (from_speaker, to_listener) = (VoiceLinkId::new(1), VoiceLinkId::new(2));
+    let (events, _events) = mpsc::unbounded_channel();
+    let devices: Vec<_> = call
+        .iter()
+        .map(|member| member.device.device_id())
+        .collect();
+    let forwarder_device = Arc::clone(&call[1].device);
+    call[1].core.set_forwarding(Some(ForwardingPlan {
+        local: LocalSpeech {
+            device: forwarder_device,
+            speaker: VoiceSpeaker {
+                account_id: account(2),
+                device_id: devices[1],
+            },
+            room_id: ROOM,
+            channel_id: CHANNEL,
+            join_id: VoiceJoinId::from_bytes([2; 16]),
+        },
+        forwarding: true,
+        roles: BTreeMap::from([
+            (
+                from_speaker,
+                LinkRole::Listener {
+                    speaker: VoiceSpeaker {
+                        account_id: account(1),
+                        device_id: devices[0],
+                    },
+                    deafened: false,
+                },
+            ),
+            (
+                to_listener,
+                LinkRole::Listener {
+                    speaker: VoiceSpeaker {
+                        account_id: account(3),
+                        device_id: devices[2],
+                    },
+                    deafened: false,
+                },
+            ),
+        ]),
+        directory: BTreeMap::new(),
+        events,
+    }));
+
+    let play = default_sound(&mut call[0].core, T0).unwrap();
+    assert_eq!(
+        call[1].core.receive_play(from_speaker, &play, T0 + 10),
+        vec![to_listener],
+        "the blocking forwarder still relays the play"
+    );
+    assert_eq!(call[1].counters().heard, 0);
+    assert_eq!(call[1].counters().dropped_muted, 0);
+    assert!(
+        call[1].played.try_recv().is_err(),
+        "nobody is told of a blocked sender's play"
+    );
+    assert!(
+        call[1].heard(20) < 1_000.0,
+        "the blocking device hears nothing"
+    );
+
+    call[2].core.receive_play(to_listener, &play, T0 + 20);
+    assert_eq!(call[2].counters().heard, 1);
+    assert!(call[2].heard(20) > 50_000.0, "the listener hears it");
 }
 
 /// Every refusal of a received play drops and counts it, and the call goes

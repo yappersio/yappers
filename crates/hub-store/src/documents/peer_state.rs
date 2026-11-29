@@ -6,6 +6,9 @@ const VALUE_VERSION: u16 = 1;
 const VALUE_HEADER_BYTES: usize = 2 + 8 + 4;
 pub(super) const KEY_BYTES: usize = 32 + 32 + 32 + 4;
 pub const MAX_PEER_SYNC_STATES_PER_DOCUMENT: usize = 32;
+// A merge retires the states of devices outside the account's active set, so the states held
+// are at most the active siblings: lifetime device churn never fills the bound.
+const _: () = assert!(hub_core::limits::ACTIVE_DEVICES <= MAX_PEER_SYNC_STATES_PER_DOCUMENT);
 pub const MAX_PEER_SYNC_STATE_BYTES: usize = 256 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

@@ -2691,11 +2691,11 @@ async fn a_live_dm_burst_over_the_bucket_is_deferred_then_delivered() {
     deliver_dm(&bob, &alice, &mailed, Path::Mailbox).expect("the mailbox path is not metered");
 }
 
-/// REL-2: the acceptance that stands belongs to the peer's own lane. A blocked or ignored peer
-/// publishing it never makes this device author a removal, because the local account never
-/// accepted that request against the peer.
+/// REL-2, claim 9: the acceptance that stands may belong to the peer's own lane -- Bob accepted
+/// Alice's request. Alice's block written without ending it still owes its removal, exactly once,
+/// so Bob shows no friend either; only an acceptance the relationship reduction accepted counts.
 #[tokio::test]
-async fn a_peer_acceptance_on_its_own_lane_owes_no_removal() {
+async fn a_peer_acceptance_on_its_own_lane_owes_one_removal() {
     let Friends { alice, bob } = friends().await;
     let decisions = alice.app.friend_private_decisions();
     decisions
@@ -2709,14 +2709,138 @@ async fn a_peer_acceptance_on_its_own_lane_owes_no_removal() {
         )
         .unwrap()
         .is_empty(),
-        "the public friendship still stands for an explicit unfriend"
+        "the block alone leaves the public friendship standing"
     );
     assert_eq!(
         decisions
             .end_owed_friendships(&alice.device, bob.account_id, 3_100)
             .unwrap(),
+        1,
+        "the peer's standing acceptance owes its removal"
+    );
+    assert_eq!(
+        decisions
+            .end_owed_friendships(&alice.device, bob.account_id, 3_200)
+            .unwrap(),
         0,
-        "a peer-triggered acceptance authors no owed removal here"
+        "a removal already written is never written again"
+    );
+}
+
+/// Claim 9 (external review): Alice blocks Bob while her request to him is unanswered, and Bob
+/// accepts it afterwards. The block ended no friendship (none stood yet), so the acceptance that
+/// reaches Alice leaves the pair accepted in public and Bob showing Alice as a friend forever.
+/// The removal the block owes must be written for that acceptance too, though it sits on Bob's
+/// lane, so both sides end up with no friendship.
+#[tokio::test]
+async fn a_block_before_the_peer_accepts_my_request_still_ends_the_friendship() {
+    let alice = local_account(ALICE_WORDS, "c9-alice", 11).await;
+    let bob = local_account(BOB_WORDS, "c9-bob", 41).await;
+    let at_ms = 1_200;
+    for account in [&alice, &bob] {
+        crate::friend_test_support::publish_own_discovery(
+            account.app.store(),
+            &account.device,
+            &account.card,
+            at_ms - 1,
+        );
+    }
+    crate::friend_test_support::install_peer(
+        &alice.app,
+        &bob.mnemonic,
+        &bob.device,
+        bob.authority.operations(),
+    );
+    crate::friend_test_support::install_peer(
+        &bob.app,
+        &alice.mnemonic,
+        &alice.device,
+        alice.authority.operations(),
+    );
+    crate::friend_test_support::know_peer(&alice.app, &bob.app);
+    let requested = alice
+        .app
+        .friend_authoring()
+        .request(
+            &*alice.device,
+            alice.authority.clone(),
+            &alice.card,
+            &bob.card,
+            FriendDisplayName::new("Alice".to_owned()).unwrap(),
+            at_ms,
+            &mut PatternEntropy(90),
+        )
+        .unwrap();
+    let _ = crate::friend_test_support::admit_request(
+        &bob.app,
+        &bob.device,
+        &requested.request,
+        alice.authority.operations(),
+        at_ms + 1,
+    );
+    // Alice blocks Bob before he answers: no friendship stands, so nothing is removed.
+    let blocked = alice
+        .app
+        .friend_private_decisions()
+        .block_ending_friendship(&alice.device, bob.account_id, at_ms + 100)
+        .unwrap();
+    assert!(blocked.ended.is_empty());
+
+    trust_peer_authority(&bob.app, bob.account_id, &alice.authority);
+    let accepted = bob
+        .app
+        .friend_authoring()
+        .accept(
+            &*bob.device,
+            bob.authority.clone(),
+            &bob.card,
+            alice.account_id,
+            requested.request_id,
+            at_ms + 300,
+            &mut PatternEntropy(110),
+        )
+        .unwrap();
+    bob.app.rebuild_account_view(bob.account_id).unwrap();
+    assert_eq!(
+        contact_state(&bob, alice.account_id),
+        Some(AccountContactState::Accepted)
+    );
+    trust_peer_authority(&alice.app, alice.account_id, &bob.authority);
+    let decision = FriendControlBody::decision(accepted.decision);
+    let decision_authority = finalized_authority(
+        decision.authority().expect("decision authority carrier"),
+        &accepted.authority_plan,
+    );
+    receive_decision(&alice, decision, &decision_authority);
+    assert_eq!(
+        contact_state(&alice, bob.account_id),
+        Some(AccountContactState::Blocked)
+    );
+
+    // The pass every applied view runs owes Bob's acceptance its removal, once.
+    let decisions = alice.app.friend_private_decisions();
+    assert_eq!(
+        decisions
+            .end_owed_friendships(&alice.device, bob.account_id, at_ms + 400)
+            .unwrap(),
+        1,
+        "the peer's acceptance of the blocker's own request owes a removal"
+    );
+    assert!(
+        crate::relationship_authoring::standing_friendships(
+            &alice.app,
+            alice.account_id,
+            bob.account_id
+        )
+        .unwrap()
+        .is_empty()
+    );
+    assert_eq!(
+        decisions
+            .end_owed_friendships(&alice.device, bob.account_id, at_ms + 500)
+            .unwrap(),
+        0,
+        "a removal already written is never written again"
     );
 }
 

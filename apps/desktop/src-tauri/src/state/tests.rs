@@ -5208,11 +5208,11 @@ fn the_fourth_keystore_refusal_offers_a_fresh_start() {
     let root = tempfile::tempdir().unwrap();
     for _ in 0..3 {
         assert_eq!(
-            classify_keystore_refusal(root.path()),
+            classify_keystore_refusal(root.path(), KeystoreCredential::DeviceVault),
             DesktopStartupFailure::KeystoreUnavailable
         );
     }
-    let persistent = classify_keystore_refusal(root.path());
+    let persistent = classify_keystore_refusal(root.path(), KeystoreCredential::DeviceVault);
     assert_eq!(
         persistent,
         DesktopStartupFailure::KeystoreUnavailablePersistent
@@ -5221,16 +5221,97 @@ fn the_fourth_keystore_refusal_offers_a_fresh_start() {
     assert!(persistent.allows_fresh_start());
 }
 
+/// Review (brick-start, claim 1): a data key the OS keystore will not open any more (a reset
+/// keystore, a folder copied to another user) fails the start before the store opens. It is
+/// retried first, as a device vault refusal is, and offers Start fresh once it refused
+/// [`KEYSTORE_RETRY_LIMIT`] starts: the start never stays on Retry for ever.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_data_key_the_keystore_refuses_offers_a_fresh_start_after_the_retries() {
+    let directory = tempfile::tempdir().unwrap();
+    let data = directory.path().join("data");
+    hub_store::data_key::unlock_or_create(&data).await.unwrap();
+    // DPAPI blobs start with this header; the master key id 24 bytes in names a key this user
+    // does not hold once one of its bytes changes, so DPAPI refuses the blob as it refuses one
+    // sealed for another user.
+    const DPAPI_HEADER: [u8; 20] = [
+        0x01, 0x00, 0x00, 0x00, 0xd0, 0x8c, 0x9d, 0xdf, 0x01, 0x15, 0xd1, 0x11, 0x8c, 0x7a, 0x00,
+        0xc0, 0x4f, 0xc2, 0x97, 0xeb,
+    ];
+    let path = data.join(hub_store::data_key::DATA_KEY_FILE);
+    let sealed = std::fs::read(&path).unwrap();
+    let mut bytes = sealed.clone();
+    let blob = bytes
+        .windows(DPAPI_HEADER.len())
+        .position(|window| window == DPAPI_HEADER)
+        .expect("the data key is sealed by DPAPI");
+    bytes[blob + 24] ^= 0xff;
+    std::fs::write(&path, &bytes).unwrap();
+    for start in 1..=KEYSTORE_RETRY_LIMIT + 1 {
+        let error = DesktopState::open_runtime_with_options(
+            Some(&data),
+            false,
+            EndpointMode::LocalOnly,
+            Default::default(),
+        )
+        .await
+        .err()
+        .expect("the keystore refuses the data key");
+        let failure = DesktopStartupFailure::from_open_error(&error);
+        if start <= KEYSTORE_RETRY_LIMIT {
+            assert_eq!(
+                failure,
+                DesktopStartupFailure::KeystoreUnavailable,
+                "start {start}: {error:?}"
+            );
+            assert!(!failure.allows_fresh_start());
+        } else {
+            assert_eq!(
+                failure,
+                DesktopStartupFailure::KeystoreUnavailablePersistent,
+                "start {start}: {error:?}"
+            );
+            assert!(failure.allows_fresh_start());
+            assert!(crate::startup_recovery::fresh_start_allowed(
+                false,
+                Some(failure)
+            ));
+        }
+    }
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        bytes,
+        "a refused data key is never replaced"
+    );
+    assert_eq!(
+        keystore_retry_count(&data, KeystoreCredential::DeviceVault),
+        0,
+        "the data key's refusals are its own"
+    );
+    // A keystore that opens the data key again clears its refusals.
+    std::fs::write(&path, &sealed).unwrap();
+    let state = DesktopState::open_runtime_with_options(
+        Some(&data),
+        false,
+        EndpointMode::LocalOnly,
+        Default::default(),
+    )
+    .await
+    .expect("the keystore opens the data key again");
+    assert_eq!(keystore_retry_count(&data, KeystoreCredential::DataKey), 0);
+    drop(state);
+}
+
 /// S1: a keystore that opens the vault again clears the earlier refusals.
 #[test]
 fn a_successful_unlock_clears_the_keystore_refusals() {
     let root = tempfile::tempdir().unwrap();
     for _ in 0..4 {
-        classify_keystore_refusal(root.path());
+        classify_keystore_refusal(root.path(), KeystoreCredential::DeviceVault);
     }
-    clear_keystore_refusals(root.path());
+    clear_keystore_refusals(root.path(), KeystoreCredential::DeviceVault);
     assert_eq!(
-        classify_keystore_refusal(root.path()),
+        classify_keystore_refusal(root.path(), KeystoreCredential::DeviceVault),
         DesktopStartupFailure::KeystoreUnavailable
     );
 }

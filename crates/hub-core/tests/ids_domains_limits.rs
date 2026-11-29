@@ -110,9 +110,25 @@ fn message_codes_are_explicit_and_closed() {
         Some(MessageType::StickerPackResponse)
     );
     assert_eq!(MessageType::from_code(0x0031), Some(MessageType::DmPoke));
+    assert_eq!(
+        MessageType::from_code(0x0032),
+        Some(MessageType::BotAddPreviewRequest)
+    );
+    assert_eq!(
+        MessageType::from_code(0x0033),
+        Some(MessageType::BotAddPreviewResponse)
+    );
+    assert_eq!(
+        MessageType::from_code(0x0034),
+        Some(MessageType::BotAddRequest)
+    );
+    assert_eq!(
+        MessageType::from_code(0x0035),
+        Some(MessageType::BotAddResponse)
+    );
     assert_eq!(MessageType::from_code(u16::MAX), None);
 
-    let invalid_postcard_code = [0x32];
+    let invalid_postcard_code = [0x36];
     assert!(postcard::from_bytes::<MessageType>(&invalid_postcard_code).is_err());
 
     // The retired message types' codes are reserved: no type holds one, and a frame naming one is
@@ -335,6 +351,7 @@ fn signature_domain_registry_is_exact() {
         SignatureDomain::SpaceReport,
         SignatureDomain::SpaceReportStatus,
         SignatureDomain::StickerPackManifest,
+        SignatureDomain::BotAddRequest,
     );
     let table = [
         (
@@ -681,6 +698,11 @@ fn signature_domain_registry_is_exact() {
             SignatureDomain::StickerPackManifest,
             b"hub.sticker-pack-manifest-signature.v1".as_slice(),
             MessageType::Content,
+        ),
+        (
+            SignatureDomain::BotAddRequest,
+            b"hub.bot-add-request-signature.v1".as_slice(),
+            MessageType::BotAddRequest,
         ),
     ];
     assert_eq!(
@@ -1208,6 +1230,7 @@ fn reserved_domains_are_never_reused() {
         SignatureDomain::SpaceReport,
         SignatureDomain::SpaceReportStatus,
         SignatureDomain::StickerPackManifest,
+        SignatureDomain::BotAddRequest,
     );
     let aad = every_domain!(AadDomain:
         AadDomain::ChannelObjectKeyGrant,
