@@ -1857,3 +1857,52 @@ fn a_rebuild_charges_none_of_the_local_accounts_own_objects() {
         );
     }
 }
+
+/// An invalid object's reclaim survives a revision naming it becoming live
+/// again: its digest stays known invalid, so it is not fetched again.
+#[test]
+fn an_invalid_reclaim_survives_a_live_revision() {
+    let owner = TestAccount::create("flood-invalid-owner");
+    let member = TestAccount::create("flood-invalid-member");
+    let (room_id, channel_id) = room_with_members(&owner, &[&member], 1_000);
+    let create = member.send(room_id, channel_id, "original", 10_000);
+    let lane = lane_of(&member, room_id, channel_id, member.account_id());
+    import_scope(&member, &owner, room_id, lane);
+    let create_operation = authoring::find_scope_operation(member.app.store(), lane, create)
+        .unwrap()
+        .expect("the create is stored");
+    let digest = object_of(&create_operation).unwrap();
+    let reclaimed = |account: &TestAccount| {
+        account
+            .app
+            .store()
+            .room_scoped_index_get(
+                hub_store::RoomScopedIndexTable::ObjectReclaims,
+                &hub_store::object_reclaims_key(digest),
+            )
+            .unwrap()
+            .is_some()
+    };
+    let mut batch = index::IndexBatch::new(&owner.app, room_id);
+    batch
+        .reclaim_object(create, flood::Reclaim::Invalid)
+        .unwrap();
+    owner
+        .app
+        .store()
+        .commit_room_scoped_index(&batch.into_delta().unwrap())
+        .unwrap();
+    assert!(reclaimed(&owner));
+    // The create is named live again, as a recount or release does.
+    let mut batch = index::IndexBatch::new(&owner.app, room_id);
+    batch.release_object(create).unwrap();
+    owner
+        .app
+        .store()
+        .commit_room_scoped_index(&batch.into_delta().unwrap())
+        .unwrap();
+    assert!(
+        reclaimed(&owner),
+        "a known-invalid digest keeps its reclaim row"
+    );
+}

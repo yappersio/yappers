@@ -266,8 +266,9 @@ impl IndexBatch<'_> {
         Ok(())
     }
 
-    /// Clears `digest`'s reclaim row, which a live revision naming the object
-    /// makes stale, and queues the object again when it is not held.
+    /// Clears `digest`'s superseded reclaim row, which a live revision naming
+    /// the object makes stale, and queues the object again when it is not
+    /// held.
     fn clear_object_reclaim(
         &mut self,
         operation: &SignedRoomScopedOperation,
@@ -279,9 +280,11 @@ impl IndexBatch<'_> {
         else {
             return Ok(());
         };
-        // A moderation reclaim is not a flood decision a live revision may
-        // undo: a purge or prune keeps the object deleted.
-        if reason.first() == Some(&(Reclaim::Moderated as u8)) {
+        // Only a superseded edit's reclaim is a decision a live revision
+        // undoes. A purge or prune keeps the object deleted, and an invalid
+        // object stays invalid under the same digest: fetching it again
+        // would only reclaim it again.
+        if reason.first() != Some(&(Reclaim::Superseded as u8)) {
             return Ok(());
         }
         self.rows
