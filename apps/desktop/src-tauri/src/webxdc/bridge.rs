@@ -2031,7 +2031,7 @@ mod tests {
 
     fn schedule_message(nid: &str, at: f64) -> BridgeMessage {
         BridgeMessage::NotifySchedule {
-            id: "n1".to_owned(),
+            id: "1".repeat(32),
             nid: nid.to_owned(),
             at,
             title: "Board games".to_owned(),
@@ -2086,13 +2086,29 @@ mod tests {
         assert!(pending(&scope).is_empty());
         // Granted: kept, listed, cancelled.
         answer(&scope, true);
+        assert_eq!(
+            notify_schedule(
+                &scope,
+                crate::webxdc::notify::ScheduleRequest {
+                    id: "r0".to_owned(),
+                    at: in_an_hour(),
+                    title: "t".to_owned(),
+                    body: String::new(),
+                },
+            ),
+            Ok(())
+        );
+        assert!(scope.state.yapp_notify().change(|document| {
+            let removed = document.cancel(&scope.instance, "r0");
+            (removed, removed)
+        }));
         apply_at(&scope, schedule_message("r1", in_an_hour()), Instant::now());
         apply_at(&scope, schedule_message("r2", in_an_hour()), Instant::now());
         assert_eq!(pending(&scope).len(), 2);
         apply_at(
             &scope,
             BridgeMessage::NotifyCancel {
-                id: "n2".to_owned(),
+                id: "2".repeat(32),
                 nid: "r2".to_owned(),
             },
             Instant::now(),
