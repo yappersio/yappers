@@ -181,14 +181,16 @@ impl DeviceSyncHandler {
                     )
                     .await?,
                 ),
-                SelectedDocument::Relationship(descriptor) => {
-                    ActiveSyncSession::Relationship(self.app.open_relationship_sync_session(
+                SelectedDocument::Relationship(descriptor) => ActiveSyncSession::Relationship(
+                    Box::pin(RelationshipSyncSession::open_on_cpu(
+                        &self.app,
                         context,
                         &remote_open,
                         descriptor,
                         self.config.budget,
-                    )?)
-                }
+                    ))
+                    .await?,
+                ),
             };
             session
                 .prepare_mailbox(&self.app, &self.local_device)
@@ -749,12 +751,16 @@ async fn run_initiator(
                 &descriptor,
                 config.budget,
             )?;
-            ActiveSyncSession::Relationship(app.open_relationship_sync_session(
-                context,
-                &remote_open,
-                descriptor,
-                config.budget,
-            )?)
+            ActiveSyncSession::Relationship(
+                Box::pin(RelationshipSyncSession::open_on_cpu(
+                    app,
+                    context,
+                    &remote_open,
+                    descriptor,
+                    config.budget,
+                ))
+                .await?,
+            )
         }
     };
     session.prepare_mailbox(app, local_device).await?;
