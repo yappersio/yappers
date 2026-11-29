@@ -144,6 +144,9 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
     }
 
     // 5. A non-friend's forced poke changes nothing on the receiver.
+    // The scripted client also pokes over a live connection only: open one while still
+    // friends, then the receiver ends the friendship.
+    live_channel(exec, sender, &bid, "forced").await?;
     call(exec, receiver, "unfriend", json!({"peer": aid})).await?;
     poll(exec, receiver, "contacts", json!({}), |v| {
         v["contacts"].as_array().is_some_and(|rows| {
