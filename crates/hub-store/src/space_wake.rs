@@ -16,7 +16,7 @@ use crate::{Store, StoreError, schema};
 
 const VALUE_VERSION: u16 = 1;
 /// A defensive per-device cap: four times the Spaces one account's directory
-/// may list at once, like [`crate::MAX_ROOM_SCOPED_ROOM_ORIGINS`].
+/// may list at once.
 pub const MAX_SPACE_WAKE_MEMBERS: usize = 4 * hub_core::limits::SPACE_DIRECTORY_ROOMS;
 const MAX_ROUTE_ENTRIES: usize = MAX_SPACE_WAKE_MEMBERS;
 /// The largest persistent member record one room may carry.
