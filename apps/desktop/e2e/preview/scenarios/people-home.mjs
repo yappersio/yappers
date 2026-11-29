@@ -39,6 +39,17 @@ export const PEOPLE_HOME_SCENARIOS = [
     ],
   },
   {
+    id: "first-space-template-community",
+    world: "empty",
+    route: "/home",
+    steps: [
+      { kind: "navigate", route: "/home" },
+      { kind: "wait-for", selector: '[data-first-space] [data-template="community"]' },
+      { kind: "click-target", selector: '[data-first-space] [data-template="community"]' },
+      { kind: "wait", ms: 500 },
+    ],
+  },
+  {
     id: "first-space-import",
     world: "empty",
     route: "/home",

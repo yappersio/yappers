@@ -13,6 +13,8 @@ export const firstSpaceMessages: MessageCatalog["firstSpace"] = {
     study: "Groupe d'étude",
     community: "Communauté",
     creators: "Créateurs",
+    school: "Club scolaire",
+    local: "Communauté locale",
   },
   templateDescriptions: {
     gaming: "Clips, équipes et un salon pour la soirée jeu.",
@@ -20,6 +22,8 @@ export const firstSpaceMessages: MessageCatalog["firstSpace"] = {
     study: "Ressources, aide aux devoirs et une salle d'étude au calme.",
     community: "Annonces, bienvenue et discussions hors sujet.",
     creators: "Une vitrine, des retours et une scène pour votre public.",
+    school: "Réunions, projets et un lieu pour étudier ensemble.",
+    local: "Voisins, recommandations et rencontres locales.",
   },
   channels: {
     general: "général",

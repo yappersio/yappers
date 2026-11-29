@@ -39,23 +39,30 @@ function render(step: "list" | "details" = "list") {
 }
 
 describe("the first-Space window", () => {
-  it("offers Make my own, the five templates, the Discord row and the invite link", () => {
+  it("offers Make my own, the seven templates, the Discord row and the invite link", () => {
     const html = render();
     expect(byRole(html, "heading", "Create your first Space")).not.toBeNull();
     expect(byRole(html, "button", "Make my own")).not.toBeNull();
-    for (const name of ["Gaming", "Friends", "Study group", "Community", "Creators"]) {
+    for (const name of [
+      "Gaming", "Friends", "Study group", "Community", "Creators", "School club", "Local community",
+    ]) {
       expect(byRole(html, "button", name), name).not.toBeNull();
     }
     expect(byRole(html, "button", "Import a Discord server template")).not.toBeNull();
     expect(byRole(html, "button", "Already have an invite? Join a Space")).not.toBeNull();
   });
 
-  it("shows the template's channels in the name step", () => {
+  it("shows the template's channels grouped by category in the name step", () => {
     const html = render("details");
     expect(byRole(html, "heading", "Name your Space")).not.toBeNull();
     expect(byRole(html, "textbox", "Space name")?.attrs.value).toBe("Gaming");
     expect(html).toContain("Channels in this template");
-    for (const name of ["general", "clips", "looking-for-group", "Lobby", "Squad"]) {
+    for (const category of ["Information", "Text channels", "Voice channels"]) {
+      expect(html, category).toContain(category);
+    }
+    for (const name of [
+      "welcome-and-rules", "announcements", "game-news", "Lobby", "Squad 1", "Squad 2",
+    ]) {
       expect(html).toContain(name);
     }
   });

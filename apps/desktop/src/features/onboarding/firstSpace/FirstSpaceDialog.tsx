@@ -1,5 +1,5 @@
 // "Create your first Space" (owner 2026-11-27): one window with each look's
-// own art, "Make my own" and the five bundled starter templates, then a
+// own art, "Make my own" and the seven bundled starter templates, then a
 // second step for the name and optional icon. A template is a v1 plan and
 // goes through the one applier; "Make my own" keeps the ordinary Create Space
 // flow. The view is in `FirstSpaceDialogView.tsx`.

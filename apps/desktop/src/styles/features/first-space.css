@@ -197,6 +197,17 @@
   list-style: none;
 }
 
+.hub-scope-first-space.hub-part-channel-group {
+  display: grid;
+  gap: var(--hub-space-1);
+}
+
+.hub-scope-first-space.hub-part-channel-group-title {
+  margin: var(--hub-space-1) 0 0;
+  padding-inline: var(--hub-space-2);
+  color: var(--hub-text-tertiary);
+}
+
 .hub-scope-first-space.hub-part-channel {
   display: flex;
   align-items: center;

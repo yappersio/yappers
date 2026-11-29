@@ -55,6 +55,16 @@ export function FirstSpaceDetails({
   const text = messages.firstSpace;
   const form = messages.createForms;
   const channels = template?.channels ?? [];
+  // Discord-style grouping: uncategorised channels first, then each category
+  // in the template's own order. A template without categories keeps the
+  // single flat list it had before.
+  const groups: { category: string | null; channels: typeof channels }[] = [];
+  const uncategorised = channels.filter((channel) => channel.category === null);
+  if (uncategorised.length > 0) groups.push({ category: null, channels: uncategorised });
+  for (const category of template?.categories ?? []) {
+    const members = channels.filter((channel) => channel.category === category);
+    if (members.length > 0) groups.push({ category, channels: members });
+  }
   return (
     <form
       id={formId}
@@ -108,23 +118,42 @@ export function FirstSpaceDetails({
           <h3 data-type="row-title" className="hub-has-scope hub-scope-first-space hub-has-part hub-part-channels-title">
             {text.channelsHeading}
           </h3>
-          <ul data-scope="first-space" data-part="channel-list"
-            className="hub-has-scope hub-scope-first-space hub-has-part hub-part-channel-list"
-          >
-            {channels.map((channel) => {
-              const Icon = channel.kind === "voice" ? Volume2 : channel.kind === "forum" ? MessageSquare : Hash;
-              return (
-                <li key={`${channel.kind}:${channel.name}`} data-type="caption"
-                  data-scope="first-space" data-part="channel"
-                  className="hub-has-scope hub-scope-first-space hub-has-part hub-part-channel"
+          {groups.map((group) => (
+            <div
+              key={group.category ?? "uncategorised"}
+              data-scope="first-space"
+              data-part="channel-group"
+              className="hub-has-scope hub-scope-first-space hub-has-part hub-part-channel-group"
+            >
+              {group.category !== null && (
+                <h4
+                  data-type="caption"
+                  data-scope="first-space"
+                  data-part="channel-group-title"
+                  className="hub-has-scope hub-scope-first-space hub-has-part hub-part-channel-group-title"
                 >
-                  <Icon aria-hidden="true" size={14} />
-                  <span>{channel.name}</span>
-                  {channel.readOnlyFor.length > 0 && <span data-type="meta">{text.channelReadOnly}</span>}
-                </li>
-              );
-            })}
-          </ul>
+                  {group.category}
+                </h4>
+              )}
+              <ul data-scope="first-space" data-part="channel-list"
+                className="hub-has-scope hub-scope-first-space hub-has-part hub-part-channel-list"
+              >
+                {group.channels.map((channel) => {
+                  const Icon = channel.kind === "voice" ? Volume2 : channel.kind === "forum" ? MessageSquare : Hash;
+                  return (
+                    <li key={`${channel.kind}:${channel.name}`} data-type="caption"
+                      data-scope="first-space" data-part="channel"
+                      className="hub-has-scope hub-scope-first-space hub-has-part hub-part-channel"
+                    >
+                      <Icon aria-hidden="true" size={14} />
+                      <span>{channel.name}</span>
+                      {channel.readOnlyFor.length > 0 && <span data-type="meta">{text.channelReadOnly}</span>}
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ))}
         </section>
       )}
       <HubField
