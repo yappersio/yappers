@@ -108,8 +108,4 @@ describe("scopedMayMirror", () => {
     expect(scopedMayMirror({ isOwner: false, permissions: [...DEFAULTS, "manage_channels", "manage_roles"] })).toBe(false);
     expect(scopedMayMirror(null)).toBe(false);
   });
-
-  it("keeps the standing while the Space needs an update, since mirroring writes no governance", () => {
-    expect(scopedMayMirror({ isOwner: false, permissions: [...DEFAULTS, "mirror_space"], updateRequired: true })).toBe(true);
-  });
 });

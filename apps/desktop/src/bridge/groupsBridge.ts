@@ -40,7 +40,6 @@ export interface GroupInfo {
   history: "full" | "from_join";
   syncing: boolean;
   archived: boolean;
-  updateRequired: boolean;
   /** #173: the group is locked and the Locked chats session is closed. */
   locked: boolean;
 }

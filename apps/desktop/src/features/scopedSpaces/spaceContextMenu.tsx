@@ -24,7 +24,7 @@ import { useSyncingSpaceActions } from "../../app/shell/SyncingSpaceDialog";
 import { useScopedSpaceQuery, scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 import { SCOPED_SPACE_LIST_KEY, SCOPED_SPACES_DASHBOARD_KEY, scopedChannelsKey } from "./scopedSpaceQueryRuntime";
 import { markScopedSpaceRead } from "./scopedSpaceReadActions";
-import { usableScopedPermissions, scopedMayMirror, scopedSpaceCapabilities } from "./scopedSpaceCapabilities";
+import { scopedMayMirror, scopedSpaceCapabilities } from "./scopedSpaceCapabilities";
 import { canOpenSpaceSettings } from "./ScopedSpaceSettingsSections";
 import { useMirrorControls, mirrorMenuEntry } from "./ScopedMirrorControl";
 import { spaceNotificationsMenuEntry } from "../../app/notifications/spaceNotificationsMenu";
@@ -223,7 +223,7 @@ function useSpaceMenu(accountId: string, spaceId: string, fallbackName: string):
       onSelect: () => openSpaceAction("invite"),
     });
   }
-  if (canOpenSpaceSettings(summary.isOwner, usableScopedPermissions(summary))) {
+  if (canOpenSpaceSettings(summary.isOwner, summary.permissions)) {
     entries.push({
       id: "settings",
       label: messages.scopedSpaces.spaceSettings,

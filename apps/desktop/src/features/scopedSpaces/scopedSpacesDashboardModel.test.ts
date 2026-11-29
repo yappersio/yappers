@@ -28,7 +28,6 @@ function space(spaceId: string, overrides: Partial<ScopedSpaceSummary> = {}): Sc
     channelCount: 0,
     avatar: null,
     archived: false,
-    updateRequired: false,
     ...overrides,
   };
 }
@@ -79,12 +78,12 @@ function ids(rows: readonly ScopedDashboardSpace[]): string[] {
 describe("joinScopedDashboardSpaces", () => {
   it("joins by Space id and preserves the base list's names, avatar and archived state", () => {
     const avatar = { operationId: "photo", mediaType: "image/png", pixelWidth: 32, pixelHeight: 32, encodedBytes: 100, available: true };
-    const base = [space("b", { name: "Second", avatar, archived: true, updateRequired: false }), space("a", { name: "First" })];
+    const base = [space("b", { name: "Second", avatar, archived: true }), space("a", { name: "First" })];
     const channels = [channel("general")];
     const facts = [dashboard("a"), dashboard("removed"), dashboard("b", { memberCount: 8, onlineCount: 2, channels })];
     const joined = joinScopedDashboardSpaces(base, facts);
     expect(ids(joined)).toEqual(["b", "a"]);
-    expect(joined[0]).toMatchObject({ name: "Second", avatar, archived: true, updateRequired: false, memberCount: 8, onlineCount: 2 });
+    expect(joined[0]).toMatchObject({ name: "Second", avatar, archived: true, memberCount: 8, onlineCount: 2 });
     expect(joined[0]?.channels).toBe(channels);
     expect(base[0]).not.toHaveProperty("memberCount");
   });

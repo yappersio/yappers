@@ -202,7 +202,6 @@ export function spaceHandlers(context) {
         avatar: null,
         avatarImage: null,
         archived: false,
-        updateRequired: false,
         joinPolicy: "invite_only",
         historyPolicy: "all_retained",
         defaultPermissions: [...DEFAULT_PERMISSIONS],

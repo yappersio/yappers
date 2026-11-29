@@ -17,7 +17,6 @@ describe("Dock target registry", () => {
         channelCount: 2,
         avatar: null,
         archived: false,
-        updateRequired: false,
       },
     ];
     const targets = deriveDockEntityTargets({ spaces });

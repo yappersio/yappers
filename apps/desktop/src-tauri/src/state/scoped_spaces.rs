@@ -169,9 +169,6 @@ pub(crate) enum ScopedErrorKind {
     VoiceCallFull,
     VoiceCallFullCapacity,
     VoiceCallNeedsUpdate,
-    /// The Space holds governance this build cannot apply, so it refuses
-    /// every management write until an update (P-FORWARD-COMPAT slice 4).
-    UpdateRequired,
     /// A shared invite or join link carries a critical extension field this
     /// build does not know: update to open it.
     LinkNeedsNewerApp,
@@ -285,7 +282,6 @@ impl ScopedErrorKind {
             Self::VoiceCallFull => "scoped_voice_call_full",
             Self::VoiceCallFullCapacity => "scoped_voice_call_full_capacity",
             Self::VoiceCallNeedsUpdate => "scoped_voice_call_needs_update",
-            Self::UpdateRequired => "scoped_update_required",
             Self::LinkNeedsNewerApp => "scoped_link_needs_newer_app",
             Self::SendPaced => "scoped_send_paced",
             Self::SpaceLockedDown => "scoped_space_locked_down",
@@ -571,9 +567,7 @@ pub struct ScopedPinnedMessagesResponse {
 /// ascending name order, never the raw mask (ADR 0055 plan slice S36b; see
 /// `scoped_roles.rs`'s own doc). `name` is the Space's current name and
 /// `archived` whether its owner deleted it (ADR 0055 plan slice S41d): the
-/// owner's own deleted Space is never listed. `update_required` says that
-/// the Space holds governance this build cannot apply, so it offers no
-/// management there (P-FORWARD-COMPAT slice 4).
+/// owner's own deleted Space is never listed.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ScopedSpaceSummaryDto {
@@ -587,7 +581,6 @@ struct ScopedSpaceSummaryDto {
     channel_count: u32,
     avatar: Option<ScopedSpaceAvatarSummaryDto>,
     archived: bool,
-    update_required: bool,
 }
 
 /// `available` says whether this device already holds the avatar's
@@ -1071,7 +1064,6 @@ fn scoped_space_summary_dto(summary: ScopedSpaceSummary) -> ScopedSpaceSummaryDt
             available: avatar.available,
         }),
         archived: summary.archived,
-        update_required: summary.update_required,
     }
 }
 
@@ -1772,9 +1764,6 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         E::NewcomerProbation { .. } => ScopedErrorKind::NewcomerProbation,
         E::VoiceCallFull { reason, .. } => voice_call_full_kind(*reason),
         E::KeyBundle(_) => ScopedErrorKind::Internal,
-        // The Space holds a record this build cannot apply; the summary carries
-        // `updateRequired` for the banner, and authoring is refused meanwhile.
-        E::UpdateRequired { .. } => ScopedErrorKind::UpdateRequired,
         E::LossBatchTooLarge { .. } => ScopedErrorKind::ChangeTooLarge,
         E::PendingSend(_) => ScopedErrorKind::StorageUnavailable,
         E::SendRequestMismatch => ScopedErrorKind::InvalidInput,
@@ -3845,7 +3834,6 @@ mod tests {
                 "ownerAccountId",
                 "permissions",
                 "spaceId",
-                "updateRequired",
             ]
         );
         let message = first_message(&state, &space_id, &channel_id).await;

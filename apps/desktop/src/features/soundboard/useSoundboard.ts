@@ -67,7 +67,7 @@ export function useSoundboardAccess(callScope: CallScope): SoundboardAccess {
     // A group's summary carries no permission list: its owner and Admins hold every permission;
     // anyone else may try, and the host decides.
     const group = groups.groups.find((candidate) => candidate.groupId === spaceId);
-    const admin = group !== undefined && !group.updateRequired && (group.isOwner || group.isAdmin);
+    const admin = group !== undefined && (group.isOwner || group.isAdmin);
     return { scope, group: group !== undefined, use: true, manage: admin };
   }, [groups.groups, list, spaceId]);
 }

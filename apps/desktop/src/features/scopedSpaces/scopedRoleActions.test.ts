@@ -379,7 +379,6 @@ describe("acceptScopedOwnershipAction", () => {
       channelCount: 1,
       avatar: null,
       archived: false,
-      updateRequired: false,
     };
     const store = createScopedSpaceQueryStore();
     store.getState().replace(SCOPED_SPACE_LIST_KEY, {

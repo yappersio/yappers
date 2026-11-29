@@ -282,7 +282,6 @@ export function buildSpaceState(spec, localKey) {
     avatarImage: spec.avatar === null ? null : avatarImage(spec.avatar),
     // Set only by `scoped_delete_space`; no fixture starts pre-archived.
     archived: false,
-    updateRequired: false,
     joinPolicy: spec.joinPolicy,
     historyPolicy: spec.historyPolicy,
     relays: [...(spec.relays ?? [])],
@@ -423,7 +422,6 @@ export function spaceSummary(space, account) {
     channelCount: listedChannels(space, account).length,
     avatar: space.avatar === null ? null : { ...space.avatar },
     archived: space.archived === true,
-    updateRequired: space.updateRequired === true,
   };
 }
 

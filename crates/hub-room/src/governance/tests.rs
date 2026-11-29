@@ -5253,7 +5253,7 @@ fn unknown_record(
 }
 
 #[test]
-fn only_management_can_admit_a_critical_unknown_record() {
+fn a_critical_unknown_record_lacks_effect_whoever_signs_it() {
     let cast = cast();
     let member_record =
         |story: &mut Story<'_>, author: usize, authority: RoomOperationId, code: u8| {
@@ -5274,7 +5274,7 @@ fn only_management_can_admit_a_critical_unknown_record() {
             )
         };
     // A member without MANAGE_SPACE keeps its chain: its critical record is
-    // stored without effect (F2), and management is not locked.
+    // stored without effect (F2).
     for code in [100, 101] {
         let mut story = Story::new(&cast, 73, member_bits());
         let (member, _) = join_both(&mut story);
@@ -5287,7 +5287,6 @@ fn only_management_can_admit_a_critical_unknown_record() {
             no_effect(ScopedRejectReason::UnknownToThisBuild),
             "code {code}"
         );
-        assert!(!evaluator.update_required(), "code {code}");
     }
     // An author with no member standing is still refused.
     let mut story = Story::new(&cast, 75, member_bits());
@@ -5302,9 +5301,8 @@ fn only_management_can_admit_a_critical_unknown_record() {
             ScopedRejectReason::UnknownToThisBuild
         ))
     );
-    assert!(!evaluator.update_required());
-    // The owner has MANAGE_SPACE; the existing owner-unknown regression
-    // also checks arrival-order convergence and update_required.
+    // The owner's is stored without effect too; the existing owner-unknown
+    // regression also checks arrival-order convergence.
     let mut story = Story::new(&cast, 74, member_bits());
     let (unknown, input) = unknown_record(&mut story, 101, vec![]);
     let mut inputs = story.inputs();
@@ -5314,13 +5312,12 @@ fn only_management_can_admit_a_critical_unknown_record() {
         verdict(&evaluator, unknown),
         no_effect(ScopedRejectReason::UnknownToThisBuild)
     );
-    assert!(evaluator.update_required());
 }
 
 /// P-FORWARD-COMPAT slice 4 (P-MODERATION-SCALE section 7): a record of a
 /// critical kind this build does not know is stored without effect, the
-/// owner's kick chained after it still takes effect, the Space reports that
-/// it needs an update, and every arrival order gives the same verdicts.
+/// owner's kick chained after it still takes effect, and every arrival order
+/// gives the same verdicts.
 #[test]
 fn unknown_critical_record_is_kept_and_what_rests_on_it_applies() {
     let cast = cast();
@@ -5344,8 +5341,6 @@ fn unknown_critical_record_is_kept_and_what_rests_on_it_applies() {
     assert_eq!(verdict(&evaluator, kick), GovernanceVerdict::Effective);
     assert_eq!(evaluator.membership(MEMBER), None);
     assert_eq!(evaluator.membership(THIRD), Some(third));
-    assert!(evaluator.update_required());
-    assert!(evaluator.state().update_required());
     let expected: Vec<(RoomOperationId, GovernanceVerdict)> = evaluator
         .verdicts()
         .map(|(operation_id, verdict)| (operation_id, verdict.clone()))
@@ -5361,12 +5356,11 @@ fn unknown_critical_record_is_kept_and_what_rests_on_it_applies() {
     }
 }
 
-/// P-FORWARD-COMPAT slice 4: while a critical record this build cannot
-/// apply is held, a record refused only for a permission its author lacks
-/// -- which that record's rule may give -- is kept without effect instead;
-/// an ignorable one changes nothing beyond its own lack of effect.
+/// Never-brick SP-3 (owner decision 2026-11-29): a record this build cannot
+/// apply, critical or not, only lacks effect itself. A record refused for a
+/// permission its author lacks stays refused alongside it.
 #[test]
-fn critical_unknown_record_keeps_permission_refusals_without_effect() {
+fn an_unknown_record_changes_no_other_verdict() {
     let cast = cast();
     for (code, critical) in [(101, true), (100, false)] {
         let mut story = Story::new(&cast, 72, member_bits());
@@ -5388,7 +5382,6 @@ fn critical_unknown_record_keeps_permission_refusals_without_effect() {
                 ScopedRejectReason::BanPermissionDenied
             ))
         );
-        assert!(!without.update_required());
         let mut with = inputs;
         with.push(unknown_input);
         let evaluator = evaluate(&with);
@@ -5396,15 +5389,13 @@ fn critical_unknown_record_keeps_permission_refusals_without_effect() {
             verdict(&evaluator, unknown),
             no_effect(ScopedRejectReason::UnknownToThisBuild)
         );
-        assert_eq!(evaluator.update_required(), critical);
-        let expected = if critical {
-            no_effect(ScopedRejectReason::BanPermissionDenied)
-        } else {
+        assert_eq!(
+            verdict(&evaluator, ban),
             GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
                 ScopedRejectReason::BanPermissionDenied,
-            ))
-        };
-        assert_eq!(verdict(&evaluator, ban), expected);
+            )),
+            "critical {critical}"
+        );
         assert_eq!(evaluator.membership(THIRD), Some(third));
     }
 }
@@ -5851,7 +5842,6 @@ fn a_checkpoint_carrying_the_finality_field_requires_an_update() {
         verdict(&evaluator, checkpoint),
         GovernanceVerdict::NoEffect(ScopedRejectReason::UnknownToThisBuild)
     );
-    assert!(evaluator.update_required());
 }
 
 /// An author whose own checkpoint had no effect does not draft another until
@@ -12599,38 +12589,58 @@ fn moderation_records_need_their_permissions() {
     assert!(moderation.purges_of(THIRD).is_empty());
 }
 
-/// Space red team #3: one author device's channel creations have effect up to
-/// `ROOM_CHANNEL_CREATIONS_PER_DEVICE`, the lowest operation ids; one more has no effect, so a
-/// `MANAGE_CHANNELS` holder cannot force every member's per-channel key cost without bound.
-/// The fold agrees on every verdict.
+/// Never-brick SP-1 (owner decision 2026-11-29): one author device's channel creations past
+/// `ROOM_CHANNEL_CREATION_BURST` within `ROOM_CHANNEL_CREATION_WINDOW_MS` of signed time have
+/// no effect, so a `MANAGE_CHANNELS` holder cannot flood every member's per-channel key cost;
+/// every earlier creation keeps its effect, whatever its operation id. The fold agrees on every
+/// verdict.
 #[test]
-fn channel_creations_past_the_per_device_bound_have_no_effect() {
+fn channel_creations_past_the_rate_have_no_effect_and_take_no_earlier_channel() {
     let cast = cast();
     let mut story = Story::new(&cast, 454, member_bits());
     let (member, third) = join_both(&mut story);
-    let mut created: Vec<RoomOperationId> = (0
-        ..=hub_core::limits::ROOM_CHANNEL_CREATIONS_PER_DEVICE)
+    let created: Vec<RoomOperationId> = (0..=hub_core::limits::ROOM_CHANNEL_CREATION_BURST)
         .map(|_| story.create_channel(0).1)
         .collect();
-    created.sort_unstable();
     let evaluator = evaluate(&story.inputs());
     let state = fold(&story);
-    let (kept, over) = created.split_at(hub_core::limits::ROOM_CHANNEL_CREATIONS_PER_DEVICE);
-    for creation in [kept[0], kept[kept.len() - 1]] {
-        assert_verdict_matches_fold(&evaluator, &state, creation, GovernanceVerdict::Effective);
+    let (kept, over) = created.split_at(hub_core::limits::ROOM_CHANNEL_CREATION_BURST);
+    for creation in kept {
+        assert_verdict_matches_fold(&evaluator, &state, *creation, GovernanceVerdict::Effective);
     }
-    for creation in over {
-        assert_verdict_matches_fold(
-            &evaluator,
-            &state,
-            *creation,
-            no_effect(ScopedRejectReason::ChannelCreationsFull),
-        );
-    }
-    // Another device of the same account has a bound of its own.
+    assert_verdict_matches_fold(
+        &evaluator,
+        &state,
+        over[0],
+        no_effect(ScopedRejectReason::ChannelCreationRate),
+    );
+    // Another device of the same account has a rate of its own.
     let (_, other) = story.create_channel(1);
     let evaluator = evaluate(&story.inputs());
     assert_eq!(verdict(&evaluator, other), GovernanceVerdict::Effective);
+    let _ = (member, third);
+}
+
+/// Never-brick SP-1, past 2x the old lifetime bound (1,024 per device): 2,100 creations by one
+/// device spread over time all keep their effect -- the rate frees with time.
+#[test]
+fn channel_creations_spread_over_time_never_run_out() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 456, member_bits());
+    let (member, third) = join_both(&mut story);
+    let spacing = hub_core::limits::ROOM_CHANNEL_CREATION_WINDOW_MS / 100;
+    let created: Vec<RoomOperationId> = (0..2_100)
+        .map(|_| {
+            story.builder.step += 2 * usize::try_from(spacing).unwrap();
+            story.create_channel(0).1
+        })
+        .collect();
+    let mut evaluator = GovernanceEvaluator::new(story.room(), story.builder.clock() + 1);
+    let report = evaluator.insert(story.inputs());
+    assert!(report.refused.is_empty(), "refused {:?}", report.refused);
+    for creation in created {
+        assert_eq!(verdict(&evaluator, creation), GovernanceVerdict::Effective);
+    }
     let _ = (member, third);
 }
 
@@ -12653,8 +12663,8 @@ fn channel_creation_judgments(creations: usize) -> u64 {
     evaluator.judgments() - before
 }
 
-/// Space red team #3, cost: past the bound a creation wakes only the creation at the bound's
-/// edge, never the device's whole set, so 4,000 creations cost about twice the judgments of
+/// Never-brick SP-1, cost: a creation wakes only the next burst's worth of creations of its
+/// chain, never the device's whole set, so 4,000 creations cost about twice the judgments of
 /// 2,000, not four times.
 #[test]
 fn channel_creations_past_the_bound_cost_linear_judgments() {
@@ -14184,7 +14194,7 @@ fn an_app_pin_needs_install_app_and_the_owners_reach_includes_it() {
     let refused = story.set_channel_app(2, channel, app_pin(1, 1, 1_000), vec![grant]);
     let role = story.define_role(0, RoomPermissions::INSTALL_APP, vec![]);
     let assign = story.assign(0, role, MEMBER, member_incarnation, vec![role]);
-    let owner = story.set_channel_app(0, channel, app_pin(2, 2, 2_000), vec![creation]);
+    let owner = story.set_channel_app(0, channel, app_pin(2, 1, 2_000), vec![creation]);
     let mut evaluator = evaluate(&story.inputs());
     assert_eq!(
         verdict(&evaluator, refused),
@@ -14225,7 +14235,7 @@ fn the_app_pin_is_one_latest_state_row_in_the_channel_checkpoint() {
         .checkpoint_digest_at(super::channel_scope(story.room(), channel), &[creation])
         .expect("a checkpoint digest over the channel's creation");
     let first = story.set_channel_app(0, channel, app_pin(1, 1, 1_000), vec![creation]);
-    let mut pinned = mode_app_pin(2, 7, 2_000, 1);
+    let mut pinned = mode_app_pin(2, 2, 2_000, 1);
     pinned.icon_hash = Some(CiphertextBlobHash::from_bytes([9; 32]));
     let second = story.set_channel_app(0, channel, pinned.clone(), vec![first]);
     let mut evaluator = evaluate(&story.inputs());
@@ -14268,7 +14278,8 @@ fn a_pin_below_the_current_epoch_is_refused() {
     let cast = cast();
     let mut story = Story::new(&cast, 237, member_bits());
     let (channel, creation) = story.create_channel_of_type(0, RoomChannelType::APP, "app");
-    let two = story.set_channel_app(0, channel, app_pin(1, 2, 1_000), vec![creation]);
+    let one = story.set_channel_app(0, channel, app_pin(5, 1, 1_000), vec![creation]);
+    let two = story.set_channel_app(0, channel, app_pin(1, 2, 1_000), vec![one]);
     let upgrade = story.set_channel_app(0, channel, app_pin(3, 2, 1_000), vec![two]);
     let reset = story.set_channel_app(0, channel, app_pin(4, 3, 1_000), vec![upgrade]);
     let back = story.set_channel_app(0, channel, app_pin(2, 1, 1_000), vec![reset]);
@@ -14279,11 +14290,42 @@ fn a_pin_below_the_current_epoch_is_refused() {
             ScopedRejectReason::AppEpochMovesBack
         ))
     );
-    for pin in [two, upgrade, reset] {
+    for pin in [one, two, upgrade, reset] {
         assert_eq!(verdict(&evaluator, pin), GovernanceVerdict::Effective);
     }
     let state = evaluator.current_state();
     assert_eq!(state.channel_app(channel).map(|(id, _)| id), Some(reset));
+}
+
+/// Never-brick SP-19: a pin names at most the next state epoch -- a room's
+/// first pin epoch 1 at most -- so no pin jumps to `u32::MAX` and leaves the
+/// room no epoch to reset to. The fold agrees. (A refused record stalls its
+/// author's chain after it, so each refused pin is on a chain of its own.)
+#[test]
+fn a_pin_never_skips_a_state_epoch() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 239, member_bits());
+    let (fresh, fresh_creation) = story.create_channel_of_type(0, RoomChannelType::APP, "fresh");
+    let (channel, creation) = story.create_channel_of_type(0, RoomChannelType::APP, "app");
+    let jump = story.set_channel_app(1, fresh, app_pin(1, u32::MAX, 1_000), vec![fresh_creation]);
+    let first = story.set_channel_app(0, channel, app_pin(1, 1, 1_000), vec![creation]);
+    let skip = story.set_channel_app(1, channel, app_pin(2, 3, 1_000), vec![first]);
+    let reset = story.set_channel_app(0, channel, app_pin(3, 2, 1_000), vec![first]);
+    let evaluator = evaluate(&story.inputs());
+    let state = fold(&story);
+    for refused in [jump, skip] {
+        assert_verdict_matches_fold(
+            &evaluator,
+            &state,
+            refused,
+            GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+                ScopedRejectReason::AppEpochSkips,
+            )),
+        );
+    }
+    for pin in [first, reset] {
+        assert_verdict_matches_fold(&evaluator, &state, pin, GovernanceVerdict::Effective);
+    }
 }
 
 /// HUNT-apps-10/11: an app's mode is fixed for the life of an epoch. A pin of
@@ -14300,10 +14342,10 @@ fn a_same_epoch_pin_never_changes_the_mode() {
     let other = story.set_channel_app(
         0,
         other_room,
-        mode_app_pin(1, 5, 1_000, 1),
+        mode_app_pin(1, 1, 1_000, 1),
         vec![other_creation],
     );
-    let back = story.set_channel_app(0, other_room, app_pin(2, 5, 1_000), vec![other]);
+    let back = story.set_channel_app(0, other_room, app_pin(2, 1, 1_000), vec![other]);
     let plain = story.set_channel_app(0, plain_room, app_pin(1, 1, 1_000), vec![plain_creation]);
     let away = story.set_channel_app(0, plain_room, mode_app_pin(2, 1, 1_000, 1), vec![plain]);
     let first = story.set_channel_app(0, reset_room, app_pin(1, 1, 1_000), vec![reset_creation]);
@@ -14366,8 +14408,8 @@ fn a_pruning_peer_keeps_the_pins_the_mode_rule_reads() {
     let cast = cast();
     let mut story = Story::new(&cast, 236, member_bits());
     let (channel, creation) = story.create_channel_of_type(0, RoomChannelType::APP, "app");
-    let first = story.set_channel_app(0, channel, mode_app_pin(1, 5, 1_000, 1), vec![creation]);
-    let changed = story.set_channel_app(0, channel, app_pin(2, 5, 2_000), vec![first]);
+    let first = story.set_channel_app(0, channel, mode_app_pin(1, 1, 1_000, 1), vec![creation]);
+    let changed = story.set_channel_app(0, channel, app_pin(2, 1, 2_000), vec![first]);
     let inputs = story.inputs();
     let full = evaluate(&inputs);
     let refused = GovernanceVerdict::Reject(GovernanceRejectReason::Rule(

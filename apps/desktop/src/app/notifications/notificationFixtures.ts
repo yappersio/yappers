@@ -132,7 +132,6 @@ export function spaceSummary(overrides: Partial<ScopedSpaceSummary> = {}): Scope
     channelCount: 1,
     avatar: null,
     archived: false,
-    updateRequired: false,
     ...overrides,
   };
 }

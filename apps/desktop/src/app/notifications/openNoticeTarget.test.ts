@@ -90,7 +90,7 @@ describe("a click on a notification of a channel", () => {
     opensNothing(left);
 
     const archived = actions();
-    openNoticeTarget(channel, facts({ spaces: [spaceSummary({ archived: true, updateRequired: false })] }), archived);
+    openNoticeTarget(channel, facts({ spaces: [spaceSummary({ archived: true })] }), archived);
     expect(archived.unavailable).toHaveBeenCalledTimes(1);
     opensNothing(archived);
   });

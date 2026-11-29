@@ -22,7 +22,6 @@ import { createMemberViewCache } from "./memberSections";
 import { timeoutsByAccount } from "./scopedModerationPackModel";
 import { useScopedModeration } from "./ScopedModerationDialog";
 import { useScopedOwnershipOffer } from "./ScopedOwnershipOffer";
-import { usableScopedPermissions } from "./scopedSpaceCapabilities";
 import { fetchScopedSpaceModeration } from "./scopedSpaceQueries";
 import {
   SCOPED_SPACE_LIST_KEY,
@@ -97,7 +96,7 @@ export function useScopedMemberMenuItems(
 
   const members = membersEntry?.kind === "members" ? membersEntry.members : NO_MEMBERS;
   const roles = useMemo(() => (rolesEntry?.kind === "roles" ? rolesEntry.roles : []), [rolesEntry]);
-  const permissions = useMemo(() => usableScopedPermissions(space), [space]);
+  const permissions = useMemo(() => space?.permissions ?? [], [space]);
   const reported = moderationEntry?.kind === "moderation" ? moderationEntry.moderation : null;
   const moderation = useMemo(
     () =>

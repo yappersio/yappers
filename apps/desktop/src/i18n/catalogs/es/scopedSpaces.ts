@@ -698,7 +698,6 @@ export const scopedSpacesMessages = {
   wakerNotSaved: "El interruptor de aviso no se guardó. Inténtalo de nuevo.",
   wakerNotPermitted: "Tu rol no permite despertar a los miembros de este Space.",
   settingsPanelTitle: "Ajustes del Space",
-  updateToManage: "Actualiza para gestionar este Space",
   joinPolicyHeading: "Quién puede unirse",
   joinPolicyLoading: "Cargando la política de unión…",
   joinPolicyLabel: (policy: "invite_only" | "approval" | "open"): string => {

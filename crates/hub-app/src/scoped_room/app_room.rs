@@ -282,9 +282,7 @@ impl ScopedRoomUseCases {
             .map_err(|_| ScopedRoomError::InvalidAppUpdate)?;
         // The fold's own rule, before anything is signed (HUNT-apps-7/10/11): the epoch never
         // moves back, and the mode changes only with a new epoch.
-        if let Some(reason) =
-            current.and_then(|current| hub_room::app_pin_refusal(current, &action))
-        {
+        if let Some(reason) = hub_room::app_pin_refusal(current, &action) {
             return Err(ScopedRoomError::Rejected(reason));
         }
         let control = RoomScopedControlAction::channel_app_set(&action)?;

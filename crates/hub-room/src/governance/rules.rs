@@ -4961,13 +4961,6 @@ impl<'a> Ctx<'a> {
         Ok(self.standing(node)?.verdict(needed, denied))
     }
 
-    /// Whether `node`'s author holds `MANAGE_SPACE` at it: only such a
-    /// critical unknown record locks management (F2).
-    pub(super) fn manages_space(&self, node: NodeId) -> bool {
-        self.standing(node)
-            .is_ok_and(|standing| standing.holds(RoomPermissions::MANAGE_SPACE))
-    }
-
     fn require_info(&self, node: NodeId, denied: ScopedRejectReason) -> Judged<GovernanceVerdict> {
         let standing = self.standing(node)?;
         let manage = standing.verdict(RoomPermissions::MANAGE_SPACE, denied);
@@ -5216,17 +5209,7 @@ impl<'a> Ctx<'a> {
         };
         match self.cuts.suppressed(node) {
             Some(reason) if verdict.is_effective() => no_effect(reason),
-            // P-FORWARD-COMPAT slice 4: a rule this build cannot read may give
-            // the author what it lacks here, so while a critical record of one
-            // is present the record is kept, without effect.
-            _ => match verdict {
-                GovernanceVerdict::Reject(GovernanceRejectReason::Rule(reason))
-                    if reason.is_permission_denial() && self.critical_unknown_held() =>
-                {
-                    no_effect(reason)
-                }
-                verdict => verdict,
-            },
+            _ => verdict,
         }
     }
 
@@ -5249,14 +5232,6 @@ impl<'a> Ctx<'a> {
             return Ok(self.not_owner(node, ScopedRejectReason::LossVoidNotOwner));
         }
         Ok(GovernanceVerdict::Effective)
-    }
-
-    /// Whether an admitted record this build cannot apply is critical
-    /// (P-FORWARD-COMPAT slice 4).
-    fn critical_unknown_held(&self) -> bool {
-        self.bucket(Watch::CriticalUnknown)
-            .iter()
-            .any(|critical| self.verdict(*critical).is_admitted())
     }
 
     /// ADR 0062 R3: a sibling's fix of a removed device's past. It needs no
@@ -5964,38 +5939,17 @@ impl<'a> Ctx<'a> {
             Action::GovernanceCheckpoint(checkpoint) => {
                 self.governance_checkpoint(node, checkpoint)
             }
-            Action::Unknown(unknown) => {
-                // Only management authority may stop this build from signing;
-                // a member's critical record is its own lack of effect (F2),
-                // not a rejection of the author's chain.
-                if !unknown.is_critical() {
-                    let verdict =
-                        self.require(node, RoomPermissions::NONE, Reason::UnknownToThisBuild)?;
-                    return Ok(if verdict.is_effective() {
-                        no_effect(Reason::UnknownToThisBuild)
-                    } else {
-                        verdict
-                    });
-                }
-                let standing = self.standing(node)?;
+            Action::Unknown(_) => {
+                // Owner decision 2026-11-29 (never-brick SP-3): a record this
+                // build cannot apply, critical or not, only lacks effect
+                // itself. It changes no other record's verdict and never
+                // stops a device from signing.
                 let verdict =
-                    standing.verdict(RoomPermissions::MANAGE_SPACE, Reason::UnknownToThisBuild);
-                Ok(match verdict {
-                    GovernanceVerdict::Held => GovernanceVerdict::Held,
-                    GovernanceVerdict::Effective | GovernanceVerdict::NoEffect(_) => {
-                        no_effect(Reason::UnknownToThisBuild)
-                    }
-                    GovernanceVerdict::Reject(_) => {
-                        // A member without the bit stays a member and keeps
-                        // its chain; an author with no member standing is
-                        // refused.
-                        if standing.kept.is_some() || standing.had.is_some() {
-                            no_effect(Reason::UnknownToThisBuild)
-                        } else {
-                            reject(Reason::UnknownToThisBuild)
-                        }
-                    }
-                    _ => verdict,
+                    self.require(node, RoomPermissions::NONE, Reason::UnknownToThisBuild)?;
+                Ok(if verdict.is_effective() {
+                    no_effect(Reason::UnknownToThisBuild)
+                } else {
+                    verdict
                 })
             }
         }
@@ -6068,28 +6022,34 @@ impl<'a> Ctx<'a> {
             RoomPermissions::MANAGE_CHANNELS,
             ScopedRejectReason::ChannelCreatePermissionDenied,
         )?;
-        // Space red team #3: an author device's channel creations have effect up to
-        // `ROOM_CHANNEL_CREATIONS_PER_DEVICE`, the lowest operation ids among every present
-        // creation of the device, whatever their own verdicts. The rank reads at most the bound's
-        // worth of the device's ordered ids, and only a creation at the bound's edge is woken
-        // when another arrives or leaves (`Watch::CreationRank`): O(1) per arrival. The fold
-        // counts the same set.
+        // Never-brick SP-1: a creation whose author device signed
+        // `ROOM_CHANNEL_CREATION_BURST` other creations, earlier by (signed time, id), less than
+        // `ROOM_CHANNEL_CREATION_WINDOW_MS` before it has no effect: a rate on signed time,
+        // never a lifetime count, so time frees it. A channel is the first record of its own
+        // scope, so no chain orders a device's creations; only that same device dating new
+        // creations back could reach an earlier one of its own, which its `manage_channels`
+        // could archive anyway. Every creation present counts, whatever its verdict, so a rank
+        // reads at most a burst of entries, and only the next burst's worth is woken when one
+        // arrives or leaves (`Watch::CreationRank`). The fold counts the same set.
         if created == GovernanceVerdict::Effective {
             let chain = &self.graph.chains[record.chain];
-            let own_id = record.id();
-            self.read(Watch::CreationRank(own_id));
-            let lower = self
+            self.read(Watch::CreationRank(record.id()));
+            let burst_start = self
                 .graph
                 .channel_creations
                 .get(&(chain.account, chain.device, chain.generation))
-                .map_or(0, |creations| {
+                .and_then(|creations| {
                     creations
-                        .range(..own_id)
-                        .take(hub_core::limits::ROOM_CHANNEL_CREATIONS_PER_DEVICE)
-                        .count()
+                        .range(..(record.body().created_at_ms, record.id()))
+                        .rev()
+                        .nth(hub_core::limits::ROOM_CHANNEL_CREATION_BURST - 1)
+                        .map(|(signed, _)| *signed)
                 });
-            if lower >= hub_core::limits::ROOM_CHANNEL_CREATIONS_PER_DEVICE {
-                return Ok(no_effect(ScopedRejectReason::ChannelCreationsFull));
+            if burst_start.is_some_and(|signed| {
+                record.body().created_at_ms.saturating_sub(signed)
+                    < hub_core::limits::ROOM_CHANNEL_CREATION_WINDOW_MS
+            }) {
+                return Ok(no_effect(ScopedRejectReason::ChannelCreationRate));
             }
         }
         let marks_expressions = matches!(
@@ -7743,8 +7703,9 @@ impl<'a> Ctx<'a> {
         let Action::ChannelAppSet(pin) = &self.record(node).action else {
             return Ok(reject(ScopedRejectReason::InvalidPayload));
         };
-        if let Some((_, current)) = self.current_channel_app(node, channel)
-            && let Some(reason) = crate::scoped_space::app_pin_refusal(current, pin)
+        let current = self.current_channel_app(node, channel);
+        if let Some(reason) =
+            crate::scoped_space::app_pin_refusal(current.map(|(_, current)| current), pin)
         {
             return Ok(reject(reason));
         }
@@ -8320,6 +8281,12 @@ impl<'a> Ctx<'a> {
         if self.owner_facing(node, subject) {
             return Ok(no_effect(Reason::OwnerCannotBeDenied));
         }
+        if kind == RoomScopedDenialKind::ACCOUNT_BANNED
+            && verdict.is_effective()
+            && self.already_banned(node, subject)
+        {
+            return Ok(no_effect(Reason::AlreadyBanned));
+        }
         if !verdict.is_effective() || leave || standing.owner {
             return Ok(verdict);
         }
@@ -8327,6 +8294,32 @@ impl<'a> Ctx<'a> {
             return Ok(no_effect(Reason::PrivilegedSubject));
         }
         Ok(verdict)
+    }
+
+    /// Whether the ban `node` of `account` had seen an effective ban of it
+    /// that no unban it had seen lifts (never-brick SP-4): such a ban adds
+    /// nothing and has no effect, so honest bans of one account never pile
+    /// up past what one unban names. Read off `node`'s own causal past on
+    /// the member subject only, so every device judges it alike, and an
+    /// unban it had not seen never revives it.
+    fn already_banned(&self, node: NodeId, account: AccountId) -> bool {
+        let subject = SubjectId::Member(account);
+        let seen: Vec<NodeId> = self
+            .effective_of(subject)
+            .filter(|other| *other != node && self.dominates(node, subject, *other))
+            .collect();
+        seen.iter().any(|ban| {
+            self.is_ban(*ban) && {
+                let ban_id = self.record(*ban).id();
+                !seen.iter().any(|other| {
+                    matches!(
+                        &self.record(*other).action,
+                        Action::ObservedUnban(unban)
+                            if unban.observed_ban_ids.as_slice().contains(&ban_id)
+                    )
+                })
+            }
+        })
     }
 
     /// An unban (today's `authorize_observed_unban`): of bans of its subject

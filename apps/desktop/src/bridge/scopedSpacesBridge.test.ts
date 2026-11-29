@@ -69,7 +69,6 @@ describe("scopedListSpaces", () => {
       available: true,
     },
     archived: false,
-    updateRequired: false,
   };
   const spaceWithoutAvatar = {
     spaceId: "9".repeat(64),
@@ -82,7 +81,6 @@ describe("scopedListSpaces", () => {
     channelCount: 0,
     avatar: null,
     archived: true,
-    updateRequired: false,
   };
 
   const syncingSpace = {

@@ -791,10 +791,6 @@ impl Book {
         }
         state.title_tops = title_tops;
         state.archived = !effective_of(ctx, SubjectId::SpaceArchived).is_empty();
-        state.update_required = ctx
-            .bucket(Watch::CriticalUnknown)
-            .iter()
-            .any(|node| graph.nodes[*node].verdict.is_admitted() && ctx.manages_space(*node));
         let space_field = |field| SubjectId::of(&SubjectKey::SpaceField(field));
         state.name = state.genesis.as_ref().map(|genesis| genesis.name.clone());
         if let Some(node) = current(ctx, space_field(SpaceField::Name), |_| true)

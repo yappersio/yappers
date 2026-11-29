@@ -40,10 +40,7 @@
 //! be pulled again later: a flood of signed but invalid records costs the
 //! room a bounded amount of judging under its lock.
 //!
-//! **Authoring.** While the room holds a critical record this build cannot
-//! apply (P-FORWARD-COMPAT slice 4), [`sign`] refuses every record but the
-//! local account's own membership ([`ScopedRoomError::UpdateRequired`]).
-//! [`sign`] signs a record with the header the evaluator
+//! **Authoring.** [`sign`] signs a record with the header the evaluator
 //! drafts (`hub_room::GovernanceEvaluator::draft_header`), inserts it, and
 //! refuses it unless it is effective -- what the fold's `require_admit`
 //! checked before. A refused record leaves the evaluator again at once: when
@@ -77,8 +74,8 @@ use hub_core::{
     room_scoped_control::{
         DecodedRoomScopedControlAction, RoomGovernanceCheckpointAction,
         RoomOwnershipAcceptedAction, RoomOwnershipOfferClosedAction, RoomOwnershipOfferedAction,
-        RoomScopedControlAction, RoomScopedControlKind, RoomScopedDenialKind,
-        SpaceTitleRecordSigned, decode_room_scoped_control_action,
+        RoomScopedControlAction, RoomScopedControlKind, SpaceTitleRecordSigned,
+        decode_room_scoped_control_action,
     },
     room_scoped_governance::{GovernanceHeader, GovernanceRecord, decode_governance_record},
     room_scoped_operation::{
@@ -1472,23 +1469,6 @@ fn authored_refusal(verdict: Option<&GovernanceVerdict>) -> ScopedRoomError {
     }
 }
 
-/// Whether `action`, by `author`, touches only its own membership: an
-/// acceptance of an invite to it, its leave, a loss of one of its devices
-/// and that loss's or leave's records in its channels.
-/// What a device still writes in a Space whose governance it cannot fully
-/// read (P-FORWARD-COMPAT slice 4).
-fn own_membership(action: &DecodedRoomScopedControlAction, author: AccountId) -> bool {
-    match action {
-        DecodedRoomScopedControlAction::TargetInviteAccepted(acceptance) => {
-            acceptance.target_account_id == author
-        }
-        DecodedRoomScopedControlAction::Denial(denial) => {
-            denial.kind == RoomScopedDenialKind::MEMBER_LEFT && denial.subject_account_id == author
-        }
-        _ => false,
-    }
-}
-
 /// Signs `control`, a governance action, as `author`'s `device`'s next
 /// record in `scope` after `batch` -- the uncommitted records of the same
 /// batch authored before it, in dependency order
@@ -1635,9 +1615,6 @@ fn sign_with_pending(
         *guard = None;
     }
     let governance = current(app, room_id, &mut guard)?;
-    if governance.evaluator.update_required() && !own_membership(&action, account_id) {
-        return Err(ScopedRoomError::UpdateRequired { room_id });
-    }
     let opened = governance.uncommitted.is_none();
     governance.begin();
     // The author's own record is not future-dated to itself, but its clock

@@ -704,7 +704,6 @@ export const scopedSpacesMessages = {
   wakerNotSaved: "L'interrupteur de réveil n'a pas été enregistré. Réessaie.",
   wakerNotPermitted: "Ton rôle ne permet pas de réveiller les membres de ce Space.",
   settingsPanelTitle: "Réglages du Space",
-  updateToManage: "Mets à jour pour gérer ce Space",
   joinPolicyHeading: "Qui peut rejoindre",
   joinPolicyLoading: "Chargement de la politique d'adhésion…",
   joinPolicyLabel: (policy: "invite_only" | "approval" | "open"): string => {

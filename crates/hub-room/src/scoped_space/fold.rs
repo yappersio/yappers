@@ -1203,9 +1203,10 @@ pub struct ScopedSpaceState {
     access_revocations: BTreeMap<RoomOperationId, ScopedAccessRevocation>,
     /// Every effective sibling fix of a removed device's past (ADR 0062 R3).
     device_fixes: DeviceFixes,
-    /// Every channel creation this fold was handed, by author device (Space red team #3):
-    /// what the per-device bound counts, whatever round admits each one.
-    channel_creations: BTreeMap<(AccountId, DeviceId, u32), BTreeSet<RoomOperationId>>,
+    /// Every channel creation this fold was handed, by author device, ordered by (signed
+    /// time, operation id) (never-brick SP-1): what the creation rate reads, whatever round
+    /// admits each one.
+    channel_creations: BTreeMap<(AccountId, DeviceId, u32), BTreeSet<(u64, RoomOperationId)>>,
     /// (channel, account, membership incarnation) to the set of that writer
     /// lane's device lanes that have an admitted `OPENED` (ADR 0055 plan
     /// slice S34b, owner decision 31).
@@ -2996,13 +2997,13 @@ fn fold_to_fixed_point(
 
 /// Evaluates every operation a fold left unadmitted once more against its
 /// final state and records each permanent rejection.
-/// Space red team #3: records every channel creation among `operations` by
-/// its author device. The evaluator counts every present creation of a
+/// Never-brick SP-1: records every channel creation among `operations` by
+/// its author device. The evaluator reads every present creation of a
 /// device, whatever its arrival, so every fold -- the two-phase one and any
-/// single fixed point over the same operations -- counts every one it was
-/// handed before any round admits them; otherwise the per-device bound
-/// ([`hub_core::limits::ROOM_CHANNEL_CREATIONS_PER_DEVICE`]) would read a
-/// different count, and the state a different bookkeeping, by fold.
+/// single fixed point over the same operations -- notes every one it was
+/// handed before any round admits them; otherwise the creation rate
+/// ([`hub_core::limits::ROOM_CHANNEL_CREATION_BURST`]) would read a
+/// different set, and the state a different bookkeeping, by fold.
 fn note_channel_creations(
     state: &mut ScopedSpaceState,
     operations: &BTreeMap<RoomOperationId, Arc<SignedRoomScopedOperation>>,
@@ -3021,7 +3022,7 @@ fn note_channel_creations(
                     body.author_device_generation,
                 ))
                 .or_default()
-                .insert(*operation_id);
+                .insert((body.created_at_ms, *operation_id));
         }
     }
 }
@@ -3898,22 +3899,25 @@ fn authorize_channel_created(
         RoomPermissions::MANAGE_CHANNELS,
         ScopedRejectReason::ChannelCreatePermissionDenied,
     );
-    // Space red team #3: the evaluator's per-device bound on channel creations, by lowest
-    // operation id among every creation of the device.
+    // Never-brick SP-1: the evaluator's per-device creation rate on signed time.
     if created == ScopedAuthorization::Admit {
         let author = (
             body.author_account_id,
             body.author_device_id,
             body.author_device_generation,
         );
-        let lower = state.channel_creations.get(&author).map_or(0, |creations| {
+        let burst_start = state.channel_creations.get(&author).and_then(|creations| {
             creations
-                .range(..operation.unsigned.operation_id)
-                .take(hub_core::limits::ROOM_CHANNEL_CREATIONS_PER_DEVICE)
-                .count()
+                .range(..(body.created_at_ms, operation.unsigned.operation_id))
+                .rev()
+                .nth(hub_core::limits::ROOM_CHANNEL_CREATION_BURST - 1)
+                .map(|(signed, _)| *signed)
         });
-        if lower >= hub_core::limits::ROOM_CHANNEL_CREATIONS_PER_DEVICE {
-            return ScopedAuthorization::NoEffect(ScopedRejectReason::ChannelCreationsFull);
+        if burst_start.is_some_and(|signed| {
+            body.created_at_ms.saturating_sub(signed)
+                < hub_core::limits::ROOM_CHANNEL_CREATION_WINDOW_MS
+        }) {
+            return ScopedAuthorization::NoEffect(ScopedRejectReason::ChannelCreationRate);
         }
     }
     let marks_expressions = match decode_room_scoped_control_action(operation) {
@@ -5197,8 +5201,9 @@ fn authorize_channel_app_set(
     if verdict != ScopedAuthorization::Admit {
         return verdict;
     }
-    if let Some((_, current)) = current_app_pin_in_causal_past(state, operation, channel_id)
-        && let Some(reason) = super::app_pin_refusal(&current, action)
+    let current = current_app_pin_in_causal_past(state, operation, channel_id);
+    if let Some(reason) =
+        super::app_pin_refusal(current.as_ref().map(|(_, current)| current), action)
     {
         return ScopedAuthorization::Reject(reason);
     }
@@ -7593,6 +7598,24 @@ fn authorize_denial(
     // Every denial, a leave included, meets the owner it faces (ADR 0063 F6).
     if state.owner_facing(&place, action.subject_account_id) {
         return ScopedAuthorization::NoEffect(ScopedRejectReason::OwnerCannotBeDenied);
+    }
+    // Never-brick SP-4: a ban that had seen an effective ban of its subject no
+    // unban it had seen lifts adds nothing.
+    if action.kind == RoomScopedDenialKind::ACCOUNT_BANNED && verdict == ScopedAuthorization::Admit
+    {
+        let past = causal_past(state, operation);
+        let already = state.denials.iter().any(|(denial_id, denial)| {
+            denial.kind == RoomScopedDenialKind::ACCOUNT_BANNED
+                && denial.subject_account_id == action.subject_account_id
+                && past.contains(denial_id)
+                && !state
+                    .unbans
+                    .get(denial_id)
+                    .is_some_and(|unbans| unbans.iter().any(|unban_id| past.contains(unban_id)))
+        });
+        if already {
+            return ScopedAuthorization::NoEffect(ScopedRejectReason::AlreadyBanned);
+        }
     }
     let by_owner = state.owned_link(operation).is_ok();
     if verdict != ScopedAuthorization::Admit

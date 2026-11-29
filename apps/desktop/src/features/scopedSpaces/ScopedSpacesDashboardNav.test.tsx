@@ -30,7 +30,7 @@ function channel(channelId: string, name: string, overrides: Partial<ScopedDashb
 
 function space(spaceId: string, name: string, overrides: Partial<ScopedDashboardSpace> = {}): ScopedDashboardSpace {
   return { spaceId, name, ownerAccountId: null, isOwner: false, isMember: true, permissions: [], isAdmin: false,
-    channelCount: 0, avatar: null, archived: false, updateRequired: false, memberCount: 0, onlineCount: null, unreadCount: 0,
+    channelCount: 0, avatar: null, archived: false, memberCount: 0, onlineCount: null, unreadCount: 0,
     mentionCount: 0, mentionsPartial: false, lastActivityMs: null, channels: [], ...overrides };
 }
 

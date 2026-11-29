@@ -137,7 +137,6 @@ describe("ownsListedScopedSpace", () => {
         channelCount: 0,
         avatar: null,
         archived: false,
-        updateRequired: false,
         ...space,
       })),
     });

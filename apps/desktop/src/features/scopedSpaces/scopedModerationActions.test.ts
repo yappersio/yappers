@@ -343,7 +343,6 @@ describe("moderationTargetListed", () => {
     channelCount: 0,
     avatar: null,
     archived: false,
-    updateRequired: false,
   };
 
   function seed(status: "ready" | "refreshing" = "ready", withMember = true, withSpace = true, complete = true) {

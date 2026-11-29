@@ -32,7 +32,7 @@ function channel(id: string, name: string, overrides: Partial<ScopedDashboardCha
 }
 function space(id = SPACE, overrides: Partial<ScopedDashboardSpace> = {}): ScopedDashboardSpace {
   return { spaceId: id, name: "Zebra Crew", ownerAccountId: null, isOwner: false, isMember: true,
-    permissions: [], isAdmin: false, channelCount: 2, avatar: AVATAR, archived: false, updateRequired: false,
+    permissions: [], isAdmin: false, channelCount: 2, avatar: AVATAR, archived: false,
     memberCount: 8, onlineCount: 0, unreadCount: 143, mentionCount: 2, mentionsPartial: false, lastActivityMs: 2000,
     channels: [channel(GENERAL, "general", { lastActivityMs: 2000, unreadCount: 100, mentionCount: 2 }),
       channel(VOICE, "Lounge", { channelType: "voice", participants: [
@@ -148,7 +148,7 @@ describe("ScopedSpacesDashboard", () => {
 
   it("retains known activity with Retry after a failed refresh and keeps deleted/non-member Spaces out", () => {
     const html = render({ errorCode: "state_unavailable", spaces: [space(),
-      space(SECOND, { archived: true, updateRequired: false }), space("2".repeat(64), { isMember: false })] });
+      space(SECOND, { archived: true }), space("2".repeat(64), { isMember: false })] });
     expect(parts(html, "card")).toHaveLength(1);
     expect(html).toContain("Space activity couldn&#x27;t be refreshed");
     expect(byRole(html, "button", "Retry")).not.toBeNull();

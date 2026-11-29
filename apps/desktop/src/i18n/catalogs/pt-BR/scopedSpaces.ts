@@ -696,7 +696,6 @@ export const scopedSpacesMessages = {
   wakerNotSaved: "O controle de despertar não foi salvo. Tente de novo.",
   wakerNotPermitted: "Seu cargo não permite despertar os membros deste Space.",
   settingsPanelTitle: "Configurações do Space",
-  updateToManage: "Atualize para gerenciar este Space",
   joinPolicyHeading: "Quem pode entrar",
   joinPolicyLoading: "Carregando política de entrada…",
   joinPolicyLabel: (policy: "invite_only" | "approval" | "open"): string => {

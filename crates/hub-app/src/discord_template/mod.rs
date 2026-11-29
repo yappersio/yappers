@@ -28,6 +28,8 @@ mod tests;
 
 /// The most channels (categories included) a template may hold: Discord's own limit.
 pub const MAX_TEMPLATE_CHANNELS: usize = 500;
+// Never-brick SP-1: a whole template's channels fit one device's creation burst.
+const _: () = assert!(MAX_TEMPLATE_CHANNELS <= hub_core::limits::ROOM_CHANNEL_CREATION_BURST);
 /// The most roles a template may hold: Discord's own limit.
 pub const MAX_TEMPLATE_ROLES: usize = 250;
 /// The most permission overwrites one channel may hold.

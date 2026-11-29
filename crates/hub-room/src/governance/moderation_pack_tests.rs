@@ -382,8 +382,7 @@ fn backdated_invites_cost_linear_guard_checks() {
 
 /// Forward compatibility: a build that does not know a moderation pack kind
 /// -- here the next odd code, as an older build reads 69 or 71 -- stores
-/// the record without effect, reports that the Space needs an update, and
-/// keeps every member's standing.
+/// the record without effect and keeps every member's standing.
 #[test]
 fn an_older_build_stores_a_moderation_pack_record_without_effect() {
     let cast = cast();
@@ -397,7 +396,6 @@ fn an_older_build_stores_a_moderation_pack_record_without_effect() {
         verdict(&evaluator, unknown),
         no_effect(ScopedRejectReason::UnknownToThisBuild)
     );
-    assert!(evaluator.update_required());
     assert_eq!(evaluator.membership(MEMBER), Some(member));
     assert!(evaluator.state().moderation().is_empty());
 }

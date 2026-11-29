@@ -6403,12 +6403,12 @@ fn build_small_space(permissions: RoomPermissions) -> SmallSpace {
     }
 }
 
-/// An unban lifts exactly the bans it names (ADR 0055 owner decision 28):
-/// a ban concurrent with it, which it never saw, stays in force until a
-/// later unban names that one too -- and lifting every ban restores no
-/// membership.
+/// An unban lifts exactly the bans it names (ADR 0055 owner decision 28),
+/// and a ban that had seen MEMBER banned already has no effect (never-brick
+/// SP-4), even when an unban it never saw lifts the ban it had seen -- and
+/// lifting every ban restores no membership.
 #[test]
-fn concurrent_ban_and_unban_leave_the_unseen_ban_in_force() {
+fn a_repeated_ban_concurrent_with_an_unban_adds_nothing() {
     let world = build_world();
     let owner_second_device = device(9);
     let accept_id = world.accept_op.unsigned.operation_id;
@@ -6447,13 +6447,13 @@ fn concurrent_ban_and_unban_leave_the_unseen_ban_in_force() {
     let state = reduce_scoped_space(world.room, &ops).unwrap();
     assert!(state.is_effective(unban.unsigned.operation_id));
     assert_eq!(
-        state.effective_bans(MEMBER).collect::<Vec<_>>(),
-        vec![second_ban_id]
+        state.ineffective_reason(second_ban_id),
+        Some(&ScopedRejectReason::AlreadyBanned)
     );
+    assert!(state.effective_bans(MEMBER).next().is_none());
     assert_eq!(ended_by(&state, first_ban_id), vec![accept_id]);
-    // The first ban, which the second follows, already ended MEMBER's only
-    // incarnation.
-    assert!(ended_by(&state, second_ban_id).is_empty());
+    // The second ban, without effect, ends nothing.
+    assert!(state.denial(second_ban_id).is_none());
     let mut reversed = ops;
     reversed.reverse();
     assert_eq!(reduce_scoped_space(world.room, &reversed).unwrap(), state);
@@ -8764,16 +8764,16 @@ fn the_mode_changes_only_with_a_new_epoch() {
     let control =
         |app: &RoomChannelAppSetAction| RoomScopedControlAction::channel_app_set(app).unwrap();
     let shared = fixture.owner_channel_control(
-        &control(&mode_pin(1, 5, 0, false)),
+        &control(&mode_pin(1, 1, 0, false)),
         &fixture.epoch_op,
         1_070,
     );
     let same_epoch =
-        fixture.owner_channel_control(&control(&mode_pin(2, 5, 1, false)), &shared, 1_071);
+        fixture.owner_channel_control(&control(&mode_pin(2, 1, 1, false)), &shared, 1_071);
     let new_epoch =
-        fixture.owner_channel_control(&control(&mode_pin(3, 6, 1, false)), &shared, 1_072);
+        fixture.owner_channel_control(&control(&mode_pin(3, 2, 1, false)), &shared, 1_072);
     let back =
-        fixture.owner_channel_control(&control(&mode_pin(4, 6, 0, false)), &new_epoch, 1_073);
+        fixture.owner_channel_control(&control(&mode_pin(4, 2, 0, false)), &new_epoch, 1_073);
     let ops = fixture.with(&[&shared, &same_epoch, &new_epoch, &back]);
     let state = reduce_scoped_space(fixture.space.room, &ops).unwrap();
     assert_eq!(
@@ -8798,16 +8798,16 @@ fn a_new_epoch_keeps_its_carry() {
     let control =
         |app: &RoomChannelAppSetAction| RoomScopedControlAction::channel_app_set(app).unwrap();
     let first = fixture.owner_channel_control(
-        &control(&mode_pin(1, 5, 0, false)),
+        &control(&mode_pin(1, 1, 0, false)),
         &fixture.epoch_op,
         1_070,
     );
-    let carried = fixture.owner_channel_control(&control(&mode_pin(2, 6, 0, true)), &first, 1_071);
+    let carried = fixture.owner_channel_control(&control(&mode_pin(2, 2, 0, true)), &first, 1_071);
     let ops = fixture.with(&[&first, &carried]);
     let state = reduce_scoped_space(fixture.space.room, &ops).unwrap();
     assert!(state.is_effective(carried.unsigned.operation_id));
     let (_, current) = state.channel_app(fixture.channel).expect("a current pin");
-    assert_eq!(current.state_epoch, 6);
+    assert_eq!(current.state_epoch, 2);
     assert!(current.ext.carry.is_some());
 }
 
@@ -8871,16 +8871,16 @@ fn a_concurrent_role_holder_pin_does_not_beat_the_owners_pin() {
     let pin = |bundle: u8, epoch: u32, code: u8| mode_pin(bundle, epoch, code, false);
     let control =
         |app: &RoomChannelAppSetAction| RoomScopedControlAction::channel_app_set(app).unwrap();
-    // A: OWNER's pin, epoch 5, mode 1. B: MEMBER's, under its role assignment,
-    // epoch 5, mode 0. Neither had seen the other.
-    let owner_pin = fixture.owner_channel_control(&control(&pin(1, 5, 1)), &member_grant, 1_070);
+    // A: OWNER's pin, epoch 1, mode 1. B: MEMBER's, under its role assignment,
+    // epoch 1, mode 0. Neither had seen the other.
+    let owner_pin = fixture.owner_channel_control(&control(&pin(1, 1, 1)), &member_grant, 1_070);
     let role_pin = channel_control_operation(
         &space.member_key,
         MEMBER,
         MEMBER_MANIFEST,
         space.room,
         fixture.channel,
-        &control(&pin(2, 5, 0)),
+        &control(&pin(2, 1, 0)),
         None,
         vec![member_grant.unsigned.operation_id],
         1_080,
@@ -8892,7 +8892,7 @@ fn a_concurrent_role_holder_pin_does_not_beat_the_owners_pin() {
         OWNER_MANIFEST,
         space.room,
         fixture.channel,
-        &control(&pin(3, 5, 0)),
+        &control(&pin(3, 1, 0)),
         Some(&owner_pin),
         vec![role_pin.unsigned.operation_id],
         1_090,

@@ -670,7 +670,6 @@ export const scopedSpacesMessages = {
   wakerNotSaved: "The wake switch wasn't saved. Try again.",
   wakerNotPermitted: "Your role doesn't allow waking this Space's members.",
   settingsPanelTitle: "Space settings",
-  updateToManage: "Update to manage this Space",
   joinPolicyHeading: "Who can join",
   joinPolicyLoading: "Loading join policy…",
   joinPolicyLabel: (policy: "invite_only" | "approval" | "open"): string => {

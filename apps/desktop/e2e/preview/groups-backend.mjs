@@ -24,7 +24,7 @@ export function groupHandlers(context, spaces, voice) {
       unreadCount:text.unreadCount, unreadPartial:false, ongoingCall:call.participants.length > 0, revision:group.revision ?? 1,
       isOwner:owner, isAdmin:admin, canInvite:owner || admin || group.everyoneInvites !== false, canEditInfo:owner || admin || group.everyoneEdits === true, canStream:true,
       everyoneInvites:group.everyoneInvites !== false, everyoneEdits:group.everyoneEdits === true, requiresApproval:group.joinPolicy === "approval",
-      history:group.historyPolicy === "from_grant" ? "from_join" : "full", syncing:group.syncing === true, archived:group.archived, updateRequired:false, locked:false };
+      history:group.historyPolicy === "from_grant" ? "from_join" : "full", syncing:group.syncing === true, archived:group.archived, locked:false };
   }
   function create(name) {
     // A group may go unnamed; the Space mock wants a name, so the group's own is set after.

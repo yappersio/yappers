@@ -178,7 +178,6 @@ describe("readerSpaces", () => {
     channelCount: 1,
     avatar: null,
     archived,
-    updateRequired: false,
   });
   const list = (status: ScopedQueryStatus, spaces: ScopedSpaceSummary[]): ScopedQueryEntry => ({
     kind: "spaceList",

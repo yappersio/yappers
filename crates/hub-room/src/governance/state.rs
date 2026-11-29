@@ -278,9 +278,6 @@ pub struct GovernanceState {
     /// while no update carries one (the default is `pg-13`).
     giphy_rating: Option<hub_core::giphy::GiphyRating>,
     archived: bool,
-    /// Whether a stored record this build cannot apply is critical
-    /// (P-FORWARD-COMPAT slice 4): this build then writes no governance here.
-    update_required: bool,
     avatar: Option<ScopedSpaceAvatarState>,
     join_policy: Option<(RoomOperationId, RoomScopedJoinPolicy)>,
     infrastructure: Option<(RoomOperationId, RoomSpaceInfrastructureSetAction)>,
@@ -442,7 +439,6 @@ impl GovernanceState {
             description: None,
             giphy_rating: None,
             archived: false,
-            update_required: false,
             avatar: None,
             join_policy: None,
             infrastructure: None,
@@ -555,7 +551,6 @@ impl GovernanceState {
             name,
             description,
             archived,
-            update_required,
             avatar,
             join_policy,
             infrastructure,
@@ -1546,15 +1541,6 @@ impl GovernanceState {
     #[must_use]
     pub fn is_archived(&self) -> bool {
         self.archived
-    }
-
-    /// Whether the Space holds a critical record this build cannot apply
-    /// (P-FORWARD-COMPAT slice 4): it shows "Update to manage this Space" and
-    /// writes no governance here beyond its own membership, while reading and
-    /// posting go on under the state it knows.
-    #[must_use]
-    pub fn update_required(&self) -> bool {
-        self.update_required
     }
 
     #[must_use]

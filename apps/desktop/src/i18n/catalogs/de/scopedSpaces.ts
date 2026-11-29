@@ -694,7 +694,6 @@ export const scopedSpacesMessages = {
   wakerNotSaved: "Der Aufweck-Schalter wurde nicht gespeichert. Versuche es erneut.",
   wakerNotPermitted: "Deine Rolle erlaubt nicht, die Mitglieder dieses Space aufzuwecken.",
   settingsPanelTitle: "Space-Einstellungen",
-  updateToManage: "Aktualisiere, um diesen Space zu verwalten",
   joinPolicyHeading: "Wer beitreten kann",
   joinPolicyLoading: "Beitrittsregel wird geladen…",
   joinPolicyLabel: (policy: "invite_only" | "approval" | "open"): string => {

@@ -640,7 +640,6 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   wakerNotSaved: "Uyandırma ayarı kaydedilmedi. Tekrar dene.",
   wakerNotPermitted: "Rolün bu Space'in üyelerini uyandırmaya izin vermiyor.",
   settingsPanelTitle: "Space ayarları",
-  updateToManage: "Yönetmek için güncelle",
   joinPolicyHeading: "Kimler katılabilir",
   joinPolicyLoading: "Katılım ayarı yükleniyor…",
   joinPolicyLabel: (policy: "invite_only" | "approval" | "open"): string => {
