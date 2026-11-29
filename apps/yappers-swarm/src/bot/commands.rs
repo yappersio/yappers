@@ -1883,7 +1883,7 @@ async fn join_link_mirror(bot: &Bot, a: &Args<'_>) -> CmdResult {
 }
 
 fn read_mailbox_sources(path: &std::path::Path) -> Result<Value, String> {
-    let sources = hub_app::mailbox::configuration::catalog::read(path)
+    let sources = hub_app::mailbox::configuration::catalog::read_published(path)
         .map_err(|error| format!("{error:?}"))?
         .ok_or_else(|| "missing catalog".to_owned())?;
     serde_json::to_value(&sources).map_err(|error| error.to_string())
@@ -2829,7 +2829,7 @@ async fn mailbox_catalog(bot: &Bot) -> CmdResult {
     use hub_app::mailbox::configuration::catalog;
     let path =
         std::env::var_os("HUB_MAILBOX_CATALOG").ok_or_else(|| CmdError::bad_args("no catalog"))?;
-    let sources = catalog::read(std::path::Path::new(&path))
+    let sources = catalog::read_published(std::path::Path::new(&path))
         .map_err(|e| CmdError::bad_args(e.to_string()))?
         .ok_or_else(|| CmdError::bad_args("missing catalog"))?;
     let loaded =
@@ -2933,21 +2933,27 @@ mod unknown_content_tests {
 mod catalog_reader_tests {
     use super::read_mailbox_sources;
 
+    /// `HUB_MAILBOX_CATALOG` names an operator-published catalog, the bare array the bundled
+    /// `operator/mailbox-catalog.json` is (`catalog::read_published`); the versioned envelope
+    /// is for catalog files the app writes itself, and is no operator catalog.
     #[test]
-    fn the_probe_uses_the_versioned_catalog_reader() {
+    fn the_probe_uses_the_published_catalog_reader() {
         let directory = tempfile::tempdir().unwrap();
         let raw = directory.path().join("raw.json");
         std::fs::write(&raw, "[]").unwrap();
-        // The product reads only the version 1 envelope; a bare list is refused.
-        assert!(read_mailbox_sources(&raw).is_err());
-        let versioned = directory.path().join("versioned.json");
-        std::fs::write(&versioned, r#"{"version":1,"value":[]}"#).unwrap();
+        assert_eq!(read_mailbox_sources(&raw).unwrap(), serde_json::json!([]));
+        let enveloped = directory.path().join("enveloped.json");
+        std::fs::write(&enveloped, r#"{"version":1,"value":[]}"#).unwrap();
+        assert!(read_mailbox_sources(&enveloped).is_err());
+        let operator = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../desktop/src-tauri/operator/mailbox-catalog.json");
         assert_eq!(
-            read_mailbox_sources(&versioned).unwrap(),
-            serde_json::json!([])
+            read_mailbox_sources(&operator)
+                .unwrap()
+                .as_array()
+                .map(Vec::len),
+            Some(2),
+            "the bundled operator catalog reads through the same reader"
         );
-        let newer = directory.path().join("newer.json");
-        std::fs::write(&newer, r#"{"version":2,"value":[]}"#).unwrap();
-        assert!(read_mailbox_sources(&newer).is_err());
     }
 }
