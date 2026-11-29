@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, Plus, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, Plus, Sparkles, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
@@ -8,6 +8,7 @@ import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
 import { AddStickerDialog } from "../expressions/AddStickerDialog";
 import { ImportPackDialog } from "../expressions/ImportPackDialog";
+import { MakePackDialog } from "../expressions/MakePackDialog";
 import {
   packDisplayTitle,
   packStickers,
@@ -37,6 +38,7 @@ export function SettingsStickersSection() {
   const [adding, setAdding] = useState<{ packId?: string } | null>(null);
   const [importing, setImporting] = useState(false);
   const [cataloging, setCataloging] = useState(false);
+  const [making, setMaking] = useState(false);
   useEffect(() => {
     usePersonalStickers.getState().reload();
     useStickerCatalogSettings.getState().reload();
@@ -49,6 +51,9 @@ export function SettingsStickersSection() {
         <>
           <HubButton type="button" variant="secondary" size="sm" onClick={() => setAdding({})}>
             <Plus aria-hidden="true" size={14} /> {text.sticker.add}
+          </HubButton>
+          <HubButton type="button" variant="ghost" size="sm" onClick={() => setMaking(true)}>
+            <Sparkles aria-hidden="true" size={14} /> {text.maker.open}
           </HubButton>
           <HubButton type="button" variant="ghost" size="sm" onClick={() => setCataloging(true)}>
             {text.catalog.open}
@@ -110,6 +115,7 @@ export function SettingsStickersSection() {
         />
       )}
       {importing && <ImportPackDialog open onClose={() => setImporting(false)} />}
+      {making && <MakePackDialog open onClose={() => setMaking(false)} />}
       {cataloging && <StickerCatalogDialog open onClose={() => setCataloging(false)} />}
     </SettingsPage>
   );
