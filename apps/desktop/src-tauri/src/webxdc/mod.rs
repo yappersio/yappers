@@ -214,10 +214,22 @@ fn status_slot() -> &'static StatusSlot {
 pub(crate) type MainWindowState = Option<(bool, bool)>;
 
 /// The main window's state now, read from the window itself.
+///
+/// Desktop only: on mobile the OS window is the whole app and tao cannot report it (Android's
+/// `is_visible` is always false, iOS's `is_minimized` too), so a phone answers "shown" and
+/// relies on the runner's own per-view visibility (`set_visible`, driven by the page and the app
+/// lifecycle) in [`view_visible`]. Reading the window there would refuse every mobile Yapp.
+#[cfg(desktop)]
 pub(crate) fn main_window_state(app: Option<&AppHandle>) -> MainWindowState {
     use tauri::Manager;
     let window = app?.get_webview_window("main")?;
     Some((window.is_visible().ok()?, window.is_minimized().ok()?))
+}
+
+/// See the desktop version: a phone's window is always the shown app.
+#[cfg(mobile)]
+pub(crate) fn main_window_state(app: Option<&AppHandle>) -> MainWindowState {
+    app.map(|_| (true, false))
 }
 
 /// Whether the main window is shown and not minimized; an unreadable state is not.
