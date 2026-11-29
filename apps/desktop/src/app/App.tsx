@@ -26,6 +26,7 @@ import { useAppLockCovers } from "../features/lock/appLockStore";
 import { startAppIconSync } from "../shared/theme/appIconSync";
 import { appliedAppearanceStore } from "../shared/theme/applyAppearance";
 import { whenAppQuiet } from "../shared/ui/portal/appQuiet";
+import { dragHasFiles } from "../shared/ui/composite/composerDropModel";
 import { loadPackKits } from "../shared/theme/packRegistry";
 import { useCanonicalStore } from "../state/canonical/canonicalStore";
 import { ShellGate } from "./shell/ShellGate";
@@ -137,6 +138,22 @@ export function App() {
   const locked = useAppLockCovers();
   useEffect(() => { void loadConnectionPrivacy(); }, []);
   useEffect(() => { void linkPreviewsStore.getState().load(); }, []);
+  // The main window leaves Tauri's native file drop off so HTML5 drops reach the page. A file
+  // dropped where no composer takes it (a locked chat, a read-only channel, the lock screen)
+  // must still not become a navigation; a real file input keeps its own drop.
+  useEffect(() => {
+    const guard = (event: DragEvent) => {
+      if (event.dataTransfer === null || !dragHasFiles(event.dataTransfer)) return;
+      if (event.target instanceof HTMLInputElement && event.target.type === "file") return;
+      event.preventDefault();
+    };
+    window.addEventListener("dragover", guard);
+    window.addEventListener("drop", guard);
+    return () => {
+      window.removeEventListener("dragover", guard);
+      window.removeEventListener("drop", guard);
+    };
+  }, []);
   useAppIcon();
   useRevealWindow();
   useWindowBackground();
