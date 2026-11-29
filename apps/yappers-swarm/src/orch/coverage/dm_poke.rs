@@ -135,8 +135,11 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
         return Err(format!("an offline poke did not fail locally: {offline}"));
     }
     online(exec, &b, true).await?;
+    // The receiver's counts live in its process, which the restart began afresh: a queued
+    // poke would be the only one it counts.
+    tokio::time::sleep(Duration::from_secs(5)).await;
     let after = stats_of(exec, receiver, &aid).await?;
-    if after["delivered"].as_u64().unwrap_or(0) != capped["delivered"].as_u64().unwrap_or(0) {
+    if after["delivered"].as_u64().unwrap_or(0) != 0 {
         return Err(format!("an offline poke was queued: {capped} -> {after}"));
     }
 

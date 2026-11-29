@@ -352,14 +352,23 @@ async fn exercise(
             "a forged board changed the referee's state: {after}"
         ));
     }
-    let xox_log = update_log(exec, &owner.devices[0], space, channel, &xox_message).await?;
-    let folded_board = fold_board(&xox_log["updates"], deployer);
-    if folded_board != before["board"] {
-        return Err(format!(
-            "the folded board {} differs from the referee's {}",
-            folded_board, before["board"]
-        ));
-    }
+    // The referee's published board after the O move reaches the owner some time after the
+    // bot stored it: the owner's fold is judged once it caught up, within the bound.
+    let folded_by = Instant::now() + WAIT;
+    let xox_log = loop {
+        let log = update_log(exec, &owner.devices[0], space, channel, &xox_message).await?;
+        let folded_board = fold_board(&log["updates"], deployer);
+        if folded_board == before["board"] {
+            break log;
+        }
+        if Instant::now() >= folded_by {
+            return Err(format!(
+                "the folded board {} differs from the referee's {}",
+                folded_board, before["board"]
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    };
     let seat_x = before["seats"]["x"].as_str().ok_or("seat x")?;
     // X is the invited member (`/xox opponent:`). Its keyed address is the sender of its
     // first move (cell 0); the order of the two joins in the owner's log is its local arrival

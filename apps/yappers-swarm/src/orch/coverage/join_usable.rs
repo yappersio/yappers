@@ -303,9 +303,13 @@ pub(super) async fn run(exec: &Arc<Exec>) -> Result<(), String> {
             "join-usable: first message {first_after} ms after governance closed"
         ));
     }
+    // Each page's lowest seed time never rises. Several chatters write in the same
+    // millisecond, so two pages may end on one time: the walk's cursor is a position in the
+    // chain (`history_backfill`), not a time, and a page that leaves it in place is refused
+    // there; the pass finishing and the oldest message held (below) prove the walk advanced.
     let mut previous = None;
     for seed in &seeds {
-        if previous.is_some_and(|previous| *seed >= previous) {
+        if previous.is_some_and(|previous| *seed > previous) {
             return Err(format!("join-usable: page seeds out of order: {seeds:?}"));
         }
         previous = Some(*seed);
