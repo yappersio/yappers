@@ -366,6 +366,205 @@ async fn a_friend_page_cannot_edit_the_accounts_own_message() {
     fixture.router.shutdown().await.unwrap();
 }
 
+/// A grant from the friend (`fixture.peer`) to this account for `[since_ms, until_ms]`.
+fn friend_grant(
+    fixture: &Fixture,
+    since_ms: u64,
+    until_ms: u64,
+) -> hub_core::dm_history_share::SignedDmHistoryShareGrant {
+    fixture.devices[0]
+        .sign_dm_history_share_grant(hub_core::dm_history_share::DmHistoryShareGrantUnsigned {
+            version: hub_core::wire::WireVersion::new(),
+            grant_id: [0x97; 16],
+            owner_account_id: fixture.peer,
+            signer_device_id: fixture.devices[0].device_id(),
+            signer_device_generation: fixture.devices[0].generation(),
+            requester_account_id: fixture.account,
+            requester_device_id: fixture.devices[0].device_id(),
+            requester_device_generation: fixture.devices[0].generation(),
+            since_ms,
+            until_ms,
+            issued_at_ms: until_ms,
+            expires_at_ms: until_ms + hub_core::limits::DM_HISTORY_SHARE_GRANT_LIFETIME_MS,
+            ext: Default::default(),
+        })
+        .unwrap()
+}
+
+async fn apply_friend(
+    fixture: &Fixture,
+    grant: &hub_core::dm_history_share::SignedDmHistoryShareGrant,
+    decoded: &hub_core::dm_history::DecodedDmHistoryEntry,
+) -> bool {
+    let entry = hub_core::dm_history::DmHistoryEntry::encode(1, fixture.account, decoded).unwrap();
+    admission::apply_friend_entry(
+        &fixture.apps[0],
+        fixture.identities[0],
+        &fixture.devices[0],
+        grant,
+        &entry,
+    )
+    .await
+    .unwrap()
+}
+
+fn friend_reaction(
+    target: DeliveryId,
+    reactor: AccountId,
+    marker: u8,
+) -> hub_core::dm_history::DecodedDmHistoryEntry {
+    hub_core::dm_history::DecodedDmHistoryEntry::Reaction(hub_core::dm_history::DmHistoryReaction {
+        target,
+        reaction_delivery_id: DeliveryId::from_bytes([marker; 16]),
+        reactor,
+        emoji: hub_core::channel_reaction::ChannelReactionEmoji::new("\u{1f44d}".to_owned())
+            .unwrap(),
+        present: true,
+        reacted_at_ms: 9_000,
+        ext: Default::default(),
+    })
+}
+
+/// A friend's share page may not write a reaction, poll vote or poll end as this account on a
+/// message this device holds as delivered: it would be attributed to the account and sync to
+/// the account's other devices as the account's own.
+#[tokio::test]
+async fn a_friend_page_cannot_act_as_the_account_on_a_delivered_message() {
+    let fixture = Fixture::new().await;
+    let outgoing = fixture.message(0, 0x97, LocalMessageDirection::Outgoing);
+    let incoming = fixture.message(0, 0x98, LocalMessageDirection::Incoming);
+    let grant = friend_grant(&fixture, 0, 10_000);
+    for target in [outgoing, incoming] {
+        assert!(
+            !apply_friend(
+                &fixture,
+                &grant,
+                &friend_reaction(target, fixture.account, 0xa1)
+            )
+            .await,
+            "a forged reaction as the account was admitted"
+        );
+        assert!(
+            fixture.apps[0]
+                .store()
+                .message_archive()
+                .reactions(fixture.account, fixture.peer, target)
+                .unwrap()
+                .is_empty()
+        );
+        let vote = hub_core::dm_history::DecodedDmHistoryEntry::PollVote(
+            hub_core::dm_history::DmHistoryPollVote {
+                target,
+                vote_delivery_id: DeliveryId::from_bytes([0xa2; 16]),
+                voter: fixture.account,
+                choices: 1,
+                voted_at_ms: 9_000,
+                ext: Default::default(),
+            },
+        );
+        assert!(!apply_friend(&fixture, &grant, &vote).await);
+        let end = hub_core::dm_history::DecodedDmHistoryEntry::PollEnd(
+            hub_core::dm_history::DmHistoryPollEnd {
+                target,
+                end_delivery_id: DeliveryId::from_bytes([0xa3; 16]),
+                author: fixture.account,
+                ended_at_ms: 9_000,
+                ext: Default::default(),
+            },
+        );
+        assert!(!apply_friend(&fixture, &grant, &end).await);
+    }
+    fixture.router.shutdown().await.unwrap();
+}
+
+/// A friend's own reaction counts only on a message inside the grant's range, as the page's
+/// messages do.
+#[tokio::test]
+async fn a_friend_page_cannot_reach_a_message_outside_its_grant() {
+    let fixture = Fixture::new().await;
+    // Created at 1_153, before the grant's range.
+    let incoming = fixture.message(0, 0x99, LocalMessageDirection::Incoming);
+    let grant = friend_grant(&fixture, 5_000, 10_000);
+    assert!(
+        !apply_friend(
+            &fixture,
+            &grant,
+            &friend_reaction(incoming, fixture.peer, 0xa4)
+        )
+        .await,
+        "a reaction on a message outside the grant was admitted"
+    );
+    // Inside the range the same reaction counts.
+    let inside = friend_grant(&fixture, 0, 10_000);
+    assert!(
+        apply_friend(
+            &fixture,
+            &inside,
+            &friend_reaction(incoming, fixture.peer, 0xa4)
+        )
+        .await
+    );
+    fixture.router.shutdown().await.unwrap();
+}
+
+/// Restore keeps working: the account's own reaction on a message it holds only as this
+/// friend's copy (history it lost) is still taken from the page.
+#[tokio::test]
+async fn a_friend_page_restores_the_accounts_reaction_on_a_friend_copy() {
+    let fixture = Fixture::new().await;
+    let delivery = hub_store::dm_id_fixtures::bound_id(fixture.peer, 0x9a);
+    let body = hub_core::direct_message::DirectMessage::encode_text(
+        "the friend's message",
+        None,
+        hub_crypto::new_delivery_id_salt(&mut hub_crypto::OsEntropy).unwrap(),
+    )
+    .unwrap();
+    fixture.apps[0]
+        .store()
+        .message_archive()
+        .admit_friend_copy(
+            &fixture.devices[0],
+            fixture.account,
+            CopiedArchiveMessage {
+                sibling_device_id: fixture.devices[0].device_id(),
+                sibling_device_generation: 1,
+                peer_account_id: fixture.peer,
+                direction: LocalMessageDirection::Incoming,
+                delivery_id: delivery,
+                packet_id: PacketId::from_bytes([0x9a; 32]),
+                created_at_ms: 2_500,
+                content_type: hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                body: &hub_store::dm_id_fixtures::salted(
+                    delivery,
+                    hub_core::direct_message::DIRECT_MESSAGE_CONTENT_TYPE,
+                    &body,
+                ),
+            },
+            3_000,
+            &mut Entropy(0x9a),
+        )
+        .unwrap();
+    let grant = friend_grant(&fixture, 0, 10_000);
+    assert!(
+        apply_friend(
+            &fixture,
+            &grant,
+            &friend_reaction(delivery, fixture.account, 0xa5)
+        )
+        .await
+    );
+    assert_eq!(
+        fixture.apps[0]
+            .store()
+            .message_archive()
+            .reactions(fixture.account, fixture.peer, delivery)
+            .unwrap()
+            .len(),
+        1
+    );
+    fixture.router.shutdown().await.unwrap();
+}
+
 /// An origin value this build does not know is still a copy, never a delivered message.
 #[tokio::test]
 async fn an_unknown_friend_origin_is_stored_as_a_copy() {
