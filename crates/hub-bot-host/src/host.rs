@@ -3,6 +3,7 @@
 //! account. A bot is a normal member: every action is checked by the Space's roles, pacing,
 //! timeouts and AutoMod, and a refusal comes back as its protocol error.
 use crate::account::{AccountCall, AccountError, BotAccount, BoxFuture, YappSource};
+use crate::ai_consent::{self, AiConsent, ConsentState, Consents, Decider, Press, SpaceConsent};
 use crate::events::{EventSource, Routed};
 use crate::kv::{KvError, KvStore};
 use crate::logs::LogRing;
@@ -51,6 +52,9 @@ const MAX_YAPP_UPDATES: usize = 50;
 const MAX_POLL_SECONDS: u64 = 365 * 24 * 60 * 60;
 /// Request latencies kept for the percentiles `status` reports.
 const LATENCIES: usize = 4_096;
+/// `/ai-status` is answered at most once per Space in this window, so a member cannot make the
+/// bot flood a channel.
+const AI_STATUS_EVERY: Duration = Duration::from_secs(60);
 
 /// The events and channels a script wants; `None` means everything the bot can read.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -87,8 +91,6 @@ struct Running {
     handle: Handle,
     dir: PathBuf,
     tmp: Option<PathBuf>,
-    /// Drains the account's verified interactions to the script; dropped (aborted) with it.
-    interactions: tokio::task::JoinHandle<()>,
 }
 
 /// One bot account and its script.
@@ -113,6 +115,10 @@ pub struct BotHost {
     /// verified: the script gets no event from them and sends nothing into
     /// them (`crate::add`).
     pending_rooms: Mutex<BTreeSet<String>>,
+    /// Each Space's AI consent (docs/design/bot-mcp.md 5.8), the host's own, never the script's.
+    consents: Consents,
+    /// When `/ai-status` last answered in each Space.
+    ai_status_answered: Mutex<BTreeMap<String, Instant>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -348,6 +354,12 @@ fn declarations(input: protocol::HostDeclaration) -> Result<BotHostDeclarations,
                 "a custom-id prefix is 1 to 64 plain bytes",
             ));
         }
+        if prefix.starts_with(ai_consent::PREFIX) {
+            return Err(Refusal::invalid(format!(
+                "the custom-id prefix {} is the host's",
+                ai_consent::PREFIX
+            )));
+        }
         if !prefixes.insert(prefix) {
             return Err(Refusal::invalid("a custom-id prefix is declared twice"));
         }
@@ -565,7 +577,18 @@ impl BotHost {
             limits,
             stop_failures: std::sync::atomic::AtomicU64::new(0),
             pending_rooms: Mutex::new(BTreeSet::new()),
+            consents: Consents::open(&dir),
+            ai_status_answered: Mutex::new(BTreeMap::new()),
         })
+    }
+
+    /// Hands the app the script's declarations with the host's own consent buttons
+    /// ([`ai_consent::PREFIX`]) added: a consent card answers whether a script runs or not.
+    fn declare(&self, mut declarations: BotHostDeclarations) {
+        declarations
+            .custom_id_prefixes
+            .push(ai_consent::PREFIX.to_owned());
+        self.account.declare_bot_host(declarations);
     }
 
     /// Holds `room` pending: no event reaches the script from it and no
@@ -607,42 +630,42 @@ impl BotHost {
         self.logs.append(&format!("start {}", spec.program));
         let handle =
             supervisor::spawn(spec, self.limits.clone(), Arc::clone(self) as Arc<dyn Host>);
-        let interactions = self.spawn_interactions();
         if let Some(old) = lock(&self.running).replace(Running {
             handle,
             dir: dir.clone(),
             tmp,
-            interactions,
         }) {
-            old.interactions.abort();
             old.handle.stop();
         }
         lock(&self.commands).clear();
         *lock(&self.declarations) = BotHostDeclarations::default();
-        self.account
-            .declare_bot_host(BotHostDeclarations::default());
+        self.declare(BotHostDeclarations::default());
         self.apply_manifest_sync(&dir);
         self.listen_dirty.store(true, Ordering::Relaxed);
     }
 
-    /// Drains the account's verified interactions while this script runs.
-    fn spawn_interactions(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
-        let mut events = self.account.subscribe_bot_interactions();
-        let host = Arc::clone(self);
-        tokio::spawn(async move {
-            loop {
-                match events.recv().await {
-                    Ok(event) => host.dispatch_interaction(event),
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
-                }
-            }
-        })
-    }
-
-    /// Hands one verified interaction to the script, when its handler is registered.
-    fn dispatch_interaction(&self, event: BotInteractionEvent) {
+    /// Hands one verified interaction to the host's consent card, or to the script when its
+    /// handler is registered; without a script it is answered `host_unavailable` at once.
+    pub(crate) async fn dispatch_interaction(&self, event: BotInteractionEvent) {
         if self.is_room_pending(&data_encoding::HEXLOWER.encode(event.room_id.as_bytes())) {
+            return;
+        }
+        if let BotInteractionEventKind::Component {
+            custom_id, message, ..
+        } = &event.kind
+            && custom_id.starts_with(ai_consent::PREFIX)
+        {
+            let message = data_encoding::HEXLOWER.encode(message.as_bytes());
+            let answer = match Press::of(custom_id) {
+                Some(press) => self.consent_press(&event, press, &message).await,
+                None => BotReplyAnswer::Error(BotReplyError::UNKNOWN_METHOD),
+            };
+            let _ = self.account.reply_bot_interaction(
+                event.room_id,
+                event.sender,
+                event.call_id,
+                answer,
+            );
             return;
         }
         if !declared(&lock(&self.declarations), &event.kind) {
@@ -658,6 +681,12 @@ impl BotHost {
             return;
         }
         if !self.is_running() {
+            let _ = self.account.reply_bot_interaction(
+                event.room_id,
+                event.sender,
+                event.call_id,
+                BotReplyAnswer::Error(BotReplyError::HOST_UNAVAILABLE),
+            );
             return;
         }
         let event = interaction_event(&event);
@@ -678,13 +707,11 @@ impl BotHost {
     fn finish_stop(&self, clear_tmp: bool) {
         let running = lock(&self.running).take();
         if let Some(running) = &running {
-            running.interactions.abort();
             running.handle.stop();
             self.logs.append("stop");
         }
         *lock(&self.declarations) = BotHostDeclarations::default();
-        self.account
-            .declare_bot_host(BotHostDeclarations::default());
+        self.declare(BotHostDeclarations::default());
         #[cfg(unix)]
         if let Some(run_as) = self.limits.run_as
             && let Err(error) = supervisor::kill_uid_processes(run_as)
@@ -781,6 +808,9 @@ impl BotHost {
     pub async fn run_events(self: Arc<Self>) {
         let mut changes = self.account.subscribe();
         let mut yapp_updates = self.account.subscribe_yapp_updates();
+        // The consent card answers for the bot's whole life, a script or not.
+        let mut interactions = self.account.subscribe_bot_interactions();
+        self.declare(lock(&self.declarations).clone());
         let mut source = EventSource::new(self.account.account_id());
         let spaces = self
             .account
@@ -833,11 +863,20 @@ impl BotHost {
                 }
                 routed = source.next(self.account.as_ref(), &mut changes, None) => {
                     let Some(routed) = routed else { return };
-                    if !self.is_running() {
-                        continue;
-                    }
                     for event in routed {
-                        self.dispatch(event);
+                        if self.host_command(&event).await {
+                            continue;
+                        }
+                        if self.is_running() {
+                            self.dispatch(event);
+                        }
+                    }
+                }
+                interaction = interactions.recv() => {
+                    match interaction {
+                        Ok(event) => self.dispatch_interaction(event).await,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
                     }
                 }
                 notice = yapp_updates.recv() => {
@@ -1246,6 +1285,15 @@ impl BotHost {
                 "this room is not verified for the bot yet",
             ));
         }
+        // The consent card's buttons are the host's: a script never shows one (T8).
+        if matches!(kind, "send_message" | "edit_message")
+            && ai_consent::names_reserved(&body["components"])
+        {
+            return Err(Refusal::invalid(format!(
+                "custom ids starting {} are the host's",
+                ai_consent::PREFIX
+            )));
+        }
         match kind {
             "send_message" => {
                 let text_body = body["text"].as_str().unwrap_or_default().to_owned();
@@ -1519,6 +1567,14 @@ impl BotHost {
                 let commands: Vec<SlashCommand> = serde_json::from_value(body["commands"].clone())
                     .map_err(|e| Refusal::invalid(format!("commands: {e}")))?;
                 protocol::validate_commands(&commands).map_err(Refusal::invalid)?;
+                if let Some(reserved) = commands.iter().find(|command| {
+                    command.name == ai_consent::AI_OFF || command.name == ai_consent::AI_STATUS
+                }) {
+                    return Err(Refusal::invalid(format!(
+                        "/{} is the host's command",
+                        reserved.name
+                    )));
+                }
                 // SEAM (lane feat/bot-account-flag): publish the signed command-list record
                 // with the bot's member card here, so every client can offer autocomplete.
                 let count = commands.len();
@@ -1633,7 +1689,7 @@ impl BotHost {
                 let methods: usize = declarations.yapp_methods.values().map(BTreeMap::len).sum();
                 let answer = json!({"components": components, "methods": methods});
                 *lock(&self.declarations) = declarations.clone();
-                self.account.declare_bot_host(declarations);
+                self.declare(declarations);
                 Ok(answer)
             }
             "interaction_reply" => {
@@ -1659,6 +1715,320 @@ impl BotHost {
     }
 }
 
+/// AI consent (docs/design/bot-mcp.md 5.8, [`crate::ai_consent`]): the host's own card,
+/// commands and the check the MCP server makes before any read.
+impl BotHost {
+    /// Whether an AI model may read `space` through this bot now: a Space owner or Admin allowed
+    /// it during the bot's current membership, and nobody stopped it since. The MCP server asks
+    /// this before every read; anything but [`AiConsent::Allowed`] is `not_consented`.
+    pub async fn ai_consent(&self, space: &str) -> AiConsent {
+        let membership = self.own_membership(space).await;
+        self.consents.allows(space, membership.as_deref())
+    }
+
+    /// Every Space's consent record, for the operator.
+    pub fn ai_consents(&self) -> BTreeMap<String, SpaceConsent> {
+        self.consents.all()
+    }
+
+    /// Shows or hides the AI badge by the bot's name (the profile's AI-operated flag). The MCP
+    /// server sets it while a grant is active; until it ships, the operator does.
+    pub async fn set_ai_badge(&self, on: bool) -> Result<(), Refusal> {
+        self.call(AccountCall::SetAiOperated { enabled: on })
+            .await?;
+        self.logs.append(if on {
+            "[host] AI badge on"
+        } else {
+            "[host] AI badge off"
+        });
+        Ok(())
+    }
+
+    /// Posts the consent card in `space` (in `channel`, or the first channel that takes it) and
+    /// starts the Space over at "asked": a new card replaces any earlier one, whose buttons no
+    /// longer count. Answers the card's channel and message.
+    pub async fn ask_ai_consent(
+        &self,
+        space: &str,
+        channel: Option<String>,
+    ) -> Result<SpaceConsent, Refusal> {
+        let membership = self.own_membership(space).await.ok_or_else(|| {
+            Refusal::new(ErrorCode::NotFound, "the bot is not a member of this Space")
+        })?;
+        let channels = match channel {
+            Some(channel) => vec![channel],
+            None => self
+                .call(AccountCall::Channels {
+                    space: space.to_owned(),
+                })
+                .await?["channels"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|row| row["channelId"].as_str().map(str::to_owned))
+                .collect(),
+        };
+        let mut record = SpaceConsent {
+            state: ConsentState::Asked,
+            channel: String::new(),
+            card: String::new(),
+            membership,
+            asked_at_ms: crate::events::now_ms(),
+            allowed: None,
+            decided: None,
+        };
+        let card = ai_consent::card(&record);
+        let rich = ScopedBotRich {
+            embeds: protocol::parse_embeds(&card, "embeds", 0)
+                .map_err(|error| Refusal::new(ErrorCode::Internal, error))?,
+            components: protocol::parse_components(&card, "components")
+                .map_err(|error| Refusal::new(ErrorCode::Internal, error))?,
+        };
+        let mut last = Refusal::new(
+            ErrorCode::Forbidden,
+            "the bot can write in no channel of this Space",
+        );
+        for channel in channels {
+            match self
+                .call(AccountCall::Send {
+                    space: space.to_owned(),
+                    channel: channel.clone(),
+                    thread: None,
+                    text: String::new(),
+                    reply_to: None,
+                    files: Vec::new(),
+                    sticker: None,
+                    rich: rich.clone(),
+                })
+                .await
+            {
+                Ok(sent) => {
+                    let Some(card) = sent["message_id"].as_str() else {
+                        continue;
+                    };
+                    record.channel = channel;
+                    record.card = card.to_owned();
+                    self.consents
+                        .put(space, record.clone())
+                        .map_err(|error| Refusal::new(ErrorCode::Internal, error.to_string()))?;
+                    self.logs
+                        .append(&format!("[host] AI consent card posted in {space}"));
+                    return Ok(record);
+                }
+                Err(refusal) => last = refusal,
+            }
+        }
+        Err(last)
+    }
+
+    /// The operator's kill switch for one Space: consent is withdrawn and the card says so.
+    pub async fn stop_ai_consent(&self, space: &str) -> Result<SpaceConsent, Refusal> {
+        let mut record = self
+            .consents
+            .get(space)
+            .ok_or_else(|| Refusal::new(ErrorCode::NotFound, "no consent card in this Space"))?;
+        if record.state == ConsentState::Allowed {
+            record.state = ConsentState::Stopped;
+        } else if record.state == ConsentState::Asked {
+            record.state = ConsentState::Refused;
+        }
+        record.decided = Some(Decider::operator(crate::events::now_ms()));
+        self.record_decision(space, record).await
+    }
+
+    /// Seals `record` and edits the card to show it.
+    async fn record_decision(
+        &self,
+        space: &str,
+        record: SpaceConsent,
+    ) -> Result<SpaceConsent, Refusal> {
+        self.consents
+            .put(space, record.clone())
+            .map_err(|error| Refusal::new(ErrorCode::Internal, error.to_string()))?;
+        self.logs
+            .append(&format!("[host] AI consent in {space}: {:?}", record.state));
+        let card = ai_consent::card(&record);
+        let rich = ScopedBotRich {
+            embeds: protocol::parse_embeds(&card, "embeds", 0)
+                .map_err(|error| Refusal::new(ErrorCode::Internal, error))?,
+            components: protocol::parse_components(&card, "components")
+                .map_err(|error| Refusal::new(ErrorCode::Internal, error))?,
+        };
+        // The decision stands even when the edit cannot be sent now (the card is stale until
+        // the next decision; the check reads the record, never the card).
+        if let Err(refusal) = self
+            .call(AccountCall::Edit {
+                space: space.to_owned(),
+                channel: record.channel.clone(),
+                id: record.card.clone(),
+                text: String::new(),
+                rich,
+            })
+            .await
+        {
+            self.logs.append(&format!(
+                "[host] the AI consent card could not be updated: {}",
+                refusal.message
+            ));
+        }
+        Ok(record)
+    }
+
+    /// The bot's own membership operation in `space`; `None` when it is no member.
+    async fn own_membership(&self, space: &str) -> Option<String> {
+        let own = self.account.account_id()?;
+        let found = self
+            .call(AccountCall::MembersById {
+                space: space.to_owned(),
+                accounts: vec![own],
+            })
+            .await
+            .ok()?;
+        found["members"][0]["membershipOperationId"]
+            .as_str()
+            .map(str::to_owned)
+    }
+
+    /// `account`'s display name, and whether it is the Space's owner or an Admin now.
+    async fn standing(&self, space: &str, account: &str) -> (String, bool) {
+        let Ok(found) = self
+            .call(AccountCall::MembersById {
+                space: space.to_owned(),
+                accounts: vec![account.to_owned()],
+            })
+            .await
+        else {
+            return (String::new(), false);
+        };
+        let row = &found["members"][0];
+        (
+            row["displayName"].as_str().unwrap_or_default().to_owned(),
+            row["accountId"].as_str() == Some(account)
+                && (row["isOwner"] == true || row["isAdmin"] == true),
+        )
+    }
+
+    /// One press on a consent card: decided only by the Space owner or an Admin, on the card the
+    /// host posted for this Space.
+    async fn consent_press(
+        &self,
+        event: &BotInteractionEvent,
+        press: Press,
+        message: &str,
+    ) -> BotReplyAnswer {
+        let space = data_encoding::HEXLOWER.encode(event.room_id.as_bytes());
+        let sender = data_encoding::HEXLOWER.encode(event.sender.as_bytes());
+        let (name, owner_or_admin) = self.standing(&space, &sender).await;
+        let current = self.consents.get(&space);
+        let state = match ai_consent::decide(current.as_ref(), message, press, owner_or_admin) {
+            Ok(state) => state,
+            Err(refused) => {
+                self.logs
+                    .append(&format!("[host] AI consent press refused: {refused:?}"));
+                return BotReplyAnswer::Error(BotReplyError::FORBIDDEN);
+            }
+        };
+        let Some(mut record) = current else {
+            return BotReplyAnswer::Error(BotReplyError::FORBIDDEN);
+        };
+        let decider = Decider {
+            account: sender,
+            name,
+            at_ms: crate::events::now_ms(),
+        };
+        if state == ConsentState::Allowed && record.state != ConsentState::Allowed {
+            record.allowed = Some(decider.clone());
+        }
+        record.state = state;
+        record.decided = Some(decider);
+        match self.record_decision(&space, record).await {
+            Ok(_) => BotReplyAnswer::Ack,
+            Err(_) => BotReplyAnswer::Error(BotReplyError::INTERNAL),
+        }
+    }
+
+    /// The host-reserved commands, `/ai-off` and `/ai-status`, answered before the script sees
+    /// anything; true when `routed` was one of them.
+    pub(crate) async fn host_command(&self, routed: &Routed) -> bool {
+        let Some(text) = routed.text.as_deref() else {
+            return false;
+        };
+        let name = text
+            .strip_prefix('/')
+            .map(|rest| rest.split(char::is_whitespace).next().unwrap_or(rest));
+        if name != Some(ai_consent::AI_OFF) && name != Some(ai_consent::AI_STATUS) {
+            return false;
+        }
+        let own = self.account.account_id();
+        if routed.actor.is_none() || routed.actor == own || self.is_room_pending(&routed.space) {
+            return true;
+        }
+        let space = routed.space.as_str();
+        let channel = routed.event["channel"].as_str().unwrap_or_default();
+        let message = routed.event["message"]["id"].as_str().map(str::to_owned);
+        let actor = routed.actor.clone().unwrap_or_default();
+        let reply = if name == Some(ai_consent::AI_OFF) {
+            let (who, owner_or_admin) = self.standing(space, &actor).await;
+            if !owner_or_admin {
+                self.logs
+                    .append("[host] /ai-off from a member who is no owner or Admin: ignored");
+                return true;
+            }
+            match self.consents.get(space) {
+                Some(mut record) if record.state == ConsentState::Allowed => {
+                    record.state = ConsentState::Stopped;
+                    record.decided = Some(Decider {
+                        account: actor,
+                        name: who,
+                        at_ms: crate::events::now_ms(),
+                    });
+                    match self.record_decision(space, record).await {
+                        Ok(_) => {
+                            "AI access stopped. No AI model reads this Space through this bot."
+                        }
+                        Err(_) => "AI access could not be stopped; try again.",
+                    }
+                }
+                _ => "AI access is not allowed in this Space.",
+            }
+            .to_owned()
+        } else {
+            {
+                let mut answered = lock(&self.ai_status_answered);
+                if answered
+                    .get(space)
+                    .is_some_and(|at| at.elapsed() < AI_STATUS_EVERY)
+                {
+                    return true;
+                }
+                answered.insert(space.to_owned(), Instant::now());
+            }
+            let consent = self.ai_consent(space).await;
+            ai_consent::status_text(self.consents.get(space).as_ref(), consent)
+        };
+        if let Err(refusal) = self
+            .call(AccountCall::Send {
+                space: space.to_owned(),
+                channel: channel.to_owned(),
+                thread: routed.event["thread"].as_str().map(str::to_owned),
+                text: reply,
+                reply_to: message,
+                files: Vec::new(),
+                sticker: None,
+                rich: ScopedBotRich::default(),
+            })
+            .await
+        {
+            self.logs.append(&format!(
+                "[host] /{} answer: {}",
+                name.unwrap_or_default(),
+                refusal.message
+            ));
+        }
+        true
+    }
+}
+
 impl Host for BotHost {
     fn hello(&self, bot: &str) -> BoxFuture<'_, Value> {
         let bot = bot.to_owned();
@@ -1666,8 +2036,7 @@ impl Host for BotHost {
             // A (re)started script registers its handlers again; until it does, nothing is
             // declared and every call is refused `unknown_method`.
             *lock(&self.declarations) = BotHostDeclarations::default();
-            self.account
-                .declare_bot_host(BotHostDeclarations::default());
+            self.declare(BotHostDeclarations::default());
             let spaces: Vec<Value> = self
                 .account
                 .call(AccountCall::Spaces)
@@ -1986,7 +2355,12 @@ mod tests {
             .unwrap();
         assert_eq!(answer["components"], 1);
         assert_eq!(answer["methods"], 1);
-        let recorded = lock(&account.declarations).clone();
+        // The app hears the host's own consent prefix too; the script's check does not.
+        assert_eq!(
+            lock(&account.declarations).custom_id_prefixes,
+            ["vote:", ai_consent::PREFIX]
+        );
+        let recorded = lock(&host.declarations).clone();
         assert_eq!(recorded.custom_id_prefixes, ["vote:"]);
         let rule = &recorded.yapp_methods[&[0xaa; 16]]["draw"];
         assert_eq!(
@@ -2009,6 +2383,7 @@ mod tests {
             json!({"components": ["vote:", "vote:"]}),
             json!({"components": [""]}),
             json!({"components": ["x".repeat(65)]}),
+            json!({"components": ["yappers.mcp.allow"]}),
             json!({"yapp": [{"instance": "nope", "method": "draw"}]}),
             json!({"yapp": [{"instance": instance, "method": "Draw"}]}),
             json!({"yapp": [{"instance": instance, "method": "draw", "roles": ["nope"]}]}),
@@ -2035,7 +2410,10 @@ mod tests {
             );
         }
         // A refused declaration leaves the last good one in place.
-        assert_eq!(lock(&account.declarations).custom_id_prefixes, ["vote:"]);
+        assert_eq!(
+            lock(&account.declarations).custom_id_prefixes,
+            ["vote:", ai_consent::PREFIX]
+        );
     }
 
     #[tokio::test]
@@ -2050,7 +2428,7 @@ mod tests {
             roles: Vec::new(),
             kind: declared_component("vote:yes"),
         };
-        host.dispatch_interaction(event);
+        host.dispatch_interaction(event).await;
         let replies = lock(&account.replies);
         assert_eq!(replies.len(), 1);
         assert_eq!(replies[0].2, [9; 16]);
@@ -2058,6 +2436,284 @@ mod tests {
             replies[0].3,
             BotReplyAnswer::Error(BotReplyError::UNKNOWN_METHOD)
         );
+    }
+
+    const OWNER: &str = "0101010101010101010101010101010101010101010101010101010101010101";
+    const ADMIN: &str = "0202020202020202020202020202020202020202020202020202020202020202";
+    const MEMBER: &str = "0303030303030303030303030303030303030303030303030303030303030303";
+    const STRANGER: &str = "0404040404040404040404040404040404040404040404040404040404040404";
+    const SPACE: &str = "0505050505050505050505050505050505050505050505050505050505050505";
+    const CHANNEL: &str = "0606060606060606060606060606060606060606060606060606060606060606";
+
+    fn member_row(account: &str, name: &str, owner: bool, admin: bool, joined: &str) -> Value {
+        json!({"accountId": account, "displayName": name, "isOwner": owner, "isAdmin": admin,
+            "membershipOperationId": joined})
+    }
+
+    /// A bot in a Space with an owner, an Admin and a member; its sends answer the card id of
+    /// [`declared_component`]'s message.
+    async fn consent_host() -> (Arc<BotHost>, Arc<crate::bot::fake::FakeAccount>) {
+        let (host, account) = host().await;
+        let bot = account.account_id().unwrap();
+        *lock(&account.members) = BTreeMap::from([
+            (bot.clone(), member_row(&bot, "Helper", false, false, "j1")),
+            (OWNER.into(), member_row(OWNER, "Olive", true, false, "j2")),
+            (ADMIN.into(), member_row(ADMIN, "Ada", false, true, "j3")),
+            (MEMBER.into(), member_row(MEMBER, "Mel", false, false, "j4")),
+        ]);
+        *lock(&account.sent) = Some("01".repeat(32));
+        (host, account)
+    }
+
+    fn press(sender: &str, custom_id: &str) -> BotInteractionEvent {
+        BotInteractionEvent {
+            room_id: RoomId::from_bytes(hex_bytes(SPACE).unwrap()),
+            channel_id: hub_core::ids::RoomChannelId::from_bytes(hex_bytes(CHANNEL).unwrap()),
+            call_id: [9; 16],
+            sender: AccountId::from_bytes(hex_bytes(sender).unwrap()),
+            sender_device: hub_core::ids::DeviceId::from_bytes([4; 32]),
+            roles: Vec::new(),
+            kind: declared_component(custom_id),
+        }
+    }
+
+    /// Presses `custom_id` as `sender` and answers the reply the presser got.
+    async fn pressed(
+        host: &BotHost,
+        account: &crate::bot::fake::FakeAccount,
+        sender: &str,
+        custom_id: &str,
+    ) -> BotReplyAnswer {
+        host.dispatch_interaction(press(sender, custom_id)).await;
+        lock(&account.replies).pop().unwrap().3
+    }
+
+    fn command(actor: &str, text: &str) -> Routed {
+        Routed {
+            space: SPACE.into(),
+            actor: Some(actor.into()),
+            text: Some(text.into()),
+            event: json!({"event": "message_created", "channel": CHANNEL,
+                "message": {"id": "77".repeat(32)}}),
+        }
+    }
+
+    fn last_card(account: &crate::bot::fake::FakeAccount) -> Option<ScopedBotRich> {
+        lock(&account.calls)
+            .iter()
+            .rev()
+            .find_map(|call| match call {
+                AccountCall::Edit { rich, id, .. } if id == &"01".repeat(32) => Some(rich.clone()),
+                _ => None,
+            })
+    }
+
+    fn first_button(rich: ScopedBotRich) -> String {
+        rich.components.unwrap().as_slice()[0].buttons.as_slice()[0]
+            .custom_id
+            .as_ref()
+            .unwrap()
+            .as_str()
+            .to_owned()
+    }
+
+    #[tokio::test]
+    async fn only_a_space_owner_or_admin_allows_ai_on_the_card() {
+        let (host, account) = consent_host().await;
+        assert_eq!(host.ai_consent(SPACE).await, AiConsent::NotAllowed);
+        // No card yet: even an Admin's press is refused.
+        assert_eq!(
+            pressed(&host, &account, ADMIN, ai_consent::ALLOW).await,
+            BotReplyAnswer::Error(BotReplyError::FORBIDDEN)
+        );
+        let record = host
+            .ask_ai_consent(SPACE, Some(CHANNEL.into()))
+            .await
+            .unwrap();
+        assert_eq!(record.state, ConsentState::Asked);
+        assert_eq!(record.card, "01".repeat(32));
+        assert_eq!(record.membership, "j1");
+        assert!(lock(&account.calls).iter().any(|call| matches!(
+            call,
+            AccountCall::Send { rich, .. } if rich.components.is_some() && rich.embeds.is_some()
+        )));
+        // A member's and a stranger's presses are refused and change nothing.
+        for sender in [MEMBER, STRANGER] {
+            assert_eq!(
+                pressed(&host, &account, sender, ai_consent::ALLOW).await,
+                BotReplyAnswer::Error(BotReplyError::FORBIDDEN)
+            );
+            assert_eq!(host.ai_consent(SPACE).await, AiConsent::NotAllowed);
+        }
+        assert!(last_card(&account).is_none());
+        // The Admin allows it; the card now names them and offers Stop AI.
+        assert_eq!(
+            pressed(&host, &account, ADMIN, ai_consent::ALLOW).await,
+            BotReplyAnswer::Ack
+        );
+        assert_eq!(host.ai_consent(SPACE).await, AiConsent::Allowed);
+        let allowed = host.ai_consents()[SPACE].clone();
+        assert_eq!(allowed.allowed.as_ref().unwrap().account, ADMIN);
+        assert_eq!(allowed.allowed.as_ref().unwrap().name, "Ada");
+        let card = last_card(&account).unwrap();
+        assert_eq!(
+            card.components.as_ref().unwrap().as_slice()[0]
+                .buttons
+                .len(),
+            1
+        );
+        assert_eq!(first_button(card), ai_consent::STOP);
+        // It survives a restart of the host (sealed in the account folder).
+        let reopened = BotHost::new("echo", account.clone(), Limits::default());
+        assert_eq!(reopened.ai_consent(SPACE).await, AiConsent::Allowed);
+    }
+
+    #[tokio::test]
+    async fn a_press_on_another_message_or_an_unknown_button_is_refused() {
+        let (host, account) = consent_host().await;
+        host.ask_ai_consent(SPACE, Some(CHANNEL.into()))
+            .await
+            .unwrap();
+        let mut elsewhere = press(ADMIN, ai_consent::ALLOW);
+        elsewhere.kind = BotInteractionEventKind::Component {
+            message: hub_core::ids::RoomOperationId::from_bytes([8; 32]),
+            custom_id: ai_consent::ALLOW.into(),
+            values: Vec::new(),
+        };
+        host.dispatch_interaction(elsewhere).await;
+        assert_eq!(
+            lock(&account.replies).pop().unwrap().3,
+            BotReplyAnswer::Error(BotReplyError::FORBIDDEN)
+        );
+        assert_eq!(
+            pressed(&host, &account, ADMIN, "yappers.mcp.everything").await,
+            BotReplyAnswer::Error(BotReplyError::UNKNOWN_METHOD)
+        );
+        assert_eq!(host.ai_consent(SPACE).await, AiConsent::NotAllowed);
+    }
+
+    #[tokio::test]
+    async fn stop_ai_and_ai_off_withdraw_consent() {
+        let (host, account) = consent_host().await;
+        host.ask_ai_consent(SPACE, Some(CHANNEL.into()))
+            .await
+            .unwrap();
+        pressed(&host, &account, ADMIN, ai_consent::ALLOW).await;
+        // A member's Stop is refused; the owner's stops it.
+        assert_eq!(
+            pressed(&host, &account, MEMBER, ai_consent::STOP).await,
+            BotReplyAnswer::Error(BotReplyError::FORBIDDEN)
+        );
+        assert_eq!(host.ai_consent(SPACE).await, AiConsent::Allowed);
+        assert_eq!(
+            pressed(&host, &account, OWNER, ai_consent::STOP).await,
+            BotReplyAnswer::Ack
+        );
+        assert_eq!(host.ai_consent(SPACE).await, AiConsent::NotAllowed);
+        let stopped = host.ai_consents()[SPACE].clone();
+        assert_eq!(stopped.state, ConsentState::Stopped);
+        assert_eq!(stopped.decided.unwrap().account, OWNER);
+        assert_eq!(
+            first_button(last_card(&account).unwrap()),
+            ai_consent::ALLOW
+        );
+
+        // Allowed again, then `/ai-off`: a member's is consumed and ignored, an Admin's stops it.
+        pressed(&host, &account, ADMIN, ai_consent::ALLOW).await;
+        assert_eq!(host.ai_consent(SPACE).await, AiConsent::Allowed);
+        assert!(host.host_command(&command(MEMBER, "/ai-off")).await);
+        assert_eq!(host.ai_consent(SPACE).await, AiConsent::Allowed);
+        assert!(host.host_command(&command(ADMIN, "/ai-off now")).await);
+        assert_eq!(host.ai_consent(SPACE).await, AiConsent::NotAllowed);
+        assert!(lock(&account.calls).iter().any(|call| matches!(
+            call,
+            AccountCall::Send { text, reply_to: Some(reply), .. }
+                if text.starts_with("AI access stopped") && reply == &"77".repeat(32)
+        )));
+        // Other messages are not the host's.
+        assert!(!host.host_command(&command(MEMBER, "/ai-offline")).await);
+        assert!(!host.host_command(&command(MEMBER, "hello")).await);
+
+        // `/ai-status` answers anyone, once a minute per Space.
+        let answers = || {
+            lock(&account.calls)
+                .iter()
+                .filter(|call| {
+                    matches!(call, AccountCall::Send { text, .. }
+                        if text.starts_with("AI access: not allowed"))
+                })
+                .count()
+        };
+        assert!(host.host_command(&command(MEMBER, "/ai-status")).await);
+        assert!(host.host_command(&command(MEMBER, "/ai-status")).await);
+        assert_eq!(answers(), 1);
+
+        // The operator's switch stops an allowed Space too.
+        pressed(&host, &account, OWNER, ai_consent::ALLOW).await;
+        let stopped = host.stop_ai_consent(SPACE).await.unwrap();
+        assert_eq!(stopped.state, ConsentState::Stopped);
+        assert_eq!(stopped.decided.unwrap().account, "");
+        assert_eq!(host.ai_consent(SPACE).await, AiConsent::NotAllowed);
+    }
+
+    /// E33: consent is a Space decision. It stands when the Admin who gave it is demoted; that
+    /// person can no longer stop it, any current owner or Admin can. E1: a rejoin is a new
+    /// membership and needs a new Allow.
+    #[tokio::test]
+    async fn consent_outlives_a_demotion_but_not_a_rejoin() {
+        let (host, account) = consent_host().await;
+        host.ask_ai_consent(SPACE, Some(CHANNEL.into()))
+            .await
+            .unwrap();
+        pressed(&host, &account, ADMIN, ai_consent::ALLOW).await;
+        lock(&account.members).insert(ADMIN.into(), member_row(ADMIN, "Ada", false, false, "j3"));
+        assert_eq!(host.ai_consent(SPACE).await, AiConsent::Allowed);
+        assert_eq!(
+            pressed(&host, &account, ADMIN, ai_consent::STOP).await,
+            BotReplyAnswer::Error(BotReplyError::FORBIDDEN)
+        );
+        assert_eq!(host.ai_consent(SPACE).await, AiConsent::Allowed);
+
+        let bot = account.account_id().unwrap();
+        lock(&account.members).insert(bot.clone(), member_row(&bot, "Helper", false, false, "j9"));
+        assert_eq!(host.ai_consent(SPACE).await, AiConsent::NotAllowed);
+        lock(&account.members).remove(&bot);
+        assert_eq!(host.ai_consent(SPACE).await, AiConsent::NotAllowed);
+    }
+
+    #[tokio::test]
+    async fn a_script_never_shows_or_takes_the_hosts_consent_surface() {
+        let (host, _account) = consent_host().await;
+        let send = host
+            .execute(
+                "send_message",
+                json!({"space": SPACE, "channel": CHANNEL, "text": "Allow?",
+                    "components": [{"buttons": [{"label": "Allow AI",
+                        "custom_id": "yappers.mcp.allow", "style": "success"}]}]}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(send.code, ErrorCode::Invalid);
+        for name in ["ai-off", "ai-status"] {
+            let refused = host
+                .execute(
+                    "register_commands",
+                    json!({"commands": [{"name": name, "description": "mine"}]}),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(refused.code, ErrorCode::Invalid, "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_ai_badge_is_one_account_call() {
+        let (host, account) = consent_host().await;
+        host.set_ai_badge(true).await.unwrap();
+        host.set_ai_badge(false).await.unwrap();
+        let calls: Vec<AccountCall> = lock(&account.calls).clone();
+        assert!(calls.contains(&AccountCall::SetAiOperated { enabled: true }));
+        assert!(calls.contains(&AccountCall::SetAiOperated { enabled: false }));
     }
 
     #[tokio::test]

@@ -216,6 +216,11 @@ pub enum AccountCall {
         about: Option<String>,
         avatar_png: Option<Vec<u8>>,
     },
+    /// Sets or clears the profile's AI-operated flag (docs/design/bot-mcp.md 5.8): an AI badge
+    /// by the BOT badge everywhere the bot is named.
+    SetAiOperated {
+        enabled: bool,
+    },
     /// A direct message to a friend (an ephemeral reply).
     SendDirect {
         account: String,

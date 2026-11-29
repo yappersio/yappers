@@ -51,6 +51,18 @@ pub enum Request {
     BotAddCode { bot: String },
     /// `bot add-policy`: who may add the bot by its add code.
     BotAddPolicy { bot: String, policy: String },
+    /// `bot ai badge`: shows or hides the AI badge by the bot's name.
+    AiBadge { bot: String, on: bool },
+    /// `bot ai consent`: posts the AI consent card in a Space.
+    AiConsentAsk {
+        bot: String,
+        space: String,
+        channel: Option<String>,
+    },
+    /// `bot ai status`: every Space's AI consent.
+    AiConsentStatus { bot: String },
+    /// `bot ai off`: the operator withdraws a Space's AI consent.
+    AiConsentOff { bot: String, space: String },
 }
 
 #[derive(Serialize, Deserialize)]
