@@ -3,7 +3,7 @@
 //! own-account sync and applies it before receipt work.
 
 use crate::{HubApp, RebuildAccountViewError};
-use hub_core::{ids::AccountId, read_receipts::ReadReceipts};
+use hub_core::ids::AccountId;
 use hub_store::mailbox::{MailboxError, receipt_intent::ReceiptPreference};
 
 #[derive(Debug, thiserror::Error)]
@@ -14,6 +14,27 @@ pub(crate) enum ReadReceiptsError {
     Mailbox(#[from] MailboxError),
 }
 
+/// The account's choice among `decoded` (A8, [`ReadReceipts::rank`]): whether it is on and its
+/// revision, or `None` while the account has never set one.
+pub(crate) fn latest_choice<'a>(
+    decoded: impl IntoIterator<Item = &'a hub_viewbase::domain::DecodedDomainOperation>,
+) -> Option<(bool, u64)> {
+    decoded
+        .into_iter()
+        .filter_map(|operation| match operation.body() {
+            hub_viewbase::domain::DecodedDomainBody::ReadReceipts(receipts) => {
+                let unsigned = &operation.operation().unsigned;
+                Some((
+                    receipts.rank(unsigned.id_body.created_at_ms, unsigned.operation_id),
+                    receipts.enabled,
+                ))
+            }
+            _ => None,
+        })
+        .max()
+        .map(|((revision, _, _), enabled)| (enabled, revision))
+}
+
 impl HubApp {
     /// The latest signed account setting, or `None` while the account has never set one.
     pub(crate) fn latest_read_receipts(
@@ -21,24 +42,7 @@ impl HubApp {
         account: AccountId,
     ) -> Result<Option<bool>, RebuildAccountViewError> {
         let prepared = self.prepare_rebuilt_account_view(account)?;
-        Ok(prepared
-            .base
-            .domain()
-            .decoded
-            .iter()
-            .filter_map(|operation| match operation.body() {
-                hub_viewbase::domain::DecodedDomainBody::ReadReceipts(ReadReceipts {
-                    enabled,
-                    ..
-                }) => Some((
-                    operation.operation().unsigned.id_body.created_at_ms,
-                    operation.operation().unsigned.operation_id,
-                    *enabled,
-                )),
-                _ => None,
-            })
-            .max()
-            .map(|(_, _, enabled)| enabled))
+        Ok(latest_choice(&prepared.base.domain().decoded).map(|(enabled, _)| enabled))
     }
 
     /// Applies the synced setting to this device's mailbox cache. Missing means on.
@@ -107,6 +111,40 @@ mod tests {
                 .receipt_preference(account.id)
                 .unwrap(),
             ReceiptPreference::Disabled
+        );
+    }
+
+    /// A8: a choice signed while a clock was far ahead does not outrank every later one: the
+    /// next choice, signed on the corrected clock, wins on every device.
+    #[test]
+    fn a_choice_signed_on_a_clock_far_ahead_does_not_lock_the_setting() {
+        let account = crate::friend_test_support::account::Account::new(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+            20,
+        );
+        let now = hub_core::time::unix_now_ms_saturating();
+        let far = now + 75 * 365 * 24 * 60 * 60 * 1_000;
+        let checkpoints = account.app.account_checkpoints();
+        checkpoints
+            .publish_read_receipts(&account.device, false, far)
+            .unwrap();
+        assert_eq!(
+            account.app.latest_read_receipts(account.id).unwrap(),
+            Some(false)
+        );
+        checkpoints
+            .publish_read_receipts(&account.device, true, now)
+            .unwrap();
+        assert_eq!(
+            account.app.latest_read_receipts(account.id).unwrap(),
+            Some(true)
+        );
+        checkpoints
+            .publish_read_receipts(&account.device, false, now + 1)
+            .unwrap();
+        assert_eq!(
+            account.app.latest_read_receipts(account.id).unwrap(),
+            Some(false)
         );
     }
 }
