@@ -378,3 +378,112 @@ fn reduce(
     })
     .unwrap()
 }
+
+/// ADR 0065: a closing event changes nothing in the pair and passes its lane's order through: a
+/// removal in the next epoch, naming the closing event, ends the friendship accepted in the
+/// epoch before, exactly as without epochs. A closing event whose earlier history the holder
+/// lacks leaves nothing waiting.
+#[test]
+fn a_lane_closing_event_links_its_epochs_without_effect() {
+    let local = account(1);
+    let peer = account(2);
+    let request = requested(peer, local, 1);
+    let acceptance = accepted(local, peer, &request, 2);
+    let closing = lane_closing_after(local, peer, event_id(&acceptance), 3);
+    let removal = in_next_epoch(removed(local, peer, &acceptance, 4), &closing);
+    let result = reduce(
+        local,
+        peer,
+        direction(
+            local,
+            peer,
+            vec![acceptance.clone(), closing.clone(), removal.clone()],
+        ),
+        direction(peer, local, vec![request.clone()]),
+    );
+    assert_eq!(result.contact(), None);
+    assert!(result.accepted_event(event_id(&removal)).is_some());
+    assert!(result.accepted_event(event_id(&closing)).is_none());
+    assert!(result.buffered().is_empty() && result.rejected().is_empty());
+
+    let gap_closing = lane_closing_after(local, peer, RelationshipEventId::from_bytes([77; 32]), 5);
+    let second = requested(peer, local, 6);
+    let second_acceptance = in_next_epoch(accepted(local, peer, &second, 7), &gap_closing);
+    let after_gap = reduce(
+        local,
+        peer,
+        direction(local, peer, vec![gap_closing, second_acceptance.clone()]),
+        direction(peer, local, vec![second]),
+    );
+    assert_eq!(after_gap.contact().unwrap().state, ContactState::ACCEPTED);
+    assert!(after_gap.buffered().is_empty());
+}
+
+fn lane_closing_after(
+    author: AccountId,
+    peer: AccountId,
+    previous: RelationshipEventId,
+    marker: u8,
+) -> TestEvent {
+    use hub_core::{
+        bounded::{BoundedBytes, BoundedVec},
+        codec::encode_canonical_body,
+        ids::{DeviceId, ManifestId},
+        relationship::{
+            RelationshipEventIdBody, RelationshipEventUnsigned, RelationshipLaneClosed,
+            SignedRelationshipEvent, derive_relationship_event_id,
+        },
+        wire::{Ed25519Signature, RelationshipEventKind},
+    };
+    let id_body = RelationshipEventIdBody {
+        ext: Default::default(),
+        version: WireVersion::new(),
+        account_id: author,
+        peer_account: peer,
+        author_device_id: DeviceId::from_bytes([marker; 32]),
+        author_device_generation: 1,
+        author_manifest_id: ManifestId::from_bytes([marker; 32]),
+        lane_seq: 64,
+        previous_event_id: Some(previous),
+        causal_parents: BoundedVec::new(Vec::new()).unwrap(),
+        created_at_ms: u64::from(marker),
+        event_kind: RelationshipEventKind::LANE_CLOSED,
+        event_body: BoundedBytes::new(
+            encode_canonical_body(&RelationshipLaneClosed {
+                version: WireVersion::new(),
+                peer_account: peer,
+                ext: Default::default(),
+            })
+            .unwrap(),
+        )
+        .unwrap(),
+    };
+    TestEvent::Lane(SignedRelationshipEvent {
+        version: WireVersion::new(),
+        unsigned: RelationshipEventUnsigned {
+            version: WireVersion::new(),
+            event_id: derive_relationship_event_id(&id_body).unwrap(),
+            id_body,
+        },
+        device_signature: Ed25519Signature::from_bytes([marker; 64]),
+    })
+}
+
+/// `event` moved to the first place of the epoch after `closing`, naming it.
+fn in_next_epoch(event: TestEvent, closing: &TestEvent) -> TestEvent {
+    use hub_core::relationship::{
+        RelationshipCausalParents, RelationshipEventIdExtensions, derive_relationship_event_id,
+    };
+    let TestEvent::Lane(mut event) = event else {
+        panic!("a lane event");
+    };
+    let closing = event_id(closing);
+    let body = &mut event.unsigned.id_body;
+    let mut parents = body.causal_parents.as_slice().to_vec();
+    parents.push(closing);
+    parents.sort_unstable();
+    body.causal_parents = RelationshipCausalParents::new(parents).unwrap();
+    body.ext = RelationshipEventIdExtensions::at(1, Some(closing));
+    event.unsigned.event_id = derive_relationship_event_id(body).unwrap();
+    TestEvent::Lane(event)
+}
