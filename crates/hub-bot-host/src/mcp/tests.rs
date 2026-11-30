@@ -217,6 +217,7 @@ pub async fn setup(dir: &Path, consented: bool) -> (Arc<Fake>, Arc<McpEngine>, S
                     allowed: None,
                     decided: None,
                     past_cards: Vec::new(),
+                    pending_delete: Vec::new(),
                 },
             )
             .unwrap();
