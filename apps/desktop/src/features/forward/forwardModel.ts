@@ -67,6 +67,14 @@ export function forwardPayload(facts: ForwardableFacts): ForwardPayload | null {
   return { text, files: facts.files, sticker: null };
 }
 
+/**
+ * Whether a forward carries a file (its files, or a sticker's one WebP): a Space channel then
+ * takes it only from a reader who holds `attach_files` there.
+ */
+export function forwardNeedsAttach(payload: ForwardPayload): boolean {
+  return payload.files.length > 0 || payload.sticker !== null;
+}
+
 /** The files a forward needs this device to download first. */
 export function missingFiles(payload: ForwardPayload): ForwardFile[] {
   return payload.files.filter((file) => !file.available);

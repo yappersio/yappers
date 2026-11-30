@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   FORWARD_TARGET_LIMIT,
+  forwardNeedsAttach,
   forwardPayload,
   forwardSections,
   forwardSummary,
@@ -40,6 +41,13 @@ describe("what a message forwards", () => {
     expect(forwardPayload({ readable: false, special: false, text: "hi", files: [], sticker: null })).toBeNull();
     expect(forwardPayload({ readable: true, special: false, text: "   ", files: [], sticker: null })).toBeNull();
     expect(forwardPayload({ readable: true, special: false, text: null, files: [], sticker: null })).toBeNull();
+  });
+
+  it("needs the attach permission for files and stickers, not for text", () => {
+    expect(forwardNeedsAttach({ text: "hi", files: [], sticker: null })).toBe(false);
+    expect(forwardNeedsAttach({ text: "", files: [file(true)], sticker: null })).toBe(true);
+    expect(forwardNeedsAttach({ text: "", files: [],
+      sticker: { kind: "dm", peerAccountId: "p", deliveryId: "d", title: "wave" } })).toBe(true);
   });
 
   it("names the files this device must download first", () => {

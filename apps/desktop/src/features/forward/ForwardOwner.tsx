@@ -8,6 +8,7 @@ import { Hash, Users } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useStore } from "zustand";
 
+import { scopedChannelPermissions } from "../../bridge/scopedChannelPermissionsBridge";
 import { scopedListSpaces, scopedSpaceChannels } from "../../bridge/scopedSpacesBridge";
 import type { ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -24,6 +25,7 @@ import { useGroups } from "../groups/groupData";
 import { useGroupLabel } from "../groups/groupMembers";
 import {
   FORWARD_TARGET_LIMIT,
+  forwardNeedsAttach,
   forwardSections,
   forwardSummary,
   isSourceChat,
@@ -43,8 +45,13 @@ const selectAccount = (state: CanonicalState) =>
   state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
     ? state.loadState.snapshot.account.accountId : null;
 
-/** The Space channels the reader may write in, read once per opening; groups come from the group list. */
-function useSpaceTargets(open: boolean, groupIds: ReadonlySet<string>): { targets: ForwardTarget[]; loading: boolean } {
+/**
+ * The Space channels the reader may write in, read once per opening; groups come from the group
+ * list. A forward that carries a file lists only the channels where the reader holds
+ * `attach_files` (the channel's own permissions, which its overrides adjust; the Space's own when
+ * the channel's do not read).
+ */
+function useSpaceTargets(open: boolean, groupIds: ReadonlySet<string>, needsAttach: boolean): { targets: ForwardTarget[]; loading: boolean } {
   const [state, setState] = useState<{ targets: ForwardTarget[]; loading: boolean }>({ targets: [], loading: false });
   const groupKey = [...groupIds].sort().join(",");
   useEffect(() => {
@@ -61,6 +68,11 @@ function useSpaceTargets(open: boolean, groupIds: ReadonlySet<string>): { target
             const { channels } = await scopedSpaceChannels(space.spaceId);
             for (const channel of channels) {
               if (channel.channelType !== "text" || channel.mode !== "read_write") continue;
+              if (needsAttach) {
+                const held = await scopedChannelPermissions(space.spaceId, channel.channelId)
+                  .then((answer) => answer.permissions, () => space.permissions);
+                if (!held.includes("attach_files")) continue;
+              }
               targets.push({ kind: "channel", spaceId: space.spaceId, channelId: channel.channelId, name: channel.name, spaceName: space.name, group: false });
             }
           } catch {
@@ -75,7 +87,7 @@ function useSpaceTargets(open: boolean, groupIds: ReadonlySet<string>): { target
     return () => { live = false; };
     // `groupKey` names the group set; the set object is rebuilt each render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, groupKey]);
+  }, [open, groupKey, needsAttach]);
   return state;
 }
 
@@ -117,7 +129,7 @@ function ForwardDialog({ request, open, onClose }: { request: ForwardRequest; op
   const [limited, setLimited] = useState(false);
   const [sending, setSending] = useState(false);
   const groupIds = useMemo(() => new Set(groups.map((group) => group.groupId)), [groups]);
-  const spaces = useSpaceTargets(open, groupIds);
+  const spaces = useSpaceTargets(open, groupIds, forwardNeedsAttach(request.payload));
 
   const targets = useMemo(() => {
     const lock = chatLockStore.getState();
