@@ -2336,8 +2336,10 @@ pub(crate) fn append_update_in_write(
     // HUNT-apps-1/2, review 5.2: a friend's DM update keeps its author device's pace -- the
     // sliding window of contract 4.5 on its signed time (never past this device's clock and
     // the allowed skew, nor before the instance's creation) -- judged in sequence order, so
-    // every device keeps the same set in any arrival order. An update whose predecessor is not
-    // here yet waits for it; one judged before is never judged again. The author's host refuses a write past it before sending.
+    // devices whose clocks agree within the skew keep the same set in any arrival order; an
+    // update signed past a device's own clock is judged at that device's clamp, so devices
+    // whose clocks differ more may keep different sets of such updates. An update whose
+    // predecessor is not here yet waits for it; one judged before is never judged again. The author's host refuses a write past it before sending.
     let mut dm_pace = None;
     if let Some(signed_at_ms) = signed_at_ms
         && author_account != record.account
