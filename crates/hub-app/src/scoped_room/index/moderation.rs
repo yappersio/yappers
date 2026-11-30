@@ -724,9 +724,8 @@ pub(in crate::scoped_room) fn count_covered(
 /// the objects of the covered creates read, how many rows were read, and
 /// where the next page starts, `None` once the rows end.
 pub(in crate::scoped_room) struct CoveredPage {
-    /// Each covered object, with what it charged its author's budgets.
-    pub(in crate::scoped_room) objects:
-        Vec<(ChannelObjectCommitmentDigest, super::flood::ObjectCharge)>,
+    /// Each covered object.
+    pub(in crate::scoped_room) objects: Vec<ChannelObjectCommitmentDigest>,
     /// #51: the covered creates, whose reaction states go with them.
     pub(in crate::scoped_room) creates: Vec<RoomOperationId>,
     pub(in crate::scoped_room) read: usize,
@@ -819,15 +818,9 @@ pub(in crate::scoped_room) fn covered_objects_page(
             let Ok(publication) = decode_scoped_channel_publication(&operation) else {
                 continue;
             };
-            // Space flood #1: what each object charged its author's budgets.
-            objects.push((
-                derive_channel_object_commitment_digest(&publication.commitment)?,
-                super::flood::ObjectCharge {
-                    topic,
-                    account: operation.unsigned.id_body.author_account_id,
-                    bytes: publication.commitment.binding.ciphertext_bytes,
-                },
-            ));
+            objects.push(derive_channel_object_commitment_digest(
+                &publication.commitment,
+            )?);
         }
     }
     Ok(CoveredPage {

@@ -34,10 +34,10 @@
 //!   lifetime per-member budget): a rate, not a count, so a prolific author
 //!   is never silenced for good. Past either, the object is not stored yet:
 //!   its publication joins the objectless list, and sync fetches it again on
-//!   a later pass, once the level has drained. A reclaim, a purge's or
-//!   prune's deletion and an unopened app room's drop credit both for each
-//!   object the store held; an index rebuild resets them, never charging
-//!   the history held. The rates bound this device's intake only. What shows does not depend on them.
+//!   a later pass, once the level has drained. A rate counts what comes in,
+//!   so nothing credits it back: a deletion makes no more intake safe. An
+//!   index rebuild resets the levels, never charging the history held. The
+//!   rates bound this device's intake only. What shows does not depend on them.
 //!
 //! [`MESSAGE_TEXT_CHARS`]: hub_core::limits::MESSAGE_TEXT_CHARS
 //!
@@ -81,7 +81,7 @@ fn space_budget_topic(room_id: RoomId) -> RoomScopeId {
     RoomScopeId::from_bytes(*hasher.finalize().as_bytes())
 }
 
-/// One object an author's budgets are charged or credited for.
+/// One object an author's budgets are charged for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::scoped_room) struct ObjectCharge {
     pub(in crate::scoped_room) topic: RoomScopeId,
@@ -175,8 +175,8 @@ impl IndexBatch<'_> {
 
     /// Reclaims the object of the stored revision `operation_id` (see the
     /// module doc): writes its reclaim row, which deletes the object when
-    /// the batch commits, and credits its author's budget when this store
-    /// held it.
+    /// the batch commits. A rate counts what comes in, so no budget is
+    /// credited.
     pub(in crate::scoped_room) fn reclaim_object(
         &mut self,
         operation_id: RoomOperationId,
@@ -185,8 +185,7 @@ impl IndexBatch<'_> {
         let Some(row) = self.content(operation_id)? else {
             return Ok(());
         };
-        let Some((digest, bytes)) = self.publication_object(row.chain.lane_scope, operation_id)?
-        else {
+        let Some((digest, _)) = self.publication_object(row.chain.lane_scope, operation_id)? else {
             return Ok(());
         };
         let key = object_reclaims_key(digest);
@@ -195,14 +194,6 @@ impl IndexBatch<'_> {
         }
         self.rows
             .put(Table::ObjectReclaims, &key, vec![reason as u8]);
-        if self.app.store().room_scoped_object_exists(digest)? {
-            let topic = channel_topic(self.room_id, row.chain.lane.channel_id)?;
-            self.credit_object(ObjectCharge {
-                topic,
-                account: row.chain.lane.account_id,
-                bytes,
-            })?;
-        }
         Ok(())
     }
 
@@ -254,21 +245,6 @@ impl IndexBatch<'_> {
         self.move_budget(charge.topic, charge.account, charge.bytes, true)?;
         self.move_budget(space, charge.account, charge.bytes, true)?;
         Ok(true)
-    }
-
-    /// Credits both budgets of the author of an object this store held and
-    /// no longer holds.
-    pub(in crate::scoped_room) fn credit_object(
-        &mut self,
-        charge: ObjectCharge,
-    ) -> Result<(), ScopedRoomError> {
-        self.move_budget(charge.topic, charge.account, charge.bytes, false)?;
-        self.move_budget(
-            space_budget_topic(self.room_id),
-            charge.account,
-            charge.bytes,
-            false,
-        )
     }
 
     /// The level of `account`'s budget in `topic` now: the bytes charged,

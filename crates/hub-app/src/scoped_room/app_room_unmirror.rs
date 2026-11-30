@@ -48,8 +48,6 @@ pub(super) fn drop_unopened_app_room_objects(
     }
     let mut objects = Vec::new();
     let mut deleted = 0;
-    // Space flood #1: each object this store held credits its author's budgets.
-    let mut credits = super::index::IndexBatch::new(app, room_id);
     for scope in store.room_scoped_known_scopes(room_id)? {
         if scope.kind != RoomScopeKind::WRITER_LANE
             || !scope
@@ -69,16 +67,7 @@ pub(super) fn drop_unopened_app_room_objects(
             };
             after = Some(last.unsigned.operation_id);
             for operation in &page {
-                if let Some((digest, bytes)) = app_update_object(operation) {
-                    if let Some(channel_id) = operation.unsigned.id_body.scope.channel_id
-                        && store.room_scoped_object_exists(digest)?
-                    {
-                        credits.credit_object(super::index::flood::ObjectCharge {
-                            topic: super::index::channel_topic(room_id, channel_id)?,
-                            account: operation.unsigned.id_body.author_account_id,
-                            bytes,
-                        })?;
-                    }
+                if let Some(digest) = app_update_object(operation) {
                     objects.push(digest);
                 }
             }
@@ -90,18 +79,16 @@ pub(super) fn drop_unopened_app_room_objects(
         }
     }
     deleted += store.delete_room_scoped_objects(&objects)?;
-    store.commit_room_scoped_index(&credits.into_delta()?)?;
     Ok(deleted)
 }
 
 /// How many lane operations one page of the walk reads.
 const DROP_PAGE_OPERATIONS: usize = 512;
 
-/// The update object `operation` publishes, when it is an app update, with
-/// its ciphertext's declared length.
+/// The update object `operation` publishes, when it is an app update.
 fn app_update_object(
     operation: &hub_core::room_scoped_operation::SignedRoomScopedOperation,
-) -> Option<(hub_core::ids::ChannelObjectCommitmentDigest, u64)> {
+) -> Option<hub_core::ids::ChannelObjectCommitmentDigest> {
     if operation.unsigned.id_body.operation_kind != RoomOperationKind::MESSAGE {
         return None;
     }
@@ -109,6 +96,5 @@ fn app_update_object(
     if publication.kind != ChannelPublicationKind::APP_UPDATE {
         return None;
     }
-    let digest = derive_channel_object_commitment_digest(&publication.commitment).ok()?;
-    Some((digest, publication.commitment.binding.ciphertext_bytes))
+    derive_channel_object_commitment_digest(&publication.commitment).ok()
 }

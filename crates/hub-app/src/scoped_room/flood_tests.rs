@@ -772,14 +772,11 @@ fn the_space_budget_bounds_an_author_across_channels() {
     assert_eq!(stored, [true, true, false, false]);
     assert!(!second_in_one_channel);
     assert_eq!(batch.space_budget(author).unwrap(), 60 * 1_024);
-    batch.credit_object(charge(1)).unwrap();
-    assert_eq!(batch.space_budget(author).unwrap(), 30 * 1_024);
-    assert_eq!(batch.budget(charge(1).topic, author).unwrap(), 0);
 }
 
 /// Never-brick SP-2: an index rebuild resets the byte rates instead of
 /// charging them with the history held, which would hold a prolific author
-/// back for hours; a purge's deletion still leaves them at nothing.
+/// back for hours; a purge's deletion leaves them at nothing.
 #[test]
 fn a_rebuild_resets_the_rates_and_a_purge_leaves_them_empty() {
     let owner = TestAccount::create("flood-credit-owner");
