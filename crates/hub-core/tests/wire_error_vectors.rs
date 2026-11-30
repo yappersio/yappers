@@ -99,5 +99,6 @@ fn classify_body(error: CanonicalWireError) -> &'static str {
         CanonicalWireError::Unknown(_) => "UNKNOWN",
         CanonicalWireError::UnexpectedMessageType { .. } => "UNEXPECTED_MESSAGE_TYPE",
         CanonicalWireError::Frame(_) => "FRAME",
+        CanonicalWireError::RegionNotTrailing { .. } => "REGION_NOT_TRAILING",
     }
 }

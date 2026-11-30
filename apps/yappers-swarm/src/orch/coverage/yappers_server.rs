@@ -74,6 +74,14 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
     result
 }
 
+/// The bot's last log lines (its add service notes every answer and why a
+/// request was refused), for a failure's message.
+async fn bot_log(bot: &LoadedBot) -> String {
+    control(bot, ControlCommand::LogsTail { lines: 30 })
+        .await
+        .map_or_else(|error| error, |tail| tail["lines"].to_string())
+}
+
 async fn control(bot: &LoadedBot, command: ControlCommand) -> Result<Value, String> {
     LocalController(Arc::clone(&bot.bot))
         .control(command)
@@ -109,6 +117,14 @@ async fn exercise(
     let hash = shown["hash"].as_str().ok_or("no manifest hash")?.to_owned();
     control(loaded, ControlCommand::ScriptConfirm { hash }).await?;
 
+    // The crowd's join link first, before the bot's adds touch the Space.
+    let crowd_link = call(
+        exec,
+        &owner.devices[0],
+        "join_link",
+        json!({"spaceId": space, "requiresApproval": false, "maxUses": crowd.len().max(1)}),
+    )
+    .await?;
     // The bot is added by its code: a Space admin enters it, sees the card,
     // and confirms. Standard mode is the lean storage the probe asserts.
     loaded
@@ -135,9 +151,15 @@ async fn exercise(
         "bot_add_request",
         json!({"code": code, "spaceId": space, "mode": "standard", "expectedBot": expected}),
     )
-    .await?;
-    if added["outcome"] != "joined" {
-        return Err(format!("the Space add by code did not join: {added}"));
+    .await;
+    if added
+        .as_ref()
+        .map_or(true, |added| added["outcome"] != "joined")
+    {
+        return Err(format!(
+            "the Space add by code did not join: {added:?}; the bot's log: {}",
+            bot_log(loaded).await
+        ));
     }
     // A group uses the same room engine: the same code adds the bot there.
     let group = call(
@@ -147,7 +169,10 @@ async fn exercise(
         json!({"name": "cov66-group", "members": []}),
     )
     .await?;
-    let group_id = group["groupId"].as_str().ok_or("group id")?.to_owned();
+    let group_id = group["group"]["groupId"]
+        .as_str()
+        .ok_or("group id")?
+        .to_owned();
     let group_preview = call(
         exec,
         &owner.devices[0],
@@ -162,17 +187,16 @@ async fn exercise(
         json!({"code": code, "spaceId": group_id, "mode": "standard",
             "expectedBot": group_preview["bot"]}),
     )
-    .await?;
-    if group_added["outcome"] != "joined" {
-        return Err(format!("the group add by code did not join: {group_added}"));
+    .await;
+    if group_added
+        .as_ref()
+        .map_or(true, |added| added["outcome"] != "joined")
+    {
+        return Err(format!(
+            "the group add by code did not join: {group_added:?}; the bot's log: {}",
+            bot_log(loaded).await
+        ));
     }
-    let crowd_link = call(
-        exec,
-        &owner.devices[0],
-        "join_link",
-        json!({"spaceId": space, "requiresApproval": false, "maxUses": crowd.len().max(1)}),
-    )
-    .await?;
     for person in &crowd {
         let input = json!({"spaceId": space, "linkText": crowd_link["linkText"], "joinHistory": "last_7_days"});
         // A member already in the Space (the fixture pair) refuses a second join: fine.

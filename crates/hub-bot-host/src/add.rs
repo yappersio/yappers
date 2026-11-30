@@ -438,6 +438,14 @@ impl AddService {
             outcome = outcome.as_str(),
             "bot add request"
         );
+        // The operator's log keeps every answer (the app only ever sees the
+        // closed outcome); a precheck refusal also says why.
+        self.bot.host().logs().append(&format!(
+            "[add] request from {} for room {}: {}",
+            hex(request.unsigned.requester.as_bytes()),
+            hex(request.unsigned.room_id.as_bytes()),
+            outcome.as_str()
+        ));
         response(request_id, outcome)
     }
 
@@ -453,7 +461,13 @@ impl AddService {
         if unsigned.issued_at_ms.abs_diff(now_ms()) > hub_core::limits::ALLOWED_CLOCK_SKEW_MS {
             return Err(BotAddOutcome::Expired);
         }
-        hub_app::precheck_bot_add_request(request)?;
+        hub_app::precheck_bot_add_request_explained(request).map_err(|(outcome, why)| {
+            self.bot
+                .host()
+                .logs()
+                .append(&format!("[add] refused before any join: {why}"));
+            outcome
+        })?;
         if !lock(&self.replay).take(unsigned.request_id, Instant::now()) {
             return Err(BotAddOutcome::Expired);
         }
