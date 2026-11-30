@@ -3999,6 +3999,74 @@ fn self_assignment_and_held_role_update_use_only_current_held_bits() {
     );
 }
 
+/// Hostile audit GV-2: removal is bounded like a grant. A helper holding only
+/// `manage_roles` cannot delete a role carrying a bit it lacks, reduce that
+/// role's mask, or unassign that role from a moderator; within its own bits it
+/// still can, and the owner always can.
+#[test]
+fn role_removal_needs_every_bit_the_role_carries() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 545, member_bits());
+    let (member, third) = join_both(&mut story);
+    let helpers = story.define_role(0, RoomPermissions::MANAGE_ROLES, vec![third]);
+    let helper = story.assign(0, helpers, MEMBER, member, vec![helpers]);
+    let moderators = story.define_role(0, RoomPermissions::BAN, vec![helper]);
+    let moderator = story.assign(0, moderators, THIRD, third, vec![moderators]);
+    let cosmetic = story.define_role(0, RoomPermissions::NONE, vec![moderator]);
+    let worn = story.assign(0, cosmetic, THIRD, third, vec![cosmetic]);
+    // The helper's three attacks on the moderator role, each seeing all of it.
+    let reduce = story.update_role(2, moderators, RoomPermissions::NONE, vec![worn]);
+    let unassign = story.unassign(2, moderator, vec![reduce]);
+    let delete = story.delete_role(2, moderators, vec![unassign]);
+    // Within its own bits the helper still manages the cosmetic role.
+    let cosmetic_off = story.unassign(2, worn, vec![delete]);
+    let cosmetic_gone = story.delete_role(2, cosmetic, vec![cosmetic_off]);
+    let evaluator = assert_order_independent(&story, 545);
+    let state = fold(&story);
+    for (operation, label) in [
+        (reduce, "reduce"),
+        (unassign, "unassign"),
+        (delete, "delete"),
+    ] {
+        assert_eq!(
+            verdict(&evaluator, operation),
+            no_effect(ScopedRejectReason::RoleGrantExceedsAuthor),
+            "{label}"
+        );
+        assert_verdict_matches_fold(
+            &evaluator,
+            &state,
+            operation,
+            no_effect(ScopedRejectReason::RoleGrantExceedsAuthor),
+        );
+    }
+    for operation in [cosmetic_off, cosmetic_gone] {
+        assert_verdict_matches_fold(&evaluator, &state, operation, GovernanceVerdict::Effective);
+    }
+    assert!(
+        evaluator
+            .permission_of(THIRD)
+            .unwrap()
+            .contains(RoomPermissions::BAN)
+    );
+    // The owner is unaffected: its own removal of the moderator role stands.
+    let owner_delete = story.delete_role(0, moderators, vec![cosmetic_gone]);
+    let evaluator = assert_order_independent(&story, 545);
+    let state = fold(&story);
+    assert_verdict_matches_fold(
+        &evaluator,
+        &state,
+        owner_delete,
+        GovernanceVerdict::Effective,
+    );
+    assert!(
+        !evaluator
+            .permission_of(THIRD)
+            .unwrap()
+            .contains(RoomPermissions::BAN)
+    );
+}
+
 #[test]
 fn concurrent_revocation_cuts_self_assignment_and_held_role_update() {
     let cast = cast();
@@ -12716,6 +12784,148 @@ fn a_prune_cutoff_past_its_own_signed_time_is_refused() {
         "a prune never covers content signed after it: floor {floor}, signed {signed_at}"
     );
     let _ = (member, third);
+}
+
+/// Hostile audit GV-1: the owner may void a moderator's prune and purge, like a loss; the voided
+/// records remove nothing on any device, and the fold agrees.
+#[test]
+fn the_owner_voids_a_moderators_prune_and_purge() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 456, member_bits());
+    let (member, third) = join_both(&mut story);
+    let moderators = story.define_role(
+        0,
+        RoomPermissions::DELETE_OTHERS_MESSAGES.union(RoomPermissions::MANAGE_CHANNELS),
+        vec![third],
+    );
+    let moderator = story.assign(0, moderators, MEMBER, member, vec![moderators]);
+    let (channel, creation) = story.create_channel(0);
+    let creation = story.grant(
+        0,
+        channel,
+        RoomChannelAccessGrantee::Everyone,
+        vec![creation],
+    );
+    story.tick();
+    let prune = RoomScopedControlAction::content_pruned(&RoomContentPrunedAction {
+        version: WireVersion::new(),
+        before_ms: story.builder.clock(),
+        kept: BoundedVec::new(Vec::new()).unwrap(),
+        ext: Default::default(),
+    })
+    .unwrap();
+    // Causal parents stay within a scope; a channel record reads the Space through its authority.
+    let pruned = story.channel_record(2, channel, &prune, vec![creation]);
+    let purged = purge_record(&mut story, 2, THIRD, vec![moderator]);
+    let void = |target| {
+        RoomScopedControlAction::loss_voided(&hub_core::room_scoped_control::RoomLossVoidedAction {
+            version: WireVersion::new(),
+            loss_operation_id: target,
+            ext: Default::default(),
+        })
+        .unwrap()
+    };
+    story.tick();
+    // A void lives in its loss's scope: the prune's in its channel, the purge's in the Space.
+    let void_prune = story.channel_record(0, channel, &void(pruned), vec![pruned]);
+    story.tick();
+    let void_purge = story.space_record(0, &void(purged), vec![purged]);
+    story.tick();
+    // A void of the Space's purge signed in the channel's scope is no void.
+    let misplaced = story.channel_record(0, channel, &void(purged), vec![void_prune]);
+    let evaluator = assert_order_independent(&story, 456);
+    let state = fold(&story);
+    for void in [void_prune, void_purge] {
+        assert_verdict_matches_fold(&evaluator, &state, void, GovernanceVerdict::Effective);
+    }
+    for voided in [pruned, purged] {
+        assert_verdict_matches_fold(
+            &evaluator,
+            &state,
+            voided,
+            no_effect(ScopedRejectReason::LossVoided),
+        );
+    }
+    assert_ne!(verdict(&evaluator, misplaced), GovernanceVerdict::Effective);
+    let governance = evaluator.state();
+    assert!(governance.moderation().prunes_of(channel).is_empty());
+    assert!(governance.moderation().purges_of(THIRD).is_empty());
+}
+
+/// Hostile audit GV-1: a prune follows the role order a purge follows. A moderator's prune
+/// spares the owner and every Admin; an Admin's spares the owner and the other Admins; the
+/// owner's spares nobody. Its author is never spared from its own prune.
+#[test]
+fn a_prune_spares_the_owner_and_admins_by_the_purge_role_order() {
+    let cast = cast_with_fourth();
+    let mut story = Story::new(&cast, 457, member_bits());
+    let (member, third) = join_both(&mut story);
+    let invite_fourth = story.invite(0, FOURTH, vec![third]);
+    let fourth = story.accept(5, invite_fourth, vec![invite_fourth, third]);
+    let moderators = story.define_role(
+        0,
+        RoomPermissions::DELETE_OTHERS_MESSAGES.union(RoomPermissions::MANAGE_CHANNELS),
+        vec![fourth],
+    );
+    let moderator = story.assign(0, moderators, MEMBER, member, vec![moderators]);
+    let admin = story.appoint(0, THIRD, third, vec![moderator]);
+    story.appoint(0, FOURTH, fourth, vec![admin]);
+    let (channel, creation) = story.create_channel(0);
+    let creation = story.grant(
+        0,
+        channel,
+        RoomChannelAccessGrantee::Everyone,
+        vec![creation],
+    );
+    let prune = |story: &mut Story<'_>| {
+        story.tick();
+        RoomScopedControlAction::content_pruned(&RoomContentPrunedAction {
+            version: WireVersion::new(),
+            before_ms: story.builder.clock(),
+            kept: BoundedVec::new(Vec::new()).unwrap(),
+            ext: Default::default(),
+        })
+        .unwrap()
+    };
+    let by_moderator = prune(&mut story);
+    let by_moderator = story.channel_record(2, channel, &by_moderator, vec![creation]);
+    let by_admin = prune(&mut story);
+    let by_admin = story.channel_record(4, channel, &by_admin, vec![by_moderator]);
+    let by_owner = prune(&mut story);
+    let by_owner = story.channel_record(0, channel, &by_owner, vec![by_admin]);
+    let evaluator = assert_order_independent(&story, 457);
+    for prune in [by_moderator, by_admin, by_owner] {
+        assert_eq!(verdict(&evaluator, prune), GovernanceVerdict::Effective);
+    }
+    let governance = evaluator.state();
+    let spared = |prune: RoomOperationId| {
+        governance
+            .moderation()
+            .prunes_of(channel)
+            .iter()
+            .find(|held| held.operation_id == prune)
+            .expect("the prune is effective")
+            .spared
+            .clone()
+    };
+    let mut expected = vec![OWNER, THIRD, FOURTH];
+    expected.sort_unstable();
+    assert_eq!(spared(by_moderator), expected);
+    let mut expected = vec![OWNER, FOURTH];
+    expected.sort_unstable();
+    assert_eq!(spared(by_admin), expected);
+    assert!(spared(by_owner).is_empty());
+    let create = RoomOperationId::from_bytes([0xc1; 32]);
+    let moderation = governance.moderation();
+    let covering = |author| {
+        moderation
+            .prunes_of(channel)
+            .iter()
+            .filter(|prune| prune.operation_id != by_owner)
+            .any(|prune| prune.covers(create, author, 0))
+    };
+    assert!(!covering(OWNER), "the owner's content stays");
+    assert!(covering(MEMBER), "a moderator's own content goes");
 }
 
 /// P-MODERATION-SCALE section 6: an incarnation joins at the later of its

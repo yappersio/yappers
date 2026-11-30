@@ -576,9 +576,12 @@ impl IndexBatch<'_> {
                 return Ok(Some(ModerationCover::TimedOut(timeout)));
             }
         }
-        if let Some(prune) =
-            moderation.prune_covering(lane.channel_id, operation_id, row.created_at_ms)
-        {
+        if let Some(prune) = moderation.prune_covering(
+            lane.channel_id,
+            operation_id,
+            lane.account_id,
+            row.created_at_ms,
+        ) {
             return Ok(Some(ModerationCover::Pruned(prune)));
         }
         // Moderators are exempt from the pacing rules, as from slow mode

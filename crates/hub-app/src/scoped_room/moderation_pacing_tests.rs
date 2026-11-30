@@ -1121,6 +1121,59 @@ fn background_deletion_runs_in_pages_behind_a_durable_cursor() {
     );
 }
 
+/// Hostile audit GV-1: a prune hides its content at once, but no honest device
+/// deletes it before the grace from its first sight; the owner's void within
+/// the grace shows it again from what the device still holds, and nothing of
+/// it is deleted afterwards.
+#[test]
+fn a_voided_prune_within_the_grace_restores_its_content_without_a_refetch() {
+    let owner = TestAccount::create("gv1-grace-owner");
+    let (room_id, channel_id) = room_with_members(&owner, &[], 1_000);
+    for index in 0..3 {
+        owner.send(
+            room_id,
+            channel_id,
+            &format!("old {index}"),
+            10_000 + index * 1_000,
+        );
+    }
+    let sent = messages_of(
+        &owner,
+        lane_of(&owner, room_id, channel_id, owner.account_id()),
+    );
+    purge::DELETION_GRACE_LIMIT.with(|grace| grace.set(purge::DELETION_GRACE_MS));
+    let rooms = owner.app.scoped_rooms();
+    let prunes = rooms
+        .prune_content(owner.device(), room_id, None, 20_000, false, 30_000)
+        .expect("prune the channel");
+    assert!(
+        owner.texts(room_id, channel_id).is_empty(),
+        "hidden at once"
+    );
+    purge::continue_moderation_deletion(&owner.app, room_id);
+    super::maintenance::pass(&owner.app, owner.device());
+    assert_eq!(
+        held_objects(&owner, &sent),
+        3,
+        "nothing deleted within the grace"
+    );
+    rooms
+        .void_loss(owner.device(), room_id, prunes[0], 31_000)
+        .expect("the owner voids the prune");
+    assert_eq!(
+        owner.texts(room_id, channel_id),
+        texts(&["old 0", "old 1", "old 2"]),
+        "the void shows the content again"
+    );
+    purge::DELETION_GRACE_LIMIT.with(|grace| grace.set(0));
+    purge::continue_moderation_deletion(&owner.app, room_id);
+    assert_eq!(
+        held_objects(&owner, &sent),
+        3,
+        "a voided prune deletes nothing"
+    );
+}
+
 /// Decision D5, judged where a create rests: a moderator's burst stays shown
 /// on every device after its Admin class is removed, since the removal takes
 /// nothing from what the lane wrote before it.

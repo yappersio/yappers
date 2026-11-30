@@ -20,6 +20,10 @@
 //! `delete_others_messages` in each channel, as deleting the channel needs
 //! `manage_channels`.
 //!
+//! A prune by anyone but the owner leaves the owner's and the Admins' content
+//! (an Admin's leaves the other Admins'), the role order a purge follows
+//! (hostile audit GV-1, `hub_room::ModerationPrune::spared`).
+//!
 //! # What deletion means
 //!
 //! The signed lane operations stay as chain evidence; their content goes.
@@ -31,6 +35,15 @@
 //! the room takes the next page, and a restart resumes where the cursor
 //! stands. A modified client can keep copies; deletion binds honest
 //! clients only.
+//!
+//! # Grace and void
+//!
+//! The owner may void a purge or a prune (ADR 0066 section 7, hostile audit
+//! GV-1); its content then shows again. So a device deletes nothing of a
+//! purge or prune before [`DELETION_GRACE_MS`] after it first saw it here --
+//! its own clock from that first sight, never the record's signed time, which
+//! its author chose. A void within the grace restores the content from what
+//! this device still holds, with no refetch; after it the deletion is final.
 //!
 //! # Dry runs
 //!
@@ -91,6 +104,97 @@ fn deletion_page() -> usize {
 /// channel` to the timeline key the next page starts after, empty once done,
 /// and `room ++ tag` to the fingerprint of the jobs all done.
 const DELETION_CURSOR_TAG: u8 = 0x77;
+
+/// How long a device keeps the content of a purge or prune after it first saw
+/// the record, so an owner's void restores it from what is held (see the
+/// module doc's "Grace and void").
+pub const DELETION_GRACE_MS: u64 = 24 * HOUR_MS;
+
+/// The index-meta tag of a grace row: `room ++ tag ++ record ++ channel` to
+/// the big-endian millisecond this device first saw that job.
+const DELETION_GRACE_TAG: u8 = 0x7c;
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only: this thread's grace in place of [`DELETION_GRACE_MS`], 0 until
+    /// a grace test sets it, so the deletion tests see their pages at once.
+    pub(super) static DELETION_GRACE_LIMIT: std::cell::Cell<u64> =
+        const { std::cell::Cell::new(0) };
+}
+
+/// The grace a deletion waits: [`DELETION_GRACE_MS`].
+#[cfg(not(test))]
+fn deletion_grace_ms() -> u64 {
+    DELETION_GRACE_MS
+}
+
+/// The grace a deletion waits: this test thread's own.
+#[cfg(test)]
+fn deletion_grace_ms() -> u64 {
+    DELETION_GRACE_LIMIT.with(std::cell::Cell::get)
+}
+
+fn deletion_grace_key(
+    room_id: RoomId,
+    record: RoomOperationId,
+    channel_id: RoomChannelId,
+) -> Vec<u8> {
+    let mut key = room_id.as_bytes().to_vec();
+    key.push(DELETION_GRACE_TAG);
+    key.extend(record.as_bytes());
+    key.extend(channel_id.as_bytes());
+    key
+}
+
+/// Whether the grace of the job `(record, channel_id)` is over at `now_ms`: its first sight is
+/// written here when there is none yet. Without a clock nothing is deleted.
+fn deletion_grace_over(
+    store: &Store,
+    delta: &mut RoomScopedIndexDelta,
+    key: &[u8],
+    now_ms: Option<u64>,
+) -> Result<bool, ScopedRoomError> {
+    let grace = deletion_grace_ms();
+    if grace == 0 {
+        return Ok(true);
+    }
+    let Some(now_ms) = now_ms else {
+        return Ok(false);
+    };
+    let first_seen = store
+        .room_scoped_index_get(RoomScopedIndexTable::IndexMeta, key)?
+        .and_then(|value| <[u8; 8]>::try_from(value.as_slice()).ok())
+        .map(u64::from_be_bytes);
+    match first_seen {
+        Some(first_seen) => Ok(now_ms.saturating_sub(first_seen) >= grace),
+        None => {
+            delta.put(RoomScopedIndexTable::IndexMeta, key, &now_ms.to_be_bytes());
+            Ok(false)
+        }
+    }
+}
+
+/// Drops the grace rows of `room_id` whose job is gone -- a voided purge or prune, or one whose
+/// deletion finished -- so what this device keeps follows the live jobs.
+fn forget_stale_graces(
+    store: &Store,
+    delta: &mut RoomScopedIndexDelta,
+    room_id: RoomId,
+    live: &std::collections::BTreeSet<Vec<u8>>,
+) -> Result<(), ScopedRoomError> {
+    let mut prefix = room_id.as_bytes().to_vec();
+    prefix.push(DELETION_GRACE_TAG);
+    let mut end = prefix.clone();
+    end.extend([u8::MAX; 64]);
+    for (key, _) in
+        store.room_scoped_index_range(RoomScopedIndexTable::IndexMeta, &prefix, &end, usize::MAX)?
+    {
+        if !live.contains(&key) {
+            delta.delete(RoomScopedIndexTable::IndexMeta, &key);
+        }
+    }
+    Ok(())
+}
 
 /// How far back a purge reaches from its own signed time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -580,6 +684,22 @@ fn moderation_deletion_page(app: &HubApp, room_id: RoomId) -> Result<(), ScopedR
             }
         }
     }
+    // Hostile audit GV-1: the grace rows of open jobs stay; a voided or finished job's go.
+    let mut live_graces = std::collections::BTreeSet::new();
+    for (record, channel_id, _) in &jobs {
+        let cursor = store.room_scoped_index_get(
+            RoomScopedIndexTable::IndexMeta,
+            &deletion_cursor_key(room_id, Some((*record, *channel_id))),
+        )?;
+        if !cursor.as_ref().is_some_and(Vec::is_empty) {
+            live_graces.insert(deletion_grace_key(room_id, *record, *channel_id));
+        }
+    }
+    let mut graces = RoomScopedIndexDelta::for_room(room_id);
+    forget_stale_graces(store, &mut graces, room_id, &live_graces)?;
+    if !graces.is_empty() {
+        store.commit_room_scoped_index(&graces)?;
+    }
     if jobs.is_empty() {
         clear_moderation_deletion_if_open(store, room_id)?;
         return Ok(());
@@ -600,6 +720,7 @@ fn moderation_deletion_page(app: &HubApp, room_id: RoomId) -> Result<(), ScopedR
         return Ok(());
     }
     let mut budget = deletion_page();
+    let now_ms = super::session_runtime::current_time_ms();
     let mut open = false;
     let mut objects = Vec::new();
     let mut delta = RoomScopedIndexDelta::for_room(room_id);
@@ -609,6 +730,18 @@ fn moderation_deletion_page(app: &HubApp, room_id: RoomId) -> Result<(), ScopedR
         let key = deletion_cursor_key(room_id, Some((record, channel_id)));
         let cursor = store.room_scoped_index_get(RoomScopedIndexTable::IndexMeta, &key)?;
         if cursor.as_ref().is_some_and(Vec::is_empty) {
+            continue;
+        }
+        // Hostile audit GV-1: nothing goes before the grace from this device's first sight.
+        if cursor.is_none()
+            && !deletion_grace_over(
+                store,
+                &mut delta,
+                &deletion_grace_key(room_id, record, channel_id),
+                now_ms,
+            )?
+        {
+            open = true;
             continue;
         }
         if budget == 0 {

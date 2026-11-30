@@ -1805,7 +1805,8 @@ pub(super) fn content_neutral(operation: &SignedRoomScopedOperation) -> bool {
 
 /// The channels whose shown messages a moderation record among `operations`
 /// changes (P-MODERATION-SCALE): a prune's or slow mode's own, and every
-/// channel `state` holds for a purge or the new-member wait.
+/// channel `state` holds for a purge, the new-member wait or a void (hostile
+/// audit GV-1: a voided purge or prune shows its content again).
 fn moderated_channels(
     state: &GovernanceState,
     operations: &[SignedRoomScopedOperation],
@@ -1816,7 +1817,8 @@ fn moderated_channels(
             Ok(
                 DecodedRoomScopedControlAction::MemberPurged(_)
                 | DecodedRoomScopedControlAction::NewMemberWaitSet(_)
-                | DecodedRoomScopedControlAction::MemberTimedOut(_),
+                | DecodedRoomScopedControlAction::MemberTimedOut(_)
+                | DecodedRoomScopedControlAction::LossVoided(_),
             ) => channels.extend(state.channels().map(|(channel_id, _)| channel_id)),
             Ok(
                 DecodedRoomScopedControlAction::ContentPruned(_)

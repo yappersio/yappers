@@ -2944,6 +2944,7 @@ fn moderation_record(ctx: &Ctx<'_>, node: NodeId) -> Option<ModerationRecord> {
                 created_at_ms,
                 before_ms: prune.before_ms,
                 kept: prune.kept.as_slice().to_vec(),
+                spared: ctx.prune_spared(node),
             },
         },
         Action::ChannelSlowModeSet(set) => ModerationRecord::SlowMode {

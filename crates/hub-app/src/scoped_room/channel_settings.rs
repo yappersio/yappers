@@ -338,7 +338,9 @@ impl ScopedRoomUseCases {
     /// ADR 0066 section 7: the Space owner voids the loss
     /// `loss_operation_id` -- a kick, a ban, a role or Admin removal, a role
     /// or mask reduction, an access revocation -- which then takes nothing
-    /// on any member, as if never signed. Refused for anyone but the owner,
+    /// on any member, as if never signed; or a purge or a prune, whose content
+    /// shows again (hostile audit GV-1; honest devices keep it for
+    /// `purge::DELETION_GRACE_MS` first). Refused for anyone but the owner,
     /// and for a member's own leave or an ownership acceptance.
     pub fn void_loss(
         &self,
@@ -353,12 +355,27 @@ impl ScopedRoomUseCases {
                 ScopedRejectReason::LossVoidNotOwner,
             ));
         }
-        let loss = authoring::find_scope_operation(
+        // A prune, an access revocation and a channel override live in their channel's scope.
+        let mut found = authoring::find_scope_operation(
             self.app.store(),
             authoring::space_scope(room_id),
             loss_operation_id,
-        )?
-        .and_then(|operation| {
+        )?;
+        let mut loss_channel = None;
+        if found.is_none() {
+            for channel_id in projection::known_channel_ids(&self.app, room_id)? {
+                found = authoring::find_scope_operation(
+                    self.app.store(),
+                    authoring::channel_scope(room_id, channel_id),
+                    loss_operation_id,
+                )?;
+                if found.is_some() {
+                    loss_channel = Some(channel_id);
+                    break;
+                }
+            }
+        }
+        let loss = found.and_then(|operation| {
             hub_core::room_scoped_control::decode_room_scoped_control_action(&operation).ok()
         });
         if !loss.is_some_and(|action| hub_room::is_voidable(&action)) {
@@ -382,7 +399,19 @@ impl ScopedRoomUseCases {
                 channel_id,
             });
         }
-        self.author_space_setting(device, room_id, &control, invalidations, now_ms)
+        // Hostile audit GV-1: the void is signed in the loss's own scope.
+        match loss_channel {
+            Some(channel_id) => self.author_channel_setting(
+                device,
+                room_id,
+                channel_id,
+                &control,
+                ScopedRejectReason::LossVoidNotOwner,
+                invalidations,
+                now_ms,
+            ),
+            None => self.author_space_setting(device, room_id, &control, invalidations, now_ms),
+        }
     }
 
     /// The body of [`Self::update_channel`] and [`Self::archive_channel`]:
