@@ -1,26 +1,93 @@
 //! The system clock as Unix milliseconds: the one wall-clock read every crate shares.
+//!
+//! CLK-A20: a reading is never below the time floor: the later of when this binary was built
+//! ([`BUILD_FLOOR_MS`]) and the last time our servers agreed this device's clock was at least
+//! ([`raise_time_floor`], kept by the app across restarts), moved on by the monotonic clock
+//! since. A device whose clock reset to 1970, or to before the app existed, therefore keeps
+//! working on a time near the real one instead of failing or stamping 0; the clock notice tells
+//! its user ([`raw_clock_behind_floor_ms`]). A clock that is right is always past the floor, so
+//! the floor never moves it.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::{
+    sync::{Mutex, PoisonError},
+    time::{Instant, SystemTime, UNIX_EPOCH},
+};
+
+/// When this binary was built, Unix milliseconds (`build.rs`).
+pub const BUILD_FLOOR_MS: u64 = parse_ms(env!("HUB_BUILD_FLOOR_MS"));
+
+const fn parse_ms(digits: &str) -> u64 {
+    let bytes = digits.as_bytes();
+    let mut value: u64 = 0;
+    let mut index = 0;
+    while index < bytes.len() {
+        value = value * 10 + (bytes[index] - b'0') as u64;
+        index += 1;
+    }
+    value
+}
+
+/// The time floor: a Unix time known to have passed, and the monotonic instant it was known at.
+static FLOOR: Mutex<Option<(u64, Instant)>> = Mutex::new(None);
+
+/// The floor now: the floor's time plus the monotonic time since it was known.
+fn floor_now_ms() -> u64 {
+    let mut floor = FLOOR.lock().unwrap_or_else(PoisonError::into_inner);
+    let (floor_ms, at) = *floor.get_or_insert_with(|| (BUILD_FLOOR_MS, Instant::now()));
+    floor_ms.saturating_add(u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX))
+}
+
+/// CLK-A20: records that the Unix time `known_ms` has passed (a server-agreed time, or one kept
+/// from an earlier run). The floor only rises.
+pub fn raise_time_floor(known_ms: u64) {
+    let mut floor = FLOOR.lock().unwrap_or_else(PoisonError::into_inner);
+    let now = Instant::now();
+    let current = floor.map_or(BUILD_FLOOR_MS, |(floor_ms, at)| {
+        floor_ms.saturating_add(u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX))
+    });
+    if known_ms > current || floor.is_none() {
+        *floor = Some((known_ms.max(current), now));
+    }
+}
+
+/// `raw_ms`, the system clock as read, lifted to the time floor when it is below it.
+#[must_use]
+pub fn lift_to_floor(raw_ms: u64) -> u64 {
+    raw_ms.max(floor_now_ms())
+}
+
+/// CLK-A20: how far the system clock reads below the time floor, if it does: the clock notice
+/// tells the user to set it.
+#[must_use]
+pub fn raw_clock_behind_floor_ms() -> Option<u64> {
+    let raw_ms = raw_system_ms().ok()?;
+    let floor_ms = floor_now_ms();
+    (raw_ms < floor_ms).then(|| floor_ms - raw_ms)
+}
+
+/// The system clock as read: 0 before the epoch.
+fn raw_system_ms() -> Result<u64, ClockError> {
+    match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(elapsed) => u64::try_from(elapsed.as_millis()).map_err(|_| ClockError::Overflow),
+        Err(_) => Ok(0),
+    }
+}
 
 #[cfg(feature = "swarm-hooks")]
 static SWARM_CLOCK_OFFSET_MS: std::sync::atomic::AtomicI64 =
     std::sync::atomic::AtomicI64::new(i64::MIN);
 
-/// Why the system clock could not be read as Unix milliseconds.
+/// Why the system clock could not be read as Unix milliseconds. A clock before the epoch is no
+/// error: it reads as the time floor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ClockError {
-    #[error("system clock is before the Unix epoch")]
-    BeforeEpoch,
     #[error("system clock milliseconds do not fit in u64")]
     Overflow,
 }
 
-/// Milliseconds since the Unix epoch on the system clock.
+/// Milliseconds since the Unix epoch on the system clock, never below the time floor.
 pub fn unix_now_ms() -> Result<u64, ClockError> {
-    let elapsed = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| ClockError::BeforeEpoch)?;
-    let now = u64::try_from(elapsed.as_millis()).map_err(|_| ClockError::Overflow)?;
+    let now = lift_to_floor(raw_system_ms()?);
     #[cfg(feature = "swarm-hooks")]
     let now = shift_with_harness_offset(now);
     Ok(now)
@@ -70,15 +137,11 @@ pub fn utc_day_number(unix_ms: u64) -> u32 {
         .saturating_add(1)
 }
 
-/// [`unix_now_ms`] for a caller with no failure to report: `0` before the epoch and
-/// `u64::MAX` when the milliseconds do not fit in `u64`.
+/// [`unix_now_ms`] for a caller with no failure to report: `u64::MAX` when the milliseconds do
+/// not fit in `u64`.
 #[must_use]
 pub fn unix_now_ms_saturating() -> u64 {
-    match unix_now_ms() {
-        Ok(now_ms) => now_ms,
-        Err(ClockError::BeforeEpoch) => 0,
-        Err(ClockError::Overflow) => u64::MAX,
-    }
+    unix_now_ms().unwrap_or(u64::MAX)
 }
 
 #[cfg(test)]
@@ -93,6 +156,32 @@ mod tests {
         assert!(strict > 1_600_000_000_000);
         assert!(saturating >= strict);
         assert!(saturating - strict < 60_000);
+    }
+
+    /// CLK-A20: a clock reading 1970 (or before) is lifted to the build time at least, and a
+    /// raised floor holds it higher still; a right clock is never moved, and the floor never
+    /// falls.
+    #[test]
+    fn a_clock_before_the_floor_reads_as_the_floor() {
+        assert!(
+            BUILD_FLOOR_MS > 1_600_000_000_000,
+            "the build floor is baked in"
+        );
+        assert!(lift_to_floor(0) >= BUILD_FLOOR_MS);
+        let now = unix_now_ms().unwrap();
+        assert_eq!(lift_to_floor(now + 60_000), now + 60_000);
+        raise_time_floor(BUILD_FLOOR_MS + 1_000);
+        assert!(lift_to_floor(0) >= BUILD_FLOOR_MS + 1_000);
+        raise_time_floor(1);
+        assert!(
+            lift_to_floor(0) >= BUILD_FLOOR_MS + 1_000,
+            "the floor only rises"
+        );
+        assert_eq!(
+            raw_clock_behind_floor_ms(),
+            None,
+            "this host's clock is right"
+        );
     }
 
     #[cfg(feature = "swarm-hooks")]

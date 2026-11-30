@@ -173,6 +173,14 @@ impl MessageClock {
     /// it ([`Self::note_peer_signed`]). The app keeps working either way.
     #[must_use]
     pub fn notice(&self, raw_ms: u64) -> Option<ClockNotice> {
+        // CLK-A20: a system clock reading below the time floor (before 1970, before this
+        // build, before a time our servers once agreed) is wrong whatever else is known.
+        if let Some(behind_ms) = hub_core::time::raw_clock_behind_floor_ms() {
+            return Some(ClockNotice {
+                offset_ms: i64::try_from(behind_ms).unwrap_or(i64::MAX),
+                corrected: false,
+            });
+        }
         if let Some(offset_ms) = self.notice_offset_ms(raw_ms) {
             return Some(ClockNotice {
                 offset_ms,
@@ -269,6 +277,38 @@ impl MessageClock {
                 raw_at_ms,
                 at: Instant::now(),
             });
+    }
+}
+
+/// CLK-A20: the file keeping the time floor across restarts, in the app's data directory: a
+/// Unix time in milliseconds, as decimal text. Device-local convenience; an unreadable file
+/// means no kept floor.
+const TIME_FLOOR_FILE: &str = "time-floor";
+
+/// CLK-A20: raises the time floor to the one kept in `data_dir`, if any.
+pub(crate) fn load_time_floor(data_dir: &std::path::Path) {
+    if let Some(kept_ms) = std::fs::read_to_string(data_dir.join(TIME_FLOOR_FILE))
+        .ok()
+        .and_then(|text| text.trim().parse::<u64>().ok())
+    {
+        hub_core::time::raise_time_floor(kept_ms);
+    }
+}
+
+/// CLK-A20: an agreed round at the local time `raw_ms` showed `offset_ms`: the earlier of the
+/// local and the agreed time has passed for sure, whichever clock is wrong and even if the
+/// servers lie, so it raises the time floor and is kept in `data_dir` for the next run.
+fn remember_time_floor(data_dir: &std::path::Path, raw_ms: u64, offset_ms: i64) {
+    let known_ms = raw_ms.min(corrected(raw_ms, offset_ms));
+    hub_core::time::raise_time_floor(known_ms);
+    let kept_ms = std::fs::read_to_string(data_dir.join(TIME_FLOOR_FILE))
+        .ok()
+        .and_then(|text| text.trim().parse::<u64>().ok())
+        .unwrap_or(0);
+    if known_ms > kept_ms
+        && let Err(error) = std::fs::write(data_dir.join(TIME_FLOOR_FILE), known_ms.to_string())
+    {
+        tracing::debug!(?error, "message clock: the time floor was not kept");
     }
 }
 
@@ -408,6 +448,9 @@ async fn keep(
                         _ => None,
                     };
                     app.message_clock.set(offset, raw_ms);
+                    if let Some(offset) = app.message_clock.offset_ms(raw_ms) {
+                        remember_time_floor(app.data_dir(), raw_ms, offset);
+                    }
                     Some(RESAMPLE_EVERY + Duration::from_millis(jitter_ms(RESAMPLE_JITTER_MS)))
                 }
             };
@@ -597,6 +640,30 @@ mod tests {
     use super::*;
 
     const RAW: u64 = 1_760_000_000_000;
+
+    /// CLK-A20: an agreed round keeps the earlier of the local and agreed time as the floor,
+    /// and the next run loads it.
+    #[test]
+    fn an_agreed_round_keeps_the_time_floor_for_the_next_run() {
+        let directory = tempfile::tempdir().unwrap();
+        let now = hub_core::time::unix_now_ms().unwrap();
+        // The servers say this clock is a minute fast: the agreed (earlier) time is kept.
+        remember_time_floor(directory.path(), now, -60_000);
+        let kept: u64 = std::fs::read_to_string(directory.path().join(TIME_FLOOR_FILE))
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(kept, now - 60_000);
+        // A lying pair saying the clock is slow keeps no later time than the local one.
+        remember_time_floor(directory.path(), now - 120_000, 3_600_000);
+        let kept_after: u64 = std::fs::read_to_string(directory.path().join(TIME_FLOOR_FILE))
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(kept_after, now - 60_000, "the kept floor never falls");
+        load_time_floor(directory.path());
+        assert!(hub_core::time::lift_to_floor(0) >= now - 60_000);
+    }
 
     /// CLK-2, review MAJOR 1: an agreed offset of a day or more moves no gate and agrees on
     /// nothing, whichever way; a plausible one moves the gate forward only.

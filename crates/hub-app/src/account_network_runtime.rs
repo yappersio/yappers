@@ -2299,10 +2299,7 @@ impl ScopedListener for ChannelScopedListener {
 
 fn now_ms() -> Result<u64, AccountNetworkRuntimeError> {
     use hub_core::time::{ClockError, unix_now_ms};
-    unix_now_ms().map_err(|error| match error {
-        ClockError::BeforeEpoch => AccountNetworkRuntimeError::ClockUnavailable,
-        ClockError::Overflow => AccountNetworkRuntimeError::ClockOverflow,
-    })
+    unix_now_ms().map_err(|ClockError::Overflow| AccountNetworkRuntimeError::ClockOverflow)
 }
 
 #[derive(Debug, thiserror::Error)]

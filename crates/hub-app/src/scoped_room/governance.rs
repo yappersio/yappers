@@ -688,16 +688,16 @@ pub(super) fn take_bundle_listings(
 }
 
 /// This device's clock as admissions read it, before any server agreement
-/// ([`admission_now_ms`]). A clock before 1970 reads as 0 (D14).
+/// ([`admission_now_ms`]), never below the time floor (D14, CLK-A20).
 #[cfg(not(test))]
 fn admission_raw_ms(_app: &HubApp) -> Option<u64> {
-    Some(
+    Some(hub_core::time::lift_to_floor(
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |elapsed| {
                 u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
             }),
-    )
+    ))
 }
 
 /// Test-only: the clock a test set ([`set_admission_clock`]), if any.
