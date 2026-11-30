@@ -308,7 +308,7 @@ impl ScopedRoomUseCases {
         Ok(ScopedGroupInfo {
             preview_members,
             archived: state.is_archived(),
-            keys_need_update: state.keys_need_update(),
+            keys_need_update: state.keys_held_back_for(local),
             avatar_operation_id: state.space_avatar().map(|avatar| avatar.operation_id),
             last_activity_ms: latest.map(|row| row.0).unwrap_or_else(|| {
                 state

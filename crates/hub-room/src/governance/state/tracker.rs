@@ -791,10 +791,12 @@ impl Book {
         }
         state.title_tops = title_tops;
         state.archived = !effective_of(ctx, SubjectId::SpaceArchived).is_empty();
-        state.keys_need_update = ctx
+        state.critical_unknown_authors = ctx
             .bucket(Watch::CriticalUnknown)
             .iter()
-            .any(|node| graph.nodes[*node].verdict.is_admitted() && ctx.manages_space(*node));
+            .filter(|node| graph.nodes[**node].verdict.is_admitted())
+            .map(|node| graph.nodes[*node].author())
+            .collect();
         let space_field = |field| SubjectId::of(&SubjectKey::SpaceField(field));
         state.name = state.genesis.as_ref().map(|genesis| genesis.name.clone());
         if let Some(node) = current(ctx, space_field(SpaceField::Name), |_| true)

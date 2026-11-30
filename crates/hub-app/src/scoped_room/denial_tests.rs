@@ -1371,3 +1371,170 @@ async fn a_fix_of_a_device_its_author_never_removed_is_refused() {
         "{report:?}"
     );
 }
+
+/// Review of never-brick SP-3: an Admin's critical governance record this build
+/// cannot apply holds back only key management, on every device but the
+/// owner's, and only while its author holds manage_space. Another Admin cannot
+/// rotate a channel key or grant access, but still sends and defines roles; the
+/// owner always rotates; once the owner removes the first Admin, the second
+/// rotates again.
+#[tokio::test]
+async fn a_critical_unknown_record_holds_back_key_management_until_its_author_is_removed() {
+    use hub_core::{
+        bounded::{BoundedBytes, BoundedVec},
+        codec::{decode_canonical_body, encode_canonical_body},
+        room_permissions::RoomPermissions,
+        room_scoped_control::{
+            DecodedRoomScopedControlAction, RoomScopedControlAction, RoomSpaceArchivedAction,
+            decode_room_scoped_control_action,
+        },
+        room_scoped_governance::{GovernanceHeader, GovernanceRecord, decode_governance_record},
+        room_scoped_operation::{RoomScopedOperationUnsigned, derive_room_scoped_operation_id},
+        wire::WireVersion,
+    };
+
+    let owner = TestAccount::create("sp3-gate-owner").await;
+    let rogue = TestAccount::create("sp3-gate-rogue").await;
+    let admin = TestAccount::create("sp3-gate-admin").await;
+    let (room_id, channel_id) = room_with_members(&owner, &[&rogue, &admin], 1_000);
+    let space = authoring::space_scope(room_id);
+    for (subject, at) in [(&rogue, 2_000), (&admin, 2_010)] {
+        owner
+            .app
+            .scoped_rooms()
+            .appoint_admin(&owner.device, room_id, subject.account_id(), at)
+            .expect("appoint an Admin");
+    }
+    import_scope(&owner, &rogue, room_id, space);
+    import_scope(&owner, &admin, room_id, space);
+
+    // The rogue Admin's record of a critical kind no build knows, signed on
+    // its chain after a rename it authored, with the rename's authority.
+    rogue
+        .app
+        .scoped_rooms()
+        .rename_space(&rogue.device, room_id, "Renamed", 2_100)
+        .expect("the rogue renames the Space");
+    let rename = authoring::fetch_scope_operations(rogue.app.store(), space)
+        .unwrap()
+        .into_iter()
+        .filter(|operation| {
+            operation.unsigned.id_body.author_account_id == rogue.account_id()
+                && matches!(
+                    decode_room_scoped_control_action(operation),
+                    Ok(DecodedRoomScopedControlAction::SpaceUpdated(_))
+                )
+        })
+        .last()
+        .expect("the rogue's rename");
+    let known = RoomScopedControlAction::space_archived(&RoomSpaceArchivedAction {
+        version: WireVersion::new(),
+        ext: Default::default(),
+    })
+    .unwrap();
+    let mut bytes = encode_canonical_body(&known).unwrap();
+    bytes[1] = 101;
+    let unknown: RoomScopedControlAction = decode_canonical_body(&bytes).unwrap();
+    let header = decode_governance_record(&rename).unwrap().header;
+    let mut id_body = rename.unsigned.id_body.clone();
+    id_body.author_seq += 1;
+    id_body.previous_operation_id = Some(rename.unsigned.operation_id);
+    id_body.causal_parents = BoundedVec::new(Vec::new()).unwrap();
+    id_body.created_at_ms += 10;
+    id_body.operation_body = BoundedBytes::new(
+        encode_canonical_body(&GovernanceRecord {
+            header: GovernanceHeader {
+                writes: BoundedVec::new(Vec::new()).unwrap(),
+                reads: BoundedVec::new(Vec::new()).unwrap(),
+                authority: header.authority.clone(),
+                ext: Default::default(),
+            },
+            action: unknown,
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    let critical = rogue
+        .device
+        .sign_room_scoped_operation(RoomScopedOperationUnsigned {
+            version: WireVersion::new(),
+            operation_id: derive_room_scoped_operation_id(&id_body).unwrap(),
+            id_body,
+        })
+        .unwrap();
+    let report = rogue
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, vec![critical.clone()], Vec::new())
+        .expect("the rogue's device admits its record");
+    assert!(
+        report.admitted.contains(&critical.unsigned.operation_id),
+        "{report:?}"
+    );
+    import_scope(&rogue, &admin, room_id, space);
+    import_scope(&rogue, &owner, room_id, space);
+
+    let held_back = |result: Result<(), ScopedRoomError>| {
+        matches!(result, Err(ScopedRoomError::KeysNeedUpdate { .. }))
+    };
+    let rotate = |account: &TestAccount, at: u64| {
+        let state = space_state(account, room_id);
+        account
+            .app
+            .scoped_rooms()
+            .rotate_channel_epoch(&account.device, &state, channel_id, at)
+    };
+    assert!(held_back(rotate(&admin, 3_000)), "a rotation waits");
+    let role = admin
+        .app
+        .scoped_rooms()
+        .define_role(
+            &admin.device,
+            room_id,
+            "Helpers",
+            RoomPermissions::SEND_MESSAGE,
+            super::ScopedRoleLook::default(),
+            3_005,
+        )
+        .expect("role changes go on");
+    let granted = admin
+        .app
+        .scoped_rooms()
+        .grant_channel_access(
+            &admin.device,
+            room_id,
+            channel_id,
+            RoomChannelAccessGrantee::Role { role_id: role },
+            RoomChannelAccessMode::READ_WRITE,
+            3_010,
+        )
+        .map(|_| ());
+    assert!(
+        matches!(granted, Err(ScopedRoomError::KeysNeedUpdate { .. })),
+        "an access grant waits: {granted:?}"
+    );
+    admin
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(&admin.device, room_id, channel_id, 3_020)
+        .expect("the Admin opens its lane");
+    admin
+        .app
+        .scoped_rooms()
+        .send_text(&admin.device, room_id, channel_id, "still talking", 3_030)
+        .expect("sending goes on");
+    assert!(
+        space_state(&owner, room_id).keys_need_update(),
+        "the record holds key management back"
+    );
+    rotate(&owner, 3_050).expect("the owner always rotates");
+
+    owner
+        .app
+        .scoped_rooms()
+        .remove_admin(&owner.device, room_id, rogue.account_id(), 4_000)
+        .expect("the owner removes the rogue Admin");
+    import_scope(&owner, &admin, room_id, space);
+    assert!(!space_state(&admin, room_id).keys_need_update());
+    rotate(&admin, 4_100).expect("the second Admin rotates again");
+}

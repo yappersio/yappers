@@ -41,8 +41,9 @@
 //! room a bounded amount of judging under its lock.
 //!
 //! **Authoring.** While the room holds a critical record this build cannot
-//! apply by a `MANAGE_SPACE` holder, [`sign`] refuses key rotations and
-//! access grants alone ([`ScopedRoomError::KeysNeedUpdate`]).
+//! apply whose author holds `MANAGE_SPACE` now, [`sign`] refuses key
+//! rotations and access grants alone, except on the owner's devices
+//! ([`ScopedRoomError::KeysNeedUpdate`]).
 //! [`sign`] signs a record with the header the evaluator
 //! drafts (`hub_room::GovernanceEvaluator::draft_header`), inserts it, and
 //! refuses it unless it is effective -- what the fold's `require_admit`
@@ -1472,9 +1473,10 @@ fn authored_refusal(verdict: Option<&GovernanceVerdict>) -> ScopedRoomError {
     }
 }
 
-/// Review of never-brick SP-3: the key management this build signs no more
-/// while the room's governance holds a critical record it cannot apply, by a
-/// `MANAGE_SPACE` holder (`hub_room::GovernanceEvaluator::keys_need_update`):
+/// Review of never-brick SP-3: the key management this build signs no more,
+/// on any device but the owner's, while the room's governance holds a
+/// critical record it cannot apply whose author holds `MANAGE_SPACE` now
+/// (`hub_room::GovernanceState::keys_held_back_for`):
 /// a key rotation (an owed rotation's payment is one) and a channel access
 /// grant. Such a record may narrow who reads the channels under a rule this
 /// build cannot read, so sealing keys under the member list it knows could
@@ -1636,7 +1638,12 @@ fn sign_with_pending(
         *guard = None;
     }
     let governance = current(app, room_id, &mut guard)?;
-    if manages_keys(&action) && governance.evaluator.keys_need_update() {
+    if manages_keys(&action)
+        && governance
+            .evaluator
+            .current_state()
+            .keys_held_back_for(account_id)
+    {
         return Err(ScopedRoomError::KeysNeedUpdate { room_id });
     }
     let opened = governance.uncommitted.is_none();

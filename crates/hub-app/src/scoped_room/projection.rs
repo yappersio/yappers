@@ -1340,7 +1340,7 @@ impl ScopedRoomUseCases {
                     channel_count,
                     avatar,
                     archived,
-                    keys_need_update: state.keys_need_update(),
+                    keys_need_update: state.keys_held_back_for(local_account_id),
                 }))
             })();
             match result {

@@ -5288,7 +5288,7 @@ fn a_critical_unknown_record_lacks_effect_whoever_signs_it() {
             "code {code}"
         );
         // A member without MANAGE_SPACE never holds key management back.
-        assert!(!evaluator.keys_need_update(), "code {code}");
+        assert!(!evaluator.state().keys_need_update(), "code {code}");
     }
     // An author with no member standing is still refused.
     let mut story = Story::new(&cast, 75, member_bits());
@@ -5315,8 +5315,66 @@ fn a_critical_unknown_record_lacks_effect_whoever_signs_it() {
         verdict(&evaluator, unknown),
         no_effect(ScopedRejectReason::UnknownToThisBuild)
     );
-    assert!(evaluator.keys_need_update());
     assert!(evaluator.state().keys_need_update());
+    // The owner's own devices are never held back.
+    assert!(!evaluator.state().keys_held_back_for(OWNER));
+    assert!(evaluator.state().keys_held_back_for(MEMBER));
+}
+
+/// Review of never-brick SP-3: a critical unknown record holds key management
+/// back only while its author holds MANAGE_SPACE now. An Admin's holds it back
+/// for every member but the owner; once the owner removes the Admin, nothing is
+/// held back, whatever the record's own standing when it was signed.
+#[test]
+fn key_management_waits_only_while_the_critical_records_author_manages() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 76, member_bits());
+    let (member, third) = join_both(&mut story);
+    let appointment = story.appoint(0, MEMBER, member, vec![member, third]);
+    story.tick();
+    let unknown = story.space_record(2, &unknown_control(101), vec![appointment]);
+    let operation = Arc::new(
+        story
+            .history()
+            .iter()
+            .find(|operation| operation.unsigned.operation_id == unknown)
+            .unwrap()
+            .clone(),
+    );
+    let input = GovernanceInput {
+        operation,
+        header: GovernanceHeader {
+            writes: BoundedVec::new(vec![]).unwrap(),
+            reads: BoundedVec::new(vec![]).unwrap(),
+            authority: BoundedVec::new(vec![member]).unwrap(),
+            ext: Default::default(),
+        },
+    };
+    let inputs_with = |story: &Story<'_>| {
+        let mut inputs: Vec<GovernanceInput> = story
+            .inputs()
+            .into_iter()
+            .filter(|input| input.operation.unsigned.operation_id != unknown)
+            .collect();
+        inputs.push(input.clone());
+        inputs
+    };
+    let evaluator = evaluate(&inputs_with(&story));
+    assert_eq!(
+        verdict(&evaluator, unknown),
+        no_effect(ScopedRejectReason::UnknownToThisBuild)
+    );
+    let state = evaluator.state();
+    assert!(state.keys_need_update());
+    assert!(state.keys_held_back_for(THIRD));
+    assert!(state.keys_held_back_for(MEMBER));
+    assert!(!state.keys_held_back_for(OWNER));
+
+    story.remove_admin(0, appointment, vec![unknown]);
+    let evaluator = evaluate(&inputs_with(&story));
+    let state = evaluator.state();
+    assert!(!state.keys_need_update());
+    assert!(!state.keys_held_back_for(THIRD));
 }
 
 /// P-FORWARD-COMPAT slice 4 (P-MODERATION-SCALE section 7): a record of a
@@ -5347,7 +5405,7 @@ fn unknown_critical_record_is_kept_and_what_rests_on_it_applies() {
     assert_eq!(evaluator.membership(MEMBER), None);
     assert_eq!(evaluator.membership(THIRD), Some(third));
     // Review of never-brick SP-3: only key management waits for an update.
-    assert!(evaluator.keys_need_update());
+    assert!(evaluator.state().keys_need_update());
     let expected: Vec<(RoomOperationId, GovernanceVerdict)> = evaluator
         .verdicts()
         .map(|(operation_id, verdict)| (operation_id, verdict.clone()))

@@ -4961,13 +4961,6 @@ impl<'a> Ctx<'a> {
         Ok(self.standing(node)?.verdict(needed, denied))
     }
 
-    /// Whether `node`'s author holds `MANAGE_SPACE` at it: only such an
-    /// author's critical unknown record holds key management back.
-    pub(super) fn manages_space(&self, node: NodeId) -> bool {
-        self.standing(node)
-            .is_ok_and(|standing| standing.holds(RoomPermissions::MANAGE_SPACE))
-    }
-
     fn require_info(&self, node: NodeId, denied: ScopedRejectReason) -> Judged<GovernanceVerdict> {
         let standing = self.standing(node)?;
         let manage = standing.verdict(RoomPermissions::MANAGE_SPACE, denied);
