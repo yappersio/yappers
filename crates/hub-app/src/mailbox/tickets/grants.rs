@@ -37,9 +37,12 @@ pub(crate) fn contact_grant_share(plan: &Plan) -> Option<(u16, u32)> {
 /// No root key, network operation or received ticket is used.
 ///
 /// Grant follows friendship (lifetime caps audit 2026-11-29, L12): an automatic refresh
-/// (`allow_reactivate == false`) refuses a peer whose relationship is retired, or whose row in
-/// the settled account view no longer lists an accepted or pending contact (a removed, ignored
-/// or blocked peer). A peer the view holds no row for was never related here. A revoked grant's row leaves the ledger once its store applies the
+/// (`allow_reactivate == false`) creates a grant only for a peer the settled account view
+/// lists as an accepted or pending contact and whose relationship is not retired. A peer with
+/// no view row is refused too: once a store applies a revocation the ledger keeps no row, so a
+/// former friend whose retirement left the view, or a restored device's peer, looks exactly
+/// like an unrelated account. An existing active grant is kept; a peer whose view row ends
+/// loses it on every device (`revoke_grants_of_ended_peer`). A revoked grant's row leaves the ledger once its store applies the
 /// revocation, so this, not the row, is what keeps a refresh from re-granting a former friend.
 pub fn prepare_reply_grants(
     allow_reactivate: bool,
@@ -57,12 +60,6 @@ pub fn prepare_reply_grants(
     {
         return Err(hub_store::mailbox::MailboxError::InvalidInput(
             "reply grant peer is blocked or local",
-        )
-        .into());
-    }
-    if !allow_reactivate && !live_contact(store, account, peer)? {
-        return Err(hub_store::mailbox::MailboxError::InvalidInput(
-            "reply grant peer is not a live contact",
         )
         .into());
     }
@@ -124,6 +121,12 @@ pub fn prepare_reply_grants(
                 call_wakes_per_hour: grant.call_wakes_per_hour,
             }
         } else {
+            if !allow_reactivate && !live_contact(store, account, peer)? {
+                return Err(hub_store::mailbox::MailboxError::InvalidInput(
+                    "reply grant peer is not a live contact",
+                )
+                .into());
+            }
             // A full plan takes no new grant: the store would refuse it and stall every later
             // grant's replay. The contact keeps the other store, live delivery and its outbox.
             if store.mailbox().own_grants_full(account, *source)? {
@@ -161,9 +164,9 @@ pub fn prepare_reply_grants(
     Ok(granted)
 }
 
-/// Whether an automatic refresh may grant `peer`: its relationship is not retired, and the
-/// settled account view (when one is current) holds no row for it or lists it as an accepted
-/// or pending contact.
+/// Whether an automatic refresh may create a grant for `peer`: its relationship is not
+/// retired and the settled account view lists it as an accepted or pending contact. A view
+/// that is not settled yet is a transient refusal, retried with the next refresh.
 pub(crate) fn live_contact(
     store: &hub_store::Store,
     account: AccountId,
@@ -179,15 +182,13 @@ pub(crate) fn live_contact(
     let view = store
         .account_views()
         .current_view(account)
-        .map_err(|_| hub_store::mailbox::MailboxError::PendingAuthority)?;
-    Ok(view.is_none_or(|view| {
-        view.peer(peer).is_none()
-            || view.contact(peer).is_some_and(|contact| {
-                matches!(
-                    contact.state,
-                    hub_core::wire::ContactState::ACCEPTED | hub_core::wire::ContactState::PENDING
-                )
-            })
+        .map_err(|_| hub_store::mailbox::MailboxError::PendingAuthority)?
+        .ok_or(hub_store::mailbox::MailboxError::PendingAuthority)?;
+    Ok(view.contact(peer).is_some_and(|contact| {
+        matches!(
+            contact.state,
+            hub_core::wire::ContactState::ACCEPTED | hub_core::wire::ContactState::PENDING
+        )
     }))
 }
 

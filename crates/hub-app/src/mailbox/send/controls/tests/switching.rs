@@ -1,8 +1,8 @@
-//! A pending provider update owns its send timer and wakes grant reconciliation.
+//! A provider update never grants an account that is not a live contact.
 use super::*;
 
 #[tokio::test]
-async fn pending_switch_update_wakes_receive_and_keeps_a_send_continuation() {
+async fn a_switch_update_for_an_unrelated_account_creates_no_grant_and_leaves_the_queue() {
     let service = CurrentService::pair().await;
     let (_directory, app, node, root) = crate::service_test_support::fresh_account().await;
     service.bootstrap(&app, &node, &root).await;
@@ -81,8 +81,9 @@ async fn pending_switch_update_wakes_receive_and_keeps_a_send_continuation() {
             catalog.pin(provider).map(|pin| pin.service_key())
         })
         .unwrap();
-    // A durable pending job is enough to exercise grant preparation. No friend
-    // ticket is installed, so this turn cannot send a fabricated update.
+    // A durable job for an account the view does not list as a contact. Lifetime caps review
+    // (L12): a revoked grant's row leaves the ledger once applied, so a former friend whose
+    // retirement left the view looks exactly like this account; the update must not grant it.
     let job = hub_core::mailbox::storage_types::client_enrollment::ClientMailboxUpdate {
         account,
         peer: AccountId::from_bytes([93; 32]),
@@ -140,36 +141,56 @@ async fn pending_switch_update_wakes_receive_and_keeps_a_send_continuation() {
             .discovery_publication_confirmed(account)
             .unwrap()
     );
-    let resources = app.mailbox_resources.get(account).unwrap();
-    let held = resources.fetch.begin().unwrap();
+    let peer = AccountId::from_bytes([93; 32]);
     let retry = app
         .complete_mailbox_sends(node.endpoint(), account, node.shared_signing_device())
         .await
         .unwrap();
     assert!(
-        retry.is_some_and(|delay| !delay.is_zero() && delay <= std::time::Duration::from_secs(30)),
-        "unfinished provider updates must keep an explicit bounded continuation: {retry:?}"
+        retry.is_none(),
+        "the refused update leaves nothing to continue: {retry:?}"
     );
-    assert!(providers.iter().all(|provider| {
-        !app.store()
+    assert!(
+        app.store()
+            .mailbox()
+            .next_mailbox_update(account)
+            .unwrap()
+            .is_none(),
+        "the update left the queue"
+    );
+    let current = app
+        .store()
+        .mailbox()
+        .current_control_image(account)
+        .unwrap()
+        .unwrap();
+    let secret = hub_crypto::mailbox::MailboxSecret::from_bytes(current.row().mrs.into());
+    for provider in &providers {
+        let allocation = app
+            .store()
             .mailbox()
             .store_control(account, *provider)
             .unwrap()
             .unwrap()
-            .ready
-    }));
-    drop(held);
-    tokio::time::timeout(std::time::Duration::from_secs(30), async {
-        loop {
-            if completions.recv().await.unwrap().trigger
-                == crate::MailboxPollTrigger::ConfigurationChanged
-            {
-                break;
-            }
-        }
-    })
-    .await
-    .unwrap();
+            .roster
+            .decode()
+            .unwrap()
+            .allocation;
+        let id = secret.grant_id(*provider, allocation, peer).unwrap();
+        assert!(
+            app.store()
+                .mailbox()
+                .own_grant_decision(
+                    account,
+                    *provider,
+                    hub_core::mailbox::grants::GrantKind::WRITE,
+                    id
+                )
+                .unwrap()
+                .is_none(),
+            "no grant was created for the unrelated account"
+        );
+    }
     receive.shutdown().await.unwrap();
     node.shutdown().await;
     service.shutdown().await;

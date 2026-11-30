@@ -145,7 +145,13 @@ impl SlotConnection {
             let revision = decision.map_or(0, |value| value.0);
             // The store holds no row for this grant and its revision floor covers the sent
             // revision: the grant was revoked and dropped there (possibly by a sibling), so
-            // the decision can never apply. The ledger drops its row and takes the floor.
+            // the decision can never apply. The ledger drops its row and takes the floor. This
+            // is also how a device whose floor lags (a restored device, or one that missed a
+            // sibling's ledger) learns it: one round trip, after which its new grants start
+            // above it. A grant composed below the floor in that window (an explicit
+            // activation racing a sibling's revocation) is dropped here too; for a peer that
+            // is still a live contact the next automatic refresh creates it again above the
+            // floor.
             let acknowledgement =
                 if result.state == GrantResultState::RETIRED && result.revision >= revision {
                     Some(GrantAcknowledgement::Retired(result.revision))
