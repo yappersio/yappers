@@ -405,6 +405,9 @@ mod session_tests;
 mod space_avatar;
 #[cfg(test)]
 mod space_avatar_tests;
+mod space_covers;
+#[cfg(test)]
+mod space_covers_tests;
 // Soundboard S3 (2026-11-18 design, sections 2.3 to 2.5): a Space's sound
 // pack -- its records, the clips' custody, permit and holder notices, and
 // the pack query -- riding the Space avatar's custody path.
@@ -566,6 +569,8 @@ pub use session::{
     ScopedSessionError, ScopedSessionVisibility, scoped_session_accept, scoped_session_initiate,
 };
 pub use space_avatar::ScopedSpaceAvatarImage;
+pub(crate) use space_covers::ScopedCoverReference;
+pub use space_covers::ScopedCoverSummary;
 pub use space_sounds::{ScopedSpaceSoundAdded, ScopedSpaceSoundSummary};
 pub use targeted_invites::{ScopedTargetedInvitePage, ScopedTargetedInviteRow};
 pub use text_refs::{ScopedTextReference, ScopedTextReferenceTarget};
@@ -1577,6 +1582,14 @@ pub enum ScopedRoomError {
     /// `crate::AccountAttachmentFetcher::fetch_scoped_space_avatar`.
     #[error("room {room_id:?} space avatar ciphertext has not been downloaded to this device")]
     SpaceAvatarNotDownloaded { room_id: RoomId },
+    /// 2026-11-29 covers: a channel cover or the Space banner is set but
+    /// this device has not fetched its ciphertext yet; fetch it first.
+    #[error("room {room_id:?} cover ciphertext has not been downloaded to this device")]
+    CoverNotDownloaded { room_id: RoomId },
+    /// 2026-11-29 covers: a focal-point-only change names a subject with no
+    /// cover to keep.
+    #[error("room {room_id:?} has no cover to keep")]
+    NoCover { room_id: RoomId },
     /// Soundboard: [`ScopedRoomUseCases::add_space_sound`]'s refusal when
     /// the Space's pack already holds `max` live sounds
     /// ([`hub_core::limits::SPACE_SOUND_PACK_MAX`]), checked before any blob

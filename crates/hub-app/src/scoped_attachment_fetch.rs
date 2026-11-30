@@ -336,6 +336,10 @@ pub enum ScopedSpaceAvatarFetchError {
     /// `room_id`'s Space currently has no avatar set at all.
     #[error("room {0:?} has no space avatar set")]
     NoAvatar(RoomId),
+    /// 2026-11-29 covers, [`fetch_scoped_cover_ciphertext`]: the subject
+    /// has no cover set.
+    #[error("room {0:?} has no cover set there")]
+    NoCover(RoomId),
     /// P-PRESENCE-SCALE section 3, [`fetch_scoped_member_photo_ciphertext`]:
     /// the member shows no photo in the Space, or this device holds no card
     /// of it.
@@ -1169,6 +1173,62 @@ fn resolve_undownloaded_member_photo(
 /// state is the authority" discipline, and the same "resolve fresh on every
 /// call, including after the concurrency guard" pattern
 /// [`fetch_scoped_space_avatar_ciphertext`] uses it for.
+/// 2026-11-29 covers: downloads `slot`'s current cover ciphertext in
+/// `room_id`, as [`fetch_scoped_space_avatar_ciphertext`] downloads the
+/// avatar: resolved from the record that set it, asked of the connected
+/// peers and then of its author, verified against the record and kept as a
+/// copy this device serves in turn. The errors are the avatar's,
+/// [`ScopedSpaceAvatarFetchError::NoCover`] standing for its `NoAvatar`.
+pub(crate) async fn fetch_scoped_cover_ciphertext(
+    app: Arc<HubApp>,
+    endpoint: &IrohEndpoint,
+    blobs: &FilesystemBlobStore,
+    scoped_room_sessions: &ScopedRoomSessionClient,
+    guards: &ScopedAttachmentFetchGuards,
+    room_id: RoomId,
+    slot: hub_crypto::CoverSlot,
+) -> Result<(), ScopedSpaceAvatarFetchError> {
+    let reference = crate::run_store_work(|| resolve_undownloaded_cover(&app, room_id, slot))?;
+    let _guard = guards.acquire(reference.content_id).await;
+    // Re-resolved after the wait, as for the Space avatar.
+    let reference = crate::run_store_work(|| resolve_undownloaded_cover(&app, room_id, slot))?;
+    let expected = ExpectedScopedCiphertext {
+        content_id: reference.content_id,
+        ciphertext_blob_hash: reference.ciphertext_blob_hash,
+        ciphertext_bytes: reference.ciphertext_bytes,
+    };
+    fetch_and_keep(
+        &app,
+        endpoint,
+        blobs,
+        scoped_room_sessions,
+        room_id,
+        reference.operation_id,
+        &expected,
+        reference.author_account_id,
+        || None,
+        false,
+    )
+    .await?;
+    wake_space_projection(&app, room_id);
+    Ok(())
+}
+
+fn resolve_undownloaded_cover(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    slot: hub_crypto::CoverSlot,
+) -> Result<crate::scoped_room::ScopedCoverReference, ScopedSpaceAvatarFetchError> {
+    let reference = app
+        .scoped_rooms()
+        .current_cover_reference(room_id, slot)?
+        .ok_or(ScopedSpaceAvatarFetchError::NoCover(room_id))?;
+    if reference.available {
+        return Err(ScopedSpaceAvatarFetchError::AlreadyAvailable);
+    }
+    Ok(reference)
+}
+
 fn resolve_undownloaded_space_avatar(
     app: &Arc<HubApp>,
     room_id: RoomId,
