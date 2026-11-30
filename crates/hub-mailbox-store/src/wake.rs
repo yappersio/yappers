@@ -24,6 +24,15 @@ pub(crate) const DEVICE_MESSAGE_WAKES_PER_HOUR: u32 = 120;
 /// Per-device call wake counter category and hourly budget (MB-16).
 const DEVICE_CALL_WAKE_RATE: u8 = 8;
 pub(crate) const DEVICE_CALL_WAKES_PER_HOUR: u32 = 30;
+/// A sender's first wake to a device in a window always rings (category and
+/// window); bound label: one row per friend and device, overwritten.
+const SENDER_FIRST_WAKE_RATE: u8 = 9;
+const SENDER_FIRST_WAKE_WINDOW_MS: u64 = 10 * 60_000;
+/// One sender's hourly slice of one device's message and call budgets.
+const SENDER_MESSAGE_WAKE_RATE: u8 = 10;
+pub(crate) const SENDER_MESSAGE_WAKES_PER_HOUR: u32 = 10;
+const SENDER_CALL_WAKE_RATE: u8 = 11;
+pub(crate) const SENDER_CALL_WAKES_PER_HOUR: u32 = 3;
 /// SPACE_WAKE per-grant hourly counter category.
 const SPACE_WAKE_GRANT_RATE: u8 = 5;
 /// SPACE_WAKE per-allocation hourly counter category.
@@ -150,17 +159,65 @@ pub(crate) fn mark_copy_tx(
         }
     }
     // MB-16: each device has its own hourly wake budget across every
-    // sender, so many friends together (or one with a generous grant) never
-    // ring or buzz a device past it; the messages still arrive.
-    let (category, items) = if header.wake == Wake::MESSAGE {
-        (DEVICE_MESSAGE_WAKE_RATE, DEVICE_MESSAGE_WAKES_PER_HOUR)
+    // sender, and each sender only a small slice of it, so no friend (or
+    // group of them) rings or buzzes a device past it; the messages still
+    // arrive. A sender's first wake in a window always rings, so one hostile
+    // friend draining the budget never silences another friend's call.
+    let message = header.wake == Wake::MESSAGE;
+    let (category, items, slice_category, slice) = if message {
+        (
+            DEVICE_MESSAGE_WAKE_RATE,
+            DEVICE_MESSAGE_WAKES_PER_HOUR,
+            SENDER_MESSAGE_WAKE_RATE,
+            SENDER_MESSAGE_WAKES_PER_HOUR,
+        )
     } else {
-        (DEVICE_CALL_WAKE_RATE, DEVICE_CALL_WAKES_PER_HOUR)
+        (
+            DEVICE_CALL_WAKE_RATE,
+            DEVICE_CALL_WAKES_PER_HOUR,
+            SENDER_CALL_WAKE_RATE,
+            SENDER_CALL_WAKES_PER_HOUR,
+        )
     };
+    let sender = grant.map(|grant| grant.id);
     for slot in targets {
-        if rate::take(
+        let device = Scope::Own(row.allocation, slot);
+        let sender_key = |category: u8| {
+            sender.map(|id| [&[category][..], &device.key(), &id.into_bytes()].concat())
+        };
+        let first = match sender_key(SENDER_FIRST_WAKE_RATE) {
+            Some(key) => rate::take_key(
+                tx,
+                key,
+                rate::Limit {
+                    category: SENDER_FIRST_WAKE_RATE,
+                    window_ms: SENDER_FIRST_WAKE_WINDOW_MS,
+                    items: 1,
+                    bytes: u64::MAX,
+                },
+                now,
+                0,
+            )?,
+            None => false,
+        };
+        let in_slice = match sender_key(slice_category) {
+            Some(key) => rate::take_key(
+                tx,
+                key,
+                rate::Limit {
+                    category: slice_category,
+                    window_ms: 3_600_000,
+                    items: slice,
+                    bytes: u64::MAX,
+                },
+                now,
+                0,
+            )?,
+            None => true,
+        };
+        let in_device = rate::take(
             tx,
-            Scope::Own(row.allocation, slot),
+            device,
             rate::Limit {
                 category,
                 window_ms: 3_600_000,
@@ -169,7 +226,8 @@ pub(crate) fn mark_copy_tx(
             },
             now,
             0,
-        )? {
+        )?;
+        if first || (in_slice && in_device) {
             dirty(tx, row.allocation, slot, header.wake, now)?;
         }
     }

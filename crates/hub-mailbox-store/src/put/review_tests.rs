@@ -164,6 +164,7 @@ fn foreign_namespace_never_observes_final_ack_eviction_restart_or_expiry() {
                         grant: None,
                         pool: PoolKind::ORDINARY,
                         sender: None,
+                        writer: None,
                     },
                     now,
                 )

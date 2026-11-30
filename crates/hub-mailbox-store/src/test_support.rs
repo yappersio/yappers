@@ -297,6 +297,58 @@ impl Fixture {
         }
     }
 
+    /// Grants the fixture writer a second contact tag `tag`: another friend.
+    pub(crate) fn add_grant(&self, tag: u8, request: u8) -> GrantId {
+        let id =
+            hub_core::mailbox::allocation_binding::grant_id(self.allocation, &[tag; 32]).unwrap();
+        let grant = Grant {
+            id,
+            write_key: self.writer.public_key().into_bytes(),
+            revision: 1,
+            max_items: 2500,
+            max_bytes: 4 * 1024 * 1024,
+            message_wakes_per_hour: 120,
+            call_wakes_per_hour: 100,
+            state: GrantState::ACTIVE,
+            ext: Default::default(),
+        };
+        let update = GrantUpdate {
+            kind: GrantKind::WRITE,
+            id,
+            payload: BoundedBytes::new(encode_canonical_body(&grant).unwrap()).unwrap(),
+            ext: hub_core::mailbox::allocation_binding::AllocationBindingExtensions::new([tag; 32]),
+        };
+        self.store
+            .grant_batch(
+                &self.actors[0],
+                &self.context(0, request),
+                &GrantBatch {
+                    grants: BoundedVec::new(vec![CanonicalBytes::from_value(&update).unwrap()])
+                        .unwrap(),
+                    ext: Default::default(),
+                },
+                self.clock,
+            )
+            .unwrap()
+            .into_outcome();
+        id
+    }
+
+    /// Makes the fixture allocation established until service day 119: its
+    /// own devices were active on day 30 after installing on day 0.
+    pub(crate) fn establish(&self) {
+        let standing = crate::standing::Standing {
+            active: crate::standing::ESTABLISHED_AGE_DAYS,
+            ..crate::standing::Standing::new(0)
+        };
+        self.store
+            .write(self.clock, false, |tx, _| {
+                crate::standing::set_for_test(tx, self.allocation, standing)
+            })
+            .unwrap()
+            .into_outcome();
+    }
+
     pub(crate) fn context(&self, slot: usize, request: u8) -> RequestContext {
         let mut value = self.contexts[slot].clone();
         value.request_id = [request; 16];

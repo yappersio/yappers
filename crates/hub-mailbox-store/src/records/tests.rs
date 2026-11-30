@@ -439,11 +439,7 @@ fn under_pressure_records_go_to_established_allocations() {
         budget(&f, 10 * 1024, 0, &global, &own),
         Err(StoreError::RetryLater)
     ));
-    // Real traffic through a grant establishes the allocation.
-    crate::put::tests::submit(
-        &f,
-        &crate::put::tests::copy_request(&f, 81, hub_core::mailbox::copy::Wake::NONE),
-    );
+    f.establish();
     budget(&f, 140 * 1024, 0, &global, &own).unwrap();
     // Near the wall: a same-size replacement fits with its credit; growth
     // past the budget does not.

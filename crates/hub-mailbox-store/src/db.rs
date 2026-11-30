@@ -32,6 +32,9 @@ const STORE_ID: &[u8] = b"store_id";
 const SERVICE_KEY: &[u8] = b"service_key";
 const IMAGE: &[u8] = b"incarnation";
 const FLOOR: &[u8] = b"clock_floor";
+const HOUR_MS: u64 = 3_600_000;
+/// Wall time destructive expiry may advance per hour of trusted runtime.
+pub(crate) const EXPIRY_CATCH_UP_MS: u64 = 86_400_000;
 /// Accumulated process uptime, persisted so idle time is counted on the
 /// monotonic clock across restarts, never from wall-clock deltas.
 const UPTIME: &[u8] = b"uptime_ms";
@@ -61,6 +64,10 @@ pub struct Store {
     /// monotonic reading it is counted from.
     uptime_base: u64,
     uptime_start: u64,
+    /// The wall time destructive expiry may reach, counted from (the stored
+    /// floor, the uptime) at open or at the operator's last clock
+    /// acknowledgement (review round 3).
+    pub(crate) expiry_base: Mutex<(u64, u64)>,
     pub(crate) incarnation: Incarnation,
     pub(crate) message_path: PathBuf,
     pub(crate) ledger_path: PathBuf,
@@ -182,6 +189,7 @@ impl Store {
             clock: Mutex::new(ClockState::new(sample, floor)),
             uptime_base,
             uptime_start: sample.monotonic_ms,
+            expiry_base: Mutex::new((floor, uptime_base)),
             incarnation,
             message_path: message_path.to_path_buf(),
             ledger_path: ledger_path.to_path_buf(),
@@ -202,6 +210,21 @@ impl Store {
     pub(crate) fn service_day(&self, sample: ClockSample) -> u64 {
         self.uptime(sample) / crate::standing::DAY_MS
     }
+    /// The wall time destructive expiry may use now: `now`, but never more
+    /// than [`EXPIRY_CATCH_UP_MS`] past the stored floor per started hour of
+    /// trusted runtime since open (or since the operator's acknowledgement),
+    /// so even a trusted clock that jumped far ahead cannot expire the whole
+    /// store at once. A normal restart catches up within the first hour.
+    pub(crate) fn expiry_now(&self, now: u64, sample: ClockSample) -> Result<u64> {
+        let (wall, uptime) = *self.expiry_base.lock().map_err(|_| StoreError::Poisoned)?;
+        let hours = self.uptime(sample).saturating_sub(uptime) / HOUR_MS;
+        Ok(
+            now.min(
+                wall.saturating_add(hours.saturating_add(1).saturating_mul(EXPIRY_CATCH_UP_MS)),
+            ),
+        )
+    }
+
     fn stamp_uptime(&self, tx: &WriteTransaction, sample: ClockSample) -> Result<()> {
         let uptime = self.uptime(sample);
         let stored = tables::raw_get(tx, schema::META, UPTIME)?

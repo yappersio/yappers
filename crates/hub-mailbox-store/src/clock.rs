@@ -35,16 +35,28 @@ pub(crate) struct ClockState {
     /// offset to the monotonic clock (SRV-05).
     run: ClockSample,
     /// MB-20: the process started with a wall clock far ahead of the stored
-    /// floor. Until that clock has run steadily for [`BOOT_TRUST_MS`] (a bad
-    /// RTC is normally corrected by NTP within minutes) or an operator
-    /// acknowledges it, nothing trusts it: no admission and no destructive
-    /// expiry, and the floor does not move.
-    boot_jump: bool,
+    /// floor. Nothing trusts that clock (no admission, no destructive expiry,
+    /// no floor movement) until it has run steadily for [`BOOT_TRUST_MS`] (a
+    /// bad RTC is normally corrected by NTP within minutes) or, for a jump
+    /// past [`BOOT_ACK_JUMP_MS`], until an operator acknowledges it.
+    boot_jump: BootJump,
 }
 
-/// A start this far past the stored floor is a boot jump (MB-20).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BootJump {
+    None,
+    /// More than 7 days off: the store refuses admission for one hour.
+    Short,
+    /// More than 30 days off: only `--acknowledge-clock-correction` trusts it.
+    Long,
+}
+
+/// A start this far past the stored floor is a boot jump (MB-20): the store
+/// refuses admission for one hour after more than 7 days off.
 pub(crate) const BOOT_JUMP_MS: u64 = 7 * 86_400_000;
-/// How long a boot-jump clock must run steadily before it is trusted.
+/// A start this far past the stored floor is never trusted on its own.
+pub(crate) const BOOT_ACK_JUMP_MS: u64 = 30 * 86_400_000;
+/// How long a short boot-jump clock must run steadily before it is trusted.
 pub(crate) const BOOT_TRUST_MS: u64 = 60 * 60_000;
 
 /// How long a frozen clock must tick steadily, wall and monotonic together,
@@ -66,15 +78,26 @@ impl ClockState {
             start,
             floor,
             run: start,
-            boot_jump: start.wall_ms > floor.saturating_add(BOOT_JUMP_MS),
+            boot_jump: if start.wall_ms > floor.saturating_add(BOOT_ACK_JUMP_MS) {
+                BootJump::Long
+            } else if start.wall_ms > floor.saturating_add(BOOT_JUMP_MS) {
+                BootJump::Short
+            } else {
+                BootJump::None
+            },
         }
     }
 
     /// Whether a boot-jump clock is still untrusted at `sample`.
     fn unverified(&self, sample: ClockSample) -> bool {
-        self.boot_jump
-            && !(steady(self.run, sample)
-                && sample.monotonic_ms.saturating_sub(self.run.monotonic_ms) >= BOOT_TRUST_MS)
+        match self.boot_jump {
+            BootJump::None => false,
+            BootJump::Long => true,
+            BootJump::Short => {
+                !(steady(self.run, sample)
+                    && sample.monotonic_ms.saturating_sub(self.run.monotonic_ms) >= BOOT_TRUST_MS)
+            }
+        }
     }
     /// Follows the steady run: a sample whose wall/monotonic offset differs
     /// from the run's by more than the allowed skew starts a new run.

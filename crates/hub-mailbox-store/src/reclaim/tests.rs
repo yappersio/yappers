@@ -142,22 +142,63 @@ fn a_forward_wall_jump_reclaims_nothing() {
     assert!(installed(&f));
 }
 
+fn resident_items(f: &Fixture) -> u32 {
+    f.store
+        .read(|tx| counters::allocation_usage(tx, f.allocation))
+        .unwrap()
+        .resident_items
+}
+
 /// Owner: an established user returning after 120 days keeps everything
 /// while there is room; under pressure only bulk content would go, and the
 /// grants, roster and records stay.
 #[test]
 fn a_returning_established_user_keeps_everything() {
     let f = Fixture::new(1);
+    f.establish();
     submit(&f, &copy_request(&f, 81, Wake::NONE));
     maintain(&f, days_later(&f, 120), 64);
     assert!(installed(&f));
     assert_eq!(grants_left(&f), 1);
     let g = Fixture::new(1);
+    g.establish();
     submit(&g, &copy_request(&g, 81, Wake::NONE));
     fill_control(&g);
     maintain(&g, days_later(&g, 120), 64);
     assert!(installed(&g), "never fully reclaimed");
     assert_eq!(grants_left(&g), 1, "grants stay");
+}
+
+/// Review 2026-11-30: pressure-driven deletion takes young and unestablished
+/// data first. Under pressure a young allocation whose devices have been away
+/// for 3 days loses its copies (it stays installed with its grants), while an
+/// established user idle just as long keeps every copy.
+#[test]
+fn under_pressure_young_data_goes_first_and_established_data_stays() {
+    let young = Fixture::new(1);
+    submit(&young, &copy_request(&young, 81, Wake::NONE));
+    fill_control(&young);
+    maintain(&young, days_later(&young, PRESSURE_IDLE_DAYS - 1), 32);
+    assert_eq!(resident_items(&young), 1, "not idle long enough");
+    maintain(&young, days_later(&young, PRESSURE_IDLE_DAYS), 64);
+    assert_eq!(resident_items(&young), 0, "young data goes under pressure");
+    assert!(installed(&young));
+    assert_eq!(grants_left(&young), 1);
+    let honest = Fixture::new(1);
+    honest.establish();
+    submit(&honest, &copy_request(&honest, 81, Wake::NONE));
+    fill_control(&honest);
+    maintain(&honest, days_later(&honest, PRESSURE_IDLE_DAYS + 10), 64);
+    assert_eq!(
+        resident_items(&honest),
+        1,
+        "established data is never pressure-deleted"
+    );
+    // Without pressure the young allocation keeps its copies too.
+    let calm = Fixture::new(1);
+    submit(&calm, &copy_request(&calm, 81, Wake::NONE));
+    maintain(&calm, days_later(&calm, PRESSURE_IDLE_DAYS + 1), 64);
+    assert_eq!(resident_items(&calm), 1);
 }
 
 #[test]

@@ -18,12 +18,33 @@ use hub_core::{
 };
 
 pub(crate) fn copy_request(f: &Fixture, id: u8, wake: Wake) -> Put {
+    copy_request_via(f, id, wake, f.grant_id)
+}
+
+/// A copy through `grant` (one of the fixture writer's grants).
+pub(crate) fn copy_request_via(
+    f: &Fixture,
+    id: u8,
+    wake: Wake,
+    grant: hub_core::mailbox::ids::GrantId,
+) -> Put {
+    copy_request_at(f, id, wake, grant, f.clock.wall_ms)
+}
+
+/// A copy through `grant` sent at wall time `wall_ms`.
+pub(crate) fn copy_request_at(
+    f: &Fixture,
+    id: u8,
+    wake: Wake,
+    grant: hub_core::mailbox::ids::GrantId,
+    wall_ms: u64,
+) -> Put {
     let copy = Copy {
         header: CanonicalBytes::from_value(&CopyHeader {
             copy_id: CopyId::from_bytes([id; 32]),
-            grant_id: f.grant_id,
+            grant_id: grant,
             epoch: 1,
-            not_after: f.clock.wall_ms + 29 * 86_400_000,
+            not_after: wall_ms + 29 * 86_400_000,
             wake,
             size_class: SizeClass::KIB_4,
             ext: Default::default(),

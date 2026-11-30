@@ -1,33 +1,36 @@
-//! Idle reclaim on a PUBLIC mailbox (owner decisions 2026-11-29).
+//! Idle reclaim on a PUBLIC mailbox (owner decisions 2026-11-29, review
+//! 2026-11-30).
 //!
 //! Days are service days (`standing.rs`): accumulated uptime, never wall
-//! deltas, so a wall-clock step forward ages nobody. Two tiers:
+//! deltas, so a wall-clock step forward ages nobody. Two tiers, both only for
+//! allocations that are not established today:
 //!
-//! - **Never established** (it went quiet younger than 30 days and no copy
-//!   ever arrived through a grant) after [`UNESTABLISHED_IDLE_DAYS`] idle:
-//!   reclaimed completely. Its admission binding goes first, so every request
-//!   for it stops at once; then its rows go in bounded turns, bulk content
-//!   first (copies), grants next, records and identity last; finally its
-//!   counts. A returning user enrolls again (the readmit path accepts its
-//!   still-valid certificate once nothing of it is left).
-//! - **Established once** after [`ESTABLISHED_IDLE_DAYS`] idle, and only while
-//!   the store is past the pressure line (never while there is room): only
-//!   its bulk content goes (its copies). Grants, roster and the tiny
-//!   identity, recovery and authority records stay, so a returning user
-//!   recovers with their words.
+//! - **Never established** (`Standing::ever_established`) after
+//!   [`UNESTABLISHED_IDLE_DAYS`] idle: reclaimed completely. Its admission
+//!   binding goes first, so every request for it stops at once; then its rows
+//!   go in bounded turns, bulk content first (copies), grants next, records
+//!   and identity last; finally its counts. A returning user enrolls again
+//!   (the readmit path accepts its still-valid certificate once nothing of it
+//!   is left).
+//! - **Under pressure** (a budget past the pressure line), an allocation whose
+//!   own devices have not been active for [`PRESSURE_IDLE_DAYS`] and that
+//!   holds resident copies loses that bulk content (its copies) only. Grants,
+//!   roster and the tiny identity, recovery and authority records stay, so a
+//!   returning user recovers with their words. This is how pressure frees
+//!   space: young and unestablished data goes first, and the data of an
+//!   allocation established today is never deleted for pressure (its growth
+//!   is bounded by its fair share instead, `fair.rs`).
 //!
-//! An allocation established today (`Standing::established`) is never
-//! reclaimed. At most `max(64, 1 % of allocations)` reclaims start per
-//! service day. Replay fences of reclaimed copies stay as tombstones until
-//! they expire. A private mailbox never reclaims. One job runs at a time and
-//! survives restart.
+//! At most `max(64, 1 % of allocations)` reclaims start per service day.
+//! Replay fences of reclaimed copies stay as tombstones until they expire. A
+//! private mailbox never reclaims. One job runs at a time and survives
+//! restart.
 
 use crate::transaction::WriteTransaction;
 use crate::{
     ClockSample, Result, Store, StoreError, counters, data,
     quota::Scope,
-    schema,
-    standing::{self, ESTABLISHED_AGE_DAYS},
+    schema, standing,
     tables::{self, ReadTables},
 };
 use hub_core::mailbox::{
@@ -38,9 +41,9 @@ use hub_core::mailbox::{
 
 /// Idle service days before a never-established allocation is reclaimed.
 pub(crate) const UNESTABLISHED_IDLE_DAYS: u64 = 21;
-/// Idle service days before a once-established allocation loses its bulk
-/// content, and then only under pressure.
-pub(crate) const ESTABLISHED_IDLE_DAYS: u64 = 90;
+/// Service days without own activity before an unestablished allocation
+/// loses its bulk content, and then only under pressure.
+pub(crate) const PRESSURE_IDLE_DAYS: u64 = 3;
 /// Reclaims started per service day at least.
 const DAILY_RECLAIMS: u64 = 64;
 /// The running job: the allocation (32 bytes), its mode, its stage.
@@ -49,11 +52,11 @@ const JOB: &[u8] = b"reclaim";
 const STARTED: &[u8] = b"reclaims_started";
 /// Every rate counter category (`rate.rs` callers), for removing an
 /// allocation's rate rows.
-const RATE_CATEGORIES: [u8; 9] = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+const RATE_CATEGORIES: [u8; 12] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
 /// Rows one turn removes at most.
 const TURN_ROWS: usize = 128;
 const FULL: u8 = 0;
-const PARTIAL: u8 = 1;
+const BULK: u8 = 1;
 /// Per-allocation maintenance rows, all keyed `name || allocation ...`.
 const MAINTENANCE_PREFIXES: [&[u8]; 7] = [
     b"clear",
@@ -85,14 +88,16 @@ impl Store {
         if standing.established(today) {
             return Ok(None);
         }
-        let idle = today.saturating_sub(standing.last_seen());
-        let ever_established = standing.inbound.is_some()
-            || standing.last_seen() >= standing.installed.saturating_add(ESTABLISHED_AGE_DAYS);
-        if !ever_established {
-            return Ok((idle >= UNESTABLISHED_IDLE_DAYS).then_some(FULL));
+        if !standing.ever_established()
+            && today.saturating_sub(standing.last_seen()) >= UNESTABLISHED_IDLE_DAYS
+        {
+            return Ok(Some(FULL));
         }
         let bulk = counters::allocation_usage(tx, allocation)?.resident_items > 0;
-        Ok((pressure && idle >= ESTABLISHED_IDLE_DAYS && bulk).then_some(PARTIAL))
+        Ok(
+            (pressure && bulk && today.saturating_sub(standing.active) >= PRESSURE_IDLE_DAYS)
+                .then_some(BULK),
+        )
     }
 
     /// Starts reclaiming `allocation` when it qualifies, no other reclaim is
@@ -179,7 +184,7 @@ impl Store {
                 .ok_or(StoreError::Integrity)?,
         );
         let (mode, stage) = (job.get(32).copied(), job.get(33).copied());
-        if mode == Some(PARTIAL) {
+        if mode == Some(BULK) {
             // Bulk content only: the copies go, everything else stays.
             return self
                 .write(sample, false, |tx, _| {

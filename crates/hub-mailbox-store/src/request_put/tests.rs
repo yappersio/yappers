@@ -252,6 +252,7 @@ fn admit_pool(fixture: &Fixture, seed: u32, sender: [u8; 32], pool: PoolKind) ->
                         grant: None,
                         pool,
                         sender: Some(sender),
+                        writer: None,
                     },
                     now,
                 )
@@ -1290,12 +1291,9 @@ fn request_pools_are_charged_to_a_store_wide_reserve() {
     let item = 4096 + crate::quota::RESIDENT_OVERHEAD;
     let fixture = Fixture::with_config(1, |config| config.request_pool_bytes = 2 * item);
     install(&fixture, &policy(&fixture, 9, true), 1);
-    // An established target (real traffic), so the near-full reserve still
-    // takes its requests (MB-17).
-    crate::put::tests::submit(
-        &fixture,
-        &crate::put::tests::copy_request(&fixture, 81, hub_core::mailbox::copy::Wake::NONE),
-    );
+    // An established target, so the near-full reserve still takes its
+    // requests (MB-17).
+    fixture.establish();
     for id in 10..12 {
         fixture
             .store
@@ -1504,10 +1502,7 @@ fn a_near_full_request_pool_refuses_unestablished_targets_first() {
             .request_put(fixture.clock, &fixture.context(0, 50), &request),
         Err(StoreError::Full)
     ));
-    crate::put::tests::submit(
-        &fixture,
-        &crate::put::tests::copy_request(&fixture, 81, hub_core::mailbox::copy::Wake::NONE),
-    );
+    fixture.establish();
     assert!(
         fixture
             .store

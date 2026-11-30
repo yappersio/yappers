@@ -19,6 +19,10 @@ pub struct MaintenanceCursor {
     active: Option<AllocationId>,
     hints: VecDeque<AllocationId>,
     hint_streak: usize,
+    /// Established allocations counted so far in this full scan pass, and
+    /// whether the pass started at the beginning (`fair::census`).
+    census: u64,
+    census_from_start: bool,
     /// Round-robin position over unfinished digest jobs (SRV-10).
     digest_after: Option<AllocationId>,
     digests_due: bool,
@@ -83,7 +87,7 @@ impl MaintenanceCursor {
             || !self.hints.is_empty()
     }
 
-    fn choose(&mut self, store: &Store) -> Result<Option<AllocationId>> {
+    fn choose(&mut self, store: &Store, sample: ClockSample) -> Result<Option<AllocationId>> {
         if self.hint_streak < MAX_CONSECUTIVE_HINTS
             && let Some(allocation) = self.hints.pop_front()
         {
@@ -101,18 +105,41 @@ impl MaintenanceCursor {
                 16 * 1024,
             )
         })?;
+        if self.allocation_after.is_none() {
+            self.census = 0;
+            self.census_from_start = true;
+        }
         let Some((key, _)) = rows.into_iter().next() else {
-            // The scan wrapped; a waiting hint takes this turn instead.
+            // The scan wrapped; a finished pass publishes its census, and a
+            // waiting hint takes this turn instead.
             self.allocation_after = None;
+            if std::mem::take(&mut self.census_from_start) && store.config.is_public() {
+                let established = self.census;
+                store
+                    .write(sample, false, |tx, _| {
+                        crate::fair::publish_census(tx, established)
+                    })?
+                    .into_outcome();
+            }
             return Ok(self.hints.pop_front());
         };
         // Advance before decoding: one malformed key cannot pin this scan forever.
         self.allocation_after = Some(key.clone());
-        Ok(Some(AllocationId::from_bytes(
+        let allocation = AllocationId::from_bytes(
             key.as_slice()
                 .try_into()
                 .map_err(|_| StoreError::Integrity)?,
-        )))
+        );
+        if store.config.is_public() {
+            let today = store.service_day(sample);
+            if store.read(|tx| {
+                Ok(crate::standing::load(tx, allocation)?
+                    .is_some_and(|standing| standing.established(today)))
+            })? {
+                self.census = self.census.saturating_add(1);
+            }
+        }
+        Ok(Some(allocation))
     }
 }
 
@@ -162,7 +189,7 @@ impl Store {
             }
             2 => {
                 cursor.slots_due = false;
-                cursor.active = cursor.choose(self)?;
+                cursor.active = cursor.choose(self, sample)?;
                 if let Some(allocation) = cursor.active {
                     if self.clock_health(sample)?.admission_frozen {
                         return Err(StoreError::Clock);

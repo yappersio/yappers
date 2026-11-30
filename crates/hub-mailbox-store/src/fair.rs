@@ -8,22 +8,25 @@
 //!
 //! - **Room** (a budget below [`PRESSURE_PERCENT`] full): any growth that fits
 //!   the per-allocation plan limits is admitted.
-//! - **Pressure** (at or above it): established allocations (`standing.rs`)
-//!   keep growing within their plan limits up to the budget itself;
-//!   unestablished ones (new, or idle without real traffic) are refused first
-//!   with a polite, retryable code, so a sender retries and nothing is lost
-//!   silently. Idle unestablished allocations are also reclaimed first
-//!   (`reclaim.rs`).
+//! - **Pressure** (at or above it): unestablished allocations (new, or idle
+//!   without real traffic; `standing.rs`) are refused first with a polite,
+//!   retryable code, so a sender retries and nothing is lost silently, and
+//!   idle ones lose their bulk content first (`reclaim.rs`). Established
+//!   allocations keep growing, each up to a **fair share**: the budget
+//!   divided by the established allocations the last full maintenance pass
+//!   counted ([`census`]), never below one normal item ([`Budget::floor`]).
+//!   So an established Sybil fleet past the line cannot take what an honest
+//!   established user needs: each of its members stops at the same share,
+//!   and the honest user's data is never deleted for pressure.
 //!
-//! So a Sybil fleet of unestablished allocations can fill a budget only up to
-//! the pressure line, and the last fifth of every budget stays for
-//! established users; each allocation's own plan (16 MiB inbox, 48 MiB
-//! recovery, 8 MiB authority, the control ledger bound) is what keeps one
-//! established user from taking it all. A replacement's temporary overlap
-//! (`credit`) is allowed past the budget, since it is released when the
-//! replacement completes. Bound label: every budget is a live-state bound
-//! (freed by the owner deleting, by expiry, or by reclaim). A private mailbox
-//! (allowlisted owners only) has no prioritisation: every owner is trusted.
+//! The last fifth of every budget therefore stays for established users, and
+//! each allocation's own plan (16 MiB inbox, 48 MiB recovery, 8 MiB
+//! authority, the control ledger bound) still bounds every allocation at any
+//! fill. A replacement's temporary overlap (`credit`) is allowed past the
+//! budget and the share, since it is released when the replacement
+//! completes. Bound label: every budget is a live-state bound (freed by the
+//! owner deleting, by expiry, or by reclaim). A private mailbox (allowlisted
+//! owners only) has no prioritisation: every owner is trusted.
 
 use crate::{
     Result, StoreConfig, StoreError, schema, standing, tables, transaction::WriteTransaction,
@@ -46,6 +49,8 @@ pub(crate) enum Budget {
 }
 
 const SHARES: &[u8] = b"fair_shares";
+/// Established allocations the last full maintenance pass counted.
+const CENSUS: &[u8] = b"established_census";
 
 impl Budget {
     pub(crate) const ALL: [Self; 4] = [Self::Control, Self::Records, Self::Terminal, Self::Bodies];
@@ -80,6 +85,17 @@ impl Budget {
             Self::Records => 1,
             Self::Terminal => 2,
             Self::Bodies => 3,
+        }
+    }
+
+    /// The share no established allocation is held below: one normal item
+    /// (a large message for bodies, a full record write for records).
+    pub(crate) fn floor(self) -> u64 {
+        match self {
+            Self::Control => crate::slots::control_charge_of_empty().saturating_add(64 * 1024),
+            Self::Records => 64 * 1024,
+            Self::Terminal => 256,
+            Self::Bodies => 256 * 1024,
         }
     }
 
@@ -164,13 +180,34 @@ pub(crate) fn check(
     if used.saturating_sub(credit) > recorded.total {
         return Err(StoreError::Full);
     }
-    if recorded.public
-        && under_pressure(used.saturating_sub(credit), recorded.total)
-        && !standing::established(tx, allocation)?
-    {
+    if !recorded.public || !under_pressure(used.saturating_sub(credit), recorded.total) {
+        return Ok(());
+    }
+    if !standing::established(tx, allocation)? {
+        return Err(budget.refusal());
+    }
+    // Review 2026-11-30: past the line each established allocation grows
+    // only up to its fair share.
+    let established = census(tx)?.max(1);
+    let share = (recorded.total / established).max(budget.floor());
+    if new.saturating_sub(credit) > share {
         return Err(budget.refusal());
     }
     Ok(())
+}
+
+/// The established allocations the last full maintenance pass counted; every
+/// installed allocation until a pass has finished (the smallest share).
+pub(crate) fn census(tx: &impl tables::ReadTables) -> Result<u64> {
+    match tables::raw_get(tx, schema::META, CENSUS)? {
+        Some(bytes) => tables::u64_value(&bytes),
+        None => Ok(u64::from(crate::counters::global(tx)?.allocations)),
+    }
+}
+
+/// Publishes the count of a finished maintenance pass.
+pub(crate) fn publish_census(tx: &WriteTransaction, established: u64) -> Result<()> {
+    tables::raw_put(tx, schema::META, CENSUS, &established.to_be_bytes())
 }
 
 /// Keeps the record holder count exact for a record holding moving from
