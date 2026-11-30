@@ -40,6 +40,7 @@ import { mailboxMessages } from "./mailbox";
 import { messageBodyMessages } from "./messageBody";
 import { messagesMessages } from "./messages";
 import { mobileMessages } from "./mobile";
+import { communityMessages } from "./community";
 import { networkMessages } from "./network";
 import { notificationsMessages } from "./notifications";
 import { onboardingMessages } from "./onboarding";
@@ -117,6 +118,7 @@ export const ptBrCatalog: MessageCatalog = isolateCatalog({
   screenShare: screenShareMessages,
   mailbox: mailboxMessages,
   network: networkMessages,
+  community: communityMessages,
   activity: activityMessages,
   settings: settingsMessages,
   lock: lockMessages,
