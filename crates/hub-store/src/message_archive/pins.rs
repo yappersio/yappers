@@ -265,6 +265,8 @@ fn write_row_in_write(
                 live_key(account, peer, pin).as_slice(),
                 pin.target.as_bytes().as_slice(),
             )?;
+        let count = live_count_in_write(write, account, peer, pin.actor)?;
+        set_live_count_in_write(write, account, peer, pin.actor, count + 1)?;
     }
     append_log_in_write(
         write,
@@ -290,6 +292,18 @@ fn unlink_live_in_write(
     write
         .open_table(schema::MESSAGE_ARCHIVE_DM_PIN_LIVE_BY_AUTHOR)?
         .remove(live_key(account, peer, pin).as_slice())?;
+    let count = live_count_in_write(write, account, peer, pin.actor)?;
+    set_live_count_in_write(
+        write,
+        account,
+        peer,
+        pin.actor,
+        count
+            .checked_sub(1)
+            .ok_or(MessageArchiveStoreError::Corrupt(
+                "DM pin live count underflow",
+            ))?,
+    )?;
     Ok(())
 }
 
@@ -314,22 +328,90 @@ fn drop_row_in_write(
     Ok(())
 }
 
+/// `actor`'s live pins in the conversation: one counter row, so the share check is O(1).
 fn live_count_in_write(
     write: &redb::WriteTransaction,
     account: AccountId,
     peer: AccountId,
     actor: AccountId,
 ) -> Result<usize, MessageArchiveStoreError> {
-    let prefix = author_prefix(account, peer, actor);
-    let table = write.open_table(schema::MESSAGE_ARCHIVE_DM_PIN_LIVE_BY_AUTHOR)?;
-    let mut count = 0_usize;
-    for row in table.range(prefix.as_slice()..)? {
-        if !row?.0.value().starts_with(&prefix) {
-            break;
-        }
-        count += 1;
+    write
+        .open_table(schema::MESSAGE_ARCHIVE_DM_PIN_AUTHOR_LIVE)?
+        .get(author_prefix(account, peer, actor).as_slice())?
+        .map(|row| decode_count(row.value()))
+        .transpose()
+        .map(Option::unwrap_or_default)
+}
+
+pub(super) fn decode_count(bytes: &[u8]) -> Result<usize, MessageArchiveStoreError> {
+    let bytes: [u8; 8] = bytes
+        .try_into()
+        .map_err(|_| MessageArchiveStoreError::Corrupt("DM pin live count is invalid"))?;
+    usize::try_from(u64::from_be_bytes(bytes))
+        .map_err(|_| MessageArchiveStoreError::Corrupt("DM pin live count is invalid"))
+}
+
+/// Writes `actor`'s live count; a zero count keeps no row.
+pub(super) fn set_live_count_in_write(
+    write: &redb::WriteTransaction,
+    account: AccountId,
+    peer: AccountId,
+    actor: AccountId,
+    count: usize,
+) -> Result<(), MessageArchiveStoreError> {
+    let mut table = write.open_table(schema::MESSAGE_ARCHIVE_DM_PIN_AUTHOR_LIVE)?;
+    let key = author_prefix(account, peer, actor);
+    if count == 0 {
+        table.remove(key.as_slice())?;
+    } else {
+        table.insert(key.as_slice(), (count as u64).to_be_bytes().as_slice())?;
     }
-    Ok(count)
+    Ok(())
+}
+
+/// The order of the newest waiting record of `target` the pending window dropped.
+fn dropped_in_write(
+    write: &redb::WriteTransaction,
+    account: AccountId,
+    peer: AccountId,
+    target: DeliveryId,
+) -> Result<Option<(u64, DeliveryId)>, MessageArchiveStoreError> {
+    write
+        .open_table(schema::MESSAGE_ARCHIVE_DM_PIN_DROPPED)?
+        .get(key(account, peer, target).as_slice())?
+        .map(|row| decode_order(row.value()))
+        .transpose()
+}
+
+pub(super) fn decode_order(bytes: &[u8]) -> Result<(u64, DeliveryId), MessageArchiveStoreError> {
+    if bytes.len() != 8 + 16 {
+        return Err(MessageArchiveStoreError::Corrupt(
+            "DM pin drop watermark is invalid",
+        ));
+    }
+    let mut reader = SliceReader::new(bytes);
+    let changed_at_ms = reader.u64()?;
+    Ok((changed_at_ms, DeliveryId::from_bytes(reader.array::<16>()?)))
+}
+
+fn raise_dropped_in_write(
+    write: &redb::WriteTransaction,
+    account: AccountId,
+    peer: AccountId,
+    pin: &ArchivedPin,
+) -> Result<(), MessageArchiveStoreError> {
+    if dropped_in_write(write, account, peer, pin.target)?
+        .is_some_and(|dropped| dropped >= order_of(pin))
+    {
+        return Ok(());
+    }
+    let mut value = Vec::with_capacity(8 + 16);
+    value.extend_from_slice(&pin.changed_at_ms.to_be_bytes());
+    value.extend_from_slice(pin.pin_delivery_id.as_bytes());
+    write
+        .open_table(schema::MESSAGE_ARCHIVE_DM_PIN_DROPPED)?
+        .insert(key(account, peer, pin.target).as_slice(), value.as_slice())?;
+    Ok(())
 }
 
 /// `actor`'s oldest live pin by record time.
@@ -379,7 +461,9 @@ fn apply_held_in_write(
     if row
         .iter()
         .chain(waiting.iter())
-        .any(|newest| order_of(&pin) <= order_of(newest))
+        .map(order_of)
+        .chain(dropped_in_write(write, account, peer, pin.target)?)
+        .any(|newest| order_of(&pin) <= newest)
     {
         return Ok(PinOutcome::Older);
     }
@@ -539,7 +623,10 @@ fn pend_in_write(
     pin: ArchivedPin,
 ) -> Result<PinOutcome, MessageArchiveStoreError> {
     if pending_in_write(write, account, peer, pin.target)?
-        .is_some_and(|existing| order_of(&pin) <= order_of(&existing))
+        .map(|existing| order_of(&existing))
+        .into_iter()
+        .chain(dropped_in_write(write, account, peer, pin.target)?)
+        .any(|newest| order_of(&pin) <= newest)
     {
         return Ok(PinOutcome::Older);
     }
@@ -593,12 +680,11 @@ fn place_pending_in_write(
     let mut kept = true;
     for victim in victims {
         let target = pending_target(victim)?;
-        write
-            .open_table(schema::MESSAGE_ARCHIVE_DM_PIN_PENDING_ORDER)?
-            .remove(victim.as_slice())?;
-        write
-            .open_table(schema::MESSAGE_ARCHIVE_DM_PIN_PENDING)?
-            .remove(key(account, peer, target).as_slice())?;
+        // The dropped record was its target's newest: a record at or below it stays
+        // superseded on every device, whatever reached this one first.
+        if let Some(dropped) = take_pending_in_write(write, account, peer, target)? {
+            raise_dropped_in_write(write, account, peer, &dropped)?;
+        }
         if target == pin.target {
             kept = false;
         }
@@ -688,6 +774,9 @@ fn remove_target_rows_in_write(
         },
     )?;
     take_pending_in_write(write, account, peer, target)?;
+    write
+        .open_table(schema::MESSAGE_ARCHIVE_DM_PIN_DROPPED)?
+        .remove(key(account, peer, target).as_slice())?;
     Ok(freed)
 }
 
@@ -702,6 +791,7 @@ pub(super) fn remove_conversation_in_write(
     for table in [
         schema::MESSAGE_ARCHIVE_DM_PINS,
         schema::MESSAGE_ARCHIVE_DM_PIN_PENDING,
+        schema::MESSAGE_ARCHIVE_DM_PIN_DROPPED,
     ] {
         let table = write.open_table(table)?;
         for row in table.range(prefix.as_slice()..)? {
@@ -832,4 +922,95 @@ pub(super) fn record_removed(
         record.peer_account_id,
         record.delivery_id,
     )
+}
+
+/// The deferred check of the pin tables (never-brick R9 re-review): the pinned and per-author
+/// indexes name exactly the live register rows, each author's count row matches its live pins
+/// (no zero rows), every waiting record has exactly its order row, and every watermark row
+/// decodes.
+pub(super) fn audit_pins(read: &redb::ReadTransaction) -> Result<(), MessageArchiveStoreError> {
+    let corrupt = MessageArchiveStoreError::Corrupt;
+    let mut by_time = std::collections::BTreeMap::new();
+    let mut by_author = std::collections::BTreeMap::new();
+    let mut counts = std::collections::BTreeMap::<Vec<u8>, usize>::new();
+    for row in read.open_table(schema::MESSAGE_ARCHIVE_DM_PINS)?.iter()? {
+        let (key, value) = row?;
+        let (account, peer, target) = decode_key(key.value())?;
+        let pin = decode(key.value(), value.value())?;
+        if pin.pinned {
+            by_time.insert(
+                index_key(account, peer, pin.changed_at_ms, pin.pin_delivery_id),
+                target,
+            );
+            by_author.insert(live_key(account, peer, &pin), target);
+            *counts
+                .entry(author_prefix(account, peer, pin.actor))
+                .or_default() += 1;
+        }
+    }
+    let read_index = |table: redb::TableDefinition<&[u8], &[u8]>| -> Result<
+        std::collections::BTreeMap<Vec<u8>, DeliveryId>,
+        MessageArchiveStoreError,
+    > {
+        let mut rows = std::collections::BTreeMap::new();
+        for row in read.open_table(table)?.iter()? {
+            let (key, value) = row?;
+            let target = DeliveryId::from_bytes(
+                value
+                    .value()
+                    .try_into()
+                    .map_err(|_| corrupt("DM pin index target is invalid"))?,
+            );
+            rows.insert(key.value().to_vec(), target);
+        }
+        Ok(rows)
+    };
+    if read_index(schema::MESSAGE_ARCHIVE_DM_PINNED_BY_TIME)? != by_time {
+        return Err(corrupt("DM pinned index does not match the live pins"));
+    }
+    if read_index(schema::MESSAGE_ARCHIVE_DM_PIN_LIVE_BY_AUTHOR)? != by_author {
+        return Err(corrupt("DM pin author index does not match the live pins"));
+    }
+    let mut stored_counts = std::collections::BTreeMap::new();
+    for row in read
+        .open_table(schema::MESSAGE_ARCHIVE_DM_PIN_AUTHOR_LIVE)?
+        .iter()?
+    {
+        let (key, value) = row?;
+        stored_counts.insert(key.value().to_vec(), decode_count(value.value())?);
+    }
+    if stored_counts != counts {
+        return Err(corrupt("DM pin live counts do not match the live pins"));
+    }
+    let mut orders = std::collections::BTreeSet::new();
+    for row in read
+        .open_table(schema::MESSAGE_ARCHIVE_DM_PIN_PENDING)?
+        .iter()?
+    {
+        let (key, value) = row?;
+        let (account, peer, target) = decode_key(key.value())?;
+        let pin = decode_pending(target, value.value())?;
+        orders.insert(pending_order_key(account, peer, &pin));
+    }
+    let mut stored_orders = std::collections::BTreeSet::new();
+    for row in read
+        .open_table(schema::MESSAGE_ARCHIVE_DM_PIN_PENDING_ORDER)?
+        .iter()?
+    {
+        stored_orders.insert(row?.0.value().to_vec());
+    }
+    if stored_orders != orders {
+        return Err(corrupt(
+            "DM pin pending order does not match the waiting records",
+        ));
+    }
+    for row in read
+        .open_table(schema::MESSAGE_ARCHIVE_DM_PIN_DROPPED)?
+        .iter()?
+    {
+        let (key, value) = row?;
+        decode_key(key.value())?;
+        decode_order(value.value())?;
+    }
+    Ok(())
 }

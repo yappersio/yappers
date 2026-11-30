@@ -12,8 +12,8 @@ use crate::{account_view, governance::AppliedGovernanceAuthority, peer_governanc
 
 use super::{
     DeviceRouteInstallOutcome, DeviceRouteSelector, DeviceRouteStoreError, decode_record,
-    encode_record, ensure_current_authority_in_write, route_is_expired, selector_key, state,
-    transition, validate_authority_selector, validate_insert_usage, validate_replace_usage,
+    encode_record, ensure_current_authority_in_write, route_is_expired, selector_key, transition,
+    validate_authority_selector, validate_insert_usage, validate_replace_usage,
     validate_route_candidate, validate_stored_selection,
 };
 

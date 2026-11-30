@@ -399,6 +399,7 @@ fn fill_live_pins_from(
                 .unwrap();
         }
     }
+    super::super::pins::set_live_count_in_write(&write, account, peer, actor, count).unwrap();
     write.commit().unwrap();
 }
 
@@ -787,4 +788,100 @@ fn two_pins_racing_for_the_last_slot_end_the_same_in_either_order() {
         outcomes.into_iter().collect::<Vec<_>>(),
         vec![(Some(true), Some(true), None)]
     );
+}
+
+/// Never-brick R9 (re-review 2): when the pending window drops a peer's newer record of a
+/// shared target, an older record of the other author stays superseded on every device.
+#[test]
+fn a_dropped_newer_record_keeps_an_older_one_superseded_in_any_order() {
+    let device = test_device(1);
+    let account = test_account(1);
+    let peer = test_account(2);
+    let shared = envelope(&device, account, peer, LocalMessageDirection::Outgoing, 9);
+    let mut outcomes = std::collections::BTreeSet::new();
+    for older_first in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let older = || {
+            apply_by(
+                &store,
+                account,
+                peer,
+                account,
+                shared.delivery_id,
+                true,
+                100,
+                [1; 16],
+            );
+        };
+        if older_first {
+            older();
+        }
+        apply_by(
+            &store,
+            account,
+            peer,
+            peer,
+            shared.delivery_id,
+            true,
+            200,
+            [2; 16],
+        );
+        for position in 0..3_073 {
+            apply_by(
+                &store,
+                account,
+                peer,
+                peer,
+                target_of(position),
+                true,
+                1_000 + position as u64,
+                delivery_of(position),
+            );
+        }
+        if !older_first {
+            older();
+        }
+        insert(
+            &store,
+            &device,
+            account,
+            LocalMessageDirection::Outgoing,
+            &shared,
+            &text_body("shared"),
+            1_009,
+        )
+        .unwrap();
+        outcomes.insert(row(&store, account, peer, shared.delivery_id));
+    }
+    assert_eq!(outcomes.into_iter().collect::<Vec<_>>(), vec![None]);
+}
+
+/// Never-brick R9 (re-review 2): the archive audit holds the pin indexes, counts and waiting
+/// records to the live rows, and a missing count row fails it.
+#[test]
+fn the_audit_checks_the_pin_indexes_and_counts() {
+    let (_dir, store, account, peer, targets) = fixture(2);
+    apply_by(
+        &store, account, peer, account, targets[0], true, 1_000, [1; 16],
+    );
+    apply_by(
+        &store,
+        account,
+        peer,
+        peer,
+        target_of(7),
+        true,
+        1_001,
+        [2; 16],
+    );
+    super::super::audit::audit(&store.database()).unwrap();
+    let write = store.database().begin_write().unwrap();
+    write
+        .open_table(schema::MESSAGE_ARCHIVE_DM_PIN_AUTHOR_LIVE)
+        .unwrap()
+        .retain(|_, _| false)
+        .unwrap();
+    write.commit().unwrap();
+    assert!(super::super::audit::audit(&store.database()).is_err());
 }
