@@ -1072,6 +1072,17 @@ impl Book {
             Contribution::Admitted(reason) => set(&mut state.admitted, id, *reason, add),
             Contribution::Founder(account) => {
                 set(&mut state.founders, id, *account, add);
+                state.founder_accounts.update(
+                    *account,
+                    |count| {
+                        *count = if add {
+                            count.saturating_add(1)
+                        } else {
+                            count.saturating_sub(1)
+                        };
+                    },
+                    |count| *count == 0,
+                );
                 index(&mut self.founders_of, *account, id, add);
                 self.dirty.insert(Part::Account(*account));
             }
