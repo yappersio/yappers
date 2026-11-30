@@ -23,6 +23,8 @@ pub mod host;
 pub mod kv;
 #[cfg(feature = "host")]
 pub mod logs;
+#[cfg(feature = "mcp")]
+pub mod mcp;
 #[cfg(feature = "host")]
 pub mod mirrors;
 #[cfg(feature = "host")]

@@ -26,15 +26,34 @@ host = [
     "tokio/time",
     "dep:libc",
 ]
+# The bot MCP server (docs/design/bot-mcp.md): the engine, the stdio and streamable HTTP
+# transports, the sealed access record and the audit ring.
+mcp = [
+    "host",
+    "dep:rmcp",
+    "dep:axum",
+    "dep:hub-crypto",
+    "tokio/net",
+]
 
 [dependencies]
+# The bot MCP server's HTTP listener: the workspace's axum.
+axum = { workspace = true, optional = true }
 data-encoding = { workspace = true, optional = true }
 hub-app.workspace = true
 hub-core.workspace = true
 hub-store = { workspace = true, optional = true }
+# Random MCP tokens and session nonces.
+hub-crypto = { workspace = true, optional = true }
 # The TLS roots and provider for plain HTTPS (bot package downloads), as the desktop's link fetch.
 hub-net = { workspace = true, optional = true }
 reqwest = { version = "=0.13.4", default-features = false, features = ["rustls-no-provider"], optional = true }
+# The official Rust MCP SDK (owner-approved 2026-11-29): server role over a byte stream (stdio) and streamable HTTP.
+rmcp = { version = "=3.12.0", default-features = false, features = [
+    "server",
+    "transport-async-rw",
+    "transport-streamable-http-server",
+], optional = true }
 serde = { workspace = true, features = ["std", "derive"] }
 serde_json.workspace = true
 sha2 = { workspace = true, optional = true }

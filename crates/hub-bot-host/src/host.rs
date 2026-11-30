@@ -119,6 +119,9 @@ pub struct BotHost {
     consents: Consents,
     /// When `/ai-status` last answered in each Space.
     ai_status_answered: Mutex<BTreeMap<String, Instant>>,
+    /// Every routed event of another account, for the bot's MCP server (its own watch ring),
+    /// whether a script runs or not; nothing is sent while nobody listens.
+    mcp_events: tokio::sync::broadcast::Sender<Routed>,
     /// One consent change at a time: presses run in their own tasks.
     consent_gate: tokio::sync::Mutex<()>,
 }
@@ -592,6 +595,7 @@ impl BotHost {
             pending_rooms: Mutex::new(BTreeSet::new()),
             consents: Consents::open(&dir),
             ai_status_answered: Mutex::new(BTreeMap::new()),
+            mcp_events: tokio::sync::broadcast::channel(256).0,
             consent_gate: tokio::sync::Mutex::new(()),
         })
     }
@@ -881,6 +885,7 @@ impl BotHost {
                         if self.host_command(&event).await {
                             continue;
                         }
+                        self.tap_mcp(&event);
                         if self.is_running() {
                             self.dispatch(event);
                         }
@@ -1271,7 +1276,7 @@ impl BotHost {
             .map(|running| running.dir.clone())
     }
 
-    async fn call(&self, call: AccountCall) -> Result<Value, Refusal> {
+    pub(crate) async fn call(&self, call: AccountCall) -> Result<Value, Refusal> {
         self.account.call(call).await.map_err(refused)
     }
 
@@ -1767,6 +1772,29 @@ impl BotHost {
     pub async fn ai_consent(&self, space: &str) -> AiConsent {
         let membership = self.own_membership(space).await;
         self.consents.allows(space, membership.as_deref())
+    }
+
+    /// Whether the host shows the AI badge now.
+    pub fn ai_badge(&self) -> bool {
+        self.consents.badge()
+    }
+
+    /// Every routed event of another account from now on, for the bot's MCP server.
+    pub fn subscribe_mcp_events(&self) -> tokio::sync::broadcast::Receiver<Routed> {
+        self.mcp_events.subscribe()
+    }
+
+    /// Hands `routed` to the MCP server when one listens: never the bot's own actions, never a
+    /// room still pending verification.
+    fn tap_mcp(&self, routed: &Routed) {
+        if self.mcp_events.receiver_count() == 0
+            || routed.actor.is_none()
+            || routed.actor == self.account.account_id()
+            || self.is_room_pending(&routed.space)
+        {
+            return;
+        }
+        let _ = self.mcp_events.send(routed.clone());
     }
 
     /// Every Space's consent record, for the operator.
