@@ -5377,6 +5377,60 @@ fn key_management_waits_only_while_the_critical_records_author_manages() {
     assert!(!state.keys_held_back_for(THIRD));
 }
 
+/// Review of never-brick SP-3: a Space can be left with no owner (a handover
+/// whose heir was kicked spends the link). Then every current MANAGE_SPACE
+/// holder is exempt from the key gate, so the Space is never held back for
+/// good; a member without it still is.
+#[test]
+fn with_no_owner_every_manager_may_manage_keys() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 77, member_bits());
+    let (member, third) = join_both(&mut story);
+    let appointment = story.appoint(0, MEMBER, member, vec![member, third]);
+    story.tick();
+    let unknown = story.space_record(2, &unknown_control(101), vec![appointment]);
+    let operation = Arc::new(
+        story
+            .history()
+            .iter()
+            .find(|operation| operation.unsigned.operation_id == unknown)
+            .unwrap()
+            .clone(),
+    );
+    let input = GovernanceInput {
+        operation,
+        header: GovernanceHeader {
+            writes: BoundedVec::new(vec![]).unwrap(),
+            reads: BoundedVec::new(vec![]).unwrap(),
+            authority: BoundedVec::new(vec![member]).unwrap(),
+            ext: Default::default(),
+        },
+    };
+    let kick = story.deny(
+        0,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        THIRD,
+        Some(third),
+        vec![unknown],
+    );
+    story.hand_over(0, 4, THIRD, third, vec![kick]);
+    let mut inputs: Vec<GovernanceInput> = story
+        .inputs()
+        .into_iter()
+        .filter(|input| input.operation.unsigned.operation_id != unknown)
+        .collect();
+    inputs.push(input);
+    let evaluator = evaluate(&inputs);
+    assert_eq!(evaluator.owner(), None);
+    let state = evaluator.state();
+    assert!(state.keys_need_update());
+    assert!(!state.keys_held_back_for(MEMBER), "a manager is exempt");
+    assert!(
+        state.keys_held_back_for(OWNER),
+        "the former owner manages nothing"
+    );
+}
+
 /// P-FORWARD-COMPAT slice 4 (P-MODERATION-SCALE section 7): a record of a
 /// critical kind this build does not know is stored without effect, the
 /// owner's kick chained after it still takes effect, and every arrival order

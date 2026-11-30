@@ -1558,10 +1558,18 @@ impl GovernanceState {
 
     /// Whether `account_id` signs no key rotation, access grant or owed
     /// rotation here ([`Self::keys_need_update`]): never the owner, who
-    /// always may. Everything else goes on.
+    /// always may, and, while the Space has no owner (a spent or disputed
+    /// handover), no current `MANAGE_SPACE` holder either, so the Space is
+    /// never held back for good. Everything else goes on.
     #[must_use]
     pub fn keys_held_back_for(&self, account_id: AccountId) -> bool {
-        self.owner != Some(account_id) && self.keys_need_update()
+        let exempt = match self.owner {
+            Some(owner) => owner == account_id,
+            None => self
+                .permission_of(account_id)
+                .is_some_and(|held| held.contains(RoomPermissions::MANAGE_SPACE)),
+        };
+        !exempt && self.keys_need_update()
     }
 
     /// Whether an effective `SPACE_ARCHIVED` deleted the Space, for good.
