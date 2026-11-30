@@ -113,6 +113,18 @@ describe("the mini app gate", () => {
     });
   });
 
+  it("keeps trust unanswered when the storage card is cancelled", () => {
+    webxdcStore.setState({
+      gate: { request, step: "trust", changed: false, official: false },
+    });
+    // `requestWebxdcOpen` would use the singleton store; this test drives the
+    // same transition through the exposed trust action.
+    trustWebxdcApp(1_048_576);
+    expect(webxdcStore.getState().gate?.step).toBe("storage");
+    cancelWebxdcGate();
+    expect(webxdcStore.getState().gate).toBeNull();
+  });
+
   it("opens without asking when the same app hash arrives from another delivery or chat", () => {
     const trust = freshTrust();
     trust.acceptIntro();

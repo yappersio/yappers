@@ -408,11 +408,12 @@ export function trustWebxdcApp(declaredQuotaBytes: number | null = null): void {
   const gate = webxdcStore.getState().gate;
   if (gate === null || gate.step !== "trust") return;
   const hash = gate.request.instance.bundleHash;
-  webxdcTrust.trust(hash, gateAppName(gate.request));
   if (declaredQuotaBytes !== null) {
     const effective = Math.min(declaredQuotaBytes, WEBXDC_STORAGE_HOST_MAX_BYTES);
     const quota = decideWebxdcQuota(declaredQuotaBytes, webxdcTrust.quota(hash));
     if (quota !== null) {
+      // Trust is recorded only with the storage answer, so Cancel asks both
+      // again on the next open.
       webxdcStore.setState({ gate: { ...gate, step: "storage", quota } });
       return;
     }
@@ -420,6 +421,7 @@ export function trustWebxdcApp(declaredQuotaBytes: number | null = null): void {
     // lower cap for the next open.
     void answerYappStorageQuota(hash, effective).catch(() => undefined);
   }
+  webxdcTrust.trust(hash, gateAppName(gate.request));
   webxdcStore.setState({ gate: null });
   startWebxdcRunner(gate.request);
 }
@@ -428,9 +430,11 @@ export function trustWebxdcApp(declaredQuotaBytes: number | null = null): void {
 export async function acceptWebxdcQuota(): Promise<void> {
   const gate = webxdcStore.getState().gate;
   if (gate === null || gate.step !== "storage" || gate.quota === undefined) return;
-  webxdcTrust.grantQuota(gate.request.instance.bundleHash, gate.quota.nowBytes);
+  const hash = gate.request.instance.bundleHash;
+  webxdcTrust.trust(hash, gateAppName(gate.request));
+  webxdcTrust.grantQuota(hash, gate.quota.nowBytes);
   try {
-    await answerYappStorageQuota(gate.request.instance.bundleHash, gate.quota.nowBytes);
+    await answerYappStorageQuota(hash, gate.quota.nowBytes);
   } catch {
     // The UI remembers it too; a failed host write asks again next open.
   }
