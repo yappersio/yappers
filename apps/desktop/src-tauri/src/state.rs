@@ -383,6 +383,7 @@ mod scoped_spaces;
 pub use scoped_dashboard::ScopedSpacesDashboardResponse;
 mod scoped_targeted_invites;
 pub use scoped_targeted_invites::ScopedTargetedInvitesResponse;
+mod community_catalog;
 pub(crate) mod notice_settings;
 mod push_settings;
 pub(crate) mod salvage;

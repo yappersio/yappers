@@ -68,6 +68,7 @@ permissions = [
   "allow-clear-content-cache",
   "allow-clear-conversation-history",
   "allow-clear-system-notifications",
+  "allow-community-catalog",
   "allow-confirm-account-backup",
   "allow-confirm-mailbox-change",
   "allow-confirm-restore-backup",

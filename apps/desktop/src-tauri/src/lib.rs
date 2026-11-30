@@ -59,6 +59,8 @@ mod command_error;
 #[cfg(feature = "gui")]
 mod commands;
 #[cfg(feature = "gui")]
+mod community_catalog;
+#[cfg(feature = "gui")]
 mod composer_attachment_commands;
 #[cfg(feature = "gui")]
 mod connection_privacy_commands;
@@ -767,6 +769,7 @@ pub fn run() {
             webxdc::webxdc_app_room,
             webxdc::webxdc_set_channel_app,
             webxdc_catalog::webxdc_catalog_fetch,
+            community_catalog::community_catalog,
             sticker_catalog::sticker_catalog_fetch,
             sticker_catalog::sticker_catalog_cover,
             sticker_catalog::sticker_catalog_install,
@@ -1542,6 +1545,7 @@ fn start_account_services(app: &AppHandle, runtime: &std::sync::Arc<account_host
     background_notify::spawn(runtime);
     reads_elsewhere::spawn(app.clone(), runtime);
     relay_commands::spawn_events(app.clone(), runtime);
+    community_catalog::spawn_background(runtime);
     relay_commands::spawn_last_resort_rebind(app.clone(), runtime);
     relay_commands::spawn_private_lan_rebind(app.clone(), runtime);
     typing_events::spawn_events(app.clone(), runtime);

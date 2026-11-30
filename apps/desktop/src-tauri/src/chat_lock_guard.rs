@@ -959,6 +959,7 @@ pub(crate) const FREE: &[&str] = &[
     "check_mailbox_change",
     "clear_content_cache",
     "clear_system_notifications",
+    "community_catalog",
     "confirm_account_backup",
     "confirm_mailbox_change",
     "confirm_restore_backup",
