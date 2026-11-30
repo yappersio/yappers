@@ -1283,6 +1283,85 @@ fn opened_lane(
         .operation_id
 }
 
+/// Never-brick SP-6 review: a quarantined chain keeps no effect from its fork
+/// floor on, above its fork top too. A continuation stored before the fork
+/// that took the forked range past the budget loses its effect once it
+/// arrives, and a device that is offered the continuation only afterwards
+/// gives it none either: both arrival orders agree.
+#[test]
+fn a_quarantined_chain_keeps_no_effect_above_its_top_in_every_order() {
+    const LENGTH: u64 = 300;
+    let owner = TestAccount::create("sp6-quarantine-owner");
+    let member = TestAccount::create("sp6-quarantine-member");
+    let observer = TestAccount::create("sp6-quarantine-observer");
+    let (room_id, channel_id) = room_with_member(&owner, &member, &[&observer]);
+    import_governance(&owner, &observer, room_id, channel_id);
+    let genuine = opened_lane(&owner, &member, room_id, channel_id);
+    import_lanes_of(&member, &observer, room_id, channel_id, member.account_id());
+    let incarnation = membership(&member, room_id, member.account_id());
+    let mut chain = vec![genuine];
+    let mut operations = Vec::new();
+    for seq in 2..=LENGTH {
+        let mut nonce = [0x51; 32];
+        nonce[..8].copy_from_slice(&seq.to_le_bytes());
+        let operation = forged_opened_by(
+            &member,
+            member.device(),
+            room_id,
+            channel_id,
+            incarnation,
+            seq,
+            chain.last().copied(),
+            nonce,
+            Vec::new(),
+        );
+        chain.push(operation.unsigned.operation_id);
+        operations.push(operation);
+    }
+    let fork_at = |seq: u64, byte: u8| {
+        forged_opened_by(
+            &member,
+            member.device(),
+            room_id,
+            channel_id,
+            incarnation,
+            seq,
+            Some(chain[usize::try_from(seq).unwrap() - 2]),
+            [byte; 32],
+            Vec::new(),
+        )
+    };
+    let (low, high) = (fork_at(2, 0x52), fork_at(LENGTH - 10, 0x53));
+    let probe = chain[usize::try_from(LENGTH - 5).unwrap() - 1];
+    let split = usize::try_from(LENGTH - 10).unwrap() - 1;
+    let admit = |holder: &TestAccount, batch: Vec<SignedRoomScopedOperation>| {
+        for operation in batch {
+            holder
+                .app
+                .scoped_rooms()
+                .admit_batch(room_id, vec![operation], Vec::new())
+                .expect("an operation never fails the admission");
+        }
+    };
+    // The owner holds the whole chain, continuation included, before the forks.
+    admit(&owner, operations.clone());
+    admit(&owner, vec![low.clone(), high.clone()]);
+    // The observer holds the chain up to the high fork, both forks, and only
+    // then is offered the continuation.
+    admit(&observer, operations[..split].to_vec());
+    admit(&observer, vec![low, high]);
+    admit(&observer, operations[split..].to_vec());
+    let equivocation = ContentStanding::NoEffect(ScopedRejectReason::Equivocation);
+    assert_eq!(standing(&owner, probe), equivocation);
+    assert!(
+        index::stored_standing(observer.app.store(), probe)
+            .unwrap()
+            .is_none_or(|standing| standing == equivocation),
+        "the observer gives the continuation no effect either"
+    );
+    assert_eq!(standing(&owner, chain[10]), standing(&observer, chain[10]));
+}
+
 /// The retained hostile budget the dual-branch test bounds against.
 const HOSTILE_RETAINED_ROWS_FOR_TEST: usize = 256;
 
