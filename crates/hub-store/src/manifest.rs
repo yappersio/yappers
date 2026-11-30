@@ -1622,6 +1622,88 @@ mod tests {
         );
     }
 
+    /// Never-brick: a Space member's full authority (its current manifest and every earlier one
+    /// it carries, each of the largest size) fits the stranger share, so a long-lived member's
+    /// handshake is never cut by it; one manifest more is refused.
+    #[test]
+    fn a_members_whole_authority_fits_the_stranger_share() {
+        let full = state::UsageState {
+            revision: 1,
+            records: state::MAX_STRANGER_MANIFESTS - 1,
+            stored_bytes: (state::MAX_STRANGER_MANIFESTS - 1) * state::MAX_STORED_MANIFEST_BYTES,
+        };
+        assert!(
+            full.inserted(2, state::MAX_STORED_MANIFEST_BYTES as usize, false, false)
+                .is_ok()
+        );
+        let past = state::UsageState {
+            records: state::MAX_STRANGER_MANIFESTS,
+            ..full
+        };
+        assert!(matches!(
+            past.inserted(2, 1, false, false),
+            Err(ManifestStoreError::ManifestQuotaExceeded)
+        ));
+        let held = past.inserted(2, 1, false, true);
+        assert!(held.is_ok(), "a held account is never refused: {held:?}");
+    }
+
+    /// Trusted manifest rows are written only from a `ValidatedManifest`: through
+    /// `prepare_trusted_*` and its prepared, guarded insert, here in this module. Every other
+    /// store file touching the table only reads or guards it. A new file naming the table fails
+    /// this test, so a raw write path cannot appear unreviewed.
+    #[test]
+    fn only_this_module_writes_trusted_manifest_rows() {
+        fn visit(dir: &std::path::Path, found: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    visit(&path, found);
+                    continue;
+                }
+                let name = path.to_string_lossy().replace('\\', "/");
+                if !name.ends_with(".rs") || name.contains("/tests/") || name.ends_with("tests.rs")
+                {
+                    continue;
+                }
+                if std::fs::read_to_string(&path)
+                    .unwrap()
+                    .contains("schema::MANIFESTS,")
+                    || std::fs::read_to_string(&path)
+                        .unwrap()
+                        .contains("schema::MANIFESTS)")
+                {
+                    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/src/").replace('\\', "/");
+                    found.push(name.trim_start_matches(&root).to_string());
+                }
+            }
+        }
+        let mut found = Vec::new();
+        visit(
+            std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src")),
+            &mut found,
+        );
+        found.sort();
+        assert_eq!(
+            found,
+            [
+                // Read-only guards of a route card's authority.
+                "hub_card/local_route/commit.rs",
+                "hub_card/local_route/prepare.rs",
+                "hub_card/local_route/removal.rs",
+                // The only writer: prepared inserts from a ValidatedManifest, and releases.
+                "manifest.rs",
+                // The audit read of each held closure's current manifest.
+                "peer_governance.rs",
+                // Salvage reads.
+                "salvage/decoder.rs",
+                "salvage/seeds.rs",
+                // Table creation.
+                "schema_init.rs",
+            ]
+        );
+    }
+
     #[test]
     fn page_record_boundary_is_exact() {
         assert!(validate_page_size(MAX_MANIFEST_PAGE_RECORDS).is_ok());

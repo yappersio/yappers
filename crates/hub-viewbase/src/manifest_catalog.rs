@@ -295,6 +295,31 @@ impl ManifestCatalog {
             return Err(ManifestCatalogError::AnchorAccountMismatch);
         }
         let anchor_generation = trusted_anchor.id_body.generation;
+        // Every device authority a stored manifest lists must be one an authorization in the
+        // anchor's closure granted, exactly: one pass over that closure, then a lookup per entry.
+        let mut authorized = BTreeMap::new();
+        for governance_op_id in anchor.closure_ids.iter() {
+            let Some(operation) = self.governance.get(governance_op_id) else {
+                continue;
+            };
+            let body = &operation.unsigned.id_body;
+            if body.action_kind != hub_core::wire::GovernanceActionKind::AUTHORIZE {
+                continue;
+            }
+            if let Ok(payload) = hub_core::codec::decode_canonical_body::<
+                hub_core::governance::DeviceAuthorizedPayload,
+            >(body.action_payload.as_slice())
+            {
+                authorized.insert(
+                    (payload.device_id, payload.device_generation),
+                    (
+                        payload.signing_public_key,
+                        payload.encryption_public_key,
+                        payload.iroh_endpoint_id,
+                    ),
+                );
+            }
+        }
         let mut candidate = BTreeMap::new();
         for manifest in stored {
             manifest
@@ -312,6 +337,17 @@ impl ManifestCatalog {
             }
             if manifest.id_body.generation > anchor_generation {
                 return Err(ManifestCatalogError::ManifestMismatch);
+            }
+            for entry in manifest.id_body.active_devices.as_slice() {
+                if authorized.get(&(entry.device_id, entry.device_generation))
+                    != Some(&(
+                        entry.signing_public_key,
+                        entry.encryption_public_key,
+                        entry.iroh_endpoint_id,
+                    ))
+                {
+                    return Err(ManifestCatalogError::ManifestMismatch);
+                }
             }
             candidate.insert(manifest.manifest_id, manifest.clone());
         }

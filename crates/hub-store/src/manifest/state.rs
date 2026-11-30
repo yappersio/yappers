@@ -20,10 +20,17 @@ pub(super) const MAX_TRUSTED_MANIFESTS_TOTAL: u64 = 1_000_000;
 pub(super) const MAX_STRANGER_GATE_MANIFESTS_TOTAL: u64 = 200_000;
 pub(super) const MAX_STRANGER_GATE_MANIFEST_BYTES_TOTAL: u64 = 1024 * 1024 * 1024;
 /// Bound class: flood bound on strangers, one stranger's share: the most earlier manifests one
-/// Space account authority carries, plus its current one.
+/// Space account authority carries, plus its current one, each of the largest size. A member's
+/// handshake stores its closure before its manifests, and a member's whole authority always
+/// fits this share, so a long-lived member is never cut by it.
 pub(super) const MAX_STRANGER_MANIFESTS: u64 =
     hub_viewbase::MAX_ROOM_AUTHORITY_HISTORICAL_MANIFESTS as u64 + 1;
-pub(super) const MAX_STRANGER_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
+pub(super) const MAX_STRANGER_MANIFEST_BYTES: u64 =
+    MAX_STRANGER_MANIFESTS * MAX_STORED_MANIFEST_BYTES;
+/// The largest stored trusted manifest row: its value header and the largest legal manifest
+/// encoding (32 active devices and the full extension region).
+pub(super) const MAX_STORED_MANIFEST_BYTES: u64 =
+    (super::VALUE_HEADER_BYTES + hub_core::manifest::MANIFEST_MAX_ENCODING_BYTES) as u64;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct UsageState {
