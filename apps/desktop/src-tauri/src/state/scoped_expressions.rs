@@ -821,9 +821,14 @@ impl DesktopState {
                 create_operation_id,
             )
         };
-        let Ok((_, attachment)) = attachment else {
+        let Ok((marker, attachment)) = attachment else {
             return Ok(());
         };
+        // The shared sticker store answers before any fetch: the same pack,
+        // personal sticker or earlier received copy is not downloaded twice.
+        if hub_app::local_sticker_bytes(&self.app, &marker.sticker_id).is_some() {
+            return Ok(());
+        }
         if !matches!(
             attachment.state,
             hub_app::ScopedAttachmentState::NotDownloaded
