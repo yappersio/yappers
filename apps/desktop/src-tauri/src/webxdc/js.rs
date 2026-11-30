@@ -32,7 +32,7 @@ pub(crate) struct InitialData {
     pub(crate) storage_quota_bytes: usize,
     /// `webxdc.notifications` exists only for a Yapp whose manifest asks for it; this is its
     /// permission when the view opened (every call is checked again by the host).
-    pub(crate) notifications: Option<super::notify::PermissionState>,
+    pub(crate) notifications: Option<crate::yapp_notify::PermissionState>,
     /// The app's look for a Yapp that asked for the Yappers theme (`theme.rs`); none otherwise.
     pub(crate) theme: Option<super::theme::YappTheme>,
 }

@@ -536,9 +536,9 @@ fn a_thread_notice_follows_the_level_and_opens_its_thread() {
 
 fn reminder(
     instance: &str,
-    target: crate::webxdc::notify::ReminderTarget,
-) -> crate::webxdc::notify::Reminder {
-    crate::webxdc::notify::Reminder {
+    target: crate::yapp_notify::ReminderTarget,
+) -> crate::yapp_notify::Reminder {
+    crate::yapp_notify::Reminder {
         instance: instance.to_owned(),
         identity: "hash:a".to_owned(),
         id: "r".to_owned(),
@@ -550,15 +550,15 @@ fn reminder(
     }
 }
 
-fn dm_target() -> crate::webxdc::notify::ReminderTarget {
-    crate::webxdc::notify::ReminderTarget::Direct {
+fn dm_target() -> crate::yapp_notify::ReminderTarget {
+    crate::yapp_notify::ReminderTarget::Direct {
         peer_account_id: "p1".to_owned(),
         message: "m1".to_owned(),
     }
 }
 
-fn channel_target() -> crate::webxdc::notify::ReminderTarget {
-    crate::webxdc::notify::ReminderTarget::Channel {
+fn channel_target() -> crate::yapp_notify::ReminderTarget {
+    crate::yapp_notify::ReminderTarget::Channel {
         space_id: "s1".to_owned(),
         channel_id: "c1".to_owned(),
         message: "m2".to_owned(),
@@ -567,7 +567,7 @@ fn channel_target() -> crate::webxdc::notify::ReminderTarget {
 
 #[test]
 fn a_paused_webview_shows_yapp_reminders_under_the_mutes_and_locks() {
-    let due = crate::webxdc::notify::Due {
+    let due = crate::yapp_notify::Due {
         fire: vec![
             reminder("i1", dm_target()),
             reminder("i2", channel_target()),
@@ -617,7 +617,7 @@ fn a_paused_webview_shows_yapp_reminders_under_the_mutes_and_locks() {
             .all(|notice| notice.body == "You have new activity." && notice.target.is_none())
     );
     let chat_locked = yapp_reminder_notices(&policy(), &due, false, true, |target| {
-        matches!(target, crate::webxdc::notify::ReminderTarget::Direct { .. })
+        matches!(target, crate::yapp_notify::ReminderTarget::Direct { .. })
     });
     assert_eq!(chat_locked[0].body, "New message");
     assert!(chat_locked[0].target.is_none());
@@ -626,7 +626,7 @@ fn a_paused_webview_shows_yapp_reminders_under_the_mutes_and_locks() {
 
 #[test]
 fn late_yapp_reminders_are_one_summary_never_a_burst() {
-    let due = crate::webxdc::notify::Due {
+    let due = crate::yapp_notify::Due {
         fire: vec![],
         missed: (0..30)
             .map(|index| reminder(&format!("i{}", index % 2), dm_target()))

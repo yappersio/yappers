@@ -262,6 +262,7 @@ mod windows_startup;
 #[cfg(windows)]
 #[cfg(feature = "gui")]
 mod windows_update;
+mod yapp_notify;
 
 #[cfg(feature = "gui")]
 use tauri::{AppHandle, Manager};
