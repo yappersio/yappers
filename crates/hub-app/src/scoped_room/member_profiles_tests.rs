@@ -2700,3 +2700,52 @@ async fn a_bot_s_command_list_travels_by_reference_and_is_served_to_members() {
     let _ = joiner_session.stop().await;
     let _ = owner_session.stop().await;
 }
+
+/// External findings 5, B14: a Space's views show member names masked by its word filter --
+/// the member list and every name a lookup hands out, mentions included -- while the signed
+/// profile keeps the name as written.
+#[tokio::test]
+async fn member_names_are_masked_by_the_space_word_filter() {
+    use hub_core::{
+        bounded::BoundedString,
+        room_scoped_control::{RoomWordFilterAction, RoomWordFilterEntry, RoomWordFilterMatch},
+    };
+    let owner = TestAccount::create("ef5-names-owner", "Salak Owner").await;
+    let owner_id = owner.account_id();
+    let room_id = space_with_members(&owner, &[], 1_000);
+    assert_eq!(
+        name_of(&owner, room_id, owner_id).as_deref(),
+        Some("Salak Owner")
+    );
+    let rule = super::word_filter::ScopedWordFilterRule {
+        entries: vec![RoomWordFilterEntry {
+            text: BoundedString::new("salak".to_owned()).expect("an entry"),
+            match_mode: RoomWordFilterMatch::PREFIX,
+            action: RoomWordFilterAction::MASK,
+        }],
+        presets: Vec::new(),
+        hold_days: 7,
+    };
+    owner
+        .app
+        .scoped_rooms()
+        .set_word_filter(&owner.device, room_id, &rule, 2_000)
+        .expect("set the word filter");
+    assert_eq!(
+        name_of(&owner, room_id, owner_id).as_deref(),
+        Some("*** Owner")
+    );
+    let state = super::governance::state(&owner.app, room_id).unwrap();
+    assert_eq!(
+        super::member_profiles::member_display_name(
+            &owner.app, room_id, &state, owner_id, owner_id
+        )
+        .as_deref(),
+        Some("*** Owner")
+    );
+    assert_eq!(
+        super::member_profiles::local_member_name(&owner.app, owner_id).as_deref(),
+        Some("Salak Owner"),
+        "the profile itself keeps its name"
+    );
+}

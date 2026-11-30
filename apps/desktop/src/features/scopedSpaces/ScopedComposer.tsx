@@ -779,9 +779,10 @@ export function ScopedComposer({
       }
       return;
     }
-    if (!(await wordFilter.passes(trimmed, submitted))) return;
-    // #220: the channel and member spans the pickers wrote, in the trimmed text's units.
+    // #220: the channel and member spans the pickers wrote, in the trimmed text's units; the word
+    // filter's check counts the people and roles they name (external findings 5, B10).
     const references = referencesForSend(submitted, trimmed, mention.references(submitted));
+    if (!(await wordFilter.passes(trimmed, submitted, references))) return;
     if (editing !== null) {
       if (trimmed.length === 0 || editing.content.kind !== "available") return;
       setSendState("sending");

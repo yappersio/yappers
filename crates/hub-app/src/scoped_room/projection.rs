@@ -2120,7 +2120,8 @@ impl ScopedRoomUseCases {
             account_id,
             is_owner: state.owner_account_id() == Some(account_id),
             is_local: account_id == local_account_id,
-            display_name: named.as_ref().map(|(name, _)| name.clone()),
+            // External findings 5, B14: shown masked by the Space's word filter.
+            display_name: named.as_ref().map(|(name, _)| self.masked(state, name)),
             membership_operation_id,
             is_admin: state.is_admin(account_id),
             role_ids,
@@ -2761,6 +2762,25 @@ impl ScopedRoomUseCases {
             &body.payload.ext,
         )?;
         facts.held_for_review = shown.review.is_some();
+        // External findings 5, B9: a poll's question and options hold its message as its text
+        // does, so a held poll wakes nobody.
+        if !facts.held_for_review && body.payload.ext.poll.is_some() {
+            let state = governance::state(&self.app, room_id)?;
+            let topic = index::channel_topic(room_id, channel_id)?;
+            if let Some(mut poll) = super::poll_states::view(
+                self.app.store(),
+                topic,
+                create_operation_id,
+                self.local_account_id()?,
+                facts.author,
+                &state,
+                channel_id,
+            )? {
+                facts.held_for_review = self
+                    .filter_poll(&state, room_id, channel_id, create_operation_id, &mut poll)?
+                    .is_some();
+            }
+        }
         Ok(Some(facts))
     }
 

@@ -50,9 +50,10 @@ use hub_room::{
 pub(super) use self::spam::text_fingerprint;
 use super::{
     ScopedRoomError, ScopedRoomUseCases, authoring, channel_settings, governance, index,
-    text_refs::ShownRef,
+    text_refs::{ScopedTextReferenceTarget, ShownRef},
 };
 use crate::StateInvalidationScope;
+use hub_core::channel_message_payload::{TextRef, TextRefTarget};
 
 /// Why AutoMod holds or blocks a message; the review queue names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -261,11 +262,14 @@ impl<'a> AutoModRule<'a> {
 
     /// The link and mention reasons for a text about to be sent now, with no
     /// signed position yet; spam needs one, so a composer does not see it.
+    /// External findings 5, B10: the people and roles `refs` name count as a reader counts
+    /// them.
     fn outgoing_reasons(
         &self,
         state: &GovernanceState,
         account_id: AccountId,
         text: &str,
+        refs: &[ShownRef],
     ) -> Vec<ScopedAutoModReason> {
         let Some(settings) = self.settings() else {
             return Vec::new();
@@ -273,20 +277,7 @@ impl<'a> AutoModRule<'a> {
         if exempt(state, account_id, settings) {
             return Vec::new();
         }
-        let mut reasons = Vec::new();
-        let link_exempt = settings
-            .link_exempt_role
-            .is_some_and(|role| state.member_roles(account_id).contains(&role));
-        if !link_exempt && links::violates(settings.link_mode, &self.domains(), text) {
-            reasons.push(ScopedAutoModReason::Link);
-        }
-        if settings.mention_limit > 0
-            && mentions::count(text) > usize::from(settings.mention_limit)
-            && !holds_moderate(state, account_id)
-        {
-            reasons.push(ScopedAutoModReason::Mentions);
-        }
-        reasons
+        self.text_reasons(state, account_id, text, refs)
     }
 
     fn action_for(&self, reason: ScopedAutoModReason) -> Option<RoomAutoModAction> {
@@ -521,12 +512,38 @@ impl ScopedRoomUseCases {
         state: &GovernanceState,
         account_id: AccountId,
         text: &str,
+        refs: &[TextRef],
     ) -> Vec<(ScopedAutoModReason, RoomAutoModAction)> {
         if state.automod_versions().is_empty() || text.is_empty() {
             return Vec::new();
         }
+        // The usable people and role references of the text, as a reader takes them.
+        let usable: Vec<TextRef> = refs
+            .iter()
+            .copied()
+            .filter(|reference| reference.fits(text))
+            .collect();
+        let named: Vec<ShownRef> = usable
+            .into_iter()
+            .filter_map(|reference| {
+                let target = match reference.target {
+                    TextRefTarget::Member(account_id) => ScopedTextReferenceTarget::Member {
+                        account_id,
+                        named: false,
+                    },
+                    TextRefTarget::Role(role_id) => ScopedTextReferenceTarget::Role { role_id },
+                    TextRefTarget::Channel(_) => return None,
+                };
+                Some(ShownRef {
+                    start: reference.start,
+                    end: reference.end,
+                    replacement: None,
+                    target,
+                })
+            })
+            .collect();
         let rule = AutoModRule::current(state);
-        rule.outgoing_reasons(state, account_id, text)
+        rule.outgoing_reasons(state, account_id, text, &named)
             .into_iter()
             .filter_map(|reason| rule.action_for(reason).map(|action| (reason, action)))
             .collect()

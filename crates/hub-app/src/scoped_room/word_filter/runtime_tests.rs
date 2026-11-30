@@ -707,7 +707,7 @@ fn a_block_is_refused_by_an_honest_sender_and_held_by_every_receiver() {
     catch_up(&owner, &member, room_id, channel_id);
     let check = member
         .rooms()
-        .check_outgoing_text(room_id, "a big SCAM, no pills")
+        .check_outgoing_text(room_id, "a big SCAM, no pills", &[])
         .expect("check the text");
     assert_eq!(check.blocked, ["scam"]);
     assert!(check.held.is_empty());
@@ -1276,7 +1276,7 @@ fn automod_holds_links_and_mentions_but_exempts_the_owner_and_a_role() {
     );
     let check = member
         .rooms()
-        .check_outgoing_text(room_id, "https://example.com and @ada @grace @linus")
+        .check_outgoing_text(room_id, "https://example.com and @ada @grace @linus", &[])
         .expect("check a send");
     assert_eq!(
         check.held_reasons,
@@ -1401,6 +1401,18 @@ fn automod_counts_the_people_and_roles_references_name() {
         },
     ];
     let rooms = member.rooms();
+    // The composer's check counts them as a reader does.
+    let check = rooms
+        .check_outgoing_text(room_id, text, &refs)
+        .expect("check a send");
+    assert_eq!(check.held_reasons, [ScopedAutoModReason::Mentions]);
+    assert!(
+        rooms
+            .check_outgoing_text(room_id, text, &[])
+            .expect("check a send")
+            .held_reasons
+            .is_empty()
+    );
     rooms
         .ensure_writer_lane(member.device(), room_id, channel_id, base + 3 * MINUTE_MS)
         .expect("open the writer lane");
@@ -1542,7 +1554,7 @@ fn automod_blocks_a_link_send_for_an_honest_sender() {
 
     let check = member
         .rooms()
-        .check_outgoing_text(room_id, "read https://example.com")
+        .check_outgoing_text(room_id, "read https://example.com", &[])
         .expect("check the send");
     assert_eq!(check.blocked_reasons, [ScopedAutoModReason::Link]);
     let refused = member.rooms().send_text(

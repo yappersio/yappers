@@ -643,7 +643,7 @@ use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     channel_message_payload::{
         ChannelMessageBody, ChannelMessagePayload, ChannelMessagePayloadExt, ChannelMessageText,
-        TextRef,
+        TextRef, valid_text_refs,
     },
     channel_object::{
         ChannelObjectIdentity, ChannelObjectKind, RoomScopedMessageIdBody,
@@ -4006,7 +4006,7 @@ impl ScopedRoomUseCases {
         text: &str,
     ) -> Result<(), ScopedRoomError> {
         let state = governance::state(&self.app, room_id)?;
-        self.refuse_blocked_text(&state, text)
+        self.refuse_blocked_text(&state, text, &[])
     }
 
     pub fn send_text(
@@ -4055,7 +4055,7 @@ impl ScopedRoomUseCases {
     ) -> Result<ScopedMessageSent, ScopedRoomError> {
         gif.validate().map_err(|_| ScopedRoomError::InvalidGif)?;
         let state = governance::state(&self.app, room_id)?;
-        self.refuse_blocked_text(&state, gif.title.as_str())?;
+        self.refuse_blocked_text(&state, gif.title.as_str(), &[])?;
         let ext = ChannelMessagePayloadExt {
             gif: Some(ChannelMessageGif {
                 version: WireVersion::new(),
@@ -4430,7 +4430,8 @@ impl ScopedRoomUseCases {
         let judged = poll.map(|draft| draft.judged_text(text));
         let judged_text = judged.as_deref().unwrap_or(text);
         if enforce_word_filter {
-            self.refuse_blocked_text(&context_state, judged_text)?;
+            let refs = valid_text_refs(text, &payload.ext);
+            self.refuse_blocked_text(&context_state, judged_text, &refs)?;
         }
         self.anchor_lane(
             device,
@@ -4770,7 +4771,7 @@ impl ScopedRoomUseCases {
         // Test round 1, T34: an edit is refused as a new message would be, before anything
         // is signed; Space flood #1: and paced as one.
         self.refuse_paced_edit(&context_state, channel_id, account_id, now_ms)?;
-        self.refuse_blocked_text(&context_state, text)?;
+        self.refuse_blocked_text(&context_state, text, &refs)?;
         self.anchor_lane(
             device,
             &local_authority,

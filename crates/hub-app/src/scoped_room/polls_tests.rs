@@ -1228,4 +1228,11 @@ fn a_poll_question_and_options_pass_the_word_filter() {
         assert_eq!(options, ["***", "cheap pills", "fine"]);
         assert_eq!(view.review.as_ref().expect("held").entries, ["pills"]);
     }
+    // A poll held for its options wakes nobody.
+    let facts = owner
+        .rooms()
+        .space_wake_message_facts(owner.device(), room, channel, sent.operation_id)
+        .expect("read the wake facts")
+        .expect("the message is known");
+    assert!(facts.held_for_review);
 }

@@ -1535,6 +1535,13 @@ pub(super) fn member_display_names(
     {
         names.insert(local_account_id, profile.display_name.as_str().to_owned());
     }
+    // External findings 5, B14: the Space's word filter masks names in its views as it masks
+    // text; the signed profile is never changed.
+    if !state.word_filter_versions().is_empty() {
+        for name in names.values_mut() {
+            *name = super::word_filter::masked_text(app, state, name);
+        }
+    }
     names
 }
 
