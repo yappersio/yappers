@@ -33,6 +33,7 @@ function channel(id: string, name: string, overrides: Partial<ScopedDashboardCha
 function space(id = SPACE, overrides: Partial<ScopedDashboardSpace> = {}): ScopedDashboardSpace {
   return { spaceId: id, name: "Zebra Crew", ownerAccountId: null, isOwner: false, isMember: true,
     permissions: [], isAdmin: false, channelCount: 2, avatar: AVATAR, archived: false,
+    keysNeedUpdate: false,
     memberCount: 8, onlineCount: 0, unreadCount: 143, mentionCount: 2, mentionsPartial: false, lastActivityMs: 2000,
     channels: [channel(GENERAL, "general", { lastActivityMs: 2000, unreadCount: 100, mentionCount: 2 }),
       channel(VOICE, "Lounge", { channelType: "voice", participants: [

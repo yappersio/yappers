@@ -169,6 +169,9 @@ pub(crate) enum ScopedErrorKind {
     VoiceCallFull,
     VoiceCallFullCapacity,
     VoiceCallNeedsUpdate,
+    /// The Space holds governance this build cannot apply, so it refuses key rotations and
+    /// channel access grants until an update.
+    KeysNeedUpdate,
     /// A shared invite or join link carries a critical extension field this
     /// build does not know: update to open it.
     LinkNeedsNewerApp,
@@ -282,6 +285,7 @@ impl ScopedErrorKind {
             Self::VoiceCallFull => "scoped_voice_call_full",
             Self::VoiceCallFullCapacity => "scoped_voice_call_full_capacity",
             Self::VoiceCallNeedsUpdate => "scoped_voice_call_needs_update",
+            Self::KeysNeedUpdate => "scoped_keys_need_update",
             Self::LinkNeedsNewerApp => "scoped_link_needs_newer_app",
             Self::SendPaced => "scoped_send_paced",
             Self::SpaceLockedDown => "scoped_space_locked_down",
@@ -581,6 +585,7 @@ struct ScopedSpaceSummaryDto {
     channel_count: u32,
     avatar: Option<ScopedSpaceAvatarSummaryDto>,
     archived: bool,
+    keys_need_update: bool,
 }
 
 /// `available` says whether this device already holds the avatar's
@@ -1064,6 +1069,7 @@ fn scoped_space_summary_dto(summary: ScopedSpaceSummary) -> ScopedSpaceSummaryDt
             available: avatar.available,
         }),
         archived: summary.archived,
+        keys_need_update: summary.keys_need_update,
     }
 }
 
@@ -1763,6 +1769,7 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         E::TimedOut { .. } => ScopedErrorKind::TimedOut,
         E::NewcomerProbation { .. } => ScopedErrorKind::NewcomerProbation,
         E::VoiceCallFull { reason, .. } => voice_call_full_kind(*reason),
+        E::KeysNeedUpdate { .. } => ScopedErrorKind::KeysNeedUpdate,
         E::KeyBundle(_) => ScopedErrorKind::Internal,
         E::LossBatchTooLarge { .. } => ScopedErrorKind::ChangeTooLarge,
         E::PendingSend(_) => ScopedErrorKind::StorageUnavailable,
@@ -3830,6 +3837,7 @@ mod tests {
                 "isAdmin",
                 "isMember",
                 "isOwner",
+                "keysNeedUpdate",
                 "name",
                 "ownerAccountId",
                 "permissions",

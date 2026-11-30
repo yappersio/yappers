@@ -7,7 +7,7 @@ import type { CommandGroup, CommandIntent, CommandRecent, CommandResult } from "
 
 function space(spaceId: string, overrides: Partial<ScopedSpaceSummary> = {}): ScopedSpaceSummary {
   return { spaceId, name: spaceId, ownerAccountId: null, isOwner: false, isMember: true,
-    permissions: [], isAdmin: false, channelCount: 0, avatar: null, archived: false, ...overrides };
+    permissions: [], isAdmin: false, channelCount: 0, avatar: null, archived: false, keysNeedUpdate: false, ...overrides };
 }
 function dashboard(spaceId: string, lastActivityMs: number | null): ScopedSpaceDashboard {
   return { spaceId, lastActivityMs, memberCount: 1, onlineCount: null, unreadCount: 0,

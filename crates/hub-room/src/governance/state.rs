@@ -278,6 +278,9 @@ pub struct GovernanceState {
     /// while no update carries one (the default is `pg-13`).
     giphy_rating: Option<hub_core::giphy::GiphyRating>,
     archived: bool,
+    /// Whether a critical record this build cannot apply, by a `MANAGE_SPACE`
+    /// holder, stands: this build then signs no key management here.
+    keys_need_update: bool,
     avatar: Option<ScopedSpaceAvatarState>,
     join_policy: Option<(RoomOperationId, RoomScopedJoinPolicy)>,
     infrastructure: Option<(RoomOperationId, RoomSpaceInfrastructureSetAction)>,
@@ -439,6 +442,7 @@ impl GovernanceState {
             description: None,
             giphy_rating: None,
             archived: false,
+            keys_need_update: false,
             avatar: None,
             join_policy: None,
             infrastructure: None,
@@ -551,6 +555,7 @@ impl GovernanceState {
             name,
             description,
             archived,
+            keys_need_update,
             avatar,
             join_policy,
             infrastructure,
@@ -1535,6 +1540,15 @@ impl GovernanceState {
     #[must_use]
     pub fn name(&self) -> Option<&RoomName> {
         self.name.as_ref()
+    }
+
+    /// Review of never-brick SP-3: whether a critical record this build
+    /// cannot apply, by a `MANAGE_SPACE` holder, stands, so this build signs
+    /// no key rotation, access grant or owed rotation here: the Space shows
+    /// "update to keep managing keys". Everything else goes on.
+    #[must_use]
+    pub fn keys_need_update(&self) -> bool {
+        self.keys_need_update
     }
 
     /// Whether an effective `SPACE_ARCHIVED` deleted the Space, for good.

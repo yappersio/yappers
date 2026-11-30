@@ -11,6 +11,7 @@ function space(permissions: ScopedPermission[], extra: Record<string, unknown> =
   return {
     spaceId: SPACE, name: "Space", ownerAccountId: null, isOwner: false, isMember: true,
     permissions, isAdmin: false, channelCount: 0, avatar: null, archived: false,
+    keysNeedUpdate: false,
     ...extra,
   };
 }
@@ -22,7 +23,7 @@ function group(extra: Partial<GroupInfo> = {}): GroupInfo {
     previewOperationId: null, unreadCount: null, unreadPartial: false, ongoingCall: false,
     revision: 0, isOwner: false, isAdmin: false, canInvite: true, canEditInfo: false,
     canStream: true, everyoneInvites: true, everyoneEdits: false, requiresApproval: false,
-    history: "from_join", syncing: false, archived: false, locked: false,
+    history: "from_join", syncing: false, archived: false, keysNeedUpdate: false, locked: false,
     ...extra,
   };
 }

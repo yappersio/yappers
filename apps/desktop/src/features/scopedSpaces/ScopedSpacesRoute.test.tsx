@@ -70,6 +70,7 @@ describe("ScopedSpacesRoute", () => {
       spaceList: { kind: "spaceList", status: "ready", requestGeneration: 1, errorCode: null, syncing: [], spaces: [{
         spaceId: SPACE_ID, name: "Tokyo Crew", ownerAccountId: null, isOwner: false, isMember: true,
         permissions: [], isAdmin: false, channelCount: 2, avatar: null, archived: false,
+        keysNeedUpdate: false,
       }] },
     };
     const html = renderRouteAt("/spaces");

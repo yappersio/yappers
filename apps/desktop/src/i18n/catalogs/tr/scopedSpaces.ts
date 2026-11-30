@@ -639,6 +639,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   wakerHelp: "Bu cihaz açıkken uyuyan her üyenin kendi posta kutusundan içeriksiz bir uyandırma gönderir.",
   wakerNotSaved: "Uyandırma ayarı kaydedilmedi. Tekrar dene.",
   wakerNotPermitted: "Rolün bu Space'in üyelerini uyandırmaya izin vermiyor.",
+  keysNeedUpdate: "Bu Space'in anahtarlarını yönetmeye devam etmek için Yappers'ı güncelle.",
   settingsPanelTitle: "Space ayarları",
   joinPolicyHeading: "Kimler katılabilir",
   joinPolicyLoading: "Katılım ayarı yükleniyor…",

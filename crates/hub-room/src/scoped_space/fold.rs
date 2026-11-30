@@ -3367,8 +3367,9 @@ fn authorize_governance(
         return ScopedAuthorization::Reject(ScopedRejectReason::ClockBeforeParent);
     }
     // Review G2: nor before, beyond the slack, any record it names or the
-    // grant it removes.
-    if crate::governance::subject::is_loss(&decoded)
+    // grant it removes; never-brick SP-1: nor is a channel creation.
+    if (crate::governance::subject::is_loss(&decoded)
+        || matches!(decoded, DecodedRoomScopedControlAction::ChannelCreated(_)))
         && governance_named(operation, &decoded)
             .into_iter()
             .any(|named| {
@@ -7598,24 +7599,6 @@ fn authorize_denial(
     // Every denial, a leave included, meets the owner it faces (ADR 0063 F6).
     if state.owner_facing(&place, action.subject_account_id) {
         return ScopedAuthorization::NoEffect(ScopedRejectReason::OwnerCannotBeDenied);
-    }
-    // Never-brick SP-4: a ban that had seen an effective ban of its subject no
-    // unban it had seen lifts adds nothing.
-    if action.kind == RoomScopedDenialKind::ACCOUNT_BANNED && verdict == ScopedAuthorization::Admit
-    {
-        let past = causal_past(state, operation);
-        let already = state.denials.iter().any(|(denial_id, denial)| {
-            denial.kind == RoomScopedDenialKind::ACCOUNT_BANNED
-                && denial.subject_account_id == action.subject_account_id
-                && past.contains(denial_id)
-                && !state
-                    .unbans
-                    .get(denial_id)
-                    .is_some_and(|unbans| unbans.iter().any(|unban_id| past.contains(unban_id)))
-        });
-        if already {
-            return ScopedAuthorization::NoEffect(ScopedRejectReason::AlreadyBanned);
-        }
     }
     let by_owner = state.owned_link(operation).is_ok();
     if verdict != ScopedAuthorization::Admit

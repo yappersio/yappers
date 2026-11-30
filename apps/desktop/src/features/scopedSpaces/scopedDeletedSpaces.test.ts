@@ -37,6 +37,7 @@ function space(spaceId: string, name: string, overrides: Partial<ScopedSpaceSumm
     channelCount: 1,
     avatar: null,
     archived: false,
+    keysNeedUpdate: false,
     ...overrides,
   };
 }

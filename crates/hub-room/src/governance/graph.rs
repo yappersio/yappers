@@ -71,6 +71,10 @@ pub(super) enum Watch {
     LinkClass([u8; 32]),
     /// Every denial of one account signed by another account (ADR 0063 F1).
     ForeignDenial(AccountId),
+    /// Every record this build cannot apply whose unknown part is critical
+    /// (P-FORWARD-COMPAT slice 4): what holds key management back
+    /// ([`super::GovernanceEvaluator::keys_need_update`]).
+    CriticalUnknown,
     /// Every title record (ADR 0063 F7: an ownership offer, acceptance or
     /// close) of one device chain, so a removed device's record reads only
     /// its own chain's title records (opus-governance M2).
@@ -3293,6 +3297,11 @@ impl Graph {
                 touched.push(Watch::ThreadFlags(update.thread_id));
             }
             _ => {}
+        }
+        if let DecodedRoomScopedControlAction::Unknown(unknown) = record.action
+            && unknown.is_critical()
+        {
+            touched.push(Watch::CriticalUnknown);
         }
         touched
     }

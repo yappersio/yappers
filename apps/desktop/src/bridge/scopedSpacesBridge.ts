@@ -110,7 +110,8 @@ export interface ScopedSpaceSummary {
   avatar: ScopedSpaceAvatarSummary | null;
   /** Whether its owner deleted the Space: the members see it as deleted and remove it by leaving. */
   archived: boolean;
-  /** The Space holds governance this build cannot apply: it offers no management until an update. */
+  /** The Space holds governance this build cannot apply: key rotations and access grants wait for an update. */
+  keysNeedUpdate: boolean;
 }
 
 /**
@@ -277,6 +278,7 @@ function parseScopedSpaceSummary(value: unknown): ScopedSpaceSummary {
       "channelCount",
       "avatar",
       "archived",
+      "keysNeedUpdate",
     ],
     "Scoped space summary",
   );
@@ -293,6 +295,7 @@ function parseScopedSpaceSummary(value: unknown): ScopedSpaceSummary {
   assertSafeCount(summary.channelCount, "Scoped space summary channelCount", U32_MAX);
   const avatar = summary.avatar === null ? null : parseScopedSpaceAvatarSummary(summary.avatar);
   assertBoolean(summary.archived, "Scoped space summary archived");
+  assertBoolean(summary.keysNeedUpdate, "Scoped space summary keysNeedUpdate");
   return {
     spaceId: summary.spaceId,
     name: summary.name,
@@ -304,6 +307,7 @@ function parseScopedSpaceSummary(value: unknown): ScopedSpaceSummary {
     channelCount: summary.channelCount,
     avatar,
     archived: summary.archived,
+    keysNeedUpdate: summary.keysNeedUpdate,
   };
 }
 

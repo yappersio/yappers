@@ -235,8 +235,11 @@
 //! list, bans and key epochs moving. A critical one (an odd code or a
 //! critical field) is no different (owner decision 2026-11-29, never-brick
 //! SP-3): it lacks effect itself, changes no other record's verdict and never
-//! stops a device from signing, so no single record can freeze a Space. A
-//! newer build folds the same stored bytes with the kind known.
+//! stops a device from signing, so no single record can freeze a Space. Only key management
+//! waits while one by a `MANAGE_SPACE` holder stands
+//! ([`GovernanceEvaluator::keys_need_update`]): a rule this build cannot read
+//! may have narrowed who reads the channels. A newer build folds the same
+//! stored bytes with the kind known.
 //!
 //! # Checkpoints
 //!
@@ -1545,6 +1548,21 @@ impl GovernanceEvaluator {
         self.graph
             .get(operation_id)
             .map_or(1, |node| self.cuts.size(node))
+    }
+
+    /// Review of never-brick SP-3: whether an admitted critical record this
+    /// build cannot apply, by a `MANAGE_SPACE` holder, stands. Such a record
+    /// may restrict who reads the channels under a rule this build cannot
+    /// read, so while it stands this device signs no key rotation, access
+    /// grant or owed rotation (`hub_app`'s authoring gate); every other
+    /// record, and every verdict, is unaffected.
+    #[must_use]
+    pub fn keys_need_update(&self) -> bool {
+        let ctx = rules::Ctx::new(&self.graph, &self.cuts, self.now_ms);
+        self.graph
+            .bucket(Watch::CriticalUnknown)
+            .iter()
+            .any(|node| self.graph.nodes[*node].verdict.is_admitted() && ctx.manages_space(*node))
     }
 
     /// Whether an anchor naming `heads` holds the loss `loss` (P-SPACE-AUTHZ

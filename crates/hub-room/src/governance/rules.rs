@@ -4961,6 +4961,13 @@ impl<'a> Ctx<'a> {
         Ok(self.standing(node)?.verdict(needed, denied))
     }
 
+    /// Whether `node`'s author holds `MANAGE_SPACE` at it: only such an
+    /// author's critical unknown record holds key management back.
+    pub(super) fn manages_space(&self, node: NodeId) -> bool {
+        self.standing(node)
+            .is_ok_and(|standing| standing.holds(RoomPermissions::MANAGE_SPACE))
+    }
+
     fn require_info(&self, node: NodeId, denied: ScopedRejectReason) -> Judged<GovernanceVerdict> {
         let standing = self.standing(node)?;
         let manage = standing.verdict(RoomPermissions::MANAGE_SPACE, denied);
@@ -5123,8 +5130,10 @@ impl<'a> Ctx<'a> {
         // record it names -- the authority it relies on, the versions it
         // supersedes, what it read -- or the grant it removes, so a loss
         // reaches back at most to its author's appointment and to its
-        // subject's grant.
-        if subject::is_loss(&record.action)
+        // subject's grant. Never-brick SP-1: so is a channel creation, so it
+        // reaches back at most to the authority it names and cannot be dated
+        // out of the creation rate's window.
+        if (subject::is_loss(&record.action) || matches!(record.action, Action::ChannelCreated(_)))
             && record
                 .named()
                 .into_iter()
@@ -8281,12 +8290,6 @@ impl<'a> Ctx<'a> {
         if self.owner_facing(node, subject) {
             return Ok(no_effect(Reason::OwnerCannotBeDenied));
         }
-        if kind == RoomScopedDenialKind::ACCOUNT_BANNED
-            && verdict.is_effective()
-            && self.already_banned(node, subject)
-        {
-            return Ok(no_effect(Reason::AlreadyBanned));
-        }
         if !verdict.is_effective() || leave || standing.owner {
             return Ok(verdict);
         }
@@ -8294,32 +8297,6 @@ impl<'a> Ctx<'a> {
             return Ok(no_effect(Reason::PrivilegedSubject));
         }
         Ok(verdict)
-    }
-
-    /// Whether the ban `node` of `account` had seen an effective ban of it
-    /// that no unban it had seen lifts (never-brick SP-4): such a ban adds
-    /// nothing and has no effect, so honest bans of one account never pile
-    /// up past what one unban names. Read off `node`'s own causal past on
-    /// the member subject only, so every device judges it alike, and an
-    /// unban it had not seen never revives it.
-    fn already_banned(&self, node: NodeId, account: AccountId) -> bool {
-        let subject = SubjectId::Member(account);
-        let seen: Vec<NodeId> = self
-            .effective_of(subject)
-            .filter(|other| *other != node && self.dominates(node, subject, *other))
-            .collect();
-        seen.iter().any(|ban| {
-            self.is_ban(*ban) && {
-                let ban_id = self.record(*ban).id();
-                !seen.iter().any(|other| {
-                    matches!(
-                        &self.record(*other).action,
-                        Action::ObservedUnban(unban)
-                            if unban.observed_ban_ids.as_slice().contains(&ban_id)
-                    )
-                })
-            }
-        })
     }
 
     /// An unban (today's `authorize_observed_unban`): of bans of its subject

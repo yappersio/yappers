@@ -236,6 +236,11 @@ pub struct ScopedSpaceSummary {
     /// decision 72): its members see it as deleted and remove it by leaving.
     /// The owner's own deleted Space is never listed.
     pub archived: bool,
+    /// Review of never-brick SP-3: the Space holds a critical governance
+    /// record this build cannot apply, by a `MANAGE_SPACE` holder, so this
+    /// device signs no key rotation or access grant there: it shows "update
+    /// to keep managing keys". Everything else goes on.
+    pub keys_need_update: bool,
 }
 
 /// How this device is getting on with a Space the local account's directory
@@ -1335,6 +1340,7 @@ impl ScopedRoomUseCases {
                     channel_count,
                     avatar,
                     archived,
+                    keys_need_update: state.keys_need_update(),
                 }))
             })();
             match result {

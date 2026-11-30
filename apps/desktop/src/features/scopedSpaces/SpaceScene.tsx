@@ -127,7 +127,8 @@ import { scopedChannelCapabilities } from "./scopedChannelPermissionsModel";
 import { jumpToScopedMessage, type ScopedJumpOutcome, type ScopedJumpTarget } from "./scopedSearchJump";
 import { clearScopedSearch, scopedSearchStore } from "./scopedSearchQuery";
 import { leaveOnScreen, showOnScreen } from "./scopedOnScreen";
-import { scopedMayMirror, scopedSpaceCapabilities } from "./scopedSpaceCapabilities";
+import { HubCallout } from "../../shared/ui/primitive/HubCallout";
+import { scopedMayMirror, scopedSpaceCapabilities, showKeysNeedUpdateBanner } from "./scopedSpaceCapabilities";
 import {
   fetchScopedChannelAccess,
   fetchScopedJoinRequests,
@@ -934,6 +935,9 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
 
   let nav: ReactNode = (
     <>
+      {showKeysNeedUpdateBanner(space ?? null) && (
+        <HubCallout tone="warning" className="space-keys-need-update" title={text.keysNeedUpdate} />
+      )}
       {canInvite && <ScopedJoinRequestsNotice spaceId={spaceId} />}
       <ScopedHeldMessagesNotice count={heldCount} onReview={openHeldMessages} />
       <ScopedChannelSidebar

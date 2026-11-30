@@ -28,6 +28,7 @@ function space(spaceId: string, overrides: Partial<ScopedSpaceSummary> = {}): Sc
     channelCount: 0,
     avatar: null,
     archived: false,
+    keysNeedUpdate: false,
     ...overrides,
   };
 }

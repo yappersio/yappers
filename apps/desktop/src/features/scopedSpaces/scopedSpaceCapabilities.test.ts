@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { ScopedPermission } from "../../bridge/scopedRolesBridge";
 
-import { scopedMayMirror, scopedSpaceCapabilities } from "./scopedSpaceCapabilities";
+import { scopedMayMirror, scopedSpaceCapabilities, showKeysNeedUpdateBanner } from "./scopedSpaceCapabilities";
 
 const EVERY_PERMISSION: ScopedPermission[] = [
   "add_reactions",
@@ -107,5 +107,22 @@ describe("scopedMayMirror", () => {
     expect(scopedMayMirror({ isOwner: false, permissions: DEFAULTS })).toBe(false);
     expect(scopedMayMirror({ isOwner: false, permissions: [...DEFAULTS, "manage_channels", "manage_roles"] })).toBe(false);
     expect(scopedMayMirror(null)).toBe(false);
+  });
+});
+
+describe("showKeysNeedUpdateBanner", () => {
+  const space = (overrides: Partial<Parameters<typeof showKeysNeedUpdateBanner>[0] & object> = {}) =>
+    ({ isOwner: false, isAdmin: false, permissions: DEFAULTS, keysNeedUpdate: true, ...overrides });
+
+  it("shows to a manager of a Space that needs a key update", () => {
+    expect(showKeysNeedUpdateBanner(space({ isOwner: true }))).toBe(true);
+    expect(showKeysNeedUpdateBanner(space({ isAdmin: true }))).toBe(true);
+    expect(showKeysNeedUpdateBanner(space({ permissions: [...DEFAULTS, "manage_roles"] }))).toBe(true);
+  });
+
+  it("stays hidden for plain members, current Spaces and unknown Spaces", () => {
+    expect(showKeysNeedUpdateBanner(space())).toBe(false);
+    expect(showKeysNeedUpdateBanner(space({ isOwner: true, keysNeedUpdate: false }))).toBe(false);
+    expect(showKeysNeedUpdateBanner(null)).toBe(false);
   });
 });

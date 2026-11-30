@@ -40,7 +40,10 @@
 //! be pulled again later: a flood of signed but invalid records costs the
 //! room a bounded amount of judging under its lock.
 //!
-//! **Authoring.** [`sign`] signs a record with the header the evaluator
+//! **Authoring.** While the room holds a critical record this build cannot
+//! apply by a `MANAGE_SPACE` holder, [`sign`] refuses key rotations and
+//! access grants alone ([`ScopedRoomError::KeysNeedUpdate`]).
+//! [`sign`] signs a record with the header the evaluator
 //! drafts (`hub_room::GovernanceEvaluator::draft_header`), inserts it, and
 //! refuses it unless it is effective -- what the fold's `require_admit`
 //! checked before. A refused record leaves the evaluator again at once: when
@@ -1469,6 +1472,24 @@ fn authored_refusal(verdict: Option<&GovernanceVerdict>) -> ScopedRoomError {
     }
 }
 
+/// Review of never-brick SP-3: the key management this build signs no more
+/// while the room's governance holds a critical record it cannot apply, by a
+/// `MANAGE_SPACE` holder (`hub_room::GovernanceEvaluator::keys_need_update`):
+/// a key rotation (an owed rotation's payment is one) and a channel access
+/// grant. Such a record may narrow who reads the channels under a rule this
+/// build cannot read, so sealing keys under the member list it knows could
+/// reach someone that rule removed. A channel's first epoch, every other
+/// record and every verdict go on.
+fn manages_keys(action: &DecodedRoomScopedControlAction) -> bool {
+    match action {
+        DecodedRoomScopedControlAction::ChannelKeyEpoch(announcement) => {
+            announcement.epoch.previous_epoch_id.is_some()
+        }
+        DecodedRoomScopedControlAction::ChannelAccessGranted(_) => true,
+        _ => false,
+    }
+}
+
 /// Signs `control`, a governance action, as `author`'s `device`'s next
 /// record in `scope` after `batch` -- the uncommitted records of the same
 /// batch authored before it, in dependency order
@@ -1615,6 +1636,9 @@ fn sign_with_pending(
         *guard = None;
     }
     let governance = current(app, room_id, &mut guard)?;
+    if manages_keys(&action) && governance.evaluator.keys_need_update() {
+        return Err(ScopedRoomError::KeysNeedUpdate { room_id });
+    }
     let opened = governance.uncommitted.is_none();
     governance.begin();
     // The author's own record is not future-dated to itself, but its clock
@@ -1644,8 +1668,11 @@ fn sign_with_pending(
     let stamp = authoring::chain_stamp(app.store(), scope, &causal_parents, batch, now_ms)?;
     let stamp = authoring::previous_stamp(app.store(), scope, previous, batch, stamp)?;
     // Review G2: a loss is never dated before what it names, beyond the
-    // slack, which every member refuses.
-    let stamp = if has_frontier(&action) {
+    // slack, which every member refuses; never-brick SP-1: nor is a channel
+    // creation.
+    let stamp = if has_frontier(&action)
+        || matches!(action, DecodedRoomScopedControlAction::ChannelCreated(_))
+    {
         let anchor: Vec<RoomOperationId> = control
             .ext
             .anchor

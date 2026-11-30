@@ -24,6 +24,7 @@ function space(spaceId: string, name: string, extra: Partial<ScopedSpaceSummary>
     channelCount: 2,
     avatar: null,
     archived: false,
+    keysNeedUpdate: false,
     ...extra,
   };
 }

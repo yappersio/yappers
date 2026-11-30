@@ -669,6 +669,7 @@ export const scopedSpacesMessages = {
   wakerHelp: "Sends a content-free wake through each sleeping member's own mailbox while this device is open.",
   wakerNotSaved: "The wake switch wasn't saved. Try again.",
   wakerNotPermitted: "Your role doesn't allow waking this Space's members.",
+  keysNeedUpdate: "Update Yappers to keep managing this Space's keys.",
   settingsPanelTitle: "Space settings",
   joinPolicyHeading: "Who can join",
   joinPolicyLoading: "Loading join policy…",

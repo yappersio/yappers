@@ -5287,6 +5287,8 @@ fn a_critical_unknown_record_lacks_effect_whoever_signs_it() {
             no_effect(ScopedRejectReason::UnknownToThisBuild),
             "code {code}"
         );
+        // A member without MANAGE_SPACE never holds key management back.
+        assert!(!evaluator.keys_need_update(), "code {code}");
     }
     // An author with no member standing is still refused.
     let mut story = Story::new(&cast, 75, member_bits());
@@ -5301,8 +5303,9 @@ fn a_critical_unknown_record_lacks_effect_whoever_signs_it() {
             ScopedRejectReason::UnknownToThisBuild
         ))
     );
-    // The owner's is stored without effect too; the existing owner-unknown
-    // regression also checks arrival-order convergence.
+    // The owner's is stored without effect too, and, being critical and by a
+    // MANAGE_SPACE holder, holds key management back; the existing
+    // owner-unknown regression also checks arrival-order convergence.
     let mut story = Story::new(&cast, 74, member_bits());
     let (unknown, input) = unknown_record(&mut story, 101, vec![]);
     let mut inputs = story.inputs();
@@ -5312,6 +5315,8 @@ fn a_critical_unknown_record_lacks_effect_whoever_signs_it() {
         verdict(&evaluator, unknown),
         no_effect(ScopedRejectReason::UnknownToThisBuild)
     );
+    assert!(evaluator.keys_need_update());
+    assert!(evaluator.state().keys_need_update());
 }
 
 /// P-FORWARD-COMPAT slice 4 (P-MODERATION-SCALE section 7): a record of a
@@ -5341,6 +5346,8 @@ fn unknown_critical_record_is_kept_and_what_rests_on_it_applies() {
     assert_eq!(verdict(&evaluator, kick), GovernanceVerdict::Effective);
     assert_eq!(evaluator.membership(MEMBER), None);
     assert_eq!(evaluator.membership(THIRD), Some(third));
+    // Review of never-brick SP-3: only key management waits for an update.
+    assert!(evaluator.keys_need_update());
     let expected: Vec<(RoomOperationId, GovernanceVerdict)> = evaluator
         .verdicts()
         .map(|(operation_id, verdict)| (operation_id, verdict.clone()))
@@ -12624,6 +12631,40 @@ fn channel_creations_past_the_rate_have_no_effect_and_take_no_earlier_channel() 
     let (_, other) = story.create_channel(1);
     let evaluator = evaluate(&story.inputs());
     assert_eq!(verdict(&evaluator, other), GovernanceVerdict::Effective);
+    let _ = (member, third);
+}
+
+/// Never-brick SP-1, backdating: a channel creation dated before a record it
+/// names -- here its author's own membership, which its authority names --
+/// beyond the future-dated slack is refused, so a creation cannot be dated out
+/// of the creation rate's window. One dated after it stands, in both arrival
+/// orders.
+#[test]
+fn a_channel_creation_dated_before_what_it_names_is_refused() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 457, member_bits());
+    story.builder.step += 2 * 600_000;
+    let (member, third) = join_both(&mut story);
+    let joined_step = story.builder.step;
+    story.builder.step -= 2 * 400_000;
+    let (_, backdated) = story.create_channel(2);
+    story.builder.step = joined_step;
+    let (_, honest) = story.create_channel(3);
+    // The fold oracle reads no header, so the named records are the
+    // evaluator's alone (as for review G1's backdated rotation).
+    let inputs = story.inputs();
+    let mut reversed = inputs.clone();
+    reversed.reverse();
+    for order in [inputs, reversed] {
+        let evaluator = evaluate(&order);
+        assert_eq!(
+            verdict(&evaluator, backdated),
+            GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+                ScopedRejectReason::ClockBeforeParent,
+            ))
+        );
+        assert_eq!(verdict(&evaluator, honest), GovernanceVerdict::Effective);
+    }
     let _ = (member, third);
 }
 

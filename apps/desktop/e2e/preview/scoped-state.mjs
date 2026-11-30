@@ -422,6 +422,7 @@ export function spaceSummary(space, account) {
     channelCount: listedChannels(space, account).length,
     avatar: space.avatar === null ? null : { ...space.avatar },
     archived: space.archived === true,
+    keysNeedUpdate: space.keysNeedUpdate === true,
   };
 }
 

@@ -60,6 +60,13 @@ export function scopedSpaceCapabilities(space: CapabilitySource | null): ScopedS
   };
 }
 
+/** Whether the key-update banner shows: the Space holds governance this build cannot apply and the local account manages it. */
+export function showKeysNeedUpdateBanner(space: (CapabilitySource & { isAdmin: boolean; keysNeedUpdate: boolean }) | null): boolean {
+  if (space === null || !space.keysNeedUpdate) return false;
+  return space.isOwner || space.isAdmin ||
+    (["manage_channels", "manage_space", "manage_roles"] as const).some((p) => space.permissions.includes(p));
+}
+
 /**
  * Whether the local account may mirror `space` on this device: its owner, or a holder of
  * `manage_space` or `mirror_space` (an Admin holds both). The mirror switch shows only then; the backend refuses

@@ -697,6 +697,7 @@ export const scopedSpacesMessages = {
   wakerHelp: "Envía un aviso sin contenido por el buzón de cada miembro dormido mientras este dispositivo está abierto.",
   wakerNotSaved: "El interruptor de aviso no se guardó. Inténtalo de nuevo.",
   wakerNotPermitted: "Tu rol no permite despertar a los miembros de este Space.",
+  keysNeedUpdate: "Actualiza Yappers para seguir gestionando las claves de este Space.",
   settingsPanelTitle: "Ajustes del Space",
   joinPolicyHeading: "Quién puede unirse",
   joinPolicyLoading: "Cargando la política de unión…",

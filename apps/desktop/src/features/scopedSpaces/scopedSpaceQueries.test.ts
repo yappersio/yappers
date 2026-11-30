@@ -115,6 +115,7 @@ describe("fetchScopedSpaceList", () => {
       channelCount: 0,
       avatar: null,
       archived: false,
+      keysNeedUpdate: false,
     };
     vi.mocked(scopedListSpaces).mockResolvedValue({ spaces: [space], syncing: [] });
     await fetchScopedSpaceList(store);

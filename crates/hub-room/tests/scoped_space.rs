@@ -6403,12 +6403,12 @@ fn build_small_space(permissions: RoomPermissions) -> SmallSpace {
     }
 }
 
-/// An unban lifts exactly the bans it names (ADR 0055 owner decision 28),
-/// and a ban that had seen MEMBER banned already has no effect (never-brick
-/// SP-4), even when an unban it never saw lifts the ban it had seen -- and
-/// lifting every ban restores no membership.
+/// An unban lifts exactly the bans it names (ADR 0055 owner decision 28):
+/// a ban concurrent with it, which it never saw, stays in force until a
+/// later unban names that one too -- and lifting every ban restores no
+/// membership.
 #[test]
-fn a_repeated_ban_concurrent_with_an_unban_adds_nothing() {
+fn concurrent_ban_and_unban_leave_the_unseen_ban_in_force() {
     let world = build_world();
     let owner_second_device = device(9);
     let accept_id = world.accept_op.unsigned.operation_id;
@@ -6447,13 +6447,13 @@ fn a_repeated_ban_concurrent_with_an_unban_adds_nothing() {
     let state = reduce_scoped_space(world.room, &ops).unwrap();
     assert!(state.is_effective(unban.unsigned.operation_id));
     assert_eq!(
-        state.ineffective_reason(second_ban_id),
-        Some(&ScopedRejectReason::AlreadyBanned)
+        state.effective_bans(MEMBER).collect::<Vec<_>>(),
+        vec![second_ban_id]
     );
-    assert!(state.effective_bans(MEMBER).next().is_none());
     assert_eq!(ended_by(&state, first_ban_id), vec![accept_id]);
-    // The second ban, without effect, ends nothing.
-    assert!(state.denial(second_ban_id).is_none());
+    // The first ban, which the second follows, already ended MEMBER's only
+    // incarnation.
+    assert!(ended_by(&state, second_ban_id).is_empty());
     let mut reversed = ops;
     reversed.reverse();
     assert_eq!(reduce_scoped_space(world.room, &reversed).unwrap(), state);

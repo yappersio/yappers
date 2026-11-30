@@ -514,10 +514,6 @@ pub enum ScopedRejectReason {
     SendMessagePermissionDenied,
     #[error("the owner the denial had seen can be neither kicked nor banned, nor leave")]
     OwnerCannotBeDenied,
-    /// Never-brick SP-4: the ban had seen an effective ban of its subject
-    /// that no unban it had seen lifts, so it adds nothing.
-    #[error("the account is already banned")]
-    AlreadyBanned,
     #[error("denial author and subject do not bind as a kick, ban or leave")]
     InvalidDenialContext,
     #[error("kick or leave names no membership incarnation of its subject")]

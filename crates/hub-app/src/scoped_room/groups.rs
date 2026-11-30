@@ -221,6 +221,8 @@ pub struct ScopedGroupInfo {
     pub history: RoomHistoryEntitlement,
     pub syncing: bool,
     pub archived: bool,
+    /// Review of never-brick SP-3: see `ScopedSpaceSummary::keys_need_update`.
+    pub keys_need_update: bool,
 }
 #[derive(Clone, Debug)]
 pub struct ScopedGroupApprovalRequest {
@@ -306,6 +308,7 @@ impl ScopedRoomUseCases {
         Ok(ScopedGroupInfo {
             preview_members,
             archived: state.is_archived(),
+            keys_need_update: state.keys_need_update(),
             avatar_operation_id: state.space_avatar().map(|avatar| avatar.operation_id),
             last_activity_ms: latest.map(|row| row.0).unwrap_or_else(|| {
                 state

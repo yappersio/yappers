@@ -29,6 +29,7 @@ const avatar = { operationId: OP, mediaType: "image/png", pixelWidth: 8, pixelHe
 const summary = (photo: ScopedSpaceSummary["avatar"]): ScopedSpaceSummary => ({
   spaceId: SPACE, name: "Family", ownerAccountId: null, isOwner: false, isMember: true,
   permissions: [], isAdmin: false, channelCount: 1, avatar: photo, archived: false,
+  keysNeedUpdate: false,
 });
 function list(photo: ScopedSpaceSummary["avatar"]) {
   scopedSpaceQueryStore.getState().replace(SCOPED_SPACE_LIST_KEY, { kind: "spaceList", status: "ready",

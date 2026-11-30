@@ -40,6 +40,8 @@ export interface GroupInfo {
   history: "full" | "from_join";
   syncing: boolean;
   archived: boolean;
+  /** The group holds governance this build cannot apply: key rotations and access grants wait for an update. */
+  keysNeedUpdate: boolean;
   /** #173: the group is locked and the Locked chats session is closed. */
   locked: boolean;
 }

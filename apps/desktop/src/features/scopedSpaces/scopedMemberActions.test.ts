@@ -108,6 +108,7 @@ describe("redeemScopedLinkAction", () => {
           channelCount: 0,
           avatar: null,
           archived: false,
+          keysNeedUpdate: false,
         },
       ],
       syncing: [],
