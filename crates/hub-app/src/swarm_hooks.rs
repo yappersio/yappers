@@ -105,7 +105,8 @@ pub fn relationship_lane_evidence(
     use hub_store::RelationshipDocumentDescriptor;
     use hub_viewbase::RelationshipDocument;
 
-    let mut lanes: BTreeMap<(String, u32), BTreeMap<u32, BTreeSet<String>>> = BTreeMap::new();
+    type LanePositions = BTreeMap<(u32, u32), BTreeSet<String>>;
+    let mut lanes: BTreeMap<(String, u32), LanePositions> = BTreeMap::new();
     let mut events = 0_u64;
     let mut requests = 0_u64;
     for entry in app
