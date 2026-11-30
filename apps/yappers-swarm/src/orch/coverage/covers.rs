@@ -1,4 +1,4 @@
-//! Coverage 70, `covers` (2026-11-29): a channel's cover and the Space's
+//! Coverage 76, `covers` (2026-11-29): a channel's cover and the Space's
 //! banner over the real network. A (the Space owner) and B (a member).
 //!
 //! - **Refused.** B, without `edit_info`, is refused setting the banner.

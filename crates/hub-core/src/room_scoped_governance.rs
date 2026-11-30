@@ -156,7 +156,7 @@ open_field!(
     GiphyRating = 11,
     AutoMod = 12,
     JoinGuard = 13,
-    Banner = 15,
+    Banner = 17,
 );
 
 /// The channel setting a [`SubjectKey::ChannelField`] subject names (ADR

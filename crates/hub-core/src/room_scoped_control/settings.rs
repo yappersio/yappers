@@ -42,9 +42,13 @@ pub struct RoomScopedSpaceAvatar {
     pub image: RoomAvatarContentRef,
     /// Travels in the clear inside the signed `SPACE_AVATAR_SET` action, so it
     /// is plaintext in every member's governance log and in what an invitee
-    /// receives before joining. Deliberate for an avatar invitees must see;
-    /// never reuse the pattern for content only members may see (banners with
-    /// private art, emoji packs).
+    /// receives before joining. Deliberate for an avatar invitees must see,
+    /// and for the Space banner ([`RoomScopedCover`] in `SPACE_UPDATED`),
+    /// which is public-style by owner decision (2026-11-30) and shown on the
+    /// onboarding welcome screen; a channel cover's key travels only in its
+    /// channel's own authority scope, so only that channel's readers see it.
+    /// Never reuse the pattern for content only members may see (emoji packs,
+    /// private art).
     pub content_key: RoomScopedSpaceAvatarKey,
     pub ciphertext_blob_hash: CiphertextBlobHash,
     pub ciphertext_bytes: u64,

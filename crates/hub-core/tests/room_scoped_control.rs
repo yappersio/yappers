@@ -2971,15 +2971,16 @@ fn a_reader_without_the_chat_field_refuses_the_update_as_unknown() {
         hub_core::codec::ExtensionRegion::unknown_critical(&old.ext),
         Some(1)
     );
-    // End to end: a second unknown odd field (3, empty) after the known one
-    // makes the whole update unknown to this build, not just to the test type.
+    // End to end: a second unknown odd field (5, empty; field 3 is the
+    // cover since 2026-11-29) after the known one makes the whole update
+    // unknown to this build, not just to the test type.
     let mut tampered = encoded;
     assert_eq!(tampered[4], 0x23, "the chat vector's region length");
     tampered[4] = 0x25;
-    tampered.extend([0x03, 0x00]);
+    tampered.extend([0x05, 0x00]);
     assert!(matches!(
         decode_canonical_body::<RoomChannelUpdatedAction>(&tampered),
-        Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(3)))
+        Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(5)))
     ));
 }
 
