@@ -874,7 +874,7 @@ impl<'store> DocumentRepository<'store> {
                 return Err(DocumentStoreError::DescriptorConflict);
             }
             if current.is_none() {
-                enforce_create_quotas(&write, &documents)?;
+                enforce_create_quotas(write, &documents)?;
             }
             next_revision = current_revision
                 .unwrap_or(0)
@@ -1299,7 +1299,7 @@ pub(crate) fn replace_document_in_transaction(
             .map(|r| decode_document(descriptor.account_id, descriptor.document_id, r.value()))
             .transpose()?;
         if current.is_none() {
-            enforce_create_quotas(&write, &documents)?;
+            enforce_create_quotas(write, &documents)?;
         }
         current
     };
@@ -1365,7 +1365,7 @@ pub(crate) fn create_document_in_transaction(
             actual: Some(actual.revision),
         });
     }
-    enforce_create_quotas(&write, &documents)?;
+    enforce_create_quotas(write, &documents)?;
     let revision = 1;
     let encoded = encode_document(descriptor, revision, heads, bytes)?;
     drop(documents);
