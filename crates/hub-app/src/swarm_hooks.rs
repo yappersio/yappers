@@ -86,6 +86,28 @@ pub fn modified_client() -> u8 {
     MODIFIED_CLIENT.load(Ordering::Acquire)
 }
 
+/// The pending inbound friend-request slots this account holds, bounded by
+/// the product window. A probe reads it after a stranger burst.
+pub fn pending_friend_requests(app: &crate::HubApp) -> Result<u64, String> {
+    let account = app
+        .store()
+        .local_identity()
+        .map_err(|error| error.to_string())?
+        .map(|identity| identity.account_id())
+        .ok_or("account missing")?;
+    let (view, _) = app
+        .friend_view(account, crate::SettleWait::Skip)
+        .map_err(|error| error.to_string())?;
+    Ok(view.pending_inbound_slots() as u64)
+}
+
+/// Builds the message-clock server estimate a probe needs without waiting
+/// for a real mailbox sample. `None` clears it.
+pub fn set_message_clock_offset(app: &crate::HubApp, offset_ms: Option<i64>) {
+    app.message_clock
+        .set(offset_ms, hub_core::time::unix_now_ms_saturating());
+}
+
 /// Read-only: the relationship lane events `owner`'s device holds for `peer`, grouped by the
 /// peer's author device. Two distinct events at one lane sequence are reported as a fork, which
 /// is what a recovery that reused the old device identity would leave at every friend. A

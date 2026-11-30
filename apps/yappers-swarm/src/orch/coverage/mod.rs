@@ -14,9 +14,11 @@ mod app_live;
 mod app_mirror;
 mod app_room;
 mod ban_invites;
+mod bot_crons;
 mod calls;
 mod catch_up;
 mod clock_skew;
+mod clock_skew_grid;
 mod demotion;
 mod device_remove;
 mod dm_history;
@@ -31,14 +33,18 @@ mod groups;
 mod hidden;
 mod history;
 mod join_usable;
+mod lifetime_stress;
 mod link_v5;
+mod load;
 mod mailbox;
+mod mailbox_change;
 mod mailbox_cross;
 mod mailbox_switch;
 mod messages;
 mod moderation_pack;
 mod multi_device;
 mod offline_signup;
+mod onboarding;
 mod ownership;
 mod pairing;
 mod polls;
@@ -55,6 +61,7 @@ mod seeder;
 mod soundboard;
 mod space_flood;
 mod spaces;
+mod spam_stress;
 mod sticker_packs;
 mod threads;
 mod webxdc_lane;
@@ -200,7 +207,8 @@ async fn poll(
                     | 50..=57
                     | 61
                     | 64
-                    | 69,
+                    | 69
+                    | 70..=75,
                 ]
             ) {
                 180
@@ -246,9 +254,9 @@ pub async fn run(
 ) -> Vec<Finding> {
     let mut findings = Vec::new();
     for rank in &exec.config.coverage {
-        if *rank == 31 && !exec.config.local_only() {
+        if matches!(*rank, 31 | 70) && !exec.config.local_only() {
             findings.push(Finding {
-                category: "coverage_rank_31".into(),
+                category: format!("coverage_rank_{rank}"),
                 hard: true,
                 device: None,
                 account: None,
@@ -258,58 +266,59 @@ pub async fn run(
             continue;
         }
         let external_mailbox = *rank == 54 && exec.config.network.mailbox.starts_with("file:");
-        let mut stores = if matches!(rank, 16..=18 | 22 | 24 | 30 | 31 | 54) && !external_mailbox {
-            if exec.config.network.mailbox != "local" {
-                findings.push(Finding {
-                    category: format!("coverage_rank_{rank}"),
-                    hard: true,
-                    device: None,
-                    account: None,
-                    item: None,
-                    detail: "run-owned local stores required".into(),
-                });
-                continue;
-            }
-            let root = exec
-                .fleet
-                .slots()
-                .next()
-                .unwrap()
-                .data_dir
-                .parent()
-                .unwrap()
-                .parent()
-                .unwrap()
-                .parent()
-                .unwrap()
-                .join(format!("coverage-{rank}-mailboxes"));
-            match crate::mailbox::coverage::Stores::start(
-                root,
-                if matches!(*rank, 22 | 31) { 3 } else { 2 },
-                if exec.config.local_only() {
-                    hub_net::EndpointMode::LocalOnly
-                } else {
-                    hub_net::EndpointMode::Public
-                },
-            )
-            .await
-            {
-                Ok(value) => Some(value),
-                Err(detail) => {
+        let mut stores =
+            if matches!(rank, 16..=18 | 22 | 24 | 30 | 31 | 54 | 70) && !external_mailbox {
+                if exec.config.network.mailbox != "local" {
                     findings.push(Finding {
                         category: format!("coverage_rank_{rank}"),
                         hard: true,
                         device: None,
                         account: None,
                         item: None,
-                        detail,
+                        detail: "run-owned local stores required".into(),
                     });
                     continue;
                 }
-            }
-        } else {
-            None
-        };
+                let root = exec
+                    .fleet
+                    .slots()
+                    .next()
+                    .unwrap()
+                    .data_dir
+                    .parent()
+                    .unwrap()
+                    .parent()
+                    .unwrap()
+                    .parent()
+                    .unwrap()
+                    .join(format!("coverage-{rank}-mailboxes"));
+                match crate::mailbox::coverage::Stores::start(
+                    root,
+                    if matches!(*rank, 22 | 31) { 3 } else { 2 },
+                    if exec.config.local_only() {
+                        hub_net::EndpointMode::LocalOnly
+                    } else {
+                        hub_net::EndpointMode::Public
+                    },
+                )
+                .await
+                {
+                    Ok(value) => Some(value),
+                    Err(detail) => {
+                        findings.push(Finding {
+                            category: format!("coverage_rank_{rank}"),
+                            hard: true,
+                            device: None,
+                            account: None,
+                            item: None,
+                            detail,
+                        });
+                        continue;
+                    }
+                }
+            } else {
+                None
+            };
         let initial_outage = async {
             if matches!(*rank, 16 | 18 | 30) {
                 stores.as_mut().unwrap().down(1).await?;
@@ -511,11 +520,32 @@ coverage_ranks! {
     67 => dm_poke::run(exec).await,
     68 => remote_control::run(exec).await,
     69 => yappers_server_samples::run(exec).await,
+    70 => tokio::time::timeout(
+        mailbox_change::TIMEOUT,
+        mailbox_change::run(exec, stores.ok_or("local stores missing")?),
+    )
+    .await
+    .map_err(|_| "coverage rank 70 (mailbox-change) timed out".to_owned())?,
+    71 => tokio::time::timeout(lifetime_stress::TIMEOUT, lifetime_stress::run(exec))
+        .await
+        .map_err(|_| "coverage rank 71 (lifetime-stress) timed out".to_owned())?,
+    72 => tokio::time::timeout(clock_skew_grid::TIMEOUT, clock_skew_grid::run(exec))
+        .await
+        .map_err(|_| "coverage rank 72 (clock-skew-grid) timed out".to_owned())?,
+    73 => tokio::time::timeout(spam_stress::TIMEOUT, spam_stress::run(exec))
+        .await
+        .map_err(|_| "coverage rank 73 (spam-stress) timed out".to_owned())?,
+    74 => tokio::time::timeout(onboarding::TIMEOUT, onboarding::run(exec))
+        .await
+        .map_err(|_| "coverage rank 74 (onboarding) timed out".to_owned())?,
+    75 => tokio::time::timeout(bot_crons::TIMEOUT, bot_crons::run(exec))
+        .await
+        .map_err(|_| "coverage rank 75 (bot-crons) timed out".to_owned())?,
 }
 
 #[cfg(test)]
 mod tests {
-    use super::COVERAGE_RANKS;
+    use super::{COVERAGE_RANKS, implements};
 
     #[test]
     fn the_rank_list_has_no_duplicates() {
@@ -523,5 +553,12 @@ mod tests {
         ranks.sort_unstable();
         ranks.dedup();
         assert_eq!(ranks.len(), COVERAGE_RANKS.len());
+    }
+
+    #[test]
+    fn the_stress_ranks_are_registered() {
+        for rank in 70..=75 {
+            assert!(implements(rank), "coverage rank {rank} is not implemented");
+        }
     }
 }

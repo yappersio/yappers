@@ -129,6 +129,24 @@ impl Stores {
         }
         Ok(())
     }
+    /// Committed content-free counters of one run-owned store.
+    pub fn statistics(&self, index: usize) -> Result<serde_json::Value, String> {
+        let service = self
+            .services
+            .get(index)
+            .and_then(Option::as_ref)
+            .ok_or("store stopped")?;
+        let stats = service.service().statistics().map_err(|e| e.to_string())?;
+        Ok(serde_json::json!({
+            "residentItems": stats.store.resident_items,
+            "residentBytes": stats.store.resident_bytes,
+            "retainedIdentities": stats.store.retained_identities,
+            "terminalBytes": stats.store.terminal_bytes,
+            "recordBytes": stats.store.record_bytes,
+            "controlBytes": stats.store.control_bytes,
+            "allocations": stats.store.allocations,
+        }))
+    }
     pub fn fail_next_write(
         &self,
         index: usize,
