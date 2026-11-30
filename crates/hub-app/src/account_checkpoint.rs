@@ -230,11 +230,11 @@ impl<'app> AccountCheckpointUseCases<'app> {
             .app
             .prepare_rebuilt_account_view(identity.account_id())?;
         self.retry(&mut prepared, |prepared| {
-            let latest = crate::read_receipts::latest_choice(&prepared.base.domain().decoded);
-            if latest.is_some_and(|(held, _)| held == enabled) {
+            let (held, revision) =
+                crate::read_receipts::latest_choice(&prepared.base.domain().decoded);
+            if held == Some(enabled) {
                 return Ok(Step::Idle);
             }
-            let revision = latest.map_or(1, |(_, revision)| revision.saturating_add(1));
             self.publish_own(
                 identity,
                 selector,

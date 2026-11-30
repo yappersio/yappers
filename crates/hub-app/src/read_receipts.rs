@@ -14,25 +14,28 @@ pub(crate) enum ReadReceiptsError {
     Mailbox(#[from] MailboxError),
 }
 
-/// The account's choice among `decoded` (A8, [`ReadReceipts::rank`]): whether it is on and its
-/// revision, or `None` while the account has never set one.
+/// The account's setting among `decoded` (A8, [`hub_core::read_receipts::choose`]), or `None`
+/// while the account has never set one, and the revision the next choice signs.
 pub(crate) fn latest_choice<'a>(
     decoded: impl IntoIterator<Item = &'a hub_viewbase::domain::DecodedDomainOperation>,
-) -> Option<(bool, u64)> {
-    decoded
+) -> (Option<bool>, u64) {
+    let choices: Vec<_> = decoded
         .into_iter()
         .filter_map(|operation| match operation.body() {
             hub_viewbase::domain::DecodedDomainBody::ReadReceipts(receipts) => {
                 let unsigned = &operation.operation().unsigned;
-                Some((
-                    receipts.rank(unsigned.id_body.created_at_ms, unsigned.operation_id),
-                    receipts.enabled,
-                ))
+                Some(hub_core::read_receipts::Choice {
+                    revision: receipts.revision(),
+                    created_at_ms: unsigned.id_body.created_at_ms,
+                    operation_id: unsigned.operation_id,
+                    enabled: receipts.enabled,
+                })
             }
             _ => None,
         })
-        .max()
-        .map(|((revision, _, _), enabled)| (enabled, revision))
+        .collect();
+    let (chosen, next) = hub_core::read_receipts::choose(&choices);
+    (chosen.map(|choice| choice.enabled), next)
 }
 
 impl HubApp {
@@ -42,7 +45,7 @@ impl HubApp {
         account: AccountId,
     ) -> Result<Option<bool>, RebuildAccountViewError> {
         let prepared = self.prepare_rebuilt_account_view(account)?;
-        Ok(latest_choice(&prepared.base.domain().decoded).map(|(enabled, _)| enabled))
+        Ok(latest_choice(&prepared.base.domain().decoded).0)
     }
 
     /// Applies the synced setting to this device's mailbox cache. Missing means on.
