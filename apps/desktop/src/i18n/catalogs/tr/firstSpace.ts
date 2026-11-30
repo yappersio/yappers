@@ -7,12 +7,16 @@ export const firstSpaceMessages: MessageCatalog["firstSpace"] = {
   makeMyOwn: "Kendim oluşturayım",
   makeMyOwnDescription: "Boş başla, her şeyi kendin seç.",
   templatesHeading: "Şablondan başla",
+  templateLanguageLabel: "Şablon dili",
+  templateLanguageHint: "Kanallar, konular ve karşılama bu dilde oluşturulur.",
   templates: {
     gaming: "Oyun",
     friends: "Arkadaşlar",
     study: "Çalışma grubu",
     community: "Topluluk",
     creators: "İçerik üreticileri",
+    school: "Okul kulübü",
+    local: "Mahalle topluluğu",
   },
   templateDescriptions: {
     gaming: "Klipler, ekipler ve oyun gecesi için bir lobi.",
@@ -20,6 +24,8 @@ export const firstSpaceMessages: MessageCatalog["firstSpace"] = {
     study: "Kaynaklar, ödev yardımı ve sakin bir çalışma odası.",
     community: "Duyurular, karşılama ve konu dışı sohbet.",
     creators: "Vitrin, geri bildirim ve izleyicin için bir sahne.",
+    school: "Toplantılar, projeler ve birlikte çalışmak için bir yer.",
+    local: "Komşular, öneriler ve mahalle buluşmaları.",
   },
   channels: {
     general: "genel",

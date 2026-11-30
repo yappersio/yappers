@@ -1,0 +1,265 @@
+/* Yappers theme for Yapps (served by the host as yappers-theme.css).
+ *
+ * A Yapp whose manifest says `[yappers] theme = "app"` gets this sheet before its own styles, and
+ * the host sets the app's current look on its root as --yp-* properties (live: a look change
+ * swaps them). The defaults below are the Horizon dark look, for a standalone preview.
+ * Everything here is opt-in by class except the page's base colour, font and focus ring. */
+
+:where(:root) {
+  --yp-bg: #0f1724;
+  --yp-surface: #172233;
+  --yp-surface-muted: #131d2c;
+  --yp-field: #0d1520;
+  --yp-interactive: #1d2a3d;
+  --yp-interactive-hover: #243449;
+  --yp-text: #e8eef6;
+  --yp-text-secondary: #b6c3d4;
+  --yp-text-muted: #8293a8;
+  --yp-accent: #8fd1ff;
+  --yp-accent-hover: #a8dcff;
+  --yp-accent-soft: rgba(143, 209, 255, 0.16);
+  --yp-on-accent: #07121d;
+  --yp-accent-text: #8fd1ff;
+  --yp-border: rgba(169, 200, 238, 0.12);
+  --yp-border-strong: rgba(169, 200, 238, 0.28);
+  --yp-focus: #8fd1ff;
+  --yp-danger: #ff7b72;
+  --yp-danger-soft: rgba(255, 123, 114, 0.14);
+  --yp-success: #5fd39a;
+  --yp-warning: #f2c46d;
+  --yp-radius-control: 10px;
+  --yp-radius-panel: 14px;
+  --yp-radius-pill: 999px;
+  --yp-font-body: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+  --yp-font-heading: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+  --yp-control-height: 36px;
+  --yp-text-size: 14px;
+  --yp-space-1: 4px;
+  --yp-space-2: 8px;
+  --yp-space-3: 12px;
+  --yp-space-4: 16px;
+  --yp-space-6: 24px;
+  --yp-shadow: 0 8px 18px -10px rgba(0, 0, 0, 0.55);
+}
+
+:where(:root) {
+  background: var(--yp-bg);
+  color: var(--yp-text);
+  font-family: var(--yp-font-body);
+  font-size: var(--yp-text-size);
+  line-height: 1.45;
+}
+
+:where(body) {
+  margin: 0;
+  background: var(--yp-bg);
+}
+
+:where(:focus-visible) {
+  outline: 2px solid var(--yp-focus);
+  outline-offset: 2px;
+}
+
+/* Headings and text roles. */
+.yp-h1,
+.yp-h2,
+.yp-h3 {
+  margin: 0;
+  color: var(--yp-text);
+  font-family: var(--yp-font-heading);
+  font-weight: 650;
+  line-height: 1.2;
+}
+
+.yp-h1 { font-size: calc(var(--yp-text-size) * 1.6); }
+.yp-h2 { font-size: calc(var(--yp-text-size) * 1.3); }
+.yp-h3 { font-size: calc(var(--yp-text-size) * 1.05); }
+
+.yp-muted { color: var(--yp-text-muted); }
+.yp-secondary { color: var(--yp-text-secondary); }
+.yp-danger-text { color: var(--yp-danger); }
+
+/* Layout helpers. */
+.yp-stack {
+  display: grid;
+  gap: var(--yp-space-3);
+}
+
+.yp-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--yp-space-2);
+}
+
+/* A card: the app's content surface. */
+.yp-card {
+  display: grid;
+  gap: var(--yp-space-3);
+  padding: var(--yp-space-4);
+  border: 1px solid var(--yp-border);
+  border-radius: var(--yp-radius-panel);
+  background: var(--yp-surface);
+  box-shadow: var(--yp-shadow);
+}
+
+/* Buttons. */
+.yp-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--yp-space-2);
+  min-block-size: var(--yp-control-height);
+  padding: 0 var(--yp-space-4);
+  border: 1px solid var(--yp-border-strong);
+  border-radius: var(--yp-radius-control);
+  background: var(--yp-interactive);
+  color: var(--yp-text);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.yp-button:hover:not(:disabled) { background: var(--yp-interactive-hover); }
+
+.yp-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.yp-button--primary {
+  border-color: transparent;
+  background: var(--yp-accent);
+  color: var(--yp-on-accent);
+}
+
+.yp-button--primary:hover:not(:disabled) { background: var(--yp-accent-hover); }
+
+.yp-button--danger {
+  border-color: var(--yp-border);
+  background: var(--yp-danger-soft);
+  color: var(--yp-danger);
+}
+
+.yp-button--quiet {
+  border-color: transparent;
+  background: transparent;
+  color: var(--yp-accent-text);
+}
+
+.yp-button[aria-pressed="true"] {
+  border-color: var(--yp-accent);
+  background: var(--yp-accent-soft);
+}
+
+/* Fields. */
+.yp-label {
+  display: grid;
+  gap: var(--yp-space-1);
+  color: var(--yp-text-secondary);
+  font-size: calc(var(--yp-text-size) * 0.92);
+}
+
+.yp-input,
+.yp-select,
+.yp-textarea {
+  box-sizing: border-box;
+  inline-size: 100%;
+  min-block-size: var(--yp-control-height);
+  padding: var(--yp-space-2) var(--yp-space-3);
+  border: 1px solid var(--yp-border-strong);
+  border-radius: var(--yp-radius-control);
+  background: var(--yp-field);
+  color: var(--yp-text);
+  font: inherit;
+  color-scheme: inherit;
+}
+
+.yp-textarea { resize: vertical; }
+
+.yp-input::placeholder,
+.yp-textarea::placeholder { color: var(--yp-text-muted); }
+
+/* A chip: a small label or filter. */
+.yp-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--yp-space-1);
+  padding: var(--yp-space-1) var(--yp-space-3);
+  border: 1px solid var(--yp-border);
+  border-radius: var(--yp-radius-pill);
+  background: var(--yp-interactive);
+  color: var(--yp-text-secondary);
+  font-size: calc(var(--yp-text-size) * 0.9);
+}
+
+.yp-chip--accent {
+  border-color: transparent;
+  background: var(--yp-accent-soft);
+  color: var(--yp-accent-text);
+}
+
+.yp-chip--danger {
+  border-color: transparent;
+  background: var(--yp-danger-soft);
+  color: var(--yp-danger);
+}
+
+/* A list: rows on the content surface. */
+.yp-list {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--yp-border);
+  border-radius: var(--yp-radius-panel);
+  background: var(--yp-surface);
+  overflow: hidden;
+}
+
+.yp-list > li {
+  padding: var(--yp-space-2) var(--yp-space-3);
+  border-block-start: 1px solid var(--yp-border);
+}
+
+.yp-list > li:first-child { border-block-start: 0; }
+
+/* A toggle: a checkbox drawn as a switch. */
+.yp-toggle {
+  appearance: none;
+  position: relative;
+  flex: none;
+  inline-size: 40px;
+  block-size: 22px;
+  margin: 0;
+  border: 1px solid var(--yp-border-strong);
+  border-radius: var(--yp-radius-pill);
+  background: var(--yp-interactive);
+  cursor: pointer;
+}
+
+.yp-toggle::after {
+  content: "";
+  position: absolute;
+  inset-block-start: 2px;
+  inset-inline-start: 2px;
+  inline-size: 16px;
+  block-size: 16px;
+  border-radius: 50%;
+  background: var(--yp-text-muted);
+  transition: translate 120ms ease;
+}
+
+.yp-toggle:checked {
+  border-color: transparent;
+  background: var(--yp-accent);
+}
+
+.yp-toggle:checked::after {
+  background: var(--yp-on-accent);
+  translate: 18px 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .yp-toggle::after { transition: none; }
+}

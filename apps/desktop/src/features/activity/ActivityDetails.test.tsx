@@ -163,7 +163,7 @@ describe("Activity status and capabilities", () => {
 
 describe("Activity timestamp resilience", () => {
   it.each([NaN, Infinity, -Infinity, 9e18])("renders unknown time instead of throwing for hostile timestamp %s", (time) => {
-    expect(formatRelativeTime(time, "en-US")).toBe("—");
+    expect(formatRelativeTime(time, "en-US")).toBe("–");
     expect(() => renderToStaticMarkup(<I18nProvider initialPreference="en" systemLanguages={["en"]}>
       <ActivityRow item={{ ...item, createdAtMs: time }} peerName="sam" />
       <ProviderActivityRow item={{ sequence: 1, occurredAtMs: time, direction: "inbound", outcome: "accepted",

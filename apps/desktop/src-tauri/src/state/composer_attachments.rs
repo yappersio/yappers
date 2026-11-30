@@ -9,17 +9,20 @@
 //! - A paste arrives as the command's raw body (its target in a header) and is copied into a file of its own,
 //!   `pasted-attachments/<random>/<name>` under the data directory: nothing else is ever written
 //!   and nothing outside it is read. The name is made safe as an exported file's is
-//!   (`sanitize_export_file_name`), so it can never leave its folder. One paste is bounded
-//!   ([`PASTED_ATTACHMENT_MAX_BYTES`]), so are the files of a selection (what a message carries)
-//!   and the copies of every selection together (`attachment_selections.rs`). The registry deletes
-//!   a copy when its selection lets go of it, a refused paste deletes its own, and the start of a
-//!   run deletes what an earlier run left ([`sweep_staged_files`]): no selection outlives a run.
-//! - A drop names files where they are, exactly as the picker's pick does, and copies nothing. The
-//!   page never names a path of its own: only the window's own drop event grants one
-//!   ([`DesktopState::grant_dropped_paths`], called from `lib.rs`), a granted path can be added
-//!   once, and a drop that names one the window did not receive is refused. Each path must also be
-//!   absolute, a regular file within the content limit, and outside the app's own data directory
-//!   (the account's database and keys live there and are never a drop's).
+//!   (`sanitize_export_file_name`), so it can never leave its folder. One paste is bounded by the
+//!   attachment content limit ([`hub_app::SCOPED_ATTACHMENT_MAX_FILE_BYTES`]), and a copy starts
+//!   only when the volume has room for it beside a headroom (never by a cap on how much a person
+//!   may share); the files of one message are bounded by their count. The registry deletes a copy
+//!   when its selection lets go of it, a refused paste deletes its own, and the start of a run
+//!   deletes what an earlier run left ([`sweep_staged_files`]): no selection outlives a run.
+//! - A drop names files where they are, exactly as the picker's pick does, and copies nothing. A
+//!   native drop event grants its paths ([`DesktopState::grant_dropped_paths`], called from
+//!   `lib.rs`); on Windows, a WebView2 File message grants the host-side paths of its real `File`
+//!   objects under the page's random drop id ([`DesktopState::grant_dropped_paths_for`]). The page
+//!   never names a path of its own: a granted path can be added once, by its grant, and a drop
+//!   that names one the window did not receive is refused. Each path must also be absolute, a
+//!   regular file within the content limit, and outside the app's own data directory (the
+//!   account's database and keys live there and are never a drop's).
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -39,21 +42,34 @@ use super::{DesktopState, DesktopStateError, now_ms, parse_account_id};
 /// Under the data directory: one folder per pasted file, each holding the file.
 const PASTED_ATTACHMENT_DIRECTORY: &str = "pasted-attachments";
 
-/// The most bytes one pasted file may hold. A paste is read whole into the webview's memory, and a
-/// larger file has better ways in: the picker, or a drop, which name it where it is.
-pub(super) const PASTED_ATTACHMENT_MAX_BYTES: usize = 32 * 1024 * 1024;
+/// Room left on the data volume after a staged copy starts: less than this refuses the paste before
+/// a single byte is written (`space_attachment_staging_unavailable`), so a full disk never leaves
+/// the app itself without room to work.
+const STAGING_FREE_SPACE_HEADROOM_BYTES: u64 = 1024 * 1024 * 1024;
 
 /// How many dropped paths stay granted at once; the oldest is forgotten first.
 #[cfg_attr(target_os = "android", allow(dead_code))]
 const DROPPED_PATHS_KEPT: usize = 64;
 
+/// How many keyed drops (a Windows WebView2 File message) stay granted at once; the oldest is
+/// forgotten first. One drop carries at most one message's files.
+const DROPPED_GRANTS_KEPT: usize = 8;
+
+/// The shape of a drop id the page makes for a WebView2 File message: 32 hex characters.
+pub(crate) fn valid_drop_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 /// The paths the operating system dropped on the window, which a drop may add to a selection. The
 /// page hands paths back to the commands, and a path in its hands proves nothing, so a command
 /// takes only one the window's drop event granted: the page cannot attach a file the user did
-/// not drop. Bounded, and independent of the clock: a grant lasts until it is used or forgotten.
+/// not drop. A native drop grants plain paths (`take`); a Windows WebView2 File message grants
+/// them under its random drop id (`take_grant`), so only that message's files become usable.
+/// Bounded, and independent of the clock: a grant lasts until it is used or forgotten.
 #[derive(Default)]
 pub(super) struct DroppedPaths {
     kept: VecDeque<PathBuf>,
+    keyed: VecDeque<(String, Vec<PathBuf>)>,
 }
 
 impl DroppedPaths {
@@ -69,6 +85,16 @@ impl DroppedPaths {
         }
     }
 
+    /// Grants `paths` under `drop_id`, replacing an older grant of the same id.
+    #[cfg_attr(target_os = "android", allow(dead_code))]
+    fn grant_keyed(&mut self, drop_id: &str, paths: &[PathBuf]) {
+        self.keyed.retain(|(id, _)| id != drop_id);
+        self.keyed.push_back((drop_id.to_owned(), paths.to_vec()));
+        while self.keyed.len() > DROPPED_GRANTS_KEPT {
+            self.keyed.pop_front();
+        }
+    }
+
     /// Uses up the grants of every path in `paths`, or, when any of them was not granted, none.
     fn take(&mut self, paths: &[PathBuf]) -> bool {
         if !paths.iter().all(|path| self.kept.contains(path)) {
@@ -76,6 +102,12 @@ impl DroppedPaths {
         }
         self.kept.retain(|kept| !paths.contains(kept));
         true
+    }
+
+    /// Uses up the grant named `drop_id`, if one is held.
+    fn take_grant(&mut self, drop_id: &str) -> Option<Vec<PathBuf>> {
+        let at = self.keyed.iter().position(|(id, _)| id == drop_id)?;
+        self.keyed.remove(at).map(|(_, paths)| paths)
     }
 }
 
@@ -121,9 +153,39 @@ pub struct PastedPiece {
     upload: Option<String>,
 }
 
+impl PastedTarget {
+    /// The selection this target's tray holds.
+    pub(crate) fn selection_target(&self) -> Result<SelectionTarget, DesktopStateError> {
+        Ok(match self {
+            Self::Space {
+                space_id,
+                channel_id,
+            } => SelectionTarget::SpaceChannel {
+                room_id: parse_room_id(space_id)?,
+                channel_id: parse_channel_id(channel_id)?,
+            },
+            Self::Dm { peer_account_id } => SelectionTarget::DirectMessage {
+                peer_account_id: parse_account_id(peer_account_id)?,
+            },
+        })
+    }
+
+    /// The chat this target names, for the chat-lock check.
+    pub(crate) fn chat_lock_target(&self) -> Result<hub_store::ChatLockTarget, DesktopStateError> {
+        Ok(match self.selection_target()? {
+            SelectionTarget::SpaceChannel { room_id, .. } => {
+                hub_store::ChatLockTarget::room(room_id)
+            }
+            SelectionTarget::DirectMessage { peer_account_id } => {
+                hub_store::ChatLockTarget::dm(peer_account_id)
+            }
+        })
+    }
+}
+
 impl PastedPiece {
     /// A piece the webxdc bridge stages for `target`: the app's `sendToChat`
-    /// file, already bounded to the same size a pasted attachment allows.
+    /// file, already bounded by the bridge's own chat-file limit.
     pub(crate) fn webxdc(
         target: PastedTarget,
         file_name: String,
@@ -210,18 +272,7 @@ impl DesktopState {
         let account_id = self
             .event_account_id()
             .ok_or(DesktopStateError::SpaceAuthorityUnavailable)?;
-        let target = match &piece.target {
-            PastedTarget::Space {
-                space_id,
-                channel_id,
-            } => SelectionTarget::SpaceChannel {
-                room_id: parse_room_id(space_id)?,
-                channel_id: parse_channel_id(channel_id)?,
-            },
-            PastedTarget::Dm { peer_account_id } => SelectionTarget::DirectMessage {
-                peer_account_id: parse_account_id(peer_account_id)?,
-            },
-        };
+        let target = piece.target.selection_target()?;
         let mut pending = self.take_pending_paste(&piece)?;
         let written = append_piece(&mut pending, bytes);
         if let Err(error) = written {
@@ -260,21 +311,17 @@ impl DesktopState {
 
     /// The paste a piece continues, taken out of the open ones, or a new one for a first piece.
     fn take_pending_paste(&self, piece: &PastedPiece) -> Result<PendingPaste, DesktopStateError> {
-        if piece.size == 0 {
-            return Err(DesktopStateError::SpaceAttachmentPasteInvalid);
-        }
-        if piece.size > PASTED_ATTACHMENT_MAX_BYTES as u64 {
-            return Err(DesktopStateError::SpaceAttachmentPasteTooLarge);
-        }
+        admit_paste_size(piece.size)?;
         let name = sanitize_export_file_name(&piece.file_name);
         ContentFileName::new(name.clone())
             .map_err(|_| DesktopStateError::SpaceAttachmentPasteInvalid)?;
         let Some(upload) = &piece.upload else {
-            let root = self
-                .app
-                .store()
-                .data_dir()
-                .join(PASTED_ATTACHMENT_DIRECTORY);
+            let data_dir = self.app.store().data_dir();
+            admit_paste(piece.size, || {
+                hub_store::salvage::free_space(data_dir)
+                    .map_err(|_| DesktopStateError::SpaceAttachmentStagingUnavailable)
+            })?;
+            let root = data_dir.join(PASTED_ATTACHMENT_DIRECTORY);
             let path = write_staged_file(&root, &name, &[])
                 .map_err(|_| DesktopStateError::SpaceAttachmentStagingUnavailable)?;
             return Ok(PendingPaste {
@@ -303,24 +350,108 @@ impl DesktopState {
         Ok(pending)
     }
 
-    /// Adds the files at `paths`, dropped on the channel of a Space, to the selection `base` names,
-    /// or starts one. Nothing is copied. Every path must be one the window's drop event granted.
+    /// Forwarding (the message menu's Forward): copies the plaintext of `source`, a file of a
+    /// message this device holds, into a staged file of its own beside the pasted ones and adds
+    /// it to the selection `base` names for `target`, or starts one. The send that consumes the
+    /// selection encrypts the copy afresh under the target's keys, as for any picked file, and
+    /// the registry deletes the copy when the selection lets go of it. The copy is read through
+    /// the export path, so a file this device has not downloaded, or a newcomer's file still
+    /// held back, is refused exactly as its Save is.
+    pub async fn stage_forwarded_attachment(
+        &self,
+        source: super::attachment_thumbnails::StoredAttachmentThumbnailTarget,
+        target: PastedTarget,
+        base: Option<AttachmentSelectionBase>,
+    ) -> Result<PickSpaceAttachmentsResponse, DesktopStateError> {
+        use super::attachment_thumbnails::StoredAttachmentThumbnailTarget as Source;
+        let account_id = self
+            .event_account_id()
+            .ok_or(DesktopStateError::SpaceAuthorityUnavailable)?;
+        let selection_target = target.selection_target()?;
+        let root = self
+            .app
+            .store()
+            .data_dir()
+            .join(PASTED_ATTACHMENT_DIRECTORY);
+        let folder = new_staging_folder(&root)
+            .map_err(|_| DesktopStateError::SpaceAttachmentStagingUnavailable)?;
+        let exported = match source {
+            Source::SpaceChannel {
+                space_id,
+                channel_id,
+                create_operation_id,
+                origin_operation_id,
+            } => self
+                .scoped_export_attachment_with_context(
+                    space_id,
+                    channel_id,
+                    create_operation_id,
+                    origin_operation_id,
+                    folder.clone(),
+                    None,
+                )
+                .await
+                .map(|done| (done.destination, done.file_bytes)),
+            Source::DirectMessage {
+                peer_account_id,
+                delivery_id,
+                content_id,
+            } => self
+                .dm_export_attachment_with_context(
+                    peer_account_id,
+                    delivery_id,
+                    content_id,
+                    folder.clone(),
+                    None,
+                )
+                .await
+                .map(|done| (done.destination, done.file_bytes)),
+        };
+        let staged = exported.and_then(|(destination, size_bytes)| {
+            let source_path = PathBuf::from(destination);
+            let name = source_path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .map(str::to_owned)
+                .ok_or(DesktopStateError::SpaceAttachmentSourceUnavailable)?;
+            Ok(SelectedAttachment {
+                source_path,
+                file_name: ContentFileName::new(name)
+                    .map_err(|_| DesktopStateError::SpaceAttachmentSourceUnavailable)?,
+                size_bytes,
+                staged: true,
+            })
+        });
+        let staged = match staged {
+            Ok(staged) => staged,
+            Err(error) => {
+                let _ = std::fs::remove_dir_all(&folder);
+                return Err(error);
+            }
+        };
+        self.join_selection(selection_target, base, account_id, vec![staged], now_ms()?)
+    }
+
+    /// Adds the files dropped on the channel of a Space to the selection `base` names, or starts
+    /// one. Nothing is copied. `drop_id` names a Windows WebView2 File message's grant; without
+    /// it, `paths` must be paths the window's own native drop event granted.
     pub fn add_dropped_space_attachments(
         &self,
         space_id: String,
         channel_id: String,
         base: Option<AttachmentSelectionBase>,
-        paths: Vec<PathBuf>,
+        drop_id: Option<String>,
+        paths: Option<Vec<PathBuf>>,
     ) -> Result<PickSpaceAttachmentsResponse, DesktopStateError> {
         let target = SelectionTarget::SpaceChannel {
             room_id: parse_room_id(&space_id)?,
             channel_id: parse_channel_id(&channel_id)?,
         };
-        self.add_dropped_attachments(target, base, paths)
+        self.add_dropped_attachments(target, base, drop_id, paths)
     }
 
-    /// Records the paths the operating system dropped on the window: the only ones a drop can add
-    /// to a selection. Called for every drop event the window receives.
+    /// Records the paths the operating system dropped on the window: the only ones a native drop
+    /// may add to a selection. Called for every native drop event the window receives.
     #[cfg_attr(target_os = "android", allow(dead_code))]
     pub fn grant_dropped_paths(&self, paths: &[PathBuf]) {
         // A poisoned lock grants nothing, and the drop then fails cleanly.
@@ -329,41 +460,69 @@ impl DesktopState {
         }
     }
 
+    /// Records a Windows WebView2 File message's paths under its page-made `drop_id`: only an add
+    /// that names that id can use them, once. Answers whether the grant was held.
+    #[cfg_attr(target_os = "android", allow(dead_code))]
+    pub fn grant_dropped_paths_for(&self, drop_id: &str, paths: &[PathBuf]) -> bool {
+        if !valid_drop_id(drop_id) || paths.is_empty() || paths.len() > ROOM_ATTACHMENT_REFS {
+            return false;
+        }
+        if let Ok(mut granted) = self.dropped_paths.lock() {
+            granted.grant_keyed(drop_id, paths);
+            return true;
+        }
+        false
+    }
+
     /// The DM twin of [`Self::add_dropped_space_attachments`].
     pub fn add_dropped_dm_attachments(
         &self,
         peer_account_id: String,
         base: Option<AttachmentSelectionBase>,
-        paths: Vec<PathBuf>,
+        drop_id: Option<String>,
+        paths: Option<Vec<PathBuf>>,
     ) -> Result<PickSpaceAttachmentsResponse, DesktopStateError> {
         let target = SelectionTarget::DirectMessage {
             peer_account_id: parse_account_id(&peer_account_id)?,
         };
-        self.add_dropped_attachments(target, base, paths)
+        self.add_dropped_attachments(target, base, drop_id, paths)
     }
 
     fn add_dropped_attachments(
         &self,
         target: SelectionTarget,
         base: Option<AttachmentSelectionBase>,
-        paths: Vec<PathBuf>,
+        drop_id: Option<String>,
+        paths: Option<Vec<PathBuf>>,
     ) -> Result<PickSpaceAttachmentsResponse, DesktopStateError> {
         let account_id = self
             .event_account_id()
             .ok_or(DesktopStateError::SpaceAuthorityUnavailable)?;
+        let paths = match (drop_id, paths) {
+            (Some(drop_id), None) if valid_drop_id(&drop_id) => self
+                .dropped_paths
+                .lock()
+                .map_err(|_| DesktopStateError::StateUnavailable)?
+                .take_grant(&drop_id)
+                .ok_or(DesktopStateError::SpaceAttachmentSourceUnavailable)?,
+            (None, Some(paths)) => {
+                let granted = self
+                    .dropped_paths
+                    .lock()
+                    .map_err(|_| DesktopStateError::StateUnavailable)?
+                    .take(&paths);
+                if !granted {
+                    return Err(DesktopStateError::SpaceAttachmentSourceUnavailable);
+                }
+                paths
+            }
+            _ => return Err(DesktopStateError::SpaceAttachmentSourceUnavailable),
+        };
         if paths.is_empty() {
             return Err(DesktopStateError::SpaceAttachmentSourceUnavailable);
         }
         if paths.len() > ROOM_ATTACHMENT_REFS {
             return Err(DesktopStateError::SpaceAttachmentSelectionFull);
-        }
-        let granted = self
-            .dropped_paths
-            .lock()
-            .map_err(|_| DesktopStateError::StateUnavailable)?
-            .take(&paths);
-        if !granted {
-            return Err(DesktopStateError::SpaceAttachmentSourceUnavailable);
         }
         let data_dir = self.app.store().data_dir();
         let files = paths
@@ -490,8 +649,33 @@ fn map_add_error(error: AttachmentAddError) -> DesktopStateError {
     match error {
         AttachmentAddError::Selection(error) => map_attachment_selection_error(error),
         AttachmentAddError::TooManyFiles => DesktopStateError::SpaceAttachmentSelectionFull,
-        AttachmentAddError::StagedTooLarge => DesktopStateError::SpaceAttachmentPasteTooLarge,
     }
+}
+
+/// Whether `size` may be one staged file: non-empty and no larger than any attachment.
+fn admit_paste_size(size: u64) -> Result<(), DesktopStateError> {
+    if size == 0 {
+        return Err(DesktopStateError::SpaceAttachmentPasteInvalid);
+    }
+    if size > hub_app::SCOPED_ATTACHMENT_MAX_FILE_BYTES {
+        return Err(DesktopStateError::SpaceAttachmentPasteTooLarge);
+    }
+    Ok(())
+}
+
+/// Whether a new staged copy of `size` may start: its size is admitted, and the volume has room
+/// for it plus [`STAGING_FREE_SPACE_HEADROOM_BYTES`]. `free_bytes` is the check's one outside
+/// input, so a test can refuse the disk without filling it.
+fn admit_paste(
+    size: u64,
+    free_bytes: impl FnOnce() -> Result<u64, DesktopStateError>,
+) -> Result<(), DesktopStateError> {
+    admit_paste_size(size)?;
+    let free = free_bytes()?;
+    if free < size.saturating_add(STAGING_FREE_SPACE_HEADROOM_BYTES) {
+        return Err(DesktopStateError::SpaceAttachmentStagingUnavailable);
+    }
+    Ok(())
 }
 
 /// Appends one piece to a paste's copy; more bytes than the paste said it holds refuse it.
@@ -512,12 +696,19 @@ fn append_piece(pending: &mut PendingPaste, bytes: &[u8]) -> Result<(), DesktopS
     pending.written += length;
     Ok(())
 }
-/// Writes `bytes` to `file_name` in a new folder under `root` (made on first use), named at
-/// random so two pastes of the same name never meet. A write that fails leaves nothing behind.
-fn write_staged_file(root: &Path, file_name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+/// A new empty folder under `root` (made on first use), named at random so two staged files
+/// of the same name never meet.
+fn new_staging_folder(root: &Path) -> std::io::Result<PathBuf> {
     let secret = random_nonzero_secret().map_err(|_| std::io::Error::other("no entropy"))?;
     let folder = root.join(HEXLOWER.encode(&secret[..16]));
     std::fs::create_dir_all(&folder)?;
+    Ok(folder)
+}
+
+/// Writes `bytes` to `file_name` in a new folder under `root` (see [`new_staging_folder`]). A
+/// write that fails leaves nothing behind.
+fn write_staged_file(root: &Path, file_name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    let folder = new_staging_folder(root)?;
     let path = folder.join(file_name);
     if let Err(error) = std::fs::write(&path, bytes) {
         let _ = std::fs::remove_file(&path);
@@ -809,23 +1000,61 @@ mod tests {
         assert_eq!(staged_files(&state).len(), 1);
     }
 
-    #[tokio::test]
-    async fn a_paste_is_bounded_and_a_refused_one_leaves_nothing_on_disk() {
-        let (_directory, state) = ready_state().await;
-        let one = |bytes: &[u8]| paste(&state, channel_id(), None, "image.png", bytes);
+    #[test]
+    fn a_paste_is_admitted_to_the_attachment_bound_and_needs_disk_headroom() {
+        let bound = hub_app::SCOPED_ATTACHMENT_MAX_FILE_BYTES;
+        assert!(admit_paste(100 * 1024 * 1024, || Ok(4 * 1024 * 1024 * 1024)).is_ok());
+        assert!(admit_paste(bound, || Ok(bound + STAGING_FREE_SPACE_HEADROOM_BYTES)).is_ok());
         assert!(matches!(
-            one(b""),
-            Err(DesktopStateError::SpaceAttachmentPasteInvalid)
-        ));
-        let largest = vec![7_u8; PASTED_ATTACHMENT_MAX_BYTES];
-        assert!(one(&largest).is_ok());
-        let too_large = vec![7_u8; PASTED_ATTACHMENT_MAX_BYTES + 1];
-        assert!(matches!(
-            one(&too_large),
+            admit_paste(bound + 1, || Ok(u64::MAX)),
             Err(DesktopStateError::SpaceAttachmentPasteTooLarge)
         ));
-        // Only the accepted paste is on disk.
-        assert_eq!(staged_files(&state).len(), 1);
+        assert!(matches!(
+            admit_paste(0, || Ok(u64::MAX)),
+            Err(DesktopStateError::SpaceAttachmentPasteInvalid)
+        ));
+        assert!(matches!(
+            admit_paste(100, || Ok(
+                STAGING_FREE_SPACE_HEADROOM_BYTES.saturating_add(99)
+            )),
+            Err(DesktopStateError::SpaceAttachmentStagingUnavailable)
+        ));
+        assert!(matches!(
+            admit_paste(1, || Err(
+                DesktopStateError::SpaceAttachmentStagingUnavailable
+            )),
+            Err(DesktopStateError::SpaceAttachmentStagingUnavailable)
+        ));
+    }
+
+    #[test]
+    fn the_paste_bound_is_the_attachment_content_bound() {
+        // The TS bridge pins the same number (`PASTE_MAX_BYTES`).
+        assert_eq!(hub_app::SCOPED_ATTACHMENT_MAX_FILE_BYTES, 4_397_979_401_874);
+    }
+
+    #[tokio::test]
+    async fn a_write_that_fails_mid_paste_discards_the_partial_copy() {
+        let (_directory, state) = ready_state().await;
+        let PasteProgress::Partial { upload } = state
+            .stage_pasted(
+                piece(space(channel_id()), None, "film.mp4", 8, None),
+                b"abc",
+            )
+            .unwrap()
+        else {
+            panic!("half a paste is partial");
+        };
+        let staged = staged_files(&state);
+        assert_eq!(staged.len(), 1);
+        // The next append cannot open the copy any more: the whole partial paste goes.
+        std::fs::remove_file(&staged[0]).unwrap();
+        let next = piece(space(channel_id()), None, "film.mp4", 8, Some(upload));
+        assert!(matches!(
+            state.stage_pasted(next, b"def"),
+            Err(DesktopStateError::SpaceAttachmentStagingUnavailable)
+        ));
+        assert!(staged_files(&state).is_empty());
     }
 
     #[tokio::test]
@@ -940,13 +1169,25 @@ mod tests {
 
         state.grant_dropped_paths(std::slice::from_ref(&report));
         let first = state
-            .add_dropped_space_attachments(space_id(), channel_id(), None, vec![report.clone()])
+            .add_dropped_space_attachments(
+                space_id(),
+                channel_id(),
+                None,
+                None,
+                Some(vec![report.clone()]),
+            )
             .unwrap();
         let (first, base) = view(first);
         assert_eq!(names(&first), ["report.pdf"]);
         state.grant_dropped_paths(std::slice::from_ref(&photo));
         let second = state
-            .add_dropped_space_attachments(space_id(), channel_id(), Some(base), vec![photo])
+            .add_dropped_space_attachments(
+                space_id(),
+                channel_id(),
+                Some(base),
+                None,
+                Some(vec![photo]),
+            )
             .unwrap();
         let (second, _) = view(second);
         assert_eq!(names(&second), ["report.pdf", "photo.png"]);
@@ -973,7 +1214,7 @@ mod tests {
         std::fs::write(&inside_app, b"secret").unwrap();
         let dropped = |paths: Vec<PathBuf>| {
             state.grant_dropped_paths(&paths);
-            state.add_dropped_dm_attachments(peer(), None, paths)
+            state.add_dropped_dm_attachments(peer(), None, None, Some(paths))
         };
         let refused = |result: Result<PickSpaceAttachmentsResponse, DesktopStateError>| {
             matches!(
@@ -1010,7 +1251,8 @@ mod tests {
         let dropped = outside.path().join("dropped.txt");
         std::fs::write(&secret, b"private").unwrap();
         std::fs::write(&dropped, b"dropped").unwrap();
-        let add = |paths: Vec<PathBuf>| state.add_dropped_dm_attachments(peer(), None, paths);
+        let add =
+            |paths: Vec<PathBuf>| state.add_dropped_dm_attachments(peer(), None, None, Some(paths));
         let refused = |result: Result<PickSpaceAttachmentsResponse, DesktopStateError>| {
             matches!(
                 result,
@@ -1033,6 +1275,59 @@ mod tests {
         state.grant_dropped_paths(std::slice::from_ref(&dropped));
         assert!(add(vec![dropped]).is_ok());
         assert!(refused(add(vec![secret])));
+    }
+
+    #[tokio::test]
+    async fn a_webview2_drop_grant_is_usable_only_by_its_id_once() {
+        let (_directory, state) = ready_state().await;
+        let outside = tempfile::tempdir().unwrap();
+        let path = outside.path().join("film.mp4");
+        std::fs::write(&path, b"film").unwrap();
+        let refused = |result: Result<PickSpaceAttachmentsResponse, DesktopStateError>| {
+            matches!(
+                result,
+                Err(DesktopStateError::SpaceAttachmentSourceUnavailable)
+            )
+        };
+
+        let id = "ab".repeat(16);
+        state.grant_dropped_paths_for(&id, std::slice::from_ref(&path));
+        // A keyed grant is not reachable by the page naming paths, only by its id.
+        assert!(refused(state.add_dropped_dm_attachments(
+            peer(),
+            None,
+            None,
+            Some(vec![path.clone()]),
+        )));
+        assert!(refused(state.add_dropped_dm_attachments(
+            peer(),
+            None,
+            Some("cd".repeat(16)),
+            None,
+        )));
+        let response = state
+            .add_dropped_dm_attachments(peer(), None, Some(id.clone()), None)
+            .unwrap();
+        assert_eq!(names(&view(response).0), ["film.mp4"]);
+        // Used up: the id cannot add again.
+        assert!(refused(state.add_dropped_dm_attachments(
+            peer(),
+            None,
+            Some(id),
+            None,
+        )));
+
+        // The existing path checks still refuse the app's own data directory under a keyed grant.
+        let inside = state.app.store().data_dir().join("account-secret.txt");
+        std::fs::write(&inside, b"secret").unwrap();
+        let inside_id = "ef".repeat(16);
+        state.grant_dropped_paths_for(&inside_id, std::slice::from_ref(&inside));
+        assert!(refused(state.add_dropped_dm_attachments(
+            peer(),
+            None,
+            Some(inside_id),
+            None,
+        )));
     }
 
     #[tokio::test]
@@ -1059,7 +1354,7 @@ mod tests {
         // fails closed instead of adding the path.
         state.grant_dropped_paths(std::slice::from_ref(&path));
         let error = state
-            .add_dropped_dm_attachments(peer(), None, vec![path])
+            .add_dropped_dm_attachments(peer(), None, None, Some(vec![path]))
             .unwrap_err();
         assert!(matches!(error, DesktopStateError::StateUnavailable));
     }

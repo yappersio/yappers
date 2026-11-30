@@ -391,7 +391,7 @@ export const helpMessages = {
         },
         fileSize: {
           q: "Si un fichier est très gros",
-          a: "Un fichier peut faire jusqu'à 64 Gio. Yappers le découpe en morceaux chiffrés de 1 Mio et vérifie chaque morceau pendant le téléchargement.",
+          a: "Un fichier peut faire jusqu'à 4 Tio. Yappers le découpe en morceaux chiffrés de 1 Mio et vérifie chaque morceau pendant le téléchargement.",
         },
         messageRate: {
           q: "Si tu envoies des messages très vite",

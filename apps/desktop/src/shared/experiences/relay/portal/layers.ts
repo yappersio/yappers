@@ -582,20 +582,6 @@ function micro(size = 9.5): Style {
   };
 }
 
-/** A label with lime middle-dot separators. */
-function slashed(doc: Document, pieces: readonly (string | HTMLElement)[], style: Style): HTMLElement {
-  const label = el(doc, "div", style);
-  pieces.forEach((piece, index) => {
-    if (index > 0) {
-      const slash = el(doc, "span", { color: LIME });
-      slash.textContent = " \u00b7 ";
-      label.append(slash);
-    }
-    label.append(typeof piece === "string" ? doc.createTextNode(piece) : piece);
-  });
-  return label;
-}
-
 /**
  * The centred route line: both codes in the mono display face, a thin rail
  * with the signal dot and its arrowhead between them, and the caption under
@@ -847,24 +833,10 @@ export function buildJumpLayers(
   const vignette = layer(el(doc, "div", { ...FILL, opacity: "0" }, "vignette"));
   vignette.append(vignetteCanvas(doc, geometry));
 
-  // The HUD: brackets, the kicker and the centred route line.
+  // The HUD: the kicker and the centred route line.
   const hud = layer(el(doc, "div", { ...FILL, opacity: options.reducedMotion ? "1" : "0" }, "hud"));
-  const bracket = (corner: "tl" | "tr" | "bl" | "br") => {
-    const [v, h] = [corner[0] === "t" ? "top" : "bottom", corner[1] === "l" ? "left" : "right"];
-    return el(doc, "i", {
-      position: "absolute",
-      [v]: "18px",
-      [h]: "18px",
-      width: "30px",
-      height: "30px",
-      border: `0 solid ${LIME}`,
-      [`border${v[0].toUpperCase()}${v.slice(1)}Width`]: "2px",
-      [`border${h[0].toUpperCase()}${h.slice(1)}Width`]: "2px",
-    });
-  };
-  hud.append(bracket("tl"), bracket("tr"), bracket("bl"), bracket("br"));
-  const title = el(doc, "div", { position: "absolute", top: "34px", left: "34px", padding: "12px 14px", background: PANEL }, "title");
-  title.append(slashed(doc, copy.portal.kicker, { color: TEXT_2, ...micro() }));
+  const title = el(doc, "div", { position: "absolute", top: "34px", left: "34px", padding: "12px 14px", background: PANEL, color: TEXT_2, ...micro() }, "title");
+  title.textContent = copy.portal.kicker.join(" \u00b7 ");
   const route = buildRouteLine(doc, geometry, text, copy, options.reducedMotion);
   hud.append(title, route.block);
 

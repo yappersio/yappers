@@ -339,6 +339,8 @@ export interface ScopedMessage {
   botCommand?: ScopedBotCommandRef;
   /** A bot's embeds and component rows; drawn only for an author whose card marks it a bot. */
   botRich?: BotRich;
+  /** The author forwarded this message from another chat; absent when not. */
+  forwarded?: boolean;
 }
 
 /** A slash command a message runs (docs/design/bot-accounts.md). */
@@ -648,6 +650,7 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
       ...(Object.prototype.hasOwnProperty.call(message, "thread") ? ["thread"] : []),
       ...(Object.prototype.hasOwnProperty.call(message, "botCommand") ? ["botCommand"] : []),
       ...(Object.prototype.hasOwnProperty.call(message, "botRich") ? ["botRich"] : []),
+      ...(Object.prototype.hasOwnProperty.call(message, "forwarded") ? ["forwarded"] : []),
     ],
     "Scoped message",
   );
@@ -683,6 +686,7 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
   if (message.threadId !== undefined) assertScopedId(message.threadId, "threadId");
   const thread = message.thread === undefined ? undefined : parseScopedThreadSummary(message.thread);
   const botCommand = message.botCommand === undefined ? undefined : parseScopedBotCommandRef(message.botCommand);
+  if (message.forwarded !== undefined) assertBoolean(message.forwarded, "forwarded");
   // A bot's cards and buttons that do not read are left out; the message itself stays.
   let botRich: BotRich | undefined;
   try {
@@ -716,6 +720,7 @@ export function parseScopedMessage(value: unknown): ScopedMessage {
     ...(thread === undefined ? {} : { thread }),
     ...(botCommand === undefined ? {} : { botCommand }),
     ...(botRich === undefined ? {} : { botRich }),
+    ...(message.forwarded === true ? { forwarded: true } : {}),
   };
 }
 

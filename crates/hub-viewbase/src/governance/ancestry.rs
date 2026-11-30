@@ -17,6 +17,10 @@ pub(super) fn generation_roots<F: Family>(
 
 struct AncestorQuery {
     candidates: BTreeSet<GovernanceOpId>,
+    /// The lowest logical height among the candidates. An ancestor sits strictly below its
+    /// descendant, so a node below this height neither is a candidate nor descends from one:
+    /// the walk stops there instead of running down to the account's first operation.
+    min_height: u64,
     memo: BTreeMap<GovernanceOpId, bool>,
 }
 
@@ -54,23 +58,31 @@ impl<'nodes, 'operation, F: Family> Reachability<'nodes, 'operation, F> {
         {
             return Ok(false);
         }
-        let query = self.query(vec![ancestor]);
+        let query = self.query(vec![ancestor])?;
         self.has_ancestor_matching_query(descendant, query)
     }
 
-    fn query(&mut self, mut candidates: Vec<GovernanceOpId>) -> usize {
+    fn query(
+        &mut self,
+        mut candidates: Vec<GovernanceOpId>,
+    ) -> Result<usize, GovernanceReduceError> {
         candidates.sort_unstable();
         candidates.dedup();
         if let Some(index) = self.query_ids.get(&candidates) {
-            return *index;
+            return Ok(*index);
+        }
+        let mut min_height = u64::MAX;
+        for candidate in &candidates {
+            min_height = min_height.min(node(self.nodes, candidate)?.body().logical_height);
         }
         let index = self.queries.len();
         self.queries.push(AncestorQuery {
             candidates: candidates.iter().copied().collect(),
+            min_height,
             memo: BTreeMap::new(),
         });
         self.query_ids.insert(candidates, index);
-        index
+        Ok(index)
     }
 
     fn has_ancestor_matching_query(
@@ -78,7 +90,12 @@ impl<'nodes, 'operation, F: Family> Reachability<'nodes, 'operation, F> {
         descendant: GovernanceOpId,
         query: usize,
     ) -> Result<bool, GovernanceReduceError> {
-        let AncestorQuery { candidates, memo } = &mut self.queries[query];
+        let AncestorQuery {
+            candidates,
+            min_height,
+            memo,
+        } = &mut self.queries[query];
+        let min_height = *min_height;
         if memo.contains_key(&descendant) {
             return Ok(memo.get(&descendant) == Some(&true));
         }
@@ -100,7 +117,11 @@ impl<'nodes, 'operation, F: Family> Reachability<'nodes, 'operation, F> {
                 // Root-only causal projections omit activation nodes from the
                 // reducer input, but those nodes still connect root ancestors.
                 consume_ancestry_step(&mut self.steps, self.max_steps)?;
-                pending.push(*parent);
+                if node(self.nodes, parent)?.body().logical_height < min_height {
+                    memo.insert(*parent, false);
+                } else {
+                    pending.push(*parent);
+                }
             } else {
                 memo.insert(id, false);
                 pending.pop();
@@ -114,7 +135,11 @@ impl<'nodes, 'operation, F: Family> Reachability<'nodes, 'operation, F> {
         &mut self,
         candidates: &[GovernanceOpId],
     ) -> Result<Vec<GovernanceOpId>, GovernanceReduceError> {
-        let query = self.query(candidates.to_vec());
+        if candidates.len() <= 1 {
+            // A lone candidate is a root: nothing else is there to precede it.
+            return Ok(candidates.to_vec());
+        }
+        let query = self.query(candidates.to_vec())?;
         let mut roots = Vec::new();
         for candidate in candidates {
             if !self.has_ancestor_matching_query(*candidate, query)? {

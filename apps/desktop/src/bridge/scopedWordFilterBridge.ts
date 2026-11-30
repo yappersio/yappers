@@ -316,13 +316,20 @@ export async function scopedApproveMessage(
   }).then(parseScopedOperationResponse);
 }
 
-/** What the Space's word filter makes of `text` if it were sent now: the composer's check before sending. */
+/**
+ * What the Space's word filter makes of `text` if it were sent now: the composer's check before
+ * sending. `references` are the ones the send will carry; the people and roles they name count
+ * toward AutoMod's mention limit.
+ */
 export async function scopedCheckOutgoingText(
   spaceId: string,
   text: string,
+  references: readonly import("../state/sendIntents").SpaceReference[] = [],
 ): Promise<ScopedOutgoingTextCheck> {
   assertScopedId(spaceId, "spaceId");
-  return invoke<unknown>("scoped_check_outgoing_text", { spaceId, text }).then(
-    parseScopedOutgoingTextCheck,
-  );
+  return invoke<unknown>("scoped_check_outgoing_text", {
+    spaceId,
+    text,
+    ...(references.length === 0 ? {} : { references: [...references] }),
+  }).then(parseScopedOutgoingTextCheck);
 }

@@ -206,7 +206,8 @@ pub struct JoinGuardVersion {
     pub max_joins: u32,
     pub per_minutes: u32,
     /// The invite generation: invites and links minted under an older one
-    /// admit nobody.
+    /// admit nobody. The highest of this version's and every earlier one's,
+    /// so a version from a view that had not seen a raise never lowers it.
     pub invite_generation: u32,
 }
 
@@ -312,6 +313,13 @@ impl SpaceModeration {
         moderation
             .join_guards
             .sort_by_key(|version| (version.created_at_ms, version.operation_id));
+        // The invite generation never falls back: a version signed from a
+        // view that had not seen a raise keeps the raise.
+        let mut generation = 0;
+        for version in &mut moderation.join_guards {
+            generation = generation.max(version.invite_generation);
+            version.invite_generation = generation;
+        }
         moderation
     }
 

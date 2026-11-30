@@ -631,6 +631,64 @@ async fn the_peer_backoff_follows_what_each_flush_saw() {
     assert!(!skips_direct(&backoffs, &key));
 }
 
+/// A direct flush takes one delivery. When it reached the peer but got no receipt -- the
+/// peer turned that packet down, as a device that does not hold the sender as a contact yet
+/// turns down its profile card ask -- the next due delivery goes at once: the deferred one is
+/// no longer due, so a friend's acceptance queued behind it is not held until the refused
+/// packet is due again and taken first once more.
+#[test]
+fn a_reached_peer_that_refused_one_delivery_gets_the_next_due_one_at_once() {
+    let key = (
+        AccountId::from_bytes([1; 32]),
+        AccountId::from_bytes([2; 32]),
+    );
+    let refused = DeliveryRetryRuntimeReport {
+        attempted: 1,
+        deferred: 1,
+        mailbox_failed: 1,
+        more_due: true,
+        ..DeliveryRetryRuntimeReport::default()
+    };
+    let mut backoffs = PeerDirectBackoffs::new();
+    assert_eq!(
+        observe_peer_flush(&mut backoffs, key, false, &refused),
+        Some(DeliveryRetryTrigger::Continue)
+    );
+    assert!(
+        backoffs.is_empty(),
+        "a reached peer starts no direct backoff"
+    );
+    for (report, why) in [
+        (
+            DeliveryRetryRuntimeReport {
+                more_due: false,
+                ..refused
+            },
+            "nothing else is due",
+        ),
+        (
+            DeliveryRetryRuntimeReport {
+                deferred: 0,
+                ..refused
+            },
+            "nothing left the due set",
+        ),
+        (
+            DeliveryRetryRuntimeReport {
+                failed_routes: 1,
+                ..refused
+            },
+            "the route failed",
+        ),
+    ] {
+        assert_eq!(
+            observe_peer_flush(&mut backoffs, key, false, &report),
+            None,
+            "{why}"
+        );
+    }
+}
+
 #[test]
 fn new_work_and_continuations_take_only_due_deliveries() {
     for trigger in [

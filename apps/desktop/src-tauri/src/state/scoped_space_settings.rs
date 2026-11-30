@@ -585,6 +585,10 @@ pub(super) fn map_scoped_join_link_create_error(
         E::Crypto(_) | E::Canonical(_) => ScopedErrorKind::Internal,
         E::EndpointHint(_) => ScopedErrorKind::NetworkUnavailable,
     };
+    if matches!(kind, ScopedErrorKind::Rejected) {
+        // The UI says only "rejected"; the log keeps which rule refused.
+        tracing::warn!(?error, "scoped join link refused");
+    }
     DesktopStateError::Scoped(kind)
 }
 

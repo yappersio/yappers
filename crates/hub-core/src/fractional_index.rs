@@ -13,7 +13,7 @@
 //! multi-scope write with no atomicity at all.
 //!
 //! A fractional index sidesteps both problems: [`OrderKey`] is a bounded,
-//! non-empty, ASCII byte string compared bytewise (`[u8]`'s own `Ord`,
+//! non-empty, printable-ASCII byte string compared bytewise (`[u8]`'s own `Ord`,
 //! shorter-is-less whenever one key is a prefix of the other), and moving an
 //! item writes exactly one operation carrying a fresh key that sorts
 //! strictly between its new neighbours. [`OrderKey::before`],
@@ -29,6 +29,25 @@
 //! (`RoomCategoryId`/`RoomChannelId`), which is exactly as deterministic
 //! across replicas as the key itself and never collides.
 //!
+//! **Digit view.** Each byte is a digit `byte - MIN_DIGIT` in base 94, and a
+//! key reads as the fraction `0.d1 d2 d3 ...`. For keys whose last byte is
+//! not `MIN_DIGIT` (digit zero), bytewise order is exactly numeric order, and
+//! between any two different such values there is always a third, so the
+//! generators only ever write keys without a trailing zero and pick them by
+//! value: [`OrderKey::between`] takes roughly the middle of the gap, and
+//! [`OrderKey::before`]/[`OrderKey::after`] step one digit at a time from
+//! the shortest prefix that allows it, so a run of moves to the top or the
+//! bottom grows a key by one byte only every 92 or 93 moves. A key that does
+//! end in `MIN_DIGIT` (an older generator wrote `[x]` then `[x, MIN_DIGIT]`)
+//! still sorts bytewise exactly as before; it simply has the same value as
+//! its shorter spelling, so nothing fits between those two and
+//! [`OrderKey::between`] says so.
+//!
+//! Keys are bounded, so any one spot runs out after enough inserts. Callers
+//! that must still place an item there respace a run of its neighbours with
+//! [`OrderKey::spread`], which always fits when the run is the whole list:
+//! ordering can never get stuck for good.
+//!
 //! This module has no opinion on *where* a key comes from beyond that: which
 //! account may move an item, and what counts as "the current neighbours" to
 //! generate a key between, are reducer and authoring concerns (ADR 0055 plan
@@ -40,10 +59,8 @@ use crate::{bounded::BoundedBytes, limits::ROOM_SCOPED_ORDER_KEY_BYTES};
 
 /// Smallest byte this module ever generates or accepts as a "digit". Bytes
 /// below this (control characters, space) are never produced, keeping every
-/// generated key printable and easy to log; wire-decoded keys are held to
-/// the same floor by [`OrderKey::validate_shape`], not only this generator's
-/// own narrower output range, so a key crafted by a future, different
-/// generator cannot smuggle in control bytes just because they are ASCII.
+/// generated key printable and easy to log, and wire-decoded keys are held
+/// to the same floor by [`OrderKey::validate_shape`].
 const MIN_DIGIT: u8 = 0x21; // '!'
 /// Largest byte this module ever generates or accepts as a "digit" (`~`,
 /// the last printable, non-DEL ASCII character).
@@ -53,6 +70,12 @@ const MAX_DIGIT: u8 = 0x7E; // '~'
 /// approximately equal room to insert before and after it without
 /// immediately needing a longer key on either side.
 const MID_DIGIT: u8 = MIN_DIGIT + (MAX_DIGIT - MIN_DIGIT) / 2;
+/// How many digits the alphabet holds.
+const BASE: u8 = MAX_DIGIT - MIN_DIGIT + 1;
+/// Longest key [`OrderKey::spread`] writes: half the wire bound, so a
+/// respaced run always leaves at least as many bytes for later moves as it
+/// uses.
+const SPREAD_MAX_BYTES: usize = ROOM_SCOPED_ORDER_KEY_BYTES / 2;
 
 /// A bounded, non-empty ASCII byte string, compared bytewise, that orders
 /// one channel category among its Space siblings or one channel among its
@@ -61,12 +84,10 @@ const MID_DIGIT: u8 = MIN_DIGIT + (MAX_DIGIT - MIN_DIGIT) / 2;
 /// and for the `(order_key, id)` total-order rule every caller that sorts
 /// siblings must apply.
 ///
-/// Construction (`before`/`after`/`between`/`first`) always yields a value
-/// already inside `MIN_DIGIT..=MAX_DIGIT`, but a wire-decoded key may use any
-/// non-empty ASCII byte string up to the bound: [`OrderKey::validate_shape`]
-/// checks exactly that contract, not this generator's own narrower output
-/// alphabet, so a future generator with a wider digit range stays
-/// representable.
+/// Every key, generated or wire-decoded, is a non-empty string of bytes in
+/// `MIN_DIGIT..=MAX_DIGIT` up to the bound ([`OrderKey::validate_shape`]):
+/// the generators can only promise a key strictly between two neighbours
+/// when both neighbours use the same alphabet.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct OrderKey(BoundedBytes<ROOM_SCOPED_ORDER_KEY_BYTES>);
@@ -100,86 +121,154 @@ impl OrderKey {
         Ok(key)
     }
 
-    /// The wire contract: non-empty and ASCII. `BoundedBytes`'s own
-    /// `Deserialize` already enforces the length bound (`TooLong` is
-    /// therefore never returned here, only by [`OrderKey::from_bytes`] and
-    /// the generation primitives below), so a caller decoding an `OrderKey`
-    /// embedded in a containing action still calls this explicitly, exactly
-    /// as `RoomChannelName`'s non-empty/no-control-character rule is
-    /// checked by its own containing action rather than by `BoundedString`.
+    /// The wire contract: non-empty, and every byte a digit of the
+    /// `MIN_DIGIT..=MAX_DIGIT` alphabet the generators themselves use.
+    /// `BoundedBytes`'s own `Deserialize` already enforces the length bound
+    /// (`TooLong` is therefore never returned here, only by
+    /// [`OrderKey::from_bytes`] and the generation primitives below), so a
+    /// caller decoding an `OrderKey` embedded in a containing action still
+    /// calls this explicitly, exactly as `RoomChannelName`'s
+    /// non-empty/no-control-character rule is checked by its own containing
+    /// action rather than by `BoundedString`.
+    ///
+    /// Holding peers to the generators' alphabet is what keeps every
+    /// generated key strictly between its neighbours: a byte below
+    /// `MIN_DIGIT` sorts before every digit, so a neighbour such as `"a\0"`
+    /// leaves no digit that could follow `"a"` and still sort before it.
     pub fn validate_shape(&self) -> Result<(), OrderKeyError> {
         let bytes = self.0.as_slice();
         if bytes.is_empty() {
             return Err(OrderKeyError::Empty);
         }
-        if !bytes.is_ascii() {
-            return Err(OrderKeyError::NotAscii);
+        if !bytes
+            .iter()
+            .all(|byte| (MIN_DIGIT..=MAX_DIGIT).contains(byte))
+        {
+            return Err(OrderKeyError::OutsideAlphabet);
         }
         Ok(())
     }
 
-    /// The tightest key that sorts strictly before this one: same length
-    /// with the last byte decremented when that byte is not already
-    /// `MIN_DIGIT`, otherwise the last byte is dropped (a proper prefix of a
-    /// string always sorts before it, so no decrement is even needed once
-    /// nothing can be decremented -- see the module-private `digit_before`).
-    /// Never grows the key, so the only failure is running out of room
-    /// entirely: a key made up of nothing but `MIN_DIGIT` bytes is already
-    /// the smallest value this alphabet can represent, and
-    /// [`OrderKeyError::BoundReached`] says so rather than looping or
-    /// returning something that does not actually sort before the input.
+    /// A short key that sorts strictly before this one, for "move to the
+    /// top": the first non-zero digit (see the module documentation for the
+    /// digit view) decremented and everything after it dropped, or, when
+    /// that digit is the smallest non-zero one and nothing follows it, that
+    /// digit's place filled with the largest digit one position deeper.
+    /// Repeated calls walk down one digit at a time, so a long run of moves
+    /// to the top adds a byte only every 92 moves.
     ///
-    /// Any internal failure -- structurally no room, or room only past the
-    /// configured byte bound -- is reported as [`OrderKeyError::BoundReached`]
-    /// here: `Empty`/`NotAscii`/`TooLong` name defects in a value that
-    /// arrived some other way (the wire), never something this generator
-    /// itself can produce, so a caller asking "is there room to insert
-    /// here" only ever needs to handle the one outcome.
+    /// A key whose digits are all zero (only `MIN_DIGIT` bytes) is already
+    /// the smallest value this alphabet represents. Every internal failure
+    /// -- no room at all, or room only past the configured byte bound -- is
+    /// reported as [`OrderKeyError::BoundReached`]: `Empty`,
+    /// `OutsideAlphabet` and `TooLong` name defects in a value that arrived
+    /// some other way (the wire), never something this generator itself can
+    /// produce, so a caller asking "is there room to insert here" only ever
+    /// needs to handle the one outcome.
     pub fn before(&self) -> Result<Self, OrderKeyError> {
-        let bytes = digit_before(self.as_bytes()).ok_or(OrderKeyError::BoundReached)?;
-        Self::from_bytes(bytes).map_err(|_| OrderKeyError::BoundReached)
+        let mut digits = significant_digits(self.as_bytes());
+        let first = digits
+            .iter()
+            .position(|digit| *digit > 0)
+            .ok_or(OrderKeyError::BoundReached)?;
+        if digits[first] >= 2 {
+            digits.truncate(first + 1);
+            digits[first] -= 1;
+        } else if first + 1 < digits.len() {
+            digits.truncate(first + 1);
+        } else {
+            digits[first] = 0;
+            digits.push(BASE - 1);
+        }
+        checked(from_digits(&digits)?, None, Some(self))
     }
 
-    /// The tightest key that sorts strictly after this one: same length
-    /// with the last byte incremented when possible, otherwise extended by
-    /// one `MIN_DIGIT` byte (the smallest possible extension, and any
-    /// extension already sorts after its own prefix). Only fails when the
-    /// key is already at the configured byte bound and every byte is
-    /// `MAX_DIGIT`, so no same-length increment is possible and extending
-    /// would exceed [`crate::limits::ROOM_SCOPED_ORDER_KEY_BYTES`].
-    /// See [`OrderKey::before`]'s doc comment for why every internal
-    /// failure surfaces as [`OrderKeyError::BoundReached`] rather than
-    /// `TooLong`.
+    /// A short key that sorts strictly after this one, for "move to the
+    /// bottom" and appending: the first digit below the largest one
+    /// incremented and everything after it dropped, or, when every digit is
+    /// already the largest, the smallest non-zero digit appended. Repeated
+    /// calls walk up one digit at a time, so a long run of appends adds a
+    /// byte only every 93 calls. See [`OrderKey::before`] for why every
+    /// internal failure surfaces as [`OrderKeyError::BoundReached`].
     pub fn after(&self) -> Result<Self, OrderKeyError> {
-        Self::from_bytes(digit_after(self.as_bytes())).map_err(|_| OrderKeyError::BoundReached)
+        let mut digits = significant_digits(self.as_bytes());
+        match digits.iter().position(|digit| *digit < BASE - 1) {
+            Some(index) => {
+                digits.truncate(index + 1);
+                digits[index] += 1;
+            }
+            None => digits.push(1),
+        }
+        checked(from_digits(&digits)?, Some(self), None)
     }
 
-    /// A key strictly between `lo` and `hi`. `lo` must sort strictly before
-    /// `hi`, or this returns [`OrderKeyError::NotOrdered`] rather than
-    /// silently picking one side -- the reducer never calls this with
-    /// caller-supplied neighbours it has not already checked, so this is a
-    /// defensive rejection, not a load-bearing check this module relies on
-    /// elsewhere.
+    /// A key strictly between `lo` and `hi`, near the middle of the gap so
+    /// later inserts on either side both keep finding room. `lo` must sort
+    /// strictly before `hi`, or this returns [`OrderKeyError::NotOrdered`]
+    /// rather than silently picking one side.
     ///
-    /// When `lo` and `hi` share a byte prefix followed by adjacent digits
-    /// (`hi`'s digit is exactly one more than `lo`'s at the first place they
-    /// differ), there is no room at that byte position and the search
-    /// continues one byte deeper, exactly as `before`/`after` do when a
-    /// single byte cannot be adjusted in place. If `hi` is `lo` extended by
-    /// nothing but a single `MIN_DIGIT` byte, the two are already adjacent
-    /// at the finest resolution this alphabet can represent and
-    /// [`OrderKeyError::BoundReached`] is returned instead of a value that
-    /// would not actually sort strictly between them.
-    /// See [`OrderKey::before`]'s doc comment for why every internal
-    /// failure past the ordering precondition surfaces as
-    /// [`OrderKeyError::BoundReached`] rather than `TooLong`.
+    /// [`OrderKeyError::BoundReached`] when no key fits: either `hi` is
+    /// `lo` extended by nothing but `MIN_DIGIT` bytes (equal as numbers, see
+    /// the module documentation, so nothing sorts between them), or the
+    /// middle would need more than the configured byte bound. A caller that
+    /// must still place something there respaces the neighbours with
+    /// [`OrderKey::spread`].
     pub fn between(lo: &Self, hi: &Self) -> Result<Self, OrderKeyError> {
         if lo.as_bytes() >= hi.as_bytes() {
             return Err(OrderKeyError::NotOrdered);
         }
-        let bytes =
-            digit_between(lo.as_bytes(), hi.as_bytes()).ok_or(OrderKeyError::BoundReached)?;
-        Self::from_bytes(bytes).map_err(|_| OrderKeyError::BoundReached)
+        let digits = digits_between(
+            &significant_digits(lo.as_bytes()),
+            &significant_digits(hi.as_bytes()),
+        )
+        .ok_or(OrderKeyError::BoundReached)?;
+        checked(from_digits(&digits)?, Some(lo), Some(hi))
+    }
+
+    /// `count` ascending keys strictly between `lo` and `hi` (`None` is an
+    /// open end), evenly spaced with at least one whole digit of room on
+    /// each side of every key, none longer than `SPREAD_MAX_BYTES`: what a
+    /// caller writes over a run of siblings when no single key fits where
+    /// an item must go. Between two open ends this succeeds for any `count`
+    /// a `usize` can hold, so respacing a whole list never runs out of
+    /// room; with bounds it fails with [`OrderKeyError::BoundReached`] when
+    /// the gap is too narrow, and the caller widens the run.
+    pub fn spread(
+        lo: Option<&Self>,
+        hi: Option<&Self>,
+        count: usize,
+    ) -> Result<Vec<Self>, OrderKeyError> {
+        if count == 0 {
+            return Ok(Vec::new());
+        }
+        let base = u128::from(BASE);
+        let gaps = u128::try_from(count)
+            .ok()
+            .and_then(|count| count.checked_add(1))
+            .ok_or(OrderKeyError::BoundReached)?;
+        let mut scale = 1_u128;
+        for length in 1..=SPREAD_MAX_BYTES {
+            scale *= base;
+            let low = lo.map_or(0, |lo| truncated_value(lo.as_bytes(), length));
+            let high = hi.map_or(scale, |hi| {
+                let rest = hi.as_bytes().iter().skip(length);
+                let rest_non_zero = rest.copied().any(|byte| digit(byte) > 0);
+                truncated_value(hi.as_bytes(), length) + u128::from(rest_non_zero)
+            });
+            let step = high.saturating_sub(low) / gaps;
+            if step < base {
+                continue;
+            }
+            let mut keys: Vec<Self> = Vec::with_capacity(count);
+            let mut value = low;
+            for _ in 0..count {
+                value += step;
+                let key = checked(from_value(value, length)?, keys.last().or(lo), hi)?;
+                keys.push(key);
+            }
+            return Ok(keys);
+        }
+        Err(OrderKeyError::BoundReached)
     }
 }
 
@@ -202,8 +291,8 @@ impl Ord for OrderKey {
 pub enum OrderKeyError {
     #[error("order key must not be empty")]
     Empty,
-    #[error("order key must be ASCII")]
-    NotAscii,
+    #[error("order key bytes must be printable, non-space ASCII")]
+    OutsideAlphabet,
     #[error("order key exceeds the maximum bound of {ROOM_SCOPED_ORDER_KEY_BYTES} bytes")]
     TooLong,
     #[error("order key lower bound must sort strictly before the upper bound")]
@@ -212,109 +301,114 @@ pub enum OrderKeyError {
     BoundReached,
 }
 
-/// Smallest byte sequence strictly greater than `bytes` (which may be
-/// empty: `after` of nothing is the smallest possible single digit, since
-/// the empty string sorts before everything). Does not bound the result's
-/// length; callers check that against the wire bound once, on the final
-/// assembled key, rather than threading a remaining-budget parameter through
-/// every recursive step.
-fn digit_after(bytes: &[u8]) -> Vec<u8> {
-    if let Some((&last, prefix)) = bytes.split_last()
-        && last < MAX_DIGIT
-    {
-        let mut result = prefix.to_vec();
-        result.push(last + 1);
-        return result;
-    }
-    let mut result = bytes.to_vec();
-    result.push(MIN_DIGIT);
-    result
+/// One byte's digit value, `0..BASE`. Every live key holds only alphabet
+/// bytes ([`OrderKey::validate_shape`]); the clamp only keeps this total.
+fn digit(byte: u8) -> u8 {
+    byte.clamp(MIN_DIGIT, MAX_DIGIT) - MIN_DIGIT
 }
 
-/// Largest byte sequence strictly less than `bytes`. `None` means `bytes`
-/// is empty (never a valid `OrderKey`) or is composed entirely of
-/// `MIN_DIGIT` bytes, the smallest value this alphabet can represent --
-/// there is no smaller one to return.
-fn digit_before(bytes: &[u8]) -> Option<Vec<u8>> {
-    let (&last, prefix) = bytes.split_last()?;
-    if last > MIN_DIGIT {
-        let mut result = prefix.to_vec();
-        result.push(last - 1);
-        Some(result)
-    } else if prefix.is_empty() {
-        None
-    } else {
-        // Dropping the trailing MIN_DIGIT byte is already the tightest
-        // possible predecessor: `prefix` (unchanged) sorts strictly before
-        // `prefix ++ [MIN_DIGIT]` by the prefix rule, and decrementing any
-        // earlier byte instead would only produce something smaller still.
-        Some(prefix.to_vec())
+/// `bytes` as digits with trailing zero digits dropped: the key's value as
+/// a base-`BASE` fraction, in the one spelling without a trailing zero.
+/// Among such spellings bytewise order is numeric order; see the module
+/// documentation for keys that do carry trailing `MIN_DIGIT` bytes.
+fn significant_digits(bytes: &[u8]) -> Vec<u8> {
+    let mut digits: Vec<u8> = bytes.iter().map(|byte| digit(*byte)).collect();
+    while digits.last() == Some(&0) {
+        digits.pop();
     }
+    digits
 }
 
-/// The midpoint search behind [`OrderKey::between`], operating on raw bytes
-/// so it can recurse one alphabet position at a time. Precondition: `lo <
-/// hi` bytewise (the public wrapper checks this once, up front). `None`
-/// means `lo` and `hi` are adjacent at the finest resolution this alphabet
-/// can represent -- see [`OrderKey::between`]'s doc comment for the exact
-/// shape of that case.
-fn digit_between(lo: &[u8], hi: &[u8]) -> Option<Vec<u8>> {
+/// The key spelled by `digits`; `BoundReached` when it is empty or past the
+/// byte bound.
+fn from_digits(digits: &[u8]) -> Result<OrderKey, OrderKeyError> {
+    OrderKey::from_bytes(digits.iter().map(|digit| digit + MIN_DIGIT).collect())
+        .map_err(|_| OrderKeyError::BoundReached)
+}
+
+/// The key whose value is `value / BASE^length`, without trailing zeros.
+fn from_value(mut value: u128, length: usize) -> Result<OrderKey, OrderKeyError> {
+    let base = u128::from(BASE);
+    let mut digits = vec![0; length];
+    for slot in digits.iter_mut().rev() {
+        *slot = u8::try_from(value % base).map_err(|_| OrderKeyError::BoundReached)?;
+        value /= base;
+    }
+    while digits.last() == Some(&0) {
+        digits.pop();
+    }
+    from_digits(&digits)
+}
+
+/// `bytes`' first `length` digits as one integer, a short key padded with
+/// zero digits: `floor(value * BASE^length)`.
+fn truncated_value(bytes: &[u8], length: usize) -> u128 {
+    let base = u128::from(BASE);
+    (0..length).fold(0, |value, index| {
+        value * base + u128::from(bytes.get(index).map_or(0, |byte| digit(*byte)))
+    })
+}
+
+/// Every generator's last step: `key` sorts strictly inside the open
+/// interval, or `BoundReached`. The digit arithmetic already guarantees
+/// this; the check keeps "a generated key is always strictly between its
+/// neighbours" true even if that reasoning were ever wrong.
+fn checked(
+    key: OrderKey,
+    lo: Option<&OrderKey>,
+    hi: Option<&OrderKey>,
+) -> Result<OrderKey, OrderKeyError> {
+    if lo.is_some_and(|lo| key <= *lo) || hi.is_some_and(|hi| key >= *hi) {
+        return Err(OrderKeyError::BoundReached);
+    }
+    Ok(key)
+}
+
+/// Digits whose value lies strictly between `lo`'s and `hi`'s, with no
+/// trailing zero. Both inputs are [`significant_digits`] spellings, so their
+/// bytewise order is their numeric order; `None` when `lo` is not below
+/// `hi`, i.e. the two keys were equal as numbers and nothing fits between
+/// them.
+fn digits_between(lo: &[u8], hi: &[u8]) -> Option<Vec<u8>> {
+    if lo >= hi {
+        return None;
+    }
     let mut result = Vec::new();
     let mut index = 0;
     loop {
-        match (lo.get(index).copied(), hi.get(index).copied()) {
-            (Some(l), Some(h)) if l == h => {
-                result.push(l);
-                index += 1;
-            }
-            (Some(l), Some(h)) => {
-                // First differing position: l < h follows from lo < hi once
-                // every earlier byte matched, which is this loop's invariant.
-                if h - l >= 2 {
-                    result.push(l + (h - l) / 2);
-                } else {
-                    // Adjacent digits: result-so-far (ending in l) already
-                    // matches lo exactly and sorts before hi regardless of
-                    // what follows (l < h at this position), so the only
-                    // remaining requirement is result > lo -- exactly the
-                    // `digit_after` problem, applied to lo's own remaining
-                    // suffix past this position.
-                    result.push(l);
-                    result.extend(digit_after(&lo[index + 1..]));
-                }
-                return Some(result);
-            }
-            (None, Some(h)) => {
-                // lo has ended: result-so-far already matches lo exactly and
-                // properly extends it, so it already sorts after lo
-                // regardless of what is pushed here. Only "< hi" remains.
-                if index + 1 < hi.len() {
-                    // hi has more bytes beyond this position, so result-so-far
-                    // plus this one digit is a strict prefix of hi -- already
-                    // less than hi, whatever digit is chosen; MIN_DIGIT keeps
-                    // the result tight against lo.
-                    result.push(MIN_DIGIT);
-                    return Some(result);
-                } else if MIN_DIGIT < h {
-                    // hi ends exactly here: same length, so the digit itself
-                    // must be strictly less than hi's.
-                    result.push(MIN_DIGIT);
-                    return Some(result);
-                }
-                // hi ends here with MIN_DIGIT itself: matching it is the only
-                // option, but matching does not produce a result < hi, and
-                // hi has nothing more to search against. lo and hi are
-                // adjacent at this resolution -- no room between them.
-                return None;
-            }
-            // lo < hi rules out hi ending while lo continues (that would
-            // make hi a strict prefix of lo, i.e. hi < lo) and rules out
-            // both ending together (lo == hi) at the position every earlier
-            // byte matched. Neither is reachable while the public wrapper's
-            // precondition holds; treated as "no room" rather than a panic
-            // in case that invariant is ever violated by a future caller.
-            (Some(_), None) | (None, None) => return None,
+        let low = lo.get(index).copied().unwrap_or(0);
+        // `hi` never runs out while every earlier digit matched: that would
+        // make `lo >= hi`.
+        let high = *hi.get(index)?;
+        if low == high {
+            result.push(low);
+            index += 1;
+            continue;
         }
+        if high - low >= 2 {
+            result.push(low + (high - low) / 2);
+            return Some(result);
+        }
+        if index + 1 < hi.len() {
+            // `high` itself, cut short, is below `hi` (whose last digit is
+            // non-zero) and above everything that starts with `low`.
+            result.push(high);
+            return Some(result);
+        }
+        // `hi` ends at `high = low + 1`: keep `low`, then go above `lo`'s
+        // remaining digits and below the next unit.
+        result.push(low);
+        index += 1;
+        break;
+    }
+    loop {
+        let low = lo.get(index).copied().unwrap_or(0);
+        if low + 2 <= BASE {
+            result.push(low.midpoint(BASE));
+            return Some(result);
+        }
+        result.push(low);
+        index += 1;
     }
 }
 
@@ -326,6 +420,44 @@ mod tests {
         OrderKey::from_bytes(bytes.to_vec()).unwrap()
     }
 
+    /// Small deterministic generator, so the randomised tests replay.
+    struct Xorshift(u64);
+
+    impl Xorshift {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+
+        fn below(&mut self, bound: usize) -> usize {
+            usize::try_from(self.next() % u64::try_from(bound).unwrap()).unwrap()
+        }
+
+        /// Any valid key, trailing `MIN_DIGIT` bytes included, mostly short
+        /// and drawn from few digits so that neighbours often share
+        /// prefixes or differ by one.
+        fn key(&mut self) -> OrderKey {
+            let longest = if self.below(4) == 0 { 32 } else { 4 };
+            let length = 1 + self.below(longest);
+            let digits: &[u8] = if self.below(2) == 0 {
+                &[
+                    MIN_DIGIT,
+                    MIN_DIGIT + 1,
+                    MID_DIGIT,
+                    MID_DIGIT + 1,
+                    MAX_DIGIT,
+                ]
+            } else {
+                &[MIN_DIGIT, MAX_DIGIT]
+            };
+            key(&(0..length)
+                .map(|_| digits[self.below(digits.len())])
+                .collect::<Vec<_>>())
+        }
+    }
+
     #[test]
     fn first_is_reproducible_and_valid() {
         assert_eq!(OrderKey::first(), OrderKey::first());
@@ -333,72 +465,81 @@ mod tests {
     }
 
     #[test]
-    fn after_sorts_strictly_after_and_prefers_same_length() {
+    fn after_steps_up_one_digit_from_the_shortest_prefix() {
         let start = OrderKey::first();
         let next = start.after().unwrap();
         assert!(next > start);
-        // Same-length increment, not an extension, whenever the last byte
-        // has room: the tightest possible successor.
-        assert_eq!(next.as_bytes().len(), start.as_bytes().len());
+        assert_eq!(next.as_bytes(), &[MID_DIGIT + 1]);
 
-        let maxed = key(&[MAX_DIGIT]);
-        let extended = maxed.after().unwrap();
-        assert!(extended > maxed);
-        assert_eq!(extended.as_bytes(), &[MAX_DIGIT, MIN_DIGIT]);
+        // Everything after the first digit with room is dropped.
+        assert_eq!(
+            key(&[MID_DIGIT, 50, MAX_DIGIT]).after().unwrap(),
+            key(&[MID_DIGIT + 1])
+        );
+        // All digits already the largest: one smallest non-zero digit more,
+        // never a trailing MIN_DIGIT.
+        assert_eq!(
+            key(&[MAX_DIGIT]).after().unwrap(),
+            key(&[MAX_DIGIT, MIN_DIGIT + 1])
+        );
+        // A legacy key with a trailing MIN_DIGIT still gets a successor.
+        let legacy = key(&[MAX_DIGIT, MIN_DIGIT]);
+        assert!(legacy.after().unwrap() > legacy);
     }
 
     #[test]
     fn after_hits_the_bound_when_already_maximal_and_full_length() {
-        // Every byte is MAX_DIGIT and the key is already at the wire bound:
-        // there is no same-length increment, and extending would exceed
-        // ROOM_SCOPED_ORDER_KEY_BYTES.
         let maxed_out = key(&[MAX_DIGIT; ROOM_SCOPED_ORDER_KEY_BYTES]);
         assert_eq!(maxed_out.after(), Err(OrderKeyError::BoundReached));
     }
 
     #[test]
-    fn before_decrements_in_place_or_drops_a_trailing_minimal_byte() {
-        // Last byte has room below it: same-length decrement.
+    fn before_steps_down_one_digit_from_the_shortest_prefix() {
         let start = OrderKey::first();
         let previous = start.before().unwrap();
         assert!(previous < start);
-        assert_eq!(previous.as_bytes().len(), start.as_bytes().len());
+        assert_eq!(previous.as_bytes(), &[MID_DIGIT - 1]);
 
-        // Last byte is already MIN_DIGIT and cannot be decremented further,
-        // so the trailing byte is dropped instead -- a proper prefix always
-        // sorts before the string it prefixes, and dropping is tighter than
-        // decrementing any earlier byte would be.
-        let dropped = key(&[MID_DIGIT, MIN_DIGIT]).before().unwrap();
-        assert!(dropped < key(&[MID_DIGIT, MIN_DIGIT]));
-        assert_eq!(dropped.as_bytes(), &[MID_DIGIT]);
+        assert_eq!(
+            key(&[MID_DIGIT, 50]).before().unwrap(),
+            key(&[MID_DIGIT - 1])
+        );
+        // The smallest non-zero digit followed by more: the prefix itself.
+        assert_eq!(
+            key(&[MIN_DIGIT + 1, 50]).before().unwrap(),
+            key(&[MIN_DIGIT + 1])
+        );
+        // The smallest non-zero digit alone: the largest digit one deeper.
+        assert_eq!(
+            key(&[MIN_DIGIT + 1]).before().unwrap(),
+            key(&[MIN_DIGIT, MAX_DIGIT])
+        );
+        // A legacy key with a trailing MIN_DIGIT sorts after its shorter
+        // spelling's predecessor, too.
+        let legacy = key(&[MID_DIGIT, MIN_DIGIT]);
+        assert_eq!(legacy.before().unwrap(), key(&[MID_DIGIT - 1]));
     }
 
     #[test]
-    fn before_hits_the_bound_only_at_the_single_byte_minimum() {
-        // The single-byte MIN_DIGIT key is the smallest value this alphabet
-        // can represent at all: no shorter key exists (length 0 is not a
-        // valid OrderKey) and the byte itself cannot be decremented.
-        assert_eq!(key(&[MIN_DIGIT]).before(), Err(OrderKeyError::BoundReached));
-        // A longer all-MIN_DIGIT key is different: dropping its trailing
-        // byte is itself a strictly smaller, still-valid key (a proper
-        // prefix always sorts before the string it prefixes), so there is
-        // still room even though no byte can be decremented.
-        for length in [2, ROOM_SCOPED_ORDER_KEY_BYTES] {
-            let minimum = key(&vec![MIN_DIGIT; length]);
-            let shrunk = minimum.before().unwrap();
-            assert!(shrunk < minimum);
-            assert_eq!(shrunk.as_bytes(), &vec![MIN_DIGIT; length - 1]);
+    fn before_hits_the_bound_only_at_a_zero_value() {
+        for length in [1, 2, ROOM_SCOPED_ORDER_KEY_BYTES] {
+            assert_eq!(
+                key(&vec![MIN_DIGIT; length]).before(),
+                Err(OrderKeyError::BoundReached)
+            );
         }
     }
 
     #[test]
     fn between_sorts_strictly_between_across_shapes() {
-        let cases: [(&[u8], &[u8]); 5] = [
+        let cases: [(&[u8], &[u8]); 7] = [
             (&[MIN_DIGIT], &[MAX_DIGIT]),
-            (&[10], &[12]),
-            (&[10], &[11]),
-            (&[50], &[50, MIN_DIGIT, MIN_DIGIT, MIN_DIGIT]),
-            (&[50, MAX_DIGIT], &[51]),
+            (&[60], &[62]),
+            (&[60], &[61]),
+            (&[80], &[80, MIN_DIGIT, MIN_DIGIT, MIN_DIGIT + 1]),
+            (&[80, MAX_DIGIT], &[81]),
+            (&[80], &[81, MIN_DIGIT]),
+            (&[80, MIN_DIGIT], &[80, MIN_DIGIT + 1]),
         ];
         for (lo, hi) in cases {
             let lo = key(lo);
@@ -406,33 +547,33 @@ mod tests {
             let mid = OrderKey::between(&lo, &hi).unwrap();
             assert!(lo < mid, "{lo:?} < {mid:?}");
             assert!(mid < hi, "{mid:?} < {hi:?}");
+            assert_ne!(mid.as_bytes().last(), Some(&MIN_DIGIT));
         }
     }
 
     #[test]
     fn between_rejects_non_strict_bounds() {
-        let a = key(&[10]);
-        let b = key(&[20]);
+        let a = key(&[60]);
+        let b = key(&[70]);
         assert_eq!(OrderKey::between(&a, &a), Err(OrderKeyError::NotOrdered));
         assert_eq!(OrderKey::between(&b, &a), Err(OrderKeyError::NotOrdered));
     }
 
     #[test]
-    fn between_exactly_adjacent_extension_hits_the_bound() {
-        // hi is lo extended by exactly one MIN_DIGIT byte: the finest
-        // resolution this alphabet can represent between them.
+    fn between_a_key_and_its_trailing_zero_spelling_hits_the_bound() {
+        // Only a legacy generator wrote such a pair: equal as numbers, and
+        // bytewise nothing sorts between them either.
         let lo = key(&[50]);
-        let hi = key(&[50, MIN_DIGIT]);
-        assert_eq!(
-            OrderKey::between(&lo, &hi),
-            Err(OrderKeyError::BoundReached)
-        );
+        for hi in [key(&[50, MIN_DIGIT]), key(&[50, MIN_DIGIT, MIN_DIGIT])] {
+            assert_eq!(
+                OrderKey::between(&lo, &hi),
+                Err(OrderKeyError::BoundReached)
+            );
+        }
     }
 
     #[test]
     fn between_hits_the_configured_length_bound_directly() {
-        // lo and hi already sit at the wire bound, one alphabet step apart
-        // in their last byte: subdividing them would need a 33rd byte.
         let lo_bytes = vec![MIN_DIGIT; ROOM_SCOPED_ORDER_KEY_BYTES];
         let mut hi_bytes = lo_bytes.clone();
         *hi_bytes.last_mut().unwrap() += 1;
@@ -443,14 +584,7 @@ mod tests {
     }
 
     #[test]
-    fn repeated_subdivision_narrows_several_times_then_hits_the_bound() {
-        // Keep inserting strictly below the same upper neighbour, each time
-        // narrowing that neighbour down to the freshly generated key. Every
-        // round the gap to `lo` roughly halves -- genuine repeated
-        // subdivision, not an immediate failure -- until `lo` and the
-        // current `hi` are adjacent at the finest resolution this alphabet
-        // can represent, at which point the typed error replaces a panic or
-        // an infinite loop.
+    fn repeated_subdivision_narrows_many_times_then_hits_the_bound() {
         let lo = OrderKey::first();
         let mut hi = key(&[MAX_DIGIT]);
         let mut narrowings = 0;
@@ -467,21 +601,154 @@ mod tests {
             }
         };
         assert_eq!(outcome, OrderKeyError::BoundReached);
-        // The alphabet is wide (MIN_DIGIT..=MAX_DIGIT), so collapsing the
-        // initial gap down to nothing takes more than one round: this is
-        // "repeated" subdivision, not a same-call rejection.
-        assert!(narrowings > 1);
+        // Midpoints halve the gap: about six and a half inserts per byte.
+        assert!(narrowings > 150, "{narrowings}");
+    }
+
+    /// External findings round 4, #1: `between(a, after(a))` used to append
+    /// `MIN_DIGIT`, leaving nothing between `a` and the result.
+    #[test]
+    fn between_toward_lo_after_a_between_has_room() {
+        let a = OrderKey::first();
+        let b = a.after().unwrap();
+        let c = OrderKey::between(&a, &b).unwrap();
+        let d = OrderKey::between(&a, &c).unwrap();
+        assert!(a < d && d < c && c < b);
+    }
+
+    /// External findings round 4, #1: `before` used to decrement the one
+    /// byte of `first()` and fail after 46 moves to the top.
+    #[test]
+    fn many_moves_to_either_end_keep_finding_room() {
+        let mut top = OrderKey::first();
+        let mut bottom = OrderKey::first();
+        for _ in 0..2_500 {
+            let next = top.before().unwrap();
+            assert!(next < top);
+            top = next;
+            let next = bottom.after().unwrap();
+            assert!(next > bottom);
+            bottom = next;
+        }
+    }
+
+    /// External findings round 4, #2: a byte outside the alphabet used to
+    /// pass `validate_shape`, and `between("a", "a\0\x01")` returned a key
+    /// past its upper bound.
+    #[test]
+    fn bytes_outside_the_alphabet_are_refused() {
+        for bad in [
+            vec![b'a', 0x00, 0x01],
+            vec![0x20],
+            vec![0x7F],
+            vec![b'a', b' '],
+            vec![0xFF],
+        ] {
+            assert_eq!(
+                OrderKey::from_bytes(bad.clone()),
+                Err(OrderKeyError::OutsideAlphabet),
+                "{bad:?}"
+            );
+        }
+    }
+
+    /// Every generator either returns a key strictly inside its bounds or
+    /// says there is no room, and says so only when there truly is none
+    /// within the byte bound.
+    #[test]
+    fn generators_stay_strictly_inside_their_bounds_on_random_keys() {
+        let mut random = Xorshift(0x9E37_79B9_7F4A_7C15);
+        for _ in 0..20_000 {
+            let (x, y) = (random.key(), random.key());
+            let (lo, hi) = if x < y { (x, y) } else { (y, x) };
+            match OrderKey::between(&lo, &hi) {
+                Ok(mid) => assert!(lo < mid && mid < hi, "{lo:?} {mid:?} {hi:?}"),
+                Err(OrderKeyError::NotOrdered) => assert_eq!(lo, hi),
+                Err(error) => {
+                    assert_eq!(error, OrderKeyError::BoundReached);
+                    let (lo_digits, hi_digits) = (
+                        significant_digits(lo.as_bytes()),
+                        significant_digits(hi.as_bytes()),
+                    );
+                    let longest = lo_digits.len().max(hi_digits.len());
+                    assert!(
+                        lo_digits == hi_digits || longest + 1 > ROOM_SCOPED_ORDER_KEY_BYTES,
+                        "{lo:?} {hi:?}"
+                    );
+                }
+            }
+            match lo.before() {
+                Ok(below) => assert!(below < lo),
+                Err(error) => {
+                    assert_eq!(error, OrderKeyError::BoundReached);
+                    let digits = significant_digits(lo.as_bytes());
+                    assert!(
+                        digits.is_empty() || digits.len() == ROOM_SCOPED_ORDER_KEY_BYTES,
+                        "{lo:?}"
+                    );
+                }
+            }
+            match hi.after() {
+                Ok(above) => assert!(above > hi),
+                Err(error) => {
+                    assert_eq!(error, OrderKeyError::BoundReached);
+                    assert!(hi.as_bytes().len() == ROOM_SCOPED_ORDER_KEY_BYTES, "{hi:?}");
+                }
+            }
+        }
     }
 
     #[test]
-    fn from_bytes_rejects_empty_non_ascii_and_over_long() {
+    fn spread_between_open_ends_always_fits() {
+        for count in [1, 2, 93, 94, 1_000, 10_000] {
+            let keys = OrderKey::spread(None, None, count).unwrap();
+            assert_eq!(keys.len(), count);
+            assert!(keys.windows(2).all(|pair| pair[0] < pair[1]));
+            assert!(
+                keys.iter()
+                    .all(|key| key.as_bytes().len() <= SPREAD_MAX_BYTES)
+            );
+            // Room left on both sides of, and between, every key.
+            OrderKey::between(&keys[0].before().unwrap(), &keys[0]).unwrap();
+            for pair in keys.windows(2) {
+                OrderKey::between(&pair[0], &pair[1]).unwrap();
+            }
+            keys.last().unwrap().after().unwrap();
+        }
+    }
+
+    #[test]
+    fn spread_stays_inside_its_bounds_or_reports_no_room() {
+        let mut random = Xorshift(0xD1B5_4A32_D192_ED03);
+        for _ in 0..5_000 {
+            let (x, y) = (random.key(), random.key());
+            let (lo, hi) = if x < y { (x, y) } else { (y, x) };
+            let count = 1 + random.below(20);
+            let lo_bound = (random.below(4) != 0).then_some(&lo);
+            let hi_bound = (random.below(4) != 0).then_some(&hi);
+            if let Ok(keys) = OrderKey::spread(lo_bound, hi_bound, count) {
+                assert_eq!(keys.len(), count);
+                assert!(keys.windows(2).all(|pair| pair[0] < pair[1]));
+                assert!(lo_bound.is_none_or(|lo| *lo < keys[0]));
+                assert!(hi_bound.is_none_or(|hi| *keys.last().unwrap() < *hi));
+            }
+        }
+        // Equal as numbers: no room at all, however few keys.
+        assert_eq!(
+            OrderKey::spread(Some(&key(&[50])), Some(&key(&[50, MIN_DIGIT])), 1),
+            Err(OrderKeyError::BoundReached)
+        );
+    }
+
+    #[test]
+    fn from_bytes_rejects_empty_outside_alphabet_and_over_long() {
         assert_eq!(
             OrderKey::from_bytes(vec![]).unwrap_err(),
             OrderKeyError::Empty
         );
         assert_eq!(
             OrderKey::from_bytes(vec![0xFF]).unwrap_err(),
-            OrderKeyError::NotAscii
+            OrderKeyError::OutsideAlphabet
         );
         assert_eq!(
             OrderKey::from_bytes(vec![b'a'; ROOM_SCOPED_ORDER_KEY_BYTES + 1]).unwrap_err(),
@@ -492,8 +759,6 @@ mod tests {
 
     #[test]
     fn ordering_is_bytewise_not_lexical_length_first() {
-        // Sanity check on the `Ord` impl itself: a short prefix sorts
-        // before any of its own longer extensions, matching `[u8]`'s Ord.
         assert!(key(&[50]) < key(&[50, MIN_DIGIT]));
         assert!(key(&[50]) < key(&[51]));
     }

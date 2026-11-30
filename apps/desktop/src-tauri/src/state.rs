@@ -252,10 +252,10 @@ pub use attachment_selections::{
     DiscardSpaceAttachmentSelectionResponse, PickSpaceAttachmentsResponse,
 };
 mod composer_attachments;
-pub(crate) use composer_attachments::PASTED_PIECE_MAX_BYTES;
 pub use composer_attachments::{
     AttachmentSelectionBase, PASTED_HEADER, PasteProgress, PastedPiece, PastedTarget, pasted_header,
 };
+pub(crate) use composer_attachments::{PASTED_PIECE_MAX_BYTES, valid_drop_id};
 mod connected_peers;
 mod device;
 // ADR 0062: the removal's cleanup of a removed device's recent messages.
@@ -383,6 +383,7 @@ mod scoped_spaces;
 pub use scoped_dashboard::ScopedSpacesDashboardResponse;
 mod scoped_targeted_invites;
 pub use scoped_targeted_invites::ScopedTargetedInvitesResponse;
+mod community_catalog;
 pub(crate) mod notice_settings;
 mod push_settings;
 pub(crate) mod salvage;
@@ -802,6 +803,8 @@ pub struct DesktopState {
     /// This account's answer to the mini-app catalog's GitHub IP notice (see
     /// `state/webxdc_catalog.rs`).
     webxdc_catalog: DesktopWebxdcCatalog,
+    /// Yapp permissions and device-local reminders (`webxdc/notify.rs`).
+    yapp_notify: Arc<crate::yapp_notify::YappNotifyStore>,
     /// This account's sticker catalog consent and generation (see
     /// `state/sticker_catalog.rs`).
     sticker_catalog: DesktopStickerCatalog,
@@ -1451,6 +1454,7 @@ fn map_profile_authoring_error(error: ProfileAuthoringError) -> DesktopStateErro
         ProfileAuthoringError::AccountNotInitialized => "account_not_initialized",
         ProfileAuthoringError::ProfileUnavailable => "profile_unavailable",
         ProfileAuthoringError::NoProfile => "no_profile",
+        ProfileAuthoringError::NotAutomated => "not_automated",
         ProfileAuthoringError::CommandFile(_) => "bot_commands_unavailable",
         ProfileAuthoringError::InvalidAvatar(_) => "invalid_avatar",
         ProfileAuthoringError::LocalDeviceMismatch => "local_device_mismatch",
@@ -1924,6 +1928,11 @@ async fn enter_network_operation_gate(
 
 impl DesktopState {
     /// The shared application core, for host-only bridges that act on its state.
+    /// Yapp permissions and device-local reminders (`webxdc/notify.rs`).
+    pub(crate) fn yapp_notify(&self) -> &Arc<crate::yapp_notify::YappNotifyStore> {
+        &self.yapp_notify
+    }
+
     pub(crate) fn app(&self) -> &Arc<HubApp> {
         &self.app
     }
@@ -2357,6 +2366,9 @@ impl DesktopState {
         let push_settings =
             DesktopPushSettings::open(app.store().data_dir(), connection_privacy.is_private());
         let webxdc_catalog = DesktopWebxdcCatalog::open(app.store().data_dir());
+        let yapp_notify = Arc::new(crate::yapp_notify::YappNotifyStore::open(
+            app.store().data_dir().join(crate::yapp_notify::FILE),
+        ));
         let sticker_catalog = DesktopStickerCatalog::open(app.store().data_dir());
         let mirror_spaces = DesktopMirrorSpaces::open(app.store().data_dir());
         let space_wake_wakers = DesktopSpaceWakers::open(app.store().data_dir());
@@ -2479,6 +2491,7 @@ impl DesktopState {
             poke_settings,
             push_settings,
             webxdc_catalog,
+            yapp_notify,
             sticker_catalog,
             backup_production: backup_production::BackupProduction::default(),
             mirror_spaces,

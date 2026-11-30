@@ -386,7 +386,9 @@ pub use audio_runtime::{FakeIdle, FakeInjector, FakeWindows};
 pub use biometric_unlock::{
     BiometricMaterial, BiometricOffer, BiometricWrap, MAX_BIOMETRIC_FAILURES,
 };
-pub use bot_add::{BotAddCall, LocalBotCard, precheck_bot_add_request};
+pub use bot_add::{
+    BotAddCall, LocalBotCard, precheck_bot_add_request, precheck_bot_add_request_explained,
+};
 pub use content_contact::{ACCOUNT_VIEW_WAIT, ContentContactError};
 pub use content_gc::{
     ContentGcError, ContentGcPassReport, ContentGcRecoveryFailure, ContentGcRecoveryReport,

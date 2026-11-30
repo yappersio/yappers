@@ -30,6 +30,9 @@ const MENTION_COALESCE: Duration = Duration::from_secs(30);
 const ALL_COALESCE: Duration = Duration::from_secs(5 * 60);
 /// A message older than this never wakes anyone; the phone syncs it anyway.
 const MAX_MESSAGE_AGE_MS: u64 = 10 * 60 * 1_000;
+/// [`MAX_MESSAGE_AGE_MS`] since this device took the message, which a waiting message never
+/// outlives whatever time its author signed.
+const MAX_MESSAGE_AGE: Duration = Duration::from_millis(MAX_MESSAGE_AGE_MS);
 /// How often a pass runs without a notification; short enough to take over
 /// from a lapsed waker, long enough to stay quiet.
 const PASS_INTERVAL: Duration = Duration::from_secs(5);
@@ -188,9 +191,12 @@ impl SpaceWaker {
         }
         let pending = std::mem::take(&mut self.pending);
         for (message, value) in pending {
+            let kept = may_wait(value, now, now_ms);
             if active_rooms.contains(&message.0) && value.0 + SIBLING_WAKE_DELAY <= now {
-                self.wake_message(message, value.1, now_ms, now).await;
-            } else if now_ms.saturating_sub(value.1) <= MAX_MESSAGE_AGE_MS {
+                if self.wake_message(message, value.1, now_ms, now).await && kept {
+                    self.pending.insert(message, value);
+                }
+            } else if kept {
                 self.pending.insert(message, value);
             }
         }
@@ -202,9 +208,9 @@ impl SpaceWaker {
         created_at_ms: u64,
         now_ms: u64,
         now: Instant,
-    ) {
+    ) -> bool {
         if now_ms.saturating_sub(created_at_ms) > MAX_MESSAGE_AGE_MS {
-            return;
+            return false;
         }
         let app = &self.app;
         let facts = match app.scoped_rooms().space_wake_message_facts(
@@ -214,19 +220,24 @@ impl SpaceWaker {
             operation,
         ) {
             Ok(Some(facts)) => facts,
-            Ok(None) | Err(_) => return,
+            Ok(None) | Err(_) => return false,
         };
         if facts.deleted || facts.held_for_review || facts.newcomer {
-            return;
+            return false;
+        }
+        // External findings 5, B9: a poll whose options are not judged yet waits, within the
+        // message's age bound, for its definition.
+        if facts.poll_pending {
+            return true;
         }
         let Some(index) = room_index(&self.app, &mut self.rooms, room_id, now_ms) else {
-            return;
+            return false;
         };
         let targets = app
             .scoped_rooms()
             .space_wake_targets(room_id, channel_id, &facts, index, now_ms);
         if targets.is_empty() {
-            return;
+            return false;
         }
         let mut by_route = WakesByRoute::new();
         let mut woke = false;
@@ -257,7 +268,7 @@ impl SpaceWaker {
             woke = true;
         }
         if !woke {
-            return;
+            return false;
         }
         let now_instant = Instant::now();
         let mut due = Vec::new();
@@ -272,7 +283,7 @@ impl SpaceWaker {
             due.push((key, route, entries.into_iter().collect::<Vec<_>>()));
         }
         if due.is_empty() {
-            return;
+            return false;
         }
         // A route that reaches more entries first is the one whose delay costs
         // the most members; only spawned routes may acquire a backoff.
@@ -292,6 +303,7 @@ impl SpaceWaker {
                 room_id,
             );
         }
+        false
     }
 
     /// One route's outcome: a route-level failure or a mailbox asking for
@@ -312,6 +324,15 @@ impl SpaceWaker {
             );
         }
     }
+}
+
+/// Whether a message taken at `value.0` and signed at `value.1` may still wait for its wake at
+/// `now`: within [`MAX_MESSAGE_AGE_MS`] of its signed time and, external findings 5, B9,
+/// within [`MAX_MESSAGE_AGE`] of when this device took it, so a future-dated message never
+/// waits past that.
+fn may_wait(value: (Instant, u64), now: Instant, now_ms: u64) -> bool {
+    now_ms.saturating_sub(value.1) <= MAX_MESSAGE_AGE_MS
+        && now.saturating_duration_since(value.0) <= MAX_MESSAGE_AGE
 }
 
 /// Applies one route outcome to the quiet-period map; returns whether the
@@ -773,5 +794,23 @@ mod tests {
             !timed_out.iter().any(|key| key.1 == [9; 32]),
             "an unstarted route must not be backed off"
         );
+    }
+
+    /// External findings 5, B9: a message waits for its wake at most the age bound after this
+    /// device took it, even when its author dated it in the future.
+    #[tokio::test(start_paused = true)]
+    async fn a_future_dated_message_waits_no_longer_than_the_bound_from_its_receipt() {
+        let now_ms = 1_000_000;
+        let taken = Instant::now();
+        let future_dated = (taken, now_ms + 24 * 60 * 60 * 1_000);
+        assert!(may_wait(future_dated, Instant::now(), now_ms));
+        tokio::time::advance(MAX_MESSAGE_AGE + Duration::from_millis(1)).await;
+        let later_ms = now_ms + MAX_MESSAGE_AGE_MS + 1;
+        assert!(
+            !may_wait(future_dated, Instant::now(), later_ms),
+            "its signed time does not keep it waiting"
+        );
+        // A message dated now goes at the same bound.
+        assert!(!may_wait((taken, now_ms), Instant::now(), later_ms));
     }
 }

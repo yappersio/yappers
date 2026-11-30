@@ -306,11 +306,11 @@ pub use documents::{
     CheckpointKind, CheckpointSnapshot, DocumentCatalogEntry, DocumentCatalogPage,
     DocumentDescriptor, DocumentHead, DocumentPage, DocumentPeerAppend, DocumentPeerCommit,
     DocumentPeerLoad, DocumentRepository, DocumentSnapshot, DocumentStoreError, DocumentSummary,
-    MAX_CHECKPOINT_BYTES, MAX_DOCUMENT_BYTES, MAX_DOCUMENT_HEADS, MAX_DOCUMENT_PAGE_RECORDS,
-    MAX_DOCUMENTS_PER_ACCOUNT, MAX_DOCUMENTS_TOTAL, MAX_PEER_SYNC_STATE_BYTES,
-    MAX_PEER_SYNC_STATES_PER_DOCUMENT, PeerCommitAuthority, PeerSyncKey, PeerSyncStateSnapshot,
-    PeerSyncStateUpdate, RelationshipDocumentDescriptor, RelationshipDocumentPeerCommit,
-    RelationshipDocumentPeerLoad, RelationshipDocumentSnapshot,
+    MAX_ACCOUNT_DOCUMENTS_TOTAL, MAX_CHECKPOINT_BYTES, MAX_DOCUMENT_BYTES, MAX_DOCUMENT_HEADS,
+    MAX_DOCUMENT_PAGE_RECORDS, MAX_DOCUMENTS_PER_ACCOUNT, MAX_DOCUMENTS_TOTAL,
+    MAX_PEER_SYNC_STATE_BYTES, MAX_PEER_SYNC_STATES_PER_DOCUMENT, PeerCommitAuthority, PeerSyncKey,
+    PeerSyncStateSnapshot, PeerSyncStateUpdate, RelationshipDocumentDescriptor,
+    RelationshipDocumentPeerCommit, RelationshipDocumentPeerLoad, RelationshipDocumentSnapshot,
 };
 pub use error::{StoreError, StoreFailureKind, StoreResult};
 pub use governance::{
@@ -366,9 +366,10 @@ pub use mirror_bookkeeping::{
     MirrorProgressCursor, MirrorProgressPage, MirrorRoomProgress, MirrorSourceTarget,
 };
 pub use outbox::{
-    AppliedOutboxDelivery, OutboxAllocation, OutboxAttempt, OutboxDelivery,
-    OutboxReceiptApplyOutcome, OutboxReceivedReceiptIdentity, OutboxRepository, OutboxState,
-    OutboxStatus, OutboxStoreError, PendingRouteCursor, PendingRoutePeerPage, SenderSelector,
+    AppliedOutboxDelivery, OWNED_FRIEND_DECISION_LIFETIME_MS, OutboxAllocation, OutboxAttempt,
+    OutboxDelivery, OutboxReceiptApplyOutcome, OutboxReceivedReceiptIdentity, OutboxRepository,
+    OutboxState, OutboxStatus, OutboxStoreError, PendingRouteCursor, PendingRoutePeerPage,
+    SenderSelector,
 };
 pub use own_account_backup_versions::{
     OwnAccountBackupExportBinding, OwnAccountBackupObserveOutcome,

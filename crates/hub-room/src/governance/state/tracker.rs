@@ -1072,6 +1072,17 @@ impl Book {
             Contribution::Admitted(reason) => set(&mut state.admitted, id, *reason, add),
             Contribution::Founder(account) => {
                 set(&mut state.founders, id, *account, add);
+                state.founder_accounts.update(
+                    *account,
+                    |count| {
+                        *count = if add {
+                            count.saturating_add(1)
+                        } else {
+                            count.saturating_sub(1)
+                        };
+                    },
+                    |count| *count == 0,
+                );
                 index(&mut self.founders_of, *account, id, add);
                 self.dirty.insert(Part::Account(*account));
             }
@@ -2103,6 +2114,11 @@ fn contributions(ctx: &Ctx<'_>, node: NodeId) -> Vec<Contribution> {
                 requires_approval: created.requires_approval,
                 mirror_role: created.ext.mirror_role,
                 generation: created.ext.generation.unwrap_or(0),
+                seen_generation: if created.ext.generation.unwrap_or(0) == 0 {
+                    0
+                } else {
+                    ctx.generation_for(node)
+                },
             }));
         }
         (Action::TargetInviteCancelled(cancellation), _) if effective => {

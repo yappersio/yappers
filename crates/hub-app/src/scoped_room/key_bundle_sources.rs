@@ -14,6 +14,11 @@ use std::{
 
 const PAGE: usize = 64;
 
+/// How many changed members a send captures on its own path when a bundle
+/// line's exposure waits only for them ([`Sources::capture_now`]); more wait
+/// for the sweep's source pass.
+const INLINE_CAPTURE: usize = 8;
+
 /// How many recent authority changes the journal keeps by name.
 const JOURNAL_EVENTS: usize = 1024;
 
@@ -127,6 +132,10 @@ struct Room {
     seal_generation: u64,
     pruning: bool,
     prune_cursor: Option<AccountId>,
+    /// Members whose incarnation changed since a complete pass -- a join or
+    /// a rejoin -- with the incarnation to capture: a few such changes are
+    /// captured by account, never by a new full pass.
+    changed: BTreeMap<AccountId, RoomOperationId>,
 }
 #[derive(Default)]
 pub(super) struct Sources {
@@ -190,11 +199,39 @@ impl Sources {
         seal_generation: u64,
     ) {
         if !room.basis.same_membership_sources(&state) {
-            room.cursor = None;
-            room.complete = false;
-            room.pass_revision = revision;
-            room.pruning = false;
-            room.prune_cursor = None;
+            // A complete pass followed by a few membership changes captures
+            // just those accounts; anything larger starts a new pass.
+            let few = (room.complete && !room.pruning)
+                .then(|| state.membership_source_changes(&room.basis, PAGE))
+                .flatten();
+            if let Some(changes) = few {
+                for (account, incarnation) in changes {
+                    match incarnation {
+                        Some(incarnation) => {
+                            room.changed.insert(account, incarnation);
+                        }
+                        None => {
+                            room.changed.remove(&account);
+                            room.sources.remove(&account);
+                            room.revoked.remove(&account);
+                            room.unavailable.remove(&account);
+                            for epoch in room.epochs.values_mut() {
+                                epoch.dirty.remove(&account);
+                                epoch.pending.remove(&account);
+                                epoch.reached.remove(&account);
+                                epoch.checked.remove(&account);
+                            }
+                        }
+                    }
+                }
+            } else {
+                room.cursor = None;
+                room.complete = false;
+                room.pass_revision = revision;
+                room.pruning = false;
+                room.prune_cursor = None;
+                room.changed.clear();
+            }
         }
         room.basis = state;
         if room.seal_generation != seal_generation {
@@ -234,6 +271,7 @@ impl Sources {
             seal_generation: seal,
             pruning: false,
             prune_cursor: None,
+            changed: BTreeMap::new(),
         });
         let members_changed = !room.basis.same_membership_sources(&state);
         let seal_changed = room.seal_generation != seal;
@@ -287,6 +325,7 @@ impl Sources {
             seal_generation: seal,
             pruning: false,
             prune_cursor: None,
+            changed: BTreeMap::new(),
         });
         if room.accepted.is_some() {
             return Ok(None);
@@ -314,6 +353,7 @@ impl Sources {
                 room.sources.clear();
                 room.revoked.clear();
                 room.unavailable.clear();
+                room.changed.clear();
                 for epoch in room.epochs.values_mut() {
                     epoch.dirty.clear();
                     epoch.pending.clear();
@@ -358,6 +398,16 @@ impl Sources {
                 last: rows.len() <= PAGE,
                 accounts: rows.into_iter().take(PAGE).collect(),
                 resync: false,
+            }
+        } else if !room.changed.is_empty() {
+            Work::Changes {
+                accounts: room
+                    .changed
+                    .iter()
+                    .take(PAGE)
+                    .map(|(account, incarnation)| (*account, *incarnation))
+                    .collect(),
+                through: room.revision,
             }
         } else if let Some((epoch, record)) = room
             .epochs
@@ -550,6 +600,9 @@ impl Sources {
             let commitment = authority
                 .as_ref()
                 .map(|authority| authority.commitment().clone());
+            if room.changed.get(&account) == Some(&incarnation) {
+                room.changed.remove(&account);
+            }
             room.sources.insert(
                 account,
                 Source {
@@ -695,6 +748,40 @@ impl Sources {
         }
     }
 
+    /// A job the sweep's blocking task lost (it panicked): its claim is
+    /// released so the next job can run.
+    pub(super) fn abandon(&self, job: &Job) {
+        self.cancel(job);
+    }
+    /// A bundle line's exposure waits on the send or `KeyWanted` path: when
+    /// what it waits for is a few changed members' sources, or a few accounts'
+    /// epoch checks, capture them right here -- one bounded metadata read per
+    /// account -- instead of waiting for the sweep's next source pass, and
+    /// wake the sweep for anything larger. Returns whether anything ran.
+    pub(super) fn capture_now(&self, app: &Arc<HubApp>, room: RoomId) -> bool {
+        let mut ran = false;
+        for _ in 0..2 {
+            let Ok(Some(job)) = self.prepare(app, room) else {
+                break;
+            };
+            let small = match &job.work {
+                Work::Changes { accounts, .. } => accounts.len() <= INLINE_CAPTURE,
+                Work::Epoch { accounts, .. } => accounts.len() <= INLINE_CAPTURE,
+                Work::Discover { .. } | Work::Prune { .. } => false,
+            };
+            if !small || !self.accepted(&job) {
+                break;
+            }
+            if self.run(app, job).is_err() {
+                break;
+            }
+            ran = true;
+        }
+        if !ran {
+            self.wake(room).notify_one();
+        }
+        ran
+    }
     fn cancel(&self, job: &Job) {
         let mut rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(room) = rooms.get_mut(&job.room) {
@@ -739,6 +826,7 @@ impl Sources {
             || room.revision != revision
             || !room.basis.same_membership_sources(state)
             || !room.unavailable.is_empty()
+            || !room.changed.is_empty()
             || !record.dirty.is_empty()
             || !record.pending.is_empty()
             || record.original != Some(original)

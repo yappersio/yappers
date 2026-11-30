@@ -46,6 +46,17 @@ export const SETTINGS_SCENARIOS = [
   { id: "settings-language", world: "default", route: "/settings/language" },
   { id: "settings-voice", world: "default", route: "/settings/voice" },
   { id: "settings-mailbox", world: "default", route: "/settings/mailbox" },
+  // A community mailbox chosen: the change flow opens with its service filled in and checked.
+  {
+    id: "settings-mailbox-community",
+    world: "default",
+    route: "/settings/mailbox",
+    steps: [
+      { kind: "wait-for", selector: "[data-scope='settings-page'][data-part='row-control'] button" },
+      { kind: "click-target", selector: "[data-scope='settings-page'][data-part='row-control'] button" },
+      { kind: "wait", ms: 600 },
+    ],
+  },
   { id: "settings-devices", world: "default", route: "/settings/devices" },
   { id: "settings-about", world: "default", route: "/settings/about" },
   // Settings > Help: the topics closed, then three answers open (one each from Devices, Backup
@@ -62,6 +73,17 @@ export const SETTINGS_SCENARIOS = [
   { id: "settings-network", world: "default", route: "/settings/network" },
   // R7-4: in privacy mode the default relays' line says Space relays need trust.
   { id: "settings-network-privacy", world: "space-relays-privacy", route: "/settings/network" },
+  // The community relay list with its first relay ticked: the draft's fields and Save follow.
+  {
+    id: "settings-network-community",
+    world: "default",
+    route: "/settings/network",
+    steps: [
+      { kind: "wait-for", selector: ".hub-scope-checkbox.hub-part-input" },
+      { kind: "click-target", selector: ".hub-scope-checkbox.hub-part-label" },
+      { kind: "wait", ms: 300 },
+    ],
+  },
   { id: "settings-network-server", world: "server-in-use", route: "/settings/network" },
   {
     id: "settings-network-server-down",

@@ -340,8 +340,8 @@ pub struct AttachmentDownloadProgress {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DmExportAttachmentResponse {
-    destination: String,
-    file_bytes: u64,
+    pub(super) destination: String,
+    pub(super) file_bytes: u64,
 }
 
 /// One page of a DM conversation's shared content, newest first;
@@ -751,6 +751,26 @@ impl DesktopState {
         reply_to: Option<String>,
         attachment_selection: DmAttachmentSelectionRef,
     ) -> Result<PacketDeliveryResponse, DesktopStateError> {
+        self.dm_send_attachments_labelled(
+            peer_account_id,
+            text,
+            reply_to,
+            attachment_selection,
+            false,
+        )
+        .await
+    }
+
+    /// [`Self::dm_send_attachments`], labelled forwarded from another chat when `forwarded`
+    /// (the DM's even field 32, display only).
+    pub async fn dm_send_attachments_labelled(
+        &self,
+        peer_account_id: String,
+        text: Option<String>,
+        reply_to: Option<String>,
+        attachment_selection: DmAttachmentSelectionRef,
+        forwarded: bool,
+    ) -> Result<PacketDeliveryResponse, DesktopStateError> {
         let peer_account = parse_account_id(&peer_account_id)?;
         let reply_to = reply_to.as_deref().map(parse_delivery_id).transpose()?;
         let text = text.unwrap_or_default();
@@ -779,6 +799,7 @@ impl DesktopState {
                 reply_to,
                 &lease,
                 attachment_selection.allow_unstripped,
+                forwarded,
                 now,
             )
             .await;
@@ -803,6 +824,7 @@ impl DesktopState {
         reply_to: Option<DeliveryId>,
         lease: &AttachmentSelectionLease,
         allow_unstripped: bool,
+        forwarded: bool,
         now: u64,
     ) -> Result<PacketDeliveryResponse, DesktopStateError> {
         let _content_operation = self
@@ -876,6 +898,13 @@ impl DesktopState {
                             reply_to,
                             staged.clone(),
                         )
+                        .and_then(|draft| {
+                            if forwarded {
+                                draft.into_forwarded()
+                            } else {
+                                Ok(draft)
+                            }
+                        })
                         .map_err(map_dm_history_error)
                 }
                 Ok(_) => Err(DesktopStateError::StateUnavailable),
@@ -908,6 +937,21 @@ impl DesktopState {
         title: String,
         reply_to: Option<String>,
         pack_id: Option<String>,
+    ) -> Result<PacketDeliveryResponse, DesktopStateError> {
+        self.dm_send_sticker_labelled(peer_account_id, sticker_id, title, reply_to, pack_id, false)
+            .await
+    }
+
+    /// [`Self::dm_send_sticker`], labelled forwarded from another chat when `forwarded` (the
+    /// DM's even field 32, display only).
+    pub async fn dm_send_sticker_labelled(
+        &self,
+        peer_account_id: String,
+        sticker_id: String,
+        title: String,
+        reply_to: Option<String>,
+        pack_id: Option<String>,
+        forwarded: bool,
     ) -> Result<PacketDeliveryResponse, DesktopStateError> {
         let peer_account = parse_account_id(&peer_account_id)?;
         let reply_to = reply_to.as_deref().map(parse_delivery_id).transpose()?;
@@ -955,6 +999,13 @@ impl DesktopState {
                             marker,
                             reply_to,
                         )
+                        .and_then(|draft| {
+                            if forwarded {
+                                draft.into_forwarded()
+                            } else {
+                                Ok(draft)
+                            }
+                        })
                         .map_err(map_dm_history_error)
                 }
                 Ok(_) => Err(DesktopStateError::StateUnavailable),

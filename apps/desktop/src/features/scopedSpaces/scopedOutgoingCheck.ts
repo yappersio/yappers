@@ -12,6 +12,7 @@ import {
   scopedCheckOutgoingText,
   type ScopedOutgoingTextCheck,
 } from "../../bridge/scopedWordFilterBridge";
+import type { SpaceReference } from "../../state/sendIntents";
 
 export type OutgoingVerdict =
   | { kind: "clear" }
@@ -22,16 +23,21 @@ export type OutgoingVerdict =
   /** The check could not be made; the send goes on and the backend decides. */
   | { kind: "unchecked" };
 
-type Check = (spaceId: string, text: string) => Promise<ScopedOutgoingTextCheck>;
+type Check = (
+  spaceId: string,
+  text: string,
+  references?: readonly SpaceReference[],
+) => Promise<ScopedOutgoingTextCheck>;
 
-/** What the filter makes of `text` if it were sent to the Space now. */
+/** What the filter makes of `text`, carrying `references`, if it were sent to the Space now. */
 export async function screenOutgoingText(
   spaceId: string,
   text: string,
   check: Check = scopedCheckOutgoingText,
+  references: readonly SpaceReference[] = [],
 ): Promise<OutgoingVerdict> {
   try {
-    const result = await check(spaceId, text);
+    const result = await check(spaceId, text, references);
     if (result.blocked.length > 0 || result.blockedReasons.length > 0) {
       return {
         kind: "blocked",
@@ -59,14 +65,14 @@ export async function screenOutgoingText(
 export function useOutgoingScreen(
   spaceId: string,
   check: Check = scopedCheckOutgoingText,
-): (text: string) => Promise<OutgoingVerdict | "busy"> {
+): (text: string, references?: readonly SpaceReference[]) => Promise<OutgoingVerdict | "busy"> {
   const running = useRef(false);
   return useCallback(
-    async (text) => {
+    async (text, references = []) => {
       if (running.current) return "busy";
       running.current = true;
       try {
-        return await screenOutgoingText(spaceId, text, check);
+        return await screenOutgoingText(spaceId, text, check, references);
       } finally {
         running.current = false;
       }

@@ -6,7 +6,10 @@ use crate::orch::{
     plan::{Plan, PlanAccount, PlanDevice, PlanFriendship},
 };
 use serde_json::json;
-use std::sync::{Arc, Mutex};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 fn fixture_plan(base: &Plan, rank: u8) -> Plan {
     let mut plan = Plan {
@@ -54,6 +57,12 @@ fn fixture_plan(base: &Plan, rank: u8) -> Plan {
     } else if rank == 39 {
         // The owner, the fresh joiner and five bots chatting through the backfill.
         7
+    } else if rank == 71 {
+        // A (primary and one reused spare), B, C and eight stranger slots.
+        3 + super::load::SLOTS
+    } else if rank == 73 {
+        // A, B and eight stranger slots.
+        2 + super::load::SLOTS
     } else if rank == 51 || rank == 55 {
         // 51: two friends and a third account. 55: the author (two devices), the
         // downloader and the second holder.
@@ -72,7 +81,7 @@ fn fixture_plan(base: &Plan, rank: u8) -> Plan {
     } else if rank == 19 && base.activity_ms > 150_000 {
         4
     } else if rank == 11
-        || rank == 31
+        || matches!(rank, 31 | 70 | 72)
         || rank == 42
         || rank == 43
         || rank == 60
@@ -88,8 +97,7 @@ fn fixture_plan(base: &Plan, rank: u8) -> Plan {
             || (rank == 4 && index == 10)
             || rank == 18
             || (index == 1 && rank == 57)
-            || (index == 0 && rank == 31)
-            || (index == 0 && rank == 32)
+            || (index == 0 && matches!(rank, 31 | 32 | 71))
             || (index == 0 && matches!(rank, 33 | 36 | 37 | 44 | 45 | 55))
             || (index == 1 && rank == 55)
             || (index == 1
@@ -117,7 +125,9 @@ fn fixture_plan(base: &Plan, rank: u8) -> Plan {
             devices,
         });
     }
-    for index in 1..if matches!(rank, 4 | 16 | 18 | 19 | 25) {
+    for index in 1..if matches!(rank, 71 | 73) {
+        2
+    } else if matches!(rank, 4 | 16 | 18 | 19 | 25) {
         1
     } else {
         plan.accounts.len()
@@ -203,12 +213,28 @@ pub(super) async fn fixture(
 }
 
 pub(super) async fn setup(exec: &Arc<Exec>) -> Result<(), String> {
-    for account in &exec.plan.accounts {
+    for (index, account) in exec.plan.accounts.iter().enumerate() {
+        // The stress ranks start their stranger slots as fresh accounts
+        // inside the probe; the fixture leaves those slots offline.
+        if (exec.plan.coverage[0] == 71 && index >= 3)
+            || (exec.plan.coverage[0] == 73 && index >= 2)
+        {
+            continue;
+        }
         online(exec, account, true).await?;
+        if exec.plan.coverage[0] == 71
+            && index == 0
+            && let Some(spare) = account.devices.get(1)
+            && let Some(slot) = exec.fleet.slot(spare)
+        {
+            // The spare starts blank in the probe; keep it out of fixture
+            // requests until the first pairing cycle.
+            exec.fleet.quit(&slot, Duration::from_secs(3)).await;
+        }
         let mut initial = account.clone();
         if matches!(
             exec.plan.coverage[0],
-            4 | 8 | 17 | 19 | 23 | 31 | 32 | 33 | 36 | 37 | 55
+            4 | 8 | 17 | 19 | 23 | 31 | 32 | 33 | 36 | 37 | 55 | 71
         ) {
             initial.devices.truncate(1);
         }
@@ -256,6 +282,9 @@ pub(super) async fn setup(exec: &Arc<Exec>) -> Result<(), String> {
                 if matches!(exec.plan.coverage.as_slice(), [36 | 37]) && d.ends_with("-d2") {
                     continue;
                 }
+                if exec.plan.coverage == [71] && d.ends_with("-d2") {
+                    continue;
+                }
                 if exec.plan.coverage != [17] || d.ends_with("-d1") {
                     wait_contact(exec, d, &peer, "accepted").await?;
                 }
@@ -282,6 +311,7 @@ mod isolation_tests {
             .chain(44..=48)
             .chain(50..=56)
             .chain([58, 59, 60, 61, 63, 65, 68])
+            .chain([70, 71, 72, 73, 74, 75])
         {
             let plan = fixture_plan(&base, rank);
             for device in &plan.devices {
@@ -445,6 +475,29 @@ mod isolation_tests {
                     .all(|friendship| friendship.requester == plan.accounts[0].id),
                 "rank {rank}"
             );
+        }
+    }
+
+    #[test]
+    fn the_stress_fixtures_have_their_spare_and_stranger_slots() {
+        let base = crate::orch::plan::generate(&crate::config::Config::default());
+        let mailbox = fixture_plan(&base, 70);
+        assert_eq!(mailbox.accounts.len(), 3);
+        assert_eq!(mailbox.friendships.len(), 2);
+        let lifetime = fixture_plan(&base, 71);
+        assert_eq!(lifetime.accounts.len(), 3 + super::super::load::SLOTS);
+        assert_eq!(lifetime.accounts[0].devices.len(), 2);
+        assert_eq!(lifetime.friendships.len(), 1);
+        let clock = fixture_plan(&base, 72);
+        assert_eq!(clock.accounts.len(), 3);
+        assert_eq!(clock.friendships.len(), 2);
+        let spam = fixture_plan(&base, 73);
+        assert_eq!(spam.accounts.len(), 2 + super::super::load::SLOTS);
+        assert_eq!(spam.friendships.len(), 1);
+        for rank in [74, 75] {
+            let plan = fixture_plan(&base, rank);
+            assert_eq!(plan.accounts.len(), 2, "rank {rank}");
+            assert_eq!(plan.friendships.len(), 1, "rank {rank}");
         }
     }
 

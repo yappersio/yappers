@@ -123,7 +123,7 @@ export function ActivityRow({
 }
 
 export function formatRelativeTime(atMs: number, localeTag: string): string {
-  if (activityTimestampIso(atMs) === undefined) return "—";
+  if (activityTimestampIso(atMs) === undefined) return "–";
   const deltaSeconds = Math.round((atMs - Date.now()) / 1000);
   const absolute = Math.abs(deltaSeconds);
   const [value, unit]: [number, Intl.RelativeTimeFormatUnit] =

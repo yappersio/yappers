@@ -22,6 +22,7 @@ export function ProfileSummary({
   aboutLabel,
   banner,
   bot = false,
+  ai = false,
   fields,
 }: {
   scope: "person-card" | "messages-profile";
@@ -35,6 +36,8 @@ export function ProfileSummary({
   banner: string | null | undefined;
   /** The account declares itself automated: a BOT badge after the name. */
   bot?: boolean;
+  /** An AI model operates the bot: an AI badge after the BOT badge. */
+  ai?: boolean;
   fields?: ReactNode;
 }) {
   const part = (partName: string) =>
@@ -50,7 +53,7 @@ export function ProfileSummary({
           data-user-text="" className={part("name")}
         >
           {name}
-          {bot && <> <BotBadge /></>}
+          {bot && <> <BotBadge ai={ai} /></>}
         </h3>
         {statusText.length > 0 && (
           <p data-scope={scope} data-part="status" data-type="caption" dir="auto"

@@ -3,8 +3,12 @@ import { LayoutGrid , Square } from "lucide-react";
 import { groupDataSnapshot } from "../groups/groupData";
 import { openWorkspaceSource } from "../workspaces/openWorkspaceSource";
 import { publishWorkspaceJump } from "../workspaces/sources/workspaceJumps";
-import { Copy, Flag, Info, MessagesSquare, Pencil, Pin, PinOff, Reply, SmilePlus, Trash2 } from "lucide-react";
+import { Copy, Flag, Forward, Info, MessagesSquare, Pencil, Pin, PinOff, Reply, SmilePlus, Trash2 } from "lucide-react";
 import { PinnedMarker } from "../../shared/ui/composite/PinnedMarker";
+import { ForwardedMarker } from "../../shared/ui/composite/ForwardedMarker";
+import { attachmentMenuAt, withAttachmentMenu } from "../../shared/ui/viewer/attachmentMenu";
+import { forwardPayload, type ForwardFile } from "../forward/forwardModel";
+import { startForward } from "../forward/forwardStart";
 import { canReportSpace, openReport, scopedMessageReport } from "../reporting/reportStore";
 import { useReportStaff } from "../reporting/useReportStaff";
 import { EmojiGlyph } from "../../shared/ui/EmojiGlyph";
@@ -151,6 +155,8 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
     anchor: HTMLElement | null;
     /** The text selected in the row when the menu opened; null for a menu opened without one. */
     selectedText: string | null;
+    /** The actions of the file the pointer was on, null for a menu opened elsewhere. */
+    fileItems: HubMenuEntry[] | null;
   } | null>(null);
   const pending = useScopedPendingStatus(pendingId);
   const own = message.authorAccountId === localAccountId;
@@ -493,6 +499,27 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
   if (copyable) {
     menuItems.push({ id: "copy", label: text.copyText, icon: <Copy aria-hidden="true" />, onSelect: copyText });
   }
+  // Forward (Telegram-like): text, files and stickers; polls, mini apps, GIFs and bot cards stay.
+  const forwarded = pendingId === null && message.content.kind === "available" ? forwardPayload({
+    readable: message.content.attachments.every((file) => file.state !== "pending" && file.state !== "invalid"),
+    special: message.poll != null || carriesBundle || message.content.gif != null || message.content.gifInvalid === true
+      || message.botCommand !== undefined || message.botRich !== undefined,
+    text: message.content.text,
+    files: message.content.attachments.map((file): ForwardFile => ({ kind: "space", spaceId, channelId,
+      createOperationId: message.createOperationId, originOperationId: file.originOperationId, fileName: file.fileName,
+      mediaType: file.mediaType, plaintextBytes: file.plaintextBytes, available: file.state === "available" })),
+    sticker: message.content.sticker == null || message.content.attachments.length !== 1 ? null
+      : { kind: "space", spaceId, channelId, createOperationId: message.createOperationId, title: message.content.sticker.title },
+  }) : null;
+  if (forwarded !== null) {
+    menuItems.push({
+      id: "forward",
+      label: messages.forward.forward,
+      icon: <Forward aria-hidden="true" />,
+      onSelect: () => void startForward({ accountId: localAccountId, origin: { kind: "channel", spaceId, channelId }, payload: forwarded },
+        confirm, messages.forward),
+    });
+  }
   if (pending === undefined) {
     menuItems.push({ id: "info", label: messages.messages.messageInfo, icon: <Info aria-hidden="true" />, onSelect: () => setInfoOpen(true) });
   }
@@ -648,12 +675,15 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
   );
 
   function openMenuFromPointer(event: MouseEvent<HTMLElement>) {
+    // A window opened from the row (the file viewer) is a portal: its menu is its own.
+    if (!(event.target instanceof Node) || !event.currentTarget.contains(event.target)) return;
     const selectedText = selectedMessageText(
       event.currentTarget,
       event.target,
       window.getSelection(),
     );
-    if (menuItems.length === 0 && selectedText === null) return;
+    const fileItems = attachmentMenuAt(event.target);
+    if (menuItems.length === 0 && selectedText === null && fileItems === null) return;
     event.preventDefault();
     rowRef.current = event.currentTarget;
     if (selectedText === null) event.currentTarget.focus({ preventScroll: true });
@@ -661,6 +691,7 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
       position: { x: event.clientX, y: event.clientY },
       anchor: null,
       selectedText,
+      fileItems,
     });
   }
 
@@ -671,16 +702,22 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
       startReply();
       return;
     }
-    if (menuItems.length === 0) return;
     if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
-    if (event.target !== event.currentTarget) return;
+    // On a file of the row (its focused open button), the menu opens with the file's actions.
+    const onFile = event.target !== event.currentTarget && event.target instanceof HTMLElement
+      && event.currentTarget.contains(event.target);
+    const fileItems = onFile ? attachmentMenuAt(event.target) : null;
+    if (event.target !== event.currentTarget && fileItems === null) return;
+    if (menuItems.length === 0 && fileItems === null) return;
     event.preventDefault();
     rowRef.current = event.currentTarget;
-    const rect = event.currentTarget.getBoundingClientRect();
+    const anchor = fileItems !== null && event.target instanceof HTMLElement ? event.target : event.currentTarget;
+    const rect = anchor.getBoundingClientRect();
     setMenu({
       position: { x: rect.left, y: rect.bottom },
-      anchor: event.currentTarget,
+      anchor,
       selectedText: null,
+      fileItems,
     });
   }
 
@@ -716,7 +753,12 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
         }
         actionsOpen={pickerOpen || phonePicker !== null}
         marker={
-          message.pinned && live ? <PinnedMarker label={text.pinnedMarker} /> : undefined
+          (message.pinned && live) || (message.forwarded === true && live) ? (
+            <>
+              {message.pinned && <PinnedMarker label={text.pinnedMarker} />}
+              {message.forwarded === true && <ForwardedMarker label={messages.forward.forwarded} />}
+            </>
+          ) : undefined
         }
         reactions={
           live ? (
@@ -754,7 +796,7 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
         <HubContextMenuLayer
           label={text.messageActions}
           items={withSelectedTextCopy(
-            menuItems,
+            withAttachmentMenu(menuItems, menu.fileItems, messages.forward.fileActions),
             menu.selectedText,
             messages.common.textEditing.copy,
             copyToClipboard,

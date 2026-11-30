@@ -27,6 +27,19 @@ use configuration::read_setting;
 use configuration::{BUNDLED_CATALOG, SETTINGS_FILE, bundled_catalog};
 
 impl DesktopState {
+    /// Every mailbox pin this device trusts now: the bundled ones and the current choice's. The
+    /// community list never offers one of these store ids under another key.
+    pub(crate) fn mailbox_known_pins(&self) -> Vec<MailboxCatalogSource> {
+        self.mailbox_settings
+            .sources(&self.mailbox_settings.choice())
+    }
+
+    /// The pins the current mailbox choice selects.
+    pub(crate) fn mailbox_selected_pins(&self) -> Vec<MailboxCatalogSource> {
+        self.mailbox_settings
+            .selected(&self.mailbox_settings.choice())
+    }
+
     /// Reports configuration, independently of durable signup and active account placement.
     pub async fn mailbox_settings(&self) -> Result<MailboxSettingsResponse, DesktopStateError> {
         let choice = self.mailbox_settings.choice();

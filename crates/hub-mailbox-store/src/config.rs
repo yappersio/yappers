@@ -40,6 +40,10 @@ pub struct StoreConfig {
     pub capacity_probe: Option<crate::capacity::CapacityProbe>,
     /// Physical bytes reserved for ordinary inbox acceptance during protected growth.
     pub inbox_reserve_bytes: u64,
+    /// Physical bytes inbox body growth leaves free, so ACK, expiry and control
+    /// maintenance still commit on a nearly full disk. Smaller than
+    /// `inbox_reserve_bytes`: inbox bodies may use that reserve, records and control may not.
+    pub body_floor_bytes: u64,
 }
 impl StoreConfig {
     /// Reference profile from the approved resource contract; no secrets are retained.
@@ -75,6 +79,7 @@ impl StoreConfig {
             control_bytes: 8 * 1024 * 1024 * 1024,
             capacity_probe: None,
             inbox_reserve_bytes: 8 * 1024 * 1024 * 1024,
+            body_floor_bytes: 1024 * 1024 * 1024,
         }
     }
     /// Normal initial certificate profile, separately bounded by the supported ceiling.

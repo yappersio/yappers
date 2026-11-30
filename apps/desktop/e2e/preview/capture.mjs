@@ -908,6 +908,8 @@ async function capture(browser, group, options, defects, notes) {
       else if (step.kind === "fill") await page.evaluate(s => window.__HUB_PREVIEW__.run([s]), step);
       else if (step.kind === "wait-for") await page.locator(step.selector).first().waitFor({ state: "visible" });
       else if (step.kind === "wait") await page.waitForTimeout(step.ms);
+      // Picks files on a file input (an <input type="file">), paths relative to apps/desktop.
+      else if (step.kind === "files") await page.locator(step.selector).first().setInputFiles(step.files.map((file) => path.resolve(here, "..", "..", file)));
       else if (step.kind === "key") await page.keyboard.press([step.ctrl && "Control", step.alt && "Alt", step.shift && "Shift", step.meta && "Meta", step.key].filter(Boolean).join("+"));
       else await page.evaluate(step => window.__HUB_PREVIEW__.run([step]), step);
     }

@@ -122,6 +122,28 @@ pub struct Settings {
     /// its user and no two bots share one.
     #[serde(default)]
     pub script_user: Option<String>,
+    /// The kv store's total set for this bot by its operator (`bot set --kv-limit`); `None`
+    /// follows the host's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kv_limit: Option<KvLimit>,
+}
+
+/// A kv limit an operator set: bytes, or no limit but the disk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KvLimit {
+    Bytes(u64),
+    Unlimited,
+}
+
+impl KvLimit {
+    /// `None` for unlimited, as [`crate::kv::KvStore::set_limit`] takes it.
+    pub fn bytes(self) -> Option<u64> {
+        match self {
+            Self::Bytes(bytes) => Some(bytes),
+            Self::Unlimited => None,
+        }
+    }
 }
 
 /// The user a bot gets from `pool`: a never-used one first, then the one freed longest ago
@@ -205,11 +227,14 @@ pub fn manifest_hash(manifest: &package::Manifest, from: &str, pin: &str) -> Str
     data_encoding::HEXLOWER.encode(&hasher.finalize())
 }
 
-/// Who asks: the bot's own operator (the CLI, the desktop app that hosts a local bot) or a
-/// paired owner over the control channel.
+/// Who asks: the bot itself (its add service's own steps), its operator (the CLI, the
+/// desktop app that hosts a local bot), or a paired owner over the control channel.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Origin {
+    /// The bot's own steps, such as the add service joining and leaving a room it verifies.
     Local,
+    /// The bot's operator: `yappers-server`'s control, the desktop app's local bots.
+    Operator,
     Owner(String),
 }
 
@@ -298,7 +323,11 @@ impl Bot {
             settings.save(root)?;
         }
         account.set_mirror_file_modes(&settings.mirrors);
+        let kv_limit = settings.kv_limit;
         let host = BotHost::new(name, account, limits);
+        if let Some(limit) = kv_limit {
+            host.kv().set_limit(limit.bytes());
+        }
         let wanted: Vec<String> = settings.mirrors.keys().cloned().collect();
         let bot = Arc::new_cyclic(|me: &Weak<Self>| Self {
             name: name.to_owned(),
@@ -414,7 +443,7 @@ impl Bot {
             return true;
         }
         match origin {
-            Origin::Local => true,
+            Origin::Local | Origin::Operator => true,
             Origin::Owner(owner) => {
                 self.is_owner(owner)
                     && Settings::load(&self.bots_dir.join(&holder)).is_ok_and(|settings| {
@@ -593,6 +622,18 @@ impl Bot {
 
     /// The operator lets owners install code on this server bot, or stops it. A local bot
     /// refuses: only its own user installs code, in the app.
+    /// The operator sets this bot's kv limit (`None`: back to the host's default). It applies
+    /// at once; a store already past a lowered limit keeps its data and takes only writes that
+    /// shrink it.
+    pub fn set_kv_limit(&self, limit: Option<KvLimit>) -> Result<(), ControlError> {
+        self.update(|s| s.kv_limit = limit)?;
+        self.host.kv().set_limit(match limit {
+            Some(limit) => limit.bytes(),
+            None => self.host.limits().kv_limit,
+        });
+        Ok(())
+    }
+
     pub fn set_allow_owner_install(&self, on: bool) -> Result<(), ControlError> {
         if on && self.local {
             return Err(forbidden(
@@ -661,10 +702,11 @@ impl Bot {
         }
     }
 
-    /// Stops the script and the event follower, and seals the kv store and log.
-    pub async fn shutdown(&self) {
-        // C3/C3a: wait for the supervisor's confirmation, but never forever; a timed-out
-        // shutdown kills the child and keeps its temporary files for the operator.
+    /// Stops the script gracefully: it gets its `stop` event and grace
+    /// ([`crate::supervisor::Limits::stop_grace`]); a script still there after
+    /// [`SHUTDOWN_WAIT`] is killed and its temporary files are kept for the operator.
+    async fn stop_script(&self) {
+        // C3/C3a: wait for the supervisor's confirmation, but never forever.
         self.host.request_stop();
         if self.host.wait_stopped(SHUTDOWN_WAIT).await {
             self.host.stop();
@@ -674,9 +716,14 @@ impl Bot {
             self.host.force_kill_script();
             self.host.stop_without_tmp();
             self.host.logs().append(
-                "[host] shutdown timed out; the script was killed and its temporary files are kept",
+                "[host] the stop timed out; the script was killed and its temporary files are kept",
             );
         }
+    }
+
+    /// Stops the script and the event follower, and seals the kv store and log.
+    pub async fn shutdown(&self) {
+        self.stop_script().await;
         if let Some(events) = lock(&self.events).take() {
             events.abort();
         }
@@ -712,6 +759,7 @@ impl Bot {
             "historyBytes": total.saturating_sub(files).saturating_sub(kv).saturating_sub(logs),
             "filesBytes": files,
             "kvBytes": kv,
+            "kvLimit": self.host.kv().limit(),
             "logBytes": logs,
             "packageBytes": tree_bytes(&self.root.join(PACKAGE_DIR)),
         })
@@ -754,6 +802,7 @@ impl Bot {
             "shouldRun": settings.running,
             "host": self.host.counters(),
             "storage": self.storage(),
+            "crons": self.host.schedules(),
             "owners": settings.owners,
             "addPolicy": settings.add_policy.as_str(),
         }))
@@ -1039,11 +1088,12 @@ impl Bot {
             }
             ControlCommand::Stop => {
                 self.update(|s| s.running = false)?;
+                self.stop_script().await;
                 self.apply_running();
                 Ok(json!({}))
             }
             ControlCommand::Restart => {
-                self.host.stop();
+                self.stop_script().await;
                 self.apply_running();
                 Ok(json!({}))
             }
@@ -1067,6 +1117,25 @@ impl Bot {
                 .await
             }
             ControlCommand::JoinSpace { invite, mode } => {
+                // An owner's or the operator's join takes the room over from a
+                // stranger's cut-off add: the room is their choice, so the
+                // cut-off watch ends and nothing leaves it later (`crate::add`).
+                // An add's own join runs as `Local` and keeps its watch handling.
+                // The room's lock is held across the join, so a watch's leave
+                // that was already under way lands before it, never after.
+                let _claimed = match invited_space(&invite) {
+                    Some(space) if matches!(origin, Origin::Owner(_) | Origin::Operator) => {
+                        let scope = self.host.cut_offs().scope(&space);
+                        let room_lock = self.host.cut_offs().room_lock(&space);
+                        let guard = room_lock.lock_owned().await;
+                        if self.host.cut_offs().claim(&space).0 {
+                            self.host.release_room(&space);
+                        }
+                        // The guard drops before the scope that prunes its entry.
+                        Some((guard, scope))
+                    }
+                    _ => None,
+                };
                 let joined = call(AccountCall::Join { link: invite }).await?;
                 let space = joined["space"].as_str().unwrap_or_default().to_owned();
                 let held_elsewhere = !space.is_empty()
@@ -1088,6 +1157,7 @@ impl Bot {
                 Ok(json!({"space": space, "mode": mode}))
             }
             ControlCommand::LeaveSpace { space } => {
+                self.host.note_leaving(&space);
                 call(AccountCall::Leave {
                     space: space.clone(),
                 })
@@ -1166,9 +1236,31 @@ impl Bot {
 
 /// `--limit`: bytes, with an optional K/M/G/T suffix (powers of 1024), or `unlimited`; at
 /// least 1G.
+/// A kv limit: `unlimited`, or a size of at least 1M (`64M`, `4G`, ...).
+pub fn parse_kv_limit(text: &str) -> Result<KvLimit, String> {
+    match parse_size(text) {
+        Some(None) => Ok(KvLimit::Unlimited),
+        Some(Some(bytes)) if bytes >= 1 << 20 => Ok(KvLimit::Bytes(bytes)),
+        _ => Err(format!(
+            "the kv limit must be at least 1M (e.g. 256M, 4G) or unlimited, not {text}"
+        )),
+    }
+}
+
 pub fn parse_limit(text: &str) -> Result<Option<u64>, String> {
-    if text.eq_ignore_ascii_case("unlimited") {
-        return Ok(None);
+    match parse_size(text) {
+        Some(None) => Ok(None),
+        Some(Some(bytes)) if bytes >= 1 << 30 => Ok(Some(bytes)),
+        _ => Err(format!(
+            "the limit must be at least 1G (e.g. 25G) or unlimited, not {text}"
+        )),
+    }
+}
+
+/// `unlimited` (`Some(None)`) or a size such as `512K`, `64M`, `25G`, `2T` (`Some(Some(n))`).
+fn parse_size(text: &str) -> Option<Option<u64>> {
+    if text.trim().eq_ignore_ascii_case("unlimited") {
+        return Some(None);
     }
     let upper = text.trim().to_ascii_uppercase();
     let trimmed = upper.trim_end_matches('B');
@@ -1184,9 +1276,7 @@ pub fn parse_limit(text: &str) -> Result<Option<u64>, String> {
         .parse::<u64>()
         .ok()
         .and_then(|n| n.checked_mul(unit))
-        .filter(|bytes| *bytes >= 1 << 30)
         .map(Some)
-        .ok_or_else(|| format!("the limit must be at least 1G (e.g. 25G) or unlimited, not {text}"))
 }
 
 /// A bot managed in-process: the CLI, and the desktop app for its local bots.
@@ -1194,7 +1284,7 @@ pub struct LocalController(pub Arc<Bot>);
 
 impl BotController for LocalController {
     fn control(&self, command: ControlCommand) -> BoxFuture<'_, Result<Value, ControlError>> {
-        Box::pin(self.0.execute(command, &Origin::Local))
+        Box::pin(self.0.execute(command, &Origin::Operator))
     }
 }
 
@@ -1235,6 +1325,16 @@ pub fn list_roots(bots_dir: &Path) -> Vec<(String, PathBuf)> {
     bots
 }
 
+/// The room an invite or join link names, as its hex id.
+fn invited_space(link: &str) -> Option<String> {
+    let link = link.trim();
+    let room = hub_app::ScopedInviteLink::parse(link)
+        .map(|link| link.room_id())
+        .or_else(|_| hub_app::ScopedJoinLink::parse(link).map(|link| link.room_id()))
+        .ok()?;
+    Some(data_encoding::HEXLOWER.encode(room.as_bytes()))
+}
+
 #[cfg(test)]
 pub(crate) mod fake {
     use super::*;
@@ -1242,7 +1342,7 @@ pub(crate) mod fake {
     /// An account that answers every call with `{}` and records them.
     pub struct FakeAccount {
         pub dir: PathBuf,
-        pub calls: Mutex<Vec<AccountCall>>,
+        pub calls: Arc<Mutex<Vec<AccountCall>>>,
         pub changes: tokio::sync::broadcast::Sender<hub_app::StateInvalidation>,
         pub packets: tokio::sync::broadcast::Sender<hub_app::bot_owner::BotOwnerPacket>,
         pub yapps: tokio::sync::broadcast::Sender<hub_app::webxdc::WebxdcUpdateNotice>,
@@ -1263,6 +1363,23 @@ pub(crate) mod fake {
         pub id: Mutex<String>,
         /// What the "Add a bot" calls answer.
         pub add: Mutex<AddAnswers>,
+        /// What `Spaces` answers.
+        pub spaces: Mutex<Value>,
+        /// What `Bans` answers.
+        pub bans: Mutex<Value>,
+        /// The network state `Status` reports (`full` is online).
+        pub network: Mutex<&'static str>,
+        /// What `Messages` answers, and how long it takes.
+        pub messages: Mutex<Value>,
+        pub messages_delay: Mutex<Option<std::time::Duration>>,
+        /// `MembersById` rows by account (every Space alike); an account not here is no member.
+        pub members: Mutex<BTreeMap<String, Value>>,
+        /// The message id a `Send` answers, when set.
+        pub sent: Mutex<Option<String>>,
+        /// What a `MessageAround` answers, when set.
+        pub around: Mutex<Option<Value>>,
+        /// `Delete` fails (`forbidden`).
+        pub fail_delete: std::sync::atomic::AtomicBool,
     }
 
     /// The answers of the "Add a bot" account calls.
@@ -1278,13 +1395,15 @@ pub(crate) mod fake {
         pub joined: Option<String>,
         /// How long a join takes.
         pub join_delay: Option<std::time::Duration>,
+        /// How long a leave takes; it is recorded once it is done.
+        pub leave_delay: Option<std::time::Duration>,
     }
 
     impl FakeAccount {
         pub fn new(dir: &Path) -> Arc<Self> {
             Arc::new(Self {
                 dir: dir.to_path_buf(),
-                calls: Mutex::new(Vec::new()),
+                calls: Arc::new(Mutex::new(Vec::new())),
                 changes: tokio::sync::broadcast::channel(16).0,
                 packets: tokio::sync::broadcast::channel(16).0,
                 yapps: tokio::sync::broadcast::channel(16).0,
@@ -1295,6 +1414,15 @@ pub(crate) mod fake {
                 fail_mirror: std::sync::atomic::AtomicBool::new(false),
                 id: Mutex::new("ab".repeat(32)),
                 add: Mutex::new(AddAnswers::default()),
+                spaces: Mutex::new(json!({"spaces": [], "syncing": []})),
+                bans: Mutex::new(json!({"bans": []})),
+                network: Mutex::new("full"),
+                messages: Mutex::new(json!({"messages": []})),
+                messages_delay: Mutex::new(None),
+                members: Mutex::new(BTreeMap::new()),
+                sent: Mutex::new(None),
+                around: Mutex::new(None),
+                fail_delete: std::sync::atomic::AtomicBool::new(false),
             })
         }
     }
@@ -1334,11 +1462,52 @@ pub(crate) mod fake {
                 {
                     Err(AccountError::new("forbidden"))
                 }
+                AccountCall::Spaces => Ok(lock(&self.spaces).clone()),
+                AccountCall::Messages { .. } => Ok(lock(&self.messages).clone()),
+                AccountCall::Bans { .. } => Ok(lock(&self.bans).clone()),
+                AccountCall::Status => Ok(json!({"account": "ab", "spaces": [], "friends": [],
+                    "network": {"state": *lock(&self.network)}})),
+                AccountCall::MembersById { accounts, .. } if !lock(&self.members).is_empty() => {
+                    let members = lock(&self.members);
+                    let rows: Vec<Value> = accounts
+                        .iter()
+                        .filter_map(|account| members.get(account).cloned())
+                        .collect();
+                    Ok(json!({ "members": rows }))
+                }
+                AccountCall::Delete { .. }
+                    if self.fail_delete.load(std::sync::atomic::Ordering::Relaxed) =>
+                {
+                    Err(AccountError::new("forbidden"))
+                }
+                AccountCall::MessageAround { .. } if lock(&self.around).is_some() => {
+                    Ok(lock(&self.around).clone().unwrap_or_default())
+                }
+                AccountCall::Send { .. } if lock(&self.sent).is_some() => {
+                    Ok(json!({ "message_id": lock(&self.sent).clone() }))
+                }
                 _ => Ok(json!({"account": "ab", "spaces": [], "friends": []})),
             };
-            let delay = matches!(call, AccountCall::Join { .. })
-                .then_some(add.join_delay)
-                .flatten();
+            let delay = match &call {
+                AccountCall::Join { .. } => add.join_delay,
+                AccountCall::Messages { .. } => *lock(&self.messages_delay),
+                _ => None,
+            };
+            if let (AccountCall::Leave { .. }, Some(delay)) = (&call, add.leave_delay) {
+                // A leave once sent completes even if its caller is dropped,
+                // as a real account's network call does.
+                let calls = Arc::clone(&self.calls);
+                let (done, finished) = tokio::sync::oneshot::channel();
+                tokio::spawn(async move {
+                    tokio::time::sleep(delay).await;
+                    lock(&calls).push(call);
+                    let _ = done.send(());
+                });
+                return Box::pin(async move {
+                    let _ = finished.await;
+                    answer
+                });
+            }
             lock(&self.calls).push(call);
             Box::pin(async move {
                 if let Some(delay) = delay {
@@ -2055,6 +2224,50 @@ mod tests {
         std::fs::create_dir_all(bots.join("sdk-js")).unwrap();
         let names: Vec<String> = list_roots(&bots).into_iter().map(|(n, _)| n).collect();
         assert_eq!(names, ["dice", "echo"]);
+    }
+
+    /// The operator's kv limit is kept in the bot's settings, applies at once and after a
+    /// reopen, and `default` goes back to the host's.
+    #[tokio::test]
+    async fn the_kv_limit_is_set_kept_and_reset() {
+        let root = tempfile::tempdir().unwrap();
+        let (bot, _account) = open_bot(root.path()).await;
+        assert_eq!(bot.host().kv().limit(), Some(crate::kv::DEFAULT_LIMIT));
+        assert_eq!(bot.storage()["kvLimit"], crate::kv::DEFAULT_LIMIT);
+        bot.set_kv_limit(Some(parse_kv_limit("4G").unwrap()))
+            .unwrap();
+        assert_eq!(bot.host().kv().limit(), Some(4 << 30));
+        bot.set_kv_limit(Some(parse_kv_limit("unlimited").unwrap()))
+            .unwrap();
+        assert_eq!(bot.host().kv().limit(), None);
+        assert!(bot.storage()["kvLimit"].is_null());
+        bot.shutdown().await;
+        drop(bot);
+        let (reopened, _account) = open_bot_again(root.path()).await;
+        assert_eq!(reopened.host().kv().limit(), None, "kept across a reopen");
+        reopened.set_kv_limit(None).unwrap();
+        assert_eq!(reopened.host().kv().limit(), Some(crate::kv::DEFAULT_LIMIT));
+        reopened.shutdown().await;
+        assert_eq!(parse_kv_limit("256M").unwrap(), KvLimit::Bytes(256 << 20));
+        assert!(parse_kv_limit("512K").is_err());
+        assert!(parse_kv_limit("lots").is_err());
+    }
+
+    async fn open_bot_again(root: &Path) -> (Arc<Bot>, Arc<fake::FakeAccount>) {
+        let bots = root.join("bots");
+        let bot_root = bots.join("echo");
+        let account = fake::FakeAccount::new(&bot_root.join(ACCOUNT_DIR));
+        let bot = Bot::open(
+            "echo",
+            &bot_root,
+            &bots,
+            account.clone(),
+            Limits::default(),
+            false,
+            Arc::default(),
+        )
+        .unwrap();
+        (bot, account)
     }
 
     #[test]

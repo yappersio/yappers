@@ -46,6 +46,10 @@ mod slot_counts;
 mod slots;
 mod statistics;
 pub use statistics::Statistics;
+#[cfg(feature = "swarm-hooks")]
+mod swarm;
+#[cfg(feature = "swarm-hooks")]
+pub use swarm::SwarmCopy;
 pub(crate) mod tables;
 mod transaction;
 mod types;

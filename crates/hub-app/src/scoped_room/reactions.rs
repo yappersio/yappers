@@ -463,6 +463,28 @@ impl ScopedRoomUseCases {
                     state,
                     channel_id,
                 )?;
+                // External findings 5, B9: the card's text passes the word filter and AutoMod
+                // as the message's own does.
+                if let Some(poll) = view.poll.as_mut()
+                    && let Some(held) =
+                        self.filter_poll(state, room_id, channel_id, target, poll)?
+                {
+                    match view.review.as_mut() {
+                        Some(review) => {
+                            for entry in held.entries {
+                                if !review.entries.contains(&entry) {
+                                    review.entries.push(entry);
+                                }
+                            }
+                            for reason in held.reasons {
+                                if !review.reasons.contains(&reason) {
+                                    review.reasons.push(reason);
+                                }
+                            }
+                        }
+                        None => view.review = Some(held),
+                    }
+                }
                 poll_targets.push(target);
             }
         }

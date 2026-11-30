@@ -211,6 +211,17 @@ describe("scopedCheckOutgoingText", () => {
     });
   });
 
+  it("passes the references the send will carry", async () => {
+    vi.mocked(invoke).mockResolvedValue({ blocked: [], held: [], blockedReasons: [], heldReasons: [] });
+    const references = [{ kind: "member" as const, id: "a".repeat(64), start: 0, end: 3 }];
+    await scopedCheckOutgoingText(SPACE_ID, "@aa hi", references);
+    expect(invoke).toHaveBeenCalledWith("scoped_check_outgoing_text", {
+      spaceId: SPACE_ID,
+      text: "@aa hi",
+      references,
+    });
+  });
+
   it("rejects a malformed check", async () => {
     vi.mocked(invoke).mockResolvedValue({ blocked: [""], held: [], blockedReasons: [], heldReasons: [] });
     await expect(scopedCheckOutgoingText(SPACE_ID, "x")).rejects.toThrow();

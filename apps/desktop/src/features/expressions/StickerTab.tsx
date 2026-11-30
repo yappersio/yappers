@@ -1,4 +1,4 @@
-import { Link2, Plus, Settings2, Star } from "lucide-react";
+import { FileArchive, Link2, Plus, Settings2, Sparkles, Star } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useInRouterContext, useLocation, useNavigate } from "react-router";
 
@@ -20,6 +20,7 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubSearchField } from "../../shared/ui/primitive/HubSearchField";
 import { toast } from "../../shared/ui/overlay/toast";
 import { AddPackDialog } from "./AddPackDialog";
+import { MakePackDialog } from "./MakePackDialog";
 import { AddStickerDialog } from "./AddStickerDialog";
 import { ImportPackDialog } from "./ImportPackDialog";
 import {
@@ -84,7 +85,8 @@ export function StickerTab({
   const [pack, setPack] = useState<ScopedExpressionsList | null>(null);
   const [choosingPack, setChoosingPack] = useState(false);
   const [adding, setAdding] = useState(false);
-  const [importingPack, setImportingPack] = useState(false);
+  const [importingPack, setImportingPack] = useState<"link" | "file" | null>(null);
+  const [making, setMaking] = useState(false);
   const [cataloging, setCataloging] = useState(false);
 
   useEffect(() => {
@@ -165,7 +167,13 @@ export function StickerTab({
         <HubButton type="button" variant="secondary" size="sm" onClick={() => setAdding(true)}>
           <Plus aria-hidden="true" size={14} /> {text.sticker.add}
         </HubButton>
-        <HubButton type="button" variant="ghost" size="sm" onClick={() => setImportingPack(true)}>
+        <HubButton type="button" variant="ghost" size="sm" onClick={() => setMaking(true)}>
+          <Sparkles aria-hidden="true" size={14} /> {text.maker.open}
+        </HubButton>
+        <HubButton type="button" variant="ghost" size="sm" onClick={() => setImportingPack("file")}>
+          <FileArchive aria-hidden="true" size={14} /> {text.importFile.open}
+        </HubButton>
+        <HubButton type="button" variant="ghost" size="sm" onClick={() => setImportingPack("link")}>
           <Link2 aria-hidden="true" size={14} /> {text.importLink.open}
         </HubButton>
         <ManageStickersLink label={text.sticker.manage} />
@@ -320,9 +328,9 @@ export function StickerTab({
             setChoosingPack(false);
             setAdding(true);
           }}
-          onImport={() => {
+          onImport={(from) => {
             setChoosingPack(false);
-            setImportingPack(true);
+            setImportingPack(from);
           }}
           onBrowsePacks={() => {
             setChoosingPack(false);
@@ -340,7 +348,10 @@ export function StickerTab({
           }}
         />
       )}
-      {importingPack && <ImportPackDialog open onClose={() => setImportingPack(false)} />}
+      {importingPack !== null && (
+        <ImportPackDialog open from={importingPack} onClose={() => setImportingPack(null)} />
+      )}
+      {making && <MakePackDialog open onClose={() => setMaking(false)} />}
       {cataloging && <StickerCatalogDialog open onClose={() => setCataloging(false)} />}
     </div>
   );

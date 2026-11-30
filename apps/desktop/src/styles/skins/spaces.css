@@ -2230,7 +2230,7 @@
     margin-block-start: 0;
   }
 
-  /* .cat.micro: "01 // LOBBY", a hairline to the end, the chevron */
+  /* .cat.micro: the category name, a hairline to the end, the chevron */
   .hub-scope-channel-list.hub-part-category > .hub-scope-disclosure > .hub-part-trigger {
     gap: 7px;
     min-block-size: 0;
@@ -2275,21 +2275,6 @@
 
   .hub-scope-channel-list.hub-part-category-name {
     color: var(--hub-text-secondary);
-  }
-
-  /* The section's number and its slashes before the name ("01 // "). */
-  .hub-scope-channel-list.hub-part-root {
-    counter-reset: relay-category;
-  }
-
-  .hub-scope-channel-list.hub-part-category {
-    counter-increment: relay-category;
-  }
-
-  .hub-scope-channel-list.hub-part-category-label::before {
-    content: counter(relay-category, decimal-leading-zero) " // ";
-    flex: none;
-    white-space: pre;
   }
 
   .hub-scope-channel-list.hub-part-category > .hub-scope-disclosure > .hub-part-trigger

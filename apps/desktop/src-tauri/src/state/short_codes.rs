@@ -634,6 +634,9 @@ impl DesktopState {
                 .map_err(map_short_code_error)?
         };
         let answer = hub_net::protocols::bot_add::add(&endpoint, preview.address, request).await;
+        if let Err(error) = &answer {
+            tracing::warn!(?error, "bot add: the bot gave no answer");
+        }
         // No answer (a timeout, a dropped link) may still be a bot that joined:
         // this device's own copy of the room says so before anything is undone.
         let bot_is_member = answer.is_err()
