@@ -283,7 +283,9 @@ impl RelationshipLaneProof {
     ///
     /// ADR 0065: a proof carries the target's lane epoch. An event of a later epoch also
     /// carries, as its anchor, the closing event of the epoch before, which the epoch's first
-    /// event names; the anchor's own predecessors stay out.
+    /// event names, and may carry the end of that epoch before the anchor (one unbroken chain
+    /// up to it), so an event a holder missed near an epoch's end still reaches it with the next
+    /// decisions, as within one epoch.
     ///
     /// Forks remain in this evidence carrier by design. Signature verification,
     /// manifest authorization, and common-prefix reduction are separate trust
@@ -308,19 +310,47 @@ impl RelationshipLaneProof {
         let selector = lane_selector(target);
         let epoch = target.unsigned.id_body.lane_epoch();
         let manifest_id = target.unsigned.id_body.author_manifest_id;
-        let is_anchor = |event: &SignedRelationshipEvent| {
-            let body = &event.unsigned.id_body;
-            epoch != 0 && body.lane_epoch() == epoch - 1 && body.closes_lane_epoch()
+        let in_tail = |event: &SignedRelationshipEvent| {
+            epoch != 0 && event.unsigned.id_body.lane_epoch() == epoch - 1
         };
-        if events.iter().filter(|event| is_anchor(event)).count() > 1 {
-            return Err(RelationshipShapeError::MixedLaneSelector);
+        let tail: Vec<_> = events.iter().filter(|event| in_tail(event)).collect();
+        if !tail.is_empty() {
+            // The tail is one chain ending at the epoch's closing event: walking back from it
+            // reaches every tail event, and only the earliest may lack its predecessor.
+            let anchors: Vec<_> = tail
+                .iter()
+                .filter(|event| event.unsigned.id_body.closes_lane_epoch())
+                .collect();
+            let [anchor] = anchors.as_slice() else {
+                return Err(RelationshipShapeError::MixedLaneSelector);
+            };
+            let mut reached = 0;
+            let mut current = Some(anchor.unsigned.event_id);
+            while let Some(id) = current {
+                let Some(event) = tail.iter().find(|event| event.unsigned.event_id == id) else {
+                    break;
+                };
+                reached += 1;
+                current = event.unsigned.id_body.previous_event_id;
+                if let Some(previous) = current
+                    && let Some(before) = tail
+                        .iter()
+                        .find(|event| event.unsigned.event_id == previous)
+                    && !follows(&before.unsigned.id_body, &event.unsigned.id_body)
+                {
+                    return Err(RelationshipShapeError::InvalidPredecessorSequence);
+                }
+            }
+            if reached != tail.len() {
+                return Err(RelationshipShapeError::MissingPredecessor);
+            }
         }
 
         for event in events {
             if lane_selector(event) != selector {
                 return Err(RelationshipShapeError::MixedLaneSelector);
             }
-            if is_anchor(event) {
+            if in_tail(event) {
                 continue;
             }
             let body = &event.unsigned.id_body;
