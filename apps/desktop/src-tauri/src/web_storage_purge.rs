@@ -56,27 +56,46 @@ pub(crate) fn pending(root: &Path) -> Vec<SlotId> {
     }
 }
 
-/// The page-storage epoch of `slot`: the namespace its keys and databases live under. An
-/// unreadable file reads as 0 (logged).
-pub(crate) fn epoch(root: &Path, slot: &SlotId) -> u32 {
+/// The epochs file's entry for every slot it does not name: the floor a rebuilt file starts at.
+const EPOCH_FLOOR: &str = "*";
+
+/// The page-storage epoch of `slot`: the namespace its keys and databases live under. It never
+/// falls back to the old namespace: a file that cannot be read now is an error (the bind is
+/// refused and retried), and a damaged one is rebuilt with a floor above any epoch it can
+/// have held, so every slot moves to a fresh namespace.
+pub(crate) fn epoch(root: &Path, slot: &SlotId) -> io::Result<u32> {
     let _held = PURGE_LOCK.lock_unpoisoned();
-    match read_epochs(root) {
-        Ok(epochs) => epochs
+    Ok(epoch_of(&read_epochs(root)?, slot))
+}
+
+fn epoch_of(epochs: &[(String, u32)], slot: &SlotId) -> u32 {
+    let entry = |name: &str| {
+        epochs
             .iter()
-            .find(|(held, _)| held == slot.as_str())
-            .map_or(0, |(_, epoch)| *epoch),
-        Err(error) => {
-            tracing::warn!(%error, "the page storage epochs are unreadable");
-            0
-        }
-    }
+            .find(|(held, _)| held == name)
+            .map(|(_, epoch)| *epoch)
+    };
+    entry(slot.as_str())
+        .or_else(|| entry(EPOCH_FLOOR))
+        .unwrap_or(0)
 }
 
 fn read_epochs(root: &Path) -> io::Result<Vec<(String, u32)>> {
-    match read_settings_file::<Vec<(String, u32)>>(&root.join(WEB_STORAGE_EPOCH_FILE)) {
+    let path = root.join(WEB_STORAGE_EPOCH_FILE);
+    match read_settings_file::<Vec<(String, u32)>>(&path) {
         Ok(epochs) => Ok(epochs.unwrap_or_default()),
+        Err(SettingsFileError::Parse(error)) => {
+            // Seconds since 1970 are above any counted epoch a slot can have reached.
+            let floor = u32::try_from(hub_core::time::unix_now_ms_saturating() / 1_000)
+                .unwrap_or(u32::MAX)
+                .max(1);
+            tracing::warn!(%error, floor, "the page storage epochs were damaged; every slot moves on");
+            let rebuilt = vec![(EPOCH_FLOOR.to_owned(), floor)];
+            write_settings_file(&path, &rebuilt)?;
+            Ok(rebuilt)
+        }
         Err(SettingsFileError::Io(error)) => Err(error),
-        Err(error) => Err(io::Error::new(
+        Err(error @ SettingsFileError::NeedsNewerApp { .. }) => Err(io::Error::new(
             io::ErrorKind::InvalidData,
             error.to_string(),
         )),
@@ -86,16 +105,9 @@ fn read_epochs(root: &Path) -> io::Result<Vec<(String, u32)>> {
 /// Moves `slot` to its next page-storage epoch.
 fn bump_epoch(root: &Path, slot: &SlotId) -> io::Result<u32> {
     let mut epochs = read_epochs(root)?;
-    let next = match epochs.iter_mut().find(|(held, _)| held == slot.as_str()) {
-        Some((_, epoch)) => {
-            *epoch = epoch.saturating_add(1);
-            *epoch
-        }
-        None => {
-            epochs.push((slot.as_str().to_owned(), 1));
-            1
-        }
-    };
+    let next = epoch_of(&epochs, slot).saturating_add(1);
+    epochs.retain(|(held, _)| held != slot.as_str());
+    epochs.push((slot.as_str().to_owned(), next));
     write_settings_file(&root.join(WEB_STORAGE_EPOCH_FILE), &epochs)?;
     Ok(next)
 }
@@ -269,6 +281,22 @@ mod tests {
 
     /// D03 (never-brick): a purge the page can never finish refuses only a bounded number
     /// of binds, then the slot binds and the id leaves the list.
+    /// Re-review 1: an epochs file that cannot be read now refuses (never epoch 0), and a
+    /// damaged one moves every slot to a namespace above any it can have used.
+    #[test]
+    fn an_unreadable_epochs_file_never_falls_back_to_the_old_namespace() {
+        let root = tempfile::tempdir().unwrap();
+        let a = slot("0123456789abcdef");
+        let path = root.path().join(WEB_STORAGE_EPOCH_FILE);
+        fs::create_dir(&path).unwrap();
+        assert!(epoch(root.path(), &a).is_err(), "refused, not 0");
+        fs::remove_dir(&path).unwrap();
+        fs::write(&path, b"{ torn").unwrap();
+        let rebuilt = epoch(root.path(), &a).unwrap();
+        assert!(rebuilt > 1_000_000, "above any counted epoch");
+        assert_eq!(epoch(root.path(), &a).unwrap(), rebuilt, "kept");
+    }
+
     #[test]
     fn a_purge_that_keeps_failing_stops_refusing_the_bind() {
         let root = tempfile::tempdir().unwrap();
@@ -279,7 +307,7 @@ mod tests {
         for _ in 1..MAX_BIND_REFUSALS {
             assert!(refuse_bind(root.path(), &a).unwrap());
         }
-        assert_eq!(epoch(root.path(), &a), 0);
+        assert_eq!(epoch(root.path(), &a).unwrap(), 0);
         assert!(!refuse_bind(root.path(), &a).unwrap(), "given up");
         assert_eq!(
             pending(root.path()),
@@ -287,11 +315,11 @@ mod tests {
             "only the other id stays"
         );
         assert_eq!(
-            epoch(root.path(), &a),
+            epoch(root.path(), &a).unwrap(),
             1,
             "a fresh namespace, never the old data"
         );
-        assert_eq!(epoch(root.path(), &b), 0);
+        assert_eq!(epoch(root.path(), &b).unwrap(), 0);
         assert!(!refuse_bind(root.path(), &a).unwrap());
     }
 }

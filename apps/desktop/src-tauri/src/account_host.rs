@@ -573,7 +573,12 @@ impl AccountHost {
                     },
                 )
         });
-        if pending_bind {
+        // A slot whose page-storage namespace cannot be read now never binds (re-review 1):
+        // it might bind into an old account's namespace.
+        let epoch_unreadable = self
+            .current_slot()
+            .is_some_and(|slot| crate::web_storage_purge::epoch(&self.root, &slot).is_err());
+        if pending_bind || epoch_unreadable {
             return Err("account_storage_purge_pending");
         }
         Ok(self.bind_ui())

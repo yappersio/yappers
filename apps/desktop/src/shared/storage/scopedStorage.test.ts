@@ -145,9 +145,16 @@ describe("a slot moved to a fresh namespace (never-brick D03)", () => {
     expect(storage.currentSlot()).toBe(SLOT_A);
     expect(storage.accountStorage.getItem("draft")).toBeNull();
     storage.accountStorage.setItem("draft", "new");
-    expect(local.getItem(`a.${SLOT_A}.e1.draft`)).toBe("new");
+    expect(local.getItem(`a.${SLOT_A}~1.draft`)).toBe("new");
     expect(local.getItem(`a.${SLOT_A}.draft`)).toBe("old account's draft");
-    expect(storage.accountDatabaseName("hub-art-cache")).toBe(`hub-art-cache.e1@${SLOT_A}`);
+    expect(storage.accountDatabaseName("hub-art-cache")).toBe(`hub-art-cache@${SLOT_A}~1`);
+    // An epoch-0 key that looks like a namespace stays apart from it.
+    local.setItem(`a.${SLOT_A}.e1.draft`, "an epoch-0 key");
+    expect(storage.accountStorage.getItem("draft")).toBe("new");
+    // A purge of the slot takes every namespace.
+    await storage.purgeSlotStorage([SLOT_A]);
+    expect(local.getItem(`a.${SLOT_A}~1.draft`)).toBeNull();
+    expect(local.getItem(`a.${SLOT_A}.draft`)).toBeNull();
     expect(storage.correctSlotMirror(SLOT_A, 1)).toBe(true);
     expect(storage.correctSlotMirror(SLOT_A, 2)).toBe(false);
     expect(local.getItem("yappers.active-slot.v1")).toBe(`${SLOT_A}:2`);

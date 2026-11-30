@@ -59,8 +59,10 @@ export const ART_CACHE_DATABASE = "hub-art-cache";
 const ACCOUNT_DATABASES = [DEVICE_INBOX_DATABASE, MANAGED_BACKGROUNDS_DATABASE, ART_CACHE_DATABASE] as const;
 
 const SLOT_PATTERN = /^[0-9a-f]{16}$/;
-const SLOT_KEY_PATTERN = /^a\.([0-9a-f]{16})\./;
-const SLOT_DATABASE_PATTERN = /@([0-9a-f]{16})$/;
+/** A slot's keys: `a.<slot>.` at epoch 0, `a.<slot>~<epoch>.` past it (never-brick D03). */
+const SLOT_KEY_PATTERN = /^a\.([0-9a-f]{16})(?:~[1-9][0-9]*)?\./;
+/** A slot's databases: `<name>@<slot>` at epoch 0, `<name>@<slot>~<epoch>` past it. */
+const SLOT_DATABASE_PATTERN = /@([0-9a-f]{16})(?:~[1-9][0-9]*)?$/;
 
 /** Whether `value` is a slot: exactly 16 lowercase hex characters. */
 export function isSlot(value: unknown): value is string {
@@ -144,11 +146,13 @@ const activeSlot: string | null = readActiveSlot();
 const activeEpoch: number = activeSlot === null ? 0 : (readMirror()?.epoch ?? 0);
 
 /**
- * The namespace the open account's keys and databases use: the slot, and past epoch 0 its
- * epoch too, so a slot that moved to a fresh namespace never reads the old account's data.
- * Both forms still name the slot to the sweep and the purge (`a.<slot>.` and `@<slot>`).
+ * The namespace the open account's keys and databases use: the slot, and past epoch 0 the
+ * slot and `~<epoch>`, so a slot that moved to a fresh namespace never reads the old account's
+ * data. `~` appears in no slot, key prefix or database name, so the namespaces never overlap;
+ * both forms still name the slot to the sweep and the purge.
  */
-const keyPrefix = (slot: string): string => (activeEpoch === 0 ? `a.${slot}.` : `a.${slot}.e${activeEpoch}.`);
+const namespace = (slot: string): string => (activeEpoch === 0 ? slot : `${slot}~${activeEpoch}`);
+const keyPrefix = (slot: string): string => `a.${namespace(slot)}.`;
 
 /** The open account's slot for this page load, or `null` before the first bind. */
 export function currentSlot(): string | null {
@@ -272,7 +276,7 @@ export const deviceSessionStorage = {
 /** The open account's IndexedDB database called `name`: `<name>@<slot>`. Throws before the first bind. */
 export function accountDatabaseName(name: string): string {
   if (activeSlot === null) throw new Error("account_storage_unbound");
-  return activeEpoch === 0 ? `${name}@${activeSlot}` : `${name}.e${activeEpoch}@${activeSlot}`;
+  return `${name}@${namespace(activeSlot)}`;
 }
 
 /** Databases this page opened, by name: a purge closes its own handles before it retries a delete. */
@@ -345,11 +349,11 @@ export function openAccountDatabase(name: string, version: number): IDBOpenDBReq
   return request;
 }
 
-/** Removes every `prefix` key of `storage`; a refusal reaches the caller. */
-function removePrefixed(storage: Storage | null, prefix: string): void {
+/** Removes every key of `slot` from `storage`, in every epoch's namespace; a refusal reaches the caller. */
+function removeSlotKeys(storage: Storage | null, slot: string): void {
   if (storage === null) return;
   for (const key of keysOf(storage, true)) {
-    if (key.startsWith(prefix)) storage.removeItem(key);
+    if (SLOT_KEY_PATTERN.exec(key)?.[1] === slot) storage.removeItem(key);
   }
 }
 
@@ -413,9 +417,8 @@ export async function purgeSlotStorage(slots: readonly string[]): Promise<void> 
   const purged = new Set(slots.filter(isSlot));
   if (purged.size === 0) return;
   for (const slot of purged) {
-    const prefix = `a.${slot}.`;
-    removePrefixed(rawLocal(), prefix);
-    removePrefixed(rawSession(), prefix);
+    removeSlotKeys(rawLocal(), slot);
+    removeSlotKeys(rawSession(), slot);
   }
   const factory = rawIndexedDb();
   if (factory === null) return;
