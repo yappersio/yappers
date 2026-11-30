@@ -19,6 +19,9 @@
       "topic": "As leis do reino. Leia antes de rolar os dados.",
       "read_only_for": [
         "@everyone"
+      ],
+      "writers": [
+        "Mestre"
       ]
     },
     {
@@ -28,6 +31,9 @@
       "topic": "A história, os mapas e os segredos do mundo.",
       "read_only_for": [
         "@everyone"
+      ],
+      "writers": [
+        "Mestre"
       ]
     },
     {

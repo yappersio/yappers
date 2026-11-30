@@ -73,7 +73,9 @@ export const spaceAdminMessages = {
       member_timed_out: "Aislamiento de miembro",
       member_timeout_lifted: "Aislamiento levantado",
       space_locked_down: "Cambio de bloqueo",
-      join_guard_set: "Cambio del límite de entradas"
+      join_guard_set: "Cambio del límite de entradas",
+      onboarding_set: "Cambio de la bienvenida",
+      onboarding_disabled: "Bienvenida desactivada"
     },
     timedOutUntil: (until: string) => `Aislamiento hasta ${until}`,
     joinGuardLine: (joins: number, minutes: number) =>

@@ -48,6 +48,7 @@ export const spaceOnboardingMessages: MessageCatalog["spaceOnboarding"] = {
   loadFailed: (reason: string): string => `Karşılama yüklenemedi. ${reason}`,
   panelPrompt: "Önce bu Space'in karşılama adımlarını bitir.",
   panelOpen: "Space'i aç",
+  composerAction: "Karşılamayı bitir",
   retry: "Tekrar dene",
   errors: {
     welcomeTooLong: "Karşılama mesajı çok uzun. Biraz kısalt.",

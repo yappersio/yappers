@@ -73,7 +73,9 @@ export const spaceAdminMessages = {
       member_timed_out: "Silêncio de membro",
       member_timeout_lifted: "Silêncio removido",
       space_locked_down: "Mudança do bloqueio",
-      join_guard_set: "Mudança do limite de entradas"
+      join_guard_set: "Mudança do limite de entradas",
+      onboarding_set: "Mudança das boas-vindas",
+      onboarding_disabled: "Boas-vindas desativadas"
     },
     timedOutUntil: (until: string) => `Silêncio até ${until}`,
     joinGuardLine: (joins: number, minutes: number) =>

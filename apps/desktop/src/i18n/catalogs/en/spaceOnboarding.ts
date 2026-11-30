@@ -66,6 +66,7 @@ export const spaceOnboardingMessages = {
   loadFailed: (reason: string): string => `Couldn't load onboarding. ${reason}`,
   panelPrompt: "Finish this Space's welcome steps first.",
   panelOpen: "Open the Space",
+  composerAction: "Finish onboarding",
   retry: "Try again",
   errors,
 

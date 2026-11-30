@@ -833,6 +833,20 @@ fn only_manage_space_sets_the_onboarding() {
             .unwrap()
             .can_manage
     );
+    // Saving and turning off show in the moderation log.
+    set(&owner, room_id, &draft(true), ON_AT + 10 * STEP);
+    set(&owner, room_id, &draft(false), ON_AT + 20 * STEP);
+    let actions: Vec<&str> = owner
+        .app
+        .scoped_rooms()
+        .moderation_log(room_id, None)
+        .unwrap()
+        .rows
+        .iter()
+        .map(|row| row.action)
+        .collect();
+    assert!(actions.contains(&"onboarding_set"), "{actions:?}");
+    assert!(actions.contains(&"onboarding_disabled"), "{actions:?}");
 }
 
 /// A bot's host accepts for it whenever it is held.
@@ -860,4 +874,64 @@ fn a_bot_host_accepts_for_its_bot() {
             .unwrap(),
         None
     );
+}
+
+/// A self-assigned role that opens a private channel: the member holds no
+/// key of it, so a key holder's sweep, which every role assignment asks
+/// for, seals the channel's current epoch to the member, who then reads it.
+#[test]
+fn a_self_assigned_role_opens_its_private_channel_through_the_sweep() {
+    let owner = TestAccount::create("ob-seal-owner");
+    let member = TestAccount::create("ob-seal-member");
+    let (room_id, _) = room_with_members(&owner, &[], 1_000);
+    register_all(room_id, &[&owner, &member]);
+    let elf = role(&owner, room_id, "Elf", RoomPermissions::NONE, 2_000);
+    let grove = owner
+        .app
+        .scoped_rooms()
+        .create_channel_with_access(
+            owner.device(),
+            room_id,
+            "grove",
+            &[(
+                RoomChannelAccessGrantee::Role { role_id: elf },
+                RoomChannelAccessMode::READ_WRITE,
+            )],
+            2_100,
+        )
+        .expect("create the elves' channel");
+    owner.send(room_id, grove, "for elves", 2_200);
+    let mut with_roles = draft(true);
+    with_roles.questions = vec![ScopedOnboardingQuestion {
+        title: "Choose your race".to_owned(),
+        multiple: false,
+        required: true,
+        options: vec![ScopedOnboardingOption {
+            label: "Elf".to_owned(),
+            role_ids: vec![elf],
+        }],
+    }];
+    set(&owner, room_id, &with_roles, ON_AT);
+    join(&owner, &member, room_id, ON_AT + 100 * STEP);
+    import_scope(&owner, &member, room_id, authoring::space_scope(room_id));
+    accept(&member, room_id, &[elf], ON_AT + 200 * STEP);
+    import_scope(&member, &owner, room_id, authoring::space_scope(room_id));
+    let state = governance::state(&owner.app, room_id).unwrap();
+    assert!(state.channel_access(member.account_id(), grove).is_some());
+
+    let target = super::sweep::SweepTarget {
+        channels: super::sweep::SweptChannels::Every,
+        losses: None,
+        accounts: Some(std::collections::BTreeSet::new()),
+        seal_others: true,
+    };
+    owner
+        .app
+        .scoped_rooms()
+        .sweep_channels(owner.device(), room_id, &target, ON_AT + 300 * STEP)
+        .expect("the owner's device sweeps after the assignment");
+    sync_governance(&owner, &member, room_id, grove);
+    let owner_lane = lane_of(&owner, room_id, grove, owner.account_id());
+    import_scope(&owner, &member, room_id, owner_lane);
+    assert_eq!(member.texts(room_id, grove), texts(&["for elves"]));
 }

@@ -161,6 +161,18 @@ describe("Save as template", () => {
     expect(buildSpaceTemplate(source(), options).onboarding).toBeNull();
   });
 
+  it("exports a role with write access beside an everyone read-only grant as a writer", () => {
+    const base = source();
+    const grants: ScopedChannelAccessGrant[] = [
+      { grantId: "g1", grantee: { kind: "everyone" }, mode: "read_only" },
+      { grantId: "g2", grantee: { kind: "role", roleId: "role-1" }, mode: "read_write" },
+    ];
+    const plan = buildSpaceTemplate(source({ access: { ...base.access, c1: grants } }), options);
+    expect(plan.channels[0]).toMatchObject({ readOnlyFor: ["@everyone"], writers: ["Host"], privateTo: [] });
+    const bare = buildSpaceTemplate(source({ access: { ...base.access, c1: grants } }), { ...options, roles: false });
+    expect(bare.channels[0].writers).toEqual([]);
+  });
+
   it("keeps a private channel's read-only roles as readers", () => {
     const grants: ScopedChannelAccessGrant[] = [
       { grantId: "g1", grantee: { kind: "role", roleId: "role-1" }, mode: "read_write" },

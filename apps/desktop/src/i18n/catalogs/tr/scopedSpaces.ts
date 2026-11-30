@@ -314,7 +314,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   timeoutLeft: (left: { unit: "day" | "hour" | "minute" | "second"; value: number }) =>
     `${left.value} ${{ day: "gün", hour: "sa", minute: "dk", second: "sn" }[left.unit]}`,
   composerTimedOut: (until: string) => `Zaman aşımındasın. Bitiş: ${until}`,
-  composerOnboardingPending: "Alanın karşılama adımlarını bitirince buraya yazabilirsin.",
+  composerOnboardingPending: "Yazmak için karşılamayı bitir",
   selectMembers: "Üyeleri seç",
   selectMembersDone: "Seçimi bitir",
   selectionCount: (count: number) => `${count} seçili`,

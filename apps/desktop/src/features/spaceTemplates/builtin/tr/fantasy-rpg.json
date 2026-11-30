@@ -19,6 +19,9 @@
       "topic": "Diyarın yasaları. Zar atmadan önce oku.",
       "read_only_for": [
         "@everyone"
+      ],
+      "writers": [
+        "Oyun Yöneticisi"
       ]
     },
     {
@@ -28,6 +31,9 @@
       "topic": "Dünyanın tarihi, haritaları ve sırları.",
       "read_only_for": [
         "@everyone"
+      ],
+      "writers": [
+        "Oyun Yöneticisi"
       ]
     },
     {

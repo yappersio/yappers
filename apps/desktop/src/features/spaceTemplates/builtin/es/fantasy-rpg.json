@@ -19,6 +19,9 @@
       "topic": "Las leyes del reino. Léelas antes de tirar los dados.",
       "read_only_for": [
         "@everyone"
+      ],
+      "writers": [
+        "Máster"
       ]
     },
     {
@@ -28,6 +31,9 @@
       "topic": "La historia, los mapas y los secretos del mundo.",
       "read_only_for": [
         "@everyone"
+      ],
+      "writers": [
+        "Máster"
       ]
     },
     {

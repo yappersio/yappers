@@ -257,3 +257,12 @@
     justify-content: flex-end;
   }
 }
+
+/* The composer's strip while onboarding is owed: the line and its button, centred and wrapping. */
+.space-onboarding-pending {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--hub-space-2) var(--hub-space-3);
+}

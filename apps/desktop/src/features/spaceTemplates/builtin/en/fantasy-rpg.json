@@ -19,6 +19,9 @@
       "topic": "The laws of the realm. Read them before you roll.",
       "read_only_for": [
         "@everyone"
+      ],
+      "writers": [
+        "Game Master"
       ]
     },
     {
@@ -28,6 +31,9 @@
       "topic": "The history, maps and secrets of the world.",
       "read_only_for": [
         "@everyone"
+      ],
+      "writers": [
+        "Game Master"
       ]
     },
     {

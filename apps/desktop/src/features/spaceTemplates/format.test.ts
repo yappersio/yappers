@@ -45,7 +45,7 @@ function plan(overrides: Partial<SpaceTemplatePlan> = {}): SpaceTemplatePlan {
     categories: ["Info"],
     channels: [{
       name: "general", kind: "text", category: "Info", topic: null,
-      slowMode: 0, forumTags: [], readOnlyFor: [], privateTo: [],
+      slowMode: 0, forumTags: [], readOnlyFor: [], writers: [], privateTo: [],
     }],
     roles: [],
     automod: null,
@@ -451,6 +451,44 @@ describe("the Space template format", () => {
       }
       expect(onboarding.questions.map((question) => question.options.length), path).toEqual([4, 5]);
     }
+  });
+
+  it("lets the Game Master write in Fantasy RPG's rules and lore in every language", () => {
+    for (const { path, source } of builtinSpaceTemplateSources()) {
+      if (!path.includes("/fantasy-rpg.json")) continue;
+      const result = parseSpaceTemplate(JSON.stringify(source));
+      expect(result.ok, path).toBe(true);
+      if (!result.ok) continue;
+      const master = result.plan.roles.find((role) => role.hoist);
+      expect(master, path).toBeDefined();
+      for (const channel of result.plan.channels.slice(0, 2)) {
+        expect(channel.readOnlyFor, path).toEqual(["@everyone"]);
+        expect(channel.writers, path).toEqual([master?.name]);
+      }
+    }
+  });
+
+  it("reads and writes a channel's writers, and refuses a bad writer list", () => {
+    const channel = (over: Record<string, unknown>) => ({
+      name: "rules", kind: "text", read_only_for: ["@everyone"], writers: ["Host"], ...over,
+    });
+    const code = (entry: Record<string, unknown>) => {
+      const result = parseSpaceTemplate(template({ roles: [{ name: "Host" }, { name: "Other" }], channels: [entry], categories: [] }));
+      return result.ok ? "ok" : result.code;
+    };
+    expect(code(channel({}))).toBe("ok");
+    expect(code(channel({ writers: ["Nobody"] }))).toBe("reference");
+    expect(code(channel({ read_only_for: [] }))).toBe("invalid");
+    expect(code(channel({ read_only_for: ["Other"] }))).toBe("invalid");
+    expect(code(channel({ read_only_for: ["@everyone", "Host"] }))).toBe("invalid");
+    expect(code(channel({ private_to: ["Host"] }))).toBe("invalid");
+    expect(code(channel({ writers: ["Host", "Host"] }))).toBe("duplicate");
+    const parsed = parseSpaceTemplate(template({ roles: [{ name: "Host" }], channels: [channel({})], categories: [] }));
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.plan.channels[0].writers).toEqual(["Host"]);
+    expect(parseSpaceTemplate(serializeSpaceTemplate(parsed.plan))).toEqual(parsed);
+    expect(serializeSpaceTemplate({ ...parsed.plan, channels: [{ ...parsed.plan.channels[0], writers: [] }] })).not.toContain("writers");
   });
 
   it("keeps Community's welcome read-only in every language", () => {

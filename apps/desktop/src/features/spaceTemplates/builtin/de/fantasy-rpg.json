@@ -19,6 +19,9 @@
       "topic": "Die Gesetze des Reiches. Lies sie, bevor du würfelst.",
       "read_only_for": [
         "@everyone"
+      ],
+      "writers": [
+        "Spielleiter"
       ]
     },
     {
@@ -28,6 +31,9 @@
       "topic": "Die Geschichte, Karten und Geheimnisse der Welt.",
       "read_only_for": [
         "@everyone"
+      ],
+      "writers": [
+        "Spielleiter"
       ]
     },
     {

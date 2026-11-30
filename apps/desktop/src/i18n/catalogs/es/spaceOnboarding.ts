@@ -49,6 +49,7 @@ export const spaceOnboardingMessages: MessageCatalog["spaceOnboarding"] = {
   loadFailed: (reason: string): string => `No se pudo cargar la bienvenida. ${reason}`,
   panelPrompt: "Termina primero los pasos de bienvenida de este Space.",
   panelOpen: "Abrir el Space",
+  composerAction: "Terminar bienvenida",
   retry: "Reintentar",
   errors: {
     welcomeTooLong: "El mensaje de bienvenida es demasiado largo. Acórtalo un poco.",

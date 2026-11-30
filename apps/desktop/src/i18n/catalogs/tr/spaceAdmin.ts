@@ -72,7 +72,9 @@ export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
       member_timed_out: "Üye zaman aşımı",
       member_timeout_lifted: "Üyenin zaman aşımı kaldırıldı",
       space_locked_down: "Kilit modu değişikliği",
-      join_guard_set: "Katılım sınırı değişikliği"
+      join_guard_set: "Katılım sınırı değişikliği",
+      onboarding_set: "Karşılama adımları değişikliği",
+      onboarding_disabled: "Karşılama adımları kapatıldı"
     },
     timedOutUntil: (until: string) => `Bitiş: ${until}`,
     joinGuardLine: (joins: number, minutes: number) =>

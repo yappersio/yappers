@@ -56,6 +56,8 @@ export interface SpaceTemplateChannel {
   slowMode: number;
   forumTags: string[];
   readOnlyFor: string[];
+  /** Roles that may post in a channel read-only for everyone else (`readOnlyFor` holds `@everyone`). */
+  writers: string[];
   privateTo: string[];
 }
 

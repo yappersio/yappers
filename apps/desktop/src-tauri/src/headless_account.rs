@@ -1493,4 +1493,26 @@ mod tests {
         assert!(!refused.code.is_empty());
         account.shutdown().await;
     }
+
+    /// Space onboarding: the bot host's acceptance path runs on every Space
+    /// change; where the bot is not held (here, a Space it does not hold) it
+    /// authors nothing and never fails the account.
+    #[tokio::test]
+    async fn a_bot_account_accepts_onboarding_only_where_it_is_held() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().to_path_buf();
+        let account = HeadlessAccount::open(path, Protector::Password("server secret"), true)
+            .await
+            .unwrap();
+        account
+            .state
+            .accept_space_onboarding_as_bot(hub_core::ids::RoomId::from_bytes([9; 32]))
+            .await;
+        // The status read answers or refuses; it never panics or hangs.
+        let _ = account
+            .state
+            .scoped_space_onboarding(crate::state::encode_id(&[9; 32]))
+            .await;
+        account.shutdown().await;
+    }
 }

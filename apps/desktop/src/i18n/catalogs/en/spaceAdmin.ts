@@ -73,7 +73,9 @@ export const spaceAdminMessages = {
       member_timed_out: "Member timeout",
       member_timeout_lifted: "Member timeout lifted",
       space_locked_down: "Lockdown change",
-      join_guard_set: "Join limit change"
+      join_guard_set: "Join limit change",
+      onboarding_set: "Onboarding change",
+      onboarding_disabled: "Onboarding turned off"
     },
     timedOutUntil: (until: string) => `Timeout until ${until}`,
     joinGuardLine: (joins: number, minutes: number) =>

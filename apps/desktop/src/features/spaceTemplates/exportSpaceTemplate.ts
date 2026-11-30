@@ -148,6 +148,8 @@ function exportChannel(
       ? readOnlyRoles
       : [...readOnlyRoles];
   const privateTo = everyone === undefined ? readWriteRoles : [];
+  // A role with write access beside an everyone read-only grant is a writer.
+  const writers = everyone?.mode === "read_only" ? readWriteRoles : [];
   return {
     name: channel.name,
     kind: channel.channelType === "voice" ? "voice" : channel.channelType === "forum" ? "forum" : "text",
@@ -156,6 +158,7 @@ function exportChannel(
     slowMode: source.slowModeSeconds[channel.channelId] ?? 0,
     forumTags: channel.channelType === "forum" ? (source.forumTags[channel.channelId] ?? []) : [],
     readOnlyFor,
+    writers,
     privateTo,
   };
 }

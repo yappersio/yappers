@@ -9,7 +9,8 @@ export const MODERATION_LOG_ACTIONS = ["message_deleted", "member_kicked", "memb
   "role_updated", "role_deleted", "role_assigned", "role_unassigned", "admin_appointed", "admin_removed",
   "ownership_transferred", "word_filter_changed", "member_purged", "content_pruned", "slow_mode_set",
   "new_member_wait_set", "sound_added", "sound_updated", "sound_removed", "permissions_changed",
-  "loss_voided", "member_timed_out", "member_timeout_lifted", "space_locked_down", "join_guard_set"] as const;
+  "loss_voided", "member_timed_out", "member_timeout_lifted", "space_locked_down", "join_guard_set",
+  "onboarding_set", "onboarding_disabled"] as const;
 export const MODERATION_LOG_STATUSES = ["effective", "without_effect", "held"] as const;
 export const MODERATION_LOG_REASONS = ["rules_without_effect", "awaiting_evidence", "invalid_target"] as const;
 export type ModerationLogAction = (typeof MODERATION_LOG_ACTIONS)[number];

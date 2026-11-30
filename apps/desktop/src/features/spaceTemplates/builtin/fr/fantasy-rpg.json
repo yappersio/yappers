@@ -19,6 +19,9 @@
       "topic": "Les lois du royaume. Lis-les avant de lancer les dés.",
       "read_only_for": [
         "@everyone"
+      ],
+      "writers": [
+        "Maître du jeu"
       ]
     },
     {
@@ -28,6 +31,9 @@
       "topic": "L'histoire, les cartes et les secrets du monde.",
       "read_only_for": [
         "@everyone"
+      ],
+      "writers": [
+        "Maître du jeu"
       ]
     },
     {

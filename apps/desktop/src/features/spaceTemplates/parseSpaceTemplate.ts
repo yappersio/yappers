@@ -294,6 +294,16 @@ function parseChannel(
   if (privateTo.value.includes(EVERYONE)) return bad("invalid");
   if (readOnly.value.includes(EVERYONE) && privateTo.value.length > 0) return bad("invalid");
   if (readOnly.value.some((role) => privateTo.value.includes(role))) return bad("invalid");
+  const writers = stringArray(value.writers, SPACE_TEMPLATE_MAX_ROLES);
+  if (!writers.ok) return bad(writers.code);
+  // A writer is a role that posts where everyone else only reads.
+  if (writers.value.length > 0 && !readOnly.value.includes(EVERYONE)) return bad("invalid");
+  if (writers.value.some((role) => readOnly.value.includes(role) || privateTo.value.includes(role))) {
+    return bad("invalid");
+  }
+  for (const role of writers.value) {
+    if (!roleNames.includes(role)) return bad("reference");
+  }
   for (const role of readOnly.value) {
     if (role !== EVERYONE && !roleNames.includes(role)) return bad("reference");
   }
@@ -308,6 +318,7 @@ function parseChannel(
     slowMode,
     forumTags,
     readOnlyFor: readOnly.value,
+    writers: writers.value,
     privateTo: privateTo.value,
   });
 }

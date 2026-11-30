@@ -73,7 +73,9 @@ export const spaceAdminMessages = {
       member_timed_out: "Exclusion temporaire d'un membre",
       member_timeout_lifted: "Exclusion temporaire levée",
       space_locked_down: "Changement du verrouillage",
-      join_guard_set: "Changement de la limite d'arrivées"
+      join_guard_set: "Changement de la limite d'arrivées",
+      onboarding_set: "Changement de l'accueil",
+      onboarding_disabled: "Accueil désactivé"
     },
     timedOutUntil: (until: string) => `Exclusion jusqu'à ${until}`,
     joinGuardLine: (joins: number, minutes: number) =>
