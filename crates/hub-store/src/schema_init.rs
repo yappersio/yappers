@@ -3,7 +3,7 @@ use redb::{ReadableDatabase, TableHandle};
 use crate::{StoreError, StoreResult, repository_usage, schema};
 
 /// The first schema this build lineage ships. Pre-release stores are not read.
-pub const FIRST_SCHEMA_VERSION: u64 = 1;
+pub const FIRST_SCHEMA_VERSION: u64 = 2;
 
 /// The current schema. A fresh (empty) store creates every table `open_current_tables` names and
 /// stamps this version. A store stamped at exactly this version opens without a durable write
@@ -14,7 +14,8 @@ pub const FIRST_SCHEMA_VERSION: u64 = 1;
 /// `UnsupportedSchema`, `NeedsNewerApp`) without touching the file. A table this build does not
 /// know is left alone: a dropped table never refuses a store, and an older build never wipes a
 /// newer build's table.
-pub const CURRENT_SCHEMA_VERSION: u64 = 1;
+/// 2 (CLK-A17): the stored DM edit row holds its revision; a store of 1 starts fresh.
+pub const CURRENT_SCHEMA_VERSION: u64 = 2;
 
 /// The forward marker: the oldest schema version whose builds read a store this build writes.
 /// A build stamps it on a fresh store, and every build refuses a store stamped above its own
@@ -23,10 +24,10 @@ pub const CURRENT_SCHEMA_VERSION: u64 = 1;
 /// or adds an index maintained from an existing table raises this to its own version, because
 /// every store decoder here requires an exact row layout: an older build would fail those rows
 /// and quarantine them. Only a new independent table keeps this value.
-pub const MIN_READER_SCHEMA_VERSION: u64 = 1;
+pub const MIN_READER_SCHEMA_VERSION: u64 = 2;
 
 /// Every schema version this build shipped, oldest first. Salvage reads these.
-pub const SHIPPED_SCHEMA_VERSIONS: &[u64] = &[1];
+pub const SHIPPED_SCHEMA_VERSIONS: &[u64] = &[2];
 
 /// One-release cleanup for the pre-release store generation this baseline squashes. A store
 /// stamped at or above this number was never released: it is refused as a schema to Start fresh

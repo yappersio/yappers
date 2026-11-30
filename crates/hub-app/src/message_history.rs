@@ -1136,7 +1136,8 @@ impl<'app> MessageHistoryUseCases<'app> {
             .message_archive()
             .edit(local_account, target)?
             .map_or(0, |winner| winner.revision())
-            .saturating_add(1);
+            .saturating_add(1)
+            .min(hub_core::direct_message::MAX_EDIT_REVISION);
         let edit = DirectMessageEdit {
             version: WireVersion::new(),
             target,

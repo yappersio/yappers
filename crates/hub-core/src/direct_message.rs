@@ -1007,6 +1007,10 @@ extensions! {
     }
 }
 
+/// CLK-A17: the highest edit revision a receiver takes. One above it is refused, so an edit
+/// pinned at `u64::MAX` never outranks the next honest edit by saturation.
+pub const MAX_EDIT_REVISION: u64 = 1 << 32;
+
 /// An edit of the DM delivered as `target`: its new text, never empty or
 /// blank, and for a DM that carries files its new caption.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

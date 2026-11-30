@@ -369,6 +369,103 @@ fn a_later_revision_wins_whatever_clock_either_edit_was_signed_on() {
     crate::message_archive::audit(&store.database()).unwrap();
 }
 
+/// CLK-A17: a stored edit row always holds its revision as a fixed field, revision 0 or not,
+/// and reads it back exactly. No row reads as revision 0 for lack of the field.
+#[test]
+fn an_edit_row_always_holds_its_revision() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let device = test_device(152);
+    let account = test_account(152);
+    let peer = test_account(153);
+    let (_, target) = receive(&store, &device, account, peer, 11, "original");
+    let stored = |delivery, at, body: Vec<u8>| {
+        let packet = change_envelope(
+            &device,
+            account,
+            peer,
+            LocalMessageDirection::Incoming,
+            DIRECT_MESSAGE_EDIT_CONTENT_TYPE,
+            delivery,
+            at,
+        );
+        assert_eq!(
+            change(
+                &store,
+                &device,
+                account,
+                LocalMessageDirection::Incoming,
+                &packet,
+                &body,
+                at + 1,
+            ),
+            ChangeOutcome::Applied
+        );
+        let edit = store
+            .message_archive()
+            .edit(account, target)
+            .unwrap()
+            .unwrap();
+        let row = super::super::changes::encode_edit(&edit).unwrap();
+        let decoded = super::super::changes::decode_edit(account, target, &row).unwrap();
+        assert_eq!(decoded.revision(), edit.revision());
+        row.len()
+    };
+    let without = stored([92; 16], 30_000, edit_body(target, "aaaa"));
+    let with = stored([93; 16], 30_001, edit_body_at_revision(target, "bbbb", 7));
+    assert_eq!(without, with, "the revision is a fixed field of every row");
+}
+
+/// CLK-A17 review: a revision above 2^32 is refused, so an edit pinned at `u64::MAX` never
+/// outranks the next honest edit by saturation.
+#[test]
+fn an_edit_revision_past_its_bound_is_refused() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let device = test_device(154);
+    let account = test_account(154);
+    let peer = test_account(155);
+    let (_, target) = receive(&store, &device, account, peer, 12, "original");
+    let packet = |delivery, at| {
+        change_envelope(
+            &device,
+            account,
+            peer,
+            LocalMessageDirection::Incoming,
+            DIRECT_MESSAGE_EDIT_CONTENT_TYPE,
+            delivery,
+            at,
+        )
+    };
+    let pinned = packet([94; 16], 30_000);
+    assert!(matches!(
+        prepare_direct_message(
+            &store,
+            &device,
+            account,
+            LocalMessageDirection::Incoming,
+            &pinned,
+            &salted_for(&pinned, &edit_body_at_revision(target, "pinned", u64::MAX)),
+            30_001,
+            &mut TestEntropy(93),
+        ),
+        Err(MessageArchiveStoreError::InvalidPlaintext)
+    ));
+    let honest = packet([95; 16], 30_002);
+    assert_eq!(
+        change(
+            &store,
+            &device,
+            account,
+            LocalMessageDirection::Incoming,
+            &honest,
+            &edit_body_at_revision(target, "honest", 1),
+            30_003,
+        ),
+        ChangeOutcome::Applied
+    );
+}
+
 #[test]
 fn edit_before_original_applies_on_arrival() {
     let directory = tempfile::tempdir().unwrap();
