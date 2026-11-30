@@ -1,7 +1,10 @@
 //! Explicit fresh signup signs only the complete Describe on its actual pinned connection.
 //! It retains no MRS, changes no local control and shares the original account opportunity.
 use super::{InitialSetupError, InitialStore};
-use crate::mailbox::fetch::{FetchError, FetchOpportunity};
+use crate::{
+    HubApp,
+    mailbox::fetch::{FetchError, FetchOpportunity},
+};
 use hub_core::{
     codec::CanonicalBytes,
     mailbox::{
@@ -22,6 +25,7 @@ use hub_net::{
 /// a refusal for want of work fetches the store's offer, solves it off the async runtime and
 /// signs up again once with the proof. Unsupported remains a typed failure.
 pub async fn signup_on_session(
+    app: &HubApp,
     root: &RootVaultSession,
     configured: &ConfiguredMailbox,
     session: &MailboxSession,
@@ -92,6 +96,8 @@ pub async fn signup_on_session(
         bits = offer.bits,
         "mailbox: signup asked for work; solving it"
     );
+    let solving =
+        (offer.bits > 0).then(|| app.begin_mailbox_signup(root.root().account_id(), offer.bits));
     let (solution, spent) = turn
         .solving(async {
             if offer.bits == 0 {
@@ -108,6 +114,9 @@ pub async fn signup_on_session(
             )
         })
         .await;
+    if let Some(solving) = solving {
+        app.finish_mailbox_signup(solving);
+    }
     opportunity.allow_solved_work(spent);
     let solution = solution.ok_or(InitialSetupError::WorkUnsolved)??;
     signup.work = Some(CanonicalBytes::from_value(&WorkProof {
