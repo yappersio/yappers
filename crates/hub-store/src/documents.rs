@@ -40,14 +40,18 @@ pub const MAX_DOCUMENT_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_CHECKPOINT_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_DOCUMENT_HEADS: usize = hub_core::limits::DOCUMENT_SYNC_HEADS;
 pub const MAX_DOCUMENTS_PER_ACCOUNT: usize = hub_core::limits::ACCOUNT_DOCUMENT_FRONTIERS_;
-/// Every document of up to four accounts with full friend lists (each relationship is a
-/// document): owner 2026-11-22, a large circle never fills the document store.
-pub const MAX_DOCUMENTS_TOTAL: usize = 4
-    * (hub_core::limits::ACCOUNT_DOCUMENTS_BESIDE_RELATIONSHIPS
-        + hub_core::limits::MAX_RELATIONSHIP_PEERS);
-// The total binds before one account's count can, so creating a document reads one table
-// length, never every document of its account.
-const _: () = assert!(MAX_DOCUMENTS_TOTAL <= MAX_DOCUMENTS_PER_ACCOUNT);
+/// The account documents (account core generations and the rest beside relationships) of up
+/// to four accounts. Bound label (never-brick A3, 2026-11-29): class = live state. Relationship
+/// documents never count toward it, so no number of friends, former friends or requests can
+/// refuse the next account-core generation a rotation creates.
+pub const MAX_ACCOUNT_DOCUMENTS_TOTAL: usize =
+    4 * hub_core::limits::ACCOUNT_DOCUMENTS_BESIDE_RELATIONSHIPS;
+/// Every document of the store: the account documents beside every relationship document the
+/// relationship quotas admit (live peers of four accounts and the store's retired peers). It
+/// never binds before those quotas do; it only bounds a corrupt count.
+pub const MAX_DOCUMENTS_TOTAL: usize = MAX_ACCOUNT_DOCUMENTS_TOTAL
+    + 4 * hub_core::limits::MAX_RELATIONSHIP_PEERS
+    + hub_core::limits::MAX_RETIRED_RELATIONSHIP_PEERS;
 pub const MAX_DOCUMENT_PAGE_RECORDS: usize = 256;
 pub type DocumentHead = [u8; 32];
 
@@ -870,7 +874,7 @@ impl<'store> DocumentRepository<'store> {
                 return Err(DocumentStoreError::DescriptorConflict);
             }
             if current.is_none() {
-                enforce_create_quotas(&documents)?;
+                enforce_create_quotas(&write, &documents)?;
             }
             next_revision = current_revision
                 .unwrap_or(0)
@@ -1295,7 +1299,7 @@ pub(crate) fn replace_document_in_transaction(
             .map(|r| decode_document(descriptor.account_id, descriptor.document_id, r.value()))
             .transpose()?;
         if current.is_none() {
-            enforce_create_quotas(&documents)?;
+            enforce_create_quotas(&write, &documents)?;
         }
         current
     };
@@ -1361,7 +1365,7 @@ pub(crate) fn create_document_in_transaction(
             actual: Some(actual.revision),
         });
     }
-    enforce_create_quotas(&documents)?;
+    enforce_create_quotas(&write, &documents)?;
     let revision = 1;
     let encoded = encode_document(descriptor, revision, heads, bytes)?;
     drop(documents);
@@ -1410,7 +1414,7 @@ pub(crate) fn replace_relationship_document_in_transaction(
             return Err(DocumentStoreError::DescriptorConflict);
         }
     } else {
-        enforce_create_quotas(&documents)?;
+        enforce_relationship_create_quota(&documents)?;
     }
     let revision = actual_revision
         .unwrap_or(0)
@@ -1974,7 +1978,33 @@ fn validate_bytes(
     Ok(())
 }
 
-fn enforce_create_quotas(documents: &redb::Table<&[u8], &[u8]>) -> Result<(), DocumentStoreError> {
+/// A new account (non-relationship) document: the store's account documents, the table less
+/// its relationship documents, stay under [`MAX_ACCOUNT_DOCUMENTS_TOTAL`] (never-brick A3).
+fn enforce_create_quotas(
+    write: &redb::WriteTransaction,
+    documents: &redb::Table<&[u8], &[u8]>,
+) -> Result<(), DocumentStoreError> {
+    let relationship_documents = write
+        .open_table(schema::RELATIONSHIP_DIRECTORY_USAGE)?
+        .get(crate::repository_usage::DIRECTORY_USAGE_KEY.as_slice())?
+        .map(|value| crate::repository_usage::decode_relationship_directory_usage(value.value()))
+        .transpose()
+        .map_err(|_| DocumentStoreError::Corrupt("relationship directory usage is unreadable"))?
+        .map_or(0, |usage| usage.materialized_document_count);
+    if documents
+        .len()?
+        .saturating_sub(u64::from(relationship_documents))
+        >= MAX_ACCOUNT_DOCUMENTS_TOTAL as u64
+    {
+        return Err(DocumentStoreError::TotalDocumentQuotaExceeded);
+    }
+    Ok(())
+}
+
+/// A new relationship document: the relationship quotas admit it; this only bounds the table.
+fn enforce_relationship_create_quota(
+    documents: &redb::Table<&[u8], &[u8]>,
+) -> Result<(), DocumentStoreError> {
     if documents.len()? >= MAX_DOCUMENTS_TOTAL as u64 {
         return Err(DocumentStoreError::TotalDocumentQuotaExceeded);
     }
@@ -2437,6 +2467,65 @@ store_error_from_redb!(DocumentStoreError);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Never-brick A3 (2026-11-29): relationship documents past twice the old store-wide
+    /// total (4 x (512 + 16,384)) never refuse the next account document, such as the
+    /// account-core generation a rotation creates.
+    #[test]
+    fn relationship_documents_never_refuse_an_account_document() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let relationship_rows = 2 * 4 * (512 + hub_core::limits::MAX_RELATIONSHIP_PEERS) + 1;
+        let write = store.database().begin_write().unwrap();
+        {
+            let mut documents = write.open_table(schema::DOCUMENTS).unwrap();
+            for index in 0..relationship_rows {
+                let mut key = [0xee_u8; 64];
+                key[32..40].copy_from_slice(&(index as u64).to_be_bytes());
+                documents.insert(key.as_slice(), &[0_u8][..]).unwrap();
+            }
+            let mut usage = write
+                .open_table(schema::RELATIONSHIP_DIRECTORY_USAGE)
+                .unwrap();
+            let mut directory = usage
+                .get(crate::repository_usage::DIRECTORY_USAGE_KEY.as_slice())
+                .unwrap()
+                .map(|value| {
+                    crate::repository_usage::decode_relationship_directory_usage(value.value())
+                        .unwrap()
+                })
+                .unwrap_or_default();
+            directory.materialized_document_count = u32::try_from(relationship_rows).unwrap();
+            let encoded =
+                crate::repository_usage::encode_relationship_directory_usage(&directory).unwrap();
+            usage
+                .insert(
+                    crate::repository_usage::DIRECTORY_USAGE_KEY.as_slice(),
+                    encoded.as_slice(),
+                )
+                .unwrap();
+        }
+        write.commit().unwrap();
+        let account_id = AccountId::from_bytes([4; 32]);
+        let descriptor = DocumentDescriptor::new(
+            account_id,
+            hub_core::governance::DocumentIdBody {
+                version: hub_core::wire::WireVersion::new(),
+                scope_id: hub_core::governance::derive_scope_id(
+                    &hub_core::governance::ScopeIdBody::account(account_id),
+                )
+                .unwrap(),
+                document_kind: hub_core::wire::DocumentKind::NOTE,
+                partition: 1,
+                generation: 1,
+            },
+        )
+        .unwrap();
+        store
+            .documents()
+            .compare_and_replace(&descriptor, None, &[], &[])
+            .unwrap();
+    }
 
     fn raw_header_exists(store: &Store, account_id: AccountId) -> bool {
         let read = store.database().begin_read().unwrap();

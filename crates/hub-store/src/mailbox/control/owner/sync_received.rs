@@ -20,7 +20,10 @@ use hub_core::mailbox::sync_types::MAX_RECEIVED_TICKETS;
 mod tests;
 
 pub(super) fn read(read: &redb::ReadTransaction, account: AccountId) -> MailboxResult<Vec<Exact>> {
-    let current = super::sync_snapshot::scan(
+    // A locally revoked row is kept only so a recovered or refreshed capability can never
+    // revive it; it is not synced and does not count toward the live bound (R7).
+    let mut revoked = std::collections::BTreeSet::new();
+    let current = super::sync_snapshot::scan_kept(
         read,
         schema::MAILBOX_TICKETS,
         account.as_bytes(),
@@ -34,17 +37,17 @@ pub(super) fn read(read: &redb::ReadTransaction, account: AccountId) -> MailboxR
             {
                 return Err(MailboxError::Integrity("sync received ticket identity"));
             }
-            let value = if row.state == ClientTicketStatus::REVOKED {
-                None
-            } else {
-                Some(CanonicalBytes::from_value(&ReceivedTicket {
-                    peer: row.peer,
-                    ticket: row.ticket,
-                    authority: row.authority,
-                    ext: row.ext,
-                })?)
-            };
-            Ok((row.peer, value))
+            if row.state == ClientTicketStatus::REVOKED {
+                revoked.insert(row.peer);
+                return Ok(None);
+            }
+            let value = CanonicalBytes::from_value(&ReceivedTicket {
+                peer: row.peer,
+                ticket: row.ticket,
+                authority: row.authority,
+                ext: row.ext,
+            })?;
+            Ok(Some((row.peer, value)))
         },
     )?;
     let mut current: BTreeMap<_, _> = current.into_iter().collect();
@@ -68,10 +71,10 @@ pub(super) fn read(read: &redb::ReadTransaction, account: AccountId) -> MailboxR
         if row.account != account || row.peer != value.peer || key.value() != expected {
             return Err(MailboxError::Integrity("sync recovered ticket identity"));
         }
+        if revoked.contains(&row.peer) {
+            continue;
+        }
         if let Some(selected) = current.get(&row.peer) {
-            let Some(selected) = selected else {
-                continue;
-            };
             let selected = selected.decode()?;
             if selected.ticket != value.ticket || selected.authority != value.authority {
                 continue;
@@ -89,9 +92,9 @@ pub(super) fn read(read: &redb::ReadTransaction, account: AccountId) -> MailboxR
     }
     // A matching exact source retains its ignorable future envelope bytes.
     for (peer, exact) in recovered {
-        current.insert(peer, Some(exact));
+        current.insert(peer, exact);
     }
-    let values: Vec<_> = current.into_values().flatten().collect();
+    let values: Vec<_> = current.into_values().collect();
     if values.len() > MAX_RECEIVED_TICKETS {
         return Err(MailboxError::Capacity(MailboxPool::Control));
     }
