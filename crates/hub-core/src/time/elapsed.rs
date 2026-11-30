@@ -49,6 +49,12 @@ pub fn credited_elapsed_ms(last: Sample, now: Sample, max_step_ms: u64) -> u64 {
     }
 }
 
+/// How long the wall clock must stay below the highest wall time seen, on the monotonic clock
+/// within one run, before that highest is taken for a wrong reading and comes down: an hour of
+/// use, which a phone reaches, while a clock that boots wrong is set right by the network
+/// within minutes.
+pub const RECOVER_AFTER_MS: u64 = 60 * 60 * 1_000;
+
 /// Elapsed time kept in a file of its own ([`super::persisted`]): the total and the highest
 /// wall time any sample showed. Monotonic time between samples of one process always counts;
 /// the wall clock adds only what it rises above the highest wall time seen, clamped as
@@ -124,7 +130,7 @@ impl ElapsedCounter {
     /// Credits the time since the last sample up to `now`, keeps the count, and returns what
     /// it credited ([`Advance`]). The total stands in memory when it cannot be kept. Each call
     /// writes the file, flushed and renamed, under the counter's lock: no call for a hot path.
-    /// A wall clock that stays below the highest wall time seen for a full `max_step` of
+    /// A wall clock that stays below the highest wall time seen for [`RECOVER_AFTER_MS`] of
     /// monotonic time shows that reading was wrong (a clock set right after one far ahead),
     /// so the highest comes down to it: one reading far ahead never holds every later
     /// restart's credit until real time passes it, while a clock that only boots wrong (a dead
@@ -148,8 +154,11 @@ impl ElapsedCounter {
             .saturating_add(monotonic_ms)
             .saturating_add(wall_only_ms);
         if now.wall_ms < state.highest_wall_ms {
+            // Real time is at least the highest seen plus what passed since, so a wall clock
+            // set right later is not credited again for the time counted here.
+            state.highest_wall_ms = state.highest_wall_ms.saturating_add(monotonic_ms);
             state.below_ms = state.below_ms.saturating_add(monotonic_ms);
-            if state.below_ms >= self.max_step_ms {
+            if state.below_ms >= RECOVER_AFTER_MS {
                 state.highest_wall_ms = now.wall_ms;
                 state.below_ms = 0;
             }
@@ -323,12 +332,17 @@ mod tests {
                 sample(year_2000, Some(start)),
                 None,
             );
+            // A minute on the wrong clock before the network sets it right.
+            counter.advance(sample(
+                year_2000 + 60_000,
+                Some(start + Duration::from_millis(60_000)),
+            ));
             let set_right = sample(
-                real + boot * 1_000 + 1_000,
-                Some(start + Duration::from_millis(1_000)),
+                real + boot * 61_000 + 61_000,
+                Some(start + Duration::from_millis(61_000)),
             );
             counter.advance(set_right);
-            monotonic_total += 1_000;
+            monotonic_total += 61_000;
         }
         let counter = ElapsedCounter::open(path, CONTEXT, HOUR, sample(year_2000, None), None);
         assert!(
@@ -427,6 +441,39 @@ mod tests {
         let later =
             ElapsedCounter::open(path, CONTEXT, HOUR, sample(14 * HOUR + 5_000, None), None);
         assert_eq!(later.total_ms(), 5_000);
+    }
+
+    /// A pinned phone recovers after an hour of use, even when its step is a day.
+    #[test]
+    fn an_hour_below_a_far_reading_brings_it_down() {
+        let day = 24 * HOUR;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("elapsed");
+        let start = Instant::now();
+        let counter = ElapsedCounter::open(
+            path.clone(),
+            CONTEXT,
+            day,
+            sample(10 * HOUR, Some(start)),
+            None,
+        );
+        counter.advance(sample(
+            10 * 365 * day,
+            Some(start + Duration::from_millis(1_000)),
+        ));
+        counter.advance(sample(
+            11 * HOUR + 1_000,
+            Some(start + Duration::from_millis(1_000 + HOUR)),
+        ));
+        let total = counter.total_ms();
+        drop(counter);
+        let reopened =
+            ElapsedCounter::open(path, CONTEXT, day, sample(13 * HOUR + 1_000, None), None);
+        assert_eq!(
+            reopened.total_ms(),
+            total + 2 * HOUR,
+            "the restart counts again"
+        );
     }
 
     /// Shared-helper review: two threads advancing one counter together leave a readable file.
