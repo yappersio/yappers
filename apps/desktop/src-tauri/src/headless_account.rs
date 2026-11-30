@@ -397,6 +397,7 @@ impl HeadlessAccount {
     pub async fn storage_prune(
         &self,
         older_than_ms: u64,
+        target_bytes: Option<u64>,
         scope_key: Option<String>,
         kind: Option<String>,
     ) -> Result<Value, AccountError> {
@@ -407,7 +408,7 @@ impl HeadlessAccount {
                     binding,
                     crate::state::StoragePruneInput {
                         older_than_age_ms: Some(older_than_ms),
-                        target_bytes: None,
+                        target_bytes,
                         scope_key,
                         kind,
                     },

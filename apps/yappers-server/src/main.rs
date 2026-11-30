@@ -212,6 +212,9 @@ enum StorageCommand {
         /// 12h, 30d, 90d or 365d.
         #[arg(long, default_value = "30d")]
         older_than: String,
+        /// Keep the matching files at or under this many bytes, oldest first.
+        #[arg(long)]
+        target_bytes: Option<u64>,
         /// A chat key from `ls`, such as dm:<account> or space:<room>.
         #[arg(long)]
         scope: Option<String>,
@@ -1022,11 +1025,12 @@ async fn execute(paths: &Paths, bots: &Bots, request: Request) -> Result<String,
                 }
                 StorageAction::Prune {
                     older_than_ms,
+                    target_bytes,
                     scope,
                     kind,
                 } => Ok(pretty(
                     &account
-                        .storage_prune(older_than_ms, scope, kind)
+                        .storage_prune(older_than_ms, target_bytes, scope, kind)
                         .await
                         .map_err(|error| error.code)?,
                 )),
@@ -1246,12 +1250,14 @@ async fn storage_command(paths: &Paths, command: StorageCommand) -> Result<Strin
         StorageCommand::Prune {
             bot,
             older_than,
+            target_bytes,
             scope,
             kind,
         } => (
             bot,
             StorageAction::Prune {
                 older_than_ms: parse_storage_age(&older_than)?,
+                target_bytes,
                 scope,
                 kind,
             },

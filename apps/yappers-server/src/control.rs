@@ -64,6 +64,7 @@ pub enum StorageAction {
     },
     Prune {
         older_than_ms: u64,
+        target_bytes: Option<u64>,
         scope: Option<String>,
         kind: Option<String>,
     },
