@@ -3071,6 +3071,7 @@ dependencies = [
  "hub-net",
  "hub-store",
  "libc",
+ "redb",
  "reqwest",
  "serde",
  "serde_json",

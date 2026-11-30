@@ -6,13 +6,16 @@ use crate::account::{AccountCall, AccountError, BotAccount, BoxFuture, YappSourc
 use crate::ai_consent::{self, AiConsent, ConsentState, Consents, Decider, Press, SpaceConsent};
 use crate::events::{EventSource, Routed};
 use crate::kv::{KvError, KvStore};
+use crate::lifecycle::{SpaceChange, SpaceTracker, read_spaces};
 use crate::logs::LogRing;
 use crate::package;
 use crate::protocol::{self, ErrorCode, Refusal, SlashCommand};
+use crate::schedule::{JobSpec, ScheduleError, Scheduler};
 use crate::supervisor::{self, Handle, Host, Limits, Spec};
 use hub_app::{
     BotHostDeclarations, BotHostStatus, BotInteractionEvent, BotInteractionEventKind,
-    BotMethodCounts, BotReplyAnswer, HostValueKind, ScopedBotRich, YappMethodRule, YappParamSpec,
+    BotMethodCounts, BotReplyAnswer, HostValueKind, ScopedBotRich, StateInvalidation,
+    StateInvalidationScope, YappMethodRule, YappParamSpec,
 };
 use hub_core::{
     bot_host_value::HostValue,
@@ -52,6 +55,14 @@ const MAX_YAPP_UPDATES: usize = 50;
 const MAX_POLL_SECONDS: u64 = 365 * 24 * 60 * 60;
 /// Request latencies kept for the percentiles `status` reports.
 const LATENCIES: usize = 4_096;
+/// How often the lifecycle task looks at due ticks, `ready` and the Space list.
+const LIFECYCLE_BEAT: Duration = Duration::from_secs(1);
+/// The Space list is read at least every this many beats (and on a change that touches it).
+const SPACE_CHECK_BEATS: u64 = 15;
+/// Changed schedules are sealed at most every this many beats (and on stop), off the lock.
+const SCHEDULE_WRITE_BEATS: u64 = 5;
+/// `ready` waits this long for the network after a script's hello, then comes anyway.
+const READY_WAIT: Duration = Duration::from_secs(30);
 /// `/ai-status` is answered at most once per Space in this window, so a member cannot make the
 /// bot flood a channel.
 const AI_STATUS_EVERY: Duration = Duration::from_secs(60);
@@ -126,6 +137,25 @@ pub struct BotHost {
     /// takes a room over (a later add, an owner's or the operator's
     /// `join_space`) claims it.
     cut_offs: crate::cut_off::CutOffRooms,
+    /// The script's scheduled jobs (`crate::schedule`).
+    schedules: Mutex<Scheduler>,
+    /// Wakes the lifecycle task when a job changed or a tick was answered.
+    schedule_wake: tokio::sync::Notify,
+    /// The monotonic origin of open ticks' timeouts.
+    clock: Instant,
+    /// A script run said hello and has not ended: ticks and lifecycle events reach it.
+    live: AtomicBool,
+    /// The Space list the last lifecycle look saw (`crate::lifecycle`).
+    spaces: tokio::sync::Mutex<SpaceTracker>,
+    /// Set the list read again at the next beat.
+    spaces_dirty: AtomicBool,
+    /// Bound (Spaces this bot is leaving, freed when the list no longer shows them): their
+    /// `space_left` says `left`.
+    leaving: Mutex<BTreeSet<String>>,
+    /// When the running script's hello went out, while its `ready` is still owed.
+    ready_since: Mutex<Option<Instant>>,
+    /// The event follower read its first look at every Space: events are live.
+    primed: AtomicBool,
     /// Each Space's AI consent (docs/design/bot-mcp.md 5.8), the host's own, never the script's.
     consents: Consents,
     /// When `/ai-status` last answered in each Space.
@@ -598,9 +628,11 @@ impl BotHost {
     /// The host of `account`'s bot; its kv store and log live sealed in the account's folder.
     pub fn new(name: &str, account: Arc<dyn BotAccount>, limits: Limits) -> Arc<Self> {
         let dir = account.data_dir();
+        let kv = KvStore::open(&dir);
+        kv.set_limit(limits.kv_limit);
         Arc::new(Self {
             name: name.to_owned(),
-            kv: KvStore::open(&dir),
+            kv,
             logs: LogRing::open(&dir),
             account,
             running: Mutex::new(None),
@@ -614,6 +646,15 @@ impl BotHost {
             stop_failures: std::sync::atomic::AtomicU64::new(0),
             pending_rooms: Mutex::new(BTreeSet::new()),
             cut_offs: crate::cut_off::CutOffRooms::open(&dir),
+            schedules: Mutex::new(Scheduler::open(&dir)),
+            schedule_wake: tokio::sync::Notify::new(),
+            clock: Instant::now(),
+            live: AtomicBool::new(false),
+            spaces: tokio::sync::Mutex::new(SpaceTracker::default()),
+            spaces_dirty: AtomicBool::new(false),
+            leaving: Mutex::new(BTreeSet::new()),
+            ready_since: Mutex::new(None),
+            primed: AtomicBool::new(false),
             consents: Consents::open(&dir),
             ai_status_answered: Mutex::new(BTreeMap::new()),
             consent_gate: tokio::sync::Mutex::new(()),
@@ -639,6 +680,18 @@ impl BotHost {
     /// Ends [`Self::hold_room`] for `room`.
     pub fn release_room(&self, room: &str) {
         lock(&self.pending_rooms).remove(room);
+        self.spaces_dirty.store(true, Ordering::Relaxed);
+    }
+
+    /// The bot leaves `space` itself: its `space_left` says `left`.
+    pub fn note_leaving(&self, space: &str) {
+        lock(&self.leaving).insert(space.to_owned());
+        self.spaces_dirty.store(true, Ordering::Relaxed);
+    }
+
+    /// The scheduled jobs, for `status` and `bot crons`.
+    pub fn schedules(&self) -> Value {
+        lock(&self.schedules).list()
     }
 
     /// Whether `room` is held pending.
@@ -779,7 +832,7 @@ impl BotHost {
                 .append(&format!("[host] the script's temporary files: {error}"));
         }
         lock(&self.commands).clear();
-        let _ = self.kv.flush();
+        let _ = lock(&self.schedules).flush();
         let _ = self.logs.flush();
     }
 
@@ -858,6 +911,9 @@ impl BotHost {
 
     /// Reads changes and hands their events to the script until the account's changes end.
     pub async fn run_events(self: Arc<Self>) {
+        // Ticks, `ready` and the Space lifecycle run beside the follower, in their own task, so
+        // a beat never cuts a channel read short; aborted with this one.
+        let _lifecycle = AbortOnDrop(tokio::spawn(Arc::clone(&self).run_lifecycle()));
         let mut changes = self.account.subscribe();
         let mut yapp_updates = self.account.subscribe_yapp_updates();
         // The consent card answers for the bot's whole life, a script or not. Interactions are
@@ -892,9 +948,10 @@ impl BotHost {
         source.prime(self.account.as_ref(), &spaces).await;
         self.refresh_listen().await;
         let mut yapp_serials = self.prime_yapps().await;
+        self.primed.store(true, Ordering::Relaxed);
         let mut dirty_yapps: BTreeSet<String> = BTreeSet::new();
-        let mut flush = tokio::time::interval(crate::kv::FLUSH_EVERY);
         let mut polls = tokio::time::interval(Duration::from_secs(15));
+        let mut publish = tokio::time::interval(Duration::from_secs(1));
         loop {
             if self.listen_dirty.swap(false, Ordering::Relaxed) {
                 self.refresh_listen().await;
@@ -910,8 +967,7 @@ impl BotHost {
                 continue;
             }
             tokio::select! {
-                _ = flush.tick() => {
-                    self.kv.flush_if_due();
+                _ = publish.tick() => {
                     self.publish_pending_commands().await;
                     continue;
                 }
@@ -924,8 +980,12 @@ impl BotHost {
                     }
                     continue;
                 }
-                routed = source.next(self.account.as_ref(), &mut changes, None) => {
-                    let Some(routed) = routed else { return };
+                // Only the wait for a batch races the other wake-ups; its reads run in the arm,
+                // never cancelled half way (that dropped the batch's events). Host commands run
+                // without a script, so there is no early return for a stopped one.
+                batch = EventSource::next_batch(&mut changes) => {
+                    let Some(batch) = batch else { return };
+                    let routed = source.read_batch(self.account.as_ref(), &batch, None).await;
                     for event in routed {
                         if self.host_command(&event).await {
                             continue;
@@ -971,6 +1031,193 @@ impl BotHost {
                     }
                 }
             }
+        }
+    }
+
+    fn mono_ms(&self) -> u64 {
+        u64::try_from(self.clock.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// Delivers due ticks, `ready` and the Space lifecycle events while the bot runs.
+    async fn run_lifecycle(self: Arc<Self>) {
+        let mut changes = self.account.subscribe();
+        let own = self.account.account_id();
+        let mut beat = tokio::time::interval(LIFECYCLE_BEAT);
+        beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut beats = 0_u64;
+        loop {
+            let on_beat = tokio::select! {
+                _ = beat.tick() => true,
+                () = self.schedule_wake.notified() => false,
+                change = changes.recv() => {
+                    match change {
+                        Ok(change) => {
+                            if touches_spaces(&change, own.as_deref()) {
+                                self.spaces_dirty.store(true, Ordering::Relaxed);
+                            }
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            self.spaces_dirty.store(true, Ordering::Relaxed);
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                    }
+                    false
+                }
+            };
+            self.deliver_ticks();
+            if !on_beat {
+                continue;
+            }
+            beats += 1;
+            if beats.is_multiple_of(SPACE_CHECK_BEATS) {
+                self.spaces_dirty.store(true, Ordering::Relaxed);
+            }
+            // Without a script nothing reads the changes; its next hello reads a new baseline.
+            if self.live.load(Ordering::Relaxed) && self.spaces_dirty.swap(false, Ordering::Relaxed)
+            {
+                self.check_spaces().await;
+            }
+            self.send_ready_when_due().await;
+            if beats.is_multiple_of(SCHEDULE_WRITE_BEATS) {
+                self.write_schedules().await;
+            }
+        }
+    }
+
+    /// Seals the schedules when they changed: the document is taken under the lock, written on
+    /// a blocking thread without it.
+    async fn write_schedules(&self) {
+        let (dir, bytes) = {
+            let mut schedules = lock(&self.schedules);
+            let Some(dir) = schedules.dir().map(Path::to_path_buf) else {
+                return;
+            };
+            let Some(bytes) = schedules.snapshot() else {
+                return;
+            };
+            (dir, bytes)
+        };
+        let written =
+            tokio::task::spawn_blocking(move || crate::schedule::write_snapshot(&dir, &bytes))
+                .await;
+        if !matches!(written, Ok(Ok(()))) {
+            lock(&self.schedules).mark_dirty();
+        }
+    }
+
+    /// Hands the running script the ticks that are due; one that does not fit its queue ends
+    /// at once (the job is not left waiting for an answer).
+    fn deliver_ticks(&self) {
+        if !self.live.load(Ordering::Relaxed) {
+            return;
+        }
+        let ticks = lock(&self.schedules).due(crate::events::now_ms(), self.mono_ms());
+        if ticks.is_empty() {
+            return;
+        }
+        let running = lock(&self.running);
+        for tick in ticks {
+            let sent = running
+                .as_ref()
+                .is_some_and(|running| running.handle.send_event(tick.event()));
+            if !sent {
+                lock(&self.schedules).ack(
+                    &tick.name,
+                    tick.tick,
+                    Err("the script's event queue was full".into()),
+                    self.mono_ms(),
+                );
+            }
+        }
+    }
+
+    /// Reads the Space list and tells the script what was joined, synced or left.
+    async fn check_spaces(&self) {
+        let changes = {
+            let mut tracker = self.spaces.lock().await;
+            let Ok(list) = self.account.call(AccountCall::Spaces).await else {
+                return;
+            };
+            let changes = tracker.diff(read_spaces(&list, |room| self.is_room_pending(room)));
+            if tracker.unsettled() {
+                // Look again at the next beat: a change counts once it holds.
+                self.spaces_dirty.store(true, Ordering::Relaxed);
+            }
+            changes
+        };
+        for change in changes {
+            let reason = match &change {
+                SpaceChange::Left { space, .. } => Some(self.left_reason(space).await),
+                _ => None,
+            };
+            if !self.live.load(Ordering::Relaxed) {
+                continue;
+            }
+            if let Some(running) = lock(&self.running).as_ref() {
+                running.handle.send_event(change.event(reason));
+            }
+        }
+        let tracker = self.spaces.lock().await;
+        lock(&self.leaving).retain(|space| tracker.contains(space));
+    }
+
+    /// Why the bot left `space`: it left itself, it is on the Space's ban list (when the bot
+    /// may still read it), or it was removed.
+    async fn left_reason(&self, space: &str) -> &'static str {
+        if lock(&self.leaving).remove(space) {
+            return "left";
+        }
+        let own = self.account.account_id();
+        let banned = self
+            .account
+            .call(AccountCall::Bans {
+                space: space.to_owned(),
+            })
+            .await
+            .ok()
+            .is_some_and(|bans| {
+                bans["bans"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|ban| own.is_some() && ban["accountId"].as_str() == own.as_deref())
+            });
+        if banned { "banned" } else { "removed" }
+    }
+
+    /// Sends the running script its `ready` once events are live and the network is up, or
+    /// [`READY_WAIT`] after its hello without the network.
+    async fn send_ready_when_due(&self) {
+        let Some(since) = *lock(&self.ready_since) else {
+            return;
+        };
+        if !self.live.load(Ordering::Relaxed) || !self.primed.load(Ordering::Relaxed) {
+            return;
+        }
+        let online = self
+            .account
+            .call(AccountCall::Status)
+            .await
+            .ok()
+            .is_some_and(|status| status["network"]["state"] == "full");
+        if !online && since.elapsed() < READY_WAIT {
+            return;
+        }
+        {
+            let mut owed = lock(&self.ready_since);
+            if *owed != Some(since) {
+                // The script restarted meanwhile; its own run is owed its own `ready`.
+                return;
+            }
+            *owed = None;
+        }
+        let (spaces, syncing) = self.spaces.lock().await.summary();
+        let event = protocol::event(
+            "ready",
+            json!({"spaces": spaces, "syncing": syncing, "online": online}),
+        );
+        if let Some(running) = lock(&self.running).as_ref() {
+            running.handle.send_event(event);
         }
     }
 
@@ -1349,9 +1596,19 @@ impl BotHost {
             .ok_or_else(|| Refusal::new(ErrorCode::NotFound, "no such message"))
     }
 
-    fn kv_refused(error: KvError) -> Refusal {
+    fn kv_refused(&self, error: KvError) -> Refusal {
         match error {
-            KvError::Quota => Refusal::new(ErrorCode::Quota, "the bot's store is full (1 MiB)"),
+            KvError::Quota => Refusal::new(
+                ErrorCode::Quota,
+                format!(
+                    "the bot's store is full ({} bytes); its operator can raise the limit",
+                    self.kv.limit().unwrap_or(u64::MAX)
+                ),
+            ),
+            KvError::Unwritable => Refusal::new(
+                ErrorCode::Quota,
+                "the bot's store could not be written (the disk may be full)",
+            ),
             KvError::Invalid(reason) => Refusal::invalid(reason),
         }
     }
@@ -1749,7 +2006,10 @@ impl BotHost {
                 )
             }
             "kv_get" => {
-                let value = self.kv.get(text(&body, "key")?).map_err(Self::kv_refused)?;
+                let value = self
+                    .kv
+                    .get(text(&body, "key")?)
+                    .map_err(|e| self.kv_refused(e))?;
                 Ok(json!({"value": value}))
             }
             "kv_set" => {
@@ -1758,14 +2018,14 @@ impl BotHost {
                 }
                 self.kv
                     .set(text(&body, "key")?, body["value"].clone())
-                    .map_err(Self::kv_refused)?;
+                    .map_err(|e| self.kv_refused(e))?;
                 Ok(json!({}))
             }
             "kv_delete" => {
                 let deleted = self
                     .kv
                     .delete(text(&body, "key")?)
-                    .map_err(Self::kv_refused)?;
+                    .map_err(|e| self.kv_refused(e))?;
                 Ok(json!({"deleted": deleted}))
             }
             "kv_list" => {
@@ -1809,6 +2069,54 @@ impl BotHost {
                 Ok(json!({}))
             }
             "status" => Ok(self.counters()),
+            "schedule_set" => {
+                let spec = JobSpec::parse(&body).map_err(schedule_refused)?;
+                let name = spec.name.clone();
+                let next = lock(&self.schedules)
+                    .set(spec, false, crate::events::now_ms())
+                    .map_err(schedule_refused)?;
+                self.schedule_wake.notify_one();
+                Ok(json!({"name": name, "next_ms": next}))
+            }
+            "schedule_declare" => {
+                let jobs = body["jobs"]
+                    .as_array()
+                    .ok_or_else(|| Refusal::invalid("jobs is a list"))?;
+                if jobs.len() > crate::schedule::MAX_JOBS {
+                    return Err(schedule_refused(ScheduleError::Quota));
+                }
+                let specs = jobs
+                    .iter()
+                    .map(JobSpec::parse)
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(schedule_refused)?;
+                let declared = lock(&self.schedules)
+                    .declare(specs, crate::events::now_ms())
+                    .map_err(schedule_refused)?;
+                self.schedule_wake.notify_one();
+                Ok(json!({"declared": declared}))
+            }
+            "schedule_remove" => {
+                let removed = lock(&self.schedules).remove(text(&body, "name")?);
+                Ok(json!({"removed": removed}))
+            }
+            "schedule_list" => Ok(lock(&self.schedules).list()),
+            "tick_done" => {
+                let name = text(&body, "name")?;
+                let tick = text(&body, "tick")?
+                    .parse::<u64>()
+                    .map_err(|_| Refusal::invalid("tick is the tick event's id"))?;
+                let outcome = match (&body["error"], &body["ok"]) {
+                    (Value::String(error), _) => Err(error.clone()),
+                    (_, Value::Bool(false)) => Err("failed".to_owned()),
+                    _ => Ok(()),
+                };
+                let taken = lock(&self.schedules).ack(name, tick, outcome, self.mono_ms());
+                if taken {
+                    self.schedule_wake.notify_one();
+                }
+                Ok(json!({"taken": taken}))
+            }
             other => Err(Refusal::invalid(format!("unknown request {other}"))),
         }
     }
@@ -2344,21 +2652,37 @@ impl Host for BotHost {
             // declared and every call is refused `unknown_method`.
             *lock(&self.declarations) = BotHostDeclarations::default();
             self.declare(BotHostDeclarations::default());
-            let spaces: Vec<Value> = self
-                .account
-                .call(AccountCall::Spaces)
-                .await
-                .ok()
+            let list = {
+                // The list this hello shows is the lifecycle's baseline: a restart repeats no
+                // `space_joined`.
+                let mut tracker = self.spaces.lock().await;
+                let list = self.account.call(AccountCall::Spaces).await.ok();
+                tracker.reset(
+                    list.as_ref()
+                        .map(|list| read_spaces(list, |room| self.is_room_pending(room))),
+                );
+                list
+            };
+            let spaces: Vec<Value> = list
                 .and_then(|list| list["spaces"].as_array().cloned())
                 .unwrap_or_default()
                 .into_iter()
                 .map(|space| json!({"id": space["spaceId"], "name": space["name"]}))
                 .collect();
-            protocol::hello(
+            // A new run: the last one's open ticks are over, and this one is owed its `ready`.
+            lock(&self.schedules).interrupt_all();
+            *lock(&self.ready_since) = Some(Instant::now());
+            self.live.store(true, Ordering::Relaxed);
+            self.schedule_wake.notify_one();
+            let mut hello = protocol::hello(
                 &bot,
                 &self.account.account_id().unwrap_or_default(),
                 Value::Array(spaces),
-            )
+            );
+            // How many jobs an earlier run declared: an SDK declares again (even none) so a
+            // job the script no longer declares goes away.
+            hello["declared_crons"] = json!(lock(&self.schedules).declared());
+            hello
         })
     }
 
@@ -2389,11 +2713,327 @@ impl Host for BotHost {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.logs.append(line);
     }
+
+    fn ended(&self) {
+        self.live.store(false, Ordering::Relaxed);
+        *lock(&self.ready_since) = None;
+        lock(&self.schedules).interrupt_all();
+    }
+}
+
+fn schedule_refused(error: ScheduleError) -> Refusal {
+    match error {
+        ScheduleError::Invalid(message) => Refusal::invalid(message),
+        ScheduleError::Quota => Refusal::new(
+            ErrorCode::Quota,
+            format!(
+                "a bot keeps at most {} scheduled jobs; remove one first",
+                crate::schedule::MAX_JOBS
+            ),
+        ),
+    }
+}
+
+/// Whether `change` may have changed the account's Space list.
+fn touches_spaces(change: &StateInvalidation, own: Option<&str>) -> bool {
+    change.scopes.as_slice().iter().any(|scope| match scope {
+        StateInvalidationScope::SpaceList
+        | StateInvalidationScope::SpacesDashboard
+        | StateInvalidationScope::Space { .. }
+        | StateInvalidationScope::SpaceDashboard { .. } => true,
+        StateInvalidationScope::SpaceMember { account_id, .. } => {
+            own == Some(
+                data_encoding::HEXLOWER
+                    .encode(account_id.as_bytes())
+                    .as_str(),
+            )
+        }
+        _ => false,
+    })
+}
+
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn until(what: &str, mut check: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(40);
+        while !check() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// The events the `lifecycle` fake bot kept, in order.
+    fn kept_events(host: &BotHost) -> Vec<Value> {
+        let (keys, _) = host.kv().list("e", None, 200);
+        keys.iter()
+            .filter_map(|key| host.kv().get(key).ok().flatten())
+            .collect()
+    }
+
+    fn kept(host: &BotHost, name: &str) -> Vec<Value> {
+        kept_events(host)
+            .into_iter()
+            .filter(|event| event["event"] == name)
+            .collect()
+    }
+
+    fn space_list(held: &[&str], syncing: &[&str]) -> Value {
+        json!({
+            "spaces": held.iter().map(|id| json!({"spaceId": id, "name": id.to_uppercase(), "isMember": true})).collect::<Vec<_>>(),
+            "syncing": syncing.iter().map(|id| json!({"spaceId": id, "name": null})).collect::<Vec<_>>(),
+        })
+    }
+
+    fn space_list_changed(account: &crate::bot::fake::FakeAccount) {
+        let _ = account.changes.send(StateInvalidation {
+            sequence: 1,
+            account_id: AccountId::from_bytes([0xab; 32]),
+            scopes: hub_app::BoundedInvalidationScopes::try_from_scopes([
+                StateInvalidationScope::SpaceList,
+            ])
+            .unwrap(),
+        });
+    }
+
+    /// The lifecycle end to end, through a real script: `ready` with the Spaces, joins, syncs,
+    /// leaves with their reasons, ticks answered (a failing job does not stop the bot), and
+    /// `stop` with time to write a last note.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_script_gets_its_lifecycle_and_its_ticks() {
+        let root = tempfile::tempdir().unwrap().keep();
+        let account = crate::bot::fake::FakeAccount::new(&root);
+        *lock(&account.spaces) = space_list(&["a"], &["b"]);
+        let host = BotHost::new(
+            "life",
+            account.clone(),
+            Limits {
+                stop_grace: Duration::from_secs(20),
+                ..Limits::default()
+            },
+        );
+        let events = tokio::spawn(Arc::clone(&host).run_events());
+        host.start(supervisor::tests::spec("lifecycle"));
+
+        until("ready", || !kept(&host, "ready").is_empty()).await;
+        let ready = kept(&host, "ready").remove(0);
+        assert_eq!(ready["spaces"], json!([{"id": "a", "name": "A"}]));
+        assert_eq!(ready["syncing"], json!([{"id": "b", "name": null}]));
+        assert_eq!(ready["online"], true);
+        assert!(
+            kept(&host, "space_joined").is_empty(),
+            "the hello's Spaces are no joins"
+        );
+
+        // b arrives, c is joined.
+        *lock(&account.spaces) = space_list(&["a", "b", "c"], &[]);
+        space_list_changed(&account);
+        until("c's sync", || kept(&host, "space_synced").len() == 2).await;
+        let joined = kept(&host, "space_joined");
+        assert_eq!(joined.len(), 1);
+        assert_eq!(joined[0]["space"], "c");
+        assert_eq!(joined[0]["synced"], true);
+        let synced: Vec<Value> = kept(&host, "space_synced")
+            .iter()
+            .map(|event| event["space"].clone())
+            .collect();
+        assert_eq!(synced, vec![json!("b"), json!("c")]);
+
+        // a bans the bot; the bot leaves c itself.
+        *lock(&account.bans) = json!({"bans": [{"accountId": "ab".repeat(32)}]});
+        host.note_leaving("c");
+        *lock(&account.spaces) = space_list(&["b"], &[]);
+        space_list_changed(&account);
+        until("two leaves", || kept(&host, "space_left").len() == 2).await;
+        let reasons: Vec<(Value, Value)> = kept(&host, "space_left")
+            .iter()
+            .map(|event| (event["space"].clone(), event["reason"].clone()))
+            .collect();
+        assert_eq!(
+            reasons,
+            vec![(json!("a"), json!("banned")), (json!("c"), json!("left"))]
+        );
+
+        // Two jobs come due: each tick is answered, the failing one records its error and the
+        // script keeps running.
+        for name in ["digest", "fail-job"] {
+            let answer = host
+                .execute("schedule_set", json!({"name": name, "every": "1m"}))
+                .await
+                .unwrap();
+            assert_eq!(answer["name"], name);
+            lock(&host.schedules).make_due(name, crate::events::now_ms() - 1_000);
+        }
+        until("both answers", || {
+            let list = host.schedules();
+            list["jobs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|job| !job["last_result"].is_null())
+        })
+        .await;
+        let list = host.schedules();
+        assert_eq!(list["jobs"][0]["name"], "digest");
+        assert_eq!(list["jobs"][0]["last_result"], "ok");
+        assert_eq!(list["jobs"][1]["last_result"], "error: it broke");
+        let ticks = kept(&host, "tick");
+        assert_eq!(ticks.len(), 2);
+        assert_eq!(ticks[0]["missed"], 0);
+        assert!(ticks[0]["tick"].is_string());
+        assert_eq!(
+            host.counters()["starts"],
+            1,
+            "a failing job never restarts the bot"
+        );
+
+        // A graceful stop: the script stores its stop note and exits before the grace ends.
+        let started = Instant::now();
+        host.request_stop();
+        assert!(host.wait_stopped(Duration::from_secs(15)).await);
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert_eq!(kept(&host, "stop").len(), 1);
+        assert_eq!(kept(&host, "stop")[0]["grace_ms"], 20_000);
+        host.stop();
+        events.abort();
+    }
+
+    /// A batch of changes whose channel read is still running when another wake-up (a Yapp
+    /// notice) arrives is read to the end: its events reach the script, never dropped with a
+    /// cancelled read.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_wake_up_during_a_channel_read_loses_no_event() {
+        let space = "11".repeat(32);
+        let root = tempfile::tempdir().unwrap().keep();
+        let account = crate::bot::fake::FakeAccount::new(&root);
+        *lock(&account.spaces) = space_list(&[space.as_str()], &[]);
+        let host = BotHost::new("race", account.clone(), Limits::default());
+        let events = tokio::spawn(Arc::clone(&host).run_events());
+        host.start(supervisor::tests::spec("lifecycle"));
+        until("ready", || !kept(&host, "ready").is_empty()).await;
+
+        *lock(&account.messages) = json!({"messages": [{
+            "createOperationId": "op1",
+            "messageId": "m1",
+            "authorAccountId": "cd".repeat(32),
+            "content": {"text": "hello"},
+            "createdAtMs": crate::events::now_ms(),
+        }]});
+        *lock(&account.messages_delay) = Some(Duration::from_millis(600));
+        let _ = account.changes.send(StateInvalidation {
+            sequence: 2,
+            account_id: AccountId::from_bytes([0xab; 32]),
+            scopes: hub_app::BoundedInvalidationScopes::try_from_scopes([
+                StateInvalidationScope::SpaceChannel {
+                    room_id: RoomId::from_bytes([0x11; 32]),
+                    channel_id: hub_core::ids::RoomChannelId::from_bytes([0x22; 32]),
+                },
+            ])
+            .unwrap(),
+        });
+        // The read is under way when the notice arrives.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let _ = account.yapps.send(hub_app::webxdc::WebxdcUpdateNotice {
+            account: AccountId::from_bytes([0xab; 32]),
+            instance: [0x33; 16],
+        });
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while kept(&host, "message_created").is_empty() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let created = kept(&host, "message_created");
+        assert_eq!(created.len(), 1, "the batch's message reached the script");
+        assert_eq!(created[0]["message"]["text"], "hello");
+        host.stop();
+        events.abort();
+    }
+
+    /// Schedules are kept across a restart of the host; bad specs, the job limit and stale
+    /// answers are refused politely.
+    #[tokio::test]
+    async fn schedule_requests_are_checked_and_kept() {
+        let root = tempfile::tempdir().unwrap().keep();
+        let account = crate::bot::fake::FakeAccount::new(&root);
+        let host = BotHost::new("crons", account.clone(), Limits::default());
+        host.execute(
+            "schedule_declare",
+            json!({"jobs": [{"name": "count", "every": "5m"},
+                {"name": "digest", "cron": "0 9 * * *", "tz": "+03:00", "missed": "once"}]}),
+        )
+        .await
+        .unwrap();
+        host.execute("schedule_set", json!({"name": "reminder:1", "every": "1d"}))
+            .await
+            .unwrap();
+        for (body, code) in [
+            (json!({"name": "fast", "every": "30s"}), ErrorCode::Invalid),
+            (
+                json!({"name": "zone", "every": "5m", "tz": "Europe/Istanbul"}),
+                ErrorCode::Invalid,
+            ),
+            (
+                json!({"name": "both", "every": "5m", "cron": "* * * * *"}),
+                ErrorCode::Invalid,
+            ),
+            (
+                json!({"name": "never", "cron": "0 0 30 2 *"}),
+                ErrorCode::Invalid,
+            ),
+        ] {
+            let refusal = host.execute("schedule_set", body).await.unwrap_err();
+            assert_eq!(refusal.code, code);
+        }
+        let stale = host
+            .execute("tick_done", json!({"name": "count", "tick": "99"}))
+            .await
+            .unwrap();
+        assert_eq!(stale["taken"], false);
+        host.stop();
+
+        let reopened = BotHost::new("crons", account, Limits::default());
+        let list = reopened.execute("schedule_list", json!({})).await.unwrap();
+        let names: Vec<&str> = list["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|job| job["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, vec!["count", "digest", "reminder:1"]);
+        assert_eq!(list["jobs"][1]["missed"], "once");
+        assert_eq!(list["max_jobs"], crate::schedule::MAX_JOBS);
+        for i in 3..crate::schedule::MAX_JOBS {
+            reopened
+                .execute(
+                    "schedule_set",
+                    json!({"name": format!("j{i}"), "every": "1h"}),
+                )
+                .await
+                .unwrap();
+        }
+        let refusal = reopened
+            .execute("schedule_set", json!({"name": "over", "every": "1h"}))
+            .await
+            .unwrap_err();
+        assert_eq!(refusal.code, ErrorCode::Quota);
+        let removed = reopened
+            .execute("schedule_remove", json!({"name": "j3"}))
+            .await
+            .unwrap();
+        assert_eq!(removed["removed"], true);
+        reopened
+            .execute("schedule_set", json!({"name": "over", "every": "1h"}))
+            .await
+            .unwrap();
+    }
 
     #[test]
     fn timeouts_round_up_to_the_apps_lengths() {

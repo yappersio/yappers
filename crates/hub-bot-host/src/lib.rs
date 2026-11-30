@@ -24,6 +24,8 @@ pub mod host;
 #[cfg(feature = "host")]
 pub mod kv;
 #[cfg(feature = "host")]
+pub mod lifecycle;
+#[cfg(feature = "host")]
 pub mod logs;
 #[cfg(feature = "host")]
 pub mod mirrors;
@@ -35,6 +37,8 @@ pub mod package;
 pub mod protocol;
 #[cfg(feature = "host")]
 pub mod rate;
+#[cfg(feature = "host")]
+pub mod schedule;
 #[cfg(feature = "host")]
 pub mod script;
 #[cfg(feature = "host")]

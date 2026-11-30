@@ -45,6 +45,14 @@ pub fn canonical_event(name: &str) -> Option<&'static str> {
         "yapp_update" => Some("yapp_update"),
         "poll_closed" => Some("poll_closed"),
         "interaction" => Some("interaction"),
+        // Lifecycle events and ticks are addressed to the bot: a filter never drops them, but
+        // naming them is not an error.
+        "ready" => Some("ready"),
+        "stop" => Some("stop"),
+        "space_joined" => Some("space_joined"),
+        "space_synced" => Some("space_synced"),
+        "space_left" => Some("space_left"),
+        "tick" => Some("tick"),
         _ => None,
     }
 }

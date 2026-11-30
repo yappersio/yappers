@@ -76,7 +76,7 @@ enum UpdateAction {
     Rollback,
 }
 
-#[derive(Args, Debug, PartialEq, Eq)]
+#[derive(Args, Debug, Default, PartialEq, Eq)]
 struct ProfileArgs {
     /// The name members see.
     #[arg(long)]
@@ -107,6 +107,10 @@ enum BotCommand {
     Status {
         bot: String,
     },
+    /// The bot's scheduled jobs: when each runs next and how its last run went.
+    Crons {
+        bot: String,
+    },
     /// Print the bot's add codes: a permanent lookup code and a 24 hour short code.
     AddCode {
         bot: String,
@@ -131,6 +135,10 @@ enum BotCommand {
         bot: String,
         #[command(flatten)]
         profile: ProfileArgs,
+        /// The bot's key-value store total: 256M, 4G, ..., unlimited, or default (the
+        /// server's, YAPPERS_SERVER_BOT_KV_LIMIT, 256M unless set).
+        #[arg(long)]
+        kv_limit: Option<String>,
     },
     Start {
         bot: String,
@@ -432,6 +440,19 @@ fn script_user_pool() -> Result<Vec<(String, hub_bot_host::supervisor::RunAs)>, 
 }
 
 const SCRIPT_USER_ENV: &str = "YAPPERS_SERVER_SCRIPT_USER";
+/// The server's default kv limit for its bots (`256M`, `4G`, `unlimited`); a bot's own
+/// `bot set --kv-limit` wins.
+const KV_LIMIT_ENV: &str = "YAPPERS_SERVER_BOT_KV_LIMIT";
+
+/// The kv limit a bot without its own gets: [`KV_LIMIT_ENV`], or 256 MiB.
+fn server_kv_limit() -> Result<Option<u64>, String> {
+    match std::env::var(KV_LIMIT_ENV) {
+        Ok(text) if !text.trim().is_empty() => bot::parse_kv_limit(&text)
+            .map(bot::KvLimit::bytes)
+            .map_err(|e| format!("{KV_LIMIT_ENV}: {e}")),
+        _ => Ok(Some(hub_bot_host::kv::DEFAULT_LIMIT)),
+    }
+}
 /// Accepts that bots share the server's user (they can then reach each other's scripts).
 const SHARED_SCRIPT_USER_ENV: &str = "YAPPERS_SERVER_SHARED_SCRIPT_USER";
 #[cfg(unix)]
@@ -766,6 +787,10 @@ async fn open_bot(paths: &Paths, name: &str, create: bool) -> Result<LoadedBot, 
             seam.release.notified().await;
         }
     }
+    let limits = hub_bot_host::supervisor::Limits {
+        kv_limit: server_kv_limit()?,
+        ..limits
+    };
     let loaded = match LoadedBot::open(
         &paths.bots_dir(),
         name,
@@ -906,6 +931,7 @@ async fn forward(paths: &Paths, request: Request) -> Result<String, String> {
         | Request::OwnerAllowInstall { bot, .. }
         | Request::BotAddCode { bot }
         | Request::BotAddPolicy { bot, .. }
+        | Request::BotKvLimit { bot, .. }
         | Request::AiBadge { bot, .. }
         | Request::AiConsentAsk { bot, .. }
         | Request::AiConsentStatus { bot }
@@ -926,6 +952,53 @@ async fn forward(paths: &Paths, request: Request) -> Result<String, String> {
         loaded.close().await;
     }
     result
+}
+
+/// `bot crons`: one line per job, with its schedule, next run and last result (UTC).
+fn format_crons(crons: &Value) -> String {
+    let jobs = crons["jobs"].as_array().cloned().unwrap_or_default();
+    if jobs.is_empty() {
+        return "no scheduled jobs".into();
+    }
+    let time = |value: &Value| {
+        value
+            .as_u64()
+            .map_or_else(|| "-".to_owned(), hub_bot_host::schedule::format_utc)
+    };
+    let mut lines = vec![format!(
+        "{} of {} jobs (times in UTC)",
+        jobs.len(),
+        crons["max_jobs"].as_u64().unwrap_or(0)
+    )];
+    for job in &jobs {
+        let schedule = match (job["every"].as_str(), job["cron"].as_str()) {
+            (Some(every), _) => format!("every {every}"),
+            (_, Some(cron)) => format!("cron \"{cron}\""),
+            _ => "?".into(),
+        };
+        let tz = job["tz"].as_str().unwrap_or("UTC");
+        let schedule = if tz == "UTC" {
+            schedule
+        } else {
+            format!("{schedule} {tz}")
+        };
+        let last = if job["running"] == true {
+            "running".to_owned()
+        } else {
+            job["last_result"]
+                .as_str()
+                .unwrap_or("never ran")
+                .to_owned()
+        };
+        lines.push(format!(
+            "{}  {schedule}  missed:{}  next {}  last {} ({last})",
+            job["name"].as_str().unwrap_or("?"),
+            job["missed"].as_str().unwrap_or("skip"),
+            time(&job["next_ms"]),
+            time(&job["last_run_ms"]),
+        ));
+    }
+    lines.join("\n")
 }
 
 fn pretty(value: &Value) -> String {
@@ -1032,6 +1105,18 @@ async fn execute(paths: &Paths, bots: &Bots, request: Request) -> Result<String,
                 left_ms.div_ceil(3_600_000),
                 code["short"].as_str().unwrap_or_default(),
             ))
+        }
+        Request::BotKvLimit { bot, limit } => {
+            let loaded = loaded(&bot)?;
+            let limit = match limit.as_str() {
+                "default" => None,
+                text => Some(bot::parse_kv_limit(text)?),
+            };
+            loaded.bot.set_kv_limit(limit).map_err(|e| e.to_string())?;
+            Ok(match loaded.bot.host().kv().limit() {
+                Some(bytes) => format!("The kv limit is {bytes} bytes."),
+                None => "The kv store has no limit but the disk.".into(),
+            })
         }
         Request::BotAddPolicy { bot, policy } => {
             let loaded = loaded(&bot)?;
@@ -1307,6 +1392,12 @@ async fn bot_command(paths: &Paths, command: BotCommand) -> Result<String, Strin
             ))
         }
         BotCommand::Status { bot } => forward(paths, control(bot, ControlCommand::Status)).await,
+        BotCommand::Crons { bot } => {
+            let status = forward(paths, control(bot, ControlCommand::Status)).await?;
+            let status: Value = serde_json::from_str(&status)
+                .map_err(|_| "the bot's status could not be read".to_owned())?;
+            Ok(format_crons(&status["crons"]))
+        }
         BotCommand::AddCode { bot } => forward(paths, Request::BotAddCode { bot }).await,
         BotCommand::AddPolicy { bot, policy } => {
             forward(paths, Request::BotAddPolicy { bot, policy }).await
@@ -1354,7 +1445,30 @@ async fn bot_command(paths: &Paths, command: BotCommand) -> Result<String, Strin
                 shown = now;
             }
         }
-        BotCommand::Set { bot, profile } => {
+        BotCommand::Set {
+            bot,
+            profile,
+            kv_limit,
+        } => {
+            let mut said = Vec::new();
+            if let Some(limit) = kv_limit {
+                if limit != "default" {
+                    bot::parse_kv_limit(&limit)?;
+                }
+                said.push(
+                    forward(
+                        paths,
+                        Request::BotKvLimit {
+                            bot: bot.clone(),
+                            limit,
+                        },
+                    )
+                    .await?,
+                );
+                if profile == ProfileArgs::default() {
+                    return Ok(said.join("\n"));
+                }
+            }
             let avatar_png = read_avatar(profile.avatar.as_deref())?;
             forward(
                 paths,
@@ -1367,8 +1481,9 @@ async fn bot_command(paths: &Paths, command: BotCommand) -> Result<String, Strin
                     },
                 ),
             )
-            .await
-            .map(|_| "Profile set.".into())
+            .await?;
+            said.push("Profile set.".into());
+            Ok(said.join("\n"))
         }
         BotCommand::Start { bot } => forward(paths, control(bot, ControlCommand::Start))
             .await
@@ -1609,6 +1724,33 @@ async fn set_initial_profile(
 mod tests {
     use super::*;
 
+    #[test]
+    fn crons_print_one_line_per_job() {
+        assert_eq!(
+            format_crons(&serde_json::json!({"jobs": []})),
+            "no scheduled jobs"
+        );
+        let crons = serde_json::json!({"max_jobs": 64, "jobs": [
+            {"name": "count", "every": "5m", "tz": "UTC", "missed": "skip",
+             "next_ms": 1_795_910_700_000_u64, "last_run_ms": null, "last_result": null, "running": false},
+            {"name": "digest", "cron": "0 9 * * *", "tz": "+03:00", "missed": "once",
+             "next_ms": 1_795_932_000_000_u64, "last_run_ms": 1_795_845_600_000_u64,
+             "last_result": "error: boom", "running": false},
+        ]});
+        assert_eq!(
+            format_crons(&crons),
+            [
+                "2 of 64 jobs (times in UTC)",
+                "count  every 5m  missed:skip  next 2026-11-29 00:05  last - (never ran)",
+                concat!(
+                    "digest  cron \"0 9 * * *\" +03:00  missed:once  next 2026-11-29 06:00  ",
+                    "last 2026-11-28 06:00 (error: boom)"
+                ),
+            ]
+            .join("\n")
+        );
+    }
+
     /// The tests that touch the process-wide script-user gate run one at a time; otherwise a
     /// `try_lock` here would see another test's legitimate short hold.
     static GATE_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -1826,6 +1968,10 @@ mod tests {
             BotCommand::Status { .. }
         ));
         assert_eq!(
+            bot(&["crons", "dice"]),
+            BotCommand::Crons { bot: "dice".into() }
+        );
+        assert_eq!(
             bot(&["logs", "dice", "--follow"]),
             BotCommand::Logs {
                 bot: "dice".into(),
@@ -1836,6 +1982,10 @@ mod tests {
         assert!(matches!(
             bot(&["set", "dice", "--name", "Dice"]),
             BotCommand::Set { .. }
+        ));
+        assert!(matches!(
+            bot(&["set", "dice", "--kv-limit", "4G"]),
+            BotCommand::Set { kv_limit: Some(limit), .. } if limit == "4G"
         ));
         assert!(matches!(bot(&["start", "dice"]), BotCommand::Start { .. }));
         assert!(matches!(bot(&["stop", "dice"]), BotCommand::Stop { .. }));
