@@ -2764,3 +2764,77 @@ async fn member_names_are_masked_by_the_space_word_filter() {
         "the profile itself keeps its name"
     );
 }
+
+/// External findings 5, B14: another member's name, held from its card, shows masked by the
+/// Space's word filter in the member list and every name lookup, and a search for the filtered
+/// word never finds that member.
+#[tokio::test(start_paused = true)]
+async fn another_members_filtered_name_is_masked_and_never_found_by_the_word() {
+    use hub_core::{
+        bounded::BoundedString,
+        room_scoped_control::{RoomWordFilterAction, RoomWordFilterEntry, RoomWordFilterMatch},
+    };
+    let owner = TestAccount::create("ef5-names-other-owner", "Owner").await;
+    let member = TestAccount::create("ef5-names-other-member", "Salak Member").await;
+    let room_id = space_with_members(&owner, &[&member], 1_000);
+    let (owner_id, member_id) = (owner.account_id(), member.account_id());
+    let network = MemoryNetwork::new();
+    let mut peer = ManualPeer::connect(&network, &member, &owner, room_id, (76, 77)).await;
+    peer.start(member_profiles(
+        room_id,
+        vec![signed_card(&member, room_id, 7, "Salak Member")],
+    ))
+    .await;
+    let taken = || name_of(&owner, room_id, member_id).as_deref() == Some("Salak Member");
+    assert!(
+        eventually(LIVE_BOUND, taken).await,
+        "the member's card is taken"
+    );
+    let finds = |query: &str| {
+        owner
+            .app
+            .scoped_rooms()
+            .search_space_members(room_id, query, None, 10)
+            .expect("search the members")
+            .members
+            .into_iter()
+            .map(|listed| listed.account_id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(finds("salak"), [member_id], "found before the filter");
+
+    let rule = super::word_filter::ScopedWordFilterRule {
+        entries: vec![RoomWordFilterEntry {
+            text: BoundedString::new("salak".to_owned()).expect("an entry"),
+            match_mode: RoomWordFilterMatch::PREFIX,
+            action: RoomWordFilterAction::HOLD,
+        }],
+        presets: Vec::new(),
+        hold_days: 7,
+    };
+    owner
+        .app
+        .scoped_rooms()
+        .set_word_filter(&owner.device, room_id, &rule, 2_000)
+        .expect("set the word filter");
+    assert_eq!(
+        name_of(&owner, room_id, member_id).as_deref(),
+        Some("*** Member")
+    );
+    let state = super::governance::state(&owner.app, room_id).unwrap();
+    let names = super::member_profiles::member_display_names(
+        &owner.app,
+        room_id,
+        &state,
+        owner_id,
+        [member_id],
+    );
+    assert_eq!(
+        names.get(&member_id).map(String::as_str),
+        Some("*** Member")
+    );
+    assert!(finds("salak").is_empty(), "the filtered word finds nobody");
+    assert_eq!(finds("memb"), [member_id]);
+
+    peer.stop().await;
+}
