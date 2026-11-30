@@ -58,6 +58,8 @@ const LATENCIES: usize = 4_096;
 const LIFECYCLE_BEAT: Duration = Duration::from_secs(1);
 /// The Space list is read at least every this many beats (and on a change that touches it).
 const SPACE_CHECK_BEATS: u64 = 15;
+/// Changed schedules are sealed at most every this many beats (and on stop), off the lock.
+const SCHEDULE_WRITE_BEATS: u64 = 5;
 /// `ready` waits this long for the network after a script's hello, then comes anyway.
 const READY_WAIT: Duration = Duration::from_secs(30);
 
@@ -951,7 +953,30 @@ impl BotHost {
                 self.check_spaces().await;
             }
             self.send_ready_when_due().await;
-            let _ = lock(&self.schedules).flush();
+            if beats.is_multiple_of(SCHEDULE_WRITE_BEATS) {
+                self.write_schedules().await;
+            }
+        }
+    }
+
+    /// Seals the schedules when they changed: the document is taken under the lock, written on
+    /// a blocking thread without it.
+    async fn write_schedules(&self) {
+        let (dir, bytes) = {
+            let mut schedules = lock(&self.schedules);
+            let Some(dir) = schedules.dir().map(Path::to_path_buf) else {
+                return;
+            };
+            let Some(bytes) = schedules.snapshot() else {
+                return;
+            };
+            (dir, bytes)
+        };
+        let written =
+            tokio::task::spawn_blocking(move || crate::schedule::write_snapshot(&dir, &bytes))
+                .await;
+        if !matches!(written, Ok(Ok(()))) {
+            lock(&self.schedules).mark_dirty();
         }
     }
 
@@ -988,7 +1013,12 @@ impl BotHost {
             let Ok(list) = self.account.call(AccountCall::Spaces).await else {
                 return;
             };
-            tracker.diff(read_spaces(&list, |room| self.is_room_pending(room)))
+            let changes = tracker.diff(read_spaces(&list, |room| self.is_room_pending(room)));
+            if tracker.unsettled() {
+                // Look again at the next beat: a change counts once it holds.
+                self.spaces_dirty.store(true, Ordering::Relaxed);
+            }
+            changes
         };
         for change in changes {
             let reason = match &change {

@@ -12,12 +12,19 @@
 //! - **Sealed:** the database's pages are encrypted under the account folder's data-at-rest key
 //!   (ADR 0067), like the account's own store.
 //! - **Never breaks the bot:** a write the disk refuses (full, damaged) answers
-//!   [`KvError::Unwritable`], which the host reports as `quota`; a database that does not open
-//!   is started fresh, and one that still cannot open answers every call politely.
+//!   [`KvError::Unwritable`], which the host reports as `quota`. A database that does not
+//!   decode (damaged, or sealed under another key) is set aside as `bot-kv.redb.damaged-<ms>`,
+//!   never deleted, and a fresh one starts. One that cannot open for any other reason (another
+//!   host holds it: redb locks the file; an I/O error) is left alone: calls answer
+//!   `Unwritable` and the open is tried again every [`REOPEN_EVERY`].
 use serde_json::Value;
 use std::{
-    path::Path,
-    sync::atomic::{AtomicU64, Ordering},
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex, PoisonError, RwLock,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Instant,
 };
 
 use redb::{ReadableDatabase, ReadableTable, TableDefinition};
@@ -28,6 +35,8 @@ pub const MAX_VALUE_BYTES: usize = 64 * 1024;
 /// The total a bot keeps unless its operator sets another (`bot set --kv-limit`).
 pub const DEFAULT_LIMIT: u64 = 256 * 1024 * 1024;
 pub const MAX_LIST: usize = 200;
+/// How often a store that could not open (another host holds it, an I/O error) tries again.
+pub const REOPEN_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 
 const ENTRIES: TableDefinition<&str, &[u8]> = TableDefinition::new("entries");
 const META: TableDefinition<&str, u64> = TableDefinition::new("meta");
@@ -46,7 +55,10 @@ pub enum KvError {
 }
 
 pub struct KvStore {
-    db: Option<redb::Database>,
+    dir: PathBuf,
+    db: RwLock<Option<Arc<redb::Database>>>,
+    /// When an open last failed; the next try waits [`REOPEN_EVERY`].
+    failed_at: Mutex<Option<Instant>>,
     /// The total as last committed (the database's own record is the truth).
     total: AtomicU64,
     limit: AtomicU64,
@@ -63,65 +75,105 @@ fn check_key(key: &str) -> Result<(), KvError> {
     Ok(())
 }
 
+/// Why an open failed: the file does not decode, or something else (busy, I/O) that a later
+/// try may not meet.
+enum OpenError {
+    Damaged(String),
+    Unavailable(String),
+}
+
+impl From<redb::Error> for OpenError {
+    fn from(error: redb::Error) -> Self {
+        match error {
+            redb::Error::Corrupted(_)
+            | redb::Error::UpgradeRequired(_)
+            | redb::Error::RepairAborted => Self::Damaged(error.to_string()),
+            // redb reads a file that is not a database (or not under this key) as invalid
+            // data; a busy file or a failing disk is any other I/O error.
+            redb::Error::Io(ref io)
+                if matches!(
+                    io.kind(),
+                    std::io::ErrorKind::InvalidData | std::io::ErrorKind::UnexpectedEof
+                ) =>
+            {
+                Self::Damaged(error.to_string())
+            }
+            other => Self::Unavailable(other.to_string()),
+        }
+    }
+}
+
+fn redb_error(error: impl Into<redb::Error>) -> OpenError {
+    OpenError::from(error.into())
+}
+
+fn try_open(path: &Path, key: &hub_crypto::DataAtRestKey) -> Result<redb::Database, OpenError> {
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .map_err(|e| OpenError::Unavailable(e.to_string()))?;
+    // redb's file backend underneath takes the file's lock: a second host gets
+    // `DatabaseAlreadyOpen`, which is `Unavailable`, never `Damaged`.
+    let backend = hub_crypto::data_at_rest::EncryptedFileBackend::new(
+        file,
+        key.sector_cipher(hub_crypto::DataPurpose::DbPages, DATABASE),
+    )
+    .map_err(redb_error)?;
+    let db = redb::Builder::new()
+        .create_with_backend(backend)
+        .map_err(redb_error)?;
+    let txn = db.begin_write().map_err(redb_error)?;
+    txn.open_table(ENTRIES).map_err(redb_error)?;
+    txn.open_table(META).map_err(redb_error)?;
+    txn.commit().map_err(redb_error)?;
+    Ok(db)
+}
+
 fn open_database(dir: &Path) -> Result<redb::Database, String> {
     let key = hub_store::data_key::for_data_dir(dir).map_err(|e| e.to_string())?;
     let path = dir.join(DATABASE);
-    let attempt = || -> Result<redb::Database, String> {
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&path)
-            .map_err(|e| e.to_string())?;
-        let backend = hub_crypto::data_at_rest::EncryptedFileBackend::new(
-            file,
-            key.sector_cipher(hub_crypto::DataPurpose::DbPages, DATABASE),
-        )
-        .map_err(|e| e.to_string())?;
-        let db = redb::Builder::new()
-            .create_with_backend(backend)
-            .map_err(|e| e.to_string())?;
-        let txn = db.begin_write().map_err(|e| e.to_string())?;
-        txn.open_table(ENTRIES).map_err(|e| e.to_string())?;
-        txn.open_table(META).map_err(|e| e.to_string())?;
-        txn.commit().map_err(|e| e.to_string())?;
-        Ok(db)
-    };
-    attempt().or_else(|error| {
-        // Damaged or written under another key: start fresh rather than never start.
-        tracing::warn!(%error, "a bot's key-value store did not open; starting it fresh");
-        let _ = std::fs::remove_file(&path);
-        attempt()
-    })
+    match try_open(&path, &key) {
+        Ok(db) => Ok(db),
+        Err(OpenError::Unavailable(error)) => Err(error),
+        Err(OpenError::Damaged(error)) => {
+            // Set the damaged store aside for its operator and start fresh, rather than never
+            // start; nothing is deleted.
+            let aside = dir.join(format!("{DATABASE}.damaged-{}", crate::events::now_ms()));
+            tracing::warn!(%error, aside = %aside.display(),
+                "a bot's key-value store is damaged; it is set aside and a fresh one starts");
+            std::fs::rename(&path, &aside).map_err(|e| e.to_string())?;
+            try_open(&path, &key).map_err(|error| match error {
+                OpenError::Damaged(error) | OpenError::Unavailable(error) => error,
+            })
+        }
+    }
+}
+
+fn read_total(db: &redb::Database) -> u64 {
+    (|| {
+        let txn = db.begin_read().ok()?;
+        let meta = txn.open_table(META).ok()?;
+        Some(meta.get(TOTAL).ok()??.value())
+    })()
+    .unwrap_or(0)
 }
 
 impl KvStore {
     /// Opens the store in `dir` with no limit set yet ([`Self::set_limit`]); a store that cannot
     /// open answers every call politely instead of failing the bot.
     pub fn open(dir: &Path) -> Self {
-        // The single sealed document the store was before: nothing reads it any more.
-        let _ = std::fs::remove_file(dir.join("bot-kv"));
-        let db = match open_database(dir) {
-            Ok(db) => Some(db),
-            Err(error) => {
-                tracing::error!(%error, "a bot's key-value store is unavailable");
-                None
-            }
-        };
-        let total = db
-            .as_ref()
-            .and_then(|db| {
-                let txn = db.begin_read().ok()?;
-                let meta = txn.open_table(META).ok()?;
-                Some(meta.get(TOTAL).ok()??.value())
-            })
-            .unwrap_or(0);
-        Self {
-            db,
-            total: AtomicU64::new(total),
+        let store = Self {
+            dir: dir.to_path_buf(),
+            db: RwLock::new(None),
+            failed_at: Mutex::new(None),
+            total: AtomicU64::new(0),
             limit: AtomicU64::new(DEFAULT_LIMIT),
-        }
+        };
+        let _ = store.db();
+        store
     }
 
     /// The store's limit in bytes; `None` is unlimited.
@@ -136,8 +188,41 @@ impl KvStore {
         (limit != UNLIMITED).then_some(limit)
     }
 
-    fn db(&self) -> Result<&redb::Database, KvError> {
-        self.db.as_ref().ok_or(KvError::Unwritable)
+    /// The open database, opening it when it is not yet (at most every [`REOPEN_EVERY`]).
+    fn db(&self) -> Result<Arc<redb::Database>, KvError> {
+        if let Some(db) = self
+            .db
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+        {
+            return Ok(Arc::clone(db));
+        }
+        let mut failed_at = self
+            .failed_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut slot = self.db.write().unwrap_or_else(PoisonError::into_inner);
+        if let Some(db) = slot.as_ref() {
+            return Ok(Arc::clone(db));
+        }
+        if failed_at.is_some_and(|at| at.elapsed() < REOPEN_EVERY) {
+            return Err(KvError::Unwritable);
+        }
+        match open_database(&self.dir) {
+            Ok(db) => {
+                self.total.store(read_total(&db), Ordering::Relaxed);
+                let db = Arc::new(db);
+                *slot = Some(Arc::clone(&db));
+                *failed_at = None;
+                Ok(db)
+            }
+            Err(error) => {
+                tracing::warn!(%error, "a bot's key-value store is unavailable for now");
+                *failed_at = Some(Instant::now());
+                Err(KvError::Unwritable)
+            }
+        }
     }
 
     pub fn get(&self, key: &str) -> Result<Option<Value>, KvError> {
@@ -220,7 +305,7 @@ impl KvStore {
     ) -> (Vec<String>, Option<String>) {
         let limit = limit.clamp(1, MAX_LIST);
         let read = || -> Option<Vec<String>> {
-            let txn = self.db.as_ref()?.begin_read().ok()?;
+            let txn = self.db().ok()?.begin_read().ok()?;
             let table = txn.open_table(ENTRIES).ok()?;
             let start = after.unwrap_or(prefix);
             let mut keys = Vec::new();
@@ -343,13 +428,53 @@ mod tests {
     }
 
     #[test]
-    fn a_damaged_database_starts_fresh() {
+    fn a_damaged_database_is_set_aside_and_starts_fresh() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(DATABASE), vec![7_u8; 9000]).unwrap();
         let store = KvStore::open(dir.path());
         assert_eq!(store.bytes(), 0);
         store.set("a", json!(1)).unwrap();
         assert_eq!(store.get("a").unwrap(), Some(json!(1)));
+        let kept: Vec<Vec<u8>> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("bot-kv.redb.damaged")
+            })
+            .map(|entry| std::fs::read(entry.path()).unwrap())
+            .collect();
+        assert!(
+            kept == vec![vec![7_u8; 9000]],
+            "the damaged file is kept, never deleted"
+        );
+    }
+
+    /// A store another host holds open is never taken as damaged: this one answers politely,
+    /// the data stays, and it opens once the other lets go.
+    #[test]
+    fn a_store_held_by_another_host_is_left_alone_and_opened_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = KvStore::open(dir.path());
+        first.set("kept", json!("yes")).unwrap();
+        let second = KvStore::open(dir.path());
+        assert_eq!(second.get("kept"), Err(KvError::Unwritable));
+        assert_eq!(second.set("x", json!(1)), Err(KvError::Unwritable));
+        assert_eq!(first.get("kept").unwrap(), Some(json!("yes")));
+        let total = first.bytes();
+        drop(first);
+        std::thread::sleep(REOPEN_EVERY + std::time::Duration::from_millis(100));
+        assert_eq!(second.get("kept").unwrap(), Some(json!("yes")));
+        assert_eq!(second.bytes(), total);
+        assert!(
+            !std::fs::read_dir(dir.path())
+                .unwrap()
+                .flatten()
+                .any(|entry| entry.file_name().to_string_lossy().contains("damaged")),
+            "nothing was set aside"
+        );
     }
 
     #[test]

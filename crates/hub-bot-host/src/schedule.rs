@@ -38,12 +38,16 @@ pub const LATE_MS: u64 = 60_000;
 /// Bound (per job, in memory while catching up; freed as ticks are answered): with `all`, at
 /// most this many missed runs are delivered; older ones are only counted.
 pub const MAX_CATCHUP: usize = 100;
-/// Missed runs are counted up to this many.
-pub const MAX_COUNTED: u64 = 100_000;
+/// Missed runs are counted up to this many (a cron job's are walked up to it, never more).
+pub const MAX_COUNTED: u64 = 1_000;
 /// An unanswered tick is given up after this long (monotonic).
 pub const TICK_TIMEOUT_MS: u64 = 10 * 60_000;
-/// The longest job name, in bytes.
+/// Bound (per job, the script's own text; freed with the job): the longest job name, cron
+/// expression, interval and time zone, in bytes, so a job's stored row stays small.
 pub const MAX_NAME_BYTES: usize = 64;
+pub const MAX_CRON_BYTES: usize = 128;
+pub const MAX_EVERY_BYTES: usize = 32;
+pub const MAX_TZ_BYTES: usize = 16;
 /// The longest error text a `tick_done` keeps.
 const MAX_ERROR_CHARS: usize = 200;
 /// The furthest a cron expression's next run is looked for (a Feb 29 recurs within 8 years).
@@ -125,6 +129,18 @@ impl JobSpec {
                 "a job name is 1-{MAX_NAME_BYTES} bytes of letters, digits, _ - . and :"
             )));
         }
+        let too_long = |field: &str, text: Option<&str>, max: usize| {
+            if text.is_some_and(|text| text.len() > max) {
+                Err(ScheduleError::Invalid(format!(
+                    "{field} is at most {max} bytes"
+                )))
+            } else {
+                Ok(())
+            }
+        };
+        too_long("every", body["every"].as_str(), MAX_EVERY_BYTES)?;
+        too_long("cron", body["cron"].as_str(), MAX_CRON_BYTES)?;
+        too_long("tz", body["tz"].as_str(), MAX_TZ_BYTES)?;
         let when = match (body["every"].as_str(), body["cron"].as_str()) {
             (Some(every), None) => When::Every {
                 ms: parse_interval(every)?,
@@ -318,7 +334,10 @@ fn field(text: &str, min: u32, max: u32, name: &str) -> Result<(u64, bool), Sche
         let mut value = from;
         while value <= to {
             bits |= 1 << value;
-            value += step;
+            let Some(next) = value.checked_add(step) else {
+                break;
+            };
+            value = next;
         }
     }
     Ok((bits, text == "*"))
@@ -800,26 +819,38 @@ impl Scheduler {
     /// Applies the job's missed-run policy to the due times in `[next_ms, now]`; the tick to
     /// deliver (its `tick` number unset), if any.
     fn take_due(job: &mut Job, timing: &Timing, now: u64) -> Option<Tick> {
+        // The newest due time by bisection: a long outage costs a few dozen look-ups, not one
+        // per missed run.
+        let last = timing.last_at_or_before(job.next_ms, now);
         let mut recent: VecDeque<u64> = VecDeque::new();
-        let mut count = 0_u64;
-        let mut complete = true;
-        let mut due = Some(job.next_ms);
-        while let Some(at) = due.filter(|at| *at <= now) {
-            count += 1;
-            recent.push_back(at);
-            if recent.len() > MAX_CATCHUP {
-                recent.pop_front();
+        let (count, complete) = match *timing {
+            Timing::Every { ms, .. } => {
+                // Evenly spaced: counted, and the newest MAX_CATCHUP named, without walking.
+                let count = (last - job.next_ms) / ms + 1;
+                let kept = count.min(MAX_CATCHUP as u64);
+                for index in (0..kept).rev() {
+                    recent.push_back(last - index * ms);
+                }
+                (count, true)
             }
-            if count >= MAX_COUNTED {
-                complete = false;
-                break;
+            Timing::Cron { .. } => {
+                let mut count = 0_u64;
+                let mut complete = true;
+                let mut due = Some(job.next_ms);
+                while let Some(at) = due.filter(|at| *at <= last) {
+                    count += 1;
+                    recent.push_back(at);
+                    if recent.len() > MAX_CATCHUP {
+                        recent.pop_front();
+                    }
+                    if count >= MAX_COUNTED && at < last {
+                        complete = false;
+                        break;
+                    }
+                    due = timing.next_after(at);
+                }
+                (count, complete)
             }
-            due = timing.next_after(at);
-        }
-        let last = if complete {
-            recent.back().copied().unwrap_or(job.next_ms)
-        } else {
-            timing.last_at_or_before(job.next_ms, now)
         };
         let after_last = timing.next_after(last).unwrap_or(u64::MAX);
         // The due times before `last` that its tick stands for (all of them, past the count).
@@ -866,21 +897,46 @@ impl Scheduler {
         }
     }
 
-    /// Seals the schedules when they changed.
-    pub fn flush(&mut self) -> std::io::Result<()> {
+    /// The document to write when the schedules changed since the last one (a set, a remove, a
+    /// delivered or answered tick; never a look that found nothing due), and marks it taken.
+    /// The caller writes it outside any lock ([`write_snapshot`]) and calls
+    /// [`Self::mark_dirty`] when that failed.
+    pub fn snapshot(&mut self) -> Option<Vec<u8>> {
         if !self.dirty {
-            return Ok(());
-        }
-        if let Some(dir) = &self.dir {
-            let bytes = serde_json::to_vec(&Document {
-                jobs: self.jobs.clone(),
-            })
-            .map_err(std::io::Error::other)?;
-            hub_store::data_key::write_document(dir, DOCUMENT, &bytes)?;
+            return None;
         }
         self.dirty = false;
-        Ok(())
+        serde_json::to_vec(&Document {
+            jobs: self.jobs.clone(),
+        })
+        .ok()
     }
+
+    /// A taken snapshot was not written: the next one is due again.
+    pub fn mark_dirty(&mut self) {
+        self.dirty = true;
+    }
+
+    /// Where the schedules are sealed (`None` in memory).
+    pub fn dir(&self) -> Option<&Path> {
+        self.dir.as_deref()
+    }
+
+    /// Seals the schedules now when they changed (a stop; tests).
+    pub fn flush(&mut self) -> std::io::Result<()> {
+        let Some(bytes) = self.snapshot() else {
+            return Ok(());
+        };
+        let Some(dir) = self.dir.clone() else {
+            return Ok(());
+        };
+        write_snapshot(&dir, &bytes).inspect_err(|_| self.mark_dirty())
+    }
+}
+
+/// Seals a [`Scheduler::snapshot`] in `dir`.
+pub fn write_snapshot(dir: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    hub_store::data_key::write_document(dir, DOCUMENT, bytes)
 }
 
 /// `2026-11-29 09:00`: a time in UTC, to the minute.
@@ -1296,6 +1352,60 @@ mod tests {
         ] {
             assert!(JobSpec::parse(&body).is_err(), "{body}");
         }
+    }
+
+    #[test]
+    fn long_texts_are_refused() {
+        let long_cron = format!("0 {} * * *", "0,".repeat(70) + "0");
+        assert!(long_cron.len() > 128);
+        for body in [
+            json!({"name": "a", "cron": long_cron}),
+            json!({"name": "a", "every": "1m".repeat(40)}),
+            json!({"name": "a", "every": "5m", "tz": format!("+03:00{}", " ".repeat(40))}),
+        ] {
+            assert!(
+                matches!(JobSpec::parse(&body), Err(ScheduleError::Invalid(_))),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_huge_cron_step_does_not_overflow() {
+        let cron = Cron::parse("59/4294967295 * * * *").unwrap();
+        assert_eq!(cron.minutes, 1 << 59);
+        let cron = Cron::parse("*/4294967295 0 * * *").unwrap();
+        assert_eq!(cron.minutes, 1);
+    }
+
+    #[test]
+    fn a_look_with_nothing_due_leaves_nothing_to_write() {
+        let mut s = Scheduler::in_memory();
+        s.set(every("a", "1h", "skip"), false, T0).unwrap();
+        assert!(s.snapshot().is_some(), "a new job is written");
+        assert!(s.snapshot().is_none());
+        for second in 1..100 {
+            assert!(s.due(T0 + second * 1_000, second).is_empty());
+        }
+        assert!(s.snapshot().is_none(), "looking changes nothing on disk");
+        assert_eq!(s.due(T0 + HOUR, 200).len(), 1);
+        assert!(s.snapshot().is_some(), "a delivered tick is written");
+    }
+
+    #[test]
+    fn a_cron_job_down_for_years_counts_without_walking_every_minute() {
+        let mut s = Scheduler::in_memory();
+        s.set(
+            spec(json!({"name": "c", "cron": "* * * * *", "missed": "all"})),
+            false,
+            T0,
+        )
+        .unwrap();
+        let now = T0 + 2 * 366 * DAY_MS + 30_000;
+        let ticks = s.due(now, 0);
+        assert_eq!(ticks.len(), 1);
+        assert_eq!(ticks[0].scheduled_ms, now - 30_000);
+        assert_eq!(ticks[0].missed, MAX_COUNTED);
     }
 
     #[test]

@@ -5,7 +5,11 @@
 //! The host compares the account's Space list (Spaces and groups, with the ones this device
 //! is still fetching) with the last one it saw: a Space new to the list is joined, one whose
 //! state this device now holds is synced, one gone from the list (or no longer a member there)
-//! is left. The list read at a script's `hello` is its baseline, so a restart repeats nothing.
+//! is left. The list read at a script's `hello` is its baseline, so a restart repeats nothing: joins and
+//! leaves while the script (or the host) was down show only in `ready`'s list, which a script
+//! compares with what it kept. A join or a leave counts once it holds for the next look (at
+//! least a beat later), so a Space that drops out for one look (a transient membership or
+//! pending state) makes no `space_left` then `space_joined`.
 //! The cost is one list read per check, never per member or message.
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -72,6 +76,9 @@ pub struct SpaceTracker {
     spaces: BTreeMap<String, SpaceSeen>,
     /// A baseline was read; until then the next look only becomes one.
     known: bool,
+    /// Bound (Spaces whose join or leave the last look saw, until the next look; at most the
+    /// account's Spaces): changes waiting to hold.
+    pending: std::collections::BTreeSet<String>,
 }
 
 impl SpaceTracker {
@@ -80,6 +87,12 @@ impl SpaceTracker {
     pub fn reset(&mut self, now: Option<BTreeMap<String, SpaceSeen>>) {
         self.known = now.is_some();
         self.spaces = now.unwrap_or_default();
+        self.pending.clear();
+    }
+
+    /// A join or leave waits for the next look to hold.
+    pub fn unsettled(&self) -> bool {
+        !self.pending.is_empty()
     }
 
     /// The Spaces last seen.
@@ -94,16 +107,29 @@ impl SpaceTracker {
             return Vec::new();
         }
         let mut changes = Vec::new();
+        let mut pending = std::collections::BTreeSet::new();
+        let mut next = now.clone();
         for (space, before) in &self.spaces {
             if !now.contains_key(space) {
-                changes.push(SpaceChange::Left {
-                    space: space.clone(),
-                    seen: before.clone(),
-                });
+                if self.pending.contains(space) {
+                    changes.push(SpaceChange::Left {
+                        space: space.clone(),
+                        seen: before.clone(),
+                    });
+                } else {
+                    // Gone for one look: kept as it was until the next look agrees.
+                    pending.insert(space.clone());
+                    next.insert(space.clone(), before.clone());
+                }
             }
         }
         for (space, seen) in &now {
             match self.spaces.get(space) {
+                None if !self.pending.contains(space) => {
+                    // New for one look: not taken until the next look agrees.
+                    pending.insert(space.clone());
+                    next.remove(space);
+                }
                 None => {
                     changes.push(SpaceChange::Joined {
                         space: space.clone(),
@@ -123,7 +149,8 @@ impl SpaceTracker {
                 Some(_) => {}
             }
         }
-        self.spaces = now;
+        self.spaces = next;
+        self.pending = pending;
         changes
     }
 
@@ -181,6 +208,13 @@ mod tests {
         })
     }
 
+    /// Two looks at `list`: what a change that holds produces.
+    fn settle(tracker: &mut SpaceTracker, list: &Value) -> Vec<SpaceChange> {
+        let mut changes = tracker.diff(read_spaces(list, |_| false));
+        changes.extend(tracker.diff(read_spaces(list, |_| false)));
+        changes
+    }
+
     fn names(changes: &[SpaceChange]) -> Vec<String> {
         changes
             .iter()
@@ -204,19 +238,19 @@ mod tests {
                 .diff(read_spaces(&answer(&["a"], &["b"]), |_| false))
                 .is_empty()
         );
-        // b arrives, c is joined with its state at once, a is left.
-        let changes = tracker.diff(read_spaces(&answer(&["b", "c"], &[]), |_| false));
+        // b arrives, c is joined with its state at once, a is left (once it holds).
+        let changes = settle(&mut tracker, &answer(&["b", "c"], &[]));
         assert_eq!(
             names(&changes),
             vec![
-                "space_left a",
                 "space_synced b",
+                "space_left a",
                 "space_joined c",
                 "space_synced c"
             ]
         );
         // d appears while being fetched, then arrives.
-        let changes = tracker.diff(read_spaces(&answer(&["b", "c"], &["d"]), |_| false));
+        let changes = settle(&mut tracker, &answer(&["b", "c"], &["d"]));
         assert_eq!(names(&changes), vec!["space_joined d"]);
         assert_eq!(changes[0].event(None)["synced"], false);
         let changes = tracker.diff(read_spaces(&answer(&["b", "c", "d"], &[]), |_| false));
@@ -229,12 +263,45 @@ mod tests {
         tracker.reset(Some(read_spaces(&answer(&["a", "b"], &[]), |_| false)));
         let mut now = answer(&["a", "b", "p"], &[]);
         now["spaces"][1]["isMember"] = json!(false);
+        assert!(tracker.diff(read_spaces(&now, |id| id == "p")).is_empty());
         let changes = tracker.diff(read_spaces(&now, |id| id == "p"));
         assert_eq!(names(&changes), vec!["space_left b"]);
         assert_eq!(changes[0].event(Some("banned"))["reason"], "banned");
         // The held room is joined once it is released.
-        let changes = tracker.diff(read_spaces(&answer(&["a", "p"], &[]), |_| false));
+        let changes = settle(&mut tracker, &answer(&["a", "p"], &[]));
         assert_eq!(names(&changes), vec!["space_joined p", "space_synced p"]);
+    }
+
+    /// A Space that drops out of the list (or appears) for one look only makes no event: a
+    /// change counts once it holds for the next look.
+    #[test]
+    fn a_flap_for_one_look_makes_no_event() {
+        let mut tracker = SpaceTracker::default();
+        tracker.reset(Some(read_spaces(&answer(&["a"], &[]), |_| false)));
+        assert!(
+            tracker
+                .diff(read_spaces(&answer(&[], &[]), |_| false))
+                .is_empty()
+        );
+        assert!(tracker.unsettled());
+        assert!(
+            tracker
+                .diff(read_spaces(&answer(&["a"], &[]), |_| false))
+                .is_empty()
+        );
+        assert!(
+            tracker
+                .diff(read_spaces(&answer(&["a", "b"], &[]), |_| false))
+                .is_empty()
+        );
+        assert!(
+            tracker
+                .diff(read_spaces(&answer(&["a"], &[]), |_| false))
+                .is_empty()
+        );
+        assert!(!tracker.unsettled());
+        let (held, _) = tracker.summary();
+        assert_eq!(held.len(), 1);
     }
 
     #[test]
@@ -246,7 +313,7 @@ mod tests {
                 .diff(read_spaces(&answer(&["a", "b"], &[]), |_| false))
                 .is_empty()
         );
-        let changes = tracker.diff(read_spaces(&answer(&["a"], &[]), |_| false));
+        let changes = settle(&mut tracker, &answer(&["a"], &[]));
         assert_eq!(names(&changes), vec!["space_left b"]);
     }
 
