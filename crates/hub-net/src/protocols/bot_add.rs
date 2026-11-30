@@ -145,9 +145,19 @@ pub enum BotAddClientError {
 /// A bot refuses a connection at its inbound limits before reading any
 /// request: one per endpoint, so a card's connection still closing when the
 /// add dials refuses the add. Such a refusal is tried again a few times,
-/// shortly apart; nothing was delivered, so trying again is safe.
+/// 200 to 400 ms apart (jittered, so clients refused together do not dial
+/// again together); nothing was delivered, so trying again is safe.
 const SLOT_RETRIES: usize = 5;
-const SLOT_RETRY_EVERY: Duration = Duration::from_millis(300);
+const SLOT_RETRY_MIN_MS: u64 = 200;
+const SLOT_RETRY_JITTER_MS: u64 = 200;
+
+/// One wait before dialing again: 200 ms plus up to 200 ms of jitter.
+fn slot_retry_delay() -> Duration {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| u64::from(since.subsec_nanos()));
+    Duration::from_millis(SLOT_RETRY_MIN_MS + nanos % (SLOT_RETRY_JITTER_MS + 1))
+}
 
 /// Whether `error` is the bot's refusal at its inbound limits.
 fn refused_at_inbound_limit(error: &BotAddClientError) -> bool {
@@ -170,7 +180,7 @@ where
         match attempt().await {
             Err(error) if retries < SLOT_RETRIES && refused_at_inbound_limit(&error) => {
                 retries += 1;
-                tokio::time::sleep(SLOT_RETRY_EVERY).await;
+                tokio::time::sleep(slot_retry_delay()).await;
             }
             answer => return answer,
         }
@@ -251,6 +261,15 @@ mod tests {
                 reason: reason.to_vec().into(),
             }),
         ))
+    }
+
+    #[test]
+    fn the_wait_before_dialing_again_is_jittered_within_its_bounds() {
+        for _ in 0..1_000 {
+            let delay = slot_retry_delay();
+            assert!(delay >= Duration::from_millis(200), "{delay:?}");
+            assert!(delay <= Duration::from_millis(400), "{delay:?}");
+        }
     }
 
     #[test]
