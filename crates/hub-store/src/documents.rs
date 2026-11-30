@@ -874,7 +874,7 @@ impl<'store> DocumentRepository<'store> {
                 return Err(DocumentStoreError::DescriptorConflict);
             }
             if current.is_none() {
-                enforce_create_quotas(write, &documents)?;
+                enforce_create_quotas(&write, &documents)?;
             }
             next_revision = current_revision
                 .unwrap_or(0)
