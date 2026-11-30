@@ -31,6 +31,11 @@ use std::{
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 
+/// HTTP sessions one bot holds at once; past it a new session is refused `409`.
+pub const MAX_SESSIONS: usize = 8;
+/// An HTTP session with no request for this long is closed.
+pub const SESSION_IDLE: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
 /// Where the daemon's HTTP listener binds unless told otherwise.
 pub const DEFAULT_LISTEN: &str = "127.0.0.1:8765";
 
@@ -150,12 +155,22 @@ where
 
 type HttpService = StreamableHttpService<BotMcp, LocalSessionManager>;
 
+/// One bot's HTTP service: its sessions, and the gate new sessions pass one at a time.
+#[derive(Clone)]
+struct BotService {
+    /// The engine it serves (a reopened bot gets a new service).
+    engine: usize,
+    service: HttpService,
+    sessions: Arc<LocalSessionManager>,
+    admission: Arc<tokio::sync::Mutex<()>>,
+}
+
 #[derive(Clone)]
 struct HttpState {
     lookup: Lookup,
     /// The listener is a loopback address: the SDK's own Host check stays on.
     loopback: bool,
-    services: Arc<Mutex<HashMap<String, (usize, HttpService)>>>,
+    services: Arc<Mutex<HashMap<String, BotService>>>,
 }
 
 /// The router: `/bots/<bot>/mcp`, authenticated per request. `loopback` keeps the SDK's
@@ -206,30 +221,66 @@ async fn handle(
     }
     // One service per engine (a reopened bot gets a new one, with new sessions).
     let key = Arc::as_ptr(&engine) as usize;
-    let service = {
+    let held = {
         let mut services = state
             .services
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         match services.get(&bot) {
-            Some((held, service)) if *held == key => service.clone(),
+            Some(held) if held.engine == key => held.clone(),
             _ => {
                 let factory_engine = Arc::clone(&engine);
-                let service = StreamableHttpService::new(
-                    move || Ok(BotMcp::new(Arc::clone(&factory_engine), "http")),
-                    Arc::new(LocalSessionManager::default()),
-                    if state.loopback {
-                        StreamableHttpServerConfig::default()
-                    } else {
-                        StreamableHttpServerConfig::default().disable_allowed_hosts()
-                    },
-                );
-                services.insert(bot.clone(), (key, service.clone()));
-                service
+                let mut manager = LocalSessionManager::default();
+                manager.session_config.keep_alive = Some(SESSION_IDLE);
+                let sessions = Arc::new(manager);
+                let held = BotService {
+                    engine: key,
+                    service: StreamableHttpService::new(
+                        move || Ok(BotMcp::new(Arc::clone(&factory_engine), "http")),
+                        Arc::clone(&sessions),
+                        if state.loopback {
+                            StreamableHttpServerConfig::default()
+                        } else {
+                            StreamableHttpServerConfig::default().disable_allowed_hosts()
+                        },
+                    ),
+                    sessions,
+                    admission: Arc::default(),
+                };
+                services.insert(bot.clone(), held.clone());
+                held
             }
         }
     };
-    service.handle(request).await.map(Body::new).into_response()
+    // A POST without a session id opens a new session: at most MAX_SESSIONS per bot, counted
+    // and opened one at a time so two cannot pass the cap together.
+    let opens = request.method() == axum::http::Method::POST
+        && !request.headers().contains_key("mcp-session-id");
+    if !opens {
+        return held
+            .service
+            .handle(request)
+            .await
+            .map(Body::new)
+            .into_response();
+    }
+    let _admission = held.admission.lock().await;
+    if held.sessions.sessions.read().await.len() >= MAX_SESSIONS {
+        return (
+            StatusCode::CONFLICT,
+            format!(
+                "this bot already has {MAX_SESSIONS} MCP sessions; close one (DELETE) or wait \
+                 until one is idle for {} minutes",
+                SESSION_IDLE.as_secs() / 60
+            ),
+        )
+            .into_response();
+    }
+    held.service
+        .handle(request)
+        .await
+        .map(Body::new)
+        .into_response()
 }
 
 /// Serves MCP over HTTP on `listener` until the task is dropped.
@@ -311,6 +362,18 @@ mod tests {
         assert_eq!(
             status(address, "/bots/helper/mcp", &[("Authorization", &auth)]).await,
             200
+        );
+        // At most MAX_SESSIONS sessions per bot: the next initialize is refused.
+        for _ in 1..MAX_SESSIONS {
+            assert_eq!(
+                status(address, "/bots/helper/mcp", &[("Authorization", &auth)]).await,
+                200
+            );
+        }
+        assert_eq!(
+            status(address, "/bots/helper/mcp", &[("Authorization", &auth)]).await,
+            409,
+            "past the session cap a new session is refused"
         );
         engine.disable().await.unwrap();
         assert_eq!(

@@ -121,6 +121,7 @@ pub struct BotHost {
     ai_status_answered: Mutex<BTreeMap<String, Instant>>,
     /// Every routed event of another account, for the bot's MCP server (its own watch ring),
     /// whether a script runs or not; nothing is sent while nobody listens.
+    #[cfg(feature = "mcp")]
     mcp_events: tokio::sync::broadcast::Sender<Routed>,
     /// One consent change at a time: presses run in their own tasks.
     consent_gate: tokio::sync::Mutex<()>,
@@ -595,6 +596,7 @@ impl BotHost {
             pending_rooms: Mutex::new(BTreeSet::new()),
             consents: Consents::open(&dir),
             ai_status_answered: Mutex::new(BTreeMap::new()),
+            #[cfg(feature = "mcp")]
             mcp_events: tokio::sync::broadcast::channel(256).0,
             consent_gate: tokio::sync::Mutex::new(()),
         })
@@ -885,6 +887,7 @@ impl BotHost {
                         if self.host_command(&event).await {
                             continue;
                         }
+                        #[cfg(feature = "mcp")]
                         self.tap_mcp(&event);
                         if self.is_running() {
                             self.dispatch(event);
@@ -1780,12 +1783,14 @@ impl BotHost {
     }
 
     /// Every routed event of another account from now on, for the bot's MCP server.
+    #[cfg(feature = "mcp")]
     pub fn subscribe_mcp_events(&self) -> tokio::sync::broadcast::Receiver<Routed> {
         self.mcp_events.subscribe()
     }
 
     /// Hands `routed` to the MCP server when one listens: never the bot's own actions, never a
     /// room still pending verification.
+    #[cfg(feature = "mcp")]
     fn tap_mcp(&self, routed: &Routed) {
         if self.mcp_events.receiver_count() == 0
             || routed.actor.is_none()
