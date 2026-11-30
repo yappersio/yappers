@@ -341,6 +341,18 @@ fn fill_live_pins(
     actor: AccountId,
     count: usize,
 ) {
+    fill_live_pins_from(store, account, peer, actor, count, None);
+}
+
+/// [`fill_live_pins`], the oldest pin naming `first` (a held message) when given.
+fn fill_live_pins_from(
+    store: &Store,
+    account: AccountId,
+    peer: AccountId,
+    actor: AccountId,
+    count: usize,
+    first: Option<DeliveryId>,
+) {
     let write = store.database().begin_write().unwrap();
     {
         let mut table = write.open_table(schema::MESSAGE_ARCHIVE_DM_PINS).unwrap();
@@ -348,7 +360,10 @@ fn fill_live_pins(
             .open_table(schema::MESSAGE_ARCHIVE_DM_PINNED_BY_TIME)
             .unwrap();
         for position in 0..count {
-            let target = target_of(position);
+            let target = match first {
+                Some(first) if position == 0 => first,
+                _ => target_of(position),
+            };
             let pin = ArchivedPin {
                 target,
                 pinned: true,
@@ -371,6 +386,14 @@ fn fill_live_pins(
                         pin.pin_delivery_id,
                     )
                     .as_slice(),
+                    target.as_bytes().as_slice(),
+                )
+                .unwrap();
+            write
+                .open_table(schema::MESSAGE_ARCHIVE_DM_PIN_LIVE_BY_AUTHOR)
+                .unwrap()
+                .insert(
+                    super::super::pins::live_key(account, peer, &pin).as_slice(),
                     target.as_bytes().as_slice(),
                 )
                 .unwrap();
@@ -403,11 +426,17 @@ fn a_peers_full_share_never_blocks_own_pins() {
         ),
         PinOutcome::Applied
     );
+    // The peer's newer pin displaces its own oldest live pin into the pending set.
     assert_eq!(
         apply_by(
             &store, account, peer, peer, targets[1], true, 9_001, [2; 16]
         ),
-        PinOutcome::OverCap
+        PinOutcome::Applied
+    );
+    assert_eq!(row(&store, account, peer, target_of(0)), None);
+    assert_eq!(
+        table_rows(&store, schema::MESSAGE_ARCHIVE_DM_PIN_LIVE_BY_AUTHOR),
+        super::super::pins::MAX_DM_PINS_PER_AUTHOR + 1
     );
 }
 
@@ -607,4 +636,155 @@ fn pin_churn_past_twice_the_share_keeps_one_row() {
     }
     assert_eq!(table_rows(&store, schema::MESSAGE_ARCHIVE_DM_PINS), 1);
     assert_eq!(row(&store, account, peer, targets[0]), Some(true));
+}
+
+/// Never-brick R9 (re-review 2026-11-30): at a full share the author's newest pins are live
+/// whatever order its pins and unpins arrive in. X is older than every live pin, Y newer, and
+/// an unpin of Y then frees Y's slot again.
+#[test]
+fn at_a_full_share_the_newest_pins_are_live_in_any_order() {
+    let max = super::super::pins::MAX_DM_PINS_PER_AUTHOR;
+    let mut outcomes = std::collections::BTreeSet::new();
+    for order in [
+        [0, 1, 2],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 1, 0],
+        [0, 2, 1],
+        [2, 0, 1],
+    ] {
+        let (_dir, store, account, peer, targets) = fixture(3);
+        fill_live_pins_from(&store, account, peer, peer, max, Some(targets[2]));
+        let records = [
+            (targets[0], true, 500_u64, [1_u8; 16]),
+            (targets[1], true, 9_000, [2; 16]),
+            (targets[1], false, 9_100, [3; 16]),
+        ];
+        for index in order {
+            let (target, pinned, at, delivery) = records[index];
+            apply_by(&store, account, peer, peer, target, pinned, at, delivery);
+        }
+        outcomes.insert((
+            row(&store, account, peer, targets[0]),
+            row(&store, account, peer, targets[1]),
+            row(&store, account, peer, targets[2]),
+            table_rows(&store, schema::MESSAGE_ARCHIVE_DM_PIN_LIVE_BY_AUTHOR),
+        ));
+    }
+    let outcomes: Vec<_> = outcomes.into_iter().collect();
+    assert_eq!(outcomes.len(), 1, "{outcomes:?}");
+    // Y's unpin wins, so the share holds the newest pins: every fill stays live (a fill Y
+    // displaced comes back when Y is unpinned) and X, older than all of them, waits.
+    let (x, y, oldest_fill, live) = outcomes[0];
+    assert_eq!(y, Some(false));
+    assert_eq!(oldest_fill, Some(true));
+    assert_eq!(x, None);
+    assert_eq!(live, max);
+}
+
+/// Never-brick R9 (re-review): a full pending window drops the author's oldest pin, never its
+/// unpin of a message not held, so an older pin can never come back on one device only.
+#[test]
+fn a_full_pending_window_never_drops_an_unpin() {
+    let max = super::super::pins::MAX_DM_PENDING_PINS_PER_AUTHOR;
+    let device = test_device(1);
+    let account = test_account(1);
+    let peer = test_account(2);
+    let late = envelope(&device, account, peer, LocalMessageDirection::Outgoing, 9);
+    let mut outcomes = std::collections::BTreeSet::new();
+    for unpin_first in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(dir.path())).unwrap();
+        let unpin = || {
+            apply_by(
+                &store,
+                account,
+                peer,
+                peer,
+                late.delivery_id,
+                false,
+                100,
+                [5; 16],
+            );
+        };
+        if unpin_first {
+            unpin();
+        }
+        for position in 0..max + 10 {
+            apply_by(
+                &store,
+                account,
+                peer,
+                peer,
+                target_of(position),
+                true,
+                1_000 + position as u64,
+                delivery_of(position),
+            );
+        }
+        if !unpin_first {
+            unpin();
+        }
+        // An older pin of the same message arrives late, then the message.
+        apply_by(
+            &store,
+            account,
+            peer,
+            peer,
+            late.delivery_id,
+            true,
+            50,
+            [6; 16],
+        );
+        insert(
+            &store,
+            &device,
+            account,
+            LocalMessageDirection::Outgoing,
+            &late,
+            &text_body("late"),
+            1_009,
+        )
+        .unwrap();
+        outcomes.insert(row(&store, account, peer, late.delivery_id));
+    }
+    assert_eq!(outcomes.into_iter().collect::<Vec<_>>(), vec![Some(false)]);
+}
+
+/// Never-brick R9 (re-review): two newer pins racing for the author's last free slot both end
+/// live, whichever arrives first; the author's oldest live pin waits instead.
+#[test]
+fn two_pins_racing_for_the_last_slot_end_the_same_in_either_order() {
+    let max = super::super::pins::MAX_DM_PINS_PER_AUTHOR;
+    let mut outcomes = std::collections::BTreeSet::new();
+    for x_first in [true, false] {
+        let (_dir, store, account, peer, targets) = fixture(3);
+        fill_live_pins_from(&store, account, peer, peer, max - 1, Some(targets[2]));
+        let x = || {
+            apply_by(
+                &store, account, peer, peer, targets[0], true, 9_000, [1; 16],
+            )
+        };
+        let y = || {
+            apply_by(
+                &store, account, peer, peer, targets[1], true, 9_100, [2; 16],
+            )
+        };
+        if x_first {
+            x();
+            y();
+        } else {
+            y();
+            x();
+        }
+        outcomes.insert((
+            row(&store, account, peer, targets[0]),
+            row(&store, account, peer, targets[1]),
+            row(&store, account, peer, targets[2]),
+        ));
+    }
+    assert_eq!(
+        outcomes.into_iter().collect::<Vec<_>>(),
+        vec![(Some(true), Some(true), None)]
+    );
 }
