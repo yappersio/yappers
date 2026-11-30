@@ -1219,6 +1219,13 @@ fn a_poll_question_and_options_pass_the_word_filter() {
         )
         .expect("create a poll");
     catch_up(&member, &owner, room, channel);
+    // Before its definition is held, the poll's wake waits: its options are not judged yet.
+    let early = owner
+        .rooms()
+        .space_wake_message_facts(owner.device(), room, channel, sent.operation_id)
+        .expect("read the wake facts")
+        .expect("the message is known");
+    assert!(early.poll_pending && !early.held_for_review);
     move_poll(&member, &owner, room, channel, sent.operation_id);
     for account in [&owner, &member] {
         let view = view_of(account, room, channel, sent.message_id);
@@ -1234,5 +1241,5 @@ fn a_poll_question_and_options_pass_the_word_filter() {
         .space_wake_message_facts(owner.device(), room, channel, sent.operation_id)
         .expect("read the wake facts")
         .expect("the message is known");
-    assert!(facts.held_for_review);
+    assert!(facts.held_for_review && !facts.poll_pending);
 }

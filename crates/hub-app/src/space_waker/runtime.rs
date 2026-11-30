@@ -219,6 +219,13 @@ impl SpaceWaker {
         if facts.deleted || facts.held_for_review || facts.newcomer {
             return;
         }
+        // External findings 5, B9: a poll whose options are not judged yet waits, within the
+        // message's age bound, for its definition.
+        if facts.poll_pending {
+            self.pending
+                .insert((room_id, channel_id, operation), (now, created_at_ms));
+            return;
+        }
         let Some(index) = room_index(&self.app, &mut self.rooms, room_id, now_ms) else {
             return;
         };

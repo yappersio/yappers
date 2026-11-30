@@ -1413,6 +1413,22 @@ fn automod_counts_the_people_and_roles_references_name() {
             .held_reasons
             .is_empty()
     );
+    // References to accounts that are no members are dropped by the honest send, so no reader
+    // counts them, and neither does the composer.
+    let strangers: Vec<TextRef> = (0..3_u8)
+        .map(|index| TextRef {
+            start: usize::from(index) * 4,
+            end: usize::from(index) * 4 + 3,
+            target: TextRefTarget::Member(AccountId::from_bytes([0x90 + index; 32])),
+        })
+        .collect();
+    assert!(
+        rooms
+            .check_outgoing_text(room_id, text, &strangers)
+            .expect("check a send")
+            .held_reasons
+            .is_empty()
+    );
     rooms
         .ensure_writer_lane(member.device(), room_id, channel_id, base + 3 * MINUTE_MS)
         .expect("open the writer lane");

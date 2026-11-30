@@ -2717,6 +2717,18 @@ async fn member_names_are_masked_by_the_space_word_filter() {
         name_of(&owner, room_id, owner_id).as_deref(),
         Some("Salak Owner")
     );
+    let finds = |query: &str| {
+        owner
+            .app
+            .scoped_rooms()
+            .search_space_members(room_id, query, None, 10)
+            .expect("search the members")
+            .members
+            .into_iter()
+            .map(|member| member.account_id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(finds("salak"), [owner_id]);
     let rule = super::word_filter::ScopedWordFilterRule {
         entries: vec![RoomWordFilterEntry {
             text: BoundedString::new("salak".to_owned()).expect("an entry"),
@@ -2735,6 +2747,9 @@ async fn member_names_are_masked_by_the_space_word_filter() {
         name_of(&owner, room_id, owner_id).as_deref(),
         Some("*** Owner")
     );
+    // A search finds names as shown: the filtered word finds nobody.
+    assert!(finds("salak").is_empty());
+    assert_eq!(finds("own"), [owner_id]);
     let state = super::governance::state(&owner.app, room_id).unwrap();
     assert_eq!(
         super::member_profiles::member_display_name(

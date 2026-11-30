@@ -53,7 +53,7 @@ use super::{
     text_refs::{ScopedTextReferenceTarget, ShownRef},
 };
 use crate::StateInvalidationScope;
-use hub_core::channel_message_payload::{TextRef, TextRefTarget};
+use hub_core::channel_message_payload::{TextRef, TextRefTarget, valid_text_refs};
 
 /// Why AutoMod holds or blocks a message; the review queue names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -517,22 +517,32 @@ impl ScopedRoomUseCases {
         if state.automod_versions().is_empty() || text.is_empty() {
             return Vec::new();
         }
-        // The usable people and role references of the text, as a reader takes them.
-        let usable: Vec<TextRef> = refs
-            .iter()
-            .copied()
-            .filter(|reference| reference.fits(text))
-            .collect();
-        let named: Vec<ShownRef> = usable
+        // The people and role references the honest send signs -- usable in the text, as a
+        // reader takes them (`valid_text_refs`), naming a current member or a standing role, as
+        // `text_refs::author_text_refs` keeps them -- so the composer counts what every reader
+        // of the sent message counts (external findings 5, B10).
+        let mut ordered = refs.to_vec();
+        ordered.sort_by_key(|reference| reference.start);
+        let mut ext = hub_core::channel_message_payload::ChannelMessagePayloadExt::default();
+        ext.set_text_refs(&ordered);
+        let named: Vec<ShownRef> = valid_text_refs(text, &ext)
             .into_iter()
             .filter_map(|reference| {
                 let target = match reference.target {
-                    TextRefTarget::Member(account_id) => ScopedTextReferenceTarget::Member {
-                        account_id,
-                        named: false,
-                    },
-                    TextRefTarget::Role(role_id) => ScopedTextReferenceTarget::Role { role_id },
-                    TextRefTarget::Channel(_) => return None,
+                    TextRefTarget::Member(account_id) if state.is_member(account_id) => {
+                        ScopedTextReferenceTarget::Member {
+                            account_id,
+                            named: false,
+                        }
+                    }
+                    TextRefTarget::Role(role_id) if state.role(role_id).is_some() => {
+                        ScopedTextReferenceTarget::Role { role_id }
+                    }
+                    TextRefTarget::Member(_)
+                    | TextRefTarget::Role(_)
+                    | TextRefTarget::Channel(_) => {
+                        return None;
+                    }
                 };
                 Some(ShownRef {
                     start: reference.start,
