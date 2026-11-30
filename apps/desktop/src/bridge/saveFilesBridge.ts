@@ -81,9 +81,15 @@ export async function saveSpaceTemplate(
 
 /**
  * Saves a sticker pack zip (the sticker pack maker's file) to a file the user picks, named
- * `<packId>.zip`. Desktop only; `null`: the user cancelled.
+ * `<packId>.zip`; `null`: the user cancelled. Android stages it for the system picker, as the
+ * other mobile file saves do.
  */
 export async function saveStickerPack(bytes: Uint8Array, packId: string): Promise<SavedFile | null> {
+  if (isMobileRuntime()) {
+    const saved = await saveViaAndroidPicker(`${packId}.zip`, "application/zip", () =>
+      invoke<unknown>("save_sticker_pack", { bytes: Array.from(bytes), packId }).then(parseSavedFile));
+    return saved === null ? null : { destination: saved.name };
+  }
   return invoke<unknown>("save_sticker_pack", bytes, { headers: { "x-yappers-pack-id": packId } }).then(parseSavedFile);
 }
 

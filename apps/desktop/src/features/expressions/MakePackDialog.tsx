@@ -5,7 +5,6 @@ import { commandErrorCode } from "../../bridge/commandErrors";
 import { saveStickerPack } from "../../bridge/saveFilesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { commandErrorMessage } from "../../i18n/commandErrors";
-import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { LICENSES } from "../../shared/stickerPack/core.mjs";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { HubSelect } from "../../shared/ui/overlay/HubSelect";
@@ -83,7 +82,6 @@ export function MakePackDialog({
   const [tried, setTried] = useState(false);
   const abort = useRef<AbortController | null>(null);
   const thumbnails = useThumbnails(drafts);
-  const canExport = !isMobileRuntime();
 
   const cover = drafts.some((draft) => draft.key === coverKey) ? coverKey : (drafts[0]?.key ?? "");
   const problems = saveProblems(name, drafts);
@@ -286,33 +284,31 @@ export function MakePackDialog({
             ))}
           </ol>
         )}
-        {canExport && (
-          <section className="hub-sticker-maker-export" aria-label={text.exportTitle}>
-            <h3 data-type="caption" className="hub-expression-sticker-heading">{text.exportTitle}</h3>
-            <p className="hub-sticker-import-note">{text.exportHint}</p>
-            <div className="hub-sticker-maker-export-fields">
-              <HubTextField
-                aria-label={text.author}
-                placeholder={text.author}
-                value={author}
-                disabled={busy}
-                onChange={(event) => setAuthor(stickerTitle(event.target.value))}
-              />
-              <HubSelect
-                label={text.license}
-                labelVisibility="hidden"
-                value={license}
-                onValueChange={setLicense}
-                options={LICENSES.map((value) => ({ value, label: value }))}
-                placeholder={text.license}
-                disabled={busy}
-              />
-              <HubButton type="button" variant="secondary" onClick={exportFile} disabled={busy}>
-                {text.export}
-              </HubButton>
-            </div>
-          </section>
-        )}
+        <section className="hub-sticker-maker-export" aria-label={text.exportTitle}>
+          <h3 data-type="caption" className="hub-expression-sticker-heading">{text.exportTitle}</h3>
+          <p className="hub-sticker-import-note">{text.exportHint}</p>
+          <div className="hub-sticker-maker-export-fields">
+            <HubTextField
+              aria-label={text.author}
+              placeholder={text.author}
+              value={author}
+              disabled={busy}
+              onChange={(event) => setAuthor(stickerTitle(event.target.value))}
+            />
+            <HubSelect
+              label={text.license}
+              labelVisibility="hidden"
+              value={license}
+              onValueChange={setLicense}
+              options={LICENSES.map((value) => ({ value, label: value }))}
+              placeholder={text.license}
+              disabled={busy}
+            />
+            <HubButton type="button" variant="secondary" onClick={exportFile} disabled={busy}>
+              {text.export}
+            </HubButton>
+          </div>
+        </section>
       </div>
     </HubDialog>
   );

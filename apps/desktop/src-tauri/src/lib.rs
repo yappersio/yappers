@@ -946,6 +946,8 @@ pub fn run() {
             #[cfg(any(target_os = "android", target_os = "ios"))]
             save_file_commands::android::save_space_template,
             #[cfg(any(target_os = "android", target_os = "ios"))]
+            save_file_commands::android::save_sticker_pack,
+            #[cfg(any(target_os = "android", target_os = "ios"))]
             save_file_commands::android::save_recovery_words,
             #[cfg(any(target_os = "android", target_os = "ios"))]
             save_file_commands::android::export_account_backup,

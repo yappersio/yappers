@@ -412,6 +412,23 @@ const MAX_STICKER_PACK_BYTES: usize = crate::sticker_pack_file::PACK_ARCHIVE_MAX
 /// The request header that names the pack (its id; the file is `<id>.zip`).
 pub(crate) const STICKER_PACK_ID_HEADER: &str = "x-yappers-pack-id";
 
+/// A pack id's file name: letters, digits and -, at most 48, with a fallback for an empty id.
+fn sticker_pack_file_name(id: &str) -> String {
+    let id: String = id
+        .chars()
+        .filter(|char| char.is_ascii_alphanumeric() || *char == '-')
+        .take(48)
+        .collect();
+    format!(
+        "{}.zip",
+        if id.is_empty() {
+            "sticker-pack"
+        } else {
+            id.as_str()
+        }
+    )
+}
+
 /// Saves a sticker pack zip (the request's raw body, written by the sticker pack maker) to a file
 /// the user picks, named after the pack id the `x-yappers-pack-id` header carries. The size is
 /// checked before the dialog opens.
@@ -435,19 +452,7 @@ pub async fn save_sticker_pack(
             .unwrap_or_default()
             .to_owned()
     };
-    let id: String = header(STICKER_PACK_ID_HEADER)
-        .chars()
-        .filter(|char| char.is_ascii_alphanumeric() || *char == '-')
-        .take(48)
-        .collect();
-    let file_name = format!(
-        "{}.zip",
-        if id.is_empty() {
-            "sticker-pack"
-        } else {
-            id.as_str()
-        }
-    );
+    let file_name = sticker_pack_file_name(&header(STICKER_PACK_ID_HEADER));
     let bytes = bytes.clone();
     let _dialog = DialogGuard::take()?;
     let Some(path) = pick_destination(app, file_name, "ZIP".to_owned()).await? else {
