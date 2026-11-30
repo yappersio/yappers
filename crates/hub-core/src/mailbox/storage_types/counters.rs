@@ -4,7 +4,7 @@ use super::super::mailbox_body;
 
 mailbox_body! {
     /// Global logical reservations; physical file headroom is checked separately.
-    GlobalUsage, max=181, ext=64, {
+    GlobalUsage, max=121, ext=64, {
         /// Accepted live or terminal identities whose replay fences are reserved.
         terminal_entries:u64,
         /// Bytes reserved for terminal records and expiry indexes.
@@ -20,22 +20,6 @@ mailbox_body! {
         /// Allocations with any charged record bytes; empty allocations never
         /// dilute the record fair share.
         record_allocations:u32,
-        /// Control bytes held above the per-allocation floors (fair share).
-        control_excess:u64,
-        /// Allocations holding control bytes above their floor.
-        control_holders:u32,
-        /// Record bytes held above the per-allocation floors (fair share).
-        record_excess:u64,
-        /// Allocations holding record bytes above their floor.
-        record_holders:u32,
-        /// Replay fences held above the per-allocation floors (fair share).
-        terminal_excess:u64,
-        /// Allocations holding replay fences above their floor.
-        terminal_holders:u32,
-        /// Ordinary inbox bytes held above the per-allocation floors (fair share).
-        body_excess:u64,
-        /// Allocations holding inbox bytes above their floor.
-        body_holders:u32,
     }
 }
 
@@ -50,14 +34,6 @@ impl GlobalUsage {
             resident_body_bytes: 0,
             allocations: 0,
             record_allocations: 0,
-            control_excess: 0,
-            control_holders: 0,
-            record_excess: 0,
-            record_holders: 0,
-            terminal_excess: 0,
-            terminal_holders: 0,
-            body_excess: 0,
-            body_holders: 0,
             ext: Default::default(),
         }
     }

@@ -40,6 +40,8 @@ pub(crate) const RECORD_HEADS: BytesTable = TableDefinition::new("mailbox.record
 pub(crate) const RECORD_PAGES: BytesTable = TableDefinition::new("mailbox.record_pages");
 pub(crate) const RECORD_GC: BytesTable = TableDefinition::new("mailbox.record_gc");
 pub(crate) const RECORD_RETIRED: BytesTable = TableDefinition::new("mailbox.record_retired");
+/// One standing row per installed allocation (`standing.rs`).
+pub(crate) const STANDING: BytesTable = TableDefinition::new("mailbox.standing");
 /// Rows maintenance could not process, moved aside verbatim (`quarantine.rs`).
 pub(crate) const QUARANTINE: BytesTable = TableDefinition::new("mailbox.quarantine");
 
@@ -80,6 +82,7 @@ pub(crate) const MESSAGE_TABLES: &[BytesTable] = &[
     RECORD_GC,
     RECORD_RETIRED,
     QUARANTINE,
+    STANDING,
 ];
 
 pub(crate) fn slot_key(allocation: AllocationId, slot: SlotId) -> [u8; 48] {

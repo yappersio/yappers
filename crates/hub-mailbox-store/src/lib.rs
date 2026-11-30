@@ -47,6 +47,7 @@ pub(crate) mod schema;
 mod signup;
 mod slot_counts;
 mod slots;
+mod standing;
 mod statistics;
 pub use statistics::Statistics;
 pub(crate) mod tables;

@@ -32,6 +32,7 @@ impl Store {
                 expired_items: 0,
                 more_due_work: true,
                 quarantined: 1,
+                quarantine_stopped: false,
             }))
     }
     fn sweep_expired_work_tx(
@@ -55,27 +56,33 @@ impl Store {
         let mut advanced = false;
         for (key, _) in rows {
             at.set(Some((schema::EXPIRY, key.clone())));
-            let deadline = tables::u64_value(key.get(..8).ok_or(StoreError::Integrity)?)?;
+            let deadline = key
+                .get(..8)
+                .and_then(|bytes| bytes.try_into().ok())
+                .map(u64::from_be_bytes)
+                .ok_or(StoreError::RowShape)?;
             if deadline >= now {
                 cursor = None;
                 break;
             }
             let id = CopyId::from_bytes(
                 key.get(8..40)
-                    .ok_or(StoreError::Integrity)?
+                    .ok_or(StoreError::RowShape)?
                     .try_into()
-                    .map_err(|_| StoreError::Integrity)?,
+                    .map_err(|_| StoreError::RowShape)?,
             );
-            let tag = *key.get(40).ok_or(StoreError::Integrity)?;
+            let tag = *key.get(40).ok_or(StoreError::RowShape)?;
             if key.len() != 41 {
-                return Err(StoreError::Integrity);
+                return Err(StoreError::RowShape);
             }
             cursor = Some(key.clone());
             match tag {
                 0 => match data::metadata(tx, id) {
                     Ok(Some(row)) => {
+                        // An index row that disagrees with its copy is that
+                        // row's own fault.
                         if data::fence(row.header.decode()?.not_after)? != deadline {
-                            return Err(StoreError::Integrity);
+                            return Err(StoreError::RowShape);
                         }
                         data::terminalize_copy_tx(tx, &row, true)?;
                         removed += 1;
@@ -87,12 +94,13 @@ impl Store {
                         advanced = true;
                     }
                     Err(error) if tables::unknown(&error) => {}
+                    Err(StoreError::Canonical(_)) => return Err(StoreError::RowShape),
                     Err(error) => return Err(error),
                 },
                 1 => {
                     if let Some((tombstone_key, not_after)) = data::tombstone(tx, id)? {
                         if data::fence(not_after)? != deadline {
-                            return Err(StoreError::Integrity);
+                            return Err(StoreError::RowShape);
                         }
                         let allocation = AllocationId::from_bytes(
                             tombstone_key
@@ -137,6 +145,7 @@ impl Store {
             expired_items,
             more_due_work: advanced && more_due_work,
             quarantined: 0,
+            quarantine_stopped: false,
         })
     }
 }

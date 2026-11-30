@@ -113,6 +113,10 @@ impl Scheduler {
         ) {
             Ok(lease) => lease,
             Err(error) => {
+                if matches!(error, StoreError::Poisoned) {
+                    // MB-19: a poisoned admission lock stops the service.
+                    self.shared.stop_poisoned();
+                }
                 self.shared.stats.refused(&error);
                 return Err(error.into());
             }
@@ -126,9 +130,20 @@ impl Scheduler {
             if let Some(copy_id) = scope.copy_id {
                 input.observation = input.observation.with_copy(copy_id);
             }
+            let established = match scope.allocation {
+                Some(allocation) => shared.established(allocation)?,
+                None => false,
+            };
             Ok::<_, StoreError>((
                 input,
-                lease.bind(scope.allocation)?.bind_grant(scope.grant)?,
+                lease
+                    .bind_with(scope.allocation, established)
+                    .inspect_err(|error| {
+                        if matches!(error, StoreError::Poisoned) {
+                            shared.stop_poisoned();
+                        }
+                    })?
+                    .bind_grant(scope.grant)?,
                 guard,
             ))
         })

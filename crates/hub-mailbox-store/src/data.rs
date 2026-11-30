@@ -136,14 +136,12 @@ pub(crate) fn charge(tx: &WriteTransaction, row: &CopyMetaRow, adding: bool) -> 
             .ok_or(StoreError::Integrity)?
     };
     if row.pool == PoolKind::ORDINARY {
-        // SRV-04: past its floor, an allocation's inbox only draws on its
-        // fair share of the store-wide resident budget.
-        let used = global.resident_body_bytes;
+        // SRV-04: under pressure only established allocations' inboxes grow.
         crate::fair::admit(
             tx,
             crate::fair::Budget::Bodies,
-            &mut global,
-            used,
+            global.resident_body_bytes,
+            row.allocation,
             allocation.resident_bytes,
             value.bytes,
         )?;
@@ -234,7 +232,10 @@ pub(crate) fn release_copy_tx(
 ) -> Result<bool> {
     let held = row.holder_evidence || matches!(release, Release::LastBit { stored: true, .. });
     let Release::LastBit { bit, .. } = release else {
-        if !held {
+        // MB-15: a copy one device holds is still owed to every sibling
+        // device with a pending bit; quota eviction waits for them. (A full
+        // stranger pool may still displace a delivered request.)
+        if !held || (matches!(release, Release::Evict) && row.pending_bitmap != 0) {
             return Ok(false);
         }
         terminalize_copy_tx(tx, row, false)?;
@@ -342,17 +343,10 @@ pub(crate) fn release_terminal(tx: &WriteTransaction, allocation: AllocationId) 
         schema::ALLOCATION_USAGE,
         allocation.as_bytes(),
     )? {
-        let old = own.terminal_entries;
-        own.terminal_entries = old.checked_sub(1).ok_or(StoreError::Integrity)?;
-        let used = global.terminal_entries;
-        crate::fair::admit(
-            tx,
-            crate::fair::Budget::Terminal,
-            &mut global,
-            used,
-            old,
-            own.terminal_entries,
-        )?;
+        own.terminal_entries = own
+            .terminal_entries
+            .checked_sub(1)
+            .ok_or(StoreError::Integrity)?;
         counters::put_allocation_usage(tx, allocation, &own)?;
     }
     counters::put_global(tx, &global)

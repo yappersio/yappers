@@ -36,36 +36,12 @@ pub(crate) fn put_allocation_usage(
 /// holders and the fair-share excess exact. Admission is checked before, by
 /// the record policy, which credits a replacement's temporary overlap.
 pub(crate) fn set_record_bytes(
-    tx: &impl ReadTables,
     global: &mut GlobalUsage,
     usage: &mut AllocationUsage,
     value: u64,
 ) -> Result<()> {
-    crate::fair::track(
-        tx,
-        crate::fair::Budget::Records,
-        global,
-        usage.record_bytes,
-        value,
-    )?;
-    let was = usage.record_bytes > 0;
-    let is = value > 0;
+    crate::fair::track_records(global, usage.record_bytes, value)?;
     usage.record_bytes = value;
-    match (was, is) {
-        (false, true) => {
-            global.record_allocations = global
-                .record_allocations
-                .checked_add(1)
-                .ok_or(StoreError::Integrity)?;
-        }
-        (true, false) => {
-            global.record_allocations = global
-                .record_allocations
-                .checked_sub(1)
-                .ok_or(StoreError::Integrity)?;
-        }
-        _ => {}
-    }
     Ok(())
 }
 
@@ -78,17 +54,24 @@ impl Store {
             return Ok(None);
         }
         Ok(Some(crate::work_floor::Fill {
-            installed: u64::from(global(&self.db.begin_read()?)?.allocations),
-            admitted: self.config.admitted_allocations(),
+            percent: crate::fair::fill_percent(&self.config, &global(&self.db.begin_read()?)?),
             min_bits: self.config.signup_min_bits,
         }))
     }
 
-    /// Whether one more allocation can be installed with its floors.
-    pub(crate) fn has_allocation_room(&self) -> Result<bool> {
+    /// Whether a new allocation can be admitted: below the labelled sanity
+    /// bound on their number, and (public) while the control budget an empty
+    /// allocation draws on is below the pressure line, since a new
+    /// allocation is unestablished and would be refused past it.
+    pub(crate) fn new_allocation_room(&self) -> Result<bool> {
         use redb::ReadableDatabase;
-        Ok(u64::from(global(&self.db.begin_read()?)?.allocations)
-            < self.config.admitted_allocations())
+        let global = global(&self.db.begin_read()?)?;
+        Ok(global.allocations < crate::config::MAX_ALLOCATIONS
+            && (!self.config.is_public()
+                || !crate::fair::under_pressure(
+                    global.control_bytes,
+                    crate::fair::Budget::Control.total(&self.config),
+                )))
     }
 
     pub(crate) fn change_control_charge(
@@ -113,14 +96,12 @@ impl Store {
         if new > old && own.control_bytes > self.config.control_bytes_per_allocation {
             return Err(StoreError::Quota);
         }
-        // SRV-02: past its floor, an allocation only draws on its fair share
-        // of the store-wide control budget.
-        let used = total.control_bytes;
+        // SRV-02: under pressure only established allocations grow.
         crate::fair::admit(
             tx,
             crate::fair::Budget::Control,
-            &mut total,
-            used,
+            total.control_bytes,
+            id,
             own.control_bytes
                 .checked_add(old)
                 .and_then(|value| value.checked_sub(new))

@@ -162,6 +162,8 @@ async fn a_poisoned_lock_stops_the_service_for_a_restart() {
         panic!("dependency panic while the maintenance cursor is held");
     })
     .join();
+    // The next maintenance turn meets the poisoned lock and stops the service.
+    assert!(!service.shared.maintain());
     assert!(matches!(service.shared.store(), Err(StoreError::Poisoned)));
     tokio::time::timeout(Duration::from_secs(1), service.storage_failed())
         .await

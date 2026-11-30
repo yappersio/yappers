@@ -212,3 +212,12 @@ fn waiting_key(allocation: AllocationId) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests;
+
+/// The control bytes an empty allocation (roster and one device) is charged:
+/// its whole canonical roster bound plus one slot reservation.
+#[cfg(test)]
+pub(crate) fn control_charge_of_empty() -> u64 {
+    use hub_core::codec::CanonicalBody;
+    u64::try_from(AllocationControlRow::MAX_BODY_BYTES + 32).unwrap_or(u64::MAX)
+        + SLOT_CONTROL_RESERVATION
+}

@@ -1290,6 +1290,12 @@ fn request_pools_are_charged_to_a_store_wide_reserve() {
     let item = 4096 + crate::quota::RESIDENT_OVERHEAD;
     let fixture = Fixture::with_config(1, |config| config.request_pool_bytes = 2 * item);
     install(&fixture, &policy(&fixture, 9, true), 1);
+    // An established target (real traffic), so the near-full reserve still
+    // takes its requests (MB-17).
+    crate::put::tests::submit(
+        &fixture,
+        &crate::put::tests::copy_request(&fixture, 81, hub_core::mailbox::copy::Wake::NONE),
+    );
     for id in 10..12 {
         fixture
             .store
@@ -1475,4 +1481,37 @@ fn request_wakes_reject_calls_at_canonical_and_store_boundaries() {
         .read(|tx| counters::allocation_usage(tx, fixture.allocation))
         .unwrap();
     assert_eq!(usage.request_invitation_items, 2);
+}
+
+/// MB-17: a near-full request reserve refuses requests to unestablished
+/// allocations first, while an established user still receives requests.
+#[test]
+fn a_near_full_request_pool_refuses_unestablished_targets_first() {
+    let fixture = Fixture::new(1);
+    install(&fixture, &policy(&fixture, 9, true), 1);
+    let budget = fixture.store.config().request_pool_bytes;
+    fixture
+        .store
+        .write(fixture.clock, false, |tx, _| {
+            tables::raw_put(tx, schema::RATES, &[0xb9], &(budget / 10 * 9).to_be_bytes())
+        })
+        .unwrap()
+        .into_outcome();
+    let request = public(&fixture, 10, 9, 30);
+    assert!(matches!(
+        fixture
+            .store
+            .request_put(fixture.clock, &fixture.context(0, 50), &request),
+        Err(StoreError::Full)
+    ));
+    crate::put::tests::submit(
+        &fixture,
+        &crate::put::tests::copy_request(&fixture, 81, hub_core::mailbox::copy::Wake::NONE),
+    );
+    assert!(
+        fixture
+            .store
+            .request_put(fixture.clock, &fixture.context(0, 51), &request)
+            .is_ok()
+    );
 }

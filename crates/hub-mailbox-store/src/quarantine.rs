@@ -18,17 +18,16 @@ use std::cell::Cell;
 /// The table and key a maintenance page is processing right now.
 pub(crate) type RowCursor = Cell<Option<(schema::BytesTable, Vec<u8>)>>;
 
-/// A failure that belongs to one row, not to the store or the clock.
+/// A failure that belongs to the one row a page is processing: its own decode
+/// or shape check. A counter mismatch (`Integrity`) is never a row fault: the
+/// task stops for that turn, is logged and retried, and nothing is moved.
 pub(crate) fn row_fault(error: &StoreError) -> bool {
-    matches!(
-        error,
-        StoreError::Integrity
-            | StoreError::Malformed
-            | StoreError::Unsupported
-            | StoreError::Canonical(_)
-            | StoreError::Crypto(_)
-    )
+    matches!(error, StoreError::RowShape)
 }
+
+/// Consecutive quarantines after which a maintenance task stops and reports:
+/// that many bad rows in a row means something wider is wrong.
+pub(crate) const MAX_QUARANTINE_STREAK: usize = 16;
 
 fn quarantine_key(table: schema::BytesTable, key: &[u8]) -> Result<Vec<u8>> {
     let tag = schema::MESSAGE_TABLES

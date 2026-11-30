@@ -18,19 +18,20 @@ pub(crate) const MAX_ALLOCATION_CONTROL_BYTES: u64 =
             * (hub_core::mailbox::storage_types::control_rows::StoredGrant::MAX_BODY_BYTES
                 + crate::grants::GRANT_ROW_OVERHEAD) as u64;
 
+/// A labelled sanity bound on installed allocations, never a capacity plan:
+/// an empty allocation holds only a few KiB (its roster, one slot, usage and
+/// standing rows, its admission binding), and the control budget refuses new
+/// unestablished allocations long before this (owner direction 2026-11-29).
+pub(crate) const MAX_ALLOCATIONS: u32 = 1 << 24;
+
 /// Store identity and operating budgets supplied by the thin service adapter.
 #[derive(Clone)]
 pub struct StoreConfig {
     /// The mailbox mode. Empty: PUBLIC, open signup with the public
-    /// defences (signup work that never drops to zero, per-allocation fair
-    /// shares, idle reclaim). Otherwise PRIVATE: only these accounts may own
+    /// defences (signup work that never drops to zero, prioritised admission
+    /// under pressure, idle reclaim). Otherwise PRIVATE: only these accounts may own
     /// allocations, and the public defences are off.
     pub allowed_accounts: std::collections::BTreeSet<hub_core::ids::AccountId>,
-    /// Allocations a public mailbox admits at once. Every store-wide budget
-    /// keeps half of itself as one guaranteed floor per admitted allocation
-    /// (`budget / (2 * capacity)`), so no allocation or group of them can
-    /// exhaust another's floor; the other half is a pool shared fairly.
-    pub allocation_capacity: u64,
     /// The least signup work a PUBLIC mailbox asks, in bits; more as load
     /// and fill rise. The reference profile never asks zero; only isolated
     /// tests lower it.
@@ -80,7 +81,6 @@ impl StoreConfig {
     ) -> Self {
         Self {
             allowed_accounts: std::collections::BTreeSet::new(),
-            allocation_capacity: 65_536,
             signup_min_bits: crate::work_floor::SIGNUP_MIN_BITS,
             store_id,
             service_key,
@@ -111,16 +111,6 @@ impl StoreConfig {
     /// Whether this mailbox is public (open signup with the public defences).
     pub fn is_public(&self) -> bool {
         self.allowed_accounts.is_empty()
-    }
-
-    /// Allocations this mailbox admits at once: the configured capacity when
-    /// public, one per allowed account when private.
-    pub fn admitted_allocations(&self) -> u64 {
-        if self.is_public() {
-            self.allocation_capacity.max(1)
-        } else {
-            u64::try_from(self.allowed_accounts.len()).unwrap_or(u64::MAX)
-        }
     }
 
     /// Normal initial certificate profile, separately bounded by the supported ceiling.

@@ -212,7 +212,7 @@ impl Store {
             .record_bytes
             .checked_add(charge)
             .ok_or(StoreError::Full)?;
-        counters::set_record_bytes(tx, &mut global, &mut usage, charged)?;
+        counters::set_record_bytes(&mut global, &mut usage, charged)?;
         counters::put_global(tx, &global)?;
         counters::put_allocation_usage(tx, allocation, &usage)?;
         tables::put(
@@ -250,7 +250,7 @@ impl Store {
             .record_bytes
             .checked_add(charge)
             .ok_or(StoreError::Full)?;
-        counters::set_record_bytes(tx, &mut global, &mut usage, charged)?;
+        counters::set_record_bytes(&mut global, &mut usage, charged)?;
         usage.record_candidates = usage
             .record_candidates
             .checked_add(1)
@@ -296,27 +296,23 @@ impl Store {
                 return Err(StoreError::Quota);
             }
             let global = counters::global(tx)?;
+            let credit = if kind == RecordKind::ACCOUNT_AUTHORITY {
+                0
+            } else {
+                replaced
+            };
             // Resident request pools occupy the same record budget, so
-            // records and pools together never pass it from either side.
+            // records and pools together never pass it from either side; a
+            // replacement's temporary overlap is credited (MB-1).
             if global
                 .record_bytes
                 .checked_add(crate::pools::total(tx)?)
                 .and_then(|used| used.checked_add(charge))
-                .is_none_or(|used| used > self.config.record_bytes)
+                .is_none_or(|used| used.saturating_sub(credit) > self.config.record_bytes)
             {
                 return Err(StoreError::Full);
             }
-            policy::global_budget(
-                tx,
-                charge,
-                if kind == RecordKind::ACCOUNT_AUTHORITY {
-                    0
-                } else {
-                    replaced
-                },
-                &global,
-                &usage,
-            )
+            policy::global_budget(tx, allocation, charge, credit, &global, &usage)
         };
         if ready(constraints())? {
             return Ok(true);

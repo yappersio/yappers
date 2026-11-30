@@ -336,3 +336,82 @@ fn direct_sources_are_rate_limited_per_minute_only_when_unauthenticated() {
         drop(off.acquire(direct(1), Class::Ordinary, false).unwrap());
     }
 }
+
+/// Review: a full source map failed open (an IPv6 /64 spray then went
+/// unlimited). Now new IPv6 sources share their /48 and other new sources
+/// are refused, while sources already tracked keep their own budget.
+#[test]
+fn a_full_source_map_fails_closed_per_prefix() {
+    let admission = Admission::new(policy::Limits {
+        source_per_minute: 3,
+        ..policy::Limits::default()
+    });
+    let v6 = |a: u16, b: u16| {
+        Source::of(Some(
+            std::net::Ipv6Addr::new(0x2001, 0xdb8, a, b, 0, 0, 0, 1).into(),
+        ))
+    };
+    for n in 0..policy::MAX_RATE_SOURCES {
+        let n = u32::try_from(n).unwrap();
+        let [_, a, b, c] = n.to_be_bytes();
+        let source = Source::of(Some(std::net::Ipv4Addr::new(10 + a, b, c, 1).into()));
+        drop(admission.acquire(source, Class::Ordinary, false).unwrap());
+    }
+    let tracked = Source::of(Some(std::net::Ipv4Addr::new(10, 0, 0, 1).into()));
+    drop(admission.acquire(tracked, Class::Ordinary, false).unwrap());
+    let fresh_v4 = Source::of(Some(std::net::Ipv4Addr::new(203, 0, 113, 1).into()));
+    assert!(matches!(
+        admission.acquire(fresh_v4, Class::Ordinary, false),
+        Err(StoreError::RetryLater)
+    ));
+    // Distinct /64s of one /48 share one budget of three.
+    for subnet in 0..3 {
+        drop(
+            admission
+                .acquire(v6(7, subnet), Class::Ordinary, false)
+                .unwrap(),
+        );
+    }
+    assert!(matches!(
+        admission.acquire(v6(7, 99), Class::Ordinary, false),
+        Err(StoreError::RetryLater)
+    ));
+    // Another /48 has its own budget.
+    drop(admission.acquire(v6(8, 0), Class::Ordinary, false).unwrap());
+}
+
+/// MB-2: fresh accounts used to be able to hold every ordinary lane, locking
+/// an established user out. The last quarter of the lane is reserved for
+/// established allocations.
+#[test]
+fn the_last_quarter_of_the_ordinary_lane_is_kept_for_established_users() {
+    let admission = Admission::default();
+    let cap = policy::Limits::default().ordinary;
+    let mut leases = Vec::new();
+    for marker in 0..(cap - cap / 4) {
+        let id = AllocationId::from_bytes([u8::try_from(marker).unwrap() + 1; 32]);
+        leases.push(
+            admission
+                .acquire(Source::Relayed, Class::Ordinary, true)
+                .unwrap()
+                .bind_with(Some(id), false)
+                .unwrap(),
+        );
+    }
+    let fresh = AllocationId::from_bytes([200; 32]);
+    assert!(matches!(
+        admission
+            .acquire(Source::Relayed, Class::Ordinary, true)
+            .unwrap()
+            .bind_with(Some(fresh), false),
+        Err(StoreError::RetryLater)
+    ));
+    let owner = AllocationId::from_bytes([201; 32]);
+    leases.push(
+        admission
+            .acquire(Source::Relayed, Class::Ordinary, true)
+            .unwrap()
+            .bind_with(Some(owner), true)
+            .unwrap(),
+    );
+}

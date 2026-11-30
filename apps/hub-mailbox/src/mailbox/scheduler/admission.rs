@@ -62,6 +62,8 @@ struct Counts {
     /// memory only and dropped when the minute ends.
     rate_minute: Option<std::time::Instant>,
     rates: std::collections::HashMap<hub_net::SourceAddress, u32>,
+    /// Once `rates` is full, new IPv6 sources are charged to their /48 here.
+    wide: std::collections::HashMap<[u8; 6], u32>,
 }
 impl Counts {
     /// Charges one unauthenticated operation to a direct `source` in this
@@ -78,11 +80,24 @@ impl Counts {
         {
             self.rate_minute = Some(now);
             self.rates.clear();
+            self.wide.clear();
         }
-        if self.rates.len() >= policy::MAX_RATE_SOURCES && !self.rates.contains_key(&source) {
-            return true;
-        }
-        let used = self.rates.entry(source).or_default();
+        // A full map never fails open: a spray of fresh IPv6 /64s is charged
+        // to its /48 together, and any other new source is refused for the
+        // rest of the minute. Sources already tracked keep their own budget.
+        let used =
+            if self.rates.len() < policy::MAX_RATE_SOURCES || self.rates.contains_key(&source) {
+                self.rates.entry(source).or_default()
+            } else if let Source::V6(bytes) = source {
+                let [a, b, c, d, e, f, _, _] = bytes;
+                let wide = [a, b, c, d, e, f];
+                if self.wide.len() >= policy::MAX_RATE_SOURCES && !self.wide.contains_key(&wide) {
+                    return false;
+                }
+                self.wide.entry(wide).or_default()
+            } else {
+                return false;
+            };
         if *used >= limit {
             return false;
         }
@@ -220,11 +235,28 @@ impl Lease {
         }
         Ok(self)
     }
-    pub(super) fn bind(mut self, allocation: Option<AllocationId>) -> Result<Self, StoreError> {
+    #[cfg(test)]
+    pub(super) fn bind(self, allocation: Option<AllocationId>) -> Result<Self, StoreError> {
+        self.bind_with(allocation, true)
+    }
+
+    /// Binds the lease to its allocation. MB-2: the last quarter of the
+    /// ordinary and control lanes is reserved for established allocations
+    /// (`hub_mailbox_store` standing), so a fleet of fresh accounts holding
+    /// every lane never locks an established user out of reading or writing.
+    pub(super) fn bind_with(
+        mut self,
+        allocation: Option<AllocationId>,
+        established: bool,
+    ) -> Result<Self, StoreError> {
         if let Some(allocation) = allocation {
             let mut counts = self.admission.0.lock().map_err(|_| StoreError::Poisoned)?;
-            if counts.allocations.get(&allocation).copied().unwrap_or(0)
-                >= policy::MAX_ALLOCATION_OPERATIONS
+            let cap = self.class.cap(&counts.limits);
+            let reserved = matches!(self.class, Class::Ordinary | Class::Control)
+                && *counts.count(self.class) > cap - cap / 4;
+            if (reserved && !established)
+                || counts.allocations.get(&allocation).copied().unwrap_or(0)
+                    >= policy::MAX_ALLOCATION_OPERATIONS
                 || (self.unauthenticated
                     && counts
                         .unauthenticated

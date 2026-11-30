@@ -46,7 +46,7 @@ use hub_core::mailbox::{
 pub(crate) const HOUR_MS: u64 = 3_600_000;
 pub(crate) const DAY_MS: u64 = 86_400_000;
 /// The wire ceiling of a work offer (`hub_core::mailbox::work`).
-pub(crate) const MAX_BITS: u8 = 20;
+pub(crate) const MAX_BITS: u8 = hub_core::mailbox::work::MAX_WORK_BITS;
 
 /// Store-wide signups in one hour at which the signup floor reaches 12 bits.
 pub(crate) const SIGNUP_LOAD_PER_HOUR: u32 = 256;
@@ -84,6 +84,9 @@ pub(crate) const SENDER_AGE_RETENTION_DAYS: u64 = 30;
 const STORE_HOUR: u8 = 0xa1;
 /// One endpoint's signups of one day (`SIGNUP_COUNTS`, endpoint subject).
 const ENDPOINT_DAY: u8 = 0xa2;
+/// Store-wide signups of one five-minute window (`SIGNUP_COUNTS`, empty
+/// subject), for the signup-wave term.
+const STORE_WINDOW: u8 = 0xa4;
 /// Fresh enrollments of one day, awaiting activation (`SIGNUP_COUNTS`,
 /// allocation subject), read by `orphans.rs`.
 pub(crate) const ENROLLED_DAY: u8 = 0xa3;
@@ -174,12 +177,74 @@ pub(crate) fn load_bits(used: u32, reference: u32, max: u8) -> u8 {
 pub(crate) const SIGNUP_MIN_BITS: u8 = 8;
 const _: () = assert!(SIGNUP_MIN_BITS > 0, "public signup work is never zero");
 
-/// How full a public mailbox is: installed allocations against the ones it
-/// admits. A private mailbox has no public defences and passes None.
+/// The signup bits a public mailbox's fill asks (review decision
+/// 2026-11-29): none of its own below half full, then 12, 14 and 16 bits past
+/// half, 70 % and 80 %, and the wire ceiling of 20 past 90 %. Each step
+/// doubles or quadruples the cost of the next Sybil allocation while a real
+/// person signs up once.
+pub(crate) const fn fill_bits(percent: u64) -> u8 {
+    match percent {
+        0..50 => 0,
+        50..70 => 12,
+        70..80 => 14,
+        80..90 => 16,
+        _ => 20,
+    }
+}
+
+/// One signup-wave window.
+pub(crate) const WINDOW_MS: u64 = 5 * 60_000;
+/// Windows the wave term looks back over (the current one first).
+const WAVE_WINDOWS: u64 = 6;
+/// Windows after those that make the normal-rate baseline (one hour).
+const BASELINE_WINDOWS: u64 = 12;
+/// The least baseline: a quiet store's first few signups are no wave.
+const BASELINE_FLOOR: u64 = 4;
+/// The most bits a signup wave adds.
+const WAVE_MAX_BITS: u8 = 12;
+
+/// The signup-wave term (owner decision 2026-11-29): a window with at least
+/// twice the baseline rate adds 2 bits, and 2 more per further doubling, up
+/// to [`WAVE_MAX_BITS`]. The term decays by one bit per window after the
+/// wave, so it falls back slowly instead of snapping off.
+pub(crate) fn wave_bits(tx: &impl ReadTables, now: u64) -> Result<u8> {
+    let window = now / WINDOW_MS;
+    let at = |back: u64| -> Result<u64> {
+        Ok(u64::from(count(
+            tx,
+            schema::SIGNUP_COUNTS,
+            &counter_key(STORE_WINDOW, window.saturating_sub(back), &[]),
+        )?))
+    };
+    let mut baseline = 0;
+    for back in WAVE_WINDOWS..WAVE_WINDOWS + BASELINE_WINDOWS {
+        baseline += at(back)?;
+    }
+    let baseline = (baseline / BASELINE_WINDOWS).max(BASELINE_FLOOR);
+    let mut bits = 0;
+    for back in 0..WAVE_WINDOWS.min(window + 1) {
+        let ratio = at(back)? / baseline;
+        if ratio >= 2 {
+            let step = u8::try_from(ratio.ilog2().saturating_mul(2))
+                .unwrap_or(u8::MAX)
+                .min(WAVE_MAX_BITS);
+            bits = bits.max(step.saturating_sub(u8::try_from(back).unwrap_or(u8::MAX)));
+        }
+    }
+    Ok(bits)
+}
+
+/// The counter key of one signup-wave window, for tests.
+#[cfg(test)]
+pub(crate) fn wave_key(window: u64) -> Vec<u8> {
+    counter_key(STORE_WINDOW, window, &[])
+}
+
+/// How full a public mailbox is: its fullest budget, in percent. A private
+/// mailbox has no public defences and passes None.
 #[derive(Clone, Copy)]
 pub(crate) struct Fill {
-    pub(crate) installed: u64,
-    pub(crate) admitted: u64,
+    pub(crate) percent: u64,
     /// The configured least signup work ([`SIGNUP_MIN_BITS`] by default).
     pub(crate) min_bits: u8,
 }
@@ -209,16 +274,16 @@ pub(crate) fn signup(
     let repeat_bits = u8::try_from(repeats)
         .unwrap_or(u8::MAX)
         .saturating_mul(REPEAT_SIGNUP_BITS);
-    let filled = load_bits(
-        u32::try_from(fill.installed).unwrap_or(u32::MAX),
-        u32::try_from(fill.admitted).unwrap_or(u32::MAX),
-        SIGNUP_LOAD_MAX_BITS,
-    );
+    // Load and repeats stay within what a phone finishes; the fill floor and
+    // a signup wave may go past it, so the last room and a burst of signups
+    // cost a Sybil the most, up to the published ceiling.
     Ok(load_bits(store, SIGNUP_LOAD_PER_HOUR, SIGNUP_LOAD_MAX_BITS)
-        .max(filled)
         .max(fill.min_bits)
         .saturating_add(repeat_bits)
-        .min(SIGNUP_MAX_BITS))
+        .min(SIGNUP_MAX_BITS)
+        .max(fill_bits(fill.percent))
+        .saturating_add(wave_bits(tx, now)?)
+        .min(MAX_BITS))
 }
 
 /// The counter rows one admitted signup from `endpoint` writes. Only the
@@ -247,6 +312,13 @@ pub(crate) fn signup_counts(
             schema::SIGNUP_COUNTS,
             counter_key(STORE_HOUR, hour, &[]),
             hour,
+            None,
+        )?,
+        increment(
+            tx,
+            schema::SIGNUP_COUNTS,
+            counter_key(STORE_WINDOW, now / WINDOW_MS, &[]),
+            now / WINDOW_MS,
             None,
         )?,
     ];
@@ -603,8 +675,15 @@ pub(crate) fn sweep(
 }
 
 /// The signup counter tags and their current buckets.
-pub(crate) fn signup_tags(now: u64) -> [(u8, u64); 2] {
-    [(STORE_HOUR, now / HOUR_MS), (ENDPOINT_DAY, now / DAY_MS)]
+pub(crate) fn signup_tags(now: u64) -> [(u8, u64); 3] {
+    [
+        (STORE_HOUR, now / HOUR_MS),
+        (ENDPOINT_DAY, now / DAY_MS),
+        (
+            STORE_WINDOW,
+            (now / WINDOW_MS).saturating_sub(WAVE_WINDOWS + BASELINE_WINDOWS),
+        ),
+    ]
 }
 
 /// The stranger counter tags and their current buckets.
@@ -622,6 +701,17 @@ pub(crate) fn request_tags(now: u64) -> [(u8, u64); 5] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signup_work_rises_steeply_as_the_store_fills() {
+        assert_eq!(fill_bits(0), 0);
+        assert_eq!(fill_bits(49), 0);
+        assert_eq!(fill_bits(50), 12);
+        assert_eq!(fill_bits(70), 14);
+        assert_eq!(fill_bits(80), 16);
+        assert_eq!(fill_bits(90), 20);
+        assert_eq!(fill_bits(u64::MAX), 20);
+    }
 
     #[test]
     fn load_raises_work_past_the_reference_without_refusing() {

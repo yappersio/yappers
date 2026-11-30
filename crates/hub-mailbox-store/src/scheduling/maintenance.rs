@@ -26,6 +26,34 @@ pub struct MaintenanceCursor {
     expiry_due: bool,
     records_due: bool,
     slots_due: bool,
+    /// Consecutive quarantining turns of the expiry and the record task; at
+    /// `MAX_QUARANTINE_STREAK` the task stops until the next restart.
+    quarantine_streak: [usize; 2],
+}
+
+impl MaintenanceCursor {
+    /// Counts one turn of `task`; true once its quarantine streak just
+    /// reached the stopping point.
+    fn note_quarantine(&mut self, task: usize, quarantined: usize) -> bool {
+        if self.stopped(task) {
+            return false;
+        }
+        let Some(streak) = self.quarantine_streak.get_mut(task) else {
+            return false;
+        };
+        *streak = if quarantined > 0 {
+            streak.saturating_add(1)
+        } else {
+            0
+        };
+        *streak == crate::quarantine::MAX_QUARANTINE_STREAK
+    }
+
+    fn stopped(&self, task: usize) -> bool {
+        self.quarantine_streak
+            .get(task)
+            .is_some_and(|streak| *streak >= crate::quarantine::MAX_QUARANTINE_STREAK)
+    }
 }
 
 impl MaintenanceCursor {
@@ -101,10 +129,16 @@ impl Store {
         cursor.phase = (phase + 1) % 4;
         let mut expired_items = 0;
         let mut quarantined = 0;
+        let mut quarantine_stopped = false;
         let processed = match phase {
             0 => {
-                let work = self.sweep_expired_work(sample)?;
+                let work = if cursor.stopped(0) {
+                    MaintenanceOutcome::default()
+                } else {
+                    self.sweep_expired_work(sample)?
+                };
                 quarantined = work.quarantined;
+                quarantine_stopped = cursor.note_quarantine(0, quarantined);
                 // Stale cost counters and never-activated enrollments ride
                 // the expiry phase; nothing is written while nothing is due.
                 let limits = self.limits_turn(sample)?;
@@ -113,8 +147,13 @@ impl Store {
                 work.processed + limits.processed
             }
             1 => {
-                let work = self.cleanup_record_work(sample)?;
+                let work = if cursor.stopped(1) {
+                    MaintenanceOutcome::default()
+                } else {
+                    self.cleanup_record_work(sample)?
+                };
                 quarantined = work.quarantined;
+                quarantine_stopped = cursor.note_quarantine(1, quarantined);
                 cursor.records_due = work.more_due_work;
                 // Idle reclaim rides the record phase: one bounded turn.
                 let reclaimed = self.reclaim_turn(sample)?;
@@ -135,6 +174,7 @@ impl Store {
                             expired_items: 0,
                             more_due_work: cursor.has_pending(),
                             quarantined: 0,
+                            quarantine_stopped: false,
                         });
                     }
                     let processed = self.maintain_slots(sample, allocation)?.into_outcome();
@@ -185,6 +225,7 @@ impl Store {
             expired_items,
             more_due_work: cursor.has_pending(),
             quarantined,
+            quarantine_stopped,
         })
     }
 }
@@ -213,6 +254,9 @@ pub struct MaintenanceOutcome {
     pub more_due_work: bool,
     /// Rows this turn moved aside because they could not be processed.
     pub quarantined: usize,
+    /// This turn stopped a task after too many consecutive quarantines; the
+    /// host must report it (the task stays stopped until a restart).
+    pub quarantine_stopped: bool,
 }
 
 #[cfg(test)]

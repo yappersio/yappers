@@ -81,8 +81,12 @@ pub(super) const MAX_SOURCE_OPERATIONS: usize = 4;
 /// IP the mailbox cannot see. Generous, because a carrier NAT puts many real
 /// people behind one prefix; signed-in sessions are never counted.
 pub(super) const SOURCE_OPERATIONS_PER_MINUTE: u32 = 1_200;
-/// Direct sources tracked in one minute; past this a new one goes untracked
-/// (fail open) until the minute rolls over.
+/// Direct sources tracked in one minute. Past this a new IPv6 source is
+/// charged to its /48 (a /64 spray shares one budget) and any other new
+/// source is refused until the minute rolls over: the limit fails closed for
+/// that new prefix, never open for everyone. Relayed connections are never
+/// counted (no address); signup work and the store's per-endpoint costs are
+/// their defence.
 pub(super) const MAX_RATE_SOURCES: usize = 65_536;
 pub(super) const MAX_ALLOCATION_OPERATIONS: usize = 3;
 /// MS-5: requests not yet authorized (strangers, grant writes before their

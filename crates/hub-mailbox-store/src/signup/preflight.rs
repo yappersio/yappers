@@ -95,8 +95,9 @@ impl Store {
             }
         }
         // Only real capacity refuses a signup, with its own STORE_FULL code:
-        // every admitted allocation keeps its fair-share floors (`fair.rs`).
-        if prior.is_none() && !self.has_allocation_room()? {
+        // past the control budget's pressure line a new (unestablished)
+        // allocation would be refused at activation anyway (`fair.rs`).
+        if prior.is_none() && !self.new_allocation_room()? {
             return Err(StoreError::Full);
         }
         let proof = signup

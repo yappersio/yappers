@@ -67,13 +67,15 @@ pub(super) fn plan_budget(config: &StoreConfig, plan: &Plan, kind: RecordKind) -
     }
 }
 
-/// SRV-03: a record growth of `added` bytes must fit this allocation's fair
-/// share of the store-wide record budget (`fair.rs`). `credit` is the current
+/// SRV-03: a record growth of `added` bytes must fit the store-wide record
+/// budget and, under pressure, come from an established allocation within
+/// its fair share (`fair.rs`). `credit` is the current
 /// record a completing replacement releases: the share does not count that
 /// temporary overlap. A retained authority snapshot is real growth (no
 /// credit), but it now draws only on its own allocation's share.
 pub(super) fn global_budget(
-    tx: &impl crate::tables::ReadTables,
+    tx: &crate::transaction::WriteTransaction,
+    id: hub_core::mailbox::ids::AllocationId,
     added: u64,
     credit: u64,
     global: &GlobalUsage,
@@ -90,8 +92,8 @@ pub(super) fn global_budget(
     crate::fair::check(
         tx,
         crate::fair::Budget::Records,
-        global,
         used,
+        id,
         allocation.record_bytes,
         new,
         credit,

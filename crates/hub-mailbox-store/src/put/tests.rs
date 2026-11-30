@@ -323,6 +323,12 @@ fn quota_evicts_only_holder_backed_oldest_within_the_grant() {
         Err(StoreError::Quota)
     ));
     ack(&f, 0, 21, AckDisposition::STORED);
+    // MB-15: the sibling device still has copy 21 pending, so it stays.
+    assert!(matches!(
+        f.store.put(f.clock, None, &f.context(0, 50), &next),
+        Err(StoreError::Quota)
+    ));
+    ack(&f, 1, 21, AckDisposition::STORED);
     submit(&f, &next);
     assert!(meta(&f, 21).is_none());
     assert!(meta(&f, 22).is_some());
@@ -487,4 +493,24 @@ fn expiry_fence_survives_equality_and_unhealthy_clock_refuses_pruning() {
     f.clock.monotonic_ms += 1;
     let _ = f.store.sweep_expired(f.clock).unwrap();
     assert_eq!(status(&f, 41), StatusState::GONE);
+}
+
+/// MB-15: a hostile friend filling the plan used to evict the owner's copy
+/// that one device had stored while a sibling device still had it pending.
+#[test]
+fn a_copy_a_sibling_still_needs_is_never_evicted() {
+    let f = Fixture::new(2);
+    submit(&f, &copy_request(&f, 81, Wake::NONE));
+    ack(&f, 0, 81, AckDisposition::STORED);
+    let evicted = f
+        .store
+        .write(f.clock, false, |tx, _| {
+            let mut row = data::metadata(tx, CopyId::from_bytes([81; 32]))?.unwrap();
+            assert!(row.holder_evidence);
+            assert_ne!(row.pending_bitmap, 0, "the sibling still has it pending");
+            data::release_copy_tx(tx, &mut row, data::Release::Evict)
+        })
+        .unwrap()
+        .into_outcome();
+    assert!(!evicted);
 }

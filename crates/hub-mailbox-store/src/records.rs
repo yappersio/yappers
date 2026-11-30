@@ -195,6 +195,7 @@ impl Store {
                 expired_items: 0,
                 more_due_work: true,
                 quarantined: 1,
+                quarantine_stopped: false,
             }))
     }
 

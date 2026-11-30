@@ -142,7 +142,7 @@ fn partial_gc_retains_charge_until_restart_safe_physical_release() {
 }
 
 #[test]
-fn truncated_candidate_and_gc_head_are_integrity_failures() {
+fn truncated_candidate_and_gc_head_are_row_faults() {
     for corrupt_gc_head in [false, true] {
         let fixture = Fixture::new(1);
         let key = schema::record_key(fixture.allocation, RecordKind::RECOVERY, &[1; 32]);
@@ -160,7 +160,7 @@ fn truncated_candidate_and_gc_head_are_integrity_failures() {
             .into_outcome();
         assert!(matches!(
             fixture.store.cleanup_records(fixture.clock),
-            Err(StoreError::Integrity)
+            Err(StoreError::RowShape)
         ));
         assert_eq!(
             fixture

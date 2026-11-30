@@ -32,6 +32,9 @@ const STORE_ID: &[u8] = b"store_id";
 const SERVICE_KEY: &[u8] = b"service_key";
 const IMAGE: &[u8] = b"incarnation";
 const FLOOR: &[u8] = b"clock_floor";
+/// Accumulated process uptime, persisted so idle time is counted on the
+/// monotonic clock across restarts, never from wall-clock deltas.
+const UPTIME: &[u8] = b"uptime_ms";
 
 /// Fully validated message changes, still invisible until the final Immediate commit.
 pub(crate) struct PreparedMessage<T> {
@@ -54,6 +57,10 @@ pub struct Store {
     >,
     pub(crate) authority_reads: crate::records::read_budget::AuthorityReadBudget,
     pub(crate) clock: Mutex<ClockState>,
+    /// Uptime persisted when this process opened the store, and the
+    /// monotonic reading it is counted from.
+    uptime_base: u64,
+    uptime_start: u64,
     pub(crate) incarnation: Incarnation,
     pub(crate) message_path: PathBuf,
     pub(crate) ledger_path: PathBuf,
@@ -102,7 +109,6 @@ impl Store {
             || config.cache_bytes == 0
             || config.cache_bytes > 512 * 1024 * 1024
             || config.request_pool_bytes > config.record_bytes
-            || config.admitted_allocations() == 0
         {
             return Err(StoreError::Malformed);
         }
@@ -161,6 +167,10 @@ impl Store {
                 .map_err(|_| StoreError::Integrity)?,
         );
         let floor = load_floor(&read)?.max(load_floor(&ledger.begin_read()?)?);
+        let uptime_base = tables::raw_get(&read, schema::META, UPTIME)?
+            .map(|bytes| tables::u64_value(&bytes))
+            .transpose()?
+            .unwrap_or(0);
         drop(read);
         Ok(Self {
             db,
@@ -170,6 +180,8 @@ impl Store {
             grant_digest_jobs: Mutex::new(Default::default()),
             authority_reads: Default::default(),
             clock: Mutex::new(ClockState::new(sample, floor)),
+            uptime_base,
+            uptime_start: sample.monotonic_ms,
             incarnation,
             message_path: message_path.to_path_buf(),
             ledger_path: ledger_path.to_path_buf(),
@@ -178,6 +190,28 @@ impl Store {
             #[cfg(test)]
             test_hook: None,
         })
+    }
+
+    /// Uptime this store has accumulated: persisted uptime plus this process's
+    /// monotonic time. A wall-clock step never moves it.
+    pub(crate) fn uptime(&self, sample: ClockSample) -> u64 {
+        self.uptime_base
+            .saturating_add(sample.monotonic_ms.saturating_sub(self.uptime_start))
+    }
+    /// Whole days of accumulated uptime: the clock idle days are counted on.
+    pub(crate) fn service_day(&self, sample: ClockSample) -> u64 {
+        self.uptime(sample) / crate::standing::DAY_MS
+    }
+    fn stamp_uptime(&self, tx: &WriteTransaction, sample: ClockSample) -> Result<()> {
+        let uptime = self.uptime(sample);
+        let stored = tables::raw_get(tx, schema::META, UPTIME)?
+            .map(|bytes| tables::u64_value(&bytes))
+            .transpose()?
+            .unwrap_or(0);
+        if uptime > stored {
+            tables::raw_put(tx, schema::META, UPTIME, &uptime.to_be_bytes())?;
+        }
+        Ok(())
     }
 
     /// Stable message-image identity for this normal open/restart.
@@ -242,8 +276,10 @@ impl Store {
     ) -> Result<StoreCommit<T>> {
         let now = self.time(sample, admission)?;
         let tx = WriteTransaction::new(self.db.begin_write()?)?;
+        tx.set_service_day(self.service_day(sample));
         let value = run(&tx, now)?;
         tables::raw_put(&tx, schema::META, FLOOR, &now.to_be_bytes())?;
+        self.stamp_uptime(&tx, sample)?;
         let _protection = self.message_disk.protect(self.message_reserve(&tx)?);
         self.message_disk.check_write(tx.preflight_bytes()?)?;
         #[cfg(test)]
@@ -262,8 +298,10 @@ impl Store {
     ) -> Result<PreparedMessage<T>> {
         let now = self.time(sample, false)?;
         let tx = WriteTransaction::new(self.db.begin_write()?)?;
+        tx.set_service_day(self.service_day(sample));
         let value = run(&tx, now)?;
         tables::raw_put(&tx, schema::META, FLOOR, &now.to_be_bytes())?;
+        self.stamp_uptime(&tx, sample)?;
         let reserve = self.message_reserve(&tx)?;
         let _protection = self.message_disk.protect(reserve);
         self.message_disk.check_write(tx.preflight_bytes()?)?;

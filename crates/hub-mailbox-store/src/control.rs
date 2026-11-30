@@ -266,12 +266,12 @@ impl Store {
             tables::put(tx, schema::ALLOCATIONS, roster.allocation.as_bytes(), &row)?;
             if fresh {
                 let mut global = counters::global(tx)?;
-                // Every installed allocation holds its fair-share floors.
-                if u64::from(global.allocations) >= self.config.admitted_allocations() {
+                if global.allocations >= crate::config::MAX_ALLOCATIONS {
                     return Err(StoreError::Full);
                 }
                 global.allocations = global.allocations.checked_add(1).ok_or(StoreError::Full)?;
                 counters::put_global(tx, &global)?;
+                crate::standing::install(tx, roster.allocation)?;
             }
             if epoch_changed {
                 self.reset_request_policy_tx(tx, roster.allocation)?;

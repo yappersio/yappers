@@ -301,3 +301,36 @@ fn a_corrupt_wake_row_is_dropped_and_never_blocks_other_wakes() {
         "the corrupt row is gone"
     );
 }
+
+/// MB-16: a device's own hourly wake budget holds across every sender: once
+/// spent, further copies still arrive but no longer ring the device.
+#[test]
+fn a_device_wake_budget_holds_across_senders() {
+    let f = Fixture::new(1);
+    register(&f, 1);
+    f.store
+        .write(f.clock, false, |tx, now| {
+            for _ in 0..DEVICE_CALL_WAKES_PER_HOUR {
+                assert!(crate::rate::take(
+                    tx,
+                    crate::quota::Scope::Own(f.allocation, f.slots[0]),
+                    crate::rate::Limit {
+                        category: 8,
+                        window_ms: 3_600_000,
+                        items: DEVICE_CALL_WAKES_PER_HOUR,
+                        bytes: u64::MAX,
+                    },
+                    now,
+                    0,
+                )?);
+            }
+            Ok(())
+        })
+        .unwrap()
+        .into_outcome();
+    submit(&f, &copy_request(&f, 83, Wake::CALL));
+    assert!(
+        take(&f).is_empty(),
+        "the device is not rung past its budget"
+    );
+}

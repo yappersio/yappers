@@ -1,5 +1,5 @@
-//! Idle reclaim: an allocation with no friends and no sign-in for 90 days
-//! leaves nothing behind but its replay fences; anything else is kept.
+//! Idle reclaim tiers on service days: never-established allocations go
+//! after 21 idle days; established users keep everything while there is room.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 use super::*;
 use crate::{
@@ -54,8 +54,8 @@ fn revoke_friend(f: &Fixture) {
 
 fn days_later(f: &Fixture, days: u64) -> ClockSample {
     ClockSample {
-        wall_ms: f.clock.wall_ms + days * DAY_MS,
-        monotonic_ms: f.clock.monotonic_ms + days * DAY_MS,
+        wall_ms: f.clock.wall_ms + days * standing::DAY_MS,
+        monotonic_ms: f.clock.monotonic_ms + days * standing::DAY_MS,
     }
 }
 
@@ -73,30 +73,47 @@ fn installed(f: &Fixture) -> bool {
         .unwrap()
 }
 
+fn grants_left(f: &Fixture) -> usize {
+    f.store
+        .read(|tx| {
+            tables::scan_prefix(
+                tx,
+                schema::GRANT_ORDER,
+                f.allocation.as_bytes(),
+                None,
+                8,
+                4096,
+            )
+        })
+        .unwrap()
+        .len()
+}
+
+/// Pretends other allocations fill the control budget past the pressure line.
+fn fill_control(f: &Fixture) {
+    let budget = f.store.config().control_bytes;
+    f.store
+        .write(f.clock, false, |tx, _| {
+            let mut global = counters::global(tx)?;
+            global.control_bytes = budget / 10 * 9;
+            counters::put_global(tx, &global)
+        })
+        .unwrap()
+        .into_outcome();
+}
+
 #[test]
-fn an_idle_allocation_without_friends_is_reclaimed_completely() {
+fn a_never_established_allocation_is_reclaimed_after_21_idle_days() {
     let f = Fixture::new(2);
-    submit(&f, &copy_request(&f, 81, Wake::NONE));
-    revoke_friend(&f);
-    // Not yet: its devices were seen within 90 days.
-    maintain(&f, days_later(&f, 89), 16);
-    assert!(installed(&f));
-    let later = days_later(&f, u64::from(IDLE_RECLAIM_DAYS) + 1);
-    maintain(&f, later, 64);
+    maintain(&f, days_later(&f, UNESTABLISHED_IDLE_DAYS - 1), 16);
+    assert!(installed(&f), "not idle long enough");
+    maintain(&f, days_later(&f, UNESTABLISHED_IDLE_DAYS + 1), 64);
     assert!(!installed(&f), "the idle allocation is reclaimed");
     assert!(!f.store.reclaim_pending().unwrap());
     let global = f.store.read(counters::global).unwrap();
     assert_eq!(global.allocations, 0);
     assert_eq!(global.control_bytes, 0);
-    assert_eq!(global.resident_body_bytes, 0);
-    assert_eq!(
-        (
-            global.control_excess,
-            global.terminal_excess,
-            global.body_excess
-        ),
-        (0, 0, 0)
-    );
+    assert_eq!(global.record_allocations, 0);
     let ledger = f.store.ledger.begin_read().unwrap();
     assert!(
         tables::raw_get(&ledger, schema::ADMISSION_LEDGER, f.allocation.as_bytes())
@@ -107,11 +124,65 @@ fn an_idle_allocation_without_friends_is_reclaimed_completely() {
     crate::compaction::verify_live(&f.store).unwrap();
 }
 
+/// Review: a forward wall-clock step of 200 days used to make every idle
+/// allocation reclaimable at once. Idle days are service days (uptime), so
+/// the settled clock ages nobody.
 #[test]
-fn an_allocation_with_a_friend_or_on_a_private_mailbox_is_kept() {
+fn a_forward_wall_jump_reclaims_nothing() {
     let f = Fixture::new(1);
-    maintain(&f, days_later(&f, 400), 32);
-    assert!(installed(&f), "an active grant keeps it");
+    let jump = 200 * standing::DAY_MS;
+    let at = |offset: u64| ClockSample {
+        wall_ms: f.clock.wall_ms + jump + offset,
+        monotonic_ms: f.clock.monotonic_ms + offset,
+    };
+    assert!(f.store.settle_clock(at(0)).unwrap().is_none());
+    let settled = at(crate::clock::CLOCK_SETTLE_MS);
+    assert!(f.store.settle_clock(settled).unwrap().is_some());
+    maintain(&f, settled, 64);
+    assert!(installed(&f));
+}
+
+/// Owner: an established user returning after 120 days keeps everything
+/// while there is room; under pressure only bulk content would go, and the
+/// grants, roster and records stay.
+#[test]
+fn a_returning_established_user_keeps_everything() {
+    let f = Fixture::new(1);
+    submit(&f, &copy_request(&f, 81, Wake::NONE));
+    maintain(&f, days_later(&f, 120), 64);
+    assert!(installed(&f));
+    assert_eq!(grants_left(&f), 1);
+    let g = Fixture::new(1);
+    submit(&g, &copy_request(&g, 81, Wake::NONE));
+    fill_control(&g);
+    maintain(&g, days_later(&g, 120), 64);
+    assert!(installed(&g), "never fully reclaimed");
+    assert_eq!(grants_left(&g), 1, "grants stay");
+}
+
+#[test]
+fn reclaims_per_day_are_rate_limited() {
+    let f = Fixture::new(1);
+    let later = days_later(&f, UNESTABLISHED_IDLE_DAYS + 1);
+    let today = f.store.service_day(later);
+    f.store
+        .write(f.clock, false, |tx, _| {
+            tables::raw_put(
+                tx,
+                schema::META,
+                STARTED,
+                &[today.to_be_bytes(), DAILY_RECLAIMS.to_be_bytes()].concat(),
+            )
+        })
+        .unwrap()
+        .into_outcome();
+    assert!(!f.store.consider_reclaim(later, f.allocation).unwrap());
+    let tomorrow = days_later(&f, UNESTABLISHED_IDLE_DAYS + 2);
+    assert!(f.store.consider_reclaim(tomorrow, f.allocation).unwrap());
+}
+
+#[test]
+fn a_private_mailbox_never_reclaims() {
     struct Entropy;
     impl hub_crypto::EntropySource for Entropy {
         fn fill(&mut self, bytes: &mut [u8]) -> std::result::Result<(), hub_crypto::EntropyError> {
@@ -126,5 +197,5 @@ fn an_allocation_with_a_friend_or_on_a_private_mailbox_is_kept() {
     let private = Fixture::private(1, &account);
     revoke_friend(&private);
     maintain(&private, days_later(&private, 400), 32);
-    assert!(installed(&private), "a private mailbox never reclaims");
+    assert!(installed(&private));
 }

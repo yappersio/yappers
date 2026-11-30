@@ -200,7 +200,7 @@ impl Store {
         {
             return Err(StoreError::LedgerMissing);
         }
-        if !self.has_allocation_room()? {
+        if !self.new_allocation_room()? {
             return Err(StoreError::Full);
         }
         self.ledger_write_locked(sample, true, |tx, now| {

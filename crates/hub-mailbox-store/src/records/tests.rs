@@ -390,57 +390,67 @@ fn a_candidate_reserves_the_bytes_it_received_not_the_bytes_it_declared() {
     assert_eq!(usage(&fixture) - baseline, policy::charge(&head).unwrap());
 }
 
-/// A record store whose ten admitted allocations get a 50 KiB floor and a
-/// 500 KiB pool.
+/// A record store of 1,000 KiB: the pressure line is at 800 KiB.
 fn small_records() -> Fixture {
     Fixture::with_config(1, |config| {
-        config.allocation_capacity = 10;
         config.record_bytes = config.request_pool_bytes + 1_000 * 1024;
     })
 }
 
-/// Empty Sybil allocations must not shrink a real account's recovery share:
-/// only allocations above their floor are holders of the pool.
-#[test]
-fn empty_allocations_do_not_dilute_the_record_fair_share() {
-    let fixture = small_records();
-    let mut global = GlobalUsage::empty();
-    global.allocations = 10;
-    // Another account holds 300 KiB of pool: pressure is on (> 250 KiB).
-    global.record_bytes = 350 * 1024;
-    global.record_excess = 300 * 1024;
-    global.record_holders = 1;
-    let own = AllocationUsage::empty();
-    // With two holders the fair share is 250 KiB of pool, plus the floor.
-    fixture
-        .store
-        .read(|tx| policy::global_budget(tx, 150 * 1024, 0, &global, &own))
-        .unwrap();
+fn budget(
+    f: &Fixture,
+    added: u64,
+    credit: u64,
+    global: &GlobalUsage,
+    own: &AllocationUsage,
+) -> crate::Result<()> {
+    f.store
+        .write(f.clock, false, |tx, _| {
+            policy::global_budget(tx, f.allocation, added, credit, global, own)
+        })
+        .map(|commit| commit.into_outcome())
 }
 
-/// SRV-03: under pressure a replacement's temporary overlap is credited,
-/// but a retained authority snapshot is real growth, held to the
-/// allocation's own fair share (before, it was refused for everyone once
-/// the store-wide budget was full).
+/// Empty Sybil allocations hold no record bytes, so they are no holders and
+/// never shrink a real account's share; with room anyone publishes.
 #[test]
-fn fair_share_credits_temporary_replacement_but_counts_retained_authority_growth() {
-    let fixture = small_records();
+fn empty_allocations_do_not_dilute_the_record_fair_share() {
+    let f = small_records();
     let mut global = GlobalUsage::empty();
-    global.record_bytes = 600 * 1024;
-    global.record_excess = 400 * 1024;
-    global.record_holders = 2;
+    global.allocations = 1_000_000;
+    global.record_bytes = 700 * 1024;
+    // A million empty allocations hold no record bytes: no pressure.
+    let own = AllocationUsage::empty();
+    budget(&f, 90 * 1024, 0, &global, &own).unwrap();
+}
+
+/// SRV-03 / MB-1: under pressure an unestablished allocation is refused
+/// first; an established one keeps publishing up to the budget itself (a
+/// 48 MiB recovery record is not held to a small floor), and a replacement's
+/// temporary overlap is credited against the wall.
+#[test]
+fn under_pressure_records_go_to_established_allocations() {
+    let f = small_records();
+    let mut global = GlobalUsage::empty();
+    global.record_bytes = 850 * 1024;
     let mut own = AllocationUsage::empty();
-    own.record_bytes = 250 * 1024;
-    // A same-size replacement: 64 KiB more, all of it credited.
-    fixture
-        .store
-        .read(|tx| policy::global_budget(tx, 64 * 1024, 64 * 1024, &global, &own))
-        .unwrap();
-    // A retained snapshot of the same size passes the 250 KiB fair share.
+    own.record_bytes = 450 * 1024;
     assert!(matches!(
-        fixture
-            .store
-            .read(|tx| policy::global_budget(tx, 64 * 1024, 0, &global, &own)),
+        budget(&f, 10 * 1024, 0, &global, &own),
         Err(StoreError::RetryLater)
+    ));
+    // Real traffic through a grant establishes the allocation.
+    crate::put::tests::submit(
+        &f,
+        &crate::put::tests::copy_request(&f, 81, hub_core::mailbox::copy::Wake::NONE),
+    );
+    budget(&f, 140 * 1024, 0, &global, &own).unwrap();
+    // Near the wall: a same-size replacement fits with its credit; growth
+    // past the budget does not.
+    global.record_bytes = 990 * 1024;
+    budget(&f, 64 * 1024, 64 * 1024, &global, &own).unwrap();
+    assert!(matches!(
+        budget(&f, 64 * 1024, 0, &global, &own),
+        Err(StoreError::Full)
     ));
 }

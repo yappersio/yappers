@@ -1,30 +1,40 @@
-//! Per-allocation fair share of every store-wide budget (SRV-01..04,
-//! owner decision 2026-11-29).
+//! Store-wide budgets under pressure (SRV-01..04, MB-1/MB-18; owner direction
+//! 2026-11-29).
 //!
-//! Each budget (control metadata, records, replay fences, resident inbox
-//! bytes) is split in two halves:
+//! Nothing is reserved up front and the number of allocations is not capped
+//! (an empty allocation costs only its few rows; see `MAX_ALLOCATIONS` for
+//! the sanity bound). Each budget (control metadata, records, replay fences,
+//! resident inbox bytes) is consumed only by data actually stored:
 //!
-//! - **Floors.** One equal floor per admitted allocation,
-//!   `budget / (2 * admitted)`. Growth up to an allocation's floor never
-//!   fails for store-wide reasons: activation refuses a new allocation once
-//!   `admitted` are installed, so the floors always fit.
-//! - **Pool.** What is left above the floors. An allocation may grow past its
-//!   floor while the pool has room; once half the pool is held, no allocation
-//!   may hold more of it than `pool / holders`.
+//! - **Room** (a budget below [`PRESSURE_PERCENT`] full): any growth that fits
+//!   the per-allocation plan limits is admitted.
+//! - **Pressure** (at or above it): established allocations (`standing.rs`)
+//!   keep growing within their plan limits up to the budget itself;
+//!   unestablished ones (new, or idle without real traffic) are refused first
+//!   with a polite, retryable code, so a sender retries and nothing is lost
+//!   silently. Idle unestablished allocations are also reclaimed first
+//!   (`reclaim.rs`).
 //!
-//! So one allocation, or a Sybil group of them, only ever exhausts its own
-//! floors and its own pool shares; every other allocation keeps its floor.
-//! Bound labels: every budget is a live-state bound (freed by the owner
-//! deleting, by expiry, or by idle reclaim).
-//!
-//! The shares are derived from the configuration and recorded in the image
-//! when it opens, so every transaction reads the same shares the counts were
-//! kept with; opening under another configuration recounts them.
+//! So a Sybil fleet of unestablished allocations can fill a budget only up to
+//! the pressure line, and the last fifth of every budget stays for
+//! established users; each allocation's own plan (16 MiB inbox, 48 MiB
+//! recovery, 8 MiB authority, the control ledger bound) is what keeps one
+//! established user from taking it all. A replacement's temporary overlap
+//! (`credit`) is allowed past the budget, since it is released when the
+//! replacement completes. Bound label: every budget is a live-state bound
+//! (freed by the owner deleting, by expiry, or by reclaim). A private mailbox
+//! (allowlisted owners only) has no prioritisation: every owner is trusted.
 
 use crate::{
-    Result, StoreConfig, StoreError, counters, schema, tables, transaction::WriteTransaction,
+    Result, StoreConfig, StoreError, schema, standing, tables, transaction::WriteTransaction,
 };
-use hub_core::mailbox::storage_types::counters::{AllocationUsage, GlobalUsage};
+use hub_core::mailbox::{
+    ids::AllocationId,
+    storage_types::counters::{AllocationUsage, GlobalUsage},
+};
+
+/// Percent of a budget at which admission starts prioritising.
+pub(crate) const PRESSURE_PERCENT: u64 = 80;
 
 /// One store-wide budget.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,20 +45,12 @@ pub(crate) enum Budget {
     Bodies,
 }
 
-/// The total, floor and pool of one budget.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Share {
-    pub(crate) total: u64,
-    pub(crate) floor: u64,
-    pub(crate) pool: u64,
-}
-
 const SHARES: &[u8] = b"fair_shares";
 
 impl Budget {
     pub(crate) const ALL: [Self; 4] = [Self::Control, Self::Records, Self::Terminal, Self::Bodies];
 
-    fn total(self, config: &StoreConfig) -> u64 {
+    pub(crate) fn total(self, config: &StoreConfig) -> u64 {
         match self {
             Self::Control => config.control_bytes,
             // Stranger request pools have their own reserve inside the record budget.
@@ -62,14 +64,13 @@ impl Budget {
         }
     }
 
-    pub(crate) fn share(self, config: &StoreConfig) -> Share {
-        let total = self.total(config);
-        let admitted = config.admitted_allocations().max(1);
-        let floor = total / admitted.saturating_mul(2);
-        Share {
-            total,
-            floor,
-            pool: total.saturating_sub(floor.saturating_mul(admitted)),
+    /// What is held of this budget store-wide.
+    pub(crate) const fn used(self, global: &GlobalUsage) -> u64 {
+        match self {
+            Self::Control => global.control_bytes,
+            Self::Records => global.record_bytes,
+            Self::Terminal => global.terminal_entries,
+            Self::Bodies => global.resident_body_bytes,
         }
     }
 
@@ -82,16 +83,7 @@ impl Budget {
         }
     }
 
-    fn excess(self, global: &mut GlobalUsage) -> (&mut u64, &mut u32) {
-        match self {
-            Self::Control => (&mut global.control_excess, &mut global.control_holders),
-            Self::Records => (&mut global.record_excess, &mut global.record_holders),
-            Self::Terminal => (&mut global.terminal_excess, &mut global.terminal_holders),
-            Self::Bodies => (&mut global.body_excess, &mut global.body_holders),
-        }
-    }
-
-    /// How a share refusal is reported: records keep their retryable code.
+    /// How a refusal under pressure is reported: records keep their retryable code.
     const fn refusal(self) -> StoreError {
         match self {
             Self::Records => StoreError::RetryLater,
@@ -100,170 +92,112 @@ impl Budget {
     }
 }
 
-fn encode(config: &StoreConfig) -> Vec<u8> {
-    Budget::ALL
-        .iter()
-        .flat_map(|budget| {
-            let share = budget.share(config);
-            [share.total, share.floor, share.pool]
-        })
-        .flat_map(u64::to_be_bytes)
-        .collect()
+/// Whether `used` of `total` is at or past the pressure line.
+pub(crate) fn under_pressure(used: u64, total: u64) -> bool {
+    u128::from(used) * 100 >= u128::from(total) * u128::from(PRESSURE_PERCENT)
 }
 
-/// The recorded share of `budget` in this image.
-pub(crate) fn share(tx: &impl tables::ReadTables, budget: Budget) -> Result<Share> {
-    let recorded = tables::raw_get(tx, schema::META, SHARES)?.ok_or(StoreError::Integrity)?;
-    let at = |field: usize| -> Result<u64> {
-        let start = (budget.index() * 3 + field) * 8;
-        tables::u64_value(
-            recorded
-                .get(start..start + 8)
-                .ok_or(StoreError::Integrity)?,
-        )
-    };
-    Ok(Share {
-        total: at(0)?,
-        floor: at(1)?,
-        pool: at(2)?,
+/// The fullest budget, in percent of its total.
+pub(crate) fn fill_percent(config: &StoreConfig, global: &GlobalUsage) -> u64 {
+    Budget::ALL
+        .iter()
+        .map(|budget| {
+            let total = u128::from(budget.total(config).max(1));
+            u64::try_from(u128::from(budget.used(global)) * 100 / total).unwrap_or(u64::MAX)
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+struct Recorded {
+    total: u64,
+    public: bool,
+}
+
+fn encode(config: &StoreConfig) -> Vec<u8> {
+    let mut bytes: Vec<u8> = Budget::ALL
+        .iter()
+        .flat_map(|budget| budget.total(config).to_be_bytes())
+        .collect();
+    bytes.push(u8::from(config.is_public()));
+    bytes
+}
+
+fn recorded(tx: &impl tables::ReadTables, budget: Budget) -> Result<Recorded> {
+    let bytes = tables::raw_get(tx, schema::META, SHARES)?.ok_or(StoreError::Integrity)?;
+    let start = budget.index() * 8;
+    Ok(Recorded {
+        total: tables::u64_value(bytes.get(start..start + 8).ok_or(StoreError::Integrity)?)?,
+        public: bytes.get(32) == Some(&1),
     })
 }
 
-/// Moves one allocation's holding of `budget` from `old` to `new`, keeping
-/// the global excess and holder counts exact. `used` is the store-wide total
-/// after the change. Shrinking is always admitted; growth must pass [`check`].
+/// Admits one allocation's holding of `budget` moving from `old` to `new`
+/// with the store-wide total reaching `used`. Shrinking is always admitted.
 pub(crate) fn admit(
-    tx: &impl tables::ReadTables,
+    tx: &WriteTransaction,
     budget: Budget,
-    global: &mut GlobalUsage,
     used: u64,
+    allocation: AllocationId,
     old: u64,
     new: u64,
 ) -> Result<()> {
-    if new > old {
-        check(tx, budget, global, used, old, new, 0)?;
-    }
-    track(tx, budget, global, old, new)
+    check(tx, budget, used, allocation, old, new, 0)
 }
 
-/// Keeps the excess and holder counts exact for a holding moving from `old`
-/// to `new`, without any admission check.
-pub(crate) fn track(
-    tx: &impl tables::ReadTables,
-    budget: Budget,
-    global: &mut GlobalUsage,
-    old: u64,
-    new: u64,
-) -> Result<()> {
-    let floor = share(tx, budget)?.floor;
-    let (old_excess, new_excess) = (old.saturating_sub(floor), new.saturating_sub(floor));
-    let (excess, holders) = budget.excess(global);
-    *excess = excess
-        .checked_sub(old_excess)
-        .and_then(|value| value.checked_add(new_excess))
-        .ok_or(StoreError::Integrity)?;
-    *holders = holders
-        .checked_sub(u32::from(old_excess > 0))
-        .and_then(|value| value.checked_add(u32::from(new_excess > 0)))
-        .ok_or(StoreError::Integrity)?;
-    Ok(())
-}
-
-/// Whether one allocation may grow its holding of `budget` from `old` to
-/// `new` with the store-wide total reaching `used`: it must fit the budget,
-/// growth above the floor must fit the pool, and once half the pool is held
-/// the allocation's own excess may not pass `pool / holders`. `credit` is
-/// held only until a replacement completes; the fair share does not count it.
+/// Whether `allocation` may grow its holding of `budget` from `old` to `new`
+/// with the store-wide total reaching `used`. `credit` is held only until a
+/// replacement completes, so it may pass the budget for that while.
 pub(crate) fn check(
-    tx: &impl tables::ReadTables,
+    tx: &WriteTransaction,
     budget: Budget,
-    global: &GlobalUsage,
     used: u64,
+    allocation: AllocationId,
     old: u64,
     new: u64,
     credit: u64,
 ) -> Result<()> {
-    let share = share(tx, budget)?;
-    if used > share.total {
-        return Err(StoreError::Full);
-    }
-    let (old_excess, new_excess) = (
-        old.saturating_sub(share.floor),
-        new.saturating_sub(share.floor),
-    );
-    if new_excess <= old_excess {
+    if new <= old {
         return Ok(());
     }
-    let mut after = global.clone();
-    let (excess, holders) = budget.excess(&mut after);
-    let total_excess = excess
-        .checked_sub(old_excess)
-        .and_then(|value| value.checked_add(new_excess))
-        .ok_or(StoreError::Integrity)?;
-    let total_holders = holders
-        .checked_sub(u32::from(old_excess > 0))
-        .and_then(|value| value.checked_add(1))
-        .ok_or(StoreError::Integrity)?;
-    if total_excess > share.pool {
+    let recorded = recorded(tx, budget)?;
+    if used.saturating_sub(credit) > recorded.total {
         return Err(StoreError::Full);
     }
-    let counted = new.saturating_sub(credit).saturating_sub(share.floor);
-    if total_excess > share.pool / 2 && counted > share.pool / u64::from(total_holders) {
+    if recorded.public
+        && under_pressure(used.saturating_sub(credit), recorded.total)
+        && !standing::established(tx, allocation)?
+    {
         return Err(budget.refusal());
     }
     Ok(())
 }
 
-/// One allocation's holding of every budget.
-pub(crate) const fn holdings(usage: &AllocationUsage) -> [(Budget, u64); 4] {
-    [
-        (Budget::Control, usage.control_bytes),
-        (Budget::Records, usage.record_bytes),
-        (Budget::Terminal, usage.terminal_entries),
-        (Budget::Bodies, usage.resident_bytes),
-    ]
-}
-
-/// Removes one allocation's holdings from the excess counts (idle reclaim);
-/// the totals themselves are released by their own paths.
-pub(crate) fn forget(
-    tx: &impl tables::ReadTables,
-    global: &mut GlobalUsage,
-    usage: &AllocationUsage,
-) -> Result<()> {
-    for (budget, held) in holdings(usage) {
-        admit(tx, budget, global, 0, held, 0)?;
-    }
+/// Keeps the record holder count exact for a record holding moving from
+/// `old` to `new`.
+pub(crate) fn track_records(global: &mut GlobalUsage, old: u64, new: u64) -> Result<()> {
+    global.record_allocations = global
+        .record_allocations
+        .checked_sub(u32::from(old > 0))
+        .and_then(|value| value.checked_add(u32::from(new > 0)))
+        .ok_or(StoreError::Integrity)?;
     Ok(())
 }
 
-/// Recomputes every excess count from the allocations' own usage rows.
+/// Recomputes the record holder count from the allocations' own usage rows.
 pub(crate) fn recount<'a>(
-    config: &StoreConfig,
     global: &mut GlobalUsage,
     allocations: impl Iterator<Item = &'a AllocationUsage>,
 ) -> Result<()> {
-    for budget in Budget::ALL {
-        let (excess, holders) = budget.excess(global);
-        *excess = 0;
-        *holders = 0;
-    }
+    global.record_allocations = 0;
     for usage in allocations {
-        for (budget, held) in holdings(usage) {
-            let held = held.saturating_sub(budget.share(config).floor);
-            let (excess, holders) = budget.excess(global);
-            *excess = excess.checked_add(held).ok_or(StoreError::Integrity)?;
-            *holders = holders
-                .checked_add(u32::from(held > 0))
-                .ok_or(StoreError::Integrity)?;
-        }
+        track_records(global, 0, usage.record_bytes)?;
     }
     Ok(())
 }
 
-/// Opens an image under this configuration: when its recorded shares differ
-/// from the configured ones (or none are recorded yet), every excess count
-/// is recounted from the allocation usage rows in one linear pass.
+/// Records this configuration's totals and mode in the image, so every
+/// transaction reads the budgets the store runs with.
 pub(crate) fn ensure_shares(db: &redb::Database, config: &StoreConfig) -> Result<()> {
     use redb::ReadableDatabase;
     let current = encode(config);
@@ -275,30 +209,6 @@ pub(crate) fn ensure_shares(db: &redb::Database, config: &StoreConfig) -> Result
     let mut tx = db.begin_write()?;
     tx.set_durability(redb::Durability::Immediate)?;
     let tx = WriteTransaction::new(tx)?;
-    let mut usages = Vec::new();
-    let mut after: Option<Vec<u8>> = None;
-    loop {
-        let rows = tables::scan_prefix(
-            &tx,
-            schema::ALLOCATION_USAGE,
-            b"",
-            after.as_deref(),
-            4096,
-            4 * 1024 * 1024,
-        )?;
-        let Some((last, _)) = rows.last() else {
-            break;
-        };
-        after = Some(last.clone());
-        for (_, bytes) in &rows {
-            usages.push(hub_core::codec::decode_canonical_body::<AllocationUsage>(
-                bytes,
-            )?);
-        }
-    }
-    let mut global = counters::global(&tx)?;
-    recount(config, &mut global, usages.iter())?;
-    counters::put_global(&tx, &global)?;
     tables::raw_put(&tx, schema::META, SHARES, &current)?;
     tx.commit()?;
     Ok(())

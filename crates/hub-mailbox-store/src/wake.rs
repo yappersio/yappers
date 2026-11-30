@@ -18,6 +18,12 @@ use hub_core::mailbox::{
 };
 use std::collections::BTreeMap;
 
+/// Per-device message wake counter category and hourly budget (MB-16).
+const DEVICE_MESSAGE_WAKE_RATE: u8 = 7;
+pub(crate) const DEVICE_MESSAGE_WAKES_PER_HOUR: u32 = 120;
+/// Per-device call wake counter category and hourly budget (MB-16).
+const DEVICE_CALL_WAKE_RATE: u8 = 8;
+pub(crate) const DEVICE_CALL_WAKES_PER_HOUR: u32 = 30;
 /// SPACE_WAKE per-grant hourly counter category.
 const SPACE_WAKE_GRANT_RATE: u8 = 5;
 /// SPACE_WAKE per-allocation hourly counter category.
@@ -143,8 +149,29 @@ pub(crate) fn mark_copy_tx(
             return Ok(());
         }
     }
+    // MB-16: each device has its own hourly wake budget across every
+    // sender, so many friends together (or one with a generous grant) never
+    // ring or buzz a device past it; the messages still arrive.
+    let (category, items) = if header.wake == Wake::MESSAGE {
+        (DEVICE_MESSAGE_WAKE_RATE, DEVICE_MESSAGE_WAKES_PER_HOUR)
+    } else {
+        (DEVICE_CALL_WAKE_RATE, DEVICE_CALL_WAKES_PER_HOUR)
+    };
     for slot in targets {
-        dirty(tx, row.allocation, slot, header.wake, now)?;
+        if rate::take(
+            tx,
+            Scope::Own(row.allocation, slot),
+            rate::Limit {
+                category,
+                window_ms: 3_600_000,
+                items,
+                bytes: u64::MAX,
+            },
+            now,
+            0,
+        )? {
+            dirty(tx, row.allocation, slot, header.wake, now)?;
+        }
     }
     Ok(())
 }

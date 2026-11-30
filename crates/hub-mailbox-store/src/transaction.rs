@@ -70,9 +70,18 @@ pub(crate) struct WriteTransaction {
     accepted: RefCell<Changes>,
     request: RefCell<Changes>,
     restrictive_control: Cell<bool>,
+    /// The store's service day (`standing.rs`), set on message transactions.
+    service_day: Cell<Option<u64>>,
 }
 
 impl WriteTransaction {
+    pub(crate) fn set_service_day(&self, day: u64) {
+        self.service_day.set(Some(day));
+    }
+    /// The service day this transaction runs on; None outside message writes.
+    pub(crate) fn service_day(&self) -> Option<u64> {
+        self.service_day.get()
+    }
     pub(crate) fn mark_control_growth(&self) -> Result<()> {
         self.request
             .try_borrow_mut()
@@ -169,6 +178,7 @@ impl WriteTransaction {
             accepted: RefCell::new(Changes::default()),
             request: RefCell::new(Changes::default()),
             restrictive_control: Cell::new(false),
+            service_day: Cell::new(None),
         })
     }
 

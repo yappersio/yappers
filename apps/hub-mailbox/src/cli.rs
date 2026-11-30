@@ -16,10 +16,11 @@ const OFFICIAL_PUSH_GATEWAY: Option<&str> = Some("https://eu-1.relay.yappers.io:
     after_help = "Record and control writes require the fixed 8 GiB protected disk reserve."
 )]
 pub(crate) struct Cli {
-    /// public: open signup with the public defences (signup work, fair
-    /// shares, idle reclaim). private: only --allow-account owners.
-    #[arg(long, value_enum, default_value_t = MailboxMode::Public)]
-    mode: MailboxMode,
+    /// public: open signup with the public defences (signup work,
+    /// prioritised admission near full, idle reclaim). private: only
+    /// --allow-account owners. Unset: private with an allowlist, else public.
+    #[arg(long, value_enum)]
+    mode: Option<MailboxMode>,
     /// A private mailbox's allowed owner (64 lowercase hex; repeatable).
     #[arg(long = "allow-account")]
     allowed_accounts: Vec<String>,
@@ -76,7 +77,7 @@ pub(crate) enum CliError {
     #[error("--allow-account must be a nonzero account ID: 64 lowercase hex characters")]
     Account,
     #[error(
-        "--mode private needs at least one --allow-account; --allow-account needs --mode private"
+        "--mode private needs at least one --allow-account; --mode public takes no --allow-account"
     )]
     Mode,
     #[error("provide --data-dir or HUB_MAILBOX_DATA_DIR")]
@@ -103,7 +104,14 @@ impl Cli {
         if self.store_id.len() != 32 {
             return Err(CliError::StoreId);
         }
-        if (self.mode == MailboxMode::Private) == self.allowed_accounts.is_empty() {
+        // MB-4: an allowlist alone means private (the shipped installers pass
+        // only --allow-account); an explicit mode must agree with it.
+        let mode = self.mode.unwrap_or(if self.allowed_accounts.is_empty() {
+            MailboxMode::Public
+        } else {
+            MailboxMode::Private
+        });
+        if (mode == MailboxMode::Private) == self.allowed_accounts.is_empty() {
             return Err(CliError::Mode);
         }
         let directory = self
@@ -262,8 +270,8 @@ mod tests {
         .unwrap();
         let (_, _, options) = cli.resolve().unwrap();
         assert_eq!(options.allowed_accounts.len(), 2);
-        // The mode is explicit: an allowlist never comes without it, and a
-        // private mailbox never comes without an allowlist.
+        // MB-4: an allowlist alone means private, as the installers pass it;
+        // an explicit mode that disagrees is refused.
         let base = [
             "hub-mailbox",
             "--data-dir",
@@ -271,11 +279,19 @@ mod tests {
             "--store-id",
             "11111111111111111111111111111111",
         ];
-        let public_with_list = Cli::try_parse_from(
+        let implied = Cli::try_parse_from(
             base.iter()
                 .copied()
                 .chain(["--allow-account", first.as_str()]),
         )
+        .unwrap();
+        assert_eq!(implied.resolve().unwrap().2.allowed_accounts.len(), 1);
+        let public_with_list = Cli::try_parse_from(base.iter().copied().chain([
+            "--mode",
+            "public",
+            "--allow-account",
+            first.as_str(),
+        ]))
         .unwrap();
         assert!(matches!(public_with_list.resolve(), Err(CliError::Mode)));
         let private_without =

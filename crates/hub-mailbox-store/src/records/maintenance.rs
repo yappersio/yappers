@@ -68,7 +68,7 @@ impl Store {
                 continue;
             };
             if now.saturating_sub(candidate.last_progress_ms) >= policy::DAY_MS {
-                let (allocation, kind, id) = decode_key(key)?;
+                let (allocation, kind, id) = decode_key(key).map_err(|_| StoreError::RowShape)?;
                 self.abandon_candidate(tx, allocation, kind, id)?;
                 abandoned += 1;
                 moved += 1;
@@ -89,7 +89,7 @@ impl Store {
                 continue;
             };
             if u64::from(row.retire_after_day) <= now / policy::DAY_MS {
-                let (allocation, kind, id) = decode_key(key)?;
+                let (allocation, kind, id) = decode_key(key).map_err(|_| StoreError::RowShape)?;
                 self.retire_to_gc(tx, allocation, kind, id)?;
                 moved += 1;
             }
@@ -138,6 +138,7 @@ impl Store {
             // one follow-up also reaches those after the scan wraps.
             more_due_work: moved > 0 || more_gc,
             quarantined: 0,
+            quarantine_stopped: false,
         })
     }
 
@@ -157,28 +158,31 @@ impl Store {
             if budget.rows == 0 || budget.bytes < policy::MAX_PAGE {
                 break;
             }
-            let (allocation, kind, id) = decode_key(&key)?;
+            let (allocation, kind, id) = decode_key(&key).map_err(|_| StoreError::RowShape)?;
             let live = pointer(tx, allocation, kind)?;
+            // Everything below is this GC row's own shape: a GC row for a
+            // live, missing or undeletable record is quarantined, never the
+            // store blamed.
             if live.current == Some(id) || live.candidate == Some(id) {
-                return Err(StoreError::Integrity);
+                return Err(StoreError::RowShape);
             }
             let stored: StoredRecordRow = match tables::get(tx, schema::RECORD_HEADS, &key) {
                 Ok(Some(row)) => row,
                 Err(StoreError::Canonical(CanonicalWireError::Unknown(_)))
                 | Err(StoreError::Unsupported) => continue,
-                Err(StoreError::Canonical(_)) => return Err(StoreError::Integrity),
-                Ok(None) => return Err(StoreError::Integrity),
+                Err(StoreError::Canonical(_)) => return Err(StoreError::RowShape),
+                Ok(None) => return Err(StoreError::RowShape),
                 Err(error) => return Err(error),
             };
             if stored.state != StoredRecordState::DELETING {
-                return Err(StoreError::Integrity);
+                return Err(StoreError::RowShape);
             }
             let head = stored.head.decode()?;
             let Some(mut gc) = scan_row::<RecordGcRow>(&bytes)? else {
                 continue;
             };
             if gc.next_page > head.page_count {
-                return Err(StoreError::Integrity);
+                return Err(StoreError::RowShape);
             }
             while gc.next_page < head.page_count
                 && budget.rows > 0
@@ -237,7 +241,7 @@ fn release(
         .record_bytes
         .checked_sub(bytes)
         .ok_or(StoreError::Integrity)?;
-    counters::set_record_bytes(tx, &mut global, &mut usage, charged)?;
+    counters::set_record_bytes(&mut global, &mut usage, charged)?;
     counters::put_global(tx, &global)?;
     counters::put_allocation_usage(tx, allocation, &usage)?;
     tables::put(
@@ -264,7 +268,7 @@ fn scan_row<T: hub_core::codec::CanonicalBody>(bytes: &[u8]) -> Result<Option<T>
         Ok(row) => Ok(Some(row)),
         Err(StoreError::Canonical(CanonicalWireError::Unknown(_)))
         | Err(StoreError::Unsupported) => Ok(None),
-        Err(StoreError::Canonical(_)) => Err(StoreError::Integrity),
+        Err(StoreError::Canonical(_)) => Err(StoreError::RowShape),
         Err(error) => Err(error),
     }
 }

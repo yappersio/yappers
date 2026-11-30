@@ -1,42 +1,59 @@
-//! Idle reclaim on a PUBLIC mailbox (owner decision 2026-11-29).
+//! Idle reclaim on a PUBLIC mailbox (owner decisions 2026-11-29).
 //!
-//! An installed allocation with no active grant (no friend can write to it)
-//! whose devices have not signed in for [`IDLE_RECLAIM_DAYS`] is reclaimed:
-//! its admission binding goes first, so every request for it stops at once,
-//! then its rows go in bounded turns, and finally its counts and its
-//! fair-share floors are released. Abandoned and Sybil allocations therefore
-//! hold no capacity forever; a returning user enrolls again (the readmit path
-//! accepts its still-valid certificate once nothing of it is left).
+//! Days are service days (`standing.rs`): accumulated uptime, never wall
+//! deltas, so a wall-clock step forward ages nobody. Two tiers:
 //!
-//! Replay fences of its accepted copies are kept as tombstones until they
-//! expire, so a retried copy is still recognized. A private mailbox never
-//! reclaims. One allocation is reclaimed at a time; the job survives restart.
+//! - **Never established** (it went quiet younger than 30 days and no copy
+//!   ever arrived through a grant) after [`UNESTABLISHED_IDLE_DAYS`] idle:
+//!   reclaimed completely. Its admission binding goes first, so every request
+//!   for it stops at once; then its rows go in bounded turns, bulk content
+//!   first (copies), grants next, records and identity last; finally its
+//!   counts. A returning user enrolls again (the readmit path accepts its
+//!   still-valid certificate once nothing of it is left).
+//! - **Established once** after [`ESTABLISHED_IDLE_DAYS`] idle, and only while
+//!   the store is past the pressure line (never while there is room): only
+//!   its bulk content goes (its copies). Grants, roster and the tiny
+//!   identity, recovery and authority records stay, so a returning user
+//!   recovers with their words.
+//!
+//! An allocation established today (`Standing::established`) is never
+//! reclaimed. At most `max(64, 1 % of allocations)` reclaims start per
+//! service day. Replay fences of reclaimed copies stay as tombstones until
+//! they expire. A private mailbox never reclaims. One job runs at a time and
+//! survives restart.
 
 use crate::transaction::WriteTransaction;
 use crate::{
     ClockSample, Result, Store, StoreError, counters, data,
     quota::Scope,
     schema,
+    standing::{self, ESTABLISHED_AGE_DAYS},
     tables::{self, ReadTables},
 };
 use hub_core::mailbox::{
     ids::AllocationId,
     provisioning::AllocationCertificate,
-    storage_types::{
-        control_rows::ControlUsage, counters::AllocationUsage, ledger::AdmissionLedger,
-        slots::SlotRecord,
-    },
+    storage_types::{counters::AllocationUsage, ledger::AdmissionLedger},
 };
 
-/// Days without any device signing in before an allocation with no active
-/// grant is reclaimed.
-pub(crate) const IDLE_RECLAIM_DAYS: u32 = 90;
-const DAY_MS: u64 = 86_400_000;
-/// The running job: the allocation (32 bytes), then 1 once its admission
-/// binding is gone.
+/// Idle service days before a never-established allocation is reclaimed.
+pub(crate) const UNESTABLISHED_IDLE_DAYS: u64 = 21;
+/// Idle service days before a once-established allocation loses its bulk
+/// content, and then only under pressure.
+pub(crate) const ESTABLISHED_IDLE_DAYS: u64 = 90;
+/// Reclaims started per service day at least.
+const DAILY_RECLAIMS: u64 = 64;
+/// The running job: the allocation (32 bytes), its mode, its stage.
 const JOB: &[u8] = b"reclaim";
+/// Reclaims started on one service day: day and count.
+const STARTED: &[u8] = b"reclaims_started";
+/// Every rate counter category (`rate.rs` callers), for removing an
+/// allocation's rate rows.
+const RATE_CATEGORIES: [u8; 9] = [0, 1, 2, 3, 4, 5, 6, 7, 8];
 /// Rows one turn removes at most.
 const TURN_ROWS: usize = 128;
+const FULL: u8 = 0;
+const PARTIAL: u8 = 1;
 /// Per-allocation maintenance rows, all keyed `name || allocation ...`.
 const MAINTENANCE_PREFIXES: [&[u8]; 7] = [
     b"clear",
@@ -49,68 +66,90 @@ const MAINTENANCE_PREFIXES: [&[u8]; 7] = [
 ];
 
 impl Store {
-    /// Whether `allocation` may be reclaimed now: a public mailbox, an
-    /// installed allocation, no active grant, at least one device, and no
-    /// device seen for [`IDLE_RECLAIM_DAYS`].
-    fn reclaimable(
+    /// The reclaim `allocation` qualifies for on `today`, if any.
+    fn reclaim_mode(
         &self,
         tx: &impl ReadTables,
         allocation: AllocationId,
-        now: u64,
-    ) -> Result<bool> {
+        today: u64,
+        pressure: bool,
+    ) -> Result<Option<u8>> {
         if !self.config.is_public()
             || tables::raw_get(tx, schema::ALLOCATIONS, allocation.as_bytes())?.is_none()
         {
-            return Ok(false);
+            return Ok(None);
         }
-        let grants: Option<ControlUsage> =
-            tables::get(tx, schema::USAGE, &crate::grants::usage_key(allocation))?;
-        if grants.is_some_and(|usage| usage.active > 0) {
-            return Ok(false);
+        let Some(standing) = standing::load(tx, allocation)? else {
+            return Ok(None);
+        };
+        if standing.established(today) {
+            return Ok(None);
         }
-        let today = u32::try_from(now / DAY_MS).map_err(|_| StoreError::Clock)?;
-        let slots = tables::scan_prefix(
-            tx,
-            schema::SLOTS,
-            allocation.as_bytes(),
-            None,
-            64,
-            4 * 1024 * 1024,
-        )?;
-        if slots.is_empty() {
-            return Ok(false);
+        let idle = today.saturating_sub(standing.last_seen());
+        let ever_established = standing.inbound.is_some()
+            || standing.last_seen() >= standing.installed.saturating_add(ESTABLISHED_AGE_DAYS);
+        if !ever_established {
+            return Ok((idle >= UNESTABLISHED_IDLE_DAYS).then_some(FULL));
         }
-        for (_, bytes) in slots {
-            let slot: SlotRecord = hub_core::codec::decode_canonical_body(&bytes)?;
-            if slot.last_seen_day.saturating_add(IDLE_RECLAIM_DAYS) > today {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+        let bulk = counters::allocation_usage(tx, allocation)?.resident_items > 0;
+        Ok((pressure && idle >= ESTABLISHED_IDLE_DAYS && bulk).then_some(PARTIAL))
     }
 
-    /// Starts reclaiming `allocation` when it qualifies and no other reclaim
-    /// is running. True when it started.
+    /// Starts reclaiming `allocation` when it qualifies, no other reclaim is
+    /// running and today's reclaim budget is not spent. True when it started.
     pub(crate) fn consider_reclaim(
         &self,
         sample: ClockSample,
         allocation: AllocationId,
     ) -> Result<bool> {
-        let now = self.time(sample, false)?;
+        if !self.config.is_public() {
+            return Ok(false);
+        }
+        let today = self.service_day(sample);
         let due = self.read(|tx| {
+            let pressure = crate::fair::fill_percent(&self.config, &counters::global(tx)?)
+                >= crate::fair::PRESSURE_PERCENT;
             Ok(tables::raw_get(tx, schema::MAINTENANCE, JOB)?.is_none()
-                && self.reclaimable(tx, allocation, now)?)
+                && self
+                    .reclaim_mode(tx, allocation, today, pressure)?
+                    .is_some())
         })?;
         if !due {
             return Ok(false);
         }
-        self.write(sample, true, |tx, now| {
-            if tables::raw_get(tx, schema::MAINTENANCE, JOB)?.is_some()
-                || !self.reclaimable(tx, allocation, now)?
-            {
+        self.write(sample, true, |tx, _| {
+            if tables::raw_get(tx, schema::MAINTENANCE, JOB)?.is_some() {
                 return Ok(false);
             }
-            tables::raw_put(tx, schema::MAINTENANCE, JOB, allocation.as_bytes())?;
+            let global = counters::global(tx)?;
+            let pressure =
+                crate::fair::fill_percent(&self.config, &global) >= crate::fair::PRESSURE_PERCENT;
+            let Some(mode) = self.reclaim_mode(tx, allocation, today, pressure)? else {
+                return Ok(false);
+            };
+            let (day, count) = match tables::raw_get(tx, schema::META, STARTED)?.as_deref() {
+                Some(bytes) => (
+                    tables::u64_value(bytes.get(..8).ok_or(StoreError::Integrity)?)?,
+                    tables::u64_value(bytes.get(8..).ok_or(StoreError::Integrity)?)?,
+                ),
+                None => (today, 0),
+            };
+            let count = if day == today { count } else { 0 };
+            if count >= DAILY_RECLAIMS.max(u64::from(global.allocations) / 100) {
+                return Ok(false);
+            }
+            tables::raw_put(
+                tx,
+                schema::META,
+                STARTED,
+                &[today.to_be_bytes(), (count + 1).to_be_bytes()].concat(),
+            )?;
+            tables::raw_put(
+                tx,
+                schema::MAINTENANCE,
+                JOB,
+                &[allocation.as_bytes().as_slice(), &[mode, 0]].concat(),
+            )?;
             Ok(true)
         })
         .map(|commit| commit.into_outcome())
@@ -139,7 +178,20 @@ impl Store {
                 .and_then(|bytes| bytes.try_into().ok())
                 .ok_or(StoreError::Integrity)?,
         );
-        if job.len() == 32 {
+        let (mode, stage) = (job.get(32).copied(), job.get(33).copied());
+        if mode == Some(PARTIAL) {
+            // Bulk content only: the copies go, everything else stays.
+            return self
+                .write(sample, false, |tx, _| {
+                    let removed = self.reclaim_copies_tx(tx, allocation)?;
+                    if removed == 0 {
+                        tables::delete(tx, schema::MAINTENANCE, JOB)?;
+                    }
+                    Ok(removed)
+                })
+                .map(|commit| commit.into_outcome());
+        }
+        if stage == Some(0) {
             self.drop_admission(sample, allocation)?;
             self.write(sample, false, |tx, _| {
                 // The request policy's index entry, while its record exists.
@@ -148,7 +200,7 @@ impl Store {
                     tx,
                     schema::MAINTENANCE,
                     JOB,
-                    &[allocation.as_bytes().as_slice(), &[1]].concat(),
+                    &[allocation.as_bytes().as_slice(), &[FULL, 1]].concat(),
                 )
             })?
             .into_outcome();
@@ -183,27 +235,40 @@ impl Store {
         Ok(())
     }
 
-    /// Removes up to [`TURN_ROWS`] of the allocation's rows, first stage
-    /// first; the last turn releases its counts and ends the job.
+    /// Removes up to [`TURN_ROWS`] of the allocation's copies: each releases
+    /// its charges, and its replay fence stays as a tombstone until it expires.
+    fn reclaim_copies_tx(&self, tx: &WriteTransaction, allocation: AllocationId) -> Result<usize> {
+        let copies = tables::scan_prefix(
+            tx,
+            schema::ORDER,
+            allocation.as_bytes(),
+            None,
+            TURN_ROWS,
+            1024 * 1024,
+        )?;
+        for (key, value) in &copies {
+            let copy = hub_core::mailbox::ids::CopyId::from_bytes(
+                value
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| StoreError::Integrity)?,
+            );
+            match data::metadata(tx, copy)? {
+                Some(row) => data::terminalize_copy_tx(tx, &row, false)?,
+                None => tables::delete(tx, schema::ORDER, key)?,
+            }
+        }
+        Ok(copies.len())
+    }
+
+    /// Removes up to [`TURN_ROWS`] of the allocation's rows: bulk content
+    /// first, grants next, records and identity last. The last turn releases
+    /// its counts and ends the job.
     fn reclaim_rows_tx(&self, tx: &WriteTransaction, allocation: AllocationId) -> Result<usize> {
         let id = allocation.as_bytes();
-        // Copies first: each releases its charges; its replay fence stays as
-        // a tombstone until it expires.
-        let copies = tables::scan_prefix(tx, schema::ORDER, id, None, TURN_ROWS, 1024 * 1024)?;
-        if !copies.is_empty() {
-            for (key, value) in &copies {
-                let copy = hub_core::mailbox::ids::CopyId::from_bytes(
-                    value
-                        .as_slice()
-                        .try_into()
-                        .map_err(|_| StoreError::Integrity)?,
-                );
-                match data::metadata(tx, copy)? {
-                    Some(row) => data::terminalize_copy_tx(tx, &row, false)?,
-                    None => tables::delete(tx, schema::ORDER, key)?,
-                }
-            }
-            return Ok(copies.len());
+        let copies = self.reclaim_copies_tx(tx, allocation)?;
+        if copies > 0 {
+            return Ok(copies);
         }
         // Grants: each row, its index entry and its writer's own scopes.
         let grants = tables::scan_prefix(tx, schema::GRANT_ORDER, id, None, TURN_ROWS, 64 * 1024)?;
@@ -216,7 +281,14 @@ impl Store {
                     );
                     let scope = Scope::Grant(grant_id).key();
                     delete_prefix(tx, schema::USAGE, &scope, TURN_ROWS)?;
-                    delete_prefix(tx, schema::RATES, &scope, TURN_ROWS)?;
+                    for category in RATE_CATEGORIES {
+                        delete_prefix(
+                            tx,
+                            schema::RATES,
+                            &[&[category][..], &scope].concat(),
+                            TURN_ROWS,
+                        )?;
+                    }
                 }
                 tables::delete(tx, schema::GRANTS, grant)?;
                 tables::delete(tx, schema::GRANT_ORDER, key)?;
@@ -227,31 +299,40 @@ impl Store {
         let mut removed = 0;
         let mut prefixed: Vec<(schema::BytesTable, Vec<u8>)> = vec![
             (schema::PENDING_WAKES, id.to_vec()),
-            (schema::RECORD_PAGES, id.to_vec()),
-            (schema::RECORD_HEADS, id.to_vec()),
-            (schema::RECORD_CANDIDATES, id.to_vec()),
-            (schema::RECORD_GC, id.to_vec()),
-            (schema::RECORD_RETIRED, id.to_vec()),
-            (schema::RECORD_POINTERS, id.to_vec()),
-            (schema::ACTIVATIONS, id.to_vec()),
-            (schema::SLOTS, id.to_vec()),
-            (schema::REMOVED_SLOTS, id.to_vec()),
-            (schema::SLOT_COUNTS, id.to_vec()),
             (schema::USAGE, own.clone()),
-            (schema::RATES, own),
         ];
         for scope in [
-            Scope::Allocation(allocation),
-            Scope::Public(allocation),
-            Scope::Invitation(allocation),
-            Scope::Requests(allocation),
+            own,
+            Scope::Allocation(allocation).key(),
+            Scope::Public(allocation).key(),
+            Scope::Invitation(allocation).key(),
+            Scope::Requests(allocation).key(),
         ] {
-            prefixed.push((schema::USAGE, scope.key()));
-            prefixed.push((schema::RATES, scope.key()));
+            prefixed.push((schema::USAGE, scope.clone()));
+            // Rate rows are keyed `category || scope`.
+            for category in RATE_CATEGORIES {
+                prefixed.push((schema::RATES, [&[category][..], &scope].concat()));
+            }
         }
         prefixed.push((schema::USAGE, crate::grants::usage_key(allocation)));
         for name in MAINTENANCE_PREFIXES {
             prefixed.push((schema::MAINTENANCE, [name, id].concat()));
+        }
+        // Records and identity last.
+        for table in [
+            schema::RECORD_CANDIDATES,
+            schema::RECORD_GC,
+            schema::RECORD_RETIRED,
+            schema::RECORD_PAGES,
+            schema::RECORD_HEADS,
+            schema::RECORD_POINTERS,
+            schema::ACTIVATIONS,
+            schema::SLOTS,
+            schema::REMOVED_SLOTS,
+            schema::SLOT_COUNTS,
+            schema::STANDING,
+        ] {
+            prefixed.push((table, id.to_vec()));
         }
         for (table, prefix) in prefixed {
             removed += delete_prefix(tx, table, &prefix, TURN_ROWS - removed)?;
@@ -259,14 +340,14 @@ impl Store {
                 return Ok(removed);
             }
         }
-        // Nothing of it is left: release its counts and its floors.
+        // Nothing of it is left: release its counts.
         let usage: AllocationUsage =
             tables::get(tx, schema::ALLOCATION_USAGE, id)?.unwrap_or_else(AllocationUsage::empty);
         if usage.resident_items != 0 || usage.resident_bytes != 0 || usage.request_bytes != 0 {
             return Err(StoreError::Integrity);
         }
         let mut global = counters::global(tx)?;
-        crate::fair::forget(tx, &mut global, &usage)?;
+        crate::fair::track_records(&mut global, usage.record_bytes, 0)?;
         global.control_bytes = global
             .control_bytes
             .checked_sub(usage.control_bytes)
@@ -275,12 +356,6 @@ impl Store {
             .record_bytes
             .checked_sub(usage.record_bytes)
             .ok_or(StoreError::Integrity)?;
-        if usage.record_bytes > 0 {
-            global.record_allocations = global
-                .record_allocations
-                .checked_sub(1)
-                .ok_or(StoreError::Integrity)?;
-        }
         global.allocations = global
             .allocations
             .checked_sub(1)

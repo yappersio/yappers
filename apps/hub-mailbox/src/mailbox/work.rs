@@ -63,6 +63,10 @@ pub(super) struct WorkPolicy {
 }
 
 impl WorkPolicy {
+    /// MB-19: whether a panic poisoned one of these locks.
+    pub(super) fn poisoned(&self) -> bool {
+        self.request.is_poisoned() || self.signup.is_poisoned() || self.attempts.is_poisoned()
+    }
     fn pressure(&self, purpose: WorkPurpose) -> &Mutex<Pressure> {
         if purpose == WorkPurpose::SIGNUP {
             &self.signup
@@ -115,6 +119,9 @@ impl Shared {
         source: Option<SourceKey>,
     ) -> Result<WorkChallengeReply, StoreError> {
         let sender = &context.remote_endpoint;
+        if !self.signals.take_offer(sender, source, now)? {
+            return Err(StoreError::RetryLater);
+        }
         let floor = if request.purpose == WorkPurpose::REQUEST {
             let store_floor =
                 self.store()?
@@ -122,9 +129,14 @@ impl Shared {
             self.signals
                 .request_floor(store_floor, sender, source, now)?
         } else if self.config.is_public() {
-            self.store()?
-                .signup_work_floor(sender, self.sample()?)?
-                .max(self.signals.signup_bits(source, now)?)
+            self.signals.signup_bits(source, now)?
+        } else {
+            0
+        };
+        // The store's own signup floor may pass the phone-friendly clamp as
+        // the store fills, so the last room costs a Sybil the most.
+        let store_floor = if request.purpose == WorkPurpose::SIGNUP && self.config.is_public() {
+            self.store()?.signup_work_floor(sender, self.sample()?)?
         } else {
             0
         };
@@ -148,6 +160,7 @@ impl Shared {
                     self.work_bits(request.purpose, now)?
                         .max(floor)
                         .min(super::policy::SIGNUP_MAX_BITS)
+                        .max(store_floor)
                 } else {
                     self.work_bits(request.purpose, now)?.max(floor)
                 },

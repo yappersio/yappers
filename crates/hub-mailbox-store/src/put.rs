@@ -224,8 +224,15 @@ impl Store {
         if placement.pool == PoolKind::ORDINARY {
             writer_rate(tx, &placement, header.grant_id, now, copy.ciphertext.len())?;
         }
-        self.reserve_terminal_tx(tx, placement.allocation)?;
+        self.reserve_terminal_tx(
+            tx,
+            placement.allocation,
+            u64::from(placement.plan.max_items).saturating_mul(FENCES_PER_ITEM),
+        )?;
         if bitmap == 0 {
+            // MB-3: a tombstone-only copy holds no body, but its fence and
+            // expiry rows still grow the file, so it leaves the body floor.
+            tx.mark_body_growth()?;
             tables::raw_put(
                 tx,
                 schema::TOMBSTONES,
@@ -283,6 +290,18 @@ impl Store {
                 now,
             )?;
             crate::pools::check_reserve(tx, &self.config, charge)?;
+            // MB-17: once the store-wide request reserve nears full, requests
+            // to unestablished allocations (a Sybil fleet messaging itself)
+            // are refused first; requests to established users still land.
+            if self.config.is_public()
+                && crate::fair::under_pressure(
+                    crate::pools::total(tx)?.saturating_add(charge),
+                    self.config.request_pool_bytes,
+                )
+                && !crate::standing::established(tx, placement.allocation)?
+            {
+                return Err(StoreError::Full);
+            }
             let requests = crate::policy::PUBLIC_POOL_ITEMS + crate::policy::INVITATION_POOL_ITEMS;
             eviction::ensure(
                 tx,
@@ -318,6 +337,15 @@ impl Store {
             },
         };
         data::charge(tx, &row, true)?;
+        // A copy through a grant is real traffic from a live counterpart; an
+        // own-history copy is the owner's own activity (`standing.rs`).
+        if placement.pool == PoolKind::ORDINARY {
+            if placement.author_slot.is_some() {
+                crate::standing::mark_active(tx, placement.allocation)?;
+            } else {
+                crate::standing::mark_inbound(tx, placement.allocation)?;
+            }
+        }
         data::update_slot_counts(tx, placement.allocation, bitmap, sequence, true)?;
         tables::raw_put(
             tx,
@@ -343,10 +371,15 @@ impl Store {
         Ok(committed())
     }
 
-    /// Reserves this copy's replay fence: store-wide, and (SRV-01) from the
-    /// receiving allocation's own fair share, so fences one allocation (or a
-    /// Sybil group) piles up never refuse another allocation's copies.
-    fn reserve_terminal_tx(&self, tx: &WriteTransaction, allocation: AllocationId) -> Result<()> {
+    /// Reserves this copy's replay fence (SRV-01): under pressure only an
+    /// established receiving allocation gets one, within its fair share, so
+    /// fences a Sybil group piles up never refuse established users' copies.
+    fn reserve_terminal_tx(
+        &self,
+        tx: &WriteTransaction,
+        allocation: AllocationId,
+        max_fences: u64,
+    ) -> Result<()> {
         let mut total = counters::global(tx)?;
         let mut own = counters::allocation_usage(tx, allocation)?;
         total.terminal_entries = total
@@ -359,12 +392,17 @@ impl Store {
             .ok_or(StoreError::Full)?;
         let old = own.terminal_entries;
         own.terminal_entries = old.checked_add(1).ok_or(StoreError::Integrity)?;
-        let used = total.terminal_entries;
+        // MB-3: an allocation's fences are bounded by its own plan, so
+        // tombstone-only copies cannot pile up past what its inbox could hold
+        // over a retention period.
+        if own.terminal_entries > max_fences {
+            return Err(StoreError::Quota);
+        }
         crate::fair::admit(
             tx,
             crate::fair::Budget::Terminal,
-            &mut total,
-            used,
+            total.terminal_entries,
+            allocation,
             old,
             own.terminal_entries,
         )?;
@@ -372,6 +410,12 @@ impl Store {
         counters::put_allocation_usage(tx, allocation, &own)
     }
 }
+
+/// Replay fences one allocation may hold per item of its plan's `max_items`:
+/// a fence outlives its body by up to the retention period, so a busy inbox
+/// holds several fences per resident item (bound label: plan-scaled, freed
+/// as fences expire).
+const FENCES_PER_ITEM: u64 = 10;
 
 fn writer_rate(
     tx: &WriteTransaction,

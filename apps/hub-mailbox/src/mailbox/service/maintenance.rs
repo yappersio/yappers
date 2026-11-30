@@ -46,6 +46,10 @@ impl Shared {
         })();
         match result {
             Ok(progress) => {
+                if progress.quarantine_stopped {
+                    tracing::error!(target: "hub_mailbox::mailbox",
+                        "mailbox maintenance stopped a task after repeated unreadable rows; inspect mailbox.quarantine");
+                }
                 if progress.quarantined > 0 {
                     tracing::warn!(target: "hub_mailbox::mailbox", rows = progress.quarantined,
                         "mailbox maintenance moved an unreadable row aside");

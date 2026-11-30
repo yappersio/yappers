@@ -128,6 +128,8 @@ impl Disks {
             grant_digest_jobs: Mutex::new(Default::default()),
             authority_reads: Default::default(),
             clock: Mutex::new(ClockState::new(sample, floor)),
+            uptime_base: 0,
+            uptime_start: sample.monotonic_ms,
             incarnation,
             message_path,
             ledger_path,

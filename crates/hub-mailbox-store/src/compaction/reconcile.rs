@@ -167,6 +167,7 @@ fn verify_inner<D: ReadableDatabase>(message: &D, ledger: &D, config: &StoreConf
         schema::RECORD_GC,
         schema::RECORD_RETIRED,
         schema::RECORD_PAGES,
+        schema::STANDING,
     ] {
         walk(&tx, table, b"", |key, _| {
             let allocation = key.get(..32).ok_or(StoreError::Integrity)?;
@@ -186,7 +187,7 @@ fn verify_inner<D: ReadableDatabase>(message: &D, ledger: &D, config: &StoreConf
     }
     let global = counters::global(&tx)?;
     // Every allocation's fences are its resident copies plus its tombstones,
-    // and the fair-share excess counts follow from the usage rows.
+    // and the holder counts follow from the usage rows.
     if usages
         .values()
         .any(|(usage, fences)| usage.terminal_entries != *fences)
@@ -194,11 +195,7 @@ fn verify_inner<D: ReadableDatabase>(message: &D, ledger: &D, config: &StoreConf
         return Err(StoreError::Integrity);
     }
     let mut recounted = global.clone();
-    crate::fair::recount(
-        config,
-        &mut recounted,
-        usages.values().map(|(usage, _)| usage),
-    )?;
+    crate::fair::recount(&mut recounted, usages.values().map(|(usage, _)| usage))?;
     if recounted != global {
         return Err(StoreError::Integrity);
     }

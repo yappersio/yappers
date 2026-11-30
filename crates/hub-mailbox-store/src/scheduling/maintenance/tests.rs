@@ -128,15 +128,7 @@ fn due_expiry_backlog_keeps_every_phase_prompt_and_releases_only_due_charges() {
             total.terminal_entries += BACKLOG + 1;
             total.terminal_bytes += (BACKLOG + 1) * quota::TERMINAL_BYTES;
             let mut own = counters::allocation_usage(tx, f.allocation)?;
-            let held = own.terminal_entries;
             own.terminal_entries += BACKLOG + 1;
-            crate::fair::track(
-                tx,
-                crate::fair::Budget::Terminal,
-                &mut total,
-                held,
-                own.terminal_entries,
-            )?;
             counters::put_allocation_usage(tx, f.allocation, &own)?;
             counters::put_global(tx, &total)
         })
