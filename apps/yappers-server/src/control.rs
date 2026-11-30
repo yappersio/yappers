@@ -12,6 +12,8 @@
 //!   again with backoff; the control line does not end.
 //!
 //! One JSON request line, one JSON reply line; every connection is served in its own task.
+//! One request, [`Request::McpStdio`], turns its connection into a byte stream after the reply
+//! line: the bot's MCP session, which `bot mcp stdio` pipes to and from its own stdio.
 use crate::paths::Paths;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -65,6 +67,60 @@ pub enum Request {
     AiConsentStatus { bot: String },
     /// `bot ai off`: the operator withdraws a Space's AI consent.
     AiConsentOff { bot: String, space: String },
+    /// `bot mcp ...`: the bot's MCP server.
+    Mcp { bot: String, mcp: McpAction },
+    /// `bot mcp stdio`: after an `Ok` reply the connection carries the bot's MCP session.
+    McpStdio { bot: String },
+}
+
+/// What `bot mcp` asks of a bot's MCP server.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum McpAction {
+    /// Turn it on: a new token (shown once) and the AI badge.
+    Enable,
+    /// Turn it off at once and hide the AI badge.
+    Disable,
+    Status,
+    /// A new token; the old one works 10 more minutes.
+    Rotate,
+    /// Change the access settings; `None` keeps a field.
+    Set {
+        /// Days of history the AI may read; 0 is unbounded.
+        history_days: Option<u32>,
+        all_channels: Option<bool>,
+        add_channels: Vec<String>,
+        remove_channels: Vec<String>,
+        approval: Option<bool>,
+    },
+    Approvals,
+    Decide {
+        id: String,
+        approve: bool,
+    },
+    Audit {
+        lines: u16,
+    },
+}
+
+/// The two halves of a streamed connection.
+pub type Pipe = (
+    Box<dyn AsyncRead + Send + Unpin>,
+    Box<dyn AsyncWrite + Send + Unpin>,
+);
+
+/// Serves a streamed connection (after its request was answered `Ok`).
+pub type StreamFn = Arc<
+    dyn Fn(Request, Pipe) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+        + Send
+        + Sync,
+>;
+
+impl Request {
+    /// Whether an `Ok` answer turns the connection into a stream.
+    fn streams(&self) -> bool {
+        matches!(self, Self::McpStdio { .. })
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -89,6 +145,23 @@ fn same_token(left: &str, right: &str) -> bool {
         .zip(right)
         .fold(0_u8, |acc, (a, b)| acc | (a ^ b))
         == 0
+}
+
+/// One line read byte by byte: a streamed connection's bytes after it stay unread.
+async fn read_line_exact(reader: impl AsyncRead + Unpin, limit: u64) -> Result<String, String> {
+    let mut reader = reader.take(limit);
+    let mut bytes = Vec::new();
+    loop {
+        let mut byte = [0_u8; 1];
+        let read = reader.read(&mut byte).await.map_err(|e| e.to_string())?;
+        if read == 0 {
+            return Err("control message is incomplete or too large".into());
+        }
+        bytes.push(byte[0]);
+        if byte[0] == b'\n' {
+            return String::from_utf8(bytes).map_err(|e| e.to_string());
+        }
+    }
 }
 
 async fn read_line(reader: impl AsyncRead + Unpin, limit: u64) -> Result<String, String> {
@@ -122,17 +195,23 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
     reply.result
 }
 
-/// Serves one connection: one request line, one reply line.
-async fn handle<S, F, Fut>(stream: S, token: Option<&str>, execute: &F) -> Result<(), String>
+/// Serves one connection: one request line, one reply line (then the stream, for a request
+/// that [`Request::streams`] and was answered `Ok`).
+async fn handle<S, F, Fut>(
+    stream: S,
+    token: Option<&str>,
+    execute: &F,
+    streams: Option<&StreamFn>,
+) -> Result<(), String>
 where
-    S: AsyncRead + AsyncWrite + Unpin,
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     F: Fn(Request) -> Fut,
     Fut: std::future::Future<Output = Result<String, String>>,
 {
-    let (read, mut write) = tokio::io::split(stream);
+    let (mut read, mut write) = tokio::io::split(stream);
     let line = tokio::time::timeout(
         std::time::Duration::from_secs(5),
-        read_line(read, MAX_REQUEST),
+        read_line_exact(&mut read, MAX_REQUEST),
     )
     .await
     .map_err(|_| "control request timed out".to_owned())??;
@@ -142,12 +221,39 @@ where
     {
         return Err("control authentication refused".into());
     }
+    let request = envelope.request;
+    let stream_to = streams.filter(|_| request.streams()).cloned();
     let reply = Reply {
-        result: execute(envelope.request).await,
+        result: execute(request.clone()).await,
     };
+    let ok = reply.result.is_ok();
     let mut bytes = serde_json::to_vec(&reply).map_err(|e| e.to_string())?;
     bytes.push(b'\n');
-    write.write_all(&bytes).await.map_err(|e| e.to_string())
+    write.write_all(&bytes).await.map_err(|e| e.to_string())?;
+    if ok && let Some(stream_to) = stream_to {
+        stream_to(request, (Box::new(read), Box::new(write))).await;
+    }
+    Ok(())
+}
+
+/// Opens a streamed connection: sends `request`, and after its `Ok` reply answers the
+/// connection's halves. `None` when no daemon runs.
+pub async fn stream(paths: &Paths, request: &Request) -> Result<Option<Pipe>, String> {
+    let Some((stream, token)) = line::connect(paths).await? else {
+        return Ok(None);
+    };
+    let (mut read, mut write) = tokio::io::split(stream);
+    let mut line = serde_json::to_vec(&Envelope {
+        token,
+        request: request.clone(),
+    })
+    .map_err(|e| e.to_string())?;
+    line.push(b'\n');
+    write.write_all(&line).await.map_err(|e| e.to_string())?;
+    let reply = read_line_exact(&mut read, MAX_REPLY).await?;
+    let reply: Reply = serde_json::from_str(&reply).map_err(|e| e.to_string())?;
+    reply.result?;
+    Ok(Some((Box::new(read), Box::new(write))))
 }
 
 /// Whether a daemon answers on the control line.
@@ -161,18 +267,28 @@ mod line {
     use std::os::unix::fs::MetadataExt;
     use tokio::net::{UnixListener, UnixStream};
 
-    /// Sends `request` to a running daemon; `None` when none runs.
-    pub async fn request(paths: &Paths, request: &Request) -> Result<Option<String>, String> {
-        let Ok(stream) = UnixStream::connect(paths.control_socket()).await else {
-            return Ok(None);
-        };
-        exchange(stream, String::new(), request).await.map(Some)
+    /// A connection to a running daemon and its token; `None` when none runs.
+    pub async fn connect(paths: &Paths) -> Result<Option<(UnixStream, String)>, String> {
+        Ok(UnixStream::connect(paths.control_socket())
+            .await
+            .ok()
+            .map(|stream| (stream, String::new())))
     }
 
-    /// Serves requests with `execute` until `stop` resolves; removes the socket after.
-    pub async fn serve<F, Fut>(
+    /// Sends `request` to a running daemon; `None` when none runs.
+    pub async fn request(paths: &Paths, request: &Request) -> Result<Option<String>, String> {
+        let Some((stream, token)) = connect(paths).await? else {
+            return Ok(None);
+        };
+        exchange(stream, token, request).await.map(Some)
+    }
+
+    /// Serves requests with `execute` (and streamed connections with `streams`) until `stop`
+    /// resolves; removes the socket after.
+    pub async fn serve_with_streams<F, Fut>(
         paths: &Paths,
         execute: F,
+        streams: Option<StreamFn>,
         stop: impl std::future::Future<Output = ()>,
     ) -> Result<(), String>
     where
@@ -202,8 +318,9 @@ mod line {
                 continue;
             }
             let execute = Arc::clone(&execute);
+            let streams = streams.clone();
             tokio::spawn(async move {
-                if let Err(error) = handle(stream, None, &*execute).await {
+                if let Err(error) = handle(stream, None, &*execute, streams.as_ref()).await {
                     tracing::debug!(%error, "a control connection failed");
                 }
             });
@@ -359,8 +476,10 @@ mod line {
         Ok(data_encoding::HEXLOWER.encode(&bytes[..]))
     }
 
-    /// Sends `request` to a running daemon; `None` when none runs.
-    pub async fn request(paths: &Paths, request: &Request) -> Result<Option<String>, String> {
+    /// A connection to a running daemon and its token; `None` when none runs.
+    pub async fn connect(
+        paths: &Paths,
+    ) -> Result<Option<(tokio::net::windows::named_pipe::NamedPipeClient, String)>, String> {
         let text = match std::fs::read(paths.control_file()) {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -372,13 +491,23 @@ mod line {
         let Ok(client) = ClientOptions::new().open(&address.pipe) else {
             return Ok(None);
         };
-        exchange(client, address.token, request).await.map(Some)
+        Ok(Some((client, address.token)))
     }
 
-    /// Serves requests with `execute` until `stop` resolves; removes the address after.
-    pub async fn serve<F, Fut>(
+    /// Sends `request` to a running daemon; `None` when none runs.
+    pub async fn request(paths: &Paths, request: &Request) -> Result<Option<String>, String> {
+        let Some((client, token)) = connect(paths).await? else {
+            return Ok(None);
+        };
+        exchange(client, token, request).await.map(Some)
+    }
+
+    /// Serves requests with `execute` (and streamed connections with `streams`) until `stop`
+    /// resolves; removes the address after.
+    pub async fn serve_with_streams<F, Fut>(
         paths: &Paths,
         execute: F,
+        streams: Option<StreamFn>,
         stop: impl std::future::Future<Output = ()>,
     ) -> Result<(), String>
     where
@@ -428,8 +557,10 @@ mod line {
             let stream = std::mem::replace(&mut server, next);
             let execute = Arc::clone(&execute);
             let token = Arc::clone(&token);
+            let streams = streams.clone();
             tokio::spawn(async move {
-                if let Err(error) = handle(stream, Some(&token), &*execute).await {
+                if let Err(error) = handle(stream, Some(&token), &*execute, streams.as_ref()).await
+                {
                     tracing::debug!(%error, "a control connection failed");
                 }
             });
@@ -439,7 +570,21 @@ mod line {
     }
 }
 
-pub use line::{request, serve};
+pub use line::{request, serve_with_streams};
+
+/// Serves requests with `execute` until `stop` resolves (no streamed connections).
+#[cfg(test)]
+pub async fn serve<F, Fut>(
+    paths: &Paths,
+    execute: F,
+    stop: impl std::future::Future<Output = ()>,
+) -> Result<(), String>
+where
+    F: Fn(Request) -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = Result<String, String>> + Send,
+{
+    serve_with_streams(paths, execute, None, stop).await
+}
 
 #[cfg(test)]
 mod tests {
@@ -510,6 +655,57 @@ mod tests {
             .unwrap();
         assert!(served.is_ok());
         drop(clients);
+    }
+
+    /// `bot mcp stdio`: an `Ok` answer turns the connection into a byte stream both ways; a
+    /// refused one never streams.
+    #[tokio::test]
+    async fn a_streamed_request_becomes_a_pipe_after_its_ok() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = paths(root.path());
+        hub_bot_host::files::private_directory(&paths.config).unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let server_paths = paths.clone();
+        let echo: StreamFn = Arc::new(|_request, (mut read, mut write)| {
+            Box::pin(async move {
+                let _ = tokio::io::copy(&mut read, &mut write).await;
+            })
+        });
+        let server = tokio::spawn(async move {
+            serve_with_streams(
+                &server_paths,
+                |request| async move {
+                    match request {
+                        Request::McpStdio { bot } if bot == "on" => Ok(String::new()),
+                        Request::McpStdio { .. } => Err("MCP is off".into()),
+                        _ => Ok("status".into()),
+                    }
+                },
+                Some(echo),
+                async {
+                    let _ = stopped.await;
+                },
+            )
+            .await
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while request(&paths, &Request::Status).await.unwrap().is_none() {
+            assert!(std::time::Instant::now() < deadline);
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let refused = stream(&paths, &Request::McpStdio { bot: "off".into() }).await;
+        assert_eq!(refused.err(), Some("MCP is off".to_owned()));
+        let (mut read, mut write) = stream(&paths, &Request::McpStdio { bot: "on".into() })
+            .await
+            .unwrap()
+            .unwrap();
+        write.write_all(b"{\"jsonrpc\":\"2.0\"}\n").await.unwrap();
+        let mut back = [0_u8; 18];
+        read.read_exact(&mut back).await.unwrap();
+        assert_eq!(&back, b"{\"jsonrpc\":\"2.0\"}\n");
+        drop(write);
+        stop.send(()).unwrap();
+        server.await.unwrap().unwrap();
     }
 
     #[test]

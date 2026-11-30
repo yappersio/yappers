@@ -27,6 +27,8 @@ pub mod kv;
 pub mod lifecycle;
 #[cfg(feature = "host")]
 pub mod logs;
+#[cfg(feature = "mcp")]
+pub mod mcp;
 #[cfg(feature = "host")]
 pub mod mirrors;
 #[cfg(feature = "host")]

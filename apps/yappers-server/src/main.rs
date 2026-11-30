@@ -15,10 +15,11 @@ mod secret;
 mod update;
 
 use clap::{Args, Parser, Subcommand};
-use control::Request;
+use control::{McpAction, Request};
 use hub_bot_host::bot::{self, Origin};
 use hub_bot_host::control::{ControlCommand, SpaceMode};
 use hub_bot_host::files::private_directory;
+use hub_bot_host::mcp::engine::McpEngine;
 use hub_bot_host::mirrors::HostMirrors;
 use hub_bot_host::package;
 use hub_desktop_lib::headless_account::{LoadedBot, Protector};
@@ -189,6 +190,12 @@ enum BotCommand {
         #[command(subcommand)]
         command: AiCommand,
     },
+    /// Let an AI agent operate the bot through MCP (docs/bots.md, "Connect your bot to an AI
+    /// agent"): stdio for a local agent, or HTTP on 127.0.0.1:8765 with the bot's token.
+    Mcp {
+        #[command(subcommand)]
+        command: McpCommand,
+    },
     /// Turn a Space's mirror on or off (the bot needs the Mirror Space role there).
     Mirror {
         #[arg(value_parser = ["on", "off"])]
@@ -226,6 +233,62 @@ enum AiCommand {
     Status { bot: String },
     /// Withdraw a Space's AI consent now (the card says the operator stopped it).
     Off { bot: String, space: String },
+}
+
+#[derive(Subcommand, Debug, PartialEq, Eq)]
+enum McpCommand {
+    /// Turn the bot's MCP server on: prints its access token once and shows the AI badge by
+    /// the bot's name. The AI still reads no Space until a Space owner or Admin allows it
+    /// (`bot ai consent`).
+    Enable { bot: String },
+    /// Turn it off at once: every call refused, the token void, pending approvals refused, the
+    /// AI badge hidden.
+    Disable { bot: String },
+    /// Whether it is on, since when, and its access settings.
+    Status { bot: String },
+    Token {
+        #[command(subcommand)]
+        command: McpTokenCommand,
+    },
+    /// Change what the AI may access (beyond the bot's permissions and each Space's consent).
+    Set {
+        bot: String,
+        /// Days of history the AI may read (default 7), or `unbounded`.
+        #[arg(long)]
+        history_days: Option<String>,
+        /// `on`: every channel the bot can read; `off` (default): public channels only.
+        #[arg(long, value_parser = ["on", "off"])]
+        all_channels: Option<String>,
+        /// Grant one private channel (repeatable).
+        #[arg(long = "channel")]
+        add_channels: Vec<String>,
+        /// Take a granted private channel back (repeatable).
+        #[arg(long = "remove-channel")]
+        remove_channels: Vec<String>,
+        /// `on` (default): destructive tools wait for an owner's or the operator's approval.
+        #[arg(long, value_parser = ["on", "off"])]
+        approval: Option<String>,
+    },
+    /// The MCP session over stdio, for an agent that launches it (needs `yappers-server run`).
+    Stdio { bot: String },
+    /// Actions of the AI waiting for approval.
+    Approvals { bot: String },
+    /// Approve one waiting action: it runs now, checked again.
+    Approve { bot: String, id: String },
+    /// Refuse one waiting action.
+    Refuse { bot: String, id: String },
+    /// The MCP audit log: one line per call, no message content.
+    Audit {
+        bot: String,
+        #[arg(long, default_value_t = 50)]
+        lines: u16,
+    },
+}
+
+#[derive(Subcommand, Debug, PartialEq, Eq)]
+enum McpTokenCommand {
+    /// A new token (printed once); the old one works 10 more minutes.
+    Rotate { bot: String },
 }
 
 #[derive(Subcommand, Debug, PartialEq, Eq)]
@@ -852,9 +915,12 @@ async fn open_bot(paths: &Paths, name: &str, create: bool) -> Result<LoadedBot, 
     Ok(loaded)
 }
 
-/// The bots a running server holds.
+/// The bots a running server holds, and the MCP engine of each, made on first use.
 #[derive(Default)]
-struct Bots(Mutex<BTreeMap<String, Arc<LoadedBot>>>);
+struct Bots(
+    Mutex<BTreeMap<String, Arc<LoadedBot>>>,
+    Mutex<BTreeMap<String, Arc<McpEngine>>>,
+);
 
 impl Bots {
     fn get(&self, name: &str) -> Option<Arc<LoadedBot>> {
@@ -873,10 +939,25 @@ impl Bots {
     }
 
     fn remove(&self, name: &str) -> Option<Arc<LoadedBot>> {
+        self.1
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(name);
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(name)
+    }
+
+    /// The MCP engine of the open bot `name`.
+    fn engine(&self, name: &str) -> Option<Arc<McpEngine>> {
+        let loaded = self.get(name)?;
+        let mut engines = self.1.lock().unwrap_or_else(PoisonError::into_inner);
+        Some(Arc::clone(
+            engines
+                .entry(name.to_owned())
+                .or_insert_with(|| McpEngine::for_bot(&loaded.bot)),
+        ))
     }
 
     fn all(&self) -> Vec<Arc<LoadedBot>> {
@@ -936,6 +1017,8 @@ async fn forward(paths: &Paths, request: Request) -> Result<String, String> {
         | Request::AiConsentAsk { bot, .. }
         | Request::AiConsentStatus { bot }
         | Request::AiConsentOff { bot, .. }
+        | Request::Mcp { bot, .. }
+        | Request::McpStdio { bot }
         | Request::Delete { bot } => Some(bot.clone()),
     };
     match &name {
@@ -947,9 +1030,24 @@ async fn forward(paths: &Paths, request: Request) -> Result<String, String> {
         }
         None => return Ok(String::new()),
     }
+    let reports = matches!(
+        request,
+        Request::Mcp {
+            mcp: McpAction::Enable | McpAction::Status,
+            ..
+        }
+    );
     let result = execute(paths, &bots, request).await;
     for loaded in bots.all() {
         loaded.close().await;
+    }
+    if reports {
+        return result.map(|text| {
+            format!(
+                "{text}\n\nHTTP listener not running: the server is not running (start it with \
+                 `yappers-server run`)"
+            )
+        });
     }
     result
 }
@@ -1210,7 +1308,282 @@ async fn execute(paths: &Paths, bots: &Bots, request: Request) -> Result<String,
                 .map_err(|refusal| refusal.message)?;
             Ok(format!("AI consent in {space} withdrawn."))
         }
+        Request::Mcp { bot, mcp } => {
+            let engine = bots
+                .engine(&bot)
+                .ok_or_else(|| format!("no bot {bot} is running"))?;
+            mcp_action(&bot, &engine, mcp).await
+        }
+        Request::McpStdio { bot } => {
+            let engine = bots
+                .engine(&bot)
+                .ok_or_else(|| format!("no bot {bot} is running"))?;
+            if engine.access().enabled() {
+                Ok(String::new())
+            } else {
+                Err(format!(
+                    "MCP is off for {bot}; turn it on with `yappers-server bot mcp enable {bot}`"
+                ))
+            }
+        }
     }
+}
+
+/// What every MCP setup prints (docs/design/bot-mcp.md 5.8).
+const MCP_PRIVACY: &str = "An AI model will read the messages this bot can read in the Spaces \
+and channels you grant, and can act as the bot within the rights you give it. What it reads is \
+sent to the company that runs the model, under that company's terms. Yappers cannot see or \
+limit what that company does with it. Every Space needs an owner's or Admin's Allow first \
+(`yappers-server bot ai consent <bot> <space>`).";
+
+/// One `bot mcp` action on `bot`'s engine.
+async fn mcp_action(bot: &str, engine: &McpEngine, action: McpAction) -> Result<String, String> {
+    let token_text = |token: &str, what: &str| {
+        format!(
+            "{what}\n\n  {token}\n\nThis token is shown once. Give it to your MCP client as \
+`Authorization: Bearer <token>` for http://{}/bots/{bot}/mcp (yappers-server run serves it), \
+or launch `yappers-server bot mcp stdio {bot}` instead (no token needed).\n\n{MCP_PRIVACY}",
+            mcp_listen_text()
+        )
+    };
+    match action {
+        McpAction::Enable => {
+            let token = engine.enable().await?;
+            Ok(token_text(
+                &token,
+                &format!("MCP is on for {bot}; the AI badge shows by its name."),
+            ))
+        }
+        McpAction::Disable => {
+            engine.disable().await?;
+            Ok(format!(
+                "MCP is off for {bot}: its token no longer works and the AI badge is hidden."
+            ))
+        }
+        McpAction::Rotate => {
+            let token = engine.rotate()?;
+            Ok(token_text(
+                &token,
+                "A new token; the old one works 10 more minutes.",
+            ))
+        }
+        McpAction::Status => Ok(pretty(&json!({
+            "access": engine.access().status(),
+            "badge": engine.host().ai_badge(),
+            "pending_approvals": engine.approvals().len(),
+        }))),
+        McpAction::Set {
+            history_days,
+            all_channels,
+            add_channels,
+            remove_channels,
+            approval,
+        } => {
+            let mut settings = engine.access().settings();
+            if let Some(days) = history_days {
+                settings.history_days = (days > 0).then_some(days);
+            }
+            if let Some(all) = all_channels {
+                settings.all_channels = all;
+            }
+            for channel in add_channels {
+                if !settings.extra_channels.contains(&channel) {
+                    settings.extra_channels.push(channel);
+                }
+            }
+            settings
+                .extra_channels
+                .retain(|channel| !remove_channels.contains(channel));
+            if let Some(approval) = approval {
+                settings.approval_destructive = approval;
+            }
+            engine
+                .access()
+                .set_settings(settings.clone())
+                .map_err(|e| e.to_string())?;
+            Ok(pretty(&json!(settings)))
+        }
+        McpAction::Approvals => {
+            let pending = engine.approvals();
+            Ok(if pending.is_empty() {
+                format!("No AI action of {bot} waits for approval.")
+            } else {
+                pretty(&json!(pending))
+            })
+        }
+        McpAction::Decide { id, approve } => Ok(pretty(&engine.decide(&id, approve).await?)),
+        McpAction::Audit { lines } => Ok(engine.audit().tail(usize::from(lines)).join("\n")),
+    }
+}
+
+/// Where the MCP HTTP listener binds: `YAPPERS_SERVER_MCP_LISTEN` (default 127.0.0.1:8765, or
+/// `off`). A non-loopback address needs `YAPPERS_SERVER_MCP_ALLOW_REMOTE=1` (and TLS in front:
+/// the token travels in every request).
+fn mcp_listen() -> Result<Option<std::net::SocketAddr>, String> {
+    let text = std::env::var("YAPPERS_SERVER_MCP_LISTEN")
+        .unwrap_or_else(|_| hub_bot_host::mcp::server::DEFAULT_LISTEN.to_owned());
+    if text == "off" {
+        return Ok(None);
+    }
+    let address: std::net::SocketAddr = text
+        .parse()
+        .map_err(|_| format!("YAPPERS_SERVER_MCP_LISTEN is not an address: {text}"))?;
+    if !address.ip().is_loopback()
+        && std::env::var("YAPPERS_SERVER_MCP_ALLOW_REMOTE").as_deref() != Ok("1")
+    {
+        return Err(format!(
+            "the MCP listener {address} is not a loopback address; set YAPPERS_SERVER_MCP_ALLOW_REMOTE=1 behind a TLS proxy, or use stdio over SSH"
+        ));
+    }
+    Ok(Some(address))
+}
+
+fn mcp_listen_text() -> String {
+    match mcp_listen() {
+        Ok(Some(address)) => address.to_string(),
+        Ok(None) => "off".to_owned(),
+        Err(error) => error,
+    }
+}
+
+/// The MCP HTTP listener: bound only while at least one bot has MCP on (review 2026-11-30), so
+/// a server without AI bots opens no port. A bind that fails is retried every
+/// [`MCP_HTTP_RETRY`] and after every bot start or reload, and `bot mcp enable|status` say why
+/// it is down.
+#[derive(Default)]
+struct McpHttp {
+    task: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    status: Mutex<McpHttpStatus>,
+}
+
+/// How often a wanted but unbound listener is tried again.
+const MCP_HTTP_RETRY: std::time::Duration = std::time::Duration::from_secs(30);
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum McpHttpStatus {
+    /// No bot has MCP on (or `YAPPERS_SERVER_MCP_LISTEN=off`).
+    #[default]
+    Off,
+    Listening(std::net::SocketAddr),
+    /// Wanted, but not running: why.
+    Down(String),
+}
+
+impl McpHttpStatus {
+    fn text(&self) -> String {
+        match self {
+            Self::Off => {
+                "HTTP listener off (no bot has MCP on, or YAPPERS_SERVER_MCP_LISTEN=off)".into()
+            }
+            Self::Listening(address) => format!("HTTP listener running on {address}"),
+            Self::Down(error) => format!(
+                "HTTP listener not running: {error} (tried again every {} s; stdio still works)",
+                MCP_HTTP_RETRY.as_secs()
+            ),
+        }
+    }
+}
+
+impl McpHttp {
+    /// Binds the listener when `wanted` and none runs; stops it when not `wanted`.
+    async fn reconcile(
+        &self,
+        wanted: bool,
+        address: Option<std::net::SocketAddr>,
+        lookup: impl FnOnce() -> hub_bot_host::mcp::server::Lookup,
+    ) -> Result<(), String> {
+        let mut held = self.task.lock().await;
+        let running = held.as_ref().is_some_and(|task| !task.is_finished());
+        match (wanted, address) {
+            (true, Some(address)) if !running => {
+                let listener = match tokio::net::TcpListener::bind(address).await {
+                    Ok(listener) => listener,
+                    Err(error) => {
+                        let error = format!("cannot bind {address}: {error}");
+                        self.set_status(McpHttpStatus::Down(error.clone()));
+                        return Err(error);
+                    }
+                };
+                tracing::info!(%address, "MCP over HTTP listening");
+                *held = Some(tokio::spawn(hub_bot_host::mcp::server::serve_http(
+                    listener,
+                    lookup(),
+                )));
+                self.set_status(McpHttpStatus::Listening(address));
+            }
+            (true, Some(_)) => {}
+            _ => {
+                if let Some(task) = held.take() {
+                    task.abort();
+                    // The listener is dropped with the task: the port is free once this returns.
+                    let _ = task.await;
+                    tracing::info!("MCP over HTTP stopped");
+                }
+                if !matches!(self.status(), McpHttpStatus::Down(_)) || !wanted {
+                    self.set_status(McpHttpStatus::Off);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn set_status(&self, status: McpHttpStatus) {
+        *self.status.lock().unwrap_or_else(PoisonError::into_inner) = status;
+    }
+
+    fn status(&self) -> McpHttpStatus {
+        self.status
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Follows the bots: bound while any of them has MCP on.
+    async fn follow(&self, bots: &Arc<Bots>) {
+        let wanted = bots.all().iter().any(|loaded| {
+            bots.engine(loaded.bot.name())
+                .is_some_and(|engine| engine.access().enabled())
+        });
+        let address = match mcp_listen() {
+            Ok(address) => address,
+            Err(error) => {
+                if wanted {
+                    tracing::error!(%error, "MCP over HTTP stays off");
+                    self.set_status(McpHttpStatus::Down(error));
+                }
+                None
+            }
+        };
+        let lookup = || -> hub_bot_host::mcp::server::Lookup {
+            let bots = Arc::clone(bots);
+            Arc::new(move |name: &str| bots.engine(name))
+        };
+        if let Err(error) = self.reconcile(wanted, address, lookup).await {
+            tracing::error!(%error, "MCP over HTTP did not start");
+        }
+    }
+}
+
+/// `bot mcp stdio`: pipes this process's stdio to the running server's MCP session of `bot`.
+async fn mcp_stdio(paths: &Paths, bot: String) -> Result<String, String> {
+    let Some((mut read, mut write)) = control::stream(paths, &Request::McpStdio { bot }).await?
+    else {
+        return Err("the server is not running; start it with `yappers-server run`".into());
+    };
+    let mut stdin = tokio::io::stdin();
+    let mut stdout = tokio::io::stdout();
+    let up = async {
+        let copied = tokio::io::copy(&mut stdin, &mut write).await;
+        let _ = tokio::io::AsyncWriteExt::shutdown(&mut write).await;
+        copied
+    };
+    let down = tokio::io::copy(&mut read, &mut stdout);
+    tokio::select! {
+        result = up => result.map(|_| ()),
+        result = down => result.map(|_| ()),
+    }
+    .map_err(|e| e.to_string())?;
+    Ok(String::new())
 }
 
 async fn daemon(paths: &Paths) -> Result<String, String> {
@@ -1226,20 +1599,85 @@ async fn daemon(paths: &Paths) -> Result<String, String> {
         }
     }
     tracing::info!(bots = bots.all().len(), "yappers-server running");
+    // The AI badge follows each bot's MCP switch, also after an interrupted enable or disable.
+    for loaded in bots.all() {
+        if let Some(engine) = bots.engine(loaded.bot.name()) {
+            engine.sync_badge().await;
+        }
+    }
+    let http = Arc::new(McpHttp::default());
+    http.follow(&bots).await;
+    let retry = {
+        let (bots, http) = (Arc::clone(&bots), Arc::clone(&http));
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(MCP_HTTP_RETRY).await;
+                if matches!(http.status(), McpHttpStatus::Down(_)) {
+                    http.follow(&bots).await;
+                }
+            }
+        })
+    };
+    let streams: control::StreamFn = {
+        let bots = Arc::clone(&bots);
+        Arc::new(move |request, (read, write)| {
+            let engine = match &request {
+                Request::McpStdio { bot } => bots.engine(bot),
+                _ => None,
+            };
+            Box::pin(async move {
+                if let Some(engine) = engine {
+                    hub_bot_host::mcp::server::serve_io(engine, read, write, "stdio").await;
+                }
+            })
+        })
+    };
     let served = {
         let bots = Arc::clone(&bots);
         let server_paths = paths.clone();
-        control::serve(
+        let http = Arc::clone(&http);
+        control::serve_with_streams(
             paths,
             move |request| {
                 let bots = Arc::clone(&bots);
                 let paths = server_paths.clone();
-                async move { execute(&paths, &bots, request).await }
+                let http = Arc::clone(&http);
+                async move {
+                    // The listener is bound only while some bot has MCP on; a bot that starts,
+                    // reloads or is deleted may change that.
+                    let follows = matches!(
+                        request,
+                        Request::Mcp { .. }
+                            | Request::Delete { .. }
+                            | Request::Load { .. }
+                            | Request::Control { .. }
+                    );
+                    let reports = matches!(
+                        request,
+                        Request::Mcp {
+                            mcp: McpAction::Enable | McpAction::Status,
+                            ..
+                        }
+                    );
+                    let result = execute(&paths, &bots, request).await;
+                    if follows {
+                        http.follow(&bots).await;
+                    }
+                    if reports {
+                        return result.map(|text| format!("{text}\n\n{}", http.status().text()));
+                    }
+                    result
+                }
             },
+            Some(streams),
             shutdown_signal(),
         )
         .await
     };
+    retry.abort();
+    http.reconcile(false, None, || unreachable!("never binds"))
+        .await
+        .ok();
     for loaded in bots.all() {
         loaded.close().await;
     }
@@ -1676,6 +2114,53 @@ async fn bot_command(paths: &Paths, command: BotCommand) -> Result<String, Strin
                 forward(paths, Request::AiConsentOff { bot, space }).await
             }
         },
+        BotCommand::Mcp { command } => {
+            let (bot, action) = match command {
+                McpCommand::Stdio { bot } => return mcp_stdio(paths, bot).await,
+                McpCommand::Enable { bot } => (bot, McpAction::Enable),
+                McpCommand::Disable { bot } => (bot, McpAction::Disable),
+                McpCommand::Status { bot } => (bot, McpAction::Status),
+                McpCommand::Token {
+                    command: McpTokenCommand::Rotate { bot },
+                } => (bot, McpAction::Rotate),
+                McpCommand::Set {
+                    bot,
+                    history_days,
+                    all_channels,
+                    add_channels,
+                    remove_channels,
+                    approval,
+                } => {
+                    let history_days = history_days
+                        .map(|text| match text.as_str() {
+                            "unbounded" => Ok(0),
+                            days => days
+                                .parse::<u32>()
+                                .ok()
+                                .filter(|days| (1..=36_500).contains(days))
+                                .ok_or_else(|| {
+                                    format!("--history-days is 1-36500 or unbounded, not {days}")
+                                }),
+                        })
+                        .transpose()?;
+                    (
+                        bot,
+                        McpAction::Set {
+                            history_days,
+                            all_channels: all_channels.map(|state| state == "on"),
+                            add_channels,
+                            remove_channels,
+                            approval: approval.map(|state| state == "on"),
+                        },
+                    )
+                }
+                McpCommand::Approvals { bot } => (bot, McpAction::Approvals),
+                McpCommand::Approve { bot, id } => (bot, McpAction::Decide { id, approve: true }),
+                McpCommand::Refuse { bot, id } => (bot, McpAction::Decide { id, approve: false }),
+                McpCommand::Audit { bot, lines } => (bot, McpAction::Audit { lines }),
+            };
+            forward(paths, Request::Mcp { bot, mcp: action }).await
+        }
         BotCommand::Mirror {
             state,
             bot,
@@ -2075,11 +2560,111 @@ mod tests {
                 command: AiCommand::Off { .. }
             }
         ));
+        assert_eq!(
+            bot(&["mcp", "enable", "echo"]),
+            BotCommand::Mcp {
+                command: McpCommand::Enable { bot: "echo".into() }
+            }
+        );
+        assert_eq!(
+            bot(&["mcp", "token", "rotate", "echo"]),
+            BotCommand::Mcp {
+                command: McpCommand::Token {
+                    command: McpTokenCommand::Rotate { bot: "echo".into() }
+                }
+            }
+        );
+        assert_eq!(
+            bot(&[
+                "mcp",
+                "set",
+                "echo",
+                "--history-days",
+                "30",
+                "--channel",
+                "c1",
+                "--channel",
+                "c2"
+            ]),
+            BotCommand::Mcp {
+                command: McpCommand::Set {
+                    bot: "echo".into(),
+                    history_days: Some("30".into()),
+                    all_channels: None,
+                    add_channels: vec!["c1".into(), "c2".into()],
+                    remove_channels: vec![],
+                    approval: None,
+                }
+            }
+        );
+        for words in [
+            &["mcp", "disable", "echo"][..],
+            &["mcp", "status", "echo"],
+            &["mcp", "stdio", "echo"],
+            &["mcp", "approvals", "echo"],
+            &["mcp", "approve", "echo", "ab"],
+            &["mcp", "refuse", "echo", "ab"],
+            &["mcp", "audit", "echo", "--lines", "10"],
+        ] {
+            assert!(matches!(bot(words), BotCommand::Mcp { .. }), "{words:?}");
+        }
+        assert!(parse(&["bot", "mcp", "set", "echo", "--approval", "maybe"]).is_err());
         // The old one-step command is gone.
         assert!(parse(&["bot", "add", "echo", "--from", "github:o/r"]).is_err());
         let dirs = parse(&["--config-dir", "/c", "status", "--data-dir", "/d"]).unwrap();
         assert_eq!(dirs.config_dir, Some("/c".into()));
         assert_eq!(dirs.data_dir, Some("/d".into()));
+    }
+
+    /// Review 2026-11-30: no MCP port while no bot has MCP on.
+    #[tokio::test]
+    async fn the_mcp_listener_runs_only_while_a_bot_has_mcp_on() {
+        let http = McpHttp::default();
+        let lookup = || -> hub_bot_host::mcp::server::Lookup { Arc::new(|_: &str| None) };
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = free.local_addr().unwrap();
+        drop(free);
+        http.reconcile(false, Some(address), lookup).await.unwrap();
+        assert!(
+            tokio::net::TcpStream::connect(address).await.is_err(),
+            "no bot: no port"
+        );
+        http.reconcile(true, Some(address), lookup).await.unwrap();
+        assert!(tokio::net::TcpStream::connect(address).await.is_ok());
+        // Already bound: nothing changes.
+        http.reconcile(true, Some(address), lookup).await.unwrap();
+        assert!(tokio::net::TcpStream::connect(address).await.is_ok());
+        http.reconcile(false, Some(address), lookup).await.unwrap();
+        assert!(
+            tokio::net::TcpStream::connect(address).await.is_err(),
+            "the last bot turned MCP off: the port closes"
+        );
+    }
+
+    /// A port taken at enable: the status says why, and the listener binds once it is free.
+    #[tokio::test]
+    async fn a_taken_port_is_reported_and_bound_once_free() {
+        let http = McpHttp::default();
+        let lookup = || -> hub_bot_host::mcp::server::Lookup { Arc::new(|_: &str| None) };
+        let blocker = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = blocker.local_addr().unwrap();
+        assert!(http.reconcile(true, Some(address), lookup).await.is_err());
+        let text = http.status().text();
+        assert!(
+            text.starts_with("HTTP listener not running: cannot bind"),
+            "{text}"
+        );
+        assert!(text.contains(&address.to_string()));
+        // Retrying while the port is still taken keeps saying so.
+        assert!(http.reconcile(true, Some(address), lookup).await.is_err());
+        assert!(matches!(http.status(), McpHttpStatus::Down(_)));
+        drop(blocker);
+        http.reconcile(true, Some(address), lookup).await.unwrap();
+        assert_eq!(http.status(), McpHttpStatus::Listening(address));
+        assert!(http.status().text().contains("running on"));
+        assert!(tokio::net::TcpStream::connect(address).await.is_ok());
+        http.reconcile(false, Some(address), lookup).await.unwrap();
+        assert_eq!(http.status(), McpHttpStatus::Off);
     }
 
     /// The approve prompt shows the words of exactly the account being approved.

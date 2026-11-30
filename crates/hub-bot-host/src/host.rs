@@ -160,6 +160,10 @@ pub struct BotHost {
     consents: Consents,
     /// When `/ai-status` last answered in each Space.
     ai_status_answered: Mutex<BTreeMap<String, Instant>>,
+    /// Every routed event of another account, for the bot's MCP server (its own watch ring),
+    /// whether a script runs or not; nothing is sent while nobody listens.
+    #[cfg(feature = "mcp")]
+    mcp_events: tokio::sync::broadcast::Sender<Routed>,
     /// One consent change at a time (presses, the operator's ask and off, `/ai-off`).
     consent_gate: tokio::sync::Mutex<()>,
     /// When the command list was last published, and whether a later change waits.
@@ -657,6 +661,8 @@ impl BotHost {
             primed: AtomicBool::new(false),
             consents: Consents::open(&dir),
             ai_status_answered: Mutex::new(BTreeMap::new()),
+            #[cfg(feature = "mcp")]
+            mcp_events: tokio::sync::broadcast::channel(256).0,
             consent_gate: tokio::sync::Mutex::new(()),
             publish: Mutex::new((None, false)),
         })
@@ -990,6 +996,8 @@ impl BotHost {
                         if self.host_command(&event).await {
                             continue;
                         }
+                        #[cfg(feature = "mcp")]
+                        self.tap_mcp(&event);
                         if self.is_running() {
                             self.dispatch(event);
                         }
@@ -1574,7 +1582,7 @@ impl BotHost {
             .map(|running| running.dir.clone())
     }
 
-    async fn call(&self, call: AccountCall) -> Result<Value, Refusal> {
+    pub(crate) async fn call(&self, call: AccountCall) -> Result<Value, Refusal> {
         self.account.call(call).await.map_err(refused)
     }
 
@@ -2131,6 +2139,31 @@ impl BotHost {
     pub async fn ai_consent(&self, space: &str) -> AiConsent {
         let membership = self.own_membership(space).await;
         self.consents.allows(space, membership.as_deref())
+    }
+
+    /// Whether the host shows the AI badge now.
+    pub fn ai_badge(&self) -> bool {
+        self.consents.badge()
+    }
+
+    /// Every routed event of another account from now on, for the bot's MCP server.
+    #[cfg(feature = "mcp")]
+    pub fn subscribe_mcp_events(&self) -> tokio::sync::broadcast::Receiver<Routed> {
+        self.mcp_events.subscribe()
+    }
+
+    /// Hands `routed` to the MCP server when one listens: never the bot's own actions, never a
+    /// room still pending verification.
+    #[cfg(feature = "mcp")]
+    fn tap_mcp(&self, routed: &Routed) {
+        if self.mcp_events.receiver_count() == 0
+            || routed.actor.is_none()
+            || routed.actor == self.account.account_id()
+            || self.is_room_pending(&routed.space)
+        {
+            return;
+        }
+        let _ = self.mcp_events.send(routed.clone());
     }
 
     /// Every Space's consent record, for the operator.
