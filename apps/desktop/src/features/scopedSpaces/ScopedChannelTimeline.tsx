@@ -243,7 +243,8 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
       const sameNameMember = author.kind === "member"
         && sameNameElsewhere(memberNameLookup, accountId, author.name) !== null;
       entries.push([accountId, { name: author.name, roleLabel, roleIsUserText, color, badge,
-        copiedName: copied?.name ?? null, sameNameMember, bot: memberIndex?.get(accountId)?.automated === true }]);
+        copiedName: copied?.name ?? null, sameNameMember, bot: memberIndex?.get(accountId)?.automated === true,
+        ai: memberIndex?.get(accountId)?.aiOperated === true }]);
     }
     return entries;
   }, [backgrounds, contacts, effective.look, memberIndex, memberLooks, memberNameLookup, naming, newestFirst, ownerAccountId, roleLabels, roles]);
@@ -472,7 +473,7 @@ const AuthorGroup = memo(function AuthorGroup({
   const badge =
     facts.badge === null && facts.copiedName === null && !facts.sameNameMember && !facts.bot ? undefined : (
       <>
-        {facts.bot && <BotBadge />}
+        {facts.bot && <BotBadge ai={facts.ai === true} />}
         {facts.copiedName !== null && <NotFriendMark friendName={facts.copiedName} />}
         {facts.copiedName === null && facts.sameNameMember && <SameNameMemberMark />}
         {facts.badge !== null && (

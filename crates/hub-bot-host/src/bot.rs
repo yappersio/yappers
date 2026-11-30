@@ -1295,6 +1295,14 @@ pub(crate) mod fake {
         pub id: Mutex<String>,
         /// What the "Add a bot" calls answer.
         pub add: Mutex<AddAnswers>,
+        /// `MembersById` rows by account (every Space alike); an account not here is no member.
+        pub members: Mutex<BTreeMap<String, Value>>,
+        /// The message id a `Send` answers, when set.
+        pub sent: Mutex<Option<String>>,
+        /// What a `MessageAround` answers, when set.
+        pub around: Mutex<Option<Value>>,
+        /// `Delete` fails (`forbidden`).
+        pub fail_delete: std::sync::atomic::AtomicBool,
     }
 
     /// The answers of the "Add a bot" account calls.
@@ -1329,6 +1337,10 @@ pub(crate) mod fake {
                 fail_mirror: std::sync::atomic::AtomicBool::new(false),
                 id: Mutex::new("ab".repeat(32)),
                 add: Mutex::new(AddAnswers::default()),
+                members: Mutex::new(BTreeMap::new()),
+                sent: Mutex::new(None),
+                around: Mutex::new(None),
+                fail_delete: std::sync::atomic::AtomicBool::new(false),
             })
         }
     }
@@ -1367,6 +1379,25 @@ pub(crate) mod fake {
                     if self.fail_mirror.load(std::sync::atomic::Ordering::Relaxed) =>
                 {
                     Err(AccountError::new("forbidden"))
+                }
+                AccountCall::MembersById { accounts, .. } if !lock(&self.members).is_empty() => {
+                    let members = lock(&self.members);
+                    let rows: Vec<Value> = accounts
+                        .iter()
+                        .filter_map(|account| members.get(account).cloned())
+                        .collect();
+                    Ok(json!({ "members": rows }))
+                }
+                AccountCall::Delete { .. }
+                    if self.fail_delete.load(std::sync::atomic::Ordering::Relaxed) =>
+                {
+                    Err(AccountError::new("forbidden"))
+                }
+                AccountCall::MessageAround { .. } if lock(&self.around).is_some() => {
+                    Ok(lock(&self.around).clone().unwrap_or_default())
+                }
+                AccountCall::Send { .. } if lock(&self.sent).is_some() => {
+                    Ok(json!({ "message_id": lock(&self.sent).clone() }))
                 }
                 _ => Ok(json!({"account": "ab", "spaces": [], "friends": []})),
             };

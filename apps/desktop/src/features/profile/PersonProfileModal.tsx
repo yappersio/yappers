@@ -23,7 +23,7 @@ import { useAccountHints } from "../people/useAccountHints";
 import { utilityStore } from "../../state/utility/utilityStore";
 import { AccountIdentity } from "../../shared/ui/identity/AccountIdentity";
 import { contactDisplayName, unnamedContactName, useKnownMemberNames } from "../people/personName";
-import { isBotAccount, useKnownBots } from "../people/automatedAccounts";
+import { isAiBotAccount, isBotAccount, useKnownAiBots, useKnownBots } from "../people/automatedAccounts";
 import { FriendSafetyEntry, VerifiedFriendTag } from "../friendSafety/FriendSafetyWords";
 import { ProfileSummary } from "./ProfileSummary";
 import { BotProfileCommands } from "../scopedSpaces/botCommands/BotProfileCommands";
@@ -59,6 +59,7 @@ export function usePersonProfileDetails(
   const text = messages.people;
   const memberNames = useKnownMemberNames();
   const knownBots = useKnownBots();
+  const knownAiBots = useKnownAiBots();
   const presenceOf = usePersonPresenceLookup(accountId);
   const friend = contact?.state === "accepted" ? contact : null;
   const name =
@@ -68,7 +69,8 @@ export function usePersonProfileDetails(
         unnamedContactName({ accountId: peerAccountId, state: "pending" }, messages));
   const shown = presenceOf(peerAccountId, friend?.profile?.status ?? null);
   const bot = isBotAccount(peerAccountId, contact, knownBots);
-  return { messages, text, friend, name, shown, bot };
+  const ai = bot && isAiBotAccount(peerAccountId, contact, knownAiBots);
+  return { messages, text, friend, name, shown, bot, ai };
 }
 
 /**
@@ -94,7 +96,7 @@ export function PersonProfileCard({
   titleId?: string;
   placement?: "dialog" | "popover";
 }) {
-  const { text, friend, name, shown, bot } = usePersonProfileDetails(
+  const { text, friend, name, shown, bot, ai } = usePersonProfileDetails(
     accountId,
     peerAccountId,
     contact,
@@ -115,6 +117,7 @@ export function PersonProfileCard({
         aboutLabel={text.aboutLabel}
         banner={friend?.profile?.banner}
         bot={bot}
+        ai={ai}
         fields={
           <div data-scope="person-card" data-part="field" data-field="account"
             className="hub-has-scope hub-scope-person-card hub-has-part hub-part-field"
@@ -236,7 +239,7 @@ export function PersonProfileModal({
   onClose(): void;
 }) {
   const { messages } = useI18n();
-  const { friend, name, shown, bot } = usePersonProfileDetails(accountId, peerAccountId, contact);
+  const { friend, name, shown, bot, ai } = usePersonProfileDetails(accountId, peerAccountId, contact);
   const [origin] = useState(() => recentPress()?.getBoundingClientRect() ?? null);
   const actions = usePersonProfileActions({ accountId, peerAccountId, name, contact, spaceId, onClose });
 
@@ -249,7 +252,7 @@ export function PersonProfileModal({
           key={peerAccountId} accountId={peerAccountId} name={name}
           presence={friend === null ? null : shown.dot}
           status={friend === null ? null : shown.label}
-          about={friend?.profile?.about ?? null} banner={friend?.profile?.banner} bot={bot}
+          about={friend?.profile?.about ?? null} banner={friend?.profile?.banner} bot={bot} ai={ai}
         />
         {bot && spaceId !== undefined && (
           <BotProfileCommands accountId={accountId} spaceId={spaceId} botAccountId={peerAccountId} botName={name} />

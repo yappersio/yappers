@@ -238,6 +238,8 @@ export interface ScopedSpaceMember {
   photoHash: string | null;
   /** The member's account declares itself automated (a bot): a BOT badge by its name. */
   automated: boolean;
+  /** An AI model operates the bot (docs/design/bot-mcp.md 5.8): an AI badge by the BOT badge. */
+  aiOperated?: boolean;
 }
 
 function parseScopedSpaceAvatarSummary(value: unknown): ScopedSpaceAvatarSummary {
@@ -470,6 +472,7 @@ function parseScopedSpaceMember(value: unknown): ScopedSpaceMember {
       "profileRevision",
       "photoHash",
       "automated",
+      ...(Object.hasOwn(member, "aiOperated") ? ["aiOperated"] : []),
     ],
     "Scoped space member",
   );
@@ -490,6 +493,7 @@ function parseScopedSpaceMember(value: unknown): ScopedSpaceMember {
   }
   if (member.photoHash !== null) assertScopedId(member.photoHash, "Scoped space member photoHash");
   assertBoolean(member.automated, "Scoped space member automated");
+  if (member.aiOperated !== undefined) assertBoolean(member.aiOperated, "Scoped space member aiOperated");
   return {
     accountId: member.accountId,
     isOwner: member.isOwner,
@@ -502,6 +506,7 @@ function parseScopedSpaceMember(value: unknown): ScopedSpaceMember {
     profileRevision: member.profileRevision as number | null,
     photoHash: member.photoHash as string | null,
     automated: member.automated,
+    ...(member.aiOperated === true ? { aiOperated: true } : {}),
   };
 }
 

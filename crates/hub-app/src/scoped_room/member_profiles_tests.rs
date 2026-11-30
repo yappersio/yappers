@@ -1100,6 +1100,76 @@ async fn a_member_s_bot_flag_reaches_its_peers_and_the_bot_count() {
     let _ = owner_session.stop().await;
 }
 
+/// docs/design/bot-mcp.md 5.8: the AI-operated flag travels with a bot's card like its bot flag:
+/// the owner's member list marks the bot AI-operated once it says so, and clears it again.
+#[tokio::test(start_paused = true)]
+async fn a_bot_s_ai_flag_reaches_its_peers() {
+    let owner = TestAccount::create("ai-flag-owner", "Owner").await;
+    let joiner = TestAccount::create("ai-flag-joiner", "Helper").await;
+    let (room_id, ticket) = space_inviting(&owner, &joiner);
+    let joiner_id = joiner.account_id();
+
+    let network = MemoryNetwork::new();
+    let (owner_session, joiner_session) =
+        fresh_join(&network, &owner, &joiner, room_id, &ticket, (76, 77)).await;
+    let listed = |account: &TestAccount| {
+        account
+            .app
+            .scoped_rooms()
+            .space_members_page(room_id, None, 10)
+            .ok()
+            .and_then(|page| {
+                page.members
+                    .iter()
+                    .find(|member| member.account_id == joiner_id)
+                    .map(|member| (member.automated, member.ai_operated))
+            })
+    };
+    let named = || name_of(&owner, room_id, joiner_id).as_deref() == Some("Helper");
+    assert!(
+        eventually(LIVE_BOUND, named).await,
+        "the owner never named the joiner"
+    );
+
+    let authoring = joiner.app.profile_authoring();
+    authoring
+        .set_automated_account(&joiner.device, true, 3_000)
+        .expect("declare the account a bot");
+    authoring
+        .set_ai_operated(&joiner.device, true, 3_001)
+        .expect("declare the bot AI-operated");
+    joiner
+        .app
+        .scoped_rooms()
+        .announce_member_profile(&joiner.device);
+    assert_eq!(
+        listed(&joiner),
+        Some((true, true)),
+        "the bot's own list marks it"
+    );
+    let flagged = || listed(&owner) == Some((true, true));
+    assert!(
+        eventually(LIVE_BOUND, flagged).await,
+        "the owner never saw the joiner's AI flag"
+    );
+
+    authoring
+        .set_ai_operated(&joiner.device, false, 4_000)
+        .expect("clear the AI flag");
+    joiner
+        .app
+        .scoped_rooms()
+        .announce_member_profile(&joiner.device);
+    let cleared = || listed(&owner) == Some((true, false));
+    assert!(
+        eventually(LIVE_BOUND, cleared).await,
+        "the owner kept a cleared AI flag"
+    );
+
+    let _ = joiner_session.stop().await;
+    let _ = owner_session.stop().await;
+}
+
 /// Plan slice S47b: a forged card, a card of an account that is no member,
 /// and a card naming the owner itself are all dropped; the member's own
 /// card is taken, and an older revision of it after that changes nothing.

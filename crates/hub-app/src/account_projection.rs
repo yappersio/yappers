@@ -71,6 +71,8 @@ pub struct AccountProfile {
     pub banner: Option<String>,
     /// The account declares itself automated (a bot).
     pub automated: bool,
+    /// An AI model operates the bot (docs/design/bot-mcp.md 5.8).
+    pub ai_operated: bool,
     pub revision: u64,
     /// Whether friends may send this account ephemeral pokes.
     pub accepts_pokes: bool,
@@ -89,6 +91,8 @@ pub struct AccountPeerProfile {
     pub banner: Option<String>,
     /// The contact's signed card declares the account automated (a bot).
     pub automated: bool,
+    /// The contact's signed card declares the bot AI-operated (docs/design/bot-mcp.md 5.8).
+    pub ai_operated: bool,
     pub revision: Option<u64>,
     /// Whether the contact's signed card says it accepts pokes.
     pub accepts_pokes: bool,
@@ -389,6 +393,10 @@ impl HubApp {
                     .ok()
                     .flatten()
                     .unwrap_or(false),
+                self.profile_ai_operated(account_id, profile.operation_id)
+                    .ok()
+                    .flatten()
+                    .unwrap_or(false),
             )
         });
         // G7-02: every accepted contact's card in one read, not one checkpoint load each.
@@ -583,6 +591,7 @@ fn account_profile(
     photo_hash: Option<[u8; 32]>,
     automated: bool,
     accepts_pokes: bool,
+    ai_operated: bool,
 ) -> AccountProfile {
     AccountProfile {
         display_name: profile.display_name.as_str().to_owned(),
@@ -598,6 +607,7 @@ fn account_profile(
         photo_hash,
         banner,
         automated,
+        ai_operated,
         revision: profile.revision,
         accepts_pokes,
     }
@@ -614,6 +624,7 @@ fn last_known_profile(display_name: String) -> AccountPeerProfile {
         photo_hash: None,
         banner: None,
         automated: false,
+        ai_operated: false,
         revision: None,
         accepts_pokes: false,
     }
@@ -642,6 +653,7 @@ fn account_peer_profile(snapshot: hub_store::ProfileCacheSnapshot) -> AccountPee
             .as_ref()
             .map(|key| key.as_str().to_owned()),
         automated: profile.ext.automated == Some(true),
+        ai_operated: profile.ext.ai_operated == Some(true),
         revision: Some(profile.profile_revision),
         accepts_pokes: profile.ext.accepts_pokes.unwrap_or(false),
     }

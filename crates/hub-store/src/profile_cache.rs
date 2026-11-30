@@ -426,6 +426,7 @@ fn same_profile(left: &ProfileCard, right: &ProfileCard) -> bool {
         && left.status == right.status
         && left.ext.banner == right.ext.banner
         && left.ext.automated == right.ext.automated
+        && left.ext.ai_operated == right.ext.ai_operated
 }
 
 fn enforce_quota(

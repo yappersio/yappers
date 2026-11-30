@@ -903,6 +903,18 @@ describe("bots in the member list (docs/design/bot-accounts.md)", () => {
       expect(rowOf(html, nameOf(row.accountId, LOCAL_ACCOUNT_ID))).not.toContain('data-scope="bot-badge"');
     }
     expect(render(false)).not.toContain('data-scope="bot-badge"');
+    expect(bot).not.toContain('data-scope="ai-badge"');
+  });
+
+  it("draws the AI badge after the BOT badge for a bot an AI model operates (docs/design/bot-mcp.md 5.8)", () => {
+    const operated: ScopedSpaceMembersEntry = {
+      ...withBot,
+      members: withBot.members.map((row) =>
+        row.accountId === OWNER_ACCOUNT_ID ? { ...row, aiOperated: true } : row,
+      ),
+    };
+    const bot = rowOf(render(false, operated), nameOf(OWNER_ACCOUNT_ID, LOCAL_ACCOUNT_ID));
+    expect(bot.indexOf('data-scope="ai-badge"')).toBeGreaterThan(bot.indexOf('data-scope="bot-badge"'));
   });
 
   it("puts the people and bot breakdown on the count's hover tip, and draws no bots row", () => {
