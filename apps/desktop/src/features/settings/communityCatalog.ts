@@ -7,6 +7,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { connectionPrivacyStore, loadConnectionPrivacy } from "../connectionPrivacy/connectionPrivacyStore";
 import {
   getCommunityCatalog,
+  type CommunityCheck,
   type CommunityCatalog,
   type CommunityTrigger,
 } from "../../bridge/communityCatalogBridge";
@@ -93,7 +94,7 @@ export interface ListedChecks<Entry> {
  */
 export function useListedChecks<Entry>(
   key: (entry: Entry) => string,
-  probe: (entry: Entry) => Promise<number | null>,
+  probe: (entry: Entry) => Promise<CommunityCheck>,
   allowed: () => Promise<boolean> = liveChecksAllowed,
 ): ListedChecks<Entry> {
   const [results, setResults] = useState<ReadonlyMap<string, ListedProbe>>(new Map());
@@ -110,15 +111,17 @@ export function useListedChecks<Entry>(
   const runOne = useCallback(async (entry: Entry) => {
     if (!live.current) return;
     const id = key(entry);
+    const refuse = () => {
+      if (!live.current) return;
+      setBlocked(true);
+      setResults((held) => {
+        const next = new Map(held);
+        next.delete(id);
+        return next;
+      });
+    };
     if (!(await allowed())) {
-      if (live.current) {
-        setBlocked(true);
-        setResults((held) => {
-          const next = new Map(held);
-          next.delete(id);
-          return next;
-        });
-      }
+      refuse();
       return;
     }
     if (!live.current) return;
@@ -126,8 +129,13 @@ export function useListedChecks<Entry>(
     setResults((held) => new Map(held).set(id, { kind: "checking" }));
     let next: ListedProbe;
     try {
-      const ms = await probe(entry);
-      next = ms === null ? { kind: "down" } : { kind: "answered", ms };
+      const answer = await probe(entry);
+      // The backend's own guard: it read the mode itself and dialed nothing.
+      if (answer === "refused") {
+        refuse();
+        return;
+      }
+      next = answer === null ? { kind: "down" } : { kind: "answered", ms: answer };
     } catch {
       next = { kind: "down" };
     }

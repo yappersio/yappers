@@ -1,7 +1,10 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
+import { invoke } from "@tauri-apps/api/core";
+
 import {
+  checkCommunityRelay,
   parseCommunityCatalog,
   type CommunityCatalog,
   type CommunityMailbox,
@@ -204,6 +207,18 @@ describe("latency checks", () => {
     expect(checksOffFor(base)).toBe(false);
     expect(checksOffFor({ ...base, connectionPrivacy: "private" })).toBe(true);
     expect(checksOffFor({ ...base, applies: false })).toBe(true);
+  });
+});
+
+describe("the backend's check command", () => {
+  it("reads a refusal by the backend's privacy rule as refused, never as a silent relay", async () => {
+    vi.mocked(invoke).mockRejectedValueOnce({ code: "community_check_private" });
+    await expect(checkCommunityRelay(NORDIC.url)).resolves.toBe("refused");
+    expect(invoke).toHaveBeenLastCalledWith("community_check_relay", { url: NORDIC.url });
+    vi.mocked(invoke).mockResolvedValueOnce({ ok: true, connectMs: 42, error: null });
+    await expect(checkCommunityRelay(NORDIC.url)).resolves.toBe(42);
+    vi.mocked(invoke).mockResolvedValueOnce({ ok: false, connectMs: null, error: "unreachable" });
+    await expect(checkCommunityRelay(NORDIC.url)).resolves.toBeNull();
   });
 });
 

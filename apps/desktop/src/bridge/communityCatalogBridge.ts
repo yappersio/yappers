@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 
 import { BridgeValidationError } from "./commandErrors";
 import { parseMailboxSource, type MailboxCatalogSource } from "./mailboxSettingsBridge";
+import { commandErrorCode } from "./commandErrors";
 import { array, assertBoolean, assertClosedValue, exactKeys, record } from "./scopedValidation";
 
 // The community relay and mailbox list (`src-tauri/src/community_catalog`):
@@ -155,4 +156,34 @@ export function parseCommunityCatalog(value: unknown): CommunityCatalog {
 
 export async function getCommunityCatalog(trigger: CommunityTrigger): Promise<CommunityCatalog> {
   return parseCommunityCatalog(await invoke("community_catalog", { trigger }));
+}
+
+/** The backend's refusal of a check in privacy mode or on the local network; nothing was dialed. */
+export const COMMUNITY_CHECK_REFUSED = "community_check_private";
+
+/** A listed entry's connect time in ms, `null` when it did not answer, or `"refused"` by the backend's own privacy rule. */
+export type CommunityCheck = number | null | "refused";
+
+function checkAnswer(value: unknown): number | null {
+  const answer = record(value, "Community check");
+  return answer.ok === true && typeof answer.connectMs === "number" ? answer.connectMs : null;
+}
+
+async function checked(run: () => Promise<unknown>): Promise<CommunityCheck> {
+  try {
+    return checkAnswer(await run());
+  } catch (error) {
+    if (commandErrorCode(error) === COMMUNITY_CHECK_REFUSED) return "refused";
+    throw error;
+  }
+}
+
+/** Checks a listed relay; the backend refuses before dialing unless the connection mode is standard. */
+export function checkCommunityRelay(url: string): Promise<CommunityCheck> {
+  return checked(() => invoke("community_check_relay", { url }));
+}
+
+/** Checks a listed mailbox; refused the same way. */
+export function checkCommunityMailbox(source: MailboxCatalogSource): Promise<CommunityCheck> {
+  return checked(() => invoke("community_check_mailbox", { source }));
 }

@@ -493,6 +493,34 @@ pub(crate) async fn community_catalog(
     run(&state, trigger).await
 }
 
+/// A latency check of a listed relay. The backend reads the connection mode
+/// itself and refuses (`community_check_private`) before dialing anything in
+/// privacy mode or on the local-only network; the renderer's own guard is only
+/// the visible half of that rule.
+#[tauri::command]
+pub(crate) async fn community_check_relay(
+    url: String,
+    state: Active,
+) -> Result<crate::state::RelayTestResponse, CommandError> {
+    state
+        .community_check_relay(url)
+        .await
+        .map_err(CommandError::from_code)
+}
+
+/// A latency check of a listed mailbox, refused the same way.
+#[tauri::command]
+pub(crate) async fn community_check_mailbox(
+    source: MailboxCatalogSource,
+    state: Active,
+) -> Result<crate::state::MailboxTestResponse, CommandError> {
+    state.require_app_unlocked()?;
+    state
+        .community_check_mailbox(source)
+        .await
+        .map_err(CommandError::from_code)
+}
+
 /// The daily background check of `runtime`'s account: a look five minutes
 /// after start, then hourly; it fetches only when the cache is a day old and
 /// the device is not in privacy mode.

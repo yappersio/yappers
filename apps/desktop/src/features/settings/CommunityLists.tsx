@@ -5,14 +5,15 @@
 
 import { RefreshCw } from "lucide-react";
 
-import type {
-  CommunityCatalog,
-  CommunityMailbox,
-  CommunityRelay,
+import {
+  checkCommunityMailbox,
+  checkCommunityRelay,
+  type CommunityCatalog,
+  type CommunityCheck,
+  type CommunityMailbox,
+  type CommunityRelay,
 } from "../../bridge/communityCatalogBridge";
 import { openExternalUrl } from "../../bridge/linkOpenerBridge";
-import { testMailbox } from "../../bridge/mailboxSettingsBridge";
-import { testRelay } from "../../bridge/relaySettingsBridge";
 import { formatNumber } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
 import type { MessageCatalog } from "../../i18n/types";
@@ -27,16 +28,14 @@ import { SettingsGroup, SettingsResult, SettingsRow } from "./SettingsPage";
 
 type Text = MessageCatalog["community"];
 
-/** A relay's connect time from the existing relay test, or `null` when it did not answer. */
-async function probeRelay(relay: CommunityRelay): Promise<number | null> {
-  const result = await testRelay(relay.url);
-  return result.ok ? result.connectMs : null;
+/** A listed relay's connect time, through the backend's privacy-checked command. */
+function probeRelay(relay: CommunityRelay): Promise<CommunityCheck> {
+  return checkCommunityRelay(relay.url);
 }
 
-/** A mailbox's Describe time from the existing mailbox test, or `null` when it did not answer. */
-async function probeMailbox(mailbox: CommunityMailbox): Promise<number | null> {
-  const result = await testMailbox(mailbox.source);
-  return result.ok ? result.connectMs : null;
+/** A listed mailbox's Describe time, refused the same way. */
+function probeMailbox(mailbox: CommunityMailbox): Promise<CommunityCheck> {
+  return checkCommunityMailbox(mailbox.source);
 }
 
 function dateText(ms: number, localeTag: string): string {
@@ -201,7 +200,7 @@ export function CommunityRelaysGroup({
   roomLeft: boolean;
   disabled: boolean;
   onToggle(url: string, on: boolean): void;
-  probe?: (relay: CommunityRelay) => Promise<number | null>;
+  probe?: (relay: CommunityRelay) => Promise<CommunityCheck>;
   /** Whether a check may run now; the live connection mode by default. */
   allowed?: () => Promise<boolean>;
 }) {
@@ -275,7 +274,7 @@ export function CommunityMailboxesGroup({
   canChange: boolean;
   disabled: boolean;
   onUse(mailbox: CommunityMailbox): void;
-  probe?: (mailbox: CommunityMailbox) => Promise<number | null>;
+  probe?: (mailbox: CommunityMailbox) => Promise<CommunityCheck>;
   allowed?: () => Promise<boolean>;
 }) {
   const { localeTag, messages } = useI18n();

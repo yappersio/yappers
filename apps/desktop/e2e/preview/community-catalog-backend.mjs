@@ -47,7 +47,15 @@ const MAILBOXES = [
 
 export function communityCatalogHandlers(context, isPrivate) {
   const { state } = context;
+  // The host refuses a check of a listed service in privacy mode before dialing anything.
+  const check = (connectMs) => {
+    if (isPrivate()) throw { code: "community_check_private" };
+    if (context.offline) return { ok: false, connectMs: null, error: "unreachable" };
+    return { ok: true, connectMs, error: null };
+  };
   return {
+    community_check_relay: () => check(284),
+    community_check_mailbox: () => check(312),
     community_catalog(args) {
       if (!["none", "open", "manual"].includes(args.trigger)) throw { code: "invalid_request" };
       const privacyBlocked = isPrivate();

@@ -69,6 +69,8 @@ permissions = [
   "allow-clear-conversation-history",
   "allow-clear-system-notifications",
   "allow-community-catalog",
+  "allow-community-check-mailbox",
+  "allow-community-check-relay",
   "allow-confirm-account-backup",
   "allow-confirm-mailbox-change",
   "allow-confirm-restore-backup",

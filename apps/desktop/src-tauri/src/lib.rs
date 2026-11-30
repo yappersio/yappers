@@ -770,6 +770,8 @@ pub fn run() {
             webxdc::webxdc_set_channel_app,
             webxdc_catalog::webxdc_catalog_fetch,
             community_catalog::community_catalog,
+            community_catalog::community_check_relay,
+            community_catalog::community_check_mailbox,
             sticker_catalog::sticker_catalog_fetch,
             sticker_catalog::sticker_catalog_cover,
             sticker_catalog::sticker_catalog_install,
