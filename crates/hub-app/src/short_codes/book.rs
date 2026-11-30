@@ -17,6 +17,10 @@ pub(super) fn read_book(
     let bytes = match files.read(path, BOOK_PURPOSE) {
         Ok(Some(bytes)) => bytes,
         Ok(None) => return Ok(ShortCodeBook::default()),
+        // `InvalidData` is the seal not opening under this data folder's own short-code key:
+        // the bytes are damaged. It is never a key mismatch that could heal: the key lives with
+        // the folder (a lost key fails the whole store open first, which is Start fresh), no
+        // flow re-keys it in place, and salvage does not copy this file into another folder.
         Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
             tracing::warn!(%error, "short codes: the kept-codes book does not open; it starts empty");
             if let Err(error) = std::fs::rename(path, damaged_path(path)) {
@@ -184,6 +188,11 @@ pub(super) fn decode_book(bytes: &[u8]) -> Option<ShortCodeBook> {
 
 /// What a damaged book still names: its publisher seed (the permanent codes' key) and every
 /// entry read before the damage. Without a seed nothing in it can be used, so it is empty.
+///
+/// Edges: (1) damage inside the seed itself leaves nothing, and the permanent codes change.
+/// (2) damage inside the friend section drops the friend entry, so its permanent secret is
+/// lost and the permanent friend code changes even though the seed is kept; Space codes and
+/// retirements after the damage are lost too (their lookup tickets expire on their own).
 pub(super) fn salvage_book(bytes: &[u8]) -> ShortCodeBook {
     let mut book = ShortCodeBook::default();
     let _complete = decode_into(&bytes[..bytes.len().min(MAX_BOOK_BYTES)], &mut book);

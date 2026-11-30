@@ -512,10 +512,41 @@ impl Drop for BegunRefresh {
 /// The first wait before a failed marker abort is tried again, and the most it grows to.
 const ABORT_RETRY_FIRST: std::time::Duration = std::time::Duration::from_secs(1);
 const ABORT_RETRY_CAP: std::time::Duration = std::time::Duration::from_secs(60);
+/// How long one retry task keeps trying; past it the startup cleanup (`abort_leftover`) takes
+/// the marker at the next start.
+const ABORT_RETRY_LIFETIME: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// The one abort retry per (store, local, peer) and the request it retries: a newer failed
+/// abort for the pair takes the task over instead of starting a second one.
+type AbortKey = (usize, AccountId, AccountId);
+static ABORT_RETRIES: std::sync::Mutex<BTreeMap<AbortKey, PeerGovernanceRequestId>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+/// Records `request_id` as the abort to retry for `key`; answers whether a task must start.
+fn claim_abort_retry(key: AbortKey, request_id: PeerGovernanceRequestId) -> bool {
+    ABORT_RETRIES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(key, request_id)
+        .is_none()
+}
+
+/// The request the task for `key` retries now; `None` ends the task (and clears the key).
+fn current_abort_retry(key: AbortKey, done: bool) -> Option<PeerGovernanceRequestId> {
+    let mut retries = ABORT_RETRIES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if done {
+        retries.remove(&key);
+        return None;
+    }
+    retries.get(&key).copied()
+}
 
 /// Never-brick A10: a marker whose abort failed (a write error) would keep the peer fail-closed
-/// until a restart. The abort is retried with a capped backoff until it is done, or until a
-/// newer refresh replaced the marker (the abort then answers `Ok(false)` and stops).
+/// until a restart. The abort is retried with a capped backoff until it is done, a newer
+/// refresh replaced the marker (the abort then answers `Ok(false)`), or the task's lifetime
+/// ends. One task per (store, local, peer): a failing store never piles tasks up.
 fn retry_abort(
     store: Arc<hub_store::Store>,
     local_account: AccountId,
@@ -526,10 +557,18 @@ fn retry_abort(
         // No runtime: the startup cleanup (`abort_leftover`) clears it at the next start.
         return;
     };
+    let key = (Arc::as_ptr(&store) as usize, local_account, peer_account);
+    if !claim_abort_retry(key, request_id) {
+        return;
+    }
     runtime.spawn(async move {
+        let started = tokio::time::Instant::now();
         let mut wait = ABORT_RETRY_FIRST;
         loop {
             tokio::time::sleep(wait).await;
+            let Some(request_id) = current_abort_retry(key, false) else {
+                return;
+            };
             let store = Arc::clone(&store);
             let aborted = tokio::task::spawn_blocking(move || {
                 store
@@ -537,12 +576,42 @@ fn retry_abort(
                     .abort(local_account, peer_account, request_id)
             })
             .await;
-            match aborted {
-                Ok(Ok(_)) | Err(_) => return,
-                Ok(Err(_)) => wait = (wait * 2).min(ABORT_RETRY_CAP),
+            let done =
+                matches!(aborted, Ok(Ok(_)) | Err(_)) || started.elapsed() >= ABORT_RETRY_LIFETIME;
+            if done {
+                current_abort_retry(key, true);
+                return;
             }
+            wait = (wait * 2).min(ABORT_RETRY_CAP);
         }
     });
+}
+
+#[cfg(test)]
+mod abort_retry_tests {
+    use super::*;
+
+    /// Never-brick A10: a second failed abort for the same pair takes the running task over;
+    /// it never starts another.
+    #[test]
+    fn one_abort_retry_task_per_pair() {
+        let key = (
+            7_usize,
+            AccountId::from_bytes([1; 32]),
+            AccountId::from_bytes([2; 32]),
+        );
+        let first = PeerGovernanceRequestId::from_bytes([3; 32]);
+        let second = PeerGovernanceRequestId::from_bytes([4; 32]);
+        assert!(claim_abort_retry(key, first));
+        assert!(!claim_abort_retry(key, second), "no second task");
+        assert_eq!(current_abort_retry(key, false), Some(second));
+        assert_eq!(current_abort_retry(key, true), None);
+        assert!(
+            claim_abort_retry(key, first),
+            "a finished task frees the pair"
+        );
+        current_abort_retry(key, true);
+    }
 }
 
 fn select_closure(

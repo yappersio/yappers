@@ -26,13 +26,14 @@ use tokio::sync::watch;
 struct SettingsFile(PathBuf);
 impl PushSettingsStorage for SettingsFile {
     fn load(&self) -> io::Result<Option<Vec<u8>>> {
-        // Never-brick D02: a damaged envelope reads as no record (the next save replaces it);
+        // Never-brick D02: a damaged envelope reads as a record that does not decode, so it
+        // opens as a damaged record (push off, unregister owed) and the next save replaces it;
         // a newer app's file stays refused.
         match read_settings_file(&self.0) {
             Ok(bytes) => Ok(bytes),
             Err(SettingsFileError::Parse(error)) => {
-                tracing::warn!(%error, "push settings file is damaged; it opens as the default");
-                Ok(None)
+                tracing::warn!(%error, "push settings file is damaged");
+                Ok(Some(Vec::new()))
             }
             Err(error @ SettingsFileError::NeedsNewerApp { .. }) => Err(io::Error::new(
                 io::ErrorKind::Unsupported,

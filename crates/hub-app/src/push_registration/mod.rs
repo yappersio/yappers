@@ -145,16 +145,18 @@ impl PushRegistration {
         privacy: bool,
         notifications_allowed: Option<bool>,
     ) -> io::Result<Self> {
-        // Never-brick D02: a record that does not decode (damaged, an impossible state) opens as
-        // the default and the next choice rewrites it. Only a newer app's record (`Unsupported`)
-        // is refused: its data is good and an update reads it.
+        // Never-brick D02: a record that does not decode (damaged, an impossible state) never
+        // disables push for good, and never turns it on by itself either: it opens with push off
+        // and an unregister owed (a registration it named may still be live), and the person's
+        // next choice rewrites it. Only a newer app's record (`Unsupported`) is refused: its
+        // data is good and an update reads it.
         let record = match storage.load()?.map(|bytes| PushRecord::decode(&bytes)) {
             None => PushRecord::default(),
             Some(Ok(record)) => record,
             Some(Err(error)) if error.kind() == io::ErrorKind::Unsupported => return Err(error),
             Some(Err(error)) => {
-                tracing::warn!(%error, "push settings are damaged; they open as the default");
-                PushRecord::default()
+                tracing::warn!(%error, "push settings are damaged; push stays off until chosen");
+                PushRecord::damaged()
             }
         };
         // A cold native wake has no WebView policy yet. The existing durable

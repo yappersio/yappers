@@ -82,6 +82,17 @@ type Saved = (
 );
 
 impl PushRecord {
+    /// What a record that does not decode opens as: push off, with an unregister owed.
+    #[must_use]
+    pub fn damaged() -> Self {
+        Self {
+            push_choice: Some(false),
+            unregister_pending: true,
+            state: PushState::Off,
+            ..Self::default()
+        }
+    }
+
     /// Private settings payload; the embedder persists it through its existing settings API.
     pub fn encode(&self) -> io::Result<Vec<u8>> {
         let state: (u8, u8) = match self.state {

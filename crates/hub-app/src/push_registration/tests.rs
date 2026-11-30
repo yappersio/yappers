@@ -824,7 +824,14 @@ fn a_damaged_record_opens_as_the_default_and_a_newer_one_is_refused() {
         let settings = Arc::new(Settings::default());
         *settings.bytes.lock().unwrap() = Some(damaged);
         let push = PushRegistration::open(settings.clone(), true, false, Some(true))
-            .expect("a damaged record opens as the default");
+            .expect("a damaged record never disables push for good");
+        let snapshot = push.snapshot();
+        assert!(
+            !snapshot.enabled,
+            "a damaged record never turns push on by itself"
+        );
+        assert_eq!(snapshot.explicit, Some(false));
+        assert!(!push.unregister_settled(), "an unregister is owed");
         push.set_choice(true).unwrap();
         assert_eq!(record(&settings).push_choice, Some(true), "rewritten");
     }
