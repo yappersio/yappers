@@ -80,14 +80,16 @@ struct CounterState {
     total_ms: u64,
     highest_wall_ms: u64,
     monotonic: Option<Instant>,
+    /// Monotonic time this run spent with the wall clock below the highest seen.
+    below_ms: u64,
 }
 
 impl ElapsedCounter {
     /// The counter kept at `path` in `context`, sampled first at `now` (whose monotonic instant
     /// does not carry across the restart). With no file, or a damaged one, the count starts at
     /// zero from `recovery_floor_ms` when the caller has one (the newest time its stored data
-    /// references), else from `now`'s wall time; the time since then counts as a restart's
-    /// does.
+    /// references, at most `now`'s wall time), else from `now`'s wall time; the time since then
+    /// counts as a restart's does.
     #[must_use]
     pub fn open(
         path: PathBuf,
@@ -97,9 +99,13 @@ impl ElapsedCounter {
         recovery_floor_ms: Option<u64>,
     ) -> Self {
         let (total_ms, highest_wall_ms) = super::persisted::read(&path, context, 2, |_| true)
-            .map_or((0, recovery_floor_ms.unwrap_or(now.wall_ms)), |kept| {
-                (kept[0], kept[1])
-            });
+            .map_or(
+                (
+                    0,
+                    recovery_floor_ms.map_or(now.wall_ms, |floor_ms| floor_ms.min(now.wall_ms)),
+                ),
+                |kept| (kept[0], kept[1]),
+            );
         let counter = Self {
             path,
             context,
@@ -108,6 +114,7 @@ impl ElapsedCounter {
                 total_ms,
                 highest_wall_ms,
                 monotonic: None,
+                below_ms: 0,
             }),
         };
         let _ = counter.advance(now);
@@ -115,7 +122,13 @@ impl ElapsedCounter {
     }
 
     /// Credits the time since the last sample up to `now`, keeps the count, and returns what
-    /// it credited ([`Advance`]). The total stands in memory when it cannot be kept.
+    /// it credited ([`Advance`]). The total stands in memory when it cannot be kept. Each call
+    /// writes the file, flushed and renamed, under the counter's lock: no call for a hot path.
+    /// A wall clock that stays below the highest wall time seen for a full `max_step` of
+    /// monotonic time shows that reading was wrong (a clock set right after one far ahead),
+    /// so the highest comes down to it: one reading far ahead never holds every later
+    /// restart's credit until real time passes it, while a clock that only boots wrong (a dead
+    /// RTC set right by the network within minutes) still earns nothing for its flips.
     pub fn advance(&self, now: Sample) -> Advance {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let rise_ms = now.wall_ms.saturating_sub(state.highest_wall_ms);
@@ -134,17 +147,26 @@ impl ElapsedCounter {
             .total_ms
             .saturating_add(monotonic_ms)
             .saturating_add(wall_only_ms);
-        state.highest_wall_ms = state.highest_wall_ms.max(now.wall_ms);
+        if now.wall_ms < state.highest_wall_ms {
+            state.below_ms = state.below_ms.saturating_add(monotonic_ms);
+            if state.below_ms >= self.max_step_ms {
+                state.highest_wall_ms = now.wall_ms;
+                state.below_ms = 0;
+            }
+        } else {
+            state.highest_wall_ms = now.wall_ms;
+            state.below_ms = 0;
+        }
         state.monotonic = now.monotonic;
         let kept = [state.total_ms, state.highest_wall_ms];
+        // Written under the lock, so two callers never interleave their writes of one file.
+        let written = super::persisted::write(&self.path, self.context, &kept);
         drop(state);
         Advance {
             total_ms: kept[0],
             monotonic_ms,
             wall_only_ms,
-            kept: super::persisted::write(&self.path, self.context, &kept)
-                .err()
-                .map(|error| error.kind()),
+            kept: written.err().map(|error| error.kind()),
         }
     }
 
@@ -348,5 +370,91 @@ mod tests {
         let reopened = ElapsedCounter::open(path, CONTEXT, HOUR, sample(11 * HOUR, None), None);
         let advance = reopened.advance(sample(11 * HOUR + 5_000, None));
         assert_eq!((advance.monotonic_ms, advance.wall_only_ms), (0, 5_000));
+    }
+
+    /// Shared-helper review: after one reading ten years ahead, a clock set right counts
+    /// within the run, and once it stayed right for a step, across a restart too; a recovery
+    /// floor ahead of the clock is clamped to it.
+    #[test]
+    fn one_reading_far_ahead_never_pins_the_count() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("elapsed");
+        let start = Instant::now();
+        let counter = ElapsedCounter::open(
+            path.clone(),
+            CONTEXT,
+            HOUR,
+            sample(10 * HOUR, Some(start)),
+            None,
+        );
+        let ten_years = 10 * 365 * 24 * HOUR;
+        let ahead = counter.advance(sample(
+            10 * HOUR + ten_years,
+            Some(start + Duration::from_millis(1_000)),
+        ));
+        assert_eq!(ahead.total_ms, 1_000 + HOUR);
+        // Set right: the monotonic time counts, and after a step below the far reading the
+        // highest wall time comes down.
+        let right = counter.advance(sample(
+            11 * HOUR + 2_000,
+            Some(start + Duration::from_millis(1_000 + HOUR)),
+        ));
+        assert_eq!(right.monotonic_ms, HOUR);
+        drop(counter);
+        // Restarted on a right clock three hours later: the restart still credits a step.
+        let reopened = ElapsedCounter::open(
+            path.clone(),
+            CONTEXT,
+            HOUR,
+            sample(13 * HOUR + 2_000, None),
+            None,
+        );
+        assert_eq!(
+            reopened.total_ms(),
+            1_000 + 3 * HOUR,
+            "the restart counts after the far reading"
+        );
+        // A recovery floor ten years ahead counts from the clock instead.
+        std::fs::remove_file(&path).unwrap();
+        let recovered = ElapsedCounter::open(
+            path.clone(),
+            CONTEXT,
+            HOUR,
+            sample(14 * HOUR, None),
+            Some(14 * HOUR + ten_years),
+        );
+        drop(recovered);
+        let later =
+            ElapsedCounter::open(path, CONTEXT, HOUR, sample(14 * HOUR + 5_000, None), None);
+        assert_eq!(later.total_ms(), 5_000);
+    }
+
+    /// Shared-helper review: two threads advancing one counter together leave a readable file.
+    #[test]
+    fn concurrent_advances_keep_a_readable_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("elapsed");
+        let counter = std::sync::Arc::new(ElapsedCounter::open(
+            path.clone(),
+            CONTEXT,
+            HOUR,
+            Sample::now(),
+            None,
+        ));
+        let threads: Vec<_> = (0..2)
+            .map(|_| {
+                let counter = std::sync::Arc::clone(&counter);
+                std::thread::spawn(move || {
+                    for _ in 0..25 {
+                        assert_eq!(counter.advance(Sample::now()).kept, None);
+                    }
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        let kept = super::super::persisted::read(&path, CONTEXT, 2, |_| true).expect("readable");
+        assert_eq!(kept[0], counter.total_ms());
     }
 }
