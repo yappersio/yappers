@@ -152,7 +152,7 @@ export const expressionsMessages = {
     refused: {
       type: (name: string) => `${name}: este tipo de archivo no es compatible.`,
       apng: (name: string) => `${name}: el PNG animado no es compatible. Usa un GIF o WebP animado.`,
-      too_large: (name: string) => `${name}: los archivos animados pueden ocupar como máximo 2 MiB.`,
+      too_large: (name: string) => `${name}: esta imagen es demasiado grande. Usa una más pequeña.`,
       read: (name: string) => `${name}: no se pudo leer esta imagen.`,
       full: () => "Un paquete tiene como máximo 120 stickers.",
     },

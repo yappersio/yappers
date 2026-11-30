@@ -58,11 +58,13 @@ async function decodeImage(bytes: Uint8Array, type: string): Promise<HTMLImageEl
  * 320 px PNG, or a refusal. `count` is how many stickers the pack already holds.
  */
 export async function prepareSticker(
-  file: { name: string; type: string; arrayBuffer(): Promise<ArrayBuffer> },
+  file: { name: string; type: string; size: number; arrayBuffer(): Promise<ArrayBuffer> },
   count: number,
   doc?: Document,
 ): Promise<PackDraftSticker | { refused: PackDraftRefusal; name: string }> {
   if (count >= LIMITS.stickers) return { refused: "full", name: file.name };
+  // The host accepts at most 2 MiB per picture; refuse it before the whole file is read.
+  if (file.size > LIMITS.imageBytes) return { refused: "too_large", name: file.name };
   const bytes = new Uint8Array(await file.arrayBuffer());
   const route = plan(bytes);
   if (route.action === "refuse") return { refused: route.code, name: file.name };

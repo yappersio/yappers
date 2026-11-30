@@ -16,7 +16,7 @@ vi.mock("../../bridge/scopedExpressionsBridge", () => ({
 }));
 
 import { I18nProvider } from "../../i18n/I18nProvider";
-import { appReadsManifest } from "../../shared/stickerPack/core.mjs";
+import { appReadsManifest, LIMITS, sniff } from "../../shared/stickerPack/core.mjs";
 import { MakePackDialog } from "./MakePackDialog";
 import {
   exportMadePack,
@@ -34,7 +34,31 @@ const gif = (frames: number) => Uint8Array.from([
   ...Array.from({ length: frames }, () => [0x00, 0x2c, 1, 2, 3]).flat(),
 ]);
 const apng = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10, 0, 0, 0, 0, ..."acTL".split("").map((c) => c.charCodeAt(0)), 0, 0, 0, 0]);
-const file = (name: string, bytes: Uint8Array, type = "") => ({ name, type, arrayBuffer: () => Promise.resolve(bytes.slice().buffer) });
+const u16be = (value: number) => [value >> 8 & 0xff, value & 0xff];
+const u16le = (value: number) => [value & 0xff, value >> 8 & 0xff];
+const u32be = (value: number) => [value >>> 24 & 0xff, value >>> 16 & 0xff, value >>> 8 & 0xff, value & 0xff];
+const pngHeader = (width: number, height: number) => Uint8Array.from([
+  0x89, ..."PNG".split("").map((c) => c.charCodeAt(0)), 13, 10, 26, 10,
+  0, 0, 0, 13, ..."IHDR".split("").map((c) => c.charCodeAt(0)), ...u32be(width), ...u32be(height), 8, 6, 0, 0, 0,
+]);
+const jpegHeader = (width: number, height: number) => Uint8Array.from([
+  0xff, 0xd8, 0xff, 0xc0, 0, 17, 8, ...u16be(height), ...u16be(width), 3, ...Array(9).fill(0),
+]);
+const gifHeader = (width: number, height: number) => Uint8Array.from([
+  ..."GIF89a".split("").map((c) => c.charCodeAt(0)), ...u16le(width), ...u16le(height), 0, 0, 0,
+]);
+const webpHeader = (width: number, height: number) => {
+  const w = width - 1;
+  const h = height - 1;
+  return Uint8Array.from([
+    ..."RIFF".split("").map((c) => c.charCodeAt(0)), 22, 0, 0, 0,
+    ..."WEBP".split("").map((c) => c.charCodeAt(0)), ..."VP8X".split("").map((c) => c.charCodeAt(0)), 10, 0, 0, 0,
+    0, 0, 0, 0, w & 0xff, w >> 8 & 0xff, w >> 16 & 0xff, h & 0xff, h >> 8 & 0xff, h >> 16 & 0xff,
+  ]);
+};
+const file = (name: string, bytes: Uint8Array, type = "", size = bytes.length) => ({
+  name, type, size, arrayBuffer: () => Promise.resolve(bytes.slice().buffer),
+});
 const draft = (key: string, title = "", emoji = "", first = 1): PackDraftSticker => ({
   key, bytes: Uint8Array.from([first, 2, 3]), extension: "png", animated: false, base: key, title, emoji,
 });
@@ -58,6 +82,25 @@ describe("picking pictures for a pack", () => {
     const big = new Uint8Array(2 * 1024 * 1024 + 1);
     big.set(gif(3));
     expect(await prepareSticker(file("big.gif", big), 0)).toEqual({ refused: "too_large", name: "big.gif" });
+  });
+
+  it("reads the size each image header declares", () => {
+    expect(sniff(pngHeader(30_000, 20_000))).toMatchObject({ kind: "png", width: 30_000, height: 20_000 });
+    expect(sniff(jpegHeader(640, 480))).toMatchObject({ kind: "jpeg", width: 640, height: 480 });
+    expect(sniff(gifHeader(96, 64))).toMatchObject({ kind: "gif", width: 96, height: 64 });
+    expect(sniff(webpHeader(4000, 3000))).toMatchObject({ kind: "webp", width: 4000, height: 3000 });
+  });
+
+  it("refuses an oversized file before reading it, and a huge declared canvas before decoding it", async () => {
+    const unread = vi.fn(() => Promise.resolve(new ArrayBuffer(0)));
+    expect(await prepareSticker({ name: "huge.png", type: "image/png", size: LIMITS.imageBytes + 1, arrayBuffer: unread }, 0))
+      .toEqual({ refused: "too_large", name: "huge.png" });
+    expect(unread).not.toHaveBeenCalled();
+
+    const bomb = pngHeader(30_000, 30_000);
+    expect(bomb.length).toBeLessThan(1024);
+    expect(await prepareSticker(file("bomb.png", bomb), 0)).toEqual({ refused: "too_large", name: "bomb.png" });
+    expect(await prepareSticker(file("dense.png", pngHeader(5000, 5000)), 0)).toEqual({ refused: "too_large", name: "dense.png" });
   });
 
   it("reorders drafts and names their files from titles", () => {

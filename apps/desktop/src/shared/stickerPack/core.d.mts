@@ -4,6 +4,8 @@ export type ImageKind = "png" | "apng" | "jpeg" | "gif" | "webp" | "svg";
 export interface Sniffed {
   kind: ImageKind | null;
   animated: boolean;
+  width: number | null;
+  height: number | null;
 }
 export interface PackSticker {
   file: string;
@@ -48,6 +50,8 @@ export declare const LIMITS: Readonly<{
   emojiBytes: number;
   packBytes: number;
   dimension: number;
+  maxSide: number;
+  rasterBytes: number;
   idChars: number;
 }>;
 export declare const LICENSES: readonly string[];

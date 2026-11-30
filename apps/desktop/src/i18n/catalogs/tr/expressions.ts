@@ -154,7 +154,7 @@ export const expressionsMessages: MessageCatalog["expressions"] = {
     refused: {
       type: (name: string) => `${name}: bu dosya türü desteklenmiyor.`,
       apng: (name: string) => `${name}: hareketli PNG desteklenmiyor. Hareketli GIF ya da WebP kullan.`,
-      too_large: (name: string) => `${name}: hareketli dosyalar en fazla 2 MiB olabilir.`,
+      too_large: (name: string) => `${name}: bu resim çok büyük. Daha küçük bir resim kullan.`,
       read: (name: string) => `${name}: bu resim okunamadı.`,
       full: () => "Bir pakette en fazla 120 çıkartma olabilir.",
     },

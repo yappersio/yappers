@@ -155,7 +155,7 @@ export const expressionsMessages = {
     refused: {
       type: (name: string) => `${name}: este tipo de arquivo não é compatível.`,
       apng: (name: string) => `${name}: PNG animado não é compatível. Use um GIF ou WebP animado.`,
-      too_large: (name: string) => `${name}: arquivos animados podem ter no máximo 2 MiB.`,
+      too_large: (name: string) => `${name}: esta imagem é grande demais. Use uma menor.`,
       read: (name: string) => `${name}: não foi possível ler esta imagem.`,
       full: () => "Um pacote tem no máximo 120 figurinhas.",
     },

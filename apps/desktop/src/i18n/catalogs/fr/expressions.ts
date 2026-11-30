@@ -155,7 +155,7 @@ export const expressionsMessages = {
     refused: {
       type: (name: string) => `${name} : ce type de fichier n'est pas pris en charge.`,
       apng: (name: string) => `${name} : le PNG animé n'est pas pris en charge. Utilise un GIF ou WebP animé.`,
-      too_large: (name: string) => `${name} : les fichiers animés font au plus 2 Mio.`,
+      too_large: (name: string) => `${name} : cette image est trop volumineuse. Utilise-en une plus petite.`,
       read: (name: string) => `${name} : impossible de lire cette image.`,
       full: () => "Un pack contient au plus 120 stickers.",
     },
