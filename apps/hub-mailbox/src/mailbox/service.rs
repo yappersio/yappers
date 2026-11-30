@@ -145,7 +145,7 @@ impl Service {
     #[cfg(feature = "swarm-hooks")]
     pub fn swarm_copies(
         &self,
-    ) -> hub_mailbox_store::Result<Vec<([u8; 32], [u8; 16], Vec<u8>, bool)>> {
+    ) -> hub_mailbox_store::Result<Vec<hub_mailbox_store::SwarmCopy>> {
         self.shared.store()?.swarm_copies()
     }
 

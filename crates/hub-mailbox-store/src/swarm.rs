@@ -4,11 +4,14 @@ use crate::{Result, Store, schema};
 use hub_core::{codec::decode_canonical_body, mailbox::storage_types::data_rows::CopyMetaRow};
 use redb::{ReadableDatabase, ReadableTable};
 
+/// One stored copy as `(copy id, grant id, allocation id, resident)`.
+pub type SwarmCopy = ([u8; 32], [u8; 16], Vec<u8>, bool);
+
 impl Store {
     /// Every resident or terminal copy as `(copy id, grant id, allocation
     /// id, resident)`. This is compiled only for swarm-hooks builds and is
     /// meant for stores this run owns, never an operator mailbox.
-    pub fn swarm_copies(&self) -> Result<Vec<([u8; 32], [u8; 16], Vec<u8>, bool)>> {
+    pub fn swarm_copies(&self) -> Result<Vec<SwarmCopy>> {
         let read = self.db.begin_read()?;
         let table = read.open_table(schema::COPY_META)?;
         let mut copies = Vec::new();
