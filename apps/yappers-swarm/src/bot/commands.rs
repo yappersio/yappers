@@ -1236,6 +1236,9 @@ async fn dispatch_module(bot: &Arc<Bot>, cmd: &str, args: &Value) -> CmdResult {
     if let Some(result) = super::hosted::dispatch(bot, cmd, args).await {
         return result;
     }
+    if let Some(result) = super::covers::dispatch(bot, cmd, args).await {
+        return result;
+    }
     if let Some(result) = super::soundboard::dispatch(bot, cmd, args).await {
         return result;
     }

@@ -12,6 +12,7 @@
 mod bloat;
 mod busy;
 mod commands;
+mod covers;
 mod expressions;
 mod faults;
 mod hosted;
