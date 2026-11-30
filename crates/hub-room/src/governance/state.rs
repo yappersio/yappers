@@ -284,6 +284,11 @@ pub struct GovernanceState {
     avatar: Option<ScopedSpaceAvatarState>,
     join_policy: Option<(RoomOperationId, RoomScopedJoinPolicy)>,
     infrastructure: Option<(RoomOperationId, RoomSpaceInfrastructureSetAction)>,
+    /// Space onboarding: the current `ONBOARDING_SET`, whole.
+    onboarding: Option<(
+        RoomOperationId,
+        Arc<hub_core::room_onboarding::RoomOnboardingSetAction>,
+    )>,
     history_policy: Option<(RoomOperationId, RoomHistoryEntitlement)>,
     /// The word filter's current settings and pages (test round 1, T34).
     word_filter_settings: Option<GovernanceWordFilterVersion>,
@@ -446,6 +451,7 @@ impl GovernanceState {
             avatar: None,
             join_policy: None,
             infrastructure: None,
+            onboarding: None,
             history_policy: None,
             word_filter_settings: None,
             word_filter_pages: BTreeMap::new(),
@@ -559,6 +565,7 @@ impl GovernanceState {
             avatar,
             join_policy,
             infrastructure,
+            onboarding,
             history_policy,
             word_filter_settings,
             word_filter_pages,
@@ -3141,6 +3148,43 @@ impl GovernanceState {
 
     /// The latest authorized relay pin; an empty list explicitly clears it.
     #[must_use]
+    pub fn onboarding(
+        &self,
+    ) -> Option<(
+        RoomOperationId,
+        &hub_core::room_onboarding::RoomOnboardingSetAction,
+    )> {
+        self.onboarding
+            .as_ref()
+            .map(|(operation_id, set)| (*operation_id, set.as_ref()))
+    }
+
+    /// Space onboarding: whether `account_id`'s current membership is held
+    /// by the onboarding gate at `at_ms` -- by the version in force then and
+    /// the incarnation's acceptances -- and is not exempt: the owner, an
+    /// Admin and holders of `manage_space` never are.
+    #[must_use]
+    pub fn onboarding_pending(&self, account_id: AccountId, at_ms: u64) -> bool {
+        if self.moderation.onboarding().is_none() {
+            return false;
+        }
+        let Some(membership) = self.membership(account_id) else {
+            return false;
+        };
+        let Some(joined_at_ms) = self.joined_at(membership) else {
+            return false;
+        };
+        if !self
+            .moderation
+            .onboarding_pending_at(membership, joined_at_ms, at_ms)
+        {
+            return false;
+        }
+        !self
+            .permission_of(account_id)
+            .is_some_and(|held| held.contains(RoomPermissions::MANAGE_SPACE))
+    }
+
     pub fn infrastructure(&self) -> Option<&RoomSpaceInfrastructureSetAction> {
         self.infrastructure.as_ref().map(|(_, value)| value)
     }

@@ -58,9 +58,10 @@ use super::{
 };
 use crate::{
     GrantLoss, GrantLosses, JoinGuardVersion, ModerationPrune, ModerationPurge, ModerationRecord,
-    ModerationSetting, ModerationTimeout, ScopedChannelKeyEpoch, ScopedForumTags,
-    ScopedRejectReason, ScopedSpaceAvatarState, ScopedSpaceChannel, ScopedSpaceGenesis,
-    ScopedSpaceInvite, ScopedSpaceRole, ScopedSpaceSound, ScopedSpaceThread, SpaceModeration,
+    ModerationSetting, ModerationTimeout, OnboardingAcceptance, OnboardingVersion,
+    ScopedChannelKeyEpoch, ScopedForumTags, ScopedRejectReason, ScopedSpaceAvatarState,
+    ScopedSpaceChannel, ScopedSpaceGenesis, ScopedSpaceInvite, ScopedSpaceRole, ScopedSpaceSound,
+    ScopedSpaceThread, SpaceModeration,
     governance::{
         GovernanceVerdict,
         cuts::{Cuts, ownership_of},
@@ -837,6 +838,14 @@ impl Book {
                 Action::SpaceInfrastructureSet(set) => Some((graph.nodes[node].id(), set.clone())),
                 _ => None,
             });
+        state.onboarding = current(ctx, space_field(SpaceField::Onboarding), |_| true).and_then(
+            |node| match &graph.nodes[node].action {
+                Action::OnboardingSet(set) => {
+                    Some((graph.nodes[node].id(), std::sync::Arc::new((**set).clone())))
+                }
+                _ => None,
+            },
+        );
         state.history_policy = current(ctx, space_field(SpaceField::HistoryPolicy), |_| true)
             .and_then(|node| match &graph.nodes[node].action {
                 Action::SpaceHistoryPolicySet(set) => Some((graph.nodes[node].id(), set.history)),
@@ -2264,7 +2273,9 @@ fn contributions(ctx: &Ctx<'_>, node: NodeId) -> Vec<Contribution> {
             | Action::ChannelSlowModeSet(_)
             | Action::NewMemberWaitSet(_)
             | Action::MemberTimedOut(_)
-            | Action::SpaceJoinGuardSet(_),
+            | Action::SpaceJoinGuardSet(_)
+            | Action::OnboardingSet(_)
+            | Action::OnboardingAccepted(_),
             _,
         ) if effective => {
             if let Some(moderation) = moderation_record(ctx, node) {
@@ -2967,6 +2978,22 @@ fn moderation_record(ctx: &Ctx<'_>, node: NodeId) -> Option<ModerationRecord> {
             per_minutes: guard.per_minutes,
             invite_generation: guard.invite_generation,
         }),
+        Action::OnboardingSet(set) => ModerationRecord::Onboarding(OnboardingVersion {
+            operation_id,
+            created_at_ms,
+            enabled: set.enabled,
+            required_version: set.required_version,
+            applies_from_ms: set.applies_from_ms,
+            self_roles: set.self_roles.as_slice().to_vec(),
+        }),
+        Action::OnboardingAccepted(accepted) => ModerationRecord::OnboardingAccepted {
+            membership_operation_id: accepted.membership_operation_id,
+            acceptance: OnboardingAcceptance {
+                operation_id,
+                created_at_ms,
+                accepted_version: accepted.accepted_version,
+            },
+        },
         _ => return None,
     })
 }

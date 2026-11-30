@@ -5961,6 +5961,14 @@ impl<'a> Ctx<'a> {
                 RoomPermissions::MANAGE_SPACE,
                 Reason::JoinGuardPermissionDenied,
             ),
+            Action::OnboardingSet(_) => self.require(
+                node,
+                RoomPermissions::MANAGE_SPACE,
+                Reason::OnboardingPermissionDenied,
+            ),
+            Action::OnboardingAccepted(accepted) => {
+                self.onboarding_accepted(node, accepted.membership_operation_id)
+            }
             Action::GovernanceCheckpoint(checkpoint) => {
                 self.governance_checkpoint(node, checkpoint)
             }
@@ -8414,7 +8422,11 @@ impl<'a> Ctx<'a> {
         use ScopedRejectReason as Reason;
         self.role_standing(node, role)?;
         self.grant_membership(account, membership)?;
-        let verdict = self.require_grant(node, self.mask_at(node, role))?;
+        let verdict = if self.self_assigns(node, role, account) {
+            self.require(node, RoomPermissions::NONE, Reason::RolePermissionDenied)?
+        } else {
+            self.require_grant(node, self.mask_at(node, role))?
+        };
         if !verdict.is_effective() {
             return Ok(verdict);
         }
@@ -8442,6 +8454,68 @@ impl<'a> Ctx<'a> {
             return Ok(no_effect(Reason::PrivilegedSubject));
         }
         Ok(GovernanceVerdict::Effective)
+    }
+
+    /// Space onboarding: whether `node`, a role assignment, is its author
+    /// giving itself `role`, a self-assignable role of the onboarding in
+    /// force for it -- the latest effective version signed no later than it
+    /// plus the skew or in its causal past ([`Ctx::guard_in_force`]), never
+    /// one that had seen it, which is on and lists the role -- whose permissions stay within
+    /// [`ONBOARDING_SELF_ROLE_PERMISSIONS`]. Such an assignment needs no
+    /// permission. Read from the onboarding's subject, so a version arriving
+    /// later judges it again.
+    ///
+    /// [`ONBOARDING_SELF_ROLE_PERMISSIONS`]: hub_core::room_onboarding::ONBOARDING_SELF_ROLE_PERMISSIONS
+    fn self_assigns(&self, node: NodeId, role: RoomOperationId, account: AccountId) -> bool {
+        if self.record(node).author() != account
+            || !hub_core::room_onboarding::ONBOARDING_SELF_ROLE_PERMISSIONS
+                .contains(self.mask_at(node, role))
+        {
+            return false;
+        }
+        let subject =
+            SubjectId::SpaceField(hub_core::room_scoped_governance::SpaceField::Onboarding.code());
+        let mut latest: Option<((u64, RoomOperationId), bool)> = None;
+        for version in self.effective_of(subject) {
+            // A version that had seen the assignment never judges it: it
+            // is judged by what it had seen, so the two never wait on each
+            // other.
+            if self.graph.contains(self.graph.past_frontier(version), node)
+                || !self.guard_in_force(node, version)
+            {
+                continue;
+            }
+            let record = self.record(version);
+            let Action::OnboardingSet(set) = &record.action else {
+                continue;
+            };
+            let key = (record.body().created_at_ms, record.id());
+            if latest.is_none_or(|(latest, _)| key > latest) {
+                latest = Some((key, set.enabled && set.self_assignable(role)));
+            }
+        }
+        latest.is_some_and(|(_, lists)| lists)
+    }
+
+    /// Space onboarding: a member's acceptance names one of its own
+    /// membership incarnations, and its author is a member here.
+    fn onboarding_accepted(
+        &self,
+        node: NodeId,
+        membership: RoomOperationId,
+    ) -> Judged<GovernanceVerdict> {
+        use ScopedRejectReason as Reason;
+        let author = self.record(node).author();
+        let founding = self.lookup(membership).ok_or_else(|| missing(membership))?;
+        if !self.founds_incarnation(founding, author) {
+            return Ok(reject(Reason::OnboardingMembershipMismatch));
+        }
+        self.rests_on(founding)?;
+        self.require(
+            node,
+            RoomPermissions::NONE,
+            Reason::OnboardingMembershipMismatch,
+        )
     }
 
     /// A role or Admin removal's grant (today's `removal_standing`): one it
