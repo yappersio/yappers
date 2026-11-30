@@ -1854,7 +1854,7 @@ impl BotHost {
                 .collect(),
         };
         let _gate = self.consent_gate.lock().await;
-        let (past_cards, dropped) = self.consents.get(space).map_or_else(
+        let (past_cards, pending_delete) = self.consents.get(space).map_or_else(
             || (Vec::new(), Vec::new()),
             |earlier| {
                 let mut cards = earlier.past_cards;
@@ -1863,8 +1863,9 @@ impl BotHost {
                     card: earlier.card,
                 });
                 let over = cards.len().saturating_sub(ai_consent::MAX_PAST_CARDS);
-                let dropped: Vec<ai_consent::PastCard> = cards.drain(..over).collect();
-                (cards, dropped)
+                let mut pending = earlier.pending_delete;
+                pending.extend(cards.drain(..over));
+                (cards, pending)
             },
         );
         let record = SpaceConsent {
@@ -1876,26 +1877,52 @@ impl BotHost {
             allowed: None,
             decided: None,
             past_cards,
+            pending_delete,
         };
-        let posted = self.post_card(space, channels, record).await?;
-        // A card that falls out of the protected earlier cards is deleted by the host, so no
-        // consent card is ever left for a script to rewrite.
-        for past in dropped {
-            if let Err(refusal) = self
+        self.post_card(space, channels, record).await?;
+        self.delete_fallen_cards(space)
+            .await
+            .ok_or_else(|| Refusal::new(ErrorCode::Internal, "the consent record is gone"))
+    }
+
+    /// Deletes the cards that fell out of the protected earlier cards, so no consent card is
+    /// ever left for a script to rewrite. A card leaves `pending_delete` (and protection) only
+    /// once its delete succeeds or it is seen deleted; the rest are tried again on the next
+    /// consent event or `/ai-status`. Answers the record as it then stands (`None` without one).
+    async fn delete_fallen_cards(&self, space: &str) -> Option<SpaceConsent> {
+        let mut record = self.consents.get(space)?;
+        if record.pending_delete.is_empty() {
+            return Some(record);
+        }
+        let mut kept = Vec::new();
+        for past in std::mem::take(&mut record.pending_delete) {
+            let deleted = self
                 .call(AccountCall::Delete {
                     space: space.to_owned(),
-                    channel: past.channel,
-                    id: past.card,
+                    channel: past.channel.clone(),
+                    id: past.card.clone(),
                 })
-                .await
-            {
-                self.logs.append(&format!(
-                    "[host] an old AI consent card could not be deleted: {}",
-                    refusal.message
-                ));
+                .await;
+            let gone = match deleted {
+                Ok(_) => true,
+                Err(_) => {
+                    self.message_seen(space, &past.channel, &past.card).await == CardSeen::Deleted
+                }
+            };
+            if !gone {
+                self.logs.append(
+                    "[host] an old AI consent card could not be deleted yet: it stays protected",
+                );
+                kept.push(past);
             }
         }
-        Ok(posted)
+        record.pending_delete = kept;
+        if let Err(error) = self.consents.put(space, record.clone()) {
+            self.logs.append(&format!(
+                "[host] the AI consent record was not sealed: {error}"
+            ));
+        }
+        Some(record)
     }
 
     /// Posts `record`'s card in the first of `channels` that takes it, and seals `record` with
@@ -1946,11 +1973,17 @@ impl BotHost {
 
     /// What a lookup of `record`'s card sees.
     async fn card_seen(&self, space: &str, record: &SpaceConsent) -> CardSeen {
+        self.message_seen(space, &record.channel, &record.card)
+            .await
+    }
+
+    /// What a lookup of the message `card` in `channel` sees.
+    async fn message_seen(&self, space: &str, channel: &str, card: &str) -> CardSeen {
         let Ok(around) = self
             .call(AccountCall::MessageAround {
                 space: space.to_owned(),
-                channel: record.channel.clone(),
-                id: record.card.clone(),
+                channel: channel.to_owned(),
+                id: card.to_owned(),
             })
             .await
         else {
@@ -1960,7 +1993,7 @@ impl BotHost {
             .as_array()
             .into_iter()
             .flatten()
-            .find(|row| row["createOperationId"].as_str() == Some(record.card.as_str()))
+            .find(|row| row["createOperationId"].as_str() == Some(card))
             .map_or(CardSeen::Unknown, |row| {
                 if row["content"]["kind"] == "deleted" {
                     CardSeen::Deleted
@@ -2023,6 +2056,11 @@ impl BotHost {
             .map_err(|error| Refusal::new(ErrorCode::Internal, error.to_string()))?;
         self.logs
             .append(&format!("[host] AI consent in {space}: {:?}", record.state));
+        let record = if record.pending_delete.is_empty() {
+            record
+        } else {
+            self.delete_fallen_cards(space).await.unwrap_or(record)
+        };
         let rich = card_rich(&record)?;
         // The decision stands even when the edit cannot be sent now (the check reads the record,
         // never the card); a card that is gone is posted again.
@@ -2250,8 +2288,8 @@ impl BotHost {
                 }
                 answered.insert(space.to_owned(), Instant::now());
             }
-            if let Some(record) = self.consents.get(space) {
-                let _gate = self.consent_gate.lock().await;
+            let _gate = self.consent_gate.lock().await;
+            if let Some(record) = self.delete_fallen_cards(space).await {
                 self.repost_if_gone(space, record).await;
             }
             let consent = self.ai_consent(space).await;
@@ -3202,6 +3240,69 @@ mod tests {
         );
         assert!(!host.consents.is_card(&format!("{:064x}", 0)));
         assert!(host.consents.is_card(&format!("{:064x}", 3)));
+    }
+
+    /// Follow-up review: a fallen-out card whose delete fails stays protected and is deleted
+    /// again on the next consent event or `/ai-status`; it leaves protection only once the delete
+    /// succeeds or the card is seen deleted.
+    #[tokio::test]
+    async fn a_card_whose_delete_failed_stays_protected_until_gone() {
+        let (host, account) = consent_host().await;
+        account
+            .fail_delete
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        for n in 0..(ai_consent::MAX_PAST_CARDS + 2) {
+            *lock(&account.sent) = Some(format!("{n:064x}"));
+            host.ask_ai_consent(SPACE, Some(CHANNEL.into()))
+                .await
+                .unwrap();
+        }
+        // The current card is the one presses in this file name.
+        *lock(&account.sent) = Some("01".repeat(32));
+        host.ask_ai_consent(SPACE, Some(CHANNEL.into()))
+            .await
+            .unwrap();
+        let first = format!("{:064x}", 0);
+        let second = format!("{:064x}", 1);
+        let record = host.ai_consents()[SPACE].clone();
+        assert_eq!(record.past_cards.len(), ai_consent::MAX_PAST_CARDS);
+        assert_eq!(
+            record
+                .pending_delete
+                .iter()
+                .map(|past| past.card.clone())
+                .collect::<Vec<_>>(),
+            [first.clone(), second.clone()]
+        );
+        let refused = host
+            .execute(
+                "edit_message",
+                json!({"space": SPACE, "channel": CHANNEL, "message_id": first, "text": "x"}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Forbidden);
+
+        // `/ai-status` tries again: the first is seen deleted already, the second still fails.
+        *lock(&account.around) = Some(json!({"messages": [
+            {"createOperationId": first, "content": {"kind": "deleted"}}]}));
+        assert!(host.host_command(&command(MEMBER, "/ai-status")).await);
+        let record = host.ai_consents()[SPACE].clone();
+        assert_eq!(record.pending_delete.len(), 1);
+        assert_eq!(record.pending_delete[0].card, second);
+        assert!(host.consents.is_card(&second));
+
+        // The next consent event deletes it for good.
+        account
+            .fail_delete
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        pressed(&host, &account, ADMIN, ai_consent::ALLOW).await;
+        assert!(host.ai_consents()[SPACE].pending_delete.is_empty());
+        assert!(!host.consents.is_card(&second));
+        assert!(lock(&account.calls).iter().any(|call| matches!(
+            call,
+            AccountCall::Delete { id, .. } if id == &second
+        )));
     }
 
     /// Follow-up review: interactions are handled in the order they arrive, by one worker.

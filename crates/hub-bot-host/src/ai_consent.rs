@@ -111,6 +111,11 @@ pub struct SpaceConsent {
     /// script may not edit, delete or react to them either. At most [`MAX_PAST_CARDS`].
     #[serde(default)]
     pub past_cards: Vec<PastCard>,
+    /// Earlier cards past [`MAX_PAST_CARDS`] whose delete has not succeeded yet: still off limits
+    /// to scripts, deleted again on the next consent event or `/ai-status`, and dropped only once
+    /// the delete succeeds or the card is seen deleted.
+    #[serde(default)]
+    pub pending_delete: Vec<PastCard>,
 }
 
 /// An earlier consent card: where it is, so the host can delete it once it falls out.
@@ -240,6 +245,7 @@ impl Consents {
                 || record
                     .past_cards
                     .iter()
+                    .chain(&record.pending_delete)
                     .any(|past| past.card.eq_ignore_ascii_case(message))
         })
     }
@@ -451,6 +457,7 @@ mod tests {
             allowed: None,
             decided: None,
             past_cards: Vec::new(),
+            pending_delete: Vec::new(),
         }
     }
 

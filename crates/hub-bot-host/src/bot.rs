@@ -1269,6 +1269,8 @@ pub(crate) mod fake {
         pub sent: Mutex<Option<String>>,
         /// What a `MessageAround` answers, when set.
         pub around: Mutex<Option<Value>>,
+        /// `Delete` fails (`forbidden`).
+        pub fail_delete: std::sync::atomic::AtomicBool,
     }
 
     /// The answers of the "Add a bot" account calls.
@@ -1304,6 +1306,7 @@ pub(crate) mod fake {
                 members: Mutex::new(BTreeMap::new()),
                 sent: Mutex::new(None),
                 around: Mutex::new(None),
+                fail_delete: std::sync::atomic::AtomicBool::new(false),
             })
         }
     }
@@ -1350,6 +1353,11 @@ pub(crate) mod fake {
                         .filter_map(|account| members.get(account).cloned())
                         .collect();
                     Ok(json!({ "members": rows }))
+                }
+                AccountCall::Delete { .. }
+                    if self.fail_delete.load(std::sync::atomic::Ordering::Relaxed) =>
+                {
+                    Err(AccountError::new("forbidden"))
                 }
                 AccountCall::MessageAround { .. } if lock(&self.around).is_some() => {
                     Ok(lock(&self.around).clone().unwrap_or_default())
