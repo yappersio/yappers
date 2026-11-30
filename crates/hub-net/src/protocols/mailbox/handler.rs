@@ -37,6 +37,46 @@ pub struct MailboxHandler<S> {
     service: Arc<S>,
     receive: ReceiveBudget,
     response: ResponseBudget,
+    established: Established,
+}
+
+/// MB-7: the most allocations, and endpoints per allocation, the handler names as
+/// established peers -- bounded, first come, for the process lifetime.
+const MAX_ESTABLISHED_ACCOUNTS: usize = 65_536;
+const MAX_ESTABLISHED_ENDPOINTS_PER_ACCOUNT: usize = 8;
+
+/// MB-7: endpoints that authenticated an allocation here, named to the router as known
+/// peers so their connections use the lane strangers never reach.
+#[derive(Clone, Default)]
+struct Established {
+    known: Option<crate::KnownPeerEndpoints>,
+    accounts: Arc<std::sync::Mutex<std::collections::BTreeMap<[u8; 32], Vec<[u8; 32]>>>>,
+}
+impl Established {
+    fn note(&self, account: [u8; 32], endpoint: [u8; 32]) {
+        let Some(known) = &self.known else {
+            return;
+        };
+        {
+            let mut accounts = self
+                .accounts
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if accounts.len() >= MAX_ESTABLISHED_ACCOUNTS && !accounts.contains_key(&account) {
+                return;
+            }
+            let endpoints = accounts.entry(account).or_default();
+            if endpoints.contains(&endpoint)
+                || endpoints.len() >= MAX_ESTABLISHED_ENDPOINTS_PER_ACCOUNT
+            {
+                return;
+            }
+            endpoints.push(endpoint);
+        }
+        if let Ok(id) = iroh::EndpointId::from_bytes(&endpoint) {
+            known.update(crate::KnownPeerGroup::Account, [], [id]);
+        }
+    }
 }
 impl<S: MailboxService> fmt::Debug for MailboxHandler<S> {
     fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -51,6 +91,7 @@ impl<S: MailboxService> Clone for MailboxHandler<S> {
             service: Arc::clone(&self.service),
             receive: self.receive.clone(),
             response: self.response.clone(),
+            established: self.established.clone(),
         }
     }
 }
@@ -61,7 +102,15 @@ impl<S: MailboxService> MailboxHandler<S> {
             service: Arc::new(service),
             receive: ReceiveBudget::default(),
             response: ResponseBudget::default(),
+            established: Established::default(),
         }
+    }
+    /// MB-7: names every endpoint that authenticates an allocation here in `known` (the
+    /// router's known peers), so its later connections use the established lane.
+    #[must_use]
+    pub fn with_known_peers(mut self, known: crate::KnownPeerEndpoints) -> Self {
+        self.established.known = Some(known);
+        self
     }
     #[cfg(test)]
     pub(super) fn receive_available_bytes(&self) -> usize {
@@ -79,6 +128,7 @@ impl<S: MailboxService> MailboxHandler<S> {
         link: Arc<dyn ScopedLink>,
     ) -> Result<(), ClientError> {
         let binding = SessionBinding::for_server(store_endpoint, link.as_ref())?;
+        let remote = *binding.remote_endpoint();
         let receive = self.receive.for_connection(&binding)?;
         let response = self.response.connection(&binding);
         let session = self.service.session(binding);
@@ -100,11 +150,11 @@ impl<S: MailboxService> MailboxHandler<S> {
                             return Ok(());
                         }
                     };
-                streams.push(self.serve(&session, &active, &receive, &response, stream));
+                streams.push(self.serve(&session, &active, &receive, &response, stream, remote));
             } else {
                 tokio::select! {
                     next = link.accept_bi_controlled() => match next {
-                        Ok(stream) => streams.push(self.serve(&session, &active, &receive, &response, stream)),
+                        Ok(stream) => streams.push(self.serve(&session, &active, &receive, &response, stream, remote)),
                         Err(crate::ScopedLinkError::StreamRefused) => continue,
                         Err(error) => return finish_accept_error(error, &mut streams).await,
                     },
@@ -121,6 +171,7 @@ impl<S: MailboxService> MailboxHandler<S> {
         receive: &ReceiveBudget,
         response_budget: &ConnectionBudget,
         (mut send, mut recv): (ScopedControlledSendStream, ScopedControlledRecvStream),
+        remote: [u8; 32],
     ) -> Result<(), ClientError> {
         let result = self
             .serve_inner(
@@ -132,6 +183,9 @@ impl<S: MailboxService> MailboxHandler<S> {
                 &mut recv,
             )
             .await;
+        if let Some(account) = self.service.response_account(session) {
+            self.established.note(account, remote);
+        }
         if matches!(result, Err(ClientError::Capacity)) {
             let _ = send.as_mut().get_mut().reset(super::BACKPRESSURE_CODE);
             let _ = recv.as_mut().get_mut().stop(super::BACKPRESSURE_CODE);

@@ -885,11 +885,22 @@ impl ProtocolLimits {
     /// keep [`Self::for_protocol`]'s mailbox limits.
     #[must_use]
     pub const fn mailbox_service() -> Self {
-        let mut limits = Self::new_long_lived(4_096, 8, 8_192, 2, 60, 15, 15);
+        // Every connection may hold its four streams: streams are never the bottleneck
+        // before connections are (MB-7).
+        let mut limits = Self::new_long_lived(4_096, 8, 4_096 * 4, 2, 60, 15, 15);
         limits.max_inbound_connections_per_ip = Some(256);
         limits.max_inbound_connections_per_source = Some(256);
         limits.max_inbound_connections_per_path = Some(3_072);
         limits.max_bi_streams = 4;
+        // MB-7: endpoints that have not authenticated on this mailbox before hold at most
+        // half the connections, 64 from one /24 or /64 and 1,024 relayed, so each path share
+        // keeps room too; the established ones (the mailbox handler names them once they
+        // authenticate) keep a lane no flood of fresh ids reaches.
+        limits.stranger_connections = Some(StrangerConnections {
+            total: 2_048,
+            per_source: 64,
+            relayed: 1_024,
+        });
         limits
     }
 

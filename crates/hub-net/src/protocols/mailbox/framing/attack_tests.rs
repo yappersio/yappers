@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use super::{
-    receive_budget::{BudgetSource, SOURCE_INCOMPLETE_FRAMES},
+    receive_budget::{BudgetSource, SMALL_FRAME_RESERVE_BYTES, SOURCE_INCOMPLETE_FRAMES},
     *,
 };
 use hub_core::{bounded::BoundedBytes, mailbox::inbox::Pending};
@@ -169,6 +169,44 @@ async fn four_header_only_sources_leave_the_global_budget_for_a_healthy_pending(
         held.len().min(4 * SOURCE_INCOMPLETE_FRAMES) * FRAME_HEADER_LEN
     );
     assert!(held.len() > 4 * SOURCE_INCOMPLETE_FRAMES / 2);
+    pending_is_admitted(&healthy).await;
+    drop(held);
+    assert_eq!(shared.available_bytes(), RECEIVE_BYTES);
+}
+
+/// MB-5: stalled large frames from many sources hold only the large lane, at most a share
+/// of it per source; a small request (the owner's Pending) is still read.
+#[tokio::test(start_paused = true)]
+async fn stalled_large_frames_from_many_sources_never_refuse_a_small_request() {
+    let shared = ReceiveBudget::default();
+    let healthy = shared.for_source(BudgetSource::Endpoint([99; 32])).unwrap();
+    let mut held = Vec::new();
+    for seed in 1..=16_u8 {
+        for _ in 0..4 {
+            let connection = shared
+                .for_source(BudgetSource::Endpoint([seed; 32]))
+                .unwrap();
+            let (mut send, mut reading) = header_only(connection, 1_048_576).await;
+            let mut refused = false;
+            for _ in 0..15 {
+                if send.write_all(&vec![0; CHUNK]).await.is_err() {
+                    refused = true;
+                    break;
+                }
+                match poll_once(&mut reading).await {
+                    Poll::Pending => {}
+                    Poll::Ready(_) => {
+                        refused = true;
+                        break;
+                    }
+                }
+            }
+            if !refused {
+                held.push((send, reading));
+            }
+        }
+    }
+    assert!(RECEIVE_BYTES - shared.available_bytes() <= RECEIVE_BYTES - SMALL_FRAME_RESERVE_BYTES);
     pending_is_admitted(&healthy).await;
     drop(held);
     assert_eq!(shared.available_bytes(), RECEIVE_BYTES);
