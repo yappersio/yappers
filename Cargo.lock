@@ -3093,6 +3093,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sparse-merkle-tree",
+ "tempfile",
  "thiserror 2.0.18",
  "unicode-segmentation",
  "url",

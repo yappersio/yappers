@@ -296,31 +296,31 @@ impl MessageClock {
     }
 }
 
-/// CLK-A20: the file keeping the time floor across restarts, in the app's data directory: a
-/// Unix time in milliseconds and its checksum, as text. Device-local convenience; an
-/// unreadable, damaged or edited file means no kept floor.
+/// CLK-A20: the file keeping the time floor across restarts, in the app's data directory
+/// ([`hub_core::time::persisted`]). Device-local convenience; an unreadable, damaged or edited
+/// file means no kept floor.
 const TIME_FLOOR_FILE: &str = "time-floor";
 const TIME_FLOOR_CONTEXT: &str = "hub.time-floor.v1";
 /// How far above a sane system clock a kept floor may sit before the file is the suspect.
 const KEPT_FLOOR_AHEAD_MS: u64 = 24 * 60 * 60 * 1_000;
 
-fn time_floor_checksum(floor_ms: u64) -> String {
-    let mut hasher = blake3::Hasher::new_derive_key(TIME_FLOOR_CONTEXT);
-    hasher.update(&floor_ms.to_be_bytes());
-    data_encoding::HEXLOWER.encode(&hasher.finalize().as_bytes()[..8])
-}
-
 /// The floor kept in `data_dir`, when the file holds one with a matching checksum.
 fn kept_time_floor(data_dir: &std::path::Path) -> Option<u64> {
-    let text = std::fs::read_to_string(data_dir.join(TIME_FLOOR_FILE)).ok()?;
-    let (floor, checksum) = text.trim().split_once(' ')?;
-    let floor_ms = floor.parse::<u64>().ok()?;
-    (time_floor_checksum(floor_ms) == checksum).then_some(floor_ms)
+    hub_core::time::persisted::read(
+        &data_dir.join(TIME_FLOOR_FILE),
+        TIME_FLOOR_CONTEXT,
+        1,
+        |_| true,
+    )
+    .map(|kept| kept[0])
 }
 
 fn keep_time_floor(data_dir: &std::path::Path, floor_ms: u64) {
-    let text = format!("{floor_ms} {}", time_floor_checksum(floor_ms));
-    if let Err(error) = std::fs::write(data_dir.join(TIME_FLOOR_FILE), text) {
+    if let Err(error) = hub_core::time::persisted::write(
+        &data_dir.join(TIME_FLOOR_FILE),
+        TIME_FLOOR_CONTEXT,
+        &[floor_ms],
+    ) {
         tracing::debug!(?error, "message clock: the time floor was not kept");
     }
 }

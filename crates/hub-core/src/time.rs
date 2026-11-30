@@ -13,6 +13,9 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
+pub mod elapsed;
+pub mod persisted;
+
 /// When this binary was built, Unix milliseconds (`build.rs`).
 pub const BUILD_FLOOR_MS: u64 = parse_ms(env!("HUB_BUILD_FLOOR_MS"));
 
