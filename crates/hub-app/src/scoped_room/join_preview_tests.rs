@@ -149,7 +149,8 @@ fn serve(owner: &TestAccount, network: &MemoryNetwork) {
 }
 
 /// Previews `input` as `account` over `dialer`, `registry` and `cache`, as
-/// a card does with nobody asking.
+/// a card does once its reader pressed "Load preview" (hostile audit PR-1:
+/// a card nobody pressed dials nothing).
 async fn preview_over(
     account: &TestAccount,
     dialer: &dyn ScopedDialer,
@@ -163,7 +164,7 @@ async fn preview_over(
         registry,
         cache,
         input,
-        ScopedPreviewDial::Unasked,
+        ScopedPreviewDial::UserAsked,
     )
     .await
 }
@@ -526,14 +527,15 @@ async fn a_device_without_join_previews_needs_to_update() {
     assert_eq!(hinted.as_deref(), Some("Book club"));
 }
 
-/// M-06: a card previewing with nobody asking dials only a link whose direct
-/// addresses are all public and whose relays are the build's own; a private,
-/// loopback, link-local or unique-local address, or a stranger's relay, waits
-/// for a click and dials nothing. A preview the user asked for dials the
-/// link's public addresses and relays, never the others, and nothing when no
-/// public address is left.
+/// M-06 and hostile audit PR-1: a card previewing with nobody asking dials
+/// nothing -- not even a link whose direct addresses are all public and whose
+/// relays are the build's own, since that dial would tell the link's author
+/// this device's address and when it read the message. It waits for a click
+/// and still shows the link's signed name. A preview the user asked for dials
+/// the link's public addresses and relays, never the others, and nothing when
+/// no public address is left.
 #[tokio::test(start_paused = true)]
-async fn a_preview_nobody_asked_for_dials_only_public_hints_and_chosen_relays() {
+async fn a_preview_nobody_asked_for_dials_nothing() {
     /// Records each address dialed, then dials `inner`.
     struct Recording {
         inner: Arc<dyn ScopedDialer>,
@@ -578,21 +580,13 @@ async fn a_preview_nobody_asked_for_dials_only_public_hints_and_chosen_relays() 
     let bundled = hub_net::BUNDLED_RELAY_URLS[0];
     let stranger = "https://relay.stranger.example";
 
-    // Public addresses and the build's relay: the card previews on its own.
-    let public = join_link_at(
-        &owner,
-        room_id,
-        hint_at(&["1.1.1.1:4433", "[2606:4700::1111]:4433"], &[bundled]),
-    );
-    let cache = ScopedJoinPreviewCache::default();
-    let open = preview_over(&invitee, &dialer, None, &cache, &public).await;
-    assert!(
-        matches!(open.status, ScopedJoinPreviewStatus::Open(_)),
-        "{open:?}"
-    );
-    assert_eq!(dialed().len(), 1);
-
     for (direct, relays) in [
+        // Public addresses and the build's relay: still nothing until a click.
+        (
+            &["1.1.1.1:4433", "[2606:4700::1111]:4433"][..],
+            &[bundled][..],
+        ),
+        (&["1.1.1.1:4433"][..], &[][..]),
         (&["127.0.0.1:4433"][..], &[][..]),
         (&["1.1.1.1:4433", "192.168.1.20:4433"][..], &[][..]),
         (&["10.0.0.7:4433"][..], &[bundled][..]),
@@ -604,7 +598,15 @@ async fn a_preview_nobody_asked_for_dials_only_public_hints_and_chosen_relays() 
     ] {
         let text = join_link_at(&owner, room_id, hint_at(direct, relays));
         let cache = ScopedJoinPreviewCache::default();
-        let unasked = preview_over(&invitee, &dialer, None, &cache, &text).await;
+        let unasked = preview_dialing(
+            &invitee,
+            &dialer,
+            None,
+            &cache,
+            &text,
+            ScopedPreviewDial::Unasked,
+        )
+        .await;
         assert_eq!(
             unasked.status,
             ScopedJoinPreviewStatus::NeedsClick,

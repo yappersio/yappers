@@ -44,12 +44,13 @@
 //!
 //! A link's addresses are its author's to choose, and a card in a message
 //! previews with nobody asking ([`ScopedPreviewDial::Unasked`]). Such a preview
-//! dials only when every direct address the link names is public and every
-//! relay is one the user chose (`hub_net::ScopedDialer::may_dial_unasked`);
-//! otherwise it dials nothing and reads
-//! [`ScopedJoinPreviewStatus::NeedsClick`], so a stranger's message never
-//! makes this device probe its own network or a relay the stranger runs. A
-//! preview the user asked for ([`ScopedPreviewDial::UserAsked`]) dials the
+//! dials nothing and reads [`ScopedJoinPreviewStatus::NeedsClick`] (hostile
+//! audit PR-1): any dial would tell the link's author this device's address
+//! and when it read the message -- a tracking pixel -- and could probe its
+//! own network or a relay the author runs. This is the rule image and page
+//! embeds follow: merely showing a row tells no sender-chosen server anything.
+//! The card still shows the link's own signed name. A preview the user asked
+//! for ([`ScopedPreviewDial::UserAsked`]) dials the
 //! link's public addresses and its relays, never an address that is not
 //! public (`hub_net::without_private_addresses`).
 //!
@@ -199,8 +200,7 @@ pub enum ScopedJoinPreviewStatus {
 /// (see the module doc's "Privacy").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScopedPreviewDial {
-    /// A card showing a link in a message: dials only a link whose direct
-    /// addresses are all public and whose relays the user chose.
+    /// A card showing a link in a message: dials nothing (hostile audit PR-1).
     Unasked,
     /// The user asked for the preview: dials the link's public addresses and
     /// its relays.
@@ -459,10 +459,10 @@ fn code_error_status(error: ShortCodeUseError) -> ScopedJoinPreviewStatus {
     }
 }
 
-/// What the device `link` names answers for it, kept for a while. M-06: a
-/// preview nobody asked for dials nothing unless the link's addresses allow
-/// it ([`ScopedJoinPreviewStatus::NeedsClick`], kept by nobody), and no
-/// preview dials an address that is not public.
+/// What the device `link` names answers for it, kept for a while. M-06 and
+/// hostile audit PR-1: a preview nobody asked for dials nothing
+/// ([`ScopedJoinPreviewStatus::NeedsClick`], kept by nobody), and no preview
+/// dials an address that is not public.
 async fn remote_preview(
     network: &PreviewNetwork<'_>,
     link: &PreviewedLink,
@@ -478,10 +478,7 @@ async fn remote_preview(
         invite_operation_id: link.invite_operation_id(),
     };
     let asked = match link.endpoint_hint().endpoint_addr() {
-        Ok(remote)
-            if network.dial == ScopedPreviewDial::Unasked
-                && !network.dialer.may_dial_unasked(&remote) =>
-        {
+        Ok(_) if network.dial == ScopedPreviewDial::Unasked => {
             return ScopedJoinPreviewStatus::NeedsClick;
         }
         Ok(remote) => match hub_net::without_private_addresses(remote) {
