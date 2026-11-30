@@ -1532,6 +1532,9 @@ impl<'app> MessageHistoryUseCases<'app> {
             .store()
             .message_archive()
             .clear_conversation_with_outcome_at(local_account, peer, message_history_now_ms()?)?;
+        self.app
+            .dm_sticker_reuse
+            .forget_conversation(local_account, peer);
         self.app.request_dm_pin_cleanup();
         if changed {
             let _ = self.app.publish_state_invalidation(

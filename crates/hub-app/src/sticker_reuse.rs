@@ -1,0 +1,235 @@
+//! Per-conversation indexes of stickers this account may send again without
+//! uploading another ciphertext.
+//!
+//! A DM index remembers, per conversation and sticker id, this account's own
+//! earlier attachment. A Space index does the same per channel and current key
+//! epoch, because an attachment's ciphertext only serves the epoch it was
+//! encrypted under. Both are built from the local archive/projection once and
+//! then kept up to date by every send; no page scan runs on each re-send, and
+//! no network request is made.
+
+use std::{
+    collections::BTreeMap,
+    sync::{Mutex, MutexGuard, PoisonError},
+};
+
+use hub_core::{
+    channel_message_payload::ChannelMessageAttachmentReference,
+    direct_message::DirectMessageAttachment,
+    ids::{AccountId, DeliveryId, RoomChannelId, RoomId},
+};
+
+/// One DM attachment this account may reuse: its marker's sticker id is the
+/// map key. A copy loaded from the archive names the delivery to re-check its
+/// bytes; a copy remembered from a send just staged is trusted by construction.
+#[derive(Clone, Debug)]
+pub(crate) struct ReusableDmSticker {
+    pub(crate) delivery_id: Option<DeliveryId>,
+    pub(crate) attachment: DirectMessageAttachment,
+}
+
+#[derive(Default)]
+struct DmConversation {
+    loaded: bool,
+    covered_messages: u64,
+    by_id: BTreeMap<[u8; 32], ReusableDmSticker>,
+}
+
+/// This account's reusable DM sticker attachments by conversation.
+#[derive(Default)]
+pub(crate) struct DmStickerReuseIndex {
+    conversations: Mutex<BTreeMap<(AccountId, AccountId), DmConversation>>,
+}
+
+impl DmStickerReuseIndex {
+    fn conversations(&self) -> MutexGuard<'_, BTreeMap<(AccountId, AccountId), DmConversation>> {
+        self.conversations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether the conversation's index is absent or older than
+    /// `messages`, the conversation's current archived message count.
+    pub(crate) fn needs_load(&self, local: AccountId, peer: AccountId, messages: u64) -> bool {
+        self.conversations()
+            .get(&(local, peer))
+            .is_none_or(|conversation| {
+                !conversation.loaded || conversation.covered_messages != messages
+            })
+    }
+
+    /// Replaces the conversation's loaded entries with the archive scan's,
+    /// keeping any entry a just-finished send remembered but the archive has
+    /// not listed yet.
+    pub(crate) fn install(
+        &self,
+        local: AccountId,
+        peer: AccountId,
+        messages: u64,
+        entries: BTreeMap<[u8; 32], ReusableDmSticker>,
+    ) {
+        let mut conversations = self.conversations();
+        let conversation = conversations.entry((local, peer)).or_default();
+        let mut by_id = std::mem::take(&mut conversation.by_id);
+        by_id.extend(entries);
+        conversation.by_id = by_id;
+        conversation.loaded = true;
+        conversation.covered_messages = messages;
+    }
+
+    pub(crate) fn get(
+        &self,
+        local: AccountId,
+        peer: AccountId,
+        messages: u64,
+        sticker_id: &[u8; 32],
+    ) -> Option<ReusableDmSticker> {
+        self.conversations()
+            .get(&(local, peer))
+            .filter(|conversation| conversation.loaded && conversation.covered_messages == messages)
+            .and_then(|conversation| conversation.by_id.get(sticker_id).cloned())
+    }
+
+    /// Remembers an attachment this call just staged for `sticker_id`.
+    pub(crate) fn remember(
+        &self,
+        local: AccountId,
+        peer: AccountId,
+        sticker_id: [u8; 32],
+        entry: ReusableDmSticker,
+    ) {
+        let mut conversations = self.conversations();
+        let conversation = conversations.entry((local, peer)).or_default();
+        conversation.by_id.insert(sticker_id, entry);
+        if conversation.loaded {
+            // The DM this staged attachment belongs to is about to be one
+            // more archived message; a failed send leaves a count mismatch,
+            // which reloads the index from the archive next time.
+            conversation.covered_messages = conversation.covered_messages.saturating_add(1);
+        }
+    }
+
+    /// Counts a just-sent message that reused an existing attachment, so the
+    /// next send in this conversation does not reload the index.
+    pub(crate) fn note_sent(&self, local: AccountId, peer: AccountId) {
+        if let Some(conversation) = self.conversations().get_mut(&(local, peer))
+            && conversation.loaded
+        {
+            conversation.covered_messages = conversation.covered_messages.saturating_add(1);
+        }
+    }
+
+    pub(crate) fn remove(&self, local: AccountId, peer: AccountId, sticker_id: &[u8; 32]) {
+        if let Some(conversation) = self.conversations().get_mut(&(local, peer)) {
+            conversation.by_id.remove(sticker_id);
+        }
+    }
+
+    pub(crate) fn forget_conversation(&self, local: AccountId, peer: AccountId) {
+        self.conversations().remove(&(local, peer));
+    }
+}
+
+/// One Space attachment this account may reuse in its channel and epoch.
+#[derive(Clone, Debug)]
+pub(crate) struct ReusableScopedSticker {
+    pub(crate) reference: ChannelMessageAttachmentReference,
+}
+
+#[derive(Default)]
+struct ScopedConversation {
+    loaded: bool,
+    by_id: BTreeMap<[u8; 32], ReusableScopedSticker>,
+}
+
+/// This account's reusable Space sticker attachments by channel and key epoch.
+#[derive(Default)]
+pub(crate) struct ScopedStickerReuseIndex {
+    conversations: Mutex<BTreeMap<(RoomId, RoomChannelId, [u8; 32]), ScopedConversation>>,
+}
+
+impl ScopedStickerReuseIndex {
+    fn conversations(
+        &self,
+    ) -> MutexGuard<'_, BTreeMap<(RoomId, RoomChannelId, [u8; 32]), ScopedConversation>> {
+        self.conversations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn needs_load(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        epoch_id: [u8; 32],
+    ) -> bool {
+        self.conversations()
+            .get(&(room_id, channel_id, epoch_id))
+            .is_none_or(|conversation| !conversation.loaded)
+    }
+
+    pub(crate) fn install(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        epoch_id: [u8; 32],
+        entries: BTreeMap<[u8; 32], ReusableScopedSticker>,
+    ) {
+        let mut conversations = self.conversations();
+        // A channel reuses only its current epoch's attachments; older
+        // epochs' entries can never be sent again.
+        conversations.retain(|(room, channel, epoch), _| {
+            *room != room_id || *channel != channel_id || *epoch == epoch_id
+        });
+        let conversation = conversations
+            .entry((room_id, channel_id, epoch_id))
+            .or_default();
+        let mut by_id = std::mem::take(&mut conversation.by_id);
+        by_id.extend(entries);
+        conversation.by_id = by_id;
+        conversation.loaded = true;
+    }
+
+    pub(crate) fn get(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        epoch_id: [u8; 32],
+        sticker_id: &[u8; 32],
+    ) -> Option<ReusableScopedSticker> {
+        self.conversations()
+            .get(&(room_id, channel_id, epoch_id))
+            .filter(|conversation| conversation.loaded)
+            .and_then(|conversation| conversation.by_id.get(sticker_id).cloned())
+    }
+
+    pub(crate) fn remember(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        epoch_id: [u8; 32],
+        sticker_id: [u8; 32],
+        entry: ReusableScopedSticker,
+    ) {
+        self.conversations()
+            .entry((room_id, channel_id, epoch_id))
+            .or_default()
+            .by_id
+            .insert(sticker_id, entry);
+    }
+
+    pub(crate) fn remove(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        epoch_id: [u8; 32],
+        sticker_id: &[u8; 32],
+    ) {
+        if let Some(conversation) = self
+            .conversations()
+            .get_mut(&(room_id, channel_id, epoch_id))
+        {
+            conversation.by_id.remove(sticker_id);
+        }
+    }
+}
