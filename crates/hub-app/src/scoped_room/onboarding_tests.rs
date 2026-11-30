@@ -1137,3 +1137,149 @@ fn a_held_members_invite_has_no_effect() {
     let state = governance::state(&owner.app, room_id).unwrap();
     assert_eq!(state.open_invites_to(target, ON_AT + 300 * STEP).count(), 0);
 }
+
+/// Re-review 1: a held moderator (`invite` without `manage_space`) mints no
+/// invite and approves no request while held -- the honest client refuses
+/// -- and once it accepts, its invite takes effect on every device.
+#[test]
+fn a_held_moderator_invites_once_it_accepts() {
+    let owner = TestAccount::create("ob-mod-owner");
+    let moderator = TestAccount::create("ob-mod-moderator");
+    let (room_id, _) = room_with_members(&owner, &[], 1_000);
+    register_all(room_id, &[&owner, &moderator]);
+    let inviter = role(&owner, room_id, "Greeter", RoomPermissions::INVITE, 2_000);
+    owner
+        .app
+        .scoped_rooms()
+        .set_join_policy(
+            owner.device(),
+            room_id,
+            RoomScopedJoinPolicy::APPROVAL,
+            3_000,
+        )
+        .unwrap();
+    set(&owner, room_id, &draft(true), ON_AT);
+    join(&owner, &moderator, room_id, ON_AT + 100 * STEP);
+    owner
+        .app
+        .scoped_rooms()
+        .assign_role(
+            owner.device(),
+            room_id,
+            inviter,
+            moderator.account_id(),
+            ON_AT + 150 * STEP,
+        )
+        .expect("the owner makes the member a greeter");
+    import_scope(&owner, &moderator, room_id, authoring::space_scope(room_id));
+    assert!(pending(&moderator, room_id, ON_AT + 200 * STEP));
+    let target = AccountId::from_bytes([0x6b; 32]);
+    assert!(matches!(
+        moderator.app.scoped_rooms().invite(
+            moderator.device(),
+            room_id,
+            target,
+            ON_AT + 200 * STEP
+        ),
+        Err(ScopedRoomError::Rejected(
+            ScopedRejectReason::OnboardingPending
+        ))
+    ));
+    // The approval path mints its invite the same way.
+    moderator
+        .app
+        .scoped_rooms()
+        .record_join_request(
+            room_id,
+            target,
+            None,
+            None,
+            &super::join_request::test_link(),
+            ON_AT + 210 * STEP,
+        )
+        .unwrap();
+    assert!(
+        matches!(
+            moderator.app.scoped_rooms().approve_join_request(
+                moderator.device(),
+                room_id,
+                target,
+                ON_AT + 220 * STEP
+            ),
+            Err(super::ScopedJoinRequestError::Room(
+                ScopedRoomError::Rejected(ScopedRejectReason::OnboardingPending)
+            ))
+        ),
+        "a held moderator approves nothing"
+    );
+
+    accept(&moderator, room_id, &[], ON_AT + 300 * STEP);
+    moderator
+        .app
+        .scoped_rooms()
+        .invite(moderator.device(), room_id, target, ON_AT + 400 * STEP)
+        .expect("an onboarded moderator invites");
+    import_scope(&moderator, &owner, room_id, authoring::space_scope(room_id));
+    let state = governance::state(&owner.app, room_id).unwrap();
+    assert_eq!(state.open_invites_to(target, ON_AT + 500 * STEP).count(), 1);
+}
+
+/// Re-review 2: a modified client repeating its acceptance a thousand times
+/// leaves one record: an acceptance naming no higher version than one in its
+/// causal past is refused.
+#[test]
+fn repeated_acceptances_of_one_version_keep_one_record() {
+    let owner = TestAccount::create("ob-repeat-owner");
+    let member = TestAccount::create("ob-repeat-member");
+    let (room_id, _) = room_with_members(&owner, &[], 1_000);
+    register_all(room_id, &[&owner, &member]);
+    set(&owner, room_id, &draft(true), ON_AT);
+    let acceptance = join(&owner, &member, room_id, ON_AT + 100 * STEP);
+    import_scope(&owner, &member, room_id, authoring::space_scope(room_id));
+    accept(&member, room_id, &[], ON_AT + 200 * STEP);
+    let control = RoomScopedControlAction::onboarding_accepted(
+        &hub_core::room_onboarding::RoomOnboardingAcceptedAction {
+            version: WireVersion::new(),
+            membership_operation_id: acceptance.unsigned.operation_id,
+            accepted_version: 1,
+            ext: Default::default(),
+        },
+    )
+    .unwrap();
+    let authority = member
+        .app
+        .scoped_rooms()
+        .local_account_authority(room_id)
+        .unwrap();
+    let mut repeats: Vec<SignedRoomScopedOperation> = Vec::new();
+    for index in 0..1_000_u64 {
+        match governance::sign(
+            &member.app,
+            member.device(),
+            authoring::space_scope(room_id),
+            &authority,
+            &control,
+            &repeats,
+            ON_AT + 300 * STEP + index,
+        ) {
+            Ok(operation) => repeats.push(operation),
+            Err(_) => break,
+        }
+    }
+    let mut all =
+        authoring::fetch_scope_operations(member.app.store(), authoring::space_scope(room_id))
+            .unwrap();
+    all.extend(repeats);
+    let _ = owner
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, all, Vec::new());
+    let state = governance::state(&owner.app, room_id).unwrap();
+    assert_eq!(
+        state
+            .moderation()
+            .onboarding_acceptances(acceptance.unsigned.operation_id)
+            .len(),
+        1
+    );
+}

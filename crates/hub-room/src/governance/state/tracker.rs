@@ -2146,12 +2146,9 @@ fn contributions(ctx: &Ctx<'_>, node: NodeId) -> Vec<Contribution> {
                 )));
                 // P-MODERATION-SCALE section 6: the issuer signs the invite's
                 // time, so a joiner cannot move it.
-                let invited_at = ctx
-                    .lookup(acceptance.invite_operation_id)
-                    .map_or(0, |invite| ctx.record(invite).body().created_at_ms);
-                given.push(Contribution::JoinedAt(
-                    record.body().created_at_ms.max(invited_at),
-                ));
+                if let Some(joined_at) = ctx.joined_at(node) {
+                    given.push(Contribution::JoinedAt(joined_at));
+                }
             }
         }
         (Action::ChannelKeyEpoch(announcement), _) => {

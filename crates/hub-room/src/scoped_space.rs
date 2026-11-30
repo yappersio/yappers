@@ -750,6 +750,10 @@ pub enum ScopedRejectReason {
     /// when it signed the record.
     #[error("the record's author had not finished the Space's onboarding")]
     OnboardingPending,
+    /// Space onboarding: an acceptance naming no higher version than one of
+    /// the same membership in its causal past.
+    #[error("the membership already accepted this onboarding version")]
+    OnboardingAlreadyAccepted,
     /// P-FORWARD-COMPAT slice 4: the record's kind, a value or critical field
     /// of it, or a subject it names is unknown to this build, which stores it
     /// without effect.

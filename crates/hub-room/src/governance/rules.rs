@@ -5974,9 +5974,11 @@ impl<'a> Ctx<'a> {
                 RoomPermissions::MANAGE_SPACE,
                 Reason::OnboardingPermissionDenied,
             ),
-            Action::OnboardingAccepted(accepted) => {
-                self.onboarding_accepted(node, accepted.membership_operation_id)
-            }
+            Action::OnboardingAccepted(accepted) => self.onboarding_accepted(
+                node,
+                accepted.membership_operation_id,
+                accepted.accepted_version,
+            ),
             Action::GovernanceCheckpoint(checkpoint) => {
                 self.governance_checkpoint(node, checkpoint)
             }
@@ -8550,6 +8552,23 @@ impl<'a> Ctx<'a> {
         latest.is_some_and(|(_, lists)| lists)
     }
 
+    /// When the incarnation `incarnation` joined (P-MODERATION-SCALE section
+    /// 6): the later of its acceptance's and its invite's signed times, the
+    /// issuer signing the invite's so a joiner cannot move it; `None` for the
+    /// founder's genesis. The one join time every gate reads: the state's
+    /// (`GovernanceState::joined_at`, which the content gate and pacing use)
+    /// and the onboarding hold on governance records ([`Ctx::onboarding_holds`]).
+    pub(super) fn joined_at(&self, incarnation: NodeId) -> Option<u64> {
+        let record = self.record(incarnation);
+        let Action::TargetInviteAccepted(acceptance) = &record.action else {
+            return None;
+        };
+        let invited_at = self
+            .lookup(acceptance.invite_operation_id)
+            .map_or(0, |invite| self.record(invite).body().created_at_ms);
+        Some(record.body().created_at_ms.max(invited_at))
+    }
+
     /// Space onboarding: whether the onboarding gate holds `node`'s author
     /// at `node`, as the content gate holds its posts: the version in force
     /// for `node` ([`Ctx::guard_in_force`]: signed by its time plus the skew,
@@ -8597,14 +8616,10 @@ impl<'a> Ctx<'a> {
             return Ok(false);
         };
         let incarnation_record = self.record(incarnation);
-        let Action::TargetInviteAccepted(acceptance) = &incarnation_record.action else {
-            // The founder's genesis: the owner is never held.
+        // The founder's genesis has no join time: the owner is never held.
+        let Some(joined_at) = self.joined_at(incarnation) else {
             return Ok(false);
         };
-        let invited_at = self
-            .lookup(acceptance.invite_operation_id)
-            .map_or(0, |invite| self.record(invite).body().created_at_ms);
-        let joined_at = incarnation_record.body().created_at_ms.max(invited_at);
         if joined_at < set.applies_from_ms {
             return Ok(false);
         }
@@ -8631,11 +8646,15 @@ impl<'a> Ctx<'a> {
     }
 
     /// Space onboarding: a member's acceptance names one of its own
-    /// membership incarnations, and its author is a member here.
+    /// membership incarnations, and its author is a member here. One that
+    /// names no higher version than an effective acceptance of the same
+    /// incarnation in its causal past is refused, so the kept acceptances
+    /// grow with re-asks, never with repeats.
     fn onboarding_accepted(
         &self,
         node: NodeId,
         membership: RoomOperationId,
+        version: u32,
     ) -> Judged<GovernanceVerdict> {
         use ScopedRejectReason as Reason;
         let author = self.record(node).author();
@@ -8644,6 +8663,19 @@ impl<'a> Ctx<'a> {
             return Ok(reject(Reason::OnboardingMembershipMismatch));
         }
         self.rests_on(founding)?;
+        let repeats = self
+            .effective_of(SubjectId::Onboarded(membership))
+            .any(|earlier| {
+                earlier != node
+                    && matches!(
+                        &self.record(earlier).action,
+                        Action::OnboardingAccepted(action) if action.accepted_version >= version
+                    )
+                    && self.graph.reaches_memo(node, earlier)
+            });
+        if repeats {
+            return Ok(reject(Reason::OnboardingAlreadyAccepted));
+        }
         self.require(
             node,
             RoomPermissions::NONE,
