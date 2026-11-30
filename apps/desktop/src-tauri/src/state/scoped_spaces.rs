@@ -586,8 +586,40 @@ struct ScopedSpaceSummaryDto {
     is_admin: bool,
     channel_count: u32,
     avatar: Option<ScopedSpaceAvatarSummaryDto>,
+    /// 2026-11-29 covers: the Space's banner, sent only when it has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    banner: Option<ScopedCoverSummaryDto>,
     archived: bool,
     update_required: bool,
+}
+
+/// 2026-11-29 covers: a channel cover or the Space banner, as a list shows
+/// it. `available` says whether this device holds the ciphertext; when it
+/// does not, the frontend fetches it before asking for the image.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ScopedCoverSummaryDto {
+    operation_id: String,
+    media_type: String,
+    pixel_width: u16,
+    pixel_height: u16,
+    encoded_bytes: u32,
+    focal_x: u8,
+    focal_y: u8,
+    available: bool,
+}
+
+fn scoped_cover_summary_dto(cover: hub_app::ScopedCoverSummary) -> ScopedCoverSummaryDto {
+    ScopedCoverSummaryDto {
+        operation_id: encode_id(cover.operation_id.as_bytes()),
+        media_type: cover.media_type,
+        pixel_width: cover.pixel_width,
+        pixel_height: cover.pixel_height,
+        encoded_bytes: cover.encoded_bytes,
+        focal_x: cover.focal_x,
+        focal_y: cover.focal_y,
+        available: cover.available,
+    }
 }
 
 /// `available` says whether this device already holds the avatar's
@@ -710,6 +742,9 @@ struct ScopedChannelSummaryDto {
     /// sent only when it has one.
     #[serde(skip_serializing_if = "Option::is_none")]
     chat_channel_id: Option<String>,
+    /// 2026-11-29 covers: the channel's cover, sent only when it has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cover: Option<ScopedCoverSummaryDto>,
     pinned_count: u32,
     /// SEC-1: a non-manager's channel read says a removed member may still
     /// read new messages here. Sends are not held.
@@ -1070,6 +1105,7 @@ fn scoped_space_summary_dto(summary: ScopedSpaceSummary) -> ScopedSpaceSummaryDt
             encoded_bytes: avatar.encoded_bytes,
             available: avatar.available,
         }),
+        banner: summary.banner.map(scoped_cover_summary_dto),
         archived: summary.archived,
         update_required: summary.update_required,
     }
@@ -1106,6 +1142,7 @@ fn scoped_channel_summary_dto(summary: ScopedChannelSummary) -> ScopedChannelSum
         chat_channel_id: summary
             .chat_channel_id
             .map(|channel_id| encode_id(channel_id.as_bytes())),
+        cover: summary.cover.map(scoped_cover_summary_dto),
         pinned_count: summary.pinned_count,
         removed_member_may_read: summary.removed_member_may_read,
     }
@@ -1693,6 +1730,7 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         | E::Join(_)
         | E::SpaceAvatarCrypto(_)
         | E::SpaceAvatarNotDownloaded { .. }
+        | E::CoverNotDownloaded { .. }
         | E::Signature(_)
         | E::GovernanceDraft(_) => ScopedErrorKind::Internal,
         E::Rejected(hub_app::ScopedRejectReason::SpaceFull) => ScopedErrorKind::SpaceFull,
@@ -1785,6 +1823,7 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         | E::AttachmentFileSizeInvalid { .. }
         | E::AttachmentExportDestinationInvalid { .. }
         | E::SpaceAvatarImage(_)
+        | E::NoCover { .. }
         | E::WordFilterEntriesExceeded { .. } => ScopedErrorKind::InvalidInput,
     }
 }
@@ -3233,6 +3272,7 @@ mod tests {
             channel_type,
             voice_standing: None,
             chat_channel_id: None,
+            cover: None,
             unread_count: 0,
             category_id: None,
             order_key: hub_core::fractional_index::OrderKey::first(),

@@ -274,6 +274,104 @@ pub async fn scoped_fetch_space_avatar(
         .map_err(Into::into)
 }
 
+/// 2026-11-29 covers: sets the Space banner; `image_base64: None` keeps
+/// the image and moves the focal point.
+#[tauri::command]
+pub async fn scoped_set_space_banner(
+    space_id: String,
+    image_base64: Option<String>,
+    focal_x: u8,
+    focal_y: u8,
+    state: Active,
+) -> Result<ScopedOperationResponse, CommandError> {
+    state
+        .scoped_set_cover(space_id, None, image_base64, focal_x, focal_y)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_clear_space_banner(
+    space_id: String,
+    state: Active,
+) -> Result<ScopedOperationResponse, CommandError> {
+    state
+        .scoped_clear_cover(space_id, None)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_space_banner_image(
+    space_id: String,
+    state: Active,
+) -> Result<ScopedSpaceAvatarImageResponse, CommandError> {
+    let response = state.scoped_cover_image(space_id, None).await?;
+    Ok(response.into_clean().await)
+}
+
+#[tauri::command]
+pub async fn scoped_fetch_space_banner(
+    space_id: String,
+    state: Active,
+) -> Result<ScopedFetchSpaceAvatarResponse, CommandError> {
+    state
+        .scoped_fetch_cover(space_id, None)
+        .await
+        .map_err(Into::into)
+}
+
+/// 2026-11-29 covers: sets a channel's cover; `image_base64: None` keeps the
+/// image and moves the focal point.
+#[tauri::command]
+pub async fn scoped_set_channel_cover(
+    space_id: String,
+    channel_id: String,
+    image_base64: Option<String>,
+    focal_x: u8,
+    focal_y: u8,
+    state: Active,
+) -> Result<ScopedOperationResponse, CommandError> {
+    state
+        .scoped_set_cover(space_id, Some(channel_id), image_base64, focal_x, focal_y)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_clear_channel_cover(
+    space_id: String,
+    channel_id: String,
+    state: Active,
+) -> Result<ScopedOperationResponse, CommandError> {
+    state
+        .scoped_clear_cover(space_id, Some(channel_id))
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn scoped_channel_cover_image(
+    space_id: String,
+    channel_id: String,
+    state: Active,
+) -> Result<ScopedSpaceAvatarImageResponse, CommandError> {
+    let response = state.scoped_cover_image(space_id, Some(channel_id)).await?;
+    Ok(response.into_clean().await)
+}
+
+#[tauri::command]
+pub async fn scoped_fetch_channel_cover(
+    space_id: String,
+    channel_id: String,
+    state: Active,
+) -> Result<ScopedFetchSpaceAvatarResponse, CommandError> {
+    state
+        .scoped_fetch_cover(space_id, Some(channel_id))
+        .await
+        .map_err(Into::into)
+}
+
 #[tauri::command]
 pub async fn scoped_join_policy(
     space_id: String,

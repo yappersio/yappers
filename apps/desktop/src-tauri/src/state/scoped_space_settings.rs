@@ -136,12 +136,12 @@ pub struct ScopedMessageSearchResponse {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScopedSpaceAvatarImageResponse {
-    image: Option<ScopedSpaceAvatarImageDto>,
+    pub(super) image: Option<ScopedSpaceAvatarImageDto>,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ScopedSpaceAvatarImageDto {
+pub(super) struct ScopedSpaceAvatarImageDto {
     media_type: String,
     pixel_width: u16,
     pixel_height: u16,
@@ -180,7 +180,7 @@ impl ScopedSpaceAvatarImageResponse {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScopedFetchSpaceAvatarResponse {
-    fetched: bool,
+    pub(super) fetched: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -373,7 +373,9 @@ fn parse_scoped_join_link_options(
     })
 }
 
-fn scoped_space_avatar_image_dto(image: ScopedSpaceAvatarImage) -> ScopedSpaceAvatarImageDto {
+pub(super) fn scoped_space_avatar_image_dto(
+    image: ScopedSpaceAvatarImage,
+) -> ScopedSpaceAvatarImageDto {
     ScopedSpaceAvatarImageDto {
         media_type: image.media_type,
         pixel_width: image.pixel_width,
@@ -416,7 +418,7 @@ fn parse_scoped_message_search_cursor(
 /// The base64 decoder for a Space avatar's raw image bytes: bounded by
 /// [`ROOM_AVATAR_ENCODED_BYTES`], standard alphabet, and a canonical-encoding
 /// round-trip check, failing closed with `scoped_invalid_input`.
-fn decode_scoped_space_avatar(value: &str) -> Result<Vec<u8>, DesktopStateError> {
+pub(super) fn decode_scoped_space_avatar(value: &str) -> Result<Vec<u8>, DesktopStateError> {
     let max_encoded_len = ROOM_AVATAR_ENCODED_BYTES.saturating_add(2) / 3 * 4;
     if value.is_empty() || value.len() > max_encoded_len {
         return Err(scoped_invalid_input());
@@ -668,7 +670,7 @@ fn scoped_space_avatar_fetch_error_kind(error: &ScopedSpaceAvatarFetchError) -> 
     match error {
         E::ContentUnavailable => ScopedErrorKind::NetworkUnavailable,
         E::Room(inner) => scoped_room_error_kind(inner),
-        E::NoAvatar(_) | E::NoMemberPhoto { .. } | E::NoBotCommands { .. } => {
+        E::NoAvatar(_) | E::NoCover(_) | E::NoMemberPhoto { .. } | E::NoBotCommands { .. } => {
             ScopedErrorKind::NotFound
         }
         E::NoSound { .. } => ScopedErrorKind::SoundNotFound,
