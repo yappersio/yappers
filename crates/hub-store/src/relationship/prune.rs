@@ -631,7 +631,7 @@ mod tests {
 
     fn own_events_stay_bounded(count: u64) {
         let mut author = Author::new();
-        let mut newest = None;
+        let mut newest;
         let mut largest_document = 0;
         for written in 0..count {
             newest = Some(author.write());
