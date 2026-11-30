@@ -129,6 +129,30 @@ impl Stores {
         }
         Ok(())
     }
+    /// Resident copy identities of one run-owned store. Both the store and its
+    /// caller are run-owned; no operator mailbox is ever inspected.
+    pub fn copies(&self, index: usize) -> Result<Vec<serde_json::Value>, String> {
+        let service = self
+            .services
+            .get(index)
+            .and_then(Option::as_ref)
+            .ok_or("store stopped")?;
+        let rows = service
+            .service()
+            .swarm_copies()
+            .map_err(|e| e.to_string())?;
+        Ok(rows
+            .into_iter()
+            .map(|(copy, grant, allocation, resident)| {
+                serde_json::json!({
+                    "copyId": crate::hex(&copy),
+                    "grantId": crate::hex(&grant),
+                    "allocationId": crate::hex(&allocation),
+                    "resident": resident,
+                })
+            })
+            .collect())
+    }
     /// Committed content-free counters of one run-owned store.
     pub fn statistics(&self, index: usize) -> Result<serde_json::Value, String> {
         let service = self

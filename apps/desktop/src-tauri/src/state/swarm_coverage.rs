@@ -29,6 +29,17 @@ pub fn relationship_lane_evidence(
     hub_app::swarm_hooks::relationship_lane_evidence(&state.app, owner, peer)
 }
 
+/// Signed relationship events authored by this process, a work counter for
+/// the lifetime probe.
+pub fn relationship_event_count(_state: &DesktopState) -> u64 {
+    hub_app::swarm_hooks::relationship_event_count()
+}
+
+/// The per-store copies this process prepared for one delivery id.
+pub fn delivery_copies(delivery: &str) -> Result<serde_json::Value, String> {
+    hub_app::swarm_hooks::delivery_copies(delivery)
+}
+
 /// Read-only: the pending inbound friend-request slots this account holds.
 pub fn pending_friend_requests(state: &DesktopState) -> Result<u64, String> {
     hub_app::swarm_hooks::pending_friend_requests(&state.app)

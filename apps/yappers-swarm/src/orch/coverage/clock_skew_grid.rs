@@ -49,6 +49,31 @@ async fn wait_space_stamp(
     .map_err(|error| format!("{device} shows a different stamp for {nonce}: {error}"))
 }
 
+/// The message's content kind on one device, or `"absent"`.
+async fn shown_kind(
+    exec: &Exec,
+    device: &str,
+    space: &Value,
+    channel: &Value,
+    nonce: &str,
+) -> Result<String, String> {
+    match call(
+        exec,
+        device,
+        "space_find",
+        json!({"spaceId":space,"channelId":channel,"nonce":nonce}),
+    )
+    .await
+    {
+        Ok(value) => Ok(value["content"]["kind"]
+            .as_str()
+            .unwrap_or("unknown")
+            .to_owned()),
+        Err(error) if error == "nonce_not_found" => Ok("absent".to_owned()),
+        Err(error) => Err(error),
+    }
+}
+
 async fn converge_payloads(
     exec: &Exec,
     devices: &[&str],
@@ -277,7 +302,8 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
         let _ = clock_notice(exec, device, None).await?;
     }
 
-    // Far future: the message waits, the sender stays responsive.
+    // Far future: the send must be an explicit accepted or refused outcome,
+    // and neither the receiver nor the sender may show it as available.
     set_clock(exec, &b.devices[0], THIRTY_HOURS_MS).await?;
     let future_nonce = crate::nonce::item_nonce(exec.config.seed, "clock-far-future");
     let far_future = call(
@@ -288,21 +314,33 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
             "text":crate::nonce::item_marker(&future_nonce)}),
     )
     .await;
-    // The honest client may hold the record or refuse it locally; either way
-    // the receiver must not show it and the sender must not wedge.
-    tokio::time::sleep(Duration::from_secs(10)).await;
-    if call(
-        exec,
-        &a.devices[0],
-        "space_find",
-        json!({"spaceId":space,"channelId":channel,"nonce":future_nonce}),
-    )
-    .await
-    .is_ok()
-    {
-        return Err("a message from 30 hours ahead was shown before it was due".into());
+    let (far_future_outcome, far_future_error) = match far_future {
+        Ok(_) => ("accepted".to_owned(), None),
+        Err(code) => {
+            let code = super::refused(Err(code))?;
+            ("refused".to_owned(), Some(code))
+        }
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    let mut receiver_kind =
+        shown_kind(exec, &a.devices[0], &space, &channel, &future_nonce).await?;
+    let mut sender_kind = shown_kind(exec, &b.devices[0], &space, &channel, &future_nonce).await?;
+    loop {
+        if receiver_kind == "available" {
+            return Err("A showed a message from 30 hours ahead before it was due".into());
+        }
+        if sender_kind == "available" {
+            return Err(
+                "B exposed its far-future message as available instead of holding it".into(),
+            );
+        }
+        if tokio::time::Instant::now() >= deadline {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        receiver_kind = shown_kind(exec, &a.devices[0], &space, &channel, &future_nonce).await?;
+        sender_kind = shown_kind(exec, &b.devices[0], &space, &channel, &future_nonce).await?;
     }
-    let far_future_refused = far_future.is_err();
     let responsive = call(exec, &b.devices[0], "info", json!({})).await?;
     if responsive["accountReady"] != true {
         return Err(format!("the far-future sender wedged: {responsive}"));
@@ -350,9 +388,13 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
         "noticeA":unnotified,
         "noticeB":ahead,
         "noticeC":behind,
-        "farFutureRefused":far_future_refused,
+        "farFutureOutcome":far_future_outcome,
+        "farFutureError":far_future_error,
+        "farFutureReceiverKind":receiver_kind,
+        "farFutureSenderKind":sender_kind,
         "farFutureRecovered":true,
         "farPastDelivered":true,
+        "clockNoticeSource":"swarm_server_estimate_hook",
     }));
     Ok(())
 }

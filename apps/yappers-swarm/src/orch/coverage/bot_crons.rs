@@ -1,7 +1,7 @@
-//! Rank 75: install a cron example bot and wait for one real tick. The
-//! `bots/examples/digest` example is not on master, so this build reports a
-//! clean skip. A build that carries the example loads it from the same
-//! directory and waits for its first Space message or DM.
+//! Rank 75: install a cron example bot and wait for one real tick. When the
+//! `bots/examples/digest` example is absent the rank is recorded as skipped,
+//! which is not a pass. A build that carries the example loads it from the
+//! runtime repo root and waits for its first Space message or DM.
 use super::spaces::space_pair;
 use super::{call, pair, poll};
 use crate::orch::exec::Exec;
@@ -18,20 +18,53 @@ use std::{
 pub(super) const TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const PASSPHRASE: &str = "swarm coverage cron passphrase";
 
-fn digest_example() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bots/examples/digest")
+/// The repository root, from `HUB_SWARM_REPO_ROOT` or by walking up from the
+/// current directory to a directory that owns `bots/examples`.
+pub(super) fn repo_root() -> Option<PathBuf> {
+    if let Some(root) = std::env::var_os("HUB_SWARM_REPO_ROOT") {
+        let root = PathBuf::from(root);
+        if root.join("bots/examples").is_dir() || root.join("Cargo.toml").is_file() {
+            return Some(root);
+        }
+    }
+    find_repo_root(&std::env::current_dir().ok()?)
+}
+
+fn find_repo_root(start: &Path) -> Option<PathBuf> {
+    let mut current = start.to_path_buf();
+    loop {
+        if current.join("bots/examples").is_dir() || current.join("Cargo.toml").is_file() {
+            return Some(current);
+        }
+        if !current.pop() {
+            return None;
+        }
+    }
+}
+
+fn digest_example() -> Option<PathBuf> {
+    let source = repo_root()?.join("bots/examples/digest");
+    source.is_dir().then_some(source)
+}
+
+/// Why the digest example cannot be installed, if it cannot.
+pub(super) fn skip_reason() -> Option<String> {
+    match digest_example() {
+        Some(_) => None,
+        None => Some(match repo_root() {
+            Some(root) => format!(
+                "bots/examples/digest is not present under {}",
+                root.display()
+            ),
+            None => "repository root not found for bots/examples/digest".to_owned(),
+        }),
+    }
 }
 
 pub(super) async fn run(exec: &Exec) -> Result<(), String> {
-    let source = digest_example();
-    if !source.is_dir() {
-        exec.log.write(&json!({
-            "event":"coverage_skipped",
-            "rank":75,
-            "reason":"bots/examples/digest is not on master",
-        }));
-        return Ok(());
-    }
+    let Some(source) = digest_example() else {
+        return Err(skip_reason().unwrap_or_else(|| "digest example missing".to_owned()));
+    };
     let (owner, member, _, member_id) = pair(exec)?;
     let (space, _channel) = space_pair(exec, &owner, &member, &member_id).await?;
     let space_id = space.as_str().ok_or("space id")?.to_owned();
@@ -57,7 +90,7 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
     .await
     .map_err(|error| format!("bot create failed: {}", error.code))?;
     let loaded = Arc::new(loaded);
-    let result = exercise(exec, &loaded, &space_id).await;
+    let result = exercise(exec, &loaded, &space_id, &source).await;
     loaded.close().await;
     result
 }
@@ -69,8 +102,13 @@ async fn control(bot: &LoadedBot, command: ControlCommand) -> Result<Value, Stri
         .map_err(|error| format!("{}: {}", error.code, error.message))
 }
 
-async fn exercise(exec: &Exec, loaded: &LoadedBot, space: &str) -> Result<(), String> {
-    let source = digest_example().display().to_string();
+async fn exercise(
+    exec: &Exec,
+    loaded: &LoadedBot,
+    space: &str,
+    example: &Path,
+) -> Result<(), String> {
+    let source = example.display().to_string();
     let shown = control(loaded, ControlCommand::ScriptSetFrom { source }).await?;
     let hash = shown["hash"].as_str().ok_or("no manifest hash")?.to_owned();
     control(loaded, ControlCommand::ScriptConfirm { hash }).await?;
@@ -117,6 +155,7 @@ async fn exercise(exec: &Exec, loaded: &LoadedBot, space: &str) -> Result<(), St
     )
     .await?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+
     loop {
         let digest = call(
             exec,
@@ -155,5 +194,21 @@ async fn exercise(exec: &Exec, loaded: &LoadedBot, space: &str) -> Result<(), St
             ));
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::find_repo_root;
+
+    #[test]
+    fn the_repo_root_is_found_from_a_runtime_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(temp.path().join("bots/examples")).unwrap();
+        let nested = temp.path().join("apps/yappers-swarm");
+        std::fs::create_dir_all(&nested).unwrap();
+        assert_eq!(find_repo_root(&nested), Some(temp.path().to_path_buf()));
+        let empty = tempfile::tempdir().unwrap();
+        assert_eq!(find_repo_root(empty.path()), None);
     }
 }

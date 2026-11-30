@@ -248,6 +248,31 @@ pub(super) fn refused(result: Result<Value, String>) -> Result<String, String> {
     }
 }
 
+/// Ranks whose accounts and mailbox traffic must stay on stores this run
+/// owns, never the configured operator mailbox.
+pub(super) fn run_owned_store_guard(rank: u8, config: &crate::config::Config) -> Option<String> {
+    if rank == 54 && config.network.mailbox.starts_with("file:") {
+        return None;
+    }
+    if matches!(rank, 16..=18 | 22 | 24 | 30 | 31 | 54 | 70 | 71 | 73)
+        && config.network.mailbox != "local"
+    {
+        return Some(format!(
+            "coverage rank {rank} requires run-owned local mailbox stores (--mailbox local), not {:?}",
+            config.network.mailbox
+        ));
+    }
+    None
+}
+
+fn skip_reason(rank: u8) -> Option<String> {
+    match rank {
+        74 => onboarding::skip_reason(),
+        75 => bot_crons::skip_reason(),
+        _ => None,
+    }
+}
+
 pub async fn run(
     exec: &Arc<Exec>,
     gateway: Option<&crate::push::RecordingGateway>,
@@ -265,60 +290,86 @@ pub async fn run(
             });
             continue;
         }
+        if let Some(detail) = run_owned_store_guard(*rank, &exec.config) {
+            findings.push(Finding {
+                category: format!("coverage_rank_{rank}"),
+                hard: true,
+                device: None,
+                account: None,
+                item: None,
+                detail,
+            });
+            continue;
+        }
+        if let Some(reason) = skip_reason(*rank) {
+            ledger::lock(&exec.ledger).coverage.insert(
+                *rank,
+                ledger::CoverageOutcome::Skipped {
+                    reason: reason.clone(),
+                },
+            );
+            exec.log.write(&json!({
+                "event":"coverage_skipped",
+                "rank":rank,
+                "reason":reason,
+            }));
+            continue;
+        }
         let external_mailbox = *rank == 54 && exec.config.network.mailbox.starts_with("file:");
-        let mut stores =
-            if matches!(rank, 16..=18 | 22 | 24 | 30 | 31 | 54 | 70) && !external_mailbox {
-                if exec.config.network.mailbox != "local" {
+        let mut stores = if matches!(rank, 16..=18 | 22 | 24 | 30 | 31 | 54 | 70 | 71 | 73)
+            && !external_mailbox
+        {
+            if exec.config.network.mailbox != "local" {
+                findings.push(Finding {
+                    category: format!("coverage_rank_{rank}"),
+                    hard: true,
+                    device: None,
+                    account: None,
+                    item: None,
+                    detail: "run-owned local stores required".into(),
+                });
+                continue;
+            }
+            let root = exec
+                .fleet
+                .slots()
+                .next()
+                .unwrap()
+                .data_dir
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .join(format!("coverage-{rank}-mailboxes"));
+            match crate::mailbox::coverage::Stores::start(
+                root,
+                if matches!(*rank, 22 | 31) { 3 } else { 2 },
+                if exec.config.local_only() {
+                    hub_net::EndpointMode::LocalOnly
+                } else {
+                    hub_net::EndpointMode::Public
+                },
+            )
+            .await
+            {
+                Ok(value) => Some(value),
+                Err(detail) => {
                     findings.push(Finding {
                         category: format!("coverage_rank_{rank}"),
                         hard: true,
                         device: None,
                         account: None,
                         item: None,
-                        detail: "run-owned local stores required".into(),
+                        detail,
                     });
                     continue;
                 }
-                let root = exec
-                    .fleet
-                    .slots()
-                    .next()
-                    .unwrap()
-                    .data_dir
-                    .parent()
-                    .unwrap()
-                    .parent()
-                    .unwrap()
-                    .parent()
-                    .unwrap()
-                    .join(format!("coverage-{rank}-mailboxes"));
-                match crate::mailbox::coverage::Stores::start(
-                    root,
-                    if matches!(*rank, 22 | 31) { 3 } else { 2 },
-                    if exec.config.local_only() {
-                        hub_net::EndpointMode::LocalOnly
-                    } else {
-                        hub_net::EndpointMode::Public
-                    },
-                )
-                .await
-                {
-                    Ok(value) => Some(value),
-                    Err(detail) => {
-                        findings.push(Finding {
-                            category: format!("coverage_rank_{rank}"),
-                            hard: true,
-                            device: None,
-                            account: None,
-                            item: None,
-                            detail,
-                        });
-                        continue;
-                    }
-                }
-            } else {
-                None
-            };
+            }
+        } else {
+            None
+        };
         let initial_outage = async {
             if matches!(*rank, 16 | 18 | 30) {
                 stores.as_mut().unwrap().down(1).await?;
@@ -395,9 +446,13 @@ pub async fn run(
             exec.log
                 .write(&json!({"event":"coverage_store_shutdown", "rank":rank, "error":error}));
         }
-        ledger::lock(&exec.ledger)
-            .coverage
-            .insert(*rank, result.is_ok());
+        let outcome = match &result {
+            Ok(()) => ledger::CoverageOutcome::Passed,
+            Err(detail) => ledger::CoverageOutcome::Failed {
+                reason: detail.clone(),
+            },
+        };
+        ledger::lock(&exec.ledger).coverage.insert(*rank, outcome);
         exec.log.write(&json!({"event":"coverage",
              "rank":rank,
              "pass":result.is_ok(),
@@ -560,5 +615,26 @@ mod tests {
         for rank in 70..=75 {
             assert!(implements(rank), "coverage rank {rank} is not implemented");
         }
+    }
+
+    #[test]
+    fn the_stress_ranks_refuse_a_production_mailbox() {
+        let mut config = crate::config::Config::default();
+        assert_eq!(config.network.mailbox, "production");
+        for rank in [31, 70, 71, 73] {
+            assert!(
+                super::run_owned_store_guard(rank, &config).is_some(),
+                "rank {rank} accepted the production mailbox"
+            );
+        }
+        config.network.mailbox = "local".to_owned();
+        for rank in [31, 70, 71, 73] {
+            assert!(
+                super::run_owned_store_guard(rank, &config).is_none(),
+                "rank {rank} refused the run-owned mailbox"
+            );
+        }
+        config.network.mailbox = "file:operator.json".to_owned();
+        assert!(super::run_owned_store_guard(71, &config).is_some());
     }
 }

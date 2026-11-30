@@ -117,6 +117,77 @@ fn counter(stats: &Value, field: &str) -> u64 {
     stats[field].as_u64().unwrap_or(0)
 }
 
+fn copy_count(copies: &[Value], copy_id: &str) -> usize {
+    copies
+        .iter()
+        .filter(|copy| copy["copyId"].as_str() == Some(copy_id))
+        .count()
+}
+
+async fn delivery_copies(
+    exec: &Exec,
+    device: &str,
+    delivery_id: &str,
+) -> Result<Vec<Value>, String> {
+    let value = call(
+        exec,
+        device,
+        "coverage_delivery_copies",
+        json!({"deliveryId":delivery_id}),
+    )
+    .await?;
+    Ok(value["copies"].as_array().cloned().unwrap_or_default())
+}
+
+fn store_copy_count(copies: &[Value], store_id: &str) -> usize {
+    copies
+        .iter()
+        .filter(|copy| copy["storeId"].as_str() == Some(store_id))
+        .count()
+}
+
+async fn wait_delivery_copy(
+    exec: &Exec,
+    device: &str,
+    delivery_id: &str,
+    store_id: &str,
+) -> Result<String, String> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(180);
+    loop {
+        let copies = delivery_copies(exec, device, delivery_id).await?;
+        if let Some(copy) = copies
+            .iter()
+            .find(|copy| copy["storeId"].as_str() == Some(store_id))
+        {
+            return copy["copyId"]
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| "delivery copy has no copy id".to_owned());
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(format!(
+                "delivery {delivery_id} was never prepared for store {store_id}: {copies:?}"
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+async fn dm_delivery_count(
+    exec: &Exec,
+    device: &str,
+    peer: &str,
+    delivery_id: &str,
+) -> Result<usize, String> {
+    let page = call(exec, device, "dm_page", json!({"peer":peer})).await?;
+    Ok(page["messages"]
+        .as_array()
+        .ok_or("DM page missing")?
+        .iter()
+        .filter(|message| message["deliveryId"].as_str() == Some(delivery_id))
+        .count())
+}
+
 fn any_growth(before: &Value, after: &Value) -> bool {
     ["recordBytes", "residentItems", "retainedIdentities"]
         .iter()
@@ -189,8 +260,36 @@ pub(super) async fn run(exec: &Exec, stores: &mut Stores) -> Result<(), String> 
     )
     .await?;
     wait_progress(exec, &bob.devices[0], &queued, "sent").await?;
-    online(exec, bob, false).await?;
+    let queued_delivery = queued["deliveryId"]
+        .as_str()
+        .ok_or("the queued DM has no delivery id")?
+        .to_owned();
+    let old_store_id = old_stores[0]
+        .as_str()
+        .ok_or("the old store id is missing")?
+        .to_owned();
+    let old_copy_id =
+        wait_delivery_copy(exec, &bob.devices[0], &queued_delivery, &old_store_id).await?;
+    let old_mapping = delivery_copies(exec, &bob.devices[0], &queued_delivery).await?;
+    if store_copy_count(&old_mapping, &old_store_id) != 1 {
+        return Err(format!(
+            "the queued delivery has {} copies mapped to the old store: {old_mapping:?}",
+            store_copy_count(&old_mapping, &old_store_id)
+        ));
+    }
+    let old_copies = stores.copies(0)?;
+    if copy_count(&old_copies, &old_copy_id) != 1 {
+        return Err(format!(
+            "the queued copy {old_copy_id} is not exactly once on the old store: {old_copies:?}"
+        ));
+    }
     stores.up(1).await?;
+    let new_copies = stores.copies(1)?;
+    if copy_count(&new_copies, &old_copy_id) != 0 {
+        return Err(format!(
+            "the queued old-store copy appeared on the new store too: {new_copies:?}"
+        ));
+    }
     online(exec, owner, true).await?;
     let active = poll(
         exec,
@@ -219,7 +318,6 @@ pub(super) async fn run(exec: &Exec, stores: &mut Stores) -> Result<(), String> 
     let new_before = stores.statistics(1)?;
 
     // B's client holds the pre-switch delivery until it sees A's new ticket.
-    online(exec, bob, true).await?;
     wait_ticket(
         exec,
         &bob.devices[0],
@@ -237,6 +335,39 @@ pub(super) async fn run(exec: &Exec, stores: &mut Stores) -> Result<(), String> 
     .await?;
     if dm_count(exec, &owner.devices[0], &bob_id, &queued_nonce).await? != 1 {
         return Err("the queued DM was duplicated on A".into());
+    }
+    if dm_delivery_count(exec, &owner.devices[0], &bob_id, &queued_delivery).await? != 1 {
+        return Err(format!("A holds delivery {queued_delivery} more than once"));
+    }
+    let new_store_id = new_store
+        .as_str()
+        .ok_or("the new store id is missing")?
+        .to_owned();
+    let new_copy_id =
+        wait_delivery_copy(exec, &bob.devices[0], &queued_delivery, &new_store_id).await?;
+    let new_mapping = delivery_copies(exec, &bob.devices[0], &queued_delivery).await?;
+    if store_copy_count(&new_mapping, &new_store_id) != 1 {
+        return Err(format!(
+            "the queued delivery has {} copies mapped to the new store: {new_mapping:?}",
+            store_copy_count(&new_mapping, &new_store_id)
+        ));
+    }
+    if store_copy_count(&new_mapping, &old_store_id) != 1 {
+        return Err(format!(
+            "the retry added another copy on the old store: {new_mapping:?}"
+        ));
+    }
+    let new_copies = stores.copies(1)?;
+    if copy_count(&new_copies, &new_copy_id) != 1 {
+        return Err(format!(
+            "the retried copy {new_copy_id} is not exactly once on the new store: {new_copies:?}"
+        ));
+    }
+    let old_copies = stores.copies(0)?;
+    if copy_count(&old_copies, &new_copy_id) != 0 {
+        return Err(format!(
+            "the retried copy appeared on the old store: {old_copies:?}"
+        ));
     }
     let old_after_queued = stores.statistics(0)?;
     let new_after_queued = stores.statistics(1)?;
@@ -381,4 +512,21 @@ pub(super) async fn run(exec: &Exec, stores: &mut Stores) -> Result<(), String> 
         "newAfter":new_after,
     }));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::copy_count;
+    use serde_json::json;
+
+    #[test]
+    fn a_store_copy_list_counts_the_exact_copy() {
+        let copies = vec![
+            json!({"copyId":"aa"}),
+            json!({"copyId":"bb"}),
+            json!({"copyId":"aa"}),
+        ];
+        assert_eq!(copy_count(&copies, "aa"), 2);
+        assert_eq!(copy_count(&copies, "cc"), 0);
+    }
 }

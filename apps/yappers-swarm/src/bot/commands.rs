@@ -204,6 +204,11 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
             "pending": swarm_hooks::pending_friend_requests(&bot.state)
                 .map_err(|e| CmdError::new("pending_friend_requests", e))?,
         })),
+        "coverage_relationship_events" => Ok(json!({
+            "events": swarm_hooks::relationship_event_count(&bot.state),
+        })),
+        "coverage_delivery_copies" => swarm_hooks::delivery_copies(&a.str("deliveryId")?)
+            .map_err(|e| CmdError::new("delivery_copies", e)),
         "mailbox_status" => Ok(to_json(&bot.state.mailbox_settings().await?)?),
         "mailbox_check" => {
             let setting =

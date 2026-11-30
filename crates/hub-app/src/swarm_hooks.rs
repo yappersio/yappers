@@ -34,6 +34,7 @@
 
 use std::{
     borrow::Cow,
+    collections::BTreeMap,
     sync::{
         Mutex,
         atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
@@ -55,6 +56,12 @@ pub const ALL: u8 =
     SKIP_PACING | SKIP_NEWCOMER_CONTENT | SKIP_NEWCOMER_FRIEND_REQUEST | SKIP_REALTIME_BUCKET;
 
 static MODIFIED_CLIENT: AtomicU8 = AtomicU8::new(0);
+/// Signed relationship events authored by this process. Probes use it as a
+/// work counter independent of wall time.
+static RELATIONSHIP_EVENTS: AtomicU64 = AtomicU64::new(0);
+/// Delivery id -> `(store id, copy id)` pairs prepared by this process.
+static DELIVERY_COPIES: Mutex<BTreeMap<[u8; 16], Vec<([u8; 16], [u8; 32])>>> =
+    Mutex::new(BTreeMap::new());
 /// A mirror role the next harness-created join link names (see
 /// `scoped_room::join_link`'s creator); none until a bot sets one.
 static JOIN_LINK_MIRROR_ROLE: Mutex<Option<hub_core::ids::RoomOperationId>> = Mutex::new(None);
@@ -84,6 +91,63 @@ pub fn set_modified_client(flags: u8) {
 #[must_use]
 pub fn modified_client() -> u8 {
     MODIFIED_CLIENT.load(Ordering::Acquire)
+}
+
+/// Counts one signed relationship event authored by this process.
+pub(crate) fn note_relationship_event() {
+    RELATIONSHIP_EVENTS.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Signed relationship events authored by this process.
+#[must_use]
+pub fn relationship_event_count() -> u64 {
+    RELATIONSHIP_EVENTS.load(Ordering::Acquire)
+}
+
+/// Records one copy prepared for a delivery, including the per-store retry
+/// copies a mailbox switch creates.
+pub(crate) fn note_delivery_copy(
+    delivery: hub_core::ids::DeliveryId,
+    store: hub_core::mailbox::ids::StoreId,
+    copy: hub_core::mailbox::ids::CopyId,
+) {
+    let mut map = DELIVERY_COPIES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let rows = map.entry(*delivery.as_bytes()).or_default();
+    let row = (*store.as_bytes(), *copy.as_bytes());
+    if !rows.contains(&row) {
+        rows.push(row);
+    }
+}
+
+fn lower_hex(bytes: &[u8]) -> String {
+    data_encoding::HEXLOWER.encode(bytes)
+}
+
+/// Every `(store, copy)` this process prepared for `delivery` (hex).
+pub fn delivery_copies(delivery: &str) -> Result<serde_json::Value, String> {
+    let decoded = data_encoding::HEXLOWER
+        .decode(delivery.as_bytes())
+        .map_err(|_| "delivery id is not hex".to_owned())?;
+    let delivery: [u8; 16] = decoded
+        .try_into()
+        .map_err(|_| "delivery id length".to_owned())?;
+    let map = DELIVERY_COPIES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let copies: Vec<_> = map
+        .get(&delivery)
+        .into_iter()
+        .flatten()
+        .map(|(store, copy)| {
+            serde_json::json!({
+                "storeId": lower_hex(store),
+                "copyId": lower_hex(copy),
+            })
+        })
+        .collect();
+    Ok(serde_json::json!({"copies": copies}))
 }
 
 /// The pending inbound friend-request slots this account holds, bounded by
