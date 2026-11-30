@@ -81,6 +81,9 @@ const ROOT_FILES: &[&str] = &[
     // Slots whose page storage a wipe still owes a purge; the page reads it at boot.
     crate::web_storage_purge::WEB_STORAGE_PURGE_FILE,
     "web-storage-purge.json.tmp",
+    // Each slot's page-storage namespace after a purge the page could not finish.
+    crate::web_storage_purge::WEB_STORAGE_EPOCH_FILE,
+    "web-storage-epochs.json.tmp",
     // The device-wide signed-catalog rollback floor, beside the accounts it covers.
     crate::state::STICKER_CATALOG_FLOOR_FILE,
 ];

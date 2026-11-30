@@ -94,14 +94,32 @@ function rawIndexedDb(): IDBFactory | null {
   }
 }
 
-/** Reads the slot mirror; a value that is not a slot counts as absent. */
-function readSlotMirror(): string | null {
+/**
+ * The slot mirror's value for `slot` at page-storage `epoch` (never-brick D03): the slot alone
+ * at epoch 0, else `<slot>:<epoch>`.
+ */
+export function slotMirrorValue(slot: string, epoch: number): string {
+  return epoch === 0 ? slot : `${slot}:${epoch}`;
+}
+
+/** Reads the slot mirror and its storage epoch; a value that is neither counts as absent. */
+function readMirror(): { slot: string; epoch: number } | null {
   try {
     const value = rawLocal()?.getItem(ACTIVE_SLOT_KEY) ?? null;
-    return isSlot(value) ? value : null;
+    if (value === null) return null;
+    const [slot, epochText] = value.split(":", 2);
+    if (!isSlot(slot)) return null;
+    if (epochText === undefined) return { slot, epoch: 0 };
+    const epoch = Number(epochText);
+    return /^[1-9][0-9]{0,9}$/.test(epochText) && epoch <= 0xffff_ffff ? { slot, epoch } : null;
   } catch {
     return null;
   }
+}
+
+/** Reads the slot mirror; a value that is not a slot counts as absent. */
+function readSlotMirror(): string | null {
+  return readMirror()?.slot ?? null;
 }
 
 /**
@@ -121,6 +139,16 @@ function readActiveSlot(): string | null {
 
 /** The open account's slot for this page load, or `null` before the first bind. */
 const activeSlot: string | null = readActiveSlot();
+
+/** The open slot's page-storage epoch for this page load (0 unless a purge was given up). */
+const activeEpoch: number = activeSlot === null ? 0 : (readMirror()?.epoch ?? 0);
+
+/**
+ * The namespace the open account's keys and databases use: the slot, and past epoch 0 its
+ * epoch too, so a slot that moved to a fresh namespace never reads the old account's data.
+ * Both forms still name the slot to the sweep and the purge (`a.<slot>.` and `@<slot>`).
+ */
+const keyPrefix = (slot: string): string => (activeEpoch === 0 ? `a.${slot}.` : `a.${slot}.e${activeEpoch}.`);
 
 /** The open account's slot for this page load, or `null` before the first bind. */
 export function currentSlot(): string | null {
@@ -158,7 +186,7 @@ class SlotStorage implements Storage {
 
   constructor(raw: () => Storage | undefined, slot: string | null) {
     this.#raw = raw;
-    this.#prefix = slot === null ? null : `a.${slot}.`;
+    this.#prefix = slot === null ? null : keyPrefix(slot);
   }
 
   /** This slot's keys, without the prefix; none where the store cannot be read. */
@@ -244,7 +272,7 @@ export const deviceSessionStorage = {
 /** The open account's IndexedDB database called `name`: `<name>@<slot>`. Throws before the first bind. */
 export function accountDatabaseName(name: string): string {
   if (activeSlot === null) throw new Error("account_storage_unbound");
-  return `${name}@${activeSlot}`;
+  return activeEpoch === 0 ? `${name}@${activeSlot}` : `${name}.e${activeEpoch}@${activeSlot}`;
 }
 
 /** Databases this page opened, by name: a purge closes its own handles before it retries a delete. */
@@ -401,14 +429,15 @@ export async function purgeSlotStorage(slots: readonly string[]): Promise<void> 
 }
 
 /**
- * Answers whether the slot mirror already names `slot`. When it does not, it
- * writes `slot` and answers `false`; the caller then reloads the page once.
+ * Answers whether the slot mirror already names `slot` at storage `epoch`. When it does not,
+ * it writes them and answers `false`; the caller then reloads the page once.
  */
-export function correctSlotMirror(slot: string): boolean {
+export function correctSlotMirror(slot: string, epoch = 0): boolean {
   if (!isSlot(slot)) throw new Error("account_slot_invalid");
-  if (readSlotMirror() === slot) return true;
+  const mirrored = readMirror();
+  if (mirrored?.slot === slot && mirrored.epoch === epoch) return true;
   try {
-    rawLocal()?.setItem(ACTIVE_SLOT_KEY, slot);
+    rawLocal()?.setItem(ACTIVE_SLOT_KEY, slotMirrorValue(slot, epoch));
   } catch {
     // The reload reads the mirror again; an unwritable store stays unbound.
   }

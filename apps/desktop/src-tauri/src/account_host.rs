@@ -1754,6 +1754,7 @@ impl AccountHost {
             crate::account_slots::ACCOUNTS_FILE,
             crate::account_slots::PUSH_ROUTES_FILE,
             crate::web_storage_purge::WEB_STORAGE_PURGE_FILE,
+            crate::web_storage_purge::WEB_STORAGE_EPOCH_FILE,
         ] {
             let path = self.root.join(name);
             match std::fs::remove_file(&path) {

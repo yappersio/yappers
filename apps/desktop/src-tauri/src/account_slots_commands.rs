@@ -47,6 +47,8 @@ pub struct AccountSlotsResponse {
 pub struct AccountBinding {
     slot: String,
     session_id: String,
+    /// The slot's page-storage namespace (never-brick D03); 0 unless a purge was given up.
+    storage_epoch: u32,
 }
 
 /// Every slot argument comes from the page as text: only 16 lowercase hex
@@ -121,9 +123,12 @@ pub async fn accounts_bind_ui(app: AppHandle) -> Result<AccountBinding, CommandE
         .bind_ui_after_swap()
         .await
         .map_err(CommandError::from_code)?;
+    let storage_epoch = crate::account_slots::SlotId::parse(&slot)
+        .map_or(0, |id| crate::web_storage_purge::epoch(host.root(), &id));
     Ok(AccountBinding {
         slot,
         session_id: session_id.to_string(),
+        storage_epoch,
     })
 }
 
@@ -402,8 +407,10 @@ mod tests {
         let value = serde_json::to_value(AccountBinding {
             slot: "0001020304050607".to_owned(),
             session_id: "0".to_owned(),
+            storage_epoch: 2,
         })
         .unwrap();
         assert_eq!(value["sessionId"], "0");
+        assert_eq!(value["storageEpoch"], 2);
     }
 }

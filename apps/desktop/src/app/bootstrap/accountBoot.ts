@@ -20,6 +20,7 @@ import {
   deviceStorage,
   MIRROR_RELOAD_KEY,
   purgeSlotStorage,
+  slotMirrorValue,
   sweepForeignSlots,
 } from "../../shared/storage/scopedStorage";
 import { beginHostSwitching } from "../../features/accounts/switchingStore";
@@ -37,8 +38,9 @@ export interface AccountBootDependencies {
   acknowledgePurge(slots: readonly string[]): Promise<void>;
   bind(): Promise<AccountBinding>;
   list(): Promise<AccountSlotEntry[]>;
-  mirrorMatches(slot: string): boolean;
-  writeMirror(slot: string): void;
+  /** Whether the slot mirror names the binding's slot at its storage epoch. */
+  mirrorMatches(binding: AccountBinding): boolean;
+  writeMirror(binding: AccountBinding): void;
   sweep(slots: readonly string[]): Promise<void>;
   reload(): void;
   reloadGuardUsed(): boolean;
@@ -76,15 +78,15 @@ const realDependencies: AccountBootDependencies = {
   acknowledgePurge: webStoragePurgeAck,
   bind: accountsBindUi,
   list: accountsList,
-  mirrorMatches: (slot) => {
+  mirrorMatches: (binding) => {
     try {
-      return deviceStorage.getItem(ACTIVE_SLOT_KEY) === slot;
+      return deviceStorage.getItem(ACTIVE_SLOT_KEY) === slotMirrorValue(binding.slot, binding.storageEpoch);
     } catch {
       return false;
     }
   },
-  writeMirror: (slot) => {
-    correctSlotMirror(slot);
+  writeMirror: (binding) => {
+    correctSlotMirror(binding.slot, binding.storageEpoch);
   },
   sweep: sweepForeignSlots,
   reload: () => window.location.reload(),
@@ -139,8 +141,8 @@ export async function runAccountBoot(
     if (entries !== null) await deps.sweep(entries.map((entry) => entry.slot));
     return { binding, reloaded: false };
   }
-  if (!deps.mirrorMatches(binding.slot)) {
-    deps.writeMirror(binding.slot);
+  if (!deps.mirrorMatches(binding)) {
+    deps.writeMirror(binding);
     if (!deps.reloadGuardUsed()) {
       deps.useReloadGuard();
       deps.reload();

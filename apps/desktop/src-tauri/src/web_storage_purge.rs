@@ -7,8 +7,11 @@
 //! only then binds. A page that dies mid-purge leaves its ids in the file, so
 //! the next boot retries. A purge the WebView keeps failing (a damaged profile)
 //! must not keep the account from ever opening: each bind the purge refuses is
-//! counted with the id, and after [`MAX_BIND_REFUSALS`] the id is dropped and
-//! the account binds (never-brick D03).
+//! counted with the id, and after [`MAX_BIND_REFUSALS`] the slot's page storage
+//! moves to a fresh namespace (its storage epoch rises, `web-storage-epochs.json`)
+//! and the account binds there (never-brick D03). The page never reads the old
+//! account's keys or databases: they stay where the page could not delete them,
+//! under the old namespace no page opens again.
 
 use std::{
     fs, io,
@@ -23,6 +26,9 @@ use crate::state::settings_file::{SettingsFileError, read_settings_file, write_s
 
 /// The root file holding the slots whose page storage a wipe still owes.
 pub(crate) const WEB_STORAGE_PURGE_FILE: &str = "web-storage-purge.json";
+
+/// The root file holding each slot's page-storage epoch (absent: epoch 0).
+pub(crate) const WEB_STORAGE_EPOCH_FILE: &str = "web-storage-epochs.json";
 
 /// One purge update at a time: a start sweep, a removal and the page's ack rewrite one file.
 static PURGE_LOCK: Mutex<()> = Mutex::new(());
@@ -50,9 +56,54 @@ pub(crate) fn pending(root: &Path) -> Vec<SlotId> {
     }
 }
 
+/// The page-storage epoch of `slot`: the namespace its keys and databases live under. An
+/// unreadable file reads as 0 (logged).
+pub(crate) fn epoch(root: &Path, slot: &SlotId) -> u32 {
+    let _held = PURGE_LOCK.lock_unpoisoned();
+    match read_epochs(root) {
+        Ok(epochs) => epochs
+            .iter()
+            .find(|(held, _)| held == slot.as_str())
+            .map_or(0, |(_, epoch)| *epoch),
+        Err(error) => {
+            tracing::warn!(%error, "the page storage epochs are unreadable");
+            0
+        }
+    }
+}
+
+fn read_epochs(root: &Path) -> io::Result<Vec<(String, u32)>> {
+    match read_settings_file::<Vec<(String, u32)>>(&root.join(WEB_STORAGE_EPOCH_FILE)) {
+        Ok(epochs) => Ok(epochs.unwrap_or_default()),
+        Err(SettingsFileError::Io(error)) => Err(error),
+        Err(error) => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            error.to_string(),
+        )),
+    }
+}
+
+/// Moves `slot` to its next page-storage epoch.
+fn bump_epoch(root: &Path, slot: &SlotId) -> io::Result<u32> {
+    let mut epochs = read_epochs(root)?;
+    let next = match epochs.iter_mut().find(|(held, _)| held == slot.as_str()) {
+        Some((_, epoch)) => {
+            *epoch = epoch.saturating_add(1);
+            *epoch
+        }
+        None => {
+            epochs.push((slot.as_str().to_owned(), 1));
+            1
+        }
+    };
+    write_settings_file(&root.join(WEB_STORAGE_EPOCH_FILE), &epochs)?;
+    Ok(next)
+}
+
 /// Counts one bind the pending purge of `slot` refused. Answers whether the bind stays
 /// refused: after [`MAX_BIND_REFUSALS`] the purge is given up (the page could not delete
-/// the storage), the id leaves the list and the slot binds.
+/// the storage), the slot moves to a fresh storage epoch, the id leaves the list and the
+/// slot binds under the new namespace.
 pub(crate) fn refuse_bind(root: &Path, slot: &SlotId) -> io::Result<bool> {
     let _held = PURGE_LOCK.lock_unpoisoned();
     let mut entries = read(root)?;
@@ -63,8 +114,9 @@ pub(crate) fn refuse_bind(root: &Path, slot: &SlotId) -> io::Result<bool> {
     if refusals >= MAX_BIND_REFUSALS {
         tracing::warn!(
             slot = slot.as_str(),
-            "the page could not clear this slot's storage; the purge is given up"
+            "the page could not clear this slot's storage; it moves to a fresh namespace"
         );
+        bump_epoch(root, slot)?;
         entries.remove(index);
         store(root, &entries)?;
         return Ok(false);
@@ -227,8 +279,19 @@ mod tests {
         for _ in 1..MAX_BIND_REFUSALS {
             assert!(refuse_bind(root.path(), &a).unwrap());
         }
+        assert_eq!(epoch(root.path(), &a), 0);
         assert!(!refuse_bind(root.path(), &a).unwrap(), "given up");
-        assert_eq!(pending(root.path()), vec![b], "only the other id stays");
+        assert_eq!(
+            pending(root.path()),
+            vec![b.clone()],
+            "only the other id stays"
+        );
+        assert_eq!(
+            epoch(root.path(), &a),
+            1,
+            "a fresh namespace, never the old data"
+        );
+        assert_eq!(epoch(root.path(), &b), 0);
         assert!(!refuse_bind(root.path(), &a).unwrap());
     }
 }

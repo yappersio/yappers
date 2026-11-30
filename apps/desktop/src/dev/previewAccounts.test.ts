@@ -39,12 +39,12 @@ beforeEach(() => {
 describe("the preview accounts backend", () => {
   it("binds the page to the world's open slot", async () => {
     install("accounts-two");
-    await expect(accountsBindUi()).resolves.toEqual({ slot: PREVIEW_SLOT, sessionId: "1" });
+    await expect(accountsBindUi()).resolves.toEqual({ slot: PREVIEW_SLOT, sessionId: "1", storageEpoch: 0 });
   });
 
   it("binds the picker with no slot and one checked auto-open row", async () => {
     install("accounts-picker");
-    await expect(accountsBindUi()).resolves.toEqual({ slot: "", sessionId: "0" });
+    await expect(accountsBindUi()).resolves.toEqual({ slot: "", sessionId: "0", storageEpoch: 0 });
     const rows = await accountsList();
     expect(rows).toHaveLength(5);
     expect(rows.filter((row) => row.active)).toHaveLength(0);
