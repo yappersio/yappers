@@ -103,6 +103,23 @@ pub(crate) fn prelude(initial: &InitialData) -> String {
   try {{ deny('mediaDevices', navigator); }} catch (_) {{}}
   try {{ deny('getUserMedia', navigator); }} catch (_) {{}}
   try {{ deny('webkitGetUserMedia', navigator); }} catch (_) {{}}
+  // Hostile audit YI-3: no engine dialog or permission prompt over the host. The engine
+  // refuses them too (`runner/desktop`); here they answer at once as a dismissed dialog.
+  deny('Notification', window);
+  function dismissed(name, answer) {{
+    try {{
+      Object.defineProperty(window, name, {{
+        configurable: false,
+        enumerable: false,
+        writable: false,
+        value: function () {{ return answer; }}
+      }});
+    }} catch (_) {{}}
+  }}
+  dismissed('alert', undefined);
+  dismissed('confirm', false);
+  dismissed('prompt', null);
+  dismissed('print', undefined);
   try {{
     Object.defineProperty(Document.prototype, 'cookie', {{
       configurable: true,
@@ -187,6 +204,11 @@ mod tests {
             "serviceWorker",
             "sendBeacon",
             "cookie",
+            "deny('Notification', window)",
+            "dismissed('alert', undefined)",
+            "dismissed('confirm', false)",
+            "dismissed('prompt', null)",
+            "dismissed('print', undefined)",
         ] {
             assert!(prelude.contains(name), "the prelude must deny {name}");
         }

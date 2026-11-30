@@ -581,6 +581,7 @@ pub(crate) fn handle(scope: &BridgeScope, request: Request<String>) {
             | "send-to-chat"
             | "import-files"
             | "host-call"
+            | "export-state"
     ) {
         let mut bridge = lock_bridge(&scope.bridge);
         bridge.drop_message(kind);
@@ -618,6 +619,7 @@ fn has_only_fields(value: &Value, kind: &str) -> bool {
         "send-to-chat" => &["type", "id", "text", "name", "size", "data"],
         "import-files" => &["type", "id", "mimeTypes", "extensions", "multiple"],
         "host-call" => &["type", "id", "method", "params"],
+        "export-state" => &["type", "seq", "last", "data", "missing"],
         _ => return false,
     };
     object.keys().all(|key| allowed.contains(&key.as_str()))
@@ -1884,6 +1886,48 @@ mod tests {
         assert_eq!(held.host_calls, 0);
         assert_eq!(held.dropped, 100);
         assert_eq!(held.last_dropped, "host-call-hidden");
+    }
+
+    fn page_message(body: &str) -> Request<String> {
+        Request::builder()
+            .uri("xdc://localhost/index.html")
+            .body(body.to_owned())
+            .unwrap()
+    }
+
+    /// Hostile audit YI-1: the page's `export-state` pieces reach the compaction wait through
+    /// the real IPC path (`handle`), not only through `piece()`; an extra field still drops it.
+    #[test]
+    fn export_state_pieces_reach_the_compaction_wait_through_the_bridge() {
+        let bridge = bridge();
+        let (scope, _directory) = scope(Arc::clone(&bridge), true);
+        let mut receiver = super::super::bridge_durability::begin(&scope.instance);
+        handle(
+            &scope,
+            page_message(r#"{"type":"export-state","seq":0,"last":false,"data":"{\"a\":"}"#),
+        );
+        handle(
+            &scope,
+            page_message(r#"{"type":"export-state","seq":1,"last":true,"data":"1}"}"#),
+        );
+        assert_eq!(receiver.try_recv().unwrap(), Ok(b"{\"a\":1}".to_vec()));
+        assert_eq!(lock_bridge(&bridge).dropped, 0);
+
+        let mut receiver = super::super::bridge_durability::begin(&scope.instance);
+        handle(
+            &scope,
+            page_message(r#"{"type":"export-state","seq":0,"last":true,"data":"","missing":true}"#),
+        );
+        assert_eq!(
+            receiver.try_recv().unwrap(),
+            Err(super::super::bridge_durability::ExportRefusal::Unsupported)
+        );
+
+        handle(
+            &scope,
+            page_message(r#"{"type":"export-state","seq":0,"last":true,"data":"","extra":1}"#),
+        );
+        assert_eq!(lock_bridge(&bridge).last_dropped, "unknown-field");
     }
 
     fn update(payload: &str) -> BridgeMessage {

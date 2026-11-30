@@ -207,6 +207,37 @@ describe("the host watchdog's heartbeat", () => {
     expect(yappers.storageFull).toBe(true);
   });
 
+  // Hostile audit YI-1: the frozen extension still lets the app hand the host its export, and
+  // the host's call posts the export as `export-state` pieces.
+  it("lets the app assign exportState and posts the export in pieces when the host asks", () => {
+    const { page, posted } = load();
+    type Yappers = { exportState: unknown };
+    const yappers = (page.webxdc as unknown as { yappers: Yappers }).yappers;
+    expect(yappers.exportState).toBeNull();
+    yappers.exportState = () => ({ board: "x".repeat(5) });
+    expect(typeof yappers.exportState).toBe("function");
+    const ask = (page as unknown as { __webxdcExportState: (pieceChars: number) => void })
+      .__webxdcExportState;
+    ask(9);
+    const text = JSON.stringify({ board: "xxxxx" });
+    expect(text.length).toBe(17);
+    expect(posted).toEqual([
+      { type: "export-state", seq: 0, last: false, data: text.slice(0, 9) },
+      { type: "export-state", seq: 1, last: true, data: text.slice(9) },
+    ]);
+    posted.length = 0;
+    yappers.exportState = "not a function";
+    expect(yappers.exportState).toBeNull();
+    ask(8);
+    expect(posted).toEqual([{ type: "export-state", seq: 0, last: true, data: "", missing: true }]);
+    posted.length = 0;
+    yappers.exportState = () => {
+      throw new Error("broken");
+    };
+    ask(8);
+    expect(posted).toEqual([{ type: "export-state", seq: 0, last: true, data: "", missing: true }]);
+  });
+
   it("rejects importFiles with the host's refusal instead of an empty pick", async () => {
     const { page, posted } = load();
     const picked = page.webxdc.importFiles({ extensions: [".ics"] });
