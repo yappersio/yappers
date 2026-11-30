@@ -13,6 +13,8 @@ import type { AppSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubStatus, type HubStatusVariant } from "../../shared/ui/primitive/HubStatus";
+import { MailboxSignupNotice } from "../mailbox/MailboxSignupNotice";
+import { useMailboxSignup } from "../mailbox/useMailboxSignup";
 import { deriveFinalizationStatus } from "./model/finalizationStatus";
 import { OnboardingCard } from "./OnboardingCard";
 
@@ -42,6 +44,7 @@ export function FinalizationStatus({
   const { messages } = useI18n();
   const copy = messages.onboarding;
   const reasonId = useId();
+  const mailboxSignup = useMailboxSignup();
   const status = deriveFinalizationStatus(snapshot);
   if (status === null) return null;
 
@@ -135,6 +138,9 @@ export function FinalizationStatus({
           detail={network.detail}
         />
       </ul>
+      {mailboxSignup !== null && (
+        <MailboxSignupNotice status={mailboxSignup} className="onboarding-mailbox-signup" />
+      )}
     </OnboardingCard>
   );
 }

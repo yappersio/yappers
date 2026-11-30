@@ -9,7 +9,7 @@ import { enCatalog } from "../../i18n/catalogs/en";
 import { trCatalog } from "../../i18n/catalogs/tr";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
-const settings: MailboxSettings = { accountId: "a".repeat(64), canChange: true, pendingDevices: 0, status: "configured", deliveryHealth: "healthy",
+const settings: MailboxSettings = { accountId: "a".repeat(64), canChange: true, pendingDevices: 0, status: "configured", deliveryHealth: "healthy", signup: null,
   choice: "operator", customSources: null, operatorAvailable: true, configuredStores: ["b".repeat(32)], unavailableStores: [] };
 function markup(locale: "en" | "tr", current = settings) {
   return renderToStaticMarkup(<I18nProvider initialPreference={locale} systemLanguages={[locale]}>
@@ -32,6 +32,22 @@ describe.each(["en", "tr"] as const)("mailbox change in %s", locale => {
     expect(html).toContain(switchText(locale).main);
     expect(html).toContain(settings.accountId);
     expect(html).not.toContain('value="custom"');
+  });
+  it("shows calm signup progress and a busy note past 14 bits", () => {
+    const text = (locale === "tr" ? trCatalog : enCatalog).mailbox.signup;
+    const quiet = markup(locale, { ...settings, signup: { bits: 12, startedAt: 1_700_000_000_000 } });
+    expect(quiet).toContain(text.progress);
+    expect(quiet).not.toContain(text.busy);
+    expect(quiet).toContain('role="status"');
+    expect(quiet).toContain('role="progressbar"');
+    expect(markup(locale, { ...settings, signup: { bits: 14, startedAt: 1_700_000_000_000 } }))
+      .not.toContain(text.busy);
+    const busy = markup(locale, { ...settings, signup: { bits: 15, startedAt: 1_700_000_000_000 } });
+    expect(busy).toContain(text.progress);
+    expect(busy).toContain(text.busy);
+    const pending = markup(locale, { ...settings, status: "setup_pending", signup: { bits: 12, startedAt: 1_700_000_000_000 } });
+    expect(pending).not.toContain((locale === "tr" ? trCatalog : enCatalog).mailbox.setupPending);
+    expect(markup(locale)).not.toContain('data-scope="mailbox-signup"');
   });
   it("uses the precise case-sensitive typed phrase and all six check labels", () => {
     const text = switchText(locale);
