@@ -13,6 +13,7 @@ use tauri::http::{Method, Request, Response, StatusCode, Uri, header};
 use zip::ZipArchive;
 
 use crate::webxdc::{hints, js};
+pub(crate) use crate::yapp_notify::YappPermission;
 
 /// Note 33 section 2.1: 10 MB compressed, 30 MB unpacked, 500 entries.
 pub(crate) const MAX_ENTRIES: usize = 500;
@@ -113,7 +114,7 @@ impl XdcArchive {
     /// What the page learns about `webxdc.notifications` before its first line runs.
     pub(crate) fn set_notifications(
         &mut self,
-        notifications: Option<super::notify::PermissionState>,
+        notifications: Option<crate::yapp_notify::PermissionState>,
     ) {
         self.initial.notifications = notifications;
     }
@@ -200,28 +201,6 @@ pub(crate) struct ManifestMetadata {
     /// is ignored.
     #[serde(skip)]
     pub(crate) theme_app: bool,
-}
-
-/// A permission a Yapp may ask for in `[yappers] permissions` (one string per id). The set only
-/// grows; an id an older host does not know is ignored, never a reason to refuse the Yapp.
-#[derive(
-    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, serde::Deserialize,
-)]
-#[serde(rename_all = "camelCase")]
-pub(crate) enum YappPermission {
-    /// `webxdc.notifications`: reminders on this device only.
-    Notifications,
-}
-
-impl YappPermission {
-    /// The permission of a manifest id (also the id the UI and the stored grants use, through
-    /// serde), or none for an id this build does not know.
-    pub(crate) fn from_id(id: &str) -> Option<Self> {
-        match id {
-            "notifications" => Some(Self::Notifications),
-            _ => None,
-        }
-    }
 }
 
 /// One `[yappers.l10n.<lang>]` table; either field may be absent, in which case
@@ -413,7 +392,7 @@ fn bounded_manifest_text(value: &str, max_chars: usize, max_bytes: usize) -> Opt
     let mut out = String::new();
     for (index, character) in value
         .chars()
-        .filter(|character| super::shown_in_a_name(*character))
+        .filter(|character| crate::yapp_notify::shown_in_a_name(*character))
         .enumerate()
     {
         if index >= max_chars || out.len() + character.len_utf8() > max_bytes {
@@ -472,7 +451,7 @@ fn api_needs_newer(value: &toml::Value) -> bool {
 fn plain_manifest_name(name: String) -> Option<String> {
     let name: String = name
         .chars()
-        .filter(|character| super::shown_in_a_name(*character))
+        .filter(|character| crate::yapp_notify::shown_in_a_name(*character))
         .take(MAX_NAME_CHARS)
         .collect();
     (!name.trim().is_empty()).then_some(name)

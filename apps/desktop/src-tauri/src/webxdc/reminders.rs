@@ -22,23 +22,15 @@ use crate::{
     state::{DesktopState, encode_id},
 };
 
-use super::{
-    archive::YappPermission,
-    notify::{Due, PermissionState, Reminder, ReminderKey, ReminderTarget},
+use crate::yapp_notify::{
+    Due, MissedDto, PermissionState, Reminder, ReminderKey, ReminderTarget, YappPermission,
+    missed_summary,
 };
 
 /// The main window event with the reminders that came due.
 pub(crate) const DUE_EVENT: &str = "yapp-reminders-due";
 /// The longest the scheduler sleeps without looking at the clock again.
 const MAX_SLEEP: Duration = Duration::from_secs(30);
-/// The most app names a missed summary names.
-///
-/// bound: object -- the shape of one summary.
-const MAX_SUMMARY_APPS: usize = 3;
-/// The most Yapps a missed summary lists with their conversation; more are only counted.
-///
-/// bound: object -- the shape of one summary.
-const MAX_SUMMARY_GROUPS: usize = 64;
 /// How long a reminder handed to the window waits for its acknowledgement before the next pass
 /// offers it again (then late: a missed summary).
 const DELIVERY_WAIT: Duration = Duration::from_secs(30);
@@ -258,7 +250,9 @@ pub(crate) struct NotificationsSettingDto {
 #[tauri::command]
 pub(crate) fn yapp_notifications_setting(state: Active) -> NotificationsSettingDto {
     NotificationsSettingDto {
-        enabled: state.yapp_notify().read(super::notify::Document::enabled),
+        enabled: state
+            .yapp_notify()
+            .read(crate::yapp_notify::Document::enabled),
     }
 }
 
@@ -294,58 +288,6 @@ pub(crate) struct FiredDto {
     title: String,
     body: String,
     target: ReminderTarget,
-}
-
-/// One Yapp's part of a missed summary.
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct MissedGroup {
-    instance: String,
-    app: String,
-    target: ReminderTarget,
-    count: usize,
-}
-
-/// The one summary of late reminders, by Yapp, so the window can leave out a muted chat's and
-/// keep a locked chat's names off the screen.
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct MissedDto {
-    count: usize,
-    /// Up to [`MAX_SUMMARY_GROUPS`] Yapps, in the order their reminders were due; the rest are
-    /// only in `count`.
-    groups: Vec<MissedGroup>,
-}
-
-impl MissedDto {
-    #[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
-    pub(crate) const fn count(&self) -> usize {
-        self.count
-    }
-
-    /// Up to [`MAX_SUMMARY_APPS`] app names.
-    #[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
-    pub(crate) fn apps(&self) -> Vec<String> {
-        let mut apps: Vec<String> = Vec::new();
-        for group in &self.groups {
-            if apps.len() < MAX_SUMMARY_APPS && !apps.contains(&group.app) {
-                apps.push(group.app.clone());
-            }
-        }
-        apps
-    }
-
-    /// The tap target as the native notice keeps it: only when one Yapp holds every reminder.
-    #[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
-    pub(crate) fn target_text(&self) -> Option<String> {
-        match self.groups.as_slice() {
-            [group] if group.count == self.count => Some(crate::background_notify::yapp_target(
-                &group.target,
-                &group.instance,
-            )),
-            _ => None,
-        }
-    }
 }
 
 /// What [`DUE_EVENT`] carries.
@@ -390,33 +332,6 @@ impl DueEvent {
                 .collect(),
         })
     }
-}
-
-/// The one summary of `missed`, or none.
-pub(crate) fn missed_summary(missed: &[Reminder]) -> Option<MissedDto> {
-    if missed.is_empty() {
-        return None;
-    }
-    let mut groups: Vec<MissedGroup> = Vec::new();
-    for reminder in missed {
-        if let Some(group) = groups
-            .iter_mut()
-            .find(|group| group.instance == reminder.instance)
-        {
-            group.count += 1;
-        } else if groups.len() < MAX_SUMMARY_GROUPS {
-            groups.push(MissedGroup {
-                instance: reminder.instance.clone(),
-                app: reminder.app.clone(),
-                target: reminder.target.clone(),
-                count: 1,
-            });
-        }
-    }
-    Some(MissedDto {
-        count: missed.len(),
-        groups,
-    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -492,7 +407,7 @@ pub(crate) fn spawn(app: AppHandle, runtime: &Arc<crate::account_host::AccountRu
             // so the next look is at the next reminder or after the delivery wait.
             let wait = state
                 .yapp_notify()
-                .read(super::notify::Document::next_due)
+                .read(crate::yapp_notify::Document::next_due)
                 .map_or(MAX_SLEEP, |next| {
                     let now = now_ms();
                     if next <= now {

@@ -11,7 +11,6 @@ mod archive;
 mod bridge;
 pub(crate) mod bridge_durability;
 mod hints;
-pub(crate) mod notify;
 mod realtime;
 pub(crate) mod reminders;
 mod runner;
@@ -379,7 +378,7 @@ fn card_summary(summary: &str) -> Option<String> {
     let line: String = summary
         .chars()
         .map(|character| {
-            if character.is_control() || is_bidi_format(character) {
+            if !shown_in_a_name(character) {
                 ' '
             } else {
                 character
@@ -402,18 +401,7 @@ pub(super) fn plain_manifest_name(name: &str) -> String {
         .to_owned()
 }
 
-/// Whether `character` may appear in a manifest name the host shows.
-pub(super) fn shown_in_a_name(character: char) -> bool {
-    !character.is_control() && !is_bidi_format(character)
-}
-
-/// The Unicode bidirectional marks, embeddings, overrides and isolates.
-fn is_bidi_format(character: char) -> bool {
-    matches!(
-        character,
-        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
-    )
-}
+use crate::yapp_notify::shown_in_a_name;
 
 /// Every mini app instance of the current account, optionally one
 /// conversation's.

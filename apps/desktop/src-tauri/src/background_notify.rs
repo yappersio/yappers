@@ -385,9 +385,9 @@ pub(crate) fn in_background() -> bool {
 /// Space not muted. A Space's level does not apply: the person asked for the reminder.
 pub(crate) fn yapp_reminder_open(
     policy: &Policy,
-    target: &crate::webxdc::notify::ReminderTarget,
+    target: &crate::yapp_notify::ReminderTarget,
 ) -> bool {
-    use crate::webxdc::notify::ReminderTarget;
+    use crate::yapp_notify::ReminderTarget;
     if !policy.open() {
         return false;
     }
@@ -412,8 +412,8 @@ pub(crate) fn yapp_reminder_open(
 
 /// The chat a Yapp reminder belongs to, as this device names it: the friend, the group, or
 /// "Space › #channel"; the app's name when the device has none yet.
-fn yapp_chat_name(policy: &Policy, target: &crate::webxdc::notify::ReminderTarget) -> String {
-    use crate::webxdc::notify::ReminderTarget;
+fn yapp_chat_name(policy: &Policy, target: &crate::yapp_notify::ReminderTarget) -> String {
+    use crate::yapp_notify::ReminderTarget;
     match target {
         ReminderTarget::Direct {
             peer_account_id, ..
@@ -452,10 +452,7 @@ pub(crate) fn yapp_reminder_body(title: &str, body: &str) -> String {
 
 /// The tap target of a Yapp reminder, as `noticeTarget.ts` reads it (the conversation, plus
 /// the Yapp to open there).
-pub(crate) fn yapp_target(
-    target: &crate::webxdc::notify::ReminderTarget,
-    instance: &str,
-) -> String {
+pub(crate) fn yapp_target(target: &crate::yapp_notify::ReminderTarget, instance: &str) -> String {
     let mut value = serde_json::to_value(target).unwrap_or_default();
     if let Some(object) = value.as_object_mut() {
         object.insert("yapp".to_owned(), serde_json::Value::from(instance));
@@ -468,10 +465,10 @@ pub(crate) fn yapp_target(
 /// show the content-free notice; while the app is locked every notice is the locked one.
 pub(crate) fn yapp_reminder_notices(
     policy: &Policy,
-    due: &crate::webxdc::notify::Due,
+    due: &crate::yapp_notify::Due,
     app_locked: bool,
     entry_hidden: bool,
-    chat_locked: impl Fn(&crate::webxdc::notify::ReminderTarget) -> bool,
+    chat_locked: impl Fn(&crate::yapp_notify::ReminderTarget) -> bool,
 ) -> Vec<Notice> {
     let copy = &policy.copy;
     let mut notices = Vec::new();
@@ -509,7 +506,7 @@ pub(crate) fn yapp_reminder_notices(
         .filter(|reminder| yapp_reminder_open(policy, &reminder.target))
         .cloned()
         .collect();
-    if let Some(summary) = crate::webxdc::reminders::missed_summary(&open) {
+    if let Some(summary) = crate::yapp_notify::missed_summary(&open) {
         notices.push(if app_locked {
             locked_notice(policy)
         } else {
@@ -546,7 +543,7 @@ pub(crate) fn yapp_reminder_notices(
 #[cfg(target_os = "android")]
 pub(crate) fn tell_yapp_reminders(
     state: &crate::state::DesktopState,
-    due: &crate::webxdc::notify::Due,
+    due: &crate::yapp_notify::Due,
 ) {
     let Some(account) = state.event_account_id() else {
         return;
@@ -559,12 +556,12 @@ pub(crate) fn tell_yapp_reminders(
     let app_locked = state
         .app_lock_status()
         .map_or(true, |status| status.locked());
-    let chat_locked = |target: &crate::webxdc::notify::ReminderTarget| {
+    let chat_locked = |target: &crate::yapp_notify::ReminderTarget| {
         let key = match target {
-            crate::webxdc::notify::ReminderTarget::Direct {
+            crate::yapp_notify::ReminderTarget::Direct {
                 peer_account_id, ..
             } => format!("dm:{peer_account_id}"),
-            crate::webxdc::notify::ReminderTarget::Channel { space_id, .. } => {
+            crate::yapp_notify::ReminderTarget::Channel { space_id, .. } => {
                 format!("group:{space_id}")
             }
         };

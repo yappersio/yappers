@@ -999,7 +999,7 @@ fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
             let answer = paced.and_then(|()| {
                 notify_schedule(
                     scope,
-                    crate::webxdc::notify::ScheduleRequest {
+                    crate::yapp_notify::ScheduleRequest {
                         id: nid,
                         at,
                         title,
@@ -1125,7 +1125,7 @@ fn notify_paced(
 /// Settings switch is on and the person allowed it. Checked on every call, so a revoke or the
 /// switch takes effect in an open view at once.
 fn notify_gate(scope: &BridgeScope) -> Result<(), &'static str> {
-    use crate::webxdc::notify::{PermissionState, Refusal};
+    use crate::yapp_notify::{PermissionState, Refusal};
     if !scope.yapp.wants_notifications {
         return Err(Refusal::NotGranted.code());
     }
@@ -1133,7 +1133,7 @@ fn notify_gate(scope: &BridgeScope) -> Result<(), &'static str> {
         document.state(
             &scope.yapp.identity,
             &scope.yapp.hash,
-            crate::webxdc::archive::YappPermission::Notifications,
+            crate::yapp_notify::YappPermission::Notifications,
         )
     }) {
         PermissionState::Granted => Ok(()),
@@ -1146,7 +1146,7 @@ fn notify_gate(scope: &BridgeScope) -> Result<(), &'static str> {
 /// document's own checks.
 fn notify_schedule(
     scope: &BridgeScope,
-    request: crate::webxdc::notify::ScheduleRequest,
+    request: crate::yapp_notify::ScheduleRequest,
 ) -> Result<(), &'static str> {
     notify_gate(scope)?;
     if scope.state.chat_lock_blocks(scope.lock) {
@@ -1164,7 +1164,7 @@ fn notify_schedule(
                 &scope.yapp.target,
                 now,
             )
-            .map_err(crate::webxdc::notify::Refusal::code);
+            .map_err(crate::yapp_notify::Refusal::code);
         let changed = answer.is_ok();
         (answer, changed)
     })
@@ -2021,7 +2021,7 @@ mod tests {
                 hash: TEST_HASH.to_owned(),
                 name: "Test app".to_owned(),
                 wants_notifications: true,
-                target: crate::webxdc::notify::ReminderTarget::Direct {
+                target: crate::yapp_notify::ReminderTarget::Direct {
                     peer_account_id: crate::state::encode_id(peer.as_bytes()),
                     message: crate::state::encode_id(&[0x12; 16]),
                 },
@@ -2052,7 +2052,7 @@ mod tests {
         at
     }
 
-    fn pending(scope: &BridgeScope) -> Vec<crate::webxdc::notify::ListedReminder> {
+    fn pending(scope: &BridgeScope) -> Vec<crate::yapp_notify::ListedReminder> {
         scope
             .state
             .yapp_notify()
@@ -2064,7 +2064,7 @@ mod tests {
             document.answer(
                 TEST_IDENTITY,
                 TEST_HASH,
-                crate::webxdc::archive::YappPermission::Notifications,
+                crate::yapp_notify::YappPermission::Notifications,
                 allow,
             );
             ((), true)
@@ -2078,7 +2078,7 @@ mod tests {
         assert_eq!(
             notify_schedule(
                 &scope,
-                crate::webxdc::notify::ScheduleRequest {
+                crate::yapp_notify::ScheduleRequest {
                     id: "r".to_owned(),
                     at: in_an_hour(),
                     title: "t".to_owned(),
@@ -2094,7 +2094,7 @@ mod tests {
         assert_eq!(
             notify_schedule(
                 &scope,
-                crate::webxdc::notify::ScheduleRequest {
+                crate::yapp_notify::ScheduleRequest {
                     id: "r0".to_owned(),
                     at: in_an_hour(),
                     title: "t".to_owned(),
