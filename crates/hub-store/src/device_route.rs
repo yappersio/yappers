@@ -355,7 +355,11 @@ pub(crate) fn admit_in_write(
         .get(key.as_slice())?
         .map(|value| value.value().to_vec());
     if expected.is_none() {
-        prune_inactive_rows(&mut table, authority)?;
+        prune_inactive_rows(
+            &mut table,
+            authority.account_id(),
+            &active_selectors(authority),
+        )?;
     }
     let usage = state::usage(&table)?;
     let current = expected
@@ -478,7 +482,11 @@ fn resolve_peer_route_in_write(
         .get(key.as_slice())?
         .map(|value| value.value().to_vec());
     if expected.is_none() && advertised.is_some() {
-        prune_inactive_rows(&mut table, authority)?;
+        prune_inactive_rows(
+            &mut table,
+            authority.account_id(),
+            &active_selectors(authority),
+        )?;
     }
     let usage = state::usage(&table)?;
     let current = expected
@@ -576,15 +584,31 @@ fn failover_route_rejection_in_write(
     Ok(None)
 }
 
-/// Drops the rows of `authority`'s account whose device generation its current manifest does
-/// not list: such a route can never be admitted or dialled again (admission requires an active
-/// device), so it is history, not state.
-fn prune_inactive_rows(
-    table: &mut redb::Table<&[u8], &[u8]>,
-    authority: &GovernanceAuthoritySnapshot,
-) -> Result<(), DeviceRouteStoreError> {
-    let account = authority.account_id();
-    let active = authority.manifest().id_body.active_devices.as_slice();
+/// The device generations `authority`'s manifest lists. Every caller passes the freshest
+/// authority its write knows: `admit` and the prepared paths check it is current (or the one
+/// being applied) in the same write, the dial paths assert the peer's current frontier.
+pub(super) fn active_selectors(authority: &GovernanceAuthoritySnapshot) -> Vec<(DeviceId, u32)> {
+    authority
+        .manifest()
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .map(|entry| (entry.device_id, entry.device_generation))
+        .collect()
+}
+
+/// The keys and value sizes of `account`'s rows whose device generation `active` does not list:
+/// such a route can never be admitted or dialled again (admission requires an active device),
+/// so it is history, not state.
+fn inactive_rows<T>(
+    table: &T,
+    account: AccountId,
+    active: &[(DeviceId, u32)],
+) -> Result<Vec<(Vec<u8>, usize)>, DeviceRouteStoreError>
+where
+    T: ReadableTable<&'static [u8], &'static [u8]>,
+{
     let start = selector_key(DeviceRouteSelector {
         account_id: account,
         device_id: DeviceId::from_bytes([0; DeviceId::BYTE_LEN]),
@@ -592,7 +616,7 @@ fn prune_inactive_rows(
     });
     let mut inactive = Vec::new();
     for entry in table.range(start.as_slice()..)? {
-        let (key, _) = entry?;
+        let (key, value) = entry?;
         let key = key.value();
         if !key.starts_with(account.as_bytes()) {
             break;
@@ -601,14 +625,42 @@ fn prune_inactive_rows(
         let Ok(selector) = selector_from_key(key) else {
             continue;
         };
-        if !active.iter().any(|entry| {
-            entry.device_id == selector.device_id
-                && entry.device_generation == selector.device_generation
-        }) {
-            inactive.push(key.to_vec());
+        if !active.contains(&(selector.device_id, selector.device_generation)) {
+            inactive.push((key.to_vec(), value.value().len()));
         }
     }
-    for key in inactive {
+    Ok(inactive)
+}
+
+/// The table's usage once `account`'s inactive rows are dropped: what a new row of that account
+/// is checked against, so device history never refuses it.
+pub(super) fn usage_without_inactive<T>(
+    table: &T,
+    account: AccountId,
+    active: &[(DeviceId, u32)],
+) -> Result<TableUsage, DeviceRouteStoreError>
+where
+    T: ReadableTable<&'static [u8], &'static [u8]>,
+{
+    let mut usage = state::usage(table)?;
+    for (_, bytes) in inactive_rows(table, account, active)? {
+        usage.rows = usage.rows.saturating_sub(1);
+        usage.bytes = usage.bytes.saturating_sub(bytes);
+        if let Some(entry) = usage.accounts.get_mut(&account) {
+            entry.rows = entry.rows.saturating_sub(1);
+            entry.bytes = entry.bytes.saturating_sub(bytes);
+        }
+    }
+    Ok(usage)
+}
+
+/// Drops `account`'s rows whose device generation `active` does not list.
+pub(super) fn prune_inactive_rows(
+    table: &mut redb::Table<&[u8], &[u8]>,
+    account: AccountId,
+    active: &[(DeviceId, u32)],
+) -> Result<(), DeviceRouteStoreError> {
+    for (key, _) in inactive_rows(table, account, active)? {
         table.remove(key.as_slice())?;
     }
     Ok(())

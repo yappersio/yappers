@@ -215,3 +215,90 @@ fn a_retired_peers_routes_go_unless_another_local_account_holds_it() {
     write.commit().unwrap();
     assert_eq!(account_rows(&store, peer), 0);
 }
+
+/// Review 2026-11-30 (A6): the prepared admission paths (manifest adoption, accepted contacts,
+/// HubCards) are not refused by device history either, and drop it when they write; a stale
+/// authority never prunes, because admission refuses it first.
+#[test]
+fn prepared_admission_ignores_and_drops_device_history_and_stale_authority_never_prunes() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let root = AccountMnemonic::import(MNEMONIC)
+        .unwrap()
+        .derive_root_signing_key()
+        .unwrap();
+    let account = root.account_id();
+    let first = DeviceKeyBundle::generate(1, &mut PatternEntropy(10)).unwrap();
+    let first_auth = root
+        .authorize_device(
+            &first,
+            IrohEndpointId::from_bytes([41; 32]),
+            GovernanceRefs::new(Vec::new()).unwrap(),
+            0,
+        )
+        .unwrap();
+    store.governance().append(&first_auth, &[]).unwrap();
+    let stale = validate_complete_governance(account, std::slice::from_ref(&first_auth))
+        .unwrap()
+        .authority_snapshot()
+        .unwrap();
+    store
+        .device_routes()
+        .admit(&stale, &route(account, &first), 200)
+        .unwrap();
+    let first_key = selector_key(super::DeviceRouteSelector {
+        account_id: account,
+        device_id: first.device_id(),
+        device_generation: first.generation(),
+    });
+    fill_history(
+        &store,
+        account,
+        &first_key,
+        2 * MAX_DEVICE_ROUTES_PER_ACCOUNT,
+    );
+    let second = DeviceKeyBundle::generate(1, &mut PatternEntropy(60)).unwrap();
+    let second_auth = root
+        .authorize_device(
+            &second,
+            IrohEndpointId::from_bytes([42; 32]),
+            GovernanceRefs::new(vec![first_auth.unsigned.governance_op_id]).unwrap(),
+            1,
+        )
+        .unwrap();
+    store
+        .governance()
+        .append(&second_auth, &[first_auth.unsigned.governance_op_id])
+        .unwrap();
+    let current = validate_complete_governance(account, &[first_auth, second_auth])
+        .unwrap()
+        .authority_snapshot()
+        .unwrap();
+    // A stale authority is refused before it could prune anything.
+    assert!(matches!(
+        store
+            .device_routes()
+            .admit(&stale, &route(account, &second), 300),
+        Err(super::DeviceRouteStoreError::DeviceNotActive)
+            | Err(super::DeviceRouteStoreError::GovernanceChanged)
+    ));
+    assert_eq!(
+        account_rows(&store, account),
+        2 * MAX_DEVICE_ROUTES_PER_ACCOUNT + 1
+    );
+    let read = store.database().begin_read().unwrap();
+    let prepared = super::prepared::prepare_route_admission_in_read(
+        &read,
+        &current,
+        &route(account, &second),
+        300,
+    )
+    .unwrap();
+    drop(read);
+    let write = store.database().begin_write().unwrap();
+    let checked =
+        super::prepared::check_route_admission_in_write(&write, &current, &prepared).unwrap();
+    super::prepared::apply_checked_route_admission_in_write(checked).unwrap();
+    write.commit().unwrap();
+    assert_eq!(account_rows(&store, account), 2);
+}
