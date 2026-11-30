@@ -98,6 +98,8 @@ impl Store {
         )
         .map_err(|_| StoreError::Auth)?;
         crate::dormancy::touch_slot_tx(tx, access.allocation, access.slot, now)?;
+        // A record written is real use (`standing.rs`).
+        crate::standing::mark_use(tx, access.allocation)?;
         self.put_publication_page(tx, access.allocation, &access.plan, request, &head, now)
     }
 

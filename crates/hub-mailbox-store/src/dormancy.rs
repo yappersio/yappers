@@ -51,7 +51,6 @@ pub(crate) fn touch_slot_tx(
     slot: SlotId,
     now: u64,
 ) -> Result<()> {
-    crate::standing::mark_active(tx, allocation)?;
     let mut row = load_slot(tx, allocation, slot)?;
     let today = u32::try_from(now / DAY_MS).map_err(|_| StoreError::Clock)?;
     if row.state == SlotState::ACTIVE && row.last_seen_day >= today {

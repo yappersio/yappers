@@ -299,17 +299,28 @@ impl Fixture {
 
     /// Grants the fixture writer a second contact tag `tag`: another friend.
     pub(crate) fn add_grant(&self, tag: u8, request: u8) -> GrantId {
+        self.set_grant(tag, request, 1, GrantState::ACTIVE)
+    }
+
+    /// Writes revision `revision` of the contact grant `tag` in `state`.
+    pub(crate) fn set_grant(
+        &self,
+        tag: u8,
+        request: u8,
+        revision: u32,
+        state: GrantState,
+    ) -> GrantId {
         let id =
             hub_core::mailbox::allocation_binding::grant_id(self.allocation, &[tag; 32]).unwrap();
         let grant = Grant {
             id,
             write_key: self.writer.public_key().into_bytes(),
-            revision: 1,
+            revision,
             max_items: 2500,
             max_bytes: 4 * 1024 * 1024,
             message_wakes_per_hour: 120,
             call_wakes_per_hour: 100,
-            state: GrantState::ACTIVE,
+            state,
             ext: Default::default(),
         };
         let update = GrantUpdate {
@@ -339,6 +350,7 @@ impl Fixture {
     pub(crate) fn establish(&self) {
         let standing = crate::standing::Standing {
             active: crate::standing::ESTABLISHED_AGE_DAYS,
+            active_days: crate::standing::ACTIVE_DAY_COUNT,
             ..crate::standing::Standing::new(0)
         };
         self.store
