@@ -6,7 +6,10 @@
 //! the feature stays off there.
 
 use tauri::{AppHandle, Manager};
-use webkit2gtk::{SettingsExt, WebContextExt, WebViewExt as WebkitViewExt, WebsiteDataManagerExt};
+use webkit2gtk::{
+    PermissionRequestExt, SettingsExt, WebContextExt, WebViewExt as WebkitViewExt,
+    WebsiteDataManagerExt,
+};
 use wry::{ProxyConfig, ProxyEndpoint, WebContext, WebView, WebViewExtUnix};
 
 use super::{Availability, OpenView, ViewRequest};
@@ -65,6 +68,14 @@ pub(super) fn build(app: &AppHandle, request: ViewRequest) -> Result<OpenView, S
     settings.set_enable_webrtc(false);
     settings.set_enable_media_stream(false);
     settings.set_enable_page_cache(false);
+    // Hostile audit YI-3, as Android does: no engine dialog over the host -- each one is handled
+    // here unanswered, so `alert` returns, `confirm` is false and `prompt` is null -- and every
+    // permission request (notifications included) is denied.
+    webkit.connect_script_dialog(|_view, _dialog| true);
+    webkit.connect_permission_request(|_view, request| {
+        request.deny();
+        true
+    });
     if let Some(manager) = webkit
         .context()
         .and_then(|context| context.website_data_manager())
