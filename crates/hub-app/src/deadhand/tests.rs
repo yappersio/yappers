@@ -843,6 +843,7 @@ fn a_pending_wipe_is_read_without_arming_it() {
     let progress = Progress {
         anchor_ms: T0,
         counted_ms: 3 * DAY_MS,
+        wall_only_ms: 3 * DAY_MS,
         seen_ms: due,
         armed_at_ms: Some(3 * DAY_MS),
     };
@@ -1227,10 +1228,11 @@ fn at_monotonic(monotonic_ms: u64) {
     TEST_MONOTONIC_MS.with(|cell| cell.set(Some(monotonic_ms)));
 }
 
-/// CLK-A7: a wall clock that jumps years ahead while the app runs counts nothing: no arming, no
-/// wipe a day on. Real inactivity, on the monotonic clock, still arms and wipes.
+/// CLK-A7: a wall clock that jumps years ahead while the app runs counts as wall-only time, as a
+/// suspend does, and arms the wipe; set right again before the grace ends, it takes the jump
+/// back: no wipe, a day on or later. Real inactivity, on the monotonic clock, still wipes.
 #[test]
-fn a_forward_wall_jump_while_running_never_wipes() {
+fn a_forward_wall_jump_corrected_while_running_never_wipes() {
     let directory = tempfile::tempdir().unwrap();
     let app = HubApp::open(Some(directory.path())).unwrap();
     store(
@@ -1244,22 +1246,82 @@ fn a_forward_wall_jump_while_running_never_wipes() {
     let hour = 60 * 60 * 1_000;
     at_monotonic(0);
     assert!(!app.deadhand_inactivity_due(T0 + hour));
-    let jumped = T0 + 4 * 365 * DAY_MS;
     at_monotonic(hour);
-    assert!(!app.deadhand_inactivity_due(jumped));
+    assert!(!app.deadhand_inactivity_due(T0 + 4 * 365 * DAY_MS));
+    assert!(
+        armed(directory.path()),
+        "the jump counts as a suspend would"
+    );
+    at_monotonic(2 * hour);
+    assert!(!app.deadhand_inactivity_due(T0 + 2 * hour));
     assert!(
         !armed(directory.path()),
-        "a jump while running arms nothing"
+        "set right, the jump is taken back"
     );
-    at_monotonic(hour + WIPE_GRACE_MS);
-    assert!(!app.deadhand_inactivity_due(jumped + WIPE_GRACE_MS));
+    at_monotonic(2 * hour + WIPE_GRACE_MS);
+    assert!(!app.deadhand_inactivity_due(T0 + 2 * hour + WIPE_GRACE_MS));
 
     // Three days of real inactivity in all arm it, and a grace more wipes.
     at_monotonic(3 * DAY_MS);
-    assert!(!app.deadhand_inactivity_due(jumped + 3 * DAY_MS - hour));
+    assert!(!app.deadhand_inactivity_due(T0 + 3 * DAY_MS));
     assert!(armed(directory.path()));
     at_monotonic(3 * DAY_MS + WIPE_GRACE_MS);
-    assert!(app.deadhand_inactivity_due(jumped + 3 * DAY_MS - hour + WIPE_GRACE_MS));
+    assert!(app.deadhand_inactivity_due(T0 + 3 * DAY_MS + WIPE_GRACE_MS));
+    TEST_MONOTONIC_MS.with(|cell| cell.set(None));
+}
+
+/// CLK-A7 review: a laptop suspended with the app open and locked stops the monotonic clock
+/// while the wall clock runs on. The suspended days count: the wipe arms on waking past the
+/// period and wipes a grace later.
+#[test]
+fn a_suspend_with_the_app_open_counts() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    store(
+        directory.path(),
+        StoredDeadhand {
+            inactivity_days: Some(3),
+            last_unlocked_ms: T0,
+            ..StoredDeadhand::default()
+        },
+    );
+    let hour = 60 * 60 * 1_000;
+    at_monotonic(0);
+    assert!(!app.deadhand_inactivity_due(T0 + hour));
+    // Ten days suspended: the monotonic clock moved a minute.
+    at_monotonic(60_000);
+    assert!(!app.deadhand_inactivity_due(T0 + 10 * DAY_MS));
+    assert!(armed(directory.path()));
+    at_monotonic(60_000 + WIPE_GRACE_MS);
+    assert!(app.deadhand_inactivity_due(T0 + 10 * DAY_MS + WIPE_GRACE_MS));
+    TEST_MONOTONIC_MS.with(|cell| cell.set(None));
+}
+
+/// CLK-A7 review: a wall clock set back a day every day takes back no time the monotonic clock
+/// counted, so the wipe still comes on time.
+#[test]
+fn a_clock_set_back_every_day_still_wipes_on_time() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    store(
+        directory.path(),
+        StoredDeadhand {
+            inactivity_days: Some(3),
+            last_unlocked_ms: T0,
+            ..StoredDeadhand::default()
+        },
+    );
+    let hour = 60 * 60 * 1_000;
+    at_monotonic(0);
+    assert!(!app.deadhand_inactivity_due(T0 + hour));
+    // Each day the wall clock is set back to the same time.
+    for day in 1..=3 {
+        at_monotonic(day * DAY_MS);
+        assert!(!app.deadhand_inactivity_due(T0 + hour));
+    }
+    assert!(armed(directory.path()), "three real days arm it");
+    at_monotonic(4 * DAY_MS);
+    assert!(app.deadhand_inactivity_due(T0 + hour));
     TEST_MONOTONIC_MS.with(|cell| cell.set(None));
 }
 

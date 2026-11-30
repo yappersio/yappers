@@ -31,13 +31,15 @@
 //!
 //!   CLK-A7: the period is the inactive time this device counted, not the
 //!   distance between two wall readings ([`Progress`]). While the app runs,
-//!   each check counts the monotonic time since the last one, so a wall
-//!   clock that jumps while it runs counts nothing; between runs (the device
-//!   off, the app closed) only the wall clock can tell, so it counts there.
-//!   A wall clock seen moving back takes back what a jump forward counted, so
-//!   a jump corrected before the grace ends never wipes, and an activity
-//!   signed on a clock since set back never postpones the wipe by more than
-//!   one period.
+//!   each check counts the monotonic time since the last one; where the wall
+//!   clock ran further (a suspend, where the monotonic clock stops, or a
+//!   jump), and between runs (the device off, the app closed), the wall
+//!   clock's lead counts too, kept apart as counted by the wall alone. A wall
+//!   clock seen moving back takes back at most that wall-only part, never
+//!   time the monotonic clock counted: a jump corrected before the grace
+//!   ends never wipes, a clock set back again and again never postpones the
+//!   wipe, and an activity signed on a clock since set back postpones it by
+//!   one period at most.
 //!
 //! Turning a trigger on needs proof that the account outlives the wipe:
 //! three recovery words from this device's root vault, or another active
@@ -1074,6 +1076,9 @@ fn inactivity_wipe_pending(data_dir: &Path, now_ms: u64) -> bool {
 struct Progress {
     anchor_ms: u64,
     counted_ms: u64,
+    /// The part of `counted_ms` only the wall clock vouches for: between runs, and where it ran
+    /// ahead of the monotonic clock within one. A wall clock moving back takes back this alone.
+    wall_only_ms: u64,
     seen_ms: u64,
     armed_at_ms: Option<u64>,
 }
@@ -1091,6 +1096,7 @@ impl Progress {
         Self {
             anchor_ms,
             counted_ms: 0,
+            wall_only_ms: 0,
             seen_ms: anchor_ms,
             armed_at_ms: None,
         }
@@ -1110,28 +1116,44 @@ impl Progress {
         write_synced(&data_dir.join(PROGRESS_FILE), &self.encode())
     }
 
-    fn encode(&self) -> [u8; 40] {
-        let mut bytes = [0; 40];
+    fn encode(&self) -> [u8; 48] {
+        let mut bytes = [0; 48];
         bytes[..8].copy_from_slice(PROGRESS_MAGIC);
         bytes[8..16].copy_from_slice(&self.anchor_ms.to_be_bytes());
         bytes[16..24].copy_from_slice(&self.counted_ms.to_be_bytes());
-        bytes[24..32].copy_from_slice(&self.seen_ms.to_be_bytes());
-        bytes[32..].copy_from_slice(&self.armed_at_ms.unwrap_or(u64::MAX).to_be_bytes());
+        bytes[24..32].copy_from_slice(&self.wall_only_ms.to_be_bytes());
+        bytes[32..40].copy_from_slice(&self.seen_ms.to_be_bytes());
+        bytes[40..].copy_from_slice(&self.armed_at_ms.unwrap_or(u64::MAX).to_be_bytes());
         bytes
     }
 
     fn decode(bytes: &[u8]) -> Option<Self> {
-        let bytes: &[u8; 40] = bytes.try_into().ok()?;
+        let bytes: &[u8; 48] = bytes.try_into().ok()?;
         if &bytes[..8] != PROGRESS_MAGIC {
             return None;
         }
         let read = |at: usize| u64::from_be_bytes(bytes[at..at + 8].try_into().unwrap_or_default());
-        Some(Self {
+        let progress = Self {
             anchor_ms: read(8),
             counted_ms: read(16),
-            seen_ms: read(24),
-            armed_at_ms: Some(read(32)).filter(|armed| *armed != u64::MAX),
-        })
+            wall_only_ms: read(24),
+            seen_ms: read(32),
+            armed_at_ms: Some(read(40)).filter(|armed| *armed != u64::MAX),
+        };
+        (progress.wall_only_ms <= progress.counted_ms).then_some(progress)
+    }
+
+    /// Counts `ms` the wall clock alone vouches for.
+    fn count_wall_only(&mut self, ms: u64) {
+        self.counted_ms = self.counted_ms.saturating_add(ms);
+        self.wall_only_ms = self.wall_only_ms.saturating_add(ms);
+    }
+
+    /// Takes back up to `ms` of the wall-only count: the wall clock moved back by `ms`.
+    fn take_back(&mut self, ms: u64) {
+        let taken = ms.min(self.wall_only_ms);
+        self.counted_ms -= taken;
+        self.wall_only_ms -= taken;
     }
 
     /// The progress after a check at `now_ms` of a timer of `days`, and whether it wipes.
@@ -1139,19 +1161,20 @@ impl Progress {
     fn advance(mut self, days: u16, now_ms: u64, run: Option<(RunSample, u64)>) -> (Self, bool) {
         match run.filter(|(sample, _)| sample.wall_ms == self.seen_ms) {
             Some((sample, monotonic_ms)) => {
-                // One run: the monotonic clock counts. A wall clock that fell behind it moved
-                // back by the difference: that much counted forward earlier is taken back.
+                // One run: the monotonic clock counts. Where the wall clock ran further (a
+                // suspend stops the monotonic clock), its lead counts as wall-only; where it
+                // fell behind, it moved back, and takes back as much of the wall-only count.
                 let elapsed = monotonic_ms.saturating_sub(sample.monotonic_ms);
                 self.counted_ms = self.counted_ms.saturating_add(elapsed);
-                let back = self.seen_ms.saturating_add(elapsed).saturating_sub(now_ms);
-                if back > CLOCK_STEP_TOLERANCE_MS {
-                    self.counted_ms = self.counted_ms.saturating_sub(back);
+                let expected = self.seen_ms.saturating_add(elapsed);
+                if now_ms > expected.saturating_add(CLOCK_STEP_TOLERANCE_MS) {
+                    self.count_wall_only(now_ms - expected);
+                } else if expected > now_ms.saturating_add(CLOCK_STEP_TOLERANCE_MS) {
+                    self.take_back(expected - now_ms);
                 }
             }
-            None if now_ms >= self.seen_ms => {
-                self.counted_ms = self.counted_ms.saturating_add(now_ms - self.seen_ms);
-            }
-            None => self.counted_ms = self.counted_ms.saturating_sub(self.seen_ms - now_ms),
+            None if now_ms >= self.seen_ms => self.count_wall_only(now_ms - self.seen_ms),
+            None => self.take_back(self.seen_ms - now_ms),
         }
         self.seen_ms = now_ms;
         let period = u64::from(days).saturating_mul(DAY_MS);
