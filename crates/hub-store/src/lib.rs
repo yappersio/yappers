@@ -51,6 +51,8 @@ pub fn sync_directory(path: &std::path::Path) -> std::io::Result<()> {
 }
 
 mod accepted_contact_manifest_adoption;
+mod queue_clock;
+pub use queue_clock::{MAX_GAP_CREDIT_MS, QueueClock, QueueNow};
 mod accepted_contact_route;
 mod account_backup;
 mod account_backup_adoption;

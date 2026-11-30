@@ -22,8 +22,9 @@ pub const UNDELIVERED_AFTER_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
 /// given up. Bound class: latest-state queue; time frees it.
 pub const UNDELIVERED_CONTROL_AFTER_MS: u64 = 365 * 24 * 60 * 60 * 1_000;
 
-/// The queue times at or before which deliveries are given up, by kind; `None` gives up none of
-/// that kind on this page.
+/// The queue times (by the store's queue clock, [`crate::QueueClock`], never the message's own
+/// stamp) at or before which deliveries are given up, by kind; `None` gives up none of that kind
+/// on this page.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GiveUpCutoffs {
     /// Generic packets (messages) queued at or before this.
@@ -72,7 +73,7 @@ impl OutboxRepository<'_> {
                 } else {
                     cutoffs.controls_before_ms
                 };
-                cutoff.is_some_and(|cutoff| meta.created_at_ms <= cutoff)
+                cutoff.is_some_and(|cutoff| meta.queued_at_ms <= cutoff)
             },
         )
     }

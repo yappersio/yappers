@@ -75,12 +75,22 @@ pub struct Store {
     pub(crate) account_evidence_oracle:
         Mutex<std::collections::BTreeMap<hub_core::ids::AccountId, (u64, [u8; 32])>>,
     content_lease_clock: Instant,
+    /// The outbox queue clock (never-brick R4).
+    queue_clock: crate::queue_clock::QueueClock,
     /// The earliest time a stored last-seen row can expire (see `room_scoped_last_seen`):
     /// 0 until the first prune of this process reads the table.
     pub(crate) room_scoped_last_seen_expiry: AtomicU64,
     /// One lock per outbox sender: its enqueues run one at a time (see `outbox`).
     outbox_sender_locks: Mutex<Vec<(crate::SenderSelector, std::sync::Arc<Mutex<()>>)>>,
     _lock: InstanceLock,
+}
+
+impl Store {
+    /// The clock outbox queue times are recorded and measured with (never-brick R4).
+    #[must_use]
+    pub fn queue_clock(&self) -> &crate::queue_clock::QueueClock {
+        &self.queue_clock
+    }
 }
 
 impl Store {
@@ -155,6 +165,7 @@ impl Store {
         instance_lock: InstanceLock,
     ) -> StoreResult<Self> {
         let data_key = crate::data_key::for_data_dir(data_dir.path())?;
+        let queue_clock = crate::queue_clock::QueueClock::open(data_dir.path());
         let store = Self {
             data_key,
             data_dir,
@@ -186,6 +197,7 @@ impl Store {
             #[cfg(test)]
             account_evidence_oracle: Mutex::new(std::collections::BTreeMap::new()),
             content_lease_clock: Instant::now(),
+            queue_clock,
             room_scoped_last_seen_expiry: AtomicU64::new(0),
             outbox_sender_locks: Mutex::new(Vec::new()),
             _lock: instance_lock,

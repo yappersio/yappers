@@ -590,6 +590,7 @@ impl<'store> OutboxRepository<'store> {
                 to_account,
                 active_revision: 0,
                 created_at_ms: envelope.created_at_ms,
+                queued_at_ms: self.store.queue_clock().now(),
                 queue_seq: allocation.packet_seq,
                 attempt_count: 0,
                 next_retry_at_ms: first_retry_at_ms(envelope.created_at_ms),

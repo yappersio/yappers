@@ -8,8 +8,9 @@
 //!   and a receipt that still arrives later turns it into delivered. The delivery retry
 //!   runtime's idle sweep walks each account's pending rows one bounded page at a time
 //!   ([`UndeliveredSweep`]), so the cost is linear in pending work and spread over time.
-//! - The age is never read from one wall-clock reading alone, so a clock jumped forward gives
-//!   up nothing ([`SweepClock`]).
+//! - The age is measured from the delivery's queue time by the store's queue clock
+//!   ([`hub_store::QueueClock`]), never from the message's own stamp or one wall-clock reading:
+//!   a clock jumped forward or set back neither gives up fresh work nor holds old work.
 //! - When a friendship ends, its pending messages are cancelled at once
 //!   ([`cancel_pending_messages`]); its friend controls stay so the peer learns of the end.
 
@@ -28,46 +29,12 @@ use crate::{HubApp, StateInvalidationScope};
 /// The rest between two full passes over an account's pending deliveries.
 const PASS_REST: Duration = Duration::from_secs(60 * 60);
 
-/// The time a give-up compares queue times against, robust against a clock jump.
-///
-/// With our servers' agreed offset ([`crate::message_clock::MessageClock`]) it is the agreed
-/// time: a local clock moved forward is corrected back. Without one, it is the wall time when
-/// this sweep first ran plus the monotonic time since, and a kind's window applies only once
-/// that much monotonic time has really passed: every delivery that existed at the anchor is
-/// then at least that old, however wrong the wall clock was at the anchor, and one jumped
-/// after it moves nothing.
-#[derive(Default)]
-struct SweepClock {
-    anchor: Option<(u64, Instant)>,
-}
-
-impl SweepClock {
-    fn cutoffs(
-        &mut self,
-        agreed_now_ms: Option<u64>,
-        raw_now_ms: u64,
-        now: Instant,
-    ) -> GiveUpCutoffs {
-        let window = |now_ms: u64, after: u64| now_ms.checked_sub(after);
-        if let Some(agreed) = agreed_now_ms {
-            return GiveUpCutoffs {
-                messages_before_ms: window(agreed, UNDELIVERED_AFTER_MS),
-                controls_before_ms: window(agreed, UNDELIVERED_CONTROL_AFTER_MS),
-            };
-        }
-        let (anchor_ms, anchor_at) = *self.anchor.get_or_insert((raw_now_ms, now));
-        let elapsed =
-            u64::try_from(now.saturating_duration_since(anchor_at).as_millis()).unwrap_or(u64::MAX);
-        let anchored = anchor_ms.saturating_add(elapsed);
-        let proven = |after: u64| {
-            (elapsed >= after)
-                .then(|| window(anchored, after))
-                .flatten()
-        };
-        GiveUpCutoffs {
-            messages_before_ms: proven(UNDELIVERED_AFTER_MS),
-            controls_before_ms: proven(UNDELIVERED_CONTROL_AFTER_MS),
-        }
+/// The cutoffs at queue-clock reading `now_ms` ([`hub_store::QueueClock`]): the same clock the
+/// queue times were recorded with, jump-bounded and kept across restarts.
+fn cutoffs_at(now_ms: u64) -> GiveUpCutoffs {
+    GiveUpCutoffs {
+        messages_before_ms: now_ms.checked_sub(UNDELIVERED_AFTER_MS),
+        controls_before_ms: now_ms.checked_sub(UNDELIVERED_CONTROL_AFTER_MS),
     }
 }
 
@@ -82,13 +49,12 @@ struct Place {
 #[derive(Default)]
 pub(crate) struct UndeliveredSweep {
     places: BTreeMap<AccountId, Place>,
-    clock: SweepClock,
 }
 
 impl UndeliveredSweep {
-    /// Gives up one page of `local`'s deliveries past their kind's window at `raw_now_ms` (the
-    /// local clock), unless its last full pass ended less than [`PASS_REST`] ago. Answers how
-    /// many it gave up.
+    /// Gives up one page of `local`'s deliveries past their kind's window by the store's queue
+    /// clock, unless its last full pass ended less than [`PASS_REST`] ago (`now`); `raw_now_ms`
+    /// stamps the terminal rows. Answers how many it gave up.
     pub(crate) fn step(
         &mut self,
         app: &HubApp,
@@ -96,11 +62,7 @@ impl UndeliveredSweep {
         raw_now_ms: u64,
         now: Instant,
     ) -> usize {
-        let agreed = app
-            .message_clock()
-            .offset_ms(raw_now_ms)
-            .map(|offset| hub_core::message_clock::corrected(raw_now_ms, offset));
-        let cutoffs = self.clock.cutoffs(agreed, raw_now_ms, now);
+        let cutoffs = cutoffs_at(app.store().queue_clock().now());
         let place = self.places.entry(local).or_default();
         if place.rest_until.is_some_and(|until| now < until) {
             return 0;
@@ -199,49 +161,16 @@ pub(crate) fn cancel_pending_messages(
 mod tests {
     use super::*;
 
-    const DAY_MS: u64 = 24 * 60 * 60 * 1_000;
-
-    /// Never-brick R4: without an agreed time, a wall clock jumped a year forward gives up
-    /// nothing until that much time has really passed.
-    #[tokio::test(start_paused = true)]
-    async fn a_forward_clock_jump_gives_up_nothing_without_real_time() {
-        let mut clock = SweepClock::default();
-        let start = 1_800_000_000_000;
-        let now = Instant::now();
-        assert_eq!(clock.cutoffs(None, start, now), GiveUpCutoffs::default());
-        // The wall clock jumps a year ahead a minute later: still nothing.
-        let jumped = start + 400 * DAY_MS;
-        let later = now + Duration::from_secs(60);
-        assert_eq!(clock.cutoffs(None, jumped, later), GiveUpCutoffs::default());
-        // Thirty real days on: messages from before the anchor are due, controls not yet.
-        let month = now + Duration::from_millis(UNDELIVERED_AFTER_MS);
-        let cutoffs = clock.cutoffs(None, jumped + 30 * DAY_MS, month);
-        assert_eq!(cutoffs.messages_before_ms, Some(start));
-        assert_eq!(cutoffs.controls_before_ms, None);
-        // A year of real time: controls too.
-        let year = now + Duration::from_millis(UNDELIVERED_CONTROL_AFTER_MS);
-        let cutoffs = clock.cutoffs(None, jumped, year);
-        assert_eq!(
-            cutoffs.controls_before_ms,
-            Some(start),
-            "anchored on the first reading, not the jumped one"
-        );
-    }
-
-    /// Never-brick R4: with our servers' agreed time, the windows read from it, not from the
-    /// local clock.
+    /// Messages give up after thirty days and controls after a year of queue-clock time.
     #[test]
-    fn the_agreed_time_sets_the_windows() {
-        let mut clock = SweepClock::default();
-        let agreed = 1_800_000_000_000;
-        let cutoffs = clock.cutoffs(Some(agreed), agreed + 400 * DAY_MS, Instant::now());
-        assert_eq!(
-            cutoffs.messages_before_ms,
-            Some(agreed - UNDELIVERED_AFTER_MS)
-        );
+    fn the_windows_read_from_the_queue_clock() {
+        let now = 1_800_000_000_000;
+        let cutoffs = cutoffs_at(now);
+        assert_eq!(cutoffs.messages_before_ms, Some(now - UNDELIVERED_AFTER_MS));
         assert_eq!(
             cutoffs.controls_before_ms,
-            Some(agreed - UNDELIVERED_CONTROL_AFTER_MS)
+            Some(now - UNDELIVERED_CONTROL_AFTER_MS)
         );
+        assert_eq!(cutoffs_at(1), GiveUpCutoffs::default());
     }
 }
