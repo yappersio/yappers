@@ -1327,6 +1327,7 @@ pub fn run() {
             #[cfg(feature = "runtime-e2e")]
             runtime_e2e::runtime_e2e_store_fingerprint,
             composer_attachment_commands::add_dropped_dm_attachments,
+            composer_attachment_commands::stage_forwarded_attachment,
             mailbox_commands::mailbox_settings,
             mailbox_commands::check_mailbox_change,
             mailbox_commands::confirm_mailbox_change,

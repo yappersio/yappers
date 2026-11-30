@@ -55,6 +55,7 @@ import { botCommandsMessages } from "./botCommands";
 import { botMessagesMessages } from "./botMessages";
 import { botsMessages } from "./bots";
 import { threadsMessages } from "./threads";
+import { forwardMessages } from "./forward";
 import { screenShareMessages } from "./screenShare";
 import { settingsMessages } from "./settings";
 import { sharedContentMessages } from "./sharedContent";
@@ -103,6 +104,7 @@ export const frCatalog: MessageCatalog = isolateCatalog({
   botMessages: botMessagesMessages,
   bots: botsMessages,
   threads: threadsMessages,
+  forward: forwardMessages,
   dmFiles: dmFilesMessages,
   downloads: downloadsMessages,
   composer: composerMessages,

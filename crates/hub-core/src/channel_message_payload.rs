@@ -273,6 +273,10 @@ extensions! {
         /// Up to three rows of buttons or a select menu a bot's message carries. Even: an
         /// older build shows the text.
         30 => components: crate::bot_messages::BotComponents,
+        /// The author forwarded this message from another chat: a display-only label, never
+        /// the original author or chat. Only a create's value counts. Even: an older build
+        /// shows the message without the label.
+        32 => forwarded: (),
     }
 }
 

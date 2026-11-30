@@ -42,6 +42,7 @@ pub(crate) const TARGETS: &[(&str, TargetSpec)] = &[
     ),
     ("remove_download", TargetSpec::Download("target")),
     ("stage_pasted_attachment", TargetSpec::PasteHeader),
+    ("stage_forwarded_attachment", TargetSpec::Typed("source")),
     ("send_packet", TargetSpec::Field("peerAccountId", DM)),
     (
         "send_direct_message",

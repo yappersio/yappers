@@ -4326,6 +4326,27 @@ impl ScopedRoomUseCases {
         )
     }
 
+    /// Sends `text` forwarded from another chat as a new message of this account in
+    /// `channel_id` of `room_id`: the payload's even field 32 labels it forwarded, display only,
+    /// naming neither the original author nor the chat. It carries no references (a mention of
+    /// the source chat means nothing here), no reply and no thread; every send check a normal
+    /// message meets still applies -- read access, `send_message`, probation, slow mode, the
+    /// word filter and AutoMod.
+    pub fn send_forwarded_text(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        text: &str,
+        now_ms: u64,
+    ) -> Result<ScopedMessageSent, ScopedRoomError> {
+        let mut payload = channel_message_payload(text, &[])?;
+        payload.ext.forwarded = Some(());
+        self.author_message(
+            device, room_id, channel_id, text, payload, None, None, now_ms, true, None,
+        )
+    }
+
     /// Runs a bot's slash command in `channel_id` of `room_id` (docs/design/bot-accounts.md,
     /// "Commands"), in the thread `thread` when one is named: one `MESSAGE_CREATED` whose payload
     /// carries `invocation` and whose text is `fallback_text`, the readable `/<name> …` line an

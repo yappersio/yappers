@@ -571,6 +571,7 @@ pub(crate) const REFUSED_WHILE_LOCKED: &[&str] = &[
     "soundboard_settings",
     "space_join_link_code",
     "space_short_codes",
+    "stage_forwarded_attachment",
     "stage_pasted_attachment",
     "stage_restore_account_backup",
     "start_account_restore_empty",

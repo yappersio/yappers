@@ -58,6 +58,45 @@ impl ScopedRoomUseCases {
         thread: Option<RoomOperationId>,
         now_ms: u64,
     ) -> Result<ScopedMessageSent, ScopedRoomError> {
+        self.send_sticker_labelled(
+            device, blobs, room_id, channel_id, bytes, marker, reply_to, thread, false, now_ms,
+        )
+        .await
+    }
+
+    /// [`Self::send_sticker`] for a sticker forwarded from another chat: the message carries the
+    /// payload's even forwarded label (field 32), display only. No reply and no thread.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_forwarded_sticker(
+        &self,
+        device: &DeviceKeyBundle,
+        blobs: &FilesystemBlobStore,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        bytes: Vec<u8>,
+        marker: StickerMarker,
+        now_ms: u64,
+    ) -> Result<ScopedMessageSent, ScopedRoomError> {
+        self.send_sticker_labelled(
+            device, blobs, room_id, channel_id, bytes, marker, None, None, true, now_ms,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn send_sticker_labelled(
+        &self,
+        device: &DeviceKeyBundle,
+        blobs: &FilesystemBlobStore,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        bytes: Vec<u8>,
+        marker: StickerMarker,
+        reply_to: Option<RoomOperationId>,
+        thread: Option<RoomOperationId>,
+        forwarded: bool,
+        now_ms: u64,
+    ) -> Result<ScopedMessageSent, ScopedRoomError> {
         marker
             .validate()
             .map_err(|_| ScopedRoomError::InvalidSticker)?;
@@ -89,12 +128,13 @@ impl ScopedRoomUseCases {
                 .await?
             {
                 return self.author_sticker_reference(
-                    device, room_id, channel_id, marker, reference, reply_to, thread, now_ms,
+                    device, room_id, channel_id, marker, reference, reply_to, thread, forwarded,
+                    now_ms,
                 );
             }
         }
         self.send_sticker_bytes(
-            device, blobs, room_id, channel_id, bytes, marker, reply_to, thread, now_ms,
+            device, blobs, room_id, channel_id, bytes, marker, reply_to, thread, forwarded, now_ms,
         )
         .await
     }
@@ -437,6 +477,7 @@ impl ScopedRoomUseCases {
         reference: ChannelMessageAttachmentReference,
         reply_to: Option<RoomOperationId>,
         thread: Option<RoomOperationId>,
+        forwarded: bool,
         now_ms: u64,
     ) -> Result<ScopedMessageSent, ScopedRoomError> {
         let payload = ChannelMessagePayload {
@@ -446,6 +487,7 @@ impl ScopedRoomUseCases {
             ext: ChannelMessagePayloadExt {
                 sticker: Some(marker),
                 thread: thread.map(Some),
+                forwarded: forwarded.then_some(()),
                 ..Default::default()
             },
         };
