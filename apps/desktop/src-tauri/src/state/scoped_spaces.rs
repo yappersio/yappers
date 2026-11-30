@@ -1731,6 +1731,7 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         | E::SpaceAvatarCrypto(_)
         | E::SpaceAvatarNotDownloaded { .. }
         | E::CoverNotDownloaded { .. }
+        | E::ImageMismatch { .. }
         | E::Signature(_)
         | E::GovernanceDraft(_) => ScopedErrorKind::Internal,
         E::Rejected(hub_app::ScopedRejectReason::SpaceFull) => ScopedErrorKind::SpaceFull,

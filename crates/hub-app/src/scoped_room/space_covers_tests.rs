@@ -107,7 +107,10 @@ fn sync_scope(
             Vec::new(),
         )
         .unwrap();
-    assert!(report.rejected.is_empty(), "sync rejected: {report:?}");
+    assert!(
+        report.rejected.is_empty() && report.pending.is_empty(),
+        "sync left: {report:?}"
+    );
 }
 
 /// `owner`'s Space with `member` admitted (the avatar tests' own setup).
@@ -491,4 +494,260 @@ async fn a_member_sees_a_cover_unavailable_until_fetched_and_may_not_set_one() {
         matches!(refused, Err(ScopedRoomError::Rejected(_))),
         "{refused:?}"
     );
+}
+
+/// 2026-11-30 review: a reader validates the bytes it opened. A cover whose
+/// record says a 1600x400 JPEG but whose bytes are a 4000x4000 PNG (a
+/// decompression bomb past the cover bounds), or a small PNG (another format
+/// and size), is refused on read; the channel reads on.
+#[tokio::test]
+async fn a_cover_whose_bytes_are_not_its_record_is_refused_on_read() {
+    use hub_core::room_metadata::{
+        RoomAvatarContentRef, RoomAvatarMediaType, derive_room_branding_blob_hash,
+        derive_room_branding_id,
+    };
+    use image::codecs::png::PngEncoder;
+    let owner = TestAccount::create("covers-owner-5").await;
+    let room_id = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap()
+        .room_id;
+    let png = |side: u32| {
+        let mut encoded = Vec::new();
+        PngEncoder::new(&mut encoded)
+            .write_image(
+                &vec![0; (side * side) as usize],
+                side,
+                side,
+                ExtendedColorType::L8,
+            )
+            .expect("encode png");
+        encoded
+    };
+    for (index, bytes) in [png(4_000), png(4)].into_iter().enumerate() {
+        assert!(bytes.len() <= hub_core::limits::ROOM_COVER_ENCODED_BYTES);
+        let claimed = RoomAvatarContentRef {
+            version: hub_core::wire::WireVersion::new(),
+            branding_id: derive_room_branding_id(&bytes),
+            blob_hash: derive_room_branding_blob_hash(&bytes),
+            encoded_bytes: bytes.len() as u32,
+            media_type: RoomAvatarMediaType::JPEG,
+            pixel_width: 1_600,
+            pixel_height: 400,
+        };
+        owner
+            .app
+            .scoped_rooms()
+            .set_cover_unchecked(
+                owner.device(),
+                &owner.blobs,
+                room_id,
+                CoverSlot::SpaceBanner,
+                claimed,
+                bytes,
+                owner.staging.path(),
+                1_100 + index as u64 * 100,
+            )
+            .await
+            .expect("a hostile client signs it");
+        let read = owner
+            .app
+            .scoped_rooms()
+            .cover_image(&owner.blobs, room_id, CoverSlot::SpaceBanner)
+            .await;
+        assert!(
+            matches!(
+                read,
+                Err(ScopedRoomError::SpaceAvatarImage(_) | ScopedRoomError::ImageMismatch { .. })
+            ),
+            "{read:?}"
+        );
+    }
+}
+
+/// The avatar's read path runs the same check: bytes that decode as another
+/// image than the record names are refused.
+#[tokio::test]
+async fn an_avatar_whose_bytes_are_not_its_record_is_refused() {
+    use hub_core::room_metadata::RoomAvatarMediaType;
+    let room_id = RoomId::from_bytes([3; 32]);
+    let bytes = cover_jpeg(1);
+    let mut claimed = hub_net::validate_room_cover(bytes.clone())
+        .unwrap()
+        .reference()
+        .clone();
+    let exact = super::space_avatar::verify_opened_image(
+        room_id,
+        bytes.clone(),
+        &claimed,
+        hub_net::validate_room_cover,
+    )
+    .await
+    .unwrap();
+    assert_eq!(exact, bytes);
+    claimed.media_type = RoomAvatarMediaType::PNG;
+    assert!(matches!(
+        super::space_avatar::verify_opened_image(
+            room_id,
+            bytes.clone(),
+            &claimed,
+            hub_net::validate_room_cover
+        )
+        .await,
+        Err(ScopedRoomError::ImageMismatch { .. })
+    ));
+    // 1600 wide is past the avatar's own bounds.
+    assert!(matches!(
+        super::space_avatar::verify_opened_image(
+            room_id,
+            bytes,
+            &claimed,
+            hub_net::validate_room_avatar
+        )
+        .await,
+        Err(ScopedRoomError::SpaceAvatarImage(_))
+    ));
+}
+
+/// 2026-11-30 review: a member that fetched an image keeps no copy of it
+/// once a newer record replaces it -- a channel cover, the banner and the
+/// avatar alike -- when the newer record lands on its device.
+#[tokio::test]
+async fn a_member_keeps_no_copy_of_a_replaced_image() {
+    use hub_store::{PhysicalBlobOwner, PhysicalBlobOwnerKind};
+    let owner = TestAccount::create("covers-owner-6").await;
+    let member = TestAccount::create("covers-member-6").await;
+    let room_id = setup_membership(&owner, &member, 1_000);
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "lounge", 1_100)
+        .unwrap();
+    let channel = CoverSlot::Channel(channel_id);
+    for (slot, at) in [(channel, 1_200), (CoverSlot::SpaceBanner, 1_300)] {
+        owner
+            .set(room_id, slot, Some(cover_jpeg(20)), (50, 50), at)
+            .await
+            .unwrap();
+    }
+    owner
+        .app
+        .scoped_rooms()
+        .set_space_avatar(
+            owner.device(),
+            &owner.blobs,
+            room_id,
+            cover_jpeg_sized(64, 64, 30),
+            owner.staging.path(),
+            1_400,
+        )
+        .await
+        .unwrap();
+    let sync = |into: &TestAccount| {
+        sync_scope(&owner, into, room_id, authoring::space_scope(room_id));
+        sync_scope(
+            &owner,
+            into,
+            room_id,
+            authoring::channel_scope(room_id, channel_id),
+        );
+    };
+    sync(&member);
+
+    // The member holds a fetched copy of each, as the fetcher leaves it.
+    let rooms = member.app.scoped_rooms();
+    let mut fetched = Vec::new();
+    for slot in [channel, CoverSlot::SpaceBanner] {
+        let reference = rooms
+            .current_cover_reference(room_id, slot)
+            .unwrap()
+            .unwrap();
+        fetched.push((
+            reference.content_id,
+            reference.ciphertext_blob_hash,
+            reference.ciphertext_bytes,
+        ));
+    }
+    let avatar = rooms
+        .current_space_avatar_reference(room_id)
+        .unwrap()
+        .unwrap();
+    fetched.push((
+        avatar.content_id,
+        avatar.ciphertext_blob_hash,
+        avatar.ciphertext_bytes,
+    ));
+    for (content_id, hash, bytes) in &fetched {
+        member
+            .app
+            .store()
+            .physical_blobs()
+            .add_owner(
+                PhysicalBlobKey::from_bytes(*hash.as_bytes()),
+                *bytes,
+                PhysicalBlobOwner {
+                    kind: PhysicalBlobOwnerKind::ScopedAttachmentCopy(*content_id),
+                },
+                1_450,
+            )
+            .unwrap();
+    }
+
+    // The owner replaces all three with images unlike the first (a uniform
+    // shade one step away encodes to the same JPEG); the member's copies go
+    // when it lands.
+    for (slot, at) in [(channel, 1_500), (CoverSlot::SpaceBanner, 1_600)] {
+        owner
+            .set(room_id, slot, Some(cover_jpeg(200)), (50, 50), at)
+            .await
+            .unwrap();
+    }
+    owner
+        .app
+        .scoped_rooms()
+        .set_space_avatar(
+            owner.device(),
+            &owner.blobs,
+            room_id,
+            cover_jpeg_sized(64, 64, 230),
+            owner.staging.path(),
+            1_700,
+        )
+        .await
+        .unwrap();
+    sync(&member);
+    let mut kept = Vec::new();
+    for (index, (_, hash, _)) in fetched.iter().enumerate() {
+        let key = PhysicalBlobKey::from_bytes(*hash.as_bytes());
+        let owners = member.app.store().physical_blobs().owners(key, 4).unwrap();
+        if !owners.is_empty() {
+            kept.push(index);
+        }
+    }
+    assert!(kept.is_empty(), "replaced images {kept:?} kept a copy");
+    // The owner keeps none of its replaced uploads either.
+    for (_, hash, _) in &fetched {
+        let key = PhysicalBlobKey::from_bytes(*hash.as_bytes());
+        assert!(
+            owner
+                .app
+                .store()
+                .physical_blobs()
+                .owners(key, 4)
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
+
+/// A clean JPEG of `width`x`height`, told apart by `marker`.
+fn cover_jpeg_sized(width: u32, height: u32, marker: u8) -> Vec<u8> {
+    let pixels = vec![marker; (width * height * 3) as usize];
+    let mut encoded = Vec::new();
+    JpegEncoder::new_with_quality(&mut encoded, 60)
+        .write_image(&pixels, width, height, ExtendedColorType::Rgb8)
+        .expect("encode jpeg");
+    encoded
 }

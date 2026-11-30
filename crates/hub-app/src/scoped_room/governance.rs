@@ -1960,6 +1960,7 @@ pub(super) fn committed(app: &HubApp, room_id: RoomId, operations: &[SignedRoomS
     let state = governance.read();
     drop(guard);
     super::reporting::permissions_changed(app, room_id, before.as_deref(), &state, cold);
+    super::space_covers::release_replaced_images(app, room_id, before.as_deref(), &state);
 }
 
 /// Records that the commit of an admission that went through [`admit`]
@@ -1980,6 +1981,7 @@ pub(super) fn landed(app: &HubApp, room_id: RoomId) {
     let state = governance.read();
     drop(guard);
     super::reporting::permissions_changed(app, room_id, before.as_deref(), &state, cold);
+    super::space_covers::release_replaced_images(app, room_id, before.as_deref(), &state);
 }
 
 /// How admission's stage 2 judged one governance candidate.

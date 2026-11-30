@@ -1590,6 +1590,11 @@ pub enum ScopedRoomError {
     /// cover to keep.
     #[error("room {room_id:?} has no cover to keep")]
     NoCover { room_id: RoomId },
+    /// 2026-11-30 review: an opened avatar or cover decodes, but not as the
+    /// image its signed record names (another format or size); it is not
+    /// shown.
+    #[error("room {room_id:?} image is not the one its record names")]
+    ImageMismatch { room_id: RoomId },
     /// Soundboard: [`ScopedRoomUseCases::add_space_sound`]'s refusal when
     /// the Space's pack already holds `max` live sounds
     /// ([`hub_core::limits::SPACE_SOUND_PACK_MAX`]), checked before any blob

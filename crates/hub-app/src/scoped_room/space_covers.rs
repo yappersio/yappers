@@ -49,7 +49,7 @@ use super::{
     authoring,
     channel_settings::require_live_channel,
     governance, require_channel_manager,
-    space_avatar::{ScopedSpaceAvatarImage, space_avatar_media_type_string},
+    space_avatar::{ScopedSpaceAvatarImage, space_avatar_media_type_string, verify_opened_image},
 };
 use crate::{StateInvalidationScope, content_blocking::BlockingContentTask};
 
@@ -136,7 +136,7 @@ impl ScopedRoomUseCases {
     /// banner, as for the avatar; `manage_channels` and access for a channel
     /// cover, as for its name. The image the subject already shows, held
     /// here, is reused rather than encrypted again. The replaced image's
-    /// custody is released once the record commits.
+    /// custody is released once the record lands ([`release_replaced_images`]).
     #[allow(clippy::too_many_arguments)]
     pub async fn set_cover(
         &self,
@@ -198,13 +198,12 @@ impl ScopedRoomUseCases {
             focal_y,
         };
         cover.validate_shape()?;
-        let operation_id = self.author_cover(device, room_id, slot, Some(cover), now_ms)?;
-        self.release_replaced_cover(room_id, slot, current, now_ms);
-        Ok(operation_id)
+        self.author_cover(device, room_id, slot, Some(cover), now_ms)
     }
 
-    /// Clears `slot`'s cover (the same refusals as [`Self::set_cover`]),
-    /// releasing the cleared image's custody once the record commits.
+    /// Clears `slot`'s cover (the same refusals as [`Self::set_cover`]); the
+    /// cleared image's custody goes once the record lands
+    /// ([`release_replaced_images`]).
     pub fn clear_cover(
         &self,
         device: &DeviceKeyBundle,
@@ -216,10 +215,7 @@ impl ScopedRoomUseCases {
         let state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&state, room_id, account_id)?;
         self.require_cover_editor(&state, room_id, account_id, slot)?;
-        let previous = current_cover(&state, slot).map(|current| current.cover.image.clone());
-        let operation_id = self.author_cover(device, room_id, slot, None, now_ms)?;
-        self.release_replaced_cover(room_id, slot, previous, now_ms);
-        Ok(operation_id)
+        self.author_cover(device, room_id, slot, None, now_ms)
     }
 
     fn require_cover_editor(
@@ -255,6 +251,42 @@ impl ScopedRoomUseCases {
                 )
             }
         }
+    }
+
+    /// Test-only: signs `slot`'s cover for `encoded` under `reference`
+    /// without validating the bytes against it -- what a hostile manager's
+    /// own client could sign -- so a reader's checks can be proven.
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn set_cover_unchecked(
+        &self,
+        device: &DeviceKeyBundle,
+        blobs: &FilesystemBlobStore,
+        room_id: RoomId,
+        slot: CoverSlot,
+        reference: RoomAvatarContentRef,
+        encoded: Vec<u8>,
+        staging_directory: &Path,
+        now_ms: u64,
+    ) -> Result<RoomOperationId, ScopedRoomError> {
+        let image = self
+            .import_cover(
+                blobs,
+                room_id,
+                slot,
+                reference,
+                encoded,
+                staging_directory,
+                now_ms,
+            )
+            .await?;
+        let cover = RoomScopedCover {
+            version: WireVersion::new(),
+            image,
+            focal_x: 50,
+            focal_y: 50,
+        };
+        self.author_cover(device, room_id, slot, Some(cover), now_ms)
     }
 
     /// Encrypts and imports a new cover image, owned as this device's
@@ -409,45 +441,6 @@ impl ScopedRoomUseCases {
         }
     }
 
-    /// Releases this device's custody of `previous`, the image a committed
-    /// set replaced or a clear removed, unless the subject's current cover
-    /// still names it. Best effort, as for the avatar.
-    fn release_replaced_cover(
-        &self,
-        room_id: RoomId,
-        slot: CoverSlot,
-        previous: Option<RoomScopedSpaceAvatar>,
-        now_ms: u64,
-    ) {
-        let Some(previous) = previous else {
-            return;
-        };
-        let still_current = governance::state(&self.app, room_id)
-            .ok()
-            .and_then(|state| {
-                current_cover(&state, slot).map(|current| current.cover.image.ciphertext_blob_hash)
-            })
-            == Some(previous.ciphertext_blob_hash);
-        if still_current {
-            return;
-        }
-        let content_id = derive_space_cover_content_id(room_id, slot, previous.image.branding_id);
-        let removal = cover_owner_removal(
-            PhysicalBlobKey::from_bytes(*previous.ciphertext_blob_hash.as_bytes()),
-            previous.ciphertext_bytes,
-            content_id,
-            now_ms,
-        );
-        if let Err(error) = self
-            .app
-            .store()
-            .physical_blobs()
-            .remove_owners(std::slice::from_ref(&removal))
-        {
-            tracing::debug!(?error, "covers: the replaced cover was not released");
-        }
-    }
-
     /// Reads and verifies `slot`'s current cover image: `Ok(None)` for none,
     /// [`ScopedRoomError::CoverNotDownloaded`] while this device does not
     /// hold its ciphertext (fetch it first), else the exact bytes
@@ -494,6 +487,13 @@ impl ScopedRoomUseCases {
             return Err(ScopedRoomError::CoverNotDownloaded { room_id });
         }
         let plaintext = open_space_cover(room_id, slot, &image, &ciphertext)?;
+        let plaintext = verify_opened_image(
+            room_id,
+            plaintext,
+            &image.image,
+            hub_net::validate_room_cover,
+        )
+        .await?;
         Ok(Some(ScopedSpaceAvatarImage {
             media_type: space_avatar_media_type_string(image.image.media_type).to_owned(),
             pixel_width: image.image.pixel_width,
@@ -621,5 +621,78 @@ fn cover_owner_removal(
             },
         ],
         now_ms,
+    }
+}
+
+/// 2026-11-30 review: once governance lands -- this device's own record or
+/// one admitted from a peer -- every Space image `before` showed and `after`
+/// no longer shows loses this device's custody: the avatar, the banner and
+/// each channel's cover, the upload and a fetched copy alike (a mirrored
+/// Space's copy stays, as for an attachment). So a member that fetched a
+/// replaced cover keeps none of it, and a Space's images cost each device
+/// only the current ones. The blob then waits for the content collection.
+/// Linear in the channels `before` gives a cover, once per landing that
+/// changed governance; nothing per member. Best effort: an image kept by
+/// mistake costs only its own bytes.
+pub(super) fn release_replaced_images(
+    app: &crate::HubApp,
+    room_id: RoomId,
+    before: Option<&GovernanceState>,
+    after: &GovernanceState,
+) {
+    let Some(before) = before else {
+        return;
+    };
+    let hash = |image: &RoomScopedSpaceAvatar| image.ciphertext_blob_hash;
+    let mut gone: Vec<(ContentId, &RoomScopedSpaceAvatar)> = Vec::new();
+    if let Some(old) = before.space_avatar()
+        && after.space_avatar().map(|now| hash(&now.avatar)) != Some(hash(&old.avatar))
+    {
+        gone.push((
+            hub_crypto::derive_space_avatar_content_id(room_id, old.avatar.image.branding_id),
+            &old.avatar,
+        ));
+    }
+    let mut slots = vec![CoverSlot::SpaceBanner];
+    slots.extend(
+        before
+            .channels()
+            .filter(|(_, channel)| channel.cover.is_some())
+            .map(|(channel_id, _)| CoverSlot::Channel(channel_id)),
+    );
+    for slot in slots {
+        if let Some(old) = current_cover(before, slot)
+            && current_cover(after, slot).map(|now| hash(&now.cover.image))
+                != Some(hash(&old.cover.image))
+        {
+            let image = &old.cover.image;
+            gone.push((
+                derive_space_cover_content_id(room_id, slot, image.image.branding_id),
+                image,
+            ));
+        }
+    }
+    if gone.is_empty() {
+        return;
+    }
+    let Ok(now_ms) = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
+    else {
+        return;
+    };
+    let removals: Vec<_> = gone
+        .into_iter()
+        .map(|(content_id, image)| {
+            cover_owner_removal(
+                PhysicalBlobKey::from_bytes(*image.ciphertext_blob_hash.as_bytes()),
+                image.ciphertext_bytes,
+                content_id,
+                now_ms,
+            )
+        })
+        .collect();
+    if let Err(error) = app.store().physical_blobs().remove_owners(&removals) {
+        tracing::debug!(?error, "covers: a replaced Space image was not released");
     }
 }
