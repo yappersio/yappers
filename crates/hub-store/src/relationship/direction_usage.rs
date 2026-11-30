@@ -44,17 +44,12 @@ pub(crate) fn admits(
     usage: DirectionUsage,
     other: DirectionUsage,
 ) -> bool {
-    let count_left = MAX_RELATIONSHIP_EVENTS_PER_DOCUMENT.saturating_sub(other.count());
-    let bytes_left = MAX_RELATIONSHIP_EVENT_BYTES_PER_DOCUMENT.saturating_sub(other.bytes());
-    let (count_limit, bytes_limit) = if author == local {
-        (count_left, bytes_left)
-    } else {
-        (
-            count_left.min(MAX_RELATIONSHIP_EVENTS_PER_DOCUMENT / 2),
-            bytes_left.min(MAX_RELATIONSHIP_EVENT_BYTES_PER_DOCUMENT / 2),
-        )
-    };
-    usage.count() <= count_limit && usage.bytes() <= bytes_limit
+    // Re-review 4: symmetric. The peer's copy of this document caps this account's records at
+    // half, so a looser own limit here would let this account record changes the peer refuses:
+    // the two copies would disagree (friends on one side, not on the other).
+    let _ = (local, author, other);
+    usage.count() <= MAX_RELATIONSHIP_EVENTS_PER_DOCUMENT / 2
+        && usage.bytes() <= MAX_RELATIONSHIP_EVENT_BYTES_PER_DOCUMENT / 2
 }
 
 fn key(local: AccountId, peer: AccountId, author: AccountId) -> [u8; KEY_BYTES] {
@@ -164,6 +159,27 @@ pub(crate) fn add_events(
     if !admits(local, author, usage, other) {
         return Err(RelationshipStoreError::DocumentQuotaExceeded);
     }
+    store(write, local, peer, author, usage)
+}
+
+/// Releases `count` lane events of `author` (`bytes` stored bytes) that pruning removed.
+pub(crate) fn remove_events(
+    write: &redb::WriteTransaction,
+    local: AccountId,
+    peer: AccountId,
+    author: AccountId,
+    count: u64,
+    bytes: u64,
+) -> Result<(), RelationshipStoreError> {
+    let mut usage = read(
+        &write.open_table(schema::RELATIONSHIP_DIRECTION_USAGE)?,
+        local,
+        peer,
+        author,
+    )?;
+    let corrupt = || RelationshipStoreError::Corrupt("pruned events exceed the direction usage");
+    usage.events = usage.events.checked_sub(count).ok_or_else(corrupt)?;
+    usage.event_bytes = usage.event_bytes.checked_sub(bytes).ok_or_else(corrupt)?;
     store(write, local, peer, author, usage)
 }
 
@@ -303,20 +319,16 @@ mod tests {
         }
     }
 
-    /// Re-review 1: with no peer records, this account's own events go past half the bound.
+    /// Re-review 4: shares are symmetric. The peer's copy caps this account's records at half,
+    /// so this copy stops this account at the same point: the two copies never disagree.
     #[test]
-    fn own_events_go_past_half_the_document_when_the_peer_holds_none() {
+    fn own_share_stops_at_half_where_the_peer_copy_stops() {
         let (local, peer) = (
             AccountId::from_bytes([1; 32]),
             AccountId::from_bytes([2; 32]),
         );
-        assert!(admits(local, local, usage(HALF + 100, 0), usage(0, 0)));
-        assert!(admits(
-            local,
-            local,
-            usage(MAX_RELATIONSHIP_EVENTS_PER_DOCUMENT, 0),
-            usage(0, 0)
-        ));
+        assert!(admits(local, local, usage(HALF, 0), usage(0, 0)));
+        assert!(!admits(local, local, usage(HALF + 1, 0), usage(0, 0)));
         assert!(!admits(local, peer, usage(HALF + 1, 0), usage(0, 0)));
     }
 
@@ -333,6 +345,6 @@ mod tests {
         assert!(!admits(local, peer, usage(HALF - 10, 11), usage(5, 0)));
         assert!(admits(local, local, usage(6, 0), peer_full));
         // The two shares together never pass the bound the pair reduction holds.
-        assert!(!admits(local, local, usage(HALF + 1, 0), peer_full));
+        assert!(admits(local, local, usage(HALF, 0), peer_full));
     }
 }

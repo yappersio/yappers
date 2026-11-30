@@ -472,6 +472,13 @@ impl RelationshipRepository<'_> {
             descriptor.document_id,
             &peer_states,
         )?;
+        // ADR 0065 pruning, in the same write: history a sibling brings back is pruned again.
+        let document = super::prune::prune_pair_in_write(
+            &write,
+            descriptor.account_id(),
+            descriptor.id_body.peer_account,
+        )?
+        .unwrap_or(document);
         write.commit()?;
         let peer_state = peer_update
             .map(|update| committed_peer_state(peer_states, update))

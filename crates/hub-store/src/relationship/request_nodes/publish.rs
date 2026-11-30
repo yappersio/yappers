@@ -207,5 +207,5 @@ fn publish(
         )?;
     }
     repository::persist_peer_usage(write, &account, &directory, peer)?;
-    Ok(document)
+    Ok(super::super::prune::prune_pair_in_write(write, local, peer)?.unwrap_or(document))
 }

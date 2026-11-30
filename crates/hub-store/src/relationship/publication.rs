@@ -1937,6 +1937,9 @@ pub(crate) fn publish_authored_relationship_in_write(
         &directory_usage,
         descriptor.id_body.peer_account,
     )?;
+    let document =
+        super::prune::prune_pair_in_write(write, local_account, descriptor.id_body.peer_account)?
+            .unwrap_or(document);
     Ok(AuthoredRelationshipPublication {
         target_event_id,
         document,
