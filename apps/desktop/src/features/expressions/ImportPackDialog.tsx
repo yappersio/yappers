@@ -27,8 +27,18 @@ import { StickerImage, stickerSource, type StickerSource } from "./StickerImage"
 
 /** The most converted sticker bytes one linked pack may add. */
 export const LINKED_PACK_MAX_BYTES = 30 * 1024 * 1024;
+/** The largest pack zip the desktop opens (PACK_ARCHIVE_MAX_BYTES in sticker_pack_file.rs). */
+export const PACK_ARCHIVE_MAX_BYTES = 32 * 1024 * 1024;
 /** How many thumbnails the preview loads. */
 const PREVIEW_THUMBNAILS = 4;
+
+/** Reads a picked pack file, refusing an oversized one before the whole file is read. */
+export async function readPackFile(file: { size: number; arrayBuffer(): Promise<ArrayBuffer> }): Promise<Uint8Array> {
+  if (file.size > PACK_ARCHIVE_MAX_BYTES) {
+    throw Object.assign(new Error("sticker pack too large"), { code: "sticker_pack_too_large" });
+  }
+  return new Uint8Array(await file.arrayBuffer());
+}
 
 /** The import dialog's states, in order. */
 export type ImportPackState =
@@ -266,8 +276,8 @@ export function ImportPackDialog({
     forgetFile();
     dispatch({ kind: "edit", link: file.name });
     dispatch({ kind: "submit", ask: false });
-    void file.arrayBuffer()
-      .then((buffer) => stickerPackFileOpen(new Uint8Array(buffer)))
+    void readPackFile(file)
+      .then((bytes) => stickerPackFileOpen(bytes))
       .then(({ token, manifest }) => {
         fileToken.current = token;
         dispatch({ kind: "previewed", preview: { host: "", manifest } });

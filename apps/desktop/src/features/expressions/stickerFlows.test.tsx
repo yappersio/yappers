@@ -32,7 +32,18 @@ vi.mock("../../bridge/scopedExpressionsBridge", () => ({
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { expressionsDelete, stickerPackFileSticker, type PackLinkPreview } from "../../bridge/scopedExpressionsBridge";
 import { emojiKeywords, saveAddedSticker } from "./AddStickerDialog";
-import { addLinkedPack, addPack, fileReader, ImportPackDialog, importPackStep, linkHost, linkedPackTitle, type ImportPackState } from "./ImportPackDialog";
+import {
+  addLinkedPack,
+  addPack,
+  fileReader,
+  ImportPackDialog,
+  importPackStep,
+  linkHost,
+  linkedPackTitle,
+  PACK_ARCHIVE_MAX_BYTES,
+  readPackFile,
+  type ImportPackState,
+} from "./ImportPackDialog";
 import { packStickers, usePersonalStickers } from "./personalStickerStore";
 import { addPublicPack, addReceivedSticker, packCopyStep, StickerInfoDialog } from "./StickerInfoDialog";
 
@@ -226,6 +237,14 @@ describe("Import pack from link", () => {
     const preview = render(<ImportPackDialog open portal={false} onClose={() => {}} from="file"
       initial={{ kind: "preview", link: "party.zip", preview: { host: "", manifest: PREVIEW.manifest } }} />);
     expect(preview).toContain("Add this pack?");
+  });
+
+  it("refuses an oversized pack file before reading it", async () => {
+    const unread = vi.fn(() => Promise.resolve(new ArrayBuffer(1)));
+    await expect(readPackFile({ size: PACK_ARCHIVE_MAX_BYTES + 1, arrayBuffer: unread }))
+      .rejects.toMatchObject({ code: "sticker_pack_too_large" });
+    expect(unread).not.toHaveBeenCalled();
+    await expect(readPackFile({ size: PACK_ARCHIVE_MAX_BYTES, arrayBuffer: unread })).resolves.toHaveLength(1);
   });
 
   it("adds a pack file's stickers through the same path, and a failed read leaves nothing", async () => {
