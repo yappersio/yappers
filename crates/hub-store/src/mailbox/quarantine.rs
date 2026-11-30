@@ -12,6 +12,9 @@ pub use due::QuarantineDuePage;
 mod tests;
 pub use claims::{QuarantineCursor, QuarantineRetryPage, QuarantineScanIssue, QuarantineTrigger};
 
+/// CLK-A18: how long a not-due copy past its sender's full share may wait at the store.
+const NOT_DUE_WAIT_MS: u64 = 24 * 60 * 60 * 1_000;
+
 use super::{MailboxError, MailboxRepository, MailboxResult, inbox_state::storage, schema};
 use hub_core::{
     codec::{CanonicalBytes, decode_canonical_body, encode_canonical_body},
@@ -155,7 +158,11 @@ impl MailboxRepository<'_> {
                 old.as_ref().map(Vec::len),
                 Some(encoded.len()),
             )?;
-            if own.is_some() && state != QuarantineState::NOT_DUE {
+            // CLK-A18: a not-due copy waits past a full share only if it comes due within a day;
+            // one due later is refused now, so it never holds the store's inbox waiting.
+            let waits = state == QuarantineState::NOT_DUE
+                && due_at_ms.is_some_and(|due| due <= now_ms.saturating_add(NOT_DUE_WAIT_MS));
+            if own.is_some() && !waits {
                 drop(table);
                 super::inbox_state::reject_copy_in_write(&write, account, store, copy)?;
                 write.commit()?;

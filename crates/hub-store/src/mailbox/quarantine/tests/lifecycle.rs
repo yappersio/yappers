@@ -162,6 +162,61 @@ fn not_due_copies_past_a_grants_share_are_deferred_never_rejected() {
     );
 }
 
+/// CLK-A18 review: a copy that would stay not due for more than a day past its grant's full
+/// share is refused at once, so it never holds the store's inbox waiting; one due within a day
+/// waits at the store instead.
+#[test]
+fn a_copy_not_due_for_over_a_day_past_a_full_share_is_rejected() {
+    let f = Fixture::new();
+    install_receive_grants(&f);
+    let server = Fixture::stores()[0];
+    let secret = MailboxSecret::from_bytes([37; 32].into());
+    let grant = secret
+        .grant_id(
+            server,
+            f.local
+                .mnemonic
+                .derive_mailbox_root(server)
+                .unwrap()
+                .allocation(),
+            f.peer.account(),
+        )
+        .unwrap();
+    let granted = |id: u32| {
+        let mut body = copy(id).decode().unwrap();
+        let mut header = body.header.decode().unwrap();
+        header.grant_id = grant;
+        header.not_after = 10 * DAY;
+        body.header = CanonicalBytes::from_value(&header).unwrap();
+        CanonicalBytes::from_value(&body).unwrap()
+    };
+    for id in 0..MAX_QUARANTINE_PER_GRANT {
+        f.store
+            .mailbox()
+            .hold_copy_until_due(f.local.account(), server, &granted(id), 50_000, 1)
+            .unwrap();
+    }
+    let far = granted(MAX_QUARANTINE_PER_GRANT);
+    f.store
+        .mailbox()
+        .hold_copy_until_due(f.local.account(), server, &far, 1 + DAY + 1, 1)
+        .unwrap();
+    let id = far.decode().unwrap().header.decode().unwrap().copy_id;
+    let plan = f
+        .store
+        .mailbox()
+        .plan_receive(f.local.account(), server, &[id])
+        .unwrap();
+    assert!(plan.missing.is_empty());
+    assert_eq!(plan.acknowledgements.len(), 1);
+    assert_eq!(
+        plan.acknowledgements[0].decode().unwrap().disposition,
+        hub_core::mailbox::inbox::AckDisposition::REJECTED
+    );
+}
+
+const DAY: u64 = 24 * 60 * 60 * 1_000;
+
 #[test]
 fn expiry_prunes_pending_and_integrity_rows_without_retrying_them() {
     let directory = tempfile::tempdir().unwrap();
