@@ -207,161 +207,6 @@ fn deleting_a_pinned_message_keeps_the_history_page_readable() {
     );
 }
 
-fn target_of(index: usize) -> DeliveryId {
-    let mut bytes = [0_u8; 16];
-    bytes[..4].copy_from_slice(&u32::try_from(index).unwrap().to_be_bytes());
-    DeliveryId::from_bytes(bytes)
-}
-
-/// Writes `count` register rows straight into the table, `pinned(index)` deciding each flag.
-fn fill(
-    store: &Store,
-    account: AccountId,
-    peer: AccountId,
-    count: usize,
-    pinned: impl Fn(usize) -> bool,
-) {
-    let write = store.database().begin_write().unwrap();
-    {
-        let mut table = write.open_table(schema::MESSAGE_ARCHIVE_DM_PINS).unwrap();
-        for index in 0..count {
-            let target = target_of(index);
-            let pin = ArchivedPin {
-                target,
-                pinned: pinned(index),
-                changed_at_ms: 1_000 + index as u64,
-                pin_delivery_id: DeliveryId::from_bytes([200; 16]),
-                actor: account,
-            };
-            table
-                .insert(
-                    super::super::pins::key(account, peer, target).as_slice(),
-                    super::super::pins::encode_for_test(&pin).as_slice(),
-                )
-                .unwrap();
-        }
-    }
-    write.commit().unwrap();
-}
-
-fn rows(store: &Store, account: AccountId, peer: AccountId) -> usize {
-    let read = store.database().begin_read().unwrap();
-    let table = read.open_table(schema::MESSAGE_ARCHIVE_DM_PINS).unwrap();
-    let prefix = [account.as_bytes().as_slice(), peer.as_bytes().as_slice()].concat();
-    table
-        .range(prefix.as_slice()..)
-        .unwrap()
-        .take_while(|row| row.as_ref().unwrap().0.value().starts_with(&prefix))
-        .count()
-}
-
-/// R9 (never-brick 2026-11-29): a full register drops its oldest unpinned row for a new target,
-/// so pin history never blocks a new pin; the dropped row's time becomes a floor, so an older
-/// pin of the dropped target cannot come back.
-#[test]
-fn a_full_pin_register_drops_its_oldest_unpinned_row() {
-    let max = super::super::pins::MAX_DM_PIN_ROWS;
-    let (_dir, store, account, peer, _targets) = fixture(1);
-    fill(&store, account, peer, max, |index| index % 2 == 0);
-    let fresh = DeliveryId::from_bytes([201; 16]);
-    assert_eq!(
-        apply(&store, account, peer, fresh, true, 9_000, 99),
-        PinOutcome::Applied
-    );
-    assert_eq!(row(&store, account, peer, fresh), Some(true));
-    // Index 1 (time 1,001) was the oldest unpinned row.
-    assert_eq!(row(&store, account, peer, target_of(1)), None);
-    assert_eq!(row(&store, account, peer, target_of(0)), Some(true));
-    assert_eq!(rows(&store, account, peer), max);
-    assert_eq!(
-        apply(&store, account, peer, target_of(1), true, 1_000, 98),
-        PinOutcome::Older
-    );
-    // A held target still changes in place.
-    assert_eq!(
-        apply(&store, account, peer, target_of(2), false, 9_001, 100),
-        PinOutcome::Applied
-    );
-}
-
-/// R9: twice the bound of distinct targets pinned and unpinned over a conversation's life
-/// never refuses the newest one.
-#[test]
-fn pin_history_past_twice_the_bound_never_refuses() {
-    let max = super::super::pins::MAX_DM_PIN_ROWS;
-    let (_dir, store, account, peer, _targets) = fixture(1);
-    fill(&store, account, peer, max, |_| false);
-    for index in max..2 * max + 1 {
-        assert_eq!(
-            apply(
-                &store,
-                account,
-                peer,
-                target_of(index),
-                false,
-                1_000 + index as u64,
-                7
-            ),
-            PinOutcome::Applied
-        );
-    }
-    let newest = target_of(2 * max + 1);
-    assert_eq!(
-        apply(&store, account, peer, newest, true, 100_000, 8),
-        PinOutcome::Applied
-    );
-    assert_eq!(row(&store, account, peer, newest), Some(true));
-    assert_eq!(rows(&store, account, peer), max);
-}
-
-/// R9: a friend's pins of messages that never arrive cannot hold the register; the oldest is
-/// dropped. Only live pins of held messages refuse (polite refuse).
-#[test]
-fn orphan_pins_give_way_but_live_pins_refuse() {
-    let max = super::super::pins::MAX_DM_PIN_ROWS;
-    let (_dir, store, account, peer, targets) = fixture(1);
-    fill(&store, account, peer, max - 1, |_| true);
-    assert_eq!(
-        apply(&store, account, peer, targets[0], true, 500, 1),
-        PinOutcome::Applied
-    );
-    let fresh = DeliveryId::from_bytes([202; 16]);
-    assert_eq!(
-        apply(&store, account, peer, fresh, true, 9_000, 2),
-        PinOutcome::Applied
-    );
-    // The oldest pin (the held message at time 500) stays; the oldest orphan went.
-    assert_eq!(row(&store, account, peer, targets[0]), Some(true));
-    assert_eq!(row(&store, account, peer, target_of(0)), None);
-    // A new unpin also takes the next orphan's row; one below the floor stays dropped.
-    assert_eq!(
-        apply(
-            &store,
-            account,
-            peer,
-            DeliveryId::from_bytes([203; 16]),
-            false,
-            9_500,
-            3
-        ),
-        PinOutcome::Applied
-    );
-    assert_eq!(row(&store, account, peer, target_of(1)), None);
-    assert_eq!(
-        apply(
-            &store,
-            account,
-            peer,
-            DeliveryId::from_bytes([204; 16]),
-            true,
-            1_000,
-            4
-        ),
-        PinOutcome::Older
-    );
-    assert_eq!(rows(&store, account, peer), max);
-}
-
 #[test]
 fn clearing_a_conversation_removes_its_pins() {
     let (_dir, store, account, peer, targets) = fixture(2);
@@ -386,7 +231,11 @@ fn clearing_a_conversation_removes_its_pins() {
     for target in targets {
         assert_eq!(row(&store, account, peer, target), None);
     }
-    assert_eq!(row(&store, account, other_peer, other_target), Some(true));
+    // The other conversation's pin of a message not held yet still waits.
+    assert_eq!(
+        table_rows(&store, schema::MESSAGE_ARCHIVE_DM_PIN_PENDING),
+        1
+    );
 }
 
 #[test]
@@ -445,4 +294,317 @@ fn a_pin_dated_ahead_is_clamped() {
         .unwrap()
         .unwrap();
     assert_eq!(held.changed_at_ms, 1_000);
+}
+
+fn target_of(index: usize) -> DeliveryId {
+    let mut bytes = [0_u8; 16];
+    bytes[..4].copy_from_slice(&u32::try_from(index).unwrap().to_be_bytes());
+    DeliveryId::from_bytes(bytes)
+}
+
+fn apply_by(
+    store: &Store,
+    account: AccountId,
+    peer: AccountId,
+    actor: AccountId,
+    target: DeliveryId,
+    pinned: bool,
+    changed_at_ms: u64,
+    delivery: [u8; 16],
+) -> PinOutcome {
+    store
+        .message_archive()
+        .apply_pin(
+            account,
+            peer,
+            target,
+            pinned,
+            changed_at_ms,
+            DeliveryId::from_bytes(delivery),
+            actor,
+        )
+        .unwrap()
+}
+
+fn delivery_of(index: usize) -> [u8; 16] {
+    let mut bytes = [0x77_u8; 16];
+    bytes[..4].copy_from_slice(&u32::try_from(index).unwrap().to_be_bytes());
+    bytes
+}
+
+/// Writes `count` live pin rows of `actor` (rows and their pinned index) straight into the
+/// tables: a full share without thousands of messages.
+fn fill_live_pins(
+    store: &Store,
+    account: AccountId,
+    peer: AccountId,
+    actor: AccountId,
+    count: usize,
+) {
+    let write = store.database().begin_write().unwrap();
+    {
+        let mut table = write.open_table(schema::MESSAGE_ARCHIVE_DM_PINS).unwrap();
+        let mut index = write
+            .open_table(schema::MESSAGE_ARCHIVE_DM_PINNED_BY_TIME)
+            .unwrap();
+        for position in 0..count {
+            let target = target_of(position);
+            let pin = ArchivedPin {
+                target,
+                pinned: true,
+                changed_at_ms: 1_000 + position as u64,
+                pin_delivery_id: DeliveryId::from_bytes(delivery_of(position)),
+                actor,
+            };
+            table
+                .insert(
+                    super::super::pins::key(account, peer, target).as_slice(),
+                    super::super::pins::encode_for_test(&pin).as_slice(),
+                )
+                .unwrap();
+            index
+                .insert(
+                    super::super::pins::index_key(
+                        account,
+                        peer,
+                        pin.changed_at_ms,
+                        pin.pin_delivery_id,
+                    )
+                    .as_slice(),
+                    target.as_bytes().as_slice(),
+                )
+                .unwrap();
+        }
+    }
+    write.commit().unwrap();
+}
+
+fn table_rows(store: &Store, table: redb::TableDefinition<&[u8], &[u8]>) -> usize {
+    let read = store.database().begin_read().unwrap();
+    let table = read.open_table(table).unwrap();
+    table.iter().unwrap().count()
+}
+
+/// Never-brick R9 (review 2026-11-30): the peer filling its whole share with live pins never
+/// stops this account's pins; it only refuses the peer's own next pin.
+#[test]
+fn a_peers_full_share_never_blocks_own_pins() {
+    let (_dir, store, account, peer, targets) = fixture(2);
+    fill_live_pins(
+        &store,
+        account,
+        peer,
+        peer,
+        super::super::pins::MAX_DM_PINS_PER_AUTHOR,
+    );
+    assert_eq!(
+        apply_by(
+            &store, account, peer, account, targets[0], true, 9_000, [1; 16]
+        ),
+        PinOutcome::Applied
+    );
+    assert_eq!(
+        apply_by(
+            &store, account, peer, peer, targets[1], true, 9_001, [2; 16]
+        ),
+        PinOutcome::OverCap
+    );
+}
+
+/// External finding A5 / never-brick R9: a flood of pins of messages that do not exist (twice
+/// the pending window) keeps only the peer's newest window, never this account's waiting
+/// pins, and never stops this account's pins.
+#[test]
+fn a_flood_of_orphan_pins_by_the_peer_never_blocks_own_pins() {
+    let max = super::super::pins::MAX_DM_PENDING_PINS_PER_AUTHOR;
+    let (_dir, store, account, peer, targets) = fixture(1);
+    let unarrived = DeliveryId::from_bytes([0xab; 16]);
+    assert_eq!(
+        apply_by(
+            &store, account, peer, account, unarrived, true, 500, [9; 16]
+        ),
+        PinOutcome::Pending
+    );
+    for position in 0..2 * max + 1 {
+        apply_by(
+            &store,
+            account,
+            peer,
+            peer,
+            target_of(position),
+            true,
+            1_000 + position as u64,
+            delivery_of(position),
+        );
+    }
+    assert_eq!(
+        table_rows(&store, schema::MESSAGE_ARCHIVE_DM_PIN_PENDING),
+        max + 1
+    );
+    assert_eq!(
+        table_rows(&store, schema::MESSAGE_ARCHIVE_DM_PIN_PENDING_ORDER),
+        max + 1
+    );
+    // An older flood record than the window is dropped as older.
+    assert_eq!(
+        apply_by(
+            &store,
+            account,
+            peer,
+            peer,
+            target_of(5_000_000),
+            true,
+            999,
+            [8; 16]
+        ),
+        PinOutcome::Older
+    );
+    assert_eq!(
+        apply_by(
+            &store, account, peer, account, targets[0], true, 9_000, [1; 16]
+        ),
+        PinOutcome::Applied
+    );
+    assert_eq!(row(&store, account, peer, targets[0]), Some(true));
+}
+
+/// Never-brick R9: a pin that arrives before its message waits and applies when the message
+/// arrives.
+#[test]
+fn a_pin_before_its_message_applies_when_the_message_arrives() {
+    let (_dir, store, account, peer, _targets) = fixture(0);
+    let device = test_device(1);
+    let packet = envelope(&device, account, peer, LocalMessageDirection::Outgoing, 7);
+    assert_eq!(
+        apply_by(
+            &store,
+            account,
+            peer,
+            peer,
+            packet.delivery_id,
+            true,
+            2_000,
+            [4; 16]
+        ),
+        PinOutcome::Pending
+    );
+    assert_eq!(row(&store, account, peer, packet.delivery_id), None);
+    insert(
+        &store,
+        &device,
+        account,
+        LocalMessageDirection::Outgoing,
+        &packet,
+        &text_body("later"),
+        1_007,
+    )
+    .unwrap();
+    assert_eq!(row(&store, account, peer, packet.delivery_id), Some(true));
+    assert_eq!(
+        table_rows(&store, schema::MESSAGE_ARCHIVE_DM_PIN_PENDING),
+        0
+    );
+}
+
+/// Never-brick R9: the same records in any order, with the message arriving before, between or
+/// after them, end in the same registers on every device.
+#[test]
+fn delayed_pin_records_converge_in_any_order() {
+    let account = test_account(1);
+    let peer = test_account(2);
+    let device = test_device(1);
+    let held = envelope(&device, account, peer, LocalMessageDirection::Outgoing, 1);
+    let late = envelope(&device, account, peer, LocalMessageDirection::Outgoing, 2);
+    let records = [
+        (held.delivery_id, account, true, 10_u64, [1_u8; 16]),
+        (held.delivery_id, peer, false, 20, [2; 16]),
+        (late.delivery_id, peer, true, 15, [3; 16]),
+        (late.delivery_id, account, false, 12, [4; 16]),
+    ];
+    let mut outcomes = std::collections::BTreeSet::new();
+    let orders: [[usize; 4]; 6] = [
+        [0, 1, 2, 3],
+        [3, 2, 1, 0],
+        [1, 3, 0, 2],
+        [2, 0, 3, 1],
+        [1, 0, 3, 2],
+        [3, 1, 2, 0],
+    ];
+    for order in orders {
+        for arrival in 0..=records.len() {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Store::open(Some(dir.path())).unwrap();
+            insert(
+                &store,
+                &device,
+                account,
+                LocalMessageDirection::Outgoing,
+                &held,
+                &text_body("held"),
+                1_001,
+            )
+            .unwrap();
+            for (step, index) in order.iter().enumerate() {
+                if step == arrival {
+                    insert(
+                        &store,
+                        &device,
+                        account,
+                        LocalMessageDirection::Outgoing,
+                        &late,
+                        &text_body("late"),
+                        1_002,
+                    )
+                    .unwrap();
+                }
+                let (target, actor, pinned, at, delivery) = records[*index];
+                apply_by(&store, account, peer, actor, target, pinned, at, delivery);
+            }
+            if arrival == records.len() {
+                insert(
+                    &store,
+                    &device,
+                    account,
+                    LocalMessageDirection::Outgoing,
+                    &late,
+                    &text_body("late"),
+                    1_002,
+                )
+                .unwrap();
+            }
+            outcomes.insert((
+                row(&store, account, peer, held.delivery_id),
+                row(&store, account, peer, late.delivery_id),
+            ));
+        }
+    }
+    assert_eq!(
+        outcomes.into_iter().collect::<Vec<_>>(),
+        vec![(Some(false), Some(true))]
+    );
+}
+
+/// Never-brick R9: pinning and unpinning one message twice the share over and over keeps one
+/// row; churn never accumulates.
+#[test]
+fn pin_churn_past_twice_the_share_keeps_one_row() {
+    let max = super::super::pins::MAX_DM_PINS_PER_AUTHOR;
+    let (_dir, store, account, peer, targets) = fixture(1);
+    for step in 0..2 * max + 1 {
+        assert_eq!(
+            apply_by(
+                &store,
+                account,
+                peer,
+                account,
+                targets[0],
+                step % 2 == 0,
+                1_000 + step as u64,
+                delivery_of(step),
+            ),
+            PinOutcome::Applied
+        );
+    }
+    assert_eq!(table_rows(&store, schema::MESSAGE_ARCHIVE_DM_PINS), 1);
+    assert_eq!(row(&store, account, peer, targets[0]), Some(true));
 }
