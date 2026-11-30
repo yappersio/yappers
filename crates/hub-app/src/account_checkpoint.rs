@@ -232,7 +232,7 @@ impl<'app> AccountCheckpointUseCases<'app> {
         self.retry(&mut prepared, |prepared| {
             let (held, revision) =
                 crate::read_receipts::latest_choice(&prepared.base.domain().decoded);
-            if held == Some(enabled) {
+            if held.is_some_and(|(held, _)| held == enabled) {
                 return Ok(Step::Idle);
             }
             self.publish_own(
@@ -246,6 +246,7 @@ impl<'app> AccountCheckpointUseCases<'app> {
                     enabled,
                     ext: hub_core::read_receipts::ReadReceiptsExt {
                         revision: Some(revision),
+                        supersedes: held.map(|(_, replaced)| replaced),
                         ..Default::default()
                     },
                 })?,
