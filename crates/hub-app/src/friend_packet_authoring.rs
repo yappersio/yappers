@@ -852,8 +852,8 @@ impl<'app> FriendPacketAuthoring<'app> {
         Ok(Some(refreshed))
     }
 
-    /// Whether the current packet revision has a frozen mailbox copy past its deadline
-    /// with no remaining message lifetime to carry it.
+    /// Whether the current packet revision has a frozen mailbox copy past its deadline, or frozen
+    /// on a clock running ahead (CLK-A8), while the message itself still lives.
     fn expired_carrier_copy(
         &self,
         envelope: &hub_core::packet::PacketEnvelope,
@@ -872,14 +872,10 @@ impl<'app> FriendPacketAuthoring<'app> {
         else {
             return Ok(false);
         };
-        let deadline = hub_store::mailbox::send_intent::send_deadline(&intent.row);
-        Ok(intent.row.inner_hash.is_some()
-            && now_ms >= deadline
-            && intent
-                .row
-                .intrinsic_expiry_ms
-                .is_none_or(|expiry| now_ms < expiry)
-            && envelope.expires_at_ms.is_none_or(|expiry| now_ms < expiry))
+        Ok(
+            hub_store::mailbox::send_intent::carrier_needs_renewal(&intent.row, now_ms)
+                && envelope.expires_at_ms.is_none_or(|expiry| now_ms < expiry),
+        )
     }
 }
 

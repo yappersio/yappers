@@ -27,6 +27,20 @@ pub fn send_deadline(row: &ClientSendRow) -> u64 {
         .or(row.intrinsic_expiry_ms)
         .unwrap_or_else(|| row.created_at_ms.saturating_add(MAX_UNFROZEN_AGE_MS))
 }
+/// MBX-3, CLK-A8: whether a pending message's frozen mailbox copy needs a new carrier at
+/// `now_ms`: past its deadline while the message itself still lives, or frozen on a clock
+/// running ahead -- a deadline beyond any copy this device could freeze now, which a mailbox
+/// refuses -- so a clock set back never leaves the message waiting for that time.
+pub fn carrier_needs_renewal(row: &ClientSendRow, now_ms: u64) -> bool {
+    let deadline = send_deadline(row);
+    let frozen_ahead = deadline
+        > now_ms
+            .saturating_add(MAX_UNFROZEN_AGE_MS)
+            .saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
+    row.inner_hash.is_some()
+        && (now_ms >= deadline || frozen_ahead)
+        && row.intrinsic_expiry_ms.is_none_or(|expiry| now_ms < expiry)
+}
 fn terminal(row: &ClientSendRow) -> bool {
     matches!(
         row.phase,
