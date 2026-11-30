@@ -15211,3 +15211,69 @@ fn the_checkpoint_commits_the_cover_and_the_banner_in_their_own_rows() {
             .contains(&expected)
     );
 }
+
+/// 2026-11-30 review: the fold oracle and the subject model judge every
+/// cover and banner record alike -- a member without `edit_info` refused the
+/// banner, a channel manager's cover, a member without access refused it,
+/// the owner's clear -- and fold to the same cover and banner.
+#[test]
+fn covers_and_banners_match_the_fold() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 1_135, member_bits());
+    let (member_incarnation, third_incarnation) = join_both(&mut story);
+    let (channel, creation) = story.create_channel(0);
+    let grant = story.grant(
+        0,
+        channel,
+        RoomChannelAccessGrantee::Member {
+            account_id: MEMBER,
+            membership_operation_id: member_incarnation,
+        },
+        vec![creation],
+    );
+    let refused_banner =
+        story.set_space_banner(2, Some(test_cover(9, 0, 0)), vec![member_incarnation]);
+    let set = story.set_channel_cover(2, channel, Some(test_cover(10, 1, 1)), vec![grant]);
+    let no_access = story.set_channel_cover(4, channel, Some(test_cover(11, 2, 2)), vec![creation]);
+    let genesis = story.genesis;
+    let banner = story.set_space_banner(0, Some(test_cover(12, 3, 3)), vec![genesis]);
+    let clear = story.set_channel_cover(0, channel, None, vec![set]);
+    let mut mismatches = Vec::new();
+    let (compared, ineffective) =
+        compare_with_fold("covers", story.room(), story.history(), &mut mismatches);
+    assert!(
+        mismatches.is_empty(),
+        "{} mismatches:\n{}",
+        mismatches.len(),
+        mismatches.join("\n")
+    );
+    assert!(
+        compared >= 5,
+        "compared {compared}, without effect {ineffective}"
+    );
+    let fold = reduce_scoped_space(story.room(), story.history()).unwrap();
+    for refused in [refused_banner, no_access] {
+        assert!(
+            fold.ineffective_reason(refused)
+                .or(fold.rejection_reason(refused))
+                .is_some(),
+            "the fold gave a refused cover record effect"
+        );
+    }
+    let mut evaluator = evaluate(&story.inputs());
+    let model = evaluator.current_state();
+    assert_eq!(
+        fold.space_banner().map(|banner| banner.operation_id),
+        Some(banner)
+    );
+    assert_eq!(
+        model.space_banner().map(|banner| banner.operation_id),
+        Some(banner)
+    );
+    assert_eq!(fold.channel(channel).unwrap().cover, None);
+    assert_eq!(model.channel_cover(channel), None);
+    assert!(!model.is_effective(refused_banner));
+    assert!(!model.is_effective(no_access));
+    assert!(model.is_effective(clear));
+    let _ = third_incarnation;
+}
