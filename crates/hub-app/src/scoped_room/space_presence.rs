@@ -189,8 +189,8 @@ use hub_core::{
         ROOM_SCOPED_SESSION_PRESENCE_STATES,
     },
     presence_state::{
-        PresenceFlags, PresenceIncarnation, PresenceStateExt, PresenceStateUnsigned,
-        SignedPresenceState, derive_presence_gossip_id, presence_renewal_ms,
+        PresenceActivity, PresenceFlags, PresenceIncarnation, PresenceStateExt,
+        PresenceStateUnsigned, SignedPresenceState, derive_presence_gossip_id, presence_renewal_ms,
     },
     room_scope::derive_room_scope_id,
     room_scoped_session::{
@@ -280,6 +280,8 @@ impl Default for ScopedSpacePresence {
                 sharing: Sharing::On,
                 local: None,
                 offline: false,
+                activity: None,
+                activity_rooms: ActivityRooms::default(),
             }),
         }
     }
@@ -310,6 +312,51 @@ struct PresenceBook {
     /// Whether this device went offline and its session runtime has not
     /// started again since: nothing brings `local` back meanwhile.
     offline: bool,
+    /// This device's current activity status (owner-approved 2026-11-30),
+    /// or none. Ephemeral: held in this book, never stored.
+    activity: Option<PresenceActivity>,
+    /// The Spaces whose presence states may carry `activity`.
+    activity_rooms: ActivityRooms,
+}
+
+/// Which Spaces may carry this device's activity (see [`PresenceBook::activity`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ActivityRooms {
+    /// Every Space this device's presence reaches.
+    All,
+    /// Only these Spaces; empty shares nothing.
+    Only(BTreeSet<RoomId>),
+}
+
+impl Default for ActivityRooms {
+    fn default() -> Self {
+        Self::Only(BTreeSet::new())
+    }
+}
+
+fn activity_for<'a>(
+    activity: &'a Option<PresenceActivity>,
+    rooms: &ActivityRooms,
+    room_id: RoomId,
+) -> Option<&'a PresenceActivity> {
+    match rooms {
+        ActivityRooms::All => activity.as_ref(),
+        ActivityRooms::Only(rooms) => rooms
+            .contains(&room_id)
+            .then_some(activity.as_ref())
+            .flatten(),
+    }
+}
+
+impl PresenceBook {
+    /// The activity this book may show in `room_id`: none while sharing is
+    /// off, the device is offline, or the room is not an allowed audience.
+    fn activity_for(&self, room_id: RoomId) -> Option<&PresenceActivity> {
+        if !self.sharing.is_on() || self.offline {
+            return None;
+        }
+        activity_for(&self.activity, &self.activity_rooms, room_id)
+    }
 }
 
 /// This device as it announces itself: its device key, its account and
@@ -343,6 +390,7 @@ impl LocalPresence {
         waker: bool,
         renewal_ms: u64,
         created_at_ms: u64,
+        activity: Option<PresenceActivity>,
     ) -> Result<SignedPresenceState, ScopedRoomError> {
         let last_sequence = own
             .filter(|own| self.is_current(own))
@@ -367,6 +415,7 @@ impl LocalPresence {
                 mirror: mirror.then_some(()),
                 waker: waker.then_some(()),
                 renewal_ms: (renewal_ms > PRESENCE_RENEWAL_MIN_MS).then_some(renewal_ms),
+                activity,
                 ..PresenceStateExt::default()
             },
         })?)
@@ -385,6 +434,7 @@ impl LocalPresence {
         waker: bool,
         renewal_ms: u64,
         now_ms: u64,
+        activity: Option<PresenceActivity>,
     ) -> Result<SignedPresenceState, ScopedRoomError> {
         let created_at_ms = own.map_or(now_ms, |own| {
             now_ms.max(own.unsigned.created_at_ms.saturating_add(1))
@@ -397,6 +447,7 @@ impl LocalPresence {
             waker,
             renewal_ms,
             created_at_ms,
+            activity,
         )
     }
 
@@ -437,6 +488,7 @@ impl LocalPresence {
             waker,
             renewal_ms,
             created_at_ms,
+            None,
         )
     }
 }
@@ -923,6 +975,21 @@ impl RoomBook {
             .get(&account_id)
             .filter(|seen| !is_tombstone(seen) && is_retained(seen, now_ms))
             .map(|seen| seen.last_seen_ms)
+    }
+
+    /// The activity of `account_id`'s newest online state at `now_ms`, if it
+    /// carries one: an offline or hidden state never does.
+    fn activity_of(&self, account_id: AccountId, now_ms: u64) -> Option<PresenceActivity> {
+        self.held
+            .range(device_range(account_id))
+            .filter(|(_, held)| held.is_online(now_ms))
+            .max_by_key(|(_, held)| {
+                (
+                    held.state.unsigned.created_at_ms,
+                    held.state.unsigned.sequence,
+                )
+            })
+            .and_then(|(_, held)| held.state.unsigned.ext.activity.clone())
     }
 
     /// What the book shows of `account_id` at `now_ms`.
@@ -1727,6 +1794,8 @@ impl ScopedSpacePresence {
             rooms,
             sharing,
             local,
+            activity,
+            activity_rooms,
             ..
         } = &mut *book;
         let room = rooms.entry(room_id).or_default();
@@ -1749,6 +1818,7 @@ impl ScopedSpacePresence {
                     waker,
                     room.renewal_ms(),
                     now_ms,
+                    activity_for(activity, activity_rooms, room_id).cloned(),
                 ),
                 Sharing::Hidden { since_ms } => local.hidden(
                     room_id,
@@ -1782,6 +1852,8 @@ impl ScopedSpacePresence {
             rooms,
             sharing,
             local,
+            activity,
+            activity_rooms,
             ..
         } = &mut *book;
         let room = rooms.entry(room_id).or_default();
@@ -1804,6 +1876,7 @@ impl ScopedSpacePresence {
                     hint,
                     room.renewal_ms(),
                     now_ms,
+                    activity_for(activity, activity_rooms, room_id).cloned(),
                 ),
                 Sharing::Hidden { since_ms } => local.hidden(
                     room_id,
@@ -2053,6 +2126,8 @@ impl ScopedSpacePresence {
             rooms,
             sharing,
             local,
+            activity,
+            activity_rooms,
             ..
         } = &mut *book;
         let room = rooms.entry(room_id).or_default();
@@ -2082,6 +2157,7 @@ impl ScopedSpacePresence {
                 room.waker,
                 renewal_ms,
                 now_ms,
+                activity_for(activity, activity_rooms, room_id).cloned(),
             ) {
                 Ok(next) => {
                     started.authored = room.set_own(next);
@@ -2573,6 +2649,8 @@ impl ScopedSpacePresence {
             rooms,
             sharing,
             local,
+            activity,
+            activity_rooms,
             ..
         } = &mut *book;
         let Some(room) = rooms.get_mut(&room_id) else {
@@ -2602,6 +2680,7 @@ impl ScopedSpacePresence {
                 room.waker,
                 renewal_ms,
                 now_ms,
+                activity_for(activity, activity_rooms, room_id).cloned(),
             )),
             _ => None,
         };
@@ -2702,6 +2781,78 @@ impl ScopedSpacePresence {
         Ok(effects)
     }
 
+    /// Sets this device's activity status (owner-approved 2026-11-30) to
+    /// `activity` in `rooms` at `now_ms`: a new state is signed and announced
+    /// at once for every running Space whose activity differs, so "Playing X"
+    /// and its clearing reach peers without waiting for the renewal. Activity
+    /// is never signed for a hidden, offline or expired state.
+    fn set_activity(
+        &self,
+        activity: Option<PresenceActivity>,
+        rooms: ActivityRooms,
+        now_ms: u64,
+    ) -> Result<Effects, ScopedRoomError> {
+        let mut effects = Effects::default();
+        let mut book = self.state();
+        if book.activity == activity && book.activity_rooms == rooms {
+            return Ok(effects);
+        }
+        book.activity = activity;
+        book.activity_rooms = rooms;
+        let PresenceBook {
+            rooms: books,
+            sharing,
+            local,
+            activity,
+            activity_rooms,
+            ..
+        } = &mut *book;
+        if !sharing.is_on() {
+            return Ok(effects);
+        }
+        let Some(signer) = local.as_ref() else {
+            return Ok(effects);
+        };
+        for (room_id, room) in books.iter_mut() {
+            if room.started == 0 {
+                continue;
+            }
+            let desired = activity_for(activity, activity_rooms, *room_id).cloned();
+            if room
+                .own
+                .as_ref()
+                .is_some_and(|own| own.unsigned.ext.activity == desired)
+            {
+                continue;
+            }
+            match signer.next(
+                *room_id,
+                room.own.as_ref(),
+                PresenceFlags::NONE,
+                room.mirror,
+                room.waker,
+                room.renewal_ms(),
+                now_ms,
+                desired,
+            ) {
+                Ok(next) => {
+                    room.set_own(next.clone());
+                    effects.announce.push((*room_id, next));
+                    if room.note_change(now_ms) {
+                        effects.publish.insert(*room_id);
+                    }
+                }
+                Err(error) => tracing::debug!(
+                    room = ?room_id,
+                    ?error,
+                    "scoped space presence: this device's activity state did not sign"
+                ),
+            }
+            room.wake();
+        }
+        Ok(effects)
+    }
+
     /// This device goes offline at `now_ms`: one `OFFLINE` state to every
     /// session of every Space it announces itself in, announced once the
     /// lock is released ([`Effects::announce`]); it forgets its key and
@@ -2732,6 +2883,7 @@ impl ScopedSpacePresence {
                 false,
                 renewal_ms,
                 now_ms,
+                None,
             ) {
                 Ok(next) => {
                     room.set_own(next.clone());
@@ -2802,7 +2954,7 @@ impl ScopedSpacePresence {
         members: &[AccountId],
         local_account_id: AccountId,
         now_ms: u64,
-    ) -> Vec<(AccountId, bool, Option<u64>)> {
+    ) -> Vec<(AccountId, bool, Option<u64>, Option<PresenceActivity>)> {
         let book = self.state();
         let room = book.rooms.get(&room_id);
         let announces = book.sharing.is_on() && !book.offline;
@@ -2810,13 +2962,27 @@ impl ScopedSpacePresence {
             .iter()
             .map(|account_id| {
                 let Some(room) = room else {
-                    return (*account_id, false, None);
+                    return (*account_id, false, None, None);
                 };
                 let mut online = room.online(*account_id, now_ms);
                 if *account_id == local_account_id {
                     online |= announces && room.started > 0;
                 }
-                (*account_id, online, room.last_seen_ms(*account_id, now_ms))
+                let activity = if online {
+                    if *account_id == local_account_id {
+                        book.activity_for(room_id).cloned()
+                    } else {
+                        room.activity_of(*account_id, now_ms)
+                    }
+                } else {
+                    None
+                };
+                (
+                    *account_id,
+                    online,
+                    room.last_seen_ms(*account_id, now_ms),
+                    activity,
+                )
             })
             .collect()
     }
@@ -3610,13 +3776,13 @@ impl ScopedRoomUseCases {
         let blocked = super::blocks::blocked_accounts(&self.app);
         shown
             .into_iter()
-            .map(|(account_id, online, last_seen_ms)| {
+            .map(|(account_id, online, last_seen_ms, activity)| {
                 // Plan slice S40: a member the local account blocked reads
                 // as one that hides its status.
-                let (online, last_seen_ms) = if blocked.contains(&account_id) {
-                    (false, None)
+                let (online, last_seen_ms, activity) = if blocked.contains(&account_id) {
+                    (false, None, None)
                 } else {
-                    (online, last_seen_ms)
+                    (online, last_seen_ms, activity)
                 };
                 let link = if online && account_id != local_account_id {
                     runtime
@@ -3639,9 +3805,32 @@ impl ScopedRoomUseCases {
                     online,
                     last_seen_ms,
                     link,
+                    activity: online.then_some(activity).flatten(),
                 }
             })
             .collect()
+    }
+
+    /// Sets this device's activity status (owner-approved 2026-11-30) to
+    /// `activity`, shared only in `audience`'s Spaces: signed into their
+    /// presence states at once; `None` clears it. Ephemeral and never
+    /// stored; a hidden, offline or expired presence carries none.
+    pub fn set_activity(
+        &self,
+        activity: Option<PresenceActivity>,
+        audience: ScopedActivityAudience,
+    ) -> Result<(), ScopedRoomError> {
+        let now_ms = presence_now_ms().ok_or(ScopedRoomError::ClockUnavailable)?;
+        let rooms = match audience {
+            ScopedActivityAudience::Everyone => ActivityRooms::All,
+            ScopedActivityAudience::Rooms(rooms) => ActivityRooms::Only(rooms),
+        };
+        self.app
+            .scoped_room_runtime
+            .space_presence()
+            .set_activity(activity, rooms, now_ms)?
+            .apply(&self.app);
+        Ok(())
     }
 
     /// Whether this device shares its status (plan slice S44e, ADR 0055
@@ -4120,6 +4309,16 @@ fn presence_frame(kind: RoomScopedFrameKind) -> RoomScopedFrame {
     }
 }
 
+/// The Spaces that may carry this device's activity (see
+/// [`ScopedRoomUseCases::set_activity`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ScopedActivityAudience {
+    /// Every Space this device shares presence with.
+    Everyone,
+    /// Only these Spaces.
+    Rooms(BTreeSet<RoomId>),
+}
+
 /// Privacy-filtered read-side evidence for a current accepted contact. No stored/wire carrier.
 #[derive(Clone, Debug)]
 pub struct ScopedContactPresence {
@@ -4128,6 +4327,9 @@ pub struct ScopedContactPresence {
     pub hidden: bool,
     pub visibility_known: bool,
     pub last_seen_ms: Option<u64>,
+    /// What the contact is doing now, from the same signed Space evidence
+    /// (owner-approved 2026-11-30); a hidden or offline contact never has one.
+    pub activity: Option<PresenceActivity>,
 }
 
 impl ScopedRoomUseCases {
@@ -4191,6 +4393,7 @@ impl ScopedRoomUseCases {
                         state: last.state.clone(),
                         last_seen_ms: (!is_tombstone(last)).then_some(last.last_seen_ms),
                         online: room.session_online(peer, now_ms),
+                        activity: None,
                     });
                 }
                 for (_, held) in room.held.range(device_range(peer)) {
@@ -4199,6 +4402,7 @@ impl ScopedRoomUseCases {
                             state: held.state.clone(),
                             last_seen_ms: None,
                             online: held.is_online(now_ms),
+                            activity: held.state.unsigned.ext.activity.clone(),
                         });
                     }
                 }
@@ -4208,7 +4412,8 @@ impl ScopedRoomUseCases {
         // signed candidate against the current resolved manifest instead of treating that cache as authority.
         evidence.retain(|candidate| signed_by_member_device(&self.app, &candidate.state));
         let blocked = super::blocks::blocked_accounts(&self.app);
-        let (visible_online, hidden_accounts, known, seen) = contact_evidence_sets(&evidence);
+        let (visible_online, hidden_accounts, known, seen, activities) =
+            contact_evidence_sets(&evidence);
         Ok((
             wanted
                 .into_iter()
@@ -4220,6 +4425,7 @@ impl ScopedRoomUseCases {
                         &hidden_accounts,
                         &known,
                         &seen,
+                        &activities,
                         &blocked,
                     )
                 })
@@ -4234,6 +4440,7 @@ struct ContactPresenceEvidence {
     state: SignedPresenceState,
     last_seen_ms: Option<u64>,
     online: bool,
+    activity: Option<PresenceActivity>,
 }
 
 /// Same-room sequence comparison stays in the existing protocol. Across rooms, sequences are
@@ -4261,6 +4468,7 @@ type ContactEvidenceSets = (
     BTreeSet<AccountId>,
     BTreeSet<AccountId>,
     BTreeMap<AccountId, u64>,
+    BTreeMap<AccountId, (u64, PresenceActivity)>,
 );
 
 fn contact_evidence_sets(evidence: &[ContactPresenceEvidence]) -> ContactEvidenceSets {
@@ -4276,6 +4484,7 @@ fn contact_evidence_sets(evidence: &[ContactPresenceEvidence]) -> ContactEvidenc
     let mut hidden = BTreeSet::new();
     let mut known = BTreeSet::new();
     let mut seen = BTreeMap::<AccountId, u64>::new();
+    let mut activities = BTreeMap::<AccountId, (u64, PresenceActivity)>::new();
     for ((peer, _, _), candidates) in devices {
         let barriers: Vec<_> = candidates
             .iter()
@@ -4301,6 +4510,17 @@ fn contact_evidence_sets(evidence: &[ContactPresenceEvidence]) -> ContactEvidenc
             known.insert(peer);
             if candidate.online {
                 online.insert(peer);
+                if let Some(activity) = &candidate.activity {
+                    activities
+                        .entry(peer)
+                        .and_modify(|(at, held)| {
+                            if state.created_at_ms > *at {
+                                *at = state.created_at_ms;
+                                *held = activity.clone();
+                            }
+                        })
+                        .or_insert_with(|| (state.created_at_ms, activity.clone()));
+                }
             }
             if let Some(at) = candidate.last_seen_ms {
                 seen.entry(peer)
@@ -4312,9 +4532,10 @@ fn contact_evidence_sets(evidence: &[ContactPresenceEvidence]) -> ContactEvidenc
             hidden.insert(peer);
         }
     }
-    (online, hidden, known, seen)
+    (online, hidden, known, seen, activities)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn contact_visibility_row(
     peer: AccountId,
     partial: bool,
@@ -4322,6 +4543,7 @@ fn contact_visibility_row(
     hidden: &BTreeSet<AccountId>,
     known: &BTreeSet<AccountId>,
     seen: &BTreeMap<AccountId, u64>,
+    activities: &BTreeMap<AccountId, (u64, PresenceActivity)>,
     blocked: &crate::scoped_room::blocks::BlockedAccounts,
 ) -> ScopedContactPresence {
     let online = !partial && online.contains(&peer);
@@ -4334,6 +4556,9 @@ fn contact_visibility_row(
         visibility_known,
         last_seen_ms: (!hidden && visibility_known && !online)
             .then(|| seen.get(&peer).copied())
+            .flatten(),
+        activity: (online && !hidden)
+            .then(|| activities.get(&peer).map(|(_, activity)| activity.clone()))
             .flatten(),
     }
 }
@@ -4411,6 +4636,74 @@ mod tests {
     ) -> (bool, Option<u64>) {
         let rows = presence.members_shown(room(), &[account_id], account(0xEE), now_ms);
         (rows[0].1, rows[0].2)
+    }
+
+    fn activity(label: &str) -> PresenceActivity {
+        PresenceActivity {
+            kind: PresenceActivity::PLAYING,
+            label: hub_core::bounded::BoundedString::new(label.to_owned()).unwrap(),
+            started_at_ms: Some(NOW),
+        }
+    }
+
+    #[test]
+    fn activity_rides_only_an_online_visible_state_of_an_allowed_room() {
+        let presence = ScopedSpacePresence::default();
+        let mut played = state(0x11, 1, 1, 1, PresenceFlags::NONE, NOW);
+        played.unsigned.ext.activity = Some(activity("Counter-Strike 2"));
+        presence.admit(room(), vec![played], Vec::new(), NOW);
+
+        let rows = presence.members_shown(room(), &[account(0x11)], account(0xEE), NOW);
+        assert_eq!(
+            rows[0].3.as_ref().unwrap().label.as_str(),
+            "Counter-Strike 2"
+        );
+
+        // The same state does not show once it has expired.
+        let rows =
+            presence.members_shown(room(), &[account(0x11)], account(0xEE), NOW + EXPIRY_MS + 1);
+        assert!(rows[0].3.is_none());
+
+        // A hidden state never carries activity.
+        let presence = ScopedSpacePresence::default();
+        let mut hidden = state(
+            0x12,
+            1,
+            1,
+            1,
+            PresenceFlags::OFFLINE | PresenceFlags::HIDDEN,
+            NOW,
+        );
+        hidden.unsigned.ext.activity = Some(activity("Secret app"));
+        presence.admit(room(), vec![hidden], Vec::new(), NOW);
+        let rows = presence.members_shown(room(), &[account(0x12)], account(0xEE), NOW);
+        assert!(rows[0].3.is_none());
+    }
+
+    #[test]
+    fn activity_is_shared_only_in_allowed_rooms_and_never_while_hidden() {
+        let presence = ScopedSpacePresence::default();
+        let mut book = presence.state();
+        book.activity = Some(activity("Visual Studio Code"));
+        book.activity_rooms = ActivityRooms::Only(BTreeSet::from([room()]));
+        assert_eq!(
+            activity_for(&book.activity, &book.activity_rooms, room())
+                .unwrap()
+                .label
+                .as_str(),
+            "Visual Studio Code"
+        );
+        assert!(
+            activity_for(
+                &book.activity,
+                &book.activity_rooms,
+                RoomId::from_bytes([8; RoomId::BYTE_LEN])
+            )
+            .is_none()
+        );
+
+        book.sharing = Sharing::Hidden { since_ms: NOW };
+        assert!(book.activity_for(room()).is_none());
     }
 
     /// The peers no live session reads the Space topic of.
@@ -5483,6 +5776,7 @@ mod contact_visibility_tests {
         let online = BTreeSet::from([peer]);
         let known = online.clone();
         let seen = BTreeMap::from([(peer, 1000)]);
+        let activities = BTreeMap::new();
         let none = BTreeSet::new();
         let visible = contact_visibility_row(
             peer,
@@ -5491,6 +5785,7 @@ mod contact_visibility_tests {
             &none,
             &known,
             &seen,
+            &activities,
             &super::super::blocks::BlockedAccounts::Known(none.clone()),
         );
         assert!(visible.online);
@@ -5503,6 +5798,7 @@ mod contact_visibility_tests {
             &known,
             &known,
             &seen,
+            &activities,
             &super::super::blocks::BlockedAccounts::Known(none.clone()),
         );
         assert!(!hidden.online);
@@ -5516,6 +5812,7 @@ mod contact_visibility_tests {
             &none,
             &known,
             &seen,
+            &activities,
             &super::super::blocks::BlockedAccounts::Known(none.clone()),
         );
         assert!(!partial.online);
@@ -5527,6 +5824,7 @@ mod contact_visibility_tests {
         let peer = AccountId::from_bytes([4; 32]);
         let none = BTreeSet::new();
         let seen = BTreeMap::from([(peer, 1000)]);
+        let activities = BTreeMap::new();
         let unknown = contact_visibility_row(
             peer,
             false,
@@ -5534,6 +5832,7 @@ mod contact_visibility_tests {
             &none,
             &none,
             &seen,
+            &activities,
             &super::super::blocks::BlockedAccounts::Known(none.clone()),
         );
         assert!(!unknown.online);
@@ -5547,6 +5846,7 @@ mod contact_visibility_tests {
             &none,
             &blocked,
             &seen,
+            &activities,
             &super::super::blocks::BlockedAccounts::Known(blocked.clone()),
         );
         assert!(!denied.online);

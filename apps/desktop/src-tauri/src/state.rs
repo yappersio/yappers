@@ -298,8 +298,10 @@ pub use mailbox_settings::{MailboxSetting, MailboxSettingsResponse, MailboxTestR
 mod gif_provider;
 pub(crate) mod mirror_spaces;
 pub use gif_provider::{GifKeyTestResponse, GifPageRequest, GifPageResponse};
+mod activity_status;
 mod presence_settings;
 mod receipt_settings;
+pub use activity_status::{ActivityCatalogEntryView, ActivitySettings, ActivityStatusView};
 mod space_relay_status;
 mod space_relay_trust;
 pub(crate) mod space_wake;
@@ -310,6 +312,7 @@ pub use sync_status::SyncStatusResponse;
 #[cfg(feature = "gui")]
 pub(crate) use sync_status::spawn_sync_status_forwarder;
 mod sync_uploads;
+use activity_status::DesktopActivityStatus;
 #[cfg(feature = "gui")]
 pub(crate) use dm_poke::spawn_poke_forwarder;
 #[cfg(feature = "gui")]
@@ -796,6 +799,9 @@ pub struct DesktopState {
     /// Status sharing and typing indicators (plan slices S44f and S45c; see
     /// `state/presence_settings.rs`).
     presence_settings: DesktopPresenceSettings,
+    /// This device's activity-status settings and latest local sample
+    /// (owner-approved 2026-11-30; see `state/activity_status.rs`).
+    activity_status: DesktopActivityStatus,
     /// This device's per-friend poke mutes (see `state/poke_settings.rs`).
     poke_settings: DesktopPokeSettings,
     push_settings: DesktopPushSettings,
@@ -1338,6 +1344,10 @@ pub enum DesktopStateError {
     },
     /// The presence settings could not be saved (plan slice S44f).
     PresenceSettingsUnavailable,
+    /// This device's activity-status settings could not be saved.
+    ActivitySettingsUnavailable,
+    /// Activity detection or its presence update could not run.
+    ActivityStatusUnavailable,
     /// The local per-friend poke mutes could not be saved.
     PokeSettingsUnavailable,
     /// This account's receipt choice could not be read or saved.
@@ -2353,6 +2363,7 @@ impl DesktopState {
         let link_previews = DesktopLinkPreviews::open(app.store().data_dir());
         let relay_settings = DesktopRelaySettings::open(app.store().data_dir());
         let presence_settings = DesktopPresenceSettings::open(app.store().data_dir());
+        let activity_status = DesktopActivityStatus::open(app.store().data_dir());
         let poke_settings = DesktopPokeSettings::open(app.store().data_dir());
         let push_settings =
             DesktopPushSettings::open(app.store().data_dir(), connection_privacy.is_private());
@@ -2476,6 +2487,7 @@ impl DesktopState {
             link_previews,
             relay_status: RelayStatusPublisher::default(),
             presence_settings,
+            activity_status,
             poke_settings,
             push_settings,
             webxdc_catalog,

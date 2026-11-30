@@ -1,4 +1,5 @@
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
+import { sharedActivityLabel } from "../../shared/presence/presenceActivity";
 import { Ban, Check, EyeOff, MessageCircle, Undo2, UserMinus } from "lucide-react";
 import { useNavigate } from "react-router";
 
@@ -45,6 +46,7 @@ export function PersonCard({
   const name = contactDisplayName(contact, useKnownMemberNames(), messages);
   const presenceOf = usePersonPresenceLookup(accountId);
   const shown = presenceOf(contact.accountId, contact.profile?.status ?? null);
+  const activity = contact.state === "accepted" ? sharedActivityLabel(shown.presence, messages.presence.activity) : null;
   const busy =
     relationship.contactAccountId === contact.accountId &&
     (relationship.phase === "pending" || relationship.phase === "awaiting_canonical");
@@ -70,6 +72,7 @@ export function PersonCard({
         name={name}
         presence={contact.state === "accepted" ? shown.dot : null}
         status={contact.state === "accepted" ? shown.label : null}
+        activity={activity}
         about={contact.profile?.about ?? null}
         aboutLabel={text.aboutLabel}
         banner={contact.profile?.banner}

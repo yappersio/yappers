@@ -34,15 +34,16 @@ use std::ops::BitOr;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 use crate::{
+    bounded::BoundedString,
     codec::{
         CanonicalBody, CanonicalShapeError, CanonicalWireError, ExtensionRegion,
         encode_canonical_body, extensions, private,
     },
     ids::{AccountId, DeviceId, RoomId, RoomOperationId, RoomScopeId},
     limits::{
-        ALLOWED_CLOCK_SKEW_MS, MAX_EXTENSION_ENTRIES, PRESENCE_RENEWAL_MAX_MS,
-        PRESENCE_RENEWAL_MEMBERS, PRESENCE_RENEWAL_MIN_MS, PRESENCE_STATE_EXTENSION_BYTES,
-        PRESENCE_STATE_UNSIGNED_BYTES, SIGNED_PRESENCE_STATE_BYTES,
+        ALLOWED_CLOCK_SKEW_MS, MAX_EXTENSION_ENTRIES, PRESENCE_ACTIVITY_LABEL_BYTES,
+        PRESENCE_RENEWAL_MAX_MS, PRESENCE_RENEWAL_MEMBERS, PRESENCE_RENEWAL_MIN_MS,
+        PRESENCE_STATE_EXTENSION_BYTES, PRESENCE_STATE_UNSIGNED_BYTES, SIGNED_PRESENCE_STATE_BYTES,
     },
     room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     wire::{Ed25519Signature, WireVersion},
@@ -146,6 +147,42 @@ impl<'de> Deserialize<'de> for PresenceFlags {
     }
 }
 
+/// Activity status (2026-11-30): what a member is doing, carried inside a
+/// presence state's extension region. The label is the matched display name
+/// only -- never a process path, command line or raw process list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PresenceActivity {
+    /// 0 playing, 1 listening, 2 using (an app). Other values are kept and
+    /// read as the generic "using" form, so a later kind stays displayable.
+    pub kind: u8,
+    /// [`PRESENCE_ACTIVITY_LABEL_BYTES`] at most.
+    pub label: BoundedString<PRESENCE_ACTIVITY_LABEL_BYTES>,
+    /// The sender's wall clock when the activity started, when it knows.
+    pub started_at_ms: Option<u64>,
+}
+
+impl PresenceActivity {
+    pub const PLAYING: u8 = 0;
+    pub const LISTENING: u8 = 1;
+    pub const USING: u8 = 2;
+
+    /// The label must hold something besides whitespace and may carry no
+    /// control character (a display name, not a terminal dump).
+    pub fn validate_shape(&self) -> Result<(), PresenceStateShapeError> {
+        let label = self.label.as_str();
+        if label.trim().is_empty() {
+            return Err(PresenceStateShapeError::EmptyActivityLabel);
+        }
+        if label.chars().any(char::is_control) {
+            return Err(PresenceStateShapeError::InvalidActivityLabel);
+        }
+        if self.started_at_ms == Some(0) {
+            return Err(PresenceStateShapeError::InvalidActivityStart);
+        }
+        Ok(())
+    }
+}
+
 extensions! {
     /// A presence state's extension region (P-PRESENCE-SCALE D1). Every field is ignorable.
     pub struct PresenceStateExt {
@@ -160,6 +197,9 @@ extensions! {
         /// readers honour it only for an account that passes `grants_mirror`,
         /// and every ordinary validation remains.
         6 => waker: (),
+        /// Optional activity status (2026-11-30). Ephemeral and ignorable:
+        /// it grants no authority, and an older reader keeps it verbatim.
+        8 => activity: PresenceActivity,
     }
 }
 
@@ -223,6 +263,9 @@ impl PresenceStateUnsigned {
             renewal <= PRESENCE_RENEWAL_MIN_MS || renewal > PRESENCE_RENEWAL_MAX_MS
         }) {
             return Err(PresenceStateShapeError::InvalidRenewal);
+        }
+        if let Some(activity) = &self.ext.activity {
+            activity.validate_shape()?;
         }
         // Checked here too, so a state inside a signed one or a frame keeps
         // the bound its own body has.
@@ -382,10 +425,147 @@ pub enum PresenceStateShapeError {
     /// P-PRESENCE-SCALE D1.
     #[error("presence state renewal must be above one minute and at most ten")]
     InvalidRenewal,
+    #[error("presence activity label must not be empty")]
+    EmptyActivityLabel,
+    #[error("presence activity label carries a control character")]
+    InvalidActivityLabel,
+    #[error("presence activity start time must not be zero")]
+    InvalidActivityStart,
     #[error("presence state extension region is over its caps")]
     ExtensionTooLarge,
     #[error("presence state device signature must not be zero")]
     ZeroSignature,
+}
+
+#[cfg(test)]
+mod activity_forward_compat {
+    use super::*;
+    use crate::codec::ExtensionRegion;
+
+    fn label(bytes: usize) -> BoundedString<PRESENCE_ACTIVITY_LABEL_BYTES> {
+        BoundedString::new("a".repeat(bytes)).expect("within the label bound")
+    }
+
+    fn ext_with_activity(label_bytes: usize) -> PresenceStateExt {
+        PresenceStateExt {
+            activity: Some(PresenceActivity {
+                kind: PresenceActivity::PLAYING,
+                label: label(label_bytes),
+                started_at_ms: Some(1_800_000_000_000),
+            }),
+            ..PresenceStateExt::default()
+        }
+    }
+
+    fn unsigned(ext: PresenceStateExt) -> PresenceStateUnsigned {
+        PresenceStateUnsigned {
+            version: WireVersion::new(),
+            room_id: RoomId::from_bytes([9; RoomId::BYTE_LEN]),
+            account_id: AccountId::from_bytes([1; AccountId::BYTE_LEN]),
+            device_id: DeviceId::from_bytes([2; DeviceId::BYTE_LEN]),
+            device_generation: 1,
+            incarnation: PresenceIncarnation::from_bytes([3; 16]),
+            sequence: 1,
+            flags: PresenceFlags::NONE,
+            created_at_ms: 1_800_000_000_000,
+            ext,
+        }
+    }
+
+    #[test]
+    fn activity_round_trips_through_the_presence_extension() {
+        let ext = ext_with_activity(32);
+        let bytes = postcard::to_allocvec(&ext).unwrap();
+        let back: PresenceStateExt = postcard::from_bytes(&bytes).unwrap();
+        assert_eq!(back, ext);
+        assert_eq!(back.activity.unwrap().label.as_str(), "a".repeat(32));
+
+        let body = encode_canonical_body(&unsigned(ext.clone())).unwrap();
+        let decoded = crate::codec::decode_canonical_body::<PresenceStateUnsigned>(&body).unwrap();
+        assert_eq!(decoded.ext, ext);
+        assert!(decoded.validate_shape().is_ok());
+    }
+
+    #[test]
+    fn an_old_reader_keeps_the_activity_field_verbatim() {
+        use crate::codec::ExtensionRegion;
+
+        crate::codec::extensions! {
+            /// A reader from before activity status: renewal only.
+            pub struct RenewalOnlyPresenceExt { 2 => renewal_ms: u64, 4 => mirror: (), 6 => waker: () }
+        }
+
+        let mut ext = ext_with_activity(24);
+        ext.renewal_ms = Some(PRESENCE_RENEWAL_MIN_MS * 2);
+        let bytes = postcard::to_allocvec(&ext).unwrap();
+        let old: RenewalOnlyPresenceExt = postcard::from_bytes(&bytes).unwrap();
+        assert_eq!(old.renewal_ms, Some(PRESENCE_RENEWAL_MIN_MS * 2));
+        assert_eq!(old.unknown_critical(), None);
+        assert_eq!(old.unknown.len(), 1);
+        assert_eq!(postcard::to_allocvec(&old).unwrap(), bytes);
+
+        let new: PresenceStateExt =
+            postcard::from_bytes(&postcard::to_allocvec(&old).unwrap()).unwrap();
+        assert_eq!(new, ext);
+    }
+
+    #[test]
+    fn the_label_bound_accepts_exact_and_rejects_plus_one() {
+        assert!(
+            ext_with_activity(PRESENCE_ACTIVITY_LABEL_BYTES)
+                .activity
+                .unwrap()
+                .validate_shape()
+                .is_ok()
+        );
+        assert!(
+            BoundedString::<PRESENCE_ACTIVITY_LABEL_BYTES>::new(
+                "a".repeat(PRESENCE_ACTIVITY_LABEL_BYTES + 1)
+            )
+            .is_err()
+        );
+        // The region bound still holds at the label's maximum with every hint.
+        let mut ext = ext_with_activity(PRESENCE_ACTIVITY_LABEL_BYTES);
+        ext.renewal_ms = Some(PRESENCE_RENEWAL_MAX_MS);
+        ext.mirror = Some(());
+        ext.waker = Some(());
+        assert!(ext.encoded_len() <= PRESENCE_STATE_EXTENSION_BYTES);
+        assert!(unsigned(ext).validate_shape().is_ok());
+    }
+
+    #[test]
+    fn an_empty_control_or_zero_start_activity_is_refused() {
+        let mut ext = ext_with_activity(8);
+        ext.activity.as_mut().unwrap().label = BoundedString::new("   ".to_owned()).unwrap();
+        assert_eq!(
+            unsigned(ext).validate_shape(),
+            Err(PresenceStateShapeError::EmptyActivityLabel)
+        );
+
+        let mut ext = ext_with_activity(8);
+        ext.activity.as_mut().unwrap().label = BoundedString::new("bad\nname".to_owned()).unwrap();
+        assert_eq!(
+            unsigned(ext).validate_shape(),
+            Err(PresenceStateShapeError::InvalidActivityLabel)
+        );
+
+        let mut ext = ext_with_activity(8);
+        ext.activity.as_mut().unwrap().started_at_ms = Some(0);
+        assert_eq!(
+            unsigned(ext).validate_shape(),
+            Err(PresenceStateShapeError::InvalidActivityStart)
+        );
+    }
+
+    #[test]
+    fn a_presence_state_body_at_the_activity_region_bound_still_validates() {
+        let mut ext = ext_with_activity(PRESENCE_ACTIVITY_LABEL_BYTES);
+        ext.renewal_ms = Some(PRESENCE_RENEWAL_MAX_MS);
+        ext.mirror = Some(());
+        ext.waker = Some(());
+        let body = encode_canonical_body(&unsigned(ext)).unwrap();
+        assert!(crate::codec::decode_canonical_body::<PresenceStateUnsigned>(&body).is_ok());
+    }
 }
 
 #[cfg(test)]

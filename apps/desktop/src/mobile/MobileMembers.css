@@ -31,6 +31,9 @@
   .mobile-member-name { display: block; min-inline-size: 0; font: var(--hub-type-row-title); font-stretch: var(--hub-type-row-title-stretch); letter-spacing: var(--hub-type-row-title-tracking); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-transform: none; }
   .mobile-member-line { display: flex; align-items: center; gap: 6px; min-inline-size: 0; }
   .mobile-member-status { min-inline-size: 0; overflow: hidden; color: var(--hub-text-tertiary); font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); text-overflow: ellipsis; white-space: nowrap; }
+  /* Activity status (2026-11-30): the one sub line, with the role pills it shares. */
+  .mobile-member-sub { display: flex; align-items: center; gap: 4px; min-inline-size: 0; }
+  .mobile-member-activity { flex: 1 1 auto; color: var(--hub-text-secondary); }
   /* The "+N" pill keeps its size; a tap's 48 px target grows past it, unseen. */
   .mobile-member-copy .hub-scope-space-members.hub-part-role-more { position: relative; }
   .mobile-member-copy .hub-scope-space-members.hub-part-role-more::after { content: ""; position: absolute; inset: calc((100% - var(--hub-hit-min)) / 2); }

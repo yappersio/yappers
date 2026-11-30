@@ -18,6 +18,7 @@
 import type { ScopedMemberPresence, ScopedSpacePresence } from "../../bridge/scopedPresenceBridge";
 import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
 import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
+import type { PresenceActivity } from "../../shared/presence/presenceActivity";
 
 import { resolveMemberLook, type ResolvedMemberLook } from "./roleLookModel";
 import { scopedMemberRoles } from "./scopedRoleModel";
@@ -49,11 +50,16 @@ export interface MemberView {
   path: MemberPath | null;
   /** That session's measured round trip, when presence has one. */
   rttMs: number | null;
+  /** What the member shares as doing now; `null` when nothing is shared. */
+  activity: PresenceActivity | null;
   member: ScopedSpaceMember;
 }
 
 /** What presence says of one member: the fields of its view that a presence refresh can change. */
-type MemberPresenceFacts = Pick<MemberView, "presence" | "lastSeenMs" | "path" | "rttMs" | "mirror">;
+type MemberPresenceFacts = Pick<
+  MemberView,
+  "presence" | "lastSeenMs" | "path" | "rttMs" | "mirror" | "activity"
+>;
 
 function presenceIndex(presence: ScopedSpacePresence | null): ReadonlyMap<string, ScopedMemberPresence> {
   const byAccount = new Map<string, ScopedMemberPresence>();
@@ -79,6 +85,7 @@ function memberPresenceFacts(
     lastSeenMs: state === "offline" ? (row?.lastSeenMs ?? null) : null,
     path: link?.path ?? null,
     rttMs: link?.rttMs ?? null,
+    activity: state === "online" ? (row?.activity ?? null) : null,
   };
 }
 
@@ -115,7 +122,8 @@ function withPresenceFacts(view: MemberView, facts: MemberPresenceFacts): Member
     view.lastSeenMs === facts.lastSeenMs &&
     view.path === facts.path &&
     view.rttMs === facts.rttMs &&
-    view.mirror === facts.mirror
+    view.mirror === facts.mirror &&
+    view.activity === facts.activity
   ) {
     return view;
   }

@@ -66,6 +66,7 @@ import {
 } from "../../features/scopedSpaces/ScopedMirrorControl";
 import { RestoreOwner } from "../../features/restore/RestoreOwner";
 import { WebxdcHost } from "../../features/webxdc/WebxdcHost";
+import { ActivityStatusOwner } from "../../features/activityStatus/ActivityStatusOwner";
 
 type ReadyAccount = Extract<AccountSnapshot, { state: "ready" }>;
 
@@ -198,6 +199,8 @@ function ReadyDesktopShell({ backend, account, revision }: ReadyDesktopShellProp
         <FirstRunHintHost accountId={account.accountId} />
       </PersonProfileProvider>
       <WebxdcHost accountId={account.accountId} profileName={account.profile?.displayName ?? null} />
+      {/* Activity detection is desktop-only and off by default; phones display what others share. */}
+      <ActivityStatusOwner accountId={account.accountId} />
       <UtilityLayer />
     </>
   );

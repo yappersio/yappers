@@ -3206,6 +3206,7 @@ dependencies = [
  "windows-future 0.3.2",
  "wry",
  "x11rb",
+ "zbus",
  "zeroize",
  "zip",
 ]

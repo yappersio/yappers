@@ -62,6 +62,18 @@ export function createScopedContext(world, host) {
     // next to `voice`/`mailbox` rather than inside a `space` record.
     syncing: structuredClone(world.syncingSpaces ?? []),
     presence: { shareStatus: true, typingIndicators: true },
+    // Owner-approved activity status (2026-11-30): off by default; the
+    // `activity-status` world turns it on so its Settings and member rows
+    // can be shot.
+    activitySettings: {
+      enabled: world.scenario === "activity-status",
+      shareWith: "everyone",
+      spaceIds: [],
+      hiddenApps: [],
+      shareMusic: true,
+      customApps: [],
+    },
+    activityStatus: null,
     // Backlog item 7h: who may send friend requests, both on by default.
     friendRequestSources: { withCode: true, fromSpaces: true },
     mirroredSpaces: new Set(),

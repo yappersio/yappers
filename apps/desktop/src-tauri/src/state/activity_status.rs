@@ -1,0 +1,1137 @@
+//! Owner-approved activity status (2026-11-30), desktop detection.
+//!
+//! ## Privacy
+//!
+//! The raw process list is read here, matched against the bundled catalog
+//! and this device's own entries, and dropped. Only the matched display name
+//! ("Counter-Strike 2"), its kind ("playing", "listening", "using") and an
+//! optional start time may enter a signed presence state, through the
+//! existing extension region (`hub_core::presence_state::PresenceActivity`).
+//! Nothing is persisted on the wire; the settings below are local. The master
+//! switch is off by default, a hidden app and music's own switch are filtered
+//! before anything is shared, and "friends" shares only in Spaces whose
+//! other current members are all accepted friends.
+//!
+//! ## Settings
+//!
+//! `activity-settings.json` in the data directory. A missing file is the
+//! private default (off, everyone while it is on, music on). A corrupt file
+//! is logged and falls back to the same default, never failing the app open.
+//! Bounds: [`MAX_ACTIVITY_HIDDEN_APPS`] hidden keys, [`MAX_ACTIVITY_CUSTOM_APPS`]
+//! custom entries, [`MAX_ACTIVITY_SPACES`] chosen Space ids; each custom name
+//! is at most [`MAX_ACTIVITY_CUSTOM_NAME_BYTES`] and each executable match at
+//! most [`MAX_ACTIVITY_CUSTOM_MATCH_BYTES`]. Bound class: local preference
+//! file, freed by removing an entry; invalid entries are dropped on read and
+//! clamped on save rather than bricking the page.
+
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
+
+use hub_app::{PresenceActivity, ScopedActivityAudience};
+use hub_core::{bounded::BoundedString, limits::PRESENCE_ACTIVITY_LABEL_BYTES};
+use serde::{Deserialize, Serialize};
+
+use super::settings_file::{read_settings_file, write_settings_file};
+use super::{DesktopState, DesktopStateError, now_ms};
+
+const ACTIVITY_SETTINGS_FILE: &str = "activity-settings.json";
+
+/// Bound class: local preference list; adding one is the only way in, and
+/// removing one frees it. The UI offers the catalog (about ninety entries).
+pub(crate) const MAX_ACTIVITY_HIDDEN_APPS: usize = 256;
+/// Bound class: local preference list; see [`MAX_ACTIVITY_HIDDEN_APPS`].
+pub(crate) const MAX_ACTIVITY_CUSTOM_APPS: usize = 64;
+/// Bound class: local preference list of chosen Spaces; see
+/// [`MAX_ACTIVITY_HIDDEN_APPS`].
+pub(crate) const MAX_ACTIVITY_SPACES: usize = 256;
+/// Bound class: one custom entry's display name, a local preference.
+pub(crate) const MAX_ACTIVITY_CUSTOM_NAME_BYTES: usize = 64;
+/// Bound class: one custom entry's executable match, a local preference.
+pub(crate) const MAX_ACTIVITY_CUSTOM_MATCH_BYTES: usize = 128;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ActivityKind {
+    Playing,
+    Listening,
+    Using,
+}
+
+impl ActivityKind {
+    fn wire(self) -> u8 {
+        match self {
+            Self::Playing => PresenceActivity::PLAYING,
+            Self::Listening => PresenceActivity::LISTENING,
+            Self::Using => PresenceActivity::USING,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ActivityShareWith {
+    Everyone,
+    Friends,
+    Spaces,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CustomActivity {
+    pub name: String,
+    pub kind: ActivityKind,
+    /// The executable name to match, case-insensitive, with or without
+    /// `.exe`; never shown to other people.
+    pub executable: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ActivitySettings {
+    pub enabled: bool,
+    pub share_with: ActivityShareWith,
+    #[serde(default)]
+    pub space_ids: Vec<String>,
+    #[serde(default)]
+    pub hidden_apps: Vec<String>,
+    pub share_music: bool,
+    #[serde(default)]
+    pub custom_apps: Vec<CustomActivity>,
+}
+
+impl Default for ActivitySettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            share_with: ActivityShareWith::Everyone,
+            space_ids: Vec::new(),
+            hidden_apps: Vec::new(),
+            share_music: true,
+            custom_apps: Vec::new(),
+        }
+    }
+}
+
+impl ActivitySettings {
+    /// The settings this device can actually apply: lists deduplicated and
+    /// bounded, invalid custom entries dropped, strings trimmed. A corrupt
+    /// value never stops the app.
+    fn sanitized(mut self) -> Self {
+        self.space_ids = dedup_bounded(self.space_ids, MAX_ACTIVITY_SPACES, |id| {
+            !id.is_empty() && id.len() <= 64
+        });
+        self.hidden_apps = dedup_bounded(self.hidden_apps, MAX_ACTIVITY_HIDDEN_APPS, |key| {
+            !key.is_empty() && key.len() <= MAX_ACTIVITY_CUSTOM_MATCH_BYTES
+        });
+        for entry in &mut self.custom_apps {
+            entry.name = entry.name.trim().to_owned();
+            entry.executable = entry.executable.trim().to_owned();
+        }
+        self.custom_apps.retain(|entry| {
+            !entry.name.is_empty()
+                && entry.name.len() <= MAX_ACTIVITY_CUSTOM_NAME_BYTES
+                && !entry.executable.is_empty()
+                && entry.executable.len() <= MAX_ACTIVITY_CUSTOM_MATCH_BYTES
+                && entry.kind != ActivityKind::Listening
+        });
+        let mut seen = BTreeSet::new();
+        self.custom_apps.retain(|entry| {
+            let key = normalize_name(&entry.executable);
+            !key.is_empty() && seen.insert(key)
+        });
+        self.custom_apps.truncate(MAX_ACTIVITY_CUSTOM_APPS);
+        self
+    }
+}
+
+fn dedup_bounded(values: Vec<String>, limit: usize, valid: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    values
+        .into_iter()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| valid(value) && seen.insert(value.to_lowercase()))
+        .take(limit)
+        .collect()
+}
+
+#[derive(Debug, Deserialize)]
+struct CatalogFile {
+    version: u8,
+    entries: Vec<CatalogEntry>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct CatalogEntry {
+    id: String,
+    name: String,
+    kind: ActivityKind,
+    matches: Vec<String>,
+}
+
+#[derive(Debug)]
+struct Catalog {
+    entries: Vec<CatalogEntry>,
+}
+
+static CATALOG: std::sync::LazyLock<Catalog> = std::sync::LazyLock::new(|| {
+    let file: CatalogFile =
+        serde_json::from_str(include_str!("../../assets/activity-catalog.json"))
+            .expect("the bundled activity catalog is valid JSON");
+    assert_eq!(file.version, 1, "unknown bundled activity catalog version");
+    Catalog {
+        entries: file.entries,
+    }
+});
+
+/// One local sample's matched activity. The raw process list never becomes
+/// one of these; only the catalog entry's own display name does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DetectedActivity {
+    pub key: String,
+    pub name: String,
+    pub kind: ActivityKind,
+    pub started_at_ms: Option<u64>,
+}
+
+/// What the OS media session says is playing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MusicNow {
+    pub title: String,
+    pub source: String,
+    pub position_ms: Option<u64>,
+}
+
+fn normalize_name(name: &str) -> String {
+    let base = name
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(name)
+        .trim()
+        .to_lowercase();
+    let base = base.strip_suffix(".exe").unwrap_or(&base);
+    let base = base.strip_suffix(".app").unwrap_or(base);
+    base.trim().to_owned()
+}
+
+fn custom_key(entry: &CustomActivity) -> String {
+    format!("custom:{}", normalize_name(&entry.executable))
+}
+
+fn catalog_matches(entry: &CatalogEntry, running: &BTreeSet<String>) -> bool {
+    entry
+        .matches
+        .iter()
+        .any(|candidate| running.contains(&normalize_name(candidate)))
+}
+
+/// What this device should show now, from one sample (pure): music first
+/// when it is on and has a title, else the first catalog entry in catalog
+/// order, else this device's own entries in their order. Hidden entries are
+/// skipped. `None` means nothing shareable is running.
+pub(crate) fn choose_activity(
+    process_names: &[String],
+    music: Option<&MusicNow>,
+    settings: &ActivitySettings,
+    now_ms: u64,
+) -> Option<DetectedActivity> {
+    if settings.share_music
+        && let Some(music) = music
+    {
+        let title = music.title.trim();
+        if !title.is_empty() {
+            let started_at_ms = music
+                .position_ms
+                .filter(|position| *position > 0)
+                .map(|position| now_ms.saturating_sub(position))
+                .or(Some(now_ms));
+            return Some(DetectedActivity {
+                key: format!("music:{}", normalize_name(&music.source)),
+                name: title.to_owned(),
+                kind: ActivityKind::Listening,
+                started_at_ms,
+            });
+        }
+    }
+    let running: BTreeSet<String> = process_names
+        .iter()
+        .map(|name| normalize_name(name))
+        .filter(|name| !name.is_empty())
+        .collect();
+    for entry in &CATALOG.entries {
+        if settings
+            .hidden_apps
+            .iter()
+            .any(|hidden| hidden == &entry.id)
+        {
+            continue;
+        }
+        if catalog_matches(entry, &running) {
+            return Some(DetectedActivity {
+                key: entry.id.clone(),
+                name: entry.name.clone(),
+                kind: entry.kind,
+                started_at_ms: Some(now_ms),
+            });
+        }
+    }
+    for entry in &settings.custom_apps {
+        let key = custom_key(entry);
+        if settings.hidden_apps.iter().any(|hidden| hidden == &key) {
+            continue;
+        }
+        if running.contains(&normalize_name(&entry.executable)) {
+            return Some(DetectedActivity {
+                key,
+                name: entry.name.trim().to_owned(),
+                kind: entry.kind,
+                started_at_ms: Some(now_ms),
+            });
+        }
+    }
+    None
+}
+
+/// Keep the start time across samples of the same activity; a new activity
+/// starts now. Pure.
+pub(crate) fn keep_started(
+    previous: Option<&DetectedActivity>,
+    next: DetectedActivity,
+    now_ms: u64,
+) -> DetectedActivity {
+    let started_at_ms = match previous {
+        Some(previous) if previous.key == next.key => previous.started_at_ms.or(Some(now_ms)),
+        _ => next.started_at_ms.or(Some(now_ms)),
+    };
+    DetectedActivity {
+        started_at_ms,
+        ..next
+    }
+}
+
+fn truncate_label(name: &str) -> String {
+    if name.len() <= PRESENCE_ACTIVITY_LABEL_BYTES {
+        return name.to_owned();
+    }
+    let mut end = PRESENCE_ACTIVITY_LABEL_BYTES;
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    name[..end].trim_end().to_owned()
+}
+
+/// What others may see of `detected` under `settings` (pure): the master
+/// switch off sends nothing, a hidden key sends nothing, music off sends no
+/// listening activity, and the label is bounded before it is signed.
+pub(crate) fn shareable_activity(
+    settings: &ActivitySettings,
+    detected: Option<&DetectedActivity>,
+) -> Option<PresenceActivity> {
+    if !settings.enabled {
+        return None;
+    }
+    let detected = detected?;
+    if settings
+        .hidden_apps
+        .iter()
+        .any(|hidden| hidden == &detected.key)
+    {
+        return None;
+    }
+    if detected.kind == ActivityKind::Listening && !settings.share_music {
+        return None;
+    }
+    let label = truncate_label(detected.name.trim());
+    let label = BoundedString::new(label).ok()?;
+    let activity = PresenceActivity {
+        kind: detected.kind.wire(),
+        label,
+        started_at_ms: detected.started_at_ms,
+    };
+    activity.validate_shape().ok()?;
+    Some(activity)
+}
+
+/// A view of one catalog entry for Settings' hide list.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityCatalogEntryView {
+    pub key: String,
+    pub name: String,
+    pub kind: ActivityKind,
+}
+
+/// What other people would see now, for Settings' live preview.
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityStatusView {
+    pub enabled: bool,
+    pub activity: Option<ActivityView>,
+    pub checked_at_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityView {
+    pub kind: ActivityKind,
+    pub name: String,
+    pub started_at_ms: Option<u64>,
+}
+
+impl ActivityView {
+    fn of(activity: &PresenceActivity) -> Self {
+        let kind = match activity.kind {
+            PresenceActivity::PLAYING => ActivityKind::Playing,
+            PresenceActivity::LISTENING => ActivityKind::Listening,
+            _ => ActivityKind::Using,
+        };
+        Self {
+            kind,
+            name: activity.label.as_str().to_owned(),
+            started_at_ms: activity.started_at_ms,
+        }
+    }
+}
+
+/// This device's settings and its latest sample.
+pub(super) struct DesktopActivityStatus {
+    path: PathBuf,
+    stored: Mutex<ActivitySettings>,
+    runtime: Mutex<ActivityRuntime>,
+}
+
+#[derive(Default)]
+struct ActivityRuntime {
+    detected: Option<DetectedActivity>,
+    checked_at_ms: Option<u64>,
+}
+
+impl DesktopActivityStatus {
+    pub(super) fn open(data_dir: &Path) -> Self {
+        let path = data_dir.join(ACTIVITY_SETTINGS_FILE);
+        let stored = match read_settings_file::<ActivitySettings>(&path) {
+            Ok(Some(settings)) => settings.sanitized(),
+            Ok(None) => ActivitySettings::default(),
+            Err(error) => {
+                eprintln!("Hub desktop activity settings unreadable, activity off: {error}");
+                ActivitySettings::default()
+            }
+        };
+        Self {
+            path,
+            stored: Mutex::new(stored),
+            runtime: Mutex::new(ActivityRuntime::default()),
+        }
+    }
+
+    fn current(&self) -> ActivitySettings {
+        self.stored
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+
+    fn save(&self, settings: ActivitySettings) -> Result<ActivitySettings, DesktopStateError> {
+        let settings = settings.sanitized();
+        let mut stored = self
+            .stored
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if let Err(error) = write_settings_file(&self.path, &settings) {
+            eprintln!("Hub desktop activity settings were not saved: {error}");
+            // Turning it off still applies for this run; turning it on needs
+            // the write, since the next start would otherwise silently share.
+            let applied = ActivitySettings {
+                enabled: stored.enabled && settings.enabled,
+                ..settings
+            };
+            *stored = applied;
+            return Err(DesktopStateError::ActivitySettingsUnavailable);
+        }
+        *stored = settings.clone();
+        Ok(settings)
+    }
+
+    fn view(&self) -> ActivityStatusView {
+        let settings = self.current();
+        let runtime = self
+            .runtime
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        ActivityStatusView {
+            enabled: settings.enabled,
+            activity: shareable_activity(&settings, runtime.detected.as_ref())
+                .as_ref()
+                .map(ActivityView::of),
+            checked_at_ms: runtime.checked_at_ms,
+        }
+    }
+
+    fn set_detected(&self, detected: Option<DetectedActivity>, checked_at_ms: u64) {
+        let mut runtime = self
+            .runtime
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        runtime.detected = detected;
+        runtime.checked_at_ms = Some(checked_at_ms);
+    }
+
+    pub(super) fn clear(&self) {
+        let mut runtime = self
+            .runtime
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        runtime.detected = None;
+        runtime.checked_at_ms = None;
+    }
+
+    fn previous(&self) -> Option<DetectedActivity> {
+        self.runtime
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .detected
+            .clone()
+    }
+}
+
+impl DesktopState {
+    pub fn activity_settings(&self) -> ActivitySettings {
+        self.activity_status.current()
+    }
+
+    /// What others would see from the latest local sample, for Settings'
+    /// live preview.
+    pub fn activity_status_view(&self) -> ActivityStatusView {
+        self.activity_status.view()
+    }
+
+    pub async fn set_activity_settings(
+        &self,
+        settings: ActivitySettings,
+    ) -> Result<ActivitySettings, DesktopStateError> {
+        let _operation = self.operations.write().await;
+        let saved = match self.activity_status.save(settings) {
+            Ok(saved) => saved,
+            Err(error) => {
+                // Whatever a failed save left here, the safe part applies:
+                // nothing keeps being shared when it cannot be remembered.
+                self.activity_status.clear();
+                let current = self.activity_settings();
+                let _ = self.apply_activity(None, &current);
+                return Err(error);
+            }
+        };
+        if !saved.enabled {
+            self.activity_status.clear();
+            self.apply_activity(None, &saved)?;
+        } else {
+            let view = self.activity_status.view();
+            self.apply_viewed_activity(&view, &saved);
+        }
+        Ok(saved)
+    }
+
+    /// One sample: read the process list and media session when enabled,
+    /// match, keep the start time, and publish what others may see.
+    pub async fn activity_tick(&self) -> Result<ActivityStatusView, DesktopStateError> {
+        let settings = self.activity_settings();
+        if !settings.enabled {
+            self.activity_status.clear();
+            self.apply_activity(None, &settings)?;
+            return Ok(self.activity_status.view());
+        }
+        let sample = tokio::task::spawn_blocking(platform::sample)
+            .await
+            .map_err(|_| DesktopStateError::ActivityStatusUnavailable)?;
+        let checked_at_ms = now_ms()?;
+        let previous = self.activity_status.previous();
+        let next = choose_activity(
+            &sample.processes,
+            sample.music.as_ref(),
+            &settings,
+            checked_at_ms,
+        )
+        .map(|detected| keep_started(previous.as_ref(), detected, checked_at_ms));
+        self.activity_status.set_detected(next, checked_at_ms);
+        let view = self.activity_status.view();
+        self.apply_viewed_activity(&view, &settings);
+        Ok(view)
+    }
+
+    /// The app stops, or the page goes away: no stale activity is left in a
+    /// state peers may still hold.
+    pub async fn activity_stop(&self) -> Result<(), DesktopStateError> {
+        self.activity_status.clear();
+        let settings = self.activity_settings();
+        self.apply_activity(None, &settings)
+    }
+
+    fn apply_viewed_activity(&self, view: &ActivityStatusView, settings: &ActivitySettings) {
+        let activity = view.activity.as_ref().and_then(|view| {
+            let label = BoundedString::new(view.name.clone()).ok()?;
+            let activity = PresenceActivity {
+                kind: match view.kind {
+                    ActivityKind::Playing => PresenceActivity::PLAYING,
+                    ActivityKind::Listening => PresenceActivity::LISTENING,
+                    ActivityKind::Using => PresenceActivity::USING,
+                },
+                label,
+                started_at_ms: view.started_at_ms,
+            };
+            activity.validate_shape().ok().map(|()| activity)
+        });
+        if let Err(error) = self.apply_activity(activity, settings) {
+            tracing::debug!(?error, "activity status was not applied to presence");
+        }
+    }
+
+    fn apply_activity(
+        &self,
+        activity: Option<PresenceActivity>,
+        settings: &ActivitySettings,
+    ) -> Result<(), DesktopStateError> {
+        let audience = self.activity_audience(settings)?;
+        self.app
+            .scoped_rooms()
+            .set_activity(activity, audience)
+            .map_err(|error| {
+                tracing::debug!(?error, "activity status was not applied to presence");
+                DesktopStateError::ActivityStatusUnavailable
+            })
+    }
+
+    fn activity_audience(
+        &self,
+        settings: &ActivitySettings,
+    ) -> Result<ScopedActivityAudience, DesktopStateError> {
+        match settings.share_with {
+            ActivityShareWith::Everyone => Ok(ScopedActivityAudience::Everyone),
+            ActivityShareWith::Spaces => {
+                let mut rooms = BTreeSet::new();
+                for id in &settings.space_ids {
+                    if let Ok(room_id) = super::scoped_spaces::parse_scoped_room_id(id) {
+                        rooms.insert(room_id);
+                    }
+                }
+                Ok(ScopedActivityAudience::Rooms(rooms))
+            }
+            ActivityShareWith::Friends => {
+                let friends = match self.accepted_friend_ids() {
+                    Ok(Some(friends)) => friends,
+                    // No readable contact list means no friends-only room:
+                    // fail closed rather than sharing with a whole Space.
+                    _ => return Ok(ScopedActivityAudience::Rooms(BTreeSet::new())),
+                };
+                let mut rooms = BTreeSet::new();
+                let known = self
+                    .app
+                    .store()
+                    .room_scoped_known_rooms()
+                    .map_err(|_| DesktopStateError::ActivityStatusUnavailable)?;
+                for room_id in known.into_iter().take(32) {
+                    let Ok(members) = self.app.scoped_rooms().space_members(room_id) else {
+                        continue;
+                    };
+                    if members
+                        .iter()
+                        .all(|member| member.is_local || friends.contains(&member.account_id))
+                    {
+                        rooms.insert(room_id);
+                    }
+                }
+                Ok(ScopedActivityAudience::Rooms(rooms))
+            }
+        }
+    }
+
+    fn accepted_friend_ids(
+        &self,
+    ) -> Result<Option<BTreeSet<hub_core::ids::AccountId>>, DesktopStateError> {
+        let super::StartupAccount::Ready(identity) = self.ready_account()? else {
+            return Ok(None);
+        };
+        let captured_at_ms = now_ms()?.min(hub_core::limits::MAX_JS_SAFE_INTEGER);
+        let projection = self
+            .app
+            .project_ready_account(identity.account_id(), captured_at_ms)
+            .map_err(|error| DesktopStateError::AccountProjection(Box::new(error)))?;
+        Ok(Some(
+            projection
+                .account
+                .contacts
+                .iter()
+                .filter(|contact| contact.state == hub_app::AccountContactState::Accepted)
+                .map(|contact| contact.account_id)
+                .collect(),
+        ))
+    }
+
+    /// The bundled catalog, for Settings' hide list and add-app form.
+    pub fn activity_catalog(&self) -> Vec<ActivityCatalogEntryView> {
+        CATALOG
+            .entries
+            .iter()
+            .map(|entry| ActivityCatalogEntryView {
+                key: entry.id.clone(),
+                name: entry.name.clone(),
+                kind: entry.kind,
+            })
+            .collect()
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod platform {
+    use super::MusicNow;
+
+    pub(super) struct Sample {
+        pub processes: Vec<String>,
+        pub music: Option<MusicNow>,
+    }
+
+    pub(super) fn sample() -> Sample {
+        Sample {
+            processes: process_names(),
+            music: now_playing(),
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn process_names() -> Vec<String> {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+            TH32CS_SNAPPROCESS,
+        };
+
+        let mut names = Vec::new();
+        // The process list is a local observation only; it is never stored,
+        // logged or serialized.
+        let Ok(snapshot) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
+            return names;
+        };
+        let mut entry = PROCESSENTRY32W {
+            dwSize: u32::try_from(std::mem::size_of::<PROCESSENTRY32W>()).unwrap_or(0),
+            ..Default::default()
+        };
+        if unsafe { Process32FirstW(snapshot, &mut entry) }.is_ok() {
+            loop {
+                let length = entry
+                    .szExeFile
+                    .iter()
+                    .position(|unit| *unit == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                if length > 0 {
+                    names.push(String::from_utf16_lossy(&entry.szExeFile[..length]));
+                }
+                if unsafe { Process32NextW(snapshot, &mut entry) }.is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = unsafe { CloseHandle(snapshot) };
+        names
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn process_names() -> Vec<String> {
+        let mut names = Vec::new();
+        #[cfg(target_os = "linux")]
+        {
+            let Ok(entries) = std::fs::read_dir("/proc") else {
+                return names;
+            };
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                if !name.to_string_lossy().chars().all(|c| c.is_ascii_digit()) {
+                    continue;
+                }
+                let path = entry.path();
+                let executable = std::fs::read_link(path.join("exe")).ok().and_then(|exe| {
+                    exe.file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                });
+                if let Some(executable) = executable {
+                    names.push(executable);
+                } else if let Ok(comm) = std::fs::read_to_string(path.join("comm")) {
+                    names.push(comm.trim().to_owned());
+                }
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            use objc2_app_kit::NSWorkspace;
+            let workspace = NSWorkspace::sharedWorkspace();
+            for app in workspace.runningApplications().iter() {
+                if let Some(name) = app.localizedName() {
+                    names.push(name.to_string());
+                }
+                if let Some(url) = app.executableURL()
+                    && let Some(name) = url.lastPathComponent()
+                {
+                    names.push(name.to_string());
+                }
+            }
+        }
+        names
+    }
+
+    #[cfg(target_os = "windows")]
+    fn now_playing() -> Option<MusicNow> {
+        use windows::Media::Control::{
+            GlobalSystemMediaTransportControlsSessionManager,
+            GlobalSystemMediaTransportControlsSessionPlaybackStatus,
+        };
+        use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
+
+        // A command may run on a thread without a WinRT apartment; a changed
+        // mode is fine too, the manager is agile.
+        let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
+        let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
+            .ok()?
+            .join()
+            .ok()?;
+        let sessions = manager.GetSessions().ok()?;
+        let mut found = Vec::new();
+        for index in 0..sessions.Size().unwrap_or(0) {
+            let Ok(session) = sessions.GetAt(index) else {
+                continue;
+            };
+            let playing = session
+                .GetPlaybackInfo()
+                .ok()
+                .and_then(|info| info.PlaybackStatus().ok())
+                == Some(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
+            if !playing {
+                continue;
+            }
+            let Ok(operation) = session.TryGetMediaPropertiesAsync() else {
+                continue;
+            };
+            let Ok(properties) = operation.join() else {
+                continue;
+            };
+            let title = properties
+                .Title()
+                .map(|title| title.to_string())
+                .unwrap_or_default();
+            let source = session
+                .SourceAppUserModelId()
+                .map(|source| source.to_string())
+                .unwrap_or_default();
+            let position_ms = session
+                .GetTimelineProperties()
+                .ok()
+                .and_then(|timeline| timeline.Position().ok())
+                .map(|position| {
+                    let ticks = position.Duration;
+                    u64::try_from(ticks.max(0) / 10_000).unwrap_or(0)
+                });
+            found.push(MusicNow {
+                title,
+                source,
+                position_ms,
+            });
+        }
+        found.sort_by(|left, right| {
+            (left.source.to_lowercase(), left.title.to_lowercase())
+                .cmp(&(right.source.to_lowercase(), right.title.to_lowercase()))
+        });
+        found.into_iter().next()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn now_playing() -> Option<MusicNow> {
+        use std::collections::HashMap;
+        use zbus::blocking::{Connection, Proxy};
+        use zbus::zvariant::OwnedValue;
+
+        let connection = Connection::session().ok()?;
+        let names: Vec<String> = connection
+            .call_method(
+                Some("org.freedesktop.DBus"),
+                "/org/freedesktop/DBus",
+                Some("org.freedesktop.DBus"),
+                "ListNames",
+                &(),
+            )
+            .ok()?
+            .body()
+            .deserialize()
+            .ok()?;
+        let mut players: Vec<String> = names
+            .into_iter()
+            .filter(|name| name.starts_with("org.mpris.MediaPlayer2."))
+            .collect();
+        players.sort();
+        for name in players {
+            let Ok(proxy) = Proxy::new(
+                &connection,
+                name.as_str(),
+                "/org/mpris/MediaPlayer2",
+                "org.mpris.MediaPlayer2.Player",
+            ) else {
+                continue;
+            };
+            let Ok(status) = proxy.get_property::<String>("PlaybackStatus") else {
+                continue;
+            };
+            if status != "Playing" {
+                continue;
+            }
+            let Ok(metadata) = proxy.get_property::<HashMap<String, OwnedValue>>("Metadata") else {
+                continue;
+            };
+            let title = metadata
+                .get("xesam:title")
+                .and_then(|value| String::try_from(value.clone()).ok())
+                .unwrap_or_default();
+            let position_ms = proxy
+                .get_property::<i64>("Position")
+                .ok()
+                .and_then(|position| u64::try_from(position / 1_000).ok());
+            return Some(MusicNow {
+                title,
+                source: name,
+                position_ms,
+            });
+        }
+        None
+    }
+
+    #[cfg(target_os = "macos")]
+    fn now_playing() -> Option<MusicNow> {
+        // Reading another app's Now Playing information is not a public
+        // macOS API (MediaRemote is private); music is skipped there.
+        None
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+    fn process_names() -> Vec<String> {
+        Vec::new()
+    }
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+mod platform {
+    use super::MusicNow;
+
+    pub(super) struct Sample {
+        pub processes: Vec<String>,
+        pub music: Option<MusicNow>,
+    }
+
+    pub(super) fn sample() -> Sample {
+        // Phones forbid process enumeration and music-session reads here;
+        // they still display what others share.
+        Sample {
+            processes: Vec::new(),
+            music: None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings() -> ActivitySettings {
+        ActivitySettings {
+            enabled: true,
+            ..ActivitySettings::default()
+        }
+    }
+
+    fn sample_activity(key: &str, name: &str, kind: ActivityKind) -> DetectedActivity {
+        DetectedActivity {
+            key: key.to_owned(),
+            name: name.to_owned(),
+            kind,
+            started_at_ms: None,
+        }
+    }
+
+    #[test]
+    fn the_catalog_is_valid_and_unique() {
+        assert!(CATALOG.entries.len() > 40);
+        let mut ids = BTreeSet::new();
+        for entry in &CATALOG.entries {
+            assert!(ids.insert(entry.id.clone()), "duplicate id {}", entry.id);
+            assert!(!entry.name.trim().is_empty());
+            assert!(!entry.matches.is_empty(), "{} has no matches", entry.id);
+            for key in &entry.matches {
+                assert!(!normalize_name(key).is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn matching_is_case_and_path_insensitive_and_deterministic() {
+        let found = choose_activity(
+            &[
+                "C:\\Program Files\\Example\\CS2.EXE".to_owned(),
+                "explorer.exe".to_owned(),
+                "code".to_owned(),
+            ],
+            None,
+            &settings(),
+            1_800_000_000_000,
+        )
+        .unwrap();
+        assert_eq!(found.key, "game.cs2");
+        assert_eq!(found.name, "Counter-Strike 2");
+        assert_eq!(found.kind, ActivityKind::Playing);
+
+        // Catalog order decides when two entries are running.
+        let found = choose_activity(
+            &["code".to_owned(), "dota2".to_owned()],
+            None,
+            &settings(),
+            1,
+        )
+        .unwrap();
+        assert_eq!(found.key, "game.dota2");
+    }
+
+    #[test]
+    fn a_hidden_app_is_skipped_and_the_next_match_wins() {
+        let mut settings = settings();
+        settings.hidden_apps = vec!["game.cs2".to_owned()];
+        let found = choose_activity(
+            &["cs2.exe".to_owned(), "dota2.exe".to_owned()],
+            None,
+            &settings,
+            1,
+        )
+        .unwrap();
+        assert_eq!(found.key, "game.dota2");
+
+        settings.hidden_apps = vec!["game.cs2".to_owned(), "game.dota2".to_owned()];
+        assert!(
+            choose_activity(
+                &["cs2.exe".to_owned(), "dota2.exe".to_owned()],
+                None,
+                &settings,
+                1
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn a_user_entry_matches_and_obeys_the_hide_list() {
+        let mut settings = settings();
+        settings.custom_apps = vec![CustomActivity {
+            name: "My Game".to_owned(),
+            kind: ActivityKind::Playing,
+            executable: "MyGame.exe".to_owned(),
+        }];
+        let found = choose_activity(&["mygame".to_owned()], None, &settings, 5).unwrap();
+        assert_eq!(found.key, "custom:mygame");
+        assert_eq!(found.name, "My Game");
+
+        settings.hidden_apps = vec!["custom:mygame".to_owned()];
+        assert!(choose_activity(&["mygame".to_owned()], None, &settings, 5).is_none());
+    }
+
+    #[test]
+    fn music_wins_when_it_is_on_and_a_title_exists() {
+        let music = MusicNow {
+            title: "Song".to_owned(),
+            source: "Spotify.exe".to_owned(),
+            position_ms: Some(90_000),
+        };
+        let found = choose_activity(
+            &["cs2.exe".to_owned()],
+            Some(&music),
+            &settings(),
+            1_800_000_000_000,
+        )
+        .unwrap();
+        assert_eq!(found.kind, ActivityKind::Listening);
+        assert_eq!(found.name, "Song");
+        assert_eq!(found.started_at_ms, Some(1_800_000_000_000 - 90_000));
+
+        let mut off = settings();
+        off.share_music = false;
+        let found = choose_activity(&["cs2.exe".to_owned()], Some(&music), &off, 1).unwrap();
+        assert_eq!(found.key, "game.cs2");
+    }
+
+    #[test]
+    fn privacy_off_sends_nothing_and_the_hide_list_and_music_switch_filter() {
+        let detected = sample_activity("game.cs2", "Counter-Strike 2", ActivityKind::Playing);
+        let mut off = settings();
+        off.enabled = false;
+        assert!(shareable_activity(&off, Some(&detected)).is_none());
+
+        let mut hidden = settings();
+        hidden.hidden_apps = vec!["game.cs2".to_owned()];
+        assert!(shareable_activity(&hidden, Some(&detected)).is_none());
+
+        let listening = sample_activity("music:spotify", "Song", ActivityKind::Listening);
+        let mut music_off = settings();
+        music_off.share_music = false;
+        assert!(shareable_activity(&music_off, Some(&listening)).is_none());
+        assert!(shareable_activity(&music_off, Some(&detected)).is_some());
+    }
+
+    #[test]
+    fn the_shared_label_is_bounded_and_starts_are_kept() {
+        let long = "x".repeat(PRESENCE_ACTIVITY_LABEL_BYTES + 40);
+        let detected = sample_activity("game.cs2", &long, ActivityKind::Playing);
+        let activity = shareable_activity(&settings(), Some(&detected)).unwrap();
+        assert_eq!(activity.label.len(), PRESENCE_ACTIVITY_LABEL_BYTES);
+
+        let first = keep_started(None, detected.clone(), 100);
+        assert_eq!(first.started_at_ms, Some(100));
+        let later = keep_started(Some(&first), detected.clone(), 900);
+        assert_eq!(later.started_at_ms, Some(100));
+        let other = keep_started(
+            Some(&first),
+            sample_activity("game.dota2", "Dota 2", ActivityKind::Playing),
+            900,
+        );
+        assert_eq!(other.started_at_ms, Some(900));
+    }
+
+    #[test]
+    fn settings_are_repaired_within_their_labels_and_bounds() {
+        let mut settings = ActivitySettings {
+            enabled: true,
+            hidden_apps: vec![
+                " game.cs2 ".to_owned(),
+                "game.cs2".to_owned(),
+                String::new(),
+            ],
+            custom_apps: vec![
+                CustomActivity {
+                    name: " Game ".to_owned(),
+                    kind: ActivityKind::Playing,
+                    executable: "mygame.exe".to_owned(),
+                },
+                CustomActivity {
+                    name: "Dupe".to_owned(),
+                    kind: ActivityKind::Using,
+                    executable: "MYGAME".to_owned(),
+                },
+                CustomActivity {
+                    name: "x".repeat(MAX_ACTIVITY_CUSTOM_NAME_BYTES + 1),
+                    kind: ActivityKind::Using,
+                    executable: "long".to_owned(),
+                },
+            ],
+            ..ActivitySettings::default()
+        };
+        settings.space_ids = (0..MAX_ACTIVITY_SPACES + 10)
+            .map(|index| format!("{index:064x}"))
+            .collect();
+        let sanitized = settings.sanitized();
+        assert_eq!(sanitized.hidden_apps, vec!["game.cs2"]);
+        assert_eq!(sanitized.custom_apps.len(), 1);
+        assert_eq!(sanitized.custom_apps[0].name, "Game");
+        assert_eq!(sanitized.space_ids.len(), MAX_ACTIVITY_SPACES);
+    }
+}
