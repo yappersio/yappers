@@ -216,6 +216,7 @@ mod startup_recovery;
 mod state;
 #[cfg(feature = "gui")]
 mod sticker_catalog;
+mod sticker_pack_file;
 mod sticker_pack_link;
 #[cfg(feature = "gui")]
 mod storage_compaction_commands;
@@ -943,6 +944,8 @@ pub fn run() {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             save_file_commands::save_space_template,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            save_file_commands::save_sticker_pack,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             save_file_commands::save_recovery_words,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             save_file_commands::export_account_backup,
@@ -953,6 +956,8 @@ pub fn run() {
             // Android picks through the system document picker (`save_file_commands_android.rs`).
             #[cfg(any(target_os = "android", target_os = "ios"))]
             save_file_commands::android::save_space_template,
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            save_file_commands::android::save_sticker_pack,
             #[cfg(any(target_os = "android", target_os = "ios"))]
             save_file_commands::android::save_recovery_words,
             #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -1015,6 +1020,9 @@ pub fn run() {
             scoped_expressions_commands::sticker_pack_copy_cancel,
             scoped_expressions_commands::sticker_pack_copy_progress,
             scoped_expressions_commands::sticker_pack_forget,
+            scoped_expressions_commands::sticker_pack_file_open,
+            scoped_expressions_commands::sticker_pack_file_sticker,
+            scoped_expressions_commands::sticker_pack_file_close,
             scoped_expressions_commands::sticker_pack_link_preview,
             scoped_expressions_commands::sticker_pack_link_sticker,
             scoped_expressions_commands::sticker_pack_preview,
