@@ -89,6 +89,7 @@ impl Store {
         let old_charge = charge_usage(previous.as_ref(), &usage_key)?;
         let mut changes = Vec::with_capacity(request.grants.len());
         let mut removals = Vec::new();
+        let mut forgotten = Vec::new();
         let mut restrictive = true;
         let mut results = Vec::with_capacity(request.grants.len());
         for bytes in request.grants.as_slice() {
@@ -138,6 +139,9 @@ impl Store {
                 }
             }
             if state == GrantResultState::APPLIED {
+                if update.kind == GrantKind::WRITE && !active {
+                    forgotten.push(update.id);
+                }
                 let probe = if update.kind == GrantKind::WRITE && policy.is_some() {
                     Some(decode_canonical_body::<Grant>(update.payload.as_slice())?)
                 } else {
@@ -256,6 +260,17 @@ impl Store {
             for (key, order) in removals {
                 tables::delete(tx, schema::GRANTS, &key)?;
                 tables::delete(tx, schema::GRANT_ORDER, &order)?;
+            }
+            if !forgotten.is_empty() {
+                let slots = roster
+                    .slots
+                    .as_slice()
+                    .iter()
+                    .map(|slot| Ok(slot.decode()?.slot))
+                    .collect::<Result<Vec<_>>>()?;
+                for grant in forgotten {
+                    crate::wake::forget_sender_tx(tx, access.allocation, &slots, grant)?;
+                }
             }
             usage.digest =
                 digest::bounded_digest(tx, self.config.store_id, access.allocation, &usage)?;

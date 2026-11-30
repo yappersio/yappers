@@ -347,7 +347,7 @@ impl Store {
         // own-history copy is the owner's own activity (`standing.rs`).
         if placement.pool == PoolKind::ORDINARY {
             if placement.author_slot.is_some() {
-                crate::standing::mark_active(tx, placement.allocation)?;
+                crate::standing::mark_use(tx, placement.allocation)?;
             } else if let Some(grant) = placement.grant {
                 crate::standing::mark_inbound(
                     tx,

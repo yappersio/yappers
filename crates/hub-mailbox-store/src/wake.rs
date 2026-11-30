@@ -45,6 +45,48 @@ mod batch_tests;
 mod dispatch;
 pub use dispatch::WakeDispatch;
 
+/// Removes a grant's per-sender wake rows on every device of `allocation`
+/// once the grant stops being active, so revoked friends leave nothing
+/// behind (bound label: per-sender rows live only while their grant does).
+pub(crate) fn forget_sender_tx(
+    tx: &WriteTransaction,
+    allocation: AllocationId,
+    slots: &[SlotId],
+    grant: hub_core::mailbox::ids::GrantId,
+) -> Result<()> {
+    for slot in slots {
+        let device = Scope::Own(allocation, *slot).key();
+        for category in [
+            SENDER_FIRST_WAKE_RATE,
+            SENDER_MESSAGE_WAKE_RATE,
+            SENDER_CALL_WAKE_RATE,
+        ] {
+            tables::delete(
+                tx,
+                schema::RATES,
+                &[&[category][..], &device, &grant.into_bytes()].concat(),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// The per-sender wake row key of `grant` on one device, for tests.
+#[cfg(test)]
+pub(crate) fn sender_key(
+    category: u8,
+    allocation: AllocationId,
+    slot: SlotId,
+    grant: hub_core::mailbox::ids::GrantId,
+) -> Vec<u8> {
+    [
+        &[category][..],
+        &Scope::Own(allocation, slot).key(),
+        &grant.into_bytes(),
+    ]
+    .concat()
+}
+
 pub(crate) fn key(allocation: AllocationId, slot: SlotId, wake: Wake) -> Vec<u8> {
     [
         schema::slot_key(allocation, slot).as_slice(),

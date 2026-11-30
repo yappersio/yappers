@@ -388,3 +388,31 @@ fn one_spamming_friend_cannot_silence_another_friends_call() {
     );
     assert!(rung(&f) > after_ten, "the second friend's call rings");
 }
+
+/// Review 2026-11-30: per-sender wake rows are keyed by device, so a revoked
+/// friend's rows stayed behind. Revoking the grant now removes them.
+#[test]
+fn revoking_a_grant_removes_its_per_sender_wake_rows() {
+    let f = Fixture::new(1);
+    register(&f, 1);
+    let friend = f.add_grant(78, 90);
+    submit(
+        &f,
+        &crate::put::tests::copy_request_via(&f, 1, Wake::CALL, friend),
+    );
+    let rows = |f: &Fixture| {
+        f.store
+            .read(|tx| {
+                let mut found = 0;
+                for category in [9, 10, 11] {
+                    let key = crate::wake::sender_key(category, f.allocation, f.slots[0], friend);
+                    found += usize::from(tables::raw_get(tx, schema::RATES, &key)?.is_some());
+                }
+                Ok(found)
+            })
+            .unwrap()
+    };
+    assert_eq!(rows(&f), 2, "the first-wake row and the call slice");
+    f.set_grant(78, 91, 2, hub_core::mailbox::grants::GrantState::REVOKED);
+    assert_eq!(rows(&f), 0, "the revoked friend leaves no wake rows");
+}
