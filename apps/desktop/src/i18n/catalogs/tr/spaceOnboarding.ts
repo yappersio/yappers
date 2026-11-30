@@ -64,7 +64,7 @@ export const spaceOnboardingMessages: MessageCatalog["spaceOnboarding"] = {
     labelTooLong: "Bu cevap çok uzun. Biraz kısalt.",
     labelNewline: "Cevap tek satıra sığmalı.",
     tooManyRoles: "Cevaplar toplamda en fazla 16 farklı rol verebilir.",
-    roleNotOfferable: "Bu rollerden birinde üyelerin kendi seçemeyeceği yetkiler var.",
+    roleNotOfferable: "Buradaki bir rol, üyelerin kendi seçemeyeceği yetkiler içeriyor; bu cevap onu vermez. Rolü kaldır ya da yetkilerini Roller bölümünden değiştir.",
   },
   flow: {
     previewBanner: "Önizleme: yeni üyeler bunu görür. Hiçbir şey kaydedilmez.",

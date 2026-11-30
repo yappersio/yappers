@@ -22,7 +22,7 @@ import { ScopedSpaceAvatar } from "../ScopedSpaceAvatar";
 
 import { OnboardingText } from "./OnboardingText";
 import {
-  answerRoleIds,
+  acceptAnswers,
   canAdvance,
   freshProgress,
   onboardingSteps,
@@ -43,8 +43,8 @@ export interface SpaceOnboardingViewProps {
   content: OnboardingContent;
   /** Names this version of the steps: a new one starts the member over. */
   identity: string;
-  /** Called with the roles the answers give; the view shows the outcome. */
-  onFinish(roleIds: string[]): Promise<OnboardingFinishResult>;
+  /** Called with the chosen option indices per question; the view shows the outcome. */
+  onFinish(answers: number[][]): Promise<OnboardingFinishResult>;
   /** The admin's preview: a banner, nothing saved, the finish closes it. */
   preview?: boolean;
 }
@@ -92,7 +92,7 @@ export function SpaceOnboardingView({
     if (busy) return;
     setBusy(true);
     setNotice(null);
-    const result = await onFinish(answerRoleIds(content, progress.answers));
+    const result = await onFinish(acceptAnswers(content, progress.answers));
     setBusy(false);
     if (!result.ok) {
       setNotice(

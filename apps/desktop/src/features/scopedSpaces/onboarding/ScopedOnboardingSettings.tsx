@@ -121,6 +121,10 @@ export function ScopedOnboardingSettings({
     if (loaded === null || saving) return;
     if (errors.length > 0) {
       setShowErrors(true);
+      // A role that members can no longer take is the warning to look at first.
+      const blocked = errors.find((error) => error.code === "roleNotOfferable");
+      const at = blocked === undefined ? null : /^questions\.(\d+)\.options\.(\d+)\.roles$/u.exec(blocked.path);
+      if (at !== null) setFocusKey(`warn-${at[1]}-${at[2]}`);
       return;
     }
     setSaving(true);

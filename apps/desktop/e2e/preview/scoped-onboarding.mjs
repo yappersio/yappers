@@ -5,7 +5,7 @@
 // A save that changes the content or asks everyone again raises the required version; the local
 // member is asked again only when the save says so (existing members are not asked by an edit), and
 // the owner and every Admin never are. An acceptance of any other version, or of a turned-off
-// onboarding, is `scoped_rejected`; a role no option offers is `scoped_invalid_input`.
+// onboarding, is `scoped_rejected`; a bad answer list (wrong count, repeated or out-of-range index, several for a single choice, none for a required question) is `scoped_invalid_input`.
 //
 // `preview_set_onboarding_pending` is preview only (the console, a scenario's steps): it makes
 // this device's member owe the Space's current onboarding, as a fresh join does.
@@ -134,13 +134,23 @@ export function onboardingHandlers(context) {
       if (onboarding === null || !onboarding.enabled || onboarding.requiredVersion !== args.acceptedVersion) {
         refuse("scoped_rejected");
       }
-      const offered = new Set(
-        onboarding.questions.flatMap((question) => question.options.flatMap((option) => option.roleIds)),
-      );
-      if (args.roleIds.some((roleId) => !offered.has(roleId))) refuse("scoped_invalid_input");
+      const answers = args.answers;
+      if (!Array.isArray(answers) || answers.length !== onboarding.questions.length) refuse("scoped_invalid_input");
+      const roles = new Set();
+      onboarding.questions.forEach((question, q) => {
+        const chosen = answers[q];
+        if (!Array.isArray(chosen) || new Set(chosen).size !== chosen.length) refuse("scoped_invalid_input");
+        if (chosen.some((index) => !Number.isInteger(index) || index < 0 || index >= question.options.length)) {
+          refuse("scoped_invalid_input");
+        }
+        if ((!question.multiple && chosen.length > 1) || (question.required && chosen.length === 0)) {
+          refuse("scoped_invalid_input");
+        }
+        for (const index of chosen) for (const roleId of question.options[index].roleIds) roles.add(roleId);
+      });
       const member = space.members.find((candidate) => candidate.accountId === context.localAccountId());
       if (member !== undefined) {
-        for (const roleId of args.roleIds) {
+        for (const roleId of roles) {
           if (!member.roleIds.includes(roleId)) member.roleIds.push(roleId);
         }
       }

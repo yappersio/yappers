@@ -1,19 +1,21 @@
 import { BridgeValidationError } from "./commandErrors";
 import { invoke } from "@tauri-apps/api/core";
-import { array, assertBoolean, assertClosedValue, assertOptionalScopedId, assertOptionalString,
+import { array, assertBoolean, assertClosedValue, assertNonEmptyString, assertOptionalScopedId, assertOptionalString,
   assertSafeCount, assertScopedId, exactKeys, record, U16_MAX, U32_MAX } from "./scopedValidation";
 
 export const MODERATION_LOG_ACTIONS = ["message_deleted", "member_kicked", "member_banned", "member_unbanned",
   "space_updated", "space_archived", "channel_created", "channel_updated", "channel_archived",
   "channel_access_changed", "category_created", "category_updated", "category_archived", "role_created",
   "role_updated", "role_deleted", "role_assigned", "role_unassigned", "admin_appointed", "admin_removed",
-  "ownership_transferred", "word_filter_changed", "member_purged", "content_pruned", "slow_mode_set",
+  "ownership_offered", "ownership_accepted", "ownership_offer_closed", "word_filter_changed", "member_purged", "content_pruned", "slow_mode_set",
   "new_member_wait_set", "sound_added", "sound_updated", "sound_removed", "permissions_changed",
   "loss_voided", "member_timed_out", "member_timeout_lifted", "space_locked_down", "join_guard_set",
   "onboarding_set", "onboarding_disabled"] as const;
 export const MODERATION_LOG_STATUSES = ["effective", "without_effect", "held"] as const;
 export const MODERATION_LOG_REASONS = ["rules_without_effect", "awaiting_evidence", "invalid_target"] as const;
 export type ModerationLogAction = (typeof MODERATION_LOG_ACTIONS)[number];
+/** A row's action: one this build knows, or `unknown` for a newer build's, drawn as a generic change. */
+export type ModerationLogRowAction = ModerationLogAction | "unknown";
 export type ModerationLogStatus = (typeof MODERATION_LOG_STATUSES)[number];
 export type ModerationLogReason = (typeof MODERATION_LOG_REASONS)[number];
 export interface ModerationLogBinding {
@@ -28,7 +30,7 @@ export interface ModerationLogRow {
   createdAtMs: number;
   actorAccountId: string;
   actorDisplayName: string | null;
-  action: ModerationLogAction;
+  action: ModerationLogRowAction;
   status: ModerationLogStatus;
   reason: ModerationLogReason | null;
   targetAccountId: string | null;
@@ -76,7 +78,9 @@ function row(value: unknown): ModerationLogRow {
   assertOptionalString(item.actorDisplayName, "Moderation actor name");
   if (item.actorDisplayName !== null && [...item.actorDisplayName].length > 128) throw new BridgeValidationError("Moderation name too long");
   assertSafeCount(item.createdAtMs, "Moderation author time");
-  assertClosedValue(item.action, MODERATION_LOG_ACTIONS, "Moderation action");
+  assertNonEmptyString(item.action, "Moderation action");
+  const action: ModerationLogRowAction =
+    (MODERATION_LOG_ACTIONS as readonly string[]).includes(item.action) ? (item.action as ModerationLogAction) : "unknown";
   assertClosedValue(item.status, MODERATION_LOG_STATUSES, "Moderation status");
   if (item.reason !== null) assertClosedValue(item.reason, MODERATION_LOG_REASONS, "Moderation reason");
   assertOptionalScopedId(item.targetAccountId, "Moderation target account");
@@ -89,7 +93,7 @@ function row(value: unknown): ModerationLogRow {
   assertBoolean(item.voidable, "Moderation voidable");
   assertBoolean(item.arrivedAfterRemoval, "Moderation arrived after removal");
   return { operationId: item.operationId, createdAtMs: item.createdAtMs, actorAccountId: item.actorAccountId,
-    actorDisplayName: item.actorDisplayName, action: item.action, status: item.status, reason: item.reason,
+    actorDisplayName: item.actorDisplayName, action, status: item.status, reason: item.reason,
     targetAccountId: item.targetAccountId, channelId: item.channelId, targetOperationId: item.targetOperationId,
     roleId: item.roleId, untilMs: item.untilMs, joinMax: item.joinMax, joinPerMinutes: item.joinPerMinutes,
     voidable: item.voidable, arrivedAfterRemoval: item.arrivedAfterRemoval };

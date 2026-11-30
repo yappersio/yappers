@@ -176,18 +176,24 @@ export async function scopedSetSpaceOnboarding(
   );
 }
 
-/** `acceptedVersion` is the shown `requiredVersion`; `roleIds` the roles the chosen options give. */
+/**
+ * `acceptedVersion` is the shown `requiredVersion`; `answers` holds, for each question in order,
+ * the chosen option indices (empty for an unanswered optional question). The Space derives the
+ * roles from the options.
+ */
 export async function scopedAcceptSpaceOnboarding(
   spaceId: string,
   acceptedVersion: number,
-  roleIds: readonly string[],
+  answers: readonly (readonly number[])[],
 ): Promise<ScopedOperationResponse> {
   assertScopedId(spaceId, "spaceId");
   assertSafeCount(acceptedVersion, "acceptedVersion", U32_MAX);
-  for (const roleId of roleIds) assertScopedId(roleId, "roleId");
+  for (const answer of answers) {
+    for (const index of answer) assertSafeCount(index, "answer index", U32_MAX);
+  }
   return invoke<unknown>("scoped_accept_space_onboarding", {
     spaceId,
     acceptedVersion,
-    roleIds,
+    answers,
   }).then(parseScopedOperationResponse);
 }

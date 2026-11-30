@@ -6,7 +6,7 @@ import type {
   ScopedOnboardingStatus,
 } from "../../../bridge/scopedOnboardingBridge";
 import {
-  answerRoleIds,
+  acceptAnswers,
   canAdvance,
   canFinish,
   draftOfOnboarding,
@@ -101,10 +101,10 @@ describe("the member's flow", () => {
     expect(toggleAnswer({ multiple: true }, [0, 2], 0)).toEqual([2]);
   });
 
-  it("gives each chosen role once, sorted", () => {
-    expect(answerRoleIds(CONTENT, [[0], [0, 1]])).toEqual([ROLE_A, ROLE_B, ROLE_C]);
-    expect(answerRoleIds(CONTENT, [[], [1]])).toEqual([]);
-    expect(answerRoleIds(CONTENT, [[1]])).toEqual([ROLE_A]);
+  it("sends one ascending index list per question, empty where unanswered", () => {
+    expect(acceptAnswers(CONTENT, [[0], [1, 0]])).toEqual([[0], [0, 1]]);
+    expect(acceptAnswers(CONTENT, [[], [1]])).toEqual([[], [1]]);
+    expect(acceptAnswers(CONTENT, [[1]])).toEqual([[1], []]);
   });
 
   it("gates on a pending status that carries an onboarding", () => {

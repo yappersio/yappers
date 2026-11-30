@@ -59,7 +59,9 @@ export const spaceAdminMessages = {
       role_unassigned: "Rolle entzogen",
       admin_appointed: "Admin ernannt",
       admin_removed: "Admin entfernt",
-      ownership_transferred: "Eigentum übertragen",
+      ownership_offered: "Eigentumsangebot",
+      ownership_accepted: "Eigentum übernommen",
+      ownership_offer_closed: "Eigentumsangebot geschlossen",
       word_filter_changed: "Wortfilter geändert",
       member_purged: "Nachrichten eines Mitglieds gelöscht",
       content_pruned: "Alte Nachrichten gelöscht",
@@ -75,7 +77,8 @@ export const spaceAdminMessages = {
       space_locked_down: "Lockdown-Änderung",
       join_guard_set: "Änderung des Beitrittslimits",
       onboarding_set: "Änderung des Onboardings",
-      onboarding_disabled: "Onboarding ausgeschaltet"
+      onboarding_disabled: "Onboarding ausgeschaltet",
+      unknown: "Änderung"
     },
     timedOutUntil: (until: string) => `Timeout bis ${until}`,
     joinGuardLine: (joins: number, minutes: number) =>

@@ -27,9 +27,9 @@ export function SpaceOnboardingStage({
 }) {
   const { requiredVersion } = onboarding;
   const finish = useCallback(
-    async (roleIds: string[]): Promise<OnboardingFinishResult> => {
+    async (answers: number[][]): Promise<OnboardingFinishResult> => {
       try {
-        await scopedAcceptSpaceOnboarding(spaceId, requiredVersion, roleIds);
+        await scopedAcceptSpaceOnboarding(spaceId, requiredVersion, answers);
       } catch (error) {
         const errorCode = commandErrorCode(error);
         const changed = errorCode === "scoped_rejected";

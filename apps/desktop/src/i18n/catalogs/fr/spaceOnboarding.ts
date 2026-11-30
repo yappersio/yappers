@@ -65,7 +65,7 @@ export const spaceOnboardingMessages: MessageCatalog["spaceOnboarding"] = {
     labelTooLong: "Cette réponse est trop longue. Raccourcis-la un peu.",
     labelNewline: "Une réponse tient sur une seule ligne.",
     tooManyRoles: "Les réponses peuvent donner 16 rôles différents au total.",
-    roleNotOfferable: "L'un de ces rôles a des permissions que les membres ne peuvent pas se donner eux-mêmes.",
+    roleNotOfferable: "Un rôle ici a des permissions que les membres ne peuvent pas se donner eux-mêmes, donc cette réponse ne le donnera pas. Retire le rôle ou change ses permissions dans Rôles.",
   },
   flow: {
     previewBanner: "Aperçu : c'est ce que voient les nouveaux membres. Rien n'est enregistré.",

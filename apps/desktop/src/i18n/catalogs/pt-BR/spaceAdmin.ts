@@ -59,7 +59,9 @@ export const spaceAdminMessages = {
       role_unassigned: "Remoção de cargo",
       admin_appointed: "Nomeação de administrador",
       admin_removed: "Remoção de administrador",
-      ownership_transferred: "Transferência de propriedade",
+      ownership_offered: "Oferta de propriedade",
+      ownership_accepted: "Propriedade aceita",
+      ownership_offer_closed: "Oferta de propriedade encerrada",
       word_filter_changed: "Mudança no filtro de palavras",
       member_purged: "Exclusão de mensagens de membro",
       content_pruned: "Exclusão de mensagens antigas",
@@ -75,7 +77,8 @@ export const spaceAdminMessages = {
       space_locked_down: "Mudança do bloqueio",
       join_guard_set: "Mudança do limite de entradas",
       onboarding_set: "Mudança das boas-vindas",
-      onboarding_disabled: "Boas-vindas desativadas"
+      onboarding_disabled: "Boas-vindas desativadas",
+      unknown: "Alteração"
     },
     timedOutUntil: (until: string) => `Silêncio até ${until}`,
     joinGuardLine: (joins: number, minutes: number) =>

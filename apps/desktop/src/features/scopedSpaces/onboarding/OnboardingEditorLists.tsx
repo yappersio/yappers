@@ -39,12 +39,29 @@ interface EditorProps {
   onFocusRequest(key: string): void;
 }
 
-function FieldError({ path, errors, show }: { path: string; errors: readonly OnboardingFieldError[]; show: boolean }) {
+function FieldError({
+  path,
+  errors,
+  show,
+  focusKey,
+}: {
+  path: string;
+  errors: readonly OnboardingFieldError[];
+  show: boolean;
+  /** Makes the message a focus target the editor can move to (a refused save). */
+  focusKey?: string;
+}) {
   const { messages } = useI18n();
   const code = show ? errorAt(errors, path) : null;
   if (code === null) return null;
   return (
-    <p className="space-onboarding-error" data-type="caption" role="alert">
+    <p
+      className="space-onboarding-error"
+      data-type="caption"
+      role="alert"
+      tabIndex={focusKey === undefined ? undefined : -1}
+      data-onb-focus={focusKey}
+    >
       {messages.spaceOnboarding.errors[code]}
     </p>
   );
@@ -315,7 +332,7 @@ export function OnboardingQuestionsEditor({
                                 <HubCheckbox
                                   key={role.roleId}
                                   checked={option.roleIds.includes(role.roleId)}
-                                  disabled={!offerable}
+                                  disabled={!offerable && !option.roleIds.includes(role.roleId)}
                                   label={<span data-user-text="">{role.name}</span>}
                                   description={offerable ? undefined : text.roleUnavailable}
                                   onCheckedChange={(checked) =>
@@ -335,9 +352,9 @@ export function OnboardingQuestionsEditor({
                                 />
                               );
                             })}
-                            <FieldError path={`questions.${q}.options.${o}.roles`} errors={errors} show={showErrors} />
                           </div>
                         )}
+                        <FieldError path={`questions.${q}.options.${o}.roles`} errors={errors} show focusKey={`warn-${q}-${o}`} />
                       </li>
                     );
                   })}

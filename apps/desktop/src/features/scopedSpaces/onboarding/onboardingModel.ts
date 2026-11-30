@@ -89,18 +89,15 @@ export function toggleAnswer(
   return next.sort((left, right) => left - right);
 }
 
-/** The roles the chosen options give, each once, in ascending order (the order the backend takes). */
-export function answerRoleIds(
+/**
+ * The answers as the Space takes them: for each question, in order, the chosen option indices
+ * ascending (empty for a question left unanswered). The Space works out the roles itself.
+ */
+export function acceptAnswers(
   content: OnboardingContent,
   answers: readonly (readonly number[])[],
-): string[] {
-  const roles = new Set<string>();
-  content.questions.forEach((question, index) => {
-    for (const option of answers[index] ?? []) {
-      for (const roleId of question.options[option]?.roleIds ?? []) roles.add(roleId);
-    }
-  });
-  return [...roles].sort();
+): number[][] {
+  return content.questions.map((_, index) => [...(answers[index] ?? [])].sort((left, right) => left - right));
 }
 
 /** Whether `status` asks the local member to go through the flow before taking part. */

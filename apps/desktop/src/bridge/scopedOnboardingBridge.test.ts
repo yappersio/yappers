@@ -95,19 +95,19 @@ describe("scopedSetSpaceOnboarding", () => {
 });
 
 describe("scopedAcceptSpaceOnboarding", () => {
-  it("sends the shown version and the chosen roles", async () => {
+  it("sends the shown version and the chosen option indices per question", async () => {
     vi.mocked(invoke).mockResolvedValue({ operationId: OPERATION_ID });
-    await scopedAcceptSpaceOnboarding(SPACE_ID, 2, [ROLE_ID]);
+    await scopedAcceptSpaceOnboarding(SPACE_ID, 2, [[0], []]);
     expect(invoke).toHaveBeenCalledWith("scoped_accept_space_onboarding", {
       spaceId: SPACE_ID,
       acceptedVersion: 2,
-      roleIds: [ROLE_ID],
+      answers: [[0], []],
     });
   });
 
-  it("refuses a bad version or role id before invoking", async () => {
+  it("refuses a bad version or index before invoking", async () => {
     await expect(scopedAcceptSpaceOnboarding(SPACE_ID, -1, [])).rejects.toThrow();
-    await expect(scopedAcceptSpaceOnboarding(SPACE_ID, 1, ["x"])).rejects.toThrow("roleId is invalid");
+    await expect(scopedAcceptSpaceOnboarding(SPACE_ID, 1, [[-1]])).rejects.toThrow("answer index is invalid");
     expect(invoke).not.toHaveBeenCalled();
   });
 });
