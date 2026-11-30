@@ -333,6 +333,56 @@ async fn route_horizon_reuses_sufficient_route_and_rotates_insufficient_route() 
     node.shutdown().await;
 }
 
+/// CLK-A5: a route signed while the clock ran far ahead is never handed out
+/// again once the clock is right; a new generation is signed at the real time.
+#[tokio::test]
+async fn a_route_signed_in_the_future_is_replaced_after_the_clock_is_fixed() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    let password = VaultPassword::new("future-route");
+    app.create_account(InitialVaultProtector::Password(&password))
+        .unwrap();
+    let node = app
+        .unlock_local_device_password(&password, 1)
+        .unwrap()
+        .bind(EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    let now_ms = unix_time_ms().unwrap();
+    let ahead_ms = now_ms + 365 * 24 * 60 * 60 * 1_000;
+    let future = app
+        .refresh_local_device_route(
+            node.identity(),
+            node.endpoint(),
+            node.signing_device(),
+            ahead_ms,
+        )
+        .unwrap();
+    assert_eq!(future.unsigned.issued_at_ms, ahead_ms);
+
+    let fixed = app
+        .refresh_local_device_route(
+            node.identity(),
+            node.endpoint(),
+            node.signing_device(),
+            now_ms,
+        )
+        .unwrap();
+    assert_eq!(fixed.unsigned.route_generation, 2);
+    assert_eq!(fixed.unsigned.issued_at_ms, now_ms);
+    // Reused at the right time from then on.
+    let reused = app
+        .refresh_local_device_route(
+            node.identity(),
+            node.endpoint(),
+            node.signing_device(),
+            now_ms + 1,
+        )
+        .unwrap();
+    assert_eq!(reused, fixed);
+    node.shutdown().await;
+}
+
 #[tokio::test]
 async fn refresh_and_hub_card_publication_serialize_route_generation_and_admission() {
     let directory = tempfile::tempdir().unwrap();
