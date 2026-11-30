@@ -26,7 +26,7 @@ use crate::{
     },
     relationship_projection::{
         IGNORE_COOLDOWN_MS, RelationshipContactProjection, RelationshipContactProjectionInput,
-        project_relationship_contact,
+        UNANSWERED_REQUEST_LIFETIME_MS, project_relationship_contact,
     },
     source::AcceptedSourceOperation,
 };
@@ -327,6 +327,42 @@ fn an_ignored_accounts_new_request_stays_silent_for_7_days() {
     assert_eq!(contact.request_id, Some(request_id(&after)));
     assert!(result.pending_inbound());
 }
+
+/// CLK-A12: an ignore signed on a clock running years ahead holds the peer's later requests for
+/// no longer than the ignored request's own lifetime plus the cooldown, never for years.
+#[test]
+fn a_future_dated_ignore_does_not_silence_requests_for_years() {
+    let local = account(1);
+    let peer = account(2);
+    let first = requested_at(peer, local, 1, DAY_MS);
+    let years_ahead = DAY_MS + 5 * 365 * DAY_MS;
+    let ignore = policy_at(
+        local,
+        2,
+        years_ahead,
+        PrivateRelationshipPolicyCode::IGNORE,
+        encode_canonical_body(&RequestIgnored {
+            ext: Default::default(),
+            version: WireVersion::new(),
+            request_id: request_id(&first),
+            peer_account: peer,
+            requested_event_id: event_id(&first),
+        })
+        .unwrap(),
+        vec![],
+        vec![event_id(&first)],
+    );
+    let later = DAY_MS + UNANSWERED_REQUEST_LIFETIME_MS + IGNORE_COOLDOWN_MS;
+    let after = requested_at(peer, local, 3, later);
+    let pair = pair_with(local, peer, &[&first, &after]);
+    let result = project(&pair, policies(local, peer, &[&ignore], &pair));
+    let contact = result.contact().unwrap();
+    assert_eq!(contact.state, ContactState::PENDING);
+    assert_eq!(contact.request_id, Some(request_id(&after)));
+    assert!(result.pending_inbound());
+}
+
+const DAY_MS: u64 = 24 * 60 * 60 * 1_000;
 
 /// F1 (US-05): the stock "send again" withdraws the ignored request and makes a new one. The
 /// withdrawal closes the ignored request, but the ignore still holds: the new request made

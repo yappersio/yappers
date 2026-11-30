@@ -45,8 +45,9 @@ pub enum FriendPrivateDecisionKind {
 /// How long a stranger's request may wait unanswered before it expires (owner 2026-11-22): a
 /// month, the lifetime of a group invite sent to a friend, so a person away for a few weeks
 /// still finds the requests that came meanwhile, while a window that strangers filled frees
-/// itself within one month without the owner's action.
-pub const UNANSWERED_REQUEST_LIFETIME_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
+/// itself within one month without the owner's action. The projection caps an ignore's time
+/// by it (CLK-A12), so it lives there.
+pub use hub_viewbase::relationship_projection::UNANSWERED_REQUEST_LIFETIME_MS;
 /// The most requests one expiry pass ignores; the next pass takes the rest.
 pub(crate) const EXPIRY_SWEEP_REQUESTS: usize = 32;
 

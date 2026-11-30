@@ -23,6 +23,11 @@ pub const MAX_RELATIONSHIP_CONTACT_PROJECTION_TRAVERSAL_STEPS: usize = 1_000_000
 /// requests are filed silently with the ignored one (see [`project_relationship_contact`]).
 pub const IGNORE_COOLDOWN_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
 
+/// Owner 2026-11-22: how long a request may stay unanswered before it is ignored and retired
+/// on its own. No ignore of a request is later than this past the request's signed time, so an
+/// ignore signed on a clock running ahead counts from there at the latest (CLK-A12).
+pub const UNANSWERED_REQUEST_LIFETIME_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
+
 #[derive(Clone, Copy)]
 pub struct RelationshipContactProjectionInput<'a> {
     pub public_pair: &'a RelationshipPairReduction,
@@ -229,12 +234,21 @@ fn ignore_cooldown_end(
             policy.kind == PrivateRelationshipPolicyKind::Ignore
                 && policy.created_at_ms > generation_start
                 && !removed.contains(&policy.operation_id)
-                && policy
-                    .relationship_reference
-                    .and_then(|requested| public.get(&requested))
-                    .is_some_and(|request| request.event_account == peer_account)
         })
-        .map(|policy| policy.created_at_ms.saturating_add(IGNORE_COOLDOWN_MS))
+        .filter_map(|policy| {
+            let request = policy
+                .relationship_reference
+                .and_then(|requested| public.get(&requested))
+                .filter(|request| request.event_account == peer_account)?;
+            // CLK-A12: an ignore signed on a clock running ahead counts from the end of its
+            // request's lifetime at the latest, never from years ahead.
+            let ignored_at_ms = policy.created_at_ms.min(
+                request
+                    .created_at_ms
+                    .saturating_add(UNANSWERED_REQUEST_LIFETIME_MS),
+            );
+            Some(ignored_at_ms.saturating_add(IGNORE_COOLDOWN_MS))
+        })
         .max()
 }
 
