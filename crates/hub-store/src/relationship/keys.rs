@@ -159,13 +159,14 @@ pub(super) fn decode_epoch_lane_key(
     Ok((local_account, selector, epoch))
 }
 
-/// Every lane epoch key of one lane selector.
+/// The lane epoch keys of one lane selector from epoch `from_epoch` on.
 pub(super) fn epoch_lane_range(
     local_account: AccountId,
     selector: RelationshipLaneSelector,
+    from_epoch: u32,
 ) -> ([u8; EPOCH_LANE_KEY_BYTES], [u8; EPOCH_LANE_KEY_BYTES]) {
     (
-        epoch_lane_key(local_account, selector, 0),
+        epoch_lane_key(local_account, selector, from_epoch),
         epoch_lane_key(local_account, selector, u32::MAX),
     )
 }
@@ -220,14 +221,17 @@ pub(super) fn decode_lane_index_key(key: &[u8]) -> Result<LaneIndexKey, Relation
     ))
 }
 
+/// The lane index rows of one lane selector from epoch `from_epoch` on.
 pub(super) fn lane_range(
     local_account: AccountId,
     selector: RelationshipLaneSelector,
+    from_epoch: u32,
 ) -> ([u8; LANE_INDEX_KEY_BYTES], [u8; LANE_INDEX_KEY_BYTES]) {
     let prefix = lane_selector_key(local_account, selector);
     let mut start = [0_u8; LANE_INDEX_KEY_BYTES];
     let mut end = [0xff_u8; LANE_INDEX_KEY_BYTES];
     start[..LANE_SELECTOR_KEY_BYTES].copy_from_slice(&prefix);
+    start[LANE_SELECTOR_KEY_BYTES..EPOCH_LANE_KEY_BYTES].copy_from_slice(&from_epoch.to_be_bytes());
     end[..LANE_SELECTOR_KEY_BYTES].copy_from_slice(&prefix);
     (start, end)
 }
