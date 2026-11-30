@@ -36,9 +36,8 @@
 //!   its publication joins the objectless list, and sync fetches it again on
 //!   a later pass, once the level has drained. A reclaim, a purge's or
 //!   prune's deletion and an unopened app room's drop credit both for each
-//!   object the store held; an index rebuild charges them again from the
-//!   objects held, in the pass that rebuilds. The rates bound this device's
-//!   intake only. What shows does not depend on them.
+//!   object the store held; an index rebuild resets them, never charging
+//!   the history held. The rates bound this device's intake only. What shows does not depend on them.
 //!
 //! [`MESSAGE_TEXT_CHARS`]: hub_core::limits::MESSAGE_TEXT_CHARS
 //!
@@ -205,40 +204,6 @@ impl IndexBatch<'_> {
             })?;
         }
         Ok(())
-    }
-
-    /// Space flood #1, an index rebuild's audit: charges another account's
-    /// stored publication
-    /// `operation_id`'s object, when this store holds it, to its author's
-    /// budgets, whatever their bound -- the counters are rebuilt from the
-    /// objects held, in the pass that rebuilds them.
-    pub(super) fn recharge_object(
-        &mut self,
-        operation_id: RoomOperationId,
-        row: &ContentRow,
-    ) -> Result<(), ScopedRoomError> {
-        // No caps on self actions: the local account's own objects are never
-        // charged, here as at admission, so a rebuild leaves its own
-        // messages' budgets untouched.
-        let account = row.chain.lane.account_id;
-        if account
-            == self
-                .app
-                .scoped_room_runtime
-                .local_account_id(self.app.store())?
-        {
-            return Ok(());
-        }
-        let Some((digest, bytes)) = self.publication_object(row.chain.lane_scope, operation_id)?
-        else {
-            return Ok(());
-        };
-        if !self.app.store().room_scoped_object_exists(digest)? {
-            return Ok(());
-        }
-        let topic = channel_topic(self.room_id, row.chain.lane.channel_id)?;
-        self.move_budget(topic, account, bytes, true)?;
-        self.move_budget(space_budget_topic(self.room_id), account, bytes, true)
     }
 
     /// Lets the object of `operation_id`, an edit that is its message's

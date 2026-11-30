@@ -777,10 +777,11 @@ fn the_space_budget_bounds_an_author_across_channels() {
     assert_eq!(batch.budget(charge(1).topic, author).unwrap(), 0);
 }
 
-/// A purge's background deletion credits both budgets for each object it
-/// deletes, and an index rebuild charges them again from the objects held.
+/// Never-brick SP-2: an index rebuild resets the byte rates instead of
+/// charging them with the history held, which would hold a prolific author
+/// back for hours; a purge's deletion still leaves them at nothing.
 #[test]
-fn a_purge_credits_and_a_rebuild_recounts_the_budgets() {
+fn a_rebuild_resets_the_rates_and_a_purge_leaves_them_empty() {
     let owner = TestAccount::create("flood-credit-owner");
     let member = TestAccount::create("flood-credit-member");
     let (room_id, channel_id) = room_with_members(&owner, &[&member], 1_000);
@@ -808,7 +809,7 @@ fn a_purge_credits_and_a_rebuild_recounts_the_budgets() {
         "{charged:?}"
     );
 
-    // A rebuild recounts the same bytes from the objects held.
+    // A rebuild starts the rates again from nothing.
     super::test_support::finish_deferred_index(&owner.app, room_id);
     index::force_stale_for_test(owner.app.store(), room_id).unwrap();
     let lock = owner.app.scoped_rooms().room_owner(room_id).unwrap();
@@ -820,7 +821,7 @@ fn a_purge_credits_and_a_rebuild_recounts_the_budgets() {
             break;
         }
     }
-    assert_eq!(budgets(&owner), charged);
+    assert_eq!(budgets(&owner), (0, 0));
 
     owner
         .app

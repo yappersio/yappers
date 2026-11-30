@@ -9961,8 +9961,10 @@ pub(super) fn reconcile_index_upgrade_chunk(
                     batch.rows.delete(Table::IndexMeta, key);
                 }
                 if rows.is_empty() {
-                    // Space flood #1: the room's budgets start again from
-                    // nothing; storing each publication charges them anew.
+                    // Never-brick SP-2: the room's byte rates start again from
+                    // nothing and are not charged with the history held, which
+                    // would hold a prolific author back for hours; only new
+                    // objects charge them.
                     let (start, end) = (
                         hub_store::object_budgets_key(
                             room,
@@ -10083,11 +10085,6 @@ pub(super) fn reconcile_index_upgrade_chunk(
                     batch
                         .rows
                         .put(Table::IndexMeta, &upgrade_opened_key(room, &chain), vec![1]);
-                }
-                // Space flood #1: the budgets, cleared in phase 0, are charged
-                // again from the objects held, one per audited publication.
-                if matches!(parsed.kind, ContentKind::Create | ContentKind::Edit) {
-                    batch.recharge_object(id, &content)?;
                 }
                 // ADR 0066: the chain's times are derived from its stored
                 // positions; the chain's header is judged after them.
