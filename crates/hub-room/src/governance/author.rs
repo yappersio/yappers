@@ -146,6 +146,9 @@ fn draft_writes(
             if update.ext.giphy_rating.is_some() {
                 writes.push(SubjectKey::SpaceField(SpaceField::GiphyRating));
             }
+            if update.ext.banner.is_some() {
+                writes.push(SubjectKey::SpaceField(SpaceField::Banner));
+            }
             writes
         }
         Action::ChannelUpdated(update) => {
@@ -173,6 +176,12 @@ fn draft_writes(
                 writes.push(SubjectKey::ChannelField {
                     channel_id,
                     field: ChannelField::Chat,
+                });
+            }
+            if update.ext.cover.is_some() {
+                writes.push(SubjectKey::ChannelField {
+                    channel_id,
+                    field: ChannelField::Cover,
                 });
             }
             writes

@@ -32,12 +32,12 @@ pub use scoped_space::{
     AccessLevel, AccessSource, ChainAnchors, ContentNeed, GovernanceView, GrantLoss, GrantLosses,
     LaneChainId, LaneChainOperations, LaneForks, LanePosition, LaneProfile, LaneSegment,
     LaneStanding, LaneVerdict, PermissionLayer, PermissionOverrideLayer, PermissionOverrideLoss,
-    ScopedAuthorization, ScopedChannelHistory, ScopedChannelKeyEpoch, ScopedForumTags,
-    ScopedHistoryAnchor, ScopedRejectReason, ScopedSpaceAvatarState, ScopedSpaceChannel,
-    ScopedSpaceGenesis, ScopedSpaceInvite, ScopedSpaceRole, ScopedSpaceSound, ScopedSpaceThread,
-    ScopedVoiceStanding, app_pin_refusal, content_fingerprint, lane_holds_at, lane_losses,
-    lane_profile, lane_role_holds_at, lane_standing_at, lane_time_thresholds, loss_refuses,
-    loss_takes,
+    ScopedAuthorization, ScopedChannelHistory, ScopedChannelKeyEpoch, ScopedCoverState,
+    ScopedForumTags, ScopedHistoryAnchor, ScopedRejectReason, ScopedSpaceAvatarState,
+    ScopedSpaceChannel, ScopedSpaceGenesis, ScopedSpaceInvite, ScopedSpaceRole, ScopedSpaceSound,
+    ScopedSpaceThread, ScopedVoiceStanding, app_pin_refusal, content_fingerprint, lane_holds_at,
+    lane_losses, lane_profile, lane_role_holds_at, lane_standing_at, lane_time_thresholds,
+    loss_refuses, loss_takes,
 };
 /// The joint fold (plan slice S46h): the oracle the subject model and the
 /// content index are tested against, for tests and the `fold-oracle` feature

@@ -2674,6 +2674,50 @@ impl<'a> Story<'a> {
         self.channel_record(author, channel, &control, parents)
     }
 
+    /// 2026-11-29 covers: `author`'s set (`Some`) or clear of `channel`'s cover.
+    fn set_channel_cover(
+        &mut self,
+        author: usize,
+        channel: RoomChannelId,
+        cover: Option<hub_core::room_scoped_control::RoomScopedCover>,
+        parents: Vec<RoomOperationId>,
+    ) -> RoomOperationId {
+        self.tick();
+        let action = RoomChannelUpdatedAction {
+            version: WireVersion::new(),
+            name: None,
+            topic: None,
+            icon: None,
+            ext: hub_core::room_scoped_control::ChannelUpdatedExt {
+                cover: Some(cover),
+                ..Default::default()
+            },
+        };
+        let control = RoomScopedControlAction::channel_updated(&action).unwrap();
+        self.channel_record(author, channel, &control, parents)
+    }
+
+    /// 2026-11-29 covers: `author`'s set (`Some`) or clear of the banner.
+    fn set_space_banner(
+        &mut self,
+        author: usize,
+        banner: Option<hub_core::room_scoped_control::RoomScopedCover>,
+        parents: Vec<RoomOperationId>,
+    ) -> RoomOperationId {
+        self.tick();
+        let action = hub_core::room_scoped_control::RoomSpaceUpdatedAction {
+            version: WireVersion::new(),
+            name: None,
+            description: None,
+            ext: hub_core::room_scoped_control::RoomSpaceUpdatedExt {
+                banner: Some(banner),
+                ..Default::default()
+            },
+        };
+        let control = RoomScopedControlAction::space_updated(&action).unwrap();
+        self.space_record(author, &control, parents)
+    }
+
     /// Plan slice S1: `author`'s pin of `app` in `channel`.
     fn set_channel_app(
         &mut self,
@@ -14935,4 +14979,235 @@ fn an_unknown_channel_record_is_kept_without_effect_and_the_channel_goes_on() {
             );
         }
     }
+}
+
+// ---- 2026-11-29 covers: a channel's cover and the Space's banner ----------
+
+/// A shape-valid cover whose image is told apart by `seed`.
+fn test_cover(
+    seed: u8,
+    focal_x: u8,
+    focal_y: u8,
+) -> hub_core::room_scoped_control::RoomScopedCover {
+    use hub_core::{
+        content::{CONTENT_AEAD_TAG_BYTES, CONTENT_CONTAINER_PREFIX_BYTES, content_chunk_count},
+        ids::{CiphertextBlobHash, RoomBrandingBlobHash, RoomBrandingId},
+        room_metadata::{RoomAvatarContentRef, RoomAvatarMediaType},
+        room_scoped_control::{RoomScopedCover, RoomScopedSpaceAvatar, RoomScopedSpaceAvatarKey},
+    };
+    let encoded_bytes = 1_000_u32;
+    let chunks = content_chunk_count(u64::from(encoded_bytes)).unwrap();
+    RoomScopedCover {
+        version: WireVersion::new(),
+        image: RoomScopedSpaceAvatar {
+            version: WireVersion::new(),
+            image: RoomAvatarContentRef {
+                version: WireVersion::new(),
+                branding_id: RoomBrandingId::from_bytes([seed; 32]),
+                blob_hash: RoomBrandingBlobHash::from_bytes([seed; 32]),
+                encoded_bytes,
+                media_type: RoomAvatarMediaType::JPEG,
+                pixel_width: 1_600,
+                pixel_height: 400,
+            },
+            content_key: RoomScopedSpaceAvatarKey::from_bytes([seed; 32]),
+            ciphertext_blob_hash: CiphertextBlobHash::from_bytes([seed; 32]),
+            ciphertext_bytes: CONTENT_CONTAINER_PREFIX_BYTES as u64
+                + u64::from(encoded_bytes)
+                + chunks * CONTENT_AEAD_TAG_BYTES as u64,
+        },
+        focal_x,
+        focal_y,
+    }
+}
+
+/// The latest record carrying the cover decides it -- a new image, a moved
+/// focal point, a clear -- another channel setting leaves it, and the fold
+/// oracle agrees at each step.
+#[test]
+fn the_latest_cover_wins_and_a_clear_removes_it() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 1_129, member_bits());
+    let (channel, creation) = story.create_channel(0);
+    let first = story.set_channel_cover(0, channel, Some(test_cover(1, 10, 20)), vec![creation]);
+    let mut state = evaluate(&story.inputs());
+    let current = state
+        .current_state()
+        .channel_cover(channel)
+        .cloned()
+        .unwrap();
+    assert_eq!(current.operation_id, first);
+    assert_eq!((current.cover.focal_x, current.cover.focal_y), (10, 20));
+    let moved = story.set_channel_cover(0, channel, Some(test_cover(1, 90, 50)), vec![first]);
+    let mut state = evaluate(&story.inputs());
+    let current = state
+        .current_state()
+        .channel_cover(channel)
+        .cloned()
+        .unwrap();
+    assert_eq!(current.operation_id, moved);
+    assert_eq!(current.cover.focal_x, 90);
+    story.tick();
+    let renamed = story.channel_record(
+        0,
+        channel,
+        &RoomScopedControlAction::channel_updated(&RoomChannelUpdatedAction {
+            version: WireVersion::new(),
+            name: Some(hub_core::room_channel::RoomChannelName::new("renamed".to_owned()).unwrap()),
+            topic: None,
+            icon: None,
+            ext: Default::default(),
+        })
+        .unwrap(),
+        vec![moved],
+    );
+    let mut state = evaluate(&story.inputs());
+    assert_eq!(
+        state
+            .current_state()
+            .channel_cover(channel)
+            .map(|cover| cover.operation_id),
+        Some(moved)
+    );
+    let clear = story.set_channel_cover(0, channel, None, vec![renamed]);
+    let mut state = evaluate(&story.inputs());
+    let state = state.current_state();
+    assert!(state.is_effective(clear));
+    assert_eq!(state.channel_cover(channel), None);
+    assert_eq!(state.channel_with_cover(moved), None);
+}
+
+/// A member who may not manage the channel sets no cover; one who may does,
+/// and the owner's later clear undoes it.
+#[test]
+fn only_a_channel_manager_sets_a_cover_and_the_owner_undoes_it() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 1_130, reader_bits());
+    let (member_incarnation, _) = join_both(&mut story);
+    let (channel, creation) = story.create_channel(0);
+    // A reader of the channel, without `manage_channels`.
+    let grant = story.grant(
+        0,
+        channel,
+        RoomChannelAccessGrantee::Member {
+            account_id: MEMBER,
+            membership_operation_id: member_incarnation,
+        },
+        vec![creation],
+    );
+    let refused = story.set_channel_cover(2, channel, Some(test_cover(2, 0, 0)), vec![grant]);
+    let mut state = evaluate(&story.inputs());
+    assert!(!state.current_state().is_effective(refused));
+    assert_eq!(state.current_state().channel_cover(channel), None);
+
+    let mut story = Story::new(&cast, 1_131, member_bits());
+    let (member_incarnation, _) = join_both(&mut story);
+    let (channel, creation) = story.create_channel(0);
+    let grant = story.grant(
+        0,
+        channel,
+        RoomChannelAccessGrantee::Member {
+            account_id: MEMBER,
+            membership_operation_id: member_incarnation,
+        },
+        vec![creation],
+    );
+    let set = story.set_channel_cover(2, channel, Some(test_cover(3, 0, 0)), vec![grant]);
+    let mut state = evaluate(&story.inputs());
+    assert!(
+        state.current_state().is_effective(set),
+        "{:?}",
+        verdict(&state, set)
+    );
+    assert_eq!(state.current_state().channel_with_cover(set), Some(channel));
+    let undo = story.set_channel_cover(0, channel, None, vec![set]);
+    let mut state = evaluate(&story.inputs());
+    let state = state.current_state();
+    assert!(state.is_effective(undo));
+    assert_eq!(state.channel_cover(channel), None);
+}
+
+/// The banner needs `edit_info` or `manage_space`, like the avatar; the
+/// owner replaces a banner a member set, and a clear removes it.
+#[test]
+fn the_banner_needs_edit_info_and_the_owner_replaces_it() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 1_132, member_bits());
+    let (member_incarnation, _) = join_both(&mut story);
+    let refused = story.set_space_banner(2, Some(test_cover(4, 0, 0)), vec![member_incarnation]);
+    let mut state = evaluate(&story.inputs());
+    assert!(!state.current_state().is_effective(refused));
+    assert_eq!(state.current_state().space_banner(), None);
+
+    let mut story = Story::new(
+        &cast,
+        1_133,
+        member_bits().union(RoomPermissions::EDIT_INFO),
+    );
+    let (member_incarnation, _) = join_both(&mut story);
+    let set = story.set_space_banner(2, Some(test_cover(5, 0, 0)), vec![member_incarnation]);
+    let mut state = evaluate(&story.inputs());
+    assert_eq!(
+        state
+            .current_state()
+            .space_banner()
+            .map(|banner| banner.operation_id),
+        Some(set)
+    );
+    let replaced = story.set_space_banner(0, Some(test_cover(6, 50, 50)), vec![set]);
+    let mut state = evaluate(&story.inputs());
+    assert_eq!(
+        state
+            .current_state()
+            .space_banner()
+            .map(|banner| banner.operation_id),
+        Some(replaced)
+    );
+    let clear = story.set_space_banner(0, None, vec![replaced]);
+    let mut state = evaluate(&story.inputs());
+    assert!(state.current_state().is_effective(clear));
+    assert_eq!(state.current_state().space_banner(), None);
+}
+
+/// A checkpoint commits a cover in channel row 48 and the banner in Space row
+/// 27, each by the record that set it; without one there is no row.
+#[test]
+fn the_checkpoint_commits_the_cover_and_the_banner_in_their_own_rows() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 1_134, member_bits());
+    let (channel, creation) = story.create_channel(0);
+    let mut state = evaluate(&story.inputs());
+    let before = state.current_state();
+    assert!(
+        !before
+            .canonical_checkpoint_state_entries(Some(channel))
+            .iter()
+            .any(|row| row.first() == Some(&48))
+    );
+    assert!(
+        !before
+            .canonical_checkpoint_state_entries(None)
+            .iter()
+            .any(|row| row.first() == Some(&27))
+    );
+    let cover = story.set_channel_cover(0, channel, Some(test_cover(7, 1, 2)), vec![creation]);
+    let genesis = story.genesis;
+    let banner = story.set_space_banner(0, Some(test_cover(8, 3, 4)), vec![genesis]);
+    let mut state = evaluate(&story.inputs());
+    let state = state.current_state();
+    let mut expected = vec![48];
+    expected.extend_from_slice(channel.as_bytes());
+    expected.extend_from_slice(cover.as_bytes());
+    assert!(
+        state
+            .canonical_checkpoint_state_entries(Some(channel))
+            .contains(&expected)
+    );
+    let mut expected = vec![27];
+    expected.extend_from_slice(banner.as_bytes());
+    assert!(
+        state
+            .canonical_checkpoint_state_entries(None)
+            .contains(&expected)
+    );
 }

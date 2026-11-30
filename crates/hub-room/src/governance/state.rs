@@ -77,9 +77,9 @@ use super::{
 };
 use crate::{
     AccessSource, GovernanceView, GrantLosses, ScopedAuthorization, ScopedChannelHistory,
-    ScopedChannelKeyEpoch, ScopedForumTags, ScopedHistoryAnchor, ScopedRejectReason,
-    ScopedSpaceAvatarState, ScopedSpaceChannel, ScopedSpaceGenesis, ScopedSpaceInvite,
-    ScopedSpaceRole, ScopedSpaceSound, ScopedSpaceThread, ScopedVoiceStanding,
+    ScopedChannelKeyEpoch, ScopedCoverState, ScopedForumTags, ScopedHistoryAnchor,
+    ScopedRejectReason, ScopedSpaceAvatarState, ScopedSpaceChannel, ScopedSpaceGenesis,
+    ScopedSpaceInvite, ScopedSpaceRole, ScopedSpaceSound, ScopedSpaceThread, ScopedVoiceStanding,
     scoped_space::{ScopedChannelPlacement, ScopedSpaceCategory},
 };
 
@@ -282,6 +282,8 @@ pub struct GovernanceState {
     /// (P-FORWARD-COMPAT slice 4): this build then writes no governance here.
     update_required: bool,
     avatar: Option<ScopedSpaceAvatarState>,
+    /// 2026-11-29 covers: the Space's banner and the record that set it.
+    banner: Option<ScopedCoverState>,
     join_policy: Option<(RoomOperationId, RoomScopedJoinPolicy)>,
     infrastructure: Option<(RoomOperationId, RoomSpaceInfrastructureSetAction)>,
     history_policy: Option<(RoomOperationId, RoomHistoryEntitlement)>,
@@ -444,6 +446,7 @@ impl GovernanceState {
             archived: false,
             update_required: false,
             avatar: None,
+            banner: None,
             join_policy: None,
             infrastructure: None,
             history_policy: None,
@@ -669,6 +672,10 @@ mod row {
     pub(super) const THREAD: u8 = 46;
     /// docs/design/threads.md: a forum channel's current tag list.
     pub(super) const FORUM_TAGS: u8 = 47;
+    /// 2026-11-29 covers: a channel's current cover, in its own row.
+    pub(super) const CHANNEL_COVER: u8 = 48;
+    /// 2026-11-29 covers: the Space's current banner.
+    pub(super) const BANNER: u8 = 27;
     pub(super) const CATEGORY_OVERRIDE: u8 = 23;
 }
 
@@ -856,6 +863,9 @@ impl GovernanceState {
                 }
                 if let Some(avatar) = &self.avatar {
                     push(CheckpointEntry::new(row::AVATAR).id(avatar.operation_id.as_bytes()));
+                }
+                if let Some(banner) = &self.banner {
+                    push(CheckpointEntry::new(row::BANNER).id(banner.operation_id.as_bytes()));
                 }
                 if let Some((operation_id, policy)) = self.join_policy {
                     push(
@@ -1132,6 +1142,15 @@ impl GovernanceState {
                     CheckpointEntry::new(row::CHANNEL_CHAT)
                         .id(id)
                         .id(chat.as_bytes()),
+                );
+            }
+            // 2026-11-29 covers: the cover by the record that set it, in its
+            // own row, so a channel without one keeps its root.
+            if let Some(cover) = &settings.cover {
+                push(
+                    CheckpointEntry::new(row::CHANNEL_COVER)
+                        .id(id)
+                        .id(cover.operation_id.as_bytes()),
                 );
             }
         }
@@ -3137,6 +3156,37 @@ impl GovernanceState {
     #[must_use]
     pub fn space_avatar(&self) -> Option<&ScopedSpaceAvatarState> {
         self.avatar.as_ref()
+    }
+
+    /// 2026-11-29 covers: the Space's current banner; `None` for never set
+    /// and cleared alike.
+    #[must_use]
+    pub fn space_banner(&self) -> Option<&ScopedCoverState> {
+        self.banner.as_ref()
+    }
+
+    /// 2026-11-29 covers: the channel's current cover, `None` for none or
+    /// for a channel that is unknown or deleted.
+    #[must_use]
+    pub fn channel_cover(&self, channel_id: RoomChannelId) -> Option<&ScopedCoverState> {
+        self.channel(channel_id)
+            .filter(|channel| channel.archived.is_none())
+            .and_then(|channel| channel.cover.as_ref())
+    }
+
+    /// 2026-11-29 covers: the live channel whose current cover the record
+    /// `operation_id` set, if any -- what a peer's permit request for a
+    /// cover names. Linear in the Space's channels, once per request.
+    #[must_use]
+    pub fn channel_with_cover(&self, operation_id: RoomOperationId) -> Option<RoomChannelId> {
+        self.channels().find_map(|(channel_id, channel)| {
+            (channel.archived.is_none()
+                && channel
+                    .cover
+                    .as_ref()
+                    .is_some_and(|cover| cover.operation_id == operation_id))
+            .then_some(channel_id)
+        })
     }
 
     /// The latest authorized relay pin; an empty list explicitly clears it.
