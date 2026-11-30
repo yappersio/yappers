@@ -39,6 +39,13 @@
 //!
 //! [`MESSAGE_TEXT_CHARS`]: hub_core::limits::MESSAGE_TEXT_CHARS
 //!
+//! An object that does not open is forged or broken for good and never
+//! fetched again. One that opens to a plaintext this build does not read --
+//! a newer build's format, perhaps -- is reclaimed under this build's
+//! [`INDEX_VERSION`] only: the rebuild an updated app runs drops that
+//! verdict and fetches the object again, so a change to what a message body
+//! may be bumps [`INDEX_VERSION`].
+//!
 //! A reclaim is one `OBJECT_RECLAIMS` row; applying the delta that writes
 //! it deletes the object in the same write (`hub_store`), and admission
 //! stores no object such a row names. The object goes only when no live
@@ -110,10 +117,46 @@ fn budget_limits() -> (u64, u64) {
 pub(in crate::scoped_room) enum Reclaim {
     /// An edit that is not its message's current revision.
     Superseded = 1,
-    /// Its object did not open, or its plaintext is no message body.
+    /// Its object did not open under its epoch's key: forged or broken
+    /// ciphertext, kept for good.
     Invalid = 2,
     /// A purge or prune covers it (P-MODERATION-SCALE).
     Moderated = 3,
+    /// Its object opened to a plaintext this build does not read as a
+    /// message body within its bounds: kept while [`INDEX_VERSION`] stays.
+    Unreadable = 4,
+}
+
+impl Reclaim {
+    /// This reason's `OBJECT_RECLAIMS` value: an unreadable verdict carries
+    /// the [`INDEX_VERSION`] that made it.
+    fn value(self) -> Vec<u8> {
+        let mut value = vec![self as u8];
+        if self == Self::Unreadable {
+            value.extend(INDEX_VERSION.to_be_bytes());
+        }
+        value
+    }
+}
+
+/// Whether the reclaim row `value` still holds in this build: an unreadable
+/// verdict another [`INDEX_VERSION`] made does not.
+fn reclaim_holds(value: &[u8]) -> bool {
+    match value.split_first() {
+        Some((&reason, version)) if reason == Reclaim::Unreadable as u8 => {
+            version == INDEX_VERSION.to_be_bytes()
+        }
+        _ => true,
+    }
+}
+
+/// Whether the reclaim row `value` shows its revision as malformed for good
+/// in this build, not pending.
+pub(in crate::scoped_room) fn reclaim_malformed(value: &[u8]) -> bool {
+    reclaim_holds(value)
+        && value.first().is_some_and(|&reason| {
+            reason == Reclaim::Invalid as u8 || reason == Reclaim::Unreadable as u8
+        })
 }
 
 impl IndexBatch<'_> {
@@ -147,7 +190,7 @@ impl IndexBatch<'_> {
         Ok(self
             .rows
             .get(Table::ObjectReclaims, &object_reclaims_key(digest))?
-            .is_some())
+            .is_some_and(|value| reclaim_holds(&value)))
     }
 
     /// How many live revisions -- every stored create, and every message's
@@ -267,8 +310,8 @@ impl IndexBatch<'_> {
     }
 
     /// Clears `digest`'s superseded reclaim row, which a live revision naming
-    /// the object makes stale, and queues the object again when it is not
-    /// held.
+    /// the object makes stale, or an unreadable verdict another build made,
+    /// and queues the object again when it is not held.
     fn clear_object_reclaim(
         &mut self,
         operation: &SignedRoomScopedOperation,
@@ -280,11 +323,12 @@ impl IndexBatch<'_> {
         else {
             return Ok(());
         };
-        // Only a superseded edit's reclaim is a decision a live revision
-        // undoes. A purge or prune keeps the object deleted, and an invalid
-        // object stays invalid under the same digest: fetching it again
-        // would only reclaim it again.
-        if reason.first() != Some(&(Reclaim::Superseded as u8)) {
+        // A superseded edit's reclaim is a decision a live revision undoes,
+        // and an older build's unreadable verdict one this build makes
+        // again. A purge or prune keeps the object deleted, and an object
+        // that does not open stays so under the same digest: fetching it
+        // again would only reclaim it again.
+        if reason.first() != Some(&(Reclaim::Superseded as u8)) && reclaim_holds(&reason) {
             return Ok(());
         }
         self.rows
@@ -315,15 +359,22 @@ impl IndexBatch<'_> {
             return Ok(());
         };
         let key = object_reclaims_key(digest);
-        if self.rows.get(Table::ObjectReclaims, &key)?.is_some() {
+        if self
+            .rows
+            .get(Table::ObjectReclaims, &key)?
+            .is_some_and(|value| reclaim_holds(&value))
+        {
             return Ok(());
         }
         // Space flood #1: the object goes only when no live revision still
-        // names it. A superseded edit is not live; an invalid object's
-        // revision is, so only another live reference keeps that one.
+        // names it. A superseded edit is not live; an invalid or unreadable
+        // object's revision is, so only another live reference keeps that
+        // one.
         if reason != Reclaim::Moderated {
             let live = self.object_references(digest)?;
-            let own = if reason == Reclaim::Invalid && self.is_live_revision(operation_id)? {
+            let own = if matches!(reason, Reclaim::Invalid | Reclaim::Unreadable)
+                && self.is_live_revision(operation_id)?
+            {
                 1
             } else {
                 0
@@ -332,8 +383,7 @@ impl IndexBatch<'_> {
                 return Ok(());
             }
         }
-        self.rows
-            .put(Table::ObjectReclaims, &key, vec![reason as u8]);
+        self.rows.put(Table::ObjectReclaims, &key, reason.value());
         if self.app.store().room_scoped_object_exists(digest)? {
             let topic = channel_topic(self.room_id, row.chain.lane.channel_id)?;
             self.credit_object(ObjectCharge {
@@ -539,6 +589,26 @@ impl IndexBatch<'_> {
         self.permission_reconciling = true;
         self.queue_aggregate(target, false);
         while !self.run_fallout(usize::MAX)? {}
+        Ok(())
+    }
+
+    /// Rewrites `digest`'s reclaim row as the build before this
+    /// [`INDEX_VERSION`] wrote it, for a test of an updated app.
+    #[cfg(test)]
+    pub(in crate::scoped_room) fn age_reclaim_for_test(
+        store: &Store,
+        room_id: RoomId,
+        digest: ChannelObjectCommitmentDigest,
+    ) -> Result<(), ScopedRoomError> {
+        let key = object_reclaims_key(digest);
+        let Some(reason) = store.room_scoped_index_get(Table::ObjectReclaims, &key)? else {
+            return Ok(());
+        };
+        let mut value = vec![reason.first().copied().unwrap_or_default()];
+        value.extend((INDEX_VERSION - 1).to_be_bytes());
+        let mut delta = RoomScopedIndexDelta::for_room(room_id);
+        delta.put(Table::ObjectReclaims, &key, &value);
+        store.commit_room_scoped_index(&delta)?;
         Ok(())
     }
 

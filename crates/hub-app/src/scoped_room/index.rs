@@ -9878,6 +9878,9 @@ struct IndexUpgrade {
     scope: Option<RoomScopeId>,
     head: u32,
     chain: Option<Vec<u8>>,
+    /// How many times an admission started this upgrade over: each call
+    /// runs `2^restarts` chunks ([`reconcile_index_upgrade_chunk`]).
+    restarts: u32,
 }
 impl IndexUpgrade {
     fn encode(&self) -> Vec<u8> {
@@ -9887,6 +9890,7 @@ impl IndexUpgrade {
         out.optional_id(self.scope.as_ref().map(RoomScopeId::as_bytes));
         out.u32(self.head);
         write_cursor(&mut out, self.chain.as_deref());
+        out.u32(self.restarts);
         out.finish()
     }
     fn decode(raw: &[u8]) -> Result<Self, ScopedRoomError> {
@@ -9897,6 +9901,7 @@ impl IndexUpgrade {
             scope: input.optional_id()?.map(RoomScopeId::from_bytes),
             head: input.u32()?,
             chain: read_cursor(&mut input)?,
+            restarts: input.u32()?,
         };
         input.finish()?;
         if result.phase > 5 {
@@ -10033,30 +10038,59 @@ fn upgrade_validate_header(
     }
     Ok(())
 }
-/// One upgrade chunk, under the room owner. False means actual durable work
+/// Upgrade chunks, under the room owner. False means actual durable work
 /// remains; missing ORIGINAL/index coverage returns Pending and waits for an
 /// admission/recovery event, rather than creating an idle retry loop.
+///
+/// It always finishes, however busy the room: an admission between chunks
+/// changes the room's revision and starts the upgrade over at phase 0, so a
+/// call runs `2^restarts` chunks, one transaction each, against one
+/// revision -- every caller and every admission holds the room lock. A
+/// quiet room runs one chunk per call; once the chunks of a call cover the
+/// room's work, that call ends it.
 pub(super) fn reconcile_index_upgrade_chunk(
     app: &HubApp,
     room: RoomId,
 ) -> Result<bool, ScopedRoomError> {
+    let mut chunks = 0_u64;
+    loop {
+        if reconcile_index_upgrade_step(app, room)? {
+            return Ok(true);
+        }
+        chunks += 1;
+        let restarts = app
+            .store()
+            .room_scoped_index_get(Table::IndexMeta, &upgrade_key(room))?
+            .and_then(|raw| IndexUpgrade::decode(&raw).ok())
+            .map_or(0, |job| job.restarts);
+        if chunks >= 1_u64 << restarts.min(63) {
+            return Ok(false);
+        }
+    }
+}
+
+/// One upgrade chunk ([`reconcile_index_upgrade_chunk`]).
+fn reconcile_index_upgrade_step(app: &HubApp, room: RoomId) -> Result<bool, ScopedRoomError> {
     if index_ready(app.store(), room) {
         return Ok(true);
     }
     let source = app.store().room_scoped_revision(room)?;
     let job_key = upgrade_key(room);
-    let mut job = app
+    let stored = app
         .store()
         .room_scoped_index_get(Table::IndexMeta, &job_key)?
-        .and_then(|raw| IndexUpgrade::decode(&raw).ok())
-        .filter(|job| job.source == source)
-        .unwrap_or(IndexUpgrade {
+        .and_then(|raw| IndexUpgrade::decode(&raw).ok());
+    let mut job = match stored {
+        Some(job) if job.source == source => job,
+        stored => IndexUpgrade {
             source,
             phase: 0,
             scope: None,
             head: 0,
             chain: None,
-        });
+            restarts: stored.map_or(0, |job| job.restarts.saturating_add(1)),
+        },
+    };
     let mut batch = IndexBatch::new(app, room);
     // Rebuild is a private judging context, never an early Ready stamp. It
     // permits the upgrader to read its already-tagged suffix while ordinary

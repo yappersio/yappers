@@ -1958,3 +1958,180 @@ fn a_rebuild_charges_a_shared_object_once() {
     }
     assert_eq!(budgets(&owner), incremental);
 }
+
+/// A plaintext this build cannot read -- perhaps a newer build's format --
+/// is malformed here and not fetched again while this build runs, but an
+/// updated app (another `INDEX_VERSION`) fetches it again on its rebuild.
+#[test]
+fn an_unreadable_plaintext_is_fetched_again_after_an_update() {
+    let owner = TestAccount::create("flood-format-owner");
+    let member = TestAccount::create("flood-format-member");
+    let (room_id, channel_id) = room_with_members(&owner, &[&member], 1_000);
+    member.send(room_id, channel_id, "hello", 10_000);
+    let unknown = vec![0xAB; 512];
+    let (signed, object) =
+        message_with_raw_plaintext(&member, room_id, channel_id, &unknown, 20_000);
+    let create = signed.unsigned.operation_id;
+    let digest = object_of(&signed).expect("a publication");
+    let lane = lane_of(&member, room_id, channel_id, member.account_id());
+    import_scope(&member, &owner, room_id, lane);
+    owner
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, vec![signed], vec![object])
+        .expect("the receiver admits the message");
+    let shown = owner
+        .page(room_id, channel_id)
+        .into_iter()
+        .find(|view| view.create_operation_id == create)
+        .expect("the message lists");
+    assert_eq!(shown.content, ScopedMessageContent::Malformed);
+    let reclaimed = || {
+        owner
+            .app
+            .store()
+            .room_scoped_index_get(
+                hub_store::RoomScopedIndexTable::ObjectReclaims,
+                &hub_store::object_reclaims_key(digest),
+            )
+            .unwrap()
+            .is_some()
+    };
+    assert!(reclaimed());
+    let topic = index::channel_topic(room_id, channel_id).unwrap();
+    let wanted = || {
+        super::objects::objectless_from(owner.app.store(), room_id, topic, 0, 64)
+            .unwrap()
+            .iter()
+            .any(|row| row.tip.operation_id == create)
+    };
+    // The same build rebuilding keeps it: no refetch loop.
+    super::test_support::finish_deferred_index(&owner.app, room_id);
+    index::force_stale_for_test(owner.app.store(), room_id).unwrap();
+    rebuild(&owner, room_id);
+    assert!(reclaimed() && !wanted());
+
+    // An updated app reads the row as an older build's decision.
+    index::IndexBatch::age_reclaim_for_test(owner.app.store(), room_id, digest).unwrap();
+    index::force_stale_for_test(owner.app.store(), room_id).unwrap();
+    rebuild(&owner, room_id);
+    assert!(!reclaimed(), "an older build's format verdict is dropped");
+    assert!(wanted(), "the object is fetched again");
+}
+
+/// Runs `account`'s index upgrade of `room_id` to its end, nothing between.
+fn rebuild(account: &TestAccount, room_id: RoomId) {
+    let lock = account.app.scoped_rooms().room_owner(room_id).unwrap();
+    for _ in 0..8_192 {
+        let held = lock.lock().unwrap();
+        let done = index::reconcile_index_upgrade_chunk(&account.app, room_id).unwrap();
+        drop(held);
+        if done {
+            return;
+        }
+    }
+    panic!("the upgrade finishes");
+}
+
+/// The index upgrade of a busy room finishes: an admission committing
+/// between every pair of chunks -- here the owner's governance, which a
+/// stale index still admits -- starts it over, yet it ends, and charges each
+/// object once.
+#[test]
+fn an_upgrade_finishes_with_admissions_between_every_chunk() {
+    let owner = TestAccount::create("flood-busy-owner");
+    let member = TestAccount::create("flood-busy-member");
+    let (room_id, channel_id) = room_with_members(&owner, &[&member], 1_000);
+    for index in 0..4 {
+        owner.send(
+            room_id,
+            channel_id,
+            &text(index, 256),
+            10_000 + index * 60_000,
+        );
+    }
+    let owner_lane = lane_of(&owner, room_id, channel_id, owner.account_id());
+    import_scope(&owner, &member, room_id, owner_lane);
+    let mut fresh = Vec::new();
+    for index in 0..24_u64 {
+        let channel = owner
+            .app
+            .scoped_rooms()
+            .create_channel(
+                owner.device(),
+                room_id,
+                &format!("busy {index}"),
+                400_000 + index * 1_000,
+            )
+            .expect("create a channel");
+        let mut operations = authoring::fetch_scope_operations(
+            owner.app.store(),
+            authoring::channel_scope(room_id, channel),
+        )
+        .unwrap();
+        assert!(!operations.is_empty());
+        operations.sort_by_key(|operation| operation.unsigned.id_body.author_seq);
+        fresh.push(operations);
+    }
+
+    super::test_support::finish_deferred_index(&member.app, room_id);
+    index::force_stale_for_test(member.app.store(), room_id).unwrap();
+    let lock = member.app.scoped_rooms().room_owner(room_id).unwrap();
+    let mut finished = false;
+    let mut committed = 0;
+    let mut fresh = fresh.into_iter().peekable();
+    for _ in 0..64 {
+        let held_lock = lock.lock().unwrap();
+        let done = index::reconcile_index_upgrade_chunk(&member.app, room_id).unwrap();
+        drop(held_lock);
+        if done {
+            finished = true;
+            break;
+        }
+        let Some(operation) = fresh.peek().cloned() else {
+            break;
+        };
+        let revision = member.app.store().room_scoped_revision(room_id).unwrap();
+        // Once the upgrade queues its chains' fallout, an admission may wait
+        // on it (`Pending`), committing nothing: offered again next round.
+        match member
+            .app
+            .scoped_rooms()
+            .import_operations(room_id, operation, Vec::new())
+        {
+            Ok(report) => {
+                assert!(report.rejected.is_empty(), "{report:?}");
+                assert!(
+                    member.app.store().room_scoped_revision(room_id).unwrap() > revision,
+                    "the admission commits between chunks"
+                );
+                committed += 1;
+                fresh.next();
+            }
+            Err(ScopedRoomError::Pending { .. }) => {}
+            Err(error) => panic!("admit between chunks: {error:?}"),
+        }
+    }
+    assert!(
+        committed >= 4,
+        "admissions restarted the upgrade: {committed}"
+    );
+    assert!(finished, "the upgrade ends however busy the room is");
+    let topic = index::channel_topic(room_id, channel_id).unwrap();
+    let operations = lane_operations(&owner, owner_lane);
+    let held_bytes: u64 = objects_of(&member, &operations)
+        .iter()
+        .map(|object| object.ciphertext.len() as u64)
+        .sum();
+    assert!(held_bytes > 0);
+    let charged = || {
+        index::IndexBatch::new(&member.app, room_id)
+            .budget(topic, owner.account_id())
+            .unwrap()
+    };
+    assert_eq!(charged(), held_bytes);
+    // A quiet rebuild agrees.
+    index::force_stale_for_test(member.app.store(), room_id).unwrap();
+    rebuild(&member, room_id);
+    assert_eq!(charged(), held_bytes);
+}
