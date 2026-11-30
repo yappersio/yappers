@@ -51,6 +51,7 @@ function plan(overrides: Partial<SpaceTemplatePlan> = {}): SpaceTemplatePlan {
     automod: null,
     joinGuard: null,
     welcome: null,
+    onboarding: null,
     suggestedBots: [],
     stickerPacks: [],
     ...overrides,
@@ -122,6 +123,94 @@ describe("the Space template format", () => {
     const decoded = decodeSpaceTemplateLink(link!);
     expect(decoded).not.toBeNull();
     expect(parseSpaceTemplate(decoded!)).toEqual({ ok: true, plan: original });
+  });
+
+  it("round trips an onboarding through a file and a link", () => {
+    const original = plan({
+      roles: [{ name: "Elf", color: null, permissions: [], hoist: false }],
+      onboarding: {
+        welcome: "Hello",
+        rules: ["Be kind", "No spam"],
+        questions: [{
+          title: "Race",
+          multiple: false,
+          required: true,
+          options: [{ label: "Elf", roles: ["Elf"] }, { label: "Other", roles: [] }],
+        }],
+      },
+    });
+    expect(parseSpaceTemplate(serializeSpaceTemplate(original))).toEqual({ ok: true, plan: original });
+    const link = encodeSpaceTemplateLink(original);
+    expect(link).not.toBeNull();
+    const decoded = decodeSpaceTemplateLink(link ?? "");
+    expect(parseSpaceTemplate(decoded ?? "")).toEqual({ ok: true, plan: original });
+  });
+
+  it("reads an onboarding with defaults and drops empty rules", () => {
+    const result = parseSpaceTemplate(template({
+      roles: [{ name: "Elf" }],
+      onboarding: {
+        rules: ["  Be kind  ", "   "],
+        questions: [{ title: " Race ", options: [{ label: " Elf ", roles: ["Elf"] }] }],
+      },
+    }));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.plan.onboarding).toEqual({
+      welcome: "",
+      rules: ["Be kind"],
+      questions: [{
+        title: "Race",
+        multiple: false,
+        required: false,
+        options: [{ label: "Elf", roles: ["Elf"] }],
+      }],
+    });
+    // Nothing in it is no onboarding.
+    expect(parseSpaceTemplate(template({ onboarding: { rules: ["  "] } }))).toMatchObject({
+      ok: true,
+      plan: { onboarding: null },
+    });
+    expect(parseSpaceTemplate(template({ onboarding: null }))).toMatchObject({
+      ok: true,
+      plan: { onboarding: null },
+    });
+  });
+
+  it("enforces the onboarding's references, offerable roles and bounds", () => {
+    const question = (over: Record<string, unknown> = {}) => ({
+      title: "Race",
+      options: [{ label: "Elf", roles: ["Elf"] }],
+      ...over,
+    });
+    const code = (onboarding: unknown, roles: unknown[] = [{ name: "Elf" }]) => {
+      const result = parseSpaceTemplate(template({ roles, onboarding }));
+      return result.ok ? "ok" : result.code;
+    };
+    expect(code({ questions: [question()] })).toBe("ok");
+    expect(code({ questions: [question({ options: [{ label: "Orc", roles: ["Orc"] }] })] })).toBe("reference");
+    expect(code({ questions: [question()] }, [{ name: "Elf", permissions: ["kick"] }])).toBe("permission");
+    expect(code({ questions: [question()] }, [{ name: "Elf", permissions: ["send_message"] }])).toBe("ok");
+    expect(code("nope")).toBe("invalid");
+    expect(code({ rules: "no" })).toBe("invalid");
+    expect(code({ questions: [question({ multiple: "yes" })] })).toBe("invalid");
+    expect(code({ questions: [question({ options: [] })] })).toBe("invalid");
+    expect(code({ questions: [question({ title: "" })] })).toBe("name");
+    expect(code({ questions: [question({ title: "a\nb" })] })).toBe("name");
+    expect(code({ questions: [question({ options: [{ label: "x".repeat(61), roles: [] }] })] })).toBe("name");
+    expect(code({ welcome: "w".repeat(1_001) })).toBe("bound");
+    expect(code({ welcome: "w".repeat(1_000) })).toBe("ok");
+    expect(code({ rules: Array.from({ length: 11 }, () => "r") })).toBe("bound");
+    expect(code({ rules: ["r".repeat(301)] })).toBe("bound");
+    expect(code({ questions: Array.from({ length: 5 }, () => question()) })).toBe("bound");
+    const nine = Array.from({ length: 9 }, () => ({ label: "x", roles: [] }));
+    expect(code({ questions: [question({ options: nine })] })).toBe("bound");
+    const names = Array.from({ length: 17 }, (_, index) => `R${index}`);
+    const answers = names.map((name) => ({ label: name, roles: [name] }));
+    const defined = names.map((name) => ({ name }));
+    const two = [question({ options: answers.slice(0, 8) }), question({ options: answers.slice(8, 16) })];
+    expect(code({ questions: two }, defined)).toBe("ok");
+    expect(code({ questions: [...two, question({ options: answers.slice(16) })] }, defined)).toBe("bound");
   });
 
   it("refuses a link for a template too large to share that way", () => {
@@ -331,10 +420,36 @@ describe("the Space template format", () => {
 
   it("validates every bundled starter template", () => {
     const sources = builtinSpaceTemplateSources();
-    expect(sources).toHaveLength(30);
+    expect(sources).toHaveLength(36);
     for (const { path, source } of sources) {
       const result = parseSpaceTemplate(JSON.stringify(source));
       expect(result, path).toMatchObject({ ok: true });
+    }
+  });
+
+  it("keeps Fantasy RPG's onboarding to its own offerable roles in every language", () => {
+    const found = builtinSpaceTemplateSources().filter(({ path }) => path.includes("/fantasy-rpg.json"));
+    expect(found).toHaveLength(6);
+    for (const { path, source } of found) {
+      const result = parseSpaceTemplate(JSON.stringify(source));
+      expect(result.ok, path).toBe(true);
+      if (!result.ok) continue;
+      const onboarding = result.plan.onboarding;
+      expect(onboarding, path).not.toBeNull();
+      if (onboarding === null) continue;
+      expect(onboarding.rules.length, path).toBeGreaterThanOrEqual(4);
+      const own = new Map(result.plan.roles.map((role) => [role.name, role]));
+      for (const question of onboarding.questions) {
+        expect(question.required, path).toBe(true);
+        expect(question.multiple, path).toBe(false);
+        for (const option of question.options) {
+          expect(option.roles.length, path).toBe(1);
+          for (const name of option.roles) {
+            expect(own.get(name)?.permissions, `${path} ${name}`).toEqual([]);
+          }
+        }
+      }
+      expect(onboarding.questions.map((question) => question.options.length), path).toEqual([4, 5]);
     }
   });
 

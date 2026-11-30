@@ -1,0 +1,250 @@
+{
+  "format": "yappers-space-template",
+  "version": 1,
+  "name": "Fantasy-Rollenspiel",
+  "description": "Eine Rollenspielwelt mit Regionen, Völkern und Klassen.",
+  "locale": "de",
+  "categories": [
+    "Hier starten",
+    "Außerhalb der Rolle",
+    "Das Nordreich",
+    "Der Dunkle Wald",
+    "Hafenstadt"
+  ],
+  "channels": [
+    {
+      "name": "regeln",
+      "kind": "text",
+      "category": "Hier starten",
+      "topic": "Die Gesetze des Reiches. Lies sie, bevor du würfelst.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "chronik",
+      "kind": "text",
+      "category": "Hier starten",
+      "topic": "Die Geschichte, Karten und Geheimnisse der Welt.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "ooc-chat",
+      "kind": "text",
+      "category": "Außerhalb der Rolle",
+      "topic": "Tritt kurz aus der Geschichte: Fragen, Geplänkel und Planung."
+    },
+    {
+      "name": "Lagerfeuer",
+      "kind": "voice",
+      "category": "Außerhalb der Rolle"
+    },
+    {
+      "name": "frostzahn-schenke",
+      "kind": "text",
+      "category": "Das Nordreich",
+      "topic": "Warme Feuerstellen und kältere Gerüchte am Rand des Königreichs."
+    },
+    {
+      "name": "kronenzitadelle",
+      "kind": "text",
+      "category": "Das Nordreich",
+      "topic": "Banner, Politik und der Thronsaal des Nordreichs."
+    },
+    {
+      "name": "eisengipfel-minen",
+      "kind": "text",
+      "category": "Das Nordreich",
+      "topic": "Zwergenhallen, tiefe Stollen und Dinge, die begraben bleiben sollten."
+    },
+    {
+      "name": "fluesterlichtung",
+      "kind": "text",
+      "category": "Der Dunkle Wald",
+      "topic": "Mondlicht, Nebel und Pfade, die selten dorthin führen, wo du sie erwartest."
+    },
+    {
+      "name": "hexenhoehle",
+      "kind": "text",
+      "category": "Der Dunkle Wald",
+      "topic": "Eine schiefe Hütte, ein brodelnder Kessel und ein Handel, der darauf wartet, geschlossen zu werden."
+    },
+    {
+      "name": "versunkener-kerker",
+      "kind": "text",
+      "category": "Der Dunkle Wald",
+      "topic": "Kalter Stein, rostige Ketten und Schätze für die Mutigen oder Törichten."
+    },
+    {
+      "name": "salzmoewe-taverne",
+      "kind": "text",
+      "category": "Hafenstadt",
+      "topic": "Lieder, Seeleute und eine Schlägerei kurz vor dem Ausbruch."
+    },
+    {
+      "name": "marktplatz",
+      "kind": "text",
+      "category": "Hafenstadt",
+      "topic": "Feilschen, handeln und die Hand am Geldbeutel behalten."
+    },
+    {
+      "name": "die-docks",
+      "kind": "text",
+      "category": "Hafenstadt",
+      "topic": "Die Schiffe laufen im Morgengrauen ein. Nicht jede Fracht ist legal."
+    }
+  ],
+  "roles": [
+    {
+      "name": "Spielleiter",
+      "color": "#c9a227",
+      "permissions": [
+        "add_reactions",
+        "attach_files",
+        "create_threads",
+        "delete_others_messages",
+        "invite",
+        "join_voice",
+        "kick",
+        "manage_threads",
+        "moderate_members",
+        "moderate_messages",
+        "pin_messages",
+        "send_in_threads",
+        "send_message",
+        "speak",
+        "stream",
+        "use_soundboard",
+        "view_channel"
+      ],
+      "hoist": true
+    },
+    {
+      "name": "Elf",
+      "color": "#6fcf5a",
+      "permissions": []
+    },
+    {
+      "name": "Zwerg",
+      "color": "#b5651d",
+      "permissions": []
+    },
+    {
+      "name": "Mensch",
+      "color": "#4f7cff",
+      "permissions": []
+    },
+    {
+      "name": "Ork",
+      "color": "#7a9a2e",
+      "permissions": []
+    },
+    {
+      "name": "Krieger",
+      "color": "#d9534f",
+      "permissions": []
+    },
+    {
+      "name": "Magier",
+      "color": "#8e5bd9",
+      "permissions": []
+    },
+    {
+      "name": "Schurke",
+      "color": "#5a6470",
+      "permissions": []
+    },
+    {
+      "name": "Kleriker",
+      "color": "#f4f1de",
+      "permissions": []
+    },
+    {
+      "name": "Waldläufer",
+      "color": "#1f7a6d",
+      "permissions": []
+    }
+  ],
+  "onboarding": {
+    "welcome": "Willkommen, Reisende! Das Reich Eldoria wartet hinter diesen Toren. Wähle dein Volk und deine Klasse und tritt in die Geschichte ein.",
+    "rules": [
+      "Bleib in den Regionskanälen in deiner Rolle. Für alles andere gibt es den Chat außerhalb der Rolle.",
+      "Respektiere den Spielleiter. Sein Urteil über eine Szene ist endgültig.",
+      "Kein Metagaming: Handle nicht nach Dingen, die deine Figur nicht wissen kann.",
+      "Kein Godmodding: Entscheide nie, was mit der Figur eines anderen geschieht.",
+      "Sei freundlich. Wir erzählen hier alle gemeinsam eine Geschichte."
+    ],
+    "questions": [
+      {
+        "title": "Wähle dein Volk",
+        "multiple": false,
+        "required": true,
+        "options": [
+          {
+            "label": "Elf",
+            "roles": [
+              "Elf"
+            ]
+          },
+          {
+            "label": "Zwerg",
+            "roles": [
+              "Zwerg"
+            ]
+          },
+          {
+            "label": "Mensch",
+            "roles": [
+              "Mensch"
+            ]
+          },
+          {
+            "label": "Ork",
+            "roles": [
+              "Ork"
+            ]
+          }
+        ]
+      },
+      {
+        "title": "Wähle deine Klasse",
+        "multiple": false,
+        "required": true,
+        "options": [
+          {
+            "label": "Krieger",
+            "roles": [
+              "Krieger"
+            ]
+          },
+          {
+            "label": "Magier",
+            "roles": [
+              "Magier"
+            ]
+          },
+          {
+            "label": "Schurke",
+            "roles": [
+              "Schurke"
+            ]
+          },
+          {
+            "label": "Kleriker",
+            "roles": [
+              "Kleriker"
+            ]
+          },
+          {
+            "label": "Waldläufer",
+            "roles": [
+              "Waldläufer"
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

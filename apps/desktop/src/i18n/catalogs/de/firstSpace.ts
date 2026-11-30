@@ -13,6 +13,7 @@ export const firstSpaceMessages: MessageCatalog["firstSpace"] = {
     study: "Lerngruppe",
     community: "Community",
     creators: "Creator",
+    "fantasy-rpg": "Fantasy-Rollenspiel",
   },
   templateDescriptions: {
     gaming: "Clips, Trupps und eine Lobby für den Spieleabend.",
@@ -20,6 +21,7 @@ export const firstSpaceMessages: MessageCatalog["firstSpace"] = {
     study: "Ressourcen, Hausaufgaben-Hilfe und ein ruhiger Lernraum.",
     community: "Ankündigungen, Willkommen und Off-Topic-Geplauder.",
     creators: "Eine Galerie, Feedback und eine Bühne für dein Publikum.",
+    "fantasy-rpg": "Eine Rollenspielwelt mit Regionen, Völkern und Klassen.",
   },
   channels: {
     general: "allgemein",

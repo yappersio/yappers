@@ -361,6 +361,7 @@ export const scopedSpacesMessages = {
   timeoutLeft: (left: { unit: "day" | "hour" | "minute" | "second"; value: number }) =>
     `${left.value} ${{ day: "d", hour: "h", minute: "min", second: "s" }[left.unit]}`,
   composerTimedOut: (until: string) => `Estás en aislamiento temporal hasta ${until}.`,
+  composerOnboardingPending: "Podrás escribir aquí cuando termines los pasos de bienvenida del Space.",
   selectMembers: "Seleccionar miembros",
   selectMembersDone: "Terminar selección",
   selectionCount: (count: number) => (count === 1 ? "1 seleccionado" : `${count} seleccionados`),

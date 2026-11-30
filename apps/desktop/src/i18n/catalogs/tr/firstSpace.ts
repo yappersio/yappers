@@ -13,6 +13,7 @@ export const firstSpaceMessages: MessageCatalog["firstSpace"] = {
     study: "Çalışma grubu",
     community: "Topluluk",
     creators: "İçerik üreticileri",
+    "fantasy-rpg": "Fantezi RPG",
   },
   templateDescriptions: {
     gaming: "Klipler, ekipler ve oyun gecesi için bir lobi.",
@@ -20,6 +21,7 @@ export const firstSpaceMessages: MessageCatalog["firstSpace"] = {
     study: "Kaynaklar, ödev yardımı ve sakin bir çalışma odası.",
     community: "Duyurular, karşılama ve konu dışı sohbet.",
     creators: "Vitrin, geri bildirim ve izleyicin için bir sahne.",
+    "fantasy-rpg": "Bölgeleri, ırkları ve sınıfları olan bir rol yapma dünyası.",
   },
   channels: {
     general: "genel",

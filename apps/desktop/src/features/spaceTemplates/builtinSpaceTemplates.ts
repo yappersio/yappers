@@ -1,4 +1,4 @@
-// The five starter templates as bundled v1 JSON files, one per language.
+// The starter templates as bundled v1 JSON files, one per language.
 // The chooser's labels stay in `firstSpace.templates`; the plan (names,
 // channels, ordering) comes from these files, the same reader an imported
 // template uses.
@@ -6,7 +6,7 @@
 import { parseSpaceTemplate } from "./parseSpaceTemplate";
 import type { SpaceTemplatePlan } from "./format";
 
-export const BUILTIN_TEMPLATE_IDS = ["gaming", "friends", "study", "community", "creators"] as const;
+export const BUILTIN_TEMPLATE_IDS = ["gaming", "friends", "study", "community", "creators", "fantasy-rpg"] as const;
 export type BuiltinTemplateId = (typeof BUILTIN_TEMPLATE_IDS)[number];
 
 const SOURCES = import.meta.glob<unknown>("./builtin/*/*.json", {

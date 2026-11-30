@@ -85,6 +85,26 @@ export interface SpaceTemplateBot {
   why: string;
 }
 
+/** One answer of an onboarding question, giving the roles named here (names from `roles`). */
+export interface SpaceTemplateOnboardingOption {
+  label: string;
+  roles: string[];
+}
+
+export interface SpaceTemplateOnboardingQuestion {
+  title: string;
+  multiple: boolean;
+  required: boolean;
+  options: SpaceTemplateOnboardingOption[];
+}
+
+/** The Space's onboarding (`docs/space-templates.md`), with role names where the bridge carries role ids. */
+export interface SpaceTemplateOnboarding {
+  welcome: string;
+  rules: string[];
+  questions: SpaceTemplateOnboardingQuestion[];
+}
+
 /** The normalized, validated plan every reader and the applier share. */
 export interface SpaceTemplatePlan {
   name: string;
@@ -98,6 +118,7 @@ export interface SpaceTemplatePlan {
   automod: SpaceTemplateAutoMod | null;
   joinGuard: SpaceTemplateJoinGuard | null;
   welcome: string | null;
+  onboarding: SpaceTemplateOnboarding | null;
   suggestedBots: SpaceTemplateBot[];
   stickerPacks: string[];
 }

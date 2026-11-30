@@ -13,6 +13,7 @@ export const firstSpaceMessages: MessageCatalog["firstSpace"] = {
     study: "Groupe d'étude",
     community: "Communauté",
     creators: "Créateurs",
+    "fantasy-rpg": "JDR fantasy",
   },
   templateDescriptions: {
     gaming: "Clips, équipes et un salon pour la soirée jeu.",
@@ -20,6 +21,7 @@ export const firstSpaceMessages: MessageCatalog["firstSpace"] = {
     study: "Ressources, aide aux devoirs et une salle d'étude au calme.",
     community: "Annonces, bienvenue et discussions hors sujet.",
     creators: "Une vitrine, des retours et une scène pour votre public.",
+    "fantasy-rpg": "Un monde de jeu de rôle avec régions, peuples et classes.",
   },
   channels: {
     general: "général",

@@ -1,0 +1,250 @@
+{
+  "format": "yappers-space-template",
+  "version": 1,
+  "name": "Fantezi RPG",
+  "description": "Bölgeleri, ırkları ve sınıfları olan bir rol yapma dünyası.",
+  "locale": "tr",
+  "categories": [
+    "Buradan Başla",
+    "Karakter Dışı",
+    "Kuzey Krallığı",
+    "Karanlık Orman",
+    "Liman Şehri"
+  ],
+  "channels": [
+    {
+      "name": "kurallar",
+      "kind": "text",
+      "category": "Buradan Başla",
+      "topic": "Diyarın yasaları. Zar atmadan önce oku.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "efsaneler",
+      "kind": "text",
+      "category": "Buradan Başla",
+      "topic": "Dünyanın tarihi, haritaları ve sırları.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "karakter-disi-sohbet",
+      "kind": "text",
+      "category": "Karakter Dışı",
+      "topic": "Hikayeden bir an çık: sorular, şakalaşma ve planlar."
+    },
+    {
+      "name": "Kamp Ateşi",
+      "kind": "voice",
+      "category": "Karakter Dışı"
+    },
+    {
+      "name": "buzdis-hani",
+      "kind": "text",
+      "category": "Kuzey Krallığı",
+      "topic": "Krallığın kıyısında sıcak ocaklar, daha soğuk dedikodular."
+    },
+    {
+      "name": "tac-kalesi",
+      "kind": "text",
+      "category": "Kuzey Krallığı",
+      "topic": "Sancaklar, siyaset ve Kuzey Krallığı'nın taht salonu."
+    },
+    {
+      "name": "demirzirve-madenleri",
+      "kind": "text",
+      "category": "Kuzey Krallığı",
+      "topic": "Cüce salonları, derin tüneller ve gömülü kalması gereken şeyler."
+    },
+    {
+      "name": "fisildayan-aciklik",
+      "kind": "text",
+      "category": "Karanlık Orman",
+      "topic": "Ay ışığı, sis ve pek de beklediğin yere varmayan patikalar."
+    },
+    {
+      "name": "cadi-inzivasi",
+      "kind": "text",
+      "category": "Karanlık Orman",
+      "topic": "Eğri bir kulübe, kaynayan bir kazan ve yapılmayı bekleyen bir pazarlık."
+    },
+    {
+      "name": "batik-zindan",
+      "kind": "text",
+      "category": "Karanlık Orman",
+      "topic": "Soğuk taş, paslı zincirler ve cesurlar ya da deliler için hazine."
+    },
+    {
+      "name": "tuzlu-martı-hani",
+      "kind": "text",
+      "category": "Liman Şehri",
+      "topic": "Şarkılar, tayfalar ve çıkmak üzere olan bir kavga."
+    },
+    {
+      "name": "pazar-meydani",
+      "kind": "text",
+      "category": "Liman Şehri",
+      "topic": "Pazarlık et, alışveriş yap, kesene sahip çık."
+    },
+    {
+      "name": "rihtim",
+      "kind": "text",
+      "category": "Liman Şehri",
+      "topic": "Gemiler şafakta yanaşır. Her yük yasal değildir."
+    }
+  ],
+  "roles": [
+    {
+      "name": "Oyun Yöneticisi",
+      "color": "#c9a227",
+      "permissions": [
+        "add_reactions",
+        "attach_files",
+        "create_threads",
+        "delete_others_messages",
+        "invite",
+        "join_voice",
+        "kick",
+        "manage_threads",
+        "moderate_members",
+        "moderate_messages",
+        "pin_messages",
+        "send_in_threads",
+        "send_message",
+        "speak",
+        "stream",
+        "use_soundboard",
+        "view_channel"
+      ],
+      "hoist": true
+    },
+    {
+      "name": "Elf",
+      "color": "#6fcf5a",
+      "permissions": []
+    },
+    {
+      "name": "Cüce",
+      "color": "#b5651d",
+      "permissions": []
+    },
+    {
+      "name": "İnsan",
+      "color": "#4f7cff",
+      "permissions": []
+    },
+    {
+      "name": "Ork",
+      "color": "#7a9a2e",
+      "permissions": []
+    },
+    {
+      "name": "Savaşçı",
+      "color": "#d9534f",
+      "permissions": []
+    },
+    {
+      "name": "Büyücü",
+      "color": "#8e5bd9",
+      "permissions": []
+    },
+    {
+      "name": "Haydut",
+      "color": "#5a6470",
+      "permissions": []
+    },
+    {
+      "name": "Rahip",
+      "color": "#f4f1de",
+      "permissions": []
+    },
+    {
+      "name": "Korucu",
+      "color": "#1f7a6d",
+      "permissions": []
+    }
+  ],
+  "onboarding": {
+    "welcome": "Hoş geldin, gezgin! Eldoria diyarı bu kapıların ardında seni bekliyor. Irkını ve sınıfını seç, sonra hikayeye adım at.",
+    "rules": [
+      "Bölge kanallarında karakterinde kal. Karakter dışı her şey için karakter dışı sohbeti kullan.",
+      "Oyun Yöneticisi'ne saygı göster. Bir sahne hakkındaki kararı son sözdür.",
+      "Metagaming yok: karakterinin bilemeyeceği şeylere göre hareket etme.",
+      "Godmodding yok: başkasının karakterine ne olacağına asla sen karar verme.",
+      "Nazik ol. Hepimiz burada birlikte bir hikaye anlatmak için varız."
+    ],
+    "questions": [
+      {
+        "title": "Irkını seç",
+        "multiple": false,
+        "required": true,
+        "options": [
+          {
+            "label": "Elf",
+            "roles": [
+              "Elf"
+            ]
+          },
+          {
+            "label": "Cüce",
+            "roles": [
+              "Cüce"
+            ]
+          },
+          {
+            "label": "İnsan",
+            "roles": [
+              "İnsan"
+            ]
+          },
+          {
+            "label": "Ork",
+            "roles": [
+              "Ork"
+            ]
+          }
+        ]
+      },
+      {
+        "title": "Sınıfını seç",
+        "multiple": false,
+        "required": true,
+        "options": [
+          {
+            "label": "Savaşçı",
+            "roles": [
+              "Savaşçı"
+            ]
+          },
+          {
+            "label": "Büyücü",
+            "roles": [
+              "Büyücü"
+            ]
+          },
+          {
+            "label": "Haydut",
+            "roles": [
+              "Haydut"
+            ]
+          },
+          {
+            "label": "Rahip",
+            "roles": [
+              "Rahip"
+            ]
+          },
+          {
+            "label": "Korucu",
+            "roles": [
+              "Korucu"
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

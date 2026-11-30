@@ -11,6 +11,7 @@ export const firstSpaceMessages = {
     study: "Study group",
     community: "Community",
     creators: "Creators",
+    "fantasy-rpg": "Fantasy RPG",
   },
   templateDescriptions: {
     gaming: "Clips, squads and a lobby for game night.",
@@ -18,6 +19,7 @@ export const firstSpaceMessages = {
     study: "Resources, homework help and a quiet study room.",
     community: "Announcements, welcome and off-topic chatter.",
     creators: "A showcase, feedback and a stage for your audience.",
+    "fantasy-rpg": "A roleplay world with regions, races and classes.",
   },
   channels: {
     general: "general",

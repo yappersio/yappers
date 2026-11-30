@@ -155,6 +155,7 @@ export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
     safety: "Güvenlik",
     members: "Üyeler",
     sounds: "Sesler",
+    onboarding: "Karşılama",
   },
   ownerLabel: "Sahip",
   membersLoading: "Üyeler yükleniyor…",

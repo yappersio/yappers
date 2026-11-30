@@ -1,0 +1,250 @@
+{
+  "format": "yappers-space-template",
+  "version": 1,
+  "name": "RPG de fantasía",
+  "description": "Un mundo de rol con regiones, razas y clases.",
+  "locale": "es",
+  "categories": [
+    "Empieza aquí",
+    "Fuera del personaje",
+    "El Reino del Norte",
+    "El Bosque Oscuro",
+    "Ciudad Portuaria"
+  ],
+  "channels": [
+    {
+      "name": "reglas",
+      "kind": "text",
+      "category": "Empieza aquí",
+      "topic": "Las leyes del reino. Léelas antes de tirar los dados.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "historia",
+      "kind": "text",
+      "category": "Empieza aquí",
+      "topic": "La historia, los mapas y los secretos del mundo.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "charla-fuera-de-rol",
+      "kind": "text",
+      "category": "Fuera del personaje",
+      "topic": "Sal un momento de la historia: dudas, bromas y planes."
+    },
+    {
+      "name": "Hoguera",
+      "kind": "voice",
+      "category": "Fuera del personaje"
+    },
+    {
+      "name": "taberna-colmillo-helado",
+      "kind": "text",
+      "category": "El Reino del Norte",
+      "topic": "Hogares cálidos y rumores más fríos en el borde del reino."
+    },
+    {
+      "name": "ciudadela-de-la-corona",
+      "kind": "text",
+      "category": "El Reino del Norte",
+      "topic": "Estandartes, política y la sala del trono del Reino del Norte."
+    },
+    {
+      "name": "minas-de-picoferro",
+      "kind": "text",
+      "category": "El Reino del Norte",
+      "topic": "Salones enanos, túneles profundos y cosas que deberían seguir enterradas."
+    },
+    {
+      "name": "claro-susurrante",
+      "kind": "text",
+      "category": "El Bosque Oscuro",
+      "topic": "Luz de luna, niebla y senderos que rara vez llevan adonde esperas."
+    },
+    {
+      "name": "cueva-de-la-bruja",
+      "kind": "text",
+      "category": "El Bosque Oscuro",
+      "topic": "Una choza torcida, un caldero burbujeante y un trato por cerrar."
+    },
+    {
+      "name": "mazmorra-hundida",
+      "kind": "text",
+      "category": "El Bosque Oscuro",
+      "topic": "Piedra fría, cadenas oxidadas y tesoros para valientes o insensatos."
+    },
+    {
+      "name": "taberna-gaviota-salada",
+      "kind": "text",
+      "category": "Ciudad Portuaria",
+      "topic": "Canciones, marineros y una pelea a punto de empezar."
+    },
+    {
+      "name": "plaza-del-mercado",
+      "kind": "text",
+      "category": "Ciudad Portuaria",
+      "topic": "Regatea, comercia y no sueltes la bolsa."
+    },
+    {
+      "name": "los-muelles",
+      "kind": "text",
+      "category": "Ciudad Portuaria",
+      "topic": "Los barcos llegan al amanecer. No toda la carga es legal."
+    }
+  ],
+  "roles": [
+    {
+      "name": "Máster",
+      "color": "#c9a227",
+      "permissions": [
+        "add_reactions",
+        "attach_files",
+        "create_threads",
+        "delete_others_messages",
+        "invite",
+        "join_voice",
+        "kick",
+        "manage_threads",
+        "moderate_members",
+        "moderate_messages",
+        "pin_messages",
+        "send_in_threads",
+        "send_message",
+        "speak",
+        "stream",
+        "use_soundboard",
+        "view_channel"
+      ],
+      "hoist": true
+    },
+    {
+      "name": "Elfo",
+      "color": "#6fcf5a",
+      "permissions": []
+    },
+    {
+      "name": "Enano",
+      "color": "#b5651d",
+      "permissions": []
+    },
+    {
+      "name": "Humano",
+      "color": "#4f7cff",
+      "permissions": []
+    },
+    {
+      "name": "Orco",
+      "color": "#7a9a2e",
+      "permissions": []
+    },
+    {
+      "name": "Guerrero",
+      "color": "#d9534f",
+      "permissions": []
+    },
+    {
+      "name": "Mago",
+      "color": "#8e5bd9",
+      "permissions": []
+    },
+    {
+      "name": "Pícaro",
+      "color": "#5a6470",
+      "permissions": []
+    },
+    {
+      "name": "Clérigo",
+      "color": "#f4f1de",
+      "permissions": []
+    },
+    {
+      "name": "Explorador",
+      "color": "#1f7a6d",
+      "permissions": []
+    }
+  ],
+  "onboarding": {
+    "welcome": "¡Te damos la bienvenida, viajero! El reino de Eldoria te espera tras estas puertas. Elige tu raza y tu clase y entra en la historia.",
+    "rules": [
+      "Mantén el personaje en los canales de las regiones. Para todo lo demás usa la charla fuera de rol.",
+      "Respeta al Máster. Su decisión sobre una escena es definitiva.",
+      "Nada de metajuego: no actúes según cosas que tu personaje no podría saber.",
+      "Nada de godmodding: nunca decidas lo que le pasa al personaje de otra persona.",
+      "Sé amable. Estamos aquí para contar una historia entre todos."
+    ],
+    "questions": [
+      {
+        "title": "Elige tu raza",
+        "multiple": false,
+        "required": true,
+        "options": [
+          {
+            "label": "Elfo",
+            "roles": [
+              "Elfo"
+            ]
+          },
+          {
+            "label": "Enano",
+            "roles": [
+              "Enano"
+            ]
+          },
+          {
+            "label": "Humano",
+            "roles": [
+              "Humano"
+            ]
+          },
+          {
+            "label": "Orco",
+            "roles": [
+              "Orco"
+            ]
+          }
+        ]
+      },
+      {
+        "title": "Elige tu clase",
+        "multiple": false,
+        "required": true,
+        "options": [
+          {
+            "label": "Guerrero",
+            "roles": [
+              "Guerrero"
+            ]
+          },
+          {
+            "label": "Mago",
+            "roles": [
+              "Mago"
+            ]
+          },
+          {
+            "label": "Pícaro",
+            "roles": [
+              "Pícaro"
+            ]
+          },
+          {
+            "label": "Clérigo",
+            "roles": [
+              "Clérigo"
+            ]
+          },
+          {
+            "label": "Explorador",
+            "roles": [
+              "Explorador"
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

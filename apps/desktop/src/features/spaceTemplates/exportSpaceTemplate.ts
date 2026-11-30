@@ -9,6 +9,8 @@ import type { ScopedAutoModRule } from "../../bridge/scopedAutoModBridge";
 import type { ScopedSpaceAvatarImage } from "../../bridge/scopedAvatarBridge";
 import { scopedSpaceAvatarImage } from "../../bridge/scopedAvatarBridge";
 import { scopedSpaceModeration, scopedSendPacing } from "../../bridge/scopedModerationBridge";
+import type { ScopedOnboarding } from "../../bridge/scopedOnboardingBridge";
+import { scopedSpaceOnboarding } from "../../bridge/scopedOnboardingBridge";
 import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
 import { scopedSpaceRoles } from "../../bridge/scopedRolesBridge";
 import type {
@@ -24,6 +26,7 @@ import type {
   SpaceTemplateChannel,
   SpaceTemplateIcon,
   SpaceTemplateJoinGuard,
+  SpaceTemplateOnboarding,
   SpaceTemplatePlan,
   SpaceTemplateRole,
 } from "./format";
@@ -42,6 +45,8 @@ export interface SpaceTemplateExportSource {
   joinGuard: SpaceTemplateJoinGuard | null;
   icon: SpaceTemplateIcon | null;
   welcome: string | null;
+  /** The Space's onboarding while it is on; `null` when it has none or it is off. */
+  onboarding: ScopedOnboarding | null;
   suggestedBots: SpaceTemplateBot[];
   stickerPacks: string[];
 }
@@ -51,6 +56,7 @@ export interface SpaceTemplateExportOptions {
   automod: boolean;
   joinGuard: boolean;
   welcome: boolean;
+  onboarding: boolean;
   icon: boolean;
   suggestedBots: boolean;
 }
@@ -61,6 +67,7 @@ export interface SpaceTemplateExportAvailability {
   joinGuard: boolean;
   icon: boolean;
   welcome: boolean;
+  onboarding: boolean;
   /** App rooms cannot be expressed in v1. */
   appRooms: number;
 }
@@ -101,6 +108,7 @@ export const TEMPLATE_EXPORT_DEFAULT_OPTIONS: SpaceTemplateExportOptions = {
   automod: true,
   joinGuard: true,
   welcome: true,
+  onboarding: true,
   icon: true,
   suggestedBots: true,
 };
@@ -188,6 +196,35 @@ function exportAutoMod(
   };
 }
 
+/**
+ * The onboarding with role names in place of role ids. A role the template does not carry (roles
+ * left out, or one the Space no longer has) is dropped from its answer.
+ */
+function exportOnboarding(
+  onboarding: ScopedOnboarding,
+  roles: readonly ScopedRoleSummary[],
+  keepRoles: boolean,
+): SpaceTemplateOnboarding {
+  return {
+    welcome: onboarding.welcome,
+    rules: onboarding.rules,
+    questions: onboarding.questions.map((question) => ({
+      title: question.title,
+      multiple: question.multiple,
+      required: question.required,
+      options: question.options.map((option) => ({
+        label: option.label,
+        roles: keepRoles
+          ? option.roleIds.flatMap((roleId) => {
+              const name = roleName(roleId, roles);
+              return name === null ? [] : [name];
+            })
+          : [],
+      })),
+    })),
+  };
+}
+
 /** The plan the save dialog writes, from the current Space and the chosen parts. */
 export function buildSpaceTemplate(
   source: SpaceTemplateExportSource,
@@ -214,6 +251,9 @@ export function buildSpaceTemplate(
       : null,
     joinGuard: options.joinGuard ? source.joinGuard : null,
     welcome,
+    onboarding: options.onboarding && source.onboarding !== null
+      ? exportOnboarding(source.onboarding, source.roles, options.roles)
+      : null,
     suggestedBots: options.suggestedBots ? source.suggestedBots : [],
     stickerPacks: source.stickerPacks,
   };
@@ -239,9 +279,13 @@ export async function loadSpaceTemplateSource(
   const automodPromise = scopedAutomod(spaceId);
   const moderationPromise = scopedSpaceModeration(spaceId);
   const avatarPromise = scopedSpaceAvatarImage(spaceId);
-  const [roles, automod, moderation, avatar] = await Promise.allSettled([
-    rolesPromise, automodPromise, moderationPromise, avatarPromise,
+  const onboardingPromise = scopedSpaceOnboarding(spaceId);
+  const [roles, automod, moderation, avatar, onboardingStatus] = await Promise.allSettled([
+    rolesPromise, automodPromise, moderationPromise, avatarPromise, onboardingPromise,
   ]);
+  const onboarding = onboardingStatus.status === "fulfilled" && onboardingStatus.value.onboarding?.enabled === true
+    ? onboardingStatus.value.onboarding
+    : null;
   const roleList = roles.status === "fulfilled" ? roles.value.roles : [];
   const accessEntries = await Promise.all(channels.channels.map(async (channel) => {
     try {
@@ -286,6 +330,7 @@ export async function loadSpaceTemplateSource(
       : null,
     icon,
     welcome: firstText?.topic ?? null,
+    onboarding,
     suggestedBots: [],
     stickerPacks: [],
   };
@@ -297,6 +342,7 @@ export async function loadSpaceTemplateSource(
       joinGuard: moderation.status === "fulfilled",
       icon: icon !== null,
       welcome: source.welcome !== null,
+      onboarding: onboarding !== null,
       appRooms: channels.channels.filter((channel) => channel.channelType === "app").length,
     },
   };

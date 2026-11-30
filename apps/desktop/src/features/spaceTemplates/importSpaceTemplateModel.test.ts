@@ -22,6 +22,7 @@ const plan: SpaceTemplatePlan = {
   joinGuard: null,
   welcome: null,
   suggestedBots: [],
+  onboarding: null,
   stickerPacks: [],
 };
 

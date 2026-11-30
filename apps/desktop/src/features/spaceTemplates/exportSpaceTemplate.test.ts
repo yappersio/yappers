@@ -45,6 +45,7 @@ const options: SpaceTemplateExportOptions = {
   automod: true,
   joinGuard: true,
   welcome: true,
+  onboarding: true,
   icon: true,
   suggestedBots: true,
 };
@@ -78,6 +79,7 @@ function source(overrides: Partial<SpaceTemplateExportSource> = {}): SpaceTempla
     joinGuard: { lockdown: true, maxJoins: 0, perMinutes: 0 },
     icon: { mediaType: "image/png", base64: "png" },
     welcome: "Start here.",
+    onboarding: null,
     suggestedBots: [{ name: "Echo", source: "github:owner/repo", why: "Testing." }],
     stickerPacks: ["https://example.com/pack"],
     ...overrides,
@@ -116,7 +118,8 @@ describe("Save as template", () => {
 
   it("drops the optional parts the person turned off", () => {
     const plan = buildSpaceTemplate(source(), {
-      roles: true, automod: false, joinGuard: false, welcome: false, icon: false, suggestedBots: false,
+      roles: true, automod: false, joinGuard: false, welcome: false, onboarding: false, icon: false,
+      suggestedBots: false,
     });
     expect(plan.automod).toBeNull();
     expect(plan.joinGuard).toBeNull();
@@ -124,6 +127,38 @@ describe("Save as template", () => {
     expect(plan.welcome).toBeNull();
     expect(plan.channels[0].topic).toBe("Start here.");
     expect(plan.suggestedBots).toEqual([]);
+  });
+
+  it("exports the onboarding with role names, and drops the roles when roles are left out", () => {
+    const onboarding = {
+      operationId: "op-1",
+      enabled: true,
+      requiredVersion: 2,
+      appliesFromMs: 1,
+      welcome: "Hello",
+      rules: ["Be kind"],
+      questions: [{
+        title: "Pick",
+        multiple: false,
+        required: true,
+        options: [{ label: "Host", roleIds: ["role-1", "role-gone"] }, { label: "None", roleIds: [] }],
+      }],
+    };
+    const plan = buildSpaceTemplate(source({ onboarding }), options);
+    expect(plan.onboarding).toEqual({
+      welcome: "Hello",
+      rules: ["Be kind"],
+      questions: [{
+        title: "Pick",
+        multiple: false,
+        required: true,
+        options: [{ label: "Host", roles: ["Host"] }, { label: "None", roles: [] }],
+      }],
+    });
+    const bare = buildSpaceTemplate(source({ onboarding }), { ...options, roles: false });
+    expect(bare.onboarding?.questions[0].options[0].roles).toEqual([]);
+    expect(buildSpaceTemplate(source({ onboarding }), { ...options, onboarding: false }).onboarding).toBeNull();
+    expect(buildSpaceTemplate(source(), options).onboarding).toBeNull();
   });
 
   it("keeps a private channel's read-only roles as readers", () => {

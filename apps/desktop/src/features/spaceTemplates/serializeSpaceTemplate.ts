@@ -74,6 +74,20 @@ export function spaceTemplateDocument(plan: SpaceTemplatePlan): Record<string, u
           },
         }),
     ...(plan.welcome === null ? {} : { welcome: plan.welcome }),
+    ...(plan.onboarding === null
+      ? {}
+      : {
+          onboarding: {
+            welcome: plan.onboarding.welcome,
+            rules: plan.onboarding.rules,
+            questions: plan.onboarding.questions.map((question) => ({
+              title: question.title,
+              multiple: question.multiple,
+              required: question.required,
+              options: question.options.map((option) => ({ label: option.label, roles: option.roles })),
+            })),
+          },
+        }),
     ...(plan.suggestedBots.length === 0
       ? {}
       : {
