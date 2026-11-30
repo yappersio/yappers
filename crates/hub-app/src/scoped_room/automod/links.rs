@@ -2,6 +2,12 @@
 //! normalised hosts, and whether the Space's mode and domain list refuse
 //! one. Domains are compared lowercased and punycoded, with `www.` and a
 //! trailing dot removed; a listed domain covers its subdomains.
+//!
+//! External findings 5, B13: a link is judged by the host a browser opens.
+//! A backslash ends a web address's authority as a slash does (the WHATWG
+//! URL rules the desktop follows), so `https://evil.com\@allowed.com` opens
+//! `evil.com`; and the markup the desktop strips from a word's edges --
+//! `*`, `_`, `~`, `|` and the backtick -- never hides the address inside.
 
 use hub_core::room_scoped_control::RoomAutoModLinkMode;
 
@@ -26,6 +32,11 @@ pub(super) fn normalise_host(token: &str) -> Option<String> {
                 | '!'
                 | '?'
                 | '.'
+                | '*'
+                | '_'
+                | '~'
+                | '|'
+                | '`'
         )
     });
     if token.is_empty() {
@@ -54,10 +65,13 @@ pub(super) fn normalise_host(token: &str) -> Option<String> {
     parsed.host_str().map(normalise_domain)
 }
 
-/// The authority before the first `/`, `?` or `#`, without userinfo or port,
+/// The authority before the first `/`, `\`, `?` or `#`, without userinfo or port,
 /// normalized.
 fn host_of(authority: &str) -> String {
-    let authority = authority.split(['/', '?', '#']).next().unwrap_or(authority);
+    let authority = authority
+        .split(['/', '\\', '?', '#'])
+        .next()
+        .unwrap_or(authority);
     let authority = authority.rsplit('@').next().unwrap_or(authority);
     let authority = if let Some(rest) = authority.strip_prefix('[') {
         // An IPv6 literal; keep the brackets' content only for matching.

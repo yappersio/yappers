@@ -1348,6 +1348,106 @@ fn automod_holds_links_and_mentions_but_exempts_the_owner_and_a_role() {
     );
 }
 
+/// External findings 5, B10: AutoMod's mention limit counts the people and roles a message's
+/// references name, each once, as well as the mentions its text spells: references whose
+/// spans read as one name (or as no name at all) still notify everyone they name.
+#[test]
+fn automod_counts_the_people_and_roles_references_name() {
+    use hub_core::channel_message_payload::{TextRef, TextRefTarget};
+    let owner = TestAccount::create("owner-password");
+    let member = TestAccount::create("member-password");
+    let base = base_ms();
+    let (room_id, channel_id) = room_with_member(&owner, &member, base);
+    let role_id = owner
+        .rooms()
+        .define_role(
+            owner.device(),
+            room_id,
+            "Crew",
+            RoomPermissions::NONE,
+            ScopedRoleLook {
+                color: None,
+                badge: None,
+                hoist: false,
+            },
+            base + MINUTE_MS,
+        )
+        .expect("define the role");
+    let rule = ScopedAutoModRule {
+        mention_limit: 2,
+        ..automod_rule()
+    };
+    owner
+        .rooms()
+        .set_automod(owner.device(), room_id, &rule, base + 2 * MINUTE_MS)
+        .expect("set AutoMod");
+    import_scope(&owner, &member, room_id, authoring::space_scope(room_id));
+    let text = "@aa @aa @aa hello";
+    let refs = [
+        TextRef {
+            start: 0,
+            end: 3,
+            target: TextRefTarget::Member(owner.account_id()),
+        },
+        TextRef {
+            start: 4,
+            end: 7,
+            target: TextRefTarget::Member(member.account_id()),
+        },
+        TextRef {
+            start: 8,
+            end: 11,
+            target: TextRefTarget::Role(role_id),
+        },
+    ];
+    let rooms = member.rooms();
+    rooms
+        .ensure_writer_lane(member.device(), room_id, channel_id, base + 3 * MINUTE_MS)
+        .expect("open the writer lane");
+    let message = rooms
+        .send_text_with_refs(
+            member.device(),
+            room_id,
+            channel_id,
+            text,
+            &refs,
+            base + 3 * MINUTE_MS,
+        )
+        .expect("send a message")
+        .operation_id;
+    catch_up(&member, &owner, room_id, channel_id);
+    let view = view_of(&member, room_id, channel_id, message).expect("the author sees it");
+    assert_eq!(view.references.len(), 3);
+    assert_eq!(
+        view.review.expect("held").reasons,
+        [ScopedAutoModReason::Mentions]
+    );
+    // Two references naming one person and one spelled name stay within the limit.
+    let within = rooms
+        .send_text_with_refs(
+            member.device(),
+            room_id,
+            channel_id,
+            "@aa @aa @bob",
+            &refs[..2]
+                .iter()
+                .map(|reference| TextRef {
+                    target: TextRefTarget::Member(owner.account_id()),
+                    ..*reference
+                })
+                .collect::<Vec<_>>(),
+            base + 4 * MINUTE_MS,
+        )
+        .expect("send a message")
+        .operation_id;
+    assert!(
+        view_of(&member, room_id, channel_id, within)
+            .expect("the author sees it")
+            .review
+            .is_none()
+    );
+}
+
 #[test]
 fn automod_holds_repeated_text() {
     let owner = TestAccount::create("owner-password");

@@ -4425,9 +4425,12 @@ impl ScopedRoomUseCases {
         self.refuse_paced_send(&context_state, channel_id, account_id, membership, now_ms)?;
         // Test round 1, T34: an honest sender refuses what the word filter
         // blocks, before anything is signed; 6e E3: and what newcomer
-        // probation forbids. A GIF's fallback text is never filtered.
+        // probation forbids. A GIF's fallback text is never filtered; a poll's
+        // options are judged with its text (external findings 5, B9).
+        let judged = poll.map(|draft| draft.judged_text(text));
+        let judged_text = judged.as_deref().unwrap_or(text);
         if enforce_word_filter {
-            self.refuse_blocked_text(&context_state, text)?;
+            self.refuse_blocked_text(&context_state, judged_text)?;
         }
         self.anchor_lane(
             device,
@@ -4442,7 +4445,7 @@ impl ScopedRoomUseCases {
             },
             now_ms,
         )?;
-        self.refuse_newcomer_text(room_id, text, || {
+        self.refuse_newcomer_text(room_id, judged_text, || {
             self.authoring_newcomer_until(device, writer, now_ms)
         })?;
         let epoch = context_state.channel_key_epoch(channel_id).ok_or(

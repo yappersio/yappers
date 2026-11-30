@@ -67,3 +67,37 @@ fn mentions_count_each_distinct_name_once() {
     assert_eq!(mentions::count("@\u{130}pek @ipek"), 1);
     assert_eq!(mentions::count("@ada-role @ada"), 2);
 }
+
+/// External findings 5, B13: a link is judged by the host a browser opens -- a backslash ends
+/// the authority as a slash does, so `\@allowed.com` is a path, not userinfo -- and markdown
+/// wrapped around a bare `www.` address does not hide it, as the desktop still links it.
+#[test]
+fn links_are_judged_by_the_host_a_browser_opens() {
+    assert_eq!(
+        normalise_host(r"https://evil.com\@allowed.com").as_deref(),
+        Some("evil.com")
+    );
+    for text in [
+        r"https://evil.com\@allowed.com",
+        "**www.evil.com**",
+        "__www.evil.com__",
+        "~~www.evil.com~~",
+        "`www.evil.com`",
+        "*https://evil.com*",
+        "||www.evil.com||",
+    ] {
+        assert!(
+            violates(RoomAutoModLinkMode::ALLOW, &["allowed.com"], text),
+            "{text} names evil.com"
+        );
+        assert!(
+            violates(RoomAutoModLinkMode::BLOCK, &["evil.com"], text),
+            "{text} names evil.com"
+        );
+    }
+    assert!(!violates(
+        RoomAutoModLinkMode::ALLOW,
+        &["allowed.com"],
+        "**www.allowed.com** and https://user@allowed.com/x"
+    ));
+}

@@ -2724,22 +2724,22 @@ impl ScopedRoomUseCases {
                 | MessageBodyRead::Malformed
                 | MessageBodyRead::NeedsNewerVersion => return Ok(Some(facts)),
             };
-        facts.member_refs = body
-            .payload
-            .ext
-            .member_refs
-            .iter()
-            .flat_map(|refs| refs.as_slice())
-            .map(|member| member.account_id)
-            .collect();
-        facts.role_refs = body
-            .payload
-            .ext
-            .role_refs
-            .iter()
-            .flat_map(|refs| refs.as_slice())
-            .map(|role| role.role_id)
-            .collect();
+        // External findings 5, B10: only the references a reader shows wake anyone -- each
+        // usable in the text (`valid_text_refs`) -- the same ones AutoMod's mention limit counts.
+        let usable = body.payload.text.as_ref().map_or_else(Vec::new, |text| {
+            hub_core::channel_message_payload::valid_text_refs(text.as_str(), &body.payload.ext)
+        });
+        for reference in usable {
+            match reference.target {
+                hub_core::channel_message_payload::TextRefTarget::Member(account_id) => {
+                    facts.member_refs.push(account_id);
+                }
+                hub_core::channel_message_payload::TextRefTarget::Role(role_id) => {
+                    facts.role_refs.push(role_id);
+                }
+                hub_core::channel_message_payload::TextRefTarget::Channel(_) => {}
+            }
+        }
         facts.reply_author = body.reply_to.and_then(|reply| {
             self.resolve_message(room_id, channel_id, reply.target_operation_id)
                 .ok()

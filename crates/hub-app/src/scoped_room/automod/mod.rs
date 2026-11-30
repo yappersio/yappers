@@ -8,7 +8,8 @@
 //!
 //! A link is judged after its host is normalised (punycode, case, `www.`,
 //! trailing dot) against the mode and the at most 200 listed domains. A
-//! mention is a distinct `@name` token, counted once per name. The spam
+//! mention is a distinct `@name` token, counted once per name, or a person or
+//! role a reference names, counted once each (`mentions::count_with_refs`). The spam
 //! rules read the author's own previous messages from the content index
 //! (`spam`), so the same stored messages give the same verdict on every
 //! device, whatever order they arrived in and across restarts; nothing is
@@ -47,7 +48,10 @@ use hub_room::{
 };
 
 pub(super) use self::spam::text_fingerprint;
-use super::{ScopedRoomError, ScopedRoomUseCases, authoring, channel_settings, governance, index};
+use super::{
+    ScopedRoomError, ScopedRoomUseCases, authoring, channel_settings, governance, index,
+    text_refs::ShownRef,
+};
 use crate::StateInvalidationScope;
 
 /// Why AutoMod holds or blocks a message; the review queue names it.
@@ -198,6 +202,7 @@ impl<'a> AutoModRule<'a> {
         channel_id: RoomChannelId,
         revision: &SignedRoomScopedOperation,
         text: &str,
+        refs: &[ShownRef],
     ) -> Result<Vec<ScopedAutoModReason>, ScopedRoomError> {
         let Some(settings) = self.settings() else {
             return Ok(Vec::new());
@@ -206,20 +211,7 @@ impl<'a> AutoModRule<'a> {
         if exempt(state, account_id, settings) {
             return Ok(Vec::new());
         }
-        let mut reasons = Vec::new();
-        let link_exempt = settings
-            .link_exempt_role
-            .is_some_and(|role| state.member_roles(account_id).contains(&role));
-        let domains = self.domains();
-        if !link_exempt && links::violates(settings.link_mode, &domains, text) {
-            reasons.push(ScopedAutoModReason::Link);
-        }
-        if settings.mention_limit > 0
-            && mentions::count(text) > usize::from(settings.mention_limit)
-            && !holds_moderate(state, account_id)
-        {
-            reasons.push(ScopedAutoModReason::Mentions);
-        }
+        let mut reasons = self.text_reasons(state, account_id, text, refs);
         if settings.repeat_count > 0 || settings.rate_count > 0 {
             reasons.extend(spam::reasons(
                 app,
@@ -236,6 +228,35 @@ impl<'a> AutoModRule<'a> {
             )?);
         }
         Ok(reasons)
+    }
+
+    /// The link and mention reasons for `text` by the non-exempt `account_id`: what the rule
+    /// judges in text alone, without the author's previous messages.
+    fn text_reasons(
+        &self,
+        state: &GovernanceState,
+        account_id: AccountId,
+        text: &str,
+        refs: &[ShownRef],
+    ) -> Vec<ScopedAutoModReason> {
+        let Some(settings) = self.settings() else {
+            return Vec::new();
+        };
+        let mut reasons = Vec::new();
+        let link_exempt = settings
+            .link_exempt_role
+            .is_some_and(|role| state.member_roles(account_id).contains(&role));
+        let domains = self.domains();
+        if !link_exempt && links::violates(settings.link_mode, &domains, text) {
+            reasons.push(ScopedAutoModReason::Link);
+        }
+        if settings.mention_limit > 0
+            && mentions::count_with_refs(text, refs) > usize::from(settings.mention_limit)
+            && !holds_moderate(state, account_id)
+        {
+            reasons.push(ScopedAutoModReason::Mentions);
+        }
+        reasons
     }
 
     /// The link and mention reasons for a text about to be sent now, with no
@@ -551,12 +572,36 @@ pub(super) fn revision_reasons(
     channel_id: RoomChannelId,
     revision: &SignedRoomScopedOperation,
     text: &str,
+    refs: &[ShownRef],
 ) -> Result<Vec<ScopedAutoModReason>, ScopedRoomError> {
     if state.automod_versions().is_empty() {
         return Ok(Vec::new());
     }
     let rule = AutoModRule::at_revision(app, state, revision)?;
-    rule.reasons(app, state, channel_id, revision, text)
+    rule.reasons(app, state, channel_id, revision, text, refs)
+}
+
+/// External findings 5, B9: the link and mention reasons for `text` that belongs to
+/// `revision` without being its body -- a poll's question and options -- judged by the rule at
+/// the revision's position like its text; the spam counters judge the body alone.
+pub(super) fn revision_text_reasons(
+    app: &crate::HubApp,
+    state: &GovernanceState,
+    revision: &SignedRoomScopedOperation,
+    text: &str,
+) -> Result<Vec<ScopedAutoModReason>, ScopedRoomError> {
+    if state.automod_versions().is_empty() {
+        return Ok(Vec::new());
+    }
+    let rule = AutoModRule::at_revision(app, state, revision)?;
+    let account_id = revision.unsigned.id_body.author_account_id;
+    if rule
+        .settings()
+        .is_none_or(|settings| exempt(state, account_id, settings))
+    {
+        return Ok(Vec::new());
+    }
+    Ok(rule.text_reasons(state, account_id, text, &[]))
 }
 
 /// The bounds the UI and the writer share.

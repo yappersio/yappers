@@ -917,6 +917,14 @@ impl ScopedRoomUseCases {
                     Some(state) => Arc::clone(state),
                     None => governance::state(&self.app, room_id)?,
                 };
+                // External findings 5, B14: a file's name is masked as the text is.
+                let attachments = attachments
+                    .into_iter()
+                    .map(|mut attachment| {
+                        attachment.file_name = self.masked(&state, &attachment.file_name);
+                        attachment
+                    })
+                    .collect();
                 // A GIF's text is the protocol fallback `GIF`, never the
                 // author's words; its title is (review M9): the filter masks
                 // or holds the title as it would the text.
@@ -1018,7 +1026,7 @@ impl ScopedRoomUseCases {
         let created_at_ms = revision.unsigned.id_body.created_at_ms;
         let filters = self.app.scoped_room_runtime.word_filters();
         let reasons =
-            super::automod::revision_reasons(&self.app, state, channel_id, revision, &text)?;
+            super::automod::revision_reasons(&self.app, state, channel_id, revision, &text, refs)?;
         let approved = state.is_approved(channel_id, revision_operation_id);
         if state.word_filter_versions().is_empty() {
             let (text, references) = compose(&text, &[], refs);
@@ -1073,6 +1081,107 @@ impl ScopedRoomUseCases {
             references,
             review,
         })
+    }
+
+    /// External findings 5, B14: `text`, Space text that is no message body -- a thread's
+    /// title, an attachment's file name -- masked by the current rule. Such text cannot wait
+    /// for review, so what would hold a message is masked in it too.
+    pub(in crate::scoped_room) fn masked(&self, state: &GovernanceState, text: &str) -> String {
+        if state.word_filter_versions().is_empty() {
+            return text.to_owned();
+        }
+        let current = FilterRule::current(state);
+        let filters = self.app.scoped_room_runtime.word_filters();
+        let normalized = Normalized::of(text);
+        let mut mask = Vec::new();
+        for purpose in [Purpose::Mask, Purpose::Hold] {
+            let matcher = filters.matcher(current.key(purpose), || {
+                Matcher::build(current.terms(purpose))
+            });
+            mask.extend(
+                matcher
+                    .find(&normalized)
+                    .iter()
+                    .map(|found| (found.start, found.end)),
+            );
+        }
+        mask.sort_unstable();
+        if mask.is_empty() {
+            return text.to_owned();
+        }
+        compose(text, &mask, &[]).0
+    }
+
+    /// External findings 5, B9: the poll card `poll` of the message `target` in `channel_id`
+    /// as the word filter and AutoMod show it -- its question and options masked by the current
+    /// rule as message text is -- and why the message waits for review for them: a holding
+    /// entry in them by the rule at the message's current revision, or AutoMod's link or
+    /// mention rule, unless an approval names the revision. `None` when nothing holds it.
+    pub(in crate::scoped_room) fn filter_poll(
+        &self,
+        state: &GovernanceState,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        target: RoomOperationId,
+        poll: &mut super::ScopedPollView,
+    ) -> Result<Option<ScopedMessageReview>, ScopedRoomError> {
+        let Some(resolved) = self.resolve_message(room_id, channel_id, target)? else {
+            return Ok(None);
+        };
+        let Some(revision) = resolved.current.as_ref() else {
+            return Ok(None);
+        };
+        let filters = self.app.scoped_room_runtime.word_filters();
+        let mut holds = Vec::new();
+        if !state.word_filter_versions().is_empty() {
+            let current = FilterRule::current(state);
+            let at = FilterRule::at_revision(&self.app, state, revision)?;
+            let masking = filters.matcher(current.key(Purpose::Mask), || {
+                Matcher::build(current.terms(Purpose::Mask))
+            });
+            let holding = filters.matcher(at.key(Purpose::Hold), || {
+                Matcher::build(at.terms(Purpose::Hold))
+            });
+            let texts = std::iter::once(&mut poll.question)
+                .chain(poll.options.iter_mut().map(|option| &mut option.text));
+            for text in texts {
+                let normalized = Normalized::of(text);
+                let mask: Vec<(usize, usize)> = masking
+                    .find(&normalized)
+                    .iter()
+                    .map(|found| (found.start, found.end))
+                    .collect();
+                for label in labels(holding.find(&normalized).iter()) {
+                    if !holds.contains(&label) {
+                        holds.push(label);
+                    }
+                }
+                if !mask.is_empty() {
+                    *text = compose(text, &mask, &[]).0;
+                }
+            }
+        }
+        let revision_operation_id = revision.unsigned.operation_id;
+        if state.is_approved(channel_id, revision_operation_id) {
+            return Ok(None);
+        }
+        let mut written = poll.question.clone();
+        for option in &poll.options {
+            written.push('\n');
+            written.push_str(&option.text);
+        }
+        let reasons = super::automod::revision_text_reasons(&self.app, state, revision, &written)?;
+        if holds.is_empty() && reasons.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(ScopedMessageReview {
+            revision_operation_id,
+            entries: holds,
+            reasons,
+            expires_at_ms: revision.unsigned.id_body.created_at_ms.saturating_add(
+                u64::from(FilterRule::current(state).hold_days()).saturating_mul(DAY_MS),
+            ),
+        }))
     }
 
     /// Whether `revision` of a message in `channel_id` is known not to wait
