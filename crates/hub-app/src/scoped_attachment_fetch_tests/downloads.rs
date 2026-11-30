@@ -23,6 +23,7 @@ pub(super) async fn check(
             &owner.blobs,
             target,
             &intent,
+            false,
             || true
         )
         .await,
@@ -35,6 +36,7 @@ pub(super) async fn check(
             &member.blobs,
             target,
             &intent,
+            true,
             || false
         )
         .await,
@@ -49,6 +51,7 @@ pub(super) async fn check(
             &member.blobs,
             target,
             &changed,
+            true,
             || true
         )
         .await
@@ -62,6 +65,7 @@ pub(super) async fn check(
             &member.blobs,
             target,
             &intent,
+            true,
             || true
         )
         .await,
@@ -85,6 +89,7 @@ pub(super) async fn check(
             &member.blobs,
             target,
             &intent,
+            true,
             || true
         )
         .await,
@@ -108,6 +113,7 @@ pub(super) async fn check(
         &member.blobs,
         target,
         &intent,
+        true,
         || true,
     )
     .await
@@ -124,6 +130,7 @@ pub(super) async fn check(
         &member.blobs,
         target,
         &intent,
+        true,
         || true,
     )
     .await

@@ -19,7 +19,7 @@ use hub_store::{
     LocalDiagnosticProtocol, LocalDiagnosticProviderDetail, MAX_CONTENT_LEASE_TTL_MS,
     MAX_PHYSICAL_BLOB_LEASE_TTL_MS, MAX_PHYSICAL_BLOB_OWNERS, PhysicalBlobKey,
     PhysicalBlobLeaseInput, PhysicalBlobLeaseKind, PhysicalBlobLeaseScope, PhysicalBlobLeaseToken,
-    PhysicalBlobOwnerKind, PhysicalBlobServeClass,
+    PhysicalBlobOwnerKind, PhysicalBlobServeClass, StorageUnshareTarget,
 };
 use iroh_blobs::provider::events::{
     AbortReason, ConnectMode, EventMask, EventSender, ObserveMode, ProviderMessage, RequestMode,
@@ -121,6 +121,24 @@ impl ScopedTransferAuthority {
     /// Whether the permit's grant conditions still hold, decided afresh. Fails
     /// closed: a store fault reads as lost authority.
     fn revalidate(&self, app: &Arc<HubApp>) -> bool {
+        let own_request = app
+            .store()
+            .local_identity()
+            .ok()
+            .flatten()
+            .is_some_and(|identity| identity.account_id() == self.permit.requester_account_id);
+        if !own_request
+            && app
+                .store()
+                .storage_unshare()
+                .blocks(
+                    self.permit.content_id,
+                    Some(StorageUnshareTarget::Space(self.permit.room_id)),
+                )
+                .unwrap_or(true)
+        {
+            return false;
+        }
         let valid = app
             .scoped_rooms()
             .revalidate_scoped_attachment_permit(&self.permit)
@@ -1222,6 +1240,31 @@ async fn admit_scoped_attachment_get(
     // The requester's account is known now; the fetcher asks for a new
     // permit when this refuses.
     transfer.bind_account(permit.requester_account_id)?;
+    let own_request = crate::run_store_work(|| {
+        app.store()
+            .local_identity()
+            .map(|identity| {
+                identity
+                    .is_some_and(|identity| identity.account_id() == permit.requester_account_id)
+            })
+            .map_err(|_| ())
+    })
+    .map_err(|_| AbortReason::Permission)?;
+    if !own_request
+        && crate::run_store_work(|| {
+            app.store()
+                .storage_unshare()
+                .blocks(
+                    permit.content_id,
+                    Some(StorageUnshareTarget::Space(permit.room_id)),
+                )
+                .map_err(|_| ())
+        })
+        .map_err(|_| AbortReason::Permission)?
+    {
+        tracing::debug!(room = ?permit.room_id, "a scoped attachment is not reshared from this device");
+        return Err(AbortReason::Permission);
+    }
     if !crate::run_store_work(|| {
         app.scoped_rooms()
             .revalidate_scoped_attachment_permit(&permit)
