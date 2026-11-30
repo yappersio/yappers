@@ -59,27 +59,52 @@ pub type SourceSelectorKey = (DeviceId, u32);
 /// H22: every device generation complete governance revoked -- an accepted removal froze it and it
 /// is neither active nor pending, the evidence pairing and the device roster already trust --
 /// with the lowest sequence a removal froze it at. Its source accepts nothing above that sequence.
-pub type RevokedSelectors = BTreeMap<SourceSelectorKey, u64>;
+pub type RevokedSelectors = BTreeMap<SourceSelectorKey, Revocation>;
+
+/// H22: how governance revoked one device generation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Revocation {
+    /// The lowest sequence a removal froze it at.
+    pub frozen_seq: u64,
+    /// The logical height of its earliest accepted removal: revocations in the order governance
+    /// made them, so retirements that wait for room are listed oldest first.
+    pub height: u64,
+}
 
 /// The [`RevokedSelectors`] of `governance`.
 #[must_use]
 pub fn revoked_selectors(governance: &CompleteGovernance) -> RevokedSelectors {
-    governance
-        .reduction()
+    let reduction = governance.reduction();
+    let heights: BTreeMap<_, u64> = reduction
+        .accepted
+        .iter()
+        .map(|node| (node.governance_op_id, node.logical_height))
+        .collect();
+    reduction
         .devices
         .iter()
         .flat_map(|device| {
+            let heights = &heights;
             device
                 .generations
                 .iter()
                 .filter(|generation| !generation.active && !generation.pending)
                 .filter_map(move |generation| {
-                    generation
+                    let frozen_seq = generation
                         .freezes
                         .iter()
                         .map(|freeze| freeze.frozen_seq)
+                        .min()?;
+                    let height = generation
+                        .freezes
+                        .iter()
+                        .filter_map(|freeze| heights.get(&freeze.governance_op_id).copied())
                         .min()
-                        .map(|frozen| ((device.device_id, generation.device_generation), frozen))
+                        .unwrap_or(u64::MAX);
+                    Some((
+                        (device.device_id, generation.device_generation),
+                        Revocation { frozen_seq, height },
+                    ))
                 })
         })
         .collect()
@@ -1108,7 +1133,7 @@ pub fn prepare_rotating_account_checkpoint(
         let retires = !pinned.contains(&selector)
             && revoked
                 .get(&selector)
-                .is_some_and(|frozen| source_seq >= *frozen);
+                .is_some_and(|revocation| source_seq >= revocation.frozen_seq);
         if retires {
             retired.push(head);
         } else {
@@ -1129,6 +1154,16 @@ pub fn prepare_rotating_account_checkpoint(
         })
     });
     let (mut required, mut optional) = (required, optional);
+    // The ones that waited longest first: revocations in governance order, so no retirement
+    // starves behind later ones while the body is full.
+    optional.sort_by_key(|head| {
+        (
+            revoked
+                .get(&key(head))
+                .map_or(u64::MAX, |revocation| revocation.height),
+            key(head),
+        )
+    });
     // A checkpoint covers at least one selector; covering a retirable one is always valid.
     if covered.is_empty() {
         covered.extend(required.pop().or_else(|| optional.pop()));
@@ -1225,8 +1260,8 @@ pub fn prepare_rotating_account_checkpoint(
     {
         Some(checkpoint) => checkpoint,
         None => {
-            // The body is full: list the most optional retirements that fit (sorted, so every
-            // author leaves out the same ones); the bytes grow with the count.
+            // The body is full: list the most optional retirements that fit, oldest revocation
+            // first, so every author leaves out the same ones; the bytes grow with the count.
             let (mut fits, mut over) = (0, optional.len());
             let mut best = with_optional(0)?;
             while fits + 1 < over {
@@ -1982,7 +2017,7 @@ fn retirement_holds(
         let selector = (head.device_id, head.device_generation);
         revoked
             .get(&selector)
-            .is_some_and(|frozen| head.source_seq >= *frozen)
+            .is_some_and(|revocation| head.source_seq >= revocation.frozen_seq)
             && !carried.contains(&selector)
     })
 }

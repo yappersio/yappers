@@ -152,6 +152,14 @@ fn a_checkpoint_with_two_hundred_proof_only_heads_rotates() {
     );
 }
 
+/// A revocation frozen at `frozen_seq`, made `order`-th.
+fn revocation(frozen_seq: u64, order: usize) -> Revocation {
+    Revocation {
+        frozen_seq,
+        height: u64::try_from(order).unwrap(),
+    }
+}
+
 /// A test selector's device: `index` in its first two bytes.
 fn indexed_device(index: usize) -> DeviceId {
     let mut device = [0_u8; 32];
@@ -275,7 +283,7 @@ fn a_lifetime_of_revoked_writers_still_prepares_a_checkpoint() {
         vec![profile_edit(account_id, live, 1)],
     ));
     let revoked: RevokedSelectors = (0..ACCOUNT_CHECKPOINT_COVERED_HEADS)
-        .map(|index| ((indexed_device(index), 1), 1))
+        .map(|index| ((indexed_device(index), 1), revocation(1, index)))
         .collect();
 
     let (checkpoint, heads) = prepare_rotating_account_checkpoint(None, &sources, &[], &revoked)
@@ -300,7 +308,7 @@ fn a_lifetime_of_revoked_writers_still_prepares_a_checkpoint() {
     );
     // A revoked writer whose head is below the sequence a removal froze it at keeps its coverage.
     let mut short = revoked.clone();
-    short.insert((indexed_device(0), 1), 2);
+    short.insert((indexed_device(0), 1), revocation(2, 0));
     let (partial, _) = prepare_rotating_account_checkpoint(None, &sources, &[], &short).unwrap();
     assert!(partial.covered_head(indexed_device(0), 1).is_some());
     assert!(partial.retired_head(indexed_device(0), 1).is_none());
@@ -358,7 +366,11 @@ fn an_applied_checkpoint_of_512_revoked_writers_is_retired_by_the_next_rotation(
         live,
         vec![profile_edit(account_id, live, 1)],
     ));
-    let revoked: RevokedSelectors = devices.iter().map(|device| ((*device, 1), 1)).collect();
+    let revoked: RevokedSelectors = devices
+        .iter()
+        .enumerate()
+        .map(|(index, device)| ((*device, 1), revocation(1, index)))
+        .collect();
 
     let (checkpoint, _) =
         prepare_rotating_account_checkpoint(Some(&applied), &sources, &[], &revoked).unwrap();
@@ -450,7 +462,7 @@ fn two_thousand_lifetime_generations_keep_rotating_within_the_body_bound() {
             .expect("the live writer is covered")
             .push(operation.clone());
         // The successor revokes this generation, frozen at its checkpoint.
-        revoked.insert((live, 1), 2);
+        revoked.insert((live, 1), revocation(2, round));
         state = Some((applied(account_id, &operation, checkpoint, 2), next_held));
     }
 }
@@ -511,7 +523,8 @@ fn a_revocation_burst_past_one_body_still_prepares_within_the_bound() {
     let revoked: RevokedSelectors = covered
         .iter()
         .chain(&fresh)
-        .map(|device| ((*device, 1), 1))
+        .enumerate()
+        .map(|(index, device)| ((*device, 1), revocation(1, index)))
         .collect();
 
     let (checkpoint, _) =
@@ -539,5 +552,88 @@ fn a_revocation_burst_past_one_body_still_prepares_within_the_bound() {
             .unwrap()
             .0,
         checkpoint
+    );
+}
+
+/// H22: retirements that wait for room are listed oldest revocation first, so none starves. 700
+/// revocations do not fit one checkpoint; the next rotation brings 600 later revocations whose
+/// selectors sort before the ones still waiting, and still every first-round one is listed by the
+/// second checkpoint at the latest.
+#[test]
+fn waiting_retirements_are_listed_oldest_first_and_never_starve() {
+    let account_id = AccountId::from_bytes([9; 32]);
+    let live = DeviceId::from_bytes([0xff; 32]);
+    let first: Vec<_> = (1_000..1_700).map(indexed_device).collect();
+    let later: Vec<_> = (0..600).map(indexed_device).collect();
+    // Revoked in reverse selector order, so the oldest are the highest selectors.
+    let mut revoked: RevokedSelectors = first
+        .iter()
+        .rev()
+        .enumerate()
+        .map(|(order, device)| ((*device, 1), revocation(1, order)))
+        .collect();
+    let edits = |devices: &[DeviceId]| -> Vec<SourceReduction> {
+        devices
+            .iter()
+            .map(|device| {
+                source(
+                    account_id,
+                    *device,
+                    vec![profile_edit(account_id, *device, 1)],
+                )
+            })
+            .collect()
+    };
+    let mut sources = edits(&first);
+    sources.push(source(
+        account_id,
+        live,
+        vec![profile_edit(account_id, live, 1)],
+    ));
+    let (one, _) = prepare_rotating_account_checkpoint(None, &sources, &[], &revoked).unwrap();
+    let waiting: Vec<_> = first
+        .iter()
+        .filter(|device| one.retired_head(**device, 1).is_none())
+        .copied()
+        .collect();
+    assert!(
+        !waiting.is_empty(),
+        "700 retirements do not fit one checkpoint"
+    );
+
+    // Round two: the listed ones accept nothing any more; the waiting ones and 600 later
+    // revocations (lower selectors) compete for room.
+    let one_operation = authored_operation(
+        account_id,
+        live,
+        2,
+        AccountOperationKind::ACCOUNT_CHECKPOINT,
+        encode_canonical_body(&one).unwrap(),
+    );
+    let applied = applied(account_id, &one_operation, one, 2);
+    for (order, device) in later.iter().enumerate() {
+        revoked.insert((*device, 1), revocation(1, first.len() + order));
+    }
+    let mut sources = edits(&waiting);
+    sources.extend(edits(&later));
+    sources.push(source(
+        account_id,
+        live,
+        vec![profile_edit(account_id, live, 1), one_operation.clone()],
+    ));
+    let (two, _) =
+        prepare_rotating_account_checkpoint(Some(&applied), &sources, &[], &revoked).unwrap();
+    assert!(encode_canonical_body(&two).unwrap().len() <= ACCOUNT_CHECKPOINT_BODY_BYTES);
+    for device in &waiting {
+        assert!(
+            two.retired_head(*device, 1).is_some(),
+            "a waiting retirement is listed before later ones"
+        );
+    }
+    assert!(
+        later
+            .iter()
+            .any(|device| two.retired_head(*device, 1).is_none()),
+        "the later revocations wait in turn"
     );
 }

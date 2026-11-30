@@ -2931,3 +2931,104 @@ fn a_revoked_writers_record_the_rotating_sibling_never_held_is_kept() {
             .is_none()
     );
 }
+
+/// H22: once the retired entry is gone, a device that was offline the whole time re-injects the
+/// revoked writer's original records -- its Left and relisting Joined pair (already re-signed) and
+/// a superseded profile edit. They are admitted again as uncovered records but decide nothing: the
+/// profile and the directory are unchanged, and the next rotation retires the writer again.
+#[test]
+fn a_retired_writers_reinjected_records_decide_nothing_and_it_retires_again() {
+    let room = (
+        RoomId::from_bytes([81; 32]),
+        RoomOperationId::from_bytes([82; 32]),
+    );
+    let mut world = World::new(2);
+    let mut devices = vec![Device::new(0), Device::new(1)];
+    devices[1].join(&world, room);
+    let left = devices[1].leave(&world, room);
+    devices[1].author(
+        &world,
+        AccountOperationKind::SPACE_DIRECTORY_JOINED,
+        &[],
+        relisting_body(room, &left),
+    );
+    let old_edit = devices[1].edit_profile(&world, "old");
+    settle(&world, &mut devices, &[(0, 1)]);
+    devices[0].edit_profile(&world, "new");
+    settle(&world, &mut devices, &[(0, 1)]);
+    let originals: Vec<SignedOp> = devices[1]
+        .history
+        .values()
+        .filter(|op| op.unsigned.id_body.author_device_id == world.keys[1].device_id())
+        .cloned()
+        .collect();
+    world.revoke(1, &old_edit);
+    let revoked = (world.keys[1].device_id(), world.keys[1].generation());
+    let remaining = &mut devices[..1];
+    for _ in 0..3 {
+        remaining[0].rotate(&world);
+        settle(&world, remaining, &[]);
+    }
+    // The fourth rotation is past the refusal window: from here a store that kept every operation
+    // (the settle oracle) holds the writer's old records as uncovered ones while this device
+    // pruned them, so the two differ in source heads until the records reach both. The projection
+    // is compared directly instead.
+    remaining[0].rotate(&world);
+    remaining[0].maintain(&world);
+    let before = remaining[0].view(&world);
+    let checkpoint = before.rotating().unwrap().checkpoint();
+    assert!(checkpoint.covered_head(revoked.0, revoked.1).is_none());
+    assert!(
+        checkpoint.retired_head(revoked.0, revoked.1).is_none(),
+        "the entry is gone"
+    );
+    assert!(
+        !before
+            .reduction
+            .accepts_source_operation(left.unsigned.operation_id)
+    );
+
+    // The offline device's copies arrive into the current generation.
+    let target = remaining[0].target(&world);
+    for operation in &originals {
+        remaining[0].store(target, operation.clone());
+    }
+    let readmitted = remaining[0].view(&world);
+    assert!(
+        readmitted
+            .reduction
+            .accepts_source_operation(left.unsigned.operation_id),
+        "the old records are admitted again as uncovered ones"
+    );
+    assert_eq!(readmitted.profile_name(), before.profile_name());
+    assert_eq!(
+        readmitted.reduction.space_directory().entries(),
+        before.reduction.space_directory().entries()
+    );
+    assert!(
+        !readmitted
+            .reduction
+            .space_directory()
+            .has_left(room.0, room.1)
+    );
+
+    remaining[0].rotate(&world);
+    remaining[0].maintain(&world);
+    let again = remaining[0].view(&world);
+    let checkpoint = again.rotating().unwrap().checkpoint();
+    assert!(checkpoint.covered_head(revoked.0, revoked.1).is_none());
+    assert!(
+        checkpoint.retired_head(revoked.0, revoked.1).is_some(),
+        "the next rotation retires the writer again"
+    );
+    assert!(
+        !again
+            .reduction
+            .accepts_source_operation(left.unsigned.operation_id)
+    );
+    assert_eq!(again.profile_name(), "new");
+    assert_eq!(
+        again.reduction.space_directory().entries(),
+        before.reduction.space_directory().entries()
+    );
+}
