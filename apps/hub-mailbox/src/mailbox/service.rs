@@ -103,7 +103,11 @@ impl Service {
         let sample = (config.clock)().ok_or(ServiceStartError::Clock)?;
         let now = store.time_for_reply(sample)?.unwrap_or(sample.wall_ms);
         let description = describe::describe_pair(&store, &config, now)?;
-        let limits = super::policy::Limits::host();
+        let mut limits = super::policy::Limits::host();
+        if !config.is_public() {
+            // A private mailbox admits only its allowlisted owners.
+            limits.source_per_minute = 0;
+        }
         let stats = Arc::new(super::stats::MailboxStats::new(
             config.stats_geoip.clone(),
             config.stats_enabled,

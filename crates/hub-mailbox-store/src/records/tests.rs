@@ -390,65 +390,63 @@ fn a_candidate_reserves_the_bytes_it_received_not_the_bytes_it_declared() {
     assert_eq!(usage(&fixture) - baseline, policy::charge(&head).unwrap());
 }
 
-/// Empty Sybil allocations must not shrink a real account's recovery share.
-#[test]
-fn empty_allocations_do_not_dilute_the_record_fair_share() {
-    let fixture = Fixture::new(1);
-    let mut config = fixture.store.config().clone();
-    config.record_bytes = 128 * 1024 * 1024;
-    config.replacement_reserve = 8 * 1024 * 1024;
-    let mut global = GlobalUsage::empty();
-    global.record_bytes = 96 * 1024 * 1024;
-    global.allocations = 10_000;
-    let own = AllocationUsage::empty();
-    assert!(
-        policy::global_budget(
-            &config,
-            &Plan::DEFAULT_CERTIFICATE,
-            RecordKind::RECOVERY,
-            14 * 1024 * 1024,
-            0,
-            &global,
-            &own
-        )
-        .is_ok(),
-        "10,000 empty allocations must not block a 14-MiB recovery record"
-    );
+/// A record store of 1,000 KiB: the pressure line is at 800 KiB.
+fn small_records() -> Fixture {
+    Fixture::with_config(1, |config| {
+        config.record_bytes = config.request_pool_bytes + 1_000 * 1024;
+    })
 }
 
+fn budget(
+    f: &Fixture,
+    added: u64,
+    credit: u64,
+    global: &GlobalUsage,
+    own: &AllocationUsage,
+) -> crate::Result<()> {
+    f.store
+        .write(f.clock, false, |tx, _| {
+            policy::global_budget(tx, f.allocation, added, credit, global, own)
+        })
+        .map(|commit| commit.into_outcome())
+}
+
+/// Empty Sybil allocations hold no record bytes, so they are no holders and
+/// never shrink a real account's share; with room anyone publishes.
 #[test]
-fn fair_share_credits_temporary_replacement_but_counts_retained_authority_growth() {
-    let fixture = Fixture::new(1);
-    let mut config = fixture.store.config().clone();
-    config.record_bytes = 1024 * 1024;
-    config.replacement_reserve = 256 * 1024;
+fn empty_allocations_do_not_dilute_the_record_fair_share() {
+    let f = small_records();
     let mut global = GlobalUsage::empty();
-    global.record_bytes = 800 * 1024;
-    global.allocations = 4;
+    global.allocations = 1_000_000;
+    global.record_bytes = 700 * 1024;
+    // A million empty allocations hold no record bytes: no pressure.
+    let own = AllocationUsage::empty();
+    budget(&f, 90 * 1024, 0, &global, &own).unwrap();
+}
+
+/// SRV-03 / MB-1: under pressure an unestablished allocation is refused
+/// first; an established one keeps publishing up to the budget itself (a
+/// 48 MiB recovery record is not held to a small floor), and a replacement's
+/// temporary overlap is credited against the wall.
+#[test]
+fn under_pressure_records_go_to_established_allocations() {
+    let f = small_records();
+    let mut global = GlobalUsage::empty();
+    global.record_bytes = 850 * 1024;
     let mut own = AllocationUsage::empty();
-    own.record_steady_bytes = 256 * 1024;
-    assert!(
-        policy::global_budget(
-            &config,
-            &Plan::DEFAULT_CERTIFICATE,
-            RecordKind::RECOVERY,
-            64 * 1024,
-            64 * 1024,
-            &global,
-            &own
-        )
-        .is_ok()
-    );
+    own.record_bytes = 450 * 1024;
     assert!(matches!(
-        policy::global_budget(
-            &config,
-            &Plan::DEFAULT_CERTIFICATE,
-            RecordKind::ACCOUNT_AUTHORITY,
-            64 * 1024,
-            0,
-            &global,
-            &own
-        ),
-        Err(StoreError::Full) | Err(StoreError::RetryLater)
+        budget(&f, 10 * 1024, 0, &global, &own),
+        Err(StoreError::RetryLater)
+    ));
+    f.establish();
+    budget(&f, 140 * 1024, 0, &global, &own).unwrap();
+    // Near the wall: a same-size replacement fits with its credit; growth
+    // past the budget does not.
+    global.record_bytes = 990 * 1024;
+    budget(&f, 64 * 1024, 64 * 1024, &global, &own).unwrap();
+    assert!(matches!(
+        budget(&f, 64 * 1024, 0, &global, &own),
+        Err(StoreError::Full)
     ));
 }

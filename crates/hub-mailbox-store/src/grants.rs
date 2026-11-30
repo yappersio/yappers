@@ -337,8 +337,11 @@ fn add_count(usage: &mut ControlUsage, active: bool) -> Result<()> {
 pub(crate) fn usage_key(allocation: AllocationId) -> Vec<u8> {
     [b"control/".as_slice(), allocation.as_bytes()].concat()
 }
+/// Index key and row overhead charged per grant beside its encoded row.
+pub(crate) const GRANT_ROW_OVERHEAD: usize = 18 + 50;
 pub(crate) fn grant_charge(row: &StoredGrant) -> Result<u64> {
-    u64::try_from(encode_canonical_body(row)?.len() + 18 + 50).map_err(|_| StoreError::Quota)
+    u64::try_from(encode_canonical_body(row)?.len() + GRANT_ROW_OVERHEAD)
+        .map_err(|_| StoreError::Quota)
 }
 fn charge_usage(usage: Option<&ControlUsage>, key: &[u8]) -> Result<u64> {
     match usage {
