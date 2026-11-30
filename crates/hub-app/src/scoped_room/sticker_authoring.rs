@@ -31,11 +31,8 @@ use hub_core::{
 };
 use hub_crypto::DeviceKeyBundle;
 use hub_net::FilesystemBlobStore;
-use hub_store::{
-    PhysicalBlobKey, PhysicalBlobOwner, PhysicalBlobOwnerKind, PhysicalBlobOwnerRemoval,
-};
 
-use crate::{HubApp, sticker_reuse::ReusableScopedSticker};
+use crate::sticker_reuse::ReusableScopedSticker;
 
 use super::projection::{
     ScopedMessageAttachmentReference, ScopedMessageContent, ScopedStickerPackItem,
@@ -298,7 +295,8 @@ impl ScopedRoomUseCases {
     /// marker's dimensions (review H2: every reader checks what the marker
     /// claims); anything else is [`ScopedRoomError::ExpressionsUnavailable`]
     /// and the row shows the ordinary attachment. A checked received copy
-    /// joins the shared store and its per-message ciphertext copy is released.
+    /// joins the shared store and its ciphertext stays, so this member can
+    /// still serve the attachment to later members.
     pub async fn sticker_message_bytes(
         &self,
         device: &DeviceKeyBundle,
@@ -327,16 +325,8 @@ impl ScopedRoomUseCases {
         if !sticker_bytes_match_marker(&bytes, &marker) {
             return Err(ScopedRoomError::ExpressionsUnavailable);
         }
-        let local_account = self.local_account_id()?;
-        match crate::store_local_sticker(&self.app, &bytes) {
-            Ok(_) => {
-                if attachment.origin_account_id != Some(local_account) {
-                    release_received_sticker_copy(&self.app, &attachment);
-                }
-            }
-            Err(error) => {
-                tracing::warn!(?error, "a checked Space sticker was not kept locally");
-            }
+        if let Err(error) = crate::store_local_sticker(&self.app, &bytes) {
+            tracing::warn!(?error, "a checked Space sticker was not kept locally");
         }
         Ok((bytes, marker))
     }
@@ -576,26 +566,6 @@ fn sticker_reference(
         media_type,
         ext: Default::default(),
     })
-}
-
-/// Drops a received sticker's per-message ciphertext copy once its plaintext
-/// is in the shared store. A copy this account uploaded is not touched.
-fn release_received_sticker_copy(app: &HubApp, attachment: &ScopedMessageAttachmentReference) {
-    let removal = PhysicalBlobOwnerRemoval {
-        key: PhysicalBlobKey::from_bytes(*attachment.ciphertext_blob_hash.as_bytes()),
-        exact_bytes: attachment.ciphertext_bytes,
-        owners: vec![PhysicalBlobOwner {
-            kind: PhysicalBlobOwnerKind::ScopedAttachmentCopy(attachment.content_id),
-        }],
-        now_ms: hub_core::time::unix_now_ms_saturating(),
-    };
-    if let Err(error) = app
-        .store()
-        .physical_blobs()
-        .remove_owners(std::slice::from_ref(&removal))
-    {
-        tracing::warn!(?error, "a checked Space sticker copy was not released");
-    }
 }
 
 /// A pack listing's projection failure as the authoring error a caller can

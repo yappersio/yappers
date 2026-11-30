@@ -4,9 +4,11 @@
 //! A DM index remembers, per conversation and sticker id, this account's own
 //! earlier attachment. A Space index does the same per channel and current key
 //! epoch, because an attachment's ciphertext only serves the epoch it was
-//! encrypted under. Both are built from the local archive/projection once and
-//! then kept up to date by every send; no page scan runs on each re-send, and
-//! no network request is made.
+//! encrypted under. Each is built from the local archive/projection once per
+//! process, then only this account's own sends add entries; no page scan runs
+//! on a re-send, and no network request is made. At most
+//! [`MAX_DM_STICKER_CONVERSATIONS`] DM conversations are kept, least recently
+//! used evicted first.
 
 use std::{
     collections::BTreeMap,
@@ -28,66 +30,89 @@ pub(crate) struct ReusableDmSticker {
     pub(crate) attachment: DirectMessageAttachment,
 }
 
+/// The most DM conversations whose sticker indexes are kept in memory.
+pub(crate) const MAX_DM_STICKER_CONVERSATIONS: usize = 64;
+
 #[derive(Default)]
 struct DmConversation {
     loaded: bool,
-    covered_messages: u64,
+    last_used: u64,
     by_id: BTreeMap<[u8; 32], ReusableDmSticker>,
+}
+
+#[derive(Default)]
+struct DmIndexState {
+    conversations: BTreeMap<(AccountId, AccountId), DmConversation>,
+    clock: u64,
+}
+
+impl DmIndexState {
+    /// The conversation's entry, marked most recently used. A new conversation
+    /// evicts the least recently used one once the bound is reached.
+    fn entry(&mut self, key: (AccountId, AccountId)) -> &mut DmConversation {
+        self.clock = self.clock.wrapping_add(1);
+        if !self.conversations.contains_key(&key)
+            && self.conversations.len() >= MAX_DM_STICKER_CONVERSATIONS
+            && let Some(oldest) = self
+                .conversations
+                .iter()
+                .min_by_key(|(_, conversation)| conversation.last_used)
+                .map(|(key, _)| *key)
+        {
+            self.conversations.remove(&oldest);
+        }
+        let clock = self.clock;
+        let conversation = self.conversations.entry(key).or_default();
+        conversation.last_used = clock;
+        conversation
+    }
 }
 
 /// This account's reusable DM sticker attachments by conversation.
 #[derive(Default)]
 pub(crate) struct DmStickerReuseIndex {
-    conversations: Mutex<BTreeMap<(AccountId, AccountId), DmConversation>>,
+    state: Mutex<DmIndexState>,
 }
 
 impl DmStickerReuseIndex {
-    fn conversations(&self) -> MutexGuard<'_, BTreeMap<(AccountId, AccountId), DmConversation>> {
-        self.conversations
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+    fn state(&self) -> MutexGuard<'_, DmIndexState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Whether the conversation's index is absent or older than
-    /// `messages`, the conversation's current archived message count.
-    pub(crate) fn needs_load(&self, local: AccountId, peer: AccountId, messages: u64) -> bool {
-        self.conversations()
-            .get(&(local, peer))
-            .is_none_or(|conversation| {
-                !conversation.loaded || conversation.covered_messages != messages
-            })
+    /// Whether the conversation's index has never been loaded in this
+    /// process. It is loaded once, then kept current by this account's own
+    /// sends; no later message count invalidates it.
+    pub(crate) fn needs_load(&self, local: AccountId, peer: AccountId) -> bool {
+        !self.state().entry((local, peer)).loaded
     }
 
-    /// Replaces the conversation's loaded entries with the archive scan's,
-    /// keeping any entry a just-finished send remembered but the archive has
-    /// not listed yet.
+    /// Installs the archive scan's entries, keeping any entry a send already
+    /// remembered.
     pub(crate) fn install(
         &self,
         local: AccountId,
         peer: AccountId,
-        messages: u64,
         entries: BTreeMap<[u8; 32], ReusableDmSticker>,
     ) {
-        let mut conversations = self.conversations();
-        let conversation = conversations.entry((local, peer)).or_default();
+        let mut state = self.state();
+        let conversation = state.entry((local, peer));
         let mut by_id = std::mem::take(&mut conversation.by_id);
         by_id.extend(entries);
         conversation.by_id = by_id;
         conversation.loaded = true;
-        conversation.covered_messages = messages;
     }
 
     pub(crate) fn get(
         &self,
         local: AccountId,
         peer: AccountId,
-        messages: u64,
         sticker_id: &[u8; 32],
     ) -> Option<ReusableDmSticker> {
-        self.conversations()
-            .get(&(local, peer))
-            .filter(|conversation| conversation.loaded && conversation.covered_messages == messages)
-            .and_then(|conversation| conversation.by_id.get(sticker_id).cloned())
+        self.state()
+            .entry((local, peer))
+            .by_id
+            .get(sticker_id)
+            .cloned()
     }
 
     /// Remembers an attachment this call just staged for `sticker_id`.
@@ -98,35 +123,18 @@ impl DmStickerReuseIndex {
         sticker_id: [u8; 32],
         entry: ReusableDmSticker,
     ) {
-        let mut conversations = self.conversations();
-        let conversation = conversations.entry((local, peer)).or_default();
-        conversation.by_id.insert(sticker_id, entry);
-        if conversation.loaded {
-            // The DM this staged attachment belongs to is about to be one
-            // more archived message; a failed send leaves a count mismatch,
-            // which reloads the index from the archive next time.
-            conversation.covered_messages = conversation.covered_messages.saturating_add(1);
-        }
-    }
-
-    /// Counts a just-sent message that reused an existing attachment, so the
-    /// next send in this conversation does not reload the index.
-    pub(crate) fn note_sent(&self, local: AccountId, peer: AccountId) {
-        if let Some(conversation) = self.conversations().get_mut(&(local, peer))
-            && conversation.loaded
-        {
-            conversation.covered_messages = conversation.covered_messages.saturating_add(1);
-        }
+        self.state()
+            .entry((local, peer))
+            .by_id
+            .insert(sticker_id, entry);
     }
 
     pub(crate) fn remove(&self, local: AccountId, peer: AccountId, sticker_id: &[u8; 32]) {
-        if let Some(conversation) = self.conversations().get_mut(&(local, peer)) {
-            conversation.by_id.remove(sticker_id);
-        }
+        self.state().entry((local, peer)).by_id.remove(sticker_id);
     }
 
     pub(crate) fn forget_conversation(&self, local: AccountId, peer: AccountId) {
-        self.conversations().remove(&(local, peer));
+        self.state().conversations.remove(&(local, peer));
     }
 }
 
@@ -231,5 +239,33 @@ impl ScopedStickerReuseIndex {
         {
             conversation.by_id.remove(sticker_id);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dm_index_keeps_at_most_64_conversations() {
+        let index = DmStickerReuseIndex::default();
+        let conversation = |marker: u8| {
+            (
+                AccountId::from_bytes([marker; 32]),
+                AccountId::from_bytes([marker.wrapping_add(1); 32]),
+            )
+        };
+        for marker in 0..=u8::try_from(MAX_DM_STICKER_CONVERSATIONS).unwrap() {
+            let _ = index.needs_load(conversation(marker).0, conversation(marker).1);
+        }
+        let state = index.state();
+        assert_eq!(state.conversations.len(), MAX_DM_STICKER_CONVERSATIONS);
+        assert!(
+            !state.conversations.contains_key(&conversation(0)),
+            "the least recently used conversation is evicted"
+        );
+        assert!(state.conversations.contains_key(&conversation(
+            u8::try_from(MAX_DM_STICKER_CONVERSATIONS).unwrap()
+        )));
     }
 }

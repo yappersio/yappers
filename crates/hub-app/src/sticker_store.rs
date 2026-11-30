@@ -7,6 +7,11 @@
 //! one file whichever chat or pack first brought it. A read re-hashes the
 //! opened bytes against the id; a mismatching file is no sticker and is
 //! replaced by the next checked write.
+//!
+//! **Privacy trade-off.** The owner chose local rendering over fetching, so a
+//! serving peer can infer that the receiver already had a sticker from the
+//! missing fetch. Nothing on the wire says so; the inference is the absence
+//! of a request.
 
 use hub_core::sticker::STICKER_MAX_BYTES;
 
