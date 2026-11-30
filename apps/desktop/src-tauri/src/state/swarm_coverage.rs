@@ -615,7 +615,7 @@ pub async fn remove_download(
         .map_err(|error| format!("{error:?}"))?;
     let binding = super::LocalDeviceBinding::from_context(context);
     state
-        .remove_download(binding, target, expected)
+        .remove_download(binding, target, expected, true)
         .await
         .map_err(str::to_owned)?;
     Ok(serde_json::json!({"removed": true}))

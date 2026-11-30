@@ -80,9 +80,11 @@ export interface WebxdcManifest {
   homepage: string | null;
   categories: string[];
   l10n: Readonly<Record<string, WebxdcManifestLocalized>>;
+  /** `[yappers] storage_quota` in compressed bytes; null when undeclared. */
+  storageQuotaBytes: number | null;
 }
 
-const MANIFEST_KEYS = ["description", "author", "homepage", "categories", "l10n"] as const;
+const MANIFEST_KEYS = ["description", "author", "homepage", "categories", "l10n", "storageQuotaBytes"] as const;
 const LOCALIZED_KEYS = ["name", "description"] as const;
 const MANIFEST_CATEGORIES = new Set(["games", "productivity", "social", "tools", "fun"]);
 
@@ -128,7 +130,16 @@ export function parseWebxdcManifest(value: unknown): WebxdcManifest {
     homepage: httpsText(optionalText(dto.homepage, "Yapp manifest homepage")),
     categories: categories as string[],
     l10n: localized,
+    storageQuotaBytes: quotaBytes(dto.storageQuotaBytes),
   };
+}
+
+function quotaBytes(value: unknown): number | null {
+  if (value === null) return null;
+  if (typeof value !== "number" || !Number.isInteger(value) || value <= 0 || value > 33_554_432) {
+    throw new BridgeValidationError("Yapp manifest storage quota is invalid");
+  }
+  return value;
 }
 
 /**

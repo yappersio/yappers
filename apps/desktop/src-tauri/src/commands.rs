@@ -14,7 +14,8 @@ use crate::state::{
     DirectPinnedMessagesResponse, DiscardSpaceAttachmentSelectionResponse, FriendControlResponse,
     GifInput, JoinerPairingAction, JoinerPairingAttemptError, MarkConversationReadResponse,
     MessageDeliverySnapshot, PacketDeliveryResponse, PickSpaceAttachmentsResponse,
-    RecentActivityResponse, StartedJoinerPairing,
+    RecentActivityResponse, StartedJoinerPairing, StorageDeleteInput, StorageDeleteResponse,
+    StoragePruneInput, StoragePruneResponse, StorageSnapshotResponse, StorageUnshareInput,
 };
 
 type BoxedCommandFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, CommandError>> + Send + 'a>>;
@@ -1775,7 +1776,7 @@ pub async fn remove_download(
     target: hub_app::downloads::DownloadTarget,
     expected: crate::state::attachment_safety::ReceivedAttachmentExpectedMetadata,
 ) -> Result<(), CommandError> {
-    let result = state.remove_download(binding, target, expected).await;
+    let result = state.remove_download(binding, target, expected, true).await;
     emit_revision(&app, &state, state.revision());
     result.map_err(CommandError::from_code)
 }
@@ -1816,6 +1817,46 @@ pub async fn preview_content_resource_settings(
         .preview_content_resource_settings(settings)
         .await
         .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn storage_snapshot(state: Active) -> Result<StorageSnapshotResponse, CommandError> {
+    state.storage_snapshot().await.map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn storage_delete(
+    binding: crate::state::LocalDeviceBinding,
+    input: StorageDeleteInput,
+    app: AppHandle,
+    state: Active,
+) -> Result<StorageDeleteResponse, CommandError> {
+    let result = state.storage_delete(binding, input).await;
+    emit_revision(&app, &state, state.revision());
+    result.map_err(CommandError::from_code)
+}
+
+#[tauri::command]
+pub async fn storage_unshare(
+    input: StorageUnshareInput,
+    app: AppHandle,
+    state: Active,
+) -> Result<(), CommandError> {
+    let result = state.storage_unshare(input).await;
+    emit_revision(&app, &state, state.revision());
+    result.map_err(CommandError::from_code)
+}
+
+#[tauri::command]
+pub async fn storage_prune(
+    binding: crate::state::LocalDeviceBinding,
+    input: StoragePruneInput,
+    app: AppHandle,
+    state: Active,
+) -> Result<StoragePruneResponse, CommandError> {
+    let result = state.storage_prune(binding, input).await;
+    emit_revision(&app, &state, state.revision());
+    result.map_err(CommandError::from_code)
 }
 
 #[tauri::command]

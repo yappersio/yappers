@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import type { DmAttachmentSnapshot } from "../../bridge/backend";
 import { memoryStorage } from "../../test/scopedStorage";
-import { decideWebxdcGate, webxdcPhraseMatches } from "./webxdcGate";
+import { decideWebxdcGate, decideWebxdcQuota, webxdcPhraseMatches } from "./webxdcGate";
 import {
   cancelWebxdcGate,
   requestWebxdcOpen,
@@ -65,6 +65,15 @@ const request: WebxdcOpenRequest = {
 };
 
 describe("the mini app gate", () => {
+  it("asks for a storage raise only when the effective quota grows", () => {
+    expect(decideWebxdcQuota(null, 0)).toBeNull();
+    expect(decideWebxdcQuota(1_000, 0)).toEqual({ previousBytes: 0, nowBytes: 1_000 });
+    expect(decideWebxdcQuota(1_000, 1_000)).toBeNull();
+    expect(decideWebxdcQuota(64 * 1024 * 1024, 0, 5 * 1024 * 1024))
+      .toEqual({ previousBytes: 0, nowBytes: 5 * 1024 * 1024 });
+    expect(decideWebxdcQuota(4 * 1024 * 1024, 5 * 1024 * 1024, 5 * 1024 * 1024)).toBeNull();
+  });
+
   it("shows the introduction on the first open only, then the trust card, then opens", () => {
     const trust = freshTrust();
     expect(decideWebxdcGate(facts(trust))).toEqual({ kind: "intro" });
@@ -158,13 +167,17 @@ describe("the mini app gate", () => {
 
   it("reads this version's trust note and treats any other shape as nothing stored", () => {
     expect(parseWebxdcTrust(JSON.stringify({ version: 1, intro: true, apps: { [HASH]: { name: NAME } } })))
-      .toEqual({ version: 1, intro: true, apps: { [HASH]: { name: NAME } } });
-    expect(parseWebxdcTrust(null)).toEqual({ version: 1, intro: false, apps: {} });
-    expect(parseWebxdcTrust("not json")).toEqual({ version: 1, intro: false, apps: {} });
+      .toEqual({ version: 1, intro: true, apps: { [HASH]: { name: NAME } }, quotas: {} });
+    expect(parseWebxdcTrust(null)).toEqual({ version: 1, intro: false, apps: {}, quotas: {} });
+    expect(parseWebxdcTrust("not json")).toEqual({ version: 1, intro: false, apps: {}, quotas: {} });
     expect(parseWebxdcTrust(JSON.stringify({ version: 2, intro: true, apps: {} })))
-      .toEqual({ version: 1, intro: false, apps: {} });
+      .toEqual({ version: 1, intro: false, apps: {}, quotas: {} });
     expect(parseWebxdcTrust(JSON.stringify({ version: 1, intro: true, apps: { [HASH]: { name: 1 } } })))
-      .toEqual({ version: 1, intro: false, apps: {} });
+      .toEqual({ version: 1, intro: false, apps: {}, quotas: {} });
+    const trust = freshTrust();
+    expect(trust.quota(HASH)).toBe(0);
+    trust.grantQuota(HASH, 1_048_576);
+    expect(trust.quota(HASH)).toBe(1_048_576);
   });
 });
 

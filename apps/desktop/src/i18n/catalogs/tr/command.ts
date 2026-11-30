@@ -56,6 +56,7 @@ export const commandMessages: MessageCatalog["command"] = {
     ],
     mailbox: ["Posta kutusu", "Sen yokken mesajların beklediği yer", "çevrimdışı"],
     contribution: ["Dosya paylaşımı", "Başkalarının dosyalarına ne kadar yer ayırdığın", "depolama"],
+    storage: ["Depolama", "Bu cihazdaki dosyalar ve Yapp durumu", "disk", "önbellek", "kullanım"],
     network: ["Aktarma sunucuları", "Doğrudan bağlanamayınca kullanılan sunucular", "ağ", "sunucu"],
     devices: ["Cihazlar", "Bu hesabın cihazları", "hesap yönetimi"],
     diagnostics: ["Tanılama", "Teslimat günlüğü ve cihaz tanılaması", "teslimat", "günlük"] as const,

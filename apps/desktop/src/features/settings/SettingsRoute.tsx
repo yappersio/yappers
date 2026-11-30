@@ -5,6 +5,7 @@ import { Navigate, useNavigate, useParams } from "react-router";
 import type { AppSnapshot } from "../../bridge/backend";
 import { productLocationState, productRoutePaths } from "../../app/router/routeDescriptors";
 import { ContentContributionSection } from "./ContentContributionSection";
+import { StorageSection } from "./StorageSection";
 import { SettingsAboutSection } from "./SettingsAboutSection";
 import { SettingsAccountsSection } from "./SettingsAccountsSection";
 import { SettingsHelpSection } from "./SettingsHelpSection";
@@ -76,6 +77,7 @@ export function SettingsRoute({
         {section === "privacy" && <SettingsPrivacySection accountId={account.accountId}
           onOpenBlocked={() => void navigate(`${productRoutePaths.people}/blocked`, { state: productLocationState(account.accountId) })} />}
         {section === "contribution" && <ContentContributionSection />}
+        {section === "storage" && <StorageSection />}
         {section === "voice" && <SettingsVoiceSection />}
         {section === "stickers" && <SettingsStickersSection />}
         {section === "bots" && <MyBotsSection />}

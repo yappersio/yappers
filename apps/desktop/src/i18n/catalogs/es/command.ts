@@ -55,6 +55,7 @@ export const commandMessages = {
     ] as const,
     mailbox: ["Buzón", "Donde esperan los mensajes mientras no estás", "sin conexión"] as const,
     contribution: ["Compartir archivos", "Cuánto espacio ocupas de los archivos de otros", "almacenamiento"] as const,
+    storage: ["Almacenamiento", "Archivos y estado de Yapp en este dispositivo", "disco", "caché", "uso"] as const,
     network: ["Retransmisión", "Los servidores que llevan tus conexiones", "red", "relay"] as const,
     devices: ["Dispositivos", "Los dispositivos de esta cuenta", "administración"] as const,
     diagnostics: ["Diagnóstico", "Registro de entregas y diagnóstico del dispositivo", "entrega", "registros"] as const,

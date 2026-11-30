@@ -211,9 +211,14 @@ pub use packet::{
     PacketDeliveryResponse, RecentActivityResponse,
 };
 mod content;
+mod storage;
 pub use content::{
     ContentCacheClearedResponse, ContentCacheUsageResponse, ContentResourcePolicyInput,
     ContentResourcePreviewResponse, ContentResourceSettingsResponse,
+};
+pub use storage::{
+    StorageDeleteInput, StorageDeleteResponse, StoragePruneInput, StoragePruneResponse,
+    StorageSnapshotResponse, StorageUnshareInput,
 };
 mod device_revocation;
 pub use device_revocation::{CurrentDeviceRevocationResponse, LocalDeviceBinding};

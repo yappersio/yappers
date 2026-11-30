@@ -56,19 +56,23 @@ describe("mini app bridge", () => {
       homepage: "https://yappers.io/yapps/chess",
       categories: ["games"],
       l10n: { tr: { name: "Satranç", description: null } },
+      storageQuotaBytes: 1_048_576,
     });
     expect(manifest.categories).toEqual(["games"]);
     expect(manifest.homepage).toBe("https://yappers.io/yapps/chess");
+    expect(manifest.storageQuotaBytes).toBe(1_048_576);
     expect(parseWebxdcManifest({
       description: null, author: null, homepage: "javascript:alert(1)", categories: [], l10n: {},
+      storageQuotaBytes: null,
     }).homepage).toBeNull();
     expect(manifest.l10n.tr).toEqual({ name: "Satranç", description: null });
     expect(() => parseWebxdcManifest({
       description: null, author: null, homepage: null, categories: ["other"], l10n: {},
+      storageQuotaBytes: null,
     })).toThrow();
     expect(() => parseWebxdcManifest({
       description: null, author: null, homepage: null, categories: [], l10n: {},
-      icon: "assets/icon.svg",
+      icon: "assets/icon.svg", storageQuotaBytes: null,
     })).toThrow();
   });
 

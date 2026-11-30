@@ -21,7 +21,7 @@ import {
   type WebxdcInstance,
 } from "../../bridge/webxdcBridge";
 import { catalogSourceOf } from "./catalogSources";
-import { decideWebxdcGate } from "./webxdcGate";
+import { decideWebxdcGate, decideWebxdcQuota } from "./webxdcGate";
 import { webxdcTrust } from "./webxdcTrust";
 
 /**
@@ -74,11 +74,13 @@ export type WebxdcOpenRequest = Omit<WebxdcRunner, "phase" | "errorCode" | "atte
 /** An open the safety gate stopped: the introduction, then the trust card for one bundle. */
 export interface WebxdcGate {
   request: WebxdcOpenRequest;
-  step: "intro" | "trust";
+  step: "intro" | "trust" | "storage";
   /** The bundle's hash differs from the one trusted under the same app name. */
   changed: boolean;
   /** The app's instance is one this device added from the signed catalog. */
   official: boolean;
+  /** The storage raise the storage step asks about. */
+  quota?: { previousBytes: number; nowBytes: number };
 }
 
 /** The name the gate shows for an app: the manifest's, else the file's. */
@@ -399,11 +401,27 @@ export function confirmWebxdcIntro(): void {
   });
 }
 
-/** The trust card's "I trust this app": remember this bundle's hash, then open it. */
-export function trustWebxdcApp(): void {
+/** The trust card's "I trust this app": remember this bundle's hash, then ask a
+ * storage raise or open it. */
+export function trustWebxdcApp(declaredQuotaBytes: number | null = null): void {
   const gate = webxdcStore.getState().gate;
   if (gate === null || gate.step !== "trust") return;
-  webxdcTrust.trust(gate.request.instance.bundleHash, gateAppName(gate.request));
+  const hash = gate.request.instance.bundleHash;
+  webxdcTrust.trust(hash, gateAppName(gate.request));
+  const quota = decideWebxdcQuota(declaredQuotaBytes, webxdcTrust.quota(hash));
+  if (quota !== null) {
+    webxdcStore.setState({ gate: { ...gate, step: "storage", quota } });
+    return;
+  }
+  webxdcStore.setState({ gate: null });
+  startWebxdcRunner(gate.request);
+}
+
+/** The storage card's OK: remember the quota, then open the app. */
+export function acceptWebxdcQuota(): void {
+  const gate = webxdcStore.getState().gate;
+  if (gate === null || gate.step !== "storage" || gate.quota === undefined) return;
+  webxdcTrust.grantQuota(gate.request.instance.bundleHash, gate.quota.nowBytes);
   webxdcStore.setState({ gate: null });
   startWebxdcRunner(gate.request);
 }

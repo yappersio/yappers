@@ -37,6 +37,8 @@ pub enum Request {
         bot: String,
         command: hub_bot_host::control::ControlCommand,
     },
+    /// `storage du|ls|prune|unshare|gc`: the bot's local files and Yapp state.
+    Storage { bot: String, storage: StorageAction },
     /// A script file the operator manages (never a remote owner's).
     ScriptFile { bot: String, path: String },
     /// `bot owner pair`: a one-time pairing code.
@@ -51,6 +53,26 @@ pub enum Request {
     BotAddCode { bot: String },
     /// `bot add-policy`: who may add the bot by its add code.
     BotAddPolicy { bot: String, policy: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum StorageAction {
+    Du,
+    Ls {
+        kind: Option<String>,
+    },
+    Prune {
+        older_than_ms: u64,
+        scope: Option<String>,
+        kind: Option<String>,
+    },
+    Unshare {
+        file: Option<String>,
+        chat: Option<String>,
+        unshared: bool,
+    },
+    Gc,
 }
 
 #[derive(Serialize, Deserialize)]
