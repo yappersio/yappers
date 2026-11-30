@@ -118,6 +118,9 @@ pub struct Tool {
     description: &'static str,
     needs: Needs,
     pub destructive: bool,
+    /// Waits for the owner's or operator's approval (while the settings ask for it): every
+    /// destructive tool except deleting the bot's own message.
+    pub approval: bool,
     pub read_only: bool,
     pub idempotent: bool,
 }
@@ -129,6 +132,7 @@ const fn tool(name: &'static str, class: Class, needs: Needs, description: &'sta
         description,
         needs,
         destructive: false,
+        approval: false,
         read_only: matches!(class, Class::Read | Class::Events),
         idempotent: false,
     }
@@ -136,6 +140,13 @@ const fn tool(name: &'static str, class: Class, needs: Needs, description: &'sta
 
 const fn destructive(mut tool: Tool) -> Tool {
     tool.destructive = true;
+    tool.approval = true;
+    tool
+}
+
+/// Destructive, but on the bot's own content only: no approval, as in comparable apps.
+const fn own_content(mut tool: Tool) -> Tool {
+    tool.approval = false;
     tool
 }
 
@@ -224,12 +235,12 @@ plain text and notify nobody.",
         Needs::Permission("send_message"),
         "Replace the text of a message the bot itself sent.",
     )),
-    idempotent(destructive(tool(
+    own_content(idempotent(destructive(tool(
         "delete_own_message",
         Class::Write,
         Needs::Permission("send_message"),
-        "Delete a message the bot itself sent.",
-    ))),
+        "Delete a message the bot itself sent (no approval needed: its own content).",
+    )))),
     idempotent(tool(
         "react",
         Class::React,
@@ -1047,7 +1058,7 @@ impl McpEngine {
         let spaces = self.consented_spaces().await;
         let any_destructive = TOOLS
             .iter()
-            .any(|tool| tool.destructive && spaces.iter().any(|space| space.usable(tool)));
+            .any(|tool| tool.approval && spaces.iter().any(|space| space.usable(tool)));
         TOOLS
             .iter()
             .filter(|tool| match (tool.needs, tool.name) {
@@ -1276,7 +1287,7 @@ impl McpEngine {
 
     /// Holds a destructive call for approval when the settings ask for it; `None` lets it run.
     fn hold(&self, tool: &Tool, args: &Value, approved: bool) -> Result<Option<Value>, Fail> {
-        if approved || !tool.destructive || !self.access.settings().approval_destructive {
+        if approved || !tool.approval || !self.access.settings().approval_destructive {
             return Ok(None);
         }
         let now = now_ms();
@@ -1803,9 +1814,6 @@ impl McpEngine {
                         )
                         .await?;
                     return Ok(json!({}));
-                }
-                if let Some(pending) = self.hold(tool, args, approved)? {
-                    return Ok(pending);
                 }
                 self.host
                     .execute(

@@ -677,6 +677,44 @@ async fn own_message_tools_refuse_other_authors_and_idempotency_keys_dedupe() {
     )
     .await
     .unwrap();
+    // Deleting the bot's own message is its own content: it runs at once, no approval.
+    let deletes = |fake: &Fake| fake.called(|c| matches!(c, AccountCall::Delete { .. }));
+    let deleted = call(
+        &engine,
+        &session,
+        "delete_own_message",
+        json!({"space": space(), "channel": public(), "message_id": own_message()}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(deleted, json!({}));
+    assert_eq!(deletes(&fake), 1);
+    assert!(engine.approvals().is_empty());
+    // Another author's message is refused there, and through delete_message it waits.
+    let refused = call(
+        &engine,
+        &session,
+        "delete_own_message",
+        json!({"space": space(), "channel": public(), "message_id": recent_message()}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.code, "forbidden");
+    *fake.permissions.lock().unwrap() = vec!["delete_others_messages", "send_message"];
+    let pending = call(
+        &engine,
+        &session,
+        "delete_message",
+        json!({"space": space(), "channel": public(), "message_id": recent_message()}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(pending["status"], "pending_approval");
+    assert_eq!(deletes(&fake), 1);
+    // A writer without moderation rights has nothing to approve.
+    *fake.permissions.lock().unwrap() = vec!["send_message"];
+    assert!(!names(&engine).await.contains(&"approval_status"));
+    engine.reset_meters();
     let send =
         json!({"space": space(), "channel": public(), "text": "hi", "idempotency_key": "k1"});
     let first = call(&engine, &session, "send_message", send.clone())
