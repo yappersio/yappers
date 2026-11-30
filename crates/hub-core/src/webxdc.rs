@@ -54,12 +54,15 @@ pub const WEBXDC_MAX_MANIFEST_NAME_BYTES: usize = 80;
 /// The most stored updates one read of an instance returns.
 pub const WEBXDC_UPDATE_PAGE: usize = 2_000;
 
-/// The byte quota of one instance's stored updates (sealed). The log is replicated, so it is
-/// never cut at its head (every device would cut a different prefix): past the quota the host
-/// stops admitting new updates for the instance and says so, and nothing stored is deleted.
-/// A later build may let an app mark a checkpoint update, so a host keeps the newest checkpoint
-/// and everything not causally before it ([`WEBXDC_UPDATE_EXT_CHECKPOINT`]).
-pub const WEBXDC_UPDATE_BYTES_PER_INSTANCE: u64 = 32 * 1024 * 1024;
+/// The share of one author device in one instance (YI-2): the logical bytes of its updates a
+/// host keeps, counted from the signed bodies alone, so every device judges the same. One
+/// author can no longer fill an instance for anyone else: past its share only its own later
+/// updates are refused. The instance's total is bounded by the devices that write to it (live
+/// state). The log is replicated, so it is never cut at its head: a host keeps each author
+/// device's longest prefix in author sequence order that fits its share. A later build may let
+/// an app mark a checkpoint update, so a host keeps the newest checkpoint and everything not
+/// causally before it ([`WEBXDC_UPDATE_EXT_CHECKPOINT`]).
+pub const WEBXDC_UPDATE_BYTES_PER_AUTHOR_DEVICE: u64 = 32 * 1024 * 1024;
 
 /// Reserved ext-region field of a signed app update (P-FORWARD-COMPAT, `codec.rs`): the author
 /// marks the update a checkpoint, a payload that is the whole state as of the updates its `seen`

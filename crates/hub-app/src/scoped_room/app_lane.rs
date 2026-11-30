@@ -27,8 +27,9 @@
 //! since the last pass, oldest signed first, a page of `index::APP_QUEUE_PAGE` at
 //! a time, so a pass costs the new updates. Only updates with effect apply, a
 //! blocked author's too: the app's state is one for every member, and a block only
-//! hides the card's summary line (`super::blocks`). One past the instance's byte
-//! quota stays queued (`full`); one a newer build wrote stays queued
+//! hides the card's summary line (`super::blocks`). One past its author device's
+//! share of the instance (YI-2, `WEBXDC_UPDATE_BYTES_PER_AUTHOR_DEVICE`; other authors
+//! are judged on their own shares) stays queued (`full`); one a newer build wrote stays queued
 //! (`needs_newer_app`); every other judged one leaves the queue. An update past its
 //! author's pace (contract 4.5) is
 //! never queued. A carried state is delivered before anything else (`app_carry`).
@@ -80,8 +81,8 @@ pub struct ChannelAppSync {
     pub applied: usize,
     /// Updates judged and refused by the store (bound, conflict, not JSON).
     pub refused: usize,
-    /// The instance holds its whole byte quota: updates past it stay queued until a
-    /// compaction makes room (the host says "this Yapp is full").
+    /// An author device holds its whole share of the instance (YI-2): its updates past it stay
+    /// queued until a compaction makes room. Other authors' updates still apply.
     pub full: bool,
     /// The instance starts from a carried state that is not here yet; nothing is delivered.
     pub waiting_for_state: bool,
@@ -264,8 +265,8 @@ impl ScopedRoomUseCases {
                         done.push(queued);
                     }
                     WebxdcUpdateOutcome::Duplicate => done.push(queued),
-                    // The quota is a stop, never a loss: the update stays queued and applies
-                    // after a compaction makes room. It is not refused.
+                    // Its author device's share is a stop, never a loss: the update stays
+                    // queued and applies after a compaction makes room. It is not refused.
                     WebxdcUpdateOutcome::Full => sync.full = true,
                     _ => {
                         sync.refused += 1;
@@ -340,10 +341,12 @@ impl ScopedRoomUseCases {
         if held.mode.waiting_for_state() || !held.runs_in_this_build() {
             return Err(ScopedRoomError::InvalidAppUpdate);
         }
-        // Past the instance's quota no row is admitted on any device: refuse before signing.
+        // Past this device's share of the instance no device admits its row: refuse before
+        // signing.
         if self.app.store().webxdc_state().update_quota_reached(
             record.account,
             &record.instance,
+            device.device_id(),
             payload.len(),
         )? {
             return Err(ScopedRoomError::AppStorageFull);

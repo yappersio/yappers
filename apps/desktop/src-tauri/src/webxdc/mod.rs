@@ -1271,8 +1271,9 @@ fn watch_open_view(app: &AppHandle, instance: String) {
     });
 }
 
-/// The main window event when the open Yapp's stored updates reached their quota: new updates,
-/// from anyone, are no longer saved on this device (nothing stored is deleted).
+/// The main window event when this device's updates in the open Yapp filled its share: its new
+/// updates are no longer saved (other members still write on their own shares; nothing stored is
+/// deleted).
 pub(crate) const STORAGE_FULL_EVENT: &str = "webxdc-storage-full";
 
 /// Tell the pane and the app once that the instance is full. Answers whether it was told.

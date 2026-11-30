@@ -1363,10 +1363,14 @@ impl DesktopState {
 }
 
 impl DesktopState {
-    /// Whether the instance holds its whole update quota: no new update (the largest an app may
-    /// send) is admitted on this device, from anyone, until a later build adds checkpoints.
+    /// Whether this device holds its whole share of the instance (YI-2): no new update of its
+    /// own (the largest an app may send) is admitted, until a later build adds checkpoints.
+    /// Other members still write on their own shares.
     pub(crate) fn webxdc_storage_full(&self, account: AccountId, instance: &str) -> bool {
         let Some(instance) = decode_instance_hex(instance) else {
+            return false;
+        };
+        let Ok(StartupAccount::Ready(identity)) = self.ready_account() else {
             return false;
         };
         self.app
@@ -1375,6 +1379,7 @@ impl DesktopState {
             .update_quota_reached(
                 account,
                 &instance,
+                identity.device_id(),
                 hub_core::webxdc::WEBXDC_MAX_UPDATE_BYTES,
             )
             .unwrap_or(false)

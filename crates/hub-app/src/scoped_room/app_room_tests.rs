@@ -776,7 +776,7 @@ async fn an_update_signed_in_the_old_epoch_has_no_effect_after_a_carry() {
     assert_eq!(held[1].3, br#"{"after":true}"#.to_vec());
 }
 
-/// Fills `record`'s materialized store on `account` to its byte quota with stand-in rows.
+/// Fills one stand-in author device's share of `record`'s materialized store on `account`.
 fn fill_to_quota(account: &TestAccount, record: &hub_store::WebxdcInstance) {
     let key = hub_crypto::WebxdcStorageKey::for_device(&account.device);
     let mut serial = 0_u64;
@@ -825,10 +825,11 @@ fn fill_with(
     }
 }
 
-/// Review 5.1 / 6.1: a full instance leaves later updates queued (never refused, never lost);
-/// a compaction gives the room a new epoch, where writes apply again after the carry.
+/// Hostile audit YI-2: one author device past its share fills the app for nobody else --
+/// another member's update still applies; a compaction then gives the room a new epoch, where
+/// writes apply after the carry.
 #[tokio::test]
-async fn a_full_instance_keeps_later_updates_queued_and_applies_them_after_a_carry() {
+async fn a_full_share_never_blocks_another_member_and_writes_apply_after_a_carry() {
     let owner = TestAccount::create("yd-full-owner").await;
     let bob = TestAccount::create("yd-full-bob").await;
     let (room_id, channel_id) = room_with_members_in(&owner, &[&bob], 1_000, RoomChannelType::APP);
@@ -853,18 +854,11 @@ async fn a_full_instance_keeps_later_updates_queued_and_applies_them_after_a_car
         .scoped_rooms()
         .sync_channel_app(&owner.device, &owner_app)
         .unwrap();
-    assert!(sync.full);
-    assert_eq!((sync.applied, sync.refused), (0, 0));
-    let hub_store::WebxdcPlace::AppRoom { lane_id, .. } = owner_app.place else {
-        unreachable!("an app room's instance");
-    };
-    assert_eq!(
-        crate::scoped_room::index::queued_app_updates(owner.app.store(), lane_id, None, usize::MAX)
-            .unwrap()
-            .len(),
-        1,
-        "the update past the quota stays queued"
+    assert!(
+        !sync.full,
+        "another device's full share fills nothing for Bob"
     );
+    assert_eq!((sync.applied, sync.refused), (1, 0));
     let state = br#"{"compacted":true}"#;
     let carried = compact(&owner, room_id, channel_id, (&bytes, &bundle), state, 2_300).await;
     share_room(&owner, &bob, room_id, channel_id);
