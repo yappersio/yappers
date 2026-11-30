@@ -67,7 +67,7 @@ export function createScopedContext(world, host) {
     // can be shot.
     activitySettings: {
       enabled: world.scenario === "activity-status",
-      shareWith: "everyone",
+      shareWith: "friends",
       spaceIds: [],
       hiddenApps: [],
       shareMusic: true,

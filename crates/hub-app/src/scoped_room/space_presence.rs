@@ -530,8 +530,13 @@ struct RoomBook {
     expiries: BTreeSet<(u64, (AccountId, DeviceId))>,
     floor_keeps: BTreeSet<(u64, (AccountId, DeviceId))>,
     /// Each account's last-seen evidence -- its newest valid state, with its
-    /// clamped creation time -- which is its tombstone when `HIDDEN`.
+    /// clamped creation time -- which is its tombstone when `HIDDEN`. The
+    /// stored form is reduced; it never holds an activity label.
     last_seen: BTreeMap<AccountId, RoomScopedLastSeen>,
+    /// The full signed state behind each in-memory last seen, for a cold
+    /// peer's evidence request only. Never loaded from or written to the
+    /// store, so a restart cannot bring an old activity back.
+    last_seen_proof: BTreeMap<AccountId, SignedPresenceState>,
     /// Whether the Space's stored last seen was read ([`load_last_seen`]).
     loaded: bool,
     /// When the book next prunes the last seen past the retention, once it
@@ -699,7 +704,7 @@ struct Floor {
 
 /// Whether `seen` is a tombstone: a `HIDDEN` state.
 fn is_tombstone(seen: &RoomScopedLastSeen) -> bool {
-    seen.state.unsigned.flags.contains(PresenceFlags::HIDDEN)
+    seen.is_tombstone()
 }
 
 /// Whether `seen` is still within the retention at `now_ms`.
@@ -961,7 +966,7 @@ impl RoomBook {
             && self
                 .last_seen
                 .get(&account_id)
-                .is_some_and(|seen| is_retained(seen, now_ms) && !quiet(seen.state.unsigned.flags))
+                .is_some_and(|seen| is_retained(seen, now_ms) && !quiet(seen.flags))
             && !self
                 .held
                 .range(device_range(account_id))
@@ -1055,9 +1060,9 @@ impl RoomBook {
             .last_seen
             .get(&unsigned.account_id)
             .filter(|seen| is_tombstone(seen))
-            .map(|seen| &seen.state.unsigned)
+            .map(RoomScopedLastSeen::unsigned)
             .filter(|tombstone| tombstone.device_id == unsigned.device_id)
-            .is_none_or(|tombstone| unsigned.supersedes(tombstone));
+            .is_none_or(|tombstone| unsigned.supersedes(&tombstone));
         over_held && over_tombstone
     }
 
@@ -1148,14 +1153,14 @@ impl RoomBook {
             return false;
         }
         let account_id = state.unsigned.account_id;
-        let seen = RoomScopedLastSeen {
-            last_seen_ms: seen_ms,
-            state,
-        };
+        let seen = RoomScopedLastSeen::of_state(seen_ms, &state);
         if is_tombstone(&seen) {
             change.persist.push(seen.clone());
             self.sync_due = true;
         }
+        // The full state is only for a cold peer's evidence request during
+        // this book's life; the stored row is the reduced record above.
+        self.last_seen_proof.insert(account_id, state);
         self.last_seen.insert(account_id, seen);
         true
     }
@@ -1242,6 +1247,7 @@ impl RoomBook {
             .collect();
         for account_id in past {
             self.last_seen.remove(&account_id);
+            self.last_seen_proof.remove(&account_id);
             self.refresh(account_id, now_ms, false, change);
         }
     }
@@ -1275,6 +1281,7 @@ impl RoomBook {
             if self.last_seen.remove(account_id).is_some() {
                 change.erase.push(*account_id);
             }
+            self.last_seen_proof.remove(account_id);
             change.changed |= self.shown.remove(account_id).is_some();
             self.answered.remove(account_id);
             self.next_page.remove(account_id);
@@ -2404,7 +2411,8 @@ impl ScopedSpacePresence {
                 .filter(|(account_id, seen)| {
                     !room.online(**account_id, now_ms) && is_retained(seen, now_ms)
                 })
-                .map(|(_, seen)| seen.state.clone());
+                .filter_map(|(account_id, _)| room.last_seen_proof.get(account_id))
+                .cloned();
             states.extend(offline);
         }
         states.retain(|state| after.is_none_or(|after| state.unsigned.account_id > after));
@@ -2518,8 +2526,11 @@ impl ScopedSpacePresence {
             .get_or_insert(now_ms.saturating_add(LAST_SEEN_PRUNE_INTERVAL_MS));
         let mut change = RoomChange::default();
         for row in rows {
-            let account_id = row.state.unsigned.account_id;
-            if room.outranks(&row.state.unsigned, row.last_seen_ms) {
+            let account_id = row.account_id;
+            if room.outranks(&row.unsigned(), row.last_seen_ms) {
+                // The stored row has no signed proof; never answer a peer
+                // with proof older than the row that just won.
+                room.last_seen_proof.remove(&account_id);
                 room.last_seen.insert(account_id, row);
                 room.refresh(account_id, now_ms, false, &mut change);
             }
@@ -4199,14 +4210,14 @@ fn is_live_at(unsigned: &PresenceStateUnsigned, now_ms: u64) -> bool {
 
 /// Whether `state` carries its author device's signature, by the device's
 /// key in its account's current manifest.
-fn signed_by_member_device(app: &Arc<HubApp>, state: &SignedPresenceState) -> bool {
-    let unsigned = &state.unsigned;
-    let Ok(authority) = app
+fn current_member_device(
+    app: &Arc<HubApp>,
+    unsigned: &PresenceStateUnsigned,
+) -> Option<hub_core::manifest::ActiveDeviceEntry> {
+    let authority = app
         .scoped_rooms()
         .resolve_authority(unsigned.room_id, unsigned.account_id)
-    else {
-        return false;
-    };
+        .ok()?;
     authority
         .current_manifest()
         .id_body
@@ -4217,9 +4228,19 @@ fn signed_by_member_device(app: &Arc<HubApp>, state: &SignedPresenceState) -> bo
             entry.device_id == unsigned.device_id
                 && entry.device_generation == unsigned.device_generation
         })
-        .is_some_and(|entry| {
-            hub_crypto::verify_presence_state_signature(entry.signing_public_key, state).is_ok()
-        })
+        .cloned()
+}
+
+/// A reduced stored row carries no signature: it is trusted only while the
+/// device it names is still active in the author's current manifest.
+fn member_device_is_active(app: &Arc<HubApp>, unsigned: &PresenceStateUnsigned) -> bool {
+    current_member_device(app, unsigned).is_some()
+}
+
+fn signed_by_member_device(app: &Arc<HubApp>, state: &SignedPresenceState) -> bool {
+    current_member_device(app, &state.unsigned).is_some_and(|entry| {
+        hub_crypto::verify_presence_state_signature(entry.signing_public_key, state).is_ok()
+    })
 }
 
 /// A fresh random seed for a Space's gossip tree.
@@ -4390,7 +4411,8 @@ impl ScopedRoomUseCases {
                     .filter(|last| is_retained(last, now_ms))
                 {
                     evidence.push(ContactPresenceEvidence {
-                        state: last.state.clone(),
+                        unsigned: last.unsigned(),
+                        proof: room.last_seen_proof.get(&peer).cloned(),
                         last_seen_ms: (!is_tombstone(last)).then_some(last.last_seen_ms),
                         online: room.session_online(peer, now_ms),
                         activity: None,
@@ -4399,7 +4421,8 @@ impl ScopedRoomUseCases {
                 for (_, held) in room.held.range(device_range(peer)) {
                     if now_ms < held.expires_at_ms() {
                         evidence.push(ContactPresenceEvidence {
-                            state: held.state.clone(),
+                            unsigned: held.state.unsigned.clone(),
+                            proof: Some(held.state.clone()),
                             last_seen_ms: None,
                             online: held.is_online(now_ms),
                             activity: held.state.unsigned.ext.activity.clone(),
@@ -4410,7 +4433,10 @@ impl ScopedRoomUseCases {
         }
         // A session ending on peer-key retirement leaves held presence until expiry. Revalidate each
         // signed candidate against the current resolved manifest instead of treating that cache as authority.
-        evidence.retain(|candidate| signed_by_member_device(&self.app, &candidate.state));
+        evidence.retain(|candidate| match &candidate.proof {
+            Some(state) => signed_by_member_device(&self.app, state),
+            None => member_device_is_active(&self.app, &candidate.unsigned),
+        });
         let blocked = super::blocks::blocked_accounts(&self.app);
         let (visible_online, hidden_accounts, known, seen, activities) =
             contact_evidence_sets(&evidence);
@@ -4437,7 +4463,11 @@ impl ScopedRoomUseCases {
 
 #[derive(Clone)]
 struct ContactPresenceEvidence {
-    state: SignedPresenceState,
+    unsigned: PresenceStateUnsigned,
+    /// The signed state behind a held observation, when this device still
+    /// has one; a loaded reduced row has none and is checked by its active
+    /// device identity instead.
+    proof: Option<SignedPresenceState>,
     last_seen_ms: Option<u64>,
     online: bool,
     activity: Option<PresenceActivity>,
@@ -4474,7 +4504,7 @@ type ContactEvidenceSets = (
 fn contact_evidence_sets(evidence: &[ContactPresenceEvidence]) -> ContactEvidenceSets {
     let mut devices = BTreeMap::<(AccountId, DeviceId, u32), Vec<&ContactPresenceEvidence>>::new();
     for candidate in evidence {
-        let state = &candidate.state.unsigned;
+        let state = &candidate.unsigned;
         devices
             .entry((state.account_id, state.device_id, state.device_generation))
             .or_default()
@@ -4488,21 +4518,15 @@ fn contact_evidence_sets(evidence: &[ContactPresenceEvidence]) -> ContactEvidenc
     for ((peer, _, _), candidates) in devices {
         let barriers: Vec<_> = candidates
             .iter()
-            .filter(|candidate| {
-                candidate
-                    .state
-                    .unsigned
-                    .flags
-                    .contains(PresenceFlags::HIDDEN)
-            })
+            .filter(|candidate| candidate.unsigned.flags.contains(PresenceFlags::HIDDEN))
             .collect();
         let mut visible = false;
         for candidate in &candidates {
-            let state = &candidate.state.unsigned;
+            let state = &candidate.unsigned;
             if state.flags.contains(PresenceFlags::HIDDEN)
                 || !barriers
                     .iter()
-                    .all(|hidden| contact_supersedes_hidden(state, &hidden.state.unsigned))
+                    .all(|hidden| contact_supersedes_hidden(state, &hidden.unsigned))
             {
                 continue;
             }
@@ -5096,20 +5120,49 @@ mod tests {
             (false, Some(NOW + 5_000))
         );
         assert_eq!(effects.persist.len(), 1);
-        assert_eq!(effects.persist[0].last_seen_ms, NOW + 5_000);
-        assert_eq!(effects.persist[0].state, offline);
+        assert_eq!(
+            effects.persist[0],
+            RoomScopedLastSeen::of_state(NOW + 5_000, &offline)
+        );
 
         let flags = PresenceFlags::OFFLINE | PresenceFlags::HIDDEN;
         let hidden = state(1, 1, 1, 3, flags, NOW + 6_000);
         let effects = presence.admit(room(), vec![hidden.clone()], Vec::new(), NOW + 6_000);
-        let tombstone = RoomScopedLastSeen {
-            last_seen_ms: NOW + 6_000,
-            state: hidden,
-        };
+        let tombstone = RoomScopedLastSeen::of_state(NOW + 6_000, &hidden);
         assert!(effects.erase.is_empty(), "hiding erases nothing");
         assert_eq!(effects.persist, vec![tombstone.clone()]);
         assert_eq!(shown(&presence, alice, NOW + 6_000), (false, None));
         assert_eq!(presence.last_seen_of(room(), alice), Some(tombstone));
+    }
+
+    #[test]
+    fn an_activity_is_not_persisted_with_the_last_seen() {
+        let directory = tempfile::tempdir().expect("create a data directory");
+        let app = HubApp::open(Some(directory.path())).expect("open app");
+        let presence = ScopedSpacePresence::default();
+        let mut offline = state(1, 1, 1, 1, PresenceFlags::OFFLINE, NOW + 5_000);
+        offline.unsigned.ext.activity = Some(activity("A private song"));
+        let effects = presence.admit(room(), vec![offline.clone()], Vec::new(), NOW + 5_000);
+        effects.apply(&app);
+
+        let stored = app
+            .store()
+            .room_scoped_last_seen(room())
+            .expect("read the stored last seen");
+        assert_eq!(stored.len(), 1);
+        assert_eq!(
+            stored[0],
+            RoomScopedLastSeen::of_state(NOW + 5_000, &offline)
+        );
+        assert!(
+            !format!("{stored:?}").contains("A private song"),
+            "the persisted row carries no activity label"
+        );
+        assert_eq!(
+            shown(&presence, account(1), NOW + 5_000),
+            (false, Some(NOW + 5_000)),
+            "the last-seen UI reads the same time"
+        );
     }
 
     /// Review finding P-2: a tombstone refuses every older evidence and
@@ -5131,10 +5184,7 @@ mod tests {
         assert_eq!(shown(&presence, alice, NOW + 2_000), (false, None));
 
         let restarted = ScopedSpacePresence::default();
-        let tombstone = RoomScopedLastSeen {
-            last_seen_ms: NOW + 1_000,
-            state: hidden,
-        };
+        let tombstone = RoomScopedLastSeen::of_state(NOW + 1_000, &hidden);
         restarted.load(room(), vec![tombstone], NOW + 2_000);
         assert!(
             !restarted.wants(room(), &online.unsigned, true, NOW + 2_000),
@@ -5166,10 +5216,7 @@ mod tests {
         presence
             .admit(room(), batch, Vec::new(), NOW + 2_000)
             .apply(&app);
-        let newer = RoomScopedLastSeen {
-            last_seen_ms: NOW + 2_000,
-            state: offline,
-        };
+        let newer = RoomScopedLastSeen::of_state(NOW + 2_000, &offline);
         let stored = app
             .store()
             .room_scoped_last_seen(room())
@@ -5519,10 +5566,8 @@ mod tests {
     #[test]
     fn last_seen_past_the_retention_is_hidden_and_pruned_daily() {
         let presence = ScopedSpacePresence::default();
-        let seen = RoomScopedLastSeen {
-            last_seen_ms: NOW,
-            state: state(1, 1, 1, 1, PresenceFlags::OFFLINE, NOW),
-        };
+        let seen =
+            RoomScopedLastSeen::of_state(NOW, &state(1, 1, 1, 1, PresenceFlags::OFFLINE, NOW));
         let loaded_ms = NOW + LAST_SEEN_RETENTION_MS - 3_600_000;
         presence.load(room(), vec![seen.clone()], loaded_ms);
         assert_eq!(shown(&presence, account(1), loaded_ms), (false, Some(NOW)));
@@ -5615,10 +5660,7 @@ mod tests {
         assert!(presence.runs(room(), &wake));
 
         let effects = presence.network_stopped();
-        let seen = RoomScopedLastSeen {
-            last_seen_ms: NOW,
-            state: online,
-        };
+        let seen = RoomScopedLastSeen::of_state(NOW, &online);
         assert_eq!(effects.persist, vec![seen]);
         assert!(effects.publish.contains(&room()));
         assert!(
@@ -5642,10 +5684,7 @@ mod tests {
         let hidden = state(1, 1, 1, 2, flags, NOW + 150_000);
         let receipt_ms = NOW + 30_000;
         presence.admit(room(), vec![hidden.clone()], Vec::new(), receipt_ms);
-        let tombstone = RoomScopedLastSeen {
-            last_seen_ms: receipt_ms,
-            state: hidden,
-        };
+        let tombstone = RoomScopedLastSeen::of_state(receipt_ms, &hidden);
         assert_eq!(
             presence.last_seen_of(room(), account(1)),
             Some(tombstone.clone())

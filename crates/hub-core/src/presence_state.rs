@@ -161,19 +161,109 @@ pub struct PresenceActivity {
     pub started_at_ms: Option<u64>,
 }
 
+/// Whether `character` is a Unicode format (Cf), bidi-control, zero-width or
+/// line/paragraph separator character: these are never part of a display
+/// name and can hide or reorder what people read.
+fn forbidden_activity_label_char(character: char) -> bool {
+    matches!(
+        character as u32,
+        0x00AD
+            | 0x0600..=0x0605
+            | 0x061C
+            | 0x06DD
+            | 0x070F
+            | 0x0890..=0x0891
+            | 0x08E2
+            | 0x180B..=0x180F
+            | 0x200B..=0x200F
+            | 0x202A..=0x202E
+            | 0x2060..=0x2064
+            | 0x2066..=0x206F
+            | 0xFE00..=0xFE0F
+            | 0xFEFF
+            | 0xFFF9..=0xFFFB
+            | 0x110BD
+            | 0x110CD
+            | 0x13430..=0x1343F
+            | 0x1BCA0..=0x1BCA3
+            | 0x1D173..=0x1D17A
+            | 0xE0001
+            | 0xE0020..=0xE007F
+            | 0xE0100..=0xE01EF
+    ) || character.is_control()
+        || matches!(character, '\u{2028}' | '\u{2029}')
+}
+
+/// Whether a label token is a URL (the brief's `scheme://` or `www.` form):
+/// never shared, because a media title may carry a private address.
+fn activity_label_has_url(label: &str) -> bool {
+    label.split_whitespace().any(|token| {
+        let folded = token.to_lowercase();
+        folded.contains("://") || folded.contains("www.")
+    })
+}
+
+fn truncate_activity_label(label: &str) -> String {
+    if label.len() <= PRESENCE_ACTIVITY_LABEL_BYTES {
+        return label.to_owned();
+    }
+    let mut end = PRESENCE_ACTIVITY_LABEL_BYTES;
+    while !label.is_char_boundary(end) {
+        end -= 1;
+    }
+    label[..end].trim_end().to_owned()
+}
+
+/// A display name with no format/bidi/zero-width characters and no URL
+/// tokens, its whitespace folded, truncated to the label bound. Local senders
+/// clean this way; a received label carrying any such text is refused by
+/// [`PresenceActivity::validate_shape`].
+fn clean_activity_label(label: &str) -> String {
+    let without_format: String = label
+        .chars()
+        .filter(|character| !forbidden_activity_label_char(*character))
+        .collect();
+    let mut cleaned = String::new();
+    for token in without_format.split_whitespace() {
+        let folded = token.to_lowercase();
+        if folded.contains("://") || folded.contains("www.") {
+            continue;
+        }
+        if !cleaned.is_empty() {
+            cleaned.push(' ');
+        }
+        cleaned.push_str(token);
+    }
+    truncate_activity_label(cleaned.trim())
+}
+
 impl PresenceActivity {
     pub const PLAYING: u8 = 0;
     pub const LISTENING: u8 = 1;
     pub const USING: u8 = 2;
 
+    /// A local display name made safe for signing: format and bidi
+    /// characters removed, URL tokens dropped, whitespace folded, bounded
+    /// and shape-validated. `None` when nothing displayable remains.
+    #[must_use]
+    pub fn from_display_name(kind: u8, name: &str, started_at_ms: Option<u64>) -> Option<Self> {
+        let label = BoundedString::new(clean_activity_label(name)).ok()?;
+        let activity = Self {
+            kind,
+            label,
+            started_at_ms,
+        };
+        activity.validate_shape().ok().map(|()| activity)
+    }
+
     /// The label must hold something besides whitespace and may carry no
-    /// control character (a display name, not a terminal dump).
+    /// control/format/bidi/zero-width character or URL.
     pub fn validate_shape(&self) -> Result<(), PresenceStateShapeError> {
         let label = self.label.as_str();
         if label.trim().is_empty() {
             return Err(PresenceStateShapeError::EmptyActivityLabel);
         }
-        if label.chars().any(char::is_control) {
+        if label.chars().any(forbidden_activity_label_char) || activity_label_has_url(label) {
             return Err(PresenceStateShapeError::InvalidActivityLabel);
         }
         if self.started_at_ms == Some(0) {
@@ -555,6 +645,48 @@ mod activity_forward_compat {
             unsigned(ext).validate_shape(),
             Err(PresenceStateShapeError::InvalidActivityStart)
         );
+    }
+
+    #[test]
+    fn a_bidi_or_url_label_is_refused_on_receive_and_cleaned_on_send() {
+        for label in [
+            "bad\u{202E}name",
+            "zero\u{200B}width",
+            "Song https://example.com/private",
+            "Song WWW.example.com",
+        ] {
+            let mut ext = ext_with_activity(8);
+            ext.activity.as_mut().unwrap().label = BoundedString::new(label.to_owned()).unwrap();
+            assert_eq!(
+                unsigned(ext).validate_shape(),
+                Err(PresenceStateShapeError::InvalidActivityLabel),
+                "{label:?} must be refused"
+            );
+        }
+
+        let cleaned = PresenceActivity::from_display_name(
+            PresenceActivity::PLAYING,
+            "Song\u{202E} https://example.com/private www.example.com  ",
+            Some(1_800_000_000_000),
+        )
+        .expect("the display name still holds words");
+        assert_eq!(cleaned.label.as_str(), "Song");
+        assert_eq!(
+            PresenceActivity::from_display_name(
+                PresenceActivity::PLAYING,
+                "https://example.com",
+                None,
+            ),
+            None
+        );
+
+        let long = format!(
+            "{} https://example.com",
+            "x".repeat(PRESENCE_ACTIVITY_LABEL_BYTES)
+        );
+        let cleaned = PresenceActivity::from_display_name(PresenceActivity::USING, &long, None)
+            .expect("the long word is truncated");
+        assert_eq!(cleaned.label.len(), PRESENCE_ACTIVITY_LABEL_BYTES);
     }
 
     #[test]

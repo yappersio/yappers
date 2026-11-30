@@ -205,8 +205,12 @@ pub(crate) fn spawn(app: AppHandle, runtime: &std::sync::Arc<crate::account_host
             let Some(account_id) = state.event_account_id() else {
                 continue;
             };
+            let activity_audience_changed = batch.activity_audience_changed();
             let trace = received_at.map(|received| BatchTrace::new(received, &batch));
             let Some(prepared) = batch.prepare_for(account_id) else {
+                if activity_audience_changed {
+                    state.refresh_activity_audience().await;
+                }
                 continue;
             };
             // MC3 F1-b: a refresh runs apart, and this batch goes out now.
@@ -228,6 +232,9 @@ pub(crate) fn spawn(app: AppHandle, runtime: &std::sync::Arc<crate::account_host
                 continue;
             };
             state.prune_poke_mutes();
+            if activity_audience_changed {
+                state.refresh_activity_audience().await;
+            }
             if let Some(trace) = trace {
                 trace.emitted(revision, &prepared, applying);
             }
@@ -476,6 +483,25 @@ impl InvalidationBatch {
             full,
             ..Self::default()
         }
+    }
+
+    /// Whether this batch may change who is in a friends-only audience: the
+    /// account's contacts or a Space's membership. Presence changes do not
+    /// change the audience; the desktop recomputes before the batch goes on.
+    pub(crate) fn activity_audience_changed(&self) -> bool {
+        self.full
+            || self.invalidations.iter().any(|invalidation| {
+                invalidation.scopes.as_slice().iter().any(|scope| {
+                    matches!(
+                        scope,
+                        StateInvalidationScope::AccountProjection
+                            | StateInvalidationScope::ContactProfiles
+                            | StateInvalidationScope::SpaceList
+                            | StateInvalidationScope::Space { .. }
+                            | StateInvalidationScope::SpaceMember { .. }
+                    )
+                })
+            })
     }
 
     pub(crate) fn push(
@@ -805,6 +831,38 @@ mod tests {
             account_id,
             scopes: BoundedInvalidationScopes::try_from_scopes(scopes).unwrap(),
         }
+    }
+
+    #[test]
+    fn membership_and_contact_batches_refresh_the_activity_audience() {
+        let account_id = account(1);
+        let room_id = RoomId::from_bytes([3; 32]);
+        for scope in [
+            StateInvalidationScope::SpaceMember {
+                room_id,
+                account_id: account(2),
+            },
+            StateInvalidationScope::Space { room_id },
+            StateInvalidationScope::AccountProjection,
+            StateInvalidationScope::ContactProfiles,
+        ] {
+            let mut batch = InvalidationBatch::new(false);
+            batch.push(event(1, account_id, [scope]), &mut None);
+            assert!(batch.activity_audience_changed());
+        }
+
+        let mut conversation = InvalidationBatch::new(false);
+        conversation.push(
+            event(
+                1,
+                account_id,
+                [StateInvalidationScope::Conversation {
+                    peer_account_id: account(2),
+                }],
+            ),
+            &mut None,
+        );
+        assert!(!conversation.activity_audience_changed());
     }
 
     /// B5: a channel whose change includes a new mention of the reader is named once, as

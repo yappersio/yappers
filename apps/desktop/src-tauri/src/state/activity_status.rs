@@ -10,12 +10,14 @@
 //! Nothing is persisted on the wire; the settings below are local. The master
 //! switch is off by default, a hidden app and music's own switch are filtered
 //! before anything is shared, and "friends" shares only in Spaces whose
-//! other current members are all accepted friends.
+//! other current members are all accepted friends. Music is read only from
+//! the allow-listed players below, never from a browser: a browser tab's
+//! media title can name anything the person watches.
 //!
 //! ## Settings
 //!
 //! `activity-settings.json` in the data directory. A missing file is the
-//! private default (off, everyone while it is on, music on). A corrupt file
+//! private default (off, friends while it is on, music on). A corrupt file
 //! is logged and falls back to the same default, never failing the app open.
 //! Bounds: [`MAX_ACTIVITY_HIDDEN_APPS`] hidden keys, [`MAX_ACTIVITY_CUSTOM_APPS`]
 //! custom entries, [`MAX_ACTIVITY_SPACES`] chosen Space ids; each custom name
@@ -31,7 +33,7 @@ use std::{
 };
 
 use hub_app::{PresenceActivity, ScopedActivityAudience};
-use hub_core::{bounded::BoundedString, limits::PRESENCE_ACTIVITY_LABEL_BYTES};
+use hub_core::ids::{AccountId, RoomId};
 use serde::{Deserialize, Serialize};
 
 use super::settings_file::{read_settings_file, write_settings_file};
@@ -51,6 +53,65 @@ pub(crate) const MAX_ACTIVITY_SPACES: usize = 256;
 pub(crate) const MAX_ACTIVITY_CUSTOM_NAME_BYTES: usize = 64;
 /// Bound class: one custom entry's executable match, a local preference.
 pub(crate) const MAX_ACTIVITY_CUSTOM_MATCH_BYTES: usize = 128;
+
+/// The only players whose media sessions may be shared, as normalized
+/// markers matched case- and punctuation-insensitively against the Windows
+/// AUMID or the Linux MPRIS bus name. Spotify, Apple Music/iTunes,
+/// foobar2000, VLC, MusicBee, Winamp, AIMP, Tidal, Deezer, YouTube Music's
+/// desktop app and Amazon Music. Browsers and other video players are not
+/// here by design.
+const MUSIC_SOURCE_ALLOWLIST: &[&str] = &[
+    "spotify",
+    "applemusic",
+    "itunes",
+    "foobar2000",
+    "vlc",
+    "musicbee",
+    "winamp",
+    "aimp",
+    "tidal",
+    "deezer",
+    "youtubemusic",
+    "ytmdesktop",
+    "amazonmusic",
+];
+
+/// The friends-only audience: a room is eligible only while every current
+/// member is the local account or an accepted friend. Pure, so a membership
+/// change is judged the same way on an event as on the 15 s sample.
+fn friends_only_rooms(
+    rooms: impl IntoIterator<Item = (RoomId, Vec<(AccountId, bool)>)>,
+    friends: &BTreeSet<AccountId>,
+) -> BTreeSet<RoomId> {
+    rooms
+        .into_iter()
+        .filter(|(_, members)| {
+            members
+                .iter()
+                .all(|(account_id, is_local)| *is_local || friends.contains(account_id))
+        })
+        .map(|(room_id, _)| room_id)
+        .collect()
+}
+
+fn normalize_music_source(source: &str) -> String {
+    source
+        .chars()
+        .flat_map(char::to_lowercase)
+        .filter(|character| character.is_alphanumeric())
+        .collect()
+}
+
+/// Whether `source`, a Windows AUMID or an MPRIS bus name, is one of the
+/// allow-listed players. A browser or unknown player is never a music
+/// source, whatever its title says.
+pub(crate) fn is_allowed_music_source(source: &str) -> bool {
+    let normalized = normalize_music_source(source);
+    !normalized.is_empty()
+        && MUSIC_SOURCE_ALLOWLIST
+            .iter()
+            .any(|allowed| normalized.contains(allowed))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -106,7 +167,7 @@ impl Default for ActivitySettings {
     fn default() -> Self {
         Self {
             enabled: false,
-            share_with: ActivityShareWith::Everyone,
+            share_with: ActivityShareWith::Friends,
             space_ids: Vec::new(),
             hidden_apps: Vec::new(),
             share_music: true,
@@ -216,6 +277,10 @@ fn normalize_name(name: &str) -> String {
     base.trim().to_owned()
 }
 
+fn normalize_title(title: &str) -> String {
+    title.trim().to_lowercase()
+}
+
 fn custom_key(entry: &CustomActivity) -> String {
     format!("custom:{}", normalize_name(&entry.executable))
 }
@@ -238,7 +303,7 @@ pub(crate) fn choose_activity(
     now_ms: u64,
 ) -> Option<DetectedActivity> {
     if settings.share_music
-        && let Some(music) = music
+        && let Some(music) = music.filter(|music| is_allowed_music_source(&music.source))
     {
         let title = music.title.trim();
         if !title.is_empty() {
@@ -248,7 +313,13 @@ pub(crate) fn choose_activity(
                 .map(|position| now_ms.saturating_sub(position))
                 .or(Some(now_ms));
             return Some(DetectedActivity {
-                key: format!("music:{}", normalize_name(&music.source)),
+                // Source + title: a track change resets the start time even
+                // when the same player keeps playing.
+                key: format!(
+                    "music:{}:{}",
+                    normalize_name(&music.source),
+                    normalize_title(title)
+                ),
                 name: title.to_owned(),
                 kind: ActivityKind::Listening,
                 started_at_ms,
@@ -311,20 +382,10 @@ pub(crate) fn keep_started(
     }
 }
 
-fn truncate_label(name: &str) -> String {
-    if name.len() <= PRESENCE_ACTIVITY_LABEL_BYTES {
-        return name.to_owned();
-    }
-    let mut end = PRESENCE_ACTIVITY_LABEL_BYTES;
-    while !name.is_char_boundary(end) {
-        end -= 1;
-    }
-    name[..end].trim_end().to_owned()
-}
-
 /// What others may see of `detected` under `settings` (pure): the master
 /// switch off sends nothing, a hidden key sends nothing, music off sends no
-/// listening activity, and the label is bounded before it is signed.
+/// listening activity, and the label is cleaned, bounded and validated
+/// before it is signed.
 pub(crate) fn shareable_activity(
     settings: &ActivitySettings,
     detected: Option<&DetectedActivity>,
@@ -343,15 +404,11 @@ pub(crate) fn shareable_activity(
     if detected.kind == ActivityKind::Listening && !settings.share_music {
         return None;
     }
-    let label = truncate_label(detected.name.trim());
-    let label = BoundedString::new(label).ok()?;
-    let activity = PresenceActivity {
-        kind: detected.kind.wire(),
-        label,
-        started_at_ms: detected.started_at_ms,
-    };
-    activity.validate_shape().ok()?;
-    Some(activity)
+    PresenceActivity::from_display_name(
+        detected.kind.wire(),
+        &detected.name,
+        detected.started_at_ms,
+    )
 }
 
 /// A view of one catalog entry for Settings' hide list.
@@ -533,6 +590,18 @@ impl DesktopState {
         Ok(saved)
     }
 
+    /// A membership or friendship change: recompute the friends-only
+    /// audience now and clear or add the activity in each Space before its
+    /// next state is announced. No process sample is taken.
+    pub async fn refresh_activity_audience(&self) {
+        let settings = self.activity_settings();
+        if !settings.enabled {
+            return;
+        }
+        let view = self.activity_status.view();
+        self.apply_viewed_activity(&view, &settings);
+    }
+
     /// One sample: read the process list and media session when enabled,
     /// match, keep the start time, and publish what others may see.
     pub async fn activity_tick(&self) -> Result<ActivityStatusView, DesktopStateError> {
@@ -570,17 +639,15 @@ impl DesktopState {
 
     fn apply_viewed_activity(&self, view: &ActivityStatusView, settings: &ActivitySettings) {
         let activity = view.activity.as_ref().and_then(|view| {
-            let label = BoundedString::new(view.name.clone()).ok()?;
-            let activity = PresenceActivity {
-                kind: match view.kind {
+            PresenceActivity::from_display_name(
+                match view.kind {
                     ActivityKind::Playing => PresenceActivity::PLAYING,
                     ActivityKind::Listening => PresenceActivity::LISTENING,
                     ActivityKind::Using => PresenceActivity::USING,
                 },
-                label,
-                started_at_ms: view.started_at_ms,
-            };
-            activity.validate_shape().ok().map(|()| activity)
+                &view.name,
+                view.started_at_ms,
+            )
         });
         if let Err(error) = self.apply_activity(activity, settings) {
             tracing::debug!(?error, "activity status was not applied to presence");
@@ -624,24 +691,27 @@ impl DesktopState {
                     // fail closed rather than sharing with a whole Space.
                     _ => return Ok(ScopedActivityAudience::Rooms(BTreeSet::new())),
                 };
-                let mut rooms = BTreeSet::new();
                 let known = self
                     .app
                     .store()
                     .room_scoped_known_rooms()
                     .map_err(|_| DesktopStateError::ActivityStatusUnavailable)?;
+                let mut rooms = Vec::new();
                 for room_id in known.into_iter().take(32) {
                     let Ok(members) = self.app.scoped_rooms().space_members(room_id) else {
                         continue;
                     };
-                    if members
-                        .iter()
-                        .all(|member| member.is_local || friends.contains(&member.account_id))
-                    {
-                        rooms.insert(room_id);
-                    }
+                    rooms.push((
+                        room_id,
+                        members
+                            .into_iter()
+                            .map(|member| (member.account_id, member.is_local))
+                            .collect(),
+                    ));
                 }
-                Ok(ScopedActivityAudience::Rooms(rooms))
+                Ok(ScopedActivityAudience::Rooms(friends_only_rooms(
+                    rooms, &friends,
+                )))
             }
         }
     }
@@ -799,6 +869,15 @@ mod platform {
             let Ok(session) = sessions.GetAt(index) else {
                 continue;
             };
+            // The source is checked before the media properties are read:
+            // a browser tab's title never enters this device's activity.
+            let source = session
+                .SourceAppUserModelId()
+                .map(|source| source.to_string())
+                .unwrap_or_default();
+            if !super::is_allowed_music_source(&source) {
+                continue;
+            }
             let playing = session
                 .GetPlaybackInfo()
                 .ok()
@@ -816,10 +895,6 @@ mod platform {
             let title = properties
                 .Title()
                 .map(|title| title.to_string())
-                .unwrap_or_default();
-            let source = session
-                .SourceAppUserModelId()
-                .map(|source| source.to_string())
                 .unwrap_or_default();
             let position_ms = session
                 .GetTimelineProperties()
@@ -864,6 +939,7 @@ mod platform {
         let mut players: Vec<String> = names
             .into_iter()
             .filter(|name| name.starts_with("org.mpris.MediaPlayer2."))
+            .filter(|name| super::is_allowed_music_source(name))
             .collect();
         players.sort();
         for name in players {
@@ -936,6 +1012,7 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hub_core::limits::PRESENCE_ACTIVITY_LABEL_BYTES;
 
     fn settings() -> ActivitySettings {
         ActivitySettings {
@@ -1058,6 +1135,120 @@ mod tests {
         off.share_music = false;
         let found = choose_activity(&["cs2.exe".to_owned()], Some(&music), &off, 1).unwrap();
         assert_eq!(found.key, "game.cs2");
+    }
+
+    #[test]
+    fn a_non_friend_joining_a_space_removes_it_from_the_friends_audience() {
+        let local = AccountId::from_bytes([1; 32]);
+        let friend = AccountId::from_bytes([2; 32]);
+        let stranger = AccountId::from_bytes([3; 32]);
+        let room = RoomId::from_bytes([4; 32]);
+        let friends = BTreeSet::from([friend]);
+        let before = friends_only_rooms([(room, vec![(local, true), (friend, false)])], &friends);
+        assert_eq!(before, BTreeSet::from([room]));
+        let after = friends_only_rooms(
+            [(
+                room,
+                vec![(local, true), (friend, false), (stranger, false)],
+            )],
+            &friends,
+        );
+        assert!(after.is_empty(), "a non-friend never gets the activity");
+    }
+
+    #[test]
+    fn the_default_audience_is_friends() {
+        assert_eq!(
+            ActivitySettings::default().share_with,
+            ActivityShareWith::Friends
+        );
+    }
+
+    #[test]
+    fn only_allow_listed_players_share_music() {
+        let edge = MusicNow {
+            title: "A private video title".to_owned(),
+            source: "MSEdge".to_owned(),
+            position_ms: Some(1_000),
+        };
+        assert!(
+            choose_activity(&[], Some(&edge), &settings(), 1).is_none(),
+            "an Edge session must never share its title"
+        );
+        assert!(
+            shareable_activity(
+                &settings(),
+                choose_activity(&[], Some(&edge), &settings(), 1).as_ref()
+            )
+            .is_none()
+        );
+
+        let chromium = MusicNow {
+            title: "A browser tab".to_owned(),
+            source: "org.mpris.MediaPlayer2.chromium.instance42".to_owned(),
+            position_ms: Some(1_000),
+        };
+        assert!(choose_activity(&[], Some(&chromium), &settings(), 1).is_none());
+
+        for source in [
+            "Spotify.exe",
+            "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify",
+            "AppleInc.AppleMusicWin_nzyj5cx40ttqa!App",
+            "foobar2000.exe",
+            "org.mpris.MediaPlayer2.vlc",
+            "MusicBee.exe",
+            "winamp.exe",
+            "AIMP.exe",
+            "TIDAL.exe",
+            "Deezer.exe",
+            "com.github.th-ch.youtube-music",
+            "app.ytmdesktop.ytmdesktop",
+            "Amazon.comServicesLLC.AmazonMusic_abc!App",
+        ] {
+            let music = MusicNow {
+                title: "Song".to_owned(),
+                source: source.to_owned(),
+                position_ms: Some(1_000),
+            };
+            let found = choose_activity(&[], Some(&music), &settings(), 1)
+                .unwrap_or_else(|| panic!("{source} must be an allowed music source"));
+            assert_eq!(found.kind, ActivityKind::Listening);
+            assert_eq!(found.name, "Song");
+        }
+    }
+
+    #[test]
+    fn a_track_change_resets_the_start_time() {
+        let first = MusicNow {
+            title: "First song".to_owned(),
+            source: "Spotify.exe".to_owned(),
+            position_ms: Some(90_000),
+        };
+        let second = MusicNow {
+            title: "Second song".to_owned(),
+            source: "Spotify.exe".to_owned(),
+            position_ms: Some(1_000),
+        };
+        let detected = choose_activity(&[], Some(&first), &settings(), 1_800_000_000_000).unwrap();
+        let kept = keep_started(None, detected.clone(), 1_800_000_000_000);
+        let changed = choose_activity(&[], Some(&second), &settings(), 1_800_000_030_000).unwrap();
+        assert_ne!(kept.key, changed.key, "the title is part of the key");
+        let reset = keep_started(Some(&kept), changed, 1_800_000_030_000);
+        assert_eq!(reset.started_at_ms, Some(1_800_000_030_000 - 1_000));
+    }
+
+    #[test]
+    fn a_url_or_bidi_label_is_stripped_before_sharing() {
+        let detected = sample_activity(
+            "game.cs2",
+            "Counter-Strike 2\u{202E} https://example.com/private",
+            ActivityKind::Playing,
+        );
+        let activity = shareable_activity(&settings(), Some(&detected)).unwrap();
+        assert_eq!(activity.label.as_str(), "Counter-Strike 2");
+
+        let only_url = sample_activity("game.cs2", "https://example.com", ActivityKind::Playing);
+        assert!(shareable_activity(&settings(), Some(&only_url)).is_none());
     }
 
     #[test]
