@@ -152,7 +152,7 @@ function MobileMemberRow({ view, onOpen, statusOf, actionsOf, onHeld, selection 
         onContextMenu={event => { event.preventDefault(); setMenu(true); }} onKeyDown={event => {
           if (event.key === "ContextMenu" || event.shiftKey && event.key === "F10") { event.preventDefault(); setMenu(true); }
         }}>
-        <span className="mobile-member-name" style={{ color }}>{name}</span>{view.member.automated && <BotBadge />}{notFriend}
+        <span className="mobile-member-name" style={{ color }}>{name}</span>{view.member.automated && <BotBadge ai={view.member.aiOperated === true} />}{notFriend}
       </button>
     </span>
     {pills.length > 0

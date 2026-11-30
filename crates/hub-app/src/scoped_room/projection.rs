@@ -346,6 +346,9 @@ pub struct ScopedSpaceMember {
     /// The member's account declares itself automated (a bot): its card says
     /// so, or, for the local account, its own profile. Members see a BOT badge.
     pub automated: bool,
+    /// An AI model operates the bot (docs/design/bot-mcp.md 5.8): its card says so, or, for the
+    /// local account, its own profile. Members see an AI badge by the BOT badge.
+    pub ai_operated: bool,
 }
 
 /// P-PRESENCE-SCALE section 3: one page of a Space's members
@@ -2128,6 +2131,7 @@ impl ScopedRoomUseCases {
             profile_revision: named.as_ref().map(|(_, mark)| mark.profile_revision),
             photo_hash: named.as_ref().and_then(|(_, mark)| mark.photo_hash),
             automated: named.as_ref().is_some_and(|(_, mark)| mark.automated),
+            ai_operated: named.as_ref().is_some_and(|(_, mark)| mark.ai_operated),
         }
     }
 

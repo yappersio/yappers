@@ -13,8 +13,8 @@ use crate::{
 };
 
 use super::{
-    PokeAcceptanceUpdate, ProfileAuthoringError, ProfileAvatarUpdate, ProfileBannerUpdate,
-    ProfileUpdate, ProfileWrite, build_operation,
+    FlagUpdates, ProfileAuthoringError, ProfileAvatarUpdate, ProfileBannerUpdate, ProfileUpdate,
+    ProfileWrite, build_operation,
 };
 
 fn update(display_name: &str, about: Option<&str>, status: Option<&str>) -> ProfileUpdate {
@@ -240,7 +240,7 @@ fn account_activation_repairs_missing_document_record() {
         expected_head,
         reduction.profile(),
         &update,
-        PokeAcceptanceUpdate::Keep,
+        FlagUpdates::KEEP,
         None,
         None,
         3,
@@ -427,7 +427,7 @@ fn advertised_photo_without_local_blob_is_pending_while_projection_stays_usable(
         None,
         reduction.profile(),
         &update("Ada", None, None),
-        PokeAcceptanceUpdate::Keep,
+        FlagUpdates::KEEP,
         Some(reference),
         None,
         2,
@@ -625,6 +625,105 @@ fn the_automated_flag_is_set_kept_signed_and_cleared() {
         .unwrap()
         .card;
     assert_eq!(card.unsigned.ext.automated, None);
+}
+
+/// docs/design/bot-mcp.md 5.8: the AI-operated flag. A person cannot set it; a bot sets it with
+/// everything else kept, an edit keeps it, both signed cards carry it, a reopen reads it, and
+/// clearing the automated flag drops it too.
+#[test]
+fn the_ai_operated_flag_needs_a_bot_and_follows_its_profile() {
+    let directory = tempfile::tempdir().unwrap();
+    let password = VaultPassword::new("ai-operated-flag");
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    let account = app
+        .create_account(InitialVaultProtector::Password(&password))
+        .unwrap()
+        .into_account()
+        .identity()
+        .account_id();
+    let unlocked = app.unlock_local_device_password(&password, 1).unwrap();
+    let device = unlocked.signing_device();
+    let authoring = app.profile_authoring();
+    authoring.set(device, update("Ada", None, None), 2).unwrap();
+    assert!(matches!(
+        authoring.set_ai_operated(device, true, 3),
+        Err(ProfileAuthoringError::NotAutomated)
+    ));
+
+    authoring.set_automated_account(device, true, 4).unwrap();
+    let operated = authoring.set_ai_operated(device, true, 5).unwrap();
+    assert_eq!(operated.write, ProfileWrite::Inserted);
+    assert_eq!(operated.profile.display_name.as_str(), "Ada");
+    assert_eq!(
+        app.profile_ai_operated(account, operated.operation_id)
+            .unwrap(),
+        Some(true)
+    );
+    assert_eq!(
+        authoring.set_ai_operated(device, true, 6).unwrap().write,
+        ProfileWrite::AlreadyApplied
+    );
+    let renamed = authoring
+        .set(device, update("Ada Bot", None, None), 7)
+        .unwrap();
+    assert_eq!(
+        app.profile_ai_operated(account, renamed.operation_id)
+            .unwrap(),
+        Some(true)
+    );
+    let card = app
+        .profile_search()
+        .author_local_profile_card(device, 8)
+        .unwrap()
+        .card;
+    assert_eq!(card.unsigned.ext.automated, Some(true));
+    assert_eq!(card.unsigned.ext.ai_operated, Some(true));
+
+    let cleared = authoring.set_ai_operated(device, false, 9).unwrap();
+    assert_eq!(cleared.write, ProfileWrite::Inserted);
+    assert_eq!(
+        app.profile_ai_operated(account, cleared.operation_id)
+            .unwrap(),
+        Some(false)
+    );
+    authoring.set_ai_operated(device, true, 10).unwrap();
+
+    unlocked.lock();
+    drop(app);
+    let reopened = HubApp::open(Some(directory.path())).unwrap();
+    let profile = reopened
+        .current_checkpoint(account)
+        .unwrap()
+        .snapshot
+        .id_body
+        .profile
+        .unwrap();
+    assert_eq!(
+        reopened
+            .profile_ai_operated(account, profile.operation_id)
+            .unwrap(),
+        Some(true)
+    );
+    let unlocked = reopened
+        .unlock_local_device_password(&password, 11)
+        .unwrap();
+    let device = unlocked.signing_device();
+    let person = reopened
+        .profile_authoring()
+        .set_automated_account(device, false, 12)
+        .unwrap();
+    assert_eq!(
+        reopened
+            .profile_ai_operated(account, person.operation_id)
+            .unwrap(),
+        Some(false)
+    );
+    let card = reopened
+        .profile_search()
+        .author_local_profile_card(device, 13)
+        .unwrap()
+        .card;
+    assert_eq!(card.unsigned.ext.ai_operated, None);
 }
 
 /// Test round 1, T9: bytes that are no small avatar -- another image type,

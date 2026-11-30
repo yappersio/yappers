@@ -141,9 +141,10 @@ export interface MessageTimelineProps {
   selfName: string;
   /**
    * `friend`: the peer is an accepted friend (the photo auto-download policy). `bot`: the peer's
-   * card declares it automated, so its messages carry a BOT badge by its name.
+   * card declares it automated, so its messages carry a BOT badge by its name; `ai`: an AI model
+   * operates that bot, an AI badge follows.
    */
-  peer: { accountId: string; name: string; friend?: boolean; bot?: boolean };
+  peer: { accountId: string; name: string; friend?: boolean; bot?: boolean; ai?: boolean };
   /** Newest first, as the conversation store holds them. */
   messages: readonly ConversationMessageSnapshot[];
   /** The reader's sends the conversation does not hold yet, oldest first (`pendingDirectMessage`). */
@@ -341,7 +342,7 @@ export function MessageTimeline({
           className="hub-has-scope hub-scope-messages-timeline hub-has-part hub-part-group"
         >
           <HubMessageGroup
-            author={{ name, seed, badge: !group.own && peer.bot === true ? <BotBadge /> : undefined }}
+            author={{ name, seed, badge: !group.own && peer.bot === true ? <BotBadge ai={peer.ai === true} /> : undefined }}
             time={{
               label: timeFormat.format(group.startedAtMs),
               dateTime: new Date(group.startedAtMs).toISOString(),

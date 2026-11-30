@@ -183,6 +183,12 @@ enum BotCommand {
         #[command(subcommand)]
         command: ScriptCommand,
     },
+    /// AI operation of the bot (docs/design/bot-mcp.md 5.8): its AI badge and each Space's
+    /// consent, which a Space owner or Admin gives on the bot's consent card.
+    Ai {
+        #[command(subcommand)]
+        command: AiCommand,
+    },
     /// Turn a Space's mirror on or off (the bot needs the Mirror Space role there).
     Mirror {
         #[arg(value_parser = ["on", "off"])]
@@ -196,6 +202,30 @@ enum BotCommand {
         #[arg(long)]
         limit: Option<String>,
     },
+}
+
+#[derive(Subcommand, Debug, PartialEq, Eq)]
+enum AiCommand {
+    /// Show (`on`) or hide (`off`) the AI badge by the bot's name, which members see by its BOT
+    /// badge while an AI model operates it.
+    Badge {
+        bot: String,
+        #[arg(value_parser = ["on", "off"])]
+        state: String,
+    },
+    /// Post the AI consent card in a Space: no AI model reads the Space through this bot until a
+    /// Space owner or Admin presses Allow AI on it.
+    Consent {
+        bot: String,
+        space: String,
+        /// The channel to post in (default: the first channel that takes it).
+        #[arg(long)]
+        channel: Option<String>,
+    },
+    /// Every Space's AI consent: who allowed or stopped it, and when.
+    Status { bot: String },
+    /// Withdraw a Space's AI consent now (the card says the operator stopped it).
+    Off { bot: String, space: String },
 }
 
 #[derive(Subcommand, Debug, PartialEq, Eq)]
@@ -902,6 +932,10 @@ async fn forward(paths: &Paths, request: Request) -> Result<String, String> {
         | Request::BotAddCode { bot }
         | Request::BotAddPolicy { bot, .. }
         | Request::BotKvLimit { bot, .. }
+        | Request::AiBadge { bot, .. }
+        | Request::AiConsentAsk { bot, .. }
+        | Request::AiConsentStatus { bot }
+        | Request::AiConsentOff { bot, .. }
         | Request::Delete { bot } => Some(bot.clone()),
     };
     match &name {
@@ -1100,6 +1134,81 @@ async fn execute(paths: &Paths, bots: &Bots, request: Request) -> Result<String,
                 .await
                 .map_err(|e| e.code)?;
             Ok(format!("Add policy for {bot}: {}.", policy.as_str()))
+        }
+        Request::AiBadge { bot, on } => {
+            loaded(&bot)?
+                .bot
+                .host()
+                .set_ai_badge(on)
+                .await
+                .map_err(|refusal| refusal.message)?;
+            Ok(if on {
+                format!("{bot} now shows the AI badge.")
+            } else {
+                format!("{bot} no longer shows the AI badge.")
+            })
+        }
+        Request::AiConsentAsk {
+            bot,
+            space,
+            channel,
+        } => {
+            let record = loaded(&bot)?
+                .bot
+                .host()
+                .ask_ai_consent(&space, channel)
+                .await
+                .map_err(|refusal| refusal.message)?;
+            Ok(format!(
+                "Consent card posted in channel {}. No AI model reads this Space through {bot} \
+                 until a Space owner or Admin presses Allow AI.",
+                record.channel
+            ))
+        }
+        Request::AiConsentStatus { bot } => {
+            let consents = loaded(&bot)?.bot.host().ai_consents();
+            let mut lines = Vec::new();
+            for (space, record) in consents {
+                let consent = loaded(&bot)?.bot.host().ai_consent(&space).await;
+                let by = record
+                    .decided
+                    .as_ref()
+                    .map(|decider| {
+                        format!(
+                            " by {} at {}",
+                            if decider.account.is_empty() {
+                                "the operator"
+                            } else {
+                                decider.account.as_str()
+                            },
+                            hub_bot_host::ai_consent::utc(decider.at_ms)
+                        )
+                    })
+                    .unwrap_or_default();
+                lines.push(format!(
+                    "{space}  {:?}{by}  ({})",
+                    record.state,
+                    if consent == hub_bot_host::ai_consent::AiConsent::Allowed {
+                        "AI may read"
+                    } else {
+                        "AI may not read"
+                    }
+                ));
+            }
+            Ok(if lines.is_empty() {
+                format!("{bot} has posted no consent card.")
+            } else {
+                lines.join("\n")
+            })
+        }
+        Request::AiConsentOff { bot, space } => {
+            loaded(&bot)?
+                .bot
+                .host()
+                .stop_ai_consent(&space)
+                .await
+                .map_err(|refusal| refusal.message)?;
+            Ok(format!("AI consent in {space} withdrawn."))
         }
     }
 }
@@ -1536,6 +1645,37 @@ async fn bot_command(paths: &Paths, command: BotCommand) -> Result<String, Strin
                     .map(|_| "Removed.".into())
             }
         },
+        BotCommand::Ai { command } => match command {
+            AiCommand::Badge { bot, state } => {
+                forward(
+                    paths,
+                    Request::AiBadge {
+                        bot,
+                        on: state == "on",
+                    },
+                )
+                .await
+            }
+            AiCommand::Consent {
+                bot,
+                space,
+                channel,
+            } => {
+                forward(
+                    paths,
+                    Request::AiConsentAsk {
+                        bot,
+                        space,
+                        channel,
+                    },
+                )
+                .await
+            }
+            AiCommand::Status { bot } => forward(paths, Request::AiConsentStatus { bot }).await,
+            AiCommand::Off { bot, space } => {
+                forward(paths, Request::AiConsentOff { bot, space }).await
+            }
+        },
         BotCommand::Mirror {
             state,
             bot,
@@ -1902,6 +2042,38 @@ mod tests {
                 "mirror", "on", "dice", "aa", "--files", "recent:7", "--limit", "25G"
             ]),
             BotCommand::Mirror { .. }
+        ));
+        assert_eq!(
+            bot(&["ai", "badge", "dice", "on"]),
+            BotCommand::Ai {
+                command: AiCommand::Badge {
+                    bot: "dice".into(),
+                    state: "on".into()
+                }
+            }
+        );
+        assert!(parse(&["bot", "ai", "badge", "dice", "maybe"]).is_err());
+        assert_eq!(
+            bot(&["ai", "consent", "dice", "aa", "--channel", "bb"]),
+            BotCommand::Ai {
+                command: AiCommand::Consent {
+                    bot: "dice".into(),
+                    space: "aa".into(),
+                    channel: Some("bb".into())
+                }
+            }
+        );
+        assert!(matches!(
+            bot(&["ai", "status", "dice"]),
+            BotCommand::Ai {
+                command: AiCommand::Status { .. }
+            }
+        ));
+        assert!(matches!(
+            bot(&["ai", "off", "dice", "aa"]),
+            BotCommand::Ai {
+                command: AiCommand::Off { .. }
+            }
         ));
         // The old one-step command is gone.
         assert!(parse(&["bot", "add", "echo", "--from", "github:o/r"]).is_err());

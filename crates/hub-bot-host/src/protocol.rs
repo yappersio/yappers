@@ -538,6 +538,76 @@ pub fn validate_commands(commands: &[SlashCommand]) -> Result<(), String> {
     Ok(())
 }
 
+/// `commands` (checked by [`validate_commands`]) as the signed-profile command list members'
+/// pickers read: an empty description shows the command's name, required options come first,
+/// and a choice's value is its canonical text.
+pub fn command_list(
+    commands: &[SlashCommand],
+) -> Result<hub_core::bot_commands::BotCommandList, String> {
+    use hub_core::bot_commands::{
+        BotCommand, BotCommandExt, BotCommandList, BotCommandListExt, BotCommandName,
+        BotCommandOption, BotCommandOptionExt, BotOptionChoice, BotOptionKind,
+    };
+    let text = |text: &str, fallback: &str| {
+        let shown = if text.trim().is_empty() {
+            fallback
+        } else {
+            text
+        };
+        BoundedString::new(shown.to_owned()).map_err(|_| format!("{shown:?} is too long"))
+    };
+    let name = |name: &str| BotCommandName::new(name).ok_or_else(|| format!("bad name {name:?}"));
+    let mut list = Vec::with_capacity(commands.len());
+    for command in commands {
+        let mut options: Vec<&CommandOption> = command.options.iter().collect();
+        options.sort_by_key(|option| !option.required);
+        let mut built = Vec::with_capacity(options.len());
+        for option in options {
+            let mut choices = Vec::with_capacity(option.choices.len());
+            for choice in &option.choices {
+                let value = match &choice.value {
+                    Value::String(value) => value.clone(),
+                    other => other.to_string(),
+                };
+                choices.push(BotOptionChoice {
+                    name: text(&choice.name, &value)?,
+                    value: BoundedString::new(value)
+                        .map_err(|_| "a choice value is too long".to_owned())?,
+                });
+            }
+            built.push(BotCommandOption {
+                name: name(&option.name)?,
+                description: text(&option.description, &option.name)?,
+                kind: match option.kind {
+                    OptionKind::String => BotOptionKind::STRING,
+                    OptionKind::Integer => BotOptionKind::INTEGER,
+                    OptionKind::Number => BotOptionKind::NUMBER,
+                    OptionKind::Boolean => BotOptionKind::BOOLEAN,
+                    OptionKind::User => BotOptionKind::USER,
+                    OptionKind::Channel => BotOptionKind::CHANNEL,
+                    OptionKind::Role => BotOptionKind::ROLE,
+                },
+                required: option.required,
+                choices: BoundedVec::new(choices).map_err(|_| "too many choices".to_owned())?,
+                ext: BotCommandOptionExt::default(),
+            });
+        }
+        list.push(BotCommand {
+            name: name(&command.name)?,
+            description: text(&command.description, &command.name)?,
+            options: BoundedVec::new(built).map_err(|_| "too many options".to_owned())?,
+            ext: BotCommandExt::default(),
+        });
+    }
+    let list = BotCommandList {
+        version: hub_core::wire::WireVersion::new(),
+        commands: BoundedVec::new(list).map_err(|_| "too many commands".to_owned())?,
+        ext: BotCommandListExt::default(),
+    };
+    list.validate_shape().map_err(|error| error.to_string())?;
+    Ok(list)
+}
+
 /// `value` as an option of `kind`, or `None` when it is not one.
 fn coerce(kind: OptionKind, value: &Value) -> Option<Value> {
     match (kind, value) {
@@ -947,6 +1017,34 @@ mod tests {
         assert!(
             decode(br#"{"v":1,"type":"kv_set","id":"a","key":"k","value":{"b":2,"a":1}}"#).is_ok()
         );
+    }
+
+    #[test]
+    fn registered_commands_become_the_published_list() {
+        let commands: Vec<SlashCommand> = serde_json::from_value(json!([
+            {"name": "roll", "description": "", "options": [
+                {"name": "note", "description": "A note", "type": "string"},
+                {"name": "sides", "description": "", "type": "integer", "required": true,
+                 "choices": [{"name": "six", "value": 6}, {"name": "", "value": 20}]},
+            ]},
+        ]))
+        .unwrap();
+        validate_commands(&commands).unwrap();
+        let list = command_list(&commands).unwrap();
+        let roll = list.command("roll").unwrap();
+        assert_eq!(roll.description.as_str(), "roll");
+        let options = roll.options.as_slice();
+        assert_eq!(options[0].name.as_str(), "sides");
+        assert!(options[0].required);
+        assert_eq!(
+            options[0].kind,
+            hub_core::bot_commands::BotOptionKind::INTEGER
+        );
+        let choices = options[0].choices.as_slice();
+        assert_eq!(choices[0].value.as_str(), "6");
+        assert_eq!(choices[1].name.as_str(), "20");
+        assert_eq!(options[1].name.as_str(), "note");
+        list.reference().unwrap();
     }
 
     #[test]

@@ -26,7 +26,7 @@
   .mobile-member-avatar > .hub-scope-avatar { inline-size: var(--member-avatar); block-size: var(--member-avatar); }
   .mobile-member-primary { position: relative; display: flex; flex: 0 1 auto; align-items: center; min-inline-size: 0; padding: 0; border: 0; background: transparent; color: inherit; text-align: start; }
   .mobile-member-primary::after { content: ""; position: absolute; inset: -12px 0; }
-  .mobile-member-primary > .hub-scope-bot-badge.hub-part-root { margin-inline-start: 6px; }
+  .mobile-member-primary > :is(.hub-scope-bot-badge, .hub-scope-ai-badge).hub-part-root { margin-inline-start: 6px; }
   .mobile-member-row:is(:active, [data-actions-open]), .mobile-member-row:has([data-mobile-pressed]) { background: var(--hub-surface-pressed); }
   .mobile-member-copy { display: flex; flex-direction: column; justify-content: space-between; block-size: var(--member-avatar); min-inline-size: 0; }
   .mobile-member-name { display: block; min-inline-size: 0; font: var(--hub-type-row-title); font-stretch: var(--hub-type-row-title-stretch); letter-spacing: var(--hub-type-row-title-tracking); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-transform: none; }
