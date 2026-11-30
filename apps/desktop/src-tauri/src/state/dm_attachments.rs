@@ -36,9 +36,9 @@ use hub_app::{
     MessageHistoryError, ScopedAttachmentState, ScopedSharedContentPage, ScopedSharedItem,
     SharedContentError, SharedContentKind, direct_message_attachment,
     direct_message_sticker_attachment, direct_message_sticker_bytes,
-    export_direct_message_attachment_with_protection, preview_direct_message_attachment,
-    release_direct_message_attachments, scoped_channel_shared_content,
-    stage_direct_message_attachments, stage_direct_message_sticker,
+    direct_message_sticker_local_bytes, export_direct_message_attachment_with_protection,
+    preview_direct_message_attachment, release_direct_message_attachments,
+    scoped_channel_shared_content, stage_direct_message_attachments, stage_direct_message_sticker,
 };
 use hub_core::{
     direct_message::DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES,
@@ -968,12 +968,15 @@ impl DesktopState {
             }
             Err(error) => Err(error),
         };
-        if sent.is_err() && !staged.reused {
-            release_direct_message_attachments(
-                &self.app,
-                std::slice::from_ref(&staged.attachment),
-                now_ms().unwrap_or(now),
-            );
+        if sent.is_err() {
+            hub_app::invalidate_dm_sticker_reuse(&self.app, local_account, peer_account);
+            if !staged.reused {
+                release_direct_message_attachments(
+                    &self.app,
+                    std::slice::from_ref(&staged.attachment),
+                    now_ms().unwrap_or(now),
+                );
+            }
         }
         sent
     }
@@ -1444,7 +1447,17 @@ impl DesktopState {
                 content_id,
             )
             .map_err(|error| dm_error(dm_attachment_error_kind(&error)))?;
-            if !attachment.available {
+            if !attachment.available
+                && direct_message_sticker_local_bytes(
+                    &self.app,
+                    device.signing_device(),
+                    local_account,
+                    peer_account,
+                    delivery_id,
+                )
+                .map_err(|error| dm_error(dm_attachment_error_kind(&error)))?
+                .is_none()
+            {
                 return Err(dm_error(DmAttachmentErrorKind::NotDownloaded));
             }
             let metadata = if let Some(context) = &expected_context {
@@ -2625,7 +2638,13 @@ mod tests {
                 let sticker_id = imported["stickerId"].as_str().unwrap().to_owned();
                 let canonical = state_a.expressions_sticker_bytes(&sticker_id).unwrap();
                 state_a
-                    .dm_send_sticker(account_b.clone(), sticker_id, "wave".to_owned(), None, None)
+                    .dm_send_sticker(
+                        account_b.clone(),
+                        sticker_id.clone(),
+                        "wave".to_owned(),
+                        None,
+                        None,
+                    )
                     .await
                     .unwrap();
 
@@ -2633,6 +2652,10 @@ mod tests {
                 let message = &received["messages"][0];
                 assert_eq!(message["attachments"][0]["state"], "not_downloaded");
                 let delivery_id = message["deliveryId"].as_str().unwrap().to_owned();
+                let content_id = message["attachments"][0]["contentId"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
                 assert_eq!(
                     state_b
                         .dm_sticker_bytes(account_a.clone(), delivery_id.clone())
@@ -2647,12 +2670,27 @@ mod tests {
                 );
                 assert_eq!(
                     state_b
-                        .dm_sticker_bytes(account_a.clone(), delivery_id)
+                        .dm_sticker_bytes(account_a.clone(), delivery_id.clone())
                         .await
                         .unwrap(),
                     canonical,
                     "the shared sticker reads without a second fetch"
                 );
+                let export = tempfile::tempdir().unwrap();
+                let exported = state_b
+                    .dm_export_attachment(
+                        account_a.clone(),
+                        delivery_id,
+                        content_id,
+                        export.path().to_path_buf(),
+                    )
+                    .await
+                    .expect("a released sticker still exports from the shared store");
+                assert_eq!(std::fs::read(exported.destination).unwrap(), canonical);
+                state_b
+                    .dm_send_sticker(account_a.clone(), sticker_id, "wave".to_owned(), None, None)
+                    .await
+                    .expect("a received sticker can be sent again from the shared store");
                 for state in [&state_a, &state_b] {
                     assert!(state.shutdown_network().await.is_clean());
                 }
