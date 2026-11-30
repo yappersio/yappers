@@ -400,6 +400,82 @@ impl RelationshipRepository<'_> {
         Ok(true)
     }
 
+    /// Test support: `count` arrival rows of made-up peers, all from `source`, before any
+    /// real arrival, so a test can fill the window.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn insert_arrivals_for_test(
+        &self,
+        account: AccountId,
+        count: u32,
+        source: [u8; 32],
+    ) -> Result<(), RelationshipStoreError> {
+        let write = crate::durable_write(&self.store.database())?;
+        let allocator_key = order_allocator_key(account);
+        let mut next = write
+            .open_table(schema::RELATIONSHIP_RETIREMENT_USAGE)?
+            .get(allocator_key.as_slice())?
+            .map(|row| decode_count(row.value()))
+            .transpose()?
+            .unwrap_or(0);
+        for index in 0..count {
+            next += 1;
+            let mut peer = [0xD0_u8; 32];
+            peer[..4].copy_from_slice(&index.to_be_bytes());
+            let mut key = account.as_bytes().to_vec();
+            key.extend(next.to_be_bytes());
+            let mut value = peer.to_vec();
+            value.extend([0x5b; 48]);
+            write
+                .open_table(schema::RELATIONSHIP_INBOUND_ORDER)?
+                .insert(key.as_slice(), value.as_slice())?;
+            let mut peer_key = account.as_bytes().to_vec();
+            peer_key.extend(peer);
+            let mut binding = next.to_be_bytes().to_vec();
+            binding.extend([0x5b; 48]);
+            write
+                .open_table(schema::RELATIONSHIP_INBOUND_ORDER_PEERS)?
+                .insert(peer_key.as_slice(), binding.as_slice())?;
+            write
+                .open_table(schema::RELATIONSHIP_INBOUND_SOURCES)?
+                .insert(peer_key.as_slice(), source.as_slice())?;
+        }
+        write
+            .open_table(schema::RELATIONSHIP_RETIREMENT_USAGE)?
+            .insert(allocator_key.as_slice(), next.to_be_bytes().as_slice())?;
+        write.commit()?;
+        Ok(())
+    }
+
+    /// Test support: holds (`true`) or releases one publication gate on the pair, as a staged
+    /// relationship publication does.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn publication_gate_for_test(
+        &self,
+        account: AccountId,
+        peer: AccountId,
+        hold: bool,
+    ) -> Result<(), RelationshipStoreError> {
+        let write = crate::durable_write(&self.store.database())?;
+        let descriptor = super::request_nodes::descriptor(account, peer)?;
+        let key = keys::reservation_key(account, descriptor.document_id);
+        let bytes = write
+            .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?
+            .get(key.as_slice())?
+            .map(|row| row.value().to_vec())
+            .ok_or(RelationshipStoreError::MissingPeerReservation)?;
+        let mut row = reservation::decode(&bytes)?;
+        if hold {
+            row.increment_publication_gate()?;
+        } else {
+            row.decrement_publication_gate()?;
+        }
+        write
+            .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?
+            .insert(key.as_slice(), reservation::encode(&row)?.as_slice())?;
+        write.commit()?;
+        Ok(())
+    }
+
     /// Test support: an arrival from the same source as `newest`'s pending request, older
     /// than it, for `peer`: `newest` moves to the next arrival sequence and `peer` takes its
     /// old one, so a test can make that source the hot one with `newest` as its newest request.
@@ -869,7 +945,7 @@ pub(super) fn forget_inbound_in_write(
     Ok(())
 }
 
-fn remove_inbound_order_in_write(
+pub(super) fn remove_inbound_order_in_write(
     write: &redb::WriteTransaction,
     local: AccountId,
     peer: AccountId,

@@ -2063,6 +2063,12 @@ fn pair_document_id(
     Ok((descriptor, document_id))
 }
 
+/// Test-only: how often [`load_peer_evidence_from_read`] warned of a document with no
+/// reservation.
+#[cfg(test)]
+pub(crate) static MISSING_RESERVATION_WARNINGS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
 /// P-2: one peer's evidence with point reads only. `None` when the account holds no
 /// reservation for the peer -- a stranger's forgotten pair (R1/R2) leaves none, and its row
 /// goes from the view; a reservation that does not name the pair is refused.
@@ -2095,6 +2101,8 @@ fn load_peer_evidence_from_read(
             tracing::warn!(
                 "account view: a relationship document has no reservation; its row is left out"
             );
+            #[cfg(test)]
+            MISSING_RESERVATION_WARNINGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         return Ok(None);
     };

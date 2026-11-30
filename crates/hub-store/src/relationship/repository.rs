@@ -332,6 +332,16 @@ fn append_verified_lane_in_write_inner(
             keys::lane_selector_key(local_account, selector).as_slice(),
             encode_reduction(&persisted)?.as_slice(),
         )?;
+    if !new_ids.is_empty() {
+        // Never brick: a lane event (an accept, a decline, a withdrawal, a removal) answers the
+        // pair's pending request, so its arrival row leaves the window in the same write; a
+        // window full of answered pairs' rows would refuse every new request.
+        super::retirement::remove_inbound_order_in_write(
+            write,
+            local_account,
+            descriptor.peer_account,
+        )?;
+    }
     if created_peer_reservation {
         let reservation =
             RelationshipPeerReservation::reserved(local_account, document_id, descriptor.clone());

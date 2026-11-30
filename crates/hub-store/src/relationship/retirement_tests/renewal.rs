@@ -152,3 +152,37 @@ fn the_pace_holds_early_renewals_and_the_restart_drops_stale_ones() {
     write.commit().unwrap();
     assert_eq!(stored(&store, &f).1, vec![record(&early)]);
 }
+
+/// Forgetting a stranger's pair again and again keeps the store's invariants: the document
+/// rows and the materialized count move together, and nothing is left behind each time.
+#[test]
+fn forgetting_many_stranger_pairs_keeps_the_audit_invariant() {
+    let f = Fixture::new();
+    let (_temp, store) = open(&f);
+    let baseline = store.relationships().usage(f.peer).unwrap();
+    for index in 0..5_u16 {
+        let request = renewal(
+            &f,
+            index,
+            START + u64::from(index) * MIN_RENEWAL_INTERVAL_MS,
+        );
+        current_node::publish(&store, &f, &request, false);
+        assert!(
+            store
+                .relationships()
+                .forget_stranger_pair(f.peer, f.account())
+                .unwrap()
+        );
+        crate::relationship::audit(&store.database()).unwrap();
+        let usage = store.relationships().usage(f.peer).unwrap();
+        assert_eq!(
+            usage.peer_reservation_count,
+            baseline.peer_reservation_count
+        );
+        assert_eq!(
+            usage.materialized_document_count,
+            baseline.materialized_document_count
+        );
+        assert_eq!(usage.retired_peer_reservation_count, 0);
+    }
+}

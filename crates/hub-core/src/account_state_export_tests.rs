@@ -401,3 +401,34 @@ fn print_account_export_v1_vector() {
     )
     .unwrap();
 }
+
+/// Never brick: the export holds every live row -- friends, own pending requests, ignored,
+/// blocked and ended rows -- past the friend slots (a sibling race), so it never fails.
+#[test]
+fn an_export_with_more_contacts_than_friend_slots_builds() {
+    use crate::wire::ContactState;
+    let rows = crate::limits::MAX_RELATIONSHIP_ROWS;
+    let states = [
+        ContactState::ACCEPTED,
+        ContactState::PENDING,
+        ContactState::IGNORED,
+        ContactState::BLOCKED,
+    ];
+    let contacts = (1..=rows)
+        .map(|index| {
+            let mut peer = [0_u8; 32];
+            peer[..8].copy_from_slice(&(index as u64).to_be_bytes());
+            super::ExportContact {
+                peer_account: crate::ids::AccountId::from_bytes(peer),
+                state: states[index % states.len()],
+                request_id: None,
+            }
+        })
+        .collect::<Vec<_>>();
+    assert!(rows > crate::limits::MAX_RELATIONSHIP_PEERS);
+    let mut export = empty();
+    export.contacts = BoundedVec::new(contacts).expect("every live row fits the export");
+    let bytes = encode_canonical_body(&export).expect("the export encodes");
+    let decoded = decode_canonical_body::<AccountStateExport>(&bytes).unwrap();
+    assert_eq!(decoded.contacts.as_slice().len(), rows);
+}
