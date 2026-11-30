@@ -389,3 +389,151 @@ fn a_holder_missing_the_end_of_an_epoch_follows_the_next_from_its_closing_event(
     let reduced = fixture.reduce(&forked, &[], &fixture.governance);
     assert_eq!(reduced.accepted().len(), 40);
 }
+
+/// Review 1: a fork inside an epoch whose second branch reaches this holder only as a closing
+/// event (its own earlier events not held) is fork evidence, as it is with the whole history:
+/// the closing event and the epoch begun at it never count.
+#[test]
+fn a_closing_event_that_overlaps_held_events_is_fork_evidence() {
+    let fixture = Fixture::new();
+    let events = fixture.epoch_chain(63);
+    // Another branch's closing event at sequence 64, after an event at 63 this holder lacks.
+    let other_closing = fixture.epoch_event(
+        0,
+        64,
+        Some(RelationshipEventId::from_bytes([6; 32])),
+        None,
+        true,
+        11,
+    );
+    let next = fixture.epoch_event(1, 1, None, Some(id(&other_closing)), false, 12);
+    let mut input = events.clone();
+    input.extend([other_closing.clone(), next.clone()]);
+    let reduced = fixture.reduce(&input, &[], &fixture.governance);
+    assert_eq!(reduced.accepted().len(), events.len());
+    assert!(
+        reduced
+            .rejected()
+            .iter()
+            .any(|item| item.event_id == id(&next))
+    );
+    assert!(
+        reduced
+            .rejected()
+            .iter()
+            .any(|item| item.event_id == id(&other_closing))
+    );
+}
+
+/// Review 2: freezing a lane keeps on a holder that lacks the end of an epoch every event an
+/// unfrozen reduction keeps there: the freeze cuts only after its head.
+#[test]
+fn a_freeze_keeps_earlier_segments_a_partial_holder_accepted() {
+    let fixture = Fixture::new();
+    let events = fixture.epoch_chain(70);
+    let closing = closing_of(&events, 0);
+    let held: Vec<_> = events
+        .iter()
+        .filter(|event| {
+            let (epoch, seq) = event.unsigned.id_body.lane_position();
+            (epoch == 0 && (seq <= 40 || id(event) == id(&closing))) || (epoch == 1 && seq <= 5)
+        })
+        .cloned()
+        .collect();
+    let head_event = held
+        .iter()
+        .find(|event| event.unsigned.id_body.lane_position() == (1, 5))
+        .unwrap()
+        .clone();
+    let (governance, opening) = fixture.code_three_governance(&fixture.head(&head_event), 1);
+    let frozen = fixture.reduce(&held, std::slice::from_ref(&opening), &governance);
+    assert_eq!(frozen.accepted().len(), held.len());
+    assert_eq!(frozen.accepted_head(), Some(id(&head_event)));
+}
+
+/// Review 4: an epoch closed early (before its last slot) opens the next one only under another
+/// manifest, so a device cannot churn epochs; a full epoch opens the next under the same one.
+#[test]
+fn an_early_closing_opens_the_next_epoch_only_under_another_manifest() {
+    let fixture = Fixture::new();
+    let first = fixture.epoch_event(0, 1, None, None, false, 1);
+    let early = fixture.epoch_event(0, 2, Some(id(&first)), None, true, 2);
+    let churn = fixture.epoch_event(1, 1, None, Some(id(&early)), false, 3);
+    let reduced = fixture.reduce(
+        &[first.clone(), early.clone(), churn.clone()],
+        &[],
+        &fixture.governance,
+    );
+    assert_eq!(accepted_ids(&reduced), vec![id(&first), id(&early)]);
+    assert!(
+        reduced
+            .rejected()
+            .iter()
+            .any(|item| item.event_id == id(&churn))
+    );
+
+    let full = fixture.epoch_chain(70);
+    let reduced = fixture.reduce(&full, &[], &fixture.governance);
+    assert_eq!(reduced.accepted().len(), full.len());
+}
+
+/// Review 3: a decision early in an epoch carries the end of the epoch before (as much as fits
+/// beside the epoch's own events, at most 64 in all), so an event a holder lost near an epoch's
+/// end -- a removal, say -- still reaches it with the next decisions and both sides agree, as a
+/// lane carrying all its events did. The carrier is a canonical lane proof.
+#[test]
+fn a_decision_carries_the_end_of_the_epoch_before() {
+    use hub_core::relationship::{RelationshipLaneEvents, RelationshipLaneProof};
+    let fixture = Fixture::new();
+    let events = fixture.epoch_chain(68);
+    let full = fixture.reduce(&events, &[], &fixture.governance);
+    let target = events
+        .iter()
+        .find(|event| event.unsigned.id_body.lane_position() == (1, 5))
+        .unwrap()
+        .clone();
+    let proof_events = full.proof_events(id(&target)).unwrap();
+    assert_eq!(proof_events.len(), 64);
+    assert!(
+        proof_events
+            .iter()
+            .any(|event| event.unsigned.id_body.lane_position() == (0, 60))
+    );
+    let proof = RelationshipLaneProof {
+        version: WireVersion::new(),
+        target_event_id: id(&target),
+        events: RelationshipLaneEvents::new(proof_events.clone()).unwrap(),
+    };
+    proof.validate_shape().unwrap();
+    // The proof alone verifies its target.
+    let alone = fixture.reduce(&proof_events, &[], &fixture.governance);
+    assert!(
+        alone
+            .accepted()
+            .iter()
+            .any(|event| id(event) == id(&target))
+    );
+
+    // A holder that lost the event at (0, 60) and held everything else of epoch 0 regains it.
+    let lost = events
+        .iter()
+        .find(|event| event.unsigned.id_body.lane_position() == (0, 60))
+        .unwrap()
+        .clone();
+    let mut held: Vec<_> = events
+        .iter()
+        .filter(|event| event.unsigned.id_body.lane_epoch() == 0 && id(event) != id(&lost))
+        .cloned()
+        .collect();
+    held.extend(proof_events);
+    held.sort_by_key(id);
+    held.dedup_by_key(|event| id(event));
+    let repaired = fixture.reduce(&held, &[], &fixture.governance);
+    assert!(
+        repaired
+            .accepted()
+            .iter()
+            .any(|event| id(event) == id(&lost))
+    );
+    assert_eq!(repaired.accepted_head(), Some(id(&target)));
+}

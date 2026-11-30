@@ -98,6 +98,11 @@ impl Default for RelationshipDocumentLimits {
     }
 }
 
+static LOADED_DOCUMENTS: std::sync::Mutex<
+    std::collections::BTreeMap<[u8; 32], (AutoCommit, RelationshipDocumentMetrics)>,
+> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+const LOADED_DOCUMENTS_HELD: usize = 64;
+
 pub struct RelationshipDocument {
     descriptor: RelationshipDocumentIdBody,
     limits: RelationshipDocumentLimits,
@@ -131,7 +136,34 @@ impl RelationshipDocument {
         descriptor: RelationshipDocumentIdBody,
         bytes: &[u8],
     ) -> Result<Self, RelationshipDocumentError> {
-        Self::load_with_limits(descriptor, bytes, RelationshipDocumentLimits::production())
+        // A document's bytes are immutable and many readers load the same revision; the parse
+        // and per-record validation run once per exact bytes in this process.
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(descriptor.owner_account.as_bytes());
+        hasher.update(descriptor.peer_account.as_bytes());
+        hasher.update(bytes);
+        let digest = *hasher.finalize().as_bytes();
+        if let Some((document, metrics)) = LOADED_DOCUMENTS
+            .lock()
+            .ok()
+            .and_then(|held| held.get(&digest).cloned())
+        {
+            return Ok(Self {
+                descriptor,
+                limits: RelationshipDocumentLimits::production(),
+                document,
+                metrics,
+            });
+        }
+        let loaded =
+            Self::load_with_limits(descriptor, bytes, RelationshipDocumentLimits::production())?;
+        if let Ok(mut held) = LOADED_DOCUMENTS.lock() {
+            if held.len() >= LOADED_DOCUMENTS_HELD {
+                held.clear();
+            }
+            held.insert(digest, (loaded.document.clone(), loaded.metrics));
+        }
+        Ok(loaded)
     }
 
     fn load_with_limits(

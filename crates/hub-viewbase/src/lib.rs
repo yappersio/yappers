@@ -93,7 +93,7 @@ pub use relationship_lane::{
     RelationshipLaneBufferReason, RelationshipLaneInput, RelationshipLaneReduceError,
     RelationshipLaneReduction, RelationshipLaneRejectionReason, RelationshipLaneSelector,
     RelationshipRequestInput, RelationshipRequestReduction, RelationshipRequestStatus,
-    reduce_relationship_lane, reduce_relationship_request,
+    reduce_relationship_lane, reduce_relationship_request, relationship_signature_verifications,
 };
 pub use relationship_pair::{
     AcceptedPairRelationshipEvent, BufferedPairRelationshipEvent, PublicRelationshipEventKind,
