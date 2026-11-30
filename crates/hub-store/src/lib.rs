@@ -366,10 +366,10 @@ pub use mirror_bookkeeping::{
     MirrorProgressCursor, MirrorProgressPage, MirrorRoomProgress, MirrorSourceTarget,
 };
 pub use outbox::{
-    AppliedOutboxDelivery, GiveUpPage, MAX_GIVE_UP_PAGE, OutboxAllocation, OutboxAttempt,
-    OutboxDelivery, OutboxReceiptApplyOutcome, OutboxReceivedReceiptIdentity, OutboxRepository,
-    OutboxState, OutboxStatus, OutboxStoreError, PendingRouteCursor, PendingRoutePeerPage,
-    SenderSelector, UNDELIVERED_AFTER_MS,
+    AppliedOutboxDelivery, GiveUpCutoffs, GiveUpPage, MAX_GIVE_UP_PAGE, OutboxAllocation,
+    OutboxAttempt, OutboxDelivery, OutboxReceiptApplyOutcome, OutboxReceivedReceiptIdentity,
+    OutboxRepository, OutboxState, OutboxStatus, OutboxStoreError, PendingRouteCursor,
+    PendingRoutePeerPage, SenderSelector, UNDELIVERED_AFTER_MS, UNDELIVERED_CONTROL_AFTER_MS,
 };
 pub use own_account_backup_versions::{
     OwnAccountBackupExportBinding, OwnAccountBackupObserveOutcome,

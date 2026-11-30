@@ -1036,16 +1036,27 @@ const DirectMessageRow = memo(function DirectMessageRow({
         onSelect: startEdit,
       });
     }
-    if (own && delivery?.resendable === true && message.text.trim().length > 0
-      && message.attachments.length === 0 && pendingId === null) {
-      items.push({
-        id: "resend",
-        label: text.retrySend,
-        icon: <RotateCcw aria-hidden="true" />,
-        onSelect: () => {
-          directSendQueue.enqueue({ accountId, peerAccountId: message.peerAccountId }, message.text);
-        },
-      });
+    // Never-brick R4: a message given up as not delivered can be sent again as a new message.
+    // Files have no held selection to resend from, so the item says to pick them again.
+    if (own && delivery?.resendable === true && pendingId === null) {
+      if (message.attachments.length > 0) {
+        items.push({
+          id: "resend",
+          label: text.resendNeedsFiles,
+          icon: <RotateCcw aria-hidden="true" />,
+          disabled: true,
+          onSelect: () => undefined,
+        });
+      } else if (message.text.trim().length > 0) {
+        items.push({
+          id: "resend",
+          label: text.retrySend,
+          icon: <RotateCcw aria-hidden="true" />,
+          onSelect: () => {
+            directSendQueue.enqueue({ accountId, peerAccountId: message.peerAccountId }, message.text);
+          },
+        });
+      }
     }
     const current = actions.current;
     if (actionable && current !== null) {

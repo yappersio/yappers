@@ -262,8 +262,8 @@ fn referenced_peer_records_survive_expiry_and_consumed_pages_release_in_64_page_
     assert!(repo.record_progress(account, job).unwrap().is_none());
 }
 
-/// Never-brick R12: a job row this build cannot decode is deleted with its pages by the
-/// cleanup sweep instead of being kept (and charged) for good.
+/// Never-brick R12: a damaged job row is deleted with its pages by the cleanup sweep one day
+/// after the sweep first found it, instead of being kept (and charged) for good.
 #[test]
 fn an_undecodable_job_row_and_its_pages_are_deleted() {
     let f = Fixture::new();
@@ -300,18 +300,32 @@ fn an_undecodable_job_row_and_its_pages_are_deleted() {
         }
         tx.commit().unwrap();
     }
-    let mut cursor = Default::default();
-    for _ in 0..4 {
-        let page = repo
-            .cleanup_record_downloads(account, 1001, cursor)
-            .unwrap();
-        match page.next {
-            Some(next) => cursor = next,
-            None => break,
+    let sweep = |now: u64| {
+        let mut cursor = Default::default();
+        for _ in 0..4 {
+            let page = repo.cleanup_record_downloads(account, now, cursor).unwrap();
+            match page.next {
+                Some(next) => cursor = next,
+                None => break,
+            }
         }
-    }
-    assert!(repo.staged_record_page(account, job, 0).is_err());
-    assert!(repo.staged_record_page(account, job, 69).is_err());
+    };
+    sweep(1001);
+    sweep(1001 + 86_400_000 - 1);
+    let page_held = |index: u32| {
+        let read = f.store.database().begin_read().unwrap();
+        let table = read
+            .open_table(crate::mailbox::schema::MAILBOX_RESTORE_PAGES)
+            .unwrap();
+        table
+            .get(super::super::super::page_key(account, job, index).as_slice())
+            .unwrap()
+            .is_some()
+    };
+    assert!(page_held(0), "kept for a day after it was found");
+    sweep(1001 + 86_400_000);
+    assert!(!page_held(0));
+    assert!(!page_held(69));
     let read = f.store.database().begin_read().unwrap();
     let table = read
         .open_table(crate::mailbox::schema::MAILBOX_RESTORE_JOBS)

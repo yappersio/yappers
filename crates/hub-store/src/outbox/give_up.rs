@@ -1,7 +1,10 @@
 //! Never-brick R4 (owner decision 2026-11-29): the outbox never fills with work no one will
-//! take. A delivery still pending [`UNDELIVERED_AFTER_MS`] after it was queued becomes
-//! `DeadLetter` ("not delivered"): it leaves the queue and frees its share of the pending
-//! quota, and the conversation shows it as not delivered so the person can send it again. When
+//! take. A message (generic packet: user content) still pending [`UNDELIVERED_AFTER_MS`] after
+//! it was queued becomes `DeadLetter` ("not delivered"): it leaves the queue and frees its share
+//! of the pending quota, and the conversation shows it as not delivered so the person can send
+//! it again. Friend controls and every other kind wait [`UNDELIVERED_CONTROL_AFTER_MS`] (a
+//! friend away for months still learns the decision), so nothing stays queued for ever. The
+//! message text itself lives in the message archive, not here: giving up never deletes it. When
 //! a friendship ends, its pending messages (generic packets) are cancelled at once; its friend
 //! controls (the removal itself) stay queued so the peer still learns of it.
 //!
@@ -14,6 +17,20 @@ use super::*;
 /// How long a delivery may stay pending before it is given up as not delivered. Bound class:
 /// latest-state queue; time frees it (and so does a receipt or a cancel before then).
 pub const UNDELIVERED_AFTER_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
+
+/// How long a friend control or any other non-message delivery may stay pending before it is
+/// given up. Bound class: latest-state queue; time frees it.
+pub const UNDELIVERED_CONTROL_AFTER_MS: u64 = 365 * 24 * 60 * 60 * 1_000;
+
+/// The queue times at or before which deliveries are given up, by kind; `None` gives up none of
+/// that kind on this page.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GiveUpCutoffs {
+    /// Generic packets (messages) queued at or before this.
+    pub messages_before_ms: Option<u64>,
+    /// Every other kind (friend controls) queued at or before this.
+    pub controls_before_ms: Option<u64>,
+}
 
 /// The most pending-index rows one give-up page looks at.
 pub const MAX_GIVE_UP_PAGE: usize = 256;
@@ -28,12 +45,12 @@ pub struct GiveUpPage {
 }
 
 impl OutboxRepository<'_> {
-    /// Gives up `local`'s pending deliveries queued at or before `queued_before_ms` as
+    /// Gives up `local`'s pending deliveries queued at or before their kind's cutoff as
     /// `DeadLetter`, looking at up to `limit` pending rows from `after` in one durable write.
     pub fn give_up_undelivered(
         &self,
         local: AccountId,
-        queued_before_ms: u64,
+        cutoffs: GiveUpCutoffs,
         now_ms: u64,
         after: Option<PendingRouteCursor>,
         limit: usize,
@@ -49,7 +66,14 @@ impl OutboxRepository<'_> {
             limit,
             now_ms,
             OutboxState::DeadLetter,
-            |meta, _| meta.created_at_ms <= queued_before_ms,
+            |meta, kind| {
+                let cutoff = if kind == PacketKind::GENERIC {
+                    cutoffs.messages_before_ms
+                } else {
+                    cutoffs.controls_before_ms
+                };
+                cutoff.is_some_and(|cutoff| meta.created_at_ms <= cutoff)
+            },
         )
     }
 

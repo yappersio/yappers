@@ -51,8 +51,8 @@ pub struct RecordCleanupCursor(Option<MailboxScanCursor>);
 pub struct RecordCleanupPage {
     /// Job rows inspected, including opaque or unusable entries.
     pub scanned: usize,
-    /// Unusable rows (other than undecodable jobs, which are deleted) left without starving
-    /// later jobs.
+    /// Unusable rows left without starving later jobs: a row from a newer build, and an
+    /// undecodable row still inside its one-day wait before it is deleted.
     pub issues: usize,
     /// The next finite sweep opportunity, or None when this sweep ended.
     pub next: Option<RecordCleanupCursor>,
@@ -100,19 +100,25 @@ impl MailboxRepository<'_> {
             page.scanned += 1;
             page.next = MailboxScanCursor::after(key.value(), prefix.len(), maximum, SCOPE)
                 .map(|after| RecordCleanupCursor(Some(after)));
-            let row = if key.value().len() == maximum
-                && value.value().len() <= ClientRestoreJob::MAX_BODY_BYTES
-            {
-                decode_canonical_body::<ClientRestoreJob>(value.value()).ok()
-            } else {
-                None
-            };
+            let decoded = (key.value().len() == maximum
+                && value.value().len() <= ClientRestoreJob::MAX_BODY_BYTES)
+                .then(|| decode_canonical_body::<ClientRestoreJob>(value.value()));
+            // A row a newer build wrote is well formed for that build: refused, never deleted.
+            if let Some(Err(hub_core::codec::CanonicalWireError::Unknown(_))) = &decoded {
+                page.issues += 1;
+                if page.next.is_none() {
+                    break;
+                }
+                continue;
+            }
+            let row = decoded.and_then(Result::ok);
             let Some(row) = row
                 .filter(|row| row.account == account && job_key(account, row.job) == key.value())
             else {
-                // Never-brick R12: a job row this build cannot read still names its job in its
-                // key; it and its pages are deleted, so it never holds staging space for good.
-                // A live publication still naming it keeps it (it is that publication's state).
+                // Never-brick R12: a damaged job row still names its job in its key; one day
+                // after the sweep first found it, it and its pages are deleted, so it never holds
+                // staging space for good. A live publication still naming it keeps it (it is
+                // that publication's state).
                 if key.value().len() == maximum
                     && let Ok(job) = <[u8; 16]>::try_from(&key.value()[prefix.len()..])
                     && table
@@ -144,7 +150,7 @@ impl MailboxRepository<'_> {
         drop(table);
         drop(read);
         if let Some(job) = undecodable {
-            if !self.discard_undecodable_job(account, job)?
+            if !self.discard_undecodable_job(account, job, now)?
                 && let Some(RecordCleanupCursor(Some(after))) = &mut page.next
             {
                 after.inclusive = true;
@@ -169,10 +175,36 @@ impl MailboxRepository<'_> {
     }
 }
 impl MailboxRepository<'_> {
-    /// Deletes up to 64 pages of a job whose row does not decode, then the row itself once its
-    /// pages are gone; answers whether the job is gone.
-    fn discard_undecodable_job(&self, account: AccountId, job: [u8; 16]) -> MailboxResult<bool> {
+    /// A damaged job row: the first sweep that finds it records when (a small `bad/` row); from
+    /// one day later each sweep deletes up to 64 of its pages, then the row and the record once
+    /// its pages are gone. Answers whether this turn is done with it (`false`: pages remain).
+    fn discard_undecodable_job(
+        &self,
+        account: AccountId,
+        job: [u8; 16],
+        now: u64,
+    ) -> MailboxResult<bool> {
         let tx = crate::durable_write(&self.store.database())?;
+        let found_key = [b"bad/".as_slice(), account.as_bytes(), &job].concat();
+        let found = tx
+            .open_table(schema::MAILBOX_RESTORE_JOBS)?
+            .get(found_key.as_slice())?
+            .and_then(|value| <[u8; 8]>::try_from(value.value()).ok())
+            .map(u64::from_be_bytes);
+        let Some(found) = found else {
+            storage::put(
+                &tx,
+                schema::MAILBOX_RESTORE_JOBS,
+                &found_key,
+                &now.to_be_bytes(),
+            )?;
+            tx.commit()?;
+            return Ok(true);
+        };
+        if now < found.saturating_add(UNREFERENCED_MS) {
+            tx.abort()?;
+            return Ok(true);
+        }
         let start = page_key(account, job, 0);
         let end = page_key(account, job, u32::MAX);
         let keys = tx
@@ -187,6 +219,7 @@ impl MailboxRepository<'_> {
         }
         if !more {
             storage::remove(&tx, schema::MAILBOX_RESTORE_JOBS, &job_key(account, job))?;
+            storage::remove(&tx, schema::MAILBOX_RESTORE_JOBS, &found_key)?;
         }
         tx.commit()?;
         Ok(!more)

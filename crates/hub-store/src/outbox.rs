@@ -232,7 +232,9 @@ mod terminal;
 pub(crate) use audit::audit_delivery_history;
 pub(crate) use audit::audit_packet_allocators;
 use codec::*;
-pub use give_up::{GiveUpPage, MAX_GIVE_UP_PAGE, UNDELIVERED_AFTER_MS};
+pub use give_up::{
+    GiveUpCutoffs, GiveUpPage, MAX_GIVE_UP_PAGE, UNDELIVERED_AFTER_MS, UNDELIVERED_CONTROL_AFTER_MS,
+};
 use metadata::{decode_meta, encode_meta};
 pub use pending_index::{PendingRouteCursor, PendingRoutePeerPage};
 pub(crate) use pending_index::{
@@ -1692,9 +1694,10 @@ mod tests {
         crate::account_view::put_trusted_checkpoint_for_test(store, &checkpoint);
     }
 
-    /// Never-brick R4: deliveries pending past the undelivered window leave the queue as
-    /// `DeadLetter` and free the pending quota; an ended friendship cancels its pending
-    /// deliveries. Both page through the pending index.
+    /// Never-brick R4: messages pending past 30 days, and friend controls past a year, leave the
+    /// queue as `DeadLetter` and free the pending quota (a control younger than a year stays);
+    /// a late receipt still turns a given-up message into delivered; an ended friendship
+    /// cancels its pending messages. All page through the pending index.
     #[test]
     fn undelivered_deliveries_are_given_up_and_an_ended_route_is_cancelled() {
         let temp = tempfile::tempdir().unwrap();
@@ -1711,7 +1714,7 @@ mod tests {
             device_id: local_device.device_id(),
             device_generation: 1,
         };
-        let enqueue = |created_at_ms: u64, seed: u8| {
+        let enqueue = |created_at_ms: u64, seed: u8, kind: PacketKind| {
             store
                 .outbox()
                 .enqueue_new(
@@ -1729,7 +1732,7 @@ mod tests {
                                 packet_seq: allocation.packet_seq,
                                 created_at_ms,
                                 expires_at_ms: None,
-                                kind: PacketKind::GENERIC,
+                                kind,
                                 content_type: ContentType::new(
                                     "application/octet-stream".to_owned(),
                                 )
@@ -1745,7 +1748,6 @@ mod tests {
                 )
                 .unwrap()
                 .envelope
-                .delivery_id
         };
         let usage = || {
             let read = store.database().begin_read().unwrap();
@@ -1754,38 +1756,87 @@ mod tests {
                 .unwrap()
                 .count
         };
+        let state = |id| store.outbox().status(id).unwrap().unwrap().state;
         let old = [
-            enqueue(1_000, 100),
-            enqueue(2_000, 120),
-            enqueue(3_000, 140),
+            enqueue(1_000, 100, PacketKind::GENERIC),
+            enqueue(2_000, 120, PacketKind::GENERIC),
+            enqueue(3_000, 140, PacketKind::GENERIC),
         ];
-        let fresh = enqueue(1_000 + UNDELIVERED_AFTER_MS, 160);
-        assert_eq!(usage(), 4);
+        let control = enqueue(1_000, 150, PacketKind::FRIEND_DECISION).delivery_id;
+        let fresh = enqueue(1_000 + UNDELIVERED_AFTER_MS, 160, PacketKind::GENERIC).delivery_id;
+        assert_eq!(usage(), 5);
         let now = 3_000 + UNDELIVERED_AFTER_MS;
-        let cutoff = now - UNDELIVERED_AFTER_MS;
+        let month = GiveUpCutoffs {
+            messages_before_ms: Some(now - UNDELIVERED_AFTER_MS),
+            controls_before_ms: None,
+        };
         let first = store
             .outbox()
-            .give_up_undelivered(local, cutoff, now, None, 2)
+            .give_up_undelivered(local, month, now, None, 2)
             .unwrap();
         assert_eq!(first.given_up.len(), 2);
         assert!(first.next_cursor.is_some());
         let second = store
             .outbox()
-            .give_up_undelivered(local, cutoff, now, first.next_cursor, 2)
+            .give_up_undelivered(local, month, now, first.next_cursor, 3)
             .unwrap();
         assert_eq!(second.given_up.len(), 1);
-        for id in old {
-            assert_eq!(
-                store.outbox().status(id).unwrap().unwrap().state,
-                OutboxState::DeadLetter
-            );
+        for envelope in &old {
+            assert_eq!(state(envelope.delivery_id), OutboxState::DeadLetter);
         }
-        assert_eq!(usage(), 1, "the quota is free again");
         assert_eq!(
-            store.outbox().get(fresh).unwrap().unwrap().state,
-            OutboxState::Pending
+            state(control),
+            OutboxState::Pending,
+            "a control waits a year"
         );
+        assert_eq!(state(fresh), OutboxState::Pending);
+        assert_eq!(usage(), 2, "the quota is free again");
         audit_pending_index(&store.database()).unwrap();
+
+        // A year on, the control is given up too.
+        let year = 1_000 + UNDELIVERED_CONTROL_AFTER_MS;
+        let late = store
+            .outbox()
+            .give_up_undelivered(
+                local,
+                GiveUpCutoffs {
+                    messages_before_ms: None,
+                    controls_before_ms: Some(year - UNDELIVERED_CONTROL_AFTER_MS),
+                },
+                year,
+                None,
+                MAX_GIVE_UP_PAGE,
+            )
+            .unwrap();
+        assert_eq!(late.given_up, vec![(peer, control)]);
+        assert_eq!(state(fresh), OutboxState::Pending);
+
+        // The peer comes back and answers a given-up message: it was delivered after all.
+        let receipt = peer_device
+            .sign_receipt(ReceiptUnsigned {
+                version: WireVersion::new(),
+                delivery_id: old[0].delivery_id,
+                delivery_revision: old[0].delivery_revision,
+                packet_id: old[0].packet_id,
+                sender_account: local,
+                receiver_account: peer,
+                receiving_device: peer_device.device_id(),
+                receiving_device_generation: peer_device.generation(),
+                recipient_manifest_id: peer_manifest.manifest_id,
+                receipt_seq: 1,
+                status: ReceiptStatus::RECEIVED,
+                received_at_ms: now + 1,
+                ext: Default::default(),
+            })
+            .unwrap();
+        let verified = verify_receipt_for_manifest(&receipt, &peer_manifest).unwrap();
+        let applied = store
+            .outbox()
+            .apply_receipt_with_historical_authority(verified, &peer_manifest, now + 2)
+            .unwrap();
+        assert_eq!(applied.state, OutboxState::Delivered);
+        assert_eq!(state(old[0].delivery_id), OutboxState::Delivered);
+        store.outbox().audit(sender).unwrap();
 
         let cancelled = store
             .outbox()
@@ -1793,10 +1844,7 @@ mod tests {
             .unwrap();
         assert_eq!(cancelled.given_up, vec![(peer, fresh)]);
         assert_eq!(cancelled.next_cursor, None);
-        assert_eq!(
-            store.outbox().status(fresh).unwrap().unwrap().state,
-            OutboxState::Cancelled
-        );
+        assert_eq!(state(fresh), OutboxState::Cancelled);
         assert_eq!(usage(), 0);
         audit_pending_index(&store.database()).unwrap();
     }

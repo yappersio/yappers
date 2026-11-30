@@ -1836,6 +1836,17 @@ fn apply_receipt_in_write(
         .value()
         .to_vec();
     let mut meta = decode_meta(&meta_bytes)?;
+    if meta.state == OutboxState::DeadLetter {
+        return apply_late_receipt_in_write(
+            write,
+            receipt,
+            canonical_receipt,
+            &authority,
+            meta,
+            &mut outbox,
+            &mut receipts,
+        );
+    }
     if meta.state != OutboxState::Pending {
         if meta.state == OutboxState::Delivered {
             let archive_key = receipt_key(
@@ -2045,6 +2056,80 @@ fn apply_receipt_in_write(
     )?;
     reindex_pending_in_write(write, unsigned.delivery_id, &meta)?;
     insert_terminal_index(&mut terminal_index, observed_at_ms, unsigned.delivery_id)?;
+    Ok(OutboxReceiptApplyOutcome::Applied {
+        status: OutboxStatus {
+            state: OutboxState::Delivered,
+            attempt_count: meta.attempt_count,
+            next_retry_at_ms: 0,
+            last_attempt_at_ms: meta.last_attempt_at_ms,
+            terminal_at_ms: meta.terminal_at_ms,
+        },
+        delivery: AppliedOutboxDelivery {
+            local_account_id: meta.sender.account_id,
+            peer_account_id: meta.to_account,
+            delivery_id: unsigned.delivery_id,
+        },
+    })
+}
+
+/// Never-brick R4: a delivery given up as not delivered whose receipt still arrives (the peer
+/// came back while a copy was held) was delivered after all: a real receipt is never ignored.
+/// Its revisions are gone, so the receipt is matched by what the given-up row still names: its
+/// own delivery id (only this device makes it), its route and a revision it reached; the peer's
+/// signature was verified by the caller and is checked against current authority here. The
+/// row keeps its terminal time and terminal index entry and archives the receipt.
+fn apply_late_receipt_in_write(
+    write: &redb::WriteTransaction,
+    receipt: &Receipt,
+    canonical_receipt: &[u8],
+    authority: &ReceiptSettlementAuthority<'_>,
+    mut meta: DeliveryMeta,
+    outbox: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
+    receipts: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
+) -> Result<OutboxReceiptApplyOutcome, OutboxStoreError> {
+    let unsigned = &receipt.unsigned;
+    if unsigned.status != ReceiptStatus::RECEIVED
+        || unsigned.delivery_revision > meta.active_revision
+        || unsigned.sender_account != meta.sender.account_id
+        || unsigned.receiver_account != meta.to_account
+    {
+        return Err(OutboxStoreError::ReceiptMismatch);
+    }
+    if let ReceiptSettlementAuthority::Current(authority_guard) = authority {
+        if authority_guard.local_account() != unsigned.sender_account
+            || authority_guard.peer_account() != unsigned.receiver_account
+        {
+            return Err(OutboxStoreError::PeerGovernanceGuardMismatch);
+        }
+        match crate::peer_governance::assert_frontier_guard_in_write(write, authority_guard) {
+            Ok(()) => {}
+            Err(crate::PeerGovernanceStoreError::FrontierChanged) => {
+                return Err(OutboxStoreError::PeerGovernanceFrontierChanged);
+            }
+            Err(error) => return Err(error.into()),
+        }
+        if authority_guard.refresh_required()
+            || authority_guard
+                .current_manifest()
+                .is_some_and(|manifest| verify_receipt_for_manifest(receipt, manifest).is_err())
+        {
+            return Err(OutboxStoreError::ReceiptAuthorityMismatch);
+        }
+    }
+    let archive_key = receipt_key(
+        unsigned.delivery_id,
+        unsigned.delivery_revision,
+        unsigned.packet_id,
+    );
+    if receipts.get(archive_key.as_slice())?.is_none() {
+        receipts.insert(archive_key.as_slice(), canonical_receipt)?;
+    }
+    meta.state = OutboxState::Delivered;
+    let encoded = encode_meta(&meta)?;
+    outbox.insert(
+        unsigned.delivery_id.as_bytes().as_slice(),
+        encoded.as_slice(),
+    )?;
     Ok(OutboxReceiptApplyOutcome::Applied {
         status: OutboxStatus {
             state: OutboxState::Delivered,
