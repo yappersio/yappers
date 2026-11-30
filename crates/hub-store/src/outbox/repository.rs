@@ -1431,10 +1431,10 @@ impl<'store> OutboxRepository<'store> {
         self.transition_terminal(delivery_id, OutboxState::Expired, now_ms, true)
     }
 
-    /// Never-brick R6 (2026-11-29): ends a friend decision (a removal or an acceptance) none of
-    /// whose peer's devices took it within [`crate::OWNED_FRIEND_DECISION_LIFETIME_MS`] of its
-    /// creation, so a pair whose friend is gone for good can still retire. Anything else, or a
-    /// decision still inside its lifetime, is refused as not expired.
+    /// Never-brick R6 (2026-11-29): ends a friend decision none of whose peer's devices took it
+    /// within [`crate::OWNED_FRIEND_DECISION_LIFETIME_MS`] of its creation, so a pair whose
+    /// friend is gone for good can still retire. The caller only passes a removal (it reads
+    /// the sealed payload); another kind, or a decision inside its lifetime, is refused.
     pub fn expire_owned_friend_decision(
         &self,
         delivery_id: DeliveryId,

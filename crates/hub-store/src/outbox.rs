@@ -46,10 +46,9 @@ fn note_history_row_read() {
     HISTORY_ROWS_READ.set(HISTORY_ROWS_READ.get() + 1);
 }
 
-/// Never-brick R6 (2026-11-29): how long an owned friend decision (a removal or an acceptance)
-/// stays pending for a peer none of whose devices take it. Past it the delivery ends as expired
-/// (the relationship document still carries the signed event for a later sync), so a friend
-/// whose devices are gone never keeps the pair from retiring.
+/// Never-brick R6 (2026-11-29): how long an owned friend removal stays pending for a peer none
+/// of whose devices take it. Past it the delivery ends as expired, so a friend whose devices
+/// are gone never keeps the pair from retiring. Acceptances never expire this way.
 pub const OWNED_FRIEND_DECISION_LIFETIME_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
 
 /// When a new delivery or revision is first due: at once. Its `created_at_ms` is the author's

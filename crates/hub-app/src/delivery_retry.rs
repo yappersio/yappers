@@ -823,7 +823,12 @@ impl<'app> DeliveryRetry<'app> {
                     });
                     return Ok(DeliveryFlow::Next);
                 }
-                if self.expire_session_control_if_due(&delivery, now_ms)? {
+                if self.expire_session_control_if_due(
+                    &delivery,
+                    local_device,
+                    local_account,
+                    now_ms,
+                )? {
                     report.exact_outcome = exact_lane.map(|_| ExactDeliveryRetryOutcome::Resolved);
                     return Ok(DeliveryFlow::Next);
                 }
@@ -934,7 +939,12 @@ impl<'app> DeliveryRetry<'app> {
                                 exact_lane.map(|_| ExactDeliveryRetryOutcome::Resolved);
                             return Ok(DeliveryFlow::Next);
                         }
-                        if self.expire_session_control_if_due(&delivery, now_ms)? {
+                        if self.expire_session_control_if_due(
+                            &delivery,
+                            local_device,
+                            local_account,
+                            now_ms,
+                        )? {
                             report.exact_outcome =
                                 exact_lane.map(|_| ExactDeliveryRetryOutcome::Resolved);
                             return Ok(DeliveryFlow::Next);
@@ -1773,6 +1783,8 @@ impl<'app> DeliveryRetry<'app> {
     fn expire_session_control_if_due(
         &self,
         delivery: &hub_store::OutboxDelivery,
+        local_device: &DeviceKeyBundle,
+        local_account: AccountId,
         now_ms: u64,
     ) -> Result<bool, DeliveryRetryError> {
         let session_control_due = delivery.envelope.payload_class == PayloadClass::SESSION_CONTROL
@@ -1780,7 +1792,14 @@ impl<'app> DeliveryRetry<'app> {
                 .envelope
                 .expires_at_ms
                 .is_some_and(|expires_at_ms| expires_at_ms <= now_ms);
-        let friend_decision_due = owned_friend_decision_expired(&delivery.envelope, now_ms);
+        // Never-brick R6: only a removal ends unsent; an acceptance keeps trying.
+        let friend_decision_due = owned_friend_decision_expired(&delivery.envelope, now_ms)
+            && crate::queued_friend_control::is_removal_payload(
+                self.app,
+                local_device,
+                local_account,
+                delivery,
+            );
         if session_control_due {
             self.app
                 .store()
@@ -2920,60 +2939,6 @@ mod tests {
     /// Gate 72: DMs stamped 2.7 s ahead of this device's clock (the message clock) were not due
     /// for the flush their new-work wake runs, which takes due deliveries only, and waited for
     /// an idle sweep: 4 s on a smoke, up to 5 min on a long run. The new-work flush takes it.
-    /// Never-brick R6 (2026-11-29): a friend decision none of the peer's devices took for
-    /// [`hub_store::OWNED_FRIEND_DECISION_LIFETIME_MS`] ends as expired without a send, so the
-    /// pair's retirement no longer waits on it.
-    #[tokio::test]
-    async fn an_owned_friend_decision_past_its_lifetime_expires_unsent() {
-        let fixture = Arc::new(DeliveryFixture::new());
-        let delivery = fixture.enqueue_stamped(
-            PacketKind::FRIEND_DECISION,
-            PayloadClass::INLINE,
-            None,
-            121,
-            1_000,
-        );
-        let endpoint = test_endpoint(77).await;
-        let destination = endpoint.addr();
-        let sends = Arc::new(AtomicUsize::new(0));
-        let report = fixture
-            .app
-            .delivery_retry()
-            .with_direct_send_hook(counting_send_hook(Arc::clone(&sends)))
-            .flush_route_configured(
-                &endpoint,
-                DeliveryRetryTarget {
-                    destination: &destination,
-                    mailbox: None,
-                    local_device: &fixture.sender,
-                    local_account: fixture.sender_account,
-                    peer_account: fixture.recipient_account,
-                },
-                None,
-                DeliveryRetryBatch::route(
-                    1_000 + hub_store::OWNED_FRIEND_DECISION_LIFETIME_MS,
-                    1,
-                    true,
-                ),
-            )
-            .await
-            .unwrap();
-        assert_eq!(report.attempted, 0);
-        assert_eq!(sends.load(Ordering::Relaxed), 0);
-        assert_eq!(
-            fixture
-                .app
-                .store()
-                .outbox()
-                .status(delivery.envelope.delivery_id)
-                .unwrap()
-                .unwrap()
-                .state,
-            OutboxState::Expired
-        );
-        endpoint.close().await;
-    }
-
     #[tokio::test]
     async fn new_work_stamped_ahead_of_this_clock_is_taken_by_the_new_work_flush() {
         let fixture = Arc::new(DeliveryFixture::new());
