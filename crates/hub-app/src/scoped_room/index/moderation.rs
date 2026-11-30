@@ -266,9 +266,12 @@ impl IndexBatch<'_> {
     /// [`SPACE_MESSAGE_RATE_LIMIT_CREATES`] previous edits in the channel,
     /// merged across its devices by signed time, all lie within
     /// [`SPACE_MESSAGE_RATE_LIMIT_WINDOW_MS`] before it, and its author is
-    /// not exempt where it rests. Such an edit has no effect: the message
-    /// shows as if it were not there. One ranged read; a pure function of
-    /// the stored edits, so every device holding them agrees.
+    /// not exempt where it rests -- or (external B8, CLK-A3) its author's
+    /// timeout covers it, judged as a create's is: by the edit's signed time,
+    /// or by its lane's anchor holding the timeout. Such an edit has no
+    /// effect: the message shows as if it were not there. One ranged read; a
+    /// pure function of the stored edits and governance, so every device
+    /// holding them agrees.
     pub(in crate::scoped_room) fn edit_paced(
         &mut self,
         operation_id: RoomOperationId,
@@ -279,8 +282,23 @@ impl IndexBatch<'_> {
         let Some(row) = self.content(operation_id)? else {
             return Ok(false);
         };
+        let state = self.state()?;
+        let account_id = row.chain.lane.account_id;
+        let heads = self.anchor_at(&row)?;
+        if !state.moderation().timeouts_of(account_id).is_empty() {
+            let (app, room_id) = (self.app, self.room_id);
+            let timeout =
+                state
+                    .moderation()
+                    .timeout_covering(account_id, row.created_at_ms, |timeout| {
+                        governance::anchor_holds(app, room_id, &heads, timeout)
+                    })?;
+            if timeout.is_some() {
+                return Ok(true);
+            }
+        }
         let topic = channel_topic(self.room_id, row.chain.lane.channel_id)?;
-        let author = author_edit_topic(topic, row.chain.lane.account_id);
+        let author = author_edit_topic(topic, account_id);
         let floor = timeline_key(
             author,
             row.created_at_ms
@@ -301,8 +319,6 @@ impl IndexBatch<'_> {
         if !over_rate_limit(row.created_at_ms, &previous) {
             return Ok(false);
         }
-        let state = self.state()?;
-        let heads = self.anchor_at(&row)?;
         Ok(!self.exempt_at(&row, &heads, &state)?)
     }
 
