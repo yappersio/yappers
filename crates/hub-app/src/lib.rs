@@ -1117,7 +1117,11 @@ impl HubApp {
         let store = Store::open_with_compaction(data_dir, progress)?;
         // CLK-A20: the time our servers last agreed had passed, kept from an earlier run, is a
         // floor no clock reading goes below.
-        message_clock::load_time_floor(store.data_dir());
+        message_clock::load_time_floor(
+            hub_core::time::time_floor(),
+            store.data_dir(),
+            hub_core::time::system_clock_ms(),
+        );
         // A crash between the two files of an app-password re-seal is finished
         // here, before any vault status is read (SEC-2).
         if let Err(error) = app_password::finish_pending_vault_reseal(&store) {

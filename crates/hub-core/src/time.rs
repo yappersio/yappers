@@ -2,7 +2,7 @@
 //!
 //! CLK-A20: a reading is never below the time floor: the later of when this binary was built
 //! ([`BUILD_FLOOR_MS`]) and the last time our servers agreed this device's clock was at least
-//! ([`raise_time_floor`], kept by the app across restarts), moved on by the monotonic clock
+//! ([`TimeFloor`], kept by the app across restarts), moved on by the monotonic clock
 //! since. A device whose clock reset to 1970, or to before the app existed, therefore keeps
 //! working on a time near the real one instead of failing or stamping 0; the clock notice tells
 //! its user ([`raw_clock_behind_floor_ms`]). A clock that is right is always past the floor, so
@@ -27,33 +27,76 @@ const fn parse_ms(digits: &str) -> u64 {
     value
 }
 
-/// The time floor: a Unix time known to have passed, and the monotonic instant it was known at.
-static FLOOR: Mutex<Option<(u64, Instant)>> = Mutex::new(None);
-
-/// The floor now: the floor's time plus the monotonic time since it was known.
-fn floor_now_ms() -> u64 {
-    let mut floor = FLOOR.lock().unwrap_or_else(PoisonError::into_inner);
-    let (floor_ms, at) = *floor.get_or_insert_with(|| (BUILD_FLOOR_MS, Instant::now()));
-    floor_ms.saturating_add(u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX))
+/// CLK-A20: a time floor: a Unix time known to have passed and the monotonic instant it was
+/// known at, so the floor moves on with the monotonic clock. Never below [`BUILD_FLOOR_MS`].
+#[derive(Debug, Default)]
+pub struct TimeFloor {
+    known: Mutex<Option<(u64, Instant)>>,
 }
 
-/// CLK-A20: records that the Unix time `known_ms` has passed (a server-agreed time, or one kept
-/// from an earlier run). The floor only rises.
-pub fn raise_time_floor(known_ms: u64) {
-    let mut floor = FLOOR.lock().unwrap_or_else(PoisonError::into_inner);
-    let now = Instant::now();
-    let current = floor.map_or(BUILD_FLOOR_MS, |(floor_ms, at)| {
+impl TimeFloor {
+    /// A floor at the build time.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            known: Mutex::new(None),
+        }
+    }
+
+    /// The floor now: its time plus the monotonic time since it was known.
+    #[must_use]
+    pub fn now_ms(&self) -> u64 {
+        let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
+        let (floor_ms, at) = *known.get_or_insert_with(|| (BUILD_FLOOR_MS, Instant::now()));
         floor_ms.saturating_add(u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX))
-    });
-    if known_ms > current || floor.is_none() {
-        *floor = Some((known_ms.max(current), now));
+    }
+
+    /// Records that the Unix time `known_ms` has passed: the floor rises to it.
+    pub fn raise(&self, known_ms: u64) {
+        let current = self.now_ms();
+        if known_ms > current {
+            *self.known.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some((known_ms, Instant::now()));
+        }
+    }
+
+    /// Lowers the floor to `at_most_ms` when it stands above it (a plausible server round
+    /// showed the time is earlier), never below the build time.
+    pub fn lower(&self, at_most_ms: u64) {
+        let current = self.now_ms();
+        if at_most_ms < current {
+            *self.known.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some((at_most_ms.max(BUILD_FLOOR_MS), Instant::now()));
+        }
+    }
+
+    /// `raw_ms`, a clock reading, lifted to this floor when it is below it.
+    #[must_use]
+    pub fn lift(&self, raw_ms: u64) -> u64 {
+        raw_ms.max(self.now_ms())
     }
 }
 
-/// `raw_ms`, the system clock as read, lifted to the time floor when it is below it.
+/// The process's time floor, which every clock reading here respects.
+static FLOOR: TimeFloor = TimeFloor::new();
+
+/// The process's time floor ([`TimeFloor`]): the app raises it from what it kept and from
+/// agreed server rounds.
+#[must_use]
+pub fn time_floor() -> &'static TimeFloor {
+    &FLOOR
+}
+
+/// `raw_ms`, the system clock as read, lifted to the process's time floor when it is below it.
 #[must_use]
 pub fn lift_to_floor(raw_ms: u64) -> u64 {
-    raw_ms.max(floor_now_ms())
+    FLOOR.lift(raw_ms)
+}
+
+/// The system clock as read, not lifted to the floor: 0 before the epoch, `None` past `u64`.
+#[must_use]
+pub fn system_clock_ms() -> Option<u64> {
+    raw_system_ms().ok()
 }
 
 /// CLK-A20: how far the system clock reads below the time floor, if it does: the clock notice
@@ -61,7 +104,7 @@ pub fn lift_to_floor(raw_ms: u64) -> u64 {
 #[must_use]
 pub fn raw_clock_behind_floor_ms() -> Option<u64> {
     let raw_ms = raw_system_ms().ok()?;
-    let floor_ms = floor_now_ms();
+    let floor_ms = FLOOR.now_ms();
     (raw_ms < floor_ms).then(|| floor_ms - raw_ms)
 }
 
@@ -159,8 +202,8 @@ mod tests {
     }
 
     /// CLK-A20: a clock reading 1970 (or before) is lifted to the build time at least, and a
-    /// raised floor holds it higher still; a right clock is never moved, and the floor never
-    /// falls.
+    /// raised floor holds it higher still; a right clock is never moved; a floor lowered by a
+    /// server round comes down, never below the build time.
     #[test]
     fn a_clock_before_the_floor_reads_as_the_floor() {
         assert!(
@@ -170,12 +213,25 @@ mod tests {
         assert!(lift_to_floor(0) >= BUILD_FLOOR_MS);
         let now = unix_now_ms().unwrap();
         assert_eq!(lift_to_floor(now + 60_000), now + 60_000);
-        raise_time_floor(BUILD_FLOOR_MS + 1_000);
-        assert!(lift_to_floor(0) >= BUILD_FLOOR_MS + 1_000);
-        raise_time_floor(1);
+        let floor = TimeFloor::new();
+        floor.raise(BUILD_FLOOR_MS + 1_000);
+        assert!(floor.lift(0) >= BUILD_FLOOR_MS + 1_000);
+        floor.raise(1);
         assert!(
-            lift_to_floor(0) >= BUILD_FLOOR_MS + 1_000,
-            "the floor only rises"
+            floor.lift(0) >= BUILD_FLOOR_MS + 1_000,
+            "raising never lowers"
+        );
+        let year = 365 * 24 * 60 * 60 * 1_000;
+        floor.raise(BUILD_FLOOR_MS + 10 * year);
+        floor.lower(BUILD_FLOOR_MS + 2_000);
+        assert!(
+            floor.lift(0) < BUILD_FLOOR_MS + year,
+            "a round brings it down"
+        );
+        floor.lower(1);
+        assert!(
+            floor.lift(0) >= BUILD_FLOOR_MS,
+            "never below the build time"
         );
         assert_eq!(
             raw_clock_behind_floor_ms(),
