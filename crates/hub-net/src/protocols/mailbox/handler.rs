@@ -103,14 +103,19 @@ impl<S: MailboxService> MailboxHandler<S> {
                 link.close(0, b"mailbox established connections full");
                 return Ok(());
             }
-            established::Admission::Established(guard) => (
-                self.receive
-                    .for_connection(&binding)?
-                    .for_established(guard.account)?,
-                self.response
-                    .established_connection(&binding, guard.account),
-                Some(guard),
-            ),
+            established::Admission::Established(guard) => {
+                let service = Arc::clone(&self.service);
+                let account = guard.account;
+                let standing = framing::StandingCheck::new(move || service.is_established(account));
+                (
+                    self.receive
+                        .for_connection(&binding)?
+                        .for_established(account, standing.clone())?,
+                    self.response
+                        .established_connection(&binding, account, standing),
+                    Some(guard),
+                )
+            }
             established::Admission::Ordinary => (
                 self.receive.for_connection(&binding)?,
                 self.response.connection(&binding),

@@ -19,10 +19,11 @@ pub(super) const ACCOUNT_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 pub(super) const SMALL_RESPONSE_BYTES: usize = 64 * 1024;
 /// MB-6: what unread large replies (Gets) may never hold of [`RESPONSE_BYTES`].
 pub(super) const SMALL_RESPONSE_RESERVE_BYTES: usize = 4 * 1024 * 1024;
-/// Established sessions' own reserve for small replies: no stranger source draws on it.
-pub(super) const ESTABLISHED_RESPONSE_RESERVE_BYTES: usize = 2 * 1024 * 1024;
-/// What one established allocation's small replies may hold of that reserve.
+/// Each established allocation's own guaranteed slice for small replies: no stranger source
+/// and no other allocation draws on it.
 pub(super) const ESTABLISHED_RESPONSE_BYTES_PER_ACCOUNT: usize = 128 * 1024;
+/// A small overflow the established allocations share once their own slice is held.
+pub(super) const ESTABLISHED_RESPONSE_OVERFLOW_BYTES: usize = 512 * 1024;
 /// MB-6: what one source's large replies may hold, so holding the large lane with unread
 /// replies takes eight places rather than four.
 pub(super) const SOURCE_LARGE_RESPONSE_BYTES: usize =
@@ -42,7 +43,7 @@ struct Counts {
     sources: BTreeMap<Source, usize>,
     large_sources: BTreeMap<Source, usize>,
     accounts: BTreeMap<[u8; 32], usize>,
-    /// The established sessions' reserve, in all and per allocation.
+    /// The established allocations' shared overflow and each one's own slice.
     established: usize,
     established_accounts: BTreeMap<[u8; 32], usize>,
 }
@@ -68,9 +69,10 @@ impl ResponseBudget {
         &self,
         binding: &SessionBinding,
         account: [u8; 32],
+        standing: crate::protocols::mailbox::framing::StandingCheck,
     ) -> ConnectionBudget {
         ConnectionBudget {
-            established: Some(account),
+            established: Some((account, standing)),
             ..self.connection(binding)
         }
     }
@@ -87,8 +89,8 @@ pub(super) struct ConnectionBudget {
     budget: ResponseBudget,
     source: Source,
     local: Arc<Semaphore>,
-    /// The established allocation this connection serves, if it is one.
-    established: Option<[u8; 32]>,
+    /// The established allocation this connection serves, if it is one, and its standing.
+    established: Option<([u8; 32], crate::protocols::mailbox::framing::StandingCheck)>,
 }
 impl ConnectionBudget {
     pub(super) fn reserve(
@@ -102,29 +104,43 @@ impl ConnectionBudget {
             .map_err(|_| ClientError::Capacity)?;
         let mut counts = self.budget.0.lock().map_err(|_| ClientError::Capacity)?;
         // An established allocation's small reply comes from its own reserve first.
+        // An established allocation's small reply comes from its own slice, then the shared
+        // overflow -- while the store still counts it as established.
         if bytes <= SMALL_RESPONSE_BYTES
-            && let Some(owner) = self.established
-            && account == Some(owner)
+            && let Some((owner, standing)) = &self.established
+            && account == Some(*owner)
+            && standing.holds()
         {
-            let total = counts.established.saturating_add(bytes);
+            let owner = *owner;
             let scoped = counts
                 .established_accounts
                 .get(&owner)
                 .copied()
                 .unwrap_or(0)
                 .saturating_add(bytes);
-            if total <= ESTABLISHED_RESPONSE_RESERVE_BYTES
-                && scoped <= ESTABLISHED_RESPONSE_BYTES_PER_ACCOUNT
+            let lane = if scoped <= ESTABLISHED_RESPONSE_BYTES_PER_ACCOUNT {
+                Some(ReserveLane::Slice)
+            } else if counts.established.saturating_add(bytes)
+                <= ESTABLISHED_RESPONSE_OVERFLOW_BYTES
             {
-                counts.established = total;
-                counts.established_accounts.insert(owner, scoped);
+                Some(ReserveLane::Overflow)
+            } else {
+                None
+            };
+            if let Some(lane) = lane {
+                match lane {
+                    ReserveLane::Slice => {
+                        counts.established_accounts.insert(owner, scoped);
+                    }
+                    ReserveLane::Overflow => counts.established += bytes,
+                }
                 return Ok(ResponsePermit {
                     budget: self.budget.clone(),
                     source: self.source,
                     account: Some(owner),
                     bytes,
                     large: false,
-                    established: true,
+                    established: Some(lane),
                     _local: local,
                 });
             }
@@ -192,7 +208,7 @@ impl ConnectionBudget {
             account,
             bytes,
             large,
-            established: false,
+            established: None,
             _local: local,
         })
     }
@@ -204,23 +220,38 @@ pub(super) struct ResponsePermit {
     account: Option<[u8; 32]>,
     bytes: usize,
     large: bool,
-    established: bool,
+    established: Option<ReserveLane>,
     _local: OwnedSemaphorePermit,
+}
+
+/// Which established reserve a small reply came from.
+#[derive(Clone, Copy)]
+pub(super) enum ReserveLane {
+    /// The allocation's own guaranteed slice.
+    Slice,
+    /// The overflow established allocations share.
+    Overflow,
 }
 impl Drop for ResponsePermit {
     fn drop(&mut self) {
         if let Ok(mut counts) = self.budget.0.lock() {
-            if self.established {
-                counts.established = counts.established.saturating_sub(self.bytes);
-                if let Some(account) = self.account
-                    && let Some(scoped) = counts.established_accounts.get_mut(&account)
-                {
-                    *scoped = scoped.saturating_sub(self.bytes);
-                    if *scoped == 0 {
-                        counts.established_accounts.remove(&account);
-                    }
+            match self.established {
+                Some(ReserveLane::Overflow) => {
+                    counts.established = counts.established.saturating_sub(self.bytes);
+                    return;
                 }
-                return;
+                Some(ReserveLane::Slice) => {
+                    if let Some(account) = self.account
+                        && let Some(scoped) = counts.established_accounts.get_mut(&account)
+                    {
+                        *scoped = scoped.saturating_sub(self.bytes);
+                        if *scoped == 0 {
+                            counts.established_accounts.remove(&account);
+                        }
+                    }
+                    return;
+                }
+                None => {}
             }
             counts.total = counts.total.saturating_sub(self.bytes);
             if self.large {
@@ -362,9 +393,15 @@ mod tests {
         assert_eq!(budget.available_bytes(), 0, "strangers fill every place");
         let owner = [200; 32];
         assert!(
-            make(Source::Endpoint([201; 32]), Some(owner))
-                .reserve(4 * 1024, Some(owner))
-                .is_ok(),
+            make(
+                Source::Endpoint([201; 32]),
+                Some((
+                    owner,
+                    crate::protocols::mailbox::framing::StandingCheck::new(|| true)
+                ))
+            )
+            .reserve(4 * 1024, Some(owner))
+            .is_ok(),
             "the established user's ack still goes out"
         );
         drop(held);

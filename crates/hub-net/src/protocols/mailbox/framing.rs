@@ -35,7 +35,7 @@ const READ_CHUNK_BYTES: usize = 4 * 1024;
 
 mod receive_budget;
 pub use receive_budget::{
-    CONNECTION_RECEIVE_BYTES, ReceiveBudget, ReceivePermit, SOURCE_RECEIVE_BYTES,
+    CONNECTION_RECEIVE_BYTES, ReceiveBudget, ReceivePermit, SOURCE_RECEIVE_BYTES, StandingCheck,
 };
 
 /// Decoded envelope and semantic status together with its live byte reservation.

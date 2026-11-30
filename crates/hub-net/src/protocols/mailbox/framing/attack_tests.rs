@@ -35,6 +35,11 @@ async fn poll_once(reading: &mut HeldRead) -> Poll<Result<ReceivedFrame, ClientE
 }
 
 async fn pending_is_admitted(budget: &ReceiveBudget) {
+    let received = read_pending(budget).await.unwrap();
+    assert!(received.decoded().frame.kind == hub_core::mailbox::ops::FrameKind::PENDING);
+}
+
+async fn read_pending(budget: &ReceiveBudget) -> Result<ReceivedFrame, ClientError> {
     let frame = MailboxFrame {
         kind: hub_core::mailbox::ops::FrameKind::PENDING,
         request_id: [91; 16],
@@ -51,8 +56,7 @@ async fn pending_is_admitted(budget: &ReceiveBudget) {
     };
     let (mut send, mut recv) = duplex(1024);
     write_frame(&mut send, &frame).await.unwrap();
-    let received = read_frame(&mut recv, budget).await.unwrap();
-    assert!(received.decoded().frame == frame);
+    read_frame(&mut recv, budget).await
 }
 
 #[tokio::test(start_paused = true)]
@@ -245,7 +249,7 @@ async fn strangers_stalling_small_frames_never_refuse_an_established_users_ack()
     let established = shared
         .for_source(BudgetSource::Endpoint([77; 32]))
         .unwrap()
-        .for_established([77; 32])
+        .for_established([77; 32], StandingCheck::new(|| true))
         .unwrap();
     let mut held = Vec::new();
     let mut one_place = 0;
@@ -269,5 +273,70 @@ async fn strangers_stalling_small_frames_never_refuse_an_established_users_ack()
         }
     }
     pending_is_admitted(&established).await;
+    drop(held);
+}
+
+/// Strangers holding every byte of the shared receive pool.
+fn fill_with_strangers(shared: &ReceiveBudget) -> ReceivePermit {
+    let held = shared.reserve(RECEIVE_BYTES).unwrap();
+    assert_eq!(shared.available_bytes(), 0);
+    held
+}
+
+/// Each established allocation keeps its own slice: sixteen allocations stalling small frames
+/// in theirs and in the shared overflow never refuse a seventeenth one's Ack.
+#[tokio::test(start_paused = true)]
+async fn established_allocations_never_take_each_others_slice() {
+    let shared = ReceiveBudget::default();
+    let strangers = fill_with_strangers(&shared);
+    let mut held = Vec::new();
+    let established = |marker: u8| {
+        shared
+            .for_source(BudgetSource::Endpoint([marker; 32]))
+            .unwrap()
+            .for_established([marker; 32], StandingCheck::new(|| true))
+            .unwrap()
+    };
+    for marker in 100..116_u8 {
+        let budget = established(marker);
+        loop {
+            let (mut send, mut reading) = header_only(
+                budget.clone(),
+                super::receive_budget::SMALL_FRAME_BYTES - FRAME_HEADER_LEN,
+            )
+            .await;
+            if send.write_all(&vec![0; CHUNK / 2]).await.is_err()
+                || !poll_once(&mut reading).await.is_pending()
+            {
+                break;
+            }
+            held.push((send, reading));
+        }
+    }
+    pending_is_admitted(&established(200)).await;
+    drop((held, strangers));
+}
+
+/// A connection whose allocation is no longer established loses its reserve at once.
+#[tokio::test(start_paused = true)]
+async fn a_de_established_connection_loses_its_reserve() {
+    let shared = ReceiveBudget::default();
+    let held = fill_with_strangers(&shared);
+    let standing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let flag = std::sync::Arc::clone(&standing);
+    let budget = shared
+        .for_source(BudgetSource::Endpoint([90; 32]))
+        .unwrap()
+        .for_established(
+            [90; 32],
+            StandingCheck::new(move || flag.load(std::sync::atomic::Ordering::Relaxed)),
+        )
+        .unwrap();
+    pending_is_admitted(&budget).await;
+    standing.store(false, std::sync::atomic::Ordering::Relaxed);
+    assert!(matches!(
+        read_pending(&budget).await,
+        Err(ClientError::Capacity)
+    ));
     drop(held);
 }

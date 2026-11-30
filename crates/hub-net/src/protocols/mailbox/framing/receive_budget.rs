@@ -27,12 +27,31 @@ pub const SOURCE_LARGE_RECEIVE_BYTES: usize =
 /// MB-5: what one source's small frames may hold, so stalled small frames from one place
 /// never fill the small reserve.
 pub const SOURCE_SMALL_RECEIVE_BYTES: usize = SMALL_FRAME_RESERVE_BYTES / 8;
-/// Established sessions' own receive reserve for small frames (Pending, Auth, Ack): no
-/// stranger source draws on it, so a flood from any number of places never refuses an
-/// established user's small request.
-pub const ESTABLISHED_RECEIVE_RESERVE_BYTES: usize = 2 * 1024 * 1024;
-/// What one established allocation's small frames may hold of that reserve.
+/// Each established allocation's own guaranteed slice for small frames (Pending, Auth,
+/// Ack): no stranger source and no other allocation draws on it, so a flood from any number
+/// of places, or other allocations' stalled frames, never refuse its small request.
 pub const ESTABLISHED_RECEIVE_BYTES_PER_ACCOUNT: usize = 128 * 1024;
+/// A small overflow the established allocations share once their own slice is held.
+pub const ESTABLISHED_RECEIVE_OVERFLOW_BYTES: usize = 512 * 1024;
+
+/// Whether the allocation a connection serves is still established, asked each time an
+/// established reserve is drawn on, so a connection that outlives its standing loses it.
+#[derive(Clone)]
+pub struct StandingCheck(Arc<dyn Fn() -> bool + Send + Sync>);
+impl StandingCheck {
+    /// A check that asks `check`.
+    pub fn new(check: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        Self(Arc::new(check))
+    }
+    pub(crate) fn holds(&self) -> bool {
+        (self.0)()
+    }
+}
+impl std::fmt::Debug for StandingCheck {
+    fn fmt(&self, output: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        output.write_str("StandingCheck")
+    }
+}
 // Bounds weak registry bookkeeping independently from how quickly peers reconnect.
 const MAX_RECEIVE_SOURCES: usize = 4096;
 
@@ -72,8 +91,10 @@ pub(super) enum Lane {
     Small,
     /// A larger frame: it may never take [`SMALL_FRAME_RESERVE_BYTES`] of the global.
     Large,
-    /// An established session's small frame, from the reserve no stranger touches.
+    /// An established allocation's small frame, from its own guaranteed slice.
     Established,
+    /// An established allocation's small frame past its slice, from the shared overflow.
+    Overflow,
 }
 
 /// Shared encoded receive admission, optionally narrowed to one connection/source.
@@ -87,10 +108,11 @@ pub struct ReceiveBudget {
     sources: Arc<Mutex<BTreeMap<BudgetSource, Weak<SourceBudget>>>>,
     source: Option<Arc<SourceBudget>>,
     connection: Option<Arc<Semaphore>>,
-    /// The established sessions' reserve and each established allocation's share of it.
+    /// The established allocations' shared overflow and each one's guaranteed slice.
     established: Arc<Semaphore>,
     accounts: Arc<Mutex<BTreeMap<[u8; 32], Weak<Semaphore>>>>,
     account: Option<Arc<Semaphore>>,
+    standing: Option<StandingCheck>,
 }
 impl Default for ReceiveBudget {
     fn default() -> Self {
@@ -100,9 +122,10 @@ impl Default for ReceiveBudget {
             sources: Arc::new(Mutex::new(BTreeMap::new())),
             source: None,
             connection: None,
-            established: Arc::new(Semaphore::new(ESTABLISHED_RECEIVE_RESERVE_BYTES)),
+            established: Arc::new(Semaphore::new(ESTABLISHED_RECEIVE_OVERFLOW_BYTES)),
             accounts: Arc::new(Mutex::new(BTreeMap::new())),
             account: None,
+            standing: None,
         }
     }
 }
@@ -114,7 +137,11 @@ impl ReceiveBudget {
     }
     /// This connection's budget once it is an established allocation's: its small frames
     /// read from the reserve no stranger touches, at most its allocation's share.
-    pub fn for_established(&self, account: [u8; 32]) -> Result<Self, ClientError> {
+    pub fn for_established(
+        &self,
+        account: [u8; 32],
+        standing: StandingCheck,
+    ) -> Result<Self, ClientError> {
         let mut registry = self.accounts.lock().map_err(|_| ClientError::Capacity)?;
         registry.retain(|_, entry| entry.strong_count() > 0);
         let share = if let Some(existing) = registry.get(&account).and_then(Weak::upgrade) {
@@ -129,6 +156,7 @@ impl ReceiveBudget {
         };
         Ok(Self {
             account: Some(share),
+            standing: Some(standing),
             ..self.clone()
         })
     }
@@ -159,6 +187,7 @@ impl ReceiveBudget {
             established: Arc::clone(&self.established),
             accounts: Arc::clone(&self.accounts),
             account: None,
+            standing: None,
         })
     }
     /// Remaining global encoded receive allowance, for bounded diagnostics/tests.
@@ -191,11 +220,14 @@ impl ReceiveBudget {
         if declared > SMALL_FRAME_BYTES {
             return self.reserve_in(bytes, Lane::Large);
         }
-        // An established session's small frame reads from its own reserve first.
-        if self.account.is_some()
-            && let Ok(permit) = self.reserve_in(bytes, Lane::Established)
-        {
-            return Ok(permit);
+        // An established allocation's small frame reads from its own slice first, then the
+        // shared overflow -- while the store still counts it as established.
+        if self.account.is_some() && self.standing.as_ref().is_some_and(StandingCheck::holds) {
+            for lane in [Lane::Established, Lane::Overflow] {
+                if let Ok(permit) = self.reserve_in(bytes, lane) {
+                    return Ok(permit);
+                }
+            }
         }
         self.reserve_in(bytes, Lane::Small)
     }
@@ -203,7 +235,7 @@ impl ReceiveBudget {
         let frame = self
             .source
             .as_ref()
-            .filter(|_| lane != Lane::Established)
+            .filter(|_| !matches!(lane, Lane::Established | Lane::Overflow))
             .map(|budget| {
                 Arc::clone(&budget.frames)
                     .try_acquire_owned()
@@ -241,18 +273,20 @@ impl ReceivePermit {
                 .try_acquire_many_owned(bytes)
                 .map_err(|_| ClientError::Capacity)
         };
-        if self.lane == Lane::Established {
-            let established = take(&budget.established)?;
-            let account = budget
-                .account
-                .as_ref()
-                .ok_or(ClientError::Capacity)
-                .and_then(take)?;
+        if matches!(self.lane, Lane::Established | Lane::Overflow) {
+            let reserve = match self.lane {
+                Lane::Established => budget
+                    .account
+                    .as_ref()
+                    .ok_or(ClientError::Capacity)
+                    .and_then(take)?,
+                _ => take(&budget.established)?,
+            };
             let connection = budget.connection.as_ref().map(take).transpose()?;
             self.chunks.push(Charge {
                 _global: None,
-                _lane: Some(established),
-                _source_lane: Some(account),
+                _lane: Some(reserve),
+                _source_lane: None,
                 _source: None,
                 _connection: connection,
             });

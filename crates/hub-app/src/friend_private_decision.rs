@@ -659,6 +659,20 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                 let Some((request, created_at)) =
                     self.unanswered_request_created_at(account, peer)?
                 else {
+                    // A stranger whose request no longer waits (withdrawn by its own lane
+                    // event) leaves nothing behind either.
+                    if self
+                        .app
+                        .store()
+                        .relationships()
+                        .forget_stranger_pair(account, peer)?
+                    {
+                        self.app
+                            .account_view_after_write(account)
+                            .map_err(|error| end_friendship_error(error.into()))?;
+                        self.app.notify_account_state_changed(account);
+                        expired += 1;
+                    }
                     continue;
                 };
                 if now_ms.saturating_sub(created_at) < UNANSWERED_REQUEST_LIFETIME_MS {
