@@ -14,13 +14,11 @@ pub(crate) enum ReadReceiptsError {
     Mailbox(#[from] MailboxError),
 }
 
-/// The account's setting among `decoded` (A8, [`hub_core::read_receipts::choose`]): the winning
-/// choice (whether it is on, its operation id), or `None` while the account has never set one,
-/// and the revision the next choice signs.
-pub(crate) fn latest_choice<'a>(
+/// The account's read-receipt choices among `decoded` (A8, [`hub_core::read_receipts::choose`]).
+pub(crate) fn read_receipt_choices<'a>(
     decoded: impl IntoIterator<Item = &'a hub_viewbase::domain::DecodedDomainOperation>,
-) -> (Option<(bool, hub_core::ids::OperationId)>, u64) {
-    let choices: Vec<_> = decoded
+) -> Vec<hub_core::read_receipts::Choice<hub_core::ids::OperationId>> {
+    decoded
         .into_iter()
         .filter_map(|operation| match operation.body() {
             hub_viewbase::domain::DecodedDomainBody::ReadReceipts(receipts) => {
@@ -29,18 +27,18 @@ pub(crate) fn latest_choice<'a>(
                     revision: receipts.revision(),
                     created_at_ms: unsigned.id_body.created_at_ms,
                     operation_id: unsigned.operation_id,
-                    supersedes: receipts.ext.supersedes,
+                    supersedes: receipts
+                        .ext
+                        .supersedes
+                        .as_ref()
+                        .map(|replaced| replaced.as_slice().to_vec())
+                        .unwrap_or_default(),
                     enabled: receipts.enabled,
                 })
             }
             _ => None,
         })
-        .collect();
-    let (chosen, next) = hub_core::read_receipts::choose(&choices);
-    (
-        chosen.map(|choice| (choice.enabled, choice.operation_id)),
-        next,
-    )
+        .collect()
 }
 
 impl HubApp {
@@ -50,9 +48,10 @@ impl HubApp {
         account: AccountId,
     ) -> Result<Option<bool>, RebuildAccountViewError> {
         let prepared = self.prepare_rebuilt_account_view(account)?;
-        Ok(latest_choice(&prepared.base.domain().decoded)
+        let choices = read_receipt_choices(&prepared.base.domain().decoded);
+        Ok(hub_core::read_receipts::choose(&choices)
             .0
-            .map(|(enabled, _)| enabled))
+            .map(|choice| choice.enabled))
     }
 
     /// Applies the synced setting to this device's mailbox cache. Missing means on.

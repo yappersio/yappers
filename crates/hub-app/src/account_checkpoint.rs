@@ -230,11 +230,14 @@ impl<'app> AccountCheckpointUseCases<'app> {
             .app
             .prepare_rebuilt_account_view(identity.account_id())?;
         self.retry(&mut prepared, |prepared| {
-            let (held, revision) =
-                crate::read_receipts::latest_choice(&prepared.base.domain().decoded);
-            if held.is_some_and(|(held, _)| held == enabled) {
+            let choices =
+                crate::read_receipts::read_receipt_choices(&prepared.base.domain().decoded);
+            let (held, revision) = hub_core::read_receipts::choose(&choices);
+            if held.as_ref().is_some_and(|held| held.enabled == enabled) {
                 return Ok(Step::Idle);
             }
+            let replaced =
+                hub_core::read_receipts::replaced_by_next(&choices, held.as_ref(), revision, at);
             self.publish_own(
                 identity,
                 selector,
@@ -246,7 +249,10 @@ impl<'app> AccountCheckpointUseCases<'app> {
                     enabled,
                     ext: hub_core::read_receipts::ReadReceiptsExt {
                         revision: Some(revision),
-                        supersedes: held.map(|(_, replaced)| replaced),
+                        // `replaced_by_next` names at most MAX_SUPERSEDES.
+                        supersedes: (!replaced.is_empty())
+                            .then(|| hub_core::bounded::BoundedVec::new(replaced).ok())
+                            .flatten(),
                         ..Default::default()
                     },
                 })?,

@@ -8,8 +8,8 @@
 //! ([`choose`]).
 
 use crate::{
-    codec::CanonicalBody, codec::CanonicalShapeError, codec::extensions, codec::private,
-    ids::OperationId, wire::WireVersion,
+    bounded::BoundedVec, codec::CanonicalBody, codec::CanonicalShapeError, codec::extensions,
+    codec::private, ids::OperationId, wire::WireVersion,
 };
 use serde::{Deserialize, Serialize};
 
@@ -18,9 +18,10 @@ extensions! {
         /// One more than the highest counting revision the signing device held: the causal
         /// order of the account's choices ([`choose`]).
         2 => revision: u64,
-        /// The choice this one replaced, the account's setting as the signing device held it:
-        /// a replaced choice never wins again ([`choose`]).
-        4 => supersedes: OperationId,
+        /// The choices this one replaced: the account's setting as the signing device held it,
+        /// and every choice of the same revision dated later than this one. A replaced choice
+        /// never wins again ([`choose`], [`replaced_by_next`]).
+        4 => supersedes: BoundedVec<OperationId, MAX_SUPERSEDES>,
     }
 }
 
@@ -43,15 +44,17 @@ impl ReadReceipts {
 /// The highest revision that counts: far beyond any honest account's choices, so only a revision
 /// signed to pin the setting passes it.
 pub const MAX_REVISION: u64 = 1 << 32;
+/// The most choices one choice names as replaced.
+pub const MAX_SUPERSEDES: usize = 6;
 
-/// One choice as [`choose`] reads it: the revision, the signed time, the operation id, the choice
-/// it replaced and whether receipts are on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// One choice as [`choose`] reads it: the revision, the signed time, the operation id, the
+/// choices it replaced and whether receipts are on.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Choice<Id> {
     pub revision: u64,
     pub created_at_ms: u64,
     pub operation_id: Id,
-    pub supersedes: Option<Id>,
+    pub supersedes: Vec<Id>,
     pub enabled: bool,
 }
 
@@ -70,7 +73,7 @@ pub fn choose<Id: Ord + Copy>(choices: &[Choice<Id>]) -> (Option<Choice<Id>>, u6
         .collect();
     let replaced: std::collections::BTreeSet<Id> = counting
         .iter()
-        .filter_map(|choice| choice.supersedes)
+        .flat_map(|choice| choice.supersedes.iter().copied())
         .collect();
     let rank = |choice: &Choice<Id>| (choice.revision, choice.created_at_ms, choice.operation_id);
     let chosen = counting
@@ -78,13 +81,42 @@ pub fn choose<Id: Ord + Copy>(choices: &[Choice<Id>]) -> (Option<Choice<Id>>, u6
         .filter(|choice| !replaced.contains(&choice.operation_id))
         .max_by_key(|choice| rank(choice))
         .or_else(|| counting.iter().max_by_key(|choice| rank(choice)))
-        .map(|choice| **choice);
+        .map(|choice| (*choice).clone());
     let next = counting
         .iter()
         .map(|choice| choice.revision)
         .max()
         .map_or(1, |top| top.saturating_add(1).min(MAX_REVISION));
     (chosen, next)
+}
+
+/// The choices the next one, signed at `at_ms` with revision `next`, names as replaced: the
+/// winner `chosen`, then every counting choice of that same revision dated later than
+/// `at_ms`, latest first, [`MAX_SUPERSEDES`] in all. A choice pinned at [`MAX_REVISION`] with
+/// a signed time decades ahead is so named by every later honest choice, not only by the first,
+/// so a checkpoint that keeps only each device's latest choice still holds the name.
+#[must_use]
+pub fn replaced_by_next<Id: Ord + Copy>(
+    choices: &[Choice<Id>],
+    chosen: Option<&Choice<Id>>,
+    next: u64,
+    at_ms: u64,
+) -> Vec<Id> {
+    let mut later: Vec<&Choice<Id>> = choices
+        .iter()
+        .filter(|choice| {
+            choice.revision == next
+                && choice.created_at_ms >= at_ms
+                && Some(choice.operation_id) != chosen.map(|chosen| chosen.operation_id)
+        })
+        .collect();
+    later.sort_by(|a, b| b.created_at_ms.cmp(&a.created_at_ms));
+    chosen
+        .map(|chosen| chosen.operation_id)
+        .into_iter()
+        .chain(later.into_iter().map(|choice| choice.operation_id))
+        .take(MAX_SUPERSEDES)
+        .collect()
 }
 
 #[cfg(test)]
@@ -96,7 +128,7 @@ mod tests {
             revision,
             created_at_ms,
             operation_id: id,
-            supersedes: None,
+            supersedes: Vec::new(),
             enabled,
         }
     }
@@ -123,22 +155,37 @@ mod tests {
         // Pinned at the bound, dated decades ahead: the next honest choice saturates at the
         // bound and names it, and wins.
         let pinned = choice(8, MAX_REVISION, far, false);
-        let (chosen, next) = choose(&[choice(1, 3, 10, true), pinned]);
-        assert_eq!(chosen.map(|c| c.operation_id), Some(8));
+        let (chosen, next) = choose(&[choice(1, 3, 10, true), pinned.clone()]);
+        assert_eq!(chosen.as_ref().map(|c| c.operation_id), Some(8));
         assert_eq!(next, MAX_REVISION);
+        let held = [choice(1, 3, 10, true), pinned.clone()];
         let honest = Choice {
-            supersedes: Some(8),
+            supersedes: replaced_by_next(&held, chosen.as_ref(), next, 20),
             ..choice(2, next, 20, true)
         };
-        let (chosen, _) = choose(&[choice(1, 3, 10, true), pinned, honest]);
-        assert_eq!(chosen.map(|c| (c.operation_id, c.enabled)), Some((2, true)));
+        assert_eq!(honest.supersedes, vec![8]);
+        let (chosen, _) = choose(&[choice(1, 3, 10, true), pinned.clone(), honest.clone()]);
+        assert_eq!(
+            chosen.as_ref().map(|c| (c.operation_id, c.enabled)),
+            Some((2, true))
+        );
+        // Z replaces Y and names the pinned X too, so pruning Y never brings X back.
+        let held = [pinned.clone(), honest];
+        let (chosen, next) = choose(&held);
+        let z = Choice {
+            supersedes: replaced_by_next(&held, chosen.as_ref(), next, 30),
+            ..choice(3, next, 30, false)
+        };
+        assert_eq!(z.supersedes, vec![2, 8]);
+        let (chosen, _) = choose(&[pinned, z]);
+        assert_eq!(chosen.map(|c| c.operation_id), Some(3));
     }
 }
 
 impl private::Sealed for ReadReceipts {}
 impl CanonicalBody for ReadReceipts {
     const BODY_NAME: &'static str = "read-receipts-v1";
-    const MAX_BODY_BYTES: usize = 64;
+    const MAX_BODY_BYTES: usize = 320;
     const MAX_EXTENSION_BYTES: usize = crate::limits::SMALL_EXTENSION_BYTES;
 
     fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
