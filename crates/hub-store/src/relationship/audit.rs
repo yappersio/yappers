@@ -271,6 +271,16 @@ fn audit_inner(database: &redb::Database) -> Result<(), RelationshipStoreError> 
         ));
     }
 
+    {
+        let directions = read.open_table(schema::RELATIONSHIP_DIRECTION_USAGE)?;
+        if super::direction_usage::stored(&directions)?
+            != super::direction_usage::expected(&events_table, &request_table)?
+        {
+            return Err(RelationshipStoreError::Corrupt(
+                "relationship direction usage mismatches records",
+            ));
+        }
+    }
     if events_table.len()? != index_table.len()? {
         return Err(RelationshipStoreError::Corrupt(
             "relationship lane index count mismatches events",

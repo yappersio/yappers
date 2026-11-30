@@ -191,7 +191,13 @@ fn rebuild_inner(database: &redb::Database) -> Result<bool, RelationshipStoreErr
             ),
         );
     }
-    let mut changed = false;
+    let expected_directions = super::direction_usage::expected(
+        &write.open_table(schema::RELATIONSHIP_EVENTS)?,
+        &write.open_table(schema::RELATIONSHIP_REQUEST_NODES)?,
+    )?;
+    let mut changed =
+        super::direction_usage::stored(&write.open_table(schema::RELATIONSHIP_DIRECTION_USAGE)?)?
+            != expected_directions;
     let mut affected_peers = BTreeSet::<(AccountId, AccountId)>::new();
     let mut affected_accounts = BTreeSet::<AccountId>::new();
     {
@@ -245,6 +251,7 @@ fn rebuild_inner(database: &redb::Database) -> Result<bool, RelationshipStoreErr
         // these caches. Do not churn current receipts or wake identical retries.
         return Ok(false);
     }
+    super::direction_usage::replace_all(&write, &expected_directions)?;
     write.delete_table(schema::RELATIONSHIP_LANE_INDEX)?;
     write.delete_table(schema::RELATIONSHIP_LANE_REDUCTION)?;
     {

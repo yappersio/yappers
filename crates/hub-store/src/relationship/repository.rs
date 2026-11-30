@@ -190,6 +190,11 @@ impl<'store> RelationshipRepository<'store> {
         write
             .open_table(schema::RELATIONSHIP_EVENTS)?
             .remove(keys::event_key(local_account, event_id).as_slice())?;
+        let directions = super::direction_usage::expected(
+            &write.open_table(schema::RELATIONSHIP_EVENTS)?,
+            &write.open_table(schema::RELATIONSHIP_REQUEST_NODES)?,
+        )?;
+        super::direction_usage::replace_all(&write, &directions)?;
         write.commit()?;
         Ok(())
     }
@@ -352,20 +357,14 @@ fn append_verified_lane_in_write_inner(
             .ok_or(RelationshipStoreError::EventByteQuotaExceeded)
     })?;
 
-    // Review 4: the document bound is split between the two accounts' events, so a peer that
-    // fills its half never refuses this account's own relationship changes.
-    let (share_count, share_bytes) = {
-        let index = write.open_table(schema::RELATIONSHIP_LANE_INDEX)?;
-        let events = write.open_table(schema::RELATIONSHIP_EVENTS)?;
-        direction_usage(
-            local_account,
-            selector.event_account,
-            selector.peer_account,
-            &index,
-            &events,
-        )?
-    };
-    enforce_direction_share(share_count, share_bytes, new_ids.len(), new_bytes)?;
+    super::direction_usage::add_events(
+        write,
+        local_account,
+        descriptor.peer_account,
+        selector.event_account,
+        new_ids.len() as u64,
+        new_bytes,
+    )?;
 
     let mut account_usage = read_account_usage(write, local_account)?;
     let mut directory_usage = read_directory_usage(write)?;
@@ -670,57 +669,6 @@ where
     ))
 }
 
-/// The events and bytes one account authored in a relationship document toward the other.
-fn direction_usage<I, E>(
-    local_account: AccountId,
-    event_account: AccountId,
-    peer_account: AccountId,
-    index: &I,
-    events: &E,
-) -> Result<(u64, u64), RelationshipStoreError>
-where
-    I: ReadableTable<&'static [u8], &'static [u8]>,
-    E: ReadableTable<&'static [u8], &'static [u8]>,
-{
-    let (start, end) = keys::document_range(local_account, event_account, peer_account);
-    let mut count = 0_u64;
-    let mut bytes = 0_u64;
-    for entry in index.range(start.as_slice()..=end.as_slice())? {
-        let (key, _) = entry?;
-        let (_, _, _, _, event_id) = keys::decode_lane_index_key(key.value())?;
-        let value = events
-            .get(keys::event_key(local_account, event_id).as_slice())?
-            .ok_or(RelationshipStoreError::Corrupt(
-                "relationship document index references a missing event",
-            ))?;
-        count += 1;
-        bytes = bytes
-            .checked_add(super::codec::stored_event_bytes(value.value())?)
-            .ok_or(RelationshipStoreError::Corrupt(
-                "relationship event byte count overflows",
-            ))?;
-    }
-    Ok((count, bytes))
-}
-
-/// Each account may fill at most half of a relationship document's event bound with its own
-/// events, so a peer never consumes the share this account needs to change the relationship.
-fn enforce_direction_share(
-    current_count: u64,
-    current_bytes: u64,
-    new_count: usize,
-    new_bytes: u64,
-) -> Result<(), RelationshipStoreError> {
-    let count = current_count.saturating_add(new_count as u64);
-    let bytes = current_bytes.saturating_add(new_bytes);
-    if count > MAX_RELATIONSHIP_EVENTS_PER_DOCUMENT / 2
-        || bytes > MAX_RELATIONSHIP_EVENT_BYTES_PER_DOCUMENT / 2
-    {
-        return Err(RelationshipStoreError::DocumentQuotaExceeded);
-    }
-    Ok(())
-}
-
 pub(crate) fn read_account_usage(
     write: &redb::WriteTransaction,
     local_account: AccountId,
@@ -888,19 +836,4 @@ pub(crate) fn persist_account_usage(
     persist_usage(write, account, directory)?;
     crate::account_evidence::touch_account_in_write(write, account.local_account)?;
     Ok(())
-}
-
-#[cfg(test)]
-mod direction_share_tests {
-    use super::{MAX_RELATIONSHIP_EVENTS_PER_DOCUMENT, enforce_direction_share};
-
-    /// Review 4: a peer that filled its whole share of the document leaves this account's own
-    /// share untouched: the account's next event fits, the peer's next one does not.
-    #[test]
-    fn a_peer_filling_its_share_never_blocks_this_accounts_own_events() {
-        let half = MAX_RELATIONSHIP_EVENTS_PER_DOCUMENT / 2;
-        let (peer_events, own_events) = (half, 10);
-        enforce_direction_share(own_events, 0, 1, 512).unwrap();
-        assert!(enforce_direction_share(peer_events, 0, 1, 512).is_err());
-    }
 }

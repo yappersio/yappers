@@ -335,6 +335,10 @@ pub(crate) const RELATIONSHIP_EVENTS: TableDefinition<&[u8], &[u8]> =
 /// They share event quotas but never enter the lane index or lane reductions.
 pub(crate) const RELATIONSHIP_REQUEST_NODES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("relationship_request_nodes");
+/// Each account's events and request nodes in one relationship document, by (local account,
+/// peer, author): running counters of the document share (ADR 0065).
+pub(crate) const RELATIONSHIP_DIRECTION_USAGE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("relationship_direction_usage");
 pub(crate) const RELATIONSHIP_LANE_INDEX: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("relationship_lane_index");
 pub(crate) const RELATIONSHIP_LANE_REDUCTION: TableDefinition<&[u8], &[u8]> =
@@ -537,7 +541,7 @@ pub(crate) const MESSAGE_ARCHIVE_COPIED_COUNTS: TableDefinition<&[u8], u64> =
 pub(crate) const MESSAGE_ARCHIVE_PENDING_CLEANUP: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("message_archive_pending_cleanup");
 
-pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 36] = [
+pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 37] = [
     MESSAGE_ARCHIVE_PENDING_CLEANUP,
     ROOM_SCOPED_DURABLE_OPERATIONS,
     ROOM_SCOPED_ADMISSION_SCOPES,
@@ -548,6 +552,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 36] = [
     DOCUMENT_ORIGIN_DESCRIPTORS,
     RELATIONSHIP_EVENTS,
     RELATIONSHIP_REQUEST_NODES,
+    RELATIONSHIP_DIRECTION_USAGE,
     RELATIONSHIP_LANE_INDEX,
     RELATIONSHIP_LANE_REDUCTION,
     RELATIONSHIP_USAGE,

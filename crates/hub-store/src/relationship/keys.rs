@@ -78,7 +78,7 @@ pub(super) fn decode_reservation_key(
     ))
 }
 
-pub(super) fn decode_event_key(
+pub(crate) fn decode_event_key(
     key: &[u8],
 ) -> Result<(AccountId, RelationshipEventId), RelationshipStoreError> {
     if key.len() != EVENT_KEY_BYTES {
