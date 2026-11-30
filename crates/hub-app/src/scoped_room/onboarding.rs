@@ -104,6 +104,26 @@ pub struct ScopedOnboardingStatus {
     pub can_manage: bool,
 }
 
+/// The honest inviter's refusal: a member the onboarding gate holds mints
+/// no invite or join link, which would have no effect on any device
+/// (`hub_room` governance, `OnboardingPending`).
+pub(super) fn refuse_held(
+    state: &hub_room::GovernanceState,
+    account_id: hub_core::ids::AccountId,
+    now_ms: u64,
+) -> Result<(), ScopedRoomError> {
+    #[cfg(test)]
+    if super::pacing::MODIFIED_CLIENT.with(std::cell::Cell::get) {
+        return Ok(());
+    }
+    if state.onboarding_pending(account_id, now_ms) {
+        return Err(ScopedRoomError::Rejected(
+            ScopedRejectReason::OnboardingPending,
+        ));
+    }
+    Ok(())
+}
+
 fn text<const N: usize>(value: &str) -> Result<BoundedString<N>, ScopedRoomError> {
     Ok(BoundedString::new(value.trim().to_owned())?)
 }
@@ -187,6 +207,39 @@ fn onboarding_action(
         .validate_shape()
         .map_err(|_| ScopedRoomError::OnboardingInvalid)?;
     Ok(action)
+}
+
+/// The roles `answers` give under `set` (see
+/// [`ScopedRoomUseCases::accept_onboarding`]), sorted and unique; refused
+/// for answers the questions do not take.
+fn answer_roles(
+    set: &RoomOnboardingSetAction,
+    answers: &[Vec<u16>],
+) -> Result<Vec<RoomOperationId>, ScopedRoomError> {
+    let questions = set.questions.as_slice();
+    if answers.len() > questions.len() {
+        return Err(ScopedRoomError::OnboardingInvalid);
+    }
+    let mut roles = Vec::new();
+    for (index, question) in questions.iter().enumerate() {
+        let chosen: &[u16] = answers.get(index).map_or(&[], Vec::as_slice);
+        let mut seen = std::collections::BTreeSet::new();
+        let bad_option = chosen
+            .iter()
+            .any(|option| usize::from(*option) >= question.options.len() || !seen.insert(*option));
+        if bad_option
+            || (!question.multiple && chosen.len() > 1)
+            || (question.required && chosen.is_empty())
+        {
+            return Err(ScopedRoomError::OnboardingInvalid);
+        }
+        for option in chosen {
+            roles.extend(set.option_roles(index, usize::from(*option)));
+        }
+    }
+    roles.sort_unstable();
+    roles.dedup();
+    Ok(roles)
 }
 
 /// `set` as the flow and the editor show it.
@@ -301,18 +354,37 @@ impl ScopedRoomUseCases {
     }
 
     /// Accepts `room_id`'s current onboarding of `accepted_version` for the
-    /// local account's current membership and gives it `role_ids`, each a
-    /// self-assignable role of that onboarding (see the module doc), in one
-    /// batch. Refused with [`ScopedRoomError::OnboardingChanged`] when the
-    /// onboarding is off or asks a newer version than the one shown, and
-    /// with [`ScopedRoomError::OnboardingInvalid`] for a role it does not
-    /// offer. Returns the acceptance's operation id.
+    /// local account's current membership with `answers`: for each
+    /// question, in order, the chosen option indexes. The roles the chosen
+    /// options give are self-assigned in the same batch. Refused with
+    /// [`ScopedRoomError::OnboardingChanged`] when the onboarding is off or
+    /// asks a newer version than the one shown, and with
+    /// [`ScopedRoomError::OnboardingInvalid`] for answers the questions do
+    /// not take: more answers than questions, an index out of range or
+    /// repeated, more than one answer to a single-choice question, none to a
+    /// required one, or a role that is gone or carries more than taking
+    /// part. A membership that already accepted this version writes no
+    /// second acceptance. Returns the acceptance's operation id, or the
+    /// earlier one's.
     pub fn accept_onboarding(
         &self,
         device: &DeviceKeyBundle,
         room_id: RoomId,
         accepted_version: u32,
-        role_ids: &[RoomOperationId],
+        answers: &[Vec<u16>],
+        now_ms: u64,
+    ) -> Result<RoomOperationId, ScopedRoomError> {
+        self.author_acceptance(device, room_id, accepted_version, Some(answers), now_ms)
+    }
+
+    /// [`Self::accept_onboarding`]'s body; `None` answers (a bot's host)
+    /// accept with no role and skip the required questions.
+    fn author_acceptance(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        accepted_version: u32,
+        answers: Option<&[Vec<u16>]>,
         now_ms: u64,
     ) -> Result<RoomOperationId, ScopedRoomError> {
         let owner = self.room_owner(room_id)?;
@@ -331,27 +403,39 @@ impl ScopedRoomUseCases {
         if !onboarding.enabled || accepted_version < onboarding.required_version {
             return Err(ScopedRoomError::OnboardingChanged);
         }
-        let held = state.member_roles(account_id);
-        let mut roles: Vec<RoomOperationId> = role_ids.to_vec();
-        roles.sort_unstable();
-        roles.dedup();
+        let roles = match answers {
+            Some(answers) => answer_roles(onboarding, answers)?,
+            None => Vec::new(),
+        };
         for role_id in &roles {
-            let allowed = onboarding.self_assignable(*role_id)
-                && state.role(*role_id).is_some_and(|role| {
-                    ONBOARDING_SELF_ROLE_PERMISSIONS.contains(role.permissions)
-                });
+            let allowed = state
+                .role(*role_id)
+                .is_some_and(|role| ONBOARDING_SELF_ROLE_PERMISSIONS.contains(role.permissions));
             if !allowed {
                 return Err(ScopedRoomError::OnboardingInvalid);
             }
         }
-        let mut controls = vec![RoomScopedControlAction::onboarding_accepted(
-            &RoomOnboardingAcceptedAction {
-                version: WireVersion::new(),
-                membership_operation_id: membership,
-                accepted_version,
-                ext: Default::default(),
-            },
-        )?];
+        // One acceptance per version: a membership that accepted this one
+        // (or a later one) writes no second record.
+        let earlier = state
+            .moderation()
+            .onboarding_acceptances(membership)
+            .iter()
+            .filter(|acceptance| acceptance.accepted_version >= accepted_version)
+            .map(|acceptance| acceptance.operation_id)
+            .next_back();
+        let held = state.member_roles(account_id);
+        let mut controls = Vec::new();
+        if earlier.is_none() {
+            controls.push(RoomScopedControlAction::onboarding_accepted(
+                &RoomOnboardingAcceptedAction {
+                    version: WireVersion::new(),
+                    membership_operation_id: membership,
+                    accepted_version,
+                    ext: Default::default(),
+                },
+            )?);
+        }
         for role_id in roles.into_iter().filter(|role_id| !held.contains(role_id)) {
             controls.push(RoomScopedControlAction::role_assigned(
                 &RoomRoleAssignedAction {
@@ -362,6 +446,9 @@ impl ScopedRoomUseCases {
                     ext: Default::default(),
                 },
             )?);
+        }
+        if controls.is_empty() {
+            return earlier.ok_or(ScopedRoomError::OnboardingChanged);
         }
         let space = authoring::space_scope(room_id);
         let mut operations = Vec::with_capacity(controls.len());
@@ -377,7 +464,7 @@ impl ScopedRoomUseCases {
             )?;
             operations.push(operation);
         }
-        let accepted = operations[0].unsigned.operation_id;
+        let accepted = earlier.unwrap_or(operations[0].unsigned.operation_id);
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);
         let mut invalidations = self.onboarding_invalidations(room_id)?;
@@ -409,7 +496,7 @@ impl ScopedRoomUseCases {
         };
         let version = onboarding.required_version;
         drop(state);
-        self.accept_onboarding(device, room_id, version, &[], now_ms)
+        self.author_acceptance(device, room_id, version, None, now_ms)
             .map(Some)
     }
 

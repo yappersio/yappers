@@ -35,11 +35,11 @@ pub async fn scoped_set_space_onboarding(
 pub async fn scoped_accept_space_onboarding(
     space_id: String,
     accepted_version: u32,
-    role_ids: Vec<String>,
+    answers: Vec<Vec<u16>>,
     state: Active,
 ) -> Result<ScopedOperationResponse, CommandError> {
     state
-        .scoped_accept_space_onboarding(space_id, accepted_version, role_ids)
+        .scoped_accept_space_onboarding(space_id, accepted_version, answers)
         .await
         .map_err(Into::into)
 }

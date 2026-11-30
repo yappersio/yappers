@@ -746,6 +746,10 @@ pub enum ScopedRejectReason {
     /// is not its author's own.
     #[error("the onboarding acceptance names a membership that is not its author's")]
     OnboardingMembershipMismatch,
+    /// Space onboarding: the author had not finished the Space's onboarding
+    /// when it signed the record.
+    #[error("the record's author had not finished the Space's onboarding")]
+    OnboardingPending,
     /// P-FORWARD-COMPAT slice 4: the record's kind, a value or critical field
     /// of it, or a subject it names is unknown to this build, which stores it
     /// without effect.

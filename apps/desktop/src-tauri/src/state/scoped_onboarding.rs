@@ -170,22 +170,19 @@ impl DesktopState {
         .await
     }
 
-    /// Accepts the Space's onboarding of `accepted_version` and gives the
-    /// local account the chosen self-assignable roles.
+    /// Accepts the Space's onboarding of `accepted_version` with `answers`
+    /// (for each question, the chosen option indexes); the chosen options'
+    /// roles are self-assigned.
     pub async fn scoped_accept_space_onboarding(
         &self,
         space_id: String,
         accepted_version: u32,
-        role_ids: Vec<String>,
+        answers: Vec<Vec<u16>>,
     ) -> Result<ScopedOperationResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
-        let role_ids = role_ids
-            .iter()
-            .map(|role_id| parse_scoped_operation_id(role_id))
-            .collect::<Result<Vec<_>, _>>()?;
         let scoped = self.app.scoped_rooms();
         self.scoped_moderation_write(move |device, now| {
-            scoped.accept_onboarding(device, room_id, accepted_version, &role_ids, now)
+            scoped.accept_onboarding(device, room_id, accepted_version, &answers, now)
         })
         .await
     }

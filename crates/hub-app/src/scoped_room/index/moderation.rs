@@ -624,8 +624,9 @@ impl IndexBatch<'_> {
     }
 
     /// Space onboarding: a create of a membership the gate held when it was
-    /// signed -- by the onboarding version in force at its signed time and
-    /// the incarnation's acceptances -- has no effect, unless its author held
+    /// signed -- by the onboarding version in force at its signed time or
+    /// its anchor ([`hub_room::SpaceModeration::onboarding_for`]) and the
+    /// incarnation's acceptances -- has no effect, unless its author held
     /// `manage_space` where it rests (the owner and Admins always do). Read
     /// last, so every other rule covers first: only content the gate alone
     /// covers keeps its object ([`Self::object_moderated`]), so an acceptance
@@ -644,15 +645,28 @@ impl IndexBatch<'_> {
         let Some(joined_at_ms) = state.joined_at(lane.membership) else {
             return Ok(None);
         };
-        if !moderation.onboarding_pending_at(lane.membership, joined_at_ms, row.created_at_ms)
-            || self.held_at(
-                lane.at(row.seq),
-                heads,
-                state,
-                RoomPermissions::MANAGE_SPACE,
-                false,
-            )?
-        {
+        // The version in force: by signed time, or a newer one the create's
+        // anchor holds, so a create backdated under a re-ask it had seen is
+        // judged by that re-ask.
+        let (app, room_id) = (self.app, self.room_id);
+        let Some(version) = moderation.onboarding_for(row.created_at_ms, |version| {
+            governance::anchor_holds(app, room_id, heads, version)
+        })?
+        else {
+            return Ok(None);
+        };
+        if !moderation.onboarding_pending_under(
+            version,
+            lane.membership,
+            joined_at_ms,
+            row.created_at_ms,
+        ) || self.held_at(
+            lane.at(row.seq),
+            heads,
+            state,
+            RoomPermissions::MANAGE_SPACE,
+            false,
+        )? {
             return Ok(None);
         }
         Ok(Some(ModerationCover::OnboardingPending))

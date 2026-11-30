@@ -418,13 +418,31 @@ impl SpaceModeration {
         self.acceptances.get(&membership).map_or(&[], Vec::as_slice)
     }
 
+    /// The onboarding in force for a record signed at `at_ms` whose causal
+    /// position holds what `holds` says: the newest version signed no later
+    /// than `at_ms` plus the skew, or a newer one the record had seen
+    /// (`holds`, read only for versions signed later than that), as a
+    /// timeout's version in force is chosen: a record backdated under a
+    /// version it had seen gains nothing.
+    pub fn onboarding_for<E>(
+        &self,
+        at_ms: u64,
+        mut holds: impl FnMut(RoomOperationId) -> Result<bool, E>,
+    ) -> Result<Option<&OnboardingVersion>, E> {
+        let bound = at_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS);
+        for version in self.onboardings.iter().rev() {
+            if version.created_at_ms <= bound || holds(version.operation_id)? {
+                return Ok(Some(version));
+            }
+        }
+        Ok(None)
+    }
+
     /// Whether the membership incarnation `membership`, begun at
     /// `joined_at_ms`, is held by the onboarding gate for a record signed at
-    /// `at_ms` (Space onboarding): the onboarding in force then is on and
-    /// asks a membership of that age, and no acceptance of the incarnation
-    /// signed no later than `at_ms` plus the skew names its required version
-    /// or a later one. Exemptions (owner, `manage_space`) are the caller's.
-    /// One look at the versions and one at the incarnation's acceptances.
+    /// `at_ms` (Space onboarding), judged by signed time alone
+    /// ([`Self::onboarding_pending_under`] with [`Self::onboarding_at`]): what
+    /// a reaction, a vote, voice and app writes, and an honest composer read.
     #[must_use]
     pub fn onboarding_pending_at(
         &self,
@@ -432,9 +450,26 @@ impl SpaceModeration {
         joined_at_ms: u64,
         at_ms: u64,
     ) -> bool {
-        let Some(version) = self.onboarding_at(at_ms) else {
-            return false;
-        };
+        self.onboarding_at(at_ms).is_some_and(|version| {
+            self.onboarding_pending_under(version, membership, joined_at_ms, at_ms)
+        })
+    }
+
+    /// Whether `version`, the onboarding in force for a record signed at
+    /// `at_ms`, holds the membership incarnation `membership` begun at
+    /// `joined_at_ms`: it is on and asks a membership of that age, and no
+    /// acceptance of the incarnation signed no later than `at_ms` plus the
+    /// skew names its required version or a later one. Exemptions (owner,
+    /// `manage_space`) are the caller's. One look at the incarnation's
+    /// acceptances.
+    #[must_use]
+    pub fn onboarding_pending_under(
+        &self,
+        version: &OnboardingVersion,
+        membership: RoomOperationId,
+        joined_at_ms: u64,
+        at_ms: u64,
+    ) -> bool {
         if !version.asks(joined_at_ms) {
             return false;
         }

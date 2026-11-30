@@ -305,12 +305,37 @@ fn required_version(account: &TestAccount, room_id: RoomId) -> u32 {
         .required_version
 }
 
+/// For each question of `room_id`'s onboarding, the indexes of the options
+/// giving one of `roles`.
+fn answers_for(account: &TestAccount, room_id: RoomId, roles: &[RoomOperationId]) -> Vec<Vec<u16>> {
+    account
+        .app
+        .scoped_rooms()
+        .onboarding_status(room_id, u64::MAX / 2)
+        .unwrap()
+        .onboarding
+        .expect("an onboarding is set")
+        .questions
+        .iter()
+        .map(|question| {
+            question
+                .options
+                .iter()
+                .enumerate()
+                .filter(|(_, option)| option.role_ids.iter().any(|role| roles.contains(role)))
+                .map(|(index, _)| u16::try_from(index).unwrap())
+                .collect()
+        })
+        .collect()
+}
+
 fn accept(member: &TestAccount, room_id: RoomId, roles: &[RoomOperationId], at_ms: u64) {
     let version = required_version(member, room_id);
+    let answers = answers_for(member, room_id, roles);
     member
         .app
         .scoped_rooms()
-        .accept_onboarding(member.device(), room_id, version, roles, at_ms)
+        .accept_onboarding(member.device(), room_id, version, &answers, at_ms)
         .expect("member accepts the onboarding");
 }
 
@@ -720,16 +745,26 @@ fn self_assigned_roles_are_valid_only_when_offered() {
         &acceptance,
         ON_AT + 200 * STEP,
     );
-    assert!(matches!(
-        member.app.scoped_rooms().accept_onboarding(
-            member.device(),
-            room_id,
-            1,
-            &[warden],
-            ON_AT + 250 * STEP
-        ),
-        Err(ScopedRoomError::OnboardingInvalid)
-    ));
+    // The offer's structure: one answer to a single-choice question, a
+    // required one answered, indexes in range and unique.
+    for answers in [
+        vec![vec![0, 1]],
+        vec![vec![]],
+        vec![vec![2]],
+        vec![vec![0, 0]],
+        vec![vec![0], vec![0]],
+    ] {
+        assert!(matches!(
+            member.app.scoped_rooms().accept_onboarding(
+                member.device(),
+                room_id,
+                1,
+                &answers,
+                ON_AT + 250 * STEP
+            ),
+            Err(ScopedRoomError::OnboardingInvalid)
+        ));
+    }
     accept(&member, room_id, &[elf], ON_AT + 300 * STEP);
     import_scope(&member, &owner, room_id, authoring::space_scope(room_id));
     let state = governance::state(&owner.app, room_id).unwrap();
@@ -934,4 +969,171 @@ fn a_self_assigned_role_opens_its_private_channel_through_the_sweep() {
     let owner_lane = lane_of(&owner, room_id, grove, owner.account_id());
     import_scope(&owner, &member, room_id, owner_lane);
     assert_eq!(member.texts(room_id, grove), texts(&["for elves"]));
+}
+
+/// Review 1: a post dated before "ask everyone again", written by a device
+/// that already held it (its lane anchor holds the new version), is judged
+/// by that version: the member is held until it accepts again, on every
+/// device, whatever time the post claims.
+#[test]
+fn a_backdated_post_whose_anchor_holds_a_re_ask_stays_held() {
+    let owner = TestAccount::create("ob-backdate-owner");
+    let member = TestAccount::create("ob-backdate-member");
+    let (room_id, channel_id) = room_with_members(&owner, &[], 1_000);
+    register_all(room_id, &[&owner, &member]);
+    set(&owner, room_id, &draft(true), ON_AT);
+    let acceptance = join(&owner, &member, room_id, ON_AT + 100 * STEP);
+    admit_to_channel(
+        &owner,
+        &member,
+        room_id,
+        channel_id,
+        &acceptance,
+        ON_AT + 150 * STEP,
+    );
+    accept(&member, room_id, &[], ON_AT + 200 * STEP);
+    member.send(room_id, channel_id, "accepted", ON_AT + 300 * STEP);
+    import_scope(&member, &owner, room_id, authoring::space_scope(room_id));
+
+    let mut again = draft(true);
+    again.ask_everyone_again = true;
+    set(&owner, room_id, &again, ON_AT + 1_000 * STEP);
+    sync_governance(&owner, &member, room_id, channel_id);
+    assert!(pending(&member, room_id, ON_AT + 1_000 * STEP));
+    // A modified client signs a time before the re-ask, under an anchor
+    // that holds it.
+    send_anyway(
+        &member,
+        room_id,
+        channel_id,
+        "backdated",
+        ON_AT + 900 * STEP,
+    );
+
+    let lane = lane_of(&member, room_id, channel_id, member.account_id());
+    import_scope(&member, &owner, room_id, lane);
+    assert_eq!(owner.texts(room_id, channel_id), texts(&["accepted"]));
+}
+
+/// The offer for `room_id` with one question giving `roles`, one option
+/// each.
+fn offering(roles: &[(&str, RoomOperationId)]) -> ScopedOnboardingDraft {
+    let mut with_roles = draft(true);
+    with_roles.questions = vec![ScopedOnboardingQuestion {
+        title: "Choose your race".to_owned(),
+        multiple: false,
+        required: false,
+        options: roles
+            .iter()
+            .map(|(label, role_id)| ScopedOnboardingOption {
+                label: (*label).to_owned(),
+                role_ids: vec![*role_id],
+            })
+            .collect(),
+    }];
+    with_roles
+}
+
+/// Review 2: a role the onboarding withdrew is never self-assigned through
+/// a view that had not seen the withdrawal: a withdrawal concurrent with
+/// the assignment refuses it, as a lagging kick voids a join it had not
+/// seen. Its acceptance stands.
+#[test]
+fn a_withdrawn_role_is_refused_to_an_assignment_that_had_not_seen_the_withdrawal() {
+    let owner = TestAccount::create("ob-withdraw-owner");
+    let member = TestAccount::create("ob-withdraw-member");
+    let (room_id, _) = room_with_members(&owner, &[], 1_000);
+    register_all(room_id, &[&owner, &member]);
+    let elf = role(&owner, room_id, "Elf", RoomPermissions::NONE, 2_000);
+    set(&owner, room_id, &offering(&[("Elf", elf)]), ON_AT);
+    join(&owner, &member, room_id, ON_AT + 100 * STEP);
+    import_scope(&owner, &member, room_id, authoring::space_scope(room_id));
+    // Offline: the member takes Elf; meanwhile the owner withdraws it.
+    accept(&member, room_id, &[elf], ON_AT + 200 * STEP);
+    let mut withdrawn = offering(&[("Elf", elf)]);
+    withdrawn.questions.clear();
+    set(&owner, room_id, &withdrawn, ON_AT + 1_000 * STEP);
+    import_scope(&member, &owner, room_id, authoring::space_scope(room_id));
+    let state = governance::state(&owner.app, room_id).unwrap();
+    assert!(!state.member_roles(member.account_id()).contains(&elf));
+    assert!(!state.onboarding_pending(member.account_id(), ON_AT + 1_100 * STEP));
+}
+
+/// Review 3: a self-assignment counts only after its incarnation's
+/// acceptance (in its batch or causal past).
+#[test]
+fn a_self_assignment_without_an_acceptance_has_no_effect() {
+    let owner = TestAccount::create("ob-noaccept-owner");
+    let member = TestAccount::create("ob-noaccept-member");
+    let (room_id, _) = room_with_members(&owner, &[], 1_000);
+    register_all(room_id, &[&owner, &member]);
+    let elf = role(&owner, room_id, "Elf", RoomPermissions::NONE, 2_000);
+    set(&owner, room_id, &offering(&[("Elf", elf)]), ON_AT);
+    let acceptance = join(&owner, &member, room_id, ON_AT + 100 * STEP);
+    import_scope(&owner, &member, room_id, authoring::space_scope(room_id));
+    let control = RoomScopedControlAction::role_assigned(&RoomRoleAssignedAction {
+        version: WireVersion::new(),
+        role_id: elf,
+        subject_account_id: member.account_id(),
+        subject_membership_operation_id: acceptance.unsigned.operation_id,
+        ext: Default::default(),
+    })
+    .unwrap();
+    let authority = member
+        .app
+        .scoped_rooms()
+        .local_account_authority(room_id)
+        .unwrap();
+    if let Ok(forged) = governance::sign(
+        &member.app,
+        member.device(),
+        authoring::space_scope(room_id),
+        &authority,
+        &control,
+        &[],
+        ON_AT + 200 * STEP,
+    ) {
+        let _ = owner
+            .app
+            .scoped_rooms()
+            .import_operations(room_id, vec![forged], Vec::new());
+    }
+    let state = governance::state(&owner.app, room_id).unwrap();
+    assert!(!state.member_roles(member.account_id()).contains(&elf));
+}
+
+/// Review 4: a held member's invite has no effect on any device, as its
+/// posts have none.
+#[test]
+fn a_held_members_invite_has_no_effect() {
+    let owner = TestAccount::create("ob-invite-held-owner");
+    let member = TestAccount::create("ob-invite-held-member");
+    let (room_id, _) = room_with_members(&owner, &[], 1_000);
+    register_all(room_id, &[&owner, &member]);
+    owner
+        .app
+        .scoped_rooms()
+        .set_everyone_permissions(
+            owner.device(),
+            room_id,
+            RoomPermissions::VIEW_CHANNEL
+                .union(RoomPermissions::SEND_MESSAGE)
+                .union(RoomPermissions::INVITE),
+            2_000,
+        )
+        .expect("everyone may invite");
+    set(&owner, room_id, &draft(true), ON_AT);
+    join(&owner, &member, room_id, ON_AT + 100 * STEP);
+    import_scope(&owner, &member, room_id, authoring::space_scope(room_id));
+    assert!(pending(&member, room_id, ON_AT + 200 * STEP));
+    let target = AccountId::from_bytes([0x5a; 32]);
+    pacing::MODIFIED_CLIENT.with(|modified| modified.set(true));
+    let _ = member
+        .app
+        .scoped_rooms()
+        .invite(member.device(), room_id, target, ON_AT + 200 * STEP);
+    pacing::MODIFIED_CLIENT.with(|modified| modified.set(false));
+    import_scope(&member, &owner, room_id, authoring::space_scope(room_id));
+    let state = governance::state(&owner.app, room_id).unwrap();
+    assert_eq!(state.open_invites_to(target, ON_AT + 300 * STEP).count(), 0);
 }
