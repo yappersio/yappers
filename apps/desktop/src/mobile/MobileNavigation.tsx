@@ -34,7 +34,7 @@ export function MobileNavigation({ items, label, onNavigate }: {
     <div className="mobile-navigation-bed" aria-hidden="true">{Bed && <Bed index={active} count={items.length} />}</div>
     <div className="mobile-navigation-track" style={{ "--mobile-navigation-index": active, "--mobile-navigation-count": items.length } as CSSProperties}>
       <div className="mobile-navigation-marker" aria-hidden="true">{Marker && <Marker index={active} count={items.length} />}</div>
-      {items.map((item, index) => <button key={item.id} type="button" className="mobile-navigation-stop" data-mobile-tab={item.id}
+      {items.map((item) => <button key={item.id} type="button" className="mobile-navigation-stop" data-mobile-tab={item.id}
         {...(item.firstRun === undefined
           ? undefined
           : {
@@ -42,7 +42,6 @@ export function MobileNavigation({ items, label, onNavigate }: {
               "data-first-run-placement": item.firstRun.placement,
             })}
         aria-label={item.label} aria-current={item.active ? "page" : undefined} onClick={() => { if (tabHaptic !== undefined && !item.active) mobileHaptic(tabHaptic); onNavigate(item.destination); }}>
-        <span className="mobile-navigation-code" aria-hidden="true">{String(index + 1).padStart(2, "0")}</span>
         <span className="mobile-navigation-icon" aria-hidden="true"><Glyph id={item.id} /></span>
         <span className="mobile-navigation-label">{item.label}</span>
       </button>)}

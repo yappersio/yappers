@@ -81,7 +81,7 @@ describe("AttachmentTray", () => {
     expect(html.match(/data-state="too-large"/g)).toHaveLength(1);
     expect(html.match(/data-state="ok"/g)).toHaveLength(1);
     expect(html).toContain("Empty file");
-    expect(html).toContain("Over the 64 GB limit");
+    expect(html).toContain("Over the 4 TB limit");
     expect(html).not.toContain("TXT \u{b7} 0 B");
   });
 

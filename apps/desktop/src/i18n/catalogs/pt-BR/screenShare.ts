@@ -47,7 +47,7 @@ export const screenShareMessages = {
   stats: "Estatísticas",
   statsClose: "Fechar as estatísticas",
   statsEmpty: "Ainda sem números; eles chegam a cada 10 segundos.",
-  statsUnknown: "—",
+  statsUnknown: "–",
   statsEncoding: (encoding: number) => (encoding === 0 ? "Principal" : "Baixa"),
   statsCapture: (fps: number, delivered: string, asked: string) =>
     `Captura ${fps} fps · ${delivered} (pedido ${asked})`,

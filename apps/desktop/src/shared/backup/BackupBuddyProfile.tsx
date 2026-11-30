@@ -39,7 +39,7 @@ export function BackupBuddyProfile({ peer, name }: { peer: string; name: string 
       {buddy?.trustsBack ? (
         <p className="backup-buddy-note" data-backup-buddy-note="">
           <em>
-            {text.states.requested(name)} —{" "}
+            {text.states.requested(name)}.{" "}
             <HubButton
               type="button"
               variant="link"

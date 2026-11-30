@@ -1320,6 +1320,18 @@ impl BotAccount for HeadlessAccount {
                     .set_profile(name, about, avatar_png)
                     .await
                     .map(|()| done),
+                AccountCall::SetCommands { commands } => self
+                    .state
+                    .set_bot_commands(commands)
+                    .await
+                    .map(|()| done)
+                    .map_err(AccountError::from),
+                AccountCall::SetAiOperated { enabled } => self
+                    .state
+                    .set_ai_operated(enabled)
+                    .await
+                    .map(|()| done)
+                    .map_err(AccountError::from),
                 AccountCall::SendDirect { account, text } => {
                     self.send_direct(account, text).await.map(|()| done)
                 }

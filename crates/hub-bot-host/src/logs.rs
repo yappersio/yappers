@@ -30,15 +30,17 @@ struct State {
 
 pub struct LogRing {
     dir: PathBuf,
+    /// The segment files' prefix (`bot-log-`, or `mcp-audit-` for the MCP audit).
+    prefix: &'static str,
     state: Mutex<State>,
 }
 
-fn name(slot: usize) -> String {
-    format!("bot-log-{slot}")
+fn name(prefix: &str, slot: usize) -> String {
+    format!("{prefix}{slot}")
 }
 
-fn read_segment(dir: &Path, slot: usize) -> Option<(u64, String)> {
-    let bytes = hub_store::data_key::read_document(dir, &name(slot))?;
+fn read_segment(dir: &Path, prefix: &str, slot: usize) -> Option<(u64, String)> {
+    let bytes = hub_store::data_key::read_document(dir, &name(prefix, slot))?;
     let text = String::from_utf8(bytes.to_vec()).ok()?;
     let (head, body) = text.split_once('\n')?;
     let seq = head.strip_prefix(HEADER)?.parse().ok()?;
@@ -48,8 +50,13 @@ fn read_segment(dir: &Path, slot: usize) -> Option<(u64, String)> {
 impl LogRing {
     /// Opens the ring in `dir`, continuing its newest segment.
     pub fn open(dir: &Path) -> Self {
+        Self::open_named(dir, "bot-log-")
+    }
+
+    /// Opens a ring whose segments are `<prefix>0..2` in `dir`.
+    pub fn open_named(dir: &Path, prefix: &'static str) -> Self {
         let segments: Vec<(usize, u64, String)> = (0..SEGMENTS)
-            .filter_map(|slot| read_segment(dir, slot).map(|(seq, body)| (slot, seq, body)))
+            .filter_map(|slot| read_segment(dir, prefix, slot).map(|(seq, body)| (slot, seq, body)))
             .collect();
         let newest = segments.iter().max_by_key(|(_, seq, _)| *seq);
         let (seq, current) =
@@ -62,6 +69,7 @@ impl LogRing {
         }
         Self {
             dir: dir.to_path_buf(),
+            prefix,
             state: Mutex::new(State {
                 seq,
                 current,
@@ -103,7 +111,7 @@ impl LogRing {
         }
         let slot = (state.seq % SEGMENTS as u64) as usize;
         let text = format!("{HEADER}{}\n{}", state.seq, state.current);
-        hub_store::data_key::write_document(&self.dir, &name(slot), text.as_bytes())?;
+        hub_store::data_key::write_document(&self.dir, &name(self.prefix, slot), text.as_bytes())?;
         state.dirty = false;
         state.flushed_at = Instant::now();
         Ok(())
@@ -121,7 +129,7 @@ impl LogRing {
         let mut lines: VecDeque<String> = state.current.lines().map(str::to_owned).collect();
         if lines.len() < count && state.seq > 0 {
             let previous = ((state.seq - 1) % SEGMENTS as u64) as usize;
-            if let Some((_, body)) = read_segment(&self.dir, previous) {
+            if let Some((_, body)) = read_segment(&self.dir, self.prefix, previous) {
                 for line in body.lines().rev() {
                     if lines.len() >= count {
                         break;

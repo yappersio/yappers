@@ -5,7 +5,7 @@ const { readFileSync } = (await import(/* @vite-ignore */ nodeFs)) as {
 import { describe, expect, it } from "vitest";
 
 import { SCOPED_PERMISSIONS } from "../../bridge/scopedRolesBridge";
-import { builtinSpaceTemplateSources } from "./builtinSpaceTemplates";
+import { builtinSpaceTemplate, builtinSpaceTemplateSources, BUILTIN_TEMPLATE_IDS } from "./builtinSpaceTemplates";
 import {
   SPACE_TEMPLATE_MAX_BYTES,
   type SpaceTemplatePlan,
@@ -420,7 +420,7 @@ describe("the Space template format", () => {
 
   it("validates every bundled starter template", () => {
     const sources = builtinSpaceTemplateSources();
-    expect(sources).toHaveLength(36);
+    expect(sources).toHaveLength(48);
     for (const { path, source } of sources) {
       const result = parseSpaceTemplate(JSON.stringify(source));
       expect(result, path).toMatchObject({ ok: true });
@@ -489,6 +489,86 @@ describe("the Space template format", () => {
     expect(parsed.plan.channels[0].writers).toEqual(["Host"]);
     expect(parseSpaceTemplate(serializeSpaceTemplate(parsed.plan))).toEqual(parsed);
     expect(serializeSpaceTemplate({ ...parsed.plan, channels: [{ ...parsed.plan.channels[0], writers: [] }] })).not.toContain("writers");
+  });
+
+  it("keeps the same shape in every language", () => {
+    const signature = (plan: SpaceTemplatePlan) => {
+      const automod = plan.automod;
+      return {
+        categoryCount: plan.categories.length,
+        roles: plan.roles.map((role) => ({
+          color: role.color,
+          hoist: role.hoist,
+          permissions: role.permissions,
+        })),
+        channels: plan.channels.map((channel) => ({
+          kind: channel.kind,
+          category: channel.category === null ? null : plan.categories.indexOf(channel.category),
+          slowMode: channel.slowMode,
+          forumTags: channel.forumTags.length,
+          readOnly: channel.readOnlyFor.map((name) =>
+            name === "@everyone" ? "@everyone" : plan.roles.findIndex((role) => role.name === name)),
+          privateTo: channel.privateTo.map((name) =>
+            plan.roles.findIndex((role) => role.name === name)),
+          hasTopic: channel.topic !== null,
+        })),
+        welcome: plan.welcome !== null,
+        automod: automod === null ? null : {
+          linkMode: automod.linkMode,
+          linkAction: automod.linkAction,
+          linkExemptRole: automod.linkExemptRole === null ? null
+            : plan.roles.findIndex((role) => role.name === automod.linkExemptRole),
+          mentionLimit: automod.mentionLimit,
+          repeatCount: automod.repeatCount,
+          repeatWindowSeconds: automod.repeatWindowSeconds,
+          rateCount: automod.rateCount,
+          exemptRoles: automod.exemptRoles.map((name) =>
+            plan.roles.findIndex((role) => role.name === name)),
+        },
+        joinGuard: plan.joinGuard,
+      };
+    };
+    for (const id of BUILTIN_TEMPLATE_IDS) {
+      const english = signature(builtinSpaceTemplate("en", id));
+      for (const locale of ["tr", "de", "es", "fr", "pt-BR"]) {
+        expect(signature(builtinSpaceTemplate(locale, id)), `${locale}/${id}`).toEqual(english);
+      }
+    }
+  });
+
+  it("creates no custom roles and no role-scoped access or AutoMod", () => {
+    for (const { path, source } of builtinSpaceTemplateSources()) {
+      // Fantasy RPG is built on its race, class and Game Master roles (its
+      // onboarding offers them); its own tests below cover it.
+      if (path.includes("/fantasy-rpg.json")) continue;
+      const result = parseSpaceTemplate(JSON.stringify(source));
+      expect(result.ok, path).toBe(true);
+      if (!result.ok) continue;
+      expect(result.plan.roles, path).toEqual([]);
+      expect(result.plan.automod?.linkExemptRole ?? null, path).toBeNull();
+      expect(result.plan.automod?.exemptRoles ?? [], path).toEqual([]);
+      for (const channel of result.plan.channels) {
+        expect(channel.privateTo, `${path}/${channel.name}`).toEqual([]);
+        expect(
+          channel.readOnlyFor.filter((name) => name !== "@everyone"),
+          `${path}/${channel.name}`,
+        ).toEqual([]);
+      }
+    }
+  });
+
+  it("topics every text channel and keeps a welcome line", () => {
+    for (const { path, source } of builtinSpaceTemplateSources()) {
+      const result = parseSpaceTemplate(JSON.stringify(source));
+      if (!result.ok) continue;
+      // Fantasy RPG welcomes through its onboarding instead.
+      if (path.includes("/fantasy-rpg.json")) expect(result.plan.onboarding, path).not.toBeNull();
+      else expect(result.plan.welcome, path).not.toBeNull();
+      for (const channel of result.plan.channels) {
+        if (channel.kind === "voice") continue;
+        expect(channel.topic, `${path}/${channel.name}`).not.toBeNull();
+      }
+    }
   });
 
   it("keeps Community's welcome read-only in every language", () => {

@@ -953,15 +953,33 @@ impl HubApp {
                 relationship.peer_governance.as_slice(),
                 &governance,
             )?;
-            let anchor = manifests.trusted_manifest_anchor(current.manifest().manifest_id)?;
-            manifests.validate_and_insert_from_trusted_anchor_batch(
-                relationship
-                    .peer_manifests
-                    .as_slice()
-                    .iter()
-                    .filter(|manifest| manifest.manifest_id != current.manifest().manifest_id),
-                &anchor,
-            )?;
+            // An imported earlier manifest is untrusted, so each is re-derived from its whole
+            // ancestor closure. That costs about its generation in operations, so the newest are
+            // validated first and the rest, past one validation budget, are left out: they are
+            // pure functions of the imported governance, and a later refresh or catalog brings
+            // any that is needed. A friend's long history therefore never fails the import.
+            let mut earlier: Vec<_> = relationship
+                .peer_manifests
+                .as_slice()
+                .iter()
+                .filter(|manifest| manifest.manifest_id != current.manifest().manifest_id)
+                .collect();
+            earlier.sort_by_key(|manifest| std::cmp::Reverse(manifest.id_body.generation));
+            let mut spent = 0_usize;
+            for manifest in earlier {
+                spent = spent.saturating_add(manifest.id_body.generation as usize);
+                if spent > hub_viewbase::manifest_catalog::MAX_MANIFEST_GOVERNANCE_OPERATIONS {
+                    tracing::info!(
+                        peer = ?peer,
+                        "account import: older peer manifests left for a later refresh"
+                    );
+                    break;
+                }
+                manifests.validate_and_insert_from_trusted_anchor(
+                    manifest,
+                    current.manifest().manifest_id,
+                )?;
+            }
             for manifest in relationship.peer_manifests.as_slice() {
                 if let Some(validated) = manifests.validated_manifest(manifest.manifest_id) {
                     self.store().manifests().put_trusted(&validated)?;

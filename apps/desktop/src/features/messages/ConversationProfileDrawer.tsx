@@ -181,6 +181,7 @@ export function ConversationProfileDrawer({
         aboutLabel={text.profileAbout}
         banner={current.profile?.banner}
         bot={current.profile?.automated === true}
+        ai={current.profile?.aiOperated === true}
         fields={
           <div data-scope="messages-profile" data-part="field" data-field="account"
             className="hub-has-scope hub-scope-messages-profile hub-has-part hub-part-field">

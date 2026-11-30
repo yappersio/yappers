@@ -648,10 +648,6 @@
   white-space: nowrap;
 }
 
-.hub-scope-status-pill.hub-part-separator {
-  opacity: 0.5;
-}
-
 .hub-scope-status-pill.hub-part-dot {
   width: var(--hub-space-2);
   height: var(--hub-space-2);

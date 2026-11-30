@@ -23,6 +23,7 @@ import { accountsHandlers } from "./accounts-backend.mjs";
 // break today's frozen parser for an existing command answers through its
 // own small command instead (each site's own comment explains why).
 
+import { communityCatalogHandlers } from "./community-catalog-backend.mjs";
 import { dmCallBackend } from "./dm-call-backend.mjs";
 import { mailboxHandlers } from "./mailbox-backend.mjs";
 import { relayHandlers } from "./relay-backend.mjs";
@@ -78,6 +79,7 @@ export function createScopedBackend(world, host) {
     ...presenceHandlers(context),
     ...mailboxHandlers(context),
     ...relayHandlers(context),
+    ...communityCatalogHandlers(context, privacy.isPrivate),
     ...saveFileHandlers(context),
     ...shortCodeHandlers(context),
     ...privacy.commands,

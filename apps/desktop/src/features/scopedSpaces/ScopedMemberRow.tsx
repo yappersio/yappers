@@ -208,7 +208,7 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
             >
               {view.name}
             </span>
-            {view.member.automated && <BotBadge />}
+            {view.member.automated && <BotBadge ai={view.member.aiOperated === true} />}
             {notFriend}
             {timedOutUntil !== undefined && <ScopedTimeoutBadge untilMs={timedOutUntil} />}
             {view.look.badge !== null && view.look.badgeRoleName !== null && (

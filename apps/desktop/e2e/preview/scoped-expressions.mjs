@@ -47,7 +47,7 @@ export function expressionsHandlers(context) {
         attachments: [attachment],
         gif: null,
         gifInvalid: false,
-        sticker: { title, width: 96, height: 96, stickerId, packItem },
+        sticker: { title, width: 96, height: 96, stickerId, packItem, pack: null },
       },
       delivery: "sent",
       reactions: [],
@@ -72,6 +72,21 @@ export function expressionsHandlers(context) {
       encodedBytes: Array.isArray(args.bytes) ? args.bytes.length : 0,
     }),
     expressions_delete: () => null,
+    // A pack file (the sticker pack maker's zip): the preview reads no zip, so any picked file
+    // opens as this canned pack.
+    sticker_pack_file_open: () => ({
+      token: "preview-pack-file",
+      manifest: {
+        id: "office-birds",
+        title: [["en", "Office birds"]],
+        author: "Ann",
+        license: "CC-BY-4.0",
+        cover: "wave.webp",
+        stickers: ["wave", "coffee", "deadline", "party", "nap", "ok"].map((name) => ({ file: `${name}.webp`, title: name, emoji: [] })),
+      },
+    }),
+    sticker_pack_file_sticker: () => stickerBytes(),
+    sticker_pack_file_close: () => null,
     expressions_sticker_bytes: () => stickerBytes(),
     scoped_send_sticker: (args) => {
       const sticker = args.sticker;

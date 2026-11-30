@@ -2303,8 +2303,8 @@
   clip-path: none;
 }
 
-/* Header (`.chh`): "VC 01 // VOICE" over the channel in condensed caps and its topic line; the
- * live time before the tools. */
+/* Header (`.chh`): "VOICE" over the channel in condensed caps and its topic line; the live time
+ * before the tools. */
 .hub-exp-relay .hub-scope-voice-stage.hub-part-header {
   gap: 14px;
   block-size: 64px;
@@ -2329,7 +2329,6 @@
   text-transform: var(--hub-type-kicker-case);
 }
 
-.hub-exp-relay .hub-scope-voice-stage.hub-part-kicker-sep::before,
 .hub-exp-relay .hub-scope-voice-session.hub-part-kicker-sep::before {
   content: "\00b7" / "";
   color: var(--hub-accent);

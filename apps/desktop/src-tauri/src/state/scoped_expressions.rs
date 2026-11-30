@@ -895,6 +895,21 @@ impl DesktopState {
         reply_to: Option<String>,
         thread: Option<String>,
     ) -> Result<ScopedMessageSentResponse, DesktopStateError> {
+        self.scoped_send_sticker_labelled(space_id, channel_id, sticker, reply_to, thread, false)
+            .await
+    }
+
+    /// [`Self::scoped_send_sticker`]; a personal sticker `forwarded` from another chat goes
+    /// labelled forwarded (display only), with no reply and no thread.
+    pub async fn scoped_send_sticker_labelled(
+        &self,
+        space_id: String,
+        channel_id: String,
+        sticker: StickerSendInput,
+        reply_to: Option<String>,
+        thread: Option<String>,
+        forwarded: bool,
+    ) -> Result<ScopedMessageSentResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
         let thread = thread
@@ -941,19 +956,33 @@ impl DesktopState {
                             blake3::hash(&bytes).as_bytes(),
                         );
                         let marker = personal_marker(&bytes, &title, pack)?;
-                        scoped
-                            .send_sticker(
-                                device.signing_device(),
-                                &blobs,
-                                room_id,
-                                channel_id,
-                                bytes,
-                                marker,
-                                reply_to,
-                                thread,
-                                now,
-                            )
-                            .await
+                        if forwarded {
+                            scoped
+                                .send_forwarded_sticker(
+                                    device.signing_device(),
+                                    &blobs,
+                                    room_id,
+                                    channel_id,
+                                    bytes,
+                                    marker,
+                                    now,
+                                )
+                                .await
+                        } else {
+                            scoped
+                                .send_sticker(
+                                    device.signing_device(),
+                                    &blobs,
+                                    room_id,
+                                    channel_id,
+                                    bytes,
+                                    marker,
+                                    reply_to,
+                                    thread,
+                                    now,
+                                )
+                                .await
+                        }
                     }
                     Err(error) => {
                         device.lock();

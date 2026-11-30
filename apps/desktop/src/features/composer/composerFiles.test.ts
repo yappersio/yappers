@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { SpaceAttachmentSelection } from "../../bridge/backend";
 import {
   addDroppedAttachments,
+  addDroppedAttachmentsByGrant,
   ATTACHMENT_MAX_FILES,
   PASTE_MAX_BYTES,
   stagePastedAttachment,
@@ -10,6 +11,7 @@ import {
 } from "../../bridge/composerAttachmentsBridge";
 
 import {
+  addDroppedBrowserFiles,
   addDroppedFiles,
   addPastedFiles,
   textFileSource,
@@ -22,6 +24,7 @@ vi.mock("../../bridge/composerAttachmentsBridge", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../bridge/composerAttachmentsBridge")>()),
   stagePastedAttachment: vi.fn(),
   addDroppedAttachments: vi.fn(),
+  addDroppedAttachmentsByGrant: vi.fn(),
 }));
 
 const TARGET: FilesTarget = { kind: "dm", peerAccountId: "1".repeat(64) };
@@ -37,7 +40,11 @@ function selection(names: readonly string[], generation: number): SpaceAttachmen
 }
 
 function source(name: string, size = 10): PastedSource {
-  return { name, type: "image/png", size, bytes: () => Promise.resolve(new Uint8Array(size)) };
+  return { name, type: "image/png", size, content: new Blob([]) };
+}
+
+function droppedFile(name = "film.mp4", size = 100 * 1_048_576): File {
+  return { name, type: "video/mp4", size } as File;
 }
 
 /** A tray of its own: what it holds, and one piece of work at a time as the real ones. */
@@ -65,6 +72,7 @@ function tray(initial: SpaceAttachmentSelection | null = null) {
 beforeEach(() => {
   vi.mocked(stagePastedAttachment).mockReset();
   vi.mocked(addDroppedAttachments).mockReset();
+  vi.mocked(addDroppedAttachmentsByGrant).mockReset();
 });
 
 describe("pasting files into the tray", () => {
@@ -85,6 +93,17 @@ describe("pasting files into the tray", () => {
     expect(held()?.files.map((file) => file.fileName)).toEqual(["a.png", "b.png"]);
   });
 
+  it("takes a hundred-mebibyte file, and refuses one over the attachment content bound", async () => {
+    vi.mocked(stagePastedAttachment).mockResolvedValue(selection(["film.mp4"], 0));
+    const { adder } = tray();
+    await expect(addPastedFiles([source("film.mp4", 100 * 1_048_576)], adder)).resolves.toEqual({
+      kind: "added",
+    });
+    await expect(
+      addPastedFiles([source("too-big.mp4", PASTE_MAX_BYTES + 1)], adder),
+    ).resolves.toEqual({ kind: "refused", code: "space_attachment_paste_too_large" });
+  });
+
   it("names a file the clipboard gave no name", async () => {
     vi.mocked(stagePastedAttachment).mockResolvedValue(selection(["image.png"], 0));
     const { adder } = tray();
@@ -92,7 +111,7 @@ describe("pasting files into the tray", () => {
     expect(vi.mocked(stagePastedAttachment).mock.calls[0]?.[2]).toBe("image.png");
   });
 
-  it("refuses an empty file, a file over the paste bound or too many files, whole", async () => {
+  it("refuses an empty file, a file over the attachment bound or too many files, whole", async () => {
     const { adder } = tray(selection(["1", "2", "3", "4", "5", "6"], 3));
     await expect(addPastedFiles([source("a.png", 0)], adder)).resolves.toEqual({
       kind: "refused",
@@ -152,7 +171,50 @@ describe("pasting files into the tray", () => {
     await addPastedFiles([file], adder);
     const call = vi.mocked(stagePastedAttachment).mock.calls[0];
     expect(call?.[2]).toBe("message.txt");
-    expect(new TextDecoder().decode(call?.[3])).toBe(text);
+    expect(new TextDecoder().decode(new Uint8Array(await (call?.[3] as Blob).arrayBuffer()))).toBe(text);
+  });
+});
+
+describe("dropping browser files", () => {
+  const GRANT = "ab".repeat(16);
+
+  it("takes the Windows path grant when the handoff is there, without staging bytes", async () => {
+    vi.mocked(addDroppedAttachmentsByGrant).mockResolvedValue(selection(["film.mp4"], 0));
+    const { adder } = tray();
+    await expect(addDroppedBrowserFiles([droppedFile()], adder, {
+      begin: async () => GRANT,
+    })).resolves.toEqual({ kind: "added" });
+    expect(addDroppedAttachmentsByGrant).toHaveBeenCalledWith(TARGET, null, GRANT);
+    expect(stagePastedAttachment).not.toHaveBeenCalled();
+  });
+
+  it("stages when there is no WebView2 handoff, or no grant arrives in time", async () => {
+    vi.mocked(stagePastedAttachment).mockResolvedValue(selection(["film.mp4"], 0));
+    const withoutHost = tray();
+    await expect(addDroppedBrowserFiles([droppedFile()], withoutHost.adder, null)).resolves.toEqual({
+      kind: "added",
+    });
+    const timedOut = tray();
+    await expect(addDroppedBrowserFiles([droppedFile()], timedOut.adder, {
+      begin: async () => null,
+    })).resolves.toEqual({ kind: "added" });
+    expect(stagePastedAttachment).toHaveBeenCalledTimes(2);
+    expect(addDroppedAttachmentsByGrant).not.toHaveBeenCalled();
+  });
+
+  it("keeps the refusal of an empty, oversized or over-count drop before choosing a path", async () => {
+    vi.mocked(addDroppedAttachmentsByGrant).mockResolvedValue(selection(["film.mp4"], 0));
+    const { adder } = tray(selection(["1", "2", "3", "4", "5", "6", "7", "8"], 0));
+    await expect(addDroppedBrowserFiles([droppedFile("big.mp4", PASTE_MAX_BYTES + 1)], adder, {
+      begin: async () => GRANT,
+    })).resolves.toEqual({ kind: "refused", code: "space_attachment_paste_too_large" });
+    await expect(addDroppedBrowserFiles([], adder, {
+      begin: async () => GRANT,
+    })).resolves.toEqual({ kind: "refused", code: "space_attachment_paste_invalid" });
+    await expect(addDroppedBrowserFiles([droppedFile()], adder, {
+      begin: async () => GRANT,
+    })).resolves.toEqual({ kind: "refused", code: "space_attachment_selection_full" });
+    expect(addDroppedAttachmentsByGrant).not.toHaveBeenCalled();
   });
 });
 

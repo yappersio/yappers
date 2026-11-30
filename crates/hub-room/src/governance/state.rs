@@ -300,6 +300,9 @@ pub struct GovernanceState {
     /// Every admitted incarnation-founding record, with effect or without,
     /// to its account.
     founders: Sharded<RoomOperationId, AccountId>,
+    /// External findings 5, C16: each account [`Self::founders`] names, to how many of its
+    /// records it founds, so [`Self::founded_here`] is one lookup, never a roster scan.
+    founder_accounts: Sharded<AccountId, u32>,
     /// Every stored record's creation time, with or without effect: a
     /// history anchor's.
     created: Sharded<RoomOperationId, u64>,
@@ -458,6 +461,7 @@ impl GovernanceState {
             automod_settings: None,
             automod_domain_pages: BTreeMap::new(),
             founders: Sharded::default(),
+            founder_accounts: Sharded::default(),
             created: Sharded::default(),
             admitted: Sharded::default(),
             invites: Sharded::default(),
@@ -573,6 +577,7 @@ impl GovernanceState {
             automod_domain_pages,
             automod_versions,
             founders,
+            founder_accounts,
             created,
             admitted,
             invites,
@@ -1636,13 +1641,13 @@ impl GovernanceState {
         self.has_joined(account_id)
     }
 
-    /// Every account that ever joined: the founder, and every account an
+    /// Whether `account_id` ever joined: the founder, or an account an
     /// admitted acceptance of its own names, with effect or without, ended
     /// or not -- what tells a removed member from an account this device
-    /// never saw join.
+    /// never saw join. One lookup, whatever the Space's size.
     #[must_use]
-    pub fn joined_accounts(&self) -> BTreeSet<AccountId> {
-        self.founders.values().copied().collect()
+    pub fn founded_here(&self, account_id: AccountId) -> bool {
+        self.founder_accounts.contains_key(&account_id)
     }
 
     /// Roster-only scale fixture for cross-crate unit tests. It is never admitted,

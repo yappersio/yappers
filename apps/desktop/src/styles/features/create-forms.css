@@ -5,8 +5,14 @@
  */
 
 .hub-scope-create-form.hub-part-fields {
+  display: block;
+  min-inline-size: 0;
+}
+
+.hub-scope-create-form.hub-part-fields-inner {
   display: grid;
   gap: var(--hub-space-3);
+  min-inline-size: 0;
 }
 
 /* Who can join: one card to a row, so each description reads on one line. */
@@ -18,6 +24,62 @@
 .hub-scope-create-form.hub-part-settings {
   display: grid;
   gap: var(--hub-space-3);
+}
+
+/* The wide app layout keeps its fields a little tighter around the picker, including while the
+   picker fades out and the dialog has not collapsed yet. */
+.hub-scope-create-form.hub-part-fields[data-wide] .hub-part-fields-inner {
+  gap: var(--hub-space-2);
+}
+
+/* Two type columns at every desktop width: the same layout before, during and after the app
+   dialog's width change, so a card never jumps between two and three columns. */
+@media (min-width: 601px) {
+  .hub-scope-create-channel.hub-part-kinds .hub-scope-choice-cards.hub-part-items {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* The app picker waits for the size change to start, then fades and rises in; on the way out it
+   fades first, and the fields only collapse after it is gone. */
+.hub-scope-create-channel.hub-part-app {
+  display: grid;
+  gap: var(--hub-space-2);
+  min-inline-size: 0;
+  transition:
+    opacity var(--hub-motion-control) var(--hub-ease-standard),
+    transform var(--hub-motion-control) var(--hub-ease-standard);
+}
+
+.hub-scope-create-channel.hub-part-app[data-state="entering"] {
+  opacity: 0;
+  transform: translateY(6px);
+}
+
+.hub-scope-create-channel.hub-part-app[data-state="visible"] {
+  opacity: 1;
+  transform: none;
+}
+
+.hub-scope-create-channel.hub-part-app[data-state="leaving"] {
+  opacity: 0;
+  transform: translateY(-4px);
+  transition:
+    opacity var(--hub-motion-micro) var(--hub-ease-standard),
+    transform var(--hub-motion-micro) var(--hub-ease-standard);
+}
+
+:root[data-hub-motion="reduced"] .hub-scope-create-channel.hub-part-app {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hub-scope-create-channel.hub-part-app { transition: none; }
+}
+
+.hub-scope-create-channel.hub-part-app-hint {
+  margin: 0;
+  color: var(--hub-text-muted);
 }
 
 .hub-scope-create-form.hub-part-settings-hint {

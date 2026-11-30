@@ -1,6 +1,7 @@
 import { useEffect, useRef, type HTMLAttributes } from "react";
 import { isMobileRuntime } from "../shared/platform/mobileRuntime";
 import { mobileHaptic } from "./mobileHaptic";
+import { ATTACHMENT_MENU_ATTRIBUTE } from "../shared/ui/viewer/attachmentMenu";
 import {
   armPendingPress,
   cancelPendingPress,
@@ -10,7 +11,11 @@ import {
   releasePageCancelListeners,
 } from "./pendingPress";
 
-/** Long press reuses the owner's context-menu action list; scrolling and interactive children win. */
+/**
+ * Long press reuses the owner's context-menu action list; scrolling and interactive children win,
+ * except inside a file of the message (`data-attachment-menu`): a long press there opens the menu
+ * with the file's actions, dispatched from the file so the owner knows which one.
+ */
 export function useMobileMessagePress(enabled: boolean, allowInteractiveRoot = false): HTMLAttributes<HTMLElement> {
   const owner = useRef<object>({});
   const lastOpened = useRef(0);
@@ -34,12 +39,15 @@ export function useMobileMessagePress(enabled: boolean, allowInteractiveRoot = f
     onPointerDown: (event) => {
       cancelPendingPress();
       if (!event.isPrimary || event.pointerType === "mouse" || event.button !== 0) return;
-      if (event.target instanceof Element) {
+      const file = event.target instanceof Element ? event.target.closest(`[${ATTACHMENT_MENU_ATTRIBUTE}]`) : null;
+      const onFile = file !== null && file !== event.currentTarget && event.currentTarget.contains(file);
+      if (event.target instanceof Element && !onFile) {
         const interactive = event.target.closest('button, a, input, textarea, [role="button"], [role="slider"]');
         if (interactive && (!allowInteractiveRoot || interactive !== event.currentTarget)) return;
       }
       lastOpened.current = 0;
       const target = event.currentTarget;
+      const origin = onFile ? file : target;
       const ownerToken = owner.current;
       const x = event.clientX;
       const y = event.clientY;
@@ -47,13 +55,13 @@ export function useMobileMessagePress(enabled: boolean, allowInteractiveRoot = f
       const timer = setTimeout(() => {
         if (pendingPressOwner() !== ownerToken) return;
         cancelPendingPress();
-        if (!target.isConnected) return;
+        if (!origin.isConnected) return;
         const selection = window.getSelection();
         if (selection !== null && (selection.isCollapsed || selection.toString().length === 0)) {
           selection.removeAllRanges();
         }
         mobileHaptic("longPress");
-        target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: x, clientY: y }));
+        origin.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: x, clientY: y }));
         lastOpened.current = performance.now();
       }, 350);
       armPendingPress(ownerToken, { x, y }, timer, () => target.removeAttribute("data-mobile-pressed"));

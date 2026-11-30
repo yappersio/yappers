@@ -197,6 +197,58 @@ impl SupportedFriendPacketContent {
         })
     }
 
+    /// Whether this is something its sender wrote on the DM side -- a DM (text, files or a
+    /// GIF), an edit, a reaction, a pin, a delete for everyone, a poll, a vote, a poll's end or
+    /// a mini app update -- which the DM archive applies, the live DM pace counts and a block
+    /// keeps from ever taking effect (PM-16, review H1). Every variant is named, so a new kind
+    /// cannot slip past either (external findings 5, A3: a GIF did). A call, a stream or a
+    /// profile card written during a block has expired or been replaced since.
+    pub(crate) const fn is_peer_authored_dm_item(self) -> bool {
+        match self {
+            Self::DirectMessage
+            | Self::DirectMessageAttachments
+            | Self::DirectMessageGif
+            | Self::DirectMessageEdit
+            | Self::DirectMessageDelete
+            | Self::DirectMessageReaction
+            | Self::DirectMessagePin
+            | Self::DirectMessageAppUpdate
+            | Self::DirectMessagePoll
+            | Self::DirectMessagePollVote
+            | Self::DirectMessagePollEnd => true,
+            Self::ProfileCard
+            | Self::ProfileCardRequest
+            | Self::RestoreRendezvousGrant
+            | Self::RelationshipFreezeEvidence
+            | Self::DmHistoryShareRequest
+            | Self::DmHistoryShareGrant
+            | Self::BotPair
+            | Self::BotOwnerGrant
+            | Self::BotControl
+            | Self::BotControlReply
+            | Self::AudioOffer
+            | Self::AudioAccept
+            | Self::AudioReject
+            | Self::AudioStop
+            | Self::Opaque
+            | Self::Unknown => false,
+        }
+    }
+
+    /// Whether this content changes a row of the conversation's timeline: a message (text,
+    /// files or a GIF), an edit, a delete or a reaction.
+    pub(crate) const fn shows_row(self) -> bool {
+        matches!(
+            self,
+            Self::DirectMessage
+                | Self::DirectMessageAttachments
+                | Self::DirectMessageGif
+                | Self::DirectMessageEdit
+                | Self::DirectMessageDelete
+                | Self::DirectMessageReaction
+        )
+    }
+
     /// What a mailbox wake for this content is for ([`mailbox_wake_class`]).
     const fn wake_class(self) -> PushWakeClass {
         match self {

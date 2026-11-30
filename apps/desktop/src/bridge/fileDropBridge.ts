@@ -1,9 +1,11 @@
-// The operating system's file drops (test round 1, B4). The window leaves `dragDropEnabled` at its
-// default, so Tauri takes a file dragged over the window from the webview and reports it as four
-// events instead: `tauri://drag-enter` (the paths, where the pointer is), `drag-over` (where it is
-// now), `drag-drop` (the paths, where they were let go) and `drag-leave`. The positions are physical
-// pixels of the window. Any number of composers may listen; the native listeners are registered
-// once, while at least one listens, and released with the last.
+// The operating system's file drops (test round 1, B4), where a window leaves Tauri's
+// `dragDropEnabled` on. The main window turns it off so HTML5 drops (text included) reach the
+// webview; a window that keeps it on has Tauri take a file dragged over it from the webview and
+// report it as four events instead: `tauri://drag-enter` (the paths, where the pointer is),
+// `drag-over` (where it is now), `drag-drop` (the paths, where they were let go) and
+// `drag-leave`. The positions are physical pixels of the window. Any number of composers may
+// listen; the native listeners are registered once, while at least one listens, and released with
+// the last.
 
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { isMobileRuntime } from "../shared/platform/mobileRuntime";

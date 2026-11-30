@@ -25,7 +25,7 @@ use crate::{
     wire::{Ed25519Signature, ManifestRefreshKind, ManifestRefreshRequestNonce, WireVersion},
 };
 
-pub const MAX_MANIFEST_REFRESH_RECORDS: usize = 100_000;
+pub const MAX_MANIFEST_REFRESH_RECORDS: usize = crate::limits::GOVERNANCE_OPERATIONS_CEILING;
 pub const MAX_MANIFEST_REFRESH_PAGE_ENVELOPES: usize = 512;
 pub const MAX_MANIFEST_REFRESH_SELECTED_BODY_BYTES: usize = 262_000;
 

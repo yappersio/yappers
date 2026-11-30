@@ -52,7 +52,6 @@ import {
   formatVoiceDuration,
   monotonicSince,
   voiceChannelLiveSince,
-  voiceChannelNumber,
   voiceParticipantName,
   voiceStageCounts,
   voiceStageCrowd,
@@ -84,8 +83,6 @@ export type VoiceChannelStatus = "loading" | "ready" | "error";
 
 export interface VoiceChannelView {
   channel: ScopedChannelSummary | null;
-  /** The channel's number among the Space's voice channels ("01"). */
-  channelNumber: string | null;
   spaceName: string | null;
   /** The call's chat (`callChatChannel`), which the stage's Chat action opens. */
   chatChannel: ScopedChannelSummary | null;
@@ -179,7 +176,6 @@ export function useVoiceChannelView(
   return useMemo(
     () => ({
       channel: channels.find((candidate) => candidate.channelId === channelId) ?? null,
-      channelNumber: voiceChannelNumber(channels, channelId),
       spaceName,
       chatChannel: callChatChannel(spaceId, channels, undefined, channelId),
       voice,
@@ -470,30 +466,15 @@ export function ScopedVoiceStageView({
                 fallback={<Volume2 size={18} />}
               />
             </span>
-            {view.channelNumber !== null && (
-              <span data-scope="voice-stage" data-part="kicker" aria-hidden="true"
-                className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-kicker"
+            <span data-scope="voice-stage" data-part="kicker" aria-hidden="true"
+              className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-kicker"
+            >
+              <span data-scope="voice-stage" data-part="kicker-kind"
+                className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-kicker-kind"
               >
-                <span data-scope="voice-stage" data-part="kicker-number"
-                  className={
-                    "hub-has-scope " +
-                    "hub-scope-voice-stage " +
-                    "hub-has-part " +
-                    "hub-part-kicker-number"
-                  }
-                >
-                  {text.kickerChannel(view.channelNumber)}
-                </span>
-                <span data-scope="voice-stage" data-part="kicker-sep"
-                  className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-kicker-sep"
-                />
-                <span data-scope="voice-stage" data-part="kicker-kind"
-                  className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-kicker-kind"
-                >
-                  {text.kickerVoice}
-                </span>
+                {text.kickerVoice}
               </span>
-            )}
+            </span>
             <h1
               ref={headingRef}
               id={titleId}

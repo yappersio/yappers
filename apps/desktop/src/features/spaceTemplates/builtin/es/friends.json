@@ -4,24 +4,62 @@
   "name": "Amigos",
   "description": "Memes, planes y un lugar donde quedar.",
   "locale": "es",
-  "categories": [],
+  "categories": [
+    "Información",
+    "Chat",
+    "Voz"
+  ],
   "channels": [
     {
+      "name": "bienvenida",
+      "kind": "text",
+      "category": "Información",
+      "topic": "Empieza aquí y ponte cómodo en #general.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
       "name": "general",
-      "kind": "text"
+      "kind": "text",
+      "category": "Chat",
+      "topic": "Lo que sea que pase hoy."
     },
     {
       "name": "memes",
-      "kind": "text"
+      "kind": "text",
+      "category": "Chat",
+      "topic": "Solo los buenos. Los dudosos también valen."
     },
     {
       "name": "planes",
-      "kind": "text"
+      "kind": "text",
+      "category": "Chat",
+      "topic": "Fines de semana, viajes y quién conduce."
+    },
+    {
+      "name": "música",
+      "kind": "text",
+      "category": "Chat",
+      "topic": "Lo que estás escuchando ahora."
+    },
+    {
+      "name": "fotos",
+      "kind": "text",
+      "category": "Chat",
+      "topic": "Fotos recientes, mascotas y lugares."
     },
     {
       "name": "Quedada",
-      "kind": "voice"
+      "kind": "voice",
+      "category": "Voz"
+    },
+    {
+      "name": "Noche de cine",
+      "kind": "voice",
+      "category": "Voz"
     }
   ],
-  "roles": []
+  "roles": [],
+  "welcome": "¡Bienvenido! Saluda en #general y siéntete como en casa."
 }

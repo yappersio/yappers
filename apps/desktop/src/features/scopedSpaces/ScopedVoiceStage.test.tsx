@@ -102,7 +102,6 @@ function channelView(
   );
   return {
     channel: channel(LOUNGE_ID, "Rooftop", "voice"),
-    channelNumber: "01",
     spaceName: "Tokyo Crew",
     chatChannel: channel(GENERAL_ID, "general", "text"),
     voice,

@@ -1,8 +1,12 @@
 // Messages and desktop Workspaces preview catalogue. Fixture-only entry points.
 
-import { accountId } from "../ids.mjs";
+import { accountId, channelId, spaceId } from "../ids.mjs";
 
 const aiko = `/messages/classic/${accountId("aiko")}`;
+const tokyoGeneral = `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`;
+const crossingShot = '[data-scope="space-attachment"][data-part="root"]:has([aria-label*="izakaya-menu"])';
+const forwardedRow = '[data-scope="message-row"][data-part="row"]:has([data-marker="forwarded"])';
+const textRow = '[data-scope="message-row"][data-part="row"]:has-text("booking it for 7?")';
 
 const inboxNames = {
   friendRequest: "Aiko Tanaka", buddyPicked: "Aiko Tanaka",
@@ -298,4 +302,75 @@ export const MESSAGES_SCENARIOS = [
   // The voice room joined and empty, and two tool windows (0.0.1 test #30, #50).
   { id: "workspaces-voice", world: "voice-connected", route: "/workspaces" },
   { id: "settings-workspaces", world: "default", route: "/settings/workspaces" },
+  // Forwarding: a text message's menu with Forward, the picker, a file's menu in the chat and in
+  // the viewer, and the "Forwarded" label.
+  {
+    id: "forward-message-menu",
+    world: "default",
+    route: tokyoGeneral,
+    steps: [
+      { kind: "context-menu", selector: textRow },
+      { kind: "wait-for", selector: '[role="menu"]' },
+      { kind: "wait", ms: 400 },
+    ],
+  },
+  {
+    id: "forward-picker",
+    world: "default",
+    route: tokyoGeneral,
+    steps: [
+      { kind: "context-menu", selector: textRow },
+      { kind: "wait-for", selector: '[role="menu"]' },
+      { kind: "click", role: "menuitem", nameKey: "forward.forward" },
+      { kind: "wait-for", selector: '[data-scope="forward-picker"][data-part="root"]' },
+      { kind: "wait", ms: 900 },
+    ],
+  },
+  {
+    id: "forward-attachment-menu",
+    world: "default",
+    route: tokyoGeneral,
+    steps: [
+      // The timeline settles (pictures load, the view keeps its place) before the press: a scroll
+      // during a long press cancels it, as on a phone.
+      { kind: "scroll-target", selector: crossingShot },
+      { kind: "wait", ms: 3000 },
+      { kind: "context-menu", selector: `${crossingShot} [data-part="open"]` },
+      { kind: "wait-for", selector: '[role="menu"]' },
+      { kind: "wait", ms: 400 },
+    ],
+  },
+  {
+    id: "forward-viewer-menu",
+    world: "default",
+    route: tokyoGeneral,
+    steps: [
+      { kind: "click-target", selector: `${crossingShot} [data-part="open"]` },
+      { kind: "wait-for", selector: '[data-scope="viewer"][data-part="menu-target"]' },
+      { kind: "wait", ms: 600 },
+      { kind: "context-menu", selector: '[data-scope="viewer"][data-part="menu-target"] img' },
+      { kind: "wait-for", selector: '[role="menu"]' },
+      { kind: "wait", ms: 400 },
+    ],
+  },
+  {
+    id: "forwarded-label-dm",
+    world: "default",
+    route: `/messages/classic/${accountId("kenji")}`,
+    steps: [
+      { kind: "wait-for", selector: '[data-marker="forwarded"]' },
+      { kind: "context-menu", selector: '[data-scope="space-attachment"][data-part="root"]:has([aria-label*="layout-24deb4"])' },
+      { kind: "wait-for", selector: '[role="menu"]' },
+      { kind: "wait", ms: 400 },
+    ],
+  },
+  {
+    id: "forwarded-label",
+    world: "default",
+    route: tokyoGeneral,
+    steps: [
+      { kind: "scroll-target", selector: forwardedRow },
+      { kind: "wait", ms: 600 },
+    ],
+  },
 ];

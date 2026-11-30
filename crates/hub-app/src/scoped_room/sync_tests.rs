@@ -4557,6 +4557,33 @@ async fn peer_refuses_authority_for_non_member_account() {
     );
 }
 
+/// External findings 5, C16: a member asking for the authority of an account that joined
+/// gets its pages -- "ever joined" is one lookup, answered off the async workers.
+#[tokio::test]
+async fn peer_relays_authority_of_a_joined_account() {
+    let b = TestAccount::create("ef5-c16-b").await;
+    let c = TestAccount::create("ef5-c16-c").await;
+    let (room_id, _accept_operation_id) = join_space(&b, &c, 1_000);
+    let (queue, mut frames) = sync::WriterQueue::new_for_test();
+    let nonce = RoomScopedAuthorityRequestNonce::from_bytes([71; 32]);
+    sync::serve_authority_request(
+        &b.app,
+        room_id,
+        c.account_id(),
+        &queue,
+        b.account_id(),
+        nonce,
+    )
+    .await
+    .expect("serve the request");
+    match frames.try_recv().expect("an answer").frame.kind {
+        RoomScopedFrameKind::AuthorityResponsePage { account_id, .. } => {
+            assert_eq!(account_id, b.account_id());
+        }
+        other => panic!("expected AuthorityResponsePage, got {other:?}"),
+    }
+}
+
 /// A forged `AuthorityResponsePage` -- one whose envelopes do not actually
 /// validate against its own claimed commitment (a commitment for a
 /// *different* account than requested is instead rejected earlier, at the

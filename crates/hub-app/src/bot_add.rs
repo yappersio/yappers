@@ -39,41 +39,74 @@ use crate::{HubApp, ScopedInviteLink, bot_command_files::read as read_command_fi
 /// checked after the join, on the bot's own synced copy
 /// (`ScopedRoomUseCases::verify_bot_add_request`).
 pub fn precheck_bot_add_request(request: &BotAddRequest) -> Result<(), BotAddOutcome> {
+    precheck_bot_add_request_explained(request).map_err(|(outcome, _)| outcome)
+}
+
+/// [`precheck_bot_add_request`] with the reason for the operator's log: the
+/// app is only ever told the closed outcome.
+pub fn precheck_bot_add_request_explained(
+    request: &BotAddRequest,
+) -> Result<(), (BotAddOutcome, String)> {
     use hub_core::room_scoped_control::{
         DecodedRoomScopedControlAction, decode_room_scoped_control_action,
     };
     let unsigned = &request.unsigned;
-    hub_crypto::verify_bot_add_request_signature(unsigned.requester_public_key, request)
-        .map_err(|_| BotAddOutcome::Unverified)?;
-    let link =
-        ScopedInviteLink::parse(unsigned.invite.as_str()).map_err(|_| BotAddOutcome::Invalid)?;
+    hub_crypto::verify_bot_add_request_signature(unsigned.requester_public_key, request).map_err(
+        |error| {
+            (
+                BotAddOutcome::Unverified,
+                format!("the request's signature: {error}"),
+            )
+        },
+    )?;
+    let link = ScopedInviteLink::parse(unsigned.invite.as_str())
+        .map_err(|error| (BotAddOutcome::Invalid, format!("the invite link: {error}")))?;
     if link.room_id() != unsigned.room_id {
-        return Err(BotAddOutcome::Invalid);
+        return Err((
+            BotAddOutcome::Invalid,
+            "the invite is for another room".to_owned(),
+        ));
     }
     let operation = link.invite_operation();
     let author = &operation.unsigned.id_body;
     if author.author_account_id != unsigned.requester {
-        return Err(BotAddOutcome::NotAllowed);
+        return Err((
+            BotAddOutcome::NotAllowed,
+            "the invite's author is not the requester".to_owned(),
+        ));
     }
     // The invite was made by the very device that signs the request: a
     // request can never borrow, or forge, another device's invite.
     if author.author_device_id != unsigned.requester_device_id
         || author.author_device_generation != unsigned.requester_device_generation
-        || hub_crypto::verify_room_scoped_operation_signature(
-            unsigned.requester_public_key,
-            operation,
-        )
-        .is_err()
     {
-        return Err(BotAddOutcome::Unverified);
+        return Err((
+            BotAddOutcome::Unverified,
+            format!(
+                "the invite's author device (same device: {}, generation {} for {})",
+                author.author_device_id == unsigned.requester_device_id,
+                author.author_device_generation,
+                unsigned.requester_device_generation
+            ),
+        ));
     }
+    hub_crypto::verify_room_scoped_operation_signature(unsigned.requester_public_key, operation)
+        .map_err(|error| {
+            (
+                BotAddOutcome::Unverified,
+                format!("the invite's signature: {error}"),
+            )
+        })?;
     match decode_room_scoped_control_action(operation) {
         Ok(DecodedRoomScopedControlAction::TargetInviteCreated(invite))
             if invite.target_account_id == unsigned.bot =>
         {
             Ok(())
         }
-        _ => Err(BotAddOutcome::Invalid),
+        _ => Err((
+            BotAddOutcome::Invalid,
+            "the invite is no targeted invite for this bot".to_owned(),
+        )),
     }
 }
 

@@ -54,7 +54,7 @@ export function BackupBuddyFlow({ accountId }: { accountId: string }) {
     if (revoke) {
       const answer = await confirm({
         title: text.stopTitle,
-        description: `${flow.name} — ${text.stopDescription}`,
+        description: `${flow.name}: ${text.stopDescription}`,
         confirmLabel: text.stop,
         tone: "danger",
         target: {

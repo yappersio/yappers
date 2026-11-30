@@ -1,7 +1,7 @@
 use hub_core::{
     content::{
         CONTENT_AEAD_TAG_BYTES, CONTENT_CHUNK_PLAINTEXT_BYTES, CONTENT_CONTAINER_HEADER_BYTES,
-        CONTENT_CONTAINER_PREFIX_BYTES, CONTENT_MANIFEST_NONCE_COUNTER,
+        CONTENT_CONTAINER_PREFIX_BYTES, CONTENT_MANIFEST_NONCE_COUNTER, CONTENT_MAX_CHUNKS,
         CONTENT_MAX_PLAINTEXT_BYTES, ContentContainerHeader, ContentFormatError, ContentManifest,
         content_chunk_count,
     },
@@ -68,8 +68,10 @@ fn empty_and_maximum_sizes_are_bounded() {
 
     assert_eq!(
         content_chunk_count(CONTENT_MAX_PLAINTEXT_BYTES).unwrap(),
-        65_536
+        CONTENT_MAX_CHUNKS
     );
+    // About 4 TiB (439a49559): the bound a file may reach, below the six-byte varint.
+    assert_eq!(CONTENT_MAX_CHUNKS, (1 << 22) - 64);
     assert!(matches!(
         content_chunk_count(CONTENT_MAX_PLAINTEXT_BYTES + 1),
         Err(ContentFormatError::PlaintextTooLarge)

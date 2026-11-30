@@ -7,12 +7,16 @@ export const firstSpaceMessages: MessageCatalog["firstSpace"] = {
   makeMyOwn: "Créer le mien",
   makeMyOwnDescription: "Partir de zéro et tout choisir vous-même.",
   templatesHeading: "Partir d'un modèle",
+  templateLanguageLabel: "Langue du modèle",
+  templateLanguageHint: "Les salons, les sujets et le message de bienvenue sont créés dans cette langue.",
   templates: {
     gaming: "Gaming",
     friends: "Amis",
     study: "Groupe d'étude",
     community: "Communauté",
     creators: "Créateurs",
+    school: "Club scolaire",
+    local: "Communauté locale",
     "fantasy-rpg": "JDR fantasy",
   },
   templateDescriptions: {
@@ -21,6 +25,8 @@ export const firstSpaceMessages: MessageCatalog["firstSpace"] = {
     study: "Ressources, aide aux devoirs et une salle d'étude au calme.",
     community: "Annonces, bienvenue et discussions hors sujet.",
     creators: "Une vitrine, des retours et une scène pour votre public.",
+    school: "Réunions, projets et un lieu pour étudier ensemble.",
+    local: "Voisins, recommandations et rencontres locales.",
     "fantasy-rpg": "Un monde de jeu de rôle avec régions, peuples et classes.",
   },
   channels: {

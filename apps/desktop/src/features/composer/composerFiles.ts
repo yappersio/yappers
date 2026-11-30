@@ -9,6 +9,7 @@
 import type { SpaceAttachmentSelection } from "../../bridge/backend";
 import {
   addDroppedAttachments,
+  addDroppedAttachmentsByGrant,
   ATTACHMENT_MAX_FILES,
   PASTE_MAX_BYTES,
   stagePastedAttachment,
@@ -18,6 +19,7 @@ import {
 
 import { commandErrorCode } from "../../bridge/commandErrors";
 import { pastedFileName, type PastedFileFacts } from "./pasteModel";
+import { windowsFileDropTransport, type FileDropTransport } from "./windowsFileDrop";
 
 /** How one piece of tray work went: it ran and the tray took its answer, another was running, or it failed. */
 export type AdoptOutcome = "added" | "busy" | "failed";
@@ -39,9 +41,9 @@ export interface FileAdder {
   adopt: Adopt;
 }
 
-/** A file to paste: its facts, and its bytes once they are wanted. */
+/** A file to paste: its facts, and the Blob whose pieces are read one at a time. */
 export interface PastedSource extends PastedFileFacts {
-  bytes(): Promise<Uint8Array>;
+  content: Blob;
 }
 
 /**
@@ -64,19 +66,27 @@ function fits(adder: FileAdder, count: number): boolean {
   return adder.held() + count <= ATTACHMENT_MAX_FILES;
 }
 
-/**
- * Adds pasted or picked files to the tray, one staging call each, in order, as one piece of tray
- * work. All of them are checked first: an empty file, one over `PASTE_MAX_BYTES` or more than the
- * tray has room for refuses the whole paste, so a paste lands whole or not at all (bar a failure
- * part-way, which keeps the files that landed and refuses with its code). A busy tray takes none.
- */
-export async function addPastedFiles(files: readonly PastedSource[], adder: FileAdder): Promise<AddOutcome> {
+/** The refusal every source shares: empty, over the attachment content bound, or too many. */
+function refusedFiles(files: readonly PastedFileFacts[], adder: FileAdder): AddOutcome | null {
   if (files.length === 0) return { kind: "refused", code: "space_attachment_paste_invalid" };
-  if (files.some((file) => file.size <= 0)) return { kind: "refused", code: "space_attachment_paste_invalid" };
+  if (files.some((file) => file.size <= 0)) {
+    return { kind: "refused", code: "space_attachment_paste_invalid" };
+  }
   if (files.some((file) => file.size > PASTE_MAX_BYTES)) {
     return { kind: "refused", code: "space_attachment_paste_too_large" };
   }
-  if (!fits(adder, files.length)) return { kind: "refused", code: "space_attachment_selection_full" };
+  if (!fits(adder, files.length)) {
+    return { kind: "refused", code: "space_attachment_selection_full" };
+  }
+  return null;
+}
+
+/**
+ * Copies `files` to the tray, one staging call each, in order, as one piece of tray work. All of
+ * them were checked first, so a paste lands whole or not at all (bar a failure part-way, which
+ * keeps the files that landed and refuses with its code). A busy tray takes none.
+ */
+async function stageSources(files: readonly PastedSource[], adder: FileAdder): Promise<AddOutcome> {
   // One piece of tray work for the whole paste or pick: a tray that just finished one file is still
   // "busy" until it re-renders, so a call per file took only the first of several picked files.
   let stopped: string | null = null;
@@ -84,7 +94,7 @@ export async function addPastedFiles(files: readonly PastedSource[], adder: File
     let current = held;
     for (const file of files) {
       try {
-        current = await stagePastedAttachment(adder.target, baseOf(current), pastedFileName(file), await file.bytes());
+        current = await stagePastedAttachment(adder.target, baseOf(current), pastedFileName(file), file.content);
       } catch (error) {
         // The first file failing is the tray's to show; after that, the files that landed stay.
         if (current === held) throw error;
@@ -98,6 +108,51 @@ export async function addPastedFiles(files: readonly PastedSource[], adder: File
   return stopped === null ? { kind: "added" } : { kind: "refused", code: stopped };
 }
 
+/**
+ * Adds pasted or picked files to the tray, one staging call each, in order, as one piece of tray
+ * work. All of them are checked first: an empty file, one over the attachment content bound
+ * (`PASTE_MAX_BYTES`) or more than the tray has room for refuses the whole paste, so a paste lands
+ * whole or not at all (bar a failure part-way, which keeps the files that landed and refuses with
+ * its code). A busy tray takes none.
+ */
+export async function addPastedFiles(files: readonly PastedSource[], adder: FileAdder): Promise<AddOutcome> {
+  const refused = refusedFiles(files, adder);
+  if (refused !== null) return refused;
+  return stageSources(files, adder);
+}
+
+/**
+ * Adds `File`s dropped on the page. On Windows WebView2 the files are first handed to the host
+ * (`windowsFileDropTransport`), whose real paths join the tray with no copy; if that API or its
+ * grant is missing within the short timeout, their bytes are streamed to staging as in round 2.
+ * macOS/Linux have no such host and go straight to staging.
+ */
+export async function addDroppedBrowserFiles(
+  files: readonly File[],
+  adder: FileAdder,
+  transport: FileDropTransport | null = windowsFileDropTransport(),
+): Promise<AddOutcome> {
+  const refused = refusedFiles(files, adder);
+  if (refused !== null) return refused;
+  if (transport !== null) {
+    let dropId: string | null = null;
+    try {
+      dropId = await transport.begin(files);
+    } catch {
+      dropId = null;
+    }
+    if (dropId !== null) {
+      const outcome = await adder.adopt((held) => (
+        addDroppedAttachmentsByGrant(adder.target, baseOf(held), dropId)
+      ));
+      if (outcome === "added") return { kind: "added" };
+      if (outcome === "busy") return { kind: "busy" };
+      return { kind: "failed" };
+    }
+  }
+  return stageSources(files.map(browserFileSource), adder);
+}
+
 /** Adds the files the operating system dropped, by path, as one piece of tray work. */
 export async function addDroppedFiles(paths: readonly string[], adder: FileAdder): Promise<AddOutcome> {
   if (paths.length === 0) return { kind: "refused", code: "space_attachment_source_unavailable" };
@@ -108,16 +163,11 @@ export async function addDroppedFiles(paths: readonly string[], adder: FileAdder
 
 /** A text as a file to paste: `name` holds its UTF-8 bytes. */
 export function textFileSource(text: string, name: string): PastedSource {
-  const bytes = new TextEncoder().encode(text);
-  return { name, type: "text/plain", size: bytes.length, bytes: () => Promise.resolve(bytes) };
+  const content = new Blob([text], { type: "text/plain" });
+  return { name, type: "text/plain", size: content.size, content };
 }
 
-/** A clipboard file as a source to paste. */
+/** A clipboard or dropped file as a source to paste: its Blob is read piece by piece. */
 export function browserFileSource(file: File): PastedSource {
-  return {
-    name: file.name,
-    type: file.type,
-    size: file.size,
-    bytes: async () => new Uint8Array(await file.arrayBuffer()),
-  };
+  return { name: file.name, type: file.type, size: file.size, content: file };
 }

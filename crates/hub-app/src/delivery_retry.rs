@@ -823,7 +823,12 @@ impl<'app> DeliveryRetry<'app> {
                     });
                     return Ok(DeliveryFlow::Next);
                 }
-                if self.expire_session_control_if_due(&delivery, now_ms)? {
+                if self.expire_session_control_if_due(
+                    &delivery,
+                    local_device,
+                    local_account,
+                    now_ms,
+                )? {
                     report.exact_outcome = exact_lane.map(|_| ExactDeliveryRetryOutcome::Resolved);
                     return Ok(DeliveryFlow::Next);
                 }
@@ -934,7 +939,12 @@ impl<'app> DeliveryRetry<'app> {
                                 exact_lane.map(|_| ExactDeliveryRetryOutcome::Resolved);
                             return Ok(DeliveryFlow::Next);
                         }
-                        if self.expire_session_control_if_due(&delivery, now_ms)? {
+                        if self.expire_session_control_if_due(
+                            &delivery,
+                            local_device,
+                            local_account,
+                            now_ms,
+                        )? {
                             report.exact_outcome =
                                 exact_lane.map(|_| ExactDeliveryRetryOutcome::Resolved);
                             return Ok(DeliveryFlow::Next);
@@ -1773,20 +1783,40 @@ impl<'app> DeliveryRetry<'app> {
     fn expire_session_control_if_due(
         &self,
         delivery: &hub_store::OutboxDelivery,
+        local_device: &DeviceKeyBundle,
+        local_account: AccountId,
         now_ms: u64,
     ) -> Result<bool, DeliveryRetryError> {
-        let due = delivery.envelope.payload_class == PayloadClass::SESSION_CONTROL
+        let session_control_due = delivery.envelope.payload_class == PayloadClass::SESSION_CONTROL
             && delivery
                 .envelope
                 .expires_at_ms
                 .is_some_and(|expires_at_ms| expires_at_ms <= now_ms);
-        if due {
+        // Never-brick R6: only a removal ends unsent; an acceptance keeps trying.
+        let friend_decision_due = owned_friend_decision_expired(&delivery.envelope, now_ms)
+            && crate::queued_friend_control::is_removal_payload(
+                self.app,
+                local_device,
+                local_account,
+                delivery,
+            );
+        if session_control_due {
             self.app
                 .store()
                 .outbox()
                 .expire(delivery.envelope.delivery_id, now_ms)?;
+        } else if friend_decision_due {
+            self.app
+                .store()
+                .outbox()
+                .expire_owned_friend_decision(delivery.envelope.delivery_id, now_ms)?;
+            // The pair's retirement waited on this control: plan the peer again so it runs.
+            self.app.notify_network_route_peer_changed(
+                delivery.envelope.from_account,
+                delivery.envelope.to_account,
+            );
         }
-        Ok(due)
+        Ok(session_control_due || friend_decision_due)
     }
 
     async fn refresh_delivery_or_defer_missing_source(
@@ -3256,4 +3286,12 @@ mod tests {
         assert!((1_080..=1_120).contains(&second));
         assert_ne!(first, second);
     }
+}
+
+fn owned_friend_decision_expired(envelope: &hub_core::packet::PacketEnvelope, now_ms: u64) -> bool {
+    envelope.kind == PacketKind::FRIEND_DECISION
+        && envelope
+            .created_at_ms
+            .saturating_add(hub_store::OWNED_FRIEND_DECISION_LIFETIME_MS)
+            <= now_ms
 }

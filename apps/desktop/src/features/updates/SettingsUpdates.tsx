@@ -15,7 +15,7 @@ export function SettingsUpdates() {
   const play = playManagesUpdates();
   // A settings row (F02): the version left, the action right of it.
   return <SettingsGroup title={text.about} description={play ? text.managedByPlay : undefined}>
-    <SettingsRow label={text.current} description={<span data-update-current>{state.current || "—"}</span>}>
+    <SettingsRow label={text.current} description={<span data-update-current>{state.current || "–"}</span>}>
       {play
         ? <HubButton variant="secondary" size="sm" onClick={() => void openPlayStore()}>{text.openPlay}</HubButton>
         : <HubButton variant="secondary" size="sm" disabled={busy} onClick={() => void checkForUpdates(true)}>{state.phase === "checking" ? text.checking : text.check}</HubButton>}
