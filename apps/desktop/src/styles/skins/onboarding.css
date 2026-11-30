@@ -759,8 +759,8 @@
   border-block-end: 0;
 }
 
-/* The ready step's mailbox solve sits under the status rows without moving the card's frame. */
-.hub-scope-onboarding-card .onboarding-mailbox-signup {
+/* The ready step's mailbox solve sits under the status rows and morphs its own row. */
+.hub-scope-onboarding-card .onboarding-mailbox-signup > .hub-scope-mailbox-signup-content {
   margin-block-start: var(--hub-space-4);
 }
 

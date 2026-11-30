@@ -138,9 +138,7 @@ export function FinalizationStatus({
           detail={network.detail}
         />
       </ul>
-      {mailboxSignup !== null && (
-        <MailboxSignupNotice status={mailboxSignup} className="onboarding-mailbox-signup" />
-      )}
+      <MailboxSignupNotice status={mailboxSignup} className="onboarding-mailbox-signup" />
     </OnboardingCard>
   );
 }

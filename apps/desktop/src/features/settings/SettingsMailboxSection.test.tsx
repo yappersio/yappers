@@ -47,7 +47,9 @@ describe.each(["en", "tr"] as const)("mailbox change in %s", locale => {
     expect(busy).toContain(text.busy);
     const pending = markup(locale, { ...settings, status: "setup_pending", signup: { bits: 12, startedAt: 1_700_000_000_000 } });
     expect(pending).not.toContain((locale === "tr" ? trCatalog : enCatalog).mailbox.setupPending);
-    expect(markup(locale)).not.toContain('data-scope="mailbox-signup"');
+    const idle = markup(locale);
+    expect(idle).toContain('data-state="closed"');
+    expect(idle).not.toContain(text.progress);
   });
   it("uses the precise case-sensitive typed phrase and all six check labels", () => {
     const text = switchText(locale);

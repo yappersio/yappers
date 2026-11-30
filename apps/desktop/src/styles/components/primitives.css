@@ -1496,6 +1496,40 @@
 .hub-scope-callout.hub-part-body:has(> :is(.hub-scope-button, button)) { display: flex; flex-wrap: wrap; align-items: center; gap: var(--hub-space-1) var(--hub-space-2); }
 .hub-scope-callout.hub-part-actions { display: flex; flex-wrap: wrap; gap: var(--hub-space-2); margin-block-start: var(--hub-space-1); }
 
+/* The mailbox signup note reserves and releases its own layout row, like the composer's
+   feedback strip (8.2 C): the surrounding card morphs instead of jumping when it appears. */
+.hub-scope-mailbox-signup-slot {
+  interpolate-size: allow-keywords;
+  block-size: auto;
+  overflow: clip;
+  transition:
+    block-size var(--hub-motion-control) var(--hub-ease-settle),
+    opacity var(--hub-motion-control) var(--hub-ease-standard),
+    visibility 0s linear 0s;
+}
+
+.hub-scope-mailbox-signup-slot[data-state="closed"] {
+  block-size: 0;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    block-size var(--hub-motion-control) var(--hub-ease-settle),
+    opacity var(--hub-motion-micro) var(--hub-ease-standard),
+    visibility 0s linear var(--hub-motion-control);
+}
+
+:root[data-hub-motion="reduced"] .hub-scope-mailbox-signup-slot {
+  transition:
+    opacity var(--hub-motion-micro) var(--hub-ease-standard),
+    visibility 0s linear 0s;
+}
+
+:root[data-hub-motion="reduced"] .hub-scope-mailbox-signup-slot[data-state="closed"] {
+  transition:
+    opacity var(--hub-motion-micro) var(--hub-ease-standard),
+    visibility 0s linear var(--hub-motion-micro);
+}
+
 /* Status (6.39): the label is a stack sized by the widest label of its set;
    the active one crossfades in. */
 .hub-scope-status.hub-part-root {

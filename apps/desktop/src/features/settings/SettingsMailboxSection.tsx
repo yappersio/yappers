@@ -88,7 +88,7 @@ export function MailboxSettingsView({ settings, loading, loadError, onRetry, onC
         </SettingsRow>
         {settings.status === "setup_pending" && settings.signup === null && <SettingsResult tone="warning">{text.setupPending}</SettingsResult>}
         {settings.pendingDevices > 0 && <SettingsResult tone="warning">{formatNumber(settings.pendingDevices, localeTag, 0)} {text.switch.devicesPending}</SettingsResult>}
-        {settings.signup !== null && <MailboxSignupNotice status={settings.signup} />}
+        <MailboxSignupNotice status={settings.signup} />
       </SettingsGroup>
       <MailboxAdvanced settings={settings} onChanged={onChanged} />
     </>}

@@ -57,7 +57,9 @@ beforeEach(() => {
 
 describe("the ready step's mailbox signup", () => {
   it("stays quiet when no solve runs", () => {
-    expect(markup()).not.toContain('data-scope="mailbox-signup"');
+    const html = markup();
+    expect(html).toContain('data-state="closed"');
+    expect(html).not.toContain(enCatalog.mailbox.signup.progress);
   });
 
   it("shows the calm note and keeps Continue available", () => {
