@@ -1513,11 +1513,18 @@ pub async fn send_direct_message(
     text: String,
     reply_to: Option<String>,
     request_id: Option<String>,
+    forwarded: Option<bool>,
     app: AppHandle,
     state: Active,
 ) -> Result<PacketDeliveryResponse, CommandError> {
     let result = state
-        .send_direct_message_for_request(peer_account_id, text, reply_to, request_id)
+        .send_direct_message_labelled(
+            peer_account_id,
+            text,
+            reply_to,
+            request_id,
+            forwarded.unwrap_or(false),
+        )
         .await;
     emit_dm_result(&app, &state, result)
 }
@@ -1621,17 +1628,26 @@ pub async fn dm_send_gif(
 /// delivered as `reply_to` when given; emits the new revision as
 /// `send_direct_message` does.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn dm_send_sticker(
     peer_account_id: String,
     sticker_id: String,
     title: String,
     reply_to: Option<String>,
     pack_id: Option<String>,
+    forwarded: Option<bool>,
     app: AppHandle,
     state: Active,
 ) -> Result<PacketDeliveryResponse, CommandError> {
     let result = state
-        .dm_send_sticker(peer_account_id, sticker_id, title, reply_to, pack_id)
+        .dm_send_sticker_labelled(
+            peer_account_id,
+            sticker_id,
+            title,
+            reply_to,
+            pack_id,
+            forwarded.unwrap_or(false),
+        )
         .await;
     emit_dm_result(&app, &state, result)
 }

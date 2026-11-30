@@ -172,10 +172,18 @@ pub async fn scoped_send_sticker(
     sticker: StickerSendInput,
     reply_to: Option<String>,
     thread: Option<String>,
+    forwarded: Option<bool>,
     state: Active,
 ) -> Result<ScopedMessageSentResponse, CommandError> {
     state
-        .scoped_send_sticker(space_id, channel_id, sticker, reply_to, thread)
+        .scoped_send_sticker_labelled(
+            space_id,
+            channel_id,
+            sticker,
+            reply_to,
+            thread,
+            forwarded.unwrap_or(false),
+        )
         .await
         .map_err(Into::into)
 }
