@@ -1056,8 +1056,8 @@ fn body_rules_version_is_pinned_to_the_decoder() {
     assert_eq!(
         (BODY_RULES_VERSION, body_rules_fingerprint().as_str()),
         (
-            1,
-            "8a95d38a6ceababd8ea03aa16ef25ed7e6efd6b9bd8e36d96373f3703b39e3d4"
+            2,
+            "d69dbcfbd51039f4e7e5fd0579d818341a216ca0959358426d2143aea89425f7"
         ),
         "the message body rules changed: bump BODY_RULES_VERSION and update this pin"
     );
