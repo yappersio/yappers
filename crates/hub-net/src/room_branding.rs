@@ -51,9 +51,9 @@ pub fn validate_room_avatar(
 }
 
 /// A channel cover's or Space banner's image (2026-11-29 covers): the
-/// avatar's checks against [`RoomImageBounds::COVER`], and no metadata at all
-/// (EXIF, XMP, IPTC, comments, PNG text chunks), so a location never leaves
-/// the device inside one.
+/// avatar's checks -- the same chunk and segment allow-list, so no metadata
+/// (EXIF, XMP, IPTC, comments, text) and no location leaves the device inside
+/// either -- against [`RoomImageBounds::COVER`].
 pub fn validate_room_cover(
     encoded: Vec<u8>,
 ) -> Result<ValidatedRoomAvatar, RoomAvatarValidationError> {
@@ -67,7 +67,7 @@ fn validate_room_image(
     if encoded.is_empty() || encoded.len() > bounds.encoded_bytes {
         return Err(RoomAvatarValidationError::EncodedSize);
     }
-    let media_type = detect_media_type(&encoded, bounds)?;
+    let media_type = detect_media_type(&encoded)?;
     let (width, height) = match media_type {
         media_type if media_type == RoomAvatarMediaType::PNG => validate_png(&encoded, bounds)?,
         media_type if media_type == RoomAvatarMediaType::JPEG => validate_jpeg(&encoded, bounds)?,
@@ -93,15 +93,12 @@ fn validate_room_image(
     Ok(ValidatedRoomAvatar { reference, encoded })
 }
 
-fn detect_media_type(
-    encoded: &[u8],
-    bounds: RoomImageBounds,
-) -> Result<RoomAvatarMediaType, RoomAvatarValidationError> {
+fn detect_media_type(encoded: &[u8]) -> Result<RoomAvatarMediaType, RoomAvatarValidationError> {
     if encoded.starts_with(PNG_SIGNATURE) {
-        validate_png_container(encoded, bounds.forbid_metadata)?;
+        validate_png_container(encoded)?;
         Ok(RoomAvatarMediaType::PNG)
     } else if encoded.starts_with(JPEG_START) {
-        validate_jpeg_container(encoded, bounds.forbid_metadata)?;
+        validate_jpeg_container(encoded)?;
         Ok(RoomAvatarMediaType::JPEG)
     } else if encoded.len() >= 12 && &encoded[..4] == RIFF && &encoded[8..12] == WEBP {
         validate_webp_container(encoded)?;
@@ -211,10 +208,14 @@ fn validate_dimensions(
     Ok(())
 }
 
-fn validate_png_container(
-    encoded: &[u8],
-    forbid_metadata: bool,
-) -> Result<(), RoomAvatarValidationError> {
+/// The PNG chunks an avatar or cover may carry: the image itself and how to
+/// show its colours. Anything else -- EXIF, text, ICC profiles, private
+/// chunks -- is refused, so no metadata travels inside a Space image.
+const PNG_ALLOWED_CHUNKS: [&[u8; 4]; 9] = [
+    b"IHDR", b"PLTE", b"IDAT", b"IEND", b"tRNS", b"gAMA", b"cHRM", b"sRGB", b"pHYs",
+];
+
+fn validate_png_container(encoded: &[u8]) -> Result<(), RoomAvatarValidationError> {
     let mut offset = PNG_SIGNATURE.len();
     let mut saw_ihdr = false;
     while offset < encoded.len() {
@@ -247,7 +248,10 @@ fn validate_png_container(
         if chunk_type == b"acTL" {
             return Err(RoomAvatarValidationError::Animated);
         }
-        if forbid_metadata && matches!(chunk_type, b"eXIf" | b"tEXt" | b"iTXt" | b"zTXt") {
+        if !PNG_ALLOWED_CHUNKS
+            .iter()
+            .any(|allowed| allowed.as_slice() == chunk_type)
+        {
             return Err(RoomAvatarValidationError::Metadata);
         }
         if chunk_type == b"IEND" {
@@ -276,10 +280,21 @@ fn validate_webp_container(encoded: &[u8]) -> Result<(), RoomAvatarValidationErr
     Ok(())
 }
 
-fn validate_jpeg_container(
-    encoded: &[u8],
-    forbid_metadata: bool,
-) -> Result<(), RoomAvatarValidationError> {
+/// Whether a JPEG segment before the end of the image may stand in an avatar
+/// or cover: the frame (SOFn), its tables (DHT, DQT, DRI), the scan header
+/// (SOS), a JFIF APP0 and an Adobe APP14. Anything else -- EXIF and XMP
+/// (APP1), ICC (APP2), IPTC (APP13), comments, a JFXX thumbnail -- is refused.
+fn jpeg_segment_allowed(marker: u8, payload: &[u8]) -> bool {
+    match marker {
+        0xc4 | 0xda | 0xdb | 0xdd => true,
+        0xc0..=0xcf => !matches!(marker, 0xc8 | 0xcc),
+        0xe0 => payload.starts_with(b"JFIF\0"),
+        0xee => payload.starts_with(b"Adobe"),
+        _ => false,
+    }
+}
+
+fn validate_jpeg_container(encoded: &[u8]) -> Result<(), RoomAvatarValidationError> {
     if !encoded.starts_with(JPEG_START) || !encoded.ends_with(JPEG_END) {
         return Err(RoomAvatarValidationError::TrailingData);
     }
@@ -306,10 +321,6 @@ fn validate_jpeg_container(
                 0xd8 | 0x00 | 0x01 | 0xd0..=0xd7 => {
                     return Err(RoomAvatarValidationError::TrailingData);
                 }
-                // APP1 (EXIF, XMP), APP13 (IPTC) and COM: a cover carries none.
-                0xe1 | 0xed | 0xfe if forbid_metadata => {
-                    return Err(RoomAvatarValidationError::Metadata);
-                }
                 _ => {
                     let length_end = offset
                         .checked_add(2)
@@ -324,6 +335,12 @@ fn validate_jpeg_container(
                     ));
                     if length < 2 {
                         return Err(RoomAvatarValidationError::TrailingData);
+                    }
+                    let payload = encoded
+                        .get(length_end..offset.saturating_add(length))
+                        .ok_or(RoomAvatarValidationError::TrailingData)?;
+                    if !jpeg_segment_allowed(marker, payload) {
+                        return Err(RoomAvatarValidationError::Metadata);
                     }
                     offset = offset
                         .checked_add(length)
@@ -385,7 +402,9 @@ pub enum RoomAvatarValidationError {
     TrailingData,
     #[error("room avatar cannot be completely decoded")]
     Decode,
-    #[error("a cover image carries metadata (EXIF, XMP, IPTC or text)")]
+    /// A chunk or segment outside the allow-list (`PNG_ALLOWED_CHUNKS`,
+    /// `jpeg_segment_allowed`): metadata, a profile or a private part.
+    #[error("room image carries a chunk or segment outside the allow-list")]
     Metadata,
 }
 
@@ -397,6 +416,74 @@ mod tests {
     };
 
     use super::{RoomAvatarValidationError, validate_room_avatar, validate_room_cover};
+
+    // 2026-11-30 review: avatar and cover take only the allow-listed parts --
+    // an ICC APP2 segment, a JFXX APP0 and a private PNG chunk are refused,
+    // while JFIF, Adobe, sRGB and pHYs pass.
+    #[test]
+    fn only_allow_listed_chunks_and_segments_pass() {
+        let mut app2 = jpeg(4, 4);
+        app2.splice(2..2, [0xff, 0xe2, 0, 6, b'I', b'C', b'C', 0]);
+        let mut jfxx = jpeg(4, 4);
+        jfxx.splice(2..2, [0xff, 0xe0, 0, 7, b'J', b'F', b'X', b'X', 0]);
+        let mut adobe = jpeg(4, 4);
+        adobe.splice(
+            2..2,
+            [
+                0xff, 0xee, 0, 14, b'A', b'd', b'o', b'b', b'e', 0, 100, 0, 0, 0, 0, 1,
+            ],
+        );
+        let private = png_with_chunk(*b"prVt", &[1, 2, 3]);
+        for refused in [app2, jfxx, private] {
+            assert_eq!(
+                validate_room_avatar(refused.clone()),
+                Err(RoomAvatarValidationError::Metadata)
+            );
+            assert_eq!(
+                validate_room_cover(refused),
+                Err(RoomAvatarValidationError::Metadata)
+            );
+        }
+        for kept in [
+            adobe,
+            jpeg(4, 4),
+            png_with_chunk(*b"sRGB", &[0]),
+            png_with_chunk(*b"pHYs", &[0, 0, 0, 1, 0, 0, 0, 1, 0]),
+        ] {
+            assert!(validate_room_avatar(kept.clone()).is_ok());
+            assert!(validate_room_cover(kept).is_ok());
+        }
+    }
+
+    /// A 4x4 PNG with one more ancillary chunk before its image data, its
+    /// CRC computed so the decoder takes it.
+    fn png_with_chunk(kind: [u8; 4], data: &[u8]) -> Vec<u8> {
+        let mut encoded = png(4, 4);
+        let idat = encoded.windows(4).position(|w| w == b"IDAT").expect("IDAT") - 4;
+        let mut chunk = (data.len() as u32).to_be_bytes().to_vec();
+        chunk.extend(kind);
+        chunk.extend(data);
+        let mut crc_input = kind.to_vec();
+        crc_input.extend(data);
+        chunk.extend(crc32(&crc_input).to_be_bytes());
+        encoded.splice(idat..idat, chunk);
+        encoded
+    }
+
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = 0xffff_ffff_u32;
+        for byte in bytes {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                crc = if crc & 1 == 1 {
+                    (crc >> 1) ^ 0xedb8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    }
 
     // 2026-11-29 covers: a 1600x400 cover passes; past the bounds, or with
     // EXIF or a PNG text chunk, it does not; the avatar keeps its own bounds.
@@ -415,7 +502,10 @@ mod tests {
         let mut exif = jpeg(4, 4);
         // An APP1 segment right after SOI: FF E1, length 8, "Exif" and two zeros.
         exif.splice(2..2, [0xff, 0xe1, 0, 8, b'E', b'x', b'i', b'f', 0, 0]);
-        assert!(validate_room_avatar(exif.clone()).is_ok());
+        assert_eq!(
+            validate_room_avatar(exif.clone()),
+            Err(RoomAvatarValidationError::Metadata)
+        );
         assert_eq!(
             validate_room_cover(exif),
             Err(RoomAvatarValidationError::Metadata)

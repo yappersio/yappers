@@ -4507,6 +4507,22 @@ fn a_cover_and_a_banner_round_trip_set_and_cleared_and_fit_beside_every_other_fi
         decode_canonical_body::<RoomChannelUpdatedAction>(&encoded).unwrap(),
         full
     );
+    // The extension budget: the chat and a maximal cover together stay well
+    // inside the region's SMALL_EXTENSION_BYTES (the codec refuses an encode
+    // past it, so the round trip above already proves the fit).
+    let region = hub_core::codec::ExtensionRegion::encoded_len(&full.ext);
+    assert!(region <= SMALL_EXTENSION_BYTES, "channel region {region} B");
+    assert!(region < 200, "channel region {region} B");
+    let mut banner = space_banner_updated(Some(maximal_cover(50, 50)));
+    banner.ext.giphy_rating = Some(hub_core::giphy::GiphyRating::PG_13);
+    banner.name = Some(RoomName::new("n".repeat(ROOM_NAME_BYTES)).unwrap());
+    let encoded = encode_canonical_body(&banner).unwrap();
+    assert_eq!(
+        decode_canonical_body::<RoomSpaceUpdatedAction>(&encoded).unwrap(),
+        banner
+    );
+    let region = hub_core::codec::ExtensionRegion::encoded_len(&banner.ext);
+    assert!(region <= SMALL_EXTENSION_BYTES, "space region {region} B");
 }
 
 #[test]

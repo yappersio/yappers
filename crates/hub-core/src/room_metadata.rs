@@ -44,10 +44,6 @@ pub struct RoomImageBounds {
     pub encoded_bytes: usize,
     pub max_dimension: u16,
     pub max_pixels: u32,
-    /// Whether the image must carry no metadata (EXIF, XMP, text chunks):
-    /// a cover is always re-encoded by its author, so one that carries any
-    /// is refused before it is signed.
-    pub forbid_metadata: bool,
 }
 
 impl RoomImageBounds {
@@ -55,13 +51,11 @@ impl RoomImageBounds {
         encoded_bytes: ROOM_AVATAR_ENCODED_BYTES,
         max_dimension: ROOM_AVATAR_MAX_DIMENSION,
         max_pixels: ROOM_AVATAR_MAX_PIXELS,
-        forbid_metadata: false,
     };
     pub const COVER: Self = Self {
         encoded_bytes: ROOM_COVER_ENCODED_BYTES,
         max_dimension: ROOM_COVER_MAX_DIMENSION,
         max_pixels: ROOM_COVER_MAX_PIXELS,
-        forbid_metadata: true,
     };
 }
 
