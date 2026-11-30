@@ -1854,13 +1854,19 @@ impl BotHost {
                 .collect(),
         };
         let _gate = self.consent_gate.lock().await;
-        let past_cards = self.consents.get(space).map_or_else(Vec::new, |earlier| {
-            let mut cards = earlier.past_cards;
-            cards.push(earlier.card);
-            let over = cards.len().saturating_sub(ai_consent::MAX_PAST_CARDS);
-            cards.drain(..over);
-            cards
-        });
+        let (past_cards, dropped) = self.consents.get(space).map_or_else(
+            || (Vec::new(), Vec::new()),
+            |earlier| {
+                let mut cards = earlier.past_cards;
+                cards.push(ai_consent::PastCard {
+                    channel: earlier.channel,
+                    card: earlier.card,
+                });
+                let over = cards.len().saturating_sub(ai_consent::MAX_PAST_CARDS);
+                let dropped: Vec<ai_consent::PastCard> = cards.drain(..over).collect();
+                (cards, dropped)
+            },
+        );
         let record = SpaceConsent {
             state: ConsentState::Asked,
             channel: String::new(),
@@ -1871,7 +1877,25 @@ impl BotHost {
             decided: None,
             past_cards,
         };
-        self.post_card(space, channels, record).await
+        let posted = self.post_card(space, channels, record).await?;
+        // A card that falls out of the protected earlier cards is deleted by the host, so no
+        // consent card is ever left for a script to rewrite.
+        for past in dropped {
+            if let Err(refusal) = self
+                .call(AccountCall::Delete {
+                    space: space.to_owned(),
+                    channel: past.channel,
+                    id: past.card,
+                })
+                .await
+            {
+                self.logs.append(&format!(
+                    "[host] an old AI consent card could not be deleted: {}",
+                    refusal.message
+                ));
+            }
+        }
+        Ok(posted)
     }
 
     /// Posts `record`'s card in the first of `channels` that takes it, and seals `record` with
@@ -3159,7 +3183,25 @@ mod tests {
         let record = host.ai_consents()[SPACE].clone();
         assert_eq!(record.past_cards.len(), ai_consent::MAX_PAST_CARDS);
         let newest = ai_consent::MAX_PAST_CARDS + 2;
-        assert_eq!(record.past_cards.last().unwrap(), &format!("{newest:064x}"));
+        assert_eq!(
+            record.past_cards.last().unwrap().card,
+            format!("{newest:064x}")
+        );
+        assert_eq!(record.past_cards.last().unwrap().channel, CHANNEL);
+        // The cards that fell out (the first three) were deleted by the host, oldest first.
+        let deleted: Vec<String> = lock(&account.calls)
+            .iter()
+            .filter_map(|call| match call {
+                AccountCall::Delete { id, channel, .. } if channel == CHANNEL => Some(id.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            deleted,
+            (0..3_u32).map(|n| format!("{n:064x}")).collect::<Vec<_>>()
+        );
+        assert!(!host.consents.is_card(&format!("{:064x}", 0)));
+        assert!(host.consents.is_card(&format!("{:064x}", 3)));
     }
 
     /// Follow-up review: interactions are handled in the order they arrive, by one worker.

@@ -45,8 +45,8 @@ pub const STOP: &str = "yappers.mcp.stop";
 pub const AI_OFF: &str = "ai-off";
 pub const AI_STATUS: &str = "ai-status";
 const VERSION: u32 = 1;
-/// Earlier cards kept per Space (scripts may not touch them): the newest this many. A card older
-/// than that only exists after the operator re-asked more often; its buttons never count.
+/// Earlier cards kept per Space (scripts may not touch them): the newest this many. An older one
+/// is deleted by the host when it falls out, so no consent card is ever left unprotected.
 pub const MAX_PAST_CARDS: usize = 16;
 
 /// What the future MCP server checks before any read in a Space.
@@ -107,10 +107,17 @@ pub struct SpaceConsent {
     /// Who made the last decision (allow, refuse or stop).
     #[serde(default)]
     pub decided: Option<Decider>,
-    /// The Space's earlier cards (replaced by a new ask, or re-posted after a delete): their
-    /// buttons no longer count, and a script may not edit, delete or react to them either.
+    /// The Space's earlier cards (replaced by a new ask): their buttons no longer count, and a
+    /// script may not edit, delete or react to them either. At most [`MAX_PAST_CARDS`].
     #[serde(default)]
-    pub past_cards: Vec<String>,
+    pub past_cards: Vec<PastCard>,
+}
+
+/// An earlier consent card: where it is, so the host can delete it once it falls out.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PastCard {
+    pub channel: String,
+    pub card: String,
 }
 
 /// A button on the card, by its custom id.
@@ -233,7 +240,7 @@ impl Consents {
                 || record
                     .past_cards
                     .iter()
-                    .any(|card| card.eq_ignore_ascii_case(message))
+                    .any(|past| past.card.eq_ignore_ascii_case(message))
         })
     }
 
