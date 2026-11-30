@@ -91,6 +91,77 @@ fn a_contacts_1025_bad_copies_are_bounded_rejected_and_do_not_pause_another_peer
     assert!(page.next.is_some());
 }
 
+/// CLK-A18: a receiver whose clock runs behind holds a friend's copies as not due. Past the
+/// grant's share the next one is deferred at the store, never rejected, and it is fetched again
+/// once a held copy came due and left room.
+#[test]
+fn not_due_copies_past_a_grants_share_are_deferred_never_rejected() {
+    let f = Fixture::new();
+    install_receive_grants(&f);
+    let server = Fixture::stores()[0];
+    let secret = MailboxSecret::from_bytes([37; 32].into());
+    let grant = secret
+        .grant_id(
+            server,
+            f.local
+                .mnemonic
+                .derive_mailbox_root(server)
+                .unwrap()
+                .allocation(),
+            f.peer.account(),
+        )
+        .unwrap();
+    let granted = |id: u32| {
+        let mut body = copy(id).decode().unwrap();
+        let mut header = body.header.decode().unwrap();
+        header.grant_id = grant;
+        body.header = CanonicalBytes::from_value(&header).unwrap();
+        CanonicalBytes::from_value(&body).unwrap()
+    };
+    let id_of = |copy: &CanonicalBytes<Copy, 278762>| {
+        copy.decode().unwrap().header.decode().unwrap().copy_id
+    };
+    for id in 0..MAX_QUARANTINE_PER_GRANT {
+        f.store
+            .mailbox()
+            .hold_copy_until_due(f.local.account(), server, &granted(id), 50_000, 1)
+            .unwrap();
+    }
+    let over = granted(MAX_QUARANTINE_PER_GRANT);
+    let held = f
+        .store
+        .mailbox()
+        .hold_copy_until_due(f.local.account(), server, &over, 50_000, 1);
+    assert!(matches!(held, Err(MailboxError::Capacity(_))), "{held:?}");
+    let plan = f
+        .store
+        .mailbox()
+        .plan_receive(f.local.account(), server, &[id_of(&over)])
+        .unwrap();
+    assert!(
+        plan.missing.is_empty(),
+        "deferred: no GET while the share is full"
+    );
+    assert!(
+        plan.acknowledgements.is_empty(),
+        "a copy only dated ahead is never rejected"
+    );
+    f.store
+        .mailbox()
+        .clear_quarantine(f.local.account(), server, id_of(&granted(0)))
+        .unwrap();
+    let plan = f
+        .store
+        .mailbox()
+        .plan_receive(f.local.account(), server, &[id_of(&over)])
+        .unwrap();
+    assert_eq!(
+        plan.missing,
+        vec![id_of(&over)],
+        "fetched again once there is room"
+    );
+}
+
 #[test]
 fn expiry_prunes_pending_and_integrity_rows_without_retrying_them() {
     let directory = tempfile::tempdir().unwrap();

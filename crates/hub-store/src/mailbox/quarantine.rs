@@ -5,7 +5,7 @@ mod claims;
 mod cleanup;
 mod due;
 pub use bounds::{MAX_QUARANTINE_PER_GRANT, MAX_QUARANTINE_PER_PEER};
-pub(crate) use bounds::{charge_control, charge_fetch};
+pub(crate) use bounds::{charge_control, charge_fetch, own_quarantine_scope};
 pub use cleanup::{EvidenceCleanupCursor, EvidenceCleanupPage, EvidencePool};
 pub use due::QuarantineDuePage;
 #[cfg(test)]
@@ -148,27 +148,34 @@ impl MailboxRepository<'_> {
         if let Err(MailboxError::Capacity(_)) = &charged
             && peer.is_some()
         {
-            if bounds::own_scope_full(
+            let own = bounds::own_scope_full(
                 &write,
                 &row,
                 key.len(),
                 old.as_ref().map(Vec::len),
                 Some(encoded.len()),
-            )? {
+            )?;
+            if own.is_some() && state != QuarantineState::NOT_DUE {
                 drop(table);
                 super::inbox_state::reject_copy_in_write(&write, account, store, copy)?;
                 write.commit()?;
                 return Ok(());
             }
             // B1/MB-1: the shared scope that refused the copy is stored with the deferral, so
-            // a relisted copy is fetched again only when that exact scope has room.
-            if let Some(scope) = bounds::shared_scope_full(
-                &write,
-                &row,
-                key.len(),
-                old.as_ref().map(Vec::len),
-                Some(encoded.len()),
-            )? {
+            // a relisted copy is fetched again only when that exact scope has room. CLK-A18: a
+            // copy only dated ahead of this device's clock is no flood of its sender's: a full
+            // own share defers it the same way, so a clock behind loses no edit for good.
+            let deferred = match own {
+                Some(scope) => Some(scope),
+                None => bounds::shared_scope_full(
+                    &write,
+                    &row,
+                    key.len(),
+                    old.as_ref().map(Vec::len),
+                    Some(encoded.len()),
+                )?,
+            };
+            if let Some(scope) = deferred {
                 let need = u64::try_from(
                     key.len()
                         .checked_add(encoded.len())
