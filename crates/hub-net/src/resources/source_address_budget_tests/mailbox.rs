@@ -4,27 +4,45 @@ fn peer(marker: u32) -> iroh::EndpointId {
     iroh::SecretKey::from_bytes(blake3::hash(&marker.to_le_bytes()).as_bytes()).public()
 }
 
-/// MB-7: fresh endpoint ids from one IPv6 /48 (many /64s) fill at most the strangers'
-/// share; an established peer is still admitted.
+/// MB-7: fresh endpoint ids from one IPv6 /48 (many /64s) are one source; from many
+/// /48s they fill at most the strangers' share; an established peer is still admitted.
 #[test]
 fn mailbox_service_reserves_established_connections() {
     let limits = ProtocolLimits::mailbox_service();
     let strangers = limits.stranger_connections.expect("a stranger share");
     let runtime = ProtocolRuntime::new(limits);
     let mut held = Vec::new();
-    for marker in 0..4_096_u32 {
+    for marker in 0..1_024_u32 {
         let address = IpAddr::V6(std::net::Ipv6Addr::new(
             0x2001,
             0xdb8,
             0x42,
-            (marker / 64) as u16,
+            marker as u16,
+            0,
+            0,
+            0,
+            1,
+        ));
+        if let Ok(permit) =
+            runtime.try_acquire_inbound_connection(peer(marker), Some(address), false)
+        {
+            held.push(permit);
+        }
+    }
+    assert_eq!(held.len(), strangers.per_source, "one /48 is one source");
+    for marker in 0..4_096_u32 {
+        let address = IpAddr::V6(std::net::Ipv6Addr::new(
+            0x2001,
+            (marker / 64) as u16 + 1,
+            0,
+            0,
             0,
             0,
             0,
             (marker % 64) as u16 + 1,
         ));
         if let Ok(permit) =
-            runtime.try_acquire_inbound_connection(peer(marker), Some(address), false)
+            runtime.try_acquire_inbound_connection(peer(10_000 + marker), Some(address), false)
         {
             held.push(permit);
         }
@@ -34,7 +52,7 @@ fn mailbox_service_reserves_established_connections() {
         .map(|index| {
             runtime
                 .try_acquire_inbound_connection(
-                    peer(10_000 + index as u32),
+                    peer(50_000 + index as u32),
                     // Half relayed, half direct: each path keeps room past the strangers.
                     (index % 2 == 1).then(|| {
                         std::net::Ipv4Addr::new(203, 0, (index / 200) as u8, (index % 200) as u8)

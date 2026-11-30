@@ -462,6 +462,9 @@ pub struct ProtocolLimits {
     /// Own-device protocols (sync, catalog, governance, manifest refresh, pairing): a peer
     /// known only as a Space member has no business here and counts as a stranger.
     pub space_members_as_strangers: bool,
+    /// A hosted service's stranger share charges an IPv6 source by its /48
+    /// ([`SourceAddress::wide`]), so fresh /64s from one allocation are one source.
+    pub wide_ipv6_sources: bool,
     /// BE-01: the protocol grants [`Self::max_uni_streams`] and
     /// [`Self::receive_window_bytes`] only once its handshake authenticated
     /// the peer ([`HubConnection::handshake_succeeded`]); until then the
@@ -796,6 +799,7 @@ impl ProtocolLimits {
             stranger_connections: None,
             space_member_connections: None,
             space_members_as_strangers: false,
+            wide_ipv6_sources: false,
             streams_after_handshake: false,
             post_alpn_accept_timeout: Duration::from_secs(handshake_seconds),
             handler_timeout: Some(Duration::from_secs(connection_seconds)),
@@ -893,9 +897,10 @@ impl ProtocolLimits {
         limits.max_inbound_connections_per_path = Some(3_072);
         limits.max_bi_streams = 4;
         // MB-7: endpoints that have not authenticated on this mailbox before hold at most
-        // half the connections, 64 from one /24 or /64 and 1,024 relayed, so each path share
+        // half the connections, 64 from one /24 or /48 and 1,024 relayed, so each path share
         // keeps room too; the established ones (the mailbox handler names them once they
         // authenticate) keep a lane no flood of fresh ids reaches.
+        limits.wide_ipv6_sources = true;
         limits.stranger_connections = Some(StrangerConnections {
             total: 2_048,
             per_source: 64,
@@ -991,11 +996,15 @@ pub struct StreamPermit {
     _protocol: OwnedSemaphorePermit,
 }
 
-/// One share's total and its per-source and relayed split.
-fn share_budget(share: StrangerConnections) -> (Arc<Semaphore>, Arc<SourceAddressBudget>) {
+/// One share's total and its per-source and relayed split, charging IPv6 sources by their
+/// /48 when `wide`.
+fn share_budget(
+    share: StrangerConnections,
+    wide: bool,
+) -> (Arc<Semaphore>, Arc<SourceAddressBudget>) {
     (
         Arc::new(Semaphore::new(share.total)),
-        SourceAddressBudget::new(share.per_source, share.relayed, share.total),
+        SourceAddressBudget::new_keyed(share.per_source, share.relayed, share.total, wide),
     )
 }
 
@@ -1016,8 +1025,12 @@ impl ProtocolRuntime {
                         .unwrap_or(limits.max_connections),
                 )
             }),
-            strangers: limits.stranger_connections.map(share_budget),
-            space_members: limits.space_member_connections.map(share_budget),
+            strangers: limits
+                .stranger_connections
+                .map(|share| share_budget(share, limits.wide_ipv6_sources)),
+            space_members: limits
+                .space_member_connections
+                .map(|share| share_budget(share, limits.wide_ipv6_sources)),
             streams: Arc::new(Semaphore::new(limits.max_streams)),
         }
     }
@@ -1656,6 +1669,18 @@ impl SourceAddress {
             None => Self::Relayed,
         }
     }
+
+    /// The wider source a hosted service charges: an IPv6 source's /48 (a spray of fresh
+    /// /64s from one allocation is one source), an IPv4 /24 and the relayed bucket unchanged.
+    /// One key for every hosted per-source budget (the mailbox's rate limiter, its receive
+    /// and response lanes and its stranger connections), never re-derived.
+    #[must_use]
+    pub const fn wide(self) -> Self {
+        match self {
+            Self::V6([a, b, c, d, e, f, _, _]) => Self::V6([a, b, c, d, e, f, 0, 0]),
+            other => other,
+        }
+    }
 }
 
 /// Concurrent admissions per [`SourceAddress`], beside a per-endpoint
@@ -1669,6 +1694,8 @@ pub(crate) struct SourceAddressBudget {
     per_address: usize,
     relayed: usize,
     direct: usize,
+    /// Charges an IPv6 source's /48 rather than its /64 ([`SourceAddress::wide`]).
+    wide: bool,
     counts: Mutex<SourceCounts>,
 }
 #[derive(Debug, Default)]
@@ -1679,10 +1706,21 @@ struct SourceCounts {
 
 impl SourceAddressBudget {
     pub(crate) fn new(per_address: usize, relayed: usize, direct: usize) -> Arc<Self> {
+        Self::new_keyed(per_address, relayed, direct, false)
+    }
+
+    /// [`Self::new`] charging IPv6 sources by their /48 when `wide`.
+    pub(crate) fn new_keyed(
+        per_address: usize,
+        relayed: usize,
+        direct: usize,
+        wide: bool,
+    ) -> Arc<Self> {
         Arc::new(Self {
             per_address,
             relayed,
             direct,
+            wide,
             counts: Mutex::new(SourceCounts::default()),
         })
     }
@@ -1694,6 +1732,7 @@ impl SourceAddressBudget {
         direct_ip: Option<IpAddr>,
     ) -> Option<SourceAddressPermit> {
         let source = SourceAddress::of(direct_ip);
+        let source = if self.wide { source.wide() } else { source };
         let limit = match source {
             SourceAddress::Relayed => self.relayed,
             SourceAddress::V4(_) | SourceAddress::V6(_) => self.per_address,

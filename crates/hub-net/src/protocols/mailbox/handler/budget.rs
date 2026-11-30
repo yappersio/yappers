@@ -3,7 +3,6 @@
 use super::{ClientError, SessionBinding};
 use std::{
     collections::BTreeMap,
-    net::IpAddr,
     sync::{Arc, Mutex},
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -20,6 +19,10 @@ pub(super) const ACCOUNT_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 pub(super) const SMALL_RESPONSE_BYTES: usize = 64 * 1024;
 /// MB-6: what unread large replies (Gets) may never hold of [`RESPONSE_BYTES`].
 pub(super) const SMALL_RESPONSE_RESERVE_BYTES: usize = 4 * 1024 * 1024;
+/// Established sessions' own reserve for small replies: no stranger source draws on it.
+pub(super) const ESTABLISHED_RESPONSE_RESERVE_BYTES: usize = 2 * 1024 * 1024;
+/// What one established allocation's small replies may hold of that reserve.
+pub(super) const ESTABLISHED_RESPONSE_BYTES_PER_ACCOUNT: usize = 128 * 1024;
 /// MB-6: what one source's large replies may hold, so holding the large lane with unread
 /// replies takes eight places rather than four.
 pub(super) const SOURCE_LARGE_RESPONSE_BYTES: usize =
@@ -27,7 +30,8 @@ pub(super) const SOURCE_LARGE_RESPONSE_BYTES: usize =
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Source {
-    Direct(IpAddr),
+    /// A direct source by its /24 or /48 ([`crate::SourceAddress::wide`]).
+    Direct(crate::SourceAddress),
     Endpoint([u8; 32]),
 }
 #[derive(Default)]
@@ -38,6 +42,9 @@ struct Counts {
     sources: BTreeMap<Source, usize>,
     large_sources: BTreeMap<Source, usize>,
     accounts: BTreeMap<[u8; 32], usize>,
+    /// The established sessions' reserve, in all and per allocation.
+    established: usize,
+    established_accounts: BTreeMap<[u8; 32], usize>,
 }
 /// Shared global, transport-source and authenticated-allocation byte counters.
 #[derive(Clone, Default)]
@@ -48,8 +55,23 @@ impl ResponseBudget {
             budget: self.clone(),
             source: binding
                 .source_ip()
-                .map_or(Source::Endpoint(*binding.remote_endpoint()), Source::Direct),
+                .map_or(Source::Endpoint(*binding.remote_endpoint()), |ip| {
+                    Source::Direct(crate::SourceAddress::of(Some(ip)).wide())
+                }),
             local: Arc::new(Semaphore::new(CONNECTION_RESPONSE_BYTES)),
+            established: None,
+        }
+    }
+    /// [`Self::connection`] for an established allocation's connection: its small replies
+    /// come from the reserve no stranger touches.
+    pub(super) fn established_connection(
+        &self,
+        binding: &SessionBinding,
+        account: [u8; 32],
+    ) -> ConnectionBudget {
+        ConnectionBudget {
+            established: Some(account),
+            ..self.connection(binding)
         }
     }
     #[cfg(test)]
@@ -65,6 +87,8 @@ pub(super) struct ConnectionBudget {
     budget: ResponseBudget,
     source: Source,
     local: Arc<Semaphore>,
+    /// The established allocation this connection serves, if it is one.
+    established: Option<[u8; 32]>,
 }
 impl ConnectionBudget {
     pub(super) fn reserve(
@@ -77,6 +101,34 @@ impl ConnectionBudget {
             .try_acquire_many_owned(amount)
             .map_err(|_| ClientError::Capacity)?;
         let mut counts = self.budget.0.lock().map_err(|_| ClientError::Capacity)?;
+        // An established allocation's small reply comes from its own reserve first.
+        if bytes <= SMALL_RESPONSE_BYTES
+            && let Some(owner) = self.established
+            && account == Some(owner)
+        {
+            let total = counts.established.saturating_add(bytes);
+            let scoped = counts
+                .established_accounts
+                .get(&owner)
+                .copied()
+                .unwrap_or(0)
+                .saturating_add(bytes);
+            if total <= ESTABLISHED_RESPONSE_RESERVE_BYTES
+                && scoped <= ESTABLISHED_RESPONSE_BYTES_PER_ACCOUNT
+            {
+                counts.established = total;
+                counts.established_accounts.insert(owner, scoped);
+                return Ok(ResponsePermit {
+                    budget: self.budget.clone(),
+                    source: self.source,
+                    account: Some(owner),
+                    bytes,
+                    large: false,
+                    established: true,
+                    _local: local,
+                });
+            }
+        }
         let total = counts
             .total
             .checked_add(bytes)
@@ -140,6 +192,7 @@ impl ConnectionBudget {
             account,
             bytes,
             large,
+            established: false,
             _local: local,
         })
     }
@@ -151,11 +204,24 @@ pub(super) struct ResponsePermit {
     account: Option<[u8; 32]>,
     bytes: usize,
     large: bool,
+    established: bool,
     _local: OwnedSemaphorePermit,
 }
 impl Drop for ResponsePermit {
     fn drop(&mut self) {
         if let Ok(mut counts) = self.budget.0.lock() {
+            if self.established {
+                counts.established = counts.established.saturating_sub(self.bytes);
+                if let Some(account) = self.account
+                    && let Some(scoped) = counts.established_accounts.get_mut(&account)
+                {
+                    *scoped = scoped.saturating_sub(self.bytes);
+                    if *scoped == 0 {
+                        counts.established_accounts.remove(&account);
+                    }
+                }
+                return;
+            }
             counts.total = counts.total.saturating_sub(self.bytes);
             if self.large {
                 counts.large = counts.large.saturating_sub(self.bytes);
@@ -195,6 +261,7 @@ mod tests {
             budget: budget.clone(),
             source,
             local: Arc::new(Semaphore::new(CONNECTION_RESPONSE_BYTES)),
+            established: None,
         };
         // Small replies: a connection's own cap, then one source's, then the global.
         let small = SMALL_RESPONSE_BYTES;
@@ -243,6 +310,7 @@ mod tests {
             budget: budget.clone(),
             source,
             local: Arc::new(Semaphore::new(CONNECTION_RESPONSE_BYTES)),
+            established: None,
         };
         let reply = 1024 * 1024 + 16 * 1024;
         let mut held = Vec::new();
@@ -271,15 +339,48 @@ mod tests {
         drop((held, owner));
         assert_eq!(budget.available_bytes(), RESPONSE_BYTES);
     }
+    /// Strangers holding every small reply place from many sources never refuse an
+    /// established user's reply: it comes from the reserve no stranger source touches.
+    #[test]
+    fn strangers_never_refuse_an_established_users_small_reply() {
+        let budget = ResponseBudget::default();
+        let make = |source, established| ConnectionBudget {
+            budget: budget.clone(),
+            source,
+            local: Arc::new(Semaphore::new(CONNECTION_RESPONSE_BYTES)),
+            established,
+        };
+        let mut held = Vec::new();
+        for endpoint in 0..=255_u8 {
+            for _ in 0..4 {
+                let connection = make(Source::Endpoint([endpoint; 32]), None);
+                while let Ok(permit) = connection.reserve(SMALL_RESPONSE_BYTES, None) {
+                    held.push(permit);
+                }
+            }
+        }
+        assert_eq!(budget.available_bytes(), 0, "strangers fill every place");
+        let owner = [200; 32];
+        assert!(
+            make(Source::Endpoint([201; 32]), Some(owner))
+                .reserve(4 * 1024, Some(owner))
+                .is_ok(),
+            "the established user's ack still goes out"
+        );
+        drop(held);
+    }
     #[test]
     fn direct_source_is_shared_across_distinct_endpoint_connections() {
         let budget = ResponseBudget::default();
-        let source = Source::Direct(std::net::Ipv4Addr::LOCALHOST.into());
+        let source = Source::Direct(crate::SourceAddress::of(Some(
+            std::net::Ipv4Addr::LOCALHOST.into(),
+        )));
         let connections = (0..5)
             .map(|_| ConnectionBudget {
                 budget: budget.clone(),
                 source,
                 local: Arc::new(Semaphore::new(CONNECTION_RESPONSE_BYTES)),
+                established: None,
             })
             .collect::<Vec<_>>();
         let held = connections
@@ -303,6 +404,7 @@ mod tests {
             budget: budget.clone(),
             source,
             local: Arc::new(Semaphore::new(CONNECTION_RESPONSE_BYTES)),
+            established: None,
         };
         let mut held = Vec::new();
         for endpoint in 1..=4 {

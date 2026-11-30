@@ -84,10 +84,12 @@ async fn one_connections_maximum_headers_leave_shared_memory_for_another_pending
 #[tokio::test(start_paused = true)]
 async fn many_connections_from_one_direct_source_keep_other_sources_admissible() {
     let shared = ReceiveBudget::default();
-    let source = BudgetSource::Direct(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)));
+    let source = BudgetSource::Direct(crate::SourceAddress::of(Some(IpAddr::V4(Ipv4Addr::new(
+        192, 0, 2, 1,
+    )))));
     let healthy = shared
-        .for_source(BudgetSource::Direct(IpAddr::V4(Ipv4Addr::new(
-            192, 0, 2, 2,
+        .for_source(BudgetSource::Direct(crate::SourceAddress::of(Some(
+            IpAddr::V4(Ipv4Addr::new(198, 51, 100, 2)),
         ))))
         .unwrap();
     let mut held = Vec::new();
@@ -210,4 +212,62 @@ async fn stalled_large_frames_from_many_sources_never_refuse_a_small_request() {
     pending_is_admitted(&healthy).await;
     drop(held);
     assert_eq!(shared.available_bytes(), RECEIVE_BYTES);
+}
+
+/// One stalled small frame from `source`, if it is admitted.
+async fn stall_small(
+    shared: &ReceiveBudget,
+    source: BudgetSource,
+) -> Option<(DuplexStream, HeldRead)> {
+    let connection = shared.for_source(source).ok()?;
+    let small = super::receive_budget::SMALL_FRAME_BYTES - FRAME_HEADER_LEN;
+    let (mut send, mut reading) = header_only(connection, small).await;
+    send.write_all(&vec![0; CHUNK / 2]).await.ok()?;
+    poll_once(&mut reading)
+        .await
+        .is_pending()
+        .then_some((send, reading))
+}
+
+fn wide_v6(segments: [u16; 8]) -> BudgetSource {
+    BudgetSource::Direct(
+        crate::SourceAddress::of(Some(IpAddr::V6(std::net::Ipv6Addr::from(segments)))).wide(),
+    )
+}
+
+/// Strangers stalling small frames -- 64 of them from distinct /64s of one /48 (one wide
+/// source), then hundreds more from distinct /48s -- never refuse an established user's
+/// small request: its frames read from the reserve no stranger source touches.
+#[tokio::test(start_paused = true)]
+async fn strangers_stalling_small_frames_never_refuse_an_established_users_ack() {
+    use super::receive_budget::SOURCE_SMALL_RECEIVE_BYTES;
+    let shared = ReceiveBudget::default();
+    let established = shared
+        .for_source(BudgetSource::Endpoint([77; 32]))
+        .unwrap()
+        .for_established([77; 32])
+        .unwrap();
+    let mut held = Vec::new();
+    let mut one_place = 0;
+    for index in 0..64 {
+        if let Some(stalled) =
+            stall_small(&shared, wide_v6([0x2001, 0xdb8, 0x77, index, 0, 0, 0, 1])).await
+        {
+            held.push(stalled);
+            one_place += 1;
+        }
+    }
+    assert!(
+        one_place * (CHUNK / 2) <= SOURCE_SMALL_RECEIVE_BYTES + CHUNK,
+        "one /48 is one source"
+    );
+    for index in 0..1_024_u16 {
+        if let Some(stalled) =
+            stall_small(&shared, wide_v6([0x2001, index, 1, 0, 0, 0, 0, 1])).await
+        {
+            held.push(stalled);
+        }
+    }
+    pending_is_admitted(&established).await;
+    drop(held);
 }

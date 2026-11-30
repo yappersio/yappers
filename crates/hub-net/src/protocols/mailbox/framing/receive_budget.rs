@@ -4,7 +4,6 @@ use super::{ClientError, RECEIVE_BYTES};
 use crate::protocols::mailbox::SessionBinding;
 use std::{
     collections::BTreeMap,
-    net::IpAddr,
     sync::{Arc, Mutex, Weak},
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -28,13 +27,31 @@ pub const SOURCE_LARGE_RECEIVE_BYTES: usize =
 /// MB-5: what one source's small frames may hold, so stalled small frames from one place
 /// never fill the small reserve.
 pub const SOURCE_SMALL_RECEIVE_BYTES: usize = SMALL_FRAME_RESERVE_BYTES / 8;
+/// Established sessions' own receive reserve for small frames (Pending, Auth, Ack): no
+/// stranger source draws on it, so a flood from any number of places never refuses an
+/// established user's small request.
+pub const ESTABLISHED_RECEIVE_RESERVE_BYTES: usize = 2 * 1024 * 1024;
+/// What one established allocation's small frames may hold of that reserve.
+pub const ESTABLISHED_RECEIVE_BYTES_PER_ACCOUNT: usize = 128 * 1024;
 // Bounds weak registry bookkeeping independently from how quickly peers reconnect.
 const MAX_RECEIVE_SOURCES: usize = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum BudgetSource {
     Endpoint([u8; 32]),
-    Direct(IpAddr),
+    /// A direct source by its /24 or /48 ([`crate::SourceAddress::wide`]).
+    Direct(crate::SourceAddress),
+}
+impl BudgetSource {
+    /// The source `binding` arrived from: its direct address's wide prefix, or the relayed
+    /// endpoint itself.
+    pub(super) fn of(binding: &SessionBinding) -> Self {
+        binding
+            .source_ip()
+            .map_or(Self::Endpoint(*binding.remote_endpoint()), |ip| {
+                Self::Direct(crate::SourceAddress::of(Some(ip)).wide())
+            })
+    }
 }
 
 #[derive(Debug)]
@@ -55,6 +72,8 @@ pub(super) enum Lane {
     Small,
     /// A larger frame: it may never take [`SMALL_FRAME_RESERVE_BYTES`] of the global.
     Large,
+    /// An established session's small frame, from the reserve no stranger touches.
+    Established,
 }
 
 /// Shared encoded receive admission, optionally narrowed to one connection/source.
@@ -68,6 +87,10 @@ pub struct ReceiveBudget {
     sources: Arc<Mutex<BTreeMap<BudgetSource, Weak<SourceBudget>>>>,
     source: Option<Arc<SourceBudget>>,
     connection: Option<Arc<Semaphore>>,
+    /// The established sessions' reserve and each established allocation's share of it.
+    established: Arc<Semaphore>,
+    accounts: Arc<Mutex<BTreeMap<[u8; 32], Weak<Semaphore>>>>,
+    account: Option<Arc<Semaphore>>,
 }
 impl Default for ReceiveBudget {
     fn default() -> Self {
@@ -77,6 +100,9 @@ impl Default for ReceiveBudget {
             sources: Arc::new(Mutex::new(BTreeMap::new())),
             source: None,
             connection: None,
+            established: Arc::new(Semaphore::new(ESTABLISHED_RECEIVE_RESERVE_BYTES)),
+            accounts: Arc::new(Mutex::new(BTreeMap::new())),
+            account: None,
         }
     }
 }
@@ -84,10 +110,27 @@ impl ReceiveBudget {
     /// Narrows this shared budget to a newly accepted connection, using the
     /// authenticated transport source solely for load isolation, never authority.
     pub fn for_connection(&self, binding: &SessionBinding) -> Result<Self, ClientError> {
-        self.for_source(binding.source_ip().map_or(
-            BudgetSource::Endpoint(*binding.remote_endpoint()),
-            BudgetSource::Direct,
-        ))
+        self.for_source(BudgetSource::of(binding))
+    }
+    /// This connection's budget once it is an established allocation's: its small frames
+    /// read from the reserve no stranger touches, at most its allocation's share.
+    pub fn for_established(&self, account: [u8; 32]) -> Result<Self, ClientError> {
+        let mut registry = self.accounts.lock().map_err(|_| ClientError::Capacity)?;
+        registry.retain(|_, entry| entry.strong_count() > 0);
+        let share = if let Some(existing) = registry.get(&account).and_then(Weak::upgrade) {
+            existing
+        } else {
+            if registry.len() >= MAX_RECEIVE_SOURCES {
+                return Err(ClientError::Capacity);
+            }
+            let share = Arc::new(Semaphore::new(ESTABLISHED_RECEIVE_BYTES_PER_ACCOUNT));
+            registry.insert(account, Arc::downgrade(&share));
+            share
+        };
+        Ok(Self {
+            account: Some(share),
+            ..self.clone()
+        })
     }
     pub(super) fn for_source(&self, source: BudgetSource) -> Result<Self, ClientError> {
         let mut registry = self.sources.lock().map_err(|_| ClientError::Capacity)?;
@@ -113,6 +156,9 @@ impl ReceiveBudget {
             sources: Arc::clone(&self.sources),
             source: Some(source),
             connection: Some(Arc::new(Semaphore::new(CONNECTION_RECEIVE_BYTES))),
+            established: Arc::clone(&self.established),
+            accounts: Arc::clone(&self.accounts),
+            account: None,
         })
     }
     /// Remaining global encoded receive allowance, for bounded diagnostics/tests.
@@ -142,17 +188,22 @@ impl ReceiveBudget {
         bytes: usize,
         declared: usize,
     ) -> Result<ReceivePermit, ClientError> {
-        let lane = if declared <= SMALL_FRAME_BYTES {
-            Lane::Small
-        } else {
-            Lane::Large
-        };
-        self.reserve_in(bytes, lane)
+        if declared > SMALL_FRAME_BYTES {
+            return self.reserve_in(bytes, Lane::Large);
+        }
+        // An established session's small frame reads from its own reserve first.
+        if self.account.is_some()
+            && let Ok(permit) = self.reserve_in(bytes, Lane::Established)
+        {
+            return Ok(permit);
+        }
+        self.reserve_in(bytes, Lane::Small)
     }
     fn reserve_in(&self, bytes: usize, lane: Lane) -> Result<ReceivePermit, ClientError> {
         let frame = self
             .source
             .as_ref()
+            .filter(|_| lane != Lane::Established)
             .map(|budget| {
                 Arc::clone(&budget.frames)
                     .try_acquire_owned()
@@ -176,7 +227,7 @@ pub struct ReceivePermit {
     lane: Lane,
 }
 struct Charge {
-    _global: OwnedSemaphorePermit,
+    _global: Option<OwnedSemaphorePermit>,
     _lane: Option<OwnedSemaphorePermit>,
     _source_lane: Option<OwnedSemaphorePermit>,
     _source: Option<OwnedSemaphorePermit>,
@@ -190,6 +241,23 @@ impl ReceivePermit {
                 .try_acquire_many_owned(bytes)
                 .map_err(|_| ClientError::Capacity)
         };
+        if self.lane == Lane::Established {
+            let established = take(&budget.established)?;
+            let account = budget
+                .account
+                .as_ref()
+                .ok_or(ClientError::Capacity)
+                .and_then(take)?;
+            let connection = budget.connection.as_ref().map(take).transpose()?;
+            self.chunks.push(Charge {
+                _global: None,
+                _lane: Some(established),
+                _source_lane: Some(account),
+                _source: None,
+                _connection: connection,
+            });
+            return Ok(());
+        }
         let lane = match self.lane {
             Lane::Large => Some(take(&budget.large)?),
             _ => None,
@@ -207,7 +275,7 @@ impl ReceivePermit {
             .transpose()?;
         let connection = budget.connection.as_ref().map(take).transpose()?;
         self.chunks.push(Charge {
-            _global: global,
+            _global: Some(global),
             _lane: lane,
             _source_lane: source_lane,
             _source: source,

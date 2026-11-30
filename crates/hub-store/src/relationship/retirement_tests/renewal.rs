@@ -186,3 +186,39 @@ fn forgetting_many_stranger_pairs_keeps_the_audit_invariant() {
         assert_eq!(usage.retired_peer_reservation_count, 0);
     }
 }
+
+/// A stranger may author lane events of its own while its request waits (a removal or a
+/// withdrawal it sends); none takes the request out of the window, so expiry and eviction
+/// still reach it. Only this account's own event answers it.
+#[test]
+fn a_strangers_own_lane_event_keeps_its_request_in_the_window() {
+    let f = Fixture::new();
+    let (_temp, store) = open(&f);
+    let request = renewal(&f, 0, START);
+    current_node::publish(&store, &f, &request, false);
+    let waiting = |store: &Store| {
+        store
+            .relationships()
+            .oldest_pending_inbound(f.peer, None, 16)
+            .unwrap()
+            .entries
+            .iter()
+            .any(|entry| entry.peer_account == f.account())
+    };
+    assert!(waiting(&store));
+    let stranger_event = f.event(1, None, 7);
+    store
+        .relationships()
+        .append_verified_lane(f.peer, &f.reduce(std::slice::from_ref(&stranger_event)))
+        .unwrap();
+    assert!(
+        waiting(&store),
+        "the stranger's own event keeps its arrival"
+    );
+    let accepted = f.decision_event(&stranger_event, 8);
+    store
+        .relationships()
+        .append_verified_lane(f.peer, &f.reduce_decision(&accepted))
+        .unwrap();
+    assert!(!waiting(&store), "this account's own event answers it");
+}

@@ -28,6 +28,8 @@ use hub_core::{
         ops::{FrameKind, MailboxFrame},
     },
 };
+mod established;
+use established::Established;
 use n0_future::{FuturesUnordered, StreamExt};
 use std::{fmt, future::Future, sync::Arc};
 use tokio::time::{Instant, timeout, timeout_at};
@@ -40,44 +42,6 @@ pub struct MailboxHandler<S> {
     established: Established,
 }
 
-/// MB-7: the most allocations, and endpoints per allocation, the handler names as
-/// established peers -- bounded, first come, for the process lifetime.
-const MAX_ESTABLISHED_ACCOUNTS: usize = 65_536;
-const MAX_ESTABLISHED_ENDPOINTS_PER_ACCOUNT: usize = 8;
-
-/// MB-7: endpoints that authenticated an allocation here, named to the router as known
-/// peers so their connections use the lane strangers never reach.
-#[derive(Clone, Default)]
-struct Established {
-    known: Option<crate::KnownPeerEndpoints>,
-    accounts: Arc<std::sync::Mutex<std::collections::BTreeMap<[u8; 32], Vec<[u8; 32]>>>>,
-}
-impl Established {
-    fn note(&self, account: [u8; 32], endpoint: [u8; 32]) {
-        let Some(known) = &self.known else {
-            return;
-        };
-        {
-            let mut accounts = self
-                .accounts
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if accounts.len() >= MAX_ESTABLISHED_ACCOUNTS && !accounts.contains_key(&account) {
-                return;
-            }
-            let endpoints = accounts.entry(account).or_default();
-            if endpoints.contains(&endpoint)
-                || endpoints.len() >= MAX_ESTABLISHED_ENDPOINTS_PER_ACCOUNT
-            {
-                return;
-            }
-            endpoints.push(endpoint);
-        }
-        if let Ok(id) = iroh::EndpointId::from_bytes(&endpoint) {
-            known.update(crate::KnownPeerGroup::Account, [], [id]);
-        }
-    }
-}
 impl<S: MailboxService> fmt::Debug for MailboxHandler<S> {
     fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
         output
@@ -109,7 +73,7 @@ impl<S: MailboxService> MailboxHandler<S> {
     /// router's known peers), so its later connections use the established lane.
     #[must_use]
     pub fn with_known_peers(mut self, known: crate::KnownPeerEndpoints) -> Self {
-        self.established.known = Some(known);
+        self.established = self.established.with_known(known);
         self
     }
     #[cfg(test)]
@@ -129,8 +93,31 @@ impl<S: MailboxService> MailboxHandler<S> {
     ) -> Result<(), ClientError> {
         let binding = SessionBinding::for_server(store_endpoint, link.as_ref())?;
         let remote = *binding.remote_endpoint();
-        let receive = self.receive.for_connection(&binding)?;
-        let response = self.response.connection(&binding);
+        // An established allocation's endpoint (checked against the store again now) uses
+        // the reserves no stranger touches, up to its allocation's connection cap.
+        let admission = self
+            .established
+            .admit(remote, |account| self.service.is_established(account));
+        let (receive, response, _guard) = match admission {
+            established::Admission::Full => {
+                link.close(0, b"mailbox established connections full");
+                return Ok(());
+            }
+            established::Admission::Established(guard) => (
+                self.receive
+                    .for_connection(&binding)?
+                    .for_established(guard.account)?,
+                self.response
+                    .established_connection(&binding, guard.account),
+                Some(guard),
+            ),
+            established::Admission::Ordinary => (
+                self.receive.for_connection(&binding)?,
+                self.response.connection(&binding),
+                None,
+            ),
+        };
+        let noted = std::sync::atomic::AtomicBool::new(false);
         let session = self.service.session(binding);
         let active = ActiveRequests::default();
         let mut streams = FuturesUnordered::new();
@@ -150,11 +137,18 @@ impl<S: MailboxService> MailboxHandler<S> {
                             return Ok(());
                         }
                     };
-                streams.push(self.serve(&session, &active, &receive, &response, stream, remote));
+                streams.push(self.serve(
+                    &session,
+                    &active,
+                    &receive,
+                    &response,
+                    stream,
+                    (remote, &noted),
+                ));
             } else {
                 tokio::select! {
                     next = link.accept_bi_controlled() => match next {
-                        Ok(stream) => streams.push(self.serve(&session, &active, &receive, &response, stream, remote)),
+                        Ok(stream) => streams.push(self.serve(&session, &active, &receive, &response, stream, (remote, &noted))),
                         Err(crate::ScopedLinkError::StreamRefused) => continue,
                         Err(error) => return finish_accept_error(error, &mut streams).await,
                     },
@@ -171,7 +165,7 @@ impl<S: MailboxService> MailboxHandler<S> {
         receive: &ReceiveBudget,
         response_budget: &ConnectionBudget,
         (mut send, mut recv): (ScopedControlledSendStream, ScopedControlledRecvStream),
-        remote: [u8; 32],
+        (remote, noted): ([u8; 32], &std::sync::atomic::AtomicBool),
     ) -> Result<(), ClientError> {
         let result = self
             .serve_inner(
@@ -183,8 +177,15 @@ impl<S: MailboxService> MailboxHandler<S> {
                 &mut recv,
             )
             .await;
-        if let Some(account) = self.service.response_account(session) {
-            self.established.note(account, remote);
+        // Once per connection, after it authenticated: named only while the store counts
+        // the allocation as established.
+        if !noted.load(std::sync::atomic::Ordering::Acquire)
+            && let Some(account) = self.service.response_account(session)
+        {
+            noted.store(true, std::sync::atomic::Ordering::Release);
+            self.established.note(account, remote, |candidate| {
+                self.service.is_established(candidate)
+            });
         }
         if matches!(result, Err(ClientError::Capacity)) {
             let _ = send.as_mut().get_mut().reset(super::BACKPRESSURE_CODE);

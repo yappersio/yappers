@@ -184,6 +184,10 @@ impl MailboxService for Service {
             .ok()
             .and_then(|actor| actor.as_ref().map(|actor| *actor.allocation().as_bytes()))
     }
+    fn is_established(&self, account: [u8; 32]) -> bool {
+        self.established(hub_core::mailbox::ids::AllocationId::from_bytes(account))
+            .unwrap_or(false)
+    }
     async fn handle(
         &self,
         session: &Session,

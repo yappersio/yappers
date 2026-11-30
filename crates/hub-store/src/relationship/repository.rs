@@ -332,10 +332,12 @@ fn append_verified_lane_in_write_inner(
             keys::lane_selector_key(local_account, selector).as_slice(),
             encode_reduction(&persisted)?.as_slice(),
         )?;
-    if !new_ids.is_empty() {
-        // Never brick: a lane event (an accept, a decline, a withdrawal, a removal) answers the
-        // pair's pending request, so its arrival row leaves the window in the same write; a
-        // window full of answered pairs' rows would refuse every new request.
+    if !new_ids.is_empty() && selector.event_account == local_account {
+        // Never brick: this account's own lane event (an accept, a decline, a removal) answers
+        // the pair's pending request, so its arrival row leaves the window in the same write;
+        // a window full of answered pairs' rows would refuse every new request. A stranger's
+        // own events never take its request out of the window: expiry and eviction must still
+        // reach it while it is open.
         super::retirement::remove_inbound_order_in_write(
             write,
             local_account,
