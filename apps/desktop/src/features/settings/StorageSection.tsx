@@ -117,8 +117,9 @@ function BoundStorage({ session }: { session: CurrentSession }) {
     return filterStorageFiles(snapshot.files, kind, scope, sort, localeTag);
   }, [snapshot, kind, scope, sort, localeTag]);
 
-  const allVisibleSelected = files.length > 0 && files.every((file) => selected.has(file.key));
-  const selectedFiles = files.filter((file) => selected.has(file.key));
+  const selectable = files.filter((file) => file.removable);
+  const allVisibleSelected = selectable.length > 0 && selectable.every((file) => selected.has(file.key));
+  const selectedFiles = files.filter((file) => file.removable && selected.has(file.key));
   const selectedBytes = selectedStorageBytes(selectedFiles);
   const needsLastCopyConfirmation = selectedFiles.some((file) => file.needsConfirmation);
   const scroller = useRef<HTMLDivElement>(null);
@@ -349,7 +350,7 @@ function BoundStorage({ session }: { session: CurrentSession }) {
                   { value: "name", label: text.storageSortName },
                 ]} placeholder={text.storageSort} />
               <HubCheckbox size={16} checked={allVisibleSelected}
-                onCheckedChange={(checked) => setSelected(checked ? new Set(files.map((file) => file.key)) : new Set())}
+                onCheckedChange={(checked) => setSelected(checked ? new Set(selectable.map((file) => file.key)) : new Set())}
                 label={<span className="hub-visually-hidden">{text.storageSelectAll}</span>} />
               <HubButton size="sm" variant="secondary" icon={<Trash2 />}
                 disabled={busy || selectedFiles.length === 0} onClick={() => void removeSelected()}>
@@ -366,6 +367,7 @@ function BoundStorage({ session }: { session: CurrentSession }) {
                       <li key={item.key} data-index={item.index} ref={virtualizer.measureElement}
                         className="storage-file" style={{ transform: `translateY(${item.start}px)` }}>
                         <HubCheckbox size={16} checked={selected.has(file.key)}
+                          disabled={!file.removable}
                           onCheckedChange={() => toggle(file)}
                           label={<span className="hub-visually-hidden">{text.storageSelectFile(file.name)}</span>} />
                         <div className="storage-file-text">
