@@ -262,6 +262,113 @@ fn edit_newest_wins_with_delivery_tie_break() {
     crate::message_archive::audit(&store.database()).unwrap();
 }
 
+/// The body of an edit of `target` to `text` at `revision` (CLK-A17).
+fn edit_body_at_revision(target: DeliveryId, text: &str, revision: u64) -> Vec<u8> {
+    encode_canonical_body(&DirectMessageEdit {
+        version: WireVersion::new(),
+        target,
+        text: DirectMessageText::new(text.to_owned()).unwrap(),
+        ext: hub_core::direct_message::DirectMessageEditExt {
+            revision: Some(revision),
+            ..Default::default()
+        },
+    })
+    .unwrap()
+}
+
+/// CLK-A17: edits rank by revision first. An own edit signed on a clock running a year ahead
+/// loses to the next edit written once the clock is right, and a peer's later revision wins in
+/// either arrival order, whatever the times say; signed time breaks ties within one revision.
+#[test]
+fn a_later_revision_wins_whatever_clock_either_edit_was_signed_on() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let device = test_device(150);
+    let account = test_account(150);
+    let peer = test_account(151);
+    let own = envelope(&device, account, peer, LocalMessageDirection::Outgoing, 9);
+    insert(
+        &store,
+        &device,
+        account,
+        LocalMessageDirection::Outgoing,
+        &own,
+        &text_body("tpyo"),
+        20_005,
+    )
+    .unwrap();
+    let year_ahead = 30_000 + 365 * 24 * 60 * 60 * 1_000;
+    let own_edit = |delivery, at, text, revision| {
+        let packet = change_envelope(
+            &device,
+            account,
+            peer,
+            LocalMessageDirection::Outgoing,
+            DIRECT_MESSAGE_EDIT_CONTENT_TYPE,
+            delivery,
+            at,
+        );
+        change(
+            &store,
+            &device,
+            account,
+            LocalMessageDirection::Outgoing,
+            &packet,
+            &edit_body_at_revision(own.delivery_id, text, revision),
+            at,
+        )
+    };
+    assert_eq!(
+        own_edit([80; 16], year_ahead, "ahead", 1),
+        ChangeOutcome::Applied
+    );
+    assert_eq!(
+        own_edit([81; 16], 30_000, "fixed", 2),
+        ChangeOutcome::Applied
+    );
+    let winner = |target| {
+        store
+            .message_archive()
+            .edit(account, target)
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(open_edit(&device, &winner(own.delivery_id)), "fixed");
+    assert_eq!(winner(own.delivery_id).revision(), 2);
+
+    let (_, target) = receive(&store, &device, account, peer, 10, "original");
+    let peer_edit = |delivery, at, text, revision| {
+        let packet = change_envelope(
+            &device,
+            account,
+            peer,
+            LocalMessageDirection::Incoming,
+            DIRECT_MESSAGE_EDIT_CONTENT_TYPE,
+            delivery,
+            at,
+        );
+        change(
+            &store,
+            &device,
+            account,
+            LocalMessageDirection::Incoming,
+            &packet,
+            &edit_body_at_revision(target, text, revision),
+            40_000,
+        )
+    };
+    assert_eq!(
+        peer_edit([90; 16], 30_000, "second", 2),
+        ChangeOutcome::Applied
+    );
+    assert_eq!(
+        peer_edit([91; 16], 39_000, "first", 1),
+        ChangeOutcome::Dropped
+    );
+    assert_eq!(open_edit(&device, &winner(target)), "second");
+    crate::message_archive::audit(&store.database()).unwrap();
+}
+
 #[test]
 fn edit_before_original_applies_on_arrival() {
     let directory = tempfile::tempdir().unwrap();

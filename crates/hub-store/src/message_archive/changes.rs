@@ -68,6 +68,7 @@ const MAX_EDIT_BYTES: usize = 2
     + 8
     + 4
     + MAX_SEALED_LOCAL_MESSAGE_BYTES
+    + 8
     + CHECKSUM_BYTES;
 const PENDING_EDIT_KIND: u8 = 1;
 const PENDING_DELETE_KIND: u8 = 2;
@@ -92,6 +93,8 @@ pub(crate) struct EditChange<'text> {
     pub edit_delivery_id: DeliveryId,
     pub edit_packet_id: PacketId,
     pub edited_at_ms: u64,
+    /// CLK-A17: the edit's revision of its DM.
+    pub revision: u64,
     pub text: &'text str,
 }
 
@@ -606,6 +609,7 @@ pub(crate) fn prepare_edit(
             edit_delivery_id: change.edit_delivery_id,
             edit_packet_id: change.edit_packet_id,
             edited_at_ms: change.edited_at_ms,
+            revision: change.revision,
             admitted_at_ms,
             sealed,
         },
@@ -642,6 +646,7 @@ pub(super) fn copied_edit_is_replay(
         || edit.direction != direction
         || edit.edit_packet_id != body.edit_packet_id
         || edit.edited_at_ms != body.edited_at_ms
+        || edit.revision != body.ext.revision.unwrap_or(0)
         || open_local_message(device, &edit.binding(device)?, &edit.sealed)? != body.text.as_str()
     {
         return Err(MessageArchiveStoreError::DeliveryConflict);
@@ -1324,6 +1329,11 @@ pub(super) fn encode_edit(edit: &ArchivedEdit) -> Result<Vec<u8>, MessageArchive
     encoded.extend_from_slice(&edit.admitted_at_ms.to_be_bytes());
     encoded.extend_from_slice(&sealed_len.to_be_bytes());
     encoded.extend_from_slice(&sealed);
+    // CLK-A17: the revision follows the sealed text, written only when there is one, so a row
+    // without it reads as revision 0, as an absent extension field does.
+    if edit.revision > 0 {
+        encoded.extend_from_slice(&edit.revision.to_be_bytes());
+    }
     let checksum = checksum(EDIT_CHECKSUM_CONTEXT, &encoded);
     encoded.extend_from_slice(checksum.as_bytes());
     Ok(encoded)
@@ -1355,10 +1365,16 @@ pub(crate) fn decode_edit(
     let edited_at_ms = reader.u64()?;
     let admitted_at_ms = reader.u64()?;
     let sealed_len = reader.u32()? as usize;
-    if reader.remaining() != sealed_len {
+    let with_revision = match reader.remaining().checked_sub(sealed_len) {
+        Some(0) => false,
+        Some(8) => true,
+        _ => return Err(MessageArchiveStoreError::InvalidRecord),
+    };
+    let sealed = SealedLocalMessage::decode(reader.take(sealed_len)?)?;
+    let revision = if with_revision { reader.u64()? } else { 0 };
+    if with_revision && revision == 0 {
         return Err(MessageArchiveStoreError::InvalidRecord);
     }
-    let sealed = SealedLocalMessage::decode(reader.take(sealed_len)?)?;
     if device_generation == 0
         || edited_at_ms == 0
         || admitted_at_ms == 0
@@ -1377,6 +1393,7 @@ pub(crate) fn decode_edit(
         edit_delivery_id,
         edit_packet_id,
         edited_at_ms,
+        revision,
         admitted_at_ms,
         sealed,
     })
