@@ -843,15 +843,29 @@ impl TouchRow {
 }
 
 /// Never-brick SP-6: the index meta row holding a forked lane chain's fork
-/// top, the highest position holding two of its stored operations. Absent
-/// on a chain that never forked; a forked chain without one is judged from
-/// its fork floor on, as before the heal.
-const FORK_TOP: &[u8] = b"hub.fork-top.v1";
+/// top, the highest position holding two of its stored operations -- what
+/// `hub_room::LaneChainOperations::fork_top` derives from the held
+/// operations. Keyed under its room, so the room's rows go with it; cleared
+/// by an index upgrade's first phase and derived again from the positions
+/// it audits; never lowered otherwise, as no stored lane operation is ever
+/// removed. Absent on a chain that never forked; a forked chain without one
+/// is judged from its fork floor on, as before the heal.
+const FORK_TOP_TAG: u8 = 0x7d;
 
-fn fork_top_key(chain: &IndexChain) -> Vec<u8> {
-    let mut key = FORK_TOP.to_vec();
+fn fork_top_key(room_id: RoomId, chain: &IndexChain) -> Vec<u8> {
+    let mut key = room_id.as_bytes().to_vec();
+    key.push(FORK_TOP_TAG);
     key.extend_from_slice(&chain.key());
     key
+}
+
+/// Every fork-top row of `room_id`.
+fn fork_top_range(room_id: RoomId) -> (Vec<u8>, Vec<u8>) {
+    let mut start = room_id.as_bytes().to_vec();
+    start.push(FORK_TOP_TAG);
+    let mut end = start.clone();
+    end.extend([u8::MAX; LANE_CHAIN_KEY_BYTES]);
+    (start, end)
 }
 
 fn decode_fork_top(raw: &[u8]) -> Option<u64> {
@@ -2981,9 +2995,43 @@ impl<'a> IndexBatch<'a> {
     fn fork_top(&self, chain: &IndexChain) -> Result<Option<u64>, ScopedRoomError> {
         Ok(self
             .rows
-            .get(Table::IndexMeta, &fork_top_key(chain))?
+            .get(Table::IndexMeta, &fork_top_key(self.room_id, chain))?
             .as_deref()
             .and_then(decode_fork_top))
+    }
+
+    /// Never-brick SP-6: raises `chain`'s fork top to `seq`, a position now
+    /// holding two stored operations.
+    fn raise_fork_top(&mut self, chain: &IndexChain, seq: u64) -> Result<(), ScopedRoomError> {
+        let top = self.fork_top(chain)?.map_or(seq, |top| top.max(seq));
+        self.rows.put(
+            Table::IndexMeta,
+            &fork_top_key(self.room_id, chain),
+            top.to_be_bytes().to_vec(),
+        );
+        Ok(())
+    }
+
+    /// Never-brick SP-6: the stored rows of `chain` from `floor` to `top`,
+    /// at most one past [`HOSTILE_RETAINED_ROWS`].
+    fn forked_range_rows(
+        &self,
+        chain: &IndexChain,
+        floor: u64,
+        top: u64,
+    ) -> Result<usize, ScopedRoomError> {
+        let (start, end) = chain.positions(floor, top);
+        let rows = self
+            .rows
+            .range(
+                Table::ChainPositions,
+                &start,
+                &end,
+                HOSTILE_RETAINED_ROWS + 1,
+            )?
+            .len();
+        self.note_fork_scan(rows);
+        Ok(rows)
     }
 
     fn note_fork_scan(&self, rows: usize) {
@@ -3020,12 +3068,6 @@ impl<'a> IndexBatch<'a> {
             .range(Table::ChainPositions, &at_start, &at_end, 1)?;
         self.note_fork_scan(alternatives.len());
         let forks_here = !alternatives.is_empty();
-        // Never-brick SP-6: one operation at a position above the fork top
-        // continues the chain linearly; it is stored as any linear one.
-        let fork_top = self.fork_top(chain)?;
-        if !forks_here && fork_top.is_some_and(|top| seq > top) {
-            return Ok((false, false, false, false));
-        }
         // M2: evidence that lowers the fork floor is never refused for the
         // budget: the floor, and the quarantine its verdicts read from it
         // ([`Self::forks`]), then end the same whatever order the chain's
@@ -3033,10 +3075,32 @@ impl<'a> IndexBatch<'a> {
         if forks_here && chain_state.fork_floor.is_some_and(|floor| seq < floor) {
             return Ok((false, false, true, true));
         }
-        // Never-brick SP-6: nor is evidence that raises the fork top, so the
-        // forked range, and the quarantine its row count decides, end the same
-        // whatever order the forks arrived in. It still adds a head, so the
-        // lane's head bound refuses it alone (H2).
+        let fork_top = self.fork_top(chain)?;
+        // Never-brick SP-6: a chain whose forked range holds more than
+        // `HOSTILE_RETAINED_ROWS` rows is quarantined from its floor on
+        // ([`Self::forks`]); it retains at most that many rows from its floor,
+        // whatever their positions, so a writer extending two branches step
+        // by step stores no more.
+        if let Some(floor) = chain_state.fork_floor {
+            let quarantined = match fork_top {
+                Some(top) => self.forked_range_rows(chain, floor, top)? > HOSTILE_RETAINED_ROWS,
+                None => true,
+            };
+            if quarantined {
+                let retained = self.forked_range_rows(chain, floor, u64::MAX)?;
+                return Ok((retained >= HOSTILE_RETAINED_ROWS, false, forks_here, false));
+            }
+        }
+        // One operation at a position above the fork top continues the chain
+        // linearly; it is stored as any linear one.
+        if !forks_here && fork_top.is_some_and(|top| seq > top) {
+            return Ok((false, false, false, false));
+        }
+        // Evidence that raises the fork top is retained even when it takes
+        // the forked range past the budget, so the range, and the quarantine
+        // its row count decides, end the same whatever order the forks
+        // arrived in; after that the quarantine refuses what comes. It still
+        // adds a head, so the lane's head bound refuses it alone (H2).
         if forks_here && fork_top.is_some_and(|top| seq > top) {
             return Ok((false, false, true, false));
         }
@@ -3048,17 +3112,10 @@ impl<'a> IndexBatch<'a> {
         };
         // The retained evidence is the forked range, with this position.
         let top = fork_top.map_or(seq, |top| top.max(seq));
-        let (start, end) = chain.positions(floor, top);
-        let retained = self.rows.range(
-            Table::ChainPositions,
-            &start,
-            &end,
-            HOSTILE_RETAINED_ROWS + 1,
-        )?;
-        self.note_fork_scan(retained.len());
+        let retained = self.forked_range_rows(chain, floor, top)?;
         Ok((
-            chain_state.fork_floor.is_some() && retained.len() >= HOSTILE_RETAINED_ROWS,
-            chain_state.fork_floor.is_none() && retained.len() >= HOSTILE_RETAINED_ROWS,
+            chain_state.fork_floor.is_some() && retained >= HOSTILE_RETAINED_ROWS,
+            chain_state.fork_floor.is_none() && retained >= HOSTILE_RETAINED_ROWS,
             forks_here,
             chain_state.fork_floor.is_none() && forks_here,
         ))
@@ -3678,14 +3735,7 @@ impl<'a> IndexBatch<'a> {
                 .map_or(row.seq, |floor| floor.min(row.seq));
             updated.fork_floor = Some(floor);
             // Never-brick SP-6: the forked range reaches this position.
-            let top = self
-                .fork_top(&chain)?
-                .map_or(row.seq, |top| top.max(row.seq));
-            self.rows.put(
-                Table::IndexMeta,
-                &fork_top_key(&chain),
-                top.to_be_bytes().to_vec(),
-            );
+            self.raise_fork_top(&chain, row.seq)?;
         }
         // ADR 0066: the first position signed after a loss's window or a
         // grant's start moves where the lane's standing changes.
@@ -8033,6 +8083,7 @@ pub(super) struct LaneSyncHeads {
 /// contributes its tip. `None` while no chain of the scope is forked.
 pub(super) fn lane_sync_heads(
     store: &Store,
+    room_id: RoomId,
     lane_scope: RoomScopeId,
 ) -> Result<Option<LaneSyncHeads>, ScopedRoomError> {
     let (start, end) = (
@@ -8062,7 +8113,7 @@ pub(super) fn lane_sync_heads(
                 &material,
             )));
             let top = store
-                .room_scoped_index_get(Table::IndexMeta, &fork_top_key(&chain))?
+                .room_scoped_index_get(Table::IndexMeta, &fork_top_key(room_id, &chain))?
                 .as_deref()
                 .and_then(decode_fork_top);
             if let (Some(top), Some((tip_seq, tip))) = (top, state.tip)
@@ -10024,7 +10075,20 @@ pub(super) fn reconcile_index_upgrade_chunk(
             for (key, _) in &rows {
                 batch.rows.delete(Table::Fallout, key);
             }
-            if rows.is_empty() {
+            // Never-brick SP-6: the fork tops are derived again from the
+            // positions the audit reads.
+            let (top_start, top_end) = fork_top_range(room);
+            let tops = upgrade_rows(
+                &batch.rows,
+                Table::IndexMeta,
+                &top_start,
+                &top_end,
+                PERMISSION_PAIR_CHUNK,
+            )?;
+            for (key, _) in &tops {
+                batch.rows.delete(Table::IndexMeta, key);
+            }
+            if rows.is_empty() && tops.is_empty() {
                 let (start, end) = upgrade_work_range(room, None);
                 let rows = upgrade_rows(
                     &batch.rows,
@@ -10174,6 +10238,17 @@ pub(super) fn reconcile_index_upgrade_chunk(
                 );
                 if batch.rows.get(Table::ChainPositions, &position)?.is_none() {
                     return upgrade_pending();
+                }
+                // Never-brick SP-6: a position holding two operations raises
+                // the chain's fork top, derived again after phase 0 cleared it.
+                let (at_start, at_end) = chain.positions(body.author_seq, body.author_seq);
+                if batch
+                    .rows
+                    .range(Table::ChainPositions, &at_start, &at_end, 2)?
+                    .len()
+                    > 1
+                {
+                    batch.raise_fork_top(&chain, body.author_seq)?;
                 }
                 let Some((_, raw)) =
                     upgrade_rows(&batch.rows, Table::Chains, &chain.key(), &chain.key(), 1)?.pop()

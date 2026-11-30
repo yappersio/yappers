@@ -1259,6 +1259,226 @@ fn a_rollback_fork_heals_once_the_lane_goes_on_linearly() {
     assert_index_rebuilds(&owner, room_id, "after the healed fork");
 }
 
+/// The member's genuine `OPENED` of its lane in `channel_id`, opened now.
+fn opened_lane(
+    owner: &TestAccount,
+    member: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+) -> RoomOperationId {
+    member
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(member.device(), room_id, channel_id, 1_100)
+        .expect("open the member's lane");
+    import_lanes_of(member, owner, room_id, channel_id, member.account_id());
+    lane_operations_of(member, room_id, channel_id, member.account_id())
+        .into_iter()
+        .find(|operation| {
+            operation.unsigned.id_body.author_device_id == member.device().device_id()
+                && operation.unsigned.id_body.author_seq == 1
+        })
+        .expect("the genuine OPENED")
+        .unsigned
+        .operation_id
+}
+
+/// The retained hostile budget the dual-branch test bounds against.
+const HOSTILE_RETAINED_ROWS_FOR_TEST: usize = 256;
+
+/// Never-brick SP-6 review: a writer extending two branches step by step --
+/// two operations at each of 1,000 positions -- retains no more than the
+/// hostile budget (plus the step that crossed it), and the chain is
+/// quarantined from its fork on; both arrival orders end with the same
+/// verdicts.
+#[test]
+fn dual_branch_steps_stay_within_the_retained_budget_in_every_order() {
+    const STEPS: u64 = 1_000;
+    let owner = TestAccount::create("sp6-dual-owner");
+    let member = TestAccount::create("sp6-dual-member");
+    let observer = TestAccount::create("sp6-dual-observer");
+    let (room_id, channel_id) = room_with_member(&owner, &member, &[&observer]);
+    import_governance(&owner, &observer, room_id, channel_id);
+    let genuine = opened_lane(&owner, &member, room_id, channel_id);
+    import_lanes_of(&member, &observer, room_id, channel_id, member.account_id());
+    let incarnation = membership(&member, room_id, member.account_id());
+    let scope = authoring::writer_scope(room_id, channel_id, member.account_id(), incarnation);
+    let mut branches = [genuine, genuine];
+    let mut steps = Vec::new();
+    for seq in 2..=STEPS + 1 {
+        let pair: Vec<SignedRoomScopedOperation> = (0..2usize)
+            .map(|branch| {
+                let mut nonce = [0x70 + u8::try_from(branch).unwrap(); 32];
+                nonce[..8].copy_from_slice(&seq.to_le_bytes());
+                forged_opened_by(
+                    &member,
+                    member.device(),
+                    room_id,
+                    channel_id,
+                    incarnation,
+                    seq,
+                    Some(branches[branch]),
+                    nonce,
+                    Vec::new(),
+                )
+            })
+            .collect();
+        branches = [pair[0].unsigned.operation_id, pair[1].unsigned.operation_id];
+        steps.push(pair);
+    }
+    let admit = |holder: &TestAccount, first: usize| {
+        for pair in &steps {
+            for operation in [&pair[first], &pair[1 - first]] {
+                holder
+                    .app
+                    .scoped_rooms()
+                    .admit_batch(room_id, vec![operation.clone()], Vec::new())
+                    .expect("a step never fails the admission");
+            }
+        }
+    };
+    admit(&owner, 0);
+    admit(&observer, 1);
+    let retained = |holder: &TestAccount| {
+        authoring::fetch_scope_operations(holder.app.store(), scope)
+            .unwrap()
+            .into_iter()
+            .filter(|operation| {
+                operation.unsigned.id_body.author_device_id == member.device().device_id()
+            })
+            .map(|operation| operation.unsigned.operation_id)
+            .collect::<BTreeSet<_>>()
+    };
+    let equivocation = ContentStanding::NoEffect(ScopedRejectReason::Equivocation);
+    for holder in [&owner, &observer] {
+        let held = retained(holder);
+        assert!(
+            held.len() <= HOSTILE_RETAINED_ROWS_FOR_TEST + 3,
+            "retained {} rows",
+            held.len()
+        );
+        for operation_id in held.iter().filter(|id| **id != genuine) {
+            assert_eq!(standing(holder, *operation_id), equivocation);
+        }
+    }
+    let shared: Vec<RoomOperationId> = retained(&owner)
+        .intersection(&retained(&observer))
+        .copied()
+        .collect();
+    for operation_id in shared {
+        assert_eq!(
+            standing(&owner, operation_id),
+            standing(&observer, operation_id)
+        );
+    }
+}
+
+/// Never-brick SP-6 review: above the fork top every operation is judged on
+/// its own predecessor link. With a fork at 2, B3 then A3 fork position 3 as
+/// well, and A4 (after A3) is the only operation above the top: B3 and A3 keep
+/// no effect and A4 keeps its own -- two operations of different branches are
+/// never both effective above a fork.
+#[test]
+fn above_the_fork_top_only_the_linked_continuation_keeps_effect() {
+    let owner = TestAccount::create("sp6-link-owner");
+    let member = TestAccount::create("sp6-link-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, &[]);
+    let genuine = opened_lane(&owner, &member, room_id, channel_id);
+    let incarnation = membership(&member, room_id, member.account_id());
+    let at = |seq: u64, previous: RoomOperationId, nonce: u8| {
+        forged_opened_at(
+            &member,
+            room_id,
+            channel_id,
+            incarnation,
+            seq,
+            Some(previous),
+            nonce,
+        )
+    };
+    let a2 = at(2, genuine, 0xa2);
+    let b2 = at(2, genuine, 0xb2);
+    let b3 = at(3, b2.unsigned.operation_id, 0xb3);
+    let a3 = at(3, a2.unsigned.operation_id, 0xa3);
+    let a4 = at(4, a3.unsigned.operation_id, 0xa4);
+    let ids: Vec<RoomOperationId> = [&a2, &b2, &b3, &a3, &a4]
+        .iter()
+        .map(|operation| operation.unsigned.operation_id)
+        .collect();
+    for operation in [a2, b2, b3, a3, a4] {
+        owner
+            .app
+            .scoped_rooms()
+            .admit_batch(room_id, vec![operation], Vec::new())
+            .expect("admit one operation");
+    }
+    let equivocation = ContentStanding::NoEffect(ScopedRejectReason::Equivocation);
+    for forked in &ids[..4] {
+        assert_eq!(standing(&owner, *forked), equivocation);
+    }
+    assert_ne!(standing(&owner, ids[4]), equivocation);
+    assert_index_rebuilds(&owner, room_id, "after the linked continuation");
+}
+
+/// Never-brick SP-6 review: an index upgrade clears every fork top and derives
+/// it again from the positions it audits, so the verdicts inside and above a
+/// forked range are the same before and after it.
+#[test]
+fn an_index_upgrade_derives_the_fork_top_again() {
+    let owner = TestAccount::create("sp6-upgrade-owner");
+    let member = TestAccount::create("sp6-upgrade-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, &[]);
+    let genuine = opened_lane(&owner, &member, room_id, channel_id);
+    let incarnation = membership(&member, room_id, member.account_id());
+    let at = |seq: u64, previous: RoomOperationId, nonce: u8| {
+        forged_opened_at(
+            &member,
+            room_id,
+            channel_id,
+            incarnation,
+            seq,
+            Some(previous),
+            nonce,
+        )
+    };
+    let a2 = at(2, genuine, 0xc2);
+    let b2 = at(2, genuine, 0xd2);
+    let a3 = at(3, a2.unsigned.operation_id, 0xc3);
+    let ids: Vec<RoomOperationId> = [&a2, &b2, &a3]
+        .iter()
+        .map(|operation| operation.unsigned.operation_id)
+        .collect();
+    for operation in [a2, b2, a3] {
+        owner
+            .app
+            .scoped_rooms()
+            .admit_batch(room_id, vec![operation], Vec::new())
+            .expect("admit one operation");
+    }
+    let before: Vec<ContentStanding> = ids.iter().map(|id| standing(&owner, *id)).collect();
+    super::test_support::finish_deferred_index(&owner.app, room_id);
+    index::force_stale_for_test(owner.app.store(), room_id).unwrap();
+    let lock = owner.app.scoped_rooms().room_owner(room_id).unwrap();
+    for _ in 0..8_192 {
+        let held = lock.lock().unwrap();
+        let done = index::reconcile_index_upgrade_chunk(&owner.app, room_id).unwrap();
+        drop(held);
+        if done {
+            break;
+        }
+    }
+    let after: Vec<ContentStanding> = ids.iter().map(|id| standing(&owner, *id)).collect();
+    assert_eq!(before, after);
+    assert_eq!(
+        after[0],
+        ContentStanding::NoEffect(ScopedRejectReason::Equivocation)
+    );
+    assert_ne!(
+        after[2],
+        ContentStanding::NoEffect(ScopedRejectReason::Equivocation)
+    );
+}
+
 /// The member's writer-lane `OPENED` at `seq`, after `previous`, in its lane
 /// under `membership` in `channel_id`; `nonce` tells it from any other at
 /// that position. A chain of them is a branch a device forges beside its
@@ -1760,7 +1980,7 @@ fn an_unforked_lane_scope_has_no_sync_heads_of_its_own() {
     let scope = authoring::writer_scope(room_id, channel_id, member.account_id(), incarnation);
     let scope_id = hub_core::room_scope::derive_room_scope_id(&scope).unwrap();
     assert!(
-        index::lane_sync_heads(owner.app.store(), scope_id)
+        index::lane_sync_heads(owner.app.store(), room_id, scope_id)
             .unwrap()
             .is_none()
     );
@@ -1835,7 +2055,7 @@ fn a_forked_chain_lists_its_fork_proof_and_digests_its_floor() {
         .scoped_rooms()
         .admit_batch(room_id, vec![fork], Vec::new())
         .unwrap();
-    let heads = index::lane_sync_heads(owner.app.store(), scope_id)
+    let heads = index::lane_sync_heads(owner.app.store(), room_id, scope_id)
         .unwrap()
         .expect("the chain is forked");
     // Never-brick SP-6: the chain goes on above its fork (position 6), so
@@ -1936,10 +2156,10 @@ fn the_digest_of_a_forked_chain_ignores_which_forks_are_held() {
         .scoped_rooms()
         .admit_batch(room_id, vec![high_b], Vec::new())
         .unwrap();
-    let owner_heads = index::lane_sync_heads(owner.app.store(), scope_id)
+    let owner_heads = index::lane_sync_heads(owner.app.store(), room_id, scope_id)
         .unwrap()
         .expect("the chain is forked");
-    let observer_heads = index::lane_sync_heads(observer.app.store(), scope_id)
+    let observer_heads = index::lane_sync_heads(observer.app.store(), room_id, scope_id)
         .unwrap()
         .expect("the chain is forked");
     assert_eq!(owner_heads.digest, observer_heads.digest);
