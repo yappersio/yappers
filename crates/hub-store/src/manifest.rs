@@ -19,8 +19,16 @@ mod state;
 
 const VALUE_VERSION: u16 = 1;
 const VALUE_HEADER_BYTES: usize = 2 + 4;
-pub const MAX_MANIFESTS_PER_ACCOUNT: usize = 4_096;
-pub const MAX_MANIFEST_BYTES_PER_ACCOUNT: usize = 64 * 1024 * 1024;
+/// Bound class: reachability ceiling (never-brick L5). One account's trusted manifests are at
+/// most one per accepted governance state plus its current one, and governance never exceeds
+/// [`hub_core::limits::GOVERNANCE_OPERATIONS_CEILING`] operations, so neither the local account
+/// nor a legitimate peer, however many devices it pairs, ever meets it. It only stops a peer
+/// whose governance would be refused by every reader anyway.
+pub const MAX_MANIFESTS_PER_ACCOUNT: usize = hub_core::limits::GOVERNANCE_OPERATIONS_CEILING + 1;
+/// Bound class: reachability ceiling, the byte companion of [`MAX_MANIFESTS_PER_ACCOUNT`]: the
+/// governance byte ceiling. A manifest of a few active devices is about 600 bytes, so a legitimate
+/// account fits hundreds of thousands of them.
+pub const MAX_MANIFEST_BYTES_PER_ACCOUNT: usize = hub_core::limits::GOVERNANCE_BYTES_CEILING;
 pub const MAX_MANIFEST_CANDIDATES_PER_ACCOUNT: usize = 512;
 pub const MAX_MANIFEST_CANDIDATE_BYTES_PER_ACCOUNT: usize = 16 * 1024 * 1024;
 pub const MAX_MANIFEST_PAGE_RECORDS: usize = 256;
@@ -231,6 +239,7 @@ impl<'store> ManifestRepository<'store> {
                 &read.open_table(schema::MANIFEST_CANDIDATE_STATE)?,
                 manifest,
                 false,
+                crate::peer_governance::account_is_held_in_read(&read, account_id)?,
             )?;
             drop(read);
             let write = crate::durable_write(&self.store.database())?;
@@ -570,6 +579,10 @@ pub(crate) fn prepare_trusted_in_read(
         &read.open_table(schema::MANIFEST_CANDIDATE_STATE)?,
         validated.manifest(),
         false,
+        crate::peer_governance::account_is_held_in_read(
+            read,
+            validated.manifest().id_body.account_id,
+        )?,
     )
 }
 
@@ -584,6 +597,10 @@ pub(crate) fn prepare_trusted_in_write(
         &write.open_table(schema::MANIFEST_CANDIDATE_STATE)?,
         validated.manifest(),
         false,
+        crate::peer_governance::account_is_held_in_write(
+            write,
+            validated.manifest().id_body.account_id,
+        )?,
     )
 }
 
@@ -598,6 +615,10 @@ fn prepare_candidate_promotion_in_read(
         &read.open_table(schema::MANIFEST_CANDIDATE_STATE)?,
         validated.manifest(),
         true,
+        crate::peer_governance::account_is_held_in_read(
+            read,
+            validated.manifest().id_body.account_id,
+        )?,
     )
 }
 
@@ -608,6 +629,7 @@ fn prepare_trusted_from_tables<M, C, S, CS>(
     candidate_states: &CS,
     manifest: &DeviceManifest,
     remove_candidate: bool,
+    held: bool,
 ) -> Result<PreparedTrustedManifestInsert, ManifestStoreError>
 where
     M: ReadableTable<&'static [u8], &'static [u8]>,
@@ -659,11 +681,13 @@ where
             revision,
             encoded.len(),
             false,
+            held,
         )?));
         global_guard.proposed = Some(state::encode(global_state.inserted(
             revision,
             encoded.len(),
             true,
+            held,
         )?));
     }
     let target = state::RawGuard {
@@ -770,6 +794,86 @@ pub(crate) fn apply_checked_trusted_in_write(
         apply_candidate_state_guard(write, candidate_global)?;
     }
     Ok(prepared.outcome)
+}
+
+/// Drops every trusted manifest of `account_id` and takes them off the account and global
+/// usage. Only for an account nothing on this device holds any more (see
+/// `peer_governance::release_unheld_peer_manifests_in_write`): its manifests derive from a
+/// governance closure the device no longer keeps, and the next closure it fetches for the
+/// account brings them back. Without this, every Space member ever met kept its manifests
+/// forever and the global trusted-manifest quota became a lifetime wall. Returns the rows
+/// dropped.
+pub(crate) fn release_account_trusted_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+) -> Result<u64, ManifestStoreError> {
+    let mut manifests = write.open_table(schema::MANIFESTS)?;
+    let start = manifest_key(account_id, ManifestId::from_bytes([0; 32]));
+    let end = manifest_key(account_id, ManifestId::from_bytes([0xff; 32]));
+    let mut keys = Vec::new();
+    let mut released_bytes = 0_u64;
+    for entry in manifests.range(start.as_slice()..=end.as_slice())? {
+        let (key, value) = entry?;
+        manifest_id_from_key(key.value(), account_id)?;
+        released_bytes = released_bytes
+            .checked_add(u64::try_from(value.value().len()).unwrap_or(u64::MAX))
+            .ok_or(ManifestStoreError::Corrupt(
+                "manifest account byte usage overflow",
+            ))?;
+        keys.push(key.value().to_vec());
+    }
+    let mut states = write.open_table(schema::MANIFEST_STATE)?;
+    let account_key = state::account_key(account_id);
+    let (_, account) = state::read_guard(&states, &account_key)?;
+    if account.records != keys.len() as u64 || account.stored_bytes != released_bytes {
+        return Err(ManifestStoreError::Corrupt(
+            "trusted manifest state is inconsistent",
+        ));
+    }
+    if keys.is_empty() {
+        return Ok(0);
+    }
+    let (_, global) = state::read_guard(&states, state::GLOBAL_KEY)?;
+    let records =
+        global
+            .records
+            .checked_sub(account.records)
+            .ok_or(ManifestStoreError::Corrupt(
+                "trusted manifest state is inconsistent",
+            ))?;
+    let stored_bytes = global
+        .stored_bytes
+        .checked_sub(account.stored_bytes)
+        .ok_or(ManifestStoreError::Corrupt(
+            "trusted manifest state is inconsistent",
+        ))?;
+    if records == 0 || stored_bytes == 0 {
+        // The global row, whose revision keeps every stamp fresh, never goes: a store whose
+        // only trusted manifests are this account's keeps them (the local account's own
+        // manifests are never released, so this is a store without a local account).
+        return Ok(0);
+    }
+    // The revision keeps growing, so a stamp read before the release never matches after.
+    let revision = global
+        .revision
+        .checked_add(1)
+        .ok_or(ManifestStoreError::Corrupt(
+            "trusted manifest revision exhausted",
+        ))?;
+    for key in &keys {
+        manifests.remove(key.as_slice())?;
+    }
+    states.remove(account_key.as_slice())?;
+    states.insert(
+        state::GLOBAL_KEY,
+        state::encode(state::UsageState {
+            revision,
+            records,
+            stored_bytes,
+        })
+        .as_slice(),
+    )?;
+    Ok(keys.len() as u64)
 }
 
 fn check_raw_guard(
@@ -1515,6 +1619,88 @@ mod tests {
                 .expect("account state")
                 .value(),
             state_before.as_slice()
+        );
+    }
+
+    /// Never-brick: a Space member's full authority (its current manifest and every earlier one
+    /// it carries, each of the largest size) fits the stranger share, so a long-lived member's
+    /// handshake is never cut by it; one manifest more is refused.
+    #[test]
+    fn a_members_whole_authority_fits_the_stranger_share() {
+        let full = state::UsageState {
+            revision: 1,
+            records: state::MAX_STRANGER_MANIFESTS - 1,
+            stored_bytes: (state::MAX_STRANGER_MANIFESTS - 1) * state::MAX_STORED_MANIFEST_BYTES,
+        };
+        assert!(
+            full.inserted(2, state::MAX_STORED_MANIFEST_BYTES as usize, false, false)
+                .is_ok()
+        );
+        let past = state::UsageState {
+            records: state::MAX_STRANGER_MANIFESTS,
+            ..full
+        };
+        assert!(matches!(
+            past.inserted(2, 1, false, false),
+            Err(ManifestStoreError::ManifestQuotaExceeded)
+        ));
+        let held = past.inserted(2, 1, false, true);
+        assert!(held.is_ok(), "a held account is never refused: {held:?}");
+    }
+
+    /// Trusted manifest rows are written only from a `ValidatedManifest`: through
+    /// `prepare_trusted_*` and its prepared, guarded insert, here in this module. Every other
+    /// store file touching the table only reads or guards it. A new file naming the table fails
+    /// this test, so a raw write path cannot appear unreviewed.
+    #[test]
+    fn only_this_module_writes_trusted_manifest_rows() {
+        fn visit(dir: &std::path::Path, found: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    visit(&path, found);
+                    continue;
+                }
+                let name = path.to_string_lossy().replace('\\', "/");
+                if !name.ends_with(".rs") || name.contains("/tests/") || name.ends_with("tests.rs")
+                {
+                    continue;
+                }
+                if std::fs::read_to_string(&path)
+                    .unwrap()
+                    .contains("schema::MANIFESTS,")
+                    || std::fs::read_to_string(&path)
+                        .unwrap()
+                        .contains("schema::MANIFESTS)")
+                {
+                    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/src/").replace('\\', "/");
+                    found.push(name.trim_start_matches(&root).to_string());
+                }
+            }
+        }
+        let mut found = Vec::new();
+        visit(
+            std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src")),
+            &mut found,
+        );
+        found.sort();
+        assert_eq!(
+            found,
+            [
+                // Read-only guards of a route card's authority.
+                "hub_card/local_route/commit.rs",
+                "hub_card/local_route/prepare.rs",
+                "hub_card/local_route/removal.rs",
+                // The only writer: prepared inserts from a ValidatedManifest, and releases.
+                "manifest.rs",
+                // The audit read of each held closure's current manifest.
+                "peer_governance.rs",
+                // Salvage reads.
+                "salvage/decoder.rs",
+                "salvage/seeds.rs",
+                // Table creation.
+                "schema_init.rs",
+            ]
         );
     }
 

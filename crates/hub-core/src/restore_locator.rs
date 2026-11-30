@@ -26,9 +26,24 @@ pub const RESTORE_LOCATOR_BODY_BYTES: usize = 512 + crate::limits::SMALL_EXTENSI
 pub const RESTORE_LOCATOR_SEALED_BYTES: usize = 4 + 24 + RESTORE_LOCATOR_BODY_BYTES + 16;
 /// Seal generations per grant epoch. Each unfriend or block of a granted friend moves the
 /// account to the next generation; a grant of generation `g` opens locators sealed at `g` or
-/// below and never above, so a former friend's grant cannot read a later restore's locator.
-/// Past the last generation the account stays on it.
+/// below within its own epoch and never above, so a former friend's grant cannot read a later
+/// restore's locator. A seal generation is the whole `u32`: its high 16 bits name the epoch
+/// ([`restore_seal_epoch`]) and its low 16 bits the step inside it. Past an epoch's last step
+/// the account moves on to the next epoch's first, whose chain shares no key with the old one,
+/// so revocation never stops working.
 pub const RESTORE_SEAL_GENERATIONS: u32 = 1 << 16;
+
+/// The grant epoch of a seal `generation`: its high 16 bits.
+#[must_use]
+pub const fn restore_seal_epoch(generation: u32) -> u32 {
+    generation / RESTORE_SEAL_GENERATIONS
+}
+
+/// The step of a seal `generation` inside its epoch: its low 16 bits.
+#[must_use]
+pub const fn restore_seal_step(generation: u32) -> u32 {
+    generation % RESTORE_SEAL_GENERATIONS
+}
 pub const RESTORE_LOCATOR_LIFETIME_MS: u64 = 5 * 60 * 1000;
 /// The longest a locator may live: the backup search after a restore (#32) renews one about
 /// hourly for its whole window, so a friend's lookup at any time finds it.
@@ -264,7 +279,6 @@ impl CanonicalBody for RestoreRendezvousGrant {
             || self.seal_key == [0; 32]
             || self.holder_secret == [0; 32]
             || self.expires_at_ms == 0
-            || self.generation >= RESTORE_SEAL_GENERATIONS
         {
             return Err(CanonicalShapeError::new("invalid restore rendezvous grant"));
         }

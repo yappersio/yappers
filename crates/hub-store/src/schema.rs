@@ -376,7 +376,8 @@ pub(crate) const ACCOUNT_VIEW_PEERS: TableDefinition<&[u8], &[u8]> =
 pub(crate) const ACCOUNT_VIEW_DIRTY_PEERS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("account_view_dirty_peers");
 // Rule G (AP-5): per account, the highest account-core generation this device applied or was
-// seeded with, a 4-byte big-endian value. It only rises; a publication never removes it.
+// seeded with, a 4-byte big-endian value, then the 8-byte instant it last rose (L17 catch-up).
+// It only rises; a publication never removes it.
 pub(crate) const ACCOUNT_CORE_ANCHORS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("account_core_anchors");
 // P-ACCOUNT-LOG AL1 (schema 81): each account's account-view evidence revision, bumped by every
