@@ -504,9 +504,7 @@ pub(crate) struct DesktopComparisonGate {
 impl hub_app::PairingComparisonGate for DesktopComparisonGate {
     fn decide(&self, prompt: hub_app::PairingComparisonPrompt) -> hub_app::PairingComparisonFuture {
         let (answer, decision) = tokio::sync::oneshot::channel();
-        let expires_at_ms = now_ms()
-            .unwrap_or(prompt.expires_in.as_millis() as u64)
-            .saturating_add(prompt.expires_in.as_millis() as u64);
+        let expires_at_ms = now_ms().saturating_add(prompt.expires_in.as_millis() as u64);
         *self
             .comparison
             .lock()
@@ -2115,8 +2113,7 @@ impl DesktopState {
     async fn open_runtime_base(data_dir: Option<&Path>) -> Result<Self, DesktopOpenError> {
         // The same clock the context prepared its WebView staging with, so a wipe that
         // was pending there is the one this start runs.
-        let start_now =
-            crate::startup_recovery::startup_now_ms().unwrap_or_else(|| now_ms().unwrap_or(0));
+        let start_now = crate::startup_recovery::startup_now_ms().unwrap_or_else(|| now_ms());
         let wiped = deadhand::prepare_deadhand_start(data_dir, start_now).await?;
         let resolved = hub_store::DataDir::resolve(data_dir)?;
         // A pending wipe wins; only surviving, explicitly confirmed data may be preserved.
@@ -2559,8 +2556,7 @@ impl DesktopState {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(DesktopContentInitializationError::ShuttingDown);
         }
-        let reconciliation_now_ms =
-            now_ms().map_err(|_| ContentPinReconciliationError::ClockUnavailable)?;
+        let reconciliation_now_ms = now_ms();
         let mut content_blobs = self.content_blobs.lock().await;
         if let Some(blobs) = content_blobs.as_ref() {
             let report = self
@@ -2875,13 +2871,7 @@ impl DesktopState {
         if self.shutting_down.load(Ordering::Acquire) {
             return Ok(ContentGcFollowUp::Idle);
         }
-        let now_ms = match now_ms() {
-            Ok(now_ms) => now_ms,
-            Err(_) => {
-                self.set_content_storage_degraded_if_active(true);
-                return Err(ContentPinReconciliationError::ClockUnavailable);
-            }
-        };
+        let now_ms = now_ms();
         let content_blobs = self.content_blobs.lock().await;
         let Some(blobs) = content_blobs.as_ref() else {
             return Ok(ContentGcFollowUp::Idle);
@@ -2905,13 +2895,7 @@ impl DesktopState {
         if self.shutting_down.load(Ordering::Acquire) {
             return Ok(ContentGcFollowUp::Idle);
         }
-        let now_ms = match now_ms() {
-            Ok(now_ms) => now_ms,
-            Err(_) => {
-                self.set_content_storage_degraded_if_active(true);
-                return Err(ContentPinReconciliationError::ClockUnavailable);
-            }
-        };
+        let now_ms = now_ms();
         let content_blobs = self.content_blobs.lock().await;
         let Some(blobs) = content_blobs.as_ref() else {
             return Ok(ContentGcFollowUp::Idle);
@@ -3688,7 +3672,7 @@ impl DesktopState {
             let result = self
                 .app
                 .friend_private_decisions()
-                .ignore(device.signing_device(), peer_account, request_id, now_ms()?)
+                .ignore(device.signing_device(), peer_account, request_id, now_ms())
                 .map(|_| ());
             device.lock();
             let mutation_revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
@@ -3727,7 +3711,7 @@ impl DesktopState {
             let decisions = self.app.friend_private_decisions();
             let result = match request_id {
                 Some(request_id) => decisions
-                    .remove_ignored(device.signing_device(), peer_account, request_id, now_ms()?)
+                    .remove_ignored(device.signing_device(), peer_account, request_id, now_ms())
                     .map(|_| ()),
                 None => decisions.remove_restored_ignore(peer_account),
             };
@@ -3768,7 +3752,7 @@ impl DesktopState {
             let result = self
                 .app
                 .friend_private_decisions()
-                .block_ending_friendship(device.signing_device(), peer_account, now_ms()?)
+                .block_ending_friendship(device.signing_device(), peer_account, now_ms())
                 .map(|_| ());
             device.lock();
             let mutation_revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
@@ -3807,7 +3791,7 @@ impl DesktopState {
             let result = self
                 .app
                 .friend_private_decisions()
-                .unblock(device.signing_device(), peer_account, now_ms()?)
+                .unblock(device.signing_device(), peer_account, now_ms())
                 .map(|_| ());
             device.lock();
             let mutation_revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
@@ -3847,7 +3831,7 @@ impl DesktopState {
             let result = self
                 .app
                 .friend_private_decisions()
-                .remove_friend(device.signing_device(), peer_account, now_ms()?)
+                .remove_friend(device.signing_device(), peer_account, now_ms())
                 .map(|_| ());
             device.lock();
             let mutation_revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
@@ -3943,7 +3927,7 @@ impl DesktopState {
         ))?;
         let password = app_lock::app_password_input(password)?;
         self.app
-            .open_local_root_with_password(password, now_ms()?)
+            .open_local_root_with_password(password, now_ms())
             .await
             .map_err(device::map_root_unlock_error)?;
         Ok(true)
@@ -4032,13 +4016,11 @@ impl DesktopState {
         self.open_network_content().await;
         // Booked as the approval starts, before it commits the device, so an approval that
         // crashes after its commit still knows when the device was added.
-        if let Ok(approving_at_ms) = now_ms() {
-            self.device_book.note_added(
-                &encode_id(qr.offer.initiator_device_id.as_bytes()),
-                qr.offer.proposed_device_generation,
-                approving_at_ms,
-            );
-        }
+        self.device_book.note_added(
+            &encode_id(qr.offer.initiator_device_id.as_bytes()),
+            qr.offer.proposed_device_generation,
+            now_ms(),
+        );
         let (begin_result, configured, running, failure) = {
             let _network_owner = self.network_owner_transition.lock().await;
             #[cfg(test)]
@@ -4396,13 +4378,11 @@ impl DesktopState {
             .friend_invite
             .lock()
             .map_err(|_| DesktopStateError::StateUnavailable)? = None;
-        if let Ok(approved_at_ms) = now_ms() {
-            self.device_book.note_added(
-                &encode_id(report.bootstrap.device_id.as_bytes()),
-                report.bootstrap.device_generation,
-                approved_at_ms,
-            );
-        }
+        self.device_book.note_added(
+            &encode_id(report.bootstrap.device_id.as_bytes()),
+            report.bootstrap.device_generation,
+            now_ms(),
+        );
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         Ok(ApprovedPairingResponse {
             snapshot: self.snapshot_for(StartupAccount::Ready(context.identity), revision)?,
@@ -5227,11 +5207,12 @@ pub struct MessageClockNotice {
     pub corrected: bool,
 }
 
-/// The system clock in Unix milliseconds. D14: a clock before 1970 (a reset RTC) reads as 0
-/// instead of failing, so unlocking, the app password and every write keep working while the
-/// date is wrong; the clock notice tells the user. `Ok` always: callers keep their `?`.
-fn now_ms() -> Result<u64, DesktopStateError> {
-    Ok(hub_core::time::unix_now_ms_saturating())
+/// The system clock in Unix milliseconds. D14, CLK-A20: a clock before 1970 or before this
+/// build (a reset RTC) reads as the time floor instead of failing, so unlocking, the app
+/// password and every write keep working while the date is wrong; the clock notice tells the
+/// user.
+fn now_ms() -> u64 {
+    hub_core::time::unix_now_ms_saturating()
 }
 
 fn serialize_secret<S>(value: &Zeroizing<String>, serializer: S) -> Result<S::Ok, S::Error>

@@ -279,7 +279,7 @@ async fn network_initialization_does_not_wait_for_a_slow_pin_audit() {
         .await
         .unwrap();
     blobs.unpin(content).await.unwrap();
-    let now = super::now_ms().unwrap();
+    let now = super::now_ms();
     let record = state
         .app
         .store()

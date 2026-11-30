@@ -549,7 +549,7 @@ impl DesktopState {
         let selection = self
             .attachment_selections
             .lock_unpoisoned()
-            .register(account_id, self.session_id, target, paths, now_ms()?)
+            .register(account_id, self.session_id, target, paths, now_ms())
             .map_err(map_attachment_selection_error)?;
         Ok(selection.into())
     }
@@ -578,7 +578,7 @@ impl DesktopState {
                 target,
                 attachment_index,
                 expected_selection_generation,
-                now_ms()?,
+                now_ms(),
             )
             .map_err(map_attachment_selection_error)?
             .map(Into::into);
@@ -642,7 +642,7 @@ impl DesktopState {
         tokio::fs::write(&staging_path, &bundle)
             .await
             .map_err(|_| dm_error(DmAttachmentErrorKind::StorageUnavailable))?;
-        let now = now_ms()?;
+        let now = now_ms();
         let (device, _binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
@@ -705,7 +705,7 @@ impl DesktopState {
             Err(error) => Err(error),
         };
         if sent.is_err() {
-            release_direct_message_attachments(&self.app, &staged, now_ms().unwrap_or(now));
+            release_direct_message_attachments(&self.app, &staged, now_ms());
         }
         sent.map(|response| (hub_app::webxdc::encode_instance_hex(&instance), response))
     }
@@ -729,7 +729,7 @@ impl DesktopState {
                 account_id,
                 self.session_id,
                 target,
-                now_ms()?,
+                now_ms(),
             )
             .map_err(map_attachment_selection_error)?;
         Ok(DiscardSpaceAttachmentSelectionResponse::discarded())
@@ -754,7 +754,7 @@ impl DesktopState {
         let peer_account = parse_account_id(&peer_account_id)?;
         let reply_to = reply_to.as_deref().map(parse_delivery_id).transpose()?;
         let text = text.unwrap_or_default();
-        let now = now_ms()?;
+        let now = now_ms();
         let account_id = self
             .event_account_id()
             .ok_or(DesktopStateError::StateUnavailable)?;
@@ -787,7 +787,7 @@ impl DesktopState {
         self.attachment_selections.lock_unpoisoned().finish(
             &lease.token,
             result.is_err(),
-            now_ms().unwrap_or(now),
+            now_ms(),
         );
         result
     }
@@ -890,7 +890,7 @@ impl DesktopState {
             Err(error) => Err(error),
         };
         if sent.is_err() {
-            release_direct_message_attachments(&self.app, &staged, now_ms().unwrap_or(now));
+            release_direct_message_attachments(&self.app, &staged, now_ms());
         }
         sent
     }
@@ -914,7 +914,7 @@ impl DesktopState {
         let bytes = self.expressions_sticker_bytes(&sticker_id)?;
         let pack = self.published_pack_ref(pack_id.as_deref(), blake3::hash(&bytes).as_bytes());
         let marker = super::scoped_expressions::personal_marker(&bytes, &title, pack)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let _content_operation = self
             .app
             .begin_content_operation()
@@ -972,7 +972,7 @@ impl DesktopState {
             release_direct_message_attachments(
                 &self.app,
                 std::slice::from_ref(&staged.attachment),
-                now_ms().unwrap_or(now),
+                now_ms(),
             );
         }
         sent

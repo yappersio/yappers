@@ -925,12 +925,7 @@ impl DesktopState {
     ) -> Result<ChatLockSession, CommandError> {
         let epoch = self.chat_lock_epoch_while_unlocked()?;
         self.chat_lock
-            .open_session(
-                &self.app,
-                gate,
-                now_ms().map_err(CommandError::from)?,
-                epoch,
-            )
+            .open_session(&self.app, gate, now_ms(), epoch)
             .await?;
         self.chat_lock_session()
             .await?
@@ -944,12 +939,7 @@ impl DesktopState {
     ) -> Result<ChatLockSession, CommandError> {
         let epoch = self.chat_lock_epoch_while_unlocked()?;
         self.chat_lock
-            .open_with_code(
-                &self.app,
-                code,
-                now_ms().map_err(CommandError::from)?,
-                epoch,
-            )
+            .open_with_code(&self.app, code, now_ms(), epoch)
             .await?;
         self.chat_lock_session()
             .await?
@@ -984,13 +974,7 @@ impl DesktopState {
         let target =
             parse_chat_key(chat).ok_or_else(|| CommandError::from_code("invalid_account_id"))?;
         self.chat_lock
-            .set(
-                &self.app,
-                target,
-                locked,
-                gate,
-                now_ms().map_err(CommandError::from)?,
-            )
+            .set(&self.app, target, locked, gate, now_ms())
             .await?;
         self.chat_lock_event_status().await
     }
@@ -1022,9 +1006,7 @@ impl DesktopState {
         &self,
         gate: ChatLockGate,
     ) -> Result<ChatLockStatus, CommandError> {
-        self.chat_lock
-            .reset_code(&self.app, gate, now_ms().map_err(CommandError::from)?)
-            .await?;
+        self.chat_lock.reset_code(&self.app, gate, now_ms()).await?;
         self.chat_lock_event_status().await
     }
 
@@ -1453,7 +1435,7 @@ mod tests {
             .expect("a wrong entry names its retry wait");
         // The miss's backoff runs from before its password check; a fast machine finishes that
         // check inside it, so wait it out before the right entry.
-        let wait_ms = retry_at_ms.saturating_sub(now_ms().unwrap());
+        let wait_ms = retry_at_ms.saturating_sub(now_ms());
         tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
         let session = state.chat_lock_open(gate("gate-pass")).await.unwrap();
         assert!(session.status.session_open);

@@ -392,9 +392,7 @@ impl DesktopState {
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
-        let clock = now_ms();
-        let result = clock.map(|now| author(device.signing_device(), now));
-        result?.map_err(map_scoped_room_error)
+        author(device.signing_device(), now_ms()).map_err(map_scoped_room_error)
     }
 }
 

@@ -327,7 +327,7 @@ impl DesktopState {
                 keywords: &sticker.keywords,
             })
             .collect();
-        let now = now_ms()?;
+        let now = now_ms();
         let (device, _binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
@@ -915,7 +915,7 @@ impl DesktopState {
             }
             personal => personal,
         };
-        let now = now_ms()?;
+        let now = now_ms();
         let blobs = self
             .content_blobs
             .lock()
@@ -1002,7 +1002,7 @@ impl DesktopState {
         let room_id = parse_scoped_room_id(&space_id)?;
         let bytes = self.expressions_sticker_bytes(&sticker_id)?;
         let marker = personal_marker(&bytes, &title, None)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let blobs = self
             .content_blobs
             .lock()
@@ -1036,7 +1036,7 @@ impl DesktopState {
     ) -> Result<String, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let pack_item = parse_scoped_operation_id(&pack_item)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -1081,7 +1081,7 @@ impl DesktopState {
             "pg-13" => GiphyRating::PG_13,
             _ => return Err(scoped_invalid_input()),
         };
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;

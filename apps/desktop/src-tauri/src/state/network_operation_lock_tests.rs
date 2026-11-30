@@ -408,7 +408,7 @@ async fn pairing_approval_before_the_network_start_starts_the_network() {
         let card = fixture
             .owner
             .app
-            .prepared_local_hub_card(super::now_ms().unwrap())
+            .prepared_local_hub_card(super::now_ms())
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -422,7 +422,7 @@ async fn pairing_approval_before_the_network_start_starts_the_network() {
         let projection = fixture
             .owner
             .app
-            .project_ready_account(identity.account_id(), super::now_ms().unwrap())
+            .project_ready_account(identity.account_id(), super::now_ms())
             .unwrap();
         assert_eq!(
             projection.account.manifest_id,

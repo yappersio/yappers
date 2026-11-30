@@ -1712,7 +1712,7 @@ async fn content_storage_recovers_gc_claim_in_background_before_file_admission()
         .import_pinned_ciphertext(&source, content_id)
         .await
         .unwrap();
-    let current_ms = now_ms().unwrap();
+    let current_ms = now_ms();
     let created_at_ms = current_ms - hub_store::CONTENT_GC_GRACE_MS - 10;
     let reference = hub_store::ContentPinReference {
         owner_id: hub_store::ContentPinOwnerId::from_bytes([19; 16]),
@@ -2829,9 +2829,7 @@ async fn prepared_live_card_survives_desktop_restart() {
         .bind(EndpointMode::LocalOnly)
         .await
         .unwrap();
-    let original = node
-        .prepare_local_hub_card(&state.app, now_ms().unwrap())
-        .unwrap();
+    let original = node.prepare_local_hub_card(&state.app, now_ms()).unwrap();
     assert_eq!(original.card().unsigned.rotation_epoch, 1);
     let original_route_generation = original
         .card()
@@ -2853,7 +2851,7 @@ async fn prepared_live_card_survives_desktop_restart() {
     reopened.start_network().await.unwrap();
     let preserved = reopened
         .app
-        .prepared_local_hub_card(now_ms().unwrap())
+        .prepared_local_hub_card(now_ms())
         .unwrap()
         .unwrap();
 
@@ -3943,7 +3941,7 @@ async fn paired_lifecycle_pairing_phase(
     let owner_card = setup
         .approver
         .app
-        .prepared_local_hub_card(now_ms().unwrap())
+        .prepared_local_hub_card(now_ms())
         .unwrap()
         .unwrap()
         .card()
@@ -4102,7 +4100,7 @@ async fn paired_lifecycle_post_pair_phase(
         .network
         .lock()
         .await
-        .prepare_friend_invite(Arc::clone(&phase.joiner.app), now_ms().unwrap())
+        .prepare_friend_invite(Arc::clone(&phase.joiner.app), now_ms())
         .await;
     assert!(
         joiner_friend_invite.is_ok(),
@@ -4111,7 +4109,7 @@ async fn paired_lifecycle_post_pair_phase(
     let joiner_card = phase
         .joiner
         .app
-        .prepared_local_hub_card(now_ms().unwrap())
+        .prepared_local_hub_card(now_ms())
         .unwrap()
         .unwrap()
         .card()

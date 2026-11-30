@@ -140,7 +140,7 @@ impl DesktopState {
         let account_id = self
             .event_account_id()
             .ok_or(DesktopStateError::SpaceAuthorityUnavailable)?;
-        let now_ms = now_ms()?;
+        let now_ms = now_ms();
         let selection = self
             .attachment_selections
             .lock_unpoisoned()
@@ -184,7 +184,7 @@ impl DesktopState {
                 },
                 attachment_index,
                 expected_selection_generation,
-                now_ms()?,
+                now_ms(),
             )
             .map_err(map_attachment_selection_error)?
             .map(Into::into);
@@ -212,7 +212,7 @@ impl DesktopState {
                     room_id: space_id,
                     channel_id,
                 },
-                now_ms()?,
+                now_ms(),
             )
             .map_err(map_attachment_selection_error)?;
         Ok(DiscardSpaceAttachmentSelectionResponse::discarded())

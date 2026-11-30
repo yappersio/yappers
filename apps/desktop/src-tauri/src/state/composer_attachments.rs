@@ -254,7 +254,7 @@ impl DesktopState {
             staged: true,
         };
         let selection =
-            self.join_selection(target, piece.base, account_id, vec![staged], now_ms()?)?;
+            self.join_selection(target, piece.base, account_id, vec![staged], now_ms())?;
         Ok(PasteProgress::Done { selection })
     }
 
@@ -370,7 +370,7 @@ impl DesktopState {
             .into_iter()
             .map(|path| dropped_attachment(path, data_dir))
             .collect::<Result<Vec<_>, _>>()?;
-        self.join_selection(target, base, account_id, files, now_ms()?)
+        self.join_selection(target, base, account_id, files, now_ms())
     }
 
     /// Puts `files` into the selection `base` names, or a new one. A refused addition releases the
