@@ -1004,9 +1004,24 @@ async fn forward(paths: &Paths, request: Request) -> Result<String, String> {
         }
         None => return Ok(String::new()),
     }
+    let reports = matches!(
+        request,
+        Request::Mcp {
+            mcp: McpAction::Enable | McpAction::Status,
+            ..
+        }
+    );
     let result = execute(paths, &bots, request).await;
     for loaded in bots.all() {
         loaded.close().await;
+    }
+    if reports {
+        return result.map(|text| {
+            format!(
+                "{text}\n\nHTTP listener not running: the server is not running (start it with \
+                 `yappers-server run`)"
+            )
+        });
     }
     result
 }
@@ -1271,7 +1286,6 @@ or launch `yappers-server bot mcp stdio {bot}` instead (no token needed).\n\n{MC
             "access": engine.access().status(),
             "badge": engine.host().ai_badge(),
             "pending_approvals": engine.approvals().len(),
-            "http": mcp_listen_text(),
         }))),
         McpAction::Set {
             history_days,
@@ -1348,9 +1362,42 @@ fn mcp_listen_text() -> String {
 }
 
 /// The MCP HTTP listener: bound only while at least one bot has MCP on (review 2026-11-30), so
-/// a server without AI bots opens no port.
+/// a server without AI bots opens no port. A bind that fails is retried every
+/// [`MCP_HTTP_RETRY`] and after every bot start or reload, and `bot mcp enable|status` say why
+/// it is down.
 #[derive(Default)]
-struct McpHttp(tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>);
+struct McpHttp {
+    task: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    status: Mutex<McpHttpStatus>,
+}
+
+/// How often a wanted but unbound listener is tried again.
+const MCP_HTTP_RETRY: std::time::Duration = std::time::Duration::from_secs(30);
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum McpHttpStatus {
+    /// No bot has MCP on (or `YAPPERS_SERVER_MCP_LISTEN=off`).
+    #[default]
+    Off,
+    Listening(std::net::SocketAddr),
+    /// Wanted, but not running: why.
+    Down(String),
+}
+
+impl McpHttpStatus {
+    fn text(&self) -> String {
+        match self {
+            Self::Off => {
+                "HTTP listener off (no bot has MCP on, or YAPPERS_SERVER_MCP_LISTEN=off)".into()
+            }
+            Self::Listening(address) => format!("HTTP listener running on {address}"),
+            Self::Down(error) => format!(
+                "HTTP listener not running: {error} (tried again every {} s; stdio still works)",
+                MCP_HTTP_RETRY.as_secs()
+            ),
+        }
+    }
+}
 
 impl McpHttp {
     /// Binds the listener when `wanted` and none runs; stops it when not `wanted`.
@@ -1360,18 +1407,24 @@ impl McpHttp {
         address: Option<std::net::SocketAddr>,
         lookup: impl FnOnce() -> hub_bot_host::mcp::server::Lookup,
     ) -> Result<(), String> {
-        let mut held = self.0.lock().await;
+        let mut held = self.task.lock().await;
         let running = held.as_ref().is_some_and(|task| !task.is_finished());
         match (wanted, address) {
             (true, Some(address)) if !running => {
-                let listener = tokio::net::TcpListener::bind(address)
-                    .await
-                    .map_err(|e| format!("the MCP listener {address}: {e}"))?;
+                let listener = match tokio::net::TcpListener::bind(address).await {
+                    Ok(listener) => listener,
+                    Err(error) => {
+                        let error = format!("cannot bind {address}: {error}");
+                        self.set_status(McpHttpStatus::Down(error.clone()));
+                        return Err(error);
+                    }
+                };
                 tracing::info!(%address, "MCP over HTTP listening");
                 *held = Some(tokio::spawn(hub_bot_host::mcp::server::serve_http(
                     listener,
                     lookup(),
                 )));
+                self.set_status(McpHttpStatus::Listening(address));
             }
             (true, Some(_)) => {}
             _ => {
@@ -1381,9 +1434,23 @@ impl McpHttp {
                     let _ = task.await;
                     tracing::info!("MCP over HTTP stopped");
                 }
+                if !matches!(self.status(), McpHttpStatus::Down(_)) || !wanted {
+                    self.set_status(McpHttpStatus::Off);
+                }
             }
         }
         Ok(())
+    }
+
+    fn set_status(&self, status: McpHttpStatus) {
+        *self.status.lock().unwrap_or_else(PoisonError::into_inner) = status;
+    }
+
+    fn status(&self) -> McpHttpStatus {
+        self.status
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Follows the bots: bound while any of them has MCP on.
@@ -1397,6 +1464,7 @@ impl McpHttp {
             Err(error) => {
                 if wanted {
                     tracing::error!(%error, "MCP over HTTP stays off");
+                    self.set_status(McpHttpStatus::Down(error));
                 }
                 None
             }
@@ -1454,6 +1522,17 @@ async fn daemon(paths: &Paths) -> Result<String, String> {
     }
     let http = Arc::new(McpHttp::default());
     http.follow(&bots).await;
+    let retry = {
+        let (bots, http) = (Arc::clone(&bots), Arc::clone(&http));
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(MCP_HTTP_RETRY).await;
+                if matches!(http.status(), McpHttpStatus::Down(_)) {
+                    http.follow(&bots).await;
+                }
+            }
+        })
+    };
     let streams: control::StreamFn = {
         let bots = Arc::clone(&bots);
         Arc::new(move |request, (read, write)| {
@@ -1479,11 +1558,28 @@ async fn daemon(paths: &Paths) -> Result<String, String> {
                 let paths = server_paths.clone();
                 let http = Arc::clone(&http);
                 async move {
-                    let mcp = matches!(request, Request::Mcp { .. } | Request::Delete { .. });
+                    // The listener is bound only while some bot has MCP on; a bot that starts,
+                    // reloads or is deleted may change that.
+                    let follows = matches!(
+                        request,
+                        Request::Mcp { .. }
+                            | Request::Delete { .. }
+                            | Request::Load { .. }
+                            | Request::Control { .. }
+                    );
+                    let reports = matches!(
+                        request,
+                        Request::Mcp {
+                            mcp: McpAction::Enable | McpAction::Status,
+                            ..
+                        }
+                    );
                     let result = execute(&paths, &bots, request).await;
-                    // The listener is bound only while some bot has MCP on.
-                    if mcp {
+                    if follows {
                         http.follow(&bots).await;
+                    }
+                    if reports {
+                        return result.map(|text| format!("{text}\n\n{}", http.status().text()));
                     }
                     result
                 }
@@ -1493,6 +1589,7 @@ async fn daemon(paths: &Paths) -> Result<String, String> {
         )
         .await
     };
+    retry.abort();
     http.reconcile(false, None, || unreachable!("never binds"))
         .await
         .ok();
@@ -2392,6 +2489,32 @@ mod tests {
             tokio::net::TcpStream::connect(address).await.is_err(),
             "the last bot turned MCP off: the port closes"
         );
+    }
+
+    /// A port taken at enable: the status says why, and the listener binds once it is free.
+    #[tokio::test]
+    async fn a_taken_port_is_reported_and_bound_once_free() {
+        let http = McpHttp::default();
+        let lookup = || -> hub_bot_host::mcp::server::Lookup { Arc::new(|_: &str| None) };
+        let blocker = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = blocker.local_addr().unwrap();
+        assert!(http.reconcile(true, Some(address), lookup).await.is_err());
+        let text = http.status().text();
+        assert!(
+            text.starts_with("HTTP listener not running: cannot bind"),
+            "{text}"
+        );
+        assert!(text.contains(&address.to_string()));
+        // Retrying while the port is still taken keeps saying so.
+        assert!(http.reconcile(true, Some(address), lookup).await.is_err());
+        assert!(matches!(http.status(), McpHttpStatus::Down(_)));
+        drop(blocker);
+        http.reconcile(true, Some(address), lookup).await.unwrap();
+        assert_eq!(http.status(), McpHttpStatus::Listening(address));
+        assert!(http.status().text().contains("running on"));
+        assert!(tokio::net::TcpStream::connect(address).await.is_ok());
+        http.reconcile(false, Some(address), lookup).await.unwrap();
+        assert_eq!(http.status(), McpHttpStatus::Off);
     }
 
     /// The approve prompt shows the words of exactly the account being approved.
