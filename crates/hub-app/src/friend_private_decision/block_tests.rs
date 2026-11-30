@@ -3608,10 +3608,10 @@ async fn one_device_keeps_changing_a_relationship_past_one_lane_epoch() {
     keep_changing_one_relationship(33, 1).await;
 }
 
-/// ADR 0065, test 1 of the lane-epoch brief: two hundred transitions, three epochs. About an
-/// hour in a debug build (each action reduces the whole pair history), so it runs on request.
+/// ADR 0065, test 1 of the lane-epoch brief: two hundred transitions, three epochs. About nine
+/// minutes in a debug build (each action reduces the whole pair history), so it runs on request.
 #[tokio::test]
-#[ignore = "about an hour in a debug build; run with --ignored"]
+#[ignore = "about nine minutes in a debug build; run with --ignored"]
 async fn one_device_makes_two_hundred_relationship_transitions_with_one_peer() {
     keep_changing_one_relationship(100, 3).await;
 }
@@ -3679,11 +3679,13 @@ async fn keep_changing_one_relationship(cycles: u64, epochs: usize) {
             .all(|later| *later <= early + 8),
         "signature work per action grows with history: {verified_per_cycle:?}"
     );
+    // Pruning keeps two recent epochs, so the loaded event count is bounded; the head's epoch
+    // is what proves the whole history ran past several epochs.
     let lane_events = bob
         .app
         .store()
         .relationships()
-        .load_lane(
+        .load_lane_recent(
             bob.account_id,
             hub_viewbase::RelationshipLaneSelector {
                 event_account: bob.account_id,
@@ -3695,10 +3697,14 @@ async fn keep_changing_one_relationship(cycles: u64, epochs: usize) {
         .unwrap()
         .expect("bob's lane")
         .events;
+    let lane_head = lane_events
+        .iter()
+        .max_by_key(|event| event.unsigned.id_body.lane_position())
+        .expect("bob's lane head");
     assert!(
-        lane_events.len() > epochs * hub_core::limits::RELATIONSHIP_LANE_EVENTS,
-        "the lane spans several epochs: {}",
-        lane_events.len()
+        lane_head.unsigned.id_body.lane_epoch() >= u32::try_from(epochs).unwrap(),
+        "the lane spans several epochs: {:?}",
+        lane_head.unsigned.id_body.lane_position()
     );
 
     befriend(&alice, &bob, 2_000_000, 7);
