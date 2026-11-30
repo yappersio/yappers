@@ -133,6 +133,40 @@ mod tests {
         }
     }
 
+    /// The body budget holds the fullest choice: [`MAX_SUPERSEDES`] replaced choices and the
+    /// widest revision encode within [`ReadReceipts::MAX_BODY_BYTES`] and its extension bound,
+    /// and decode back unchanged.
+    #[test]
+    fn the_fullest_choice_fits_its_bounds() {
+        use crate::codec::{decode_canonical_body, encode_canonical_body};
+        let fullest = ReadReceipts {
+            version: WireVersion::new(),
+            enabled: true,
+            ext: ReadReceiptsExt {
+                revision: Some(u64::MAX),
+                supersedes: Some(
+                    BoundedVec::new(
+                        (0..MAX_SUPERSEDES)
+                            .map(|index| OperationId::from_bytes([0xff - index as u8; 32]))
+                            .collect(),
+                    )
+                    .unwrap(),
+                ),
+                ..Default::default()
+            },
+        };
+        let bytes = encode_canonical_body(&fullest).expect("the fullest choice encodes");
+        assert!(
+            bytes.len() <= ReadReceipts::MAX_BODY_BYTES,
+            "{} bytes",
+            bytes.len()
+        );
+        assert_eq!(
+            decode_canonical_body::<ReadReceipts>(&bytes).unwrap(),
+            fullest
+        );
+    }
+
     /// A8: the next choice outranks one dated decades ahead; a checkpoint keeping each
     /// device's latest choice only ({B:2, A:5}) still picks A's; a revision past the bound
     /// counts for nothing; a choice pinned at the bound with a far signed time loses to the
