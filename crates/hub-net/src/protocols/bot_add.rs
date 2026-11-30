@@ -142,6 +142,41 @@ pub enum BotAddClientError {
     WrongAnswer,
 }
 
+/// A bot refuses a connection at its inbound limits before reading any
+/// request: one per endpoint, so a card's connection still closing when the
+/// add dials refuses the add. Such a refusal is tried again a few times,
+/// shortly apart; nothing was delivered, so trying again is safe.
+const SLOT_RETRIES: usize = 5;
+const SLOT_RETRY_EVERY: Duration = Duration::from_millis(300);
+
+/// Whether `error` is the bot's refusal at its inbound limits.
+fn refused_at_inbound_limit(error: &BotAddClientError) -> bool {
+    matches!(
+        error,
+        BotAddClientError::Stream(crate::HubStreamError::Connection(
+            iroh::endpoint::ConnectionError::ApplicationClosed(close)
+        )) if close.reason.as_ref() == crate::router::INBOUND_LIMIT_REASON
+    )
+}
+
+/// Runs `attempt`, again while the bot refuses it at its inbound limits.
+async fn retry_while_refused_at_limit<T, F, Fut>(mut attempt: F) -> Result<T, BotAddClientError>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<T, BotAddClientError>>,
+{
+    let mut retries = 0;
+    loop {
+        match attempt().await {
+            Err(error) if retries < SLOT_RETRIES && refused_at_inbound_limit(&error) => {
+                retries += 1;
+                tokio::time::sleep(SLOT_RETRY_EVERY).await;
+            }
+            answer => return answer,
+        }
+    }
+}
+
 /// Asks one bot for its card.
 pub async fn preview(
     endpoint: &IrohEndpoint,
@@ -149,23 +184,26 @@ pub async fn preview(
     request: BotAddPreviewRequest,
 ) -> Result<BotAddPreviewResponse, BotAddClientError> {
     let expected = request.request_id;
-    tokio::time::timeout(PREVIEW_TIMEOUT, async {
-        let connection = HubDialer::new(HubProtocol::BotAdd)
-            .connect(endpoint, peer)
-            .await?;
-        let mut stream = connection.open_bi().await?;
-        write_wire_body(stream.send_mut(), &request, PREVIEW_TIMEOUT).await?;
-        stream.finish_request()?;
-        let response =
-            crate::read_wire_body::<BotAddPreviewResponse>(stream.recv_mut(), PREVIEW_TIMEOUT)
+    tokio::time::timeout(
+        PREVIEW_TIMEOUT,
+        retry_while_refused_at_limit(|| async {
+            let connection = HubDialer::new(HubProtocol::BotAdd)
+                .connect(endpoint, peer.clone())
                 .await?;
-        if response.request_id != expected {
-            return Err(BotAddClientError::WrongRequest);
-        }
-        stream.require_response_end(Duration::from_secs(10)).await?;
-        connection.close(0u8.into(), b"bot add preview done");
-        Ok(response)
-    })
+            let mut stream = connection.open_bi().await?;
+            write_wire_body(stream.send_mut(), &request, PREVIEW_TIMEOUT).await?;
+            stream.finish_request()?;
+            let response =
+                crate::read_wire_body::<BotAddPreviewResponse>(stream.recv_mut(), PREVIEW_TIMEOUT)
+                    .await?;
+            if response.request_id != expected {
+                return Err(BotAddClientError::WrongRequest);
+            }
+            stream.require_response_end(Duration::from_secs(10)).await?;
+            connection.close(0u8.into(), b"bot add preview done");
+            Ok(response)
+        }),
+    )
     .await
     .map_err(|_| BotAddClientError::Timeout)?
 }
@@ -177,22 +215,90 @@ pub async fn add(
     request: BotAddRequest,
 ) -> Result<BotAddResponse, BotAddClientError> {
     let expected = request.unsigned.request_id;
-    tokio::time::timeout(ADD_TIMEOUT, async {
-        let connection = HubDialer::new(HubProtocol::BotAdd)
-            .connect(endpoint, peer)
-            .await?;
-        let mut stream = connection.open_bi().await?;
-        write_wire_body(stream.send_mut(), &request, ADD_TIMEOUT).await?;
-        stream.finish_request()?;
-        let response =
-            crate::read_wire_body::<BotAddResponse>(stream.recv_mut(), ADD_TIMEOUT).await?;
-        if response.request_id != expected {
-            return Err(BotAddClientError::WrongRequest);
-        }
-        stream.require_response_end(Duration::from_secs(10)).await?;
-        connection.close(0u8.into(), b"bot add done");
-        Ok(response)
-    })
+    tokio::time::timeout(
+        ADD_TIMEOUT,
+        retry_while_refused_at_limit(|| async {
+            let connection = HubDialer::new(HubProtocol::BotAdd)
+                .connect(endpoint, peer.clone())
+                .await?;
+            let mut stream = connection.open_bi().await?;
+            write_wire_body(stream.send_mut(), &request, ADD_TIMEOUT).await?;
+            stream.finish_request()?;
+            let response =
+                crate::read_wire_body::<BotAddResponse>(stream.recv_mut(), ADD_TIMEOUT).await?;
+            if response.request_id != expected {
+                return Err(BotAddClientError::WrongRequest);
+            }
+            stream.require_response_end(Duration::from_secs(10)).await?;
+            connection.close(0u8.into(), b"bot add done");
+            Ok(response)
+        }),
+    )
     .await
     .map_err(|_| BotAddClientError::Timeout)?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iroh::endpoint::{ApplicationClose, ConnectionError};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn closed(reason: &[u8]) -> BotAddClientError {
+        BotAddClientError::Stream(crate::HubStreamError::Connection(
+            ConnectionError::ApplicationClosed(ApplicationClose {
+                error_code: 0u8.into(),
+                reason: reason.to_vec().into(),
+            }),
+        ))
+    }
+
+    #[test]
+    fn only_the_inbound_limit_refusal_is_tried_again() {
+        assert!(refused_at_inbound_limit(&closed(
+            crate::router::INBOUND_LIMIT_REASON
+        )));
+        assert!(!refused_at_inbound_limit(&closed(
+            b"inbound handler failed"
+        )));
+        assert!(!refused_at_inbound_limit(&BotAddClientError::Timeout));
+    }
+
+    /// The card's connection still closing refuses the add once or twice;
+    /// the add goes through once the bot let the old one go.
+    #[tokio::test]
+    async fn an_add_refused_at_the_limit_goes_through_on_a_later_try() {
+        let tries = AtomicUsize::new(0);
+        let answer = retry_while_refused_at_limit(|| async {
+            if tries.fetch_add(1, Ordering::Relaxed) < 2 {
+                Err(closed(crate::router::INBOUND_LIMIT_REASON))
+            } else {
+                Ok(7)
+            }
+        })
+        .await;
+        assert_eq!(answer.unwrap(), 7);
+        assert_eq!(tries.load(Ordering::Relaxed), 3);
+    }
+
+    #[tokio::test]
+    async fn the_tries_are_bounded_and_other_errors_end_at_once() {
+        let tries = AtomicUsize::new(0);
+        let refused = retry_while_refused_at_limit(|| async {
+            tries.fetch_add(1, Ordering::Relaxed);
+            Err::<(), _>(closed(crate::router::INBOUND_LIMIT_REASON))
+        })
+        .await;
+        assert!(refused.is_err());
+        assert_eq!(tries.load(Ordering::Relaxed), SLOT_RETRIES + 1);
+
+        let tries = AtomicUsize::new(0);
+        let failed = retry_while_refused_at_limit(|| async {
+            tries.fetch_add(1, Ordering::Relaxed);
+            Err::<(), _>(BotAddClientError::WrongAnswer)
+        })
+        .await;
+        assert!(matches!(failed, Err(BotAddClientError::WrongAnswer)));
+        assert_eq!(tries.load(Ordering::Relaxed), 1);
+    }
 }
