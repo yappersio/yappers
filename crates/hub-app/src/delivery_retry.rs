@@ -2375,6 +2375,14 @@ fn run_bounded_mailbox_work<F: Future>(work: F) -> Timeout<F> {
     tokio::time::timeout(FAILOVER_MAILBOX_TIMEOUT, work)
 }
 
+fn owned_friend_decision_expired(envelope: &hub_core::packet::PacketEnvelope, now_ms: u64) -> bool {
+    envelope.kind == PacketKind::FRIEND_DECISION
+        && envelope
+            .created_at_ms
+            .saturating_add(hub_store::OWNED_FRIEND_DECISION_LIFETIME_MS)
+            <= now_ms
+}
+
 #[cfg(test)]
 mod tests {
     use std::{
@@ -3286,12 +3294,4 @@ mod tests {
         assert!((1_080..=1_120).contains(&second));
         assert_ne!(first, second);
     }
-}
-
-fn owned_friend_decision_expired(envelope: &hub_core::packet::PacketEnvelope, now_ms: u64) -> bool {
-    envelope.kind == PacketKind::FRIEND_DECISION
-        && envelope
-            .created_at_ms
-            .saturating_add(hub_store::OWNED_FRIEND_DECISION_LIFETIME_MS)
-            <= now_ms
 }
