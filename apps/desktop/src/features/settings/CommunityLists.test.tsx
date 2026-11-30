@@ -10,8 +10,8 @@ import {
 import type { RelaySettings } from "../../bridge/relaySettingsBridge";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { enCatalog } from "../../i18n/catalogs/en";
-import type { CommunityCatalogState } from "./communityCatalog";
-import { CommunityMailboxesGroup, CommunityRelaysGroup } from "./CommunityLists";
+import { liveChecksAllowed, type CommunityCatalogState } from "./communityCatalog";
+import { checksOffFor, CommunityMailboxesGroup, CommunityRelaysGroup } from "./CommunityLists";
 import { NetworkSettingsView } from "./SettingsNetworkSection";
 import {
   draftHasRoomForRelay,
@@ -22,6 +22,15 @@ import {
 } from "./relaySettingsModel";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+
+const privacy = vi.hoisted(() => ({
+  settings: { connectionPrivacy: "standard", configured: true, readFailed: false, applies: true, linkPreviewsDefault: true },
+}));
+
+vi.mock("../../bridge/connectionPrivacyBridge", () => ({
+  getConnectionPrivacy: vi.fn(async () => ({ ...privacy.settings })),
+  setConnectionPrivacy: vi.fn(),
+}));
 
 const TEXT = enCatalog.community;
 
@@ -93,7 +102,11 @@ describe("CommunityRelaysGroup", () => {
   it("says who runs a relay and what they can see, with an unticked box", () => {
     const html = relays(catalog());
     expect(html).toContain(TEXT.relaysTitle);
-    expect(html).toContain("can see your IP address and who you connect to");
+    expect(html).toContain("can never read your messages");
+    expect(html).toContain("who you connect to and when, and can slow or drop your traffic");
+    expect(html).toContain(TEXT.check);
+    expect(html).toContain(TEXT.checkAll);
+    expect(html).not.toContain(TEXT.latencyChecking);
     expect(html).toContain(TEXT.operator("Nordic Commons"));
     expect(html).toContain("Nordics (SE)");
     expect(html).toContain("relay.nordic.example");
@@ -151,7 +164,8 @@ describe("CommunityMailboxesGroup", () => {
   it("says what a mailbox operator holds and sees, and offers to use it", () => {
     const html = mailboxes([]);
     expect(html).toContain(TEXT.mailboxesTitle);
-    expect(html).toContain("hold your encrypted offline mail and see when your devices connect");
+    expect(html).toContain("can never read your messages");
+    expect(html).toContain("see when your devices connect and how large messages are, and can fail to deliver");
     expect(html).toContain(TEXT.access.private);
     expect(html).toContain(TEXT.useMailbox);
   });
@@ -166,6 +180,30 @@ describe("CommunityMailboxesGroup", () => {
   it("keeps a mailbox in use that the list dropped, marked no longer listed", () => {
     const html = mailboxes([MAILBOX.storeId], true, catalog({ mailboxes: [], retiredMailboxes: [MAILBOX] }));
     expect(html).toContain(TEXT.noLongerListed);
+  });
+});
+
+describe("latency checks", () => {
+  function setPrivacy(connectionPrivacy: string, applies: boolean) {
+    privacy.settings = { ...privacy.settings, connectionPrivacy, applies };
+  }
+
+  it("may run only in the standard mode, read live from the backend at the click", async () => {
+    setPrivacy("standard", true);
+    await expect(liveChecksAllowed()).resolves.toBe(true);
+    setPrivacy("private", true);
+    await expect(liveChecksAllowed()).resolves.toBe(false);
+    setPrivacy("standard", false);
+    await expect(liveChecksAllowed()).resolves.toBe(false);
+    setPrivacy("standard", true);
+  });
+
+  it("are switched off while the known mode is privacy or the local network", () => {
+    const base = { ...privacy.settings, connectionPrivacy: "standard" as const };
+    expect(checksOffFor(null)).toBe(false);
+    expect(checksOffFor(base)).toBe(false);
+    expect(checksOffFor({ ...base, connectionPrivacy: "private" })).toBe(true);
+    expect(checksOffFor({ ...base, applies: false })).toBe(true);
   });
 });
 

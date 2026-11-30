@@ -10,8 +10,13 @@
 //!   direct connection privacy mode exists to avoid. The cached list still
 //!   shows, and the screen says why it is not refreshed.
 //! - Only a list that verifies under a pinned catalog key, inside its validity
-//!   window and no older than the cached one replaces the cache; anything else
-//!   is ignored and the cache stays. The cache is re-verified on every read.
+//!   window and no older than the newest one ever accepted replaces the cache
+//!   (that floor outlives an expired list); anything else is ignored and the
+//!   cache stays. The cache is re-verified on every read.
+//! - Mailbox store ids this account ever trusted keep their key: a list naming
+//!   one under another key loses that entry.
+//! - Latency checks are the renderer's, on a click only, and never in privacy
+//!   mode (it reads the live mode before each check).
 //! - The list only offers entries. Ticking a relay adds it to the custom relays
 //!   through the unchanged relay settings path; choosing a mailbox runs the
 //!   unchanged mailbox change flow. The defaults are never removed, and an
@@ -31,6 +36,8 @@ use crate::account_host::Active;
 use crate::command_error::CommandError;
 use crate::state::DesktopState;
 use crate::state::mailbox_settings::MailboxCatalogSource;
+
+use self::format::KnownPin;
 use crate::state::settings_file::{read_settings_file_with_limit, write_settings_file};
 
 use self::fetch::{CommunityCatalogSource, HttpsCommunitySource, fetch_files};
@@ -85,6 +92,14 @@ pub(crate) struct StoredCache {
     retired_relays: Vec<serde_json::Value>,
     #[serde(default)]
     retired_mailboxes: Vec<serde_json::Value>,
+    /// The newest `generated_at` this account ever accepted. It outlives the
+    /// list itself, so an expired cache still refuses an older signed list.
+    #[serde(default)]
+    floor_generated_at: u64,
+    /// Every mailbox store this account trusted or used, with its key: a later
+    /// list never offers one of them under another key.
+    #[serde(default)]
+    pins: Vec<KnownPin>,
 }
 
 /// What the person uses now: custom relay URLs (canonical) and mailbox store
@@ -96,11 +111,13 @@ pub(crate) struct Selection {
 }
 
 /// Everything a refresh reads besides the cache.
+#[derive(Clone)]
 pub(crate) struct Inputs {
     pub(crate) mode: EndpointMode,
     pub(crate) now_ms: u64,
     pub(crate) keys: Vec<VerifyingKey>,
-    pub(crate) known: Vec<MailboxCatalogSource>,
+    /// The pins trusted now: bundled and the current choice's.
+    pub(crate) known: Vec<KnownPin>,
     pub(crate) selection: Selection,
 }
 
@@ -156,13 +173,28 @@ where
     S: CommunityCatalogSource,
     F: FnOnce() -> Result<S, CommunityCatalogError>,
 {
+    let pins = merged_pins(&inputs.known, &stored);
+    let widened = Inputs {
+        known: pins.clone(),
+        ..inputs.clone()
+    };
+    let inputs = &widened;
+    let mut changed = stored.pins != pins;
+    stored.pins = pins;
     let current = cached(&stored, inputs);
+    if let Some(list) = &current
+        && list.generated_at > stored.floor_generated_at
+    {
+        stored.floor_generated_at = list.generated_at;
+        changed = true;
+    }
     let privacy_blocked = !fetch_allowed(inputs.mode);
     let mut error = None;
-    let mut changed = false;
     let mut catalog = current.clone();
     if !privacy_blocked && due(trigger, stored.fetched_at_ms, inputs.now_ms) {
-        let floor = current.as_ref().map_or(0, |list| list.generated_at);
+        let floor = stored
+            .floor_generated_at
+            .max(current.as_ref().map_or(0, |list| list.generated_at));
         let fetched = match source() {
             Ok(source) => fetch_files(&source).await,
             Err(failure) => Err(failure),
@@ -185,12 +217,20 @@ where
             Ok((list, text, signature)) => {
                 let (retired_relays, retired_mailboxes) =
                     retire(&stored, current.as_ref(), &list, inputs);
+                let mut pins = std::mem::take(&mut stored.pins);
+                for entry in valid_mailboxes(retired_mailboxes.clone(), &pins) {
+                    if let Some(pin) = KnownPin::of_entry(&entry) {
+                        add_pin(&mut pins, pin);
+                    }
+                }
                 stored = StoredCache {
                     catalog: Some(text),
                     signature: Some(signature),
                     fetched_at_ms: inputs.now_ms,
                     retired_relays,
                     retired_mailboxes,
+                    floor_generated_at: list.generated_at.max(floor),
+                    pins,
                 };
                 catalog = Some(list);
                 changed = true;
@@ -209,6 +249,29 @@ where
         stored,
         changed,
         view,
+    }
+}
+
+/// The pins trusted now, then every pin this account kept, then those of the
+/// retired entries it still shows; the first key named for a store id wins.
+fn merged_pins(live: &[KnownPin], stored: &StoredCache) -> Vec<KnownPin> {
+    let mut pins = Vec::new();
+    for pin in live.iter().chain(&stored.pins) {
+        add_pin(&mut pins, pin.clone());
+    }
+    for value in &stored.retired_mailboxes {
+        if let Ok(entry) = serde_json::from_value::<MailboxEntry>(value.clone())
+            && let Some(pin) = KnownPin::of_entry(&entry)
+        {
+            add_pin(&mut pins, pin);
+        }
+    }
+    pins
+}
+
+fn add_pin(pins: &mut Vec<KnownPin>, pin: KnownPin) {
+    if !pins.iter().any(|held| held.store_id == pin.store_id) {
+        pins.push(pin);
     }
 }
 
@@ -385,7 +448,11 @@ fn inputs(state: &DesktopState) -> Result<Inputs, CommandError> {
         now_ms: hub_core::time::unix_now_ms()
             .map_err(|_| CommandError::from_code("clock_unavailable"))?,
         keys: crate::signed_catalog::pinned_keys(),
-        known: state.mailbox_known_pins(),
+        known: state
+            .mailbox_known_pins()
+            .iter()
+            .filter_map(KnownPin::of)
+            .collect(),
         selection: Selection {
             relays: state.community_selected_relays(),
             mailboxes: state.community_selected_mailboxes(),

@@ -20,7 +20,9 @@ import { HubBadge } from "../../shared/ui/primitive/HubBadge";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCheckbox } from "../../shared/ui/primitive/HubCheckbox";
 import { HubVisuallyHidden } from "../../shared/ui/primitive/HubVisuallyHidden";
-import { useListedProbes, type CommunityCatalogState, type ListedProbe } from "./communityCatalog";
+import type { ConnectionPrivacySettings } from "../../bridge/connectionPrivacyBridge";
+import { useConnectionPrivacy } from "../connectionPrivacy/connectionPrivacyStore";
+import { useListedChecks, type CommunityCatalogState, type ListedProbe } from "./communityCatalog";
 import { SettingsGroup, SettingsResult, SettingsRow } from "./SettingsPage";
 
 type Text = MessageCatalog["community"];
@@ -45,8 +47,25 @@ function dateText(ms: number, localeTag: string): string {
   }
 }
 
-/** The list's state line and the Refresh button; in privacy mode the line says why nothing is fetched. */
-function ListStatus({ state, text, disabled }: { state: CommunityCatalogState; text: Text; disabled: boolean }) {
+/** Whether the connection mode known now rules checks out; the click reads it live again. */
+function useChecksOff(): boolean {
+  return checksOffFor(useConnectionPrivacy().settings);
+}
+
+/** Checks are off in privacy mode and on the local-only network; unknown until the mode is read. */
+export function checksOffFor(settings: ConnectionPrivacySettings | null): boolean {
+  return settings !== null && (!settings.applies || settings.connectionPrivacy !== "standard");
+}
+
+/**
+ * The list's state line, Check all and Refresh; in privacy mode the line says why nothing is
+ * fetched, and a refused check says why it did not run.
+ */
+function ListStatus({ state, text, disabled, checksOff, checksBlocked, onCheckAll }: {
+  state: CommunityCatalogState; text: Text; disabled: boolean; checksOff: boolean;
+  checksBlocked: boolean;
+  onCheckAll(): void;
+}) {
   const { localeTag, messages } = useI18n();
   const catalog = state.catalog;
   const empty = catalog === null || (catalog.relays.length === 0 && catalog.mailboxes.length === 0);
@@ -59,6 +78,7 @@ function ListStatus({ state, text, disabled }: { state: CommunityCatalogState; t
         <SettingsResult tone="warning">{text.error(catalog.error)}</SettingsResult>
       )}
       {state.failed && <SettingsResult tone="error">{text.loadFailed}</SettingsResult>}
+      {(checksBlocked || checksOff) && state.catalog?.privacyBlocked !== true && <SettingsResult tone="warning">{text.checksOff}</SettingsResult>}
       <div data-scope="settings-community" data-part="status"
         className="hub-has-scope hub-scope-settings-community hub-has-part hub-part-status"
       >
@@ -71,6 +91,11 @@ function ListStatus({ state, text, disabled }: { state: CommunityCatalogState; t
                 ? text.empty
                 : null}
         </p>
+        {!empty && (
+          <HubButton type="button" variant="ghost" size="sm" disabled={disabled || checksOff} onClick={onCheckAll}>
+            {text.checkAll}
+          </HubButton>
+        )}
         <HubButton type="button" variant="ghost" size="sm" disabled={disabled || state.loading}
           state={state.refreshing ? "busy" : "idle"} busyLabel={text.refreshing}
           onClick={state.refresh}
@@ -104,6 +129,9 @@ function EntryDetails({
   latency,
   retired,
   extra,
+  checkName,
+  checksOff,
+  onCheck,
   text,
 }: {
   region: string;
@@ -113,6 +141,10 @@ function EntryDetails({
   latency: string | null;
   retired: boolean;
   extra?: string;
+  /** The entry's name for the Check button's accessible name. */
+  checkName: string;
+  checksOff: boolean;
+  onCheck(): void;
   text: Text;
 }) {
   const place = country === null ? region : `${region} (${country})`;
@@ -123,11 +155,19 @@ function EntryDetails({
       <span>{[place, extra, latency].filter((part) => part != null).join(" · ")}</span>
       {notes !== null && <span data-selectable="">{notes}</span>}
       {retired && <span data-tone="warning">{text.noLongerListedNote}</span>}
-      <HubButton type="button" variant="link" size="sm"
-        onClick={() => void openExternalUrl(contact).catch(() => undefined)}
+      <span data-scope="settings-community" data-part="actions"
+        className="hub-has-scope hub-scope-settings-community hub-has-part hub-part-actions"
       >
-        {text.contact}
-      </HubButton>
+        <HubButton type="button" variant="link" size="sm" disabled={checksOff} onClick={onCheck}>
+          {text.check}
+          <HubVisuallyHidden>{`: ${checkName}`}</HubVisuallyHidden>
+        </HubButton>
+        <HubButton type="button" variant="link" size="sm"
+          onClick={() => void openExternalUrl(contact).catch(() => undefined)}
+        >
+          {text.contact}
+        </HubButton>
+      </span>
     </span>
   );
 }
@@ -154,6 +194,7 @@ export function CommunityRelaysGroup({
   disabled,
   onToggle,
   probe = probeRelay,
+  allowed,
 }: {
   state: CommunityCatalogState;
   selected: readonly string[];
@@ -161,18 +202,22 @@ export function CommunityRelaysGroup({
   disabled: boolean;
   onToggle(url: string, on: boolean): void;
   probe?: (relay: CommunityRelay) => Promise<number | null>;
+  /** Whether a check may run now; the live connection mode by default. */
+  allowed?: () => Promise<boolean>;
 }) {
   const { localeTag, messages } = useI18n();
   const text = messages.community;
   const catalog: CommunityCatalog | null = state.catalog;
   const listed = catalog?.relays ?? [];
   const retired = catalog?.retiredRelays ?? [];
-  // A probe connects to the relay itself, which privacy mode never does for an untrusted one.
-  const probes = useListedProbes(catalog?.privacyBlocked === true ? [] : [...listed, ...retired], (relay) => relay.url, probe);
+  // A check connects to the relay itself: only on a click, and never in privacy mode.
+  const checks = useListedChecks<CommunityRelay>((relay) => relay.url, probe, allowed);
+  const checksOff = useChecksOff();
   const rows = [...listed.map((relay) => ({ relay, retired: false })), ...retired.map((relay) => ({ relay, retired: true }))];
   return (
     <SettingsGroup title={text.relaysTitle} description={text.relaysDescription}>
-      <ListStatus state={state} text={text} disabled={disabled} />
+      <ListStatus state={state} text={text} disabled={disabled} checksOff={checksOff} checksBlocked={checks.blocked}
+        onCheckAll={() => checks.checkAll([...listed, ...retired])} />
       {rows.map(({ relay, retired: isRetired }) => {
         const checked = selected.includes(relay.url);
         const full = !checked && !roomLeft;
@@ -182,7 +227,9 @@ export function CommunityRelaysGroup({
             description={
               <EntryDetails region={relay.region} country={relay.country} notes={relay.notes}
                 contact={relay.operatorContact} retired={isRetired} extra={hostOf(relay.url)}
-                latency={latencyText(probes.get(relay.url), text, localeTag)} text={text} />
+                latency={latencyText(checks.results.get(relay.url), text, localeTag)}
+                checkName={`${relay.operatorName}, ${hostOf(relay.url)}`} checksOff={checksOff}
+                onCheck={() => checks.check(relay)} text={text} />
             }
           >
             <HubCheckbox
@@ -220,6 +267,7 @@ export function CommunityMailboxesGroup({
   disabled,
   onUse,
   probe = probeMailbox,
+  allowed,
 }: {
   state: CommunityCatalogState;
   /** Store ids (lowercase hex) the account uses now. */
@@ -228,17 +276,20 @@ export function CommunityMailboxesGroup({
   disabled: boolean;
   onUse(mailbox: CommunityMailbox): void;
   probe?: (mailbox: CommunityMailbox) => Promise<number | null>;
+  allowed?: () => Promise<boolean>;
 }) {
   const { localeTag, messages } = useI18n();
   const text = messages.community;
   const listed = state.catalog?.mailboxes ?? [];
   const retired = state.catalog?.retiredMailboxes ?? [];
-  // A probe reaches the mailbox through its own relays, which privacy mode never does unasked.
-  const probes = useListedProbes(state.catalog?.privacyBlocked === true ? [] : [...listed, ...retired], (mailbox) => mailbox.storeId, probe);
+  // A check reaches the mailbox through its own relays: only on a click, and never in privacy mode.
+  const checks = useListedChecks<CommunityMailbox>((mailbox) => mailbox.storeId, probe, allowed);
+  const checksOff = useChecksOff();
   const rows = [...listed.map((mailbox) => ({ mailbox, retired: false })), ...retired.map((mailbox) => ({ mailbox, retired: true }))];
   return (
     <SettingsGroup title={text.mailboxesTitle} description={text.mailboxesDescription}>
-      <ListStatus state={state} text={text} disabled={disabled} />
+      <ListStatus state={state} text={text} disabled={disabled} checksOff={checksOff} checksBlocked={checks.blocked}
+        onCheckAll={() => checks.checkAll([...listed, ...retired])} />
       {rows.map(({ mailbox, retired: isRetired }) => {
         const used = inUse.includes(mailbox.storeId);
         return (
@@ -247,7 +298,9 @@ export function CommunityMailboxesGroup({
             description={
               <EntryDetails region={mailbox.region} country={mailbox.country} notes={mailbox.notes}
                 contact={mailbox.operatorContact} retired={isRetired} extra={text.access[mailbox.access]}
-                latency={latencyText(probes.get(mailbox.storeId), text, localeTag)} text={text} />
+                latency={latencyText(checks.results.get(mailbox.storeId), text, localeTag)}
+                checkName={`${mailbox.operatorName}, ${mailbox.region}`} checksOff={checksOff}
+                onCheck={() => checks.check(mailbox)} text={text} />
             }
           >
             {!used && canChange && !isRetired && (

@@ -112,6 +112,40 @@ pub(crate) struct MailboxEntry {
     pub(crate) catalog_entry: String,
 }
 
+/// A mailbox store this device trusts or once used, and the one key it has
+/// under that store id (both lowercase hex). A store id's key never changes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct KnownPin {
+    pub(crate) store_id: String,
+    pub(crate) service_key: String,
+}
+
+impl KnownPin {
+    /// The pin of a configured mailbox source.
+    pub(crate) fn of(source: &MailboxCatalogSource) -> Option<Self> {
+        let value = serde_json::to_value(source).ok()?;
+        let hex = |field: &str| {
+            serde_json::from_value::<Vec<u8>>(value.get(field)?.clone())
+                .ok()
+                .map(|bytes| data_encoding::HEXLOWER.encode(&bytes))
+        };
+        Some(Self {
+            store_id: hex("storeId")?,
+            service_key: hex("serviceKey")?,
+        })
+    }
+
+    /// The pin a cached or listed entry names, when its ids are well formed.
+    pub(crate) fn of_entry(entry: &MailboxEntry) -> Option<Self> {
+        lower_hex(&entry.store_id, 16)?;
+        lower_hex(&entry.service_key, 32)?;
+        Some(Self {
+            store_id: entry.store_id.clone(),
+            service_key: entry.service_key.clone(),
+        })
+    }
+}
+
 /// A list that verified, with only its valid entries.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct VerifiedCatalog {
@@ -145,7 +179,7 @@ pub(crate) fn verify_catalog(
     keys: &[VerifyingKey],
     now_secs: u64,
     min_generated_at: u64,
-    known: &[MailboxCatalogSource],
+    known: &[KnownPin],
 ) -> Result<VerifiedCatalog, CommunityCatalogError> {
     if bytes.len() > MAX_CATALOG_BYTES {
         return Err(CommunityCatalogError::OversizeCatalog);
@@ -203,7 +237,7 @@ pub(crate) fn valid_relays(values: Vec<serde_json::Value>) -> Vec<RelayEntry> {
 /// keeps every `known` store's key, the first of each id and store id.
 pub(crate) fn valid_mailboxes(
     values: Vec<serde_json::Value>,
-    known: &[MailboxCatalogSource],
+    known: &[KnownPin],
 ) -> Vec<MailboxEntry> {
     let mut ids = BTreeSet::new();
     let mut stores = BTreeSet::new();
@@ -248,7 +282,7 @@ impl MailboxEntry {
     /// This entry when every field obeys its rule and its catalog entry
     /// verifies under its own service key as the existing mailbox catalog
     /// checks it.
-    pub(crate) fn validated(mut self, known: &[MailboxCatalogSource]) -> Option<Self> {
+    pub(crate) fn validated(mut self, known: &[KnownPin]) -> Option<Self> {
         if !valid_id(&self.id)
             || !common_fields(
                 &self.region,
@@ -265,7 +299,7 @@ impl MailboxEntry {
         let source = self.source()?;
         if known
             .iter()
-            .any(|pin| pin.store_id == source.store_id && pin.service_key != source.service_key)
+            .any(|pin| pin.store_id == self.store_id && pin.service_key != self.service_key)
         {
             return None;
         }
@@ -436,16 +470,15 @@ pub(crate) mod tests {
         assert_eq!(mailboxes, ["yappers-eu-1", "yappers-us-1"]);
         // Its mailboxes are exactly the bundled operator pins, so a device that trusts those
         // keeps every listed entry.
-        let known = catalog::decode(include_bytes!("../../operator/mailbox-catalog.json")).unwrap();
-        let kept = verify_catalog(
-            bytes,
-            &sign(bytes),
-            &keys(),
-            generated_at + 1,
-            0,
-            known.as_slice(),
-        )
-        .unwrap();
+        let known: Vec<KnownPin> =
+            catalog::decode(include_bytes!("../../operator/mailbox-catalog.json"))
+                .unwrap()
+                .as_slice()
+                .iter()
+                .filter_map(KnownPin::of)
+                .collect();
+        let kept =
+            verify_catalog(bytes, &sign(bytes), &keys(), generated_at + 1, 0, &known).unwrap();
         assert_eq!(kept.mailboxes.len(), 2);
     }
 
@@ -632,6 +665,7 @@ pub(crate) mod tests {
         let mut other = serde_json::to_value(&known[0]).unwrap();
         other["serviceKey"] = serde_json::to_value([7_u8; 32]).unwrap();
         known[0] = serde_json::from_value(other).unwrap();
+        let known: Vec<KnownPin> = known.iter().filter_map(KnownPin::of).collect();
         let verified = verify_catalog(&bytes, &sign(&bytes), &keys(), NOW, 0, &known).unwrap();
         let ids: Vec<_> = verified
             .mailboxes

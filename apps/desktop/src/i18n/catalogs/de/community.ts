@@ -5,9 +5,9 @@ import type { MessageCatalog } from "../../types";
 
 export const communityMessages: MessageCatalog["community"] = {
   relaysTitle: "Community-Relays",
-  relaysDescription: "Relays, die andere Leute betreiben. Sie können deine Nachrichten nicht lesen, sehen aber deine IP-Adresse und mit wem du dich verbindest. Unsere Standard-Relays bleiben dein Standard.",
+  relaysDescription: "Relays, die andere Leute betreiben. Sie können deine Nachrichten nie lesen, sehen aber deine IP-Adresse, mit wem du dich wann verbindest, und können deinen Datenverkehr bremsen oder verwerfen. Unsere Standard-Relays bleiben dein Standard.",
   mailboxesTitle: "Community-Briefkästen",
-  mailboxesDescription: "Briefkästen, die andere Leute betreiben. Sie können deine Nachrichten nicht lesen, bewahren aber deine verschlüsselte Offline-Post auf und sehen, wann sich deine Geräte verbinden.",
+  mailboxesDescription: "Briefkästen, die andere Leute betreiben. Sie können deine Nachrichten nie lesen, bewahren aber deine verschlüsselte Offline-Post auf, sehen, wann sich deine Geräte verbinden und wie groß Nachrichten sind, und können die Zustellung verfehlen.",
   useRelay: "Dieses Relay nutzen",
   useMailbox: "Diesen Briefkasten nutzen",
   inUse: "In Benutzung",
@@ -18,7 +18,7 @@ export const communityMessages: MessageCatalog["community"] = {
   updated: (time: string) => `Liste vom ${time}`,
   empty: "Noch keine Community-Liste.",
   loadFailed: "Die Community-Liste konnte nicht gelesen werden.",
-  privacyBlocked: "Im Privatsphäre-Modus nicht verfügbar: Die Liste kommt direkt von GitHub, das deine IP-Adresse sehen würde, deshalb lädt der Privatsphäre-Modus sie nie. Eine gespeicherte Liste wird weiter angezeigt; schalte den Privatsphäre-Modus aus, um zu aktualisieren.",
+  privacyBlocked: "Im Privatsphäre-Modus nicht verfügbar: Die Liste kommt direkt von GitHub, das deine IP-Adresse sehen würde, deshalb lädt der Privatsphäre-Modus sie nie. Eine gespeicherte Liste wird weiter angezeigt; schalte den Privatsphäre-Modus aus, um zu aktualisieren. Prüfungen sind ebenfalls aus.",
   latencyChecking: "Wird geprüft...",
   latency: (ms: string) => `${ms} ms`,
   latencyDown: "Keine Antwort",
@@ -27,6 +27,9 @@ export const communityMessages: MessageCatalog["community"] = {
   access: { public: "Offene Anmeldung", private: "Nur mit Einladung" },
   relayLimit: "Höchstens drei Relays. Entferne zuerst eines.",
   saveHint: "Angehakte Relays gelten, sobald du speicherst. Antworten sie nicht, übernehmen die Standard-Relays.",
+  check: "Prüfen",
+  checkAll: "Alle prüfen",
+  checksOff: "Eine Prüfung verbindet sich direkt mit dem Server, daher ist sie im Privatsphäre-Modus und im lokalen Netz aus.",
   error: (code: CommunityError): string => {
     switch (code) {
       case "offline":

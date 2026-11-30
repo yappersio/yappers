@@ -5,9 +5,9 @@ import type { MessageCatalog } from "../../types";
 
 export const communityMessages: MessageCatalog["community"] = {
   relaysTitle: "Relays da comunidade",
-  relaysDescription: "Relays mantidos por outras pessoas. Eles não leem suas mensagens, mas podem ver seu endereço IP e com quem você se conecta. Nossos relays padrão continuam sendo o padrão.",
+  relaysDescription: "Relays mantidos por outras pessoas. Eles nunca leem suas mensagens, mas podem ver seu endereço IP, com quem você se conecta e quando, e podem atrasar ou descartar seu tráfego. Nossos relays padrão continuam sendo o padrão.",
   mailboxesTitle: "Caixas de correio da comunidade",
-  mailboxesDescription: "Caixas de correio mantidas por outras pessoas. Elas não leem suas mensagens, mas guardam seu correio offline criptografado e veem quando seus dispositivos se conectam.",
+  mailboxesDescription: "Caixas de correio mantidas por outras pessoas. Elas nunca leem suas mensagens, mas guardam seu correio offline criptografado, veem quando seus dispositivos se conectam e o tamanho das mensagens, e podem falhar na entrega.",
   useRelay: "Usar este relay",
   useMailbox: "Usar esta caixa",
   inUse: "Em uso",
@@ -18,7 +18,7 @@ export const communityMessages: MessageCatalog["community"] = {
   updated: (time: string) => `Lista de ${time}`,
   empty: "Ainda não há lista da comunidade.",
   loadFailed: "Não foi possível ler a lista da comunidade.",
-  privacyBlocked: "Indisponível no modo privacidade: a lista vem direto do GitHub, que veria seu endereço IP, então o modo privacidade nunca a baixa. Uma lista salva continua aparecendo; desative o modo privacidade para atualizar.",
+  privacyBlocked: "Indisponível no modo privacidade: a lista vem direto do GitHub, que veria seu endereço IP, então o modo privacidade nunca a baixa. Uma lista salva continua aparecendo; desative o modo privacidade para atualizar. Os testes também ficam desligados.",
   latencyChecking: "Verificando...",
   latency: (ms: string) => `${ms} ms`,
   latencyDown: "Sem resposta",
@@ -27,6 +27,9 @@ export const communityMessages: MessageCatalog["community"] = {
   access: { public: "Cadastro aberto", private: "Só com convite" },
   relayLimit: "No máximo três relays. Desmarque um primeiro.",
   saveHint: "Os relays marcados valem quando você salvar. Se pararem de responder, os relays padrão assumem.",
+  check: "Testar",
+  checkAll: "Testar todos",
+  checksOff: "Um teste se conecta direto ao servidor, por isso fica desligado no modo privacidade e na rede local.",
   error: (code: CommunityError): string => {
     switch (code) {
       case "offline":

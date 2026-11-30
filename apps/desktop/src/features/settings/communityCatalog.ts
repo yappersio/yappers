@@ -1,9 +1,10 @@
 // The community list's screen state, shared by Settings > Relays and Settings > Mailbox: the
 // list read once as the screen opens (the host refreshes an hour-old cache), a manual refresh,
-// and latency probes that run one at a time and only while the screen stays open.
+// and latency checks that run only on the person's click, one at a time, never in privacy mode.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { connectionPrivacyStore, loadConnectionPrivacy } from "../connectionPrivacy/connectionPrivacyStore";
 import {
   getCommunityCatalog,
   type CommunityCatalog,
@@ -63,48 +64,81 @@ export function useCommunityCatalog(
   return { catalog, loading, refreshing, failed, refresh: () => void load("manual") };
 }
 
-/** One entry's latency: being probed, answered after `ms`, or silent. */
+/** One entry's latency: being checked, answered after `ms`, or silent. */
 export type ListedProbe = { kind: "checking" } | { kind: "answered"; ms: number } | { kind: "down" };
 
 /**
- * Probes each key once, one after another, while mounted; a new key list probes the new keys.
- * `probe` answers the connect time in ms, or `null` when the entry did not answer.
+ * Whether a check may run now, read live from the backend at the moment of the click: only the
+ * standard connection mode. A check connects to the listed relay or mailbox itself, which privacy
+ * mode (and the local-only network) never does for a service the person has not chosen.
  */
-export function useListedProbes<Entry>(
-  entries: readonly Entry[],
+export async function liveChecksAllowed(): Promise<boolean> {
+  await loadConnectionPrivacy();
+  const settings = connectionPrivacyStore.getState().settings;
+  return settings !== null && settings.applies && settings.connectionPrivacy === "standard";
+}
+
+export interface ListedChecks<Entry> {
+  results: ReadonlyMap<string, ListedProbe>;
+  /** Checks run only on the person's action, one at a time. */
+  check(entry: Entry): void;
+  checkAll(entries: readonly Entry[]): void;
+  /** The last click found checks not allowed (privacy mode or the local network). */
+  blocked: boolean;
+}
+
+/**
+ * Latency checks on demand: nothing runs on its own. Each click first reads the live endpoint
+ * mode (`allowed`); a check queued behind others reads it again before it starts.
+ */
+export function useListedChecks<Entry>(
   key: (entry: Entry) => string,
   probe: (entry: Entry) => Promise<number | null>,
-): ReadonlyMap<string, ListedProbe> {
+  allowed: () => Promise<boolean> = liveChecksAllowed,
+): ListedChecks<Entry> {
   const [results, setResults] = useState<ReadonlyMap<string, ListedProbe>>(new Map());
-  const keys = entries.map(key).join("\n");
+  const [blocked, setBlocked] = useState(false);
+  const live = useRef(true);
+  const queue = useRef<Promise<void>>(Promise.resolve());
   useEffect(() => {
-    let disposed = false;
-    const pending = entries.filter((entry) => {
-      const held = results.get(key(entry));
-      return held === undefined || held.kind === "checking";
-    });
-    async function run() {
-      for (const entry of pending) {
-        if (disposed) return;
-        const id = key(entry);
-        setResults((held) => new Map(held).set(id, { kind: "checking" }));
-        let next: ListedProbe;
-        try {
-          const ms = await probe(entry);
-          next = ms === null ? { kind: "down" } : { kind: "answered", ms };
-        } catch {
-          next = { kind: "down" };
-        }
-        if (disposed) return;
-        setResults((held) => new Map(held).set(id, next));
-      }
-    }
-    void run();
+    live.current = true;
     return () => {
-      disposed = true;
+      live.current = false;
     };
-    // The entries' keys, not the array's identity, decide new probes.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [keys]);
-  return results;
+  }, []);
+
+  const runOne = useCallback(async (entry: Entry) => {
+    if (!live.current) return;
+    const id = key(entry);
+    if (!(await allowed())) {
+      if (live.current) {
+        setBlocked(true);
+        setResults((held) => {
+          const next = new Map(held);
+          next.delete(id);
+          return next;
+        });
+      }
+      return;
+    }
+    if (!live.current) return;
+    setBlocked(false);
+    setResults((held) => new Map(held).set(id, { kind: "checking" }));
+    let next: ListedProbe;
+    try {
+      const ms = await probe(entry);
+      next = ms === null ? { kind: "down" } : { kind: "answered", ms };
+    } catch {
+      next = { kind: "down" };
+    }
+    if (live.current) setResults((held) => new Map(held).set(id, next));
+  }, [allowed, key, probe]);
+
+  const enqueue = useCallback((entries: readonly Entry[]) => {
+    for (const entry of entries) {
+      queue.current = queue.current.then(() => runOne(entry));
+    }
+  }, [runOne]);
+
+  return { results, blocked, check: (entry) => enqueue([entry]), checkAll: enqueue };
 }

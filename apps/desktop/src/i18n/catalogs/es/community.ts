@@ -5,9 +5,9 @@ import type { MessageCatalog } from "../../types";
 
 export const communityMessages: MessageCatalog["community"] = {
   relaysTitle: "Retransmisiones de la comunidad",
-  relaysDescription: "Retransmisiones que gestionan otras personas. No pueden leer tus mensajes, pero pueden ver tu dirección IP y con quién te conectas. Nuestras retransmisiones predeterminadas siguen siendo las predeterminadas.",
+  relaysDescription: "Retransmisiones que gestionan otras personas. Nunca pueden leer tus mensajes, pero pueden ver tu dirección IP, con quién te conectas y cuándo, y pueden ralentizar o descartar tu tráfico. Nuestras retransmisiones predeterminadas siguen siendo las predeterminadas.",
   mailboxesTitle: "Buzones de la comunidad",
-  mailboxesDescription: "Buzones que gestionan otras personas. No pueden leer tus mensajes, pero guardan tu correo sin conexión cifrado y ven cuándo se conectan tus dispositivos.",
+  mailboxesDescription: "Buzones que gestionan otras personas. Nunca pueden leer tus mensajes, pero guardan tu correo sin conexión cifrado, ven cuándo se conectan tus dispositivos y el tamaño de los mensajes, y pueden no entregarlos.",
   useRelay: "Usar esta retransmisión",
   useMailbox: "Usar este buzón",
   inUse: "En uso",
@@ -18,7 +18,7 @@ export const communityMessages: MessageCatalog["community"] = {
   updated: (time: string) => `Lista del ${time}`,
   empty: "Aún no hay lista de la comunidad.",
   loadFailed: "No se pudo leer la lista de la comunidad.",
-  privacyBlocked: "No disponible en modo privado: la lista viene directamente de GitHub, que vería tu dirección IP, así que el modo privado nunca la descarga. Una lista guardada se sigue mostrando; desactiva el modo privado para actualizarla.",
+  privacyBlocked: "No disponible en modo privado: la lista viene directamente de GitHub, que vería tu dirección IP, así que el modo privado nunca la descarga. Una lista guardada se sigue mostrando; desactiva el modo privado para actualizarla. Las comprobaciones también están desactivadas.",
   latencyChecking: "Comprobando...",
   latency: (ms: string) => `${ms} ms`,
   latencyDown: "Sin respuesta",
@@ -27,6 +27,9 @@ export const communityMessages: MessageCatalog["community"] = {
   access: { public: "Registro abierto", private: "Solo con invitación" },
   relayLimit: "Hasta tres retransmisiones. Desmarca una primero.",
   saveHint: "Las retransmisiones marcadas se aplican al guardar. Si dejan de responder, las predeterminadas toman el relevo.",
+  check: "Comprobar",
+  checkAll: "Comprobar todo",
+  checksOff: "Una comprobación se conecta directamente al servidor, así que está desactivada en modo privado y en la red local.",
   error: (code: CommunityError): string => {
     switch (code) {
       case "offline":

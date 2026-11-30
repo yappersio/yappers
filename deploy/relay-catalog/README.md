@@ -15,7 +15,8 @@ The app fetches both from
 `https://raw.githubusercontent.com/yappersio/yappers-releases/main/community/`.
 It fetches when a person opens the Relays or Mailbox screen (at most once an
 hour), when they press Refresh, and at most once a day in the background. In
-privacy mode it never fetches. The app ignores a list with a bad signature,
+privacy mode it never fetches. Latency checks run only when a person presses
+Check, and never in privacy mode. The app ignores a list with a bad signature,
 an expired list, a list that is too large, or a list older than the one it has
 cached, and keeps the cached list.
 
@@ -37,9 +38,10 @@ again after review.
   contact stops working.
 - **No-logging statement.** Publish a short statement at your contact URL: what
   you log, how long you keep it, and that you do not sell or share connection
-  data. A relay can see IP addresses and who connects to whom. A mailbox holds
-  encrypted offline mail and sees when devices connect. Neither can read
-  messages. Say plainly what you keep.
+  data. A relay sees IP addresses, who connects to whom and when, and could slow or
+  drop traffic. A mailbox holds encrypted offline mail, sees when devices
+  connect and how large messages are, and could fail to deliver. Neither can
+  ever read messages. Say plainly what you keep.
 - **Current software.** Run a current `yappers-relay` / mailbox release and
   update within two weeks of a security release.
 - **Honest region.** `region` and `country` are where the server actually runs.
