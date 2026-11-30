@@ -1,8 +1,9 @@
 //! AS-7 row 2, OR-8 (`docs/design/protocol-guarantees.md`): equivocation sent to
 //! different peers. One device signs two operations at one lane position and each
 //! honest peer first receives only one of them. After the peers merge, both show
-//! the same verdicts: from the fork on neither branch keeps effect (ADR 0066),
-//! and the retained hostile rows stay within their cap.
+//! the same verdicts: in the forked range neither branch keeps effect (ADR 0066;
+//! above it the chain heals, never-brick SP-6), and the retained hostile rows
+//! stay within their cap.
 
 use super::*;
 use hub_core::{ids::RoomScopeId, room_scope::derive_room_scope_id};
@@ -53,7 +54,15 @@ fn equivocation_sent_to_different_peers_merges_to_the_same_verdicts() {
     import(&member, &third, room_id, genuine);
     let all = [opened, fork_id, message.create_operation_id];
     let equivocation = ContentStanding::NoEffect(ScopedRejectReason::Equivocation);
-    assert_eq!(standings(&owner, &all), vec![equivocation; 3]);
+    // Never-brick SP-6: the forked position keeps no effect on either peer;
+    // the message above it is linear again, but its anchor (the OPENED) lies
+    // in the forked range, so it stands unanchored on both.
+    let merged = vec![
+        equivocation,
+        equivocation,
+        ContentStanding::NoEffect(ScopedRejectReason::Unanchored),
+    ];
+    assert_eq!(standings(&owner, &all), merged);
     assert_eq!(standings(&third, &all), standings(&owner, &all));
     assert_index_rebuilds(&owner, room_id, "owner after the merge");
     assert_index_rebuilds(&third, room_id, "third after the merge");
@@ -66,7 +75,7 @@ fn equivocation_sent_to_different_peers_merges_to_the_same_verdicts() {
         .kick_member(owner.device(), room_id, member.account_id(), 2_000)
         .expect("the owner kicks the member");
     import_governance(&owner, &third, room_id, channel_id);
-    assert_eq!(standings(&owner, &all), vec![equivocation; 3]);
+    assert_eq!(standings(&owner, &all), merged);
     assert_eq!(standings(&third, &all), standings(&owner, &all));
     assert_index_rebuilds(&owner, room_id, "owner after the kick");
     assert_index_rebuilds(&third, room_id, "third after the kick");
@@ -258,8 +267,12 @@ fn a_forked_lanes_anchor_rows_do_not_depend_on_arrival_order() {
     let equivocation = ContentStanding::NoEffect(ScopedRejectReason::Equivocation);
     assert_eq!(standing(&owner, opened), equivocation);
     assert_eq!(standing(&third, opened), equivocation);
-    assert_eq!(standing(&owner, message.create_operation_id), equivocation);
-    assert_eq!(standing(&third, message.create_operation_id), equivocation);
+    // Never-brick SP-6: above the forked position the chain is linear again,
+    // but its anchor lies in the forked range, so the message stands
+    // unanchored on both peers.
+    let unanchored = ContentStanding::NoEffect(ScopedRejectReason::Unanchored);
+    assert_eq!(standing(&owner, message.create_operation_id), unanchored);
+    assert_eq!(standing(&third, message.create_operation_id), unanchored);
     for holder in [&owner, &third] {
         let held: BTreeMap<_, _> = authoring::fetch_scope_operations(holder.app.store(), scope)
             .unwrap()
@@ -297,7 +310,7 @@ fn a_forked_lanes_anchor_rows_do_not_depend_on_arrival_order() {
     // ADR 0066: the kick names no tip, so no OPENED comes back as an anchor.
     for holder in [&owner, &third] {
         assert_eq!(standing(holder, opened), equivocation);
-        assert_eq!(standing(holder, message.create_operation_id), equivocation);
+        assert_eq!(standing(holder, message.create_operation_id), unanchored);
         assert!(lane_anchors(holder, scope_id).is_empty());
     }
     assert_index_rebuilds(&owner, room_id, "owner");

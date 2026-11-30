@@ -60,10 +60,14 @@
 //! # Store bound
 //!
 //! A lane chain stores at most [`STORE_BOUND`] operations above its store
-//! floor -- the lowest of its fork floor, the position below its first one
-//! signed after each denial of its incarnation, and 0 for a lane without
-//! effect; the rest is refused and a refusal marker stops asking for it
-//! until the floor moves. A kick or a ban recounts its subject's reaction
+//! floor -- the lowest of the position below its first one signed after each
+//! denial of its incarnation, and 0 for a lane without effect; the rest is
+//! refused and a refusal marker stops asking for it until the floor moves. A
+//! fork sets no store floor (never-brick SP-6): its forked range, from its
+//! fork floor to its fork top, keeps no effect and holds at most
+//! `HOSTILE_RETAINED_ROWS` rows, and the chain above its fork top, one
+//! operation a position, is stored and judged as any linear chain, so a
+//! device whose store was rolled back and re-signed a few positions heals. A kick or a ban recounts its subject's reaction
 //! states; every other loss is reconciled by reference, in bounded work.
 //!
 //! # Unread counters
@@ -836,6 +840,22 @@ impl TouchRow {
         input.finish()?;
         Ok(Self { joined, effect })
     }
+}
+
+/// Never-brick SP-6: the index meta row holding a forked lane chain's fork
+/// top, the highest position holding two of its stored operations. Absent
+/// on a chain that never forked; a forked chain without one is judged from
+/// its fork floor on, as before the heal.
+const FORK_TOP: &[u8] = b"hub.fork-top.v1";
+
+fn fork_top_key(chain: &IndexChain) -> Vec<u8> {
+    let mut key = FORK_TOP.to_vec();
+    key.extend_from_slice(&chain.key());
+    key
+}
+
+fn decode_fork_top(raw: &[u8]) -> Option<u64> {
+    <[u8; 8]>::try_from(raw).ok().map(u64::from_be_bytes)
 }
 
 /// One lane chain's state (design section 3.4, `room_scoped_chains`): its profile
@@ -2839,11 +2859,10 @@ impl<'a> IndexBatch<'a> {
         &self,
         state: &GovernanceState,
         chain: &IndexChain,
-        fork_floor: Option<u64>,
     ) -> Result<Option<u64>, ScopedRoomError> {
         let lane = &chain.lane;
         let lowered = |floor: Option<u64>, value: u64| Some(floor.map_or(value, |f| f.min(value)));
-        let mut floor = fork_floor;
+        let mut floor = None;
         if !state.incarnation_effective(lane.account_id, lane.membership) {
             floor = lowered(floor, 0);
         }
@@ -2886,7 +2905,7 @@ impl<'a> IndexBatch<'a> {
                 opened: false,
                 tip: None,
                 fork_floor: None,
-                store_floor: self.store_floor(state, &chain, None)?,
+                store_floor: self.store_floor(state, &chain)?,
             },
         };
         if self.rows.mirror.is_some() {
@@ -2930,7 +2949,10 @@ impl<'a> IndexBatch<'a> {
             return Ok(*forks);
         }
         let floor = chain_state.fork_floor.unwrap_or(0);
-        let (start, end) = chain.positions(floor, u64::MAX);
+        // Never-brick SP-6: only the forked range is read; the chain above its
+        // fork top keeps its effect.
+        let top = self.fork_top(&chain)?.unwrap_or(u64::MAX);
+        let (start, end) = chain.positions(floor, top);
         let mut operations = LaneChainOperations::default();
         let positions = self.rows.range(
             Table::ChainPositions,
@@ -2952,6 +2974,16 @@ impl<'a> IndexBatch<'a> {
         let forks = operations.forks();
         self.forks.insert(chain, forks);
         Ok(forks)
+    }
+
+    /// Never-brick SP-6: `chain`'s fork top ([`FORK_TOP`]), `None` while it
+    /// has none.
+    fn fork_top(&self, chain: &IndexChain) -> Result<Option<u64>, ScopedRoomError> {
+        Ok(self
+            .rows
+            .get(Table::IndexMeta, &fork_top_key(chain))?
+            .as_deref()
+            .and_then(decode_fork_top))
     }
 
     fn note_fork_scan(&self, rows: usize) {
@@ -2988,6 +3020,12 @@ impl<'a> IndexBatch<'a> {
             .range(Table::ChainPositions, &at_start, &at_end, 1)?;
         self.note_fork_scan(alternatives.len());
         let forks_here = !alternatives.is_empty();
+        // Never-brick SP-6: one operation at a position above the fork top
+        // continues the chain linearly; it is stored as any linear one.
+        let fork_top = self.fork_top(chain)?;
+        if !forks_here && fork_top.is_some_and(|top| seq > top) {
+            return Ok((false, false, false, false));
+        }
         // M2: evidence that lowers the fork floor is never refused for the
         // budget: the floor, and the quarantine its verdicts read from it
         // ([`Self::forks`]), then end the same whatever order the chain's
@@ -2995,13 +3033,22 @@ impl<'a> IndexBatch<'a> {
         if forks_here && chain_state.fork_floor.is_some_and(|floor| seq < floor) {
             return Ok((false, false, true, true));
         }
+        // Never-brick SP-6: nor is evidence that raises the fork top, so the
+        // forked range, and the quarantine its row count decides, end the same
+        // whatever order the forks arrived in. It still adds a head, so the
+        // lane's head bound refuses it alone (H2).
+        if forks_here && fork_top.is_some_and(|top| seq > top) {
+            return Ok((false, false, true, false));
+        }
         let floor = match (chain_state.fork_floor, forks_here) {
             (Some(floor), true) => floor.min(seq),
             (Some(floor), false) => floor,
             (None, true) => seq,
             (None, false) => return Ok((false, false, false, false)),
         };
-        let (start, end) = chain.positions(floor, u64::MAX);
+        // The retained evidence is the forked range, with this position.
+        let top = fork_top.map_or(seq, |top| top.max(seq));
+        let (start, end) = chain.positions(floor, top);
         let retained = self.rows.range(
             Table::ChainPositions,
             &start,
@@ -3630,17 +3677,33 @@ impl<'a> IndexBatch<'a> {
                 .fork_floor
                 .map_or(row.seq, |floor| floor.min(row.seq));
             updated.fork_floor = Some(floor);
+            // Never-brick SP-6: the forked range reaches this position.
+            let top = self
+                .fork_top(&chain)?
+                .map_or(row.seq, |top| top.max(row.seq));
+            self.rows.put(
+                Table::IndexMeta,
+                &fork_top_key(&chain),
+                top.to_be_bytes().to_vec(),
+            );
         }
         // ADR 0066: the first position signed after a loss's window or a
         // grant's start moves where the lane's standing changes.
         let times_moved = time_floor.is_some_and(|floor| {
             !moved_thresholds(&state, &chain, floor, row.created_at_ms).is_empty()
         });
+        let fork_floor = updated.fork_floor;
         if forks_here || anchored || times_moved {
             self.forks.remove(&chain);
             self.recompute_chain(chain, &old, updated, &state)?;
         } else {
             self.write_chain(chain, updated)?;
+        }
+        // Never-brick SP-6: a fork that raises the fork top takes positions
+        // above the old top out of effect; the chain is judged again from its
+        // floor.
+        if forks_here && let Some(floor) = fork_floor {
+            self.enqueue_chain(&chain, floor, u64::MAX, ALL_NEEDS)?;
         }
         if anchored {
             self.enqueue_chain(&chain, row.seq, u64::MAX, ALL_NEEDS)?;
@@ -3712,7 +3775,7 @@ impl<'a> IndexBatch<'a> {
         state: &GovernanceState,
     ) -> Result<(), ScopedRoomError> {
         let profile = self.profile(&chain, state)?;
-        let store_floor = self.store_floor(state, &chain, updated.fork_floor)?;
+        let store_floor = self.store_floor(state, &chain)?;
         let recomputed = ChainState {
             profile,
             store_floor,
@@ -7964,7 +8027,9 @@ pub(super) struct LaneSyncHeads {
 }
 
 /// S3: a forked lane chain contributes its floor, never the forks above it,
-/// so peers holding different forks compare equal. A chain without a fork
+/// so peers holding different forks compare equal; once it goes on above its
+/// fork top (never-brick SP-6), it contributes that tip too, so the healed
+/// continuation syncs as any linear chain's. A chain without a fork
 /// contributes its tip. `None` while no chain of the scope is forked.
 pub(super) fn lane_sync_heads(
     store: &Store,
@@ -7996,6 +8061,16 @@ pub(super) fn lane_sync_heads(
                 "hub.sync.forked-chain.v1",
                 &material,
             )));
+            let top = store
+                .room_scoped_index_get(Table::IndexMeta, &fork_top_key(&chain))?
+                .as_deref()
+                .and_then(decode_fork_top);
+            if let (Some(top), Some((tip_seq, tip))) = (top, state.tip)
+                && tip_seq > top
+            {
+                digest.push(tip);
+                listed.push(tip);
+            }
         } else if let Some((_, tip)) = state.tip {
             digest.push(tip);
             listed.push(tip);
@@ -9615,7 +9690,8 @@ impl<'a> ModerationLogReader<'a> {
             if *budget < FORK_POSITIONS + 1 {
                 return Ok(RetryNextPage);
             }
-            let (start, end) = touch.chain.positions(floor, u64::MAX);
+            let top = batch.fork_top(&touch.chain)?.unwrap_or(u64::MAX);
+            let (start, end) = touch.chain.positions(floor, top);
             let positions =
                 batch
                     .rows
@@ -10188,7 +10264,7 @@ pub(super) fn reconcile_index_upgrade_chunk(
                     store_floor: None,
                 };
                 let topic = channel_topic(room, chain.lane.channel_id)?;
-                let store_floor = batch.store_floor(&state, &chain, fork_floor)?;
+                let store_floor = batch.store_floor(&state, &chain)?;
                 batch.write_chain(
                     chain,
                     ChainState {

@@ -1048,8 +1048,10 @@ fn forked_opened(
 
 /// Design test 11, the review's B3 (ADR 0055 plan slice S46d, design section
 /// 5.7), under ADR 0066: a lane chain with two operations at one position is
-/// forked there, and from the fork on nothing keeps effect. A later loss
-/// names no tip, so it keeps no branch: both stay without effect.
+/// forked there, and its forked range keeps no effect; above it the chain is
+/// linear again (never-brick SP-6), though here unanchored, its anchor being
+/// the forked OPENED. A later loss names no tip, so it keeps no branch: both
+/// forks stay without effect.
 #[test]
 fn a_forked_lane_keeps_no_branch_after_a_loss() {
     let owner = TestAccount::create("s46d-b3-owner");
@@ -1077,9 +1079,14 @@ fn a_forked_lane_keeps_no_branch_after_a_loss() {
     let report = import(&member, &third, room_id, lane);
     assert!(report.admitted.contains(&fork_id), "{report:?}");
     let equivocation = ContentStanding::NoEffect(ScopedRejectReason::Equivocation);
-    for operation_id in [opened, fork_id, message.create_operation_id] {
+    for operation_id in [opened, fork_id] {
         assert_eq!(standing(&third, operation_id), equivocation);
     }
+    // Never-brick SP-6: above the fork the chain is linear again, but its
+    // anchor (the OPENED) lies in the forked range, so the message stands
+    // unanchored rather than equivocated.
+    let unanchored = ContentStanding::NoEffect(ScopedRejectReason::Unanchored);
+    assert_eq!(standing(&third, message.create_operation_id), unanchored);
     assert_index_rebuilds(&third, room_id, "forked");
 
     owner
@@ -1088,9 +1095,10 @@ fn a_forked_lane_keeps_no_branch_after_a_loss() {
         .kick_member(owner.device(), room_id, member.account_id(), 2_000)
         .expect("the owner kicks the member");
     import_governance(&owner, &third, room_id, channel_id);
-    for operation_id in [opened, fork_id, message.create_operation_id] {
+    for operation_id in [opened, fork_id] {
         assert_eq!(standing(&third, operation_id), equivocation);
     }
+    assert_eq!(standing(&third, message.create_operation_id), unanchored);
     assert_index_rebuilds(&third, room_id, "after the kick");
 }
 
@@ -1174,6 +1182,81 @@ fn a_kicked_members_lane_is_refused_above_its_store_bound() {
         .map(|rejection| rejection.operation_id)
         .collect();
     assert_eq!(refused_again, refusals, "{again:?}");
+}
+
+/// Never-brick SP-6: a device whose store was rolled back re-signs position 1
+/// of its lane -- a fork -- and then goes on linearly past the store bound.
+/// The forked position keeps no effect, as an equivocation's does, but every
+/// later operation is stored (no `RefusedAboveCut`) and keeps its effect: the
+/// fork heals instead of capping the lane for good. The index equals its
+/// rebuild.
+#[test]
+fn a_rollback_fork_heals_once_the_lane_goes_on_linearly() {
+    let owner = TestAccount::create("sp6-heal-owner");
+    let member = TestAccount::create("sp6-heal-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, &[]);
+    member
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(member.device(), room_id, channel_id, 1_100)
+        .expect("open the member's lane");
+    import_lanes_of(&member, &owner, room_id, channel_id, member.account_id());
+    let incarnation = membership(&member, room_id, member.account_id());
+    let genuine = lane_operations_of(&member, room_id, channel_id, member.account_id())
+        .into_iter()
+        .find(|operation| {
+            operation.unsigned.id_body.author_device_id == member.device().device_id()
+                && operation.unsigned.id_body.author_seq == 1
+        })
+        .expect("the genuine OPENED")
+        .unsigned
+        .operation_id;
+    let bound: u64 = 3;
+    owner
+        .app
+        .scoped_room_runtime
+        .index_knobs()
+        .lower_store_bound(bound.try_into().unwrap());
+    // The rolled-back device re-signs position 1, then goes on from it.
+    let fork = forged_opened_at(&member, room_id, channel_id, incarnation, 1, None, 0x66);
+    let mut continuation = vec![fork];
+    for seq in 2..=(2 * bound + 4) {
+        let previous = continuation
+            .last()
+            .map(|operation| operation.unsigned.operation_id);
+        continuation.push(forged_opened_at(
+            &member,
+            room_id,
+            channel_id,
+            incarnation,
+            seq,
+            previous,
+            0x66u8.wrapping_add(u8::try_from(seq).unwrap()),
+        ));
+    }
+    let report = owner
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, continuation.clone(), Vec::new())
+        .expect("admit the rolled-back device's lane");
+    for operation in &continuation {
+        assert!(
+            report.admitted.contains(&operation.unsigned.operation_id),
+            "{report:?}"
+        );
+    }
+    let equivocation = ContentStanding::NoEffect(ScopedRejectReason::Equivocation);
+    for forked in [genuine, continuation[0].unsigned.operation_id] {
+        assert_eq!(standing(&owner, forked), equivocation);
+    }
+    for operation in &continuation[1..] {
+        assert_ne!(
+            standing(&owner, operation.unsigned.operation_id),
+            equivocation,
+            "above the fork the lane keeps its effect"
+        );
+    }
+    assert_index_rebuilds(&owner, room_id, "after the healed fork");
 }
 
 /// The member's writer-lane `OPENED` at `seq`, after `previous`, in its lane
@@ -1755,10 +1838,14 @@ fn a_forked_chain_lists_its_fork_proof_and_digests_its_floor() {
     let heads = index::lane_sync_heads(owner.app.store(), scope_id)
         .unwrap()
         .expect("the chain is forked");
-    let mut proof = vec![stored_at_floor, fork_id];
+    // Never-brick SP-6: the chain goes on above its fork (position 6), so
+    // its tip is listed and digested too.
+    let tip = chain[5];
+    let mut proof = vec![stored_at_floor, fork_id, tip];
     proof.sort_unstable();
     assert_eq!(heads.listed, proof);
-    assert_eq!(heads.digest.len(), 1);
+    assert_eq!(heads.digest.len(), 2);
+    assert!(heads.digest.contains(&tip));
     assert!(!heads.digest.contains(&stored_at_floor));
     assert!(!heads.digest.contains(&fork_id));
 }
@@ -2082,12 +2169,12 @@ fn two_signed_devices_cannot_retire_heads_to_reset_retained_fork_capacity() {
         .scoped_rooms()
         .admit_batch(room_id, vec![extra], Vec::new())
         .unwrap();
-    assert!(report.rejected.iter().any(|r| r.operation_id == extra_id
-        && r.reason == ScopedAdmissionRejectReason::HostileChainCapacity));
-    assert!(
-        authoring::find_scope_operation(owner.app.store(), scope, extra_id)
-            .unwrap()
-            .is_none()
+    // Never-brick SP-6: one operation above the fork top continues the chain
+    // linearly; it is stored and keeps its effect.
+    assert!(report.admitted.contains(&extra_id), "{report:?}");
+    assert_ne!(
+        standing(&owner, extra_id),
+        ContentStanding::NoEffect(ScopedRejectReason::Equivocation)
     );
     assert!(
         knobs.fork_scan_work().1 <= 257,
