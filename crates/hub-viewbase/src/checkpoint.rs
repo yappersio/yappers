@@ -19,10 +19,12 @@
 //! folded and none of its operations is current: the checkpoint lists it as retired (extension
 //! field 3) at its head. A retired selector accepts nothing under that checkpoint, Rule M accepts
 //! the retirement in place of coverage, and the entry lives in the retiring checkpoint and its
-//! successor only. A revoked selector that the applied checkpoint neither covers nor lists, and
-//! that the manifest which signed the checkpoint no longer names, also accepts nothing, so a
-//! dropped entry never lets its old operations back. Before retiring, a live sibling re-signs a
-//! revoked writer's still-current records under its own selector ([`retirement_adoptions`]).
+//! successor only. A selector the previous checkpoint retired accepts nothing under its successor
+//! either; one no checkpoint listed is never refused, so records the author never held survive.
+//! Once the entry is gone, a device still holding the writer's old records admits them again as
+//! uncovered ones: they decide nothing (superseded, or the same as their live copies) and the next
+//! rotation retires the writer again. Before retiring, a live sibling re-signs a revoked writer's
+//! still-current records under its own selector ([`retirement_adoptions`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -35,7 +37,7 @@ use hub_core::{
         derive_account_checkpoint_current_digest,
     },
     governance::SignedOp,
-    ids::{AccountId, DeviceId, ManifestId, OperationId},
+    ids::{AccountId, DeviceId, OperationId},
     limits::{ACCOUNT_CHECKPOINT_RETIRED_HEADS, CORE_GENERATION_WINDOW},
     wire::{AccountOperationKind, DeviceOperationKind, DocumentKind, WireVersion},
 };
@@ -1061,7 +1063,7 @@ fn checkpoint_body(operation: &SignedOp) -> Option<AccountCheckpoint> {
 /// entries `applied` itself retired first ride along once more, when they fit. Pins S without the
 /// checkpoint's own id; its signed id cannot hash itself. Covered and retired heads share the body
 /// bound: when they do not fit, the retirements Rule M does not ask for are listed only as far as
-/// they fit, and the rest retire without an entry. `None` when no selector has a head, the covered
+/// they fit, and the rest wait, uncovered, for a later rotation. `None` when no selector has a head, the covered
 /// and required retired selectors alone exceed one checkpoint, or the result would not cover
 /// `applied` (Rule M).
 pub fn prepare_rotating_account_checkpoint(
@@ -1116,9 +1118,8 @@ pub fn prepare_rotating_account_checkpoint(
     let key = |head: &AccountCheckpointCoveredHead| (head.device_id, head.device_generation);
     retired.sort_by_key(key);
     // Rule M asks for the retirements of selectors `applied` covers; the others may be left out
-    // when the body is full. A selector left out is neither covered nor listed, and the manifest
-    // signing this checkpoint no longer lists it, so it accepts nothing under this checkpoint
-    // either: it retires without an entry, and nothing of it is current.
+    // when the body is full. A selector left out is neither covered nor listed, so it is not
+    // refused: its records stay as uncovered ones (none is current) and a later rotation lists it.
     let (required, optional): (Vec<_>, Vec<_>) = retired.into_iter().partition(|head| {
         applied.is_some_and(|applied| {
             applied
@@ -1444,8 +1445,6 @@ fn accepted_checkpoint(
 struct Candidate {
     operation_id: OperationId,
     selector: SourceSelectorKey,
-    /// The manifest the checkpoint was signed under (H22: which selectors its author had removed).
-    author_manifest_id: ManifestId,
     source_seq: u64,
     checkpoint: AccountCheckpoint,
     core_generation: u32,
@@ -1573,6 +1572,21 @@ fn reduce_account_sources_inner(
     // higher candidate never lowers what the candidate below it covers, so B is exactly what
     // would apply if C did not exist, and every device holding the same containers agrees.
     candidates.sort_by_key(Candidate::rank);
+    // H22: each held checkpoint's retired selectors, for the refusal of its successor.
+    let retired_by: BTreeMap<OperationId, BTreeSet<SourceSelectorKey>> = candidates
+        .iter()
+        .map(|candidate| {
+            (
+                candidate.operation_id,
+                candidate
+                    .checkpoint
+                    .retired()
+                    .iter()
+                    .map(|head| (head.device_id, head.device_generation))
+                    .collect(),
+            )
+        })
+        .collect();
     let lineage: BTreeMap<OperationId, u32> = candidates
         .iter()
         .map(|candidate| (candidate.operation_id, candidate.core_generation))
@@ -1591,7 +1605,13 @@ fn reduce_account_sources_inner(
             });
             continue;
         }
-        let rejected = rejected_selectors(&candidate, chains, manifests, &revoked);
+        let rejected = rejected_selectors(
+            &candidate,
+            candidate
+                .checkpoint
+                .previous
+                .and_then(|previous| retired_by.get(&previous)),
+        );
         let reductions = reduce_chains(
             account_id,
             governance,
@@ -1813,7 +1833,6 @@ fn checkpoint_candidates(
                 .or_insert(Candidate {
                     operation_id: operation.unsigned.operation_id,
                     selector: *selector,
-                    author_manifest_id: body.author_manifest_id,
                     source_seq: body.source_seq,
                     checkpoint,
                     core_generation: generation,
@@ -1968,17 +1987,15 @@ fn retirement_holds(
     })
 }
 
-/// H22: the selectors that accept nothing under `candidate`: those it retires, and every revoked
-/// selector it leaves uncovered while the manifest that signed it no longer names that selector.
-/// The second rule outlives the retired list: after a later checkpoint drops an entry, its writer
-/// is still revoked, still uncovered and still outside the manifest, so its old operations never
-/// come back. Its author covers every selector it holds an operation of, so a selector it leaves
-/// out was retired or was never held by it.
+/// H22: the selectors that accept nothing under `candidate`: those it retires, and those the
+/// checkpoint it names as previous retired that it does not cover. A retirement is listed by the
+/// checkpoint that retires it and by its successor, so the refusal holds through both and the one
+/// after. A selector no checkpoint of the lineage listed is never refused, even when the author
+/// left it uncovered: the author may never have held its records, and a sibling that did keeps
+/// them until its own rotation folds them.
 fn rejected_selectors(
     candidate: &Candidate,
-    chains: &BTreeMap<SourceSelectorKey, Vec<SignedOp>>,
-    manifests: &ManifestCatalog,
-    revoked: &RevokedSelectors,
+    previous_retired: Option<&BTreeSet<SourceSelectorKey>>,
 ) -> BTreeSet<SourceSelectorKey> {
     let checkpoint = &candidate.checkpoint;
     let mut rejected: BTreeSet<SourceSelectorKey> = checkpoint
@@ -1986,20 +2003,12 @@ fn rejected_selectors(
         .iter()
         .map(|head| (head.device_id, head.device_generation))
         .collect();
-    if let Some(manifest) = manifests.manifest(candidate.author_manifest_id) {
-        let active: BTreeSet<SourceSelectorKey> = manifest
-            .id_body
-            .active_devices
-            .as_slice()
-            .iter()
-            .map(|entry| (entry.device_id, entry.device_generation))
-            .collect();
-        rejected.extend(chains.keys().copied().filter(|selector| {
-            revoked.contains_key(selector)
-                && !active.contains(selector)
-                && checkpoint.covered_head(selector.0, selector.1).is_none()
-        }));
-    }
+    rejected.extend(
+        previous_retired
+            .into_iter()
+            .flatten()
+            .filter(|selector| checkpoint.covered_head(selector.0, selector.1).is_none()),
+    );
     rejected
 }
 

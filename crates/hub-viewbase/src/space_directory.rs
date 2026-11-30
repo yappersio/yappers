@@ -16,7 +16,10 @@
 //! never revives it. The fold reads no causal parents and is commutative, so
 //! any delivery order of the same records reduces to the same directory. Left records of one
 //! incarnation with the same signed time and reason are one leave (a re-signed copy, H22): a
-//! joined record that names one of them relists all of them. When several joined records name one incarnation,
+//! joined record that names one of them relists all of them. Two genuinely separate leaves of one
+//! incarnation in the same millisecond with the same reason (two devices leaving at once) fold as
+//! one too; both end the same incarnation the same way, so naming either relists the leave they
+//! made together. When several joined records name one incarnation,
 //! the latest by `(created_at_ms, operation_id)` supplies its bootstrap hints
 //! and the earliest `created_at_ms` its join time: when the account first
 //! recorded it.

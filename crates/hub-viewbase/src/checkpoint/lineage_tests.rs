@@ -15,7 +15,6 @@ fn candidate(generation: u32, previous: Option<u8>) -> Candidate {
         operation_id: OperationId::from_bytes([60; 32]),
         selector: (DeviceId::from_bytes([1; 32]), 1),
         source_seq: 1,
-        author_manifest_id: ManifestId::from_bytes([61; 32]),
         checkpoint: AccountCheckpoint {
             version: WireVersion::new(),
             previous: previous.map(|marker| OperationId::from_bytes([marker; 32])),
@@ -459,7 +458,7 @@ fn two_thousand_lifetime_generations_keep_rotating_within_the_body_bound() {
 /// H22: a revocation burst past one checkpoint's body. The applied checkpoint covers 300
 /// selectors, all since revoked, and 400 more revoked selectors it never covered wrote too.
 /// Listing all 699 retirements does not fit the body bound, so the checkpoint lists the 299 Rule M
-/// asks for and as many of the others as fit, never failing; the rest retire without an entry.
+/// asks for and as many of the others as fit, never failing; the rest wait for a later rotation.
 #[test]
 fn a_revocation_burst_past_one_body_still_prepares_within_the_bound() {
     let account_id = AccountId::from_bytes([9; 32]);

@@ -2872,3 +2872,62 @@ fn a_revoked_writers_own_relisting_record_is_adopted_with_its_left_record() {
         );
     }
 }
+
+/// H22: a revoked device's records that reached one sibling but not the rotating one are kept.
+/// S joins a Space; only B receives it; S is revoked; A rotates without ever holding S's record,
+/// so its checkpoint neither covers nor lists S. Every device applying that checkpoint, B too,
+/// keeps S's join, and B's own rotation then folds it and retires S with the Space still listed.
+#[test]
+fn a_revoked_writers_record_the_rotating_sibling_never_held_is_kept() {
+    let room = (
+        RoomId::from_bytes([79; 32]),
+        RoomOperationId::from_bytes([80; 32]),
+    );
+    let mut world = World::new(3);
+    let mut devices = vec![Device::new(0), Device::new(1), Device::new(2)];
+    devices[0].edit_profile(&world, "zero");
+    settle(&world, &mut devices, &pairs(3));
+    let joined = devices[2].join(&world, room);
+    sync(&world, &mut devices, 1, 2);
+    world.revoke(2, &joined);
+    let revoked = (world.keys[2].device_id(), world.keys[2].generation());
+    devices[0].rotate(&world);
+    assert!(
+        devices[0]
+            .view(&world)
+            .rotating()
+            .unwrap()
+            .checkpoint()
+            .covered_head(revoked.0, revoked.1)
+            .is_none(),
+        "the rotating sibling never held the record"
+    );
+    let remaining = &mut devices[..2];
+    sync(&world, remaining, 0, 1);
+    let after = remaining[1].view(&world);
+    assert_eq!(
+        after.reduction.space_directory().entries().len(),
+        1,
+        "the join stands under a checkpoint that never saw it"
+    );
+    assert!(
+        after
+            .reduction
+            .accepts_source_operation(joined.unsigned.operation_id)
+    );
+    let view = settle(&world, remaining, &[(0, 1)]);
+    assert_eq!(view.reduction.space_directory().entries().len(), 1);
+    for _ in 0..3 {
+        remaining[1].rotate(&world);
+        let view = settle(&world, remaining, &[(0, 1)]);
+        assert_eq!(view.reduction.space_directory().entries().len(), 1);
+    }
+    let view = remaining[0].view(&world);
+    assert!(
+        view.rotating()
+            .unwrap()
+            .checkpoint()
+            .covered_head(revoked.0, revoked.1)
+            .is_none()
+    );
+}
