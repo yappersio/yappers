@@ -725,6 +725,8 @@ pub async fn deadhand_start(
     keep: &[&str],
     webview_profile: Option<&Path>,
 ) -> Result<DeadhandStart, DeadhandError> {
+    // A process start begins a new run: what an earlier run noted no longer counts as one.
+    run_samples().remove(data_dir);
     if wipe_incomplete_present(data_dir)? {
         retry_incomplete_wipe(data_dir, keep, webview_profile).await?;
         return Ok(DeadhandStart::FinishedWipe);
@@ -1080,7 +1082,9 @@ struct Progress {
     /// ahead of the monotonic clock within one. A wall clock moving back takes back this alone.
     wall_only_ms: u64,
     seen_ms: u64,
-    armed_at_ms: Option<u64>,
+    /// While armed, how much grace has passed since: on the monotonic clock within a run, on the
+    /// wall clock between runs, never by a wall clock's lead within one (CLK-A7 re-review).
+    grace_ms: Option<u64>,
 }
 
 /// One earlier check of this run: its wall time and the monotonic time then.
@@ -1098,7 +1102,7 @@ impl Progress {
             counted_ms: 0,
             wall_only_ms: 0,
             seen_ms: anchor_ms,
-            armed_at_ms: None,
+            grace_ms: None,
         }
     }
 
@@ -1123,7 +1127,7 @@ impl Progress {
         bytes[16..24].copy_from_slice(&self.counted_ms.to_be_bytes());
         bytes[24..32].copy_from_slice(&self.wall_only_ms.to_be_bytes());
         bytes[32..40].copy_from_slice(&self.seen_ms.to_be_bytes());
-        bytes[40..].copy_from_slice(&self.armed_at_ms.unwrap_or(u64::MAX).to_be_bytes());
+        bytes[40..].copy_from_slice(&self.grace_ms.unwrap_or(u64::MAX).to_be_bytes());
         bytes
     }
 
@@ -1138,7 +1142,7 @@ impl Progress {
             counted_ms: read(16),
             wall_only_ms: read(24),
             seen_ms: read(32),
-            armed_at_ms: Some(read(40)).filter(|armed| *armed != u64::MAX),
+            grace_ms: Some(read(40)).filter(|grace| *grace != u64::MAX),
         };
         (progress.wall_only_ms <= progress.counted_ms).then_some(progress)
     }
@@ -1159,12 +1163,17 @@ impl Progress {
     /// The progress after a check at `now_ms` of a timer of `days`, and whether it wipes.
     /// `run` is this run's previous check, when there was one and it counted to `seen_ms`.
     fn advance(mut self, days: u16, now_ms: u64, run: Option<(RunSample, u64)>) -> (Self, bool) {
+        // The time a grace may count: the monotonic clock within a run, the wall clock between
+        // runs; a wall clock's lead within a run (a jump, a suspend) counts toward the period
+        // but never toward the grace, so jumps alone never wipe.
+        let mut graced = 0;
         match run.filter(|(sample, _)| sample.wall_ms == self.seen_ms) {
             Some((sample, monotonic_ms)) => {
                 // One run: the monotonic clock counts. Where the wall clock ran further (a
                 // suspend stops the monotonic clock), its lead counts as wall-only; where it
                 // fell behind, it moved back, and takes back as much of the wall-only count.
                 let elapsed = monotonic_ms.saturating_sub(sample.monotonic_ms);
+                graced = elapsed;
                 self.counted_ms = self.counted_ms.saturating_add(elapsed);
                 let expected = self.seen_ms.saturating_add(elapsed);
                 if now_ms > expected.saturating_add(CLOCK_STEP_TOLERANCE_MS) {
@@ -1173,22 +1182,26 @@ impl Progress {
                     self.take_back(expected - now_ms);
                 }
             }
-            None if now_ms >= self.seen_ms => self.count_wall_only(now_ms - self.seen_ms),
+            None if now_ms >= self.seen_ms => {
+                graced = now_ms - self.seen_ms;
+                self.count_wall_only(graced);
+            }
             None => self.take_back(self.seen_ms - now_ms),
         }
         self.seen_ms = now_ms;
         let period = u64::from(days).saturating_mul(DAY_MS);
         if self.counted_ms < period {
-            self.armed_at_ms = None;
+            self.grace_ms = None;
             return (self, false);
         }
-        match self.armed_at_ms {
-            Some(armed) => {
-                let wipe = self.counted_ms >= armed.saturating_add(WIPE_GRACE_MS);
-                (self, wipe)
+        match self.grace_ms {
+            Some(grace) => {
+                let grace = grace.saturating_add(graced);
+                self.grace_ms = Some(grace);
+                (self, grace >= WIPE_GRACE_MS)
             }
             None => {
-                self.armed_at_ms = Some(self.counted_ms);
+                self.grace_ms = Some(0);
                 (self, false)
             }
         }

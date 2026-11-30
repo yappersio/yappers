@@ -845,7 +845,7 @@ fn a_pending_wipe_is_read_without_arming_it() {
         counted_ms: 3 * DAY_MS,
         wall_only_ms: 3 * DAY_MS,
         seen_ms: due,
-        armed_at_ms: Some(3 * DAY_MS),
+        grace_ms: Some(0),
     };
     progress.store(directory.path()).unwrap();
     assert!(!deadhand_wipe_pending(
@@ -1220,7 +1220,7 @@ fn armed(directory: &Path) -> bool {
     fs::read(directory.join(PROGRESS_FILE))
         .ok()
         .and_then(|bytes| Progress::decode(&bytes))
-        .is_some_and(|progress| progress.armed_at_ms.is_some())
+        .is_some_and(|progress| progress.grace_ms.is_some())
 }
 
 /// Runs the rest of a test on a monotonic clock at `monotonic_ms` ([`monotonic_ms`]).
@@ -1267,6 +1267,36 @@ fn a_forward_wall_jump_corrected_while_running_never_wipes() {
     assert!(armed(directory.path()));
     at_monotonic(3 * DAY_MS + WIPE_GRACE_MS);
     assert!(app.deadhand_inactivity_due(T0 + 3 * DAY_MS + WIPE_GRACE_MS));
+    TEST_MONOTONIC_MS.with(|cell| cell.set(None));
+}
+
+/// CLK-A7 re-review: two forward jumps while the app runs -- one past the period, one past the
+/// grace -- never wipe: armed, the grace passes on the monotonic clock, so no wipe comes before a
+/// real grace has run.
+#[test]
+fn two_forward_jumps_while_running_never_wipe_before_a_real_grace() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    store(
+        directory.path(),
+        StoredDeadhand {
+            inactivity_days: Some(3),
+            last_unlocked_ms: T0,
+            ..StoredDeadhand::default()
+        },
+    );
+    let hour = 60 * 60 * 1_000;
+    at_monotonic(0);
+    assert!(!app.deadhand_inactivity_due(T0 + hour));
+    at_monotonic(60_000);
+    assert!(!app.deadhand_inactivity_due(T0 + 4 * DAY_MS));
+    assert!(armed(directory.path()));
+    at_monotonic(120_000);
+    assert!(!app.deadhand_inactivity_due(T0 + 6 * DAY_MS));
+    at_monotonic(60_000 + WIPE_GRACE_MS - 1);
+    assert!(!app.deadhand_inactivity_due(T0 + 6 * DAY_MS + WIPE_GRACE_MS - 1));
+    at_monotonic(60_000 + WIPE_GRACE_MS);
+    assert!(app.deadhand_inactivity_due(T0 + 6 * DAY_MS + WIPE_GRACE_MS));
     TEST_MONOTONIC_MS.with(|cell| cell.set(None));
 }
 
