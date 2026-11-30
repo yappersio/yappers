@@ -103,6 +103,16 @@ pub const CHANNEL_MESSAGE_ATTACHMENT_REFERENCE_BYTES: usize =
 /// and the two bounds' lifecycles should not be coupled.
 pub const CHANNEL_MESSAGE_ATTACHMENT_REFS: usize = 8;
 
+/// The version of what a message body this build reads may be: bumped
+/// whenever [`ChannelMessageBody::decode`] (or the character limit a reader
+/// holds a text to, [`crate::limits::MESSAGE_TEXT_CHARS`]) accepts or
+/// refuses a body it did not before -- a payload or reply version, an
+/// extension field, a field's kind or a bound. A device keeps a body it
+/// cannot read as unreadable under this version only, so an updated app
+/// fetches it again (`hub-app`'s Space flood reclaims). A test pins it to
+/// the decoder's behaviour.
+pub const BODY_RULES_VERSION: u32 = 1;
+
 /// The largest a message's own text may be in UTF-8 bytes: 4,000 characters
 /// of four bytes each ([`crate::limits::MESSAGE_TEXT_CHARS`]) fit in full, so
 /// the character limit is the only one a user ever meets.

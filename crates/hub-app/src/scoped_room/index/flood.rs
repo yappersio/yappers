@@ -42,9 +42,11 @@
 //! An object that does not open is forged or broken for good and never
 //! fetched again. One that opens to a plaintext this build does not read --
 //! a newer build's format, perhaps -- is reclaimed under this build's
-//! [`INDEX_VERSION`] only: the rebuild an updated app runs drops that
-//! verdict and fetches the object again, so a change to what a message body
-//! may be bumps [`INDEX_VERSION`].
+//! [`BODY_RULES_VERSION`] only: the index records the body rules it was
+//! built under, so an app with other rules rebuilds it, and that rebuild
+//! drops the verdict and fetches the object again.
+//!
+//! [`BODY_RULES_VERSION`]: hub_core::channel_message_payload::BODY_RULES_VERSION
 //!
 //! A reclaim is one `OBJECT_RECLAIMS` row; applying the delta that writes
 //! it deletes the object in the same write (`hub_store`), and admission
@@ -53,6 +55,7 @@
 //! names it: `OBJECT_REFERENCES` keeps one count per room and digest, so a
 //! superseded edit cannot delete an object a sibling create still shows.
 
+use hub_core::channel_message_payload::BODY_RULES_VERSION;
 use hub_core::{
     channel_object::derive_channel_object_commitment_digest,
     channel_publication::decode_scoped_channel_publication,
@@ -123,28 +126,31 @@ pub(in crate::scoped_room) enum Reclaim {
     /// A purge or prune covers it (P-MODERATION-SCALE).
     Moderated = 3,
     /// Its object opened to a plaintext this build does not read as a
-    /// message body within its bounds: kept while [`INDEX_VERSION`] stays.
+    /// message body within its bounds: kept while [`BODY_RULES_VERSION`]
+    /// stays.
+    ///
+    /// [`BODY_RULES_VERSION`]: hub_core::channel_message_payload::BODY_RULES_VERSION
     Unreadable = 4,
 }
 
 impl Reclaim {
     /// This reason's `OBJECT_RECLAIMS` value: an unreadable verdict carries
-    /// the [`INDEX_VERSION`] that made it.
+    /// the body rules that made it.
     fn value(self) -> Vec<u8> {
         let mut value = vec![self as u8];
         if self == Self::Unreadable {
-            value.extend(INDEX_VERSION.to_be_bytes());
+            value.extend(BODY_RULES_VERSION.to_be_bytes());
         }
         value
     }
 }
 
 /// Whether the reclaim row `value` still holds in this build: an unreadable
-/// verdict another [`INDEX_VERSION`] made does not.
+/// verdict other body rules made does not.
 fn reclaim_holds(value: &[u8]) -> bool {
     match value.split_first() {
         Some((&reason, version)) if reason == Reclaim::Unreadable as u8 => {
-            version == INDEX_VERSION.to_be_bytes()
+            version == BODY_RULES_VERSION.to_be_bytes()
         }
         _ => true,
     }
@@ -592,10 +598,11 @@ impl IndexBatch<'_> {
         Ok(())
     }
 
-    /// Rewrites `digest`'s reclaim row as the build before this
-    /// [`INDEX_VERSION`] wrote it, for a test of an updated app.
+    /// Leaves `room_id`'s index and `digest`'s reclaim row as a build one
+    /// body-rules version older wrote them, for a test of an app updated with
+    /// new body rules and the same index format.
     #[cfg(test)]
-    pub(in crate::scoped_room) fn age_reclaim_for_test(
+    pub(in crate::scoped_room) fn simulate_body_rules_bump_for_test(
         store: &Store,
         room_id: RoomId,
         digest: ChannelObjectCommitmentDigest,
@@ -605,9 +612,19 @@ impl IndexBatch<'_> {
             return Ok(());
         };
         let mut value = vec![reason.first().copied().unwrap_or_default()];
-        value.extend((INDEX_VERSION - 1).to_be_bytes());
+        value.extend((BODY_RULES_VERSION - 1).to_be_bytes());
         let mut delta = RoomScopedIndexDelta::for_room(room_id);
         delta.put(Table::ObjectReclaims, &key, &value);
+        let meta = read_index_meta(store, room_id).ok_or_else(corrupt)?;
+        delta.put(
+            Table::IndexMeta,
+            &index_meta_key(room_id),
+            &IndexMeta {
+                body_rules: BODY_RULES_VERSION - 1,
+                ..meta
+            }
+            .encode(),
+        );
         store.commit_room_scoped_index(&delta)?;
         Ok(())
     }

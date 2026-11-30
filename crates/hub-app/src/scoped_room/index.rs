@@ -1158,17 +1158,22 @@ fn before(key: &[u8]) -> Vec<u8> {
     previous
 }
 
-/// One room's content-index meta row (design section 3.3): its version,
-/// plus the fallout task numbering [`IndexBatch::enqueue`] already kept
-/// there before this slice -- unrelated to the version, kept in the same row
-/// since both are cheap, single-row, per-room facts.
+/// One room's content-index meta row (design section 3.3): its version and
+/// body rules, plus the fallout task numbering [`IndexBatch::enqueue`]
+/// already kept there before this slice -- unrelated to the version, kept in
+/// the same row since both are cheap, single-row, per-room facts.
 ///
-/// A room at any other version stays stale throughout the resumable rebuild.
-/// Its separate IndexMeta work receipt records the exact source revision,
+/// A room at any other version or body rules stays stale throughout the
+/// resumable rebuild. Its separate IndexMeta work receipt records the phase,
 /// scope, head and chain cursors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct IndexMeta {
     version: u32,
+    /// The message body rules
+    /// ([`hub_core::channel_message_payload::BODY_RULES_VERSION`]) the index
+    /// was built under: other rules rebuild it, which fetches again the
+    /// objects the old rules could not read (`flood::Reclaim::Unreadable`).
+    body_rules: u32,
     fallout_seqno: u64,
 }
 
@@ -1176,8 +1181,16 @@ impl IndexMeta {
     const fn ready(fallout_seqno: u64) -> Self {
         Self {
             version: INDEX_VERSION,
+            body_rules: hub_core::channel_message_payload::BODY_RULES_VERSION,
             fallout_seqno,
         }
+    }
+
+    /// Whether this build reads the index as it stands: its format and its
+    /// body rules are this build's.
+    const fn current(&self) -> bool {
+        self.version == INDEX_VERSION
+            && self.body_rules == hub_core::channel_message_payload::BODY_RULES_VERSION
     }
 
     /// A meta row that reads as needing a rebuild whatever [`INDEX_VERSION`]
@@ -1195,6 +1208,7 @@ impl IndexMeta {
     const fn stale(fallout_seqno: u64) -> Self {
         Self {
             version: 0,
+            body_rules: 0,
             fallout_seqno,
         }
     }
@@ -1202,20 +1216,23 @@ impl IndexMeta {
     fn encode(&self) -> Vec<u8> {
         let mut out = RowWriter::default();
         out.u32(self.version);
+        out.u32(self.body_rules);
         out.u64(self.fallout_seqno);
         out.finish()
     }
 
     /// Decodes a meta row. [`read_index_meta`] and [`index_ready`] treat a
-    /// row that does not decode, or names anything but exactly
-    /// [`INDEX_VERSION`], as "needs a rebuild".
+    /// row that does not decode, or is not [`Self::current`], as "needs a
+    /// rebuild".
     fn decode(bytes: &[u8]) -> Result<Self, ScopedRoomError> {
         let mut input = RowReader(bytes);
         let version = input.u32()?;
+        let body_rules = input.u32()?;
         let fallout_seqno = input.u64()?;
         input.finish()?;
         Ok(Self {
             version,
+            body_rules,
             fallout_seqno,
         })
     }
@@ -5523,7 +5540,7 @@ impl<'a> IndexBatch<'a> {
             .rows
             .get(Table::IndexMeta, &index_meta_key(self.room_id))?
         {
-            if IndexMeta::decode(&raw).map_or(true, |meta| meta.version != INDEX_VERSION) {
+            if IndexMeta::decode(&raw).map_or(true, |meta| !meta.current()) {
                 return Err(ScopedRoomError::Pending { missing: 0 });
             }
         } else if !empty_index_source(self.app.store(), self.room_id)? {
@@ -9664,13 +9681,7 @@ fn empty_index_source(store: &Store, room: RoomId) -> Result<bool, ScopedRoomErr
 pub(super) fn index_ready(store: &Store, room_id: RoomId) -> bool {
     match store.room_scoped_index_get(Table::IndexMeta, &index_meta_key(room_id)) {
         Ok(None) => empty_index_source(store, room_id).unwrap_or(false),
-        Ok(Some(raw)) => matches!(
-            IndexMeta::decode(&raw),
-            Ok(IndexMeta {
-                version: INDEX_VERSION,
-                ..
-            })
-        ),
+        Ok(Some(raw)) => IndexMeta::decode(&raw).is_ok_and(|meta| meta.current()),
         Err(_) => false,
     }
 }
@@ -9873,35 +9884,27 @@ fn upgrade_rows(
 }
 #[derive(Clone)]
 struct IndexUpgrade {
-    source: u64,
     phase: u8,
     scope: Option<RoomScopeId>,
     head: u32,
     chain: Option<Vec<u8>>,
-    /// How many times an admission started this upgrade over: each call
-    /// runs `2^restarts` chunks ([`reconcile_index_upgrade_chunk`]).
-    restarts: u32,
 }
 impl IndexUpgrade {
     fn encode(&self) -> Vec<u8> {
         let mut out = RowWriter::default();
-        out.u64(self.source);
         out.u8(self.phase);
         out.optional_id(self.scope.as_ref().map(RoomScopeId::as_bytes));
         out.u32(self.head);
         write_cursor(&mut out, self.chain.as_deref());
-        out.u32(self.restarts);
         out.finish()
     }
     fn decode(raw: &[u8]) -> Result<Self, ScopedRoomError> {
         let mut input = RowReader(raw);
         let result = Self {
-            source: input.u64()?,
             phase: input.u8()?,
             scope: input.optional_id()?.map(RoomScopeId::from_bytes),
             head: input.u32()?,
             chain: read_cursor(&mut input)?,
-            restarts: input.u32()?,
         };
         input.finish()?;
         if result.phase > 5 {
@@ -10038,35 +10041,63 @@ fn upgrade_validate_header(
     }
     Ok(())
 }
-/// Upgrade chunks, under the room owner. False means actual durable work
-/// remains; missing ORIGINAL/index coverage returns Pending and waits for an
+/// How long one call of [`reconcile_index_upgrade_chunk`] runs chunks while
+/// its caller holds the room lock, so an upgrade neither stalls a send nor
+/// takes one transaction per lock hold in a room that is busy meanwhile.
+const UPGRADE_HOLD: std::time::Duration = std::time::Duration::from_millis(75);
+
+/// Upgrade chunks, under the room owner, for about [`UPGRADE_HOLD`]: at least
+/// one, each its own transaction. False means actual durable work remains;
+/// missing ORIGINAL/index coverage returns Pending and waits for an
 /// admission/recovery event, rather than creating an idle retry loop.
 ///
-/// It always finishes, however busy the room: an admission between chunks
-/// changes the room's revision and starts the upgrade over at phase 0, so a
-/// call runs `2^restarts` chunks, one transaction each, against one
-/// revision -- every caller and every admission holds the room lock. A
-/// quiet room runs one chunk per call; once the chunks of a call cover the
-/// room's work, that call ends it.
+/// Progress survives admissions between calls. While the index is stale, no
+/// writer-lane content or object is admitted: judging one needs the current
+/// index codec (`IndexBatch::require_current_index_codec`), and its
+/// `Pending` refuses the whole batch. What an admission still commits --
+/// governance, keys -- records the topics it touches as permission markers
+/// and fallout (`IndexBatch::plan_governance`), which the last phase drains
+/// with every chain header current, re-scanning just those topics. So the
+/// job carries on at its phase whatever the room's revision did, and every
+/// call moves it at least one chunk.
 pub(super) fn reconcile_index_upgrade_chunk(
     app: &HubApp,
     room: RoomId,
 ) -> Result<bool, ScopedRoomError> {
+    #[cfg(test)]
+    let hold = UPGRADE_HOLD_OVERRIDE
+        .with(std::cell::Cell::get)
+        .unwrap_or(UPGRADE_HOLD);
+    #[cfg(not(test))]
+    let hold = UPGRADE_HOLD;
+    let started = std::time::Instant::now();
+    #[cfg(test)]
     let mut chunks = 0_u64;
     loop {
         if reconcile_index_upgrade_step(app, room)? {
             return Ok(true);
         }
-        chunks += 1;
-        let restarts = app
-            .store()
-            .room_scoped_index_get(Table::IndexMeta, &upgrade_key(room))?
-            .and_then(|raw| IndexUpgrade::decode(&raw).ok())
-            .map_or(0, |job| job.restarts);
-        if chunks >= 1_u64 << restarts.min(63) {
+        #[cfg(test)]
+        {
+            chunks += 1;
+            UPGRADE_CALL_CHUNKS.with(|last| last.set(chunks));
+        }
+        if started.elapsed() >= hold {
             return Ok(false);
         }
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only: how many chunks this thread's last upgrade call committed
+    /// before it returned unfinished.
+    pub(super) static UPGRADE_CALL_CHUNKS: std::cell::Cell<u64> =
+        const { std::cell::Cell::new(0) };
+    /// Test-only: the lock-hold budget this thread's upgrade calls use in
+    /// place of [`UPGRADE_HOLD`].
+    pub(super) static UPGRADE_HOLD_OVERRIDE: std::cell::Cell<Option<std::time::Duration>> =
+        const { std::cell::Cell::new(None) };
 }
 
 /// One upgrade chunk ([`reconcile_index_upgrade_chunk`]).
@@ -10076,21 +10107,18 @@ fn reconcile_index_upgrade_step(app: &HubApp, room: RoomId) -> Result<bool, Scop
     }
     let source = app.store().room_scoped_revision(room)?;
     let job_key = upgrade_key(room);
-    let stored = app
+    // An admission since the last chunk moved the revision but none of the
+    // work done (see `reconcile_index_upgrade_chunk`): the job carries on.
+    let mut job = app
         .store()
         .room_scoped_index_get(Table::IndexMeta, &job_key)?
-        .and_then(|raw| IndexUpgrade::decode(&raw).ok());
-    let mut job = match stored {
-        Some(job) if job.source == source => job,
-        stored => IndexUpgrade {
-            source,
+        .and_then(|raw| IndexUpgrade::decode(&raw).ok())
+        .unwrap_or(IndexUpgrade {
             phase: 0,
             scope: None,
             head: 0,
             chain: None,
-            restarts: stored.map_or(0, |job| job.restarts.saturating_add(1)),
-        },
-    };
+        });
     let mut batch = IndexBatch::new(app, room);
     // Rebuild is a private judging context, never an early Ready stamp. It
     // permits the upgrader to read its already-tagged suffix while ordinary
@@ -10111,8 +10139,8 @@ fn reconcile_index_upgrade_step(app: &HubApp, room: RoomId) -> Result<bool, Scop
     }
     match job.phase {
         0 => {
-            // Invalidate every old resumable accumulator on a source change.
-            // Prefix rows already written are re-judged again after this purge.
+            // Invalidate every old resumable accumulator when the upgrade
+            // starts. Prefix rows already written are re-judged after this purge.
             let (start, end) = (
                 fallout_key(room, RoomScopeId::from_bytes(ZERO_ID), 0),
                 fallout_key(room, RoomScopeId::from_bytes(MAX_ID), u64::MAX),
@@ -11359,6 +11387,7 @@ pub(super) fn simulate_pre_anchor_times_index_for_test(
         &index_meta_key(room_id),
         &IndexMeta {
             version: INDEX_VERSION - 1,
+            body_rules: hub_core::channel_message_payload::BODY_RULES_VERSION,
             fallout_seqno,
         }
         .encode(),

@@ -977,3 +977,88 @@ fn a_channel_app_message_names_its_mode_and_carry_fields() {
         "the carry is one of the message's files"
     );
 }
+
+/// What the body decoder accepts, probed over the payload and reply versions,
+/// every extension field number with a few values (known fields, unknown
+/// even ones it ignores, unknown odd ones it refuses as critical) and the
+/// text bounds, hashed with the bounds themselves.
+fn body_rules_fingerprint() -> String {
+    let text = |text: &str| ChannelMessagePayload {
+        version: WireVersion::new(),
+        text: Some(ChannelMessageText::new(text.to_owned()).unwrap()),
+        attachments: hub_core::bounded::BoundedVec::new(Vec::new()).unwrap(),
+        ext: ChannelMessagePayloadExt::default(),
+    };
+    let body = |payload| {
+        ChannelMessageBody {
+            payload,
+            reply_to: None,
+        }
+        .encode()
+        .unwrap()
+    };
+    let base = body(text("x"));
+    let mut lines = vec![format!(
+        "chars={} text={} refs={} body={}",
+        hub_core::limits::MESSAGE_TEXT_CHARS,
+        CHANNEL_MESSAGE_TEXT_BYTES,
+        CHANNEL_MESSAGE_ATTACHMENT_REFS,
+        CHANNEL_MESSAGE_BODY_BYTES,
+    )];
+    let mut verdict = |name: String, bytes: &[u8]| {
+        lines.push(format!(
+            "{name}={}",
+            ChannelMessageBody::decode(bytes).is_ok()
+        ));
+    };
+    for version in 0..4_u8 {
+        let mut bytes = base.clone();
+        bytes[0] = version;
+        verdict(format!("payload-version-{version}"), &bytes);
+    }
+    for field in 1..=64_u8 {
+        for value in [&[][..], &[0][..], &[1, 0][..], &[1, 1][..]] {
+            let mut bytes = base.clone();
+            let entry_len = 2 + value.len();
+            bytes.push(u8::try_from(entry_len).unwrap());
+            bytes.push(field);
+            bytes.push(u8::try_from(value.len()).unwrap());
+            bytes.extend_from_slice(value);
+            verdict(format!("ext-{field}-{value:?}"), &bytes);
+        }
+    }
+    for version in 0..4_u8 {
+        let mut bytes = base.clone();
+        bytes.push(version);
+        bytes.extend([7; 32]);
+        verdict(format!("reply-version-{version}"), &bytes);
+    }
+    for chars in [CHANNEL_MESSAGE_TEXT_BYTES, CHANNEL_MESSAGE_TEXT_BYTES + 1] {
+        let encoded = ChannelMessageText::new("a".repeat(chars))
+            .ok()
+            .map(|text| text.as_str().to_owned());
+        verdict(
+            format!("text-bytes-{chars}"),
+            &encoded.map_or_else(Vec::new, |encoded| body(text(&encoded))),
+        );
+    }
+    blake3::hash(lines.join("\n").as_bytes())
+        .to_hex()
+        .to_string()
+}
+
+/// `BODY_RULES_VERSION` moves with the decoder: any change to what a body
+/// may be changes this fingerprint, and the pin is updated only together
+/// with a bumped version, so an updated app fetches again what an older one
+/// could not read.
+#[test]
+fn body_rules_version_is_pinned_to_the_decoder() {
+    assert_eq!(
+        (BODY_RULES_VERSION, body_rules_fingerprint().as_str()),
+        (
+            1,
+            "8a95d38a6ceababd8ea03aa16ef25ed7e6efd6b9bd8e36d96373f3703b39e3d4"
+        ),
+        "the message body rules changed: bump BODY_RULES_VERSION and update this pin"
+    );
+}

@@ -1961,7 +1961,8 @@ fn a_rebuild_charges_a_shared_object_once() {
 
 /// A plaintext this build cannot read -- perhaps a newer build's format --
 /// is malformed here and not fetched again while this build runs, but an
-/// updated app (another `INDEX_VERSION`) fetches it again on its rebuild.
+/// app with newer body rules (`BODY_RULES_VERSION`) fetches it again, even
+/// with the same index format.
 #[test]
 fn an_unreadable_plaintext_is_fetched_again_after_an_update() {
     let owner = TestAccount::create("flood-format-owner");
@@ -2011,9 +2012,10 @@ fn an_unreadable_plaintext_is_fetched_again_after_an_update() {
     rebuild(&owner, room_id);
     assert!(reclaimed() && !wanted());
 
-    // An updated app reads the row as an older build's decision.
-    index::IndexBatch::age_reclaim_for_test(owner.app.store(), room_id, digest).unwrap();
-    index::force_stale_for_test(owner.app.store(), room_id).unwrap();
+    // An app updated with new body rules, the index format unchanged, reads
+    // the row as an older build's decision and fetches the object again.
+    index::IndexBatch::simulate_body_rules_bump_for_test(owner.app.store(), room_id, digest)
+        .unwrap();
     rebuild(&owner, room_id);
     assert!(!reclaimed(), "an older build's format verdict is dropped");
     assert!(wanted(), "the object is fetched again");
@@ -2035,8 +2037,8 @@ fn rebuild(account: &TestAccount, room_id: RoomId) {
 
 /// The index upgrade of a busy room finishes: an admission committing
 /// between every pair of chunks -- here the owner's governance, which a
-/// stale index still admits -- starts it over, yet it ends, and charges each
-/// object once.
+/// stale index still admits -- loses none of its progress, no call holds
+/// the room lock past its budget, and each object is charged once.
 #[test]
 fn an_upgrade_finishes_with_admissions_between_every_chunk() {
     let owner = TestAccount::create("flood-busy-owner");
@@ -2077,10 +2079,12 @@ fn an_upgrade_finishes_with_admissions_between_every_chunk() {
     super::test_support::finish_deferred_index(&member.app, room_id);
     index::force_stale_for_test(member.app.store(), room_id).unwrap();
     let lock = member.app.scoped_rooms().room_owner(room_id).unwrap();
+    // No hold budget at all: each call commits one chunk and lets go.
+    index::UPGRADE_HOLD_OVERRIDE.with(|hold| hold.set(Some(std::time::Duration::ZERO)));
     let mut finished = false;
     let mut committed = 0;
     let mut fresh = fresh.into_iter().peekable();
-    for _ in 0..64 {
+    for _ in 0..512 {
         let held_lock = lock.lock().unwrap();
         let done = index::reconcile_index_upgrade_chunk(&member.app, room_id).unwrap();
         drop(held_lock);
@@ -2088,8 +2092,15 @@ fn an_upgrade_finishes_with_admissions_between_every_chunk() {
             finished = true;
             break;
         }
+        assert_eq!(
+            index::UPGRADE_CALL_CHUNKS.with(std::cell::Cell::get),
+            1,
+            "a call holds the room lock no longer than its budget"
+        );
         let Some(operation) = fresh.peek().cloned() else {
-            break;
+            // Every queued admission committed: let the upgrade drain its
+            // remaining chunks without one between them.
+            continue;
         };
         let revision = member.app.store().room_scoped_revision(room_id).unwrap();
         // Once the upgrade queues its chains' fallout, an admission may wait
@@ -2112,10 +2123,8 @@ fn an_upgrade_finishes_with_admissions_between_every_chunk() {
             Err(error) => panic!("admit between chunks: {error:?}"),
         }
     }
-    assert!(
-        committed >= 4,
-        "admissions restarted the upgrade: {committed}"
-    );
+    index::UPGRADE_HOLD_OVERRIDE.with(|hold| hold.set(None));
+    assert!(committed >= 4, "admissions between chunks: {committed}");
     assert!(finished, "the upgrade ends however busy the room is");
     let topic = index::channel_topic(room_id, channel_id).unwrap();
     let operations = lane_operations(&owner, owner_lane);
