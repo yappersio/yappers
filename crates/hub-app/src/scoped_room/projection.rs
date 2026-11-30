@@ -1065,6 +1065,10 @@ pub(crate) struct SpaceWakeMessageFacts {
     pub deleted: bool,
     pub held_for_review: bool,
     pub newcomer: bool,
+    /// External findings 5, B9: a poll whose definition this device does not hold yet, so its
+    /// options cannot be judged: the wake waits for it (asked for here) rather than wake for
+    /// what may be held.
+    pub poll_pending: bool,
 }
 
 /// The message a reply answers (test round 1, T20): the target's create
@@ -2026,9 +2030,11 @@ impl ScopedRoomUseCases {
         // The first page's own finds, read again on every page so a later
         // page leaves them out.
         let mut first: Vec<AccountId> = Vec::new();
-        if member_profiles::local_member_name(&self.app, local_account_id)
-            .is_some_and(|name| member_profiles::name_match(&name, &query).is_some())
-        {
+        // External findings 5, B14: names are searched as the Space shows them, masked, so a
+        // filtered word never finds the member whose name hides it.
+        if member_profiles::local_member_name(&self.app, local_account_id).is_some_and(|name| {
+            member_profiles::name_match(&self.masked(&state, &name), &query).is_some()
+        }) {
             first.push(local_account_id);
         }
         if let Some(lower) = account_prefix_floor(&query) {
@@ -2063,9 +2069,21 @@ impl ScopedRoomUseCases {
             wanted,
             wanted.saturating_mul(4),
         );
+        let shown = member_profiles::member_display_names(
+            &self.app,
+            room_id,
+            &state,
+            local_account_id,
+            found.accounts.iter().copied(),
+        );
         for account_id in found.accounts {
-            // The names rows can hold a member removed a moment ago.
-            if state.is_member(account_id) && !first.contains(&account_id) {
+            // The names rows can hold a member removed a moment ago; a name matches as shown.
+            if state.is_member(account_id)
+                && !first.contains(&account_id)
+                && shown
+                    .get(&account_id)
+                    .is_some_and(|name| member_profiles::name_match(name, &query).is_some())
+            {
                 accounts.push(account_id);
             }
         }
@@ -2126,7 +2144,8 @@ impl ScopedRoomUseCases {
             account_id,
             is_owner: state.owner_account_id() == Some(account_id),
             is_local: account_id == local_account_id,
-            display_name: named.as_ref().map(|(name, _)| name.clone()),
+            // External findings 5, B14: shown masked by the Space's word filter.
+            display_name: named.as_ref().map(|(name, _)| self.masked(state, name)),
             membership_operation_id,
             is_admin: state.is_admin(account_id),
             role_ids,
@@ -2716,6 +2735,7 @@ impl ScopedRoomUseCases {
             deleted: message.deleted,
             held_for_review: false,
             newcomer: message.newcomer,
+            poll_pending: false,
         };
         if facts.deleted {
             return Ok(Some(facts));
@@ -2731,22 +2751,22 @@ impl ScopedRoomUseCases {
                 | MessageBodyRead::Malformed
                 | MessageBodyRead::NeedsNewerVersion => return Ok(Some(facts)),
             };
-        facts.member_refs = body
-            .payload
-            .ext
-            .member_refs
-            .iter()
-            .flat_map(|refs| refs.as_slice())
-            .map(|member| member.account_id)
-            .collect();
-        facts.role_refs = body
-            .payload
-            .ext
-            .role_refs
-            .iter()
-            .flat_map(|refs| refs.as_slice())
-            .map(|role| role.role_id)
-            .collect();
+        // External findings 5, B10: only the references a reader shows wake anyone -- each
+        // usable in the text (`valid_text_refs`) -- the same ones AutoMod's mention limit counts.
+        let usable = body.payload.text.as_ref().map_or_else(Vec::new, |text| {
+            hub_core::channel_message_payload::valid_text_refs(text.as_str(), &body.payload.ext)
+        });
+        for reference in usable {
+            match reference.target {
+                hub_core::channel_message_payload::TextRefTarget::Member(account_id) => {
+                    facts.member_refs.push(account_id);
+                }
+                hub_core::channel_message_payload::TextRefTarget::Role(role_id) => {
+                    facts.role_refs.push(role_id);
+                }
+                hub_core::channel_message_payload::TextRefTarget::Channel(_) => {}
+            }
+        }
         facts.reply_author = body.reply_to.and_then(|reply| {
             self.resolve_message(room_id, channel_id, reply.target_operation_id)
                 .ok()
@@ -2768,6 +2788,41 @@ impl ScopedRoomUseCases {
             &body.payload.ext,
         )?;
         facts.held_for_review = shown.review.is_some();
+        // External findings 5, B9: a poll's question and options hold its message as its text
+        // does, so a held poll wakes nobody.
+        if !facts.held_for_review && body.payload.ext.poll.is_some() {
+            let state = governance::state(&self.app, room_id)?;
+            let topic = index::channel_topic(room_id, channel_id)?;
+            // The stored definition itself, hidden or not: what a reader's card would show.
+            match super::poll_states::definition_store(
+                self.app.store(),
+                topic,
+                create_operation_id,
+            )? {
+                Some(definition) => {
+                    let mut poll = super::ScopedPollView::unresolved();
+                    poll.question = definition.payload.question.as_str().to_owned();
+                    poll.options = definition
+                        .payload
+                        .options
+                        .as_slice()
+                        .iter()
+                        .map(|option| super::ScopedPollOption {
+                            text: option.as_str().to_owned(),
+                            count: 0,
+                            chosen: false,
+                        })
+                        .collect();
+                    facts.held_for_review = self
+                        .filter_poll(&state, room_id, channel_id, create_operation_id, &mut poll)?
+                        .is_some();
+                }
+                None => {
+                    facts.poll_pending = true;
+                    super::poll_sync::want(&self.app, room_id, channel_id, &[create_operation_id]);
+                }
+            }
+        }
         Ok(Some(facts))
     }
 

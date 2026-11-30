@@ -616,6 +616,8 @@ pub(crate) struct ScopedRoomRuntime {
     /// ROOM-D01 holders: whole-bundle fetches this device runs at once, across
     /// every session; see `super::key_bundle_holders::HolderFetchSlots`.
     holder_fetch_slots: super::key_bundle_holders::HolderFetchSlots,
+    /// External findings 5, C15-C17: the blocking-pool lanes session serves run in.
+    pub(super) serve_lanes: super::sync::ServeLanes,
     /// Multi-account Seeder: the budget every seeder shares, set as this app's seeder starts.
     seeder_budget: OnceLock<Arc<crate::SeederBudget>>,
     #[cfg(test)]
