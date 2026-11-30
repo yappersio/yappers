@@ -120,19 +120,26 @@ impl MessageClock {
         Some(held.offset_ms)
     }
 
-    /// The local time `raw_ms`, corrected by the agreed offset while one stands. CLK-A6: an
-    /// agreed offset of a day or more is not applied, save that it may move the time back: a
-    /// clock our servers put that far ahead would sign messages every peer holds as not due
-    /// for as long, so the earlier of the two times stands. A hostile server pair can only
-    /// date this device's messages earlier, which every peer shows.
+    /// The local time `raw_ms`, corrected by the agreed offset while one stands and is
+    /// plausible: the time protocol records (cards, tickets, requests) are signed at.
     #[must_use]
     pub fn now_ms(&self, raw_ms: u64) -> u64 {
-        match self.offset_ms(raw_ms) {
-            Some(offset) => corrected(raw_ms, offset),
-            None => self
-                .held_offset_ms(raw_ms)
-                .map_or(raw_ms, |offset| raw_ms.min(corrected(raw_ms, offset))),
+        self.offset_ms(raw_ms)
+            .map_or(raw_ms, |offset| corrected(raw_ms, offset))
+    }
+
+    /// CLK-A6: the time a message is stamped at, at the local time `raw_ms`: [`Self::now_ms`],
+    /// save that an agreed offset of a day or more may move it back. A clock our servers put
+    /// that far ahead would stamp messages every peer holds as not due for as long, so the
+    /// earlier time stands, but never earlier than the time floor (this build, the last agreed
+    /// time kept), so a hostile server pair cannot date them decades back either.
+    fn stamp_now_ms(&self, raw_ms: u64) -> u64 {
+        if self.offset_ms(raw_ms).is_some() {
+            return self.now_ms(raw_ms);
         }
+        self.held_offset_ms(raw_ms).map_or(raw_ms, |offset| {
+            raw_ms.min(hub_core::time::lift_to_floor(corrected(raw_ms, offset)))
+        })
     }
 
     /// CLK-2: the local time `raw_ms`, or our servers' time while a plausible agreed offset
@@ -157,7 +164,16 @@ impl MessageClock {
     /// newest shown stamp is `greatest_seen` (`hub_core::message_clock::author_stamp`).
     #[must_use]
     pub fn stamp(&self, raw_ms: u64, greatest_seen: Option<u64>) -> u64 {
-        author_stamp(self.now_ms(raw_ms), greatest_seen)
+        let now_ms = self.stamp_now_ms(raw_ms);
+        let stamp = author_stamp(now_ms, greatest_seen);
+        // A stamp moved back still sorts after what the conversation shows, within the floor's
+        // reach past this device's own clock.
+        greatest_seen.map_or(stamp, |seen| {
+            stamp.max(
+                seen.saturating_add(1)
+                    .min(raw_ms.saturating_add(hub_core::message_clock::FLOOR_AHEAD_MS)),
+            )
+        })
     }
 
     /// The agreed offset when it is large enough to tell the user about.
@@ -691,12 +707,34 @@ mod tests {
     fn a_clock_years_ahead_stamps_at_the_agreed_time() {
         let clock = MessageClock::default();
         let year = 365 * 24 * 60 * 60 * 1_000_i64;
-        clock.set(Some(-2 * year), RAW);
-        let agreed = RAW - 2 * year.unsigned_abs();
-        assert_eq!(clock.now_ms(RAW), agreed);
-        assert_eq!(clock.stamp(RAW, None), agreed);
-        clock.set(Some(2 * year), RAW);
-        assert_eq!(clock.now_ms(RAW), RAW);
+        let real = hub_core::time::BUILD_FLOOR_MS + 30 * 24 * 60 * 60 * 1_000;
+        let raw = real + 2 * year.unsigned_abs();
+        clock.set(Some(-2 * year), raw);
+        assert_eq!(clock.stamp(raw, None), real);
+        assert_eq!(clock.now_ms(raw), raw, "protocol times are not moved back");
+        clock.set(Some(2 * year), raw);
+        assert_eq!(clock.stamp(raw, None), raw);
+    }
+
+    /// CLK-A6 review: a server pair putting this clock eighty years ahead moves no protocol
+    /// time and no stamp below the time floor, and an own DM still sorts after the history.
+    #[test]
+    fn a_hostile_offset_moves_nothing_below_the_floor() {
+        let clock = MessageClock::default();
+        let raw = hub_core::time::BUILD_FLOOR_MS + 30 * 24 * 60 * 60 * 1_000;
+        let eighty_years = 80 * 365 * 24 * 60 * 60 * 1_000_i64;
+        clock.set(Some(-eighty_years), raw);
+        assert_eq!(
+            clock.now_ms(raw),
+            raw,
+            "card, ticket and request times stand"
+        );
+        assert!(clock.stamp(raw, None) >= hub_core::time::BUILD_FLOOR_MS);
+        let newest = raw - 60_000;
+        assert!(
+            clock.stamp(raw, Some(newest)) > newest,
+            "an own DM sorts after the history"
+        );
     }
 
     /// The device clock warning without our servers: three peers signing well ahead of this
