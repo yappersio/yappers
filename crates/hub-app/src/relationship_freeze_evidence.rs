@@ -253,6 +253,11 @@ fn lane_entries(
                     let Some(event) = events.get(&event_id) else {
                         break;
                     };
+                    // One entry holds at most a lane epoch: a full epoch's path leaves its
+                    // anchor out, which a holder of the epoch before links without.
+                    if path.len() == RELATIONSHIP_LANE_EVENTS && !path.contains_key(&event_id) {
+                        break;
+                    }
                     if path.insert(event_id, event.clone()).is_some() {
                         break;
                     }
@@ -264,9 +269,6 @@ fn lane_entries(
                         body.lane_predecessor()
                     };
                 }
-            }
-            if path.len() > RELATIONSHIP_LANE_EVENTS {
-                return Err("a frozen lane's events exceed one entry".into());
             }
             let mut lane_events: Vec<_> = path.into_values().collect();
             lane_events.sort_by_key(hub_core::relationship::event_sort_key);

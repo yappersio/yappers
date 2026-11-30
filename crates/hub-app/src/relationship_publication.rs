@@ -844,7 +844,7 @@ fn reconstruct_current_lane(
         .collect::<std::collections::BTreeMap<_, _>>();
     if let Some(retained) = store
         .relationships()
-        .load_lane(staging.local_account, selector)?
+        .load_lane_recent(staging.local_account, selector)?
     {
         for event in retained.events {
             if let Some(previous) = union.insert(event.unsigned.event_id, event.clone())

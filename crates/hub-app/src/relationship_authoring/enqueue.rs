@@ -29,7 +29,7 @@ impl FriendRequestAuthoring<'_> {
             .app
             .store()
             .relationships()
-            .load_lane(local_account, selector)?
+            .load_lane_recent(local_account, selector)?
             .map_or_else(Vec::new, |lane| lane.events);
         let head = lane_events
             .iter()

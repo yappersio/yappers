@@ -3623,8 +3623,11 @@ async fn one_device_makes_two_hundred_relationship_transitions_with_one_peer() {
 async fn keep_changing_one_relationship(cycles: u64, epochs: usize) {
     let alice = local_account(ALICE_WORDS, "m19-alice", 11).await;
     let bob = local_account(BOB_WORDS, "m19-bob", 41).await;
+    // The signatures each cycle verifies: new events only, never the history (flat per action).
+    let mut verified_per_cycle = Vec::new();
     for cycle in 0_u64..cycles {
         let at_ms = 10_000 + cycle * 10_000;
+        let verified_before = hub_viewbase::relationship_signature_verifications();
         befriend(
             &alice,
             &bob,
@@ -3661,7 +3664,21 @@ async fn keep_changing_one_relationship(cycles: u64, epochs: usize) {
         }
         assert_eq!(contact_state(&bob, alice.account_id), None, "cycle {cycle}");
         assert_eq!(contact_state(&alice, bob.account_id), None, "cycle {cycle}");
+        verified_per_cycle
+            .push(hub_viewbase::relationship_signature_verifications() - verified_before);
     }
+    eprintln!("signature verifications per cycle: {verified_per_cycle:?}");
+    let early = verified_per_cycle[1..6].iter().copied().max().unwrap();
+    assert!(
+        early > 0,
+        "the cycles verify their signatures on this thread"
+    );
+    assert!(
+        verified_per_cycle[6..]
+            .iter()
+            .all(|later| *later <= early + 8),
+        "signature work per action grows with history: {verified_per_cycle:?}"
+    );
     let lane_events = bob
         .app
         .store()

@@ -115,7 +115,11 @@ fn owned_removal_with(
         device_id: device.device_id(),
         device_generation: device.generation(),
     };
-    let Some(lane) = app.store().relationships().load_lane(account, selector)? else {
+    let Some(lane) = app
+        .store()
+        .relationships()
+        .load_lane_recent(account, selector)?
+    else {
         return Ok(false);
     };
     if !lane.events.iter().any(|stored| stored == target) {

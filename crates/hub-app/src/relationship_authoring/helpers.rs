@@ -382,28 +382,9 @@ pub(super) fn active_lane_proof(
     reduction: &hub_viewbase::RelationshipLaneReduction,
     event: &SignedRelationshipEvent,
 ) -> Result<RelationshipLaneProofCarrier, AcceptFriendRequestError> {
-    let epoch = event.unsigned.id_body.lane_epoch();
-    let mut events: Vec<_> = reduction
-        .verified_events()
-        .iter()
-        .filter(|candidate| {
-            let body = &candidate.unsigned.id_body;
-            body.lane_epoch() == epoch
-                || (epoch != 0 && body.lane_epoch() == epoch - 1 && body.closes_lane_epoch())
-        })
-        .cloned()
-        .collect();
-    // Only the anchor this epoch's first accepted event names.
-    let anchor = reduction
-        .accepted()
-        .iter()
-        .find(|candidate| candidate.unsigned.id_body.lane_position() == (epoch, 1))
-        .and_then(|first| first.unsigned.id_body.lane_predecessor());
-    events.retain(|candidate| {
-        candidate.unsigned.id_body.lane_epoch() == epoch
-            || Some(candidate.unsigned.event_id) == anchor
-    });
-    events.sort_by_key(hub_core::relationship::event_sort_key);
+    let events = reduction
+        .proof_events(event.unsigned.event_id)
+        .ok_or(AcceptFriendRequestError::EventRejected)?;
     Ok(RelationshipLaneProofCarrier::active(
         RelationshipLaneProof {
             version: WireVersion::new(),

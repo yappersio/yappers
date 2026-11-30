@@ -319,9 +319,13 @@ fn lane_head<'a>(
         }) else {
             break;
         };
-        if successors
-            .get(&Some(head.unsigned.event_id))
-            .is_some_and(|next| next.len() > 1)
+        // As the lane reducer: the start must lie past the chain's end (the chain holding its
+        // own place or the one before it is fork evidence), and a forked chain ends here.
+        let (epoch, seq) = next_start.unsigned.id_body.lane_position();
+        if head.unsigned.id_body.lane_position() >= (epoch, seq.saturating_sub(1))
+            || successors
+                .get(&Some(head.unsigned.event_id))
+                .is_some_and(|next| next.len() > 1)
         {
             break;
         }

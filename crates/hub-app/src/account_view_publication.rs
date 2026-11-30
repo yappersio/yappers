@@ -1813,12 +1813,41 @@ fn relationship_records(
         .relationship
         .clone()
         .ok_or(AccountViewPublicationError::EvidenceMismatch)?;
+    // A relationship document is immutable bytes; every reduction of its pair reads it again.
+    // Its records decode once per process for the exact bytes (cost per action stays flat).
+    let digest = *blake3::hash(&document.bytes).as_bytes();
+    if let Some((heads, records)) = DOCUMENT_RECORDS
+        .lock()
+        .ok()
+        .and_then(|held| held.get(&digest).cloned())
+    {
+        if heads != document.heads {
+            return Err(AccountViewPublicationError::EvidenceMismatch);
+        }
+        return Ok(records.as_ref().clone());
+    }
     let mut relationship = RelationshipDocument::load(descriptor, &document.bytes)?;
-    if relationship.save()?.heads != document.heads {
+    let heads = relationship.save()?.heads;
+    if heads != document.heads {
         return Err(AccountViewPublicationError::EvidenceMismatch);
     }
-    Ok(relationship.records()?)
+    let records = relationship.records()?;
+    if let Ok(mut held) = DOCUMENT_RECORDS.lock() {
+        if held.len() >= DOCUMENT_RECORDS_HELD {
+            held.clear();
+        }
+        held.insert(digest, (heads, std::sync::Arc::new(records.clone())));
+    }
+    Ok(records)
 }
+
+type HeldRecords = (
+    Vec<[u8; 32]>,
+    std::sync::Arc<Vec<hub_core::relationship_publication::RelationshipDocumentRecord>>,
+);
+static DOCUMENT_RECORDS: std::sync::Mutex<BTreeMap<[u8; 32], HeldRecords>> =
+    std::sync::Mutex::new(BTreeMap::new());
+const DOCUMENT_RECORDS_HELD: usize = 256;
 
 fn build_evidence_frontier(
     evidence: &UntrustedAccountViewEvidence,
