@@ -20,6 +20,7 @@ permissions = [
   "allow-add-dropped-dm-attachments",
   "allow-add-dropped-space-attachments",
   "allow-answer-pairing-words",
+  "allow-answer-yapp-storage-quota",
   "allow-app-lock",
   "allow-app-password-remove",
   "allow-app-password-set",

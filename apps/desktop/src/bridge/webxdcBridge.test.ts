@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  answerYappStorageQuota,
   parseWebxdcAppRoom,
   parseWebxdcChannelInstance,
   parseWebxdcDraft,
@@ -74,6 +75,16 @@ describe("mini app bridge", () => {
       description: null, author: null, homepage: null, categories: [], l10n: {},
       icon: "assets/icon.svg", storageQuotaBytes: null,
     })).toThrow();
+  });
+
+  it("records the accepted Yapp storage quota", async () => {
+    vi.mocked(invoke).mockResolvedValue(null);
+    await answerYappStorageQuota("a".repeat(64), 1_048_576);
+    expect(invoke).toHaveBeenCalledWith("answer_yapp_storage_quota", {
+      bundleHash: "a".repeat(64),
+      bytes: 1_048_576,
+    });
+    await expect(answerYappStorageQuota("short", 1)).rejects.toThrow();
   });
 
   it("reads a sendToChat draft for a DM or a Space channel", () => {

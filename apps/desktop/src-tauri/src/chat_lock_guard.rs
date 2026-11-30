@@ -1001,6 +1001,7 @@ pub(crate) const FREE: &[&str] = &[
     "get_connected_peers",
     "get_content_resource_settings",
     "storage_snapshot",
+    "answer_yapp_storage_quota",
     "get_desktop_build_provenance",
     "get_dm_history_sync_status",
     "get_network_diagnostic",

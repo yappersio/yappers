@@ -334,6 +334,13 @@ export async function webxdcManifest(instance: string, expectedBundleHash: strin
   }));
 }
 
+/** Record the effective storage quota the person accepted for this bundle. */
+export async function answerYappStorageQuota(bundleHash: string, bytes: number): Promise<void> {
+  if (!SHA256.test(bundleHash)) throw new BridgeValidationError("Yapp bundle hash is invalid");
+  assertSafeCount(bytes, "Yapp storage quota");
+  await invoke("answer_yapp_storage_quota", { bundleHash, bytes });
+}
+
 /** Send one verified `.xdc` into a DM as a new instance. */
 export async function webxdcSendInstance(peerAccountId: string, fileName: string, bundle: Uint8Array): Promise<string> {
   assertScopedId(peerAccountId, "peerAccountId");

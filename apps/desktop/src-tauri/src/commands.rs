@@ -1820,6 +1820,22 @@ pub async fn preview_content_resource_settings(
 }
 
 #[tauri::command]
+pub fn answer_yapp_storage_quota(
+    bundle_hash: String,
+    bytes: u64,
+    state: Active,
+) -> Result<(), CommandError> {
+    let hash: [u8; 32] = data_encoding::HEXLOWER
+        .decode(bundle_hash.as_bytes())
+        .ok()
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or_else(|| CommandError::from_code("webxdc_bundle_changed"))?;
+    state
+        .answer_yapp_storage_quota(&hash, bytes)
+        .map_err(Into::into)
+}
+
+#[tauri::command]
 pub async fn storage_snapshot(state: Active) -> Result<StorageSnapshotResponse, CommandError> {
     state.storage_snapshot().await.map_err(Into::into)
 }

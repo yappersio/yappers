@@ -63,6 +63,7 @@ pub(crate) const ALLOWED_WHILE_LOCKED: &[&str] = &[
     "get_connected_peers",
     "get_content_resource_settings",
     "storage_snapshot",
+    "answer_yapp_storage_quota",
     "get_conversation_page",
     "get_conversation_page_around",
     "get_conversation_placeholders",

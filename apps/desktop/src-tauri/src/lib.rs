@@ -871,6 +871,7 @@ pub fn run() {
             commands::storage_delete,
             commands::storage_unshare,
             commands::storage_prune,
+            commands::answer_yapp_storage_quota,
             commands::get_activity_page,
             commands::retry_delivery,
             commands::cancel_delivery,

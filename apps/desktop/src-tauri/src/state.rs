@@ -212,6 +212,7 @@ pub use packet::{
 };
 mod content;
 mod storage;
+mod yapp_storage;
 pub use content::{
     ContentCacheClearedResponse, ContentCacheUsageResponse, ContentResourcePolicyInput,
     ContentResourcePreviewResponse, ContentResourceSettingsResponse,
@@ -807,6 +808,9 @@ pub struct DesktopState {
     /// This account's answer to the mini-app catalog's GitHub IP notice (see
     /// `state/webxdc_catalog.rs`).
     webxdc_catalog: DesktopWebxdcCatalog,
+    /// The effective storage quota agreed to for each Yapp bundle
+    /// (`state/yapp_storage.rs`).
+    yapp_storage: yapp_storage::DesktopYappStorage,
     /// This account's sticker catalog consent and generation (see
     /// `state/sticker_catalog.rs`).
     sticker_catalog: DesktopStickerCatalog,
@@ -2362,6 +2366,7 @@ impl DesktopState {
         let push_settings =
             DesktopPushSettings::open(app.store().data_dir(), connection_privacy.is_private());
         let webxdc_catalog = DesktopWebxdcCatalog::open(app.store().data_dir());
+        let yapp_storage = yapp_storage::DesktopYappStorage::open(app.store().data_dir());
         let sticker_catalog = DesktopStickerCatalog::open(app.store().data_dir());
         let mirror_spaces = DesktopMirrorSpaces::open(app.store().data_dir());
         let space_wake_wakers = DesktopSpaceWakers::open(app.store().data_dir());
@@ -2484,6 +2489,7 @@ impl DesktopState {
             poke_settings,
             push_settings,
             webxdc_catalog,
+            yapp_storage,
             sticker_catalog,
             backup_production: backup_production::BackupProduction::default(),
             mirror_spaces,

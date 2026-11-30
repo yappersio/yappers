@@ -11,6 +11,7 @@ import type { DmAttachmentSnapshot } from "../../bridge/backend";
 import type { ScopedMessageAttachment } from "../../bridge/scopedMessageDto";
 import type { ChatKey } from "../groups/chatModel";
 import {
+  answerYappStorageQuota,
   webxdcAppRoom,
   webxdcChannelInstance,
   webxdcInstances,
@@ -21,7 +22,7 @@ import {
   type WebxdcInstance,
 } from "../../bridge/webxdcBridge";
 import { catalogSourceOf } from "./catalogSources";
-import { decideWebxdcGate, decideWebxdcQuota } from "./webxdcGate";
+import { decideWebxdcGate, decideWebxdcQuota, WEBXDC_STORAGE_HOST_MAX_BYTES } from "./webxdcGate";
 import { webxdcTrust } from "./webxdcTrust";
 
 /**
@@ -408,20 +409,31 @@ export function trustWebxdcApp(declaredQuotaBytes: number | null = null): void {
   if (gate === null || gate.step !== "trust") return;
   const hash = gate.request.instance.bundleHash;
   webxdcTrust.trust(hash, gateAppName(gate.request));
-  const quota = decideWebxdcQuota(declaredQuotaBytes, webxdcTrust.quota(hash));
-  if (quota !== null) {
-    webxdcStore.setState({ gate: { ...gate, step: "storage", quota } });
-    return;
+  if (declaredQuotaBytes !== null) {
+    const effective = Math.min(declaredQuotaBytes, WEBXDC_STORAGE_HOST_MAX_BYTES);
+    const quota = decideWebxdcQuota(declaredQuotaBytes, webxdcTrust.quota(hash));
+    if (quota !== null) {
+      webxdcStore.setState({ gate: { ...gate, step: "storage", quota } });
+      return;
+    }
+    // A lower declaration applies without a question; the host keeps the
+    // lower cap for the next open.
+    void answerYappStorageQuota(hash, effective).catch(() => undefined);
   }
   webxdcStore.setState({ gate: null });
   startWebxdcRunner(gate.request);
 }
 
 /** The storage card's OK: remember the quota, then open the app. */
-export function acceptWebxdcQuota(): void {
+export async function acceptWebxdcQuota(): Promise<void> {
   const gate = webxdcStore.getState().gate;
   if (gate === null || gate.step !== "storage" || gate.quota === undefined) return;
   webxdcTrust.grantQuota(gate.request.instance.bundleHash, gate.quota.nowBytes);
+  try {
+    await answerYappStorageQuota(gate.request.instance.bundleHash, gate.quota.nowBytes);
+  } catch {
+    // The UI remembers it too; a failed host write asks again next open.
+  }
   webxdcStore.setState({ gate: null });
   startWebxdcRunner(gate.request);
 }
