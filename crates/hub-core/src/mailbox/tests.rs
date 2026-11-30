@@ -147,7 +147,7 @@ fn largest_copy_and_full_frozen_inner_fit_the_single_frame_class() {
     const {
         assert!(Inner::STRUCTURAL_MAX_BYTES + 4 + 16 < 278528);
     }
-    assert_eq!(request::RequestPlain::MAX_BODY_BYTES + 4 + 16, 3658);
+    assert_eq!(request::RequestPlain::MAX_BODY_BYTES + 4 + 16, 3692);
 }
 
 #[test]

@@ -47,6 +47,8 @@ pub struct AcceptedPairRelationshipEvent {
     pub provenance: RelationshipEventProvenance,
     /// The signed creation time of the event, by its author device's clock.
     pub created_at_ms: u64,
+    /// For a request node: the earlier node of the same requester it supersedes.
+    pub supersedes: Option<RelationshipEventId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -546,6 +548,7 @@ fn collect_events(
                 causal_parents: edges.clone(),
                 provenance: accepted.provenance().clone(),
                 created_at_ms: event.unsigned.id_body.created_at_ms,
+                supersedes: None,
             },
             body,
             edges,
@@ -822,6 +825,29 @@ fn refuse_reopened_requests(
     let mut closures = BTreeMap::<RequestKey, Vec<RelationshipEventId>>::new();
     let mut acceptances = BTreeMap::<RequestKey, Vec<RelationshipEventId>>::new();
     let mut key_events = BTreeMap::<RequestKey, BTreeSet<RelationshipEventId>>::new();
+    // A request node a later node of the same requester names is superseded (causally, never
+    // by clock): it closes like a withdrawn request, and no acceptance of it counts. Every held
+    // node's naming counts, so supersession is transitive over the nodes held.
+    for (event_id, status) in statuses.iter() {
+        let event = &events[event_id];
+        if *status != EventStatus::Accepted
+            || event.body.kind() != PublicRelationshipEventKind::Requested
+        {
+            continue;
+        }
+        let Some(named) = event.accepted.supersedes else {
+            continue;
+        };
+        if let Some(target) = events.get(&named)
+            && target.body.kind() == PublicRelationshipEventKind::Requested
+            && target.accepted.event_account == event.accepted.event_account
+        {
+            closures
+                .entry(request_key(target, events))
+                .or_default()
+                .push(*event_id);
+        }
+    }
     for (event_id, status) in statuses.iter() {
         if *status != EventStatus::Accepted {
             continue;
@@ -842,6 +868,10 @@ fn refuse_reopened_requests(
                 .push(*event_id),
             PublicBody::Requested { .. } => {}
         }
+    }
+    for closure_ids in closures.values_mut() {
+        closure_ids.sort_unstable();
+        closure_ids.dedup();
     }
     let mut refused = Vec::new();
     for (key, closure_ids) in &closures {

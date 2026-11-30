@@ -2,7 +2,8 @@
 use super::*;
 use crate::relationship_test_support::{
     TestEvent, accepted, accepted_after, account, direction, event_id, numbered_request,
-    removal_of, removed, request_id, requested, unknown_kind, withdrawn,
+    removal_of, removed, request_id, requested, requested_at, requested_superseding, unknown_kind,
+    withdrawn,
 };
 
 /// VB-2: 1,500 open requests whose acceptances are chained (each names the previous one)
@@ -486,4 +487,100 @@ fn in_next_epoch(event: TestEvent, closing: &TestEvent) -> TestEvent {
     body.ext = RelationshipEventIdExtensions::at(1, Some(closing));
     event.unsigned.event_id = derive_relationship_event_id(body).unwrap();
     TestEvent::Lane(event)
+}
+
+/// Rule 2.1 (causal supersession), test 1: a request signed while its device's clock ran
+/// years ahead, then withdrawn, never blocks a later request from a correct clock: the later
+/// node names it, and nothing compares clocks.
+#[test]
+fn a_far_future_request_never_blocks_a_later_one_from_a_correct_clock() {
+    let local = account(1);
+    let peer = account(2);
+    let years_ahead = requested_at(local, peer, 1, 10 * 365 * 24 * 60 * 60 * 1000);
+    let withdrawal = withdrawn(local, peer, &years_ahead, 2);
+    let later = requested_superseding(local, peer, 3, 5_000, &years_ahead);
+    let pending = reduce(
+        local,
+        peer,
+        direction(
+            local,
+            peer,
+            vec![years_ahead.clone(), withdrawal.clone(), later.clone()],
+        ),
+        direction(peer, local, vec![]),
+    );
+    let contact = pending.contact().unwrap();
+    assert_eq!(contact.state, ContactState::PENDING);
+    assert_eq!(contact.request_id, Some(request_id(&later)));
+
+    let acceptance = accepted(peer, local, &later, 4);
+    let friends = reduce(
+        local,
+        peer,
+        direction(local, peer, vec![years_ahead, withdrawal, later]),
+        direction(peer, local, vec![acceptance]),
+    );
+    assert_eq!(friends.contact().unwrap().state, ContactState::ACCEPTED);
+}
+
+/// Rule 2.1, test 2: two sibling devices request at once, neither holding the other's node;
+/// both nodes stay live and the peer's acceptance of either one stands.
+#[test]
+fn a_sibling_race_leaves_both_requests_live() {
+    let local = account(1);
+    let peer = account(2);
+    let first = requested(local, peer, 1);
+    let withdrawal = withdrawn(local, peer, &first, 2);
+    let left = requested_superseding(local, peer, 3, 30, &first);
+    let right = requested_superseding(local, peer, 4, 31, &first);
+    for chosen in [&left, &right] {
+        let acceptance = accepted(peer, local, chosen, 5);
+        let result = reduce(
+            local,
+            peer,
+            direction(
+                local,
+                peer,
+                vec![
+                    first.clone(),
+                    withdrawal.clone(),
+                    left.clone(),
+                    right.clone(),
+                ],
+            ),
+            direction(peer, local, vec![acceptance]),
+        );
+        let contact = result.contact().unwrap();
+        assert_eq!(contact.state, ContactState::ACCEPTED);
+        assert_eq!(contact.request_id, Some(request_id(chosen)));
+    }
+}
+
+/// Rule 2.1: a superseded request is closed, transitively: an acceptance of a node a later
+/// node names, directly or through another node, does not count (replay safety once its own
+/// closure is pruned).
+#[test]
+fn an_acceptance_of_a_superseded_request_does_not_count() {
+    let local = account(1);
+    let peer = account(2);
+    let oldest = requested(local, peer, 1);
+    let middle = requested_superseding(local, peer, 2, 20, &oldest);
+    let newest = requested_superseding(local, peer, 3, 30, &middle);
+    for replayed in [&oldest, &middle] {
+        let acceptance = accepted(peer, local, replayed, 4);
+        let result = reduce(
+            local,
+            peer,
+            direction(
+                local,
+                peer,
+                vec![oldest.clone(), middle.clone(), newest.clone()],
+            ),
+            direction(peer, local, vec![acceptance.clone()]),
+        );
+        let contact = result.contact().unwrap();
+        assert_eq!(contact.state, ContactState::PENDING);
+        assert_eq!(contact.request_id, Some(request_id(&newest)));
+        assert!(result.rejected_event(event_id(&acceptance)).is_some());
+    }
 }

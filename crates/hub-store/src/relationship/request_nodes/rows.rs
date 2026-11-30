@@ -27,18 +27,18 @@ pub(super) fn get<T: ReadableTable<&'static [u8], &'static [u8]>>(
     peer: AccountId,
     node: hub_core::ids::RelationshipEventId,
     table: &T,
-) -> Result<Option<hub_core::codec::CanonicalBytes<RequestPlain, 3638>>, RelationshipStoreError> {
+) -> Result<Option<hub_core::codec::CanonicalBytes<RequestPlain, 3672>>, RelationshipStoreError> {
     let key = key(local, peer, node.as_bytes());
     let Some(value) = table.get(key.as_slice())? else {
         return Ok(None);
     };
-    if value.value().len() > 3638 {
+    if value.value().len() > 3672 {
         return Err(RelationshipStoreError::Corrupt(
             "relationship request row length",
         ));
     }
     let bytes =
-        hub_core::codec::CanonicalBytes::<RequestPlain, 3638>::from_bytes_preserving_unknown(
+        hub_core::codec::CanonicalBytes::<RequestPlain, 3672>::from_bytes_preserving_unknown(
             value.value().to_vec(),
         )
         .map_err(|_| RelationshipStoreError::Corrupt("relationship request row encoding"))?;
