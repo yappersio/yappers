@@ -84,6 +84,8 @@ const ROOT_FILES: &[&str] = &[
     // Each slot's page-storage namespace after a purge the page could not finish.
     crate::web_storage_purge::WEB_STORAGE_EPOCH_FILE,
     "web-storage-epochs.json.tmp",
+    crate::web_storage_purge::WEB_STORAGE_EPOCH_FLOOR_FILE,
+    "web-storage-epoch-floor.json.tmp",
     // The device-wide signed-catalog rollback floor, beside the accounts it covers.
     crate::state::STICKER_CATALOG_FLOOR_FILE,
 ];

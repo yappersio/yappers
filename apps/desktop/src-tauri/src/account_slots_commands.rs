@@ -123,13 +123,8 @@ pub async fn accounts_bind_ui(app: AppHandle) -> Result<AccountBinding, CommandE
         .bind_ui_after_swap()
         .await
         .map_err(CommandError::from_code)?;
-    let storage_epoch = match crate::account_slots::SlotId::parse(&slot) {
-        Ok(id) => crate::web_storage_purge::epoch(host.root(), &id).map_err(|error| {
-            tracing::warn!(%error, "the page storage epoch is unreadable; the bind waits");
-            CommandError::from_code("account_storage_purge_pending")
-        })?,
-        Err(_) => 0,
-    };
+    let storage_epoch = crate::account_slots::SlotId::parse(&slot)
+        .map_or(0, |id| crate::web_storage_purge::epoch(host.root(), &id));
     Ok(AccountBinding {
         slot,
         session_id: session_id.to_string(),

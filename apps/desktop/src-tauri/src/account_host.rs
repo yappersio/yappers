@@ -573,12 +573,7 @@ impl AccountHost {
                     },
                 )
         });
-        // A slot whose page-storage namespace cannot be read now never binds (re-review 1):
-        // it might bind into an old account's namespace.
-        let epoch_unreadable = self
-            .current_slot()
-            .is_some_and(|slot| crate::web_storage_purge::epoch(&self.root, &slot).is_err());
-        if pending_bind || epoch_unreadable {
+        if pending_bind {
             return Err("account_storage_purge_pending");
         }
         Ok(self.bind_ui())
@@ -1760,6 +1755,7 @@ impl AccountHost {
             crate::account_slots::PUSH_ROUTES_FILE,
             crate::web_storage_purge::WEB_STORAGE_PURGE_FILE,
             crate::web_storage_purge::WEB_STORAGE_EPOCH_FILE,
+            crate::web_storage_purge::WEB_STORAGE_EPOCH_FLOOR_FILE,
         ] {
             let path = self.root.join(name);
             match std::fs::remove_file(&path) {
