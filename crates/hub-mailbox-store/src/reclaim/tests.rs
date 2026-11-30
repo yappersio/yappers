@@ -274,25 +274,56 @@ fn write_record(f: &Fixture, at: ClockSample, revision: u8) {
     }
 }
 
-/// Review 2026-11-30: a bare sign-in used to count as being seen, so an
-/// unestablished fleet that signed in every 20 days kept its records,
-/// grants and rosters forever. Only real use counts now: such an allocation
-/// is fully reclaimed after the idle window and its records and grants go.
+/// Review 2026-11-30 (round 5): a quiet new user with one device who opens
+/// the app daily but whom nobody messages was fully reclaimed after 21 days
+/// even on an empty store. With room a sign-in keeps them seen.
 #[test]
-fn a_fleet_that_only_signs_in_is_reclaimed_after_the_idle_window() {
+fn a_sign_in_only_user_on_a_store_with_room_is_never_reclaimed() {
+    let f = Fixture::new(1);
+    write_record(&f, f.clock, 1);
+    for day in 1..=60 {
+        sign_in(&f, days_later(&f, day));
+        if day % 10 == 0 {
+            maintain(&f, days_later(&f, day), 16);
+        }
+    }
+    assert!(installed(&f), "a quiet user on a store with room stays");
+    assert!(
+        !f.store
+            .is_established(f.allocation, days_later(&f, 60))
+            .unwrap(),
+        "signing in never counts toward standing"
+    );
+}
+
+/// Review 2026-11-30: under pressure a bare sign-in does not count as being
+/// seen, so an unestablished fleet that signs in every 20 days is fully
+/// reclaimed after the idle window and its records and grants go.
+#[test]
+fn a_fleet_that_only_signs_in_is_reclaimed_under_pressure() {
     let f = Fixture::new(1);
     write_record(&f, f.clock, 1);
     assert!(f.store.read(counters::global).unwrap().record_bytes > 0);
+    fill_control(&f);
     sign_in(&f, days_later(&f, 20));
     maintain(&f, days_later(&f, 20), 16);
     assert!(installed(&f), "not idle long enough");
     sign_in(&f, days_later(&f, UNESTABLISHED_IDLE_DAYS + 1));
     maintain(&f, days_later(&f, UNESTABLISHED_IDLE_DAYS + 1), 64);
-    assert!(!installed(&f), "signing in is not use");
+    assert!(!installed(&f), "under pressure signing in is not use");
     assert_eq!(grants_left(&f), 0);
-    let global = f.store.read(counters::global).unwrap();
-    assert_eq!(global.record_bytes, 0);
-    assert_eq!(global.allocations, 0);
+    assert_eq!(f.store.read(counters::global).unwrap().record_bytes, 0);
+}
+
+/// The full tier never takes an established user, under pressure or not.
+#[test]
+fn an_established_user_is_never_fully_reclaimed() {
+    let f = Fixture::new(1);
+    f.establish();
+    fill_control(&f);
+    maintain(&f, days_later(&f, UNESTABLISHED_IDLE_DAYS + 5), 64);
+    assert!(installed(&f));
+    assert_eq!(grants_left(&f), 1);
 }
 
 /// A real user who writes on distinct days becomes established through the

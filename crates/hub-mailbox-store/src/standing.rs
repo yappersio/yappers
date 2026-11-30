@@ -11,10 +11,20 @@
 //!
 //! Real use is what costs the owner something and a person using the app
 //! does anyway: an own-history copy or a record written. A bare sign-in
-//! (reading the inbox, a control round trip) is **not** real use, so a fleet
-//! that only signs in now and then is never seen as alive (`reclaim.rs`) and
-//! never ages into standing. Deliveries through the allocation's grants keep
-//! it seen as well.
+//! (reading the inbox, a control round trip) is **not** real use: it never
+//! counts toward standing, and it keeps an allocation seen for reclaim only
+//! while the store has room (`reclaim.rs`), so a quiet new user who opens
+//! the app daily is never reclaimed on an empty store, while a fleet that
+//! only signs in is reclaimed once the store is filling. Deliveries through
+//! the allocation's grants keep it seen as well. The row also keeps the last
+//! sign-in day for that.
+//!
+//! Faked real use (say one tiny record every 20 days) is accepted: it keeps
+//! an allocation seen and can, over 30 days and several distinct days, make
+//! it established. What such an allocation holds stays bounded by its plan
+//! limits, by the refusal of unestablished growth past the pressure line and
+//! by the fair share once established (`fair.rs`); it costs the attacker real
+//! writes on distinct days for every member of the fleet.
 //!
 //! An allocation is **established** when either holds:
 //! - it was installed at least [`ESTABLISHED_AGE_DAYS`] ago, had real use on
@@ -59,7 +69,7 @@ pub(crate) const INBOUND_ENTRIES: usize = 4;
 /// Distinct aged grants needed to be established by traffic.
 pub(crate) const INBOUND_SOURCES: usize = 2;
 const ENTRY_BYTES: usize = 40;
-const HEAD_BYTES: usize = 24;
+const HEAD_BYTES: usize = 32;
 const ROW_BYTES: usize = HEAD_BYTES + INBOUND_ENTRIES * ENTRY_BYTES;
 
 /// One grant that delivered: its id, the first and last delivery days and
@@ -93,6 +103,8 @@ pub(crate) struct Standing {
     pub(crate) active: u64,
     /// Distinct service days of real use.
     pub(crate) active_days: u64,
+    /// The last service day a device signed in (no real use needed).
+    pub(crate) signed_in: u64,
     pub(crate) inbound: [Option<Inbound>; INBOUND_ENTRIES],
 }
 
@@ -102,6 +114,7 @@ impl Standing {
             installed,
             active: installed,
             active_days: 0,
+            signed_in: installed,
             inbound: [None; INBOUND_ENTRIES],
         }
     }
@@ -111,6 +124,7 @@ impl Standing {
         words.extend_from_slice(&self.installed.to_be_bytes());
         words.extend_from_slice(&self.active.to_be_bytes());
         words.extend_from_slice(&self.active_days.to_be_bytes());
+        words.extend_from_slice(&self.signed_in.to_be_bytes());
         for entry in self.inbound {
             match entry {
                 // First days are stored plus one, so an all-zero entry is empty.
@@ -140,6 +154,7 @@ impl Standing {
         let mut standing = Self::new(word(0)?);
         standing.active = word(8)?;
         standing.active_days = word(16)?;
+        standing.signed_in = word(24)?;
         for (index, slot) in standing.inbound.iter_mut().enumerate() {
             let at = HEAD_BYTES + index * ENTRY_BYTES;
             if let Some(first) = word(at + 16)?.checked_sub(1) {
@@ -166,6 +181,16 @@ impl Standing {
         self.entries()
             .map(|entry| entry.last)
             .fold(self.active, u64::max)
+    }
+
+    /// The last service day the allocation was seen for reclaim: with room
+    /// a sign-in counts, under pressure only real use and deliveries do.
+    pub(crate) fn seen(self, pressure: bool) -> u64 {
+        if pressure {
+            self.last_seen()
+        } else {
+            self.last_seen().max(self.signed_in)
+        }
     }
 
     /// Real use on enough distinct days, the last of them the full age after
@@ -260,6 +285,17 @@ pub(crate) fn install(tx: &WriteTransaction, allocation: AllocationId) -> Result
         save(tx, allocation, Standing::new(today))?;
     }
     Ok(())
+}
+
+/// A device of the allocation signed in today. Writes at most once per
+/// service day; never counts toward standing (see the module).
+pub(crate) fn mark_sign_in(tx: &WriteTransaction, allocation: AllocationId) -> Result<()> {
+    mark(tx, allocation, |standing, today| {
+        (standing.signed_in < today).then_some(Standing {
+            signed_in: today,
+            ..standing
+        })
+    })
 }
 
 /// The allocation had real use today (an own-history copy or a record

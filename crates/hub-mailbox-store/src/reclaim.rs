@@ -6,7 +6,10 @@
 //! allocations that are not established today:
 //!
 //! - **Never established** (`Standing::ever_established`) after
-//!   [`UNESTABLISHED_IDLE_DAYS`] idle: reclaimed completely. Its admission
+//!   [`UNESTABLISHED_IDLE_DAYS`] unseen: reclaimed completely. While the
+//!   store has room a sign-in counts as seen, so a quiet new user who opens
+//!   the app daily stays; past the pressure line only real use and
+//!   deliveries count, so a fleet that only signs in goes. Its admission
 //!   binding goes first, so every request for it stops at once; then its rows
 //!   go in bounded turns, bulk content first (copies), grants next, records
 //!   and identity last; finally its counts. A returning user enrolls again
@@ -88,8 +91,10 @@ impl Store {
         if standing.established(today) {
             return Ok(None);
         }
+        // With room a sign-in keeps a quiet new user seen; under pressure
+        // only real use and deliveries do (`Standing::seen`).
         if !standing.ever_established()
-            && today.saturating_sub(standing.last_seen()) >= UNESTABLISHED_IDLE_DAYS
+            && today.saturating_sub(standing.seen(pressure)) >= UNESTABLISHED_IDLE_DAYS
         {
             return Ok(Some(FULL));
         }
