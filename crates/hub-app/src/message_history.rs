@@ -132,6 +132,9 @@ pub struct ConversationMessage {
     pub pinned_by_me: bool,
     /// #182: a friend's shared copy, never counted as unread.
     pub friend_copy: bool,
+    /// The author forwarded this DM from another chat (its even field 32): a label only, which
+    /// names neither the original author nor the chat.
+    pub forwarded: bool,
 }
 
 /// One message of the shared pinned list (#142), with when it was pinned and
@@ -295,6 +298,8 @@ pub(crate) struct OpenedDirectMessage {
     pub(crate) gif_invalid: bool,
     /// The DM's sticker marker, kept only when [`sticker_fits`] its file.
     pub(crate) sticker: Option<StickerMarker>,
+    /// The DM carries the forwarded label.
+    pub(crate) forwarded: bool,
 }
 
 impl OpenedDirectMessage {
@@ -394,6 +399,39 @@ pub struct ConversationPlaceholder {
 pub struct DirectMessageDraft {
     pub content_type: ContentType,
     pub payload: Vec<u8>,
+}
+
+impl DirectMessageDraft {
+    /// This draft labelled as forwarded from another chat: the DM's even extension field 32, a
+    /// display-only label that names neither the original author nor the chat (an older build
+    /// shows the DM without it). Only a DM with text or with files is forwarded; a poll's
+    /// fallback, a mini app and every other content type are
+    /// [`MessageHistoryError::NotForwardable`]. The id salt, and so the delivery id, stays.
+    pub fn into_forwarded(self) -> Result<Self, MessageHistoryError> {
+        let payload = match self.content_type.as_str() {
+            DIRECT_MESSAGE_CONTENT_TYPE => {
+                let mut body = decode_canonical_body::<DirectMessage>(&self.payload)?;
+                if body.ext.poll.is_some() {
+                    return Err(MessageHistoryError::NotForwardable);
+                }
+                body.ext.forwarded = Some(());
+                encode_canonical_body(&body)?
+            }
+            DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE => {
+                let mut body = decode_canonical_body::<DirectMessageAttachments>(&self.payload)?;
+                if body.ext.app.is_some() {
+                    return Err(MessageHistoryError::NotForwardable);
+                }
+                body.ext.forwarded = Some(());
+                encode_canonical_body(&body)?
+            }
+            _ => return Err(MessageHistoryError::NotForwardable),
+        };
+        Ok(Self {
+            content_type: self.content_type,
+            payload,
+        })
+    }
 }
 
 /// A poll's fallback message and the definition it owes, which the
@@ -1711,6 +1749,7 @@ impl<'app> MessageHistoryUseCases<'app> {
                 gif: None,
                 gif_invalid: false,
                 sticker: None,
+                forwarded: false,
             });
             let poll_marker = body.poll;
             let direction = message.direction();
@@ -1769,6 +1808,7 @@ impl<'app> MessageHistoryUseCases<'app> {
                     .map_or(0, |pin| pin.changed_at_ms),
                 pinned_by_me: pin.is_some_and(|pin| pin.pinned && pin.actor == local_account),
                 friend_copy: message.is_friend_copy(),
+                forwarded: body.forwarded,
             });
         }
         Ok(ConversationHistoryPage {
@@ -1933,6 +1973,7 @@ pub(crate) fn open_archived(
             let body = decode_canonical_body::<DirectMessage>(&body)?;
             OpenedDirectMessage {
                 poll: body.ext.poll.is_some(),
+                forwarded: body.ext.forwarded.is_some(),
                 text: body.text.into_inner(),
                 attachments: Vec::new(),
                 gif: None,
@@ -1949,6 +1990,7 @@ pub(crate) fn open_archived(
                 .filter(|marker| sticker_fits(marker, &attachments));
             OpenedDirectMessage {
                 poll: false,
+                forwarded: body.ext.forwarded.is_some(),
                 text: body.text.into_inner(),
                 attachments,
                 gif: None,
@@ -1966,6 +2008,7 @@ pub(crate) fn open_archived(
                 gif: valid.then(|| body.gif.into()),
                 gif_invalid: !valid,
                 sticker: None,
+                forwarded: false,
             }
         }
     })
@@ -2112,6 +2155,9 @@ pub enum MessageHistoryError {
     /// sticker bound, or an invalid marker.
     #[error("the sticker does not fit its file")]
     InvalidSticker,
+    /// Only a DM with text or with files can be labelled forwarded.
+    #[error("this message cannot be forwarded")]
+    NotForwardable,
     #[error(transparent)]
     Canonical(#[from] CanonicalWireError),
     #[error(transparent)]

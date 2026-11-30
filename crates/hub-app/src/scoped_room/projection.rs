@@ -1027,6 +1027,9 @@ pub struct ScopedMessageView {
     /// and components"); `None` when it carries neither. A reader draws them only for an
     /// author whose card marks it automated; an edit replaces them for everyone.
     pub bot_rich: Option<Box<super::ScopedBotRich>>,
+    /// The author forwarded this message from another chat (the create's even field 32): a
+    /// label only, which names neither the original author nor the chat.
+    pub forwarded: bool,
 }
 
 /// One live item of a Space's sticker pack (test round 1, GIFs, design
@@ -2960,6 +2963,7 @@ impl ScopedRoomUseCases {
                 thread: None,
                 bot_command: None,
                 bot_rich: None,
+                forwarded: false,
             });
         }
         let Some(current) = &message.current else {
@@ -2987,6 +2991,7 @@ impl ScopedRoomUseCases {
                 thread: None,
                 bot_command: None,
                 bot_rich: None,
+                forwarded: false,
             });
         };
         let edited = current.unsigned.operation_id != create_operation_id;
@@ -3056,6 +3061,7 @@ impl ScopedRoomUseCases {
                     components: ext.components.clone(),
                 })
             }),
+            forwarded: ext.forwarded.is_some(),
         })
     }
 
@@ -3562,6 +3568,8 @@ pub(super) fn shown_revision(
     // is in, and which command it runs.
     ext.thread = create.payload.ext.thread;
     ext.bot_command = create.payload.ext.bot_command;
+    // Only the create says whether the message was forwarded.
+    ext.forwarded = create.payload.ext.forwarded;
     ChannelMessageBody {
         payload: ChannelMessagePayload {
             ext,
