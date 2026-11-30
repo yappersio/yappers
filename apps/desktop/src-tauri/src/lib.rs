@@ -171,6 +171,7 @@ mod scoped_commands;
 mod scoped_expressions_commands;
 #[cfg(feature = "gui")]
 mod scoped_moderation_commands;
+mod scoped_onboarding_commands;
 #[cfg(feature = "gui")]
 mod scoped_role_commands;
 #[cfg(feature = "gui")]
@@ -1120,6 +1121,9 @@ pub fn run() {
             scoped_moderation_commands::scoped_set_new_member_wait,
             scoped_moderation_commands::scoped_time_out_member,
             scoped_moderation_commands::scoped_set_join_guard,
+            scoped_onboarding_commands::scoped_space_onboarding,
+            scoped_onboarding_commands::scoped_set_space_onboarding,
+            scoped_onboarding_commands::scoped_accept_space_onboarding,
             scoped_moderation_commands::scoped_mass_deny,
             scoped_moderation_commands::scoped_recent_joins,
             scoped_moderation_commands::scoped_send_pacing,

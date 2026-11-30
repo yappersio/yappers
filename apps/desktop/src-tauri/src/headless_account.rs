@@ -245,6 +245,31 @@ impl HeadlessAccount {
         });
         let mut events = headless_runtime::start_services(&self.state);
         tokio::spawn(async move { while events.recv().await.is_some() {} });
+        // Space onboarding: a bot is never held; its host accepts for it in
+        // every Space whose governance changed (docs/design/space-onboarding.md).
+        let mut changes = self.state.subscribe_state_invalidations();
+        let state = Arc::clone(&self.state);
+        tokio::spawn(async move {
+            loop {
+                let invalidation = match changes.recv().await {
+                    Ok(invalidation) => invalidation,
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => return,
+                };
+                let rooms: std::collections::BTreeSet<_> = invalidation
+                    .scopes
+                    .as_slice()
+                    .iter()
+                    .filter_map(|scope| match scope {
+                        hub_app::StateInvalidationScope::Space { room_id } => Some(*room_id),
+                        _ => None,
+                    })
+                    .collect();
+                for room_id in rooms {
+                    state.accept_space_onboarding_as_bot(room_id).await;
+                }
+            }
+        });
         headless_runtime::network_start(&self.state).await;
     }
 

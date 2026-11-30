@@ -1758,6 +1758,8 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         E::NotABot => ScopedErrorKind::NotABot,
         E::InvalidBotMessage => ScopedErrorKind::InvalidInput,
         E::InvalidGif => ScopedErrorKind::InvalidInput,
+        E::OnboardingInvalid => ScopedErrorKind::InvalidInput,
+        E::OnboardingChanged => ScopedErrorKind::Rejected,
         E::InvalidSticker => ScopedErrorKind::StickerInvalid,
         E::StickerTooLarge => ScopedErrorKind::StickerTooLarge,
         E::ExpressionsFull { .. } => ScopedErrorKind::ExpressionsFull,
