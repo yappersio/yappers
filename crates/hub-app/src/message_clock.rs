@@ -70,9 +70,9 @@ struct PeerAhead {
 }
 
 /// How many distinct peer accounts must sign ahead of this clock by more than the allowed skew
-/// before the device is told its clock is behind without our servers: one peer's clock may be
-/// wrong, two agreeing are evidence.
-const PEER_EVIDENCE_ACCOUNTS: usize = 2;
+/// before the device is told its clock is behind without our servers: one or two peers' clocks
+/// (or two hostile members) may be wrong, three agreeing are evidence.
+const PEER_EVIDENCE_ACCOUNTS: usize = 3;
 /// How long one peer's evidence stands.
 const PEER_EVIDENCE_MAX_AGE: Duration = Duration::from_secs(60 * 60);
 /// The peer accounts whose evidence is kept; the oldest goes first. Memory only.
@@ -120,28 +120,37 @@ impl MessageClock {
         Some(held.offset_ms)
     }
 
-    /// The local time `raw_ms`, corrected by the agreed offset while one stands.
+    /// The local time `raw_ms`, corrected by the agreed offset while one stands. CLK-A6: an
+    /// agreed offset of a day or more is not applied, save that it may move the time back: a
+    /// clock our servers put that far ahead would sign messages every peer holds as not due
+    /// for as long, so the earlier of the two times stands. A hostile server pair can only
+    /// date this device's messages earlier, which every peer shows.
     #[must_use]
     pub fn now_ms(&self, raw_ms: u64) -> u64 {
-        self.offset_ms(raw_ms)
-            .map_or(raw_ms, |offset| corrected(raw_ms, offset))
+        match self.offset_ms(raw_ms) {
+            Some(offset) => corrected(raw_ms, offset),
+            None => self
+                .held_offset_ms(raw_ms)
+                .map_or(raw_ms, |offset| raw_ms.min(corrected(raw_ms, offset))),
+        }
     }
 
-    /// CLK-2: the local time `raw_ms`, or our servers' time while an agreed offset stands and
-    /// puts it later, however far: the clock governance judges records dated ahead against.
-    /// It is never earlier than `raw_ms`, so a server pair can make this device admit a record
-    /// dated ahead sooner, never refuse one its own clock admits; the offset's day bound
-    /// ([`Self::offset_ms`]) guards stamps, which this does not move.
+    /// CLK-2: the local time `raw_ms`, or our servers' time while a plausible agreed offset
+    /// ([`Self::offset_ms`], under a day, as stamps use) stands and puts it later: the clock
+    /// governance judges records dated ahead against. Never earlier than `raw_ms`, and never
+    /// more than a day past it, so a server pair, even a hostile one, can make this device admit
+    /// a record dated ahead at most a day early and never refuse one its own clock admits.
     #[must_use]
     pub fn gate_now_ms(&self, raw_ms: u64) -> u64 {
-        self.held_offset_ms(raw_ms)
+        self.offset_ms(raw_ms)
             .map_or(raw_ms, |offset| raw_ms.max(corrected(raw_ms, offset)))
     }
 
-    /// CLK-1: whether our servers agree on the time at the local time `raw_ms`, by any offset.
+    /// CLK-1: whether our servers agree on the time at the local time `raw_ms` by a plausible
+    /// offset ([`Self::offset_ms`]).
     #[must_use]
     pub fn agrees(&self, raw_ms: u64) -> bool {
-        self.held_offset_ms(raw_ms).is_some()
+        self.offset_ms(raw_ms).is_some()
     }
 
     /// The stamp of a message written at the local time `raw_ms` in a conversation whose
@@ -238,6 +247,11 @@ impl MessageClock {
     #[cfg(test)]
     pub(crate) fn set_for_test(&self, offset_ms: i64, raw_at_ms: u64) {
         self.set(Some(offset_ms), raw_at_ms);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn clear_for_test(&self) {
+        self.set(None, 0);
     }
 
     fn set(&self, offset_ms: Option<i64>, raw_at_ms: u64) {
@@ -584,15 +598,50 @@ mod tests {
 
     const RAW: u64 = 1_760_000_000_000;
 
-    /// The device clock warning without our servers: two peers signing well ahead of this
-    /// clock say it is behind; one does not, nor records within the skew; the warning lapses
+    /// CLK-2, review MAJOR 1: an agreed offset of a day or more moves no gate and agrees on
+    /// nothing, whichever way; a plausible one moves the gate forward only.
+    #[test]
+    fn the_gate_follows_a_plausible_offset_only() {
+        let clock = MessageClock::default();
+        let year = 365 * 24 * 60 * 60 * 1_000_i64;
+        clock.set(Some(80 * year), RAW);
+        assert_eq!(clock.gate_now_ms(RAW), RAW);
+        assert!(!clock.agrees(RAW));
+        clock.set(Some(60 * 60 * 1_000), RAW);
+        assert_eq!(clock.gate_now_ms(RAW), RAW + 60 * 60 * 1_000);
+        assert!(clock.agrees(RAW));
+        clock.set(Some(-60 * 60 * 1_000), RAW);
+        assert_eq!(
+            clock.gate_now_ms(RAW),
+            RAW,
+            "never earlier than the local clock"
+        );
+    }
+
+    /// CLK-A6: a clock our servers put years ahead does not stamp messages years ahead: the
+    /// agreed time stands; one they put years behind keeps its own time.
+    #[test]
+    fn a_clock_years_ahead_stamps_at_the_agreed_time() {
+        let clock = MessageClock::default();
+        let year = 365 * 24 * 60 * 60 * 1_000_i64;
+        clock.set(Some(-2 * year), RAW);
+        let agreed = RAW - 2 * year.unsigned_abs();
+        assert_eq!(clock.now_ms(RAW), agreed);
+        assert_eq!(clock.stamp(RAW, None), agreed);
+        clock.set(Some(2 * year), RAW);
+        assert_eq!(clock.now_ms(RAW), RAW);
+    }
+
+    /// The device clock warning without our servers: three peers signing well ahead of this
+    /// clock say it is behind; two do not, nor records within the skew; the warning lapses
     /// when the clock is set right, and an agreed server time speaks instead of peers.
     #[test]
-    fn two_peers_signing_ahead_warn_of_a_clock_behind() {
+    fn three_peers_signing_ahead_warn_of_a_clock_behind() {
         let clock = MessageClock::default();
         let hour = 60 * 60 * 1_000;
         let first = AccountId::from_bytes([1; 32]);
         let second = AccountId::from_bytes([2; 32]);
+        let third = AccountId::from_bytes([3; 32]);
         assert!(
             !clock.note_peer_signed(first, RAW + 60_000, RAW),
             "within the skew"
@@ -601,8 +650,12 @@ mod tests {
             !clock.note_peer_signed(first, RAW + 2 * hour, RAW),
             "one peer"
         );
+        assert!(
+            !clock.note_peer_signed(second, RAW + 3 * hour, RAW),
+            "two peers"
+        );
         assert_eq!(clock.notice(RAW), None);
-        assert!(clock.note_peer_signed(second, RAW + hour, RAW));
+        assert!(clock.note_peer_signed(third, RAW + hour, RAW));
         assert_eq!(
             clock.notice(RAW),
             Some(ClockNotice {
@@ -614,6 +667,7 @@ mod tests {
         assert_eq!(clock.notice(RAW + hour), None);
         clock.note_peer_signed(first, RAW + 2 * hour, RAW);
         clock.note_peer_signed(second, RAW + 2 * hour, RAW);
+        clock.note_peer_signed(third, RAW + 2 * hour, RAW);
         clock.set(Some(-60_000), RAW);
         assert_eq!(
             clock.notice(RAW),

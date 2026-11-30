@@ -625,28 +625,28 @@ pub(super) struct GovernanceStep {
 /// device's clock plus the future-dated slack while our servers agree it is
 /// right (`governance::own_chain_bound_ms`; `None` keeps the step as it is,
 /// since a clock far behind cannot be told from records signed far ahead
-/// without them). A record of this device's
-/// chain signed while its clock was far ahead is held `FutureDated` by every
-/// member, and by this device too once its clock is set right, so a record
-/// resting on it would wait with it until real time reaches that date. The
-/// step therefore never rests on a record dated past the bound: it follows
-/// the chain back to the newest own record within it (or starts the chain
-/// afresh) and goes on from there, or from the newest own record within the
-/// bound an earlier such step already wrote, which is a head of the scope;
-/// and it names no head dated past the bound. The record so signed is a
+/// without them). A record of this device's chain signed while its clock was
+/// far ahead is held `FutureDated` by every member, and by this device too
+/// once its clock is set right, so a record resting on it would wait with it
+/// until real time reaches that date. When the step's previous record is
+/// dated past the bound, the step goes on from the chain's newest record
+/// within it instead (`newest_within`, the evaluator's own index of the chain,
+/// so after the first such step every later one continues that branch
+/// linearly, whatever names it meanwhile), or starts the chain afresh when
+/// every record of it is dated past the bound and it is held from its first;
+/// a chain it cannot read back that far is refused politely. It names no
+/// parent dated past the bound. The first record so signed is one
 /// same-sequence fork of the far-dated one, which governance judges like any
 /// fork; members that never held the far-dated record see a linear chain.
-/// Its floor is therefore within the bound as well, so a corrected clock
-/// signs records every member admits now. One read per named parent, as the
-/// floor needs; the walk and the head scan run only after such a clock.
+/// Its floor is within the bound as well, so a corrected clock signs records
+/// every member admits now. One read per named parent, as the floor needs.
 pub(super) fn governance_step(
     store: &Store,
     scope: RoomScopeIdBody,
-    account_id: AccountId,
-    device: &DeviceKeyBundle,
     batch: &[SignedRoomScopedOperation],
     step: (u64, Option<RoomOperationId>, RoomOperationCausalParents),
     bound_ms: Option<u64>,
+    newest_within: &dyn Fn(&hub_core::ids::ChainRef, u64) -> Option<(u64, RoomOperationId, u64)>,
 ) -> Result<GovernanceStep, ScopedRoomError> {
     let bound_ms = bound_ms.unwrap_or(u64::MAX);
     let scope_id = derive_room_scope_id(&scope)?;
@@ -662,57 +662,37 @@ pub(super) fn governance_step(
         };
     let (mut author_seq, mut previous, parents) = step;
     let mut previous_at = 0;
-    let mut walked = false;
-    let mut at = previous;
-    while let Some(id) = at {
-        let Some(operation) = signed(id)? else {
-            break;
-        };
+    if let Some(id) = previous
+        && let Some(operation) = signed(id)?
+    {
         let body = &operation.unsigned.id_body;
         if body.created_at_ms <= bound_ms {
             previous_at = body.created_at_ms;
-            if walked {
-                previous = Some(id);
-                author_seq = body
-                    .author_seq
-                    .checked_add(1)
-                    .ok_or(ScopedRoomError::AuthorSequenceExhausted)?;
+        } else {
+            let chain = hub_room::governance_chain_ref(body).ok_or(ScopedRoomError::Rejected(
+                ScopedRejectReason::InvalidPayload,
+            ))?;
+            match newest_within(&chain, bound_ms) {
+                Some((seq, resumed, signed_at)) => {
+                    author_seq = seq
+                        .checked_add(1)
+                        .ok_or(ScopedRoomError::AuthorSequenceExhausted)?;
+                    previous = Some(resumed);
+                    previous_at = signed_at;
+                }
+                None => {
+                    // Every record of the chain held is dated past the bound: start afresh
+                    // only when the chain is held back to its first record.
+                    let mut at = body.previous_operation_id;
+                    while let Some(earlier) = at {
+                        let Some(operation) = signed(earlier)? else {
+                            return Err(ScopedRoomError::Pending { missing: 1 });
+                        };
+                        at = operation.unsigned.id_body.previous_operation_id;
+                    }
+                    (author_seq, previous) = (1, None);
+                }
             }
-            break;
-        }
-        walked = true;
-        at = body.previous_operation_id;
-        if at.is_none() {
-            (author_seq, previous) = (1, None);
-        }
-    }
-    if walked {
-        let own = |body: &RoomScopedOperationIdBody| {
-            body.author_account_id == account_id
-                && body.author_device_id == device.device_id()
-                && body.author_device_generation == device.generation()
-        };
-        let heads = store.room_scoped_heads(scope_id, genesis_generation_id(scope_id)?)?;
-        let mut resumed: Option<(u64, RoomOperationId, u64)> = None;
-        for head in heads {
-            let Some(operation) = store.room_scoped_durable_operation(scope_id, head)? else {
-                continue;
-            };
-            let body = &operation.unsigned.id_body;
-            if own(body)
-                && body.created_at_ms <= bound_ms
-                && body.author_seq >= author_seq
-                && resumed.is_none_or(|(seq, id, _)| (body.author_seq, head) > (seq, id))
-            {
-                resumed = Some((body.author_seq, head, body.created_at_ms));
-            }
-        }
-        if let Some((seq, id, created_at_ms)) = resumed {
-            author_seq = seq
-                .checked_add(1)
-                .ok_or(ScopedRoomError::AuthorSequenceExhausted)?;
-            previous = Some(id);
-            previous_at = created_at_ms;
         }
     }
     let mut floor_ms = previous_at;

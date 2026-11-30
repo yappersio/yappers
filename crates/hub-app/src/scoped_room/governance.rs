@@ -1193,6 +1193,16 @@ fn current<'slot>(
     room_id: RoomId,
     slot: &'slot mut Option<RoomGovernance>,
 ) -> Result<&'slot mut RoomGovernance, ScopedRoomError> {
+    // CLK-2: an evaluator whose clock an agreed server time moved past what
+    // admission allows now (the offset lapsed, the clock was set back) loads
+    // again on this clock, so no server-derived time stays in it.
+    if let Some(governance) = slot.as_ref()
+        && !governance.foreign()
+        && governance.uncommitted.is_none()
+        && governance.now_ms > admission_now_ms(app)?.saturating_add(FUTURE_DATED_MS)
+    {
+        *slot = None;
+    }
     if let Some(governance) = slot.as_ref() {
         let generation = app.store().database_generation();
         if governance.generation != generation {
@@ -1297,6 +1307,17 @@ fn with<T>(
         super::reporting::permissions_changed(app, room_id, None, &state, true);
     }
     result
+}
+
+/// Test-only: the clock `room_id`'s loaded evaluator judges future-dated
+/// records against, if it is loaded.
+#[cfg(test)]
+pub(super) fn evaluator_now_ms(app: &HubApp, room_id: RoomId) -> Option<u64> {
+    let slot = app.scoped_room_runtime.governances().slot(room_id);
+    slot.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .map(|governance| governance.now_ms)
 }
 
 /// Test-only: drops `room_id`'s evaluator, so the next use reloads it from
@@ -1633,20 +1654,6 @@ fn sign_with_pending(
     };
     let real_ms = admission_now_ms(app)?;
     let bound_ms = own_chain_bound_ms(app);
-    let authoring::GovernanceStep {
-        author_seq,
-        previous,
-        causal_parents,
-        floor_ms,
-    } = authoring::governance_step(
-        app.store(),
-        scope,
-        account_id,
-        device,
-        batch,
-        (author_seq, previous, causal_parents),
-        bound_ms,
-    )?;
     let envelope = match scope.channel_id {
         Some(channel_id) if control.kind != RoomScopedControlKind::CHANNEL_CREATED => {
             authoring::channel_grant_authority(room_id, channel_id)?
@@ -1682,6 +1689,19 @@ fn sign_with_pending(
     // The author's own record is not future-dated to itself, but its clock
     // never moves the evaluator's past what admission would allow.
     governance.advance(real_ms.max(now_ms.min(real_ms.saturating_add(FUTURE_DATED_MS))));
+    let authoring::GovernanceStep {
+        author_seq,
+        previous,
+        causal_parents,
+        floor_ms,
+    } = authoring::governance_step(
+        app.store(),
+        scope,
+        batch,
+        (author_seq, previous, causal_parents),
+        bound_ms,
+        &|chain, at_most_ms| governance.evaluator.chain_newest_within(chain, at_most_ms),
+    )?;
     let draft = GovernanceDraft {
         scope,
         author_account_id: account_id,
@@ -2179,10 +2199,17 @@ fn lacking(
     }
 }
 
-/// The device clock warning: what `candidates`' signed times, other accounts' only, say of
-/// this device's raw clock ([`crate::message_clock::MessageClock::note_peer_signed`]); the
-/// account's runtime is told when the warning changed.
-fn note_peer_times(app: &HubApp, candidates: &[SignedRoomScopedOperation]) {
+/// The device clock warning: what `candidates`' signed times say of this device's raw clock
+/// ([`crate::message_clock::MessageClock::note_peer_signed`]), counting only records whose
+/// signatures verified and whose author is another current member of the room by `state`, so a
+/// stranger's records say nothing. They are read before admission: a record dated past the
+/// allowed skew is never admitted, which is the very evidence. The account's runtime is told
+/// when the warning changed.
+fn note_peer_times(
+    app: &HubApp,
+    candidates: &[SignedRoomScopedOperation],
+    state: &GovernanceState,
+) {
     let Some(raw_ms) = admission_raw_ms(app) else {
         return;
     };
@@ -2192,7 +2219,7 @@ fn note_peer_times(app: &HubApp, candidates: &[SignedRoomScopedOperation]) {
     let mut changed = false;
     for operation in candidates {
         let body = &operation.unsigned.id_body;
-        if body.author_account_id != local {
+        if body.author_account_id != local && state.is_member(body.author_account_id) {
             changed |= app.message_clock().note_peer_signed(
                 body.author_account_id,
                 body.created_at_ms,
@@ -2218,7 +2245,6 @@ pub(super) fn admit(
     candidates: Vec<SignedRoomScopedOperation>,
     origins: &BTreeMap<RoomOperationId, AccountId>,
 ) -> Result<AdmittedGovernance, ScopedRoomError> {
-    note_peer_times(app, &candidates);
     let governances = app.scoped_room_runtime.governances();
     let now = Instant::now();
     // What each peer may still have rejected this window, spent as the
@@ -2239,6 +2265,7 @@ pub(super) fn admit(
         *guard = None;
     }
     let governance = current(app, room_id, &mut guard)?;
+    note_peer_times(app, &candidates, &governance.read());
     governance.begin();
     // ADR 0066 key custody: which candidates this device holds already, so
     // only a record first stored now may be marked as arrived after removal.

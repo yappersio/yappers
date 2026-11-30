@@ -1502,6 +1502,18 @@ impl GovernanceEvaluator {
         !self.future_dated.is_empty()
     }
 
+    /// CLK-1: the newest record of `chain`, present or stubbed, signed at or
+    /// before `at_most_ms`, as `(sequence, id, signed time)`: where an author
+    /// whose own chain holds records dated far ahead goes on from.
+    #[must_use]
+    pub fn chain_newest_within(
+        &self,
+        chain: &hub_core::ids::ChainRef,
+        at_most_ms: u64,
+    ) -> Option<(u64, RoomOperationId, u64)> {
+        self.graph.chain_newest_within(chain, at_most_ms)
+    }
+
     /// A stored record's verdict.
     #[must_use]
     pub fn verdict(&self, operation_id: RoomOperationId) -> Option<&GovernanceVerdict> {
