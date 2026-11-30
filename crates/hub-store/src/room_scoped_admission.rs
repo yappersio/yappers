@@ -80,12 +80,13 @@ use std::{
 use crate::{
     Store, StoreError, room_scoped_durable,
     room_scoped_index::{
-        RoomScopedIndexDelta, RoomScopedIndexTable, apply_index_delta_in_write,
-        apply_index_delta_with_chain_rows, gov_stubs_key,
+        RoomScopedIndexDelta, apply_index_delta_with_chain_rows,
         physical::{AUTHOR_TIP_ROWS, HEAD_ROWS, REVISION_ROWS},
     },
     room_scoped_lane_floor, schema,
 };
+#[cfg(test)]
+use crate::room_scoped_index::{RoomScopedIndexTable, apply_index_delta_in_write, gov_stubs_key};
 #[cfg(any(test, feature = "test-support", feature = "swarm-hooks"))]
 use hub_core::room_scoped_operation::SignedRoomScopedOperation;
 use hub_core::{
@@ -784,6 +785,10 @@ enum AdmissionFault {
     CorruptFirstOperation,
 }
 
+/// Test-only: deletes `operation_ids` of `scope_id` and applies `index` in
+/// `write`, as a pruned store looks (no production path removes a stored
+/// operation: never-brick SP-6 derives lane fork tops from what is held).
+#[cfg(test)]
 fn prune_in_write(
     write: &redb::WriteTransaction,
     scope_id: RoomScopeId,
@@ -1337,40 +1342,6 @@ impl Store {
         };
         commit_durable_write(self, write)?;
         Ok(deleted)
-    }
-
-    /// Prunes `operation_ids` of `scope_id` (P-SPACE-CHECKPOINTS SC4b):
-    /// deletes their durable rows and applies `index` in one immediately
-    /// durable write. `index` must put each one's `GOV_STUBS` row, so
-    /// every walk that meets it stops there ([`crate::room_scoped_held_from`])
-    /// instead of failing; an operation without one is refused before
-    /// anything is written. The caller prunes only operations a retained
-    /// one may name, never a head. A repeated prune deletes nothing new.
-    /// Freeze decision 2026-11-13: must gain no production caller before finality ships (P-SPACE-CHECKPOINTS, "Freeze decisions").
-    pub fn prune_room_scoped_operations(
-        &self,
-        scope_id: RoomScopeId,
-        operation_ids: &[RoomOperationId],
-        index: &RoomScopedIndexDelta,
-    ) -> Result<(), RoomScopedAdmissionError> {
-        if let Some(&operation_id) = operation_ids.iter().find(|&&operation_id| {
-            let key = gov_stubs_key(scope_id, operation_id);
-            !matches!(
-                index.written(RoomScopedIndexTable::GovStubs, &key),
-                Some(Some(_))
-            )
-        }) {
-            return Err(RoomScopedAdmissionError::PruneWithoutStub { operation_id });
-        }
-        let mut write = self.database().begin_write()?;
-        configure_durable_write(&mut write)?;
-        match prune_in_write(&write, scope_id, operation_ids, index) {
-            Ok(()) => commit_durable_write(self, write)?,
-            Err(error) => {
-                return Err(error);
-            }
-        }
-        Ok(())
     }
 
     /// A bounded listing of a scope's admitted operations, in the durable
@@ -2001,8 +1972,6 @@ pub enum RoomScopedAdmissionError {
         "room scoped admission promoted operation row does not stably re-read back as the bytes just written"
     )]
     StableReadMismatch,
-    #[error("room scoped prune of {operation_id:?} puts no stub to stand in for it")]
-    PruneWithoutStub { operation_id: RoomOperationId },
 }
 
 store_error_from_redb!(RoomScopedAdmissionError);
@@ -2706,69 +2675,6 @@ mod tests {
             );
         }
         index
-    }
-
-    /// P-SPACE-CHECKPOINTS SC4b: a pruned operation's stub stops the closure
-    /// walk, and a prune without a stub writes nothing.
-    #[test]
-    fn closure_walks_stop_at_a_pruned_operations_stub() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(Some(dir.path())).unwrap();
-        let account = Account::new(FIRST_MNEMONIC, 1, 1);
-        let scope_id = derive_room_scope_id(&scope_log_scope(ROOM)).unwrap();
-        let generation_id = room_scoped_durable::genesis_generation_id(scope_id).unwrap();
-        let mut ids = Vec::new();
-        for seq in 1..=4_u64 {
-            let operation = commit_message(&store, &account, seq, ids.last().copied(), seq as u8);
-            ids.push(operation.unsigned.operation_id);
-        }
-        assert_eq!(
-            store
-                .room_scoped_admission_operations(scope_id, generation_id, 64)
-                .unwrap()
-                .len(),
-            4
-        );
-
-        let error = store
-            .prune_room_scoped_operations(scope_id, &ids[..2], &stubs_for(scope_id, &ids[..1]))
-            .unwrap_err();
-        assert!(matches!(
-            error,
-            RoomScopedAdmissionError::PruneWithoutStub { operation_id } if operation_id == ids[1]
-        ));
-        assert!(
-            store
-                .room_scoped_durable_operation(scope_id, ids[0])
-                .unwrap()
-                .is_some()
-        );
-
-        store
-            .prune_room_scoped_operations(scope_id, &ids[..2], &stubs_for(scope_id, &ids[..2]))
-            .unwrap();
-        assert!(
-            store
-                .room_scoped_durable_operation(scope_id, ids[0])
-                .unwrap()
-                .is_none()
-        );
-        let kept: Vec<RoomOperationId> = store
-            .room_scoped_admission_operations(scope_id, generation_id, 64)
-            .unwrap()
-            .iter()
-            .map(|operation| operation.unsigned.operation_id)
-            .collect();
-        let mut expected = ids[2..].to_vec();
-        expected.sort_unstable();
-        assert_eq!(kept, expected);
-        let heads = store.room_scoped_heads(scope_id, generation_id).unwrap();
-        let durable: Vec<RoomOperationId> = store
-            .room_scoped_durable_closure(scope_id, &heads, &[], 64)
-            .unwrap()
-            .into_keys()
-            .collect();
-        assert_eq!(durable, expected);
     }
 
     /// A missing operation with no stub is still a broken store, not a
