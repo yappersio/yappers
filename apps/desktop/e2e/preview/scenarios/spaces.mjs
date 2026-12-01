@@ -148,6 +148,30 @@ export const SPACES_SCENARIOS = [
     world: "default",
     route: `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`,
   },
+  // The channel search's in-place field: open after its expansion, then dismissed by a press
+  // outside it (the old field stayed open until Escape).
+  {
+    id: "spaces-channel-search",
+    world: "default",
+    route: `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`,
+    steps: [
+      { kind: "click-target", selector: '[data-scope="space-search-field"][data-part="trigger"]' },
+      { kind: "wait-for", selector: '[data-scope="space-search-field"][data-part="field"] input' },
+      { kind: "wait", ms: 260 },
+    ],
+  },
+  {
+    id: "spaces-channel-search-dismissed",
+    world: "default",
+    route: `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`,
+    steps: [
+      { kind: "click-target", selector: '[data-scope="space-search-field"][data-part="trigger"]' },
+      { kind: "wait-for", selector: '[data-scope="space-search-field"][data-part="field"] input' },
+      { kind: "wait", ms: 260 },
+      { kind: "click-target", selector: '[data-scope="channel-header"][data-part="title"]' },
+      { kind: "wait-for", selector: '[data-scope="space-search-field"][data-part="trigger"]' },
+    ],
+  },
   // SEC-1: a non-manager's channel read carries the removed-member notice.
   {
     id: "spaces-removed-member",

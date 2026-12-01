@@ -99,7 +99,8 @@ export function ScopedChannelHeader({
       data-scope="channel-header"
       data-part="root"
       data-private={channel.isPrivate ? "" : undefined}
-      data-read-only={readOnly ? "" : undefined} className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-root"
+      data-read-only={readOnly ? "" : undefined}
+      data-topic={channel.topic !== null ? "" : undefined} className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-root"
     >
       <div data-scope="channel-header" data-part="heading" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-heading">
         {categoryName !== null && (

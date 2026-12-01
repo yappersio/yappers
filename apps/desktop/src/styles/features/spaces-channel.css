@@ -358,8 +358,17 @@
   padding: 0 var(--hub-space-3) 0 var(--hub-space-5);
 }
 
+/* A topic hangs under the title row without entering the row's flow: the name and the
+   actions keep the header's centre, and the header makes room for the extra line. */
+.hub-scope-channel-header.hub-part-root[data-topic] {
+  block-size: auto;
+  min-block-size: calc(var(--hub-layout-header-h) + var(--hub-space-7));
+}
+
 .hub-scope-channel-header.hub-part-heading {
+  position: relative;
   display: grid;
+  flex: 1 1 auto;
   min-width: 0;
 }
 
@@ -411,6 +420,13 @@
   color: var(--hub-text-tertiary);
 }
 
+.hub-scope-channel-header.hub-part-topic {
+  position: absolute;
+  inset-block-start: 100%;
+  inset-inline: 0;
+  margin: 0;
+}
+
 .hub-scope-channel-header.hub-part-actions {
   position: relative;
   display: flex;
@@ -452,8 +468,9 @@
   inset-inline-end: 0;
   z-index: var(--hub-layer-local-overlay);
   inline-size: 260px;
+  overflow: hidden;
   translate: 0 -50%;
-  animation: space-search-open var(--hub-motion-control) var(--hub-ease-emphasis) both;
+  animation: space-search-open var(--hub-motion-fixed-200) var(--hub-ease-emphasis) both;
 }
 
 .hub-scope-space-search-field.hub-part-field > .hub-scope-search-field.hub-part-root {
@@ -474,10 +491,12 @@
 @keyframes space-search-open {
   from {
     opacity: 0;
+    inline-size: 40px;
     transform: translateX(var(--hub-space-2));
   }
   to {
     opacity: 1;
+    inline-size: 260px;
     transform: none;
   }
 }
