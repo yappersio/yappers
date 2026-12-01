@@ -359,10 +359,11 @@
 }
 
 /* A topic hangs under the title row without entering the row's flow: the name and the
-   actions keep the header's centre, and the header makes room for the extra line. */
+   actions keep the header's centre, and the header makes room for one caption line, not a
+   full spacing step of extra vertical padding. */
 .hub-scope-channel-header.hub-part-root[data-topic] {
   block-size: auto;
-  min-block-size: calc(var(--hub-layout-header-h) + var(--hub-space-7));
+  min-block-size: calc(var(--hub-layout-header-h) + var(--hub-space-4));
 }
 
 .hub-scope-channel-header.hub-part-heading {
@@ -381,6 +382,12 @@
   display: flex;
   align-items: center;
   gap: var(--hub-space-2);
+  min-width: 0;
+}
+
+.hub-scope-channel-header.hub-part-heading {
+  display: grid;
+  flex: 1 1 auto;
   min-width: 0;
 }
 

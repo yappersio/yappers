@@ -99,8 +99,7 @@ export function ScopedChannelHeader({
       data-scope="channel-header"
       data-part="root"
       data-private={channel.isPrivate ? "" : undefined}
-      data-read-only={readOnly ? "" : undefined}
-      data-topic={channel.topic !== null ? "" : undefined} className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-root"
+      data-read-only={readOnly ? "" : undefined} className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-root"
     >
       <div data-scope="channel-header" data-part="heading" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-heading">
         {categoryName !== null && (
@@ -138,8 +137,14 @@ export function ScopedChannelHeader({
               {text.readOnlyLabel}
             </span>
           )}
+          {channel.topic !== null && (
+            <>
+              <span data-scope="channel-header" data-part="topic-separator" aria-hidden="true"
+                className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-topic-separator">·</span>
+              <ScopedChannelTopic channelName={channel.name} topic={channel.topic} />
+            </>
+          )}
         </div>
-        {channel.topic !== null && <ScopedChannelTopic channelName={channel.name} topic={channel.topic} />}
       </div>
       <MobileHeaderActions data-scope="channel-header" data-part="actions" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-actions">
         <ScopedChannelSearchField
