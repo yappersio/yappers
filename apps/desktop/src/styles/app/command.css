@@ -67,6 +67,8 @@
   padding: var(--hub-space-2);
   overflow-y: auto;
   overscroll-behavior: contain;
+  /* Keep the rounded row's insets symmetric when the result list scrolls. */
+  scrollbar-gutter: stable both-edges;
 }
 
 .hub-scope-command.hub-part-empty {
