@@ -354,20 +354,14 @@
   align-items: center;
   gap: var(--hub-space-3);
   min-width: 0;
-  block-size: var(--hub-layout-header-h);
+  min-block-size: var(--hub-layout-header-h);
   padding: 0 var(--hub-space-3) 0 var(--hub-space-5);
 }
 
-/* A topic hangs under the title row without entering the row's flow: the name and the
-   actions keep the header's centre, and the header makes room for one caption line, not a
-   full spacing step of extra vertical padding. */
-.hub-scope-channel-header.hub-part-root[data-topic] {
-  block-size: auto;
-  min-block-size: calc(var(--hub-layout-header-h) + var(--hub-space-4));
-}
-
+/* The channel name and its topic share one text column: the topic starts at the
+   name's first letter and sits directly under its line, without a second header
+   row or extra vertical padding. */
 .hub-scope-channel-header.hub-part-heading {
-  position: relative;
   display: grid;
   flex: 1 1 auto;
   min-width: 0;
@@ -379,16 +373,31 @@
 }
 
 .hub-scope-channel-header.hub-part-title-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  align-items: center;
+  column-gap: var(--hub-space-2);
+  row-gap: 0;
+  min-width: 0;
+}
+
+.hub-scope-channel-header.hub-part-title-row:has(> .hub-part-topic) {
+  row-gap: var(--hub-space-0-5);
+}
+
+.hub-scope-channel-header.hub-part-title-line {
+  grid-area: 1 / 2;
   display: flex;
   align-items: center;
   gap: var(--hub-space-2);
   min-width: 0;
 }
 
-.hub-scope-channel-header.hub-part-heading {
-  display: grid;
-  flex: 1 1 auto;
-  min-width: 0;
+.hub-scope-channel-header.hub-part-icon,
+.hub-scope-channel-header.hub-part-glyph {
+  grid-area: 1 / 1;
+  align-self: center;
 }
 
 .hub-scope-channel-header.hub-part-icon {
@@ -428,9 +437,8 @@
 }
 
 .hub-scope-channel-header.hub-part-topic {
-  position: absolute;
-  inset-block-start: 100%;
-  inset-inline: 0;
+  grid-area: 2 / 2;
+  min-width: 0;
   margin: 0;
 }
 
