@@ -747,7 +747,16 @@
 .hub-scope-choice-cards.hub-part-group-label { grid-column:1/-1;color:var(--hub-text-secondary);font:var(--hub-type-body); }
 
 .hub-scope-choice-cards.hub-part-root { border: 0; padding: 0; margin: 0; display: grid; gap: var(--hub-space-2); }
-.hub-scope-choice-cards.hub-part-label { padding: 0; color: var(--hub-text-secondary); }
+.hub-scope-choice-cards.hub-part-label {
+  padding: 0;
+  color: var(--hub-text-secondary);
+  /* A legend names the group in one line: a squeezed column must not break it
+     letter by letter (the form column can be narrow while a dialog resizes). */
+  inline-size: max-content;
+  max-inline-size: 100%;
+  overflow-wrap: normal;
+  white-space: nowrap;
+}
 .hub-scope-choice-cards.hub-part-items {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
