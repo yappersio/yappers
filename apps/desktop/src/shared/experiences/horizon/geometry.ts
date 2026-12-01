@@ -105,8 +105,9 @@ const THETA_SLOPE = 0.36;
 export const BEACON_SIZES = [58, 40, 32, 24, 18, 14] as const;
 /** Every beacon is one box this size, scaled (design-system 4.4). */
 export const BEACON_BOX = BEACON_SIZES[0];
-/** Beacons farther than this take no presses (`pointer-events: none` past 2.9). */
-export const BEACON_REACH = 2.9;
+/** Beacons farther than this take no presses (`pointer-events: none` past 2.9). The wide arc
+ * shows the places a wide dock has room for, not only the nearest two each side. */
+export const BEACON_REACH = 4.6;
 
 /** The diameter at distance `a` from the focus (`sizeAt`). */
 function beaconSize(a: number): number {
@@ -167,8 +168,8 @@ export function beaconPose(k: number, width: number): BeaconPose {
     scale: size / BEACON_BOX,
     act: Math.max(0, 1 - a),
     label: clamp01(1 - (a - labelEdge) / 0.55),
-    opacity: clamp01(1 - (a - 2.35) / 0.75),
-    badge: clamp01(1 - (a - 2) / 0.4),
+    opacity: clamp01(1 - (a - 3.6) / 1.0),
+    badge: clamp01(1 - (a - 3.2) / 0.6),
     z: 100 - Math.round(a * 10),
     reachable: a <= BEACON_REACH,
   };

@@ -24,7 +24,7 @@ import { useAmbientLoop } from "../../../ui/motion/ambientPolicy";
 import { HubHoverCard } from "../../../ui/overlay/HubHoverCard";
 import { HubButton } from "../../../ui/primitive/HubButton";
 import { HubTooltip } from "../../../ui/primitive/HubTooltip";
-import { arcY, beaconPose, poseProperties, type BeaconPose } from "../geometry";
+import { arcY, beaconPose, BEACON_REACH, poseProperties, type BeaconPose } from "../geometry";
 import { ORBIT_MS, sonarAnimation } from "../portal/curves";
 import { useLens } from "./useLens";
 
@@ -475,8 +475,16 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
         />
       ))}
       {actions.map((itemIndex, position) => {
-        const lastVisible = Math.min(2, Math.max(0, arc.length - 1 - center));
-        const x = arc.length ? actionX(lastVisible, width) : width / 2 - 84 + 168 * position;
+        // The action follows the last place the wide arc actually shows, not the second one
+        // ahead: the dock's spare room belongs to the places, and `+` then sits at its end.
+        const lastVisible = Math.min(Math.floor(BEACON_REACH),
+          Math.max(0, arc.length - 1 - center));
+        // Keep the whole dashed tile inside the window: at the arc's end the computed centre
+        // would otherwise push half of it past the edge.
+        const edge = ACTION_PX / 2 + 8;
+        const x = arc.length
+          ? Math.max(edge, Math.min(width - edge, actionX(lastVisible, width)))
+          : width / 2 - 84 + 168 * position;
         return <ActionPlanet key={items[itemIndex].id} props={props} index={itemIndex}
           x={x} y={arcY(x, width)} />;
       })}
