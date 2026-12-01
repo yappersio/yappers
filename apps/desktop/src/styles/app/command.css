@@ -112,6 +112,12 @@
   background: var(--hub-surface-sunken);
 }
 
+/* A Space result already has its round avatar: the glyph tile's square is not its frame. */
+.hub-scope-command.hub-part-item-icon[data-space] {
+  border-radius: 50%;
+  background: transparent;
+}
+
 .hub-scope-command.hub-part-item-text {
   display: grid;
   min-width: 0;
