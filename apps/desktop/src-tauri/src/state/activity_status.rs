@@ -968,9 +968,10 @@ mod platform {
                 .get_property::<i64>("Position")
                 .ok()
                 .and_then(|position| u64::try_from(position / 1_000).ok());
+            // The proxy borrows the bus name until it drops, so the result takes a copy.
             return Some(MusicNow {
                 title,
-                source: name,
+                source: name.clone(),
                 position_ms,
             });
         }
