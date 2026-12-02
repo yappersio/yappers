@@ -303,39 +303,6 @@ fn ended_pair_retires_only_after_owned_control_finishes_and_new_public_head_reac
             .flat_map(|source| source.accepted())
             .any(|operation| operation.operation().unsigned.operation_id == ignored.operation_id)
     );
-    // The R4 path uses the same actual IGNORE+RETIRE with local admission order.
-    let oldest = AcceptedFixture::with_pending_request(true);
-    assert!(
-        oldest
-            .app
-            .friend_private_decisions()
-            .evict_oldest_pending(
-                &oldest.local.device(0),
-                AccountId::from_bytes([0xF3; 32]),
-                2_700,
-                crate::SettleWait::Wait,
-            )
-            .unwrap()
-    );
-    assert_eq!(
-        oldest
-            .app
-            .action_projection(oldest.local.account_id())
-            .unwrap()
-            .0
-            .pending_inbound_slots(),
-        0
-    );
-    assert_eq!(
-        oldest
-            .app
-            .store()
-            .relationships()
-            .usage(oldest.local.account_id())
-            .unwrap()
-            .retired_peer_reservation_count,
-        1
-    );
     // A source holding only one pending request is never evicted for a newcomer, and the
     // local drop writes no signed IGNORE or RETIRE.
     let replacement = AcceptedFixture::with_pending_request(true);
@@ -1299,6 +1266,375 @@ fn install_manifest(app: &HubApp, account: &AccountFixture) {
         account.proof.manifest.decode().unwrap().manifest_id,
     )
     .unwrap();
+}
+
+/// R2/NET-10: an expired stranger's request leaves nothing behind -- no live or retired peer
+/// slot, no relationship document, no usage -- however many strangers expire.
+#[test]
+fn an_expired_stranger_request_leaves_no_trace() {
+    let pending = AcceptedFixture::with_pending_request(true);
+    let account = pending.local.account_id();
+    let peer = pending.peer.account_id();
+    let store = pending.app.store();
+    let before = store.relationships().usage(account).unwrap();
+    let (_, created_at) = pending
+        .app
+        .friend_private_decisions()
+        .unanswered_request_created_at(account, peer)
+        .unwrap()
+        .expect("the request waits");
+    assert_eq!(
+        pending
+            .app
+            .friend_private_decisions()
+            .expire_unanswered_requests(
+                &pending.local.device(0),
+                created_at + crate::friend_private_decision::UNANSWERED_REQUEST_LIFETIME_MS,
+            )
+            .unwrap(),
+        1
+    );
+    let after = store.relationships().usage(account).unwrap();
+    assert_eq!(after.retired_peer_reservation_count, 0, "no retired slot");
+    assert_eq!(
+        after.peer_reservation_count + 1,
+        before.peer_reservation_count,
+        "the stranger's live slot is free"
+    );
+    assert_eq!(
+        after.materialized_document_count + 1,
+        before.materialized_document_count
+    );
+    assert!(after.record_count < before.record_count);
+    assert!(after.event_count < before.event_count);
+    assert!(
+        store
+            .mailbox()
+            .load_control_authority(account, peer)
+            .unwrap()
+            .is_none(),
+        "the stranger's authority rows leave the shared control pool"
+    );
+    assert_eq!(
+        pending
+            .app
+            .action_projection(account)
+            .unwrap()
+            .0
+            .pending_inbound_slots(),
+        0
+    );
+    store.audit_relationships_for_tests().unwrap();
+}
+
+/// A stranger's pending pair this device learns only from a sibling takes its own arrival
+/// here, so this device's 30-day expiry reaches it: a sibling's forgetting never syncs.
+#[test]
+fn a_stranger_request_synced_from_a_sibling_expires_here_too() {
+    let pending = AcceptedFixture::with_pending_request(true);
+    let account = pending.local.account_id();
+    let peer = pending.peer.account_id();
+    let descriptor = hub_store::RelationshipDocumentDescriptor::new(
+        hub_core::document::RelationshipDocumentIdBody {
+            version: hub_core::wire::WireVersion::new(),
+            owner_account: account,
+            peer_account: peer,
+            generation: 1,
+        },
+    )
+    .unwrap();
+    let snapshot = pending
+        .app
+        .store()
+        .documents()
+        .get_relationship(&descriptor)
+        .unwrap()
+        .expect("the sibling holds the pending pair");
+    let records =
+        hub_viewbase::RelationshipDocument::load(descriptor.id_body.clone(), &snapshot.bytes)
+            .unwrap()
+            .records()
+            .unwrap();
+    let (_directory, replica) = pending.install_second_device_app();
+    replica
+        .store()
+        .peer_governance()
+        .merge_verified_closure(account, peer, &pending.peer.governance)
+        .unwrap();
+    install_manifest(&replica, &pending.peer);
+    // Sibling sync reserves the catalog's pairs first, then their documents arrive.
+    replica
+        .store()
+        .relationships()
+        .reserve_sibling_catalog(
+            account,
+            &[hub_core::device_catalog::CatalogEntry {
+                version: hub_core::wire::WireVersion::new(),
+                document_id: descriptor.document_id,
+                descriptor: hub_core::document::SyncDocumentDescriptor::relationship(
+                    descriptor.id_body.clone(),
+                ),
+                heads: hub_core::bounded::BoundedVec::new(snapshot.heads.clone()).unwrap(),
+            }],
+        )
+        .unwrap();
+    replica.rebuild_account_view(account).unwrap();
+    assert!(
+        replica
+            .adopt_relationship_records(account, peer, &records)
+            .unwrap()
+    );
+    let arrivals = replica
+        .store()
+        .relationships()
+        .oldest_pending_inbound(account, None, 128)
+        .unwrap();
+    assert!(
+        arrivals
+            .entries
+            .iter()
+            .any(|entry| entry.peer_account == peer),
+        "the synced pending pair has its own arrival here"
+    );
+    assert!(
+        replica
+            .friend_private_decisions()
+            .unanswered_request_created_at(account, peer)
+            .unwrap()
+            .is_some(),
+        "the synced request waits here"
+    );
+    // The expiry sweep walks exactly these arrivals and forgets a stranger's pair whole (the
+    // fixture's replica holds no local identity to run the sweep itself).
+    let before = replica.store().relationships().usage(account).unwrap();
+    assert!(
+        replica
+            .store()
+            .relationships()
+            .forget_stranger_pair(account, peer)
+            .unwrap()
+    );
+    let after = replica.store().relationships().usage(account).unwrap();
+    assert_eq!(
+        after.peer_reservation_count + 1,
+        before.peer_reservation_count
+    );
+    assert_eq!(after.retired_peer_reservation_count, 0);
+    replica.store().audit_relationships_for_tests().unwrap();
+}
+
+fn arrivals(app: &HubApp, account: AccountId) -> Vec<AccountId> {
+    let mut peers = Vec::new();
+    let mut after = None;
+    loop {
+        let page = app
+            .store()
+            .relationships()
+            .oldest_pending_inbound(account, after, 128)
+            .unwrap();
+        peers.extend(page.entries.iter().map(|entry| entry.peer_account));
+        match page.next_sequence {
+            Some(next) => after = Some(next),
+            None => return peers,
+        }
+    }
+}
+
+/// Never brick: an accepted request leaves the window in the same write, so a lifetime of
+/// request-and-accept cycles never fills it with answered pairs.
+#[test]
+fn an_accepted_request_leaves_the_window() {
+    let accepted = AcceptedFixture::new();
+    let account = accepted.local.account_id();
+    let peer = accepted.peer.account_id();
+    assert!(
+        !arrivals(&accepted.app, account).contains(&peer),
+        "the answered pair keeps no arrival row"
+    );
+}
+
+/// A sibling's stranger pair learned past a full window: this device drops the hot source's
+/// newest request in the same write, so its window never holds the union of both devices'.
+#[test]
+fn a_stranger_pair_learned_past_a_full_window_keeps_the_window() {
+    let pending = AcceptedFixture::with_pending_request(true);
+    let account = pending.local.account_id();
+    let peer = pending.peer.account_id();
+    let descriptor = hub_store::RelationshipDocumentDescriptor::new(
+        hub_core::document::RelationshipDocumentIdBody {
+            version: hub_core::wire::WireVersion::new(),
+            owner_account: account,
+            peer_account: peer,
+            generation: 1,
+        },
+    )
+    .unwrap();
+    let snapshot = pending
+        .app
+        .store()
+        .documents()
+        .get_relationship(&descriptor)
+        .unwrap()
+        .unwrap();
+    let records =
+        hub_viewbase::RelationshipDocument::load(descriptor.id_body.clone(), &snapshot.bytes)
+            .unwrap()
+            .records()
+            .unwrap();
+    let (_directory, replica) = pending.install_second_device_app();
+    replica
+        .store()
+        .peer_governance()
+        .merge_verified_closure(account, peer, &pending.peer.governance)
+        .unwrap();
+    install_manifest(&replica, &pending.peer);
+    let window = hub_core::limits::MAX_PENDING_INBOUND_REQUESTS;
+    replica
+        .store()
+        .relationships()
+        .insert_arrivals_for_test(account, window as u32, [0x77; 32])
+        .unwrap();
+    replica
+        .store()
+        .relationships()
+        .reserve_sibling_catalog(
+            account,
+            &[hub_core::device_catalog::CatalogEntry {
+                version: hub_core::wire::WireVersion::new(),
+                document_id: descriptor.document_id,
+                descriptor: hub_core::document::SyncDocumentDescriptor::relationship(
+                    descriptor.id_body.clone(),
+                ),
+                heads: hub_core::bounded::BoundedVec::new(snapshot.heads.clone()).unwrap(),
+            }],
+        )
+        .unwrap();
+    replica.rebuild_account_view(account).unwrap();
+    assert!(
+        replica
+            .adopt_relationship_records(account, peer, &records)
+            .unwrap()
+    );
+    let after = arrivals(&replica, account);
+    assert_eq!(
+        after.len(),
+        window,
+        "the window holds no more than its size"
+    );
+    assert!(after.contains(&peer), "the learned pair keeps its place");
+}
+
+/// An expiring stranger pair held by a publication just now is tried again on the next
+/// sweep -- never ignored and retired -- and forgotten whole once free.
+#[test]
+fn an_expiring_stranger_pair_under_a_gate_waits_for_the_next_sweep() {
+    let pending = AcceptedFixture::with_pending_request(true);
+    let account = pending.local.account_id();
+    let peer = pending.peer.account_id();
+    let decisions = pending.app.friend_private_decisions();
+    let (_, created_at) = decisions
+        .unanswered_request_created_at(account, peer)
+        .unwrap()
+        .unwrap();
+    let due = created_at + crate::friend_private_decision::UNANSWERED_REQUEST_LIFETIME_MS;
+    let store = pending.app.store();
+    store
+        .relationships()
+        .publication_gate_for_test(account, peer, true)
+        .unwrap();
+    assert_eq!(
+        decisions
+            .expire_unanswered_requests(&pending.local.device(0), due)
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        store
+            .relationships()
+            .usage(account)
+            .unwrap()
+            .retired_peer_reservation_count,
+        0,
+        "no ignore and retire was signed"
+    );
+    assert!(
+        store
+            .relationships()
+            .is_stranger_pair(account, peer)
+            .unwrap()
+    );
+    store
+        .relationships()
+        .publication_gate_for_test(account, peer, false)
+        .unwrap();
+    assert_eq!(
+        decisions
+            .expire_unanswered_requests(&pending.local.device(0), due)
+            .unwrap(),
+        1
+    );
+    assert!(
+        !store
+            .relationships()
+            .is_stranger_pair(account, peer)
+            .unwrap()
+    );
+    assert_eq!(
+        store
+            .relationships()
+            .usage(account)
+            .unwrap()
+            .retired_peer_reservation_count,
+        0
+    );
+}
+
+/// R1/A2: a stranger's request evicted from a full window for a newcomer leaves nothing
+/// behind: no live peer slot it can never give back, no document, no evicted marker.
+#[test]
+fn an_evicted_stranger_request_leaves_no_trace() {
+    let pending = AcceptedFixture::with_pending_request(true);
+    let account = pending.local.account_id();
+    let peer = pending.peer.account_id();
+    let store = pending.app.store();
+    // An older request from the same source makes it the hot one; the real pending request
+    // is that source's newest, so it is the one evicted.
+    store
+        .relationships()
+        .insert_older_inbound_for_test(account, AccountId::from_bytes([0xE1; 32]), peer)
+        .unwrap();
+    let before = store.relationships().usage(account).unwrap();
+    assert!(
+        pending
+            .app
+            .friend_private_decisions()
+            .evict_newest_pending_for_incoming(AccountId::from_bytes([0xF4; 32]))
+            .unwrap()
+    );
+    let after = store.relationships().usage(account).unwrap();
+    assert_eq!(
+        after.peer_reservation_count + 1,
+        before.peer_reservation_count,
+        "the evicted stranger keeps no live slot"
+    );
+    assert_eq!(after.retired_peer_reservation_count, 0);
+    assert_eq!(
+        store
+            .relationships()
+            .evicted_inbound_request(account, peer)
+            .unwrap(),
+        None,
+        "no evicted marker stays"
+    );
+    assert!(
+        pending
+            .app
+            .friend_private_decisions()
+            .unanswered_request_created_at(account, peer)
+            .unwrap()
+            .is_none()
+    );
+    store.audit_relationships_for_tests().unwrap();
 }
 
 /// Owner 2026-11-22: a stranger's request left unanswered for a month expires on its own,

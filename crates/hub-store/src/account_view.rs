@@ -1412,7 +1412,9 @@ impl<'store> AccountViewRepository<'store> {
     }
 
     /// P-2: one peer's view evidence -- its reservation, relationship document, governance pair
-    /// and trusted manifests -- in one read snapshot. Four point reads, never a scan.
+    /// and trusted manifests -- in one read snapshot. Four point reads, never a scan. `None`
+    /// when the account holds no reservation for `peer_account` (a stranger, or a forgotten
+    /// stranger's pair), so the cost never depends on how many relationships it holds.
     pub fn load_peer_evidence_in_read(
         &self,
         account_id: AccountId,
@@ -1433,30 +1435,6 @@ impl<'store> AccountViewRepository<'store> {
             &read.open_table(schema::RELATIONSHIP_PUBLICATION)?,
             account_id,
         )?)
-    }
-
-    /// One pair's request evidence for a block or a re-sync: [`Self::load_peer_evidence_in_read`]
-    /// through the pair-keyed reservation row, but `None` when the account holds no reservation
-    /// for `peer_account` -- a stranger has no relationship evidence at all. Point reads only, so
-    /// the cost does not depend on how many relationships the account holds.
-    pub fn load_pair_request_evidence(
-        &self,
-        account_id: AccountId,
-        peer_account: AccountId,
-    ) -> Result<Option<PeerAccountViewEvidence>, AccountViewEvidenceStoreError> {
-        if account_id == peer_account {
-            return Ok(None);
-        }
-        let read = self.store.database().begin_read()?;
-        let (_, document_id) = pair_document_id(account_id, peer_account)?;
-        if read
-            .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?
-            .get(keys::reservation_key(account_id, document_id).as_slice())?
-            .is_none()
-        {
-            return Ok(None);
-        }
-        load_peer_evidence_from_read(&read, account_id, peer_account)
     }
 
     /// P-2: the state, header, dirty marks and rows a refresh starts from. The rows come from
@@ -2157,8 +2135,15 @@ fn pair_document_id(
     Ok((descriptor, document_id))
 }
 
-/// P-2: one peer's evidence with point reads only. A reservation that is missing or does not
-/// name the pair is refused.
+/// Test-only: how often [`load_peer_evidence_from_read`] warned of a document with no
+/// reservation.
+#[cfg(test)]
+pub(crate) static MISSING_RESERVATION_WARNINGS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// P-2: one peer's evidence with point reads only. `None` when the account holds no
+/// reservation for the peer -- a stranger's forgotten pair (R1/R2) leaves none, and its row
+/// goes from the view; a reservation that does not name the pair is refused.
 fn load_peer_evidence_from_read(
     read: &redb::ReadTransaction,
     account_id: AccountId,
@@ -2168,11 +2153,32 @@ fn load_peer_evidence_from_read(
         return Ok(None);
     }
     let (descriptor, document_id) = pair_document_id(account_id, peer_account)?;
-    let reservation = read
+    let Some(reservation) = read
         .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?
         .get(keys::reservation_key(account_id, document_id).as_slice())?
         .map(|value| reservation::decode(value.value()))
         .transpose()?
+    else {
+        // A forgotten stranger's pair leaves no document or request rows either; anything
+        // left behind means a reservation went missing.
+        if crate::documents::load_relationship_document_in_read(
+            read,
+            &crate::documents::RelationshipDocumentDescriptor {
+                id_body: descriptor.clone(),
+                document_id,
+            },
+        )?
+        .is_some()
+        {
+            tracing::warn!(
+                "account view: a relationship document has no reservation; its row is left out"
+            );
+            #[cfg(test)]
+            MISSING_RESERVATION_WARNINGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        return Ok(None);
+    };
+    let reservation = Some(reservation)
         .filter(|reservation| {
             reservation.descriptor.owner_account == account_id
                 && reservation.document_id == document_id
