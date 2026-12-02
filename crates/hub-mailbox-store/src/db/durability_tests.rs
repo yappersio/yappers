@@ -130,6 +130,7 @@ impl Disks {
             clock: Mutex::new(ClockState::new(sample, floor)),
             uptime_base: 0,
             uptime_start: sample.monotonic_ms,
+            expiry_base: Mutex::new((floor, 0)),
             incarnation,
             message_path,
             ledger_path,

@@ -101,6 +101,10 @@ impl MailboxRepository<'_> {
         let secret = MailboxSecret::from_bytes(current.row().mrs.into());
         let id = secret.grant_id(store, roster.allocation, peer)?;
         let previous = self.own_grant_decision(account, store, GrantKind::WRITE, id)?;
+        // A grant with no row starts above the ledger's revision floor: every revision it
+        // ever had before its row left is at or below it (lifetime caps audit, L12).
+        let floor =
+            owner::grant_revision_floor(&self.store.database().begin_read()?, account, store)?;
         let old = previous.as_ref().map(|bytes| bytes.decode()).transpose()?;
         let grant = old
             .as_ref()
@@ -112,7 +116,7 @@ impl MailboxRepository<'_> {
                 Grant {
                     id,
                     write_key: [0; 32],
-                    revision: 0,
+                    revision: floor,
                     max_items: policy.max_items,
                     max_bytes: policy.max_bytes,
                     message_wakes_per_hour: policy.message_wakes_per_hour,
@@ -217,7 +221,9 @@ impl MailboxRepository<'_> {
             .open_table(schema::MAILBOX_OWN_GRANTS)?
             .get(owner::grant_decision_key(account, store, GrantKind::WRITE, id).as_slice())?
             .map(|v| v.value().to_vec());
-        if actual.as_deref() != previous.as_ref().map(CanonicalBytes::as_bytes) {
+        if actual.as_deref() != previous.as_ref().map(CanonicalBytes::as_bytes)
+            || owner::grant_revision_floor(&tx, account, store)? != floor
+        {
             return Err(MailboxError::StateChanged);
         }
         super::keys::bind_owned_grant_in_write(
@@ -403,15 +409,17 @@ impl MailboxRepository<'_> {
         })
     }
 
-    /// Drops a revoked WAKE decision after `store` acknowledged it at or above
-    /// `revision` (S12). Until this call the ledger row is what the grant
-    /// replay carries; afterwards the store's own row is gone too.
-    pub fn retire_space_wake_grant(
+    /// Drops a held decision `store` acknowledged (see
+    /// [`owner::retire_acknowledged_grant`]): a revoked contact or WAKE decision the store
+    /// applied, or a contact decision the store answered RETIRED. Until this call the ledger
+    /// row is what the grant replay carries; afterwards the store's own row is gone too.
+    pub fn retire_acknowledged_grant(
         &self,
         account: AccountId,
         store: StoreId,
+        kind: GrantKind,
         id: hub_core::mailbox::ids::GrantId,
-        revision: u32,
+        acknowledgement: owner::GrantAcknowledgement,
     ) -> MailboxResult<bool> {
         let _guard = self
             .store
@@ -420,7 +428,8 @@ impl MailboxRepository<'_> {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let database = self.store.database();
         let tx = crate::durable_write(&database)?;
-        let retired = owner::retire_space_wake_grant(&tx, account, store, id, revision)?;
+        let retired =
+            owner::retire_acknowledged_grant(&tx, account, store, kind, id, acknowledgement)?;
         if retired {
             tx.commit()?;
         }

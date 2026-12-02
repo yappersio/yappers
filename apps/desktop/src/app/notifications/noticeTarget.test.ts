@@ -14,6 +14,8 @@ const TARGETS: NoticeTarget[] = [
   { kind: "channel", spaceId: OTHER, channelId: ID },
   { kind: "direct", peerAccountId: ID },
   { kind: "person", accountId: ID },
+  { kind: "direct", peerAccountId: ID, yapp: "c".repeat(32) },
+  { kind: "channel", spaceId: OTHER, channelId: ID, yapp: "c".repeat(32) },
 ];
 
 describe("a notice target", () => {
@@ -58,6 +60,7 @@ describe("a notice target", () => {
     ["an id that is no text", { kind: "person", accountId: 12 }],
     ["an empty id", { kind: "person", accountId: "" }],
     ["an id with a slash", { kind: "person", accountId: "../people" }],
+    ["a Yapp that is no id", { kind: "direct", peerAccountId: ID, yapp: "../x" }],
     ["an id with a space", { kind: "person", accountId: "a b" }],
     ["an id with markup", { kind: "person", accountId: "<img src=x>" }],
     ["an id with a line break", { kind: "person", accountId: "a\nb" }],

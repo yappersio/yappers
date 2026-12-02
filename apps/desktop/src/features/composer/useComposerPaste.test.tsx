@@ -153,7 +153,7 @@ describe("Send as message.txt", () => {
     expect(file.name).toBe("message.txt");
     expect(file.type).toBe("text/plain");
     expect(file.size).toBe(`before ${LONG}`.length);
-    expect(new TextDecoder().decode(await file.bytes())).toBe(`before ${LONG}`);
+    expect(await file.content.text()).toBe(`before ${LONG}`);
     expect(setValue).toHaveBeenCalledWith("");
   });
 

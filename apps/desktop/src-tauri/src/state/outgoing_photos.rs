@@ -189,7 +189,7 @@ impl DesktopState {
         let account = self
             .event_account_id()
             .ok_or(DesktopStateError::SpaceAuthorityUnavailable)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let paths = {
             let selections = self.attachment_selections.lock_unpoisoned();
             (0..file_count)

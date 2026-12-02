@@ -1,0 +1,117 @@
+{
+  "format": "yappers-space-template",
+  "version": 1,
+  "name": "Comunidade local",
+  "description": "Vizinhos, recomendações e encontros locais.",
+  "locale": "pt-BR",
+  "categories": [
+    "Informações",
+    "Vizinhança",
+    "Voz"
+  ],
+  "channels": [
+    {
+      "name": "boas-vindas",
+      "kind": "text",
+      "category": "Informações",
+      "topic": "Comece aqui: as regras e #apresentações para dizer oi.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "regras",
+      "kind": "text",
+      "category": "Informações",
+      "topic": "Respeite os vizinhos, sem spam e mantenha os endereços privados.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "anúncios",
+      "kind": "text",
+      "category": "Informações",
+      "topic": "Notícias locais, avisos e próximos encontros.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "eventos",
+      "kind": "text",
+      "category": "Informações",
+      "topic": "Encontros, limpezas e coisas para fazer por perto."
+    },
+    {
+      "name": "geral",
+      "kind": "text",
+      "category": "Vizinhança",
+      "topic": "O que está acontecendo na sua rua hoje?"
+    },
+    {
+      "name": "apresentações",
+      "kind": "text",
+      "category": "Vizinhança",
+      "topic": "Diga em que bairro você está e como gostaria de ajudar."
+    },
+    {
+      "name": "recomendações",
+      "kind": "forum",
+      "category": "Vizinhança",
+      "topic": "Peça e compartilhe recomendações locais confiáveis.",
+      "forum_tags": [
+        "Comida",
+        "Serviços",
+        "Profissionais",
+        "Crianças",
+        "Ar livre"
+      ]
+    },
+    {
+      "name": "compra-venda-doação",
+      "kind": "text",
+      "category": "Vizinhança",
+      "topic": "Doe, venda ou procure itens locais.",
+      "slow_mode": 300
+    },
+    {
+      "name": "achados-e-perdidos",
+      "kind": "text",
+      "category": "Vizinhança",
+      "topic": "Pets, chaves e encomendas perdidos."
+    },
+    {
+      "name": "fotos",
+      "kind": "text",
+      "category": "Vizinhança",
+      "topic": "Fotos da vizinhança."
+    },
+    {
+      "name": "Salão comunitário",
+      "kind": "voice",
+      "category": "Voz"
+    },
+    {
+      "name": "Café e encontro",
+      "kind": "voice",
+      "category": "Voz"
+    }
+  ],
+  "roles": [],
+  "automod": {
+    "link_mode": "block_all",
+    "link_action": "hold",
+    "mention_limit": 8,
+    "mention_action": "hold",
+    "repeat_count": 4,
+    "repeat_window_seconds": 20,
+    "rate_count": 20
+  },
+  "join_guard": {
+    "lockdown": false,
+    "max_joins": 30,
+    "per_minutes": 10
+  },
+  "welcome": "Boas-vindas! Leia as regras e diga oi em #apresentações."
+}

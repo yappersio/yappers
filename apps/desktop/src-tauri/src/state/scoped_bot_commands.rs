@@ -301,7 +301,7 @@ impl DesktopState {
             .transpose()?;
         let bot = parse_scoped_account_id(&bot_account_id)?;
         let invocation = invocation(bot, &name, &options)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;

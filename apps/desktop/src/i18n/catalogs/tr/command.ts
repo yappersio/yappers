@@ -40,6 +40,7 @@ export const commandMessages: MessageCatalog["command"] = {
     profile: ["Profil", "Adın, hakkında ve durumun", "görünen ad"],
     accounts: ["Hesaplar", "Bu cihazdaki hesapları değiştir, ekle ya da yönet", "hesap değiştir", "hesap"],
     privacy: ["Gizlilik", "Kimlik ve gizlilik", "kimlik"],
+    activity: ["Etkinlik", "Ne yaptığını paylaş", "varlık", "durum"],
     appearance: ["Görünüm", "Deneyim, açık/koyu ve hareket", "tema", "deneyim", "hareket"],
     language: ["Dil", "Yappers'ın konuştuğu dil", "yerel ayar", "türkçe", "ingilizce"],
     chat: ["Sohbet", "Kendi anahtarınla GIF ara", "gif", "giphy"],

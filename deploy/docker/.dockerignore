@@ -1,0 +1,7 @@
+# The build context is deploy/docker; keep operator data and secrets out of it.
+certs
+secrets
+bots
+.env
+*.md
+*.yml

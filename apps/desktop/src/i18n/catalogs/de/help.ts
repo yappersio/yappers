@@ -391,7 +391,7 @@ export const helpMessages = {
         },
         fileSize: {
           q: "Wenn eine Datei sehr groß ist",
-          a: "Eine Datei kann bis zu 64 GiB groß sein. Yappers teilt sie in verschlüsselte 1-MiB-Stücke und prüft jedes Stück beim Herunterladen.",
+          a: "Eine Datei kann bis zu 4 TiB groß sein. Yappers teilt sie in verschlüsselte 1-MiB-Stücke und prüft jedes Stück beim Herunterladen.",
         },
         messageRate: {
           q: "Wenn du Nachrichten sehr schnell sendest",

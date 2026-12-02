@@ -129,6 +129,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
   sectionLanguage: "Dil",
   sectionChat: "Sohbet",
   sectionPrivacy: "Gizlilik",
+  sectionActivity: "Etkinlik",
   sectionContribution: "Dosya paylaşımı",
   sectionNetwork: "Aktarma sunucuları",
   sectionDevices: "Cihazlar",

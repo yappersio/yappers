@@ -354,7 +354,7 @@ impl DesktopState {
         let code = self
             .app
             .short_codes()
-            .current_friend_code(now_ms()?)
+            .current_friend_code(now_ms())
             .map_err(map_short_code_use_error)?;
         Ok(CurrentFriendShortCodeResponse {
             account_id: encode_id(identity.account_id().as_bytes()),
@@ -389,7 +389,7 @@ impl DesktopState {
         &self,
     ) -> Result<(FriendInvite, AccountShortCodeClient), DesktopStateError> {
         self.require_ready_account().await?;
-        let now = now_ms()?;
+        let now = now_ms();
         let mut network = self.network.lock().await;
         network
             .friend_code_publication(Arc::clone(&self.app), now)
@@ -405,7 +405,7 @@ impl DesktopState {
     ) -> Result<BotAddCodeDto, DesktopStateError> {
         let (invite, client) = self.friend_code_publication().await?;
         let code = client
-            .bot_add_code(&invite, policy, now_ms()?)
+            .bot_add_code(&invite, policy, now_ms())
             .await
             .map_err(map_short_code_client_error)?;
         Ok(BotAddCodeDto {
@@ -424,7 +424,7 @@ impl DesktopState {
     ) -> Result<BotAddPreviewDto, DesktopStateError> {
         let code = code.trim().to_owned();
         let client = self.short_code_client().await?;
-        let now = now_ms()?;
+        let now = now_ms();
         let invite = match client.resolve(&code, now).await {
             Ok(ResolvedShortCode::BotAdd { invite, .. }) => invite,
             Ok(_) => return Err(DesktopStateError::CodeWrongKind),
@@ -593,7 +593,7 @@ impl DesktopState {
         let local = self
             .event_account_id()
             .ok_or(DesktopStateError::FriendNetworkUnavailable)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?
@@ -634,6 +634,9 @@ impl DesktopState {
                 .map_err(map_short_code_error)?
         };
         let answer = hub_net::protocols::bot_add::add(&endpoint, preview.address, request).await;
+        if let Err(error) = &answer {
+            tracing::warn!(?error, "bot add: the bot gave no answer");
+        }
         // No answer (a timeout, a dropped link) may still be a bot that joined:
         // this device's own copy of the room says so before anything is undone.
         let bot_is_member = answer.is_err()
@@ -676,7 +679,7 @@ impl DesktopState {
     pub async fn friend_short_code(&self) -> Result<FriendShortCodeResponse, DesktopStateError> {
         let (invite, client) = self.friend_code_publication().await?;
         let code = client
-            .friend_code(&invite, now_ms()?)
+            .friend_code(&invite, now_ms())
             .await
             .map_err(map_short_code_client_error)?;
         Ok(FriendShortCodeResponse {
@@ -691,7 +694,7 @@ impl DesktopState {
     ) -> Result<FriendShortCodeResponse, DesktopStateError> {
         let (invite, client) = self.friend_code_publication().await?;
         let code = client
-            .rotate_friend_code(&invite, now_ms()?)
+            .rotate_friend_code(&invite, now_ms())
             .await
             .map_err(map_short_code_client_error)?;
         Ok(FriendShortCodeResponse {
@@ -706,7 +709,7 @@ impl DesktopState {
     ) -> Result<PermanentFriendCodeResponse, DesktopStateError> {
         let (invite, client) = self.friend_code_publication().await?;
         let code = client
-            .permanent_friend_code(&invite, now_ms()?)
+            .permanent_friend_code(&invite, now_ms())
             .await
             .map_err(map_short_code_client_error)?;
         Ok(PermanentFriendCodeResponse {
@@ -721,7 +724,7 @@ impl DesktopState {
     ) -> Result<PermanentFriendCodeResponse, DesktopStateError> {
         let (invite, client) = self.friend_code_publication().await?;
         let code = client
-            .rotate_permanent_friend_code(&invite, now_ms()?)
+            .rotate_permanent_friend_code(&invite, now_ms())
             .await
             .map_err(map_short_code_client_error)?;
         Ok(PermanentFriendCodeResponse {
@@ -738,7 +741,7 @@ impl DesktopState {
         space_id: String,
         target_account_id: Option<String>,
     ) -> Result<SpaceShortCodeDto, DesktopStateError> {
-        let issued_at = now_ms()?;
+        let issued_at = now_ms();
         let targeted = target_account_id.is_some();
         let link_text = match target_account_id {
             Some(target_account_id) => {
@@ -767,7 +770,7 @@ impl DesktopState {
             .ok_or(DesktopStateError::ShortCodeFailed)?;
         let client = self.short_code_client().await?;
         let code = client
-            .create_space_code(&link_text, Some(expires_at_ms), now_ms()?)
+            .create_space_code(&link_text, Some(expires_at_ms), now_ms())
             .await
             .map_err(map_short_code_client_error)?;
         Ok(space_short_code_dto(code))
@@ -788,7 +791,7 @@ impl DesktopState {
             .scoped_join_link_text(space_id, link_operation_id)
             .await?
             .link_text;
-        let now = now_ms()?;
+        let now = now_ms();
         let expires_at_ms = self
             .app
             .scoped_rooms()
@@ -815,7 +818,7 @@ impl DesktopState {
         let codes = self
             .app
             .short_codes()
-            .space_codes(room_id, now_ms()?)
+            .space_codes(room_id, now_ms())
             .map_err(map_short_code_use_error)?;
         Ok(SpaceShortCodesResponse {
             codes: codes.into_iter().map(space_short_code_dto).collect(),
@@ -833,7 +836,7 @@ impl DesktopState {
         code: String,
     ) -> Result<RevokeSpaceShortCodeResponse, DesktopStateError> {
         let code = PermanentCode::parse(&code).map_err(|_| DesktopStateError::CodeMalformed)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let Some(shared) = self
             .app
             .short_codes()
@@ -882,9 +885,7 @@ impl DesktopState {
         let Ok(client) = self.short_code_client().await else {
             return;
         };
-        let Ok(now) = now_ms() else {
-            return;
-        };
+        let now = now_ms();
         crate::crash_capture::spawn_logged(async move {
             if let Err(error) = client.retire_pending(now).await {
                 tracing::warn!(?error, "short codes: forgotten codes were not retired yet");
@@ -895,7 +896,7 @@ impl DesktopState {
     async fn resolve_code(&self, code: &str) -> Result<ResolvedShortCode, DesktopStateError> {
         let client = self.short_code_client().await?;
         client
-            .resolve(code, now_ms()?)
+            .resolve(code, now_ms())
             .await
             .map_err(map_short_code_client_error)
     }
@@ -997,7 +998,7 @@ impl DesktopState {
         let display_name = parse_friend_display_name(display_name)?;
         let client = self.short_code_client().await?;
         let member = client
-            .member_friend_invite(room_id, account_id, now_ms()?)
+            .member_friend_invite(room_id, account_id, now_ms())
             .await
             .map_err(map_short_code_client_error)?;
         self.request_friend_with_invite(member.invite, display_name, member.request_work_bits)
@@ -1284,7 +1285,7 @@ mod tests {
             state
                 .app
                 .short_codes()
-                .current_friend_code(now_ms().unwrap())
+                .current_friend_code(now_ms())
                 .unwrap(),
             None
         );
@@ -1430,7 +1431,7 @@ mod tests {
                 .short_code_client()
                 .await
                 .unwrap()
-                .retire_pending(now_ms().unwrap()),
+                .retire_pending(now_ms()),
         )
         .await
         .unwrap();

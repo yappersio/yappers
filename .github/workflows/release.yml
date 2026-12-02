@@ -124,9 +124,47 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  server-binaries:
+    name: Server binaries (${{ matrix.arch }})
+    needs: tests
+    # Ubuntu 22.04 on purpose: glibc 2.35, so the binaries run on Debian 12/13 and Ubuntu
+    # 22.04/24.04 (a 24.04 build needs glibc 2.39). The arm runner is free on public
+    # repositories only; a private source repo needs a larger-runner label here.
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-22.04 }
+          - { arch: aarch64, runner: ubuntu-22.04-arm }
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - name: Install build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes build-essential pkg-config libssl-dev
+      - name: Install Rust 1.91.0
+        run: |
+          rustup toolchain install 1.91.0 --profile minimal
+          rustup default 1.91.0
+      - name: Build hub-mailbox, iroh-relay, iroh-dns-server, hub-push-gateway and yappers-server
+        run: bash deploy/release/build-server-binaries.sh --out server-assets
+      - name: Upload server binaries
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          # Not "hub-*": the release job collects those as installers.
+          name: server-${{ matrix.arch }}
+          path: server-assets/*
+          if-no-files-found: error
+          retention-days: 14
+
   release:
     name: Draft release in public releases repository
-    needs: [tests, build]
+    needs: [tests, build, server-binaries]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -147,6 +185,22 @@ jobs:
           printf '%s\n' "$RELEASE_NOTES" > notes.md
           node scripts/updater-manifest.mjs installers apps/desktop/src-tauri/tauri.conf.json notes.md installers/latest.json
           node -e "const c=require('./apps/desktop/src-tauri/tauri.conf.json');console.log('VERSION='+c.version);console.log('RELEASES_REPO='+new URL(c.plugins.updater.endpoints[0]).pathname.split('/').slice(1,3).join('/'))" >> "$GITHUB_ENV"
+      - name: Add the server binaries and their checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --pattern 'server-*' --dir server-assets
+          # hub-mailbox.service and VERSION are identical in both architecture folders.
+          cp server-assets/server-x86_64/hub-mailbox.service server-assets/server-x86_64/VERSION installers/
+          cmp server-assets/server-x86_64/VERSION server-assets/server-aarch64/VERSION
+          cmp server-assets/server-x86_64/hub-mailbox.service server-assets/server-aarch64/hub-mailbox.service
+          for dir in server-assets/server-*; do
+            find "$dir" -type f ! -name SHA256SUMS ! -name VERSION ! -name hub-mailbox.service -exec cp -t installers/ {} +
+          done
+          cat server-assets/server-*/SHA256SUMS | sort -u > installers/SHA256SUMS
+          # The installers verify each file against these lines; fail now if one is missing.
+          (cd installers && sha256sum -c SHA256SUMS)
+          test "$(wc -l < installers/SHA256SUMS)" -eq 11
       - name: Package checksum-bound selfhost helpers from this source commit
         run: bash deploy/selfhost/package-helpers.sh installers
       - name: Upload to an owner-reviewed draft
@@ -155,5 +209,6 @@ jobs:
         run: |
           mapfile -t files < <(find installers -type f | sort)
           printf '\nSource commit: %s\n' "$GITHUB_SHA" >> notes.md
+          printf '\nOwner step before publishing: sign yappers-server-{x86_64,aarch64}-unknown-linux-gnu with deploy/server/sign-release.py (offline update key) and upload the two .sig files to this draft.\n' >> notes.md
           gh release create "v$VERSION" "${files[@]}" --repo "$RELEASES_REPO" \
             --draft --title "Yappers $VERSION" --notes-file notes.md

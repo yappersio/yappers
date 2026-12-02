@@ -200,7 +200,7 @@ impl DesktopState {
         let result = self.app.profile_authoring().set_accepts_pokes(
             device.signing_device(),
             enabled,
-            now_ms()?,
+            now_ms(),
         );
         device.lock();
         result.map_err(super::map_profile_authoring_error)?;
@@ -327,7 +327,7 @@ impl DesktopState {
             return Err(DesktopStateError::FriendNetworkUnavailable);
         }
         drop(_operation);
-        let start = now_ms()?;
+        let start = now_ms();
         let mut written = 0;
         for index in 0..count {
             if matches!(

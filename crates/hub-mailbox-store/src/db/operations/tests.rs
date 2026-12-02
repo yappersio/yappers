@@ -274,31 +274,42 @@ fn operator_marker_updates_preserve_existing_ignorable_extensions() {
     assert_eq!(marker.new_incarnation, [39; 16]);
 }
 
-/// MB-20: a boot with the wall clock far ahead of the stored floor used to be
-/// trusted at once (the start sample is the origin), and the first
-/// maintenance sweep deleted every body "expired" in the wrong year. Nothing
-/// destructive runs until that clock has run steadily for an hour (or an
-/// operator acknowledges it); the floor does not move meanwhile.
+/// Reopens `f` with its process starting at `boot`.
+fn boot_at(mut f: Fixture, boot: ClockSample) -> Fixture {
+    let config = f.store.config.clone();
+    let (message, ledger) = (f.message_path(), f.ledger_path());
+    drop(f.store);
+    f.store = Store::open(&message, &ledger, config, boot, [19; 16]).unwrap();
+    f
+}
+
+/// MB-20 / review round 3: a boot with the wall clock five years ahead of
+/// the stored floor is never trusted on its own, however steadily it runs;
+/// nothing expires until an operator acknowledges it.
 #[test]
-fn a_far_future_boot_runs_no_destructive_expiry_until_trusted() {
-    let mut f = Fixture::new(1);
+fn a_far_future_boot_expires_nothing_without_the_acknowledgement() {
+    let f = Fixture::new(1);
     crate::put::tests::submit(
         &f,
         &crate::put::tests::copy_request(&f, 81, hub_core::mailbox::copy::Wake::NONE),
     );
-    let config = f.store.config.clone();
-    let (message, ledger) = (f.message_path(), f.ledger_path());
     let boot = ClockSample {
-        wall_ms: f.clock.wall_ms + 365 * 86_400_000,
+        wall_ms: f.clock.wall_ms + 5 * 365 * 86_400_000,
         monotonic_ms: 5_000,
     };
-    drop(f.store);
-    f.store = Store::open(&message, &ledger, config, boot, [19; 16]).unwrap();
-    assert!(f.store.clock_health(boot).unwrap().admission_frozen);
-    assert!(matches!(
-        f.store.sweep_expired(boot),
-        Err(StoreError::Clock)
-    ));
+    let f = boot_at(f, boot);
+    let held = ClockSample {
+        wall_ms: boot.wall_ms + 2 * 3_600_000,
+        monotonic_ms: boot.monotonic_ms + 2 * 3_600_000,
+    };
+    for sample in [boot, held] {
+        assert!(f.store.clock_health(sample).unwrap().admission_frozen);
+        assert!(f.store.settle_clock(sample).unwrap().is_none());
+        assert!(matches!(
+            f.store.sweep_expired(sample),
+            Err(StoreError::Clock)
+        ));
+    }
     let copy = hub_core::mailbox::ids::CopyId::from_bytes([81; 32]);
     assert!(
         f.store
@@ -307,9 +318,34 @@ fn a_far_future_boot_runs_no_destructive_expiry_until_trusted() {
             .is_some(),
         "the body is still there"
     );
+    let health = f
+        .store
+        .acknowledge_clock_correction(held)
+        .unwrap()
+        .into_outcome();
+    assert!(!health.admission_frozen);
+}
+
+/// A boot more than 7 days (but under 30) past the floor refuses admission
+/// for an hour, and even then destructive expiry catches up only a bounded
+/// step of wall time per hour of runtime.
+#[test]
+fn a_short_boot_jump_is_trusted_after_an_hour_and_expiry_catches_up_slowly() {
+    let f = Fixture::new(1);
+    let floor = f.clock.wall_ms;
+    let boot = ClockSample {
+        wall_ms: floor + 10 * 86_400_000,
+        monotonic_ms: 5_000,
+    };
+    let f = boot_at(f, boot);
+    assert!(f.store.clock_health(boot).unwrap().admission_frozen);
     let trusted = ClockSample {
         wall_ms: boot.wall_ms + crate::clock::BOOT_TRUST_MS,
         monotonic_ms: boot.monotonic_ms + crate::clock::BOOT_TRUST_MS,
     };
     assert!(!f.store.clock_health(trusted).unwrap().admission_frozen);
+    let now = trusted.wall_ms;
+    let horizon = f.store.expiry_now(now, trusted).unwrap();
+    assert!(horizon < now, "expiry does not jump ten days at once");
+    assert!(horizon <= floor + 2 * crate::db::EXPIRY_CATCH_UP_MS);
 }

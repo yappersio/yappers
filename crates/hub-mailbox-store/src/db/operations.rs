@@ -106,6 +106,9 @@ impl Store {
         #[cfg(test)]
         self.checkpoint(crate::test_hooks::CommitPoint::AfterMessage)?;
         *clock = ClockState::new(sample, sample.wall_ms);
+        // The operator vouches for this wall time: expiry may use it now.
+        *self.expiry_base.lock().map_err(|_| StoreError::Poisoned)? =
+            (sample.wall_ms, self.uptime(sample));
         Ok(clock.health(sample))
     }
 }

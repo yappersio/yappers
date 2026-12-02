@@ -145,6 +145,14 @@ impl Service {
     pub fn service_key(&self) -> hub_core::wire::Ed25519PublicKey {
         self.shared.config.service_key.public_key()
     }
+    /// Run-owned-store copy identities for the swarm probes.
+    #[cfg(feature = "swarm-hooks")]
+    pub fn swarm_copies(
+        &self,
+    ) -> hub_mailbox_store::Result<Vec<hub_mailbox_store::SwarmCopy>> {
+        self.shared.store()?.swarm_copies()
+    }
+
     /// Samples current clock health and bounded persistent counters for local admin tooling.
     pub fn statistics(&self) -> hub_mailbox_store::Result<ServiceStatistics> {
         let sample = (self.shared.config.clock)().ok_or(hub_mailbox_store::StoreError::Clock)?;

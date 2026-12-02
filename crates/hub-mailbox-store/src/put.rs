@@ -37,6 +37,9 @@ pub(crate) struct Placement<'a> {
     pub(crate) pool: PoolKind,
     /// A pool request's transport sender (`pools.rs`).
     pub(crate) sender: Option<[u8; 32]>,
+    /// The allocation of a signed-in device on this store writing through a
+    /// grant, when there is one (`standing.rs`).
+    pub(crate) writer: Option<AllocationId>,
 }
 
 impl Store {
@@ -105,6 +108,9 @@ impl Store {
             grant: access.grant_policy.as_ref(),
             pool: PoolKind::ORDINARY,
             sender: None,
+            writer: actor
+                .filter(|_| access.own_slot.is_none())
+                .map(Actor::allocation),
         };
         self.admit_copy_tx(tx, &request.copy, placement, now)
     }
@@ -341,9 +347,14 @@ impl Store {
         // own-history copy is the owner's own activity (`standing.rs`).
         if placement.pool == PoolKind::ORDINARY {
             if placement.author_slot.is_some() {
-                crate::standing::mark_active(tx, placement.allocation)?;
-            } else {
-                crate::standing::mark_inbound(tx, placement.allocation)?;
+                crate::standing::mark_use(tx, placement.allocation)?;
+            } else if let Some(grant) = placement.grant {
+                crate::standing::mark_inbound(
+                    tx,
+                    placement.allocation,
+                    grant.id,
+                    placement.writer,
+                )?;
             }
         }
         data::update_slot_counts(tx, placement.allocation, bitmap, sequence, true)?;

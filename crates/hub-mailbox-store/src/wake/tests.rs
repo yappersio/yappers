@@ -303,17 +303,32 @@ fn a_corrupt_wake_row_is_dropped_and_never_blocks_other_wakes() {
 }
 
 /// MB-16: a device's own hourly wake budget holds across every sender: once
-/// spent, further copies still arrive but no longer ring the device.
+/// it and the sender's first-wake allowance are spent, further copies still
+/// arrive but no longer ring the device.
 #[test]
 fn a_device_wake_budget_holds_across_senders() {
     let f = Fixture::new(1);
     register(&f, 1);
+    let device = crate::quota::Scope::Own(f.allocation, f.slots[0]);
     f.store
         .write(f.clock, false, |tx, now| {
+            let first = [&[9_u8][..], &device.key(), &f.grant_id.into_bytes()].concat();
+            assert!(crate::rate::take_key(
+                tx,
+                first,
+                crate::rate::Limit {
+                    category: 9,
+                    window_ms: 10 * 60_000,
+                    items: 1,
+                    bytes: u64::MAX,
+                },
+                now,
+                0,
+            )?);
             for _ in 0..DEVICE_CALL_WAKES_PER_HOUR {
                 assert!(crate::rate::take(
                     tx,
-                    crate::quota::Scope::Own(f.allocation, f.slots[0]),
+                    device,
                     crate::rate::Limit {
                         category: 8,
                         window_ms: 3_600_000,
@@ -333,4 +348,71 @@ fn a_device_wake_budget_holds_across_senders() {
         take(&f).is_empty(),
         "the device is not rung past its budget"
     );
+}
+
+/// Review round 3: one friend spamming calls used to drain the device's
+/// whole call budget and silence every other friend. Each sender has a small
+/// slice, and its first wake in a window always rings.
+#[test]
+fn one_spamming_friend_cannot_silence_another_friends_call() {
+    let f = Fixture::new(1);
+    register(&f, 1);
+    let rung = |f: &Fixture| {
+        f.store
+            .read(|tx| {
+                Ok(tables::get::<WakeRow>(
+                    tx,
+                    schema::PENDING_WAKES,
+                    &key(f.allocation, f.slots[0], Wake::CALL),
+                )?
+                .map_or(0, |row| row.dirty_generation))
+            })
+            .unwrap()
+    };
+    for id in 0..10_u8 {
+        submit(&f, &copy_request(&f, id, Wake::CALL));
+    }
+    let after_ten = rung(&f);
+    for id in 10..100_u8 {
+        submit(&f, &copy_request(&f, id, Wake::CALL));
+    }
+    assert_eq!(
+        rung(&f),
+        after_ten,
+        "the spamming friend is held to its slice"
+    );
+    let second = f.add_grant(78, 90);
+    submit(
+        &f,
+        &crate::put::tests::copy_request_via(&f, 200, Wake::CALL, second),
+    );
+    assert!(rung(&f) > after_ten, "the second friend's call rings");
+}
+
+/// Review 2026-11-30: per-sender wake rows are keyed by device, so a revoked
+/// friend's rows stayed behind. Revoking the grant now removes them.
+#[test]
+fn revoking_a_grant_removes_its_per_sender_wake_rows() {
+    let f = Fixture::new(1);
+    register(&f, 1);
+    let friend = f.add_grant(78, 90);
+    submit(
+        &f,
+        &crate::put::tests::copy_request_via(&f, 1, Wake::CALL, friend),
+    );
+    let rows = |f: &Fixture| {
+        f.store
+            .read(|tx| {
+                let mut found = 0;
+                for category in [9, 10, 11] {
+                    let key = crate::wake::sender_key(category, f.allocation, f.slots[0], friend);
+                    found += usize::from(tables::raw_get(tx, schema::RATES, &key)?.is_some());
+                }
+                Ok(found)
+            })
+            .unwrap()
+    };
+    assert_eq!(rows(&f), 2, "the first-wake row and the call slice");
+    f.set_grant(78, 91, 2, hub_core::mailbox::grants::GrantState::REVOKED);
+    assert_eq!(rows(&f), 0, "the revoked friend leaves no wake rows");
 }

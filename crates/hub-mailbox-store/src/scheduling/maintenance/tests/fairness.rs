@@ -104,7 +104,7 @@ fn a_refilled_hint_queue_still_reaches_the_allocation_scan() {
     for _ in 0..20 {
         // Phase 3 requeues a productive allocation, so the queue never empties.
         assert!(cursor.hint(hinted));
-        if cursor.choose(&f.store).unwrap() == Some(f.allocation) {
+        if cursor.choose(&f.store, f.clock).unwrap() == Some(f.allocation) {
             scanned += 1;
         }
         assert!(cursor.hint_streak <= MAX_CONSECUTIVE_HINTS);

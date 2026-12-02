@@ -270,11 +270,7 @@ impl Store {
 mod eviction_tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
-    use crate::{
-        put::tests::{copy_request, submit},
-        test_support::Fixture,
-    };
-    use hub_core::mailbox::copy::Wake;
+    use crate::test_support::Fixture;
 
     fn dirty(f: &Fixture) {
         f.store
@@ -323,7 +319,7 @@ mod eviction_tests {
             ),
             "an unestablished job evicts nobody"
         );
-        submit(&f, &copy_request(&f, 81, Wake::NONE));
+        f.establish();
         dirty(&f);
         assert!(f.store.maintain_grant_digest(f.clock, f.allocation).is_ok());
         fill(&f, true);

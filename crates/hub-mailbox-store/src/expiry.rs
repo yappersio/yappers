@@ -9,7 +9,9 @@ impl Store {
     /// Reclaims at most 128 expiry entries in one healthy-clock Immediate transaction.
     /// One bounded index lookahead identifies remaining due work.
     pub fn sweep_expired(&self, sample: ClockSample) -> Result<StoreCommit<usize>> {
-        self.write(sample, true, |tx, now| self.sweep_expired_tx(tx, now))
+        self.write(sample, true, |tx, now| {
+            self.sweep_expired_tx(tx, self.expiry_now(now, sample)?)
+        })
     }
     pub(crate) fn sweep_expired_tx(&self, tx: &WriteTransaction, now: u64) -> Result<usize> {
         Ok(self
@@ -23,7 +25,7 @@ impl Store {
             .page_or_quarantine(sample, |at| {
                 Ok(self
                     .write(sample, true, |tx, now| {
-                        self.sweep_expired_work_tx(tx, now, at)
+                        self.sweep_expired_work_tx(tx, self.expiry_now(now, sample)?, at)
                     })?
                     .into_outcome())
             })?

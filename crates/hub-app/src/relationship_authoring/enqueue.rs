@@ -55,6 +55,8 @@ impl FriendRequestAuthoring<'_> {
             event_id: derive_relationship_event_id(&id_body)?,
             id_body,
         })?;
+        #[cfg(feature = "swarm-hooks")]
+        crate::swarm_hooks::note_relationship_event();
         lane_events.push(event.clone());
         let reduction = reduce_relationship_lane(RelationshipLaneInput {
             selector,

@@ -23,8 +23,11 @@ import { attachmentSaveError, saveAttachmentSafely, type AttachmentActionTarget 
 import { useAttachmentActionTarget, useAttachmentSafety } from "../../shared/ui/viewer/useAttachmentSafety";
 import { AttachmentSafetyNotice } from "../../shared/ui/viewer/AttachmentSafetyNotice";
 import { AttachmentViewer, type ViewerSaveResult } from "../../shared/ui/viewer/AttachmentViewer";
+import { useAttachmentMenu } from "../../shared/ui/viewer/attachmentMenuEntries";
 import type { ViewerSource } from "../../shared/ui/viewer/previewContent";
 import { InlineAttachmentMedia } from "../../shared/ui/viewer/InlineAttachmentMedia";
+import { useAttachmentFileMenu } from "../../shared/ui/viewer/useAttachmentFileMenu";
+import { startForward } from "../forward/forwardStart";
 
 import { downloadFraction, downloadKey, markDownloadSaved, type DownloadFile } from "../downloads/downloadsStore";
 import { downloadRunningLine } from "../downloads/downloadText";
@@ -266,6 +269,25 @@ export function ScopedMessageAttachmentView({
   // The native fetch, preview and save refuse a held file; the card says so instead of offering it.
   const held = newcomerSentAtMs !== undefined && Date.now() < newcomerSentAtMs + NEWCOMER_HOLD_MS &&
     attachment.state !== "available" && newcomerRiskyFile(attachment.fileName, attachment.mediaType);
+  // The file's own menu (in the row's menu and the viewer's): copy, save, open with, forward.
+  const resolved = attachment.state === "available" || attachment.state === "not_downloaded" || attachment.state === "waiting";
+  const fileMenu = useAttachmentFileMenu({
+    source: viewerSource,
+    available: attachment.state === "available",
+    canSave: !held,
+    forwardable: resolved && !held,
+    save: () => void save(),
+    openSystem: mobileAttachmentRuntime() ? (expected, mime) => viewMobileExport(
+      () => scopedExportAttachment(spaceId, channelId, createOperationId, attachment.originOperationId, expected), expected, actionTarget.isCurrent, mime) : undefined,
+    forward: () => void startForward({
+      accountId,
+      origin: { kind: "channel", spaceId, channelId },
+      payload: { text: "", sticker: null, files: [{ kind: "space", spaceId, channelId, createOperationId,
+        originOperationId: attachment.originOperationId, fileName: attachment.fileName, mediaType: attachment.mediaType,
+        plaintextBytes: attachment.plaintextBytes, available: attachment.state === "available" }] },
+    }, confirm, messages.forward),
+  });
+  useAttachmentMenu(root, fileMenu);
   let action: ReactNode;
   switch (held ? "held" : attachment.state) {
     case "held":
@@ -375,6 +397,7 @@ export function ScopedMessageAttachmentView({
       data-attachment-state={attachment.state}
       data-attachment-retrying={waitRetrying ? "" : undefined}
       data-variant={slots.variant}
+      data-attachment-menu=""
       className="hub-has-scope hub-scope-space-attachment hub-has-part hub-part-root"
     >
       {attachment.state === "available" && (
@@ -412,6 +435,7 @@ export function ScopedMessageAttachmentView({
           onSave={saveFromViewer}
           onSystemOpen={mobileAttachmentRuntime() ? (expected, mime) => viewMobileExport(
             () => scopedExportAttachment(spaceId, channelId, createOperationId, attachment.originOperationId, expected), expected, actionTarget.isCurrent, mime) : undefined}
+          menu={fileMenu}
           focusFallback={() => openRef.current}
         />
       )}

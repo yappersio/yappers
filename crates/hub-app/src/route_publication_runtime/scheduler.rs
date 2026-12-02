@@ -495,8 +495,5 @@ fn require_current_digest(
 
 fn system_now_ms() -> Result<u64, RoutePublicationRuntimeError> {
     use hub_core::time::{ClockError, unix_now_ms};
-    unix_now_ms().map_err(|error| match error {
-        ClockError::BeforeEpoch => RoutePublicationRuntimeError::ClockUnavailable,
-        ClockError::Overflow => RoutePublicationRuntimeError::ClockOverflow,
-    })
+    unix_now_ms().map_err(|ClockError::Overflow| RoutePublicationRuntimeError::ClockOverflow)
 }

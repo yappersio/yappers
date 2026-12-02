@@ -183,7 +183,7 @@ export function MentionSuggestionList({
                   {name !== null && <span data-scope="combobox" data-part="item-emoji-name"
                     data-type="caption" className="hub-has-scope hub-scope-combobox hub-has-part hub-part-item-emoji-name">{name}</span>}
                 </span>
-                {person?.bot === true && <BotBadge />}
+                {person?.bot === true && <BotBadge ai={person.ai === true} />}
                 {person?.online === true && (
                   <span data-scope="combobox" data-part="item-status" data-type="meta" className="hub-has-scope hub-scope-combobox hub-has-part hub-part-item-status">
                     {text.mentionOnline}

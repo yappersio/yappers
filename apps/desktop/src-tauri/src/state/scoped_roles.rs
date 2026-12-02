@@ -490,9 +490,7 @@ impl DesktopState {
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
-        let clock = now_ms();
-        let result = clock.map(|now| author(device.signing_device(), now));
-        result?.map_err(map_scoped_room_error)
+        author(device.signing_device(), now_ms()).map_err(map_scoped_room_error)
     }
 }
 
@@ -637,7 +635,7 @@ mod tests {
             owner_device.signing_device(),
             room_id,
             member_account_id,
-            now_ms().unwrap(),
+            now_ms(),
         );
         owner_device.lock();
         let ticket = invited.unwrap();
@@ -648,7 +646,7 @@ mod tests {
             .unlock_local_device_platform_user()
             .await
             .unwrap();
-        let now = now_ms().unwrap();
+        let now = now_ms();
         let joined = member_rooms
             .request_join(device.signing_device(), &ticket, now)
             .and_then(|request| {

@@ -263,7 +263,7 @@ impl DesktopState {
                 target,
                 generation,
                 attachment_index,
-                now_ms()?,
+                now_ms(),
             )
             .map_err(map_attachment_selection_error)?;
         let reading = selected.clone();
@@ -286,7 +286,7 @@ impl DesktopState {
                 target,
                 generation,
                 attachment_index,
-                now_ms()?,
+                now_ms(),
             )
             .map_err(map_attachment_selection_error)?;
         if current.source_path != selected.source_path || current.size_bytes != selected.size_bytes

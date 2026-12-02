@@ -84,7 +84,6 @@ export const voiceMessages = {
         ? "In the call for 1 minute"
         : `In the call for ${minutes} minutes`,
   stageMetaLoading: "Voice",
-  kickerChannel: (number: string) => `VC ${number}`,
   kickerVoice: "Voice",
   participantsError: "Who is in this channel couldn't be loaded.",
   rttShort: (ms: number) => `${ms} ms`,

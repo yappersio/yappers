@@ -29,6 +29,11 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 import {
+  parsePresenceActivity,
+  type PresenceActivity,
+} from "../shared/presence/presenceActivity";
+
+import {
   array,
   assertBoolean,
   assertClosedValue,
@@ -61,6 +66,8 @@ export interface ScopedMemberPresence {
   mirror?: boolean;
   lastSeenMs: number | null;
   link: ScopedPeerLink | null;
+  /** What the member is doing now; absent when nothing is shared. */
+  activity?: PresenceActivity;
 }
 
 export interface ScopedSpacePresence {
@@ -95,7 +102,19 @@ function parseScopedPeerLink(value: unknown, field: string): ScopedPeerLink {
 function parseScopedMemberPresence(value: unknown, field: string): ScopedMemberPresence {
   const member = record(value, field);
   const hasMirror = Object.prototype.hasOwnProperty.call(member, "mirror");
-  exactKeys(member, ["accountId", "online", "lastSeenMs", "link", ...(hasMirror ? ["mirror"] : [])], field);
+  const hasActivity = Object.prototype.hasOwnProperty.call(member, "activity");
+  exactKeys(
+    member,
+    [
+      "accountId",
+      "online",
+      "lastSeenMs",
+      "link",
+      ...(hasMirror ? ["mirror"] : []),
+      ...(hasActivity ? ["activity"] : []),
+    ],
+    field,
+  );
   assertScopedId(member.accountId, `${field} accountId`);
   assertBoolean(member.online, `${field} online`);
   if (hasMirror) assertBoolean(member.mirror, `${field} mirror`);
@@ -107,12 +126,19 @@ function parseScopedMemberPresence(value: unknown, field: string): ScopedMemberP
   if (link !== null && !member.online) {
     throw new BridgeValidationError(`${field} link is invalid`);
   }
+  const activity = hasActivity && member.activity !== null
+    ? parsePresenceActivity(member.activity, `${field} activity`)
+    : undefined;
+  if (activity !== undefined && !member.online) {
+    throw new BridgeValidationError(`${field} activity is invalid`);
+  }
   return {
     accountId: member.accountId,
     online: member.online,
     ...(hasMirror ? { mirror: member.mirror as boolean } : {}),
     lastSeenMs: member.lastSeenMs,
     link,
+    ...(activity === undefined ? {} : { activity }),
   };
 }
 

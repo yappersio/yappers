@@ -131,6 +131,30 @@ fn official() -> &'static [(OfficialYapp, &'static [u8])] {
     })
 }
 
+/// The identity a Yapp's permission grants key on (`webxdc/notify.rs`): its vouched lineage
+/// when this device has one -- a bundled official Yapp (`official:<file>`) or one added here from
+/// the signed catalog (`catalog:<id>`) -- else its bundle hash (`hash:<hex>`). A manifest never
+/// names its own identity: any bundle could claim another app's name.
+pub(crate) fn yapp_identity(state: &crate::state::DesktopState, bundle_hash: &[u8; 32]) -> String {
+    let hex = data_encoding::HEXLOWER.encode(bundle_hash);
+    if let Some((yapp, _)) = official().iter().find(|(yapp, _)| yapp.id == hex) {
+        return format!(
+            "official:{}",
+            yapp.file_name
+                .strip_suffix(".xdc")
+                .unwrap_or(&yapp.file_name)
+        );
+    }
+    store_of(state)
+        .list()
+        .into_iter()
+        .find_map(|yapp| match yapp.source {
+            MyYappSource::Catalog { app_id } if yapp.id == hex => Some(format!("catalog:{app_id}")),
+            _ => None,
+        })
+        .unwrap_or_else(|| format!("hash:{hex}"))
+}
+
 fn store_of(state: &crate::state::DesktopState) -> MyYappsStore {
     MyYappsStore::new(state.app().store().data_dir())
 }

@@ -504,6 +504,183 @@
 }
 
 /* ------------------------------------------------------------------------
+ * The shared Yapp picker (2026-11-29): the catalog on the left, a `.xdc` file on the right.
+ * Create channel asks for two columns; Add app stacks them in its own column. */
+.hub-scope-webxdc-add.hub-part-picker {
+  display: grid;
+  gap: var(--hub-space-3);
+  min-inline-size: 0;
+}
+
+.hub-scope-webxdc-add.hub-part-picker-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: var(--hub-space-4);
+  min-inline-size: 0;
+}
+
+@media (min-width: 601px) {
+  .hub-scope-webxdc-add.hub-part-picker[data-layout="columns"] .hub-part-picker-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.hub-scope-webxdc-add.hub-part-picker-column {
+  display: grid;
+  align-content: start;
+  gap: var(--hub-space-1);
+  min-inline-size: 0;
+}
+
+/* The source pane holds its height while My Yapps loads, so the dialog grows once when the
+   picker first appears rather than again when the rows arrive. */
+.hub-scope-webxdc-add.hub-part-sources {
+  display: grid;
+  align-content: start;
+  gap: var(--hub-space-1);
+  min-block-size: 18.5rem;
+}
+
+.hub-scope-webxdc-add.hub-part-skeleton {
+  display: grid;
+  gap: var(--hub-space-1);
+}
+
+.hub-scope-webxdc-add.hub-part-skeleton-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--hub-space-3);
+  min-block-size: calc(var(--hub-control-default) + var(--hub-space-2));
+  padding: var(--hub-space-1) var(--hub-space-2-5);
+}
+
+.hub-scope-webxdc-add.hub-part-skeleton-icon {
+  display: block;
+  inline-size: var(--hub-control-default);
+  block-size: var(--hub-control-default);
+  border-radius: var(--hub-radius-sm);
+}
+
+.hub-scope-webxdc-add.hub-part-skeleton-icon > [data-scope="skeleton"] {
+  inline-size: 100%;
+  block-size: 100%;
+  border-radius: inherit;
+}
+
+.hub-scope-webxdc-add.hub-part-skeleton-text {
+  display: grid;
+  gap: 6px;
+  min-inline-size: 0;
+}
+
+.hub-scope-webxdc-add.hub-part-skeleton-choice {
+  block-size: var(--hub-control-lg);
+  border-radius: var(--hub-radius-control);
+}
+
+/* The picker's groups sit a little tighter than Add app's own, so the catalog entry stays in
+   reach beside the file column in the create dialog. */
+.hub-scope-webxdc-add.hub-part-picker .hub-part-group {
+  margin-block-end: var(--hub-space-1);
+}
+
+.hub-scope-webxdc-add.hub-part-picker .hub-part-group-title {
+  margin-block-end: 2px;
+}
+
+.hub-scope-webxdc-add.hub-part-picker :is(.hub-part-choice, .hub-part-app) {
+  padding-block: var(--hub-space-1);
+}
+
+.hub-scope-webxdc-add.hub-part-picker-title {
+  margin: 0;
+  color: var(--hub-text-secondary);
+  font: var(--hub-type-row-title);
+  letter-spacing: var(--hub-type-row-title-tracking);
+}
+
+.hub-scope-webxdc-add.hub-part-picked {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  padding: var(--hub-space-2) var(--hub-space-3);
+  border-radius: var(--hub-radius-control);
+  background: var(--hub-accent-soft);
+  color: var(--hub-accent-ink);
+}
+
+.hub-scope-webxdc-add.hub-part-picked > span {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hub-scope-webxdc-add.hub-part-drop {
+  display: grid;
+  justify-items: center;
+  gap: var(--hub-space-2);
+  padding: var(--hub-space-4) var(--hub-space-3);
+  border: var(--hub-line-width) dashed var(--hub-line-default);
+  border-radius: var(--hub-radius-control);
+  background: var(--hub-surface-sunken);
+  text-align: center;
+}
+
+.hub-scope-webxdc-add.hub-part-drop[data-state="over"] {
+  border-color: var(--hub-accent);
+  background: var(--hub-accent-soft);
+}
+
+.hub-scope-webxdc-add.hub-part-drop-icon {
+  display: grid;
+  place-items: center;
+  inline-size: var(--hub-control-default);
+  block-size: var(--hub-control-default);
+  border-radius: var(--hub-radius-sm);
+  background: var(--hub-accent-soft);
+  color: var(--hub-accent-ink);
+}
+
+.hub-scope-webxdc-add.hub-part-drop-line {
+  margin: 0;
+  color: var(--hub-text-secondary);
+}
+
+.hub-scope-webxdc-add.hub-part-drop-line[data-type="caption"] {
+  color: var(--hub-text-muted);
+}
+
+.hub-scope-webxdc-add.hub-part-catalog-pane {
+  display: grid;
+  gap: var(--hub-space-2);
+  min-inline-size: 0;
+}
+
+.hub-scope-webxdc-add.hub-part-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--hub-space-2);
+}
+
+.hub-scope-webxdc-add.hub-part-details-head > div {
+  display: grid;
+  gap: 2px;
+  min-inline-size: 0;
+}
+
+.hub-scope-webxdc-add.hub-part-details-head p {
+  margin: 0;
+}
+
+.hub-scope-webxdc-add:is(.hub-part-choice, .hub-part-app)[data-state="selected"] {
+  box-shadow: inset 0 0 0 2px var(--hub-accent);
+}
+
+/* ------------------------------------------------------------------------
  * An app room (S6): the stage is the room's app -- its mark, name, version and who set it, Start,
  * and for an install_app holder Update and Replace. The app itself runs in the pane beside it. */
 .hub-scope-webxdc-room.hub-part-root {
@@ -600,7 +777,8 @@
  * The safety gate (2026-11-23): the one-time introduction, and the trust card each new bundle hash
  * gets. Shared dialog primitives and type roles; only the two blocks and the app head are new. */
 .hub-scope-webxdc-gate.hub-part-intro,
-.hub-scope-webxdc-gate.hub-part-trust {
+.hub-scope-webxdc-gate.hub-part-trust,
+.hub-scope-webxdc-gate.hub-part-permission {
   display: grid;
   gap: var(--hub-space-3);
 }
@@ -658,4 +836,107 @@
   .hub-scope-webxdc-gate.hub-part-actions > [data-scope="button"] {
     inline-size: 100%;
   }
+}
+
+/* ------------------------------------------------------------------------
+ * The pinned Yapps strip (2026-11-29): a row of chips above a chat's history that takes its own
+ * height, so no message sits under it. A block (not a grid item that may shrink to nothing), so
+ * its height is always its chips'. Appearing after the chat is on screen, it opens its height with
+ * a morph instead of a jump. */
+.hub-scope-webxdc-pins.hub-part-root {
+  display: block;
+  min-inline-size: 0;
+  /* clip, not hidden: a scroll container could be shrunk to nothing by its grid. */
+  overflow: clip;
+  border-block-end: 1px solid var(--hub-border-subtle);
+}
+
+.hub-scope-webxdc-pins.hub-part-root[data-enter] {
+  /* backwards: the morph starts closed, and once done nothing caps the row's height. */
+  animation: webxdc-pins-open var(--hub-motion-control) var(--hub-ease-standard) backwards;
+}
+
+@keyframes webxdc-pins-open {
+  from {
+    max-block-size: 0;
+    opacity: 0;
+  }
+
+  to {
+    max-block-size: 4rem;
+    opacity: 1;
+  }
+}
+
+.hub-scope-webxdc-pins.hub-part-row {
+  display: flex;
+  gap: var(--hub-space-2);
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: var(--hub-space-2) var(--hub-space-3);
+  scrollbar-width: none;
+}
+
+.hub-scope-webxdc-pins.hub-part-chip {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--hub-space-2);
+  max-inline-size: min(22rem, 80%);
+  padding: var(--hub-space-1) var(--hub-space-3) var(--hub-space-1) var(--hub-space-1);
+  border: 1px solid var(--hub-border-subtle);
+  border-radius: var(--hub-radius-pill);
+  background: var(--hub-surface-interactive);
+  color: var(--hub-text-primary);
+  cursor: pointer;
+}
+
+.hub-scope-webxdc-pins.hub-part-chip:hover:not(:disabled) {
+  background: var(--hub-surface-hover);
+}
+
+.hub-scope-webxdc-pins.hub-part-chip:focus-visible {
+  outline: 2px solid var(--hub-focus-ring);
+  outline-offset: 2px;
+}
+
+.hub-scope-webxdc-pins.hub-part-chip:disabled {
+  cursor: default;
+}
+
+.hub-scope-webxdc-pins.hub-part-chip[data-state="running"] {
+  border-color: var(--hub-border-accent-muted);
+}
+
+.hub-scope-webxdc-pins.hub-part-chip .hub-scope-webxdc-icon.hub-part-root {
+  border-radius: var(--hub-radius-pill);
+}
+
+.hub-scope-webxdc-pins.hub-part-name {
+  flex: none;
+  max-inline-size: 10rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hub-scope-webxdc-pins.hub-part-summary {
+  min-inline-size: 0;
+  overflow: hidden;
+  color: var(--hub-text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hub-scope-webxdc-pins.hub-part-root[data-enter] {
+    animation: none;
+  }
+}
+
+/* App info's reminders switch (2026-11-29): set apart from the facts list above it. */
+.hub-scope-webxdc-info.hub-part-permissions {
+  margin-block-start: var(--hub-space-4);
+  padding-block-start: var(--hub-space-3);
+  border-block-start: 1px solid var(--hub-border-subtle);
 }

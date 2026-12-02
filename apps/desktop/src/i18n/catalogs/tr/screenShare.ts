@@ -42,7 +42,7 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   stats: "İstatistikler",
   statsClose: "İstatistikleri kapat",
   statsEmpty: "Henüz sayı yok; 10 saniyede bir gelir.",
-  statsUnknown: "—",
+  statsUnknown: "–",
   statsEncoding: (encoding: number) => (encoding === 0 ? "Ana" : "Düşük"),
   statsCapture: (fps: number, delivered: string, asked: string) =>
     `Yakalama ${fps} fps · ${delivered} (istenen ${asked})`,

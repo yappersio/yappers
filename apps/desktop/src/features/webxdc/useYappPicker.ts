@@ -1,0 +1,252 @@
+// The state behind the Yapp picker (2026-11-29): the official Yapps shipped inside the app, My
+// Yapps (add, update, remove), a `.xdc` file from this device, and the signed catalog with its
+// GitHub notice. The picker only chooses a bundle; sending it into a chat or pinning it into a
+// room stays with the caller. The catalog is never fetched before the person asks for it.
+
+import { useCallback, useEffect, useState } from "react";
+
+import { commandErrorCode } from "../../bridge/commandErrors";
+import {
+  myYappsAddCatalog,
+  myYappsAddFile,
+  myYappsBundle,
+  myYappsList,
+  myYappsRemove,
+  myYappsUpdate,
+  type MyYapp,
+  type MyYappsList,
+} from "../../bridge/myYappsBridge";
+import {
+  webxdcCatalogFetch,
+  type WebxdcCatalog,
+  type WebxdcCatalogApp,
+  type WebxdcCatalogText,
+} from "../../bridge/webxdcBridge";
+import { commandErrorMessage } from "../../i18n/commandErrors";
+import { formatBytes } from "../../i18n/format";
+import { useI18n } from "../../i18n/I18nProvider";
+import { toast } from "../../shared/ui/overlay/toast";
+
+/** The bundle a person picked, before it is sent or pinned anywhere. */
+export interface YappPick {
+  /** Stable identity for marking the chosen row: official/mine/catalog/file plus its id. */
+  key: string;
+  name: string;
+  fileName: string;
+  bytes: Uint8Array;
+  /** Set when the choice came from the signed catalog, so App info can name its source later. */
+  catalog: {
+    appId: string;
+    version: string;
+    sha256: string;
+    keyFingerprint: string;
+  } | null;
+}
+
+export type YappPickerStep =
+  | { kind: "sources" }
+  | { kind: "privacy" }
+  | { kind: "loading" }
+  | { kind: "list"; catalog: WebxdcCatalog }
+  | { kind: "details"; catalog: WebxdcCatalog; app: WebxdcCatalogApp };
+
+const PRIVACY_REQUIRED = "webxdc_catalog_privacy_required";
+
+/** A kept Yapp (official or My Yapps) as the picker hands it on. */
+export async function keptYappPick(key: string, id: string, name: string): Promise<YappPick> {
+  const bundle = await myYappsBundle(id);
+  return { key, name, fileName: bundle.fileName, bytes: bundle.bytes, catalog: null };
+}
+
+/** One verified catalog app: downloaded into My Yapps, then handed on with its signed source. */
+export async function catalogYappPick(
+  app: WebxdcCatalogApp,
+  catalog: WebxdcCatalog,
+  name: string,
+): Promise<YappPick> {
+  const kept = await myYappsAddCatalog(app.id);
+  const bundle = await myYappsBundle(kept.id);
+  return {
+    key: `catalog:${app.id}`,
+    name,
+    fileName: bundle.fileName,
+    bytes: bundle.bytes,
+    catalog: {
+      appId: app.id,
+      version: kept.version ?? app.version,
+      sha256: app.sha256,
+      keyFingerprint: catalog.keyFingerprint,
+    },
+  };
+}
+
+/** A `.xdc` file from this device: read, kept in My Yapps, then handed on. */
+export async function fileYappPick(file: File): Promise<YappPick> {
+  const bytes = new Uint8Array(await file.arrayBuffer().catch(() => {
+    throw { code: "webxdc_invalid_bundle" };
+  }));
+  await myYappsAddFile(file.name, bytes);
+  return {
+    key: `file:${file.name}:${bytes.length}`,
+    name: file.name.replace(/\.xdc$/iu, ""),
+    fileName: file.name,
+    bytes,
+    catalog: null,
+  };
+}
+
+/** What the picker shows, and the actions its two columns call. */
+export function useYappPicker({ onPick }: { onPick(pick: YappPick): void | Promise<void> }) {
+  const { messages, locale, localeTag } = useI18n();
+  const text = messages.webxdc;
+  const [yapps, setYapps] = useState<MyYappsList | null>(null);
+  const [step, setStep] = useState<YappPickerStep>({ kind: "sources" });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const reload = useCallback(async () => {
+    try {
+      setYapps(await myYappsList());
+    } catch {
+      setYapps({ official: [], yapps: [] });
+    }
+  }, []);
+
+  useEffect(() => {
+    void reload();
+  }, [reload]);
+
+  async function run(task: () => Promise<void>) {
+    setBusy(true);
+    setError(null);
+    try {
+      await task();
+    } catch (failure) {
+      setError(commandErrorMessage(locale, commandErrorCode(failure)));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function catalogText(value: WebxdcCatalogText): string {
+    return value[locale] ?? value.en;
+  }
+
+  function bytes(value: number): string {
+    return formatBytes(value, localeTag, messages.common.units);
+  }
+
+  async function pickKept(key: string, id: string, name: string) {
+    await run(async () => {
+      await onPick(await keptYappPick(key, id, name));
+    });
+  }
+
+  async function pickOfficial(id: string, name: string) {
+    await pickKept(`official:${id}`, id, name);
+  }
+
+  async function pickMine(yapp: MyYapp) {
+    await pickKept(`mine:${yapp.id}`, yapp.id, yapp.name);
+  }
+
+  async function update(yapp: MyYapp) {
+    await run(async () => {
+      // A catalog source is checked against the catalog this account fetched last.
+      if (yapp.source.kind === "catalog") await webxdcCatalogFetch(false);
+      const outcome = await myYappsUpdate(yapp.id, false);
+      toast.show({
+        tone: "positive",
+        title: outcome.updated ? text.pickerUpdated(outcome.yapp.name) : text.pickerUpToDate(yapp.name),
+      });
+      await reload();
+    });
+  }
+
+  async function remove(yapp: MyYapp) {
+    await run(async () => {
+      await myYappsRemove(yapp.id);
+      toast.show({ tone: "info", title: text.pickerRemoved(yapp.name) });
+      await reload();
+    });
+  }
+
+  async function pickFile(file: File) {
+    await run(async () => {
+      const picked = await fileYappPick(file);
+      await reload();
+      await onPick(picked);
+    });
+  }
+
+  async function loadCatalog(acknowledgeIp: boolean) {
+    setError(null);
+    setStep({ kind: "loading" });
+    try {
+      setStep({ kind: "list", catalog: await webxdcCatalogFetch(acknowledgeIp) });
+    } catch (failure) {
+      const code = commandErrorCode(failure);
+      if (code === PRIVACY_REQUIRED && !acknowledgeIp) {
+        setStep({ kind: "privacy" });
+        return;
+      }
+      setStep({ kind: "sources" });
+      setError(commandErrorMessage(locale, code));
+    }
+  }
+
+  function openCatalog() {
+    void loadCatalog(false);
+  }
+
+  function confirmPrivacy() {
+    void loadCatalog(true);
+  }
+
+  function closeCatalog() {
+    setError(null);
+    setStep({ kind: "sources" });
+  }
+
+  function openApp(catalog: WebxdcCatalog, app: WebxdcCatalogApp) {
+    setError(null);
+    setStep({ kind: "details", catalog, app });
+  }
+
+  function backToList() {
+    setError(null);
+    setStep(previous => previous.kind === "details"
+      ? { kind: "list", catalog: previous.catalog }
+      : { kind: "sources" });
+  }
+
+  async function addCatalog(catalog: WebxdcCatalog, app: WebxdcCatalogApp) {
+    await run(async () => {
+      const picked = await catalogYappPick(app, catalog, catalogText(app.name));
+      await reload();
+      setStep({ kind: "sources" });
+      await onPick(picked);
+    });
+  }
+
+  return {
+    text,
+    yapps,
+    step,
+    busy,
+    error,
+    catalogText,
+    bytes,
+    pickOfficial,
+    pickMine,
+    update,
+    remove,
+    pickFile,
+    openCatalog,
+    confirmPrivacy,
+    closeCatalog,
+    openApp,
+    backToList,
+    addCatalog,
+  };
+}

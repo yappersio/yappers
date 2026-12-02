@@ -45,11 +45,22 @@ describe("isCompactNav: icons with tooltips, or labels", () => {
     expect(isCompactNav(2560, DEFAULT_OPT_INS)).toBe(false);
   });
 
-  it("follows the width an experience names: Horizon's dock has its labels from 1440 px", () => {
+  it("follows the width an experience names", () => {
     const horizon = readShellOptIns(read({ "--hub-sysnav-labels-from": "1440" }));
     expect(isCompactNav(1439, horizon)).toBe(true);
     expect(isCompactNav(1440, horizon)).toBe(false);
     expect(isCompactNav(1599, horizon)).toBe(false);
     expect(isCompactNav(720, horizon)).toBe(true);
+  });
+
+  it("keeps an icon-only experience icon-only at every width", () => {
+    const icons = readShellOptIns(read({
+      "--hub-sysnav-icons-only": "1",
+      "--hub-sysnav-labels-from": "1440",
+    }));
+    expect(icons.iconsOnly).toBe(true);
+    expect(isCompactNav(1440, icons)).toBe(true);
+    expect(isCompactNav(2560, icons)).toBe(true);
+    expect(sameOptIns(DEFAULT_OPT_INS, icons)).toBe(false);
   });
 });

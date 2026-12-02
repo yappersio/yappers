@@ -100,6 +100,14 @@ const SCRIPT_LENGTH = SCRIPT_ON_FRAMES + SCRIPT_OFF_FRAMES;
 
 export function presenceHandlers(context) {
   const { state } = context;
+  /** The exact preview DTO of the activity status. */
+  function activityStatusView() {
+    return {
+      enabled: state.activitySettings.enabled,
+      checkedAtMs: state.activityStatus === null ? null : Date.now(),
+      ...(state.activityStatus === null ? {} : { activity: state.activityStatus }),
+    };
+  }
   // Controlled visual fixture only: these rows are not signed network observations.
   // A changed/invalid fixture reader drops the previous reader's controls, including A -> B -> A.
   const hiddenContacts = new Map();
@@ -179,8 +187,10 @@ export function presenceHandlers(context) {
           const online = !partial && !hidden && rows.some((row) => row.online);
           const known = !partial && rows.length > 0;
           const seen = rows.flatMap((row) => row.lastSeenMs === null ? [] : [row.lastSeenMs]);
+          const activity = online ? rows.find((row) => row.activity !== undefined)?.activity : undefined;
           return { accountId: contact.accountId, state: online ? "online" : hidden || known ? "offline" : "unknown",
-            hidden, lastSeenMs: !online && !hidden && known && seen.length > 0 ? Math.max(...seen) : null };
+            hidden, lastSeenMs: !online && !hidden && known && seen.length > 0 ? Math.max(...seen) : null,
+            ...(activity === undefined ? {} : { activity }) };
         }),
       };
     },
@@ -227,6 +237,9 @@ export function presenceHandlers(context) {
       return {
         members: members.map((member) => {
           const row=spacePresenceMember(space,member,local,state.voice);
+          if (member.accountId === local && state.activitySettings.enabled && state.activityStatus !== null) {
+            row.activity = state.activityStatus;
+          }
           const scripted=space.presence?.people?.[member.accountId];
           const peerMirror=scripted === undefined ? member.mirror===true : scripted.mirror===true;
           // The hint counts only from a member who may mirror the Space now.
@@ -260,6 +273,50 @@ export function presenceHandlers(context) {
       }
       state.presence = { shareStatus: args.shareStatus, typingIndicators: args.typingIndicators };
       return { ...state.presence };
+    },
+    // Owner-approved activity status (2026-11-30). Preview-only rows are
+    // fixture values, never signed observations.
+    get_activity_settings() {
+      return { ...state.activitySettings };
+    },
+    set_activity_settings(args) {
+      const settings = args.settings;
+      if (settings === null || typeof settings !== "object" || typeof settings.enabled !== "boolean" ||
+          !["everyone", "friends", "spaces"].includes(settings.shareWith) ||
+          typeof settings.shareMusic !== "boolean" || !Array.isArray(settings.spaceIds) ||
+          !Array.isArray(settings.hiddenApps) || !Array.isArray(settings.customApps)) {
+        refuse("activity_settings_unavailable");
+      }
+      state.activitySettings = {
+        enabled: settings.enabled,
+        shareWith: settings.shareWith,
+        spaceIds: settings.spaceIds,
+        hiddenApps: settings.hiddenApps,
+        shareMusic: settings.shareMusic,
+        customApps: settings.customApps,
+      };
+      if (!state.activitySettings.enabled) state.activityStatus = null;
+      return { ...state.activitySettings };
+    },
+    activity_status() {
+      return activityStatusView();
+    },
+    activity_status_tick() {
+      const preview = state.activitySettings.enabled
+        ? { kind: "playing", name: "Counter-Strike 2", startedAtMs: Date.now() - 42 * 60_000 }
+        : undefined;
+      state.activityStatus = preview ?? null;
+      return activityStatusView();
+    },
+    activity_status_stop() {
+      state.activityStatus = null;
+      return null;
+    },
+    activity_catalog() {
+      return [
+        { key: "game.cs2", name: "Counter-Strike 2", kind: "playing" },
+        { key: "app.vscode", name: "Visual Studio Code", kind: "using" },
+      ];
     },
     friend_request_sources() {
       return { ...state.friendRequestSources };
