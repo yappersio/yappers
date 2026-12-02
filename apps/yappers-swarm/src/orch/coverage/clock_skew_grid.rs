@@ -191,7 +191,7 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
 
     // Space messages from both skewed senders; every device must show the
     // same signed stamp for each one.
-    for (sender, sender_id, label) in [(&b, &bid, "b"), (&c, &cid, "c")] {
+    for (sender, sender_id, label) in [(&b, &bid, "b"), (c, &cid, "c")] {
         let mut last = 0;
         for index in 0..3 {
             let nonce =

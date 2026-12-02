@@ -394,6 +394,7 @@ mod tests {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod work_abuse_tests {
     use super::*;
 

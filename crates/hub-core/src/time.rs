@@ -209,7 +209,7 @@ mod tests {
     /// server round comes down, never below the build time.
     #[test]
     fn a_clock_before_the_floor_reads_as_the_floor() {
-        assert!(
+        const _: () = assert!(
             BUILD_FLOOR_MS > 1_600_000_000_000,
             "the build floor is baked in"
         );
