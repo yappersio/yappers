@@ -8,6 +8,7 @@
 // Linux: the netlink types under the network stack nest deep enough that the
 // bot futures' Send checks pass rustc's default recursion limit of 128 (E0275).
 #![recursion_limit = "256"]
+mod browse;
 mod control;
 
 mod paths;
@@ -257,6 +258,8 @@ enum StorageCommand {
     },
     /// Remove every evictable cache copy (never an own upload or a last copy).
     Gc { bot: String },
+    /// Browse the account's storage in the terminal: chats, files, unshare and prune.
+    Browse { bot: String },
 }
 
 #[derive(Subcommand, Debug, PartialEq, Eq)]
@@ -1913,6 +1916,7 @@ async fn storage_command(paths: &Paths, command: StorageCommand) -> Result<Strin
             )
         }
         StorageCommand::Gc { bot } => (bot, StorageAction::Gc),
+        StorageCommand::Browse { bot } => return browse::run(paths, bot).await,
     };
     forward(
         paths,
@@ -2626,6 +2630,12 @@ mod tests {
             Command::Storage {
                 command: StorageCommand::Gc { .. }
             }
+        ));
+        assert!(matches!(
+            parse(&["storage", "browse", "dice"]).unwrap().command,
+            Command::Storage {
+                command: StorageCommand::Browse { ref bot }
+            } if bot == "dice"
         ));
         assert_eq!(
             parse(&["update", "rollback"]).unwrap().command,
