@@ -29,11 +29,12 @@
 //! blocked author's too: the app's state is one for every member, and a block only
 //! hides the card's summary line (`super::blocks`). One past its author device's
 //! share of the instance (YI-2, `WEBXDC_UPDATE_BYTES_PER_AUTHOR_DEVICE`; other authors
-//! are judged on their own shares) leaves the queue counted as `full` (the share only
-//! shrinks); one signed within its author's latest Space member purge leaves it refused
-//! (`Purged`); one a newer build wrote stays queued (`needs_newer_app`); every other judged
-//! one leaves the queue. An update past its author's pace (contract 4.5) is never queued.
-//! A carried state is delivered before anything else (`app_carry`).
+//! are judged on their own shares) leaves the queue counted as `full` (final until a
+//! purge of its author frees the share and queues the log again); one signed within one
+//! of its author's Space member purges leaves it refused (`Purged`); one a newer build
+//! wrote stays queued (`needs_newer_app`); every other judged one leaves the queue. An
+//! update past its author's pace (contract 4.5) is never queued. A carried state is
+//! delivered before anything else (`app_carry`).
 //! A deleted instance message ends the instance. The author and device are the lane's signed ones, the sequence
 //! the author's; the store's per-author ledger bounds each remote author and
 //! exempts the local account, as in a DM. No work happens per member.
@@ -267,9 +268,10 @@ impl ScopedRoomUseCases {
                         done.push(queued);
                     }
                     WebxdcUpdateOutcome::Duplicate => done.push(queued),
-                    // Past its author device's share: final for this instance (the share
-                    // only shrinks), so the update leaves the queue, counted as full rather
-                    // than refused. A compaction starts a new instance with its own shares.
+                    // Past its author device's share: final for this instance until a purge
+                    // of its author frees the share and queues the log again, so the update
+                    // leaves the queue, counted as full rather than refused. A compaction
+                    // starts a new instance with its own shares.
                     WebxdcUpdateOutcome::Full => {
                         sync.full = true;
                         done.push(queued);
@@ -297,14 +299,17 @@ impl ScopedRoomUseCases {
         Ok(sync)
     }
 
-    /// YI-2 moderation: brings `record`'s author purge markers to the Space's effective member
-    /// purges. For each purged author, the window runs from its purges' earliest `since_ms` to
-    /// its latest purge's signed time; a changed or new window removes the author's updates
-    /// signed within it, once (`WebxdcState::purge_author_updates`), and refuses them from then
-    /// on. A marker whose author has no effective purge left (the owner voided it) is lifted,
-    /// and one whose window shrank (the owner voided one of several purges) is narrowed; either
-    /// way the instance's log is queued again, so what the purge no longer covers applies anew.
-    /// One point read per purged author per pass; nothing per member.
+    /// YI-2 moderation: brings `record`'s purge markers to the Space's effective member purges,
+    /// one marker per purge (keyed by its operation id), its window from the purge's `since_ms`
+    /// to its signed time, so two purges of one author far apart never cover what lies between
+    /// them. A new purge removes its author's updates signed within its window, once
+    /// (`WebxdcState::purge_author_updates`), and refuses them from then on; the marker of a
+    /// purge no longer effective (the owner voided it) is lifted. Either way the instance's log
+    /// is queued again: after a void what the purge covered applies anew, and after a new purge
+    /// the updates the author's share refused before are judged on the share the purge freed,
+    /// as on a device that held the purge first. Skipped with one point read while the markers
+    /// follow the Space's purges as they are (a fingerprint of them); otherwise one range read
+    /// of the instance's markers. Nothing per member.
     fn apply_app_purges(
         &self,
         key: &WebxdcStorageKey,
@@ -313,46 +318,50 @@ impl ScopedRoomUseCases {
         record: &WebxdcInstance,
     ) -> Result<(), ScopedRoomError> {
         let state = governance::state(&self.app, room_id)?;
-        let moderation = state.moderation();
+        let mut wanted = BTreeMap::new();
+        let mut fingerprint = blake3::Hasher::new();
+        for (author, purges) in state.moderation().purges() {
+            for purge in purges {
+                wanted.insert(
+                    (author, purge.operation_id),
+                    (purge.since_ms, purge.created_at_ms),
+                );
+                fingerprint.update(author.as_bytes());
+                fingerprint.update(purge.operation_id.as_bytes());
+                fingerprint.update(&purge.since_ms.to_be_bytes());
+                fingerprint.update(&purge.created_at_ms.to_be_bytes());
+            }
+        }
+        let fingerprint = *fingerprint.finalize().as_bytes();
         let webxdc = self.app.store().webxdc_state();
-        let mut wanted: BTreeMap<AccountId, (u64, u64)> = BTreeMap::new();
-        for (author, purges) in moderation.purges() {
-            let since = purges.iter().map(|purge| purge.since_ms).min();
-            let cutoff = purges.iter().map(|purge| purge.created_at_ms).max();
-            if let (Some(since), Some(cutoff)) = (since, cutoff) {
-                wanted.insert(author, (since, cutoff));
-            }
+        if webxdc.author_purges_follow(record.account, &record.instance, &fingerprint)? {
+            return Ok(());
         }
-        // A window that moved can no longer cover what the old one removed, so the log is
-        // queued again: the rows outside the new window come back, the ones inside stay out.
         let mut requeue = false;
-        for (author, since, cutoff) in webxdc.author_purges(record.account, &record.instance)? {
-            match wanted.get(&author) {
-                Some(window) if *window == (since, cutoff) => {
-                    wanted.remove(&author);
-                }
-                Some(_) => requeue = true,
-                None => {
-                    requeue |=
-                        webxdc.lift_author_purge(record.account, &record.instance, author)?;
-                }
+        for (author, purge, _, _) in webxdc.author_purges(record.account, &record.instance)? {
+            if wanted.remove(&(author, purge)).is_none() {
+                requeue |=
+                    webxdc.lift_author_purge(record.account, &record.instance, author, purge)?;
             }
         }
-        for (author, (since, cutoff)) in wanted {
+        for ((author, purge), (since, cutoff)) in wanted {
             webxdc.purge_author_updates(
                 key,
                 record.account,
                 &record.instance,
                 author,
+                purge,
                 since,
                 cutoff,
             )?;
+            requeue = true;
             self.app
                 .publish_webxdc_update(record.account, &record.instance);
         }
         if requeue {
             index::requeue_app_updates(self.app.store(), room_id, create_operation_id)?;
         }
+        webxdc.mark_author_purges_followed(record.account, &record.instance, fingerprint)?;
         Ok(())
     }
 

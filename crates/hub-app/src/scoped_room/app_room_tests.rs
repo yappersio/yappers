@@ -1055,3 +1055,60 @@ async fn a_member_purge_removes_its_app_updates_until_the_owner_voids_it() {
     );
     crate::scoped_room::purge::DELETION_GRACE_LIMIT.with(|grace| grace.set(0));
 }
+
+/// Hostile review of YI-2: two short purges of one member far apart remove the app updates
+/// each covers and nothing between them. One window from the earliest purge's start to the
+/// latest purge's signed time removed the update written between the two.
+#[tokio::test]
+async fn two_purges_far_apart_keep_the_app_updates_between_them() {
+    const DAY_MS: u64 = 24 * 60 * 60 * 1_000;
+    let owner = TestAccount::create("yi2-windows-owner").await;
+    let bob = TestAccount::create("yi2-windows-bob").await;
+    let (room_id, channel_id) = room_with_members_in(&owner, &[&bob], 1_000, RoomChannelType::APP);
+    let bytes = bundle_bytes(1);
+    let bundle = publish_bundle(&owner, room_id, channel_id, &bytes, 2_000).await;
+    pin(
+        &owner,
+        room_id,
+        channel_id,
+        &pin_request(&bytes, &bundle, false),
+        2_100,
+    )
+    .unwrap();
+    share_room(&owner, &bob, room_id, channel_id);
+    let owner_app = room_app(&owner, room_id, channel_id);
+    let bob_app = room_app(&bob, room_id, channel_id);
+    let rooms = owner.app.scoped_rooms();
+    let start = 10 * DAY_MS;
+    let purge_last_hour = |now_ms: u64| {
+        rooms
+            .purge_member_messages(
+                &owner.device,
+                room_id,
+                bob.account_id(),
+                crate::scoped_room::ScopedPurgeWindow::LastHour,
+                now_ms,
+            )
+            .expect("purge bob's last hour")
+    };
+
+    write(&bob, &bob_app, r#"{"one":1}"#, start);
+    share_room(&bob, &owner, room_id, channel_id);
+    purge_last_hour(start + 10 * 60 * 1_000);
+    write(&bob, &bob_app, r#"{"two":2}"#, start + 2 * DAY_MS);
+    write(&bob, &bob_app, r#"{"three":3}"#, start + 4 * DAY_MS);
+    share_room(&bob, &owner, room_id, channel_id);
+    purge_last_hour(start + 4 * DAY_MS + 10 * 60 * 1_000);
+    crate::scoped_room::test_support::finish_deferred_index(&owner.app, room_id);
+    rooms.sync_channel_app(&owner.device, &owner_app).unwrap();
+    let bobs: Vec<Vec<u8>> = held_updates(&owner, &owner_app)
+        .into_iter()
+        .filter(|update| update.0 == bob.account_id())
+        .map(|update| update.3)
+        .collect();
+    assert_eq!(
+        bobs,
+        vec![br#"{"two":2}"#.to_vec()],
+        "each purge removes its own hour, not the days between"
+    );
+}

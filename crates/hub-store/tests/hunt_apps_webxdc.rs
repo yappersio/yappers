@@ -684,9 +684,12 @@ fn two_devices_keep_the_same_share_whatever_order_the_updates_arrive_in() {
     );
 }
 
+/// The operation id of a purge the tests here apply.
+const PURGE: RoomOperationId = RoomOperationId::from_bytes([0x51; 32]);
+
 /// YI-2 moderation: purging one author removes its rows signed within the purge window (all
-/// its devices) and leaves the rest; the window is kept as a latest-state marker, so an update
-/// of that author signed within it is refused, one signed after it admitted; lifting the marker
+/// its devices) and leaves the rest; the window is kept as the purge's marker, so an update of
+/// that author signed within it is refused, one signed after it admitted; lifting the marker
 /// judges the author's updates again.
 #[test]
 fn purging_an_author_removes_its_window_and_refuses_it_until_lifted() {
@@ -704,7 +707,7 @@ fn purging_an_author_removes_its_window_and_refuses_it_until_lifted() {
     let (since, cutoff) = (CREATED_AT_MS, CREATED_AT_MS + 2_000);
     assert_eq!(
         state
-            .purge_author_updates(key(), ACCOUNT, &instance, PEER, since, cutoff)
+            .purge_author_updates(key(), ACCOUNT, &instance, PEER, PURGE, since, cutoff)
             .unwrap(),
         2
     );
@@ -718,11 +721,11 @@ fn purging_an_author_removes_its_window_and_refuses_it_until_lifted() {
     );
     assert_eq!(
         state.author_purges(ACCOUNT, &instance).unwrap(),
-        vec![(PEER, since, cutoff)]
+        vec![(PEER, PURGE, since, cutoff)]
     );
     assert_eq!(
         state
-            .purge_author_updates(key(), ACCOUNT, &instance, PEER, since, cutoff)
+            .purge_author_updates(key(), ACCOUNT, &instance, PEER, PURGE, since, cutoff)
             .unwrap(),
         0
     );
@@ -735,9 +738,75 @@ fn purging_an_author_removes_its_window_and_refuses_it_until_lifted() {
         friend_update(&store, instance, 5, CREATED_AT_MS + 5_000, arrived),
         WebxdcUpdateOutcome::Inserted { .. }
     ));
-    assert!(state.lift_author_purge(ACCOUNT, &instance, PEER).unwrap());
+    assert!(
+        state
+            .lift_author_purge(ACCOUNT, &instance, PEER, PURGE)
+            .unwrap()
+    );
     assert!(state.author_purges(ACCOUNT, &instance).unwrap().is_empty());
     assert_eq!(held(&store, &instance).len(), 4);
+}
+
+/// Hostile review of YI-2: two devices hold the same purge of a flooding author, one before
+/// its updates and one after it filled the author's share. The second forgets the share's edge
+/// with the purge, so once the author's updates are delivered again (the app queues the log
+/// after a new purge) both keep the same rows: what the purge spared, then the longest prefix
+/// that fits the share the purge freed. With the edge kept, the second refused every update
+/// past the old edge forever.
+#[test]
+fn a_purge_before_or_after_the_updates_keeps_the_same_rows() {
+    const FLOODER: AccountId = AccountId::from_bytes([0x44; 32]);
+    let record = channel_record();
+    let instance = record.instance;
+    let updates: Vec<WebxdcLaneUpdate> = (1..=2_200)
+        .map(|sequence| {
+            lane_update(
+                instance,
+                FLOODER,
+                FLOODER_DEVICE,
+                sequence,
+                WEBXDC_MAX_UPDATE_BYTES,
+            )
+        })
+        .collect();
+    // The flooder's first hundred updates.
+    let (since, cutoff) = (CREATED_AT_MS + 1, CREATED_AT_MS + 100);
+    let deliver = |store: &Store| {
+        for batch in updates.chunks(500) {
+            store
+                .webxdc_state()
+                .apply_lane_updates(key(), ACCOUNT, &instance, batch)
+                .unwrap();
+        }
+    };
+    let mut kept = Vec::new();
+    for purge_first in [true, false] {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let state = store.webxdc_state();
+        assert!(state.insert_instance(key(), &record).unwrap());
+        if purge_first {
+            state
+                .purge_author_updates(key(), ACCOUNT, &instance, FLOODER, PURGE, since, cutoff)
+                .unwrap();
+            deliver(&store);
+        } else {
+            deliver(&store);
+            assert!(
+                state
+                    .purge_author_updates(key(), ACCOUNT, &instance, FLOODER, PURGE, since, cutoff)
+                    .unwrap()
+                    > 0
+            );
+            deliver(&store);
+        }
+        kept.push(held(&store, &instance));
+    }
+    assert_eq!(kept[0], kept[1], "both devices keep the same rows");
+    let sequences: Vec<u64> = kept[0].iter().map(|row| row.2).collect();
+    let last = *sequences.last().unwrap();
+    assert_eq!(sequences, (101..=last).collect::<Vec<_>>());
+    assert!(last < 2_200, "the share still stops the flooder");
 }
 
 /// F2: an old update delivered again (a retry, a mailbox copy, a history share) is a duplicate,

@@ -665,9 +665,11 @@ pub(crate) const WEBXDC_UPDATES: TableDefinition<&[u8], &[u8]> =
 /// beside the rows so an in-order admission is one point read, not a scan.
 pub(crate) const WEBXDC_UPDATE_USAGE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("webxdc_update_usage");
-/// YI-2 moderation: the latest purge of one author in one instance, account || instance ||
-/// author account -> the purge window's first and last signed millisecond (big-endian u64s).
-/// Latest state: a later purge overwrites it, a void removes it.
+/// YI-2 moderation: one Space member purge of one author in one instance, account || instance
+/// || author account || purge operation id -> the purge window's first and last signed
+/// millisecond (big-endian u64s). A purge's row never changes; its void removes it. Beside them,
+/// account || instance -> the fingerprint of the Space purges the rows were last brought to,
+/// dropped with every marker change.
 pub(crate) const WEBXDC_AUTHOR_PURGES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("webxdc_author_purges");
 /// Note 33 S3: dedupe by an update's author and its per-device sequence, account || instance ||
