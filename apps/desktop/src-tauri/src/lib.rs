@@ -17,6 +17,7 @@ mod account_host;
 pub mod account_slots;
 #[cfg(feature = "gui")]
 mod account_slots_commands;
+mod activity_commands;
 #[cfg(target_os = "android")]
 mod android_app_icon;
 #[cfg(target_os = "android")]
@@ -1082,6 +1083,12 @@ pub fn run() {
             scoped_commands::scoped_channel_typers,
             scoped_commands::get_presence_settings,
             scoped_commands::set_presence_settings,
+            activity_commands::get_activity_settings,
+            activity_commands::set_activity_settings,
+            activity_commands::activity_status,
+            activity_commands::activity_status_tick,
+            activity_commands::activity_status_stop,
+            activity_commands::activity_catalog,
             scoped_commands::get_receipt_settings,
             scoped_commands::set_receipt_settings,
             scoped_settings_commands::scoped_create_category,

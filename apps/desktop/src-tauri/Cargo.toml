@@ -136,6 +136,10 @@ libc.workspace = true
 # with two of its own features; nothing new is fetched.
 x11rb = { version = "=0.13.2", features = ["xinput", "xtest", "screensaver"] }
 tauri-plugin-wdio-webdriver = { version = "=1.3.0-next.1", optional = true }
+# Activity status (2026-11-30): MPRIS now-playing over the session bus. zbus
+# 5.17.0 is already locked (Tauri's Linux notification stack builds it); the
+# blocking API is the one this synchronous sampler uses.
+zbus = { version = "=5.17.0", default-features = false, features = ["async-io", "blocking-api"] }
 # The screen capture permission handler (T13, `screen_share_commands.rs`): the
 # version wry and Tauri already lock, with the WebKitGTK 2.40 API the child
 # runner's ITP switch needs; nothing new is fetched.
@@ -222,7 +226,9 @@ windows = { workspace = true, features = [
     "Win32_System_DataExchange",
     "Win32_System_Power",
     "Win32_System_Registry",
+    "Media_Control",
     "Win32_System_Com",
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_SystemInformation",

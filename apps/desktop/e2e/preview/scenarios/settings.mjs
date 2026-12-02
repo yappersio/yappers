@@ -4,7 +4,46 @@
 // auto-tuned states, the mailbox custom-route error, and so on) once it
 // rebuilds these screens.
 
+import { accountId, channelId, spaceId } from "../ids.mjs";
+
 export const SETTINGS_SCENARIOS = [
+  // Owner-approved activity status (2026-11-30): the Settings page and the
+  // same world on the three surfaces that show it under a name.
+  { id: "settings-activity", world: "activity-status", route: "/settings/activity" },
+  // At docked widths Members is the default panel; the phone opens it from the header.
+  {
+    id: "activity-members",
+    world: "activity-status",
+    route: `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`,
+  },
+  {
+    id: "activity-members-phone",
+    world: "activity-status",
+    route: `/spaces/${spaceId("tokyo")}/channels/${channelId("tokyo", "general")}`,
+    steps: [
+      { kind: "click", role: "button", nameKey: "scopedSpaces.members" },
+      { kind: "wait", ms: 600 },
+    ],
+  },
+  {
+    id: "activity-dm",
+    world: "activity-status",
+    route: `/messages/classic/${accountId("kenji")}`,
+  },
+  {
+    id: "activity-profile",
+    world: "activity-status",
+    route: `/messages/classic/${accountId("kenji")}`,
+  },
+  {
+    id: "activity-profile-phone",
+    world: "activity-status",
+    route: `/messages/classic/${accountId("kenji")}`,
+    steps: [
+      { kind: "click-target", selector: "[data-chat-identity]" },
+      { kind: "wait", ms: 700 },
+    ],
+  },
   { id: "mobile-appearance-controls", world: "default", route: "/settings/appearance", steps: [
     { kind: "scroll", role: "region", nameKey: "settings.renderingTitle" },
   ] },

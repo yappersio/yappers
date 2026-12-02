@@ -369,6 +369,30 @@ struct ScopedMemberPresenceDto {
     mirror: bool,
     last_seen_ms: Option<u64>,
     link: Option<ScopedPeerLinkDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    activity: Option<ScopedActivityDto>,
+}
+
+/// What a member is doing now (owner-approved 2026-11-30): the bounded
+/// display name and kind only, never a process path.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedActivityDto {
+    kind: &'static str,
+    name: String,
+    started_at_ms: Option<u64>,
+}
+
+fn activity_dto(activity: &hub_app::PresenceActivity) -> ScopedActivityDto {
+    ScopedActivityDto {
+        kind: match activity.kind {
+            hub_app::PresenceActivity::PLAYING => "playing",
+            hub_app::PresenceActivity::LISTENING => "listening",
+            _ => "using",
+        },
+        name: activity.label.as_str().to_owned(),
+        started_at_ms: activity.started_at_ms,
+    }
 }
 
 fn mirror_hint_absent(mirror: &bool) -> bool {
@@ -421,6 +445,7 @@ fn scoped_member_presence_dto(member: ScopedMemberPresence) -> ScopedMemberPrese
         mirror: member.mirror,
         last_seen_ms: member.last_seen_ms,
         link: member.link.map(scoped_peer_link_dto),
+        activity: member.activity.as_ref().map(activity_dto),
     }
 }
 
@@ -456,6 +481,8 @@ struct ContactPresenceDto {
     state: &'static str,
     hidden: bool,
     last_seen_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    activity: Option<ScopedActivityDto>,
 }
 
 impl DesktopState {
@@ -570,6 +597,9 @@ fn contact_presence_row(
             state,
             hidden: row.hidden,
             last_seen_ms: last_seen_ms.map(|seen| seen.min(MAX_JS_SAFE_INTEGER)),
+            activity: (online && !row.hidden)
+                .then(|| row.activity.as_ref().map(activity_dto))
+                .flatten(),
         },
         direct_until,
     }
@@ -840,6 +870,7 @@ mod tests {
             mirror: false,
             last_seen_ms,
             link,
+            activity: None,
         };
         let link = |path, rtt_ms| ScopedPeerLink { path, rtt_ms };
         let response = ScopedSpacePresenceResponse {
@@ -1044,6 +1075,7 @@ mod contact_observation_tests {
             hidden,
             visibility_known,
             last_seen_ms: visibility_known.then_some(100),
+            activity: None,
         }
     }
     /// Test round 0.0.1 #3: a friend chatting over a live direct link with no

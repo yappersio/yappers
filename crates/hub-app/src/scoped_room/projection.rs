@@ -544,13 +544,16 @@ pub struct ScopedVoiceParticipant {
 /// signed creation time of its newest state, clamped to its receipt, `None`
 /// when it hid it or was never seen -- and, only while it is online and this
 /// device holds a live session with it, that session's link.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedMemberPresence {
     pub account_id: AccountId,
     pub online: bool,
     pub mirror: bool,
     pub last_seen_ms: Option<u64>,
     pub link: Option<ScopedPeerLink>,
+    /// What the member is doing now, when it shared it and this device read
+    /// it (owner-approved 2026-11-30); never stored.
+    pub activity: Option<hub_core::presence_state::PresenceActivity>,
 }
 
 /// The link of this device's newest live session with a member (plan slice

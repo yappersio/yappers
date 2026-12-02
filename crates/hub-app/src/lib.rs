@@ -2487,7 +2487,8 @@ pub(crate) use dm_attachment_maintenance_runtime::{
     DmAttachmentMaintenanceRuntime, DmAttachmentMaintenanceRuntimeConfig,
 };
 
-pub use scoped_room::ScopedContactPresence;
+pub use hub_core::presence_state::PresenceActivity;
+pub use scoped_room::{ScopedActivityAudience, ScopedContactPresence};
 
 impl HubApp {
     /// Read-only device-local observation history; never a signed-in/online authority claim.

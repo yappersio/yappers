@@ -107,6 +107,8 @@ export const PREVIEW_SCENARIOS = {
   "link-map-alone": "Like default, with nobody but this device reachable in Tokyo Crew",
   "link-map-crowd": "Like default, plus Fifty Friends: 50 members, 16 with a live session, 18 more online, long and international names",
   "link-map-voice": "Like voice-connected, with this account's laptop in the Lounge too, through a relay",
+  "activity-status":
+    "Like default, with activity sharing on and one member each playing, listening and in an app",
   "dm-video-header": "Direct conversation with voice and video call actions",
   "dm-video-incoming": "Incoming video call",
   "dm-video-missed": "Missed video call in the notification panel",

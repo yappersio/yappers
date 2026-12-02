@@ -423,7 +423,7 @@ mod space_message_budget_tests;
 // states held in memory and forwarded over the Space's sessions -- and the
 // link this device holds with them.
 mod space_presence;
-pub use space_presence::ScopedContactPresence;
+pub use space_presence::{ScopedActivityAudience, ScopedContactPresence};
 #[cfg(test)]
 mod space_presence_tests;
 mod sticker_authoring;

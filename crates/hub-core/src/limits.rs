@@ -1281,6 +1281,13 @@ const _: () = assert!(
 );
 /// P-PRESENCE-SCALE D1: the extension region cap of a presence state.
 pub const PRESENCE_STATE_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
+/// Activity status (2026-11-30): the most UTF-8 bytes an activity label may
+/// hold in a presence state's extension region, the display name a matched
+/// app or media title gives ("Counter-Strike 2"). Bound class: ephemeral
+/// signed presence data. Nothing frees it because nothing stores it -- the
+/// state expires with presence, and an over-long label is truncated locally
+/// before signing or refused at shape validation.
+pub const PRESENCE_ACTIVITY_LABEL_BYTES: usize = 96;
 /// Exact maximum canonical `PresenceStateUnsigned`: V1 byte + 32-byte room,
 /// account and device ids + five-byte device generation + 16-byte
 /// incarnation + ten-byte sequence + flags byte + ten-byte creation time =

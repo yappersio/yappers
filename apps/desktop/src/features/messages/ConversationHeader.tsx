@@ -1,4 +1,5 @@
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
+import { activityText } from "../../shared/presence/presenceActivity";
 import { BotBadge } from "../people/BotBadge";
 import { Bell, BellOff, Hand, Images, MoreHorizontal, Pin } from "lucide-react";
 import type { Ref } from "react";
@@ -43,7 +44,10 @@ export function ConversationHeader({
   const name = friendName(contact, messages);
   const presenceOf = usePersonPresenceLookup(accountId);
   const shown = presenceOf(contact.accountId, contact.profile?.status ?? null);
-  const status = shown.label;
+  const activity = shown.presence?.state === "online" && !shown.presence.hidden
+    ? shown.presence.activity ?? null
+    : null;
+  const status = activity === null ? shown.label : activityText(activity, messages.presence.activity);
   const poke = useDmPoke(accountId, contact.accountId);
   const pokeText = messages.messages.pokes;
   const cooldownSeconds = pokeCooldownSeconds(poke.cooldownMs);

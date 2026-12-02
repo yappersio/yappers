@@ -854,6 +854,12 @@ pub(crate) const REDACTED: &[&str] = &[
 /// Commands allowed for a locked chat: no content, and they must work in the background.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const PASSIVE: &[&str] = &[
+    "activity_catalog",
+    "activity_status",
+    "activity_status_stop",
+    "activity_status_tick",
+    "get_activity_settings",
+    "set_activity_settings",
     "cancel_delivery",
     "cancel_link_image",
     "dm_call_accept",
