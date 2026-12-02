@@ -28,6 +28,12 @@ export function arcY(x: number, width: number): number {
   return PIVOT_Y - Math.sqrt(GLOBE_R * GLOBE_R - dx * dx);
 }
 
+/** The x right of the apex where the arc is `y` low in a window `width` wide (`arcY`'s inverse). */
+export function arcXRight(y: number, width: number): number {
+  const dy = PIVOT_Y - y;
+  return width / 2 + Math.sqrt(Math.max(0, GLOBE_R * GLOBE_R - dy * dy));
+}
+
 const fixed = (value: number) => value.toFixed(2);
 
 /** The limb: the arc from 60 px before the window to 60 px after it (`limbD`). */
