@@ -867,6 +867,80 @@ async fn a_full_peer_table_makes_room_for_a_new_asker() {
     );
 }
 
+/// A direct source in the /24 `10.n.0.0`.
+fn numbered_source(n: usize) -> SourceAddress {
+    let n = u8::try_from(n).expect("a small source number");
+    SourceAddress::of(Some([10, n, 0, 1].into()))
+}
+
+/// Hostile review of PR-2: the answering device waits on at most
+/// [`PREVIEW_READS`] connections for their request, and on at most
+/// [`PREVIEW_READS_PER_SOURCE`] from one source, so one source's flood of
+/// silent connections leaves room for every other source; a finished read
+/// frees its place.
+#[test]
+fn a_source_flooding_unread_connections_leaves_room_for_others() {
+    let admission = Arc::new(PreviewAdmission::default());
+    let flooder = SourceAddress::of(Some([203, 0, 113, 7].into()));
+    let mut held: Vec<PreviewRead> = (0..PREVIEW_READS_PER_SOURCE)
+        .map(|_| {
+            admission
+                .try_read(flooder)
+                .expect("within the source's share")
+        })
+        .collect();
+    assert!(
+        admission.try_read(flooder).is_none(),
+        "one source waits on no more than its share"
+    );
+    for n in 0..PREVIEW_READS - PREVIEW_READS_PER_SOURCE {
+        held.push(
+            admission
+                .try_read(numbered_source(n))
+                .expect("another source still gets a place"),
+        );
+    }
+    let latecomer = numbered_source(PREVIEW_READS);
+    assert!(
+        admission.try_read(latecomer).is_none(),
+        "no more than the device's bound at once"
+    );
+    drop(held.pop());
+    assert!(
+        admission.try_read(latecomer).is_some(),
+        "a finished read frees its place"
+    );
+}
+
+/// Hostile review of PR-2: a request answered `BUSY` for want of a slot
+/// spends none of its asker's window, so a busy moment never locks an honest
+/// asker out for the rest of the window.
+#[tokio::test(start_paused = true)]
+async fn a_busy_answer_spends_none_of_the_askers_window() {
+    let admission = Arc::new(PreviewAdmission::default());
+    let now = Instant::now();
+    let slots: Vec<PreviewSlot> = (0..PREVIEW_CONCURRENCY)
+        .map(|n| {
+            admission
+                .try_admit(endpoint_id_of(0x70 + n as u8), numbered_source(n), now)
+                .expect("a free slot")
+        })
+        .collect();
+    let asker = endpoint_id_of(0x66);
+    let source = numbered_source(PREVIEW_CONCURRENCY);
+    for _ in 0..PREVIEWS_PER_PEER {
+        assert!(
+            admission.try_admit(asker, source, now).is_none(),
+            "every slot is taken"
+        );
+    }
+    drop(slots);
+    assert!(
+        admission.try_admit(asker, source, now).is_some(),
+        "the busy answers spent none of the asker's window"
+    );
+}
+
 /// A join link's Space code lives as long as the link: with no expiry it is
 /// republished pass after pass, and once the link is revoked the next pass
 /// forgets it, so nobody republishes it any more.
