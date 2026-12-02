@@ -27,11 +27,13 @@ mod sync_header;
 mod sync_received;
 mod sync_snapshot;
 pub(in crate::mailbox) use components::access_hash as authority_access_hash;
+pub use grants::GrantAcknowledgement;
 pub use grants::OwnGrantPage;
 pub(in crate::mailbox) use grants::decision_key as grant_decision_key;
 pub(in crate::mailbox) use grants::decision_prefix as grant_decision_prefix;
 pub(super) use grants::merge as merge_grant_decisions;
-pub(super) use grants::retire_space_wake_grant;
+pub(super) use grants::retire_acknowledged_grant;
+pub(in crate::mailbox) use grants::revision_floor as grant_revision_floor;
 pub use store_headers::OwnedStoreHeaders;
 
 /// Current owner secret/discovery image; complete grant ledgers are loaded separately.

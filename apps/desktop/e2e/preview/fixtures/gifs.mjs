@@ -21,6 +21,7 @@ const STICKER = {
   height: 96,
   stickerId: "b".repeat(64),
   packItem: null,
+  pack: null,
 };
 
 /** Adds the expression messages to Tokyo Crew's `#general` for `gifs`. */

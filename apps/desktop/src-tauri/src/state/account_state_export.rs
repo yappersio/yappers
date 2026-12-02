@@ -335,7 +335,7 @@ impl DesktopState {
                     .map_err(map_export_error)?;
                 // Every sealed backup is also the newest copy handed to backup buddies. A file
                 // export still saves when that copy cannot be kept.
-                let now = now_ms().map_err(|_| error("account_export_write_failed"))?;
+                let now = now_ms();
                 let kept = self.app.keep_own_backup_for_buddies(pending.bytes(), now);
                 match destination {
                     Some(destination) => pending
@@ -389,7 +389,7 @@ impl DesktopState {
             return Err(error("account_export_waiting_unlock"));
         }
         let password = VaultPassword::new(password.as_str());
-        let now = now_ms().map_err(|_| error("account_export_waiting_unlock"))?;
+        let now = now_ms();
         let key = VaultKey::new(identity.account_id(), VaultRecordKind::Root);
         let protector = hub_app::run_store_work(|| self.app.store().vault().load(key))
             .map_err(|err| map_vault_unlock_error(hub_store::VaultAccessError::Store(err)))?

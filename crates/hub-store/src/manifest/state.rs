@@ -7,8 +7,30 @@ const VALUE_VERSION: u16 = 1;
 const VALUE_BYTES: usize = 2 + 8 + 8 + 8;
 
 pub(super) const GLOBAL_KEY: &[u8] = b"global";
-pub(super) const MAX_TRUSTED_MANIFESTS_TOTAL: u64 = 200_000;
-pub(super) const MAX_TRUSTED_MANIFEST_BYTES_TOTAL: u64 = 1024 * 1024 * 1024;
+/// Bound class: live-state sanity bound on the accounts holding trusted manifests (rows of the
+/// state table). Trusted manifests follow the accounts this device holds now: local accounts,
+/// relationship peers (live, at most `MAX_RELATIONSHIP_ROWS` each) and cached room peers (at
+/// most one per room-budget record); a peer's manifests go with its last closure.
+pub(super) const MAX_TRUSTED_MANIFESTS_TOTAL: u64 = 1_000_000;
+/// Bound class: flood bound on strangers. While the store holds this many trusted manifests in
+/// all, a manifest of an account nothing holds (no local account, relationship reservation or
+/// governance closure: a stranger) is not stored; the stranger's next handshake brings it again
+/// once room-budget eviction released other strangers' manifests. The local account and every
+/// held account are never refused by it, so a flood cannot fill the disk or cost the user's own.
+pub(super) const MAX_STRANGER_GATE_MANIFESTS_TOTAL: u64 = 200_000;
+pub(super) const MAX_STRANGER_GATE_MANIFEST_BYTES_TOTAL: u64 = 1024 * 1024 * 1024;
+/// Bound class: flood bound on strangers, one stranger's share: the most earlier manifests one
+/// Space account authority carries, plus its current one, each of the largest size. A member's
+/// handshake stores its closure before its manifests, and a member's whole authority always
+/// fits this share, so a long-lived member is never cut by it.
+pub(super) const MAX_STRANGER_MANIFESTS: u64 =
+    hub_viewbase::MAX_ROOM_AUTHORITY_HISTORICAL_MANIFESTS as u64 + 1;
+pub(super) const MAX_STRANGER_MANIFEST_BYTES: u64 =
+    MAX_STRANGER_MANIFESTS * MAX_STORED_MANIFEST_BYTES;
+/// The largest stored trusted manifest row: its value header and the largest legal manifest
+/// encoding (32 active devices and the full extension region).
+pub(super) const MAX_STORED_MANIFEST_BYTES: u64 =
+    (super::VALUE_HEADER_BYTES + hub_core::manifest::MANIFEST_MAX_ENCODING_BYTES) as u64;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct UsageState {
@@ -23,18 +45,21 @@ impl UsageState {
         revision: u64,
         inserted_bytes: usize,
         global: bool,
+        held: bool,
     ) -> Result<Self, ManifestStoreError> {
         #[cfg(test)]
         crate::peer_governance::record_prepared_writer_manifest_quota();
-        let record_limit = if global {
-            MAX_TRUSTED_MANIFESTS_TOTAL
-        } else {
-            StorageClass::Trusted.record_limit() as u64
-        };
-        let byte_limit = if global {
-            MAX_TRUSTED_MANIFEST_BYTES_TOTAL
-        } else {
-            StorageClass::Trusted.byte_limit() as u64
+        let (record_limit, byte_limit) = match (global, held) {
+            (true, true) => (u64::MAX, u64::MAX),
+            (true, false) => (
+                MAX_STRANGER_GATE_MANIFESTS_TOTAL,
+                MAX_STRANGER_GATE_MANIFEST_BYTES_TOTAL,
+            ),
+            (false, true) => (
+                StorageClass::Trusted.record_limit() as u64,
+                StorageClass::Trusted.byte_limit() as u64,
+            ),
+            (false, false) => (MAX_STRANGER_MANIFESTS, MAX_STRANGER_MANIFEST_BYTES),
         };
         let records = self
             .records

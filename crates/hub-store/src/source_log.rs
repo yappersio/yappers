@@ -21,8 +21,9 @@ const VALUE_VERSION: u16 = 1;
 /// takes.
 const PRUNED_ROW_TAG: u16 = u16::MAX;
 const PRUNED_VALUE_BYTES: usize = 2 + OperationId::BYTE_LEN + 1 + OperationId::BYTE_LEN;
+/// A pruned run of more than one operation also names its first sequence.
+const PRUNED_RUN_VALUE_BYTES: usize = PRUNED_VALUE_BYTES + 8;
 const HEAD_BYTES: usize = 2 + 8 + OperationId::BYTE_LEN;
-const MAX_SOURCE_RECORDS: u64 = 1_000_000;
 const USAGE_BYTES: usize = 2 + 8 + 8 + 8;
 pub const MAX_SOURCE_SELECTORS_PER_ACCOUNT: u64 = 100_000;
 pub const MAX_SOURCE_OPERATIONS_PER_ACCOUNT: u64 = 1_000_000;
@@ -414,8 +415,8 @@ impl<'store> LocalSourceRepository<'store> {
             .validate_integrity()
             .map_err(|_| SourceStoreError::InvalidOperation)?;
         let body = &operation.unsigned.id_body;
-        if body.source_seq == 0 || body.source_seq > MAX_SOURCE_RECORDS {
-            return Err(SourceStoreError::QuotaExceeded);
+        if body.source_seq == 0 {
+            return Err(SourceStoreError::InvalidOperation);
         }
         let linked_head = match (body.source_seq, body.previous_operation_id) {
             (1, None) => None,
@@ -570,42 +571,30 @@ impl<'store> LocalSourceRepository<'store> {
         let Some(head) = head_bytes.as_deref().map(decode_head).transpose()? else {
             return Ok(Vec::new());
         };
-        if head.source_seq > MAX_SOURCE_RECORDS {
-            return Err(SourceStoreError::Corrupt("source sequence exceeds quota"));
-        }
-        if head.source_seq > MAX_CHAIN_LOAD_RECORDS {
-            return Err(SourceStoreError::ReadQuotaExceeded);
-        }
-        let capacity = head.source_seq.min(1_024) as usize;
-        let mut operations = Vec::with_capacity(capacity);
+        let mut operations = Vec::new();
         let mut loaded_bytes = 0_usize;
-        let mut last_operation_id = None;
-        for source_seq in 1..=head.source_seq {
-            let key = operation_key(selector, source_seq);
-            let value = log.get(key.as_slice())?.ok_or(SourceStoreError::Corrupt(
-                "source log has a missing sequence",
-            ))?;
-            loaded_bytes = loaded_bytes
-                .checked_add(value.value().len())
-                .ok_or(SourceStoreError::ReadQuotaExceeded)?;
-            if loaded_bytes > MAX_CHAIN_LOAD_BYTES {
+        let mut walk = ChainWalk::from_first(selector);
+        for_each_row(&log, selector, 1, head.source_seq, |source_seq, value| {
+            if walk.rows >= MAX_CHAIN_LOAD_RECORDS {
                 return Err(SourceStoreError::ReadQuotaExceeded);
             }
-            let row = decode_row(value.value())?;
-            validate_stored_row(&row, selector, source_seq, last_operation_id, true)?;
-            last_operation_id = Some(row.operation_id());
-            if let StoredRow::Operation(operation) = row {
+            loaded_bytes = loaded_bytes
+                .checked_add(value.len())
+                .filter(|bytes| *bytes <= MAX_CHAIN_LOAD_BYTES)
+                .ok_or(SourceStoreError::ReadQuotaExceeded)?;
+            if let StoredRow::Operation(operation) =
+                walk.step(source_seq, decode_row(value)?, true)?
+            {
                 operations.push(*operation);
             }
-        }
-        if last_operation_id != Some(head.operation_id) {
-            return Err(SourceStoreError::Corrupt(
-                "source head does not match log tail",
-            ));
-        }
+            Ok(true)
+        })?;
+        walk.finish(head)?;
         Ok(operations)
     }
 
+    /// Up to `max_records` rows of `selector` from the row holding `from_source_seq`, a pruned
+    /// run counting as one row; the page carries the stored operations among them.
     pub fn load_page(
         &self,
         selector: SourceSelector,
@@ -640,10 +629,27 @@ impl<'store> LocalSourceRepository<'store> {
             });
         }
 
-        let mut expected_previous = if from_source_seq == 1 {
+        // The row holding `from_source_seq`: an operation at it, or a pruned run through it.
+        let mut first_start = None;
+        for_each_row(
+            &log,
+            selector,
+            from_source_seq,
+            head.source_seq,
+            |source_seq, value| {
+                first_start = Some(decode_row(value)?.first_seq(source_seq));
+                Ok(false)
+            },
+        )?;
+        let first_start = first_start
+            .filter(|start| *start <= from_source_seq)
+            .ok_or(SourceStoreError::Corrupt(
+                "source page has a missing sequence",
+            ))?;
+        let previous = if first_start == 1 {
             None
         } else {
-            let previous_seq = from_source_seq - 1;
+            let previous_seq = first_start - 1;
             let previous_key = operation_key(selector, previous_seq);
             let previous = log
                 .get(previous_key.as_slice())?
@@ -656,49 +662,53 @@ impl<'store> LocalSourceRepository<'store> {
         };
         let max_records =
             u64::try_from(max_records).map_err(|_| SourceStoreError::InvalidPageRequest)?;
-        let requested_end = from_source_seq
-            .saturating_add(max_records - 1)
-            .min(head.source_seq);
-        let mut operations = Vec::with_capacity((requested_end - from_source_seq + 1) as usize);
+        let mut walk = ChainWalk {
+            selector,
+            next_seq: first_start,
+            previous,
+            rows: 0,
+        };
+        let mut operations = Vec::new();
         let mut loaded_bytes = 0_usize;
         let mut last_source_seq = None;
-        let mut last_operation_id = None;
-        for source_seq in from_source_seq..=requested_end {
-            let key = operation_key(selector, source_seq);
-            let value = log.get(key.as_slice())?.ok_or(SourceStoreError::Corrupt(
-                "source page has a missing sequence",
-            ))?;
-            let next_bytes = match next_page_bytes(loaded_bytes, value.value().len()) {
-                Ok(Some(next_bytes)) => next_bytes,
-                Ok(None) | Err(SourceStoreError::SingleRecordOversize { .. })
-                    if last_source_seq.is_some() =>
+        for_each_row(
+            &log,
+            selector,
+            from_source_seq,
+            head.source_seq,
+            |source_seq, value| {
+                if walk.rows == max_records {
+                    return Ok(false);
+                }
+                let next_bytes = match next_page_bytes(loaded_bytes, value.len()) {
+                    Ok(Some(next_bytes)) => next_bytes,
+                    Ok(None) | Err(SourceStoreError::SingleRecordOversize { .. })
+                        if last_source_seq.is_some() =>
+                    {
+                        return Ok(false);
+                    }
+                    Ok(None) => {
+                        return Err(SourceStoreError::Corrupt(
+                            "source page could not include a bounded record",
+                        ));
+                    }
+                    Err(error) => return Err(error),
+                };
+                if let StoredRow::Operation(operation) =
+                    walk.step(source_seq, decode_row(value)?, true)?
                 {
-                    break;
+                    operations.push(*operation);
                 }
-                Ok(None) => {
-                    return Err(SourceStoreError::Corrupt(
-                        "source page could not include a bounded record",
-                    ));
-                }
-                Err(error) => return Err(error),
-            };
-            let row = decode_row(value.value())?;
-            validate_stored_row(&row, selector, source_seq, expected_previous, true)?;
-            expected_previous = Some(row.operation_id());
-            last_operation_id = Some(row.operation_id());
-            if let StoredRow::Operation(operation) = row {
-                operations.push(*operation);
-            }
-            loaded_bytes = next_bytes;
-            last_source_seq = Some(source_seq);
-        }
+                loaded_bytes = next_bytes;
+                last_source_seq = Some(source_seq);
+                Ok(true)
+            },
+        )?;
         let last_source_seq = last_source_seq.ok_or(SourceStoreError::Corrupt(
             "source page could not include a bounded record",
         ))?;
-        if last_source_seq == head.source_seq && last_operation_id != Some(head.operation_id) {
-            return Err(SourceStoreError::Corrupt(
-                "source head does not match paged log tail",
-            ));
+        if last_source_seq == head.source_seq {
+            walk.finish(head)?;
         }
         let next_source_seq = last_source_seq
             .checked_add(1)
@@ -713,9 +723,12 @@ impl<'store> LocalSourceRepository<'store> {
 
     /// One pruning batch of `selector` under the account checkpoint `checkpoint_id`: from the
     /// selector's cursor, replaces each stored operation at or below `covered_seq` that `prunes`
-    /// selects with its pruned link, scanning at most `max_rows` rows. The head row always stays
-    /// an operation. The cursor restarts at the first row when the checkpoint changes, so every
-    /// row a previous pass kept is judged again; rows already pruned cost only their read.
+    /// selects with a pruned run, reading at most `max_rows` rows. A pruned operation joins the
+    /// pruned runs beside it, so the selector keeps one row per kept operation and at most one
+    /// between two of them: its rows, and the usage that counts them, follow what is kept, never
+    /// how long the device has written. The head row always stays an operation. The cursor
+    /// restarts at the first row when the checkpoint changes, so every row a previous pass kept
+    /// is judged again; pruned runs cost only their read.
     pub fn prune_covered_rows(
         &self,
         selector: SourceSelector,
@@ -751,45 +764,47 @@ impl<'store> LocalSourceRepository<'store> {
                 .map_or(1, |(_, next_source_seq)| next_source_seq);
             // The head row keeps its operation, so the chain always ends at a stored operation.
             let last_prunable = covered_seq.min(head.source_seq.saturating_sub(1));
-            let max_rows =
-                u64::try_from(max_rows).map_err(|_| SourceStoreError::InvalidPageRequest)?;
-            let end = from_source_seq
-                .saturating_add(max_rows - 1)
-                .min(last_prunable);
             let mut log = write.open_table(schema::LOCAL_SOURCE_LOG)?;
+            let mut batch = Vec::new();
+            let mut scanned = 0_usize;
+            let mut last_scanned = None;
+            if from_source_seq <= last_prunable {
+                for_each_row(
+                    &log,
+                    selector,
+                    from_source_seq,
+                    last_prunable,
+                    |source_seq, value| {
+                        scanned += 1;
+                        last_scanned = Some(source_seq);
+                        if let StoredRow::Operation(operation) = decode_row(value)? {
+                            batch.push((source_seq, operation, value.len()));
+                        }
+                        Ok(scanned < max_rows)
+                    },
+                )?;
+            }
             let mut pruned = 0_u64;
+            let mut removed_rows = 0_u64;
             let mut released_bytes = 0_u64;
-            for source_seq in from_source_seq..=end {
-                let key = operation_key(selector, source_seq);
-                let value = log
-                    .get(key.as_slice())?
-                    .map(|value| value.value().to_vec())
-                    .ok_or(SourceStoreError::Corrupt(
-                        "source log has a missing sequence",
-                    ))?;
-                let StoredRow::Operation(operation) = decode_row(&value)? else {
-                    continue;
-                };
+            let mut added_bytes = 0_u64;
+            for (source_seq, operation, stored_bytes) in batch {
                 if !prunes(&operation) {
                     continue;
                 }
-                let link = encode_pruned_row(
-                    operation.unsigned.operation_id,
-                    operation.unsigned.id_body.previous_operation_id,
-                );
-                log.insert(key.as_slice(), link.as_slice())?;
-                let released =
-                    value
-                        .len()
-                        .checked_sub(link.len())
-                        .ok_or(SourceStoreError::Corrupt(
-                            "pruned source link outgrows its operation",
-                        ))?;
-                released_bytes =
-                    released_bytes.saturating_add(u64::try_from(released).unwrap_or(u64::MAX));
+                let merged = prune_into_run(&mut log, selector, source_seq, &operation)?;
+                released_bytes = released_bytes
+                    .saturating_add(u64::try_from(stored_bytes).unwrap_or(u64::MAX))
+                    .saturating_add(merged.released_bytes);
+                added_bytes = added_bytes.saturating_add(merged.run_bytes);
+                removed_rows = removed_rows.saturating_add(merged.removed_rows);
                 pruned += 1;
             }
-            let next_source_seq = end.saturating_add(1).max(from_source_seq);
+            let next_source_seq = if scanned < max_rows {
+                last_prunable.saturating_add(1).max(from_source_seq)
+            } else {
+                last_scanned.map_or(from_source_seq, |seq| seq.saturating_add(1))
+            };
             let complete = next_source_seq > last_prunable;
             cursors.insert(
                 selector_key.as_slice(),
@@ -806,9 +821,20 @@ impl<'store> LocalSourceRepository<'store> {
                     .ok_or(SourceStoreError::Corrupt(
                         "source usage row is missing for non-empty account",
                     ))?;
-                usage.encoded_bytes = usage.encoded_bytes.checked_sub(released_bytes).ok_or(
-                    SourceStoreError::Corrupt("source usage is below its pruned rows"),
-                )?;
+                usage.encoded_bytes = usage
+                    .encoded_bytes
+                    .checked_add(added_bytes)
+                    .and_then(|bytes| bytes.checked_sub(released_bytes))
+                    .ok_or(SourceStoreError::Corrupt(
+                        "source usage is below its pruned rows",
+                    ))?;
+                usage.operation_count = usage
+                    .operation_count
+                    .checked_sub(removed_rows)
+                    .filter(|count| *count >= usage.selector_count)
+                    .ok_or(SourceStoreError::Corrupt(
+                        "source usage is below its pruned rows",
+                    ))?;
                 usage_table.insert(account_key.as_slice(), encode_usage(usage).as_slice())?;
             }
             SourcePruneProgress { pruned, complete }
@@ -849,37 +875,29 @@ where
         let selector = decode_selector_key(key.value(), account_id)?;
         let head = decode_head(value.value())?;
         let mut operations = Vec::new();
-        let mut expected_previous: Option<OperationId> = None;
-        for source_seq in 1..=head.source_seq {
-            let operation_key = operation_key(selector, source_seq);
-            let stored = log
-                .get(operation_key.as_slice())?
-                .ok_or(SourceStoreError::Corrupt(
-                    "source snapshot has a missing sequence",
-                ))?;
+        let mut walk = ChainWalk::from_first(selector);
+        for_each_row(log, selector, 1, head.source_seq, |source_seq, stored| {
             total_operations = total_operations
                 .checked_add(1)
                 .filter(|count| *count <= MAX_SOURCE_OPERATIONS_PER_ACCOUNT)
                 .ok_or(SourceStoreError::AccountOperationQuotaExceeded)?;
             total_bytes = total_bytes
                 .checked_add(
-                    u64::try_from(stored.value().len())
+                    u64::try_from(stored.len())
                         .map_err(|_| SourceStoreError::AccountByteQuotaExceeded)?,
                 )
                 .filter(|bytes| *bytes <= MAX_SOURCE_BYTES_PER_ACCOUNT)
                 .ok_or(SourceStoreError::AccountByteQuotaExceeded)?;
-            let row = decode_row(stored.value())?;
-            validate_stored_row(&row, selector, source_seq, expected_previous, true)?;
-            expected_previous = Some(row.operation_id());
-            if let StoredRow::Operation(operation) = row {
+            if let StoredRow::Operation(operation) =
+                walk.step(source_seq, decode_row(stored)?, true)?
+            {
                 operations.push(*operation);
             }
-        }
-        if expected_previous != Some(head.operation_id) {
-            return Err(SourceStoreError::Corrupt(
-                "source snapshot head does not match log tail",
-            ));
-        }
+            Ok(true)
+        })?;
+        walk.finish(head).map_err(|_| {
+            SourceStoreError::Corrupt("source snapshot head does not match log tail")
+        })?;
         snapshots.push(SourceChainReadSnapshot {
             selector,
             head,
@@ -1073,12 +1091,12 @@ where
                 .checked_add(1)
                 .ok_or(SourceStoreError::Corrupt("source selector count overflow"))?;
         }
-        if source_seq != expected_seq {
+        let row = decode_row(value.value())?;
+        if row.first_seq(source_seq) != expected_seq {
             return Err(SourceStoreError::Corrupt(
                 "source log sequence is missing or duplicated",
             ));
         }
-        let row = decode_row(value.value())?;
         if let StoredRow::Operation(operation) = &row {
             operation
                 .validate_integrity()
@@ -1088,7 +1106,7 @@ where
         let account = usage.entry(selector.account_id).or_default();
         *account = account.checked_append(starts_selector, value.value().len())?;
         previous_operation_id = Some(row.operation_id());
-        expected_seq = expected_seq
+        expected_seq = source_seq
             .checked_add(1)
             .ok_or(SourceStoreError::Corrupt("source sequence overflow"))?;
     }
@@ -1103,13 +1121,17 @@ where
     Ok(usage)
 }
 
-/// One source-log row: a stored operation, or the link a pruned retired activity operation
-/// left (P-ACCOUNT-LOG AL5).
+/// One source-log row: a stored operation, or the pruned run that operations a checkpoint
+/// superseded left (P-ACCOUNT-LOG AL5). A run is keyed by its last sequence and covers
+/// `first_seq..=` that key, carrying its last operation's id and its first one's predecessor, so
+/// the chain stays contiguous and checkable without a row per pruned operation.
 enum StoredRow {
     Operation(Box<SignedOp>),
     Pruned {
         operation_id: OperationId,
         previous_operation_id: Option<OperationId>,
+        /// The run's first sequence when it covers more than its own key.
+        first_seq: Option<u64>,
     },
 }
 
@@ -1120,11 +1142,181 @@ impl StoredRow {
             Self::Pruned { operation_id, .. } => *operation_id,
         }
     }
+
+    /// The first sequence this row covers when it is keyed at `source_seq`.
+    fn first_seq(&self, source_seq: u64) -> u64 {
+        match self {
+            Self::Operation(_) => source_seq,
+            Self::Pruned { first_seq, .. } => first_seq.unwrap_or(source_seq),
+        }
+    }
 }
 
-/// Checks `row` against its slot. A pruned link carries only its id and predecessor, so its
-/// selector and sequence are the slot's; `require_link` also holds the predecessor to
-/// `expected_previous` when the caller knows it.
+/// Walks one selector's rows in key order, holding each to the slot after the previous row: an
+/// operation sits at its own sequence, a pruned run covers `first_seq..=` its key.
+struct ChainWalk {
+    selector: SourceSelector,
+    next_seq: u64,
+    previous: Option<OperationId>,
+    rows: u64,
+}
+
+impl ChainWalk {
+    const fn from_first(selector: SourceSelector) -> Self {
+        Self {
+            selector,
+            next_seq: 1,
+            previous: None,
+            rows: 0,
+        }
+    }
+
+    fn step(
+        &mut self,
+        source_seq: u64,
+        row: StoredRow,
+        require_link: bool,
+    ) -> Result<StoredRow, SourceStoreError> {
+        if row.first_seq(source_seq) != self.next_seq {
+            return Err(SourceStoreError::Corrupt(
+                "source log has a missing sequence",
+            ));
+        }
+        validate_stored_row(&row, self.selector, source_seq, self.previous, require_link)?;
+        self.previous = Some(row.operation_id());
+        self.next_seq = source_seq
+            .checked_add(1)
+            .ok_or(SourceStoreError::Corrupt("source sequence overflow"))?;
+        self.rows += 1;
+        Ok(row)
+    }
+
+    fn finish(&self, head: SourceHead) -> Result<(), SourceStoreError> {
+        if self.next_seq.checked_sub(1) != Some(head.source_seq)
+            || self.previous != Some(head.operation_id)
+        {
+            return Err(SourceStoreError::Corrupt(
+                "source head does not match log tail",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Visits `selector`'s rows keyed `from_seq..=to_seq` in order until `visit` returns false. A
+/// pruned run holding `from_seq` is keyed at or after it, so it is the first row visited.
+fn for_each_row<L>(
+    log: &L,
+    selector: SourceSelector,
+    from_seq: u64,
+    to_seq: u64,
+    mut visit: impl FnMut(u64, &[u8]) -> Result<bool, SourceStoreError>,
+) -> Result<(), SourceStoreError>
+where
+    L: ReadableTable<&'static [u8], &'static [u8]>,
+{
+    let start = operation_key(selector, from_seq);
+    let end = operation_key(selector, to_seq);
+    for entry in log.range(start.as_slice()..=end.as_slice())? {
+        let (key, value) = entry?;
+        let (key_selector, source_seq) = decode_operation_key(key.value())?;
+        if key_selector != selector {
+            return Err(SourceStoreError::Corrupt(
+                "source log row is outside its selector",
+            ));
+        }
+        if !visit(source_seq, value.value())? {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// What turning one operation into a pruned run changed beside its own row.
+struct MergedRun {
+    /// Rows the run absorbed besides the operation's own: the runs right before and after it.
+    removed_rows: u64,
+    /// The stored bytes of those absorbed runs.
+    released_bytes: u64,
+    /// The stored bytes of the run written.
+    run_bytes: u64,
+}
+
+/// Replaces `operation`, stored at `source_seq`, with a pruned run joined to the pruned runs
+/// directly before and after it, so two pruned rows are never adjacent.
+fn prune_into_run(
+    log: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
+    selector: SourceSelector,
+    source_seq: u64,
+    operation: &SignedOp,
+) -> Result<MergedRun, SourceStoreError> {
+    let mut merged = MergedRun {
+        removed_rows: 0,
+        released_bytes: 0,
+        run_bytes: 0,
+    };
+    let mut first_seq = source_seq;
+    let mut previous = operation.unsigned.id_body.previous_operation_id;
+    if source_seq > 1 {
+        // Rows are contiguous, so the row before this one ends exactly at `source_seq - 1`.
+        let before_key = operation_key(selector, source_seq - 1);
+        let before = log
+            .get(before_key.as_slice())?
+            .map(|value| value.value().to_vec())
+            .ok_or(SourceStoreError::Corrupt(
+                "source log has a missing sequence",
+            ))?;
+        if let StoredRow::Pruned {
+            previous_operation_id,
+            first_seq: run_first,
+            ..
+        } = decode_row(&before)?
+        {
+            first_seq = run_first.unwrap_or(source_seq - 1);
+            previous = previous_operation_id;
+            log.remove(before_key.as_slice())?;
+            merged.removed_rows += 1;
+            merged.released_bytes += u64::try_from(before.len()).unwrap_or(u64::MAX);
+        }
+    }
+    let mut last = (source_seq, operation.unsigned.operation_id);
+    let after = {
+        let start = operation_key(selector, source_seq.saturating_add(1));
+        let end = operation_key(selector, u64::MAX);
+        log.range(start.as_slice()..=end.as_slice())?
+            .next()
+            .transpose()?
+            .map(|(key, value)| (key.value().to_vec(), value.value().to_vec()))
+    };
+    if let Some((after_key, after)) = after {
+        let (after_selector, after_seq) = decode_operation_key(&after_key)?;
+        if after_selector == selector
+            && let StoredRow::Pruned {
+                operation_id,
+                first_seq: run_first,
+                ..
+            } = decode_row(&after)?
+        {
+            if run_first.unwrap_or(after_seq) != source_seq.saturating_add(1) {
+                return Err(SourceStoreError::Corrupt(
+                    "source log has a missing sequence",
+                ));
+            }
+            last = (after_seq, operation_id);
+            merged.removed_rows += 1;
+            merged.released_bytes += u64::try_from(after.len()).unwrap_or(u64::MAX);
+        }
+    }
+    let run = encode_pruned_row(last.1, previous, (first_seq < last.0).then_some(first_seq));
+    log.remove(operation_key(selector, source_seq).as_slice())?;
+    log.insert(operation_key(selector, last.0).as_slice(), run.as_slice())?;
+    merged.run_bytes = u64::try_from(run.len()).unwrap_or(u64::MAX);
+    Ok(merged)
+}
+
+/// Checks `row` against its slot. A pruned run carries only its last id, its first
+/// predecessor and its first sequence, so its selector and last sequence are the slot's;
+/// `require_link` also holds the predecessor to `expected_previous` when the caller knows it.
 fn validate_stored_row(
     row: &StoredRow,
     selector: SourceSelector,
@@ -1144,9 +1336,13 @@ fn validate_stored_row(
         }
         StoredRow::Pruned {
             previous_operation_id,
+            first_seq,
             ..
         } => {
-            if (source_seq == 1) != previous_operation_id.is_none()
+            let start = first_seq.unwrap_or(source_seq);
+            if start == 0
+                || first_seq.is_some_and(|first| first >= source_seq)
+                || (start == 1) != previous_operation_id.is_none()
                 || (require_link && *previous_operation_id != expected_previous)
             {
                 return Err(SourceStoreError::Corrupt(
@@ -1285,7 +1481,7 @@ fn decode_operation_key(key: &[u8]) -> Result<(SourceSelector, u64), SourceStore
     );
     let selector = decode_selector_key(&key[..SELECTOR_BYTES], account_id)?;
     let source_seq = u64::from_be_bytes(key[SELECTOR_BYTES..].try_into().expect("source seq"));
-    if source_seq == 0 || source_seq > MAX_SOURCE_RECORDS {
+    if source_seq == 0 {
         return Err(SourceStoreError::Corrupt(
             "source operation key sequence exceeds bounds",
         ));
@@ -1348,9 +1544,6 @@ fn decode_head(encoded: &[u8]) -> Result<SourceHead, SourceStoreError> {
     if source_seq == 0 {
         return Err(SourceStoreError::Corrupt("source head has zero sequence"));
     }
-    if source_seq > MAX_SOURCE_RECORDS {
-        return Err(SourceStoreError::Corrupt("source head exceeds quota"));
-    }
     let operation_id = OperationId::from_bytes(encoded[10..].try_into().expect("fixed slice"));
     Ok(SourceHead {
         source_seq,
@@ -1368,16 +1561,22 @@ fn encode_value(canonical: &[u8]) -> Result<Vec<u8>, SourceStoreError> {
     Ok(encoded)
 }
 
+/// A pruned run: the tag, its last operation's id, its first operation's predecessor and, for a
+/// run of more than one operation, its first sequence.
 fn encode_pruned_row(
     operation_id: OperationId,
     previous_operation_id: Option<OperationId>,
-) -> [u8; PRUNED_VALUE_BYTES] {
-    let mut encoded = [0_u8; PRUNED_VALUE_BYTES];
+    first_seq: Option<u64>,
+) -> Vec<u8> {
+    let mut encoded = vec![0_u8; PRUNED_VALUE_BYTES];
     encoded[..2].copy_from_slice(&PRUNED_ROW_TAG.to_be_bytes());
     encoded[2..34].copy_from_slice(operation_id.as_bytes());
     if let Some(previous) = previous_operation_id {
         encoded[34] = 1;
         encoded[35..].copy_from_slice(previous.as_bytes());
+    }
+    if let Some(first_seq) = first_seq {
+        encoded.extend_from_slice(&first_seq.to_be_bytes());
     }
     encoded
 }
@@ -1388,13 +1587,25 @@ fn decode_row(encoded: &[u8]) -> Result<StoredRow, SourceStoreError> {
     {
         return decode_value(encoded).map(|operation| StoredRow::Operation(Box::new(operation)));
     }
-    if encoded.len() != PRUNED_VALUE_BYTES {
-        return Err(SourceStoreError::Corrupt(
-            "pruned source link length mismatch",
-        ));
-    }
+    let first_seq = match encoded.len() {
+        PRUNED_VALUE_BYTES => None,
+        PRUNED_RUN_VALUE_BYTES => Some(u64::from_be_bytes(
+            encoded[PRUNED_VALUE_BYTES..]
+                .try_into()
+                .expect("fixed slice"),
+        )),
+        _ => {
+            return Err(SourceStoreError::Corrupt(
+                "pruned source link length mismatch",
+            ));
+        }
+    };
     let operation_id = OperationId::from_bytes(encoded[2..34].try_into().expect("fixed slice"));
-    let previous = OperationId::from_bytes(encoded[35..].try_into().expect("fixed slice"));
+    let previous = OperationId::from_bytes(
+        encoded[35..PRUNED_VALUE_BYTES]
+            .try_into()
+            .expect("fixed slice"),
+    );
     let previous_operation_id = match encoded[34] {
         0 if previous.as_bytes() == &[0; 32] => None,
         1 => Some(previous),
@@ -1403,6 +1614,7 @@ fn decode_row(encoded: &[u8]) -> Result<StoredRow, SourceStoreError> {
     Ok(StoredRow::Pruned {
         operation_id,
         previous_operation_id,
+        first_seq,
     })
 }
 
@@ -1476,8 +1688,6 @@ pub enum SourceStoreError {
     PairingBootstrap(#[from] crate::PairingBootstrapStoreError),
     #[error(transparent)]
     Governance(#[from] crate::GovernanceStoreError),
-    #[error("source chain exceeds its local record quota")]
-    QuotaExceeded,
     #[error("account source selector quota exceeded")]
     AccountSelectorQuotaExceeded,
     #[error("account source operation quota exceeded")]
@@ -1613,6 +1823,168 @@ mod tests {
         ));
     }
 
+    fn selector_of_test_operations() -> SourceSelector {
+        SourceSelector {
+            account_id: AccountId::from_bytes([1; 32]),
+            device_id: DeviceId::from_bytes([4; 32]),
+            device_generation: 1,
+        }
+    }
+
+    /// L7: pruning used to leave one link row per operation and never take it off the usage,
+    /// so a device's millionth account operation was refused for life. Now pruned operations
+    /// join one run: thousands of operations written and pruned leave the selector at two rows
+    /// (the run and the head) and the usage counts those two.
+    #[test]
+    fn pruned_operations_collapse_into_one_run_and_leave_the_usage() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let selector = selector_of_test_operations();
+        let mut head: Option<SourceHead> = None;
+        for round in 1..=6_u8 {
+            for _ in 0..300 {
+                let seq = head.map_or(1, |head| head.source_seq + 1);
+                let next = operation(seq, head.map(|head| head.operation_id));
+                head = Some(
+                    store
+                        .local_sources()
+                        .append_local_operation(&next, head)
+                        .unwrap(),
+                );
+            }
+            let covered = head.unwrap().source_seq;
+            loop {
+                let progress = store
+                    .local_sources()
+                    .prune_covered_rows(
+                        selector,
+                        OperationId::from_bytes([round; 32]),
+                        covered,
+                        MAX_PAGE_RECORDS,
+                        |_| true,
+                    )
+                    .unwrap();
+                if progress.complete {
+                    break;
+                }
+            }
+            let usage = store.local_sources().usage(selector.account_id).unwrap();
+            assert_eq!(
+                usage.operation_count, 2,
+                "round {round}: the run and the head"
+            );
+            let chain = store.local_sources().load_chain(selector).unwrap();
+            assert_eq!(chain.len(), 1);
+            assert_eq!(chain[0].unsigned.id_body.source_seq, covered);
+        }
+        audit_local_usage(&store.database()).unwrap();
+        drop(store);
+        let store = Store::open(Some(temp.path())).unwrap();
+        assert_eq!(
+            store
+                .local_sources()
+                .usage(selector.account_id)
+                .unwrap()
+                .operation_count,
+            2
+        );
+    }
+
+    /// L7: a device's source sequence had a lifetime ceiling of 1,000,000. A chain already past
+    /// it (its first 999,999 operations one pruned run) takes the next operation, reads back,
+    /// audits clean, and prunes on.
+    #[test]
+    fn a_chain_runs_past_the_old_million_operation_ceiling() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let selector = selector_of_test_operations();
+        let pruned_last = OperationId::from_bytes([8; 32]);
+        let millionth = operation(1_000_000, Some(pruned_last));
+        let head = SourceHead {
+            source_seq: 1_000_000,
+            operation_id: millionth.unsigned.operation_id,
+        };
+        {
+            let write = store.database().begin_write().unwrap();
+            let mut log = write.open_table(schema::LOCAL_SOURCE_LOG).unwrap();
+            log.insert(
+                operation_key(selector, 999_999).as_slice(),
+                encode_pruned_row(pruned_last, None, Some(1)).as_slice(),
+            )
+            .unwrap();
+            log.insert(
+                operation_key(selector, 1_000_000).as_slice(),
+                encode_value(&encode_canonical_body(&millionth).unwrap())
+                    .unwrap()
+                    .as_slice(),
+            )
+            .unwrap();
+            drop(log);
+            write
+                .open_table(schema::LOCAL_SOURCE_HEADS)
+                .unwrap()
+                .insert(
+                    selector_key(selector).as_slice(),
+                    encode_head(head).as_slice(),
+                )
+                .unwrap();
+            write.commit().unwrap();
+        }
+        rebuild_local_usage(&store.database()).unwrap();
+
+        let next = operation(1_000_001, Some(head.operation_id));
+        let head = store
+            .local_sources()
+            .append_local_operation(&next, Some(head))
+            .unwrap();
+        assert_eq!(head.source_seq, 1_000_001);
+        assert_eq!(
+            store.local_sources().load_chain(selector).unwrap(),
+            vec![millionth.clone(), next.clone()]
+        );
+        audit_local_usage(&store.database()).unwrap();
+        assert_eq!(
+            store
+                .local_sources()
+                .usage(selector.account_id)
+                .unwrap()
+                .operation_count,
+            3
+        );
+
+        let progress = store
+            .local_sources()
+            .prune_covered_rows(
+                selector,
+                OperationId::from_bytes([9; 32]),
+                1_000_001,
+                MAX_PAGE_RECORDS,
+                |_| true,
+            )
+            .unwrap();
+        assert_eq!(
+            progress,
+            SourcePruneProgress {
+                pruned: 1,
+                complete: true,
+            }
+        );
+        assert_eq!(
+            store.local_sources().load_chain(selector).unwrap(),
+            vec![next]
+        );
+        assert_eq!(
+            store
+                .local_sources()
+                .usage(selector.account_id)
+                .unwrap()
+                .operation_count,
+            2,
+            "the millionth operation joined the run before it"
+        );
+        audit_local_usage(&store.database()).unwrap();
+    }
+
     /// P-ACCOUNT-LOG AL5: pruned rows leave links that keep the chain loadable, page by page and
     /// across a reopen, and the usage row counts the bytes the links released.
     #[test]
@@ -1682,15 +2054,20 @@ mod tests {
             kept(store.local_sources().load_chain(selector).unwrap()),
             vec![1, 4, 5]
         );
+        // A page counts rows: the run 2..=3 holding sequence 2 is one, operation 4 the next.
         let page = store.local_sources().load_page(selector, 2, 2).unwrap();
-        assert!(page.operations.is_empty());
-        assert_eq!(page.next_source_seq, Some(4));
+        assert_eq!(kept(page.operations), vec![4]);
+        assert_eq!(page.next_source_seq, Some(5));
         let page = store.local_sources().load_page(selector, 4, 2).unwrap();
         assert_eq!(kept(page.operations), vec![4, 5]);
         assert_eq!(page.next_source_seq, None);
 
         let after = store.local_sources().usage(selector.account_id).unwrap();
-        assert_eq!(after.operation_count, before.operation_count);
+        assert_eq!(
+            after.operation_count,
+            before.operation_count - 1,
+            "rows 2 and 3 joined one pruned run"
+        );
         assert!(after.encoded_bytes < before.encoded_bytes);
         drop(store);
         let store = Store::open(Some(temp.path())).unwrap();

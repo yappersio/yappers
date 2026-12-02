@@ -55,6 +55,9 @@ pub enum ScopedSendPace {
     /// Moderation pack: the account is in timeout ("You're in timeout
     /// until ..."); no exemption lifts it.
     TimedOut,
+    /// Space onboarding: the account has not finished the Space's
+    /// onboarding; it posts once it accepts.
+    OnboardingPending,
 }
 
 /// How long the local account's next message in a channel waits, and why.
@@ -260,6 +263,14 @@ impl ScopedRoomUseCases {
             return Ok(());
         }
         let room_id = state.room_id();
+        if state.onboarding_pending(account_id, now_ms) {
+            return Err(ScopedRoomError::SendPaced {
+                room_id,
+                channel_id,
+                pace: ScopedSendPace::OnboardingPending,
+                retry_at_ms: u64::MAX,
+            });
+        }
         if let Some(until_ms) = state.moderation().timeout_until_at(account_id, now_ms) {
             return Err(ScopedRoomError::SendPaced {
                 room_id,
@@ -301,6 +312,14 @@ impl ScopedRoomUseCases {
         membership: RoomOperationId,
         now_ms: u64,
     ) -> Result<Option<ScopedSendWait>, ScopedRoomError> {
+        // Space onboarding: a member the gate holds posts nothing until it
+        // accepts.
+        if state.onboarding_pending(account_id, now_ms) {
+            return Ok(Some(ScopedSendWait {
+                pace: ScopedSendPace::OnboardingPending,
+                until_ms: u64::MAX,
+            }));
+        }
         // Moderation pack: a timeout binds moderators too, and outlasts
         // every pacing wait.
         if let Some(until_ms) = state.moderation().timeout_until_at(account_id, now_ms) {

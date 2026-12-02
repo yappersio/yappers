@@ -34,6 +34,9 @@ extensions! {
         8 => commands: crate::bot_commands::BotCommandsRef,
         /// Whether friends may send this account ephemeral pokes. Absent means false.
         10 => accepts_pokes: bool,
+        /// The profile's AI-operated flag (`ProfileSetExt::ai_operated`): `Some(true)` for a bot
+        /// an AI model operates, absent otherwise.
+        12 => ai_operated: bool,
     }
 }
 
@@ -104,6 +107,11 @@ impl ProfileCardUnsigned {
         if self.ext.accepts_pokes == Some(false) {
             return Err(ProfileCardShapeError::InvalidPokesFlag);
         }
+        if self.ext.ai_operated == Some(false)
+            || (self.ext.ai_operated == Some(true) && self.ext.automated != Some(true))
+        {
+            return Err(ProfileCardShapeError::InvalidAiOperatedFlag);
+        }
         Ok(())
     }
 }
@@ -134,6 +142,10 @@ pub enum ProfileCardShapeError {
     InvalidCommands,
     #[error("profile card poke flag is absent when unset, never false")]
     InvalidPokesFlag,
+    #[error(
+        "profile card AI-operated flag is absent when unset, never false, and needs the automated flag"
+    )]
+    InvalidAiOperatedFlag,
 }
 
 impl private::Sealed for ProfileCardUnsigned {}

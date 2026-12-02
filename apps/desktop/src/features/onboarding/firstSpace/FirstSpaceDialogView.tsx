@@ -8,6 +8,7 @@ import { useStore } from "zustand";
 
 import type { ScopedJoinPolicy } from "../../../bridge/scopedJoinBridge";
 import { useI18n } from "../../../i18n/I18nProvider";
+import type { Locale } from "../../../i18n/locale";
 import { appliedAppearanceStore } from "../../../shared/theme/applyAppearance";
 import { useDecor } from "../../../shared/theme/decorSlots";
 import { HubDialog } from "../../../shared/ui/overlay/HubDialog";
@@ -41,6 +42,7 @@ export function FirstSpaceDialogView({
   onChooseOwn,
   onBack,
   onNameChange,
+  onTemplateLocaleChange,
   onAdmissionChange,
   onIconPick,
   onIconRemove,
@@ -64,6 +66,7 @@ export function FirstSpaceDialogView({
   onChooseOwn(): void;
   onBack(): void;
   onNameChange(value: string): void;
+  onTemplateLocaleChange(locale: Locale): void;
   onAdmissionChange(value: ScopedJoinPolicy): void;
   onIconPick(file: File): void;
   onIconRemove(): void;
@@ -147,6 +150,7 @@ export function FirstSpaceDialogView({
             busy={busy}
             nameRef={nameRef}
             onNameChange={onNameChange}
+            onTemplateLocaleChange={onTemplateLocaleChange}
             onAdmissionChange={onAdmissionChange}
             onIconPick={onIconPick}
             onIconRemove={onIconRemove}

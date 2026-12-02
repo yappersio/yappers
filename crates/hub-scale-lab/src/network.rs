@@ -1671,8 +1671,8 @@ impl Run<'_> {
                 if *peer == node.account_id() {
                     continue;
                 }
-                let row = rows.iter().find(|row| row.account_id == *peer).copied();
-                if row.is_none_or(|row| !row.online) && missing.len() < 16 {
+                let row = rows.iter().find(|row| row.account_id == *peer).cloned();
+                if row.as_ref().is_none_or(|row| !row.online) && missing.len() < 16 {
                     missing.push((receiver, *peer, row));
                 }
             }
@@ -1707,8 +1707,8 @@ impl Run<'_> {
             eprintln!(
                 "presence pair: receiver={receiver}, peer={peer:?}, projected current member={}, actual online={}, actual last_seen_ms={:?}, actual connected peers={connected:?}; signed wire writes (not accepted/online evidence)={written:?}",
                 row.is_some(),
-                row.is_some_and(|row| row.online),
-                row.and_then(|row| row.last_seen_ms)
+                row.as_ref().is_some_and(|row| row.online),
+                row.as_ref().and_then(|row| row.last_seen_ms)
             );
         }
     }

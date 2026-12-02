@@ -21,12 +21,13 @@ use crate::{
 
 pub const MAX_ACCOUNT_GOVERNANCE_TARGET_HEADS: usize = GOVERNANCE_HEADS_PARENTS;
 pub const MAX_ACCOUNT_GOVERNANCE_PAGE_ENVELOPES: usize = 512;
-pub const MAX_ACCOUNT_GOVERNANCE_EVIDENCE_RECORDS: usize = 100_000;
+pub const MAX_ACCOUNT_GOVERNANCE_EVIDENCE_RECORDS: usize =
+    crate::limits::GOVERNANCE_OPERATIONS_CEILING;
 pub const MAX_ACCOUNT_GOVERNANCE_SELECTED_BODY_BYTES: usize = 262_000;
 /// Compact signed digest evidence carried once for an authority closure.
 pub const MAX_ACCOUNT_GOVERNANCE_COMPACT_EVIDENCE_BODY_BYTES: usize = 7 * 1024 * 1024;
 /// Aggregate standalone canonical governance-envelope bytes in one closure.
-pub const MAX_ACCOUNT_GOVERNANCE_CLOSURE_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_ACCOUNT_GOVERNANCE_CLOSURE_BYTES: usize = crate::limits::GOVERNANCE_BYTES_CEILING;
 /// Conservative cap for repeated closure and request metadata in one encoded page.
 pub const MAX_ACCOUNT_GOVERNANCE_PAGE_METADATA_BYTES: usize = 128 * 1024;
 /// Reserve for canonical collection framing changing when one envelope is appended.

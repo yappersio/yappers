@@ -57,18 +57,20 @@ pub(crate) fn paste_header<'a>(headers: &'a HeaderMap, body: &'a InvokeBody) -> 
     }
 }
 
-/// Adds the files at `paths`, dropped on a Space channel, to the selection `base` names, or
-/// starts one.
+/// Adds the files a drop names to the selection `base` names, or starts one. A Windows WebView2
+/// File message adds by its `drop_id` grant (no page-named paths); a native drop adds the
+/// `paths` its window event granted.
 #[tauri::command]
 pub async fn add_dropped_space_attachments(
     space_id: String,
     channel_id: String,
     base: Option<AttachmentSelectionBase>,
-    paths: Vec<PathBuf>,
+    drop_id: Option<String>,
+    paths: Option<Vec<PathBuf>>,
     state: Active,
 ) -> Result<PickSpaceAttachmentsResponse, CommandError> {
     state
-        .add_dropped_space_attachments(space_id, channel_id, base, paths)
+        .add_dropped_space_attachments(space_id, channel_id, base, drop_id, paths)
         .map_err(Into::into)
 }
 
@@ -77,10 +79,31 @@ pub async fn add_dropped_space_attachments(
 pub async fn add_dropped_dm_attachments(
     peer_account_id: String,
     base: Option<AttachmentSelectionBase>,
-    paths: Vec<PathBuf>,
+    drop_id: Option<String>,
+    paths: Option<Vec<PathBuf>>,
     state: Active,
 ) -> Result<PickSpaceAttachmentsResponse, CommandError> {
     state
-        .add_dropped_dm_attachments(peer_account_id, base, paths)
+        .add_dropped_dm_attachments(peer_account_id, base, drop_id, paths)
+        .map_err(Into::into)
+}
+
+/// Forwarding: adds the plaintext of `source`, a file of a message this device holds, to the
+/// selection `base` names for `target`, or starts one (see
+/// `DesktopState::stage_forwarded_attachment`). The chat-lock guard checks the source's chat by
+/// `source`; the target's chat is checked here, so a file never enters a locked chat's tray.
+#[tauri::command]
+pub async fn stage_forwarded_attachment(
+    source: crate::state::attachment_thumbnails::StoredAttachmentThumbnailTarget,
+    target: crate::state::PastedTarget,
+    base: Option<AttachmentSelectionBase>,
+    state: Active,
+) -> Result<PickSpaceAttachmentsResponse, CommandError> {
+    if state.chat_lock_blocks(target.chat_lock_target()?) {
+        return Err(CommandError::from_code("chat_locked"));
+    }
+    state
+        .stage_forwarded_attachment(source, target, base)
+        .await
         .map_err(Into::into)
 }

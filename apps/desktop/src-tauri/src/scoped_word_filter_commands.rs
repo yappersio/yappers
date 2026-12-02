@@ -68,10 +68,11 @@ pub async fn scoped_approve_message(
 pub async fn scoped_check_outgoing_text(
     space_id: String,
     text: String,
+    references: Option<Vec<crate::state::ScopedTextReferenceInput>>,
     state: Active,
 ) -> Result<ScopedOutgoingTextCheckResponse, CommandError> {
     state
-        .scoped_check_outgoing_text(space_id, text)
+        .scoped_check_outgoing_text(space_id, text, references)
         .await
         .map_err(Into::into)
 }

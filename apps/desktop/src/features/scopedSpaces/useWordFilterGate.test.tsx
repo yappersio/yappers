@@ -130,9 +130,17 @@ describe("the gate on a Space's composer", () => {
     const setFeedback = vi.fn();
     const gate = mount({ current: "hello" }, setFeedback);
     expect(await gate.passes("hello", "hello")).toBe(true);
-    expect(scopedCheckOutgoingText).toHaveBeenCalledWith(SPACE_ID, "hello");
+    expect(scopedCheckOutgoingText).toHaveBeenCalledWith(SPACE_ID, "hello", []);
     expect(setFeedback).not.toHaveBeenCalled();
     expect(toast.show).not.toHaveBeenCalled();
+  });
+
+  it("asks with the references the send will carry", async () => {
+    vi.mocked(scopedCheckOutgoingText).mockResolvedValue({ blocked: [], held: [], blockedReasons: [], heldReasons: [] });
+    const gate = mount({ current: "@aa hi" }, vi.fn());
+    const references = [{ kind: "member" as const, id: "a".repeat(64), start: 0, end: 3 }];
+    expect(await gate.passes("@aa hi", "@aa hi", references)).toBe(true);
+    expect(scopedCheckOutgoingText).toHaveBeenCalledWith(SPACE_ID, "@aa hi", references);
   });
 
   it("keeps a blocked text in the composer with the words named", async () => {

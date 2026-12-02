@@ -10,7 +10,10 @@ use std::sync::Arc;
 use hub_core::{
     codec::encode_canonical_body,
     content::ContentFileName,
-    direct_message::DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE,
+    direct_message::{
+        DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_CONTENT_TYPE, DirectMessage,
+        DirectMessageText,
+    },
     governance::GovernanceRefs,
     hub_card::{HubCard, HubCardUnsigned},
     ids::{AccountId, IrohEndpointId, PacketId},
@@ -621,6 +624,138 @@ async fn a_sibling_fetches_a_sent_file_from_the_sending_device_then_from_the_pee
         )
         .unwrap()
         .available
+    );
+}
+
+/// A 1 x 1 RGBA PNG, a sticker source.
+const STICKER_PNG: [u8; 70] = [
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0,
+    0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 218, 99, 100, 96, 248, 95, 15, 0, 2,
+    135, 1, 128, 235, 71, 186, 146, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+];
+
+/// Once a conversation's sticker index is loaded, incoming messages never
+/// make the next sticker send scan and decrypt its whole archive again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_loaded_sticker_index_does_not_rescan_after_incoming_messages() {
+    let mut sender = account(SENDER_WORDS, &[0x91]).await;
+    let sending = sender.pop().unwrap();
+    let mut peer = account(PEER_WORDS, &[0x92]).await;
+    let peer = peer.pop().unwrap();
+    befriend(&peer, &[&sending]);
+    let sticker = crate::import_sticker(&STICKER_PNG, "wave").unwrap();
+    let marker = || hub_core::sticker::StickerMarker {
+        title: sticker.title.clone(),
+        width: sticker.width,
+        height: sticker.height,
+        sticker_id: sticker.sticker_id,
+        pack_item: None,
+        ext: Default::default(),
+    };
+    let first = stage_direct_message_sticker(
+        &sending.app,
+        &sending.blobs,
+        &sending.device,
+        sending.account,
+        peer.account,
+        sticker.bytes.clone(),
+        now_ms(),
+    )
+    .await
+    .unwrap();
+    let draft = sending
+        .app
+        .message_history()
+        .direct_message_sticker(
+            sending.account,
+            peer.account,
+            first.attachment.clone(),
+            marker(),
+            None,
+        )
+        .unwrap();
+    sending
+        .app
+        .friend_packet_authoring()
+        .enqueue(
+            Arc::clone(&sending.device),
+            sending.authority(),
+            peer.account,
+            draft.content_type,
+            &draft.payload,
+            now_ms(),
+            &mut OsEntropy,
+        )
+        .unwrap();
+    let again = stage_direct_message_sticker(
+        &sending.app,
+        &sending.blobs,
+        &sending.device,
+        sending.account,
+        peer.account,
+        sticker.bytes.clone(),
+        now_ms(),
+    )
+    .await
+    .unwrap();
+    assert!(again.reused, "the first send is already in the index");
+    super::begin_reuse_index_page_count();
+
+    for index in 0..1_000_u16 {
+        let mut salt = [0_u8; 16];
+        salt[0] = 1;
+        salt[1..3].copy_from_slice(&index.to_be_bytes());
+        let payload = encode_canonical_body(&DirectMessage {
+            version: WireVersion::new(),
+            id_salt: salt,
+            reply_to: None,
+            text: DirectMessageText::new("incoming".to_owned()).unwrap(),
+            ext: Default::default(),
+        })
+        .unwrap();
+        let mut packet = [0_u8; 32];
+        packet[0] = 1;
+        packet[1..3].copy_from_slice(&index.to_be_bytes());
+        let at = now_ms() + u64::from(index);
+        sending
+            .app
+            .store()
+            .message_archive()
+            .admit_copied(
+                &sending.device,
+                sending.account,
+                CopiedArchiveMessage {
+                    sibling_device_id: sending.device.device_id(),
+                    sibling_device_generation: sending.device.generation(),
+                    peer_account_id: peer.account,
+                    direction: LocalMessageDirection::Incoming,
+                    delivery_id: hub_store::dm_id_fixtures::bound_id_with_salt(peer.account, salt),
+                    packet_id: PacketId::from_bytes(packet),
+                    created_at_ms: at,
+                    content_type: DIRECT_MESSAGE_CONTENT_TYPE,
+                    body: &payload,
+                },
+                at,
+                &mut OsEntropy,
+            )
+            .unwrap();
+    }
+    let after = stage_direct_message_sticker(
+        &sending.app,
+        &sending.blobs,
+        &sending.device,
+        sending.account,
+        peer.account,
+        sticker.bytes,
+        now_ms(),
+    )
+    .await
+    .unwrap();
+    assert!(after.reused, "the old sticker is still indexed");
+    assert_eq!(
+        super::take_reuse_index_page_reads(),
+        0,
+        "a loaded conversation index performs no archive scan after new messages"
     );
 }
 

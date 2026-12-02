@@ -36,7 +36,6 @@ pub(super) fn forget_in_write(
     if reservation.descriptor != descriptor.id_body
         || !reservation.is_materialized()
         || reservation.is_retired()
-        || reservation.hold.is_some()
         || reservation.publication_gate_count != 0
     {
         return Ok(false);

@@ -34,6 +34,7 @@ import {
   useRef,
   useState,
   type ClipboardEvent,
+  type DragEvent,
   type FormEvent,
   type KeyboardEvent,
   type ReactNode,
@@ -49,6 +50,7 @@ import { HubIconButton } from "../primitive/HubButton";
 import { HubMenu } from "../primitive/HubMenu";
 import { HubTextArea } from "../primitive/HubTextArea";
 import { announceMessage } from "../primitive/liveAnnouncer";
+import { dragHasFiles, dragHasText, droppedComposerText } from "./composerDropModel";
 import { estimateMayClip, wrappedLineCount } from "./composerAutosize";
 import {
   CONFIRMED_HOLD_MS,
@@ -161,6 +163,13 @@ export interface HubComposerProps {
    */
   onPaste?(event: ClipboardEvent<HTMLTextAreaElement>): void;
   /**
+   * A text dropped on the composer (`text/plain`, or `text/uri-list` as its lines), from another
+   * app or from this one: `start` and `end` are the selection to write over, the caret's when the
+   * field is focused and the draft's end otherwise. A drop that carries files is the tray's, not
+   * this one's. Absent (or read-only) the browser's own drop stays.
+   */
+  onDropText?(text: string, start: number, end: number): void;
+  /**
    * Called first for every key in the input. An owner that takes the key (a suggestion list picking
    * with Enter, Tab or the arrows) calls `preventDefault`, and the composer leaves the key alone.
    */
@@ -202,6 +211,7 @@ export function HubComposer({
   sendIcon,
   trailing,
   onPaste,
+  onDropText,
   onInputKeyDown,
   onInputSelect,
   inputAria,
@@ -487,6 +497,36 @@ export function HubComposer({
     .filter((id): id is string => id !== null)
     .join(" ");
 
+  // A text dropped on the composer belongs to the draft, not to the browser: it goes where the
+  // caret is when the field has it, and after the draft otherwise. Files keep bubbling to the
+  // conversation's own file-drop surface, which puts them in the tray.
+  function handleDropTextOver(event: DragEvent<HTMLFormElement>) {
+    if (readOnly || onDropText === undefined) return;
+    const data = event.dataTransfer;
+    if (data === null || dragHasFiles(data) || !dragHasText(data)) return;
+    event.preventDefault();
+    data.dropEffect = "copy";
+  }
+
+  function handleDropText(event: DragEvent<HTMLFormElement>) {
+    if (readOnly || onDropText === undefined) return;
+    const data = event.dataTransfer;
+    if (data === null) return;
+    // A drop with files keeps the files behaviour, even when it also carries their text.
+    const text = droppedComposerText(data);
+    if (text === null) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const field = input.current;
+    const value = latestValue.current;
+    const focused = field !== null && document.activeElement === field;
+    onDropText(
+      text,
+      focused ? field.selectionStart ?? value.length : value.length,
+      focused ? field.selectionEnd ?? value.length : value.length,
+    );
+  }
+
   return (
     <><form
       noValidate
@@ -497,9 +537,12 @@ export function HubComposer({
       data-editing={editing ? "" : undefined}
       data-replying={open && !editing ? "" : undefined}
       data-counter-near={counterVisible ? "" : undefined}
+      data-drop-text={onDropText !== undefined && !readOnly ? "" : undefined}
       aria-busy={sending || undefined}
       onSubmit={handleSubmit}
-      onKeyDown={handleFormKeyDown} className="hub-has-scope hub-scope-composer hub-has-part hub-part-root"
+      onKeyDown={handleFormKeyDown}
+      onDragOver={handleDropTextOver}
+      onDrop={handleDropText} className="hub-has-scope hub-scope-composer hub-has-part hub-part-root"
     >
       <div
         data-scope="composer"

@@ -693,6 +693,29 @@
     transform var(--hub-motion-utility) var(--hub-ease-settle);
 }
 
+/* Create channel's App room change: the dialog's own width grows/shrinks once, halfway between
+   the look's control and utility durations, while the measured fields block follows in script.
+   The stable gutter keeps the body's scrollbar from appearing and disappearing mid-change. */
+.hub-scope-dialog.hub-part-content[data-create-channel] {
+  --hub-create-resize: calc((var(--hub-motion-control) + var(--hub-motion-utility)) / 2);
+  transition:
+    opacity var(--hub-motion-utility) var(--hub-ease-settle),
+    transform var(--hub-motion-utility) var(--hub-ease-settle),
+    width var(--hub-create-resize) var(--hub-ease-settle);
+}
+
+.hub-scope-dialog.hub-part-content[data-create-channel] > .hub-part-body {
+  scrollbar-gutter: stable;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hub-scope-dialog.hub-part-content[data-create-channel] { transition: none; }
+}
+
+:root[data-hub-motion="reduced"] .hub-scope-dialog.hub-part-content[data-create-channel] {
+  transition: none;
+}
+
 .hub-scope-dialog.hub-part-content[data-size="sm"] { --_width: 400px; }
 .hub-scope-dialog.hub-part-content[data-size="lg"] { --_width: 680px; }
 .hub-scope-dialog.hub-part-content[data-size="xl"] { --_width: 880px; }

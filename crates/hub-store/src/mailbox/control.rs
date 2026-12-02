@@ -41,7 +41,10 @@ pub(in crate::mailbox) use owner::apply_control_sequence;
 pub(in crate::mailbox) use owner::apply_synced_image;
 pub(in crate::mailbox) use owner::authority_access_hash;
 pub(in crate::mailbox) use owner::grant_decision_key;
-pub use owner::{CurrentControlImage, OwnGrantPage, OwnedStoreHeaders, PreparedControlImage};
+pub use owner::{
+    CurrentControlImage, GrantAcknowledgement, OwnGrantPage, OwnedStoreHeaders,
+    PreparedControlImage,
+};
 pub(in crate::mailbox) use owner::{owner_key, store_key};
 
 /// Closed point-read revocation/current-membership snapshot. Missing devices are not revoked.

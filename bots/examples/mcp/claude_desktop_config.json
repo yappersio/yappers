@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "yappers-mybot": {
+      "command": "yappers-server",
+      "args": ["bot", "mcp", "stdio", "mybot"]
+    },
+    "yappers-mybot-on-vps": {
+      "command": "ssh",
+      "args": ["yappers@my-vps", "yappers-server", "bot", "mcp", "stdio", "mybot"]
+    }
+  }
+}

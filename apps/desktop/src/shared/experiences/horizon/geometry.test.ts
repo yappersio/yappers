@@ -21,7 +21,7 @@ describe("the globe's geometry", () => {
     expect(right.y).toBeCloseTo(arcY(right.x, 1440), 6);
     expect(right.z).toBeLessThan(focus.z);
     expect(beaconPose(BEACON_REACH + 0.1, 1440).reachable).toBe(false);
-    expect(beaconPose(3.2, 1440).opacity).toBe(0);
+    expect(beaconPose(BEACON_REACH + 0.1, 1440).opacity).toBe(0);
     // A narrower window draws the fan narrower in proportion.
     const narrow = beaconPose(1, 860);
     expect(narrow.x - 430).toBeLessThan(right.x - 720);

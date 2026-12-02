@@ -1325,10 +1325,7 @@ fn pairing_payload_with(
 }
 
 fn wall_time_ms() -> Result<u64, DevicePairingError> {
-    crate::pairing_approval::wall_time_ms_or(
-        DevicePairingError::ClockUnavailable,
-        DevicePairingError::ClockOverflow,
-    )
+    crate::pairing_approval::wall_time_ms_or(DevicePairingError::ClockOverflow)
 }
 
 #[derive(Debug, thiserror::Error)]

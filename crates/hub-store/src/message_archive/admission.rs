@@ -490,9 +490,10 @@ pub(crate) fn apply_prepared_direct_message_in_write(
                 },
             )? {
                 super::pins::PinOutcome::Applied => ChangeOutcome::Applied,
-                super::pins::PinOutcome::Older
-                | super::pins::PinOutcome::MissingTarget
-                | super::pins::PinOutcome::OverCap => ChangeOutcome::Dropped,
+                super::pins::PinOutcome::Pending => ChangeOutcome::Pending,
+                super::pins::PinOutcome::Older | super::pins::PinOutcome::MissingTarget => {
+                    ChangeOutcome::Dropped
+                }
             },
         ),
         PreparedDirectMessage::Message(prepared) => {
@@ -1045,6 +1046,12 @@ fn apply_prepared_in_write(
         plan.apply_in_write(write)?;
     }
     super::pending_cleanup::enqueue_in_write(write, message.account_id, message.delivery_id)?;
+    super::pins::promote_pending_in_write(
+        write,
+        message.account_id,
+        message.peer_account_id,
+        message.delivery_id,
+    )?;
     apply_webxdc_in_write(
         write,
         prepared.webxdc(),

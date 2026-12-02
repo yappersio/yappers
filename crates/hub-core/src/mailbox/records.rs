@@ -33,10 +33,10 @@ pub const RECOVERY_METADATA_EXT_BYTES: usize =
     RECOVERY_METADATA_EXT_BASE_BYTES + RECOVERY_SPACES_EXT_BYTES;
 /// Maximum canonical [`RecoveryMetadata`]: the non-extension fields (85,558,286 bytes) plus
 /// the extension region. It stays below [`MAX_RECORD_BYTES`].
-pub const RECOVERY_METADATA_BYTES: usize = 85_558_286 + RECOVERY_METADATA_EXT_BYTES;
+pub const RECOVERY_METADATA_BYTES: usize = 78_677_003 + RECOVERY_METADATA_EXT_BYTES;
 /// Maximum canonical [`RecoveryStart`]: its metadata's length prefix stays four bytes. It
 /// stays below [`MAX_RECORD_BYTES`].
-pub const RECOVERY_START_BYTES: usize = 85_558_724 + RECOVERY_METADATA_EXT_BYTES;
+pub const RECOVERY_START_BYTES: usize = 78_677_441 + RECOVERY_METADATA_EXT_BYTES;
 const _: () = assert!(RECOVERY_METADATA_BYTES <= MAX_RECORD_BYTES);
 const _: () = assert!(RECOVERY_START_BYTES <= MAX_RECORD_BYTES);
 const _: () = assert!(RECOVERY_METADATA_BYTES < RECOVERY_START_BYTES);
@@ -50,16 +50,11 @@ crate::wire::open_u16_registry!(
     RecoveryContactState { ACTIVE = 0, PENDING = 1 }
 );
 crate::wire::open_u16_registry!(
-    /// Retained contact retirement evidence.
-    RetiredContactState { REMOVED = 0, BLOCKED = 1 }
-);
-crate::wire::open_u16_registry!(
     /// Request admission policy enablement.
     RecoveryEnabled { DISABLED = 0, ENABLED = 1 }
 );
 impl crate::codec::ValidateField for RecordKind {}
 impl crate::codec::ValidateField for RecoveryContactState {}
-impl crate::codec::ValidateField for RetiredContactState {}
 impl crate::codec::ValidateField for RecoveryEnabled {}
 
 mailbox_body! {
@@ -100,18 +95,6 @@ mailbox_body! {
         /// Open state: 0 active, 1 pending.
         state: RecoveryContactState,
     }; validate = validate_contact; retain_unknown = true
-}
-
-mailbox_body! {
-    /// Retained contact revocation decision used during recovery.
-    RetiredContact, max = 104, ext = 64, {
-        /// Removed or blocked contact account.
-        account: AccountId,
-        /// Grant revision floor associated with retirement.
-        grant_revision: u32,
-        /// Open state: 0 removed, 1 blocked.
-        state: RetiredContactState,
-    }; validate = validate_retired; retain_unknown = true
 }
 
 crate::codec::extensions! {
@@ -156,8 +139,6 @@ mailbox_body! {
             CanonicalBytes<RecoveryContactSummary, 688>,
             { crate::limits::MAX_RELATIONSHIP_PEERS },
         >,
-        /// Bounded removed and blocked contact evidence.
-        retired: BoundedVec<CanonicalBytes<RetiredContact, 104>, 65536>,
     }
 }
 
@@ -203,10 +184,6 @@ fn validate_open_state(known: bool, state: u16) -> Result<(), CanonicalShapeErro
 }
 
 fn validate_contact(value: &RecoveryContactSummary) -> Result<(), CanonicalShapeError> {
-    validate_open_state(value.state.is_known(), value.state.code())
-}
-
-fn validate_retired(value: &RetiredContact) -> Result<(), CanonicalShapeError> {
     validate_open_state(value.state.is_known(), value.state.code())
 }
 

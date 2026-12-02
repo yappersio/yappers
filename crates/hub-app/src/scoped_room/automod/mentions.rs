@@ -5,6 +5,8 @@
 
 use std::collections::BTreeSet;
 
+use super::super::text_refs::{ScopedTextReferenceTarget, ShownRef};
+
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 /// The longest token after `@` this counts; a longer run is not a name.
@@ -50,6 +52,40 @@ pub(super) fn mentions(text: &str) -> BTreeSet<String> {
 #[must_use]
 pub(super) fn count(text: &str) -> usize {
     mentions(text).len()
+}
+
+/// External findings 5, B10: the number of distinct people and roles a message with the wire
+/// text `text` and the usable references `refs` names: each person or role a reference names
+/// once, whatever its span reads, and each distinct `@name` written outside the references'
+/// spans once. A reference to a role that stands no more counts on its own.
+#[must_use]
+pub(super) fn count_with_refs(text: &str, refs: &[ShownRef]) -> usize {
+    let mut named = BTreeSet::new();
+    let mut unknown_roles = 0_usize;
+    let mut outside = String::with_capacity(text.len());
+    let mut at = 0;
+    for reference in refs {
+        let key = match reference.target {
+            ScopedTextReferenceTarget::Member { account_id, .. } => *account_id.as_bytes(),
+            ScopedTextReferenceTarget::Role { role_id } => *role_id.as_bytes(),
+            ScopedTextReferenceTarget::UnknownRole => {
+                unknown_roles += 1;
+                [0; 32]
+            }
+            ScopedTextReferenceTarget::Channel { .. }
+            | ScopedTextReferenceTarget::UnknownChannel => continue,
+        };
+        if key != [0; 32] {
+            named.insert(key);
+        }
+        if let Some(before) = text.get(at..reference.start) {
+            outside.push_str(before);
+            outside.push(' ');
+        }
+        at = reference.end.max(at);
+    }
+    outside.push_str(text.get(at..).unwrap_or_default());
+    named.len() + unknown_roles + count(&outside)
 }
 
 fn fold(value: &str) -> String {

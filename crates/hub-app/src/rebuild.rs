@@ -301,7 +301,7 @@ fn rebuild_account_from_store_with_checkpoint(
     descriptors.dedup();
     let documents = DocumentCatalog::new(account_id, &descriptors)
         .map_err(AccountRebuildError::DocumentCatalog)?;
-    let anchor_generation = store.account_views().anchor_generation(account_id)?;
+    let anchor_generation = store.account_views().reduction_anchor(account_id)?;
     let reduced = match admission {
         RebuildAdmission::StoreAdmitted => reduce_store_admitted_account_sources_with_rotation(
             account_id,

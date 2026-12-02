@@ -1027,9 +1027,10 @@ pub(crate) fn apply_retirement_in_write(
         return Err(RelationshipStoreError::RetirementCasConflict);
     }
     let retiring = prepared.retire_operation.is_some();
+    // Never-brick R3: a hold guards only in-flight publications (the gate count), so it never
+    // keeps a settled pair from retiring.
     if retiring
         && (row.publication_gate_count != 0
-            || row.hold.is_some()
             || crate::outbox::retirement_blocked_in_write(
                 write,
                 prepared.local_account,
@@ -1045,6 +1046,18 @@ pub(crate) fn apply_retirement_in_write(
             prepared.local_account,
             prepared.peer_account,
         )?;
+        crate::device_route::remove_retired_peer_routes_in_write(
+            write,
+            prepared.local_account,
+            prepared.peer_account,
+        )?;
+        // Never-brick A2: a request this device dropped for fair room ends with the pair; its
+        // marker never outlives it.
+        let mut evicted_key = prepared.local_account.as_bytes().to_vec();
+        evicted_key.extend(prepared.peer_account.as_bytes());
+        write
+            .open_table(schema::RELATIONSHIP_EVICTED_INBOUND)?
+            .remove(evicted_key.as_slice())?;
     }
     if row.is_retired() == retiring {
         if retiring {
@@ -1080,9 +1093,10 @@ pub(crate) fn apply_retirement_in_write(
             RelationshipRetirementOutcome::Unchanged
         });
     }
-    if row.publication_gate_count != 0 || row.hold.is_some() {
+    if row.publication_gate_count != 0 {
         return Ok(RelationshipRetirementOutcome::NotRetirable);
     }
+    row.release_settled_hold();
     let (local, directory) = retired_counts_in_write(write, prepared.local_account)?;
     let account_usage = repository::read_account_usage(write, prepared.local_account)?;
     let directory_usage = repository::read_directory_usage(write)?;

@@ -139,8 +139,14 @@ pub struct ExportOmissions {
 pub struct ExportRelationship {
     pub descriptor: RelationshipDocumentIdBody,
     pub records: crate::relationship_publication::RelationshipDocumentRecords,
-    pub peer_governance: BoundedVec<crate::governance::GovernanceEnvelope, 100_000>,
-    pub peer_manifests: BoundedVec<crate::manifest::DeviceManifest, 4096>,
+    pub peer_governance: BoundedVec<
+        crate::governance::GovernanceEnvelope,
+        { crate::limits::GOVERNANCE_OPERATIONS_CEILING },
+    >,
+    pub peer_manifests: BoundedVec<
+        crate::manifest::DeviceManifest,
+        { crate::limits::GOVERNANCE_OPERATIONS_CEILING + 1 },
+    >,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountStateExport {

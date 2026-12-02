@@ -78,6 +78,7 @@ export async function scopedCreateSpaceFromTemplatePlan(
         category: channel.category,
         topic: channel.topic,
         readOnlyFor: channel.readOnlyFor,
+        writers: channel.writers,
         privateTo: channel.privateTo,
       })),
     },

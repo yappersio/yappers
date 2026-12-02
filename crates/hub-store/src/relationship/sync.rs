@@ -332,13 +332,13 @@ impl RelationshipRepository<'_> {
                 expected_reservation.ok_or(RelationshipStoreError::MissingPeerReservation)?;
             let reservation_key =
                 keys::reservation_key(descriptor.account_id(), descriptor.document_id);
-            let reservation = write
+            let mut reservation = write
                 .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?
                 .get(reservation_key.as_slice())?
                 .map(|value| reservation::decode(value.value()))
                 .transpose()?
                 .ok_or(RelationshipStoreError::MissingPeerReservation)?;
-            if reservation.hold.is_some() || expected_reservation.hold.is_some() {
+            if reservation.hold.is_some() && reservation.publication_gate_count != 0 {
                 return Err(RelationshipStoreError::PeerHeld);
             }
             if reservation.publication_gate_count != 0
@@ -378,6 +378,22 @@ impl RelationshipRepository<'_> {
                 return Err(RelationshipStoreError::SyncedDocumentRejected(
                     "unchanged document usage changed",
                 ));
+            }
+            // Never-brick R3: a hold marks a pair whose in-flight publication was ended or
+            // dropped. With nothing in flight, a verified sync that finds the document already
+            // current has healed it: the hold is released, never kept forever.
+            if reservation.release_settled_hold() {
+                write
+                    .open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?
+                    .insert(
+                        reservation_key.as_slice(),
+                        reservation::encode(&reservation)?.as_slice(),
+                    )?;
+                crate::account_evidence::touch_peer_in_write(
+                    &write,
+                    descriptor.account_id(),
+                    descriptor.id_body.peer_account,
+                )?;
             }
             persist_prepared_peer_states_in_transaction(
                 &write,
@@ -436,12 +452,15 @@ impl RelationshipRepository<'_> {
             .map(|value| reservation::decode(value.value()))
             .transpose()?
             .ok_or(RelationshipStoreError::MissingPeerReservation)?;
-        if reservation.hold.is_some() {
-            return Err(RelationshipStoreError::PeerHeld);
-        }
         if reservation.publication_gate_count != 0 {
-            return Err(RelationshipStoreError::PublicationCasConflict);
+            return Err(if reservation.hold.is_some() {
+                RelationshipStoreError::PeerHeld
+            } else {
+                RelationshipStoreError::PublicationCasConflict
+            });
         }
+        // Never-brick R3: the verified sync of the pair's document heals what the hold guarded.
+        reservation.release_settled_hold();
         let materialized = reservation.materialize()?;
         let mut account_usage = read_account_usage(&write, descriptor.account_id())?;
         let mut directory_usage = read_directory_usage(&write)?;
