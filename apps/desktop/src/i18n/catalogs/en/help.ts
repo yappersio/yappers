@@ -391,7 +391,7 @@ export const helpMessages = {
         },
         fileSize: {
           q: "If a file is very large",
-          a: "A file can be up to 64 GiB. Yappers splits it into 1 MiB encrypted pieces and checks each piece as it downloads.",
+          a: "A file can be up to 4 TiB. Yappers splits it into 1 MiB encrypted pieces and checks each piece as it downloads.",
         },
         messageRate: {
           q: "If you send messages very fast",

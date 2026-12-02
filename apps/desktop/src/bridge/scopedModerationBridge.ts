@@ -116,7 +116,7 @@ export interface ScopedPrunePreview {
   capped: boolean;
 }
 
-export const SCOPED_SEND_PACES = ["tooFast", "slowMode", "newMemberWait", "timedOut"] as const;
+export const SCOPED_SEND_PACES = ["tooFast", "slowMode", "newMemberWait", "timedOut", "onboardingPending"] as const;
 export type ScopedSendPace = (typeof SCOPED_SEND_PACES)[number];
 
 /** A composer's pacing in one channel: its slow mode in seconds, the Space's new-member wait in minutes, whether the reader is exempt, how long its next message waits, and when the reader's newcomer limits end while it is on them. */
@@ -279,8 +279,17 @@ export function parseScopedSendPacing(value: unknown): ScopedSendPacing {
     const raw = record(response.wait, "Scoped send pacing wait");
     exactKeys(raw, ["pace", "untilMs"], "Scoped send pacing wait");
     assertClosedValue(raw.pace, SCOPED_SEND_PACES, "Scoped send pacing pace");
-    assertSafeCount(raw.untilMs, "Scoped send pacing untilMs");
-    wait = { pace: raw.pace, untilMs: raw.untilMs };
+    // An unfinished onboarding waits until the member finishes it: the backend's `u64::MAX`
+    // is beyond a safe integer, so it is read as the largest one.
+    if (raw.pace === "onboardingPending") {
+      if (typeof raw.untilMs !== "number" || !(raw.untilMs >= 0)) {
+        throw new BridgeValidationError("Scoped send pacing untilMs is invalid");
+      }
+      wait = { pace: raw.pace, untilMs: Number.MAX_SAFE_INTEGER };
+    } else {
+      assertSafeCount(raw.untilMs, "Scoped send pacing untilMs");
+      wait = { pace: raw.pace, untilMs: raw.untilMs };
+    }
   }
   let newcomerUntilMs: number | null = null;
   if (response.newcomerUntilMs !== null) {

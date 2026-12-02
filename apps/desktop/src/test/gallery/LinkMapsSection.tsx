@@ -63,6 +63,7 @@ function view(person: Person): MemberView {
     lastSeenMs: null,
     path,
     rttMs: path === null ? null : (person.rttMs ?? null),
+    activity: null,
     member: {
       accountId,
       isOwner: false,

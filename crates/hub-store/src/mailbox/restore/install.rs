@@ -4,7 +4,7 @@ use crate::mailbox::control::{
     PreparedAuthority, PreparedControlImage, apply_authority_in_write, apply_control_sequence,
 };
 use hub_core::{
-    mailbox::records::{RecoveryContactSummary, RecoveryMetadata, RecoveryStart, RetiredContact},
+    mailbox::records::{RecoveryContactSummary, RecoveryMetadata, RecoveryStart},
     wire::Ed25519PublicKey,
 };
 use hub_viewbase::ValidatedMailboxAuthority;
@@ -12,7 +12,6 @@ use hub_viewbase::ValidatedMailboxAuthority;
 struct Source {
     job: ClientRestoreJob,
     contacts: Vec<CanonicalBytes<RecoveryContactSummary, 688>>,
-    retired: Vec<CanonicalBytes<RetiredContact, 104>>,
 }
 /// Fully checked recovery effects tied to complete staged records and exact current CAS state.
 pub struct PreparedRecoveryInstall {
@@ -84,7 +83,6 @@ impl MailboxRepository<'_> {
             sources.push(Source {
                 job,
                 contacts: metadata.contacts.into_inner(),
-                retired: metadata.retired.into_inner(),
             });
         }
         if authority.database_generation() != generation
@@ -116,7 +114,7 @@ impl MailboxRepository<'_> {
         apply_authority_in_write(&tx, &prepared.authority)?;
         apply_control_sequence(&tx, &mut prepared.images)?;
         for source in &mut prepared.sources {
-            evidence::retain_metadata(&tx, prepared.account, &source.contacts, &source.retired)?;
+            evidence::retain_metadata(&tx, prepared.account, &source.contacts)?;
             source.job.state = RecordDownloadState::INSTALLED;
             storage::put(
                 &tx,

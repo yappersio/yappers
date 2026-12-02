@@ -4,6 +4,12 @@
 mod backup;
 mod pressure;
 mod reconcile;
+
+/// Test oracle: the full stopped-image semantic check on a live store.
+#[cfg(test)]
+pub(crate) fn verify_live(store: &crate::Store) -> crate::Result<()> {
+    reconcile::verify(&store.db, &store.ledger, &store.config)
+}
 pub use pressure::CompactionPressure;
 
 use redb::{ReadableDatabase, ReadableTable, TableHandle};

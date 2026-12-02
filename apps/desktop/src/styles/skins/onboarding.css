@@ -216,11 +216,6 @@
   outline: none;
 }
 
-/* Relay numbers its titles; the other experiences keep the number out of sight. */
-.hub-scope-onboarding-card.hub-part-step-number {
-  display: none;
-}
-
 .hub-scope-onboarding-card.hub-part-lead {
   display: grid;
   gap: var(--hub-space-1-5);

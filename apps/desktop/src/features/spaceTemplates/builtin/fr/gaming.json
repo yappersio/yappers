@@ -4,28 +4,76 @@
   "name": "Gaming",
   "description": "Clips, équipes et un salon pour la soirée jeu.",
   "locale": "fr",
-  "categories": [],
+  "categories": [
+    "Informations",
+    "Salons textuels",
+    "Salons vocaux"
+  ],
   "channels": [
     {
-      "name": "général",
-      "kind": "text"
+      "name": "bienvenue-et-règles",
+      "kind": "text",
+      "category": "Informations",
+      "topic": "Commence ici : les règles, puis #general pour discuter.",
+      "read_only_for": [
+        "@everyone"
+      ]
     },
     {
-      "name": "clips",
-      "kind": "text"
+      "name": "annonces",
+      "kind": "text",
+      "category": "Informations",
+      "topic": "Notes de patch, événements et soirées jeu, les plus récentes d'abord.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "general",
+      "kind": "text",
+      "category": "Salons textuels",
+      "topic": "Parle jeux, partage ce à quoi tu joues et joins-toi à nous."
+    },
+    {
+      "name": "clips-et-temps-forts",
+      "kind": "text",
+      "category": "Salons textuels",
+      "topic": "Tes meilleures actions, moments drôles et clips."
     },
     {
       "name": "recherche-groupe",
-      "kind": "text"
+      "kind": "text",
+      "category": "Salons textuels",
+      "topic": "Trouve une équipe pour la session du jour."
+    },
+    {
+      "name": "actus-jeux",
+      "kind": "forum",
+      "category": "Salons textuels",
+      "topic": "Nouveaux jeux, mises à jour et rumeurs à suivre.",
+      "forum_tags": [
+        "Actus",
+        "Mises à jour",
+        "Rumeurs",
+        "Sorties"
+      ]
     },
     {
       "name": "Salon",
-      "kind": "voice"
+      "kind": "voice",
+      "category": "Salons vocaux"
     },
     {
-      "name": "Équipe",
-      "kind": "voice"
+      "name": "Équipe 1",
+      "kind": "voice",
+      "category": "Salons vocaux"
+    },
+    {
+      "name": "Équipe 2",
+      "kind": "voice",
+      "category": "Salons vocaux"
     }
   ],
-  "roles": []
+  "roles": [],
+  "welcome": "Bienvenue ! Lis les règles, puis dis bonjour dans #general."
 }

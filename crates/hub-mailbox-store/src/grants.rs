@@ -1,10 +1,13 @@
 //! Atomic exact-byte grant decisions, bounded counts and current digest snapshots.
 //!
 //! Preflight the whole request before writes. Equal revisions never reinterpret
-//! different bytes, and revoked entries are never pruned with message expiry. A decision the
-//! hub-core GC rule drops (`grants::retained_in_ledger`, a revoked provider-check grant or a
-//! revoked WAKE grant) removes its row instead of retiring it, so client and store digests
-//! stay equal.
+//! different bytes. A decision the hub-core GC rule drops (`grants::retained_in_ledger`: every
+//! understood revoked decision) removes its row instead of retiring it, so client and store
+//! digests stay equal, and a dropped contact decision raises the allocation's revision floor
+//! (`ControlUsage` `grant_floor`). A contact decision with no row at or below the floor answers
+//! RETIRED and never applies, so a stale device can never re-activate a dropped grant. The
+//! table and its byte charge therefore hold the live grants, never one row per contact ever
+//! revoked (lifetime caps audit 2026-11-29, L12).
 
 use crate::transaction::WriteTransaction;
 use crate::{
@@ -86,9 +89,11 @@ impl Store {
             digest: None,
             ext: Default::default(),
         });
+        let mut floor = usage.ext.grant_floor.unwrap_or(0);
         let old_charge = charge_usage(previous.as_ref(), &usage_key)?;
         let mut changes = Vec::with_capacity(request.grants.len());
         let mut removals = Vec::new();
+        let mut forgotten = Vec::new();
         let mut restrictive = true;
         let mut results = Vec::with_capacity(request.grants.len());
         for bytes in request.grants.as_slice() {
@@ -136,8 +141,16 @@ impl Store {
                 if state != GrantResultState::APPLIED {
                     accepted_revision = old_revision;
                 }
+            } else if hub_core::mailbox::grants::floored(bytes)?
+                .is_some_and(|revision| revision <= floor)
+            {
+                state = GrantResultState::RETIRED;
+                accepted_revision = floor;
             }
             if state == GrantResultState::APPLIED {
+                if update.kind == GrantKind::WRITE && !active {
+                    forgotten.push(update.id);
+                }
                 let probe = if update.kind == GrantKind::WRITE && policy.is_some() {
                     Some(decode_canonical_body::<Grant>(update.payload.as_slice())?)
                 } else {
@@ -184,10 +197,13 @@ impl Store {
                         .checked_sub(grant_charge(old)?)
                         .ok_or(StoreError::Integrity)?;
                 }
-                // A revoked WAKE grant is a one-shot decision the shared GC
-                // rule drops once applied; the member's ledger holds it only
-                // until this acknowledgement, then retires it too.
+                // A revoked decision is one the shared GC rule drops once applied; the
+                // owner's ledger holds it only until this acknowledgement, then retires it
+                // too.
                 if !hub_core::mailbox::grants::retained_in_ledger(bytes)? {
+                    if let Some(revision) = hub_core::mailbox::grants::floored(bytes)? {
+                        floor = floor.max(revision);
+                    }
                     if old.is_some() {
                         removals.push((
                             key,
@@ -239,7 +255,11 @@ impl Store {
         {
             return Err(StoreError::Quota);
         }
-        if !changes.is_empty() || !removals.is_empty() {
+        let floor_raised = floor != usage.ext.grant_floor.unwrap_or(0);
+        if floor_raised {
+            usage.ext.grant_floor = Some(floor);
+        }
+        if !changes.is_empty() || !removals.is_empty() || floor_raised {
             let (rate_key, rate) = control_rate(tx, access.allocation, access.slot, now)?;
             usage.digest_generation = usage
                 .digest_generation
@@ -256,6 +276,17 @@ impl Store {
             for (key, order) in removals {
                 tables::delete(tx, schema::GRANTS, &key)?;
                 tables::delete(tx, schema::GRANT_ORDER, &order)?;
+            }
+            if !forgotten.is_empty() {
+                let slots = roster
+                    .slots
+                    .as_slice()
+                    .iter()
+                    .map(|slot| Ok(slot.decode()?.slot))
+                    .collect::<Result<Vec<_>>>()?;
+                for grant in forgotten {
+                    crate::wake::forget_sender_tx(tx, access.allocation, &slots, grant)?;
+                }
             }
             usage.digest =
                 digest::bounded_digest(tx, self.config.store_id, access.allocation, &usage)?;
@@ -337,8 +368,11 @@ fn add_count(usage: &mut ControlUsage, active: bool) -> Result<()> {
 pub(crate) fn usage_key(allocation: AllocationId) -> Vec<u8> {
     [b"control/".as_slice(), allocation.as_bytes()].concat()
 }
+/// Index key and row overhead charged per grant beside its encoded row.
+pub(crate) const GRANT_ROW_OVERHEAD: usize = 18 + 50;
 pub(crate) fn grant_charge(row: &StoredGrant) -> Result<u64> {
-    u64::try_from(encode_canonical_body(row)?.len() + 18 + 50).map_err(|_| StoreError::Quota)
+    u64::try_from(encode_canonical_body(row)?.len() + GRANT_ROW_OVERHEAD)
+        .map_err(|_| StoreError::Quota)
 }
 fn charge_usage(usage: Option<&ControlUsage>, key: &[u8]) -> Result<u64> {
     match usage {
@@ -386,5 +420,7 @@ mod pressure_tests;
 mod binding_tests;
 #[cfg(test)]
 mod digest_tests;
+#[cfg(test)]
+mod floor_tests;
 #[cfg(test)]
 mod gc_tests;

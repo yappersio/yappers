@@ -283,6 +283,7 @@ export const messagesMessages: MessageCatalog["messages"] = {
   clockAmount: (unit: "second" | "minute" | "hour", value: number) =>
     unit === "second" ? `${value} sn` : unit === "minute" ? `${value} dk` : `${value} sa`,
   clockHowToFix: "Nasıl düzeltilir",
+  clockOpenSettings: "Tarih ve saat ayarlarını aç",
   clockFixTitle: "Cihazın saatini düzelt",
   clockFixLead: "Otomatik tarih ve saati aç:",
   clockFixSteps: {

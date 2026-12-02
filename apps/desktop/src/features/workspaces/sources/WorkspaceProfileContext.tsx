@@ -2,6 +2,7 @@ import { Users, UserRound } from "lucide-react";
 import type { ContactSnapshot } from "../../../bridge/backend";
 import { useI18n } from "../../../i18n/I18nProvider";
 import { usePersonPresenceLookup } from "../../../shared/presence/contactPresenceStore";
+import { sharedActivityLabel } from "../../../shared/presence/presenceActivity";
 import { useCanonicalStore } from "../../../state/canonical/canonicalStore";
 import { AccountIdentity } from "../../../shared/ui/identity/AccountIdentity";
 import { usePersonProfileHost } from "../../profile/PersonProfileHost";
@@ -25,12 +26,13 @@ export function WorkspaceProfileSummary({ accountId, peerId, contacts }: { accou
   const unnamed = unnamedContactName({ accountId: peerId, state: contact?.state ?? "pending" }, messages);
   const name = peerId === accountId ? profile?.displayName ?? unnamed : contact !== null ? contactDisplayName(contact, names, messages) : names.get(peerId) ?? unnamed;
   const shown = presence(peerId, profile?.status ?? null);
+  const activity = profile ? sharedActivityLabel(shown.presence, messages.presence.activity) : null;
   // The account's hints and code, with the claimed-name check, as the person profile card shows them.
   const identity = <div data-scope="person-card" data-part="field" data-field="account" className="hub-has-scope hub-scope-person-card hub-has-part hub-part-field">
     <dt data-type="section-label">{messages.people.identity.fieldLabel}</dt>
     <dd><AccountIdentity accountId={peerId} claimedName={friend === null ? name : null} /></dd>
   </div>;
-  return <section data-scope="person-card" data-part="root" className="hub-scope-person-card"><ProfileSummary scope="person-card" accountId={peerId} name={name} presence={profile ? shown.dot : null} status={profile ? shown.label : null} about={profile?.about ?? null} aboutLabel={messages.people.aboutLabel} banner={profile?.banner} fields={identity} /></section>;
+  return <section data-scope="person-card" data-part="root" className="hub-scope-person-card"><ProfileSummary scope="person-card" accountId={peerId} name={name} presence={profile ? shown.dot : null} status={profile ? shown.label : null} activity={activity} about={profile?.about ?? null} aboutLabel={messages.people.aboutLabel} banner={profile?.banner} fields={identity} /></section>;
 }
 
 export function WorkspaceRecipient({ source, onMembers }: { source: WorkspaceSource; onMembers(): void }) {

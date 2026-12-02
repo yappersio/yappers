@@ -19,7 +19,21 @@ pub(crate) fn take(
     now: u64,
     bytes: u64,
 ) -> Result<bool> {
-    let Some((key, row)) = next(tx, scope, limit, now, bytes)? else {
+    let mut key = vec![limit.category];
+    key.extend_from_slice(&scope.key());
+    take_key(tx, key, limit, now, bytes)
+}
+
+/// Like [`take`] for a counter keyed `category || scope || suffix`, such as
+/// one sender's slice of one device's budget.
+pub(crate) fn take_key(
+    tx: &WriteTransaction,
+    key: Vec<u8>,
+    limit: Limit,
+    now: u64,
+    bytes: u64,
+) -> Result<bool> {
+    let Some(row) = next(tx, &key, limit, now, bytes)? else {
         return Ok(false);
     };
     tables::put(tx, schema::RATES, &key, &row)?;
@@ -28,17 +42,15 @@ pub(crate) fn take(
 
 fn next(
     tx: &impl tables::ReadTables,
-    scope: Scope,
+    key: &[u8],
     limit: Limit,
     now: u64,
     bytes: u64,
-) -> Result<Option<(Vec<u8>, RateRow)>> {
-    let mut key = vec![limit.category];
-    key.extend_from_slice(&scope.key());
+) -> Result<Option<RateRow>> {
     let window = now
         .checked_div(limit.window_ms)
         .ok_or(StoreError::Integrity)?;
-    let mut row: RateRow = tables::get(tx, schema::RATES, &key)?.unwrap_or(RateRow {
+    let mut row: RateRow = tables::get(tx, schema::RATES, key)?.unwrap_or(RateRow {
         window,
         items: 0,
         bytes: 0,
@@ -56,5 +68,5 @@ fn next(
     }
     row.items = next_items;
     row.bytes = next_bytes;
-    Ok(Some((key, row)))
+    Ok(Some(row))
 }

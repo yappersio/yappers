@@ -1,25 +1,24 @@
 //! Last-seen evidence for the scoped protocol's online presence (ADR 0055
-//! plan slice S44c, owner decisions 79 and 80): per (room, account), the
-//! account's newest valid presence state, as its author device signed it,
-//! with the last-seen time this device derived from it -- the state's
-//! creation time clamped to when this device received it. A HIDDEN state is
-//! the account's tombstone: it shows no last seen, and no evidence older
-//! than it is taken again.
+//! plan slice S44c, owner decisions 79 and 80): per (room, account), a
+//! reduced record of the account's newest valid presence state -- its
+//! identity and ordering fields, the flags, and the last-seen time this
+//! device derived from it (the state's creation time clamped to receipt).
+//! The full signed state and its extension (including any activity label)
+//! are deliberately not stored. A HIDDEN record is the account's tombstone:
+//! it shows no last seen, and no evidence older than it is taken again.
 //!
 //! `hub-app`'s presence book is the only writer: it puts an account's row
 //! when the account turns offline (expiry or an OFFLINE state) and at once
 //! for a tombstone, deletes it on the member's removal and a Space's rows as
-//! this device leaves it, reads a Space's rows when the Space's book starts,
-//! and serves them as proof to cold peers. The signed state is kept so it
-//! can be served; this table checks only its shape, never its signature or
-//! the author's membership, which the book checked before putting it. What
-//! this table enforces on its own: a row's state names the row's room and
-//! account and was created no earlier than its last-seen time; and a row
-//! yields only to later evidence ([`RoomScopedLastSeen::yields_to`]): an
-//! account's last seen never goes back, and a tombstone yields to a state of
-//! the device that hid only when that state supersedes it, however far that
-//! device's clock runs ahead. A row is local to this device and never
-//! travels anywhere except as that evidence.
+//! this device leaves it, and reads a Space's rows when the Space's book
+//! starts. What it may still serve to a cold peer while the Space's book
+//! runs is held in memory by the book, never read back from this table. What
+//! this table enforces on its own: a row names its room and account and was
+//! created no earlier than its last-seen time; and a row yields only to
+//! later evidence ([`RoomScopedLastSeen::yields_to`]): an account's last seen
+//! never goes back, and a tombstone yields to a state of the device that hid
+//! only when that state supersedes it, however far that device's clock runs
+//! ahead. A row is local to this device.
 //!
 //! A put is committed without waiting for the disk (redb's
 //! `Durability::None`), riding the next immediately durable commit to this
@@ -37,22 +36,26 @@
 //! evicted first and replaced by the next evidence of its account.
 
 use hub_core::{
-    codec::{decode_canonical_body, encode_canonical_body},
-    ids::{AccountId, RoomId},
+    ids::{AccountId, DeviceId, RoomId},
     limits::{LAST_SEEN_RETENTION_MS, PRESENCE_SNAPSHOT_PAGE_STATES},
-    presence_state::{PresenceFlags, PresenceStateUnsigned, SignedPresenceState},
+    presence_state::{
+        PresenceFlags, PresenceIncarnation, PresenceStateExt, PresenceStateUnsigned,
+        SignedPresenceState,
+    },
 };
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 
 use crate::{Store, StoreError, schema};
 
 const KEY_BYTES: usize = RoomId::BYTE_LEN + AccountId::BYTE_LEN;
-/// The baseline layout: the signed state ends in its extension region. A future change keeps a
-/// reader for every shipped version or migrates the rows in the schema ladder.
-const VALUE_VERSION: u16 = 1;
-/// Version and last-seen time; the canonical signed state fills the rest of
-/// the value.
-const VALUE_FIXED_BYTES: usize = size_of::<u16>() + size_of::<u64>();
+/// The store schema carries the row layout; no older reader exists
+/// (pre-release stores start fresh).
+const VALUE_VERSION: u16 = 2;
+/// Version, last seen, created time, sequence, generation and flags.
+const VALUE_FIXED_BYTES: usize = size_of::<u16>() + 8 + 8 + 8 + 4 + 1;
+/// The reduced identity: room, account and device ids plus incarnation.
+const VALUE_ID_BYTES: usize = RoomId::BYTE_LEN + AccountId::BYTE_LEN + DeviceId::BYTE_LEN + 16;
+const VALUE_BYTES: usize = VALUE_FIXED_BYTES + VALUE_ID_BYTES;
 
 /// The last-seen rows this store keeps before it evicts the oldest (see the
 /// module doc): the members of every Space it holds rows of, together.
@@ -65,18 +68,73 @@ const EVICTION_BATCH: usize = ROOM_SCOPED_LAST_SEEN_CACHE_ROWS / 16;
 /// snapshot page's worth of accounts in one sweep.
 pub const MAX_ROOM_SCOPED_LAST_SEEN_PER_PUT: usize = PRESENCE_SNAPSHOT_PAGE_STATES;
 
-/// One account's last-seen evidence in one Space: the signed presence state
-/// it rests on, whose room and account name the row, and the last-seen time
-/// derived from it.
+/// One account's last-seen evidence in one Space: the identity and ordering
+/// fields of the presence state it rests on, its flags, and the last-seen
+/// time derived from it. The state's extension (including any activity) and
+/// signature are never stored.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoomScopedLastSeen {
     /// The state's creation time, clamped to the time this device received
     /// it.
     pub last_seen_ms: u64,
-    pub state: SignedPresenceState,
+    pub room_id: RoomId,
+    pub account_id: AccountId,
+    pub device_id: DeviceId,
+    pub device_generation: u32,
+    pub incarnation: PresenceIncarnation,
+    pub sequence: u64,
+    pub created_at_ms: u64,
+    pub flags: PresenceFlags,
 }
 
 impl RoomScopedLastSeen {
+    /// The reduced record of `state`, seen at `last_seen_ms`.
+    #[must_use]
+    pub fn of_state(last_seen_ms: u64, state: &SignedPresenceState) -> Self {
+        let unsigned = &state.unsigned;
+        Self {
+            last_seen_ms,
+            room_id: unsigned.room_id,
+            account_id: unsigned.account_id,
+            device_id: unsigned.device_id,
+            device_generation: unsigned.device_generation,
+            incarnation: unsigned.incarnation,
+            sequence: unsigned.sequence,
+            created_at_ms: unsigned.created_at_ms,
+            flags: unsigned.flags,
+        }
+    }
+
+    /// The reduced record as an unsigned state with an empty extension, for
+    /// the ordering rules only: it is never signed or sent.
+    #[must_use]
+    pub fn unsigned(&self) -> PresenceStateUnsigned {
+        PresenceStateUnsigned {
+            version: hub_core::wire::WireVersion::new(),
+            room_id: self.room_id,
+            account_id: self.account_id,
+            device_id: self.device_id,
+            device_generation: self.device_generation,
+            incarnation: self.incarnation,
+            sequence: self.sequence,
+            flags: self.flags,
+            created_at_ms: self.created_at_ms,
+            ext: PresenceStateExt::default(),
+        }
+    }
+
+    /// Whether this row is the account's tombstone: a `HIDDEN` state.
+    #[must_use]
+    pub fn is_tombstone(&self) -> bool {
+        self.flags.contains(PresenceFlags::HIDDEN)
+    }
+
+    /// Whether this row's state went offline.
+    #[must_use]
+    pub fn is_offline(&self) -> bool {
+        self.flags.contains(PresenceFlags::OFFLINE)
+    }
+
     /// Whether this row, an account's, yields to evidence of `incoming`, a
     /// state of the same account, seen at `last_seen_ms` (see the module
     /// doc). A tombstone yields to a state of the device that hid only when
@@ -85,13 +143,13 @@ impl RoomScopedLastSeen {
     /// that state; everything else yields only to a later last seen.
     #[must_use]
     pub fn yields_to(&self, incoming: &PresenceStateUnsigned, last_seen_ms: u64) -> bool {
-        let held = &self.state.unsigned;
+        let held = self.unsigned();
         let same_device = held.device_id == incoming.device_id;
         if same_device && held.flags.contains(PresenceFlags::HIDDEN) {
-            return incoming.supersedes(held);
+            return incoming.supersedes(&held);
         }
         let hides = same_device && incoming.flags.contains(PresenceFlags::HIDDEN);
-        self.last_seen_ms < last_seen_ms || (hides && incoming.supersedes(held))
+        self.last_seen_ms < last_seen_ms || (hides && incoming.supersedes(&held))
     }
 }
 
@@ -117,9 +175,8 @@ impl Store {
         let mut encoded = Vec::with_capacity(entries.len());
         for entry in entries {
             validate_entry(entry)?;
-            let unsigned = &entry.state.unsigned;
             encoded.push((
-                encode_key(unsigned.room_id, unsigned.account_id),
+                encode_key(entry.room_id, entry.account_id),
                 entry,
                 encode_value(entry)?,
             ));
@@ -136,9 +193,7 @@ impl Store {
                     .get(key.as_slice())?
                     .map(|row| decode_row(key.as_slice(), row.value()).ok());
                 match held {
-                    Some(Some(held))
-                        if !held.yields_to(&entry.state.unsigned, entry.last_seen_ms) =>
-                    {
+                    Some(Some(held)) if !held.yields_to(&entry.unsigned(), entry.last_seen_ms) => {
                         continue;
                     }
                     Some(_) => {}
@@ -309,10 +364,9 @@ fn expiry_of(last_seen_ms: u64) -> u64 {
 }
 
 fn validate_entry(entry: &RoomScopedLastSeen) -> Result<(), RoomScopedLastSeenError> {
-    let unsigned = &entry.state.unsigned;
-    if entry.state.validate_shape().is_err()
+    if entry.unsigned().validate_shape().is_err()
         || entry.last_seen_ms == 0
-        || entry.last_seen_ms > unsigned.created_at_ms
+        || entry.last_seen_ms > entry.created_at_ms
     {
         return Err(RoomScopedLastSeenError::InvalidEntry);
     }
@@ -325,11 +379,8 @@ fn evict_oldest(table: &mut redb::Table<&[u8], &[u8]>) -> Result<(), RoomScopedL
     let mut ages: Vec<(bool, u64, Vec<u8>)> = Vec::new();
     for row in table.iter()? {
         let (key, value) = row?;
-        let (tombstone, last_seen_ms) =
-            decode_row(key.value(), value.value()).map_or((false, 0), |row| {
-                let hidden = row.state.unsigned.flags.contains(PresenceFlags::HIDDEN);
-                (hidden, row.last_seen_ms)
-            });
+        let (tombstone, last_seen_ms) = decode_row(key.value(), value.value())
+            .map_or((false, 0), |row| (row.is_tombstone(), row.last_seen_ms));
         ages.push((tombstone, last_seen_ms, key.value().to_vec()));
     }
     ages.sort_unstable();
@@ -347,37 +398,67 @@ fn encode_key(room_id: RoomId, account_id: AccountId) -> [u8; KEY_BYTES] {
 }
 
 fn encode_value(entry: &RoomScopedLastSeen) -> Result<Vec<u8>, RoomScopedLastSeenError> {
-    let state =
-        encode_canonical_body(&entry.state).map_err(|_| RoomScopedLastSeenError::InvalidEntry)?;
-    let mut value = Vec::with_capacity(VALUE_FIXED_BYTES + state.len());
+    validate_entry(entry)?;
+    let mut value = Vec::with_capacity(VALUE_BYTES);
     value.extend_from_slice(&VALUE_VERSION.to_be_bytes());
     value.extend_from_slice(&entry.last_seen_ms.to_be_bytes());
-    value.extend_from_slice(&state);
+    value.extend_from_slice(&entry.created_at_ms.to_be_bytes());
+    value.extend_from_slice(&entry.sequence.to_be_bytes());
+    value.extend_from_slice(&entry.device_generation.to_be_bytes());
+    value.push(entry.flags.bits());
+    value.extend_from_slice(entry.room_id.as_bytes());
+    value.extend_from_slice(entry.account_id.as_bytes());
+    value.extend_from_slice(entry.device_id.as_bytes());
+    value.extend_from_slice(entry.incarnation.as_bytes());
+    debug_assert_eq!(value.len(), VALUE_BYTES);
     Ok(value)
 }
 
-/// Decodes one row, checking everything a put checked and that the state
+/// Decodes one row, checking everything a put checked and that the record
 /// names the row's own room and account.
 fn decode_row(key: &[u8], value: &[u8]) -> Result<RoomScopedLastSeen, RoomScopedLastSeenError> {
-    if key.len() != KEY_BYTES || value.len() <= VALUE_FIXED_BYTES {
+    if key.len() != KEY_BYTES || value.len() != VALUE_BYTES {
         return Err(RoomScopedLastSeenError::Corrupt);
     }
-    let mut version = [0_u8; 2];
-    version.copy_from_slice(&value[..2]);
-    if u16::from_be_bytes(version) != VALUE_VERSION {
+    let version = u16::from_be_bytes([value[0], value[1]]);
+    if version != VALUE_VERSION {
         return Err(RoomScopedLastSeenError::Corrupt);
     }
-    let mut last_seen_ms = [0_u8; 8];
-    last_seen_ms.copy_from_slice(&value[2..VALUE_FIXED_BYTES]);
-    let state = decode_canonical_body::<SignedPresenceState>(&value[VALUE_FIXED_BYTES..])
-        .map_err(|_| RoomScopedLastSeenError::Corrupt)?;
+    let read_u64 = |at: usize| {
+        let mut bytes = [0_u8; 8];
+        bytes.copy_from_slice(&value[at..at + 8]);
+        u64::from_be_bytes(bytes)
+    };
+    let read_u32 = |at: usize| {
+        let mut bytes = [0_u8; 4];
+        bytes.copy_from_slice(&value[at..at + 4]);
+        u32::from_be_bytes(bytes)
+    };
+    let mut room_id = [0_u8; RoomId::BYTE_LEN];
+    let mut account_id = [0_u8; AccountId::BYTE_LEN];
+    let mut device_id = [0_u8; DeviceId::BYTE_LEN];
+    let mut incarnation = [0_u8; 16];
+    let ids = VALUE_FIXED_BYTES;
+    room_id.copy_from_slice(&value[ids..ids + RoomId::BYTE_LEN]);
+    let account = ids + RoomId::BYTE_LEN;
+    account_id.copy_from_slice(&value[account..account + AccountId::BYTE_LEN]);
+    let device = account + AccountId::BYTE_LEN;
+    device_id.copy_from_slice(&value[device..device + DeviceId::BYTE_LEN]);
+    let inc = device + DeviceId::BYTE_LEN;
+    incarnation.copy_from_slice(&value[inc..inc + 16]);
     let entry = RoomScopedLastSeen {
-        last_seen_ms: u64::from_be_bytes(last_seen_ms),
-        state,
+        last_seen_ms: read_u64(2),
+        created_at_ms: read_u64(10),
+        sequence: read_u64(18),
+        device_generation: read_u32(26),
+        flags: PresenceFlags::from_bits(value[30]).map_err(|_| RoomScopedLastSeenError::Corrupt)?,
+        room_id: RoomId::from_bytes(room_id),
+        account_id: AccountId::from_bytes(account_id),
+        device_id: DeviceId::from_bytes(device_id),
+        incarnation: PresenceIncarnation::from_bytes(incarnation),
     };
     validate_entry(&entry).map_err(|_| RoomScopedLastSeenError::Corrupt)?;
-    let unsigned = &entry.state.unsigned;
-    if encode_key(unsigned.room_id, unsigned.account_id).as_slice() != key {
+    if encode_key(entry.room_id, entry.account_id).as_slice() != key {
         return Err(RoomScopedLastSeenError::Corrupt);
     }
     Ok(entry)
@@ -399,11 +480,7 @@ store_error_from_redb!(RoomScopedLastSeenError);
 
 #[cfg(test)]
 mod tests {
-    use hub_core::{
-        ids::DeviceId,
-        presence_state::{PresenceIncarnation, PresenceStateExt, PresenceStateUnsigned},
-        wire::{Ed25519Signature, WireVersion},
-    };
+    use hub_core::{ids::DeviceId, presence_state::SignedPresenceState};
 
     use super::*;
 
@@ -412,27 +489,65 @@ mod tests {
     fn entry(room: u8, account: u8, created_at_ms: u64) -> RoomScopedLastSeen {
         RoomScopedLastSeen {
             last_seen_ms: created_at_ms,
-            state: SignedPresenceState {
-                version: WireVersion::new(),
-                unsigned: PresenceStateUnsigned {
-                    version: WireVersion::new(),
-                    room_id: RoomId::from_bytes([room; 32]),
-                    account_id: AccountId::from_bytes([account; 32]),
-                    device_id: DeviceId::from_bytes([5; 32]),
-                    device_generation: 1,
-                    incarnation: PresenceIncarnation::from_bytes([6; 16]),
-                    sequence: 1,
-                    flags: PresenceFlags::OFFLINE,
-                    created_at_ms,
-                    ext: PresenceStateExt::default(),
-                },
-                device_signature: Ed25519Signature::from_bytes([9; 64]),
-            },
+            room_id: RoomId::from_bytes([room; 32]),
+            account_id: AccountId::from_bytes([account; 32]),
+            device_id: DeviceId::from_bytes([5; 32]),
+            device_generation: 1,
+            incarnation: PresenceIncarnation::from_bytes([6; 16]),
+            sequence: 1,
+            created_at_ms,
+            flags: PresenceFlags::OFFLINE,
         }
     }
 
     fn room(byte: u8) -> RoomId {
         RoomId::from_bytes([byte; 32])
+    }
+
+    #[test]
+    fn stored_rows_are_reduced_and_never_carry_an_activity_label() {
+        use hub_core::{
+            bounded::BoundedString,
+            presence_state::{PresenceActivity, PresenceStateExt},
+            wire::{Ed25519Signature, WireVersion},
+        };
+
+        let mut state = SignedPresenceState {
+            version: WireVersion::new(),
+            unsigned: PresenceStateUnsigned {
+                version: WireVersion::new(),
+                room_id: room(1),
+                account_id: AccountId::from_bytes([3; 32]),
+                device_id: DeviceId::from_bytes([5; 32]),
+                device_generation: 1,
+                incarnation: PresenceIncarnation::from_bytes([6; 16]),
+                sequence: 7,
+                flags: PresenceFlags::OFFLINE,
+                created_at_ms: CREATED_AT_MS,
+                ext: PresenceStateExt::default(),
+            },
+            device_signature: Ed25519Signature::from_bytes([9; 64]),
+        };
+        let label = "A private song title";
+        state.unsigned.ext.activity = Some(PresenceActivity {
+            kind: PresenceActivity::LISTENING,
+            label: BoundedString::new(label.to_owned()).unwrap(),
+            started_at_ms: None,
+        });
+        let row = RoomScopedLastSeen::of_state(CREATED_AT_MS, &state);
+        let value = encode_value(&row).unwrap();
+        assert!(
+            !value
+                .windows(label.len())
+                .any(|window| window == label.as_bytes()),
+            "the reduced row carries no activity label"
+        );
+        assert_eq!(row.sequence, 7);
+        assert_eq!(row.flags, PresenceFlags::OFFLINE);
+        assert_eq!(
+            decode_row(&encode_key(row.room_id, row.account_id), &value).unwrap(),
+            row
+        );
     }
 
     /// P-NO-CAPS D4: a full cache evicts its oldest evidence instead of
@@ -442,7 +557,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(Some(directory.path())).unwrap();
         let mut tombstone = entry(1, 3, CREATED_AT_MS - 10);
-        tombstone.state.unsigned.flags = PresenceFlags::OFFLINE | PresenceFlags::HIDDEN;
+        tombstone.flags = PresenceFlags::OFFLINE | PresenceFlags::HIDDEN;
         let oldest = entry(1, 4, CREATED_AT_MS - 5);
         store
             .put_room_scoped_last_seen(&[tombstone.clone(), oldest])
@@ -456,8 +571,8 @@ mod tests {
                 let mut account = [0_u8; 32];
                 account[..8].copy_from_slice(&(index as u64).to_be_bytes());
                 account[31] = 1;
-                filler.state.unsigned.account_id = AccountId::from_bytes(account);
-                let key = encode_key(room(2), filler.state.unsigned.account_id);
+                filler.account_id = AccountId::from_bytes(account);
+                let key = encode_key(room(2), filler.account_id);
                 table
                     .insert(key.as_slice(), encode_value(&filler).unwrap().as_slice())
                     .unwrap();
@@ -527,7 +642,7 @@ mod tests {
             .unwrap();
         assert_eq!(store.room_scoped_last_seen(room(1)).unwrap(), vec![later]);
         let mut newer = entry(1, 3, CREATED_AT_MS + 120_000);
-        newer.state.unsigned.device_id = DeviceId::from_bytes([7; 32]);
+        newer.device_id = DeviceId::from_bytes([7; 32]);
         store.put_room_scoped_last_seen(&[newer.clone()]).unwrap();
         assert_eq!(store.room_scoped_last_seen(room(1)).unwrap(), vec![newer]);
     }
@@ -537,9 +652,9 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(Some(directory.path())).unwrap();
         let mut hidden_online = entry(1, 4, CREATED_AT_MS);
-        hidden_online.state.unsigned.flags = PresenceFlags::HIDDEN;
-        let mut zero_signature = entry(1, 4, CREATED_AT_MS);
-        zero_signature.state.device_signature = Ed25519Signature::from_bytes([0; 64]);
+        hidden_online.flags = PresenceFlags::HIDDEN;
+        let mut zero_device = entry(1, 4, CREATED_AT_MS);
+        zero_device.device_id = DeviceId::from_bytes([0; 32]);
         let after_creation = RoomScopedLastSeen {
             last_seen_ms: CREATED_AT_MS + 1,
             ..entry(1, 4, CREATED_AT_MS)
@@ -548,7 +663,7 @@ mod tests {
             last_seen_ms: 0,
             ..entry(1, 4, CREATED_AT_MS)
         };
-        for invalid in [hidden_online, zero_signature, after_creation, zero_time] {
+        for invalid in [hidden_online, zero_device, after_creation, zero_time] {
             assert!(matches!(
                 store.put_room_scoped_last_seen(&[entry(1, 3, CREATED_AT_MS), invalid]),
                 Err(RoomScopedLastSeenError::InvalidEntry)
@@ -574,8 +689,8 @@ mod tests {
         let store = Store::open(Some(directory.path())).unwrap();
         let evidence = entry(1, 3, CREATED_AT_MS);
         let mut tombstone = entry(1, 3, CREATED_AT_MS + 1_000);
-        tombstone.state.unsigned.flags = PresenceFlags::OFFLINE | PresenceFlags::HIDDEN;
-        tombstone.state.unsigned.sequence = 2;
+        tombstone.flags = PresenceFlags::OFFLINE | PresenceFlags::HIDDEN;
+        tombstone.sequence = 2;
         store
             .put_room_scoped_last_seen(std::slice::from_ref(&evidence))
             .unwrap();
@@ -592,7 +707,7 @@ mod tests {
             vec![tombstone]
         );
         let mut newer = entry(1, 3, CREATED_AT_MS + 2_000);
-        newer.state.unsigned.sequence = 3;
+        newer.sequence = 3;
         reopened
             .put_room_scoped_last_seen(&[newer.clone()])
             .unwrap();
@@ -621,8 +736,8 @@ mod tests {
             last_seen_ms: CREATED_AT_MS,
             ..entry(1, 3, CREATED_AT_MS + 120_000)
         };
-        hidden.state.unsigned.flags = PresenceFlags::OFFLINE | PresenceFlags::HIDDEN;
-        hidden.state.unsigned.sequence = 2;
+        hidden.flags = PresenceFlags::OFFLINE | PresenceFlags::HIDDEN;
+        hidden.sequence = 2;
         store
             .put_room_scoped_last_seen(std::slice::from_ref(&heartbeat))
             .unwrap();
@@ -636,7 +751,7 @@ mod tests {
 
         // Another device's later evidence shows the account again.
         let mut other = entry(1, 3, CREATED_AT_MS + 1_000);
-        other.state.unsigned.device_id = DeviceId::from_bytes([7; 32]);
+        other.device_id = DeviceId::from_bytes([7; 32]);
         store.put_room_scoped_last_seen(&[other.clone()]).unwrap();
         assert_eq!(store.room_scoped_last_seen(room(1)).unwrap(), vec![other]);
     }

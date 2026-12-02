@@ -48,7 +48,7 @@ fn full_state_keeps_parent_headroom_and_exact_ledger_children() {
     let mut source = owner_publication_image(&f, 2, 1, 1);
     source.ext.unknown = extension(2, 77, 200).unknown;
     let mut ledger = source.grants.as_slice()[0].decode().unwrap();
-    ledger.ext = extension(2, 88, 40);
+    ledger.ext.unknown = extension(4, 88, 40).unknown;
     let mut ledgers = source.grants.as_slice().to_vec();
     ledgers[0] = CanonicalBytes::from_value(&ledger).unwrap();
     source.grants = bounded(ledgers).unwrap();

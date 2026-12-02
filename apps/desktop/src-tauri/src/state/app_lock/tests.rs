@@ -105,7 +105,7 @@ async fn a_start_with_the_password_set_stays_offline_until_unlocked() {
     );
     assert!(!state.network.lock().await.is_running());
 
-    let wait = retry_at_ms.saturating_sub(now_ms().unwrap()) + 20;
+    let wait = retry_at_ms.saturating_sub(now_ms()) + 20;
     tokio::time::sleep(Duration::from_millis(wait)).await;
     let AppUnlock::Unlocked {
         status: unlocked,

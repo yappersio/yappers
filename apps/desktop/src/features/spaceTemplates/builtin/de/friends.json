@@ -4,24 +4,62 @@
   "name": "Freunde",
   "description": "Memes, Pläne und ein Ort zum Abhängen.",
   "locale": "de",
-  "categories": [],
+  "categories": [
+    "Informationen",
+    "Chat",
+    "Sprache"
+  ],
   "channels": [
     {
+      "name": "willkommen",
+      "kind": "text",
+      "category": "Informationen",
+      "topic": "Starte hier und gesell dich dann in #allgemein dazu.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
       "name": "allgemein",
-      "kind": "text"
+      "kind": "text",
+      "category": "Chat",
+      "topic": "Was heute so los ist."
     },
     {
       "name": "memes",
-      "kind": "text"
+      "kind": "text",
+      "category": "Chat",
+      "topic": "Nur die guten. Fragwürdige sind auch okay."
     },
     {
       "name": "pläne",
-      "kind": "text"
+      "kind": "text",
+      "category": "Chat",
+      "topic": "Wochenenden, Trips und wer fährt."
+    },
+    {
+      "name": "musik",
+      "kind": "text",
+      "category": "Chat",
+      "topic": "Was du gerade hörst."
+    },
+    {
+      "name": "fotos",
+      "kind": "text",
+      "category": "Chat",
+      "topic": "Neue Fotos, Haustiere und Orte."
     },
     {
       "name": "Treffpunkt",
-      "kind": "voice"
+      "kind": "voice",
+      "category": "Sprache"
+    },
+    {
+      "name": "Filmabend",
+      "kind": "voice",
+      "category": "Sprache"
     }
   ],
-  "roles": []
+  "roles": [],
+  "welcome": "Willkommen! Sag Hallo in #allgemein und fühl dich wie zu Hause."
 }

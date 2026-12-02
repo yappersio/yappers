@@ -26,6 +26,8 @@ struct Changes {
     rows: BTreeMap<RowKey, Change>,
     bytes: usize,
     protected: bool,
+    /// Resident inbox body growth: it may use the inbox reserve, never the body floor.
+    bodies: bool,
 }
 
 impl Changes {
@@ -68,15 +70,53 @@ pub(crate) struct WriteTransaction {
     accepted: RefCell<Changes>,
     request: RefCell<Changes>,
     restrictive_control: Cell<bool>,
+    /// The store's service day (`standing.rs`), set on message transactions.
+    service_day: Cell<Option<u64>>,
 }
 
 impl WriteTransaction {
+    pub(crate) fn set_service_day(&self, day: u64) {
+        self.service_day.set(Some(day));
+    }
+    /// The service day this transaction runs on; None outside message writes.
+    pub(crate) fn service_day(&self) -> Option<u64> {
+        self.service_day.get()
+    }
     pub(crate) fn mark_control_growth(&self) -> Result<()> {
         self.request
             .try_borrow_mut()
             .map_err(|_| StoreError::Poisoned)?
             .protected = true;
         Ok(())
+    }
+    /// Marks resident inbox body growth: the commit must leave the body floor free.
+    pub(crate) fn mark_body_growth(&self) -> Result<()> {
+        self.request
+            .try_borrow_mut()
+            .map_err(|_| StoreError::Poisoned)?
+            .bodies = true;
+        Ok(())
+    }
+    /// Whether the current request alone grows resident inbox bodies.
+    pub(crate) fn request_grows_bodies(&self) -> Result<bool> {
+        Ok(self
+            .request
+            .try_borrow()
+            .map_err(|_| StoreError::Poisoned)?
+            .bodies)
+    }
+    /// Whether the request or an accepted group member grows resident inbox bodies.
+    /// Restrictive control never exempts body growth.
+    pub(crate) fn grows_bodies(&self) -> Result<bool> {
+        let request = self
+            .request
+            .try_borrow()
+            .map_err(|_| StoreError::Poisoned)?;
+        let accepted = self
+            .accepted
+            .try_borrow()
+            .map_err(|_| StoreError::Poisoned)?;
+        Ok(request.bodies || accepted.bodies)
     }
     /// Root-authenticated control whose full charge does not grow may release rights
     /// even while earlier use exceeds the configured budget or physical reserve.
@@ -138,6 +178,7 @@ impl WriteTransaction {
             accepted: RefCell::new(Changes::default()),
             request: RefCell::new(Changes::default()),
             restrictive_control: Cell::new(false),
+            service_day: Cell::new(None),
         })
     }
 
@@ -177,6 +218,7 @@ impl WriteTransaction {
             .map_err(|_| StoreError::Poisoned)?;
         accepted.protected |=
             request.protected || request.rows.values().any(|change| change.protected);
+        accepted.bodies |= request.bodies;
         for (key, change) in request.rows {
             accepted.insert(key, change, 0)?;
         }

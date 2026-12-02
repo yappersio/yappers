@@ -10,7 +10,7 @@ export const friendSafetyMessages: MessageCatalog["friendSafety"] = {
   friendWords: (name: string) => `${name} kişisinin kelimeleri`,
   intro: (name: string) =>
     `İki satırı ${name} ile yüz yüze ya da aramada karşılaştır. Eşleşiyorsa arada kimse yok.`,
-  match: "Eşleşiyor — doğrulandı olarak işaretle",
+  match: "Eşleşiyor, doğrulandı olarak işaretle",
   mismatch: "Eşleşmiyor",
   mismatchTitle: "Bu sohbete henüz güvenme",
   mismatchBody:

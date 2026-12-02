@@ -4498,6 +4498,7 @@ mod authority_refresh_tests;
 mod departure_hint_tests;
 mod own_read_through_tests;
 mod pending_leave_tests;
+mod read_receipts_clock_tests;
 mod read_sync_tests;
 mod restored_space_tests;
 
@@ -4641,6 +4642,10 @@ async fn a_revoked_only_reader_bundle_recipient_rotates_without_a_space_device_l
     let captured_before_revoke = a.app.scoped_rooms().local_account_authority(room).unwrap();
     revoke(&a, &b);
     register(&owner, &a, room);
+    // The revocation event invalidates the previous Clear. The one changed
+    // account's authority and its epoch check are captured right on the
+    // exposure path -- one account, not the member list -- so the proof is
+    // there at once and no source job is left over.
     assert!(
         matches!(
             super::key_bundle::current_device_exposure(
@@ -4648,18 +4653,14 @@ async fn a_revoked_only_reader_bundle_recipient_rotates_without_a_space_device_l
                 &space_state(&owner, room),
                 channel
             ),
-            Err(super::ScopedRoomError::Pending { .. })
+            Ok(Some(_))
         ),
-        "the actual revocation event invalidates a previous Clear"
+        "the actual revocation event replaces a previous Clear with its proof"
     );
-    let changed = sources.prepare(&owner.app, room).unwrap().unwrap();
-    assert_eq!(
-        changed.bounded_items(),
-        1,
-        "one changed account captures one authority, not the member list"
+    assert!(
+        sources.prepare(&owner.app, room).unwrap().is_none(),
+        "one changed account captured on the exposure path leaves no job"
     );
-    assert!(queue.enqueue(sources, changed));
-    sources.run(&owner.app, queue.take().unwrap()).unwrap();
     super::key_bundle_sources::drain_for_test(&owner.app, room).unwrap();
     import_room(&a, &owner, room, channel);
     let state = space_state(&owner, room);

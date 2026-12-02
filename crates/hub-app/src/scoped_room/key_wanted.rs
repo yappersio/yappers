@@ -208,6 +208,9 @@ pub(super) fn disown(
             delta.put(RoomScopedIndexTable::IndexMeta, &row, &[]);
         }
         store.commit_room_scoped_index(&delta)?;
+        // The device's seals stopped counting: who holds the key changed, so
+        // a channel found complete before is checked again.
+        app.scoped_room_runtime.note_seal_written(room_id);
         Ok(Some(channel_id))
     })();
     match result {
@@ -219,13 +222,14 @@ pub(super) fn disown(
     }
 }
 
-/// Seals `channel_id`'s current epoch again where it is wanted
-/// ([`disown`]), in a batch of its own, off the session's task.
+/// Seals `channel_id`'s current epoch again to `peer`, whose device wanted
+/// it ([`disown`]), in a batch of its own, off the session's task.
 pub(super) fn reseal(
     app: &Arc<HubApp>,
     device: &Arc<DeviceKeyBundle>,
     room_id: RoomId,
     channel_id: hub_core::ids::RoomChannelId,
+    peer: AccountId,
 ) {
     let (app, device) = (Arc::downgrade(app), Arc::clone(device));
     tokio::task::spawn_blocking(move || {
@@ -238,7 +242,7 @@ pub(super) fn reseal(
         };
         if let Err(error) = app
             .scoped_rooms()
-            .reseal_wanted_under_room_lock(&device, room_id, channel_id, now_ms)
+            .reseal_wanted_under_room_lock(&device, room_id, channel_id, peer, now_ms)
         {
             tracing::debug!(room = ?room_id, ?error, "scoped key wanted: the reseal failed");
         }

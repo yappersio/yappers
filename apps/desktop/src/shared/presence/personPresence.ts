@@ -1,9 +1,13 @@
+import type { PresenceActivity } from "./presenceActivity";
+
 /** Presentation accepts privacy-filtered evidence; physical transport is never a friend-online fallback. */
 export interface PersonPresence {
   state: "online" | "offline" | "unknown";
   /** A hidden tombstone forbids every last-seen fallback. */
   hidden: boolean;
   lastSeenMs: number | null;
+  /** What the person shared; absent or null when nothing is shared. */
+  activity?: PresenceActivity | null;
 }
 export interface PresenceText {
   online: string;

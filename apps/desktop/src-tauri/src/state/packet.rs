@@ -289,7 +289,7 @@ impl DesktopState {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(DesktopStateError::PacketNetworkUnavailable);
         }
-        let authored_at_ms = now_ms()?;
+        let authored_at_ms = now_ms();
         let binding = {
             let _operation = self.operations.write().await;
             let StartupAccount::Ready(identity) = self.ready_account()? else {
@@ -563,7 +563,7 @@ impl DesktopState {
             {
                 return Err(DesktopStateError::PacketNetworkUnavailable);
             }
-            let attempted_at_ms = now_ms()?;
+            let attempted_at_ms = now_ms();
             let result = network
                 .retry_delivery(
                     Arc::clone(&self.app),
@@ -607,7 +607,7 @@ impl DesktopState {
         Ok(DeliveryActionResponse::from_retry(
             (revision, report),
             attempted_at_ms,
-            now_ms()?,
+            now_ms(),
         ))
     }
 
@@ -633,7 +633,7 @@ impl DesktopState {
         let context = self
             .capture_network_operation_context(DesktopStateError::PacketNetworkUnavailable)
             .await?;
-        let now_ms = now_ms()?;
+        let now_ms = now_ms();
         // Shared action test gates still exercise capture/commit lifetime races.
         #[cfg(test)]
         enter_network_operation_gate(&self.delivery_action_gates, |gates| {

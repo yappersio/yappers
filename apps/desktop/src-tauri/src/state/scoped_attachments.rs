@@ -204,8 +204,8 @@ pub struct ScopedRetryAttachmentResponse {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScopedExportAttachmentResponse {
-    destination: String,
-    file_bytes: u64,
+    pub(super) destination: String,
+    pub(super) file_bytes: u64,
 }
 
 // -- Error mapping --
@@ -647,6 +647,32 @@ impl DesktopState {
             references,
             attachment_selection,
             None,
+            false,
+        )
+        .await
+    }
+
+    /// [`Self::scoped_send_attachments`] for a message forwarded from another chat (the
+    /// message menu's Forward): its caption and files, labelled forwarded, display only, with
+    /// no reply, thread, mention or reference.
+    pub async fn scoped_forward_attachments(
+        &self,
+        space_id: String,
+        channel_id: String,
+        text: Option<String>,
+        attachment_selection: ScopedAttachmentSelectionRef,
+    ) -> Result<ScopedSendAttachmentsResponse, DesktopStateError> {
+        self.scoped_send_attachments_with_rich(
+            space_id,
+            channel_id,
+            text,
+            None,
+            None,
+            Vec::new(),
+            None,
+            attachment_selection,
+            None,
+            true,
         )
         .await
     }
@@ -674,6 +700,7 @@ impl DesktopState {
             None,
             attachment_selection,
             Some(rich),
+            false,
         )
         .await
     }
@@ -690,6 +717,7 @@ impl DesktopState {
         references: Option<Vec<super::ScopedTextReferenceInput>>,
         attachment_selection: ScopedAttachmentSelectionRef,
         rich: Option<hub_app::ScopedBotRich>,
+        forwarded: bool,
     ) -> Result<ScopedSendAttachmentsResponse, DesktopStateError> {
         let thread = thread
             .as_deref()
@@ -707,7 +735,7 @@ impl DesktopState {
             .transpose()?;
         let mentions = parse_scoped_mentions(&mentions)?;
         let text = text.unwrap_or_default();
-        let now = now_ms()?;
+        let now = now_ms();
 
         let account_id = self.event_account_id().ok_or_else(scoped_stale_binding)?;
         let lease = self
@@ -738,6 +766,7 @@ impl DesktopState {
                 &lease,
                 attachment_selection.allow_unstripped,
                 rich.as_ref(),
+                forwarded,
                 now,
             )
             .await;
@@ -745,11 +774,9 @@ impl DesktopState {
         // never author it again, and nothing after the commit reports it as
         // failed -- not even a poisoned registry lock.
         let retain = result.is_err();
-        self.attachment_selections.lock_unpoisoned().finish(
-            &lease.token,
-            retain,
-            now_ms().unwrap_or(now),
-        );
+        self.attachment_selections
+            .lock_unpoisoned()
+            .finish(&lease.token, retain, now_ms());
         let sent = result?;
         self.notify_scoped_mentions(room_id, channel_id, sent.operation_id, &mentions);
         Ok(ScopedSendAttachmentsResponse {
@@ -793,6 +820,7 @@ impl DesktopState {
         lease: &AttachmentSelectionLease,
         allow_unstripped: bool,
         rich: Option<&hub_app::ScopedBotRich>,
+        forwarded: bool,
         now: u64,
     ) -> Result<ScopedMessageSent, DesktopStateError> {
         // Lease first, matching `scoped_set_space_avatar`'s own order
@@ -847,6 +875,7 @@ impl DesktopState {
                 app: None,
                 thread,
                 rich: rich.cloned(),
+                forwarded,
             },
             outgoing,
             &blobs,
@@ -919,12 +948,13 @@ impl DesktopState {
                     app,
                     thread: None,
                     rich: None,
+                    forwarded: false,
                 },
                 outgoing,
                 &blobs,
                 Some(self.sync_uploads.begin(bytes)),
                 bytes,
-                now_ms()?,
+                now_ms(),
             )
             .await;
         let _ = std::fs::remove_file(&source);
@@ -961,6 +991,7 @@ impl DesktopState {
             app,
             thread,
             rich,
+            forwarded,
         } = message;
         let started = std::time::Instant::now();
         let files = outgoing.len();
@@ -1009,13 +1040,14 @@ impl DesktopState {
         }
         staged.set_thread(thread);
         staged.set_bot_rich(rich);
+        staged.set_forwarded(forwarded);
         let _operation = self.operations.write().await;
         if !self.device_binding_is_current(&binding, &device) {
             device.lock();
             return Err(scoped_stale_binding());
         }
         let result = hub_app::run_store_work(|| {
-            let commit_now = now_ms()?;
+            let commit_now = now_ms();
             scoped
                 .ensure_writer_lane(device.signing_device(), room_id, channel_id, commit_now)
                 .map_err(map_scoped_room_error)?;
@@ -2079,6 +2111,8 @@ struct ScopedAttachmentMessage<'a> {
     thread: Option<RoomOperationId>,
     /// A bot's embeds and components; a thumbnail names one of `outgoing` by index.
     rich: Option<hub_app::ScopedBotRich>,
+    /// The message is forwarded from another chat.
+    forwarded: bool,
 }
 
 #[cfg(test)]
@@ -2925,7 +2959,7 @@ mod tests {
                 .app
                 .store()
                 .physical_blobs()
-                .remove_owner(key, binding.ciphertext_bytes, &owner, now_ms().unwrap())
+                .remove_owner(key, binding.ciphertext_bytes, &owner, now_ms())
                 .unwrap();
         }
         assert!(!state.app.store().physical_blobs().is_held(key).unwrap());

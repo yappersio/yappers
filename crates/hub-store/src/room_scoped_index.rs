@@ -730,6 +730,22 @@ pub fn object_reclaims_key(
     *object.as_bytes()
 }
 
+pub(crate) const OBJECT_REFERENCES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_object_references");
+/// One [`OBJECT_REFERENCES`] key's length: room(32) ++ object digest(32).
+pub const OBJECT_REFERENCES_KEY_BYTES: usize = 32 + 32;
+/// `room(32) ++ digest(32)` -> how many live revisions (a create, or a
+/// message's current edit) this device stores under that object digest, as a
+/// big-endian `u64` (Space flood #1). A reclaim deletes the object only when
+/// no live revision remains; the room comes first, so a rebuild clears a
+/// room's.
+pub fn object_references_key(
+    room: RoomId,
+    object: ChannelObjectCommitmentDigest,
+) -> [u8; OBJECT_REFERENCES_KEY_BYTES] {
+    concat_key(&[room.as_bytes(), object.as_bytes()])
+}
+
 pub(crate) const OBJECT_BUDGETS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_object_budgets");
 /// One [`OBJECT_BUDGETS`] key's length: room(32) ++ topic(32) ++ account(32).
@@ -1015,8 +1031,10 @@ pub enum RoomScopedIndexTable {
     Mentions,
     /// AutoMod (2026-11-27): [`AUTOMOD_FINGERPRINTS`].
     AutoModFingerprints,
-    /// Space flood #1: [`OBJECT_RECLAIMS`] and [`OBJECT_BUDGETS`].
+    /// Space flood #1: [`OBJECT_RECLAIMS`], [`OBJECT_REFERENCES`] and
+    /// [`OBJECT_BUDGETS`].
     ObjectReclaims,
+    ObjectReferences,
     ObjectBudgets,
     UnreadCounters,
     /// docs/design/threads.md: [`thread_messages_key`], [`thread_counts_key`]
@@ -1096,6 +1114,7 @@ impl RoomScopedIndexTable {
             Self::Mentions => PhysicalTable::alone(MENTIONS),
             Self::AutoModFingerprints => PhysicalTable::alone(AUTOMOD_FINGERPRINTS),
             Self::ObjectReclaims => PhysicalTable::alone(OBJECT_RECLAIMS),
+            Self::ObjectReferences => PhysicalTable::alone(OBJECT_REFERENCES),
             Self::ObjectBudgets => PhysicalTable::alone(OBJECT_BUDGETS),
             Self::Objectless => PhysicalTable::alone(OBJECTLESS),
             Self::GovRecords => PhysicalTable::alone(GOV_RECORDS),
@@ -1926,6 +1945,7 @@ mod tests {
             MENTIONS.name().to_owned(),
             AUTOMOD_FINGERPRINTS.name().to_owned(),
             OBJECT_RECLAIMS.name().to_owned(),
+            OBJECT_REFERENCES.name().to_owned(),
             OBJECT_BUDGETS.name().to_owned(),
             OBJECTLESS.name().to_owned(),
             GOV_RECORDS.name().to_owned(),

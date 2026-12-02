@@ -71,7 +71,7 @@ async fn reporting_forged_target_cannot_open_or_delete_another_authors_message()
     let device = state.app.unlock_local_device_platform_user().await.unwrap();
     let key = device.signing_device();
     let uc = state.app.scoped_rooms();
-    let at = now_ms().unwrap();
+    let at = now_ms();
     let room = uc.create_space(key, "Reports", at).unwrap().room_id;
     let channel = uc.create_channel(key, room, "general", at + 1).unwrap();
     let message = uc
@@ -147,7 +147,7 @@ async fn reporting_private_bridge_round_trips_and_resolves_without_network() {
     let room = state
         .app
         .scoped_rooms()
-        .create_space(device.signing_device(), "Reports", now_ms().unwrap())
+        .create_space(device.signing_device(), "Reports", now_ms())
         .unwrap()
         .room_id;
     device.lock();
@@ -155,7 +155,7 @@ async fn reporting_private_bridge_round_trips_and_resolves_without_network() {
     let input = ReportInput {
         space_id: space_id.clone(),
         nonce: "01".repeat(16),
-        created_at_ms: now_ms().unwrap(),
+        created_at_ms: now_ms(),
         target_kind: 3,
         target_account: None,
         channel_id: None,

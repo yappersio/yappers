@@ -11,11 +11,9 @@ import { loadGameIcons } from "../../shared/ui/icons/game/registry";
 import { byRole, countRole, describedBy, isChecked, textContent } from "../../test/markup";
 
 import { ScopedChannelAccessFields } from "./ScopedChannelAccessFields";
-import {
-  ScopedCreateChannelDialog,
-  ScopedCreateChannelDialogView,
-  ScopedCreateChannelFields,
-} from "./ScopedCreateChannelDialog";
+import { ScopedCreateChannelDialog } from "./ScopedCreateChannelDialog";
+import { ScopedCreateChannelDialogView } from "./ScopedCreateChannelDialogView";
+import { ScopedCreateChannelFields } from "./ScopedCreateChannelFields";
 import { CREATE_CHANNEL_START, type CreateChannelState } from "./scopedCreateChannelFlow";
 
 const SPACE_ID = "a".repeat(64);
@@ -119,11 +117,17 @@ function renderFields({
   state = CREATE_CHANNEL_START,
   categories = [],
   settingsOpen = false,
+  canInstallApps = false,
+  appPhase = "gone",
+  wide = false,
   locale = "en",
 }: {
   state?: CreateChannelState;
   categories?: readonly ScopedCategorySummary[];
   settingsOpen?: boolean;
+  canInstallApps?: boolean;
+  appPhase?: "entering" | "visible" | "leaving" | "gone";
+  wide?: boolean;
   locale?: "en" | "tr";
 } = {}) {
   return inLocale(
@@ -137,6 +141,9 @@ function renderFields({
       loading={false}
       settingsOpen={settingsOpen}
       onSettingsOpenChange={() => {}}
+      canInstallApps={canInstallApps}
+      appPhase={appPhase}
+      wide={wide}
       onNameChange={() => {}}
       onChannelTypeChange={() => {}}
       onIconChange={() => {}}
@@ -308,7 +315,38 @@ describe("ScopedCreateChannelFields", () => {
   });
 });
 
-function renderDialog(state: CreateChannelState) {
+describe("ScopedCreateChannelFields type-change motion", () => {
+  it("keeps the picker mounted while it fades out, then removes it", () => {
+    const appState = { ...CREATE_CHANNEL_START, channelKind: "app" as const };
+    const entering = renderFields({ state: appState, canInstallApps: true, appPhase: "entering", wide: true });
+    expect(entering).toContain('data-app-picker="entering"');
+    expect(entering).toContain('data-state="entering"');
+    expect(entering).toContain('data-wide=""');
+    expect(entering).toContain("Pick from the catalog");
+    expect(entering).toContain("Pick a Yapp to create this room.");
+
+    const leaving = renderFields({ state: appState, canInstallApps: true, appPhase: "leaving", wide: true });
+    expect(leaving).toContain('data-state="leaving"');
+    expect(leaving).toContain('aria-hidden="true"');
+    expect(leaving).toContain("Pick from the catalog");
+
+    const gone = renderFields({ state: appState, canInstallApps: true, appPhase: "gone", wide: false });
+    expect(gone).toContain('data-app-picker="gone"');
+    expect(gone).not.toContain("Pick from the catalog");
+    expect(gone).not.toContain("Pick a Yapp to create this room.");
+  });
+});
+
+function labelState(html: string, name: string): string | undefined {
+  const label = html.lastIndexOf("<label", html.indexOf(`>${name}<`));
+  const tag = html.slice(label, html.indexOf(">", label));
+  return tag.match(/data-state="([^"]+)"/)?.[1];
+}
+
+function renderDialog(
+  state: CreateChannelState,
+  { canInstallApps = false }: { canInstallApps?: boolean } = {},
+) {
   return inLocale(
     "en",
     <ScopedCreateChannelDialogView
@@ -320,6 +358,7 @@ function renderDialog(state: CreateChannelState) {
       members={MEMBERS}
       roles={ROLES}
       loading={false}
+      canInstallApps={canInstallApps}
       dirty={false}
       onNameChange={() => {}}
       onChannelTypeChange={() => {}}
@@ -340,6 +379,43 @@ describe("ScopedCreateChannelDialogView", () => {
     expect(byRole(html, "button", "Create")).not.toBeNull();
     expect(byRole(html, "button", "Cancel")).not.toBeNull();
     expect(byRole(html, "button", "Try again")).toBeNull();
+    expect(byRole(html, "dialog")?.attrs["data-size"]).toBe("md");
+    expect(html).not.toContain("Pick from the catalog");
+  });
+
+  it("marks the chosen type card visibly, in every look's shared recipe", () => {
+    const html = renderFields();
+    expect(labelState(html, "Text channel")).toBe("checked");
+    expect(labelState(html, "Voice channel")).toBe("unchecked");
+  });
+
+  it("widens into the two-column Yapp picker for an app room", () => {
+    const html = renderDialog({ ...CREATE_CHANNEL_START, channelKind: "app" }, { canInstallApps: true });
+    expect(byRole(html, "dialog")?.attrs["data-size"]).toBe("lg");
+    expect(byRole(html, "dialog")?.attrs["data-create-channel"]).toBeDefined();
+    expect(byRole(html, "dialog")?.attrs["data-app-picker"]).toBe("visible");
+    expect(html).toContain("Pick from the catalog");
+    expect(html).toContain("Your .xdc file");
+    expect(html).toContain("Choose a .xdc file");
+    expect(html).toContain("Pick a Yapp to create this room.");
+    expect(byRole(html, "button", "Create")?.attrs["aria-disabled"]).toBe("true");
+  });
+
+  it("keeps the other kinds at the old width and without the picker", () => {
+    for (const channelKind of ["text", "voice", "announcement", "forum"] as const) {
+      const html = renderDialog({ ...CREATE_CHANNEL_START, channelKind }, { canInstallApps: true });
+      expect(byRole(html, "dialog")?.attrs["data-size"]).toBe("md");
+      expect(byRole(html, "dialog")?.attrs["data-app-picker"]).toBe("gone");
+      expect(html).not.toContain("Pick from the catalog");
+      expect(byRole(html, "button", "Create")?.attrs["aria-disabled"]).toBeUndefined();
+    }
+  });
+
+  it("explains that only app installers can pick a Yapp when the account cannot", () => {
+    const html = renderDialog({ ...CREATE_CHANNEL_START, channelKind: "app" });
+    expect(html).not.toContain("Pick from the catalog");
+    expect(html).toContain("Only people who can install apps can pick a Yapp here.");
+    expect(byRole(html, "button", "Create")?.attrs["aria-disabled"]).toBeUndefined();
   });
 
   it("turns into Try again and Skip once the channel exists, with its settings still shown but locked", () => {

@@ -23,6 +23,7 @@ import { accountsHandlers } from "./accounts-backend.mjs";
 // break today's frozen parser for an existing command answers through its
 // own small command instead (each site's own comment explains why).
 
+import { communityCatalogHandlers } from "./community-catalog-backend.mjs";
 import { dmCallBackend } from "./dm-call-backend.mjs";
 import { mailboxHandlers } from "./mailbox-backend.mjs";
 import { relayHandlers } from "./relay-backend.mjs";
@@ -31,6 +32,7 @@ import { createScopedContext } from "./scoped-context.mjs";
 import { governanceHandlers } from "./scoped-governance.mjs";
 import { linkPreviewHandlers } from "./scoped-link-preview.mjs";
 import { messageHandlers } from "./scoped-messages.mjs";
+import { onboardingHandlers } from "./scoped-onboarding.mjs";
 import { expressionsHandlers } from "./scoped-expressions.mjs";
 import { presenceHandlers, typingScript } from "./scoped-presence.mjs";
 import { screenShareBackend } from "./screen-share-backend.mjs";
@@ -70,12 +72,14 @@ export function createScopedBackend(world, host) {
     ...expressionsHandlers(context),
     ...linkPreviewHandlers(context),
     ...governanceHandlers(context),
+    ...onboardingHandlers(context),
     ...voice.commands,
     ...soundboardHandlers(context),
     ...screenShare.commands,
     ...presenceHandlers(context),
     ...mailboxHandlers(context),
     ...relayHandlers(context),
+    ...communityCatalogHandlers(context, privacy.isPrivate),
     ...saveFileHandlers(context),
     ...shortCodeHandlers(context),
     ...privacy.commands,

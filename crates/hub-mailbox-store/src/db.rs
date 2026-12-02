@@ -26,12 +26,18 @@ use std::{
 };
 
 /// The only image format this build writes and opens.
-pub(crate) const CURRENT_FORMAT: u32 = 1;
+pub(crate) const CURRENT_FORMAT: u32 = 2;
 const MARKER: &[u8] = b"format";
 const STORE_ID: &[u8] = b"store_id";
 const SERVICE_KEY: &[u8] = b"service_key";
 const IMAGE: &[u8] = b"incarnation";
 const FLOOR: &[u8] = b"clock_floor";
+const HOUR_MS: u64 = 3_600_000;
+/// Wall time destructive expiry may advance per hour of trusted runtime.
+pub(crate) const EXPIRY_CATCH_UP_MS: u64 = 86_400_000;
+/// Accumulated process uptime, persisted so idle time is counted on the
+/// monotonic clock across restarts, never from wall-clock deltas.
+const UPTIME: &[u8] = b"uptime_ms";
 
 /// Fully validated message changes, still invisible until the final Immediate commit.
 pub(crate) struct PreparedMessage<T> {
@@ -46,9 +52,22 @@ pub struct Store {
     pub(crate) ledger: Database,
     pub(crate) config: StoreConfig,
     pub(crate) writer: Mutex<()>,
-    pub(crate) grant_digest_job: Mutex<Option<crate::grants::digest::DigestJob>>,
+    pub(crate) grant_digest_jobs: Mutex<
+        std::collections::BTreeMap<
+            hub_core::mailbox::ids::AllocationId,
+            crate::grants::digest::DigestJob,
+        >,
+    >,
     pub(crate) authority_reads: crate::records::read_budget::AuthorityReadBudget,
-    clock: Mutex<ClockState>,
+    pub(crate) clock: Mutex<ClockState>,
+    /// Uptime persisted when this process opened the store, and the
+    /// monotonic reading it is counted from.
+    uptime_base: u64,
+    uptime_start: u64,
+    /// The wall time destructive expiry may reach, counted from (the stored
+    /// floor, the uptime) at open or at the operator's last clock
+    /// acknowledgement (review round 3).
+    pub(crate) expiry_base: Mutex<(u64, u64)>,
     pub(crate) incarnation: Incarnation,
     pub(crate) message_path: PathBuf,
     pub(crate) ledger_path: PathBuf,
@@ -96,7 +115,6 @@ impl Store {
             || config.store_id.is_zero()
             || config.cache_bytes == 0
             || config.cache_bytes > 512 * 1024 * 1024
-            || config.replacement_reserve > config.record_bytes
             || config.request_pool_bytes > config.record_bytes
         {
             return Err(StoreError::Malformed);
@@ -146,6 +164,7 @@ impl Store {
             open_existing(&db, &config, schema::MESSAGE_TABLES)?;
         }
         crate::pools::ensure_total(&db)?;
+        crate::fair::ensure_shares(&db, &config)?;
         let read = db.begin_read()?;
         let bytes = tables::raw_get(&read, schema::META, IMAGE)?.ok_or(StoreError::Integrity)?;
         let incarnation = Incarnation(
@@ -155,15 +174,22 @@ impl Store {
                 .map_err(|_| StoreError::Integrity)?,
         );
         let floor = load_floor(&read)?.max(load_floor(&ledger.begin_read()?)?);
+        let uptime_base = tables::raw_get(&read, schema::META, UPTIME)?
+            .map(|bytes| tables::u64_value(&bytes))
+            .transpose()?
+            .unwrap_or(0);
         drop(read);
         Ok(Self {
             db,
             ledger,
             config,
             writer: Mutex::new(()),
-            grant_digest_job: Mutex::new(None),
+            grant_digest_jobs: Mutex::new(Default::default()),
             authority_reads: Default::default(),
             clock: Mutex::new(ClockState::new(sample, floor)),
+            uptime_base,
+            uptime_start: sample.monotonic_ms,
+            expiry_base: Mutex::new((floor, uptime_base)),
             incarnation,
             message_path: message_path.to_path_buf(),
             ledger_path: ledger_path.to_path_buf(),
@@ -172,6 +198,43 @@ impl Store {
             #[cfg(test)]
             test_hook: None,
         })
+    }
+
+    /// Uptime this store has accumulated: persisted uptime plus this process's
+    /// monotonic time. A wall-clock step never moves it.
+    pub(crate) fn uptime(&self, sample: ClockSample) -> u64 {
+        self.uptime_base
+            .saturating_add(sample.monotonic_ms.saturating_sub(self.uptime_start))
+    }
+    /// Whole days of accumulated uptime: the clock idle days are counted on.
+    pub(crate) fn service_day(&self, sample: ClockSample) -> u64 {
+        self.uptime(sample) / crate::standing::DAY_MS
+    }
+    /// The wall time destructive expiry may use now: `now`, but never more
+    /// than [`EXPIRY_CATCH_UP_MS`] past the stored floor per started hour of
+    /// trusted runtime since open (or since the operator's acknowledgement),
+    /// so even a trusted clock that jumped far ahead cannot expire the whole
+    /// store at once. A normal restart catches up within the first hour.
+    pub(crate) fn expiry_now(&self, now: u64, sample: ClockSample) -> Result<u64> {
+        let (wall, uptime) = *self.expiry_base.lock().map_err(|_| StoreError::Poisoned)?;
+        let hours = self.uptime(sample).saturating_sub(uptime) / HOUR_MS;
+        Ok(
+            now.min(
+                wall.saturating_add(hours.saturating_add(1).saturating_mul(EXPIRY_CATCH_UP_MS)),
+            ),
+        )
+    }
+
+    fn stamp_uptime(&self, tx: &WriteTransaction, sample: ClockSample) -> Result<()> {
+        let uptime = self.uptime(sample);
+        let stored = tables::raw_get(tx, schema::META, UPTIME)?
+            .map(|bytes| tables::u64_value(&bytes))
+            .transpose()?
+            .unwrap_or(0);
+        if uptime > stored {
+            tables::raw_put(tx, schema::META, UPTIME, &uptime.to_be_bytes())?;
+        }
+        Ok(())
     }
 
     /// Stable message-image identity for this normal open/restart.
@@ -216,6 +279,18 @@ impl Store {
             Ok(None)
         }
     }
+    /// The free bytes a message commit must leave: the inbox reserve for record and
+    /// control growth, the smaller body floor for inbox body growth, none otherwise.
+    pub(crate) fn message_reserve(&self, tx: &WriteTransaction) -> Result<u64> {
+        Ok(if tx.protects_headroom()? {
+            self.config.inbox_reserve_bytes
+        } else if tx.grows_bodies()? {
+            self.config.body_floor_bytes
+        } else {
+            0
+        })
+    }
+
     pub(crate) fn write_locked<T>(
         &self,
         sample: ClockSample,
@@ -224,13 +299,11 @@ impl Store {
     ) -> Result<StoreCommit<T>> {
         let now = self.time(sample, admission)?;
         let tx = WriteTransaction::new(self.db.begin_write()?)?;
+        tx.set_service_day(self.service_day(sample));
         let value = run(&tx, now)?;
         tables::raw_put(&tx, schema::META, FLOOR, &now.to_be_bytes())?;
-        let _protection = self.message_disk.protect(if tx.protects_headroom()? {
-            self.config.inbox_reserve_bytes
-        } else {
-            0
-        });
+        self.stamp_uptime(&tx, sample)?;
+        let _protection = self.message_disk.protect(self.message_reserve(&tx)?);
         self.message_disk.check_write(tx.preflight_bytes()?)?;
         #[cfg(test)]
         self.checkpoint(crate::test_hooks::CommitPoint::BeforeMessage)?;
@@ -248,13 +321,11 @@ impl Store {
     ) -> Result<PreparedMessage<T>> {
         let now = self.time(sample, false)?;
         let tx = WriteTransaction::new(self.db.begin_write()?)?;
+        tx.set_service_day(self.service_day(sample));
         let value = run(&tx, now)?;
         tables::raw_put(&tx, schema::META, FLOOR, &now.to_be_bytes())?;
-        let reserve = if tx.protects_headroom()? {
-            self.config.inbox_reserve_bytes
-        } else {
-            0
-        };
+        self.stamp_uptime(&tx, sample)?;
+        let reserve = self.message_reserve(&tx)?;
         let _protection = self.message_disk.protect(reserve);
         self.message_disk.check_write(tx.preflight_bytes()?)?;
         let transaction = tx.prepare()?;

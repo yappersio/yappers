@@ -98,7 +98,7 @@ export const DIRECT_MESSAGES = {
       ],
       // A JPEG named .jfif with the old progressive JPEG type, as Windows saves some photos (test 0.0.1 #8).
       ["out", 45, "Wow. Sending my layout back", [file("layout-24deb4.jfif", "image/pjpeg", 209_100, "available")]],
-      ["in", 20, "Perfect. The preview site is https://preview.example.com/kenji/shibuya-roll"],
+      ["in", 20, "Perfect. The preview site is https://preview.example.com/kenji/shibuya-roll", null, null, { forwarded: true }],
       ["in", 19, "Also see https://film.example.com/c41-guide (page 4 has the times)"],
     ],
   },

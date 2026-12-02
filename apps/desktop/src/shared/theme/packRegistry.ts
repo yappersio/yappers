@@ -93,11 +93,12 @@ export function resetAppearancePreviews(): void {
   for (const preview of appearancePreviews) preview.reset();
 }
 
-/** Packs without their own label setting always show names while they fit. */
-const ALWAYS_ON_NAV_LABELS = createStore<NavLabelsState>()(() => ({ value: "on" }));
+/** Packs without their own label setting keep the dock icon-only; the owner chose icons with
+ * label tooltips (2026-12-01). Relay ships its own switch. */
+const DEFAULT_NAV_LABELS = createStore<NavLabelsState>()(() => ({ value: "off" }));
 
 export function navLabelsStoreFor(experience: ExperienceId) {
-  return PACKS[experience].navLabels ?? ALWAYS_ON_NAV_LABELS;
+  return PACKS[experience].navLabels ?? DEFAULT_NAV_LABELS;
 }
 
 /** Latin and Latin Extended text, so both subsets of a face load (dotted capital I, s-cedilla). */

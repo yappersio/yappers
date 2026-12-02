@@ -1100,6 +1100,76 @@ async fn a_member_s_bot_flag_reaches_its_peers_and_the_bot_count() {
     let _ = owner_session.stop().await;
 }
 
+/// docs/design/bot-mcp.md 5.8: the AI-operated flag travels with a bot's card like its bot flag:
+/// the owner's member list marks the bot AI-operated once it says so, and clears it again.
+#[tokio::test(start_paused = true)]
+async fn a_bot_s_ai_flag_reaches_its_peers() {
+    let owner = TestAccount::create("ai-flag-owner", "Owner").await;
+    let joiner = TestAccount::create("ai-flag-joiner", "Helper").await;
+    let (room_id, ticket) = space_inviting(&owner, &joiner);
+    let joiner_id = joiner.account_id();
+
+    let network = MemoryNetwork::new();
+    let (owner_session, joiner_session) =
+        fresh_join(&network, &owner, &joiner, room_id, &ticket, (76, 77)).await;
+    let listed = |account: &TestAccount| {
+        account
+            .app
+            .scoped_rooms()
+            .space_members_page(room_id, None, 10)
+            .ok()
+            .and_then(|page| {
+                page.members
+                    .iter()
+                    .find(|member| member.account_id == joiner_id)
+                    .map(|member| (member.automated, member.ai_operated))
+            })
+    };
+    let named = || name_of(&owner, room_id, joiner_id).as_deref() == Some("Helper");
+    assert!(
+        eventually(LIVE_BOUND, named).await,
+        "the owner never named the joiner"
+    );
+
+    let authoring = joiner.app.profile_authoring();
+    authoring
+        .set_automated_account(&joiner.device, true, 3_000)
+        .expect("declare the account a bot");
+    authoring
+        .set_ai_operated(&joiner.device, true, 3_001)
+        .expect("declare the bot AI-operated");
+    joiner
+        .app
+        .scoped_rooms()
+        .announce_member_profile(&joiner.device);
+    assert_eq!(
+        listed(&joiner),
+        Some((true, true)),
+        "the bot's own list marks it"
+    );
+    let flagged = || listed(&owner) == Some((true, true));
+    assert!(
+        eventually(LIVE_BOUND, flagged).await,
+        "the owner never saw the joiner's AI flag"
+    );
+
+    authoring
+        .set_ai_operated(&joiner.device, false, 4_000)
+        .expect("clear the AI flag");
+    joiner
+        .app
+        .scoped_rooms()
+        .announce_member_profile(&joiner.device);
+    let cleared = || listed(&owner) == Some((true, false));
+    assert!(
+        eventually(LIVE_BOUND, cleared).await,
+        "the owner kept a cleared AI flag"
+    );
+
+    let _ = joiner_session.stop().await;
+    let _ = owner_session.stop().await;
+}
+
 /// Plan slice S47b: a forged card, a card of an account that is no member,
 /// and a card naming the owner itself are all dropped; the member's own
 /// card is taken, and an older revision of it after that changes nothing.
@@ -2699,4 +2769,142 @@ async fn a_bot_s_command_list_travels_by_reference_and_is_served_to_members() {
         .expect("close the joiner's blobs");
     let _ = joiner_session.stop().await;
     let _ = owner_session.stop().await;
+}
+
+/// External findings 5, B14: a Space's views show member names masked by its word filter --
+/// the member list and every name a lookup hands out, mentions included -- while the signed
+/// profile keeps the name as written.
+#[tokio::test]
+async fn member_names_are_masked_by_the_space_word_filter() {
+    use hub_core::{
+        bounded::BoundedString,
+        room_scoped_control::{RoomWordFilterAction, RoomWordFilterEntry, RoomWordFilterMatch},
+    };
+    let owner = TestAccount::create("ef5-names-owner", "Salak Owner").await;
+    let owner_id = owner.account_id();
+    let room_id = space_with_members(&owner, &[], 1_000);
+    assert_eq!(
+        name_of(&owner, room_id, owner_id).as_deref(),
+        Some("Salak Owner")
+    );
+    let finds = |query: &str| {
+        owner
+            .app
+            .scoped_rooms()
+            .search_space_members(room_id, query, None, 10)
+            .expect("search the members")
+            .members
+            .into_iter()
+            .map(|member| member.account_id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(finds("salak"), [owner_id]);
+    let rule = super::word_filter::ScopedWordFilterRule {
+        entries: vec![RoomWordFilterEntry {
+            text: BoundedString::new("salak".to_owned()).expect("an entry"),
+            match_mode: RoomWordFilterMatch::PREFIX,
+            action: RoomWordFilterAction::MASK,
+        }],
+        presets: Vec::new(),
+        hold_days: 7,
+    };
+    owner
+        .app
+        .scoped_rooms()
+        .set_word_filter(&owner.device, room_id, &rule, 2_000)
+        .expect("set the word filter");
+    assert_eq!(
+        name_of(&owner, room_id, owner_id).as_deref(),
+        Some("*** Owner")
+    );
+    // A search finds names as shown: the filtered word finds nobody.
+    assert!(finds("salak").is_empty());
+    assert_eq!(finds("own"), [owner_id]);
+    let state = super::governance::state(&owner.app, room_id).unwrap();
+    assert_eq!(
+        super::member_profiles::member_display_name(
+            &owner.app, room_id, &state, owner_id, owner_id
+        )
+        .as_deref(),
+        Some("*** Owner")
+    );
+    assert_eq!(
+        super::member_profiles::local_member_name(&owner.app, owner_id).as_deref(),
+        Some("Salak Owner"),
+        "the profile itself keeps its name"
+    );
+}
+
+/// External findings 5, B14: another member's name, held from its card, shows masked by the
+/// Space's word filter in the member list and every name lookup, and a search for the filtered
+/// word never finds that member.
+#[tokio::test(start_paused = true)]
+async fn another_members_filtered_name_is_masked_and_never_found_by_the_word() {
+    use hub_core::{
+        bounded::BoundedString,
+        room_scoped_control::{RoomWordFilterAction, RoomWordFilterEntry, RoomWordFilterMatch},
+    };
+    let owner = TestAccount::create("ef5-names-other-owner", "Owner").await;
+    let member = TestAccount::create("ef5-names-other-member", "Salak Member").await;
+    let room_id = space_with_members(&owner, &[&member], 1_000);
+    let (owner_id, member_id) = (owner.account_id(), member.account_id());
+    let network = MemoryNetwork::new();
+    let mut peer = ManualPeer::connect(&network, &member, &owner, room_id, (76, 77)).await;
+    peer.start(member_profiles(
+        room_id,
+        vec![signed_card(&member, room_id, 7, "Salak Member")],
+    ))
+    .await;
+    let taken = || name_of(&owner, room_id, member_id).as_deref() == Some("Salak Member");
+    assert!(
+        eventually(LIVE_BOUND, taken).await,
+        "the member's card is taken"
+    );
+    let finds = |query: &str| {
+        owner
+            .app
+            .scoped_rooms()
+            .search_space_members(room_id, query, None, 10)
+            .expect("search the members")
+            .members
+            .into_iter()
+            .map(|listed| listed.account_id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(finds("salak"), [member_id], "found before the filter");
+
+    let rule = super::word_filter::ScopedWordFilterRule {
+        entries: vec![RoomWordFilterEntry {
+            text: BoundedString::new("salak".to_owned()).expect("an entry"),
+            match_mode: RoomWordFilterMatch::PREFIX,
+            action: RoomWordFilterAction::HOLD,
+        }],
+        presets: Vec::new(),
+        hold_days: 7,
+    };
+    owner
+        .app
+        .scoped_rooms()
+        .set_word_filter(&owner.device, room_id, &rule, 2_000)
+        .expect("set the word filter");
+    assert_eq!(
+        name_of(&owner, room_id, member_id).as_deref(),
+        Some("*** Member")
+    );
+    let state = super::governance::state(&owner.app, room_id).unwrap();
+    let names = super::member_profiles::member_display_names(
+        &owner.app,
+        room_id,
+        &state,
+        owner_id,
+        [member_id],
+    );
+    assert_eq!(
+        names.get(&member_id).map(String::as_str),
+        Some("*** Member")
+    );
+    assert!(finds("salak").is_empty(), "the filtered word finds nobody");
+    assert_eq!(finds("memb"), [member_id]);
+
+    peer.stop().await;
 }

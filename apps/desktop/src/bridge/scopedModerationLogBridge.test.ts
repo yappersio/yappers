@@ -19,6 +19,17 @@ describe("moderation log bridge", () => {
     expect(() => parseModerationLogPage({ ...page(), rows: [{ ...row, untilMs: -1 }] }, binding)).toThrow();
     expect(() => parseModerationLogPage({ ...page(), rows: [{ ...row, joinMax: "many" }] }, binding)).toThrow();
   });
+  it("reads the ownership actions, and a newer build's action as a generic change", () => {
+    for (const action of ["ownership_offered", "ownership_accepted", "ownership_offer_closed"]) {
+      expect(MODERATION_LOG_ACTIONS).toContain(action);
+      expect(parseModerationLogPage({ ...page(), rows: [{ ...row, action }] }, binding).rows[0]!.action).toBe(action);
+    }
+    expect(MODERATION_LOG_ACTIONS).not.toContain("ownership_transferred");
+    const unknown = parseModerationLogPage({ ...page(), rows: [{ ...row, action: "from_a_newer_build" }] }, binding);
+    expect(unknown.rows[0]!.action).toBe("unknown");
+    expect(() => parseModerationLogPage({ ...page(), rows: [{ ...row, action: "" }] }, binding)).toThrow();
+    expect(() => parseModerationLogPage({ ...page(), rows: [{ ...row, action: 7 }] }, binding)).toThrow();
+  });
   it("passes the opaque native cursor unchanged and checks the reader echo", async () => {
     vi.mocked(invoke).mockResolvedValue(page());
     expect(await scopedModerationLog(binding, '{"native":"cursor"}')).toEqual(page());
@@ -31,7 +42,7 @@ describe("moderation log bridge", () => {
     expect(() => parseModerationLogPage({ ...page(), [field]: field === "localDeviceGeneration" ? 2 : "9".repeat(64) }, binding)).toThrow();
   });
   it.each([
-    { action: "refused_attempt" }, { status: "rejected" }, { reason: "invented" }, { actorAccountId: "unknown" },
+    { action: 7 }, { status: "rejected" }, { reason: "invented" }, { actorAccountId: "unknown" },
     { createdAtMs: -1 }, { actorDisplayName: "A".repeat(129) }, { targetOperationId: "bad" }, { plaintext: "hidden" },
   ])("rejects invalid or extra row fields: %j", (change) => {
     expect(() => parseModerationLogPage({ ...page(), rows: [{ ...row, ...change }] }, binding)).toThrow();

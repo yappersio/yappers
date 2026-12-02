@@ -18,6 +18,9 @@ import { SettingsGroup, SettingsLoading, SettingsPage, SettingsResult, SettingsR
 import { parseMailboxRouteText } from "./mailboxSettingsModel";
 import { HubTermTip } from "../../shared/ui/primitive/HubInfoTip";
 import { clockTimeFormat, formatNumber } from "../../i18n/format";
+import type { CommunityMailbox } from "../../bridge/communityCatalogBridge";
+import { CommunityMailboxesGroup } from "./CommunityLists";
+import { useCommunityCatalog, type CommunityCatalogState } from "./communityCatalog";
 
 /** Mailbox administration is offered only inside this deliberately opened Settings section. */
 export function SettingsMailboxSection() {
@@ -26,6 +29,7 @@ export function SettingsMailboxSection() {
   const [error, setError] = useState<string | null>(null);
   const mounted = useRef(false);
   const busy = useRef(false);
+  const community = useCommunityCatalog();
   async function load() {
     if (busy.current) return;
     busy.current = true;
@@ -49,15 +53,26 @@ export function SettingsMailboxSection() {
     return () => { mounted.current = false; stop?.(); };
   }, []);
   return <MailboxSettingsView settings={settings} loading={loading} loadError={error}
-    onRetry={() => void load()} onChanged={setSettings} />;
+    onRetry={() => void load()} onChanged={setSettings} community={community} />;
 }
 
-export function MailboxSettingsView({ settings, loading, loadError, onRetry, onChanged }: {
+/** Store ids (lowercase hex) the account's mailbox uses now: configured, or chosen and pending. */
+export function mailboxStoresInUse(settings: MailboxSettings): string[] {
+  const hex = (bytes: readonly number[]) => bytes.map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  const stores = new Set(settings.configuredStores);
+  for (const source of settings.customSources ?? []) stores.add(hex(source.storeId));
+  return [...stores];
+}
+
+export function MailboxSettingsView({ settings, loading, loadError, onRetry, onChanged, community = null }: {
   settings: MailboxSettings | null; loading: boolean; loadError: string | null;
   onRetry(): void; onChanged?(settings: MailboxSettings): void;
+  /** The community mailbox list; `null` leaves it out. */
+  community?: CommunityCatalogState | null;
 }) {
   const { messages, localeTag } = useI18n();
   const text = messages.mailbox;
+  const [preset, setPreset] = useState<{ mailbox: CommunityMailbox; nonce: number } | null>(null);
   return <SettingsPage titleId="mailbox-title" title={text.title}
     description={<>
       {text.description}{" "}
@@ -83,7 +98,10 @@ export function MailboxSettingsView({ settings, loading, loadError, onRetry, onC
         {settings.status === "setup_pending" && <SettingsResult tone="warning">{text.setupPending}</SettingsResult>}
         {settings.pendingDevices > 0 && <SettingsResult tone="warning">{formatNumber(settings.pendingDevices, localeTag, 0)} {text.switch.devicesPending}</SettingsResult>}
       </SettingsGroup>
-      <MailboxAdvanced settings={settings} onChanged={onChanged} />
+      {community !== null && <CommunityMailboxesGroup state={community} inUse={mailboxStoresInUse(settings)}
+        canChange={settings.canChange} disabled={false}
+        onUse={mailbox => setPreset(held => ({ mailbox, nonce: (held?.nonce ?? 0) + 1 }))} />}
+      <MailboxAdvanced settings={settings} onChanged={onChanged} preset={preset} />
     </>}
   </SettingsPage>;
 }
@@ -101,7 +119,11 @@ export function mailboxChecksPassed(checks: readonly MailboxCheck[]): boolean {
   return checks.length > 0 && checks.every(check => check.passed === 63 && check.reason === null);
 }
 
-function MailboxAdvanced({ settings, onChanged }: { settings: MailboxSettings; onChanged?: (settings: MailboxSettings) => void }) {
+function MailboxAdvanced({ settings, onChanged, preset = null }: {
+  settings: MailboxSettings; onChanged?: (settings: MailboxSettings) => void;
+  /** A community mailbox the person chose: the change flow opens with it filled in and checks it. */
+  preset?: { mailbox: CommunityMailbox; nonce: number } | null;
+}) {
   const { locale, localeTag, messages } = useI18n();
   const text = messages.mailbox.switch;
   const confirm = useConfirm();
@@ -118,16 +140,26 @@ function MailboxAdvanced({ settings, onChanged }: { settings: MailboxSettings; o
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
   const busy = checking || applying;
   function reset() { checked.current = null; setChecks([]); setError(null); setRequested(false); }
-  async function check() {
+  const checksRef = useRef<HTMLDivElement>(null);
+  async function check(nextChoice: MailboxChoice = choice, nextRoute: string = route) {
     if (busy || !settings.canChange) return;
     reset(); setChecking(true);
     try {
-      const input = await mailboxChangeInput(choice, route);
+      const input = await mailboxChangeInput(nextChoice, nextRoute);
       const result = await checkMailboxChange(input);
-      if (live.current) { checked.current = { choice, route, input }; setChecks(result); }
+      if (live.current) { checked.current = { choice: nextChoice, route: nextRoute, input }; setChecks(result); }
     } catch { if (live.current) setError(text.invalid); }
     finally { if (live.current) setChecking(false); }
   }
+  // A community mailbox chosen above: the same check and confirmation as a pasted service.
+  useEffect(() => {
+    if (preset === null || !settings.canChange) return;
+    const nextRoute = JSON.stringify([preset.mailbox.source], null, 2);
+    setOpen(true); setChoice("custom"); setRoute(nextRoute);
+    void check("custom", nextRoute).then(() => checksRef.current?.scrollIntoView?.({ block: "center" }));
+    // Only a new choice (its nonce) starts this.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [preset?.nonce]);
   async function review() {
     const captured = checked.current;
     if (busy || captured === null || captured.choice !== choice || captured.route !== route || !mailboxChecksPassed(checks)) return;
@@ -162,7 +194,7 @@ function MailboxAdvanced({ settings, onChanged }: { settings: MailboxSettings; o
       ]} onValueChange={value => { reset(); setChoice(value as MailboxChoice); }} />
       {choice !== "operator" && <HubField label={text.route}><HubTextArea value={route} rowsMin={4} rowsMax={9} disabled={busy}
         onChange={event => { reset(); setRoute(event.target.value); }} /></HubField>}
-      <div aria-live="polite" data-scope="settings-mailbox" data-part="checks"
+      <div ref={checksRef} aria-live="polite" data-scope="settings-mailbox" data-part="checks"
         className="hub-has-scope hub-scope-settings-mailbox hub-has-part hub-part-checks">
         {checks.map(check => {
           const failed = text.labels.findIndex((_, index) => (check.passed & (1 << index)) === 0);

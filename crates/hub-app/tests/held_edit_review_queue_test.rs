@@ -184,7 +184,7 @@ fn clearing_filter_after_a_small_clock_correction_stops_holding_new_messages() {
         .unwrap();
     assert!(
         !rooms
-            .check_outgoing_text(room, "reviewword")
+            .check_outgoing_text(room, "reviewword", &[])
             .unwrap()
             .held
             .is_empty()
@@ -195,7 +195,7 @@ fn clearing_filter_after_a_small_clock_correction_stops_holding_new_messages() {
     assert!(rooms.word_filter(room).unwrap().entries.is_empty());
     assert!(
         rooms
-            .check_outgoing_text(room, "reviewword")
+            .check_outgoing_text(room, "reviewword", &[])
             .unwrap()
             .held
             .is_empty()
@@ -218,7 +218,7 @@ fn clearing_filter_after_a_small_clock_correction_stops_holding_new_messages() {
         rooms.word_filter(room).unwrap().entries.is_empty(),
         "authoritative current filter is cleared"
     );
-    let check = rooms.check_outgoing_text(room, "reviewword").unwrap();
+    let check = rooms.check_outgoing_text(room, "reviewword", &[]).unwrap();
     let sent = rooms
         .send_text(device, room, channel, "reviewword", now)
         .unwrap();

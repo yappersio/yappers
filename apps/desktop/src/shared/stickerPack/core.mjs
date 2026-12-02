@@ -8,7 +8,7 @@
 // refused). Nothing here touches the DOM except rasterizeStill, which takes a document.
 
 /** @typedef {"png" | "apng" | "jpeg" | "gif" | "webp" | "svg"} ImageKind */
-/** @typedef {{ kind: ImageKind | null, animated: boolean }} Sniffed */
+/** @typedef {{ kind: ImageKind | null, animated: boolean, width: number | null, height: number | null }} Sniffed */
 /** @typedef {{ file: string, bytes: Uint8Array, title: string, emoji: string[], animated: boolean }} PackSticker */
 /** @typedef {{ title: string, author: string, license: string, cover: string, stickers: PackSticker[] }} PackInput */
 /** @typedef {{ where: "pack" | number, field: string, code: string }} PackProblem */
@@ -30,6 +30,10 @@ export const LIMITS = Object.freeze({
   packBytes: 30 * 1024 * 1024,
   /** A sticker's canvas (STICKER_MAX_DIMENSION). */
   dimension: 320,
+  /** The longest side of a source picture; a header that claims more is refused before decode. */
+  maxSide: 8192,
+  /** The most decoded pixels (RGBA) a picture may have; a larger header is refused before decode. */
+  rasterBytes: 64 * 1024 * 1024,
   /** The pack id the format asks for: lowercase letters, digits and -, at most 48 characters. */
   idChars: 48,
 });
@@ -114,39 +118,92 @@ export function safeFilePath(file) {
 }
 
 const ascii = (bytes, start, text) => [...text].every((char, i) => bytes[start + i] === char.charCodeAt(0));
+const u16be = (bytes, at) => (bytes[at] << 8) | bytes[at + 1];
+const u16le = (bytes, at) => bytes[at] | (bytes[at + 1] << 8);
+const u24le = (bytes, at) => bytes[at] | (bytes[at + 1] << 8) | (bytes[at + 2] << 16);
 const u32be = (bytes, at) => ((bytes[at] << 24) | (bytes[at + 1] << 16) | (bytes[at + 2] << 8) | bytes[at + 3]) >>> 0;
+const u32le = (bytes, at) => (bytes[at] | (bytes[at + 1] << 8) | (bytes[at + 2] << 16) | (bytes[at + 3] << 24)) >>> 0;
 
 /**
- * What an image file is, from its bytes, and whether it is animated.
+ * The frame size a JPEG header declares (SOF0/1/2), or null when it carries none before its scan.
+ * @param {Uint8Array} bytes
+ */
+function jpegSize(bytes) {
+  for (let at = 2; at + 1 < bytes.length; ) {
+    if (bytes[at] !== 0xff) {
+      at += 1;
+      continue;
+    }
+    let markerAt = at + 1;
+    while (markerAt < bytes.length && bytes[markerAt] === 0xff) markerAt += 1;
+    if (markerAt >= bytes.length) break;
+    const marker = bytes[markerAt];
+    at = markerAt + 1;
+    // TEM and RST0-7/EOI/SOI carry no length; SOS begins the entropy-coded data.
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd9)) continue;
+    if (marker === 0xda || at + 2 > bytes.length) break;
+    const length = u16be(bytes, at);
+    if (length < 2) break;
+    if ((marker === 0xc0 || marker === 0xc1 || marker === 0xc2) && at + 7 <= bytes.length) {
+      return { width: u16be(bytes, at + 5), height: u16be(bytes, at + 3) };
+    }
+    at += length;
+  }
+  return null;
+}
+
+/**
+ * What an image file is, from its bytes, whether it is animated, and the size its header declares.
  * @param {Uint8Array} bytes
  * @returns {Sniffed}
  */
 export function sniff(bytes) {
   if (bytes.length >= 8 && bytes[0] === 0x89 && ascii(bytes, 1, "PNG")) {
+    const size = bytes.length >= 24 && ascii(bytes, 12, "IHDR")
+      ? { width: u32be(bytes, 16), height: u32be(bytes, 20) }
+      : { width: null, height: null };
     // An animated PNG carries an acTL chunk before its first IDAT.
     for (let at = 8; at + 8 <= bytes.length; ) {
       const length = u32be(bytes, at);
-      if (ascii(bytes, at + 4, "acTL")) return { kind: "apng", animated: true };
+      if (ascii(bytes, at + 4, "acTL")) return { kind: "apng", animated: true, ...size };
       if (ascii(bytes, at + 4, "IDAT") || ascii(bytes, at + 4, "IEND")) break;
       at += 12 + length;
     }
-    return { kind: "png", animated: false };
+    return { kind: "png", animated: false, ...size };
   }
-  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return { kind: "jpeg", animated: false };
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return { kind: "jpeg", animated: false, ...(jpegSize(bytes) ?? { width: null, height: null }) };
+  }
   if (bytes.length >= 6 && (ascii(bytes, 0, "GIF87a") || ascii(bytes, 0, "GIF89a"))) {
     // More than one image descriptor means an animation.
     let frames = 0;
     for (let i = 0; i + 1 < bytes.length && frames < 2; i += 1) if (bytes[i] === 0x00 && bytes[i + 1] === 0x2c) frames += 1;
-    return { kind: "gif", animated: frames > 1 };
+    return {
+      kind: "gif",
+      animated: frames > 1,
+      width: bytes.length >= 10 ? u16le(bytes, 6) : null,
+      height: bytes.length >= 10 ? u16le(bytes, 8) : null,
+    };
   }
   if (bytes.length >= 12 && ascii(bytes, 0, "RIFF") && ascii(bytes, 8, "WEBP")) {
     // VP8X flags: bit 1 marks an animation.
     const animated = bytes.length >= 21 && ascii(bytes, 12, "VP8X") && (bytes[20] & 0x02) !== 0;
-    return { kind: "webp", animated };
+    let size = { width: null, height: null };
+    if (bytes.length >= 30 && ascii(bytes, 12, "VP8X")) {
+      size = { width: u24le(bytes, 24) + 1, height: u24le(bytes, 27) + 1 };
+    } else if (bytes.length >= 25 && ascii(bytes, 12, "VP8L") && bytes[20] === 0x2f) {
+      const bits = u32le(bytes, 21);
+      size = { width: (bits & 0x3fff) + 1, height: ((bits >>> 14) & 0x3fff) + 1 };
+    } else if (bytes.length >= 30 && ascii(bytes, 12, "VP8 ") && bytes[23] === 0x9d && bytes[24] === 0x01 && bytes[25] === 0x2a) {
+      size = { width: u16le(bytes, 26) & 0x3fff, height: u16le(bytes, 28) & 0x3fff };
+    }
+    return { kind: "webp", animated, ...size };
   }
   const head = new TextDecoder().decode(bytes.subarray(0, 512)).trimStart().toLowerCase();
-  if (head.startsWith("<svg") || (head.startsWith("<?xml") && head.includes("<svg"))) return { kind: "svg", animated: false };
-  return { kind: null, animated: false };
+  if (head.startsWith("<svg") || (head.startsWith("<?xml") && head.includes("<svg"))) {
+    return { kind: "svg", animated: false, width: null, height: null };
+  }
+  return { kind: null, animated: false, width: null, height: null };
 }
 
 /**
@@ -157,13 +214,16 @@ export function sniff(bytes) {
  * @returns {{ action: "keep", extension: "gif" | "webp" } | { action: "rasterize" } | { action: "refuse", code: "type" | "apng" | "too_large" }}
  */
 export function plan(bytes) {
-  const { kind, animated } = sniff(bytes);
+  const { kind, animated, width, height } = sniff(bytes);
   if (kind === null) return { action: "refuse", code: "type" };
   if (kind === "apng") return { action: "refuse", code: "apng" };
-  if (animated && (kind === "gif" || kind === "webp")) {
-    if (bytes.length > LIMITS.imageBytes) return { action: "refuse", code: "too_large" };
-    return { action: "keep", extension: kind };
+  // A tiny file can declare an enormous canvas; refuse it before the browser decodes it.
+  if (width !== null && height !== null
+    && (width > LIMITS.maxSide || height > LIMITS.maxSide || width * height * 4 > LIMITS.rasterBytes)) {
+    return { action: "refuse", code: "too_large" };
   }
+  if (bytes.length > LIMITS.imageBytes) return { action: "refuse", code: "too_large" };
+  if (animated && (kind === "gif" || kind === "webp")) return { action: "keep", extension: kind };
   return { action: "rasterize" };
 }
 

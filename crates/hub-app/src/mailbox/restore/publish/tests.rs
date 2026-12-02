@@ -21,7 +21,6 @@ fn recovery_publication_is_frozen_before_any_record_put_and_reopens_exactly() {
         )
         .unwrap(),
         contacts: BoundedVec::new(Vec::new()).unwrap(),
-        retired: BoundedVec::new(Vec::new()).unwrap(),
         ext: Default::default(),
     };
     let governance = vec![

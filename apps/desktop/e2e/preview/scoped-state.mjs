@@ -103,6 +103,7 @@ export function messageRecord(spaceKey, channelKey, localKey, index, entry) {
     replyTo: null,
     review: null,
     newcomer: extra.newcomer === true, roleMention: extra.roleMention === true,
+    ...(extra.forwarded === true ? { forwarded: true } : {}),
   };
 }
 
@@ -524,6 +525,9 @@ export function spacePresenceMember(space, member, account, voice) {
       online: scripted.online,
       lastSeenMs: scripted.online ? null : minutesAgo(scripted.seenMinutes ?? 45),
       link: scripted.online && scripted.link ? { ...scripted.link } : null,
+      ...(scripted.online && scripted.activity
+        ? { activity: { startedAtMs: null, ...scripted.activity } }
+        : {}),
     };
   }
   const link = liveSessionLink(space, member.accountId, voice);

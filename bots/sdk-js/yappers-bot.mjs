@@ -54,12 +54,36 @@ export class BotError extends Error {
   }
 }
 
-export function createBot() {
-  return new Bot(process.stdin, process.stdout);
+// `crons` declares the bot's scheduled jobs: `[{name, every: "5m" | cron: "0 9 * * *", tz?,
+// missed?, run}]`. The host keeps them and sends a `tick` when one is due.
+export function createBot({ crons } = {}) {
+  return new Bot(process.stdin, process.stdout, { crons });
+}
+
+// An interval such as `5m`, `1h30m` or `1d`; anything else is a cron expression.
+const INTERVAL = /^\s*(\d+[smhd])+\s*$/;
+
+// A job's wire fields from `(name, "5m" | "0 9 * * *" | {every|cron, tz, missed})`.
+function cronFields(name, spec) {
+  if (typeof name !== "string" || name.length === 0) {
+    throw new BotError("invalid", "a scheduled job needs a name");
+  }
+  const when =
+    typeof spec === "string" ? (INTERVAL.test(spec) ? { every: spec } : { cron: spec }) : spec;
+  if (!when || typeof when !== "object") {
+    throw new BotError("invalid", `job ${name} needs every or cron`);
+  }
+  return {
+    name,
+    every: when.every ?? undefined,
+    cron: when.cron ?? undefined,
+    tz: when.tz ?? undefined,
+    missed: when.missed ?? undefined,
+  };
 }
 
 class Bot {
-  constructor(input, output) {
+  constructor(input, output, { crons } = {}) {
     this._input = input;
     this._output = output;
     this._nextId = 1;
@@ -73,11 +97,25 @@ class Bot {
     this._methodDeclarations = [];
     this._dedupe = new Set();
     this._closed = false;
+    this._stopping = false;
+    // Scheduled jobs: name -> {fields, run, declared}.
+    this._crons = new Map();
+    for (const job of crons ?? []) {
+      const { run, ...spec } = job ?? {};
+      if (typeof run !== "function") {
+        throw new BotError("invalid", `job ${spec.name} needs a run function`);
+      }
+      if (this._crons.has(spec.name)) {
+        throw new BotError("invalid", `job ${spec.name} is declared twice`);
+      }
+      this._crons.set(spec.name, { fields: cronFields(spec.name, spec), run, declared: true });
+    }
     this.hello = null;
     this.name = null;
     this.account = null;
     this.spaces = [];
-    // The bot's own key-value storage on the server: sealed, kept across restarts, 1 MiB.
+    // The bot's own key-value storage on the server: sealed, kept across restarts, 256 MiB
+    // unless the operator set another total.
     this.kv = {
       get: (key) => this._request("kv_get", { key }).then((r) => r.value ?? null),
       set: (key, value) => this._request("kv_set", { key, value }),
@@ -350,6 +388,106 @@ class Bot {
     return this._request("status", {});
   }
 
+  // Schedules `run` at runtime: `spec` is "5m", "0 9 * * *" or {every|cron, tz, missed}. The
+  // host keeps the job across restarts; after a restart its ticks reach `run` again only
+  // once this is called again (until then they reach `bot.on("tick")`).
+  cron(name, spec, run) {
+    if (typeof run !== "function") {
+      return Promise.reject(new BotError("invalid", `job ${name} needs a run function`));
+    }
+    let fields;
+    try {
+      fields = cronFields(name, spec);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    return this._request("schedule_set", fields).then((result) => {
+      this._crons.set(name, { fields, run, declared: false });
+      return result;
+    });
+  }
+
+  // Removes a scheduled job; resolves with `{removed}`.
+  removeCron(name) {
+    this._crons.delete(name);
+    return this._request("schedule_remove", { name });
+  }
+
+  // The host's scheduled jobs: `{jobs: [{name, every|cron, tz, missed, next_ms, last_run_ms,
+  // last_result, running}], max_jobs}`.
+  crons() {
+    return this._request("schedule_list", {});
+  }
+
+  _hasDeclaredCrons() {
+    return [...this._crons.values()].some((job) => job.declared);
+  }
+
+  // Declares the jobs given to `createBot`, replacing what an earlier run declared.
+  _declareCrons() {
+    const jobs = [...this._crons.values()]
+      .filter((job) => job.declared)
+      .map((job) => job.fields);
+    this._request("schedule_declare", { jobs }).catch((error) => {
+      this._log(`could not declare scheduled jobs: ${errorSummary(error)}`);
+    });
+  }
+
+  // Runs a tick's handlers (its job's `run` and `bot.on("tick")`), then answers the host so
+  // the job may run again. A handler that fails is logged and reported; the bot goes on.
+  async _dispatchTick(event) {
+    const handlers = [];
+    const job = this._crons.get(event.name);
+    if (job) handlers.push(job.run);
+    handlers.push(...(this._handlers.get("tick") || []));
+    let error = handlers.length === 0 ? "no_handler" : null;
+    const results = await Promise.allSettled(
+      handlers.map(async (handler) => handler(event))
+    );
+    for (const result of results) {
+      if (result.status === "rejected") {
+        error = errorSummary(result.reason);
+        this._log(`job ${String(event.name)} failed: ${error}`);
+      }
+    }
+    if (error === "no_handler") this._log(`tick for ${String(event.name)} has no handler`);
+    this._request("tick_done", {
+      name: event.name,
+      tick: event.tick,
+      ok: error === null,
+      error: error ?? undefined,
+    }).catch(() => {});
+  }
+
+  // A graceful stop: the `stop` handlers get the grace the host gives, then the bot exits.
+  async _handleStop(event) {
+    if (this._stopping) return;
+    this._stopping = true;
+    const handlers = (this._handlers.get("stop") || []).slice();
+    const grace = Number.isFinite(event.grace_ms) ? event.grace_ms : 3000;
+    let timer;
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(resolve, Math.max(0, grace - 250));
+    });
+    const work = Promise.allSettled(
+      handlers.map(async (handler) => handler(event))
+    ).then((results) => {
+      for (const result of results) {
+        if (result.status === "rejected") {
+          this._log(`handler for stop failed: ${errorSummary(result.reason)}`);
+        }
+      }
+    });
+    await Promise.race([work, timeout]);
+    clearTimeout(timer);
+    // Let what the handlers wrote reach the server first.
+    try {
+      this._output.write("", () => process.exit(0));
+    } catch {
+      process.exit(0);
+    }
+  }
+
   // Tells the host what this script registered; called on every change.
   _declare() {
     this._request("declare_host", {
@@ -513,6 +651,8 @@ class Bot {
         this.account = message.account ?? null;
         this.spaces = Array.isArray(message.spaces) ? message.spaces : [];
         this._emit("hello", message);
+        // Declared jobs replace the ones an earlier run declared (the hello counts those).
+        if (this._hasDeclaredCrons() || message.declared_crons > 0) this._declareCrons();
         // The host forgets declarations when a script starts; register them again.
         if (this._componentHandlers.size > 0 || this._methodDeclarations.length > 0) {
           this._declare();
@@ -525,6 +665,14 @@ class Bot {
         if (typeof message.event === "string" && message.event) {
           if (message.event === "interaction") {
             this._dispatchInteraction(message);
+            return;
+          }
+          if (message.event === "tick") {
+            this._dispatchTick(message);
+            return;
+          }
+          if (message.event === "stop") {
+            this._handleStop(message);
             return;
           }
           this._emit(message.event, message);

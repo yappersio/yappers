@@ -2,9 +2,12 @@
 
 To keep mailbox allocations private, add `--allow-account <account ID>` to the installer command.
 Repeat it for each account. Find your ID in Settings > Mailbox > Advanced. Friends still deliver
-with their grants without signing up here. With no list, signup is open. Upgrades preserve the
-saved list; passing the option again replaces it. The mailbox binary accepts the same repeatable
-option. Restart the service after changing its list; removed accounts cannot use their allocation.
+with their grants without signing up here. With no list, signup is open (`--mode public`); a list
+means `--mode private`, which the installer passes to the mailbox (the mailbox refuses a list
+without it) and saves with the list. If a saved private mailbox ever has no accounts left, the
+installer stops instead of starting it public; `--mode public` opens it on purpose. Upgrades
+preserve the saved list; passing the option again replaces it. Restart the service after
+changing its list; removed accounts cannot use their allocation.
 
 After account setup, open **Settings > Mailbox > Advanced** on your main device.
 Choose **My server**, or the recommended **My server + one Yappers mailbox**, and
@@ -29,35 +32,42 @@ To run the same services with Docker instead, see the
   The relay stores nothing.
 - Traffic: text costs little. Calls and files between devices that cannot connect directly
   pass through the relay. The configured limit is 2 MiB/s received from each client connection,
-  with an 8 MiB burst; it does not cap the server's total egress.
-- Optionally a DNS name (`--domain`) with an A record (and AAAA for IPv6) pointing at the
-  server. Without one the installer uses a free `sslip.io` name made from the server's IPv4
-  address, such as `203-0-113-7.sslip.io`. sslip.io is a public DNS service that answers such
-  names with the address in them; a real domain is better for long-term use, because a new
-  address means a new name, and every device must then add the new server link.
+  with an 8 MiB burst; it does not cap the server's total egress. For that reason the relay
+  accepts only the endpoints you list (see "Who may use the relay"); a public relay is opt-in.
+- A DNS name (`--domain`) with an A record (and AAAA for IPv6) pointing at the server. Without
+  one the installer stops: a name made from the IPv4 address (`203-0-113-7.sslip.io`) would go
+  into your server link and the mailbox's signed descriptor, so every contact, and anyone who
+  asks your mailbox, would learn this server's IP address. If you accept that, say so with
+  `--dns-suffix sslip.io` (or `nip.io`); the installer then warns on every run. A real domain
+  hides the address and survives an address change.
 
 ## Install
 
 ```bash
-(
-  set -e
-  version=v0.1.0 # choose the published release to install
-  base="https://github.com/yappersio/yappers/releases/download/$version"
-  curl --proto '=https' --tlsv1.2 -fsSLO "$base/SHA256SUMS"
-  curl --proto '=https' --tlsv1.2 -fsSLO "$base/selfhost-install.sh"
-  awk '$2 == "selfhost-install.sh" || $2 == "*selfhost-install.sh" {print}' SHA256SUMS | sha256sum -c -
-  sudo bash selfhost-install.sh --version "$version" --domain relay.example.org --email you@example.org
-)
+v=v0.0.2 # the published release tag to install
+b=https://github.com/yappersio/yappers-releases/releases/download/$v
+curl --proto '=https' --tlsv1.2 -fsSL -O "$b/selfhost-install.sh" -O "$b/SHA256SUMS" \
+  && grep -E ' \*?selfhost-install\.sh$' SHA256SUMS | sha256sum -c - \
+  && sudo bash selfhost-install.sh --version "$v" --domain relay.example.org --email you@example.org
 ```
 
-Leave out `--domain` to use the sslip.io name, and `--email` if you don't want Let's Encrypt
-to have a contact address. Other options: `--with-pkarr` (an address lookup server, below),
+The downloads come from the public releases repository `yappersio/yappers-releases` (the
+source repository stays private until the beta ends); the installer is the only file you run
+before its checksum is checked, and it checks every binary it fetches the same way. The
+one-liner stops at the first failed step, so a bad checksum runs nothing.
+
+Mailbox signup: by default anyone may sign up for a mailbox allocation (`--mode public`). Add
+`--mode private --allow-account <account ID>` (repeat the account option for each account) to
+restrict allocations to those accounts; friends still deliver with their grants. `--mode
+private` without an account ID is refused, and `--mode public` clears a saved list.
+
+Leave out `--email` if you don't want Let's Encrypt to have a contact address. Other options: `--with-pkarr` (an address lookup server, below),
 `--ip <public IPv4>` for a server behind NAT, `--dns-suffix nip.io`,
 `--yes` to skip the question before it changes anything. `install.sh --help` lists them.
 
 The installer checks the system, that the name points at this server and that the ports are
 free; downloads `iroh-relay`, `hub-mailbox` and, with `--with-pkarr`, `iroh-dns-server` from
-this repository's latest release (or `--version`), each checked against its `SHA256SUMS`, and
+the releases repository's latest release (or `--version`), each checked against its `SHA256SUMS`, and
 keeps the previous release binaries; gets a Let's Encrypt
 certificate and keeps it renewed; writes the configuration to `/etc/yappers` and hardened
 systemd services (`yappers-relay`, `yappers-mailbox`, `yappers-pkarr`); and checks that they
@@ -107,6 +117,20 @@ health check or diagnostic is unavailable. Server commands require root (includi
 and `status`, which read protected service data); help and the menu itself do not.
 Without arguments and without a terminal on stdin, the CLI prints help.
 
+## Who may use the relay
+
+`iroh-relay` 1.3.0 has no total egress or connection cap, so the installer's cap is an access
+list: the relay lets only the listed endpoints relay (`access.allowlist` in
+`/etc/yappers/relay.toml`). The mailbox's own endpoint is added automatically after its first
+start; add your devices with `--relay-allow-endpoint <endpoint ID>` (repeatable; the ID is in
+Settings > Connections on a device). Strangers cannot then spend your uplink. The cost: friends
+cannot reach you *through your relay*; they still reach you directly and through the mailbox.
+`--public-relay` opens the relay to everyone (`--private-relay` closes it again): do that only
+on a server whose bandwidth you can give away, and consider a host shaper such as `tc` to cap its
+total rate. IPv6 sources are limited per /64 by the firewall below; the rules only see *new*
+connections, so a flow that is already established (a QUIC call) is not limited by them, and
+per-connection limits are the app's and the relay's `rx` limit's job.
+
 ## What it opens
 
 | Port | Protocol | Service |
@@ -118,7 +142,7 @@ Without arguments and without a terminal on stdin, the CLI prints help.
 | 8443 | TCP | pkarr server, only with `--with-pkarr` |
 
 An nftables table (`inet yappers`, loaded by `yappers-firewall.service`) limits new connections
-per address on these ports: 30 a second (burst 60) on the web ports, 50 (100) on 7842, 20 (40)
+per source on these ports (an IPv4 address, or an IPv6 /64): 30 a second (burst 60) on the web ports, 50 (100) on 7842, 20 (40)
 on 7843. It changes nothing else; SSH and every other port stay as they were. With ufw or
 firewalld active, the installer allows the ports there too. Open them in your provider's
 firewall as well. Relay and pkarr metrics stay on loopback (9090 and 9117). The mailbox has no HTTP health or metrics listener.
@@ -190,11 +214,11 @@ on UDP 7843. It needs `install.sh`, `time-sync.sh`, `uninstall.sh` and `yappers-
 so copy the whole `deploy/selfhost` folder to the server:
 
 ```bash
-# A relay node (relay + pkarr) built from crates.io, the host locked down:
-sudo bash relay-node.sh --domain us-1.relay.yappers.io --email ops@yappers.io --binaries build --harden
-# With the mailbox, built from a source archive:
+# A relay node (relay + pkarr) from the release, the host locked down:
+sudo bash relay-node.sh --domain us-1.relay.yappers.io --email ops@yappers.io --harden
+# With the mailbox, pinned to one release (or dir:<folder> for ready binaries):
 sudo bash relay-node.sh --domain eu-2.relay.yappers.io --email ops@yappers.io --with-mailbox \
-  --binaries build:/root/hub-src-<commit>.tar.gz     # or build:<git-ref>, dir:<folder>, release
+  --version v0.0.2
 ```
 
 Project nodes are named `<region>-<n>.relay.yappers.io` (`eu-1`, `us-1`, `us-2`, `ap-1`); the
@@ -217,20 +241,14 @@ iroh-dns-server's `/healthcheck`, the listening ports, `timedatectl` NTP sync, t
 expiry, and the mailbox's current invocation startup and catalog output. It ends with the relay URL and pkarr URL
 for `BUNDLED_RELAY_URLS` and `BUNDLED_PKARR_RELAY_URLS`, and the mailbox route.
 
-Binaries: `release` downloads them from this repository's release, checked against
-`SHA256SUMS`. `dir:<folder>` takes ready binaries from a folder. `build` builds the relay and
-pkarr server on the server from crates.io, with no Yappers source: rustup into `/root/.cargo`
-(Rust 1.91.0) and `cargo install --locked` of `iroh-relay` (feature `server`) and
-`iroh-dns-server` at 1.3.0 (`IROH_SERVERS_VERSION`). `build:<tarball>` (a `git archive` of the
-repository) or `build:<git-ref>` (cloned from `--source-repo`) also builds `hub-mailbox` from that
-source with `cargo build --release --locked -p hub-mailbox`, with the source's
-`rust-toolchain.toml`; a source whose `Cargo.lock` has another `iroh-relay` is refused, and
-`--with-mailbox` needs one of these two. Builds live in `/root/yappers-build`.
+Binaries: `release` (the default) downloads `iroh-relay`, `iroh-dns-server` and, with
+`--with-mailbox`, `hub-mailbox` from the public releases repository `yappersio/yappers-releases`
+(the latest release, or `--version`), each checked against the release's `SHA256SUMS`.
+`dir:<folder>` takes ready binaries from a folder. There is no build on the server and no
+source is needed.
 
 Every VPS: each binary must be built for this host's CPU (x86_64 or aarch64, read from its ELF
-header), else the script stops and names both. A build runs one cargo job per 2 GiB of memory
-with swap, and when memory with swap is under 6 GiB it adds a swap file (`/swapfile-yappers`,
-also in `/etc/fstab`) if the disk has room; the question before anything changes lists both.
+header), else the script stops and names both.
 
 `--harden` (off by default; saved, `--no-harden` stops managing it and undoes nothing) also
 locks the host down. When root has a key in `/root/.ssh/authorized_keys`, SSH takes keys only
@@ -250,18 +268,20 @@ a mailbox startup refusal leaves its identity and store files untouched. `yapper
 
 ## Maintainers
 
-A server release must carry the three Linux binaries for x86_64 and aarch64:
-`hub-mailbox-linux-<arch>` from the tagged source, and `iroh-relay-linux-<arch>` /
-`iroh-dns-server-linux-<arch>` at the source's pinned `IROH_SERVERS_VERSION`.
-Include `hub-mailbox.service` and checksum entries for every server asset.
+A server release must carry the Linux binaries for x86_64 and aarch64, named
+`hub-mailbox-linux-<arch>`, `iroh-relay-linux-<arch>`, `iroh-dns-server-linux-<arch>`,
+`hub-push-gateway-linux-<arch>` and `yappers-server-<arch>-unknown-linux-gnu` (with its `.sig`,
+and `VERSION`), plus `hub-mailbox.service` and checksum entries for every server asset.
+The release workflow's `server-binaries` job builds them (`iroh-relay` and `iroh-dns-server`
+with `cargo install --locked` at `IROH_SERVERS_VERSION`, the rest from the tagged source);
+`deploy/release/build-server-binaries.sh` does the same locally on a Linux machine.
 
 Run `bash deploy/selfhost/package-helpers.sh <release-asset-directory>` from the
 same source commit. It packages `selfhost-install.sh`, `selfhost-uninstall.sh`,
 `selfhost-time-sync.sh`, `selfhost-relay-node.sh`, and `selfhost-yappers-relay`;
 it adds/replaces their SHA256SUMS entries while preserving binary entries. The
 release workflow attaches this helper set from its checked-out source commit to
-the owner-reviewed draft. The server publisher must supply its binary assets
-and entries too; the desktop build job does not build server binaries.
+the owner-reviewed draft. The `server-binaries` job supplies the binary assets and their entries.
 
 Installation, reinstall and upgrade select one tag and fetch helpers from that
 release's assets, verifying the complete set before installation or execution.
@@ -270,7 +290,7 @@ existing binaries instead of trusting an executable bit. Missing helper assets,
 missing checksums, or a mismatched digest fail closed: pre-release has no main
 fallback, migration or compatibility period. Publish the full asset set before
 deploying. Checksums bind the files to the trusted release origin; they are not
-an independent publisher signature. Source/dir node builds keep the explicitly
+an independent publisher signature. `dir:` node installs keep the explicitly
 operator-supplied local helper tree.
 
 Run the Bash helper harness without root or network access:

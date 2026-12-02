@@ -121,7 +121,7 @@ impl DesktopState {
         link_or_code: &str,
         dial: ScopedPreviewDial,
     ) -> Result<ScopedJoinPreview, DesktopStateError> {
-        let now = now_ms()?;
+        let now = now_ms();
         if link_or_code.len() > MAX_PREVIEW_INPUT_BYTES {
             return Ok(ScopedJoinPreview {
                 link: None,

@@ -13,7 +13,7 @@
 mod identity;
 mod platform;
 mod runtime;
-pub use runtime::{HostedService, ServeError, ServeOptions};
+pub use runtime::{HostedService, ServeError, ServeOptions, acknowledge_clock_correction};
 #[cfg(test)]
 mod tests;
 

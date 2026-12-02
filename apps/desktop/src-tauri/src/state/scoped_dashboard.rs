@@ -148,7 +148,7 @@ impl DesktopState {
         device.lock();
         let spaces = result.map_err(map_scoped_projection_error)?;
         // Keep signed author times within this display clock and JavaScript's exact integer range.
-        let now = now_ms()?.min(MAX_JS_SAFE_INTEGER);
+        let now = now_ms().min(MAX_JS_SAFE_INTEGER);
         Ok(ScopedSpacesDashboardResponse {
             account_id: encode_id(identity.account_id().as_bytes()),
             spaces: spaces

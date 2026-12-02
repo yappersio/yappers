@@ -303,7 +303,8 @@ impl ScopedRoomUseCases {
             channel_id: thread.channel_id,
             creator: thread.creator,
             created_at_ms: thread.created_at_ms,
-            title: thread.title.as_str().to_owned(),
+            // External findings 5, B14: the title is masked as message text is.
+            title: self.masked(state, thread.title.as_str()),
             archived: thread.archived || inactive,
             locked: thread.locked,
             hidden: thread.hidden,

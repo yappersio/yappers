@@ -645,10 +645,7 @@ fn authenticate_requester(
 
 fn system_now_ms() -> Result<u64, ManifestRefreshNetworkError> {
     use hub_core::time::{ClockError, unix_now_ms};
-    unix_now_ms().map_err(|error| match error {
-        ClockError::BeforeEpoch => ManifestRefreshNetworkError::ClockUnavailable,
-        ClockError::Overflow => ManifestRefreshNetworkError::ClockOverflow,
-    })
+    unix_now_ms().map_err(|ClockError::Overflow| ManifestRefreshNetworkError::ClockOverflow)
 }
 
 fn require_accepted_contact(

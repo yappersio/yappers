@@ -14,7 +14,6 @@
 // account, never one person's latency to another.
 
 import type { ScopedPeerLink, ScopedSpacePresence } from "../../bridge/scopedPresenceBridge";
-import type { ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
 import type { ScopedVoiceParticipant } from "../../bridge/scopedVoiceBridge";
 import type { LinkEdge, LinkNode, LinkPath } from "../../shared/theme/decorSlots";
 
@@ -214,17 +213,6 @@ export function voiceChannelLiveSince(
     if (since === null || participant.sinceMs < since) since = participant.sinceMs;
   }
   return since;
-}
-
-/** The voice channel's number among the Space's voice channels, in list order, two digits ("01"). */
-export function voiceChannelNumber(
-  channels: readonly ScopedChannelSummary[],
-  channelId: string,
-): string | null {
-  const index = channels
-    .filter((channel) => channel.channelType === "voice")
-    .findIndex((channel) => channel.channelId === channelId);
-  return index === -1 ? null : String(index + 1).padStart(2, "0");
 }
 
 /** A Unix timestamp as a `performance.now()`-relative start for the voice clocks. */

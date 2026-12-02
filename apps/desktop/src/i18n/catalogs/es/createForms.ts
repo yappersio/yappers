@@ -68,6 +68,11 @@ export const createFormsMessages = {
     `El canal se creó, pero su tema no se guardó. ${reason} Configúralo en los ajustes del canal.`,
   slowModeSaveFailed: (reason: string) =>
     `El canal se creó, pero su modo lento no se guardó. ${reason} Configúralo en los ajustes del canal.`,
+  roomAppSetFailedTitle: "La sala se creó, pero su Yapp no se configuró",
+  roomAppSetFailedLine: "Abre la sala y pulsa Configurar app para reintentarlo.",
+  roomAppInstallerOnly:
+    "Solo quienes pueden instalar apps pueden elegir una Yapp aquí. Puedes crear la sala ahora y definir su Yapp más tarde.",
+  roomAppPickFirst: "Elige una Yapp para crear esta sala.",
 
   // Create channel: the type cards, the announcement's writers and the channel icon.
   channelKindLabel: (kind: "text" | "voice" | "announcement" | "app" | "forum"): string => {

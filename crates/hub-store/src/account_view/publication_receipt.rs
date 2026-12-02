@@ -175,7 +175,42 @@ mod tests {
                 .get(account.as_bytes().as_slice())
                 .unwrap()
                 .unwrap();
-            assert_eq!(value.value(), &5_u32.to_be_bytes());
+            assert_eq!(&value.value()[..4], &5_u32.to_be_bytes());
+            assert_eq!(value.value().len(), 12, "the anchor records when it rose");
+            let raised_at = u64::from_be_bytes(value.value()[4..].try_into().unwrap());
+            assert!(raised_at > 0 && raised_at <= hub_core::time::unix_now_ms_saturating());
+        }
+        // L17: the instant a raise records feeds the anchor every reduction uses: two days after
+        // the raise, the evidence a publication or a rebuild loads carries the caught-up anchor.
+        {
+            let two_days_ago =
+                hub_core::time::unix_now_ms_saturating() - 2 * 24 * 60 * 60 * 1000 - 1_000;
+            let write = store.database().begin_write().unwrap();
+            write
+                .open_table(crate::schema::ACCOUNT_CORE_ANCHORS)
+                .unwrap()
+                .remove(account.as_bytes().as_slice())
+                .unwrap();
+            crate::account_view::raise_core_anchor_at_in_write(&write, account, 5, two_days_ago)
+                .unwrap();
+            write.commit().unwrap();
+            let caught_up = 5 + 2 * hub_core::limits::CORE_GENERATION_CATCH_UP_PER_DAY;
+            assert_eq!(store.account_views().anchor_generation(account).unwrap(), 5);
+            assert_eq!(
+                store.account_views().reduction_anchor(account).unwrap(),
+                caught_up,
+                "the rebuild path reduces under the caught-up anchor"
+            );
+            let evidence = store
+                .account_views()
+                .load_checkpoint_candidate(account)
+                .unwrap();
+            assert_eq!(evidence.anchor_generation(), 5);
+            assert_eq!(
+                evidence.reduction_anchor(),
+                caught_up,
+                "the publication path reduces under the caught-up anchor"
+            );
         }
         assert!(first.matches(&view));
         assert!(store.account_views().receipt_is_current(&first).unwrap());

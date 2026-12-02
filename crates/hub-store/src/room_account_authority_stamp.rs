@@ -85,6 +85,34 @@ impl Store {
     }
 }
 
+impl Store {
+    /// [`Self::peer_account_authority_stamp`] of each of `peer_account_ids`,
+    /// in order, from one snapshot: what an off-lock rotation compares, under
+    /// its room's lock, with what it read before it sealed.
+    pub fn peer_account_authority_stamps(
+        &self,
+        local_account_id: AccountId,
+        peer_account_ids: &[AccountId],
+    ) -> Result<Vec<RoomAccountAuthorityStamp>, StoreError> {
+        let read = self.database().begin_read()?;
+        let frontiers = read.open_table(schema::PEER_GOVERNANCE_FRONTIER)?;
+        let manifests = read.open_table(schema::MANIFEST_STATE)?;
+        let mut stamps = Vec::with_capacity(peer_account_ids.len());
+        for peer_account_id in peer_account_ids {
+            let frontier_key = peer_governance::frontier_key(local_account_id, *peer_account_id);
+            stamps.push(RoomAccountAuthorityStamp {
+                governance_frontier: frontiers
+                    .get(frontier_key.as_slice())?
+                    .map(|value| value.value().to_vec()),
+                trusted_manifests: manifests
+                    .get(peer_account_id.as_bytes().as_slice())?
+                    .map(|value| value.value().to_vec()),
+            });
+        }
+        Ok(stamps)
+    }
+}
+
 fn raw_value(
     read: &redb::ReadTransaction,
     table: TableDefinition<&[u8], &[u8]>,

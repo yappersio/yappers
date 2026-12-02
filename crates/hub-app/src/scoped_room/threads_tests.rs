@@ -1199,3 +1199,53 @@ fn automod_counts_thread_messages_like_channel_messages() {
         [super::ScopedAutoModReason::Repeat]
     );
 }
+
+/// External findings 5, B14: a thread's title is Space text the word filter masks for every
+/// reader, as it masks a message's.
+#[test]
+fn a_thread_title_is_masked_by_the_word_filter() {
+    use hub_core::{
+        bounded::BoundedString,
+        room_scoped_control::{RoomWordFilterAction, RoomWordFilterEntry, RoomWordFilterMatch},
+    };
+    let owner = TestAccount::create("threads-title-filter-owner");
+    let member = TestAccount::create("threads-title-filter-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, 6_000);
+    let rule = super::word_filter::ScopedWordFilterRule {
+        entries: vec![RoomWordFilterEntry {
+            text: BoundedString::new("salak".to_owned()).expect("an entry"),
+            match_mode: RoomWordFilterMatch::PREFIX,
+            action: RoomWordFilterAction::MASK,
+        }],
+        presets: Vec::new(),
+        hold_days: 7,
+    };
+    owner
+        .app
+        .scoped_rooms()
+        .set_word_filter(owner.device(), room_id, &rule, 6_050)
+        .expect("set the word filter");
+    catch_up(&owner, &member, room_id, channel_id);
+    let anchor = send(&member, room_id, channel_id, "topic", None, None, 6_100).unwrap();
+    member
+        .app
+        .scoped_rooms()
+        .create_thread(
+            member.device(),
+            room_id,
+            channel_id,
+            anchor,
+            "salak talk",
+            6_150,
+        )
+        .unwrap();
+    catch_up(&member, &owner, room_id, channel_id);
+    for account in [&owner, &member] {
+        let threads = account
+            .app
+            .scoped_rooms()
+            .channel_threads(account.device(), room_id, channel_id, 6_300)
+            .unwrap();
+        assert_eq!(threads[0].title, "*** talk");
+    }
+}

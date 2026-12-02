@@ -1,20 +1,24 @@
 # syntax=docker/dockerfile:1
-# yappers-server from this workspace, built with the repository's pinned toolchain. The server
-# build has no GUI (hub-desktop without its `gui` feature): no webkit or GTK at build or run time.
-#
-# The build context excludes .git, so pass the commit the binary reports:
-#   docker build --build-arg SOURCE_COMMIT=$(git rev-parse HEAD) -f deploy/docker/server.Dockerfile .
-FROM rust:1.91-bookworm AS build
-ARG SOURCE_COMMIT
-WORKDIR /src
-# The context includes bots/: the SDKs are compiled into the binary.
-COPY . .
-RUN test -n "${SOURCE_COMMIT}" \
-        || { echo "pass --build-arg SOURCE_COMMIT=\$(git rev-parse HEAD)" >&2; exit 1; } \
- && printf '%s\n' "${SOURCE_COMMIT}" > .source-commit \
- && cargo build --release --locked -p yappers-server
+# yappers-server from the Yappers release, verified with the release's Ed25519 signature (the
+# check deploy/server/install.sh makes). The server build has no GUI: no webkit or GTK. No
+# source is needed. Build with the context deploy/docker and --build-arg VERSION=<release tag>.
+# Pin the base for releases: --build-arg DEBIAN_IMAGE=debian:stable-slim@sha256:<digest>
+ARG DEBIAN_IMAGE=debian:stable-slim
 
-FROM debian:bookworm-slim
+FROM ${DEBIAN_IMAGE} AS fetch
+ARG TARGETARCH
+ARG VERSION
+ARG RELEASES_REPO
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl openssl \
+ && rm -rf /var/lib/apt/lists/*
+COPY fetch-release.sh /usr/local/bin/fetch-release.sh
+RUN fetch-release.sh signed /out/yappers-server
+
+FROM ${DEBIAN_IMAGE}
+ARG VERSION
+LABEL org.opencontainers.image.title="yappers-server" \
+      org.opencontainers.image.version="${VERSION}"
 # Bots run as child processes: node for JavaScript bots, python3 for Python bots.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates nodejs python3 \
@@ -29,8 +33,7 @@ RUN for n in $(seq 1 32); do \
            --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "yappers-bot-$n"; \
     done \
  && install -d -m 0711 /var/lib/yappers-server
-COPY --from=build /src/target/release/yappers-server /usr/local/bin/yappers-server
-RUN chmod 0755 /usr/local/bin/yappers-server
+COPY --from=fetch /out/yappers-server /usr/local/bin/yappers-server
 
 # Config (the control address) and data (each bot's encrypted account and package) are
 # separate folders in one volume; the key file comes from a secret, never from the volume.

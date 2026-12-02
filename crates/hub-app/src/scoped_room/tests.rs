@@ -4629,7 +4629,7 @@ fn owner_creates_renames_and_archives_category() {
 }
 
 /// ADR 0055 plan slice S20: `create_category`'s own "append at the end"
-/// rule ([`super::authoring::next_category_order_key`]) -- a second
+/// rule ([`super::authoring::next_category_placements`]) -- a second
 /// category sorts strictly after the first with no neighbours supplied.
 #[test]
 fn categories_append_at_the_end_in_creation_order() {
@@ -5005,11 +5005,11 @@ fn move_channel_rejects_a_neighbor_in_a_different_bucket() {
     }
 }
 
-/// ADR 0055 plan slice S20: `OrderKey::between`'s `NotOrdered` precondition
-/// failure -- the resolved `after`/`before` keys are no longer strictly
-/// ordered -- folds into the same [`ScopedRoomError::OrderKeyBoundReached`]
-/// refusal as a genuinely exhausted key
-/// (`authoring::resolve_move_order_key`'s own doc explains why). Two
+/// ADR 0055 plan slice S20: neighbours that are no longer strictly ordered
+/// -- and not adjacent in the current `(key, id)` order either, so no
+/// respacing can honour them -- are refused as
+/// [`ScopedRoomError::OrderKeyBoundReached`]
+/// (`authoring::plan_move`'s own doc explains why). Two
 /// channels moved with no stated neighbours land on the identical seed key,
 /// which is the cheapest way to reach this precondition failure for real
 /// rather than only by assertion.
@@ -5295,6 +5295,119 @@ fn move_channel_repairs_equal_keys_and_moves_in_every_direction() {
         )
         .unwrap();
     assert_eq!(order(), vec![low, fresh, high]);
+}
+
+/// External findings round 4, #1: a move toward the lower neighbour of a
+/// fresh between-key, and a long run of moves to the top, both keep
+/// working instead of locking the order.
+#[test]
+fn moves_never_run_out_of_order_keys() {
+    let owner = TestAccount::create("order-key-exhaustion");
+    let rooms = owner.app.scoped_rooms();
+    let device = owner.device();
+    let room_id = rooms.create_space(device, "Space", 1_000).unwrap().room_id;
+    let [a, b, c, d] = ["a", "b", "c", "d"]
+        .map(|name| rooms.create_channel(device, room_id, name, 1_010).unwrap());
+    let order = || {
+        rooms
+            .channels(room_id)
+            .unwrap()
+            .into_iter()
+            .map(|channel| channel.channel_id)
+            .collect::<Vec<_>>()
+    };
+    let mut now = 1_100;
+    let mut place = |channel_id, after, before| {
+        now += 1;
+        rooms
+            .move_channel(
+                device,
+                room_id,
+                channel_id,
+                None,
+                ScopedChannelNeighbors { after, before },
+                now,
+            )
+            .unwrap();
+    };
+    place(c, Some(a), Some(b));
+    place(d, Some(a), Some(c));
+    assert_eq!(order(), vec![a, d, c, b]);
+
+    for _ in 0..120 {
+        let listed = order();
+        let last = *listed.last().unwrap();
+        place(last, None, Some(listed[0]));
+        let mut expected = vec![last];
+        expected.extend_from_slice(&listed[..listed.len() - 1]);
+        assert_eq!(order(), expected);
+    }
+}
+
+/// Review follow-up: respacing re-places siblings only to move their keys.
+/// A sibling whose stored category is archived (so it reads as
+/// uncategorised) keeps that stored category rather than being rewritten
+/// to the bucket the move targets.
+#[test]
+fn respacing_keeps_each_siblings_stored_category() {
+    let owner = TestAccount::create("order-key-respace-category");
+    let rooms = owner.app.scoped_rooms();
+    let device = owner.device();
+    let room_id = rooms.create_space(device, "Space", 1_000).unwrap().room_id;
+    let [x, y, z] =
+        ["x", "y", "z"].map(|name| rooms.create_channel(device, room_id, name, 1_010).unwrap());
+    let category = rooms
+        .create_category(device, room_id, "Old", 1_020)
+        .unwrap();
+    let anywhere = ScopedChannelNeighbors {
+        after: None,
+        before: None,
+    };
+    rooms
+        .move_channel(device, room_id, x, Some(category), anywhere, 1_030)
+        .unwrap();
+    rooms
+        .archive_category(device, room_id, category, 1_040)
+        .unwrap();
+    // x now reads as uncategorised on the seed key; so does y: a tie.
+    rooms
+        .move_channel(device, room_id, y, None, anywhere, 1_050)
+        .unwrap();
+    let (low, high) = if x < y { (x, y) } else { (y, x) };
+    rooms
+        .move_channel(
+            device,
+            room_id,
+            z,
+            None,
+            ScopedChannelNeighbors {
+                after: Some(low),
+                before: Some(high),
+            },
+            1_060,
+        )
+        .expect("respace the tied pair");
+    let listed: Vec<_> = rooms
+        .channels(room_id)
+        .unwrap()
+        .into_iter()
+        .map(|channel| channel.channel_id)
+        .collect();
+    assert_eq!(listed, vec![low, z, high]);
+    let state = governance::state(&owner.app, room_id).unwrap();
+    assert_eq!(
+        state
+            .channel_placement(x)
+            .and_then(|placement| placement.category_id),
+        Some(category),
+        "x was re-placed only to move its key"
+    );
+    assert_eq!(
+        state
+            .channel_placement(y)
+            .and_then(|placement| placement.category_id),
+        None
+    );
 }
 
 /// ADR 0055 plan slice S21/S18: `edit_text` and `delete_message` each

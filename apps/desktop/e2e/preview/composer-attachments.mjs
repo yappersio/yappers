@@ -7,8 +7,8 @@
 // oversized paste, a path that is no absolute file.
 
 const MAX_FILES = 8;
-/** `PASTED_ATTACHMENT_MAX_BYTES`. */
-const PASTE_MAX_BYTES = 32 * 1024 * 1024;
+/** `hub_app::SCOPED_ATTACHMENT_MAX_FILE_BYTES`, the attachment content bound. */
+const PASTE_MAX_BYTES = 1_048_576 * 65_536 - 366;
 /** A selection lives this long after it last changed (the backend's is ten minutes). */
 const LIFETIME_MS = 10 * 60_000;
 
