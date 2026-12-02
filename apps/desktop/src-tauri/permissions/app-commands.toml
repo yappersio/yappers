@@ -550,6 +550,7 @@ permissions = [
   "allow-space-join-link-code",
   "allow-space-short-codes",
   "allow-space-template-link-fetch",
+  "allow-stage-forwarded-attachment",
   "allow-stage-pasted-attachment",
   "allow-stage-restore-account-backup",
   "allow-start-account-restore-empty",
