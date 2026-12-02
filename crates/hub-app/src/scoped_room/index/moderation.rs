@@ -605,7 +605,7 @@ impl IndexBatch<'_> {
             }
         }
         if exempt || !moderation.has_pacing_settings() {
-            return Ok(None);
+            return self.onboarding_cover(row, &heads, &state);
         }
         let (seconds, minutes) = self.pacing_at(lane.at(row.seq), row.created_at_ms)?;
         if seconds > 0 {
@@ -620,7 +620,56 @@ impl IndexBatch<'_> {
         {
             return Ok(Some(ModerationCover::NewMemberWait));
         }
-        Ok(None)
+        self.onboarding_cover(row, &heads, &state)
+    }
+
+    /// Space onboarding: a create of a membership the gate held when it was
+    /// signed -- by the onboarding version in force at its signed time or
+    /// its anchor ([`hub_room::SpaceModeration::onboarding_for`]) and the
+    /// incarnation's acceptances -- has no effect, unless its author held
+    /// `manage_space` where it rests (the owner and Admins always do). Read
+    /// last, so every other rule covers first: only content the gate alone
+    /// covers keeps its object ([`Self::object_moderated`]), so an acceptance
+    /// arriving after the content shows it.
+    fn onboarding_cover(
+        &mut self,
+        row: &ContentRow,
+        heads: &[RoomOperationId],
+        state: &GovernanceState,
+    ) -> Result<Option<ModerationCover>, ScopedRoomError> {
+        let moderation = state.moderation();
+        let lane = &row.chain.lane;
+        if moderation.onboarding().is_none() {
+            return Ok(None);
+        }
+        let Some(joined_at_ms) = state.joined_at(lane.membership) else {
+            return Ok(None);
+        };
+        // The version in force: by signed time, or a newer one the create's
+        // anchor holds, so a create backdated under a re-ask it had seen is
+        // judged by that re-ask.
+        let (app, room_id) = (self.app, self.room_id);
+        let Some(version) = moderation.onboarding_for(row.created_at_ms, |version| {
+            governance::anchor_holds(app, room_id, heads, version)
+        })?
+        else {
+            return Ok(None);
+        };
+        if !moderation.onboarding_pending_under(
+            version,
+            lane.membership,
+            joined_at_ms,
+            row.created_at_ms,
+        ) || self.held_at(
+            lane.at(row.seq),
+            heads,
+            state,
+            RoomPermissions::MANAGE_SPACE,
+            false,
+        )? {
+            return Ok(None);
+        }
+        Ok(Some(ModerationCover::OnboardingPending))
     }
 }
 
@@ -871,6 +920,10 @@ impl IndexBatch<'_> {
         if create.kind != ContentKind::Create || create.standing != ContentStanding::Effective {
             return Ok(false);
         }
-        Ok(self.moderation_cover(create_id, &create)?.is_some())
+        // The onboarding gate alone keeps the object: an acceptance that
+        // arrives later shows the content.
+        Ok(self
+            .moderation_cover(create_id, &create)?
+            .is_some_and(|cover| cover != ModerationCover::OnboardingPending))
     }
 }

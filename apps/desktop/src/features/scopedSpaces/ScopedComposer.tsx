@@ -68,6 +68,7 @@ import { useComposerPaste } from "../composer/useComposerPaste";
 import { useFileDrop } from "../composer/useFileDrop";
 import { useMentionSuggest } from "../composer/useMentionSuggest";
 import { useReplyStrip } from "../composer/useReplyStrip";
+import { OnboardingPendingBar } from "./onboarding/OnboardingPendingBar";
 
 import {
   discardScopedAttachmentSelection,
@@ -924,6 +925,10 @@ export function ScopedComposer({
   const tooLarge: ComposerFeedback | null = utf8ByteLength(value) > SCOPED_MESSAGE_MAX_BYTES
     ? { tone: "danger", text: messages.messages.draftTooLarge }
     : null;
+
+  if (paced !== null && paced.pace === "onboardingPending") {
+    return <OnboardingPendingBar spaceId={spaceId} channelId={channelId} />;
+  }
 
   if (readOnly) {
     return (

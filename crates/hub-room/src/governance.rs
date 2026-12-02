@@ -724,6 +724,8 @@ pub(super) fn action_kind(
         Action::ChannelSlowModeSet(_) => "ChannelSlowModeSet",
         Action::NewMemberWaitSet(_) => "NewMemberWaitSet",
         Action::MemberTimedOut(_) => "MemberTimedOut",
+        Action::OnboardingSet(_) => "OnboardingSet",
+        Action::OnboardingAccepted(_) => "OnboardingAccepted",
         Action::SpaceJoinGuardSet(_) => "SpaceJoinGuardSet",
         Action::JoinLinkCreated(_) => "JoinLinkCreated",
         Action::JoinLinkRevoked(_) => "JoinLinkRevoked",

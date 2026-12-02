@@ -1845,7 +1845,8 @@ pub(super) fn content_neutral(operation: &SignedRoomScopedOperation) -> bool {
 
 /// The channels whose shown messages a moderation record among `operations`
 /// changes (P-MODERATION-SCALE): a prune's or slow mode's own, and every
-/// channel `state` holds for a purge or the new-member wait.
+/// channel `state` holds for a purge, the new-member wait, a timeout or the
+/// onboarding gate.
 fn moderated_channels(
     state: &GovernanceState,
     operations: &[SignedRoomScopedOperation],
@@ -1856,7 +1857,9 @@ fn moderated_channels(
             Ok(
                 DecodedRoomScopedControlAction::MemberPurged(_)
                 | DecodedRoomScopedControlAction::NewMemberWaitSet(_)
-                | DecodedRoomScopedControlAction::MemberTimedOut(_),
+                | DecodedRoomScopedControlAction::MemberTimedOut(_)
+                | DecodedRoomScopedControlAction::OnboardingSet(_)
+                | DecodedRoomScopedControlAction::OnboardingAccepted(_),
             ) => channels.extend(state.channels().map(|(channel_id, _)| channel_id)),
             Ok(
                 DecodedRoomScopedControlAction::ContentPruned(_)
@@ -5254,6 +5257,12 @@ impl<'a> IndexBatch<'a> {
                 match decode_room_scoped_control_action(operation) {
                     Ok(DecodedRoomScopedControlAction::TargetInviteAccepted(action)) => {
                         Some(action.target_account_id)
+                    }
+                    // Space onboarding: an acceptance lifts the gate from
+                    // its author's content, which is judged again; the
+                    // Space's onboarding itself takes the broad path.
+                    Ok(DecodedRoomScopedControlAction::OnboardingAccepted(_)) => {
+                        Some(operation.unsigned.id_body.author_account_id)
                     }
                     Ok(DecodedRoomScopedControlAction::RoleAssigned(action)) => {
                         Some(action.subject_account_id)

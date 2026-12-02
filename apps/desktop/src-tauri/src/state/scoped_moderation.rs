@@ -184,6 +184,7 @@ pub(super) const fn scoped_send_pace_name(pace: ScopedSendPace) -> &'static str 
         ScopedSendPace::SlowMode => "slowMode",
         ScopedSendPace::NewMemberWait => "newMemberWait",
         ScopedSendPace::TimedOut => "timedOut",
+        ScopedSendPace::OnboardingPending => "onboardingPending",
     }
 }
 
@@ -655,7 +656,7 @@ impl DesktopState {
     /// The four writes' shared order (see this module's own doc): `author`
     /// runs under `self.operations` with the unlocked device and the time
     /// read there.
-    async fn scoped_moderation_write(
+    pub(super) async fn scoped_moderation_write(
         &self,
         author: impl FnOnce(&DeviceKeyBundle, u64) -> Result<RoomOperationId, ScopedRoomError>
         + Send

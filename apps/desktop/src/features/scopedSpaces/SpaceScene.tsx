@@ -129,6 +129,9 @@ import { jumpToScopedMessage, type ScopedJumpOutcome, type ScopedJumpTarget } fr
 import { clearScopedSearch, scopedSearchStore } from "./scopedSearchQuery";
 import { leaveOnScreen, showOnScreen } from "./scopedOnScreen";
 import { scopedMayInstallApps, scopedMayMirror, scopedSpaceCapabilities, usableScopedPermissions } from "./scopedSpaceCapabilities";
+import { onboardingGate } from "./onboarding/onboardingModel";
+import { SpaceOnboardingStage } from "./onboarding/SpaceOnboardingStage";
+import { useSpaceOnboardingStatus } from "./onboarding/useSpaceOnboardingStatus";
 import {
   fetchScopedChannelAccess,
   fetchScopedJoinRequests,
@@ -351,6 +354,13 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   const updateRequired = space?.updateRequired === true;
   const isOwner = (space?.isOwner ?? false) && !updateRequired;
   const isAdmin = (space?.isAdmin ?? false) && !updateRequired;
+  // A member who owes the Space's onboarding sees its steps in place of the channels. The owner and
+  // the Admins never owe it, and a status that cannot be read never holds the Space back.
+  const onboardingWatched =
+    active && space?.isMember === true && !space.archived && !isOwner && !isAdmin && !updateRequired && !unsynced;
+  const onboardingStatus = useSpaceOnboardingStatus(spaceId, onboardingWatched);
+  const owedOnboarding = onboardingWatched ? onboardingGate(onboardingStatus.status) : null;
+  const onboardingLoading = onboardingWatched && onboardingStatus.phase === "loading";
   const permissions = usableScopedPermissions(space);
   const capabilities = scopedSpaceCapabilities(space);
   const canManageChannels = capabilities.manageChannels;
@@ -1103,7 +1113,20 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
         </div>
       </section>
     );
-  } else if (channelsPhase === "loading") {
+  } else if (owedOnboarding !== null) {
+    // The steps are the whole stage: no channel list, header or side column behind them.
+    stageHeader = null;
+    nav = null;
+    stage = (
+      <SpaceOnboardingStage
+        spaceId={spaceId}
+        spaceName={name}
+        avatar={space?.avatar ?? null}
+        onboarding={owedOnboarding}
+        onChanged={onboardingStatus.refresh}
+      />
+    );
+  } else if (onboardingLoading || channelsPhase === "loading") {
     stage = <ScopedChannelLoading />;
   } else if (channelsPhase === "error") {
     stage = (
@@ -1375,7 +1398,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
     case "none":
       break;
   }
-  if (unsynced) context = null;
+  if (unsynced || owedOnboarding !== null) context = null;
 
   const settingsTarget = settingsChannelId === null ? undefined : channels.find((candidate) => candidate.channelId === settingsChannelId);
   const dialogs = (

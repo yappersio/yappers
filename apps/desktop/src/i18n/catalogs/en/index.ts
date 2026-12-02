@@ -59,6 +59,7 @@ import { forwardMessages } from "./forward";
 import { screenShareMessages } from "./screenShare";
 import { settingsMessages } from "./settings";
 import { sharedContentMessages } from "./sharedContent";
+import { spaceOnboardingMessages } from "./spaceOnboarding";
 import { spaceTemplatesMessages } from "./spaceTemplates";
 import { shellMessages } from "./shell";
 import { shortCodesMessages } from "./shortCodes";
@@ -134,6 +135,7 @@ export const enCatalog = isolateCatalog({
   iconPicker: iconPickerMessages,
   inviteFlow: inviteFlowMessages,
   viewer: viewerMessages,
+  spaceOnboarding: spaceOnboardingMessages,
   spaceTemplates: spaceTemplatesMessages,
   shell: shellMessages,
   syncStatus: syncStatusMessages,

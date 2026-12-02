@@ -511,6 +511,18 @@ pub(crate) const METADATA_ONLY: &[(&str, &str)] = &[
         "Space settings, roles, access or membership metadata only; no message content.",
     ),
     (
+        "scoped_space_onboarding",
+        "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_set_space_onboarding",
+        "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
+        "scoped_accept_space_onboarding",
+        "Space settings, roles, access or membership metadata only; no message content.",
+    ),
+    (
         "scoped_join_link_text",
         "link or code metadata only; no message content.",
     ),
@@ -1130,6 +1142,9 @@ pub(crate) const FREE: &[&str] = &[
     "scoped_join_guard",
     "scoped_recent_joins",
     "scoped_set_join_guard",
+    "scoped_space_onboarding",
+    "scoped_set_space_onboarding",
+    "scoped_accept_space_onboarding",
     "scoped_join_link_text",
     "scoped_join_links",
     "scoped_join_policy",

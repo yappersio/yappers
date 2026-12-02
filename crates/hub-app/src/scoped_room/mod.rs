@@ -298,6 +298,10 @@ mod moderation_pacing_tests;
 mod pacing;
 // 6e E3: what a newcomer on probation may post.
 mod probation;
+// Space onboarding: the welcome, rules and questions, and their acceptance.
+mod onboarding;
+#[cfg(test)]
+mod onboarding_tests;
 mod purge;
 // ADR 0055 plan slice S46g (O3): the channel objects this device holds
 // publications without, by entitlement or loss, and whose objects a peer
@@ -508,6 +512,10 @@ pub use join_link::{ScopedJoinLinkCreateError, ScopedJoinLinkOptions, ScopedJoin
 pub use join_preview::{
     ScopedJoinLinkKind, ScopedJoinPreview, ScopedJoinPreviewDetails, ScopedJoinPreviewLink,
     ScopedJoinPreviewStatus, ScopedJoinPreviewer, ScopedPreviewDial,
+};
+pub use onboarding::{
+    ScopedOnboarding, ScopedOnboardingDraft, ScopedOnboardingOption, ScopedOnboardingQuestion,
+    ScopedOnboardingStatus,
 };
 pub use probation::ScopedNewcomerRestriction;
 // `pub(crate)`: `crate::account_protocol_server` answers previews on its
@@ -947,6 +955,15 @@ pub enum ScopedRoomError {
     /// refusal when `account_id` already holds the role. The reducer would
     /// admit a second assignment, which changes nothing, so refusing it is
     /// the use case's own job, like a second ban's [`Self::AccountBanned`].
+    /// Space onboarding: a draft or an answer the onboarding cannot take --
+    /// a role that is no standing role of the Space, carries more than
+    /// taking part or is not offered, or text the record refuses.
+    #[error("the onboarding draft or answer is not valid")]
+    OnboardingInvalid,
+    /// Space onboarding: the onboarding was turned off or asks a newer
+    /// version than the one the member accepted; the flow reloads.
+    #[error("the Space's onboarding changed")]
+    OnboardingChanged,
     #[error("room {room_id:?} account {account_id:?} already holds the role")]
     RoleAlreadyAssigned {
         room_id: RoomId,
@@ -3334,6 +3351,7 @@ impl ScopedRoomUseCases {
         // Moderation pack: a Space in lockdown admits nobody, and every
         // member would hold this invite without effect.
         self.refuse_locked_down(&state, room_id)?;
+        onboarding::refuse_held(&state, account_id, now_ms)?;
         if state.is_banned(target_account_id) {
             return Err(ScopedRoomError::AccountBanned {
                 room_id,
@@ -3984,6 +4002,21 @@ impl ScopedRoomUseCases {
                 .moderation()
                 .pacing_versions(lane.channel_id)
                 .map(|version| version.operation_id);
+            // Space onboarding: the version in force and the incarnation's
+            // acceptances, so what it writes next is judged under the
+            // onboarding its device holds (`index`'s onboarding cover).
+            let onboarding = state
+                .moderation()
+                .onboarding()
+                .map(|version| version.operation_id)
+                .into_iter()
+                .chain(
+                    state
+                        .moderation()
+                        .onboarding_acceptances(lane.membership)
+                        .iter()
+                        .map(|acceptance| acceptance.operation_id),
+                );
             let losses = hub_room::lane_losses(state, &lane);
             for loss in losses
                 .into_iter()
@@ -3992,6 +4025,7 @@ impl ScopedRoomUseCases {
                 .chain(ownership)
                 .chain(filters)
                 .chain(pacing)
+                .chain(onboarding)
             {
                 if stale {
                     break;

@@ -1,0 +1,256 @@
+{
+  "format": "yappers-space-template",
+  "version": 1,
+  "name": "JDR fantasy",
+  "description": "Un monde de jeu de rôle avec régions, peuples et classes.",
+  "locale": "fr",
+  "categories": [
+    "Commence ici",
+    "Hors personnage",
+    "Le Royaume du Nord",
+    "La Forêt Sombre",
+    "La Cité du Port"
+  ],
+  "channels": [
+    {
+      "name": "regles",
+      "kind": "text",
+      "category": "Commence ici",
+      "topic": "Les lois du royaume. Lis-les avant de lancer les dés.",
+      "read_only_for": [
+        "@everyone"
+      ],
+      "writers": [
+        "Maître du jeu"
+      ]
+    },
+    {
+      "name": "legendes",
+      "kind": "text",
+      "category": "Commence ici",
+      "topic": "L'histoire, les cartes et les secrets du monde.",
+      "read_only_for": [
+        "@everyone"
+      ],
+      "writers": [
+        "Maître du jeu"
+      ]
+    },
+    {
+      "name": "discussion-hors-role",
+      "kind": "text",
+      "category": "Hors personnage",
+      "topic": "Sors un instant de l'histoire : questions, plaisanteries et organisation."
+    },
+    {
+      "name": "Feu de camp",
+      "kind": "voice",
+      "category": "Hors personnage"
+    },
+    {
+      "name": "taverne-croc-de-givre",
+      "kind": "text",
+      "category": "Le Royaume du Nord",
+      "topic": "Des foyers chaleureux et des rumeurs plus froides aux confins du royaume."
+    },
+    {
+      "name": "citadelle-de-la-couronne",
+      "kind": "text",
+      "category": "Le Royaume du Nord",
+      "topic": "Bannières, politique et salle du trône du Royaume du Nord."
+    },
+    {
+      "name": "mines-de-pic-de-fer",
+      "kind": "text",
+      "category": "Le Royaume du Nord",
+      "topic": "Salles naines, tunnels profonds et choses qui devraient rester enfouies."
+    },
+    {
+      "name": "clairiere-murmurante",
+      "kind": "text",
+      "category": "La Forêt Sombre",
+      "topic": "Clair de lune, brume et sentiers qui mènent rarement où tu l'attends."
+    },
+    {
+      "name": "antre-de-la-sorciere",
+      "kind": "text",
+      "category": "La Forêt Sombre",
+      "topic": "Une cabane de travers, un chaudron qui bouillonne et un marché à conclure."
+    },
+    {
+      "name": "donjon-englouti",
+      "kind": "text",
+      "category": "La Forêt Sombre",
+      "topic": "Pierre froide, chaînes rouillées et trésors pour les braves ou les fous."
+    },
+    {
+      "name": "taverne-mouette-salee",
+      "kind": "text",
+      "category": "La Cité du Port",
+      "topic": "Chansons, marins et une bagarre sur le point d'éclater."
+    },
+    {
+      "name": "place-du-marche",
+      "kind": "text",
+      "category": "La Cité du Port",
+      "topic": "Marchande, échange et garde la main sur ta bourse."
+    },
+    {
+      "name": "les-quais",
+      "kind": "text",
+      "category": "La Cité du Port",
+      "topic": "Les navires arrivent à l'aube. Toutes les cargaisons ne sont pas légales."
+    }
+  ],
+  "roles": [
+    {
+      "name": "Maître du jeu",
+      "color": "#c9a227",
+      "permissions": [
+        "add_reactions",
+        "attach_files",
+        "create_threads",
+        "delete_others_messages",
+        "invite",
+        "join_voice",
+        "kick",
+        "manage_threads",
+        "moderate_members",
+        "moderate_messages",
+        "pin_messages",
+        "send_in_threads",
+        "send_message",
+        "speak",
+        "stream",
+        "use_soundboard",
+        "view_channel"
+      ],
+      "hoist": true
+    },
+    {
+      "name": "Elfe",
+      "color": "#6fcf5a",
+      "permissions": []
+    },
+    {
+      "name": "Nain",
+      "color": "#b5651d",
+      "permissions": []
+    },
+    {
+      "name": "Humain",
+      "color": "#4f7cff",
+      "permissions": []
+    },
+    {
+      "name": "Orc",
+      "color": "#7a9a2e",
+      "permissions": []
+    },
+    {
+      "name": "Guerrier",
+      "color": "#d9534f",
+      "permissions": []
+    },
+    {
+      "name": "Mage",
+      "color": "#8e5bd9",
+      "permissions": []
+    },
+    {
+      "name": "Voleur",
+      "color": "#5a6470",
+      "permissions": []
+    },
+    {
+      "name": "Clerc",
+      "color": "#f4f1de",
+      "permissions": []
+    },
+    {
+      "name": "Rôdeur",
+      "color": "#1f7a6d",
+      "permissions": []
+    }
+  ],
+  "onboarding": {
+    "welcome": "Bienvenue, voyageur ! Le royaume d'Eldoria t'attend derrière ces portes. Choisis ton peuple et ta classe, puis entre dans l'histoire.",
+    "rules": [
+      "Reste dans ton personnage dans les salons des régions. Pour le reste, utilise la discussion hors rôle.",
+      "Respecte le Maître du jeu. Sa décision sur une scène est définitive.",
+      "Pas de métagaming : n'agis pas selon des choses que ton personnage ne peut pas savoir.",
+      "Pas de godmodding : ne décide jamais de ce qui arrive au personnage de quelqu'un d'autre.",
+      "Sois bienveillant. Nous sommes tous là pour raconter une histoire ensemble."
+    ],
+    "questions": [
+      {
+        "title": "Choisis ton peuple",
+        "multiple": false,
+        "required": true,
+        "options": [
+          {
+            "label": "Elfe",
+            "roles": [
+              "Elfe"
+            ]
+          },
+          {
+            "label": "Nain",
+            "roles": [
+              "Nain"
+            ]
+          },
+          {
+            "label": "Humain",
+            "roles": [
+              "Humain"
+            ]
+          },
+          {
+            "label": "Orc",
+            "roles": [
+              "Orc"
+            ]
+          }
+        ]
+      },
+      {
+        "title": "Choisis ta classe",
+        "multiple": false,
+        "required": true,
+        "options": [
+          {
+            "label": "Guerrier",
+            "roles": [
+              "Guerrier"
+            ]
+          },
+          {
+            "label": "Mage",
+            "roles": [
+              "Mage"
+            ]
+          },
+          {
+            "label": "Voleur",
+            "roles": [
+              "Voleur"
+            ]
+          },
+          {
+            "label": "Clerc",
+            "roles": [
+              "Clerc"
+            ]
+          },
+          {
+            "label": "Rôdeur",
+            "roles": [
+              "Rôdeur"
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
