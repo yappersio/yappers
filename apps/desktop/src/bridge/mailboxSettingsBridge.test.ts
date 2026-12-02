@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { getMailboxSettings, parseMailboxSource, parseMailboxSources, setMailboxSettings, testMailbox } from "./mailboxSettingsBridge";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 const SOURCE = { storeId: Array(16).fill(4), serviceKey: Array(32).fill(5), catalogEntry: [0, 128, 255] };
-const SETTINGS = { accountId: "a".repeat(64), canChange: true, pendingDevices: 0, status: "missing_catalog", deliveryHealth: "unavailable", choice: "operator", customSources: null, operatorAvailable: false, configuredStores: [], unavailableStores: [] };
+const SETTINGS = { accountId: "a".repeat(64), canChange: true, pendingDevices: 0, status: "missing_catalog", deliveryHealth: "unavailable", signup: null, choice: "operator", customSources: null, operatorAvailable: false, configuredStores: [], unavailableStores: [] };
 beforeEach(() => vi.mocked(invoke).mockReset());
 describe("current mailbox configuration bridge", () => {
   it("retains exact opaque entry bytes and checks explicit pin shapes", () => {
@@ -24,6 +24,15 @@ describe("current mailbox configuration bridge", () => {
     await expect(getMailboxSettings()).resolves.toEqual(settings);
     vi.mocked(invoke).mockResolvedValue({...settings, configuredStores:["a".repeat(64)]});
     await expect(getMailboxSettings()).rejects.toThrow();
+  });
+  it("reads the active signup solve as bits and a start time", async () => {
+    const signup = { bits: 16, startedAt: 1_700_000_000_000 };
+    vi.mocked(invoke).mockResolvedValue({ ...SETTINGS, signup });
+    await expect(getMailboxSettings()).resolves.toMatchObject({ signup });
+    for (const value of [{ bits: 64, startedAt: 1 }, { bits: 12 }, { bits: 12, startedAt: 1, store: "a" }, { bits: 12, startedAt: -1 }]) {
+      vi.mocked(invoke).mockResolvedValue({ ...SETTINGS, signup: value });
+      await expect(getMailboxSettings()).rejects.toThrow();
+    }
   });
   it("keeps unfinished account setup distinct from configured service pins", async () => {
     const pending = {...SETTINGS, status:"setup_pending", configuredStores:["a".repeat(32)]};

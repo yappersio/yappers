@@ -792,6 +792,7 @@ pub struct HubApp {
     /// Explicit installed/user-approved service trust, replaced by the settings owner.
     mailbox_catalog: Mutex<mailbox::configuration::MailboxConfiguration>,
     mailbox_resources: mailbox::resources::AccountResourceRegistry,
+    mailbox_signup: Arc<mailbox::progress::MailboxSignupStatus>,
     mailbox_acquisition: mailbox::acquisition::AcquisitionCoordinator,
     mailbox_control: mailbox::requests::ControlCoordinator,
     mailbox_foreground: std::sync::atomic::AtomicBool,
@@ -1285,6 +1286,7 @@ impl HubApp {
             summary_targets: device_catalog::SummaryTargetCache::default(),
             mailbox_catalog: Mutex::new(Default::default()),
             mailbox_resources,
+            mailbox_signup: Arc::new(mailbox::progress::MailboxSignupStatus::default()),
             mailbox_foreground: std::sync::atomic::AtomicBool::new(true),
             mobile_background: std::sync::atomic::AtomicBool::new(false),
             background_transfers: Arc::new(background_transfer::BackgroundTransfers::default()),

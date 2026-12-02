@@ -38,6 +38,8 @@ pub mod own_carrier;
 pub(crate) mod own_send;
 /// Advisory pairing targets and slot proposals released at the authenticated handoff.
 pub(crate) mod pairing;
+/// In-memory proof-of-work progress for mailbox signup readers.
+pub mod progress;
 /// Optional delivery/read receipt batching without receipt feedback loops.
 pub mod receipts;
 /// Durable category-specific receive preparation behind bounded blocking work.
