@@ -120,6 +120,10 @@ pub struct StoragePruneInput {
     pub target_bytes: Option<u64>,
     pub scope_key: Option<String>,
     pub kind: Option<String>,
+    /// Only report what would go: `removed` and `freed_bytes` count the
+    /// matching files and nothing is deleted.
+    #[serde(default)]
+    pub dry_run: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -219,7 +223,7 @@ impl DesktopState {
     }
 
     /// Removes what [`StoragePruneInput`] matches, oldest first, leaving every
-    /// last copy. Uses the same selection the screen previews.
+    /// last copy; a dry run only counts it.
     pub async fn storage_prune(
         &self,
         binding: LocalDeviceBinding,
@@ -242,6 +246,9 @@ impl DesktopState {
         };
         let source = snapshot_snapshot(snapshot);
         let candidates = prune_candidates(&source, filter);
+        if input.dry_run {
+            return Ok(prune_preview(&source, &candidates));
+        }
         let mut removed = 0_u64;
         let mut failed = 0_u64;
         let mut freed_bytes = 0_u64;
@@ -277,6 +284,18 @@ impl DesktopState {
             failed,
             freed_bytes,
         })
+    }
+}
+
+/// What a prune of `candidates` would remove, without removing anything.
+fn prune_preview(source: &StorageSnapshot, candidates: &[usize]) -> StoragePruneResponse {
+    StoragePruneResponse {
+        removed: candidates.len() as u64,
+        failed: 0,
+        freed_bytes: candidates
+            .iter()
+            .map(|index| source.files[*index].bytes)
+            .fold(0, u64::saturating_add),
     }
 }
 
@@ -624,4 +643,78 @@ fn decode_32(text: &str) -> Result<[u8; 32], &'static str> {
         .ok()
         .and_then(|bytes| bytes.try_into().ok())
         .ok_or("storage_changed")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(name: &str, bytes: u64, last_used_at_ms: u64, last_known_holder: bool) -> StorageFile {
+        StorageFile {
+            target: StorageTarget::Local {
+                relative_path: name.to_owned(),
+            },
+            kind: StorageKind::Attachments,
+            scope: StorageScope::Device,
+            chat_name: String::new(),
+            name: name.to_owned(),
+            media_type: "application/octet-stream".to_owned(),
+            bytes,
+            last_used_at_ms,
+            own_upload: false,
+            last_known_holder,
+            unshared: false,
+            removable: true,
+        }
+    }
+
+    #[test]
+    fn a_dry_run_counts_what_a_prune_would_remove_and_never_a_last_copy() {
+        let source = StorageSnapshot::from_parts(
+            vec![
+                file("old", 100, 10, false),
+                file("mine", 1_000, 5, true),
+                file("new", 50, 30, false),
+            ],
+            Vec::new(),
+            false,
+        );
+        let candidates = prune_candidates(
+            &source,
+            StoragePrune {
+                older_than_ms: Some(20),
+                target_bytes: None,
+                scope: None,
+                kind: None,
+            },
+        );
+        let preview = prune_preview(&source, &candidates);
+        assert_eq!(
+            (preview.removed, preview.failed, preview.freed_bytes),
+            (1, 0, 100)
+        );
+        let everything = prune_candidates(
+            &source,
+            StoragePrune {
+                older_than_ms: None,
+                target_bytes: Some(0),
+                scope: None,
+                kind: None,
+            },
+        );
+        assert_eq!(prune_preview(&source, &everything).freed_bytes, 150);
+    }
+
+    #[test]
+    fn the_dry_run_flag_is_optional_on_the_wire() {
+        let input: StoragePruneInput =
+            serde_json::from_str(r#"{"olderThanAgeMs":1,"targetBytes":null,"scopeKey":null,"kind":null}"#)
+                .unwrap();
+        assert!(!input.dry_run);
+        let input: StoragePruneInput = serde_json::from_str(
+            r#"{"olderThanAgeMs":null,"targetBytes":0,"scopeKey":null,"kind":null,"dryRun":true}"#,
+        )
+        .unwrap();
+        assert!(input.dry_run);
+    }
 }

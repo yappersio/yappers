@@ -242,6 +242,9 @@ enum StorageCommand {
         scope: Option<String>,
         #[arg(long)]
         kind: Option<String>,
+        /// Only count what would go; remove nothing.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Stop (or resume) resharing one file or a whole chat.
     Unshare {
@@ -1236,9 +1239,10 @@ async fn execute(paths: &Paths, bots: &Bots, request: Request) -> Result<String,
                     target_bytes,
                     scope,
                     kind,
+                    dry_run,
                 } => Ok(pretty(
                     &account
-                        .storage_prune(older_than_ms, target_bytes, scope, kind)
+                        .storage_prune(older_than_ms, target_bytes, scope, kind, dry_run)
                         .await
                         .map_err(|error| error.code)?,
                 )),
@@ -1888,6 +1892,7 @@ async fn storage_command(paths: &Paths, command: StorageCommand) -> Result<Strin
             target_bytes,
             scope,
             kind,
+            dry_run,
         } => (
             bot,
             StorageAction::Prune {
@@ -1895,6 +1900,7 @@ async fn storage_command(paths: &Paths, command: StorageCommand) -> Result<Strin
                 target_bytes,
                 scope,
                 kind,
+                dry_run,
             },
         ),
         StorageCommand::Unshare {
@@ -2617,9 +2623,22 @@ mod tests {
             Command::Storage {
                 command: StorageCommand::Prune {
                     ref older_than,
+                    dry_run: false,
                     ..
                 }
             } if older_than == "90d"
+        ));
+        assert!(matches!(
+            parse(&["storage", "prune", "dice", "--target-bytes", "0", "--dry-run"])
+                .unwrap()
+                .command,
+            Command::Storage {
+                command: StorageCommand::Prune {
+                    target_bytes: Some(0),
+                    dry_run: true,
+                    ..
+                }
+            }
         ));
         assert_eq!(parse_storage_age("12h").unwrap(), 43_200_000);
         assert_eq!(parse_storage_age("30d").unwrap(), 2_592_000_000);

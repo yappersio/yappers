@@ -332,8 +332,17 @@ whether it is the bot's own upload, a last copy, not reshared, or prunable.",
         Needs::AnySpace,
         "Remove this bot's local copies of one Space's files, oldest first: those unused for \
 `older_than_days` (30 by default), down to `target_bytes` when given. Own uploads and last copies \
-stay; a removed file is fetched again when needed. Needs the owner's approval by default.",
+stay; a removed file is fetched again when needed. Needs the owner's approval by default; \
+`dry_run` only reports what would go, removes nothing and needs no approval.",
     )),
+    idempotent(destructive(tool(
+        "storage_unshare",
+        Class::Admin,
+        Needs::AnySpace,
+        "Stop (or with `unshared: false` resume) passing this bot's copy of one Space file (its \
+`file` from storage_list) or of all the Space's files on to members who ask for it. Nothing is \
+deleted and it can be undone. Needs the owner's approval by default.",
+    ))),
     tool(
         "approval_status",
         Class::Read,
@@ -827,6 +836,26 @@ fn storage_scope(space: &str) -> String {
     format!("space:{space}")
 }
 
+/// Whether `key` is the storage key of a file in the chat `scope`: the scope, then hex ids.
+fn storage_file_of(scope: &str, key: &str) -> bool {
+    key.len() <= 512
+        && key
+            .strip_prefix(scope)
+            .and_then(|rest| rest.strip_prefix(':'))
+            .is_some_and(|ids| {
+                !ids.is_empty() && ids.bytes().all(|b| b.is_ascii_hexdigit() || b == b':')
+            })
+}
+
+/// An optional boolean argument, `default` when absent.
+fn flag(args: &Value, field: &str, default: bool) -> Result<bool, Fail> {
+    match &args[field] {
+        Value::Null => Ok(default),
+        Value::Bool(value) => Ok(*value),
+        _ => Err(Fail::invalid(format!("{field} is true or false"))),
+    }
+}
+
 /// Every string in `args` is at most [`MAX_STRING`] bytes.
 fn bounded(value: &Value) -> bool {
     match value {
@@ -1050,6 +1079,25 @@ pub fn input_schema(name: &str) -> Value {
                     json!({"type": "integer", "minimum": 0, "description": "Then remove the oldest until the Space's prunable files fit in this many bytes."}),
                 ),
                 storage_kind_field(),
+                (
+                    "dry_run",
+                    json!({"type": "boolean", "description": "Only report what would go; remove nothing (no approval needed)."}),
+                ),
+                reason(),
+            ],
+            &["space"],
+        ),
+        "storage_unshare" => properties(
+            &[
+                space(),
+                (
+                    "file",
+                    json!({"type": "string", "maxLength": 512, "pattern": "^space:[0-9a-f:]+$", "description": "One file's `file` from storage_list; omit for every file of the Space."}),
+                ),
+                (
+                    "unshared",
+                    json!({"type": "boolean", "description": "true (default) stops passing it on, false resumes."}),
+                ),
                 reason(),
             ],
             &["space"],
@@ -1648,6 +1696,8 @@ impl McpEngine {
                     "older_than_days",
                     "target_bytes",
                     "kind",
+                    "file",
+                    "unshared",
                 ] {
                     if !approval.args[field].is_null() {
                         targets.insert(field.to_owned(), approval.args[field].clone());
@@ -2211,6 +2261,7 @@ impl McpEngine {
                     .take(max)
                     .map(|file| {
                         json!({
+                            "file": file["key"].as_str().filter(|key| storage_file_of(&scope, key)),
                             "name": session.untrusted(file["name"].as_str().unwrap_or_default()),
                             "kind": file["kind"],
                             "bytes": file["bytes"],
@@ -2246,8 +2297,10 @@ impl McpEngine {
                             .ok_or_else(|| Fail::invalid("target_bytes is a byte count"))?,
                     ),
                 };
+                let dry_run = flag(args, "dry_run", false)?;
                 reason(args)?;
-                if let Some(pending) = self.hold(tool, args, approved)? {
+                // A dry run removes nothing, so nothing waits for approval.
+                if !dry_run && let Some(pending) = self.hold(tool, args, approved)? {
                     return Ok(pending);
                 }
                 let answer = self
@@ -2257,13 +2310,49 @@ impl McpEngine {
                         target_bytes,
                         scope: storage_scope(&space.id),
                         kind,
+                        dry_run,
                     })
                     .await?;
+                if dry_run {
+                    return Ok(json!({
+                        "dry_run": true,
+                        "would_remove": answer["wouldRemove"],
+                        "would_free_bytes": answer["wouldFreeBytes"],
+                    }));
+                }
                 Ok(json!({
                     "removed": answer["removed"],
                     "failed": answer["failed"],
                     "freed_bytes": answer["freedBytes"],
                 }))
+            }
+            "storage_unshare" => {
+                let space = self.space(id(args, "space")?).await?;
+                let scope = storage_scope(&space.id);
+                let unshared = flag(args, "unshared", true)?;
+                let file = match optional(args, "file") {
+                    None => None,
+                    Some(file) if storage_file_of(&scope, file) => Some(file.to_owned()),
+                    Some(_) => {
+                        return Err(Fail::invalid(
+                            "file is the `file` of one of this Space's files in storage_list",
+                        ));
+                    }
+                };
+                reason(args)?;
+                if let Some(pending) = self.hold(tool, args, approved)? {
+                    return Ok(pending);
+                }
+                let target = if file.is_some() { "file" } else { "space" };
+                let chat = file.is_none().then_some(scope);
+                self.host
+                    .call(crate::account::AccountCall::StorageUnshare {
+                        file,
+                        chat,
+                        unshared,
+                    })
+                    .await?;
+                Ok(json!({"unshared": unshared, "target": target}))
             }
             "approval_status" => self.approval_status(id(args, "approval_id")?),
             other => Err(Fail::invalid(format!("unknown tool {other}"))),

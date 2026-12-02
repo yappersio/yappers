@@ -285,6 +285,7 @@ impl Browser {
             target_bytes: None,
             scope: Some(chat.key.clone()),
             kind: None,
+            dry_run: false,
         });
     }
 
@@ -640,6 +641,7 @@ mod tests {
                 target_bytes: None,
                 scope: Some("space:aa".into()),
                 kind: None,
+                dry_run: false,
             }))
         );
         browser.key(KeyCode::Char('c'));

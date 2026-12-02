@@ -69,9 +69,9 @@ fn member_row(account: &str, name: &str, owner: bool) -> Value {
         "roleIds": [], "automated": account == bot_id(), "membershipOperationId": membership()})
 }
 
-/// One file of the storage snapshot, in the chat `scope`.
+/// One file of the storage snapshot, in the chat `scope`; its key ends in its size as an id.
 fn storage_file(scope: &str, name: &str, kind: &str, bytes: u64) -> Value {
-    json!({"key": format!("{scope}:{name}"), "scopeKey": scope, "kind": kind, "name": name,
+    json!({"key": format!("{scope}:{bytes:064x}"), "scopeKey": scope, "kind": kind, "name": name,
         "bytes": bytes, "dateMs": 1, "ownUpload": false, "lastKnownHolder": false,
         "unshared": false, "canDelete": true})
 }
@@ -162,6 +162,9 @@ impl Fake {
                 storage_file(&format!("space:{}", hexid("bb")), "other.png", "attachments", 40),
                 storage_file(&format!("dm:{}", member()), "private.pdf", "attachments", 80),
             ]}),
+            AccountCall::StoragePrune { dry_run: true, .. } => {
+                json!({"dryRun": true, "wouldRemove": 2, "wouldFreeBytes": 30})
+            }
             AccountCall::StoragePrune { .. } => json!({"removed": 1, "failed": 0, "freedBytes": 10}),
             _ => json!({}),
         })
@@ -1014,6 +1017,7 @@ async fn storage_tools_see_only_consented_spaces_and_prune_waits_for_approval() 
                 target_bytes: Some(0),
                 scope: scope.clone(),
                 kind: None,
+                dry_run: false,
             }),
         1
     );
@@ -1031,4 +1035,125 @@ async fn storage_tools_see_only_consented_spaces_and_prune_waits_for_approval() 
     .unwrap_err();
     assert_eq!(refused.code, "not_found");
     assert_eq!(prunes(&fake), 1);
+}
+
+#[tokio::test]
+async fn a_storage_dry_run_needs_no_approval_and_removes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (fake, engine, _) = setup(dir.path(), true).await;
+    let session = Session::new("test");
+    let preview = call(
+        &engine,
+        &session,
+        "storage_prune",
+        json!({"space": space(), "target_bytes": 0, "dry_run": true}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        preview,
+        json!({"dry_run": true, "would_remove": 2, "would_free_bytes": 30})
+    );
+    assert!(engine.approvals().is_empty(), "a dry run waits for nobody");
+    assert_eq!(
+        fake.called(|c| matches!(
+            c,
+            AccountCall::StoragePrune { dry_run: false, .. }
+        )),
+        0
+    );
+    assert_eq!(
+        fake.called(|c| matches!(c, AccountCall::StoragePrune { dry_run: true, .. })),
+        1
+    );
+    engine.reset_meters();
+    let refused = call(
+        &engine,
+        &session,
+        "storage_prune",
+        json!({"space": space(), "dry_run": "yes"}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.code, "invalid");
+}
+
+#[tokio::test]
+async fn storage_unshare_waits_for_approval_and_names_only_this_spaces_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let (fake, engine, _) = setup(dir.path(), true).await;
+    let session = Session::new("test");
+    let listed = call(&engine, &session, "storage_list", json!({"space": space()}))
+        .await
+        .unwrap();
+    let file = listed["files"][0]["file"].as_str().unwrap().to_owned();
+    let unshares = |fake: &Fake| fake.called(|c| matches!(c, AccountCall::StorageUnshare { .. }));
+    // Another Space's file, a DM file or anything else is refused before anything waits.
+    for other in [
+        format!("space:{}:{}", hexid("bb"), "28".repeat(32)),
+        format!("dm:{}:{}", member(), "50".repeat(32)),
+        format!("space:{}", space()),
+        format!("space:{}:../x", space()),
+    ] {
+        engine.reset_meters();
+        let refused = call(
+            &engine,
+            &session,
+            "storage_unshare",
+            json!({"space": space(), "file": other}),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused.code, "invalid", "{other}");
+    }
+    assert!(engine.approvals().is_empty());
+    engine.reset_meters();
+    let pending = call(
+        &engine,
+        &session,
+        "storage_unshare",
+        json!({"space": space(), "file": file}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(pending["status"], "pending_approval");
+    assert_eq!(unshares(&fake), 0, "nothing changes before the approval");
+    let done = engine
+        .decide(pending["approval_id"].as_str().unwrap(), true)
+        .await
+        .unwrap();
+    assert_eq!(done["result"], json!({"unshared": true, "target": "file"}));
+    assert_eq!(
+        fake.called(|c| *c
+            == AccountCall::StorageUnshare {
+                file: Some(file.clone()),
+                chat: None,
+                unshared: true,
+            }),
+        1
+    );
+    // The whole Space, resumed: reversible, the same approval.
+    engine.reset_meters();
+    let pending = call(
+        &engine,
+        &session,
+        "storage_unshare",
+        json!({"space": space(), "unshared": false}),
+    )
+    .await
+    .unwrap();
+    engine
+        .decide(pending["approval_id"].as_str().unwrap(), true)
+        .await
+        .unwrap();
+    assert_eq!(
+        fake.called(|c| *c
+            == AccountCall::StorageUnshare {
+                file: None,
+                chat: Some(format!("space:{}", space())),
+                unshared: false,
+            }),
+        1
+    );
+    assert_eq!(unshares(&fake), 2);
 }

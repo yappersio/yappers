@@ -137,6 +137,8 @@ pub enum StorageAction {
         target_bytes: Option<u64>,
         scope: Option<String>,
         kind: Option<String>,
+        /// Only count what would go (`wouldRemove`, `wouldFreeBytes`).
+        dry_run: bool,
     },
     Unshare {
         file: Option<String>,

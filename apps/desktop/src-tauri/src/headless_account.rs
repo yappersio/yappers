@@ -419,28 +419,39 @@ impl HeadlessAccount {
         value(snapshot)
     }
 
+    /// Removes what the prune matches, or with `dry_run` only answers
+    /// `{"dryRun": true, "wouldRemove", "wouldFreeBytes"}` and removes nothing.
     pub async fn storage_prune(
         &self,
         older_than_ms: u64,
         target_bytes: Option<u64>,
         scope_key: Option<String>,
         kind: Option<String>,
+        dry_run: bool,
     ) -> Result<Value, AccountError> {
         let binding = self.storage_binding().await?;
-        value(
-            self.state
-                .storage_prune(
-                    binding,
-                    crate::state::StoragePruneInput {
-                        older_than_age_ms: Some(older_than_ms),
-                        target_bytes,
-                        scope_key,
-                        kind,
-                    },
-                )
-                .await
-                .map_err(AccountError::new)?,
-        )
+        let answer = self
+            .state
+            .storage_prune(
+                binding,
+                crate::state::StoragePruneInput {
+                    older_than_age_ms: Some(older_than_ms),
+                    target_bytes,
+                    scope_key,
+                    kind,
+                    dry_run,
+                },
+            )
+            .await
+            .map_err(AccountError::new)?;
+        if dry_run {
+            return Ok(json!({
+                "dryRun": true,
+                "wouldRemove": answer.removed,
+                "wouldFreeBytes": answer.freed_bytes,
+            }));
+        }
+        value(answer)
     }
 
     pub async fn storage_gc(&self) -> Result<Value, AccountError> {
@@ -454,6 +465,7 @@ impl HeadlessAccount {
                         target_bytes: Some(0),
                         scope_key: None,
                         kind: None,
+                        dry_run: false,
                     },
                 )
                 .await
@@ -1457,9 +1469,16 @@ impl BotAccount for HeadlessAccount {
                     target_bytes,
                     scope,
                     kind,
+                    dry_run,
                 } => {
-                    self.storage_prune(older_than_ms, target_bytes, Some(scope), kind).await
+                    self.storage_prune(older_than_ms, target_bytes, Some(scope), kind, dry_run)
+                        .await
                 }
+                AccountCall::StorageUnshare {
+                    file,
+                    chat,
+                    unshared,
+                } => self.storage_unshare(file, chat, unshared).await,
                 AccountCall::Status => self.status().await,
             }
         })
