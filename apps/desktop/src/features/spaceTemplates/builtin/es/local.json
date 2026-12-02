@@ -1,0 +1,117 @@
+{
+  "format": "yappers-space-template",
+  "version": 1,
+  "name": "Comunidad local",
+  "description": "Vecinos, recomendaciones y quedadas locales.",
+  "locale": "es",
+  "categories": [
+    "Información",
+    "Barrio",
+    "Voz"
+  ],
+  "channels": [
+    {
+      "name": "bienvenida",
+      "kind": "text",
+      "category": "Información",
+      "topic": "Empieza aquí: las reglas y #presentaciones para saludar.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "reglas",
+      "kind": "text",
+      "category": "Información",
+      "topic": "Respeta a los vecinos, nada de spam y mantén las direcciones privadas.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "anuncios",
+      "kind": "text",
+      "category": "Información",
+      "topic": "Noticias locales, avisos y próximas quedadas.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "eventos",
+      "kind": "text",
+      "category": "Información",
+      "topic": "Quedadas, limpiezas y planes por la zona."
+    },
+    {
+      "name": "general",
+      "kind": "text",
+      "category": "Barrio",
+      "topic": "¿Qué pasa hoy en tu calle?"
+    },
+    {
+      "name": "presentaciones",
+      "kind": "text",
+      "category": "Barrio",
+      "topic": "Di en qué zona estás y cómo te gustaría ayudar."
+    },
+    {
+      "name": "recomendaciones",
+      "kind": "forum",
+      "category": "Barrio",
+      "topic": "Pide y comparte recomendaciones locales de confianza.",
+      "forum_tags": [
+        "Comida",
+        "Oficios",
+        "Servicios",
+        "Niños",
+        "Aire libre"
+      ]
+    },
+    {
+      "name": "compra-venta-gratis",
+      "kind": "text",
+      "category": "Barrio",
+      "topic": "Regala, vende o busca cosas locales.",
+      "slow_mode": 300
+    },
+    {
+      "name": "objetos-perdidos",
+      "kind": "text",
+      "category": "Barrio",
+      "topic": "Mascotas, llaves y paquetes perdidos."
+    },
+    {
+      "name": "fotos",
+      "kind": "text",
+      "category": "Barrio",
+      "topic": "Fotos del barrio."
+    },
+    {
+      "name": "Salón comunitario",
+      "kind": "voice",
+      "category": "Voz"
+    },
+    {
+      "name": "Café y encuentro",
+      "kind": "voice",
+      "category": "Voz"
+    }
+  ],
+  "roles": [],
+  "automod": {
+    "link_mode": "block_all",
+    "link_action": "hold",
+    "mention_limit": 8,
+    "mention_action": "hold",
+    "repeat_count": 4,
+    "repeat_window_seconds": 20,
+    "rate_count": 20
+  },
+  "join_guard": {
+    "lockdown": false,
+    "max_joins": 30,
+    "per_minutes": 10
+  },
+  "welcome": "¡Bienvenido! Lee las reglas y saluda en #presentaciones."
+}

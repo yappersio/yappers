@@ -4,8 +4,7 @@ use super::*;
 use hub_core::mailbox::{
     grant_merge::{GrantMergeError, merge_pending_grant_updates},
     grants::{
-        GrantKind, GrantState, GrantUpdate, MAX_ACTIVE_GRANTS, MAX_RETIRED_GRANTS, WakeGrant,
-        inspect_decision,
+        GrantKind, GrantState, GrantUpdate, MAX_ACTIVE_GRANTS, MAX_RETIRED_GRANTS, inspect_decision,
     },
     ids::GrantId,
     storage_types::client_control::ClientGrantCounts,
@@ -123,6 +122,12 @@ pub(in crate::mailbox::control) fn merge(
     if meta.store_id != incoming.store_id || !meta.updates.is_empty() {
         return Err(MailboxError::Integrity("grant metadata shape"));
     }
+    let mut meta = meta;
+    // A sibling's ledger carries its revision floor; the higher one stands.
+    let incoming_floor = hub_core::mailbox::grants::revision_floor(incoming);
+    if incoming_floor > hub_core::mailbox::grants::revision_floor(&meta) {
+        meta.ext.revision_floor = Some(incoming_floor);
+    }
     let count_key = [
         b"counts/".as_slice(),
         account.as_bytes(),
@@ -168,7 +173,7 @@ pub(in crate::mailbox::control) fn merge(
         let was = old.as_ref().map(active).transpose()?;
         // The GC rule dropped the decision (a revoked provider-check grant): its row leaves
         // the ledger and its digest, as it leaves the store's grant table. A revoked WAKE
-        // stays here until the store acknowledges it; `retire_space_wake_grant` then drops it.
+        // stays here until the store acknowledges it; `retire_acknowledged_grant` then drops it.
         let Some(retained) = merged.updates.as_slice().first() else {
             if let Some(was) = was {
                 let count = if was {
@@ -267,17 +272,32 @@ fn invalidate_ready(
     Ok(())
 }
 
-/// Drops one revoked WAKE decision after its store applied it at or above
-/// `revision`. The row is kept until then so the revoke can reach the store
-/// through the ledger replay; the store drops its own copy in the same apply.
-pub(in crate::mailbox::control) fn retire_space_wake_grant(
+/// What a store answered for one replayed decision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GrantAcknowledgement {
+    /// The store applied a decision at this revision.
+    Applied(u32),
+    /// The store holds no row for the grant and its revision floor is this value.
+    Retired(u32),
+}
+
+/// Drops one held decision its store no longer keeps (lifetime caps audit 2026-11-29, L12).
+///
+/// A revoked contact WRITE, AUTHORITY_READ or WAKE decision is held in the ledger only until
+/// its store applies it at or above its revision; the store drops its own row in the same
+/// apply. A store answering RETIRED holds no row for the grant and its revision floor covers
+/// the held revision, so the held contact row (of any state) leaves too. A dropped contact
+/// decision raises the ledger's revision floor exactly as the store's did, so a later
+/// activation starts above every revision the grant ever had. Opaque decisions never leave.
+pub(in crate::mailbox::control) fn retire_acknowledged_grant(
     tx: &redb::WriteTransaction,
     account: AccountId,
     store: StoreId,
+    kind: GrantKind,
     id: GrantId,
-    revision: u32,
+    acknowledgement: GrantAcknowledgement,
 ) -> MailboxResult<bool> {
-    let key = decision_key(account, store, GrantKind::WAKE, id);
+    let key = decision_key(account, store, kind, id);
     let Some(bytes) = tx
         .open_table(schema::MAILBOX_OWN_GRANTS)?
         .get(key.as_slice())?
@@ -286,12 +306,27 @@ pub(in crate::mailbox::control) fn retire_space_wake_grant(
         return Ok(false);
     };
     let bytes = CanonicalBytes::<GrantUpdate, 219>::from_bytes_preserving_unknown(bytes)?;
-    let (update, _) = bytes.decode_preserving_unknown()?;
-    if update.kind != GrantKind::WAKE || update.id != id {
-        return Err(MailboxError::Integrity("retired wake decision identity"));
+    let (update, decision) = inspect_decision(&bytes)?;
+    if update.kind != kind || update.id != id {
+        return Err(MailboxError::Integrity("retired grant decision identity"));
     }
-    let grant: WakeGrant = decode_canonical_body(update.payload.as_slice())?;
-    if grant.state != GrantState::REVOKED || grant.revision > revision {
+    let Some((revision, state)) = decision else {
+        return Ok(false);
+    };
+    let floored = hub_core::mailbox::grants::floored(&bytes)?;
+    let (leaves, floor) = match acknowledgement {
+        GrantAcknowledgement::Applied(applied) => (
+            state == GrantState::REVOKED
+                && revision <= applied
+                && (floored.is_some() || kind == GrantKind::WAKE),
+            floored,
+        ),
+        GrantAcknowledgement::Retired(store_floor) => (
+            floored.is_some_and(|revision| revision <= store_floor),
+            Some(store_floor),
+        ),
+    };
+    if !leaves {
         return Ok(false);
     }
     let count_key = [b"counts/".as_slice(), account.as_bytes(), store.as_bytes()].concat();
@@ -308,12 +343,16 @@ pub(in crate::mailbox::control) fn retire_space_wake_grant(
             ext: Default::default(),
         });
     if counts.account != account || counts.store != store {
-        return Err(MailboxError::Integrity("retired wake count identity"));
+        return Err(MailboxError::Integrity("retired grant count identity"));
     }
-    counts.retired = counts
-        .retired
+    let count = if state == GrantState::ACTIVE {
+        &mut counts.active
+    } else {
+        &mut counts.retired
+    };
+    *count = count
         .checked_sub(1)
-        .ok_or(MailboxError::Integrity("retired wake count"))?;
+        .ok_or(MailboxError::Integrity("retired grant count"))?;
     tx.open_table(schema::MAILBOX_OWN_GRANTS)?
         .remove(key.as_slice())?;
     persistence::put(
@@ -322,9 +361,80 @@ pub(in crate::mailbox::control) fn retire_space_wake_grant(
         &count_key,
         &encode_canonical_body(&counts)?,
     )?;
+    if let Some(floor) = floor {
+        raise_floor(tx, account, store, floor)?;
+    }
     super::super::revision::bump(tx, account)?;
     invalidate_ready(tx, account, store)?;
     Ok(true)
+}
+
+/// The ledger's revision floor for `store`; zero before any contact decision left.
+pub(in crate::mailbox) fn revision_floor(
+    tx: &impl ReadableOwnGrants,
+    account: AccountId,
+    store: StoreId,
+) -> MailboxResult<u32> {
+    Ok(tx
+        .own_grant_row(ledger_key(account, store).as_slice())?
+        .map(|value| decode_canonical_body::<StoreGrantState>(&value))
+        .transpose()?
+        .map_or(0, |meta| hub_core::mailbox::grants::revision_floor(&meta)))
+}
+
+/// Read access to the own-grant table from a read or a write transaction.
+pub(in crate::mailbox) trait ReadableOwnGrants {
+    /// The exact row stored at `key`.
+    fn own_grant_row(&self, key: &[u8]) -> MailboxResult<Option<Vec<u8>>>;
+}
+impl ReadableOwnGrants for redb::ReadTransaction {
+    fn own_grant_row(&self, key: &[u8]) -> MailboxResult<Option<Vec<u8>>> {
+        Ok(self
+            .open_table(schema::MAILBOX_OWN_GRANTS)?
+            .get(key)?
+            .map(|value| value.value().to_vec()))
+    }
+}
+impl ReadableOwnGrants for redb::WriteTransaction {
+    fn own_grant_row(&self, key: &[u8]) -> MailboxResult<Option<Vec<u8>>> {
+        Ok(self
+            .open_table(schema::MAILBOX_OWN_GRANTS)?
+            .get(key)?
+            .map(|value| value.value().to_vec()))
+    }
+}
+
+fn raise_floor(
+    tx: &redb::WriteTransaction,
+    account: AccountId,
+    store: StoreId,
+    floor: u32,
+) -> MailboxResult<()> {
+    let key = ledger_key(account, store);
+    let mut meta = tx
+        .open_table(schema::MAILBOX_OWN_GRANTS)?
+        .get(key.as_slice())?
+        .map(|value| decode_canonical_body::<StoreGrantState>(value.value()))
+        .transpose()?
+        .unwrap_or(StoreGrantState {
+            store_id: store,
+            updates: BoundedVec::new(Vec::new())
+                .map_err(|_| MailboxError::Integrity("empty grants"))?,
+            ext: Default::default(),
+        });
+    if meta.store_id != store || !meta.updates.is_empty() {
+        return Err(MailboxError::Integrity("grant metadata shape"));
+    }
+    if hub_core::mailbox::grants::revision_floor(&meta) >= floor {
+        return Ok(());
+    }
+    meta.ext.revision_floor = Some(floor);
+    persistence::put(
+        tx,
+        schema::MAILBOX_OWN_GRANTS,
+        &key,
+        &encode_canonical_body(&meta)?,
+    )
 }
 
 fn active(bytes: &CanonicalBytes<GrantUpdate, 219>) -> MailboxResult<bool> {

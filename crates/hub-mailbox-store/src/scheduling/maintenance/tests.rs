@@ -127,6 +127,9 @@ fn due_expiry_backlog_keeps_every_phase_prompt_and_releases_only_due_charges() {
             let mut total = counters::global(tx)?;
             total.terminal_entries += BACKLOG + 1;
             total.terminal_bytes += (BACKLOG + 1) * quota::TERMINAL_BYTES;
+            let mut own = counters::allocation_usage(tx, f.allocation)?;
+            own.terminal_entries += BACKLOG + 1;
+            counters::put_allocation_usage(tx, f.allocation, &own)?;
             counters::put_global(tx, &total)
         })
         .unwrap()
@@ -221,6 +224,9 @@ fn malformed_lookahead_does_not_roll_back_a_valid_expiry_page() {
             let mut total = crate::counters::global(tx)?;
             total.terminal_entries += 128;
             total.terminal_bytes += 128 * crate::quota::TERMINAL_BYTES;
+            let mut own = crate::counters::allocation_usage(tx, f.allocation)?;
+            own.terminal_entries += 128;
+            crate::counters::put_allocation_usage(tx, f.allocation, &own)?;
             crate::counters::put_global(tx, &total)
         })
         .unwrap()
@@ -239,8 +245,19 @@ fn malformed_lookahead_does_not_roll_back_a_valid_expiry_page() {
     for _ in 0..3 {
         f.store.maintenance_turn(f.clock, &mut cursor).unwrap();
     }
-    assert!(matches!(
-        f.store.maintenance_turn(f.clock, &mut cursor),
-        Err(StoreError::Integrity)
-    ));
+    // SRV-07: the malformed row no longer fails every expiry turn; it is
+    // moved aside once and expiry carries on.
+    assert_eq!(
+        f.store
+            .maintenance_turn(f.clock, &mut cursor)
+            .unwrap()
+            .quarantined,
+        1
+    );
+    assert!(
+        f.store
+            .read(|tx| tables::raw_get(tx, schema::EXPIRY, &[255]))
+            .unwrap()
+            .is_none()
+    );
 }

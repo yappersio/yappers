@@ -124,6 +124,8 @@ mod sticker_animation;
 mod sticker_image;
 mod sticker_pack;
 mod sticker_pack_net;
+mod sticker_reuse;
+mod sticker_store;
 #[cfg(feature = "swarm-hooks")]
 pub use dm_poke::DmPokeStats;
 pub use dm_poke::{DmPokeError, DmPokeEvent, DmPokeSendOutcome, DmPokeSender, DmPokeState};
@@ -159,7 +161,7 @@ mod manifest_authority;
 mod manifest_refresh;
 mod manifest_refresh_runtime;
 mod message_clock;
-pub use message_clock::MessageClock;
+pub use message_clock::{ClockNotice, MessageClock};
 /// Current mailbox client reducers, prepared without product runtime wiring.
 pub mod mailbox;
 mod message_history;
@@ -277,6 +279,7 @@ pub use sticker_pack_net::{
     PACK_MANIFEST_DIRECTORY, PACK_MANIFEST_FILE_PURPOSE, STICKER_DIRECTORY, STICKER_FILE_PURPOSE,
     StickerPackFolders, StickerPackPeerDialer,
 };
+pub use sticker_store::{local_sticker_bytes, store_local_sticker};
 /// The token that stops a sticker pack copy, the request in flight included.
 pub use tokio_util::sync::CancellationToken as StickerPackCancel;
 
@@ -386,7 +389,9 @@ pub use audio_runtime::{FakeIdle, FakeInjector, FakeWindows};
 pub use biometric_unlock::{
     BiometricMaterial, BiometricOffer, BiometricWrap, MAX_BIOMETRIC_FAILURES,
 };
-pub use bot_add::{BotAddCall, LocalBotCard, precheck_bot_add_request};
+pub use bot_add::{
+    BotAddCall, LocalBotCard, precheck_bot_add_request, precheck_bot_add_request_explained,
+};
 pub use content_contact::{ACCOUNT_VIEW_WAIT, ContentContactError};
 pub use content_gc::{
     ContentGcError, ContentGcPassReport, ContentGcRecoveryFailure, ContentGcRecoveryReport,
@@ -436,8 +441,9 @@ pub use dm_attachments::{
     DirectMessageAttachmentInspection, DirectMessageOutgoingAttachment,
     DirectMessageStickerAttachment, StagedDirectMessageSticker, direct_message_attachment,
     direct_message_sticker_attachment, direct_message_sticker_bytes,
-    export_direct_message_attachment, export_direct_message_attachment_with_protection,
-    inspect_direct_message_attachment_prefix, preflight_direct_message_attachment_fetch,
+    direct_message_sticker_local_bytes, export_direct_message_attachment,
+    export_direct_message_attachment_with_protection, inspect_direct_message_attachment_prefix,
+    invalidate_dm_sticker_reuse, preflight_direct_message_attachment_fetch,
     preview_direct_message_attachment, release_direct_message_attachments,
     stage_direct_message_attachments, stage_direct_message_sticker,
 };
@@ -657,20 +663,22 @@ pub use scoped_room::{
     ScopedMessagePage, ScopedMessagePageRequest, ScopedMessageReply, ScopedMessageSearchCursor,
     ScopedMessageSearchError, ScopedMessageSearchPage, ScopedMessageSent, ScopedMessageView,
     ScopedModerationLogCursor, ScopedModerationLogPage, ScopedModerationLogRow,
-    ScopedNewcomerRestriction, ScopedOutgoingAttachment, ScopedOwnershipOfferSummary,
-    ScopedPeerLink, ScopedPendingJoin, ScopedPinnedPage, ScopedPollOption, ScopedPollView,
-    ScopedPollVotersPage, ScopedProjectionError, ScopedPrunePreview, ScopedPurgePreview,
-    ScopedPurgeWindow, ScopedReactionSummary, ScopedReadMarkerError, ScopedReplyState,
-    ScopedRequestSent, ScopedRoleLook, ScopedRoleSummary, ScopedRoomError, ScopedRoomUseCases,
-    ScopedSendPace, ScopedSendPacing, ScopedSendWait, ScopedSessionError, ScopedSessionVisibility,
-    ScopedSpaceAvatarImage, ScopedSpaceAvatarSummary, ScopedSpaceBan, ScopedSpaceCreated,
-    ScopedSpaceDashboard, ScopedSpaceMember, ScopedSpaceMemberPage, ScopedSpaceMemberSearchPage,
-    ScopedSpaceModeration, ScopedSpaceSummary, ScopedStagedAttachments, ScopedStickerPackItem,
-    ScopedSyncError, ScopedSyncHandle, ScopedSyncingSpace, ScopedSyncingState, ScopedTextReference,
-    ScopedTextReferenceTarget, ScopedTypingChange, ScopedVoiceLinkRetry, ScopedVoiceLinkState,
-    ScopedVoiceLinkStatus, ScopedVoiceMediaError, ScopedVoiceParticipant, YappMethodRule,
-    YappParamSpec, establish_and_join_scoped_session, scoped_attachment_caption,
-    scoped_session_accept, scoped_session_initiate, spawn_scoped_sync,
+    ScopedNewcomerRestriction, ScopedOnboarding, ScopedOnboardingDraft, ScopedOnboardingOption,
+    ScopedOnboardingQuestion, ScopedOnboardingStatus, ScopedOutgoingAttachment,
+    ScopedOwnershipOfferSummary, ScopedPeerLink, ScopedPendingJoin, ScopedPinnedPage,
+    ScopedPollOption, ScopedPollView, ScopedPollVotersPage, ScopedProjectionError,
+    ScopedPrunePreview, ScopedPurgePreview, ScopedPurgeWindow, ScopedReactionSummary,
+    ScopedReadMarkerError, ScopedReplyState, ScopedRequestSent, ScopedRoleLook, ScopedRoleSummary,
+    ScopedRoomError, ScopedRoomUseCases, ScopedSendPace, ScopedSendPacing, ScopedSendWait,
+    ScopedSessionError, ScopedSessionVisibility, ScopedSpaceAvatarImage, ScopedSpaceAvatarSummary,
+    ScopedSpaceBan, ScopedSpaceCreated, ScopedSpaceDashboard, ScopedSpaceMember,
+    ScopedSpaceMemberPage, ScopedSpaceMemberSearchPage, ScopedSpaceModeration, ScopedSpaceSummary,
+    ScopedStagedAttachments, ScopedStickerPackItem, ScopedSyncError, ScopedSyncHandle,
+    ScopedSyncingSpace, ScopedSyncingState, ScopedTextReference, ScopedTextReferenceTarget,
+    ScopedTypingChange, ScopedVoiceLinkRetry, ScopedVoiceLinkState, ScopedVoiceLinkStatus,
+    ScopedVoiceMediaError, ScopedVoiceParticipant, YappMethodRule, YappParamSpec,
+    establish_and_join_scoped_session, scoped_attachment_caption, scoped_session_accept,
+    scoped_session_initiate, spawn_scoped_sync,
 };
 pub use scoped_room::{
     BlueprintBuilt, BlueprintCategory, BlueprintChannel, BlueprintChannelKind,
@@ -784,6 +792,7 @@ pub struct HubApp {
     /// Explicit installed/user-approved service trust, replaced by the settings owner.
     mailbox_catalog: Mutex<mailbox::configuration::MailboxConfiguration>,
     mailbox_resources: mailbox::resources::AccountResourceRegistry,
+    mailbox_signup: Arc<mailbox::progress::MailboxSignupStatus>,
     mailbox_acquisition: mailbox::acquisition::AcquisitionCoordinator,
     mailbox_control: mailbox::requests::ControlCoordinator,
     mailbox_foreground: std::sync::atomic::AtomicBool,
@@ -867,6 +876,10 @@ pub struct HubApp {
     responder_work: responder_work::ResponderWork,
     /// M20: what this account's served sticker pack manifests name, kept between requests.
     sticker_pack_index: Arc<sticker_pack_net::StickerPackIndex>,
+    /// Each DM conversation's reusable sticker attachments by sticker id.
+    pub(crate) dm_sticker_reuse: sticker_reuse::DmStickerReuseIndex,
+    /// Each Space channel and key epoch's reusable sticker attachments.
+    pub(crate) scoped_sticker_reuse: sticker_reuse::ScopedStickerReuseIndex,
     delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry,
     /// Report A: the peer devices a dial just failed to reach, which wait for their mailbox copy.
     unreachable_devices: delivery_retry::unreachable_devices::UnreachableDevices,
@@ -1115,6 +1128,13 @@ impl HubApp {
         progress: Option<&dyn Fn(bool)>,
     ) -> StoreResult<Self> {
         let store = Store::open_with_compaction(data_dir, progress)?;
+        // CLK-A20: the time our servers last agreed had passed, kept from an earlier run, is a
+        // floor no clock reading goes below.
+        message_clock::load_time_floor(
+            hub_core::time::time_floor(),
+            store.data_dir(),
+            hub_core::time::system_clock_ms(),
+        );
         // A crash between the two files of an app-password re-seal is finished
         // here, before any vault status is read (SEC-2).
         if let Err(error) = app_password::finish_pending_vault_reseal(&store) {
@@ -1198,6 +1218,8 @@ impl HubApp {
             friend_resync: Default::default(),
             responder_work: Default::default(),
             sticker_pack_index: Arc::default(),
+            dm_sticker_reuse: sticker_reuse::DmStickerReuseIndex::default(),
+            scoped_sticker_reuse: sticker_reuse::ScopedStickerReuseIndex::default(),
             delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry::new(),
             unreachable_devices: Default::default(),
             network_route_changes: network_route_changes::NetworkRouteChanges::default(),
@@ -1264,6 +1286,7 @@ impl HubApp {
             summary_targets: device_catalog::SummaryTargetCache::default(),
             mailbox_catalog: Mutex::new(Default::default()),
             mailbox_resources,
+            mailbox_signup: Arc::new(mailbox::progress::MailboxSignupStatus::default()),
             mailbox_foreground: std::sync::atomic::AtomicBool::new(true),
             mobile_background: std::sync::atomic::AtomicBool::new(false),
             background_transfers: Arc::new(background_transfer::BackgroundTransfers::default()),
@@ -2167,7 +2190,8 @@ impl HubApp {
         if let Some(owner) = locks.get(&key).and_then(Weak::upgrade) {
             return Some(owner);
         }
-        if locks.len() >= hub_core::limits::MAX_RELATIONSHIP_PEERS {
+        // Every live relationship row may hold one: pending strangers never take a friend's.
+        if locks.len() >= hub_core::limits::MAX_RELATIONSHIP_ROWS {
             return None;
         }
         let owner = Arc::new(Mutex::new(()));
@@ -2397,9 +2421,9 @@ impl HubApp {
     /// #37: how far off this device's clock is, when that is worth telling its user; a
     /// [`StateInvalidationScope::MessageClock`] tells when it changed.
     #[must_use]
-    pub fn message_clock_notice(&self) -> Option<i64> {
+    pub fn message_clock_notice(&self) -> Option<message_clock::ClockNotice> {
         self.message_clock
-            .notice_offset_ms(hub_core::time::unix_now_ms_saturating())
+            .notice(hub_core::time::unix_now_ms_saturating())
     }
 }
 
@@ -2478,7 +2502,8 @@ pub(crate) use dm_attachment_maintenance_runtime::{
     DmAttachmentMaintenanceRuntime, DmAttachmentMaintenanceRuntimeConfig,
 };
 
-pub use scoped_room::ScopedContactPresence;
+pub use hub_core::presence_state::PresenceActivity;
+pub use scoped_room::{ScopedActivityAudience, ScopedContactPresence};
 
 impl HubApp {
     /// Read-only device-local observation history; never a signed-in/online authority claim.

@@ -400,4 +400,26 @@ describe("MessageTimeline DM sticker", () => {
     expect(html).toContain('data-scope="sticker-message"');
     expect(html).not.toContain("sticker.webp");
   });
+
+  it("never offers a download for a sticker the shared store can render", () => {
+    const [parsed] = parseConversationPage({
+      revision: 1, locked: false, nextBeforeSeq: null,
+      readThroughSeq: null, readThroughCreatedAtMs: null,
+      messages: [{
+        direction: "incoming", peerAccountId: PEER_ACCOUNT_ID, deliveryId: "d".repeat(32),
+        packetId: "c".repeat(64), createdAtMs: BASE_MS, admittedAtMs: BASE_MS, archiveSeq: "1",
+        pageCursor: "1", text: "", editedAtMs: null, unreadable: false, replyTo: null,
+        attachments: [{
+          contentId: "e".repeat(64), fileName: "sticker.webp", mediaType: "image/webp",
+          plaintextBytes: 300, state: "not_downloaded", failure: null, fetchCancelId: null,
+        }],
+        gif: null, reactions: [],
+        sticker: { title: "wave", width: 64, height: 64, stickerId: "f".repeat(64), pack: null },
+      }],
+    }).messages;
+    const html = render([parsed]);
+    expect(html).toContain('data-scope="sticker-message"');
+    expect(html).not.toContain('data-attachment-state="not_downloaded"');
+    expect(byRole(html, "button", "Download")).toBeNull();
+  });
 });

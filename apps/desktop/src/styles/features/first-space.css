@@ -189,12 +189,33 @@
   background: var(--hub-surface-sunken, var(--hub-surface-raised));
 }
 
+.hub-scope-first-space.hub-part-template-language {
+  display: grid;
+  gap: var(--hub-space-1);
+}
+
+.hub-scope-first-space.hub-part-template-language-hint {
+  margin: 0;
+  color: var(--hub-text-tertiary);
+}
+
 .hub-scope-first-space.hub-part-channel-list {
   display: grid;
   gap: var(--hub-space-1);
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+.hub-scope-first-space.hub-part-channel-group {
+  display: grid;
+  gap: var(--hub-space-1);
+}
+
+.hub-scope-first-space.hub-part-channel-group-title {
+  margin: var(--hub-space-1) 0 0;
+  padding-inline: var(--hub-space-2);
+  color: var(--hub-text-tertiary);
 }
 
 .hub-scope-first-space.hub-part-channel {

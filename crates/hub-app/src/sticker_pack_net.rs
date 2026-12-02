@@ -40,6 +40,7 @@ use hub_core::{
     bounded::BoundedBytes,
     codec::decode_canonical_body,
     ids::{AccountId, IrohEndpointId, RoomId},
+    sticker::STICKER_MAX_BYTES,
     sticker_pack::{
         STICKER_PACK_ITEM_MAX_BYTES, STICKER_PACK_MANIFEST_BYTES, StickerPackItemKind,
         StickerPackManifest, StickerPackRequest, StickerPackResponse,
@@ -177,12 +178,14 @@ impl StickerPackFolders {
     }
 
     /// Stores canonical sticker `bytes`, sealed, once per identity; answers
-    /// the sticker id.
+    /// the sticker id. An existing file at the identity's path that does not
+    /// open and re-hash to it is replaced, so a bad copy never hides the
+    /// checked one.
     pub fn write_sticker(&self, bytes: &[u8]) -> std::io::Result<[u8; 32]> {
         let id = *blake3::hash(bytes).as_bytes();
         std::fs::create_dir_all(&self.stickers)?;
         let path = self.stickers.join(format!("{}.webp", hex(&id)));
-        if !path.exists() {
+        if !path.exists() || self.sticker(&id, STICKER_MAX_BYTES as usize).is_none() {
             // Sealed and replaced atomically: a reader never sees half a
             // sticker, and one identity is one file.
             self.files.write(&path, STICKER_FILE_PURPOSE, bytes)?;

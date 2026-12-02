@@ -327,6 +327,7 @@ fn admit_public(f: &Fixture, id: u8) -> [u8; 32] {
                         grant: None,
                         pool: PoolKind::PUBLIC,
                         sender: Some(sender),
+                        writer: None,
                     },
                     now,
                 )

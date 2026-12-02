@@ -61,8 +61,8 @@ export const experienceRelayMessages = {
     yourDevice: "dein Gerät",
   },
   portal: {
-    /** "RELAY JUMP // HOP 01". */
-    kicker: ["Relay-Sprung", "Hop 01"],
+    /** "RELAY JUMP". */
+    kicker: ["Relay-Sprung"],
     /** The caption under the route line; the local variant for a route on this device. */
     caption: {
       peerToPeer: "Peer to Peer · verschlüsselt",
@@ -70,8 +70,8 @@ export const experienceRelayMessages = {
     },
     /** "RESOLVING ISTANBUL" (the name keeps its own language). */
     resolving: "Löse {name} auf",
-    /** One segment of the tape: "RELAY JUMP > TKY -> IST > HOP 01 > ". */
-    tape: (from: string, to: string) => `Relay-Sprung ▸ ${from} → ${to} ▸ Hop 01 ▸ `,
+    /** One segment of the tape: "RELAY JUMP > TKY -> IST > ". */
+    tape: (from: string, to: string) => `Relay-Sprung ▸ ${from} → ${to} ▸ `,
   },
   home: {
     /** The Home poster's chip: "NODE // HOME". */

@@ -9,10 +9,12 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { COMPOSER_GLYPHS } from "../scopedSpaces/ScopedComposer";
 import { useAppearance } from "../../shared/theme/useAppearance";
 import { HubComposer, type ComposerFeedback } from "../../shared/ui/composite/HubComposer";
+import { insertDroppedText } from "../../shared/ui/composite/composerDropModel";
 import { counterView } from "../../shared/ui/composite/sendMorphModel";
 import { AttachmentTray } from "../../shared/ui/viewer/AttachmentTray";
 import { TRACE_LATENCY, traceLatency } from "../../shared/trace/latencyTrace";
 import {
+  addDroppedBrowserFiles,
   addDroppedFiles,
   addPastedFiles,
   browserFileSource,
@@ -59,6 +61,7 @@ import {
 } from "./pokeModel";
 import { PollCreateDialog, type NewPoll } from "../messageBody/PollCreateDialog";
 import { sendDirectPoll } from "../../bridge/backend";
+import { appLockCovers } from "../lock/appLockStore";
 
 import { dmDrafts, keepDmDraft, clearDmDraft } from "./dmDrafts";
 
@@ -256,10 +259,27 @@ export function MessageComposer({
     addFiles,
   });
 
+  // A text dropped on the composer goes into the draft at its caret (or at the end), never out.
+  // The app lock and a locked chat have no input to write into.
+  function dropText(text: string, start: number, end: number) {
+    if (appLockCovers()) return;
+    const inserted = insertDroppedText(latestDraft.current, text, start, end, limit);
+    if (inserted === null) return;
+    logoComposerInput();
+    edit(inserted.value, inserted.caret);
+  }
+
   // Files dropped on the conversation, its timeline or its composer, land in the tray.
   const drop = useFileDrop({
     zone: () => root.current?.closest<HTMLElement>("[data-chat-surface]") ?? root.current,
-    onDrop: (paths) => void addDroppedFiles(paths, adder).then(report),
+    onDrop: (files) => {
+      if (appLockCovers()) return;
+      void addDroppedBrowserFiles(files, adder).then(report);
+    },
+    onDropPaths: (paths) => {
+      if (appLockCovers()) return;
+      void addDroppedFiles(paths, adder).then(report);
+    },
   });
 
   function sendGif(gif: PickedGif) {
@@ -462,6 +482,7 @@ export function MessageComposer({
           <ExpressionPicker onPickEmoji={insertEmoji} onSendGif={sendGif} onSendSticker={sendSticker} />
         </>}
         onPaste={onPaste}
+        onDropText={dropText}
         onInputKeyDown={mention.onKeyDown}
         onInputSelect={mention.onSelect}
         inputAria={mention.inputAria}

@@ -232,6 +232,43 @@ fn the_request_holds_the_longest_invite_link() {
     );
 }
 
+/// After the bot joins by its targeted invite, the owner still makes a join
+/// link for everyone else (rank 66's next step).
+#[tokio::test]
+async fn the_owner_makes_a_join_link_after_the_bot_joined() {
+    let owner = TestAccount::create("add-link-owner");
+    let bot = TestAccount::create("add-link-bot");
+    let room = new_room(&owner, &[&bot], 1_000, false);
+    owner
+        .app
+        .scoped_rooms()
+        .set_join_policy(
+            owner.device(),
+            room,
+            hub_core::room_scoped_control::RoomScopedJoinPolicy::OPEN,
+            1_050,
+        )
+        .expect("open the Space");
+    let invite = owner
+        .app
+        .scoped_rooms()
+        .invite(owner.device(), room, bot.account_id(), 2_000)
+        .expect("owner invite");
+    join_with(&owner, &owner, &bot, room, &invite, 2_000);
+    let created = owner.app.scoped_rooms().create_join_link(
+        owner.device(),
+        room,
+        super::ScopedJoinLinkOptions {
+            expires_in_ms: None,
+            max_uses: Some(12),
+            requires_approval: false,
+        },
+        hint(),
+        3_000,
+    );
+    assert!(created.is_ok(), "{:?}", created.err());
+}
+
 #[tokio::test]
 async fn an_admins_request_verifies_and_a_demoted_admins_is_refused() {
     let owner = TestAccount::create("add-owner");

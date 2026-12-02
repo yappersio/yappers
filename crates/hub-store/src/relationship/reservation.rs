@@ -247,12 +247,8 @@ pub(crate) fn reserve_sibling_catalog_in_write(
 
     let mut account_usage = read_account_usage(write, local_account)?;
     let mut directory_usage = read_directory_usage(write)?;
-    if admission.is_none()
-        && (account_usage.peer_reservation_count as usize).saturating_add(additions.len())
-            > hub_core::limits::MAX_RELATIONSHIP_PEERS
-    {
-        return Err(RelationshipStoreError::SnapshotSizeQuota);
-    }
+    // A batch is never refused whole: what fits is reserved, and the rest waits for the next
+    // catalog while this device's window drops strangers (never brick).
     let mut inserted_peers = Vec::new();
     {
         let mut reservations = write.open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?;
@@ -362,6 +358,31 @@ pub(crate) fn peer_reserved_in_read(
     )
 }
 
+/// Whether `local_account` holds an unretired reservation for `peer_account`.
+pub(crate) fn peer_live_in_write(
+    write: &redb::WriteTransaction,
+    local_account: AccountId,
+    peer_account: AccountId,
+) -> Result<bool, StoreError> {
+    let Ok(document_id) =
+        hub_core::document::derive_relationship_document_id(&RelationshipDocumentIdBody {
+            version: WireVersion::new(),
+            owner_account: local_account,
+            peer_account,
+            generation: 1,
+        })
+    else {
+        return Ok(false);
+    };
+    let table = write.open_table(schema::RELATIONSHIP_PEER_RESERVATIONS)?;
+    let Some(row) = table.get(keys::reservation_key(local_account, document_id).as_slice())? else {
+        return Ok(false);
+    };
+    let row = decode(row.value())
+        .map_err(|_| StoreError::Corrupt("relationship reservation is invalid"))?;
+    Ok(!row.is_retired())
+}
+
 /// [`peer_reserved_in_read`] inside a write transaction.
 pub(crate) fn peer_reserved_in_write(
     write: &redb::WriteTransaction,
@@ -375,7 +396,7 @@ pub(crate) fn peer_reserved_in_write(
     )
 }
 
-fn peer_reserved_in_table<T>(
+pub(crate) fn peer_reserved_in_table<T>(
     table: &T,
     local_account: AccountId,
     peer_account: AccountId,
@@ -643,6 +664,16 @@ impl RelationshipPeerReservation {
         self.install_hold(
             hub_core::relationship_store::RelationshipPeerHoldReason::RELATIONSHIP_CAPACITY,
         )
+    }
+
+    /// Never-brick R3: drops the hold once no publication of the pair is in flight; a hold
+    /// only guards in-flight work, so it never outlives it. True when one was dropped.
+    pub(crate) fn release_settled_hold(&mut self) -> bool {
+        if self.publication_gate_count != 0 || self.hold.is_none() {
+            return false;
+        }
+        self.hold = None;
+        true
     }
 
     pub(crate) fn install_hold(

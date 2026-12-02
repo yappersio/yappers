@@ -383,6 +383,17 @@
   text-overflow: ellipsis;
 }
 
+/* What a member shares as doing (owner-approved 2026-11-30): one bounded line,
+   after the role pills when both fit, otherwise truncated. */
+.hub-scope-space-members.hub-part-sub-activity {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--hub-text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* The tools take the row's end while it is hovered or focused; the name gives way to them. */
 .hub-scope-space-members.hub-part-tools {
   display: none;

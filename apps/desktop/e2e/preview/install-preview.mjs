@@ -87,6 +87,7 @@ export function installPreviewBackend({ scenario, previewId, delayMs, liveClock,
         [hexId("bundle:tictactoe.xdc")]: { name: "Tic-tac-toe" },
         [hexId("bundle:channel:checklist")]: { name: "Shared checklist" },
         [hexId("bundle:chess")]: { name: "Chess" },
+        [hexId("bundle:events.xdc")]: { name: "Events" },
       };
       window.localStorage.setItem(previewAccountKey("hub.webxdc.trust.v1"),
         JSON.stringify({ version: 1, intro: true, apps: trusted }));

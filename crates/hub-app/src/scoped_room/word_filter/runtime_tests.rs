@@ -707,7 +707,7 @@ fn a_block_is_refused_by_an_honest_sender_and_held_by_every_receiver() {
     catch_up(&owner, &member, room_id, channel_id);
     let check = member
         .rooms()
-        .check_outgoing_text(room_id, "a big SCAM, no pills")
+        .check_outgoing_text(room_id, "a big SCAM, no pills", &[])
         .expect("check the text");
     assert_eq!(check.blocked, ["scam"]);
     assert!(check.held.is_empty());
@@ -1276,7 +1276,7 @@ fn automod_holds_links_and_mentions_but_exempts_the_owner_and_a_role() {
     );
     let check = member
         .rooms()
-        .check_outgoing_text(room_id, "https://example.com and @ada @grace @linus")
+        .check_outgoing_text(room_id, "https://example.com and @ada @grace @linus", &[])
         .expect("check a send");
     assert_eq!(
         check.held_reasons,
@@ -1343,6 +1343,134 @@ fn automod_holds_links_and_mentions_but_exempts_the_owner_and_a_role() {
     assert!(
         view_of(&member, room_id, channel_id, exempt_link)
             .expect("the member sees it")
+            .review
+            .is_none()
+    );
+}
+
+/// External findings 5, B10: AutoMod's mention limit counts the people and roles a message's
+/// references name, each once, as well as the mentions its text spells: references whose
+/// spans read as one name (or as no name at all) still notify everyone they name.
+#[test]
+fn automod_counts_the_people_and_roles_references_name() {
+    use hub_core::channel_message_payload::{TextRef, TextRefTarget};
+    let owner = TestAccount::create("owner-password");
+    let member = TestAccount::create("member-password");
+    let base = base_ms();
+    let (room_id, channel_id) = room_with_member(&owner, &member, base);
+    let role_id = owner
+        .rooms()
+        .define_role(
+            owner.device(),
+            room_id,
+            "Crew",
+            RoomPermissions::NONE,
+            ScopedRoleLook {
+                color: None,
+                badge: None,
+                hoist: false,
+            },
+            base + MINUTE_MS,
+        )
+        .expect("define the role");
+    let rule = ScopedAutoModRule {
+        mention_limit: 2,
+        ..automod_rule()
+    };
+    owner
+        .rooms()
+        .set_automod(owner.device(), room_id, &rule, base + 2 * MINUTE_MS)
+        .expect("set AutoMod");
+    import_scope(&owner, &member, room_id, authoring::space_scope(room_id));
+    let text = "@aa @aa @aa hello";
+    let refs = [
+        TextRef {
+            start: 0,
+            end: 3,
+            target: TextRefTarget::Member(owner.account_id()),
+        },
+        TextRef {
+            start: 4,
+            end: 7,
+            target: TextRefTarget::Member(member.account_id()),
+        },
+        TextRef {
+            start: 8,
+            end: 11,
+            target: TextRefTarget::Role(role_id),
+        },
+    ];
+    let rooms = member.rooms();
+    // The composer's check counts them as a reader does.
+    let check = rooms
+        .check_outgoing_text(room_id, text, &refs)
+        .expect("check a send");
+    assert_eq!(check.held_reasons, [ScopedAutoModReason::Mentions]);
+    assert!(
+        rooms
+            .check_outgoing_text(room_id, text, &[])
+            .expect("check a send")
+            .held_reasons
+            .is_empty()
+    );
+    // References to accounts that are no members are dropped by the honest send, so no reader
+    // counts them, and neither does the composer.
+    let strangers: Vec<TextRef> = (0..3_u8)
+        .map(|index| TextRef {
+            start: usize::from(index) * 4,
+            end: usize::from(index) * 4 + 3,
+            target: TextRefTarget::Member(AccountId::from_bytes([0x90 + index; 32])),
+        })
+        .collect();
+    assert!(
+        rooms
+            .check_outgoing_text(room_id, text, &strangers)
+            .expect("check a send")
+            .held_reasons
+            .is_empty()
+    );
+    rooms
+        .ensure_writer_lane(member.device(), room_id, channel_id, base + 3 * MINUTE_MS)
+        .expect("open the writer lane");
+    let message = rooms
+        .send_text_with_refs(
+            member.device(),
+            room_id,
+            channel_id,
+            text,
+            &refs,
+            base + 3 * MINUTE_MS,
+        )
+        .expect("send a message")
+        .operation_id;
+    catch_up(&member, &owner, room_id, channel_id);
+    let view = view_of(&member, room_id, channel_id, message).expect("the author sees it");
+    assert_eq!(view.references.len(), 3);
+    assert_eq!(
+        view.review.expect("held").reasons,
+        [ScopedAutoModReason::Mentions]
+    );
+    // Two references naming one person and one spelled name stay within the limit.
+    let within = rooms
+        .send_text_with_refs(
+            member.device(),
+            room_id,
+            channel_id,
+            "@aa @aa @bob",
+            &refs[..2]
+                .iter()
+                .map(|reference| TextRef {
+                    target: TextRefTarget::Member(owner.account_id()),
+                    ..*reference
+                })
+                .collect::<Vec<_>>(),
+            base + 4 * MINUTE_MS,
+        )
+        .expect("send a message")
+        .operation_id;
+    assert!(
+        view_of(&member, room_id, channel_id, within)
+            .expect("the author sees it")
             .review
             .is_none()
     );
@@ -1442,7 +1570,7 @@ fn automod_blocks_a_link_send_for_an_honest_sender() {
 
     let check = member
         .rooms()
-        .check_outgoing_text(room_id, "read https://example.com")
+        .check_outgoing_text(room_id, "read https://example.com", &[])
         .expect("check the send");
     assert_eq!(check.blocked_reasons, [ScopedAutoModReason::Link]);
     let refused = member.rooms().send_text(

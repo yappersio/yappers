@@ -67,6 +67,8 @@ impl Fixture {
             .push_enabled(enabled);
         let mut store_config = config.store_config(store_id);
         store_config.cache_bytes = 8 * 1024 * 1024;
+        // These fixtures sign up without solving work.
+        store_config.signup_min_bits = 0;
         store_config.capacity_probe = Some(Arc::new(|_| Ok(64 * 1024 * 1024 * 1024)));
         let store = Arc::new(
             Store::open(

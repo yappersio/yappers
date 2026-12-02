@@ -16,12 +16,13 @@ if str(ROOT) not in sys.path:
 from yappers_bot import MAX_LINE_BYTES
 
 FIXTURE = ROOT / "fixture.py"
+CRON_FIXTURE = ROOT / "cron_fixture.py"
 
 
 class FakeServer:
-    def __init__(self) -> None:
+    def __init__(self, fixture: Path = FIXTURE) -> None:
         self.process = subprocess.Popen(
-            [sys.executable, "-I", str(FIXTURE)],
+            [sys.executable, "-I", str(fixture)],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -632,6 +633,133 @@ class SDKTests(unittest.TestCase):
         follow_up = self.server.next_json()
         self.assertEqual(follow_up["type"], "set_profile")
         self.assertEqual(follow_up["about"], "status:5")
+
+
+def tick(name: str, tick_id: str, missed: int = 0) -> dict[str, Any]:
+    return {
+        "v": 1,
+        "type": "event",
+        "event": "tick",
+        "name": name,
+        "tick": tick_id,
+        "scheduled_at_ms": 1,
+        "missed": missed,
+    }
+
+
+class CronTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.server = FakeServer(CRON_FIXTURE)
+        self.addCleanup(self.server.close)
+
+    def reply(self, request: dict[str, Any], result: Any) -> None:
+        self.server.send(
+            {"v": 1, "type": "reply", "id": request["id"], "ok": True, "result": result}
+        )
+
+    def handshake(self) -> dict[str, Any]:
+        self.server.send(
+            {"v": 1, "type": "hello", "bot": "crons", "account": "a" * 64, "spaces": []}
+        )
+        declare = self.server.next_json()
+        self.assertEqual(declare["type"], "schedule_declare")
+        self.reply(declare, {"declared": 2})
+        return declare
+
+    def answer_profile(self, about: str) -> None:
+        request = self.server.next_json()
+        self.assertEqual(request["type"], "set_profile")
+        self.assertEqual(request["about"], about)
+        self.reply(request, {})
+
+    def test_declared_crons_are_sent_on_hello(self) -> None:
+        declare = self.handshake()
+        self.assertEqual(
+            declare["jobs"],
+            [
+                {"name": "count", "every": "5m"},
+                {"name": "digest", "cron": "0 9 * * *", "tz": "+03:00", "missed": "once"},
+            ],
+        )
+
+    def test_a_tick_runs_its_job_and_a_failing_job_is_reported(self) -> None:
+        self.handshake()
+        self.server.send(tick("count", "7", 2))
+        self.answer_profile("count:2")
+        done = self.server.next_json()
+        self.assertEqual(done["type"], "tick_done")
+        self.assertEqual((done["name"], done["tick"], done["ok"]), ("count", "7", True))
+        self.assertNotIn("error", done)
+        self.reply(done, {"taken": True})
+
+        self.server.send(tick("digest", "8"))
+        failed = self.server.next_json()
+        self.assertEqual(failed["type"], "tick_done")
+        self.assertFalse(failed["ok"])
+        self.assertEqual(failed["error"], "RuntimeError")
+        self.reply(failed, {"taken": True})
+
+        self.server.send(tick("orphan", "9"))
+        self.answer_profile("generic:orphan")
+        generic = self.server.next_json()
+        self.assertEqual(generic["type"], "tick_done")
+        self.assertTrue(generic["ok"])
+
+    def test_cron_schedules_at_runtime_and_remove_cron_removes(self) -> None:
+        self.handshake()
+        self.server.send(command_event("remind"))
+        request = self.server.next_json()
+        self.assertEqual(request["type"], "schedule_set")
+        self.assertEqual((request["name"], request["every"]), ("reminder:1", "1d"))
+        self.reply(request, {"name": "reminder:1", "next_ms": 5})
+        self.answer_profile("cron:5")
+
+        self.server.send(command_event("cronlist"))
+        listing = self.server.next_json()
+        self.assertEqual(listing["type"], "schedule_list")
+        self.reply(listing, {"jobs": [{"name": "a"}], "max_jobs": 64})
+        self.answer_profile("jobs:1")
+
+        self.server.send(command_event("unremind"))
+        removed = self.server.next_json()
+        self.assertEqual(removed["type"], "schedule_remove")
+        self.reply(removed, {"removed": True})
+        self.answer_profile("removed:true")
+
+    def test_ready_and_space_events_reach_their_handlers(self) -> None:
+        self.handshake()
+        self.server.send(
+            {"v": 1, "type": "event", "event": "ready",
+             "spaces": [{"id": "s1", "name": "S"}], "syncing": [], "online": True}
+        )
+        self.answer_profile("ready:1:True")
+        self.server.send(
+            {"v": 1, "type": "event", "event": "space_joined", "space": "s2", "name": "T"}
+        )
+        self.answer_profile("joined:s2")
+        self.server.send(
+            {"v": 1, "type": "event", "event": "space_left", "space": "s1",
+             "name": "S", "reason": "banned"}
+        )
+        self.answer_profile("left:s1:banned")
+
+    def test_stop_runs_its_handlers_then_the_bot_exits(self) -> None:
+        self.handshake()
+        self.server.send({"v": 1, "type": "event", "event": "stop", "grace_ms": 3000})
+        self.answer_profile("bye")
+        self.assertEqual(self.server.process.wait(timeout=2.5), 0)
+
+
+class NoCronTests(unittest.TestCase):
+    def test_a_bot_without_crons_declares_only_when_an_earlier_run_did(self) -> None:
+        server = FakeServer()
+        self.addCleanup(server.close)
+        server.send(
+            {"v": 1, "type": "hello", "bot": "testbot", "account": "a" * 64,
+             "spaces": [], "declared_crons": 1}
+        )
+        seen = {server.next_json()["type"], server.next_json()["type"]}
+        self.assertEqual(seen, {"set_profile", "schedule_declare"})
 
 
 if __name__ == "__main__":

@@ -20,7 +20,9 @@ use hub_store::LocalIdentity;
 use image::{DynamicImage, Rgba, RgbaImage, codecs::png::PngEncoder};
 use image::{ExtendedColorType, ImageEncoder};
 
-use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice, import_sticker};
+use crate::{
+    HubApp, InitialVaultProtector, StickerPackFolders, UnlockedLocalDevice, import_sticker,
+};
 
 use super::{
     ScopedMessageContent, ScopedMessagePageRequest, ScopedRoomError, authoring, governance,
@@ -483,6 +485,50 @@ fn sticker_attachment(
         panic!("a sticker message carries content");
     };
     attachments.into_iter().next().expect("one attachment")
+}
+
+/// A member that already has the sticker from a pack renders it without
+/// fetching the message's attachment.
+#[tokio::test]
+async fn a_member_with_the_pack_installed_renders_a_sticker_without_fetching() {
+    let owner = TestAccount::create("sticker-pack-owner").await;
+    let member = TestAccount::create("sticker-pack-member").await;
+    let (room_id, channel_id) = room_with_member(&owner, &member, 1_000).await;
+    let sticker = sticker();
+    let sent = owner
+        .app
+        .scoped_rooms()
+        .send_sticker(
+            owner.device(),
+            &owner.blobs,
+            room_id,
+            channel_id,
+            sticker.bytes.clone(),
+            marker_of(&sticker),
+            None,
+            None,
+            1_100,
+        )
+        .await
+        .expect("the owner sends the sticker");
+    catch_up(&owner, &member, room_id, channel_id);
+    StickerPackFolders::of(&member.app)
+        .write_sticker(&sticker.bytes)
+        .unwrap();
+    let (bytes, marker) = member
+        .app
+        .scoped_rooms()
+        .sticker_message_bytes(
+            member.device(),
+            &member.blobs,
+            room_id,
+            channel_id,
+            sent.operation_id,
+        )
+        .await
+        .expect("the installed sticker renders without its attachment");
+    assert_eq!(bytes, sticker.bytes);
+    assert_eq!(marker.sticker_id, sticker.sticker_id);
 }
 
 /// Review H2: a sticker another member posted in the channel is never

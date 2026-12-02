@@ -143,7 +143,7 @@ impl DesktopState {
             .import_local_root_platform_user(
                 words.as_str(),
                 root_password.as_ref(),
-                super::now_ms()?,
+                super::now_ms(),
             )
             .await
         {
@@ -218,7 +218,7 @@ impl DesktopState {
         {
             Some(password) => {
                 self.app
-                    .unlock_local_root_with_password(password, super::now_ms()?)
+                    .unlock_local_root_with_password(password, super::now_ms())
                     .await
             }
             None => self.app.unlock_local_root_platform_user().await,
@@ -334,7 +334,7 @@ impl DesktopState {
         {
             Some(password) => {
                 self.app
-                    .unlock_local_root_with_password(password, super::now_ms()?)
+                    .unlock_local_root_with_password(password, super::now_ms())
                     .await
             }
             None => self.app.unlock_local_root_platform_user().await,

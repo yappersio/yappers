@@ -19,6 +19,11 @@ export const mailboxMessages = {
     degraded: "La entrega puede tardar más",
     unavailable: "No disponible ahora mismo",
   },
+  signup: {
+    label: "Configurando tu buzón",
+    progress: "Configurando tu buzón… La primera conexión puede tardar un poco más mientras tu dispositivo hace una pequeña comprobación de seguridad.",
+    busy: "El buzón está ocupado; esto puede tardar un minuto.",
+  },
   section: "Buzón",
   title: "Buzón",
   description:

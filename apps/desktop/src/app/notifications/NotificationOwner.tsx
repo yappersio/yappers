@@ -26,6 +26,14 @@ import { followNotificationClicks } from "../../bridge/notificationBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { parseNoticeTarget } from "./noticeTarget";
 import { createDesktopNotificationEngine } from "./notificationRuntime";
+import { createOsNotifier } from "./osNotifier";
+import { startYappReminders, type ReminderPlace } from "./yappReminders";
+import { reminderChatName } from "./yappReminderNames";
+import { chatLockHiddenFor, chatLockStore } from "../../features/chatLock/chatLockStore";
+import type { ChatKey } from "../../features/groups/chatModel";
+import { requestWebxdcOpenFromReminder } from "../../features/webxdc/webxdcStore";
+import { chatLockCopy as liveChatLockCopy } from "../../features/lock/lockCopy";
+import type { NoticeTarget } from "./noticeTarget";
 import { installAudioPriming, soundPlayer } from "./notificationSounds";
 import { openConversationOf } from "./openConversation";
 import { useNoticeTargetOpener } from "./useNoticeTargetOpener";
@@ -39,6 +47,7 @@ import { notificationLevelsStore } from "./notificationLevels";
 import { notificationPreferencesStore } from "./notificationPreferences";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import {
+  createAndroidOsNotifier,
   startAndroidNotifications,
   syncAndroidNotifications,
 } from "../../mobile/androidNotifications";
@@ -50,6 +59,7 @@ function backgroundCopy(
   notifications: MessageCatalog["notifications"],
   calls: MessageCatalog["calls"],
   chatLock: MessageCatalog["chatLock"],
+  webxdc: MessageCatalog["webxdc"],
 ): BackgroundCopy {
   const { toast } = notifications;
   return {
@@ -74,6 +84,10 @@ function backgroundCopy(
     transferChannel: notifications.mobileTransferChannel,
     transferTitle: notifications.mobileTransferTitle,
     transferBody: notifications.mobileTransferBody("{count}"),
+    yappTitle: webxdc.reminderTitle("{app}", "{chat}"),
+    yappHiddenBody: webxdc.reminderHidden,
+    yappMissedTitle: webxdc.remindersMissedTitle,
+    yappMissedBody: webxdc.remindersMissedBody(0, "{apps}").replace("0", "{count}"),
   };
 }
 
@@ -85,15 +99,30 @@ export function NotificationOwner({ accountId }: { accountId: string }) {
     chatLock: messages.chatLock,
     pathname,
     accountId,
+    messages,
   });
   latest.current = {
     copy: messages.notifications.toast,
     chatLock: messages.chatLock,
     pathname,
     accountId,
+    messages,
   };
   const locked = useRef(true);
-  const openTarget = useNoticeTargetOpener(accountId, locked);
+  const openConversationTarget = useNoticeTargetOpener(accountId, locked);
+  // A Yapp reminder's tap (2026-11-29): the conversation opens, then the Yapp it names.
+  const openTarget = useMemo(
+    () => (target: NoticeTarget) => {
+      const outcome = openConversationTarget(target);
+      if (outcome === "opened" && target.kind !== "person" && target.yapp !== undefined) {
+        requestWebxdcOpenFromReminder(target.yapp);
+      }
+      return outcome;
+    },
+    [openConversationTarget],
+  );
+  const webxdcCopy = useRef(messages.webxdc);
+  webxdcCopy.current = messages.webxdc;
   const mobileCopy = useRef(messages.notifications);
   mobileCopy.current = messages.notifications;
   const callCopy = useRef(messages.calls);
@@ -241,6 +270,29 @@ export function NotificationOwner({ accountId }: { accountId: string }) {
 
   useEffect(() => installAudioPriming(document, () => soundPlayer.prime()), []);
 
+  // Yapp reminders the host sends when they come due (`yappReminders.ts`).
+  useEffect(() => {
+    const notifier = isMobileRuntime() ? createAndroidOsNotifier() : createOsNotifier(liveChatLockCopy);
+    return startYappReminders(
+      accountId,
+      (notice) => notifier.show(notice),
+      () => {
+        const toast = latest.current.copy;
+        const status = chatLockStore.getState().status;
+        return {
+          preferences: notificationPreferencesStore.getState().preferences,
+          now: Date.now(),
+          copy: webxdcCopy.current,
+          appLocked: locked.current,
+          chatLocked: (key: string) => chatLockHiddenFor(chatLockStore.getState(), key as ChatKey),
+          entryHidden: status?.entryVisible === false,
+          chatName: (target: ReminderPlace) => reminderChatName(accountId, target, latest.current.messages),
+          lockCopy: { lockedTitle: toast.lockedTitle, lockedBody: toast.lockedBody, noticeOne: latest.current.chatLock.noticeOne },
+        };
+      },
+    );
+  }, [accountId]);
+
   useEffect(() => {
     if (!isMobileRuntime()) return;
     return startAndroidNotifications(
@@ -253,7 +305,7 @@ export function NotificationOwner({ accountId }: { accountId: string }) {
         channelName: mobileCopy.current.mobileChannelName,
         silentChannelName: mobileCopy.current.mobileSilentChannelName,
         callChannelName: mobileCopy.current.mobileCallChannelName,
-        background: backgroundCopy(mobileCopy.current, callCopy.current, chatLockCopy.current),
+        background: backgroundCopy(mobileCopy.current, callCopy.current, chatLockCopy.current, webxdcCopy.current),
       }),
       (target) => openTargetRef.current(target),
     );

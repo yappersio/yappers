@@ -1,0 +1,18 @@
+# Loads deploy/firewall/docker-ratelimit.nft at boot. Install:
+#   sudo install -m 0644 docker-ratelimit.nft /etc/yappers-docker-ratelimit.nft
+#   sudo install -m 0644 docker-ratelimit.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now docker-ratelimit.service
+[Unit]
+Description=Yappers Docker per-source rate limits (nftables)
+Before=docker.service network-pre.target
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/yappers-docker-ratelimit.nft
+ExecReload=/usr/sbin/nft -f /etc/yappers-docker-ratelimit.nft
+ExecStop=-/usr/sbin/nft delete table inet yappers_docker
+
+[Install]
+WantedBy=multi-user.target

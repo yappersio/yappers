@@ -395,6 +395,7 @@ describe("a category's state line", () => {
     kibibyte: "KiB",
     mebibyte: "MiB",
     gibibyte: "GiB",
+    tebibyte: "TiB",
     mebibytesPerSecond: "MiB/s",
     day: "days",
   };

@@ -658,6 +658,18 @@ fn channel_placement_set_rejects_zero_category_id_and_requires_channel_scope() {
     let mut empty_order_key = bytes[..bytes.len() - 1].to_vec();
     *empty_order_key.last_mut().unwrap() = 0;
     assert!(decode_canonical_body::<RoomChannelPlacementSetAction>(&empty_order_key).is_err());
+    // External findings round 4, #2: a key byte below the generator's
+    // alphabet (here a control byte where `first()`'s digit was) is refused
+    // at decode, so a peer cannot place a channel on a key no local move
+    // could ever sort before or between.
+    for bad in [0x00, 0x20, 0x7F] {
+        let mut hostile = bytes.clone();
+        *hostile.last_mut().unwrap() = bad;
+        assert!(
+            decode_canonical_body::<RoomChannelPlacementSetAction>(&hostile).is_err(),
+            "{bad:#x}"
+        );
+    }
 
     let operation = channel_placement_operation(&action, room_id, channel_id);
     assert_eq!(

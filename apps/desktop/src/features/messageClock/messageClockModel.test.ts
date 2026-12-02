@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { clockAmountParts, clockCorrected, clockNoticeDue, clockPlatform } from "./messageClockModel";
+import {
+  MACOS_DATE_TIME_URL,
+  WINDOWS_DATE_TIME_URL,
+  clockAmountParts,
+  clockNoticeDue,
+  clockSettingsTarget,
+} from "./messageClockModel";
 
 describe("the clock notice (#37)", () => {
   it("shows from 10 s on, at most once a day", () => {
@@ -21,19 +27,12 @@ describe("the clock notice (#37)", () => {
     expect(clockAmountParts(3 * 3_600_000)).toEqual({ unit: "hour", value: 3 });
   });
 
-  it("tells a day or more apart: messages then keep this device's time", () => {
-    const day = 24 * 60 * 60 * 1_000;
-    expect(clockCorrected(day - 1)).toBe(true);
-    expect(clockCorrected(-(day - 1))).toBe(true);
-    expect(clockCorrected(day)).toBe(false);
-    expect(clockCorrected(-3 * day)).toBe(false);
-  });
-
-  it("finds the platform whose steps help", () => {
-    expect(clockPlatform("Mozilla/5.0 (Linux; Android 14; Pixel 8)")).toBe("android");
-    expect(clockPlatform("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)")).toBe("ios");
-    expect(clockPlatform("Mozilla/5.0 (Windows NT 10.0; Win64; x64)")).toBe("windows");
-    expect(clockPlatform("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)")).toBe("macos");
-    expect(clockPlatform("Mozilla/5.0 (X11; Linux x86_64)")).toBe("linux");
+  it("opens each platform's date and time settings where it can", () => {
+    expect(clockSettingsTarget("windows")).toEqual({ kind: "url", url: "ms-settings:dateandtime" });
+    expect(WINDOWS_DATE_TIME_URL).toBe("ms-settings:dateandtime");
+    expect(clockSettingsTarget("macos")).toEqual({ kind: "url", url: MACOS_DATE_TIME_URL });
+    expect(clockSettingsTarget("android")).toEqual({ kind: "android" });
+    expect(clockSettingsTarget("linux")).toBeNull();
+    expect(clockSettingsTarget("ios")).toBeNull();
   });
 });

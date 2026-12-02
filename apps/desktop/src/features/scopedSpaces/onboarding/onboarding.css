@@ -1,0 +1,268 @@
+/* Space onboarding: the member's steps (a stage, or the admin's preview dialog) and the editor in
+   Space settings. Tokens only, so every look draws it; user text keeps its own case through
+   `data-user-text`. */
+
+/* -- the member's steps ----------------------------------------------------------------------- */
+
+.space-onboarding-stage {
+  display: grid;
+  place-items: center;
+  min-block-size: 100%;
+  padding: var(--hub-space-6) var(--hub-space-4);
+  overflow-y: auto;
+}
+
+.space-onboarding {
+  /* One fixed frame: the header and footer stay put, only the body swaps. */
+  display: grid;
+  grid-template-rows: auto minmax(var(--space-onboarding-body-min, 260px), 1fr) auto;
+  gap: var(--hub-space-4);
+  inline-size: min(560px, 100%);
+  min-inline-size: 0;
+  max-block-size: 100%;
+}
+
+.space-onboarding-banner {
+  margin: 0;
+  padding: var(--hub-space-2) var(--hub-space-3);
+  border: var(--hub-line-width) solid var(--hub-line-subtle);
+  border-radius: var(--hub-radius-control);
+  color: var(--hub-text-secondary);
+}
+
+.space-onboarding-header {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--hub-space-2) var(--hub-space-3);
+}
+
+.space-onboarding-space {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.space-onboarding-step {
+  color: var(--hub-text-tertiary);
+}
+
+.space-onboarding-progress {
+  grid-column: 1 / -1;
+}
+
+.space-onboarding-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hub-space-3);
+  min-block-size: 0;
+  overflow-y: auto;
+  animation: space-onboarding-in var(--hub-motion-micro) var(--hub-ease-standard);
+}
+
+@keyframes space-onboarding-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .space-onboarding-body { animation: none; }
+}
+
+.space-onboarding-title {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.space-onboarding-title:focus-visible {
+  outline: var(--hub-focus-width) var(--hub-focus-style) var(--hub-focus-ring);
+  outline-offset: 2px;
+}
+
+.space-onboarding-lead {
+  margin: 0;
+  color: var(--hub-text-secondary);
+}
+
+.space-onboarding-text {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.space-onboarding-rules {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hub-space-2);
+  margin: 0;
+  padding-inline-start: var(--hub-space-6);
+}
+
+.space-onboarding-choices {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hub-space-2);
+}
+
+.space-onboarding-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--hub-space-3);
+}
+
+.space-onboarding-footer > :last-child {
+  margin-inline-start: auto;
+}
+
+/* -- the editor ------------------------------------------------------------------------------- */
+
+.space-onboarding-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hub-space-3);
+  min-inline-size: 0;
+}
+
+.space-onboarding-group-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--hub-text-secondary);
+}
+
+.space-onboarding-group-text h4,
+.space-onboarding-group-text p {
+  margin: 0;
+}
+
+.space-onboarding-group-text h4 {
+  color: var(--hub-text-primary);
+}
+
+.space-onboarding-rows,
+.space-onboarding-cards {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hub-space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.space-onboarding-cards {
+  gap: var(--hub-space-3);
+}
+
+.space-onboarding-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: var(--hub-space-2);
+}
+
+/* A row with no number column (a question's title, an answer). */
+.space-onboarding-card > .space-onboarding-row,
+.space-onboarding-option > .space-onboarding-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.space-onboarding-number {
+  min-inline-size: 1.5ch;
+  padding-block-start: var(--hub-space-2);
+  color: var(--hub-text-tertiary);
+  text-align: end;
+}
+
+.space-onboarding-row-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hub-space-1);
+  min-inline-size: 0;
+}
+
+.space-onboarding-row-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-1);
+}
+
+.space-onboarding-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hub-space-3);
+  min-inline-size: 0;
+  padding: var(--hub-space-3);
+  border: var(--hub-line-width) solid var(--hub-line-subtle);
+  border-radius: var(--hub-radius-lg);
+  background: var(--hub-surface-raised);
+}
+
+.space-onboarding-card-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--hub-space-3);
+}
+
+.space-onboarding-option {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hub-space-2);
+}
+
+.space-onboarding-roles {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hub-space-2);
+  padding: var(--hub-space-2) var(--hub-space-3);
+  border-radius: var(--hub-radius-control);
+  background: var(--hub-surface-sunken);
+}
+
+.space-onboarding-roles > p {
+  margin: 0;
+  color: var(--hub-text-secondary);
+}
+
+.space-onboarding-error {
+  margin: 0;
+  color: var(--hub-danger-ink);
+}
+
+.space-onboarding-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--hub-space-2);
+}
+
+/* -- a phone: the steps take the width, the footer keeps its place ---------------------------- */
+
+:root[data-mobile-runtime] .space-onboarding-stage {
+  place-items: stretch;
+  padding: var(--hub-space-4);
+}
+
+@media (max-width: 480px) {
+  .space-onboarding-footer > button {
+    flex: 1 1 0;
+    min-inline-size: 0;
+  }
+  .space-onboarding-row-actions {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+}
+
+/* The composer's strip while onboarding is owed: the line and its button, centred and wrapping. */
+.space-onboarding-pending {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--hub-space-2) var(--hub-space-3);
+}

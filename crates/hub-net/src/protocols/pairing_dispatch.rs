@@ -9,8 +9,9 @@ use crate::{
 use super::{
     pairing::{
         PairingBootstrapService, PairingInvitationService, PairingServiceError,
-        accept_pairing_stream, account_governance_exchange_timeout, handle_invitation_offer,
-        handle_pairing_from_first, pairing_exchange_timeout, read_pairing_body,
+        accept_pairing_stream, account_governance_exchange_timeout, first_frame_timeout,
+        handle_invitation_offer, handle_pairing_from_first, pairing_exchange_timeout,
+        read_pairing_body,
     },
     pairing_recovery::{PairingRecoveryService, handle_recovery_from_first},
 };
@@ -79,7 +80,7 @@ where
             crate::connection_observer::ConnectionPurpose::pairing(),
         );
         let peer = AuthenticatedTransportPeer::from_connection(&connection);
-        let (stream, first) = tokio::time::timeout(self.limits.connection_timeout, async {
+        let (stream, first) = tokio::time::timeout(first_frame_timeout(self.limits), async {
             let mut stream = connection
                 .accept_bi()
                 .await

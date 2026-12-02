@@ -4,15 +4,13 @@ use super::super::mailbox_body;
 
 mailbox_body! {
     /// Global logical reservations; physical file headroom is checked separately.
-    GlobalUsage, max=131, ext=64, {
+    GlobalUsage, max=121, ext=64, {
         /// Accepted live or terminal identities whose replay fences are reserved.
         terminal_entries:u64,
         /// Bytes reserved for terminal records and expiry indexes.
         terminal_bytes:u64,
         /// Current/candidate/retired charged recovery and authority bytes.
         record_bytes:u64,
-        /// Steady committed record bytes used for fair-share admission.
-        record_steady_bytes:u64,
         /// Current and retired control metadata bytes.
         control_bytes:u64,
         /// Current resident copy charge, maintained on every add/release.
@@ -32,7 +30,6 @@ impl GlobalUsage {
             terminal_entries: 0,
             terminal_bytes: 0,
             record_bytes: 0,
-            record_steady_bytes: 0,
             control_bytes: 0,
             resident_body_bytes: 0,
             allocations: 0,
@@ -55,8 +52,6 @@ mailbox_body! {
         control_bytes:u64,
         /// Charged current/candidate/retired record bytes.
         record_bytes:u64,
-        /// Steady committed record bytes excluding replacement overlap.
-        record_steady_bytes:u64,
         /// Currently assembling record candidates.
         record_candidates:u16,
         /// Current and retained authority snapshot count.
@@ -67,6 +62,9 @@ mailbox_body! {
         request_invitation_items:u16,
         /// Combined charged request bytes.
         request_bytes:u64,
+        /// Replay fences this allocation's accepted copies hold (live or
+        /// terminal), released when each fence expires.
+        terminal_entries:u64,
     }
 }
 impl AllocationUsage {
@@ -78,12 +76,12 @@ impl AllocationUsage {
             next_sequence: 1,
             control_bytes: 0,
             record_bytes: 0,
-            record_steady_bytes: 0,
             record_candidates: 0,
             authority_snapshots: 0,
             request_public_items: 0,
             request_invitation_items: 0,
             request_bytes: 0,
+            terminal_entries: 0,
             ext: Default::default(),
         }
     }

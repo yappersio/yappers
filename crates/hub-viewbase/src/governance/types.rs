@@ -2,8 +2,12 @@
 
 use super::*;
 
-pub const MAX_GOVERNANCE_OPERATIONS: usize = 100_000;
-pub const MAX_ANCESTRY_STEPS: usize = 10_000_000;
+pub const MAX_GOVERNANCE_OPERATIONS: usize = hub_core::limits::GOVERNANCE_OPERATIONS_CEILING;
+/// Bound class: per-reduction work bound, linear in the history: ancestry walks stop at the
+/// previous generation and at the queried height, so a reduction takes a few steps per
+/// operation. Sixteen per operation of the reachability ceiling leaves wide room for concurrent
+/// branches while still refusing a crafted graph that would make the walk quadratic.
+pub const MAX_ANCESTRY_STEPS: usize = 16 * hub_core::limits::GOVERNANCE_OPERATIONS_CEILING;
 pub(super) const COMPLETE_GOVERNANCE_ENVELOPE_DIGEST_DOMAIN: &str =
     "hub.complete-governance-envelope-digest.v1";
 

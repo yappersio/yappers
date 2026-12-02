@@ -488,6 +488,12 @@ impl HubApp {
         self.friend_request_policy.gate.admit(struck).await
     }
 
+    /// The device-wide verification starts left, as last counted (no refill), for tests.
+    #[cfg(test)]
+    pub(crate) fn friend_request_verification_starts_left(&self) -> u32 {
+        lock(&self.friend_request_policy.gate.state).tokens
+    }
+
     /// The work the friend codes last published.
     pub(crate) fn published_friend_request_work_bits(&self) -> u8 {
         lock(&self.friend_request_policy.published).current()

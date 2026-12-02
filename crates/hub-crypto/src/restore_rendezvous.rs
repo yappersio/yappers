@@ -49,8 +49,10 @@ const LOCATOR_SIGNING_INFO: &[u8] = b"m/hub/1/restore-locator-signing";
 const LOCATOR_SEAL_INFO: &[u8] = b"m/hub/1/restore-locator-seal";
 const HOLDER_ROOT_INFO: &[u8] = b"m/hub/1/restore-holder-root";
 const LOCATOR_SEAL_AAD: &[u8] = b"hub.restore-locator-seal.v1";
-/// The top of one epoch's seal generation chain.
+/// The top of epoch 0's seal generation chain.
 const SEAL_TOP_CONTEXT: &str = "hub.restore-locator-seal-top.v1";
+/// The top of a later epoch's seal generation chain, keyed by the epoch number.
+const SEAL_EPOCH_TOP_CONTEXT: &str = "hub.restore-locator-seal-epoch-top.v1";
 /// One step down the seal generation chain.
 const SEAL_STEP_CONTEXT: &str = "hub.restore-locator-seal-step.v1";
 /// The seal generation that leads every locator record.
@@ -143,10 +145,25 @@ impl RestoreRendezvousSecrets {
     /// friend's grant for every later restore, while a friend still on an older generation
     /// opens nothing newer than its own. No clock enters the key, so a restore years after the
     /// last device went silent seals for the same friends.
+    ///
+    /// Each grant epoch ([`hub_core::restore_locator::restore_seal_epoch`]) has its own chain,
+    /// whose top no other epoch's key derives: once an epoch's steps run out the account moves to
+    /// the next epoch, and every grant of the old one opens nothing sealed in the new one.
     fn seal_key_for(&self, generation: u32) -> Zeroizing<[u8; 32]> {
-        let top = Zeroizing::new(blake3::derive_key(SEAL_TOP_CONTEXT, &self.seal_key[..]));
+        let epoch = hub_core::restore_locator::restore_seal_epoch(generation);
+        let top = if epoch == 0 {
+            Zeroizing::new(blake3::derive_key(SEAL_TOP_CONTEXT, &self.seal_key[..]))
+        } else {
+            let mut input = Zeroizing::new([0_u8; 32 + 4]);
+            input[..32].copy_from_slice(&self.seal_key[..]);
+            input[32..].copy_from_slice(&epoch.to_be_bytes());
+            Zeroizing::new(blake3::derive_key(SEAL_EPOCH_TOP_CONTEXT, &input[..]))
+        };
         let last = hub_core::restore_locator::RESTORE_SEAL_GENERATIONS - 1;
-        step_down_seal_key(&top, last.saturating_sub(generation.min(last)))
+        step_down_seal_key(
+            &top,
+            last - hub_core::restore_locator::restore_seal_step(generation),
+        )
     }
 
     /// The grant that lets the friend `holder` find and answer this account's locator
@@ -184,7 +201,7 @@ impl RestoreRendezvousSecrets {
         expires_at_ms: u64,
         generation: u32,
     ) -> Vec<RestoreRendezvousGrant> {
-        if expires_at_ms == 0 || generation >= hub_core::restore_locator::RESTORE_SEAL_GENERATIONS {
+        if expires_at_ms == 0 {
             return Vec::new();
         }
         let seal_key = self.seal_key_for(generation);
@@ -214,9 +231,6 @@ impl RestoreRendezvousSecrets {
         generation: u32,
         issued_at_ms: u64,
     ) -> Result<Vec<u8>, CryptoError> {
-        if generation >= hub_core::restore_locator::RESTORE_SEAL_GENERATIONS {
-            return Err(CryptoError::InvalidProtocolBody);
-        }
         let timestamp_us = issued_at_ms
             .checked_mul(1000)
             .ok_or(CryptoError::InvalidProtocolBody)?;
@@ -236,9 +250,6 @@ impl RestoreRendezvousSecrets {
         generation: u32,
         entropy: &mut impl EntropySource,
     ) -> Result<Vec<u8>, CryptoError> {
-        if generation >= hub_core::restore_locator::RESTORE_SEAL_GENERATIONS {
-            return Err(CryptoError::InvalidProtocolBody);
-        }
         if body.account_id != self.account {
             return Err(CryptoError::SigningIdentityMismatch);
         }
@@ -329,9 +340,6 @@ impl RestoreRecordKind {
 #[must_use]
 pub fn restore_record_kind(record: &[u8]) -> Option<RestoreRecordKind> {
     let generation = u32::from_be_bytes(record.get(..GENERATION_BYTES)?.try_into().ok()?);
-    if generation >= hub_core::restore_locator::RESTORE_SEAL_GENERATIONS {
-        return None;
-    }
     if record.len() == GENERATION_BYTES {
         return Some(RestoreRecordKind::Parked(generation));
     }
@@ -342,7 +350,7 @@ pub fn restore_record_kind(record: &[u8]) -> Option<RestoreRecordKind> {
 
 /// The locator body `sealed` (a record's decoded TXT payload) carries, opened with `grant`'s
 /// seal key stepped down to the record's generation; refused for a record sealed above the
-/// grant's generation, and unless it is `grant.owner`'s.
+/// grant's generation or in another grant epoch, and unless it is `grant.owner`'s.
 pub fn open_restore_locator(
     grant: &RestoreRendezvousGrant,
     sealed: &[u8],
@@ -350,7 +358,10 @@ pub fn open_restore_locator(
     let Some(RestoreRecordKind::Locator(generation)) = restore_record_kind(sealed) else {
         return Err(CryptoError::PayloadDecryptionFailed);
     };
-    if generation > grant.generation {
+    if generation > grant.generation
+        || hub_core::restore_locator::restore_seal_epoch(generation)
+            != hub_core::restore_locator::restore_seal_epoch(grant.generation)
+    {
         return Err(CryptoError::PayloadDecryptionFailed);
     }
     let seal_key = step_down_seal_key(&grant.seal_key, grant.generation - generation);
@@ -918,10 +929,56 @@ mod tests {
             Some(RestoreRecordKind::Parked(2))
         );
         assert!(open_restore_locator(&current, &locator_record(&parked)).is_err());
+    }
+
+    /// Past the old 65,536-generation wall: the generation after an epoch's last step opens the
+    /// next epoch, whose locators no grant of the old epoch opens -- not even the old epoch's
+    /// last, highest generation -- while the new epoch's grants step down within it as before.
+    #[test]
+    fn revocation_keeps_working_past_the_last_step_of_an_epoch() {
+        let owner = secrets(WORDS);
+        let friend = AccountId::from_bytes([9; 32]);
+        let expires = hub_core::time::unix_now_ms_saturating() + 1_000_000;
+        let last_of_first = hub_core::restore_locator::RESTORE_SEAL_GENERATIONS - 1;
+        let first_of_next = last_of_first + 1;
+        let old = owner
+            .grant_for_until(friend, expires, last_of_first)
+            .unwrap();
+        let new = owner
+            .grant_for_until(friend, expires, first_of_next + 1)
+            .unwrap();
+        assert!(encode_canonical_body(&old).is_ok() && encode_canonical_body(&new).is_ok());
+        let locator = body(owner.account_id());
+        let sealed_at = |generation: u32| {
+            locator_record(
+                &owner
+                    .sign_locator_packet(&locator, generation, &mut Counter(0))
+                    .unwrap(),
+            )
+        };
+        assert_eq!(
+            open_restore_locator(&old, &sealed_at(last_of_first)).unwrap(),
+            locator
+        );
         assert!(
-            owner
-                .sign_generation_packet(hub_core::restore_locator::RESTORE_SEAL_GENERATIONS, 1)
-                .is_err()
+            open_restore_locator(&old, &sealed_at(first_of_next)).is_err(),
+            "an old epoch's grant opens nothing of the next epoch"
+        );
+        for generation in [first_of_next, first_of_next + 1] {
+            assert_eq!(
+                open_restore_locator(&new, &sealed_at(generation)).unwrap(),
+                locator
+            );
+        }
+        assert!(
+            open_restore_locator(&new, &sealed_at(last_of_first)).is_err(),
+            "a new epoch's grant opens nothing of the old epoch"
+        );
+        assert_eq!(
+            restore_record_kind(&locator_record(
+                &owner.sign_generation_packet(u32::MAX, 1_000).unwrap()
+            )),
+            Some(RestoreRecordKind::Parked(u32::MAX))
         );
     }
 

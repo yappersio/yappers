@@ -193,7 +193,7 @@ impl DesktopState {
     ) -> Result<Vec<ScopedThreadSummaryDto>, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_read(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -223,7 +223,7 @@ impl DesktopState {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
         let anchor = parse_scoped_operation_id(&anchor)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_read(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -247,7 +247,7 @@ impl DesktopState {
         space_id: String,
     ) -> Result<Vec<ScopedSidebarThreadsDto>, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let result =
             hub_app::run_store_work(|| self.app.scoped_rooms().sidebar_threads(room_id, now));
         Ok(result
@@ -305,7 +305,7 @@ impl DesktopState {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
         let anchor = parse_scoped_operation_id(&anchor)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -338,7 +338,7 @@ impl DesktopState {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
         let refs = text_refs_for_caption(&text, references.as_deref());
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -384,7 +384,7 @@ impl DesktopState {
                 .transpose()?,
             tags: update.tags,
         };
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -451,7 +451,7 @@ impl DesktopState {
                 .collect(),
             require_tag: tags.require_tag,
         };
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;

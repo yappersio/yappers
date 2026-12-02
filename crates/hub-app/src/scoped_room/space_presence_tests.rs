@@ -446,7 +446,7 @@ fn stored_row(
         .room_scoped_last_seen(room_id)
         .expect("read the stored last seen")
         .into_iter()
-        .find(|row| row.state.unsigned.account_id == member)
+        .find(|row| row.account_id == member)
 }
 
 /// The last seen `account`'s store holds of `member` in `room_id`.
@@ -957,7 +957,10 @@ async fn a_restarted_device_keeps_a_tombstone_and_refuses_older_evidence() {
     from_hider
         .write(presence_states(room_id, vec![hidden.clone()]))
         .await;
-    let tombstone = || stored_row(&owner, room_id, hider_id).is_some_and(|row| row.state == hidden);
+    let tombstone = || {
+        stored_row(&owner, room_id, hider_id)
+            .is_some_and(|row| row == RoomScopedLastSeen::of_state(row.last_seen_ms, &hidden))
+    };
     assert!(
         eventually(LIVE_BOUND, tombstone).await,
         "the tombstone was never stored"
@@ -1004,8 +1007,12 @@ async fn a_restarted_device_keeps_a_tombstone_and_refuses_older_evidence() {
     let shown = presence_of(&owner, room_id, hider_id);
     assert!(!shown.online, "the state before the hiding is a replay");
     assert_eq!(shown.last_seen_ms, None, "older evidence is refused");
-    let stored = stored_row(&owner, room_id, hider_id).map(|row| row.state);
-    assert_eq!(stored, Some(hidden), "the store keeps the tombstone");
+    let stored = stored_row(&owner, room_id, hider_id).expect("the stored tombstone");
+    assert_eq!(
+        stored,
+        RoomScopedLastSeen::of_state(stored.last_seen_ms, &hidden),
+        "the store keeps the tombstone"
+    );
 
     from_other.stop().await;
 }
@@ -1060,7 +1067,10 @@ async fn a_store_reopen_has_the_book_store_its_tombstones_again() {
     from_hider
         .write(presence_states(room_id, vec![hidden.clone()]))
         .await;
-    let tombstone = || stored_row(&owner, room_id, hider_id).is_some_and(|row| row.state == hidden);
+    let tombstone = || {
+        stored_row(&owner, room_id, hider_id)
+            .is_some_and(|row| row == RoomScopedLastSeen::of_state(row.last_seen_ms, &hidden))
+    };
     assert!(
         eventually(LIVE_BOUND, tombstone).await,
         "the tombstone was never stored"
@@ -1148,10 +1158,7 @@ async fn a_last_seen_past_the_retention_goes_while_the_app_runs() {
     // Seen half a day short of the retention, before the Space's book starts.
     let seen_ms = presence_now_ms() - LAST_SEEN_RETENTION_MS + 12 * 3_600_000;
     let evidence = signed_state(&member, room_id, 1, PresenceFlags::OFFLINE, seen_ms);
-    let row = RoomScopedLastSeen {
-        last_seen_ms: seen_ms,
-        state: evidence,
-    };
+    let row = RoomScopedLastSeen::of_state(seen_ms, &evidence);
     owner
         .app
         .store()
@@ -1305,7 +1312,10 @@ async fn a_tombstone_holds_against_a_hider_whose_clock_runs_ahead() {
     from_hider
         .write(presence_states(room_id, vec![hidden.clone()]))
         .await;
-    let tombstone = || stored_row(&owner, room_id, hider_id).is_some_and(|row| row.state == hidden);
+    let tombstone = || {
+        stored_row(&owner, room_id, hider_id)
+            .is_some_and(|row| row == RoomScopedLastSeen::of_state(row.last_seen_ms, &hidden))
+    };
     assert!(
         eventually(LIVE_BOUND, tombstone).await,
         "the tombstone was never stored"
@@ -1344,7 +1354,7 @@ async fn a_tombstone_holds_against_a_hider_whose_clock_runs_ahead() {
             .scoped_room_runtime
             .space_presence()
             .last_seen_of(room_id, other_id)
-            .is_some_and(|seen| seen.state == later)
+            .is_some_and(|seen| seen == RoomScopedLastSeen::of_state(seen.last_seen_ms, &later))
     };
     assert!(
         eventually(LIVE_BOUND, taken).await,
@@ -1353,8 +1363,12 @@ async fn a_tombstone_holds_against_a_hider_whose_clock_runs_ahead() {
     let shown = presence_of(&owner, room_id, hider_id);
     assert!(!shown.online);
     assert_eq!(shown.last_seen_ms, None, "the heartbeat is refused");
-    let stored = stored_row(&owner, room_id, hider_id).map(|row| row.state);
-    assert_eq!(stored, Some(hidden), "the store keeps the tombstone");
+    let stored = stored_row(&owner, room_id, hider_id).expect("the stored tombstone");
+    assert_eq!(
+        stored,
+        RoomScopedLastSeen::of_state(stored.last_seen_ms, &hidden),
+        "the store keeps the tombstone"
+    );
 
     from_other.stop().await;
 }
@@ -1480,11 +1494,7 @@ async fn contact_presence_new_incarnation_survives_an_inactive_shared_room_tombs
             inactive,
             member.account_id()
         )
-        .is_some_and(|row| row
-            .state
-            .unsigned
-            .flags
-            .contains(PresenceFlags::HIDDEN)))
+        .is_some_and(|row| row.flags.contains(PresenceFlags::HIDDEN)))
         .await
     );
     old_peer.stop().await;
@@ -1526,8 +1536,6 @@ async fn contact_presence_new_incarnation_survives_an_inactive_shared_room_tombs
     assert!(
         stored_row(&owner, inactive, member.account_id())
             .unwrap()
-            .state
-            .unsigned
             .flags
             .contains(PresenceFlags::HIDDEN),
         "read-side aggregate does not rewrite a stored room tombstone"
@@ -1552,19 +1560,21 @@ async fn contact_presence_new_incarnation_survives_an_inactive_shared_room_tombs
 }
 
 #[tokio::test(start_paused = true)]
-async fn contact_presence_rechecks_current_device_generation_and_signature_of_loaded_evidence() {
+async fn contact_presence_rechecks_current_device_generation_of_loaded_evidence() {
     let owner = TestAccount::create("c13-current-authority-owner").await;
     let member = TestAccount::create("c13-current-authority-member").await;
+    let valid_member = TestAccount::create("c13-current-authority-valid-member").await;
     let stale_generation_room = space_with_members(&owner, &[&member], 1000);
-    let forged_room = space_with_members(&owner, &[&member], 3000);
+    let valid_room = space_with_members(&owner, &[&valid_member], 3000);
     let at = presence_now_ms().saturating_sub(5);
-    let valid = signed_state(
+    let member_state = signed_state(
         &member,
         stale_generation_room,
         1,
         PresenceFlags::OFFLINE,
         at,
     );
+    let valid = signed_state(&valid_member, valid_room, 1, PresenceFlags::OFFLINE, at);
     // An actual non-current generation bundle owns the signature. The production signer must
     // never be asked to label the current bundle as another generation.
     struct NextGenerationEntropy {
@@ -1621,7 +1631,7 @@ async fn contact_presence_rechecks_current_device_generation_and_signature_of_lo
         .sign_presence_state(PresenceStateUnsigned {
             device_id: non_current.device_id(),
             device_generation: non_current.generation(),
-            ..valid.unsigned
+            ..member_state.unsigned.clone()
         })
         .expect("sign with the real non-current bundle identity");
     hub_crypto::verify_presence_state_signature(
@@ -1629,41 +1639,33 @@ async fn contact_presence_rechecks_current_device_generation_and_signature_of_lo
         &wrong_generation,
     )
     .expect("non-current evidence has a valid cryptographic signature");
-    let mut forged = signed_state(&member, forged_room, 1, PresenceFlags::OFFLINE, at);
-    hub_crypto::verify_presence_state_signature(member.device.signing_key().public_key(), &forged)
-        .expect("current-generation negative starts from valid signed evidence");
-    forged.device_signature = Ed25519Signature::from_bytes([9; 64]);
-    assert!(
-        hub_crypto::verify_presence_state_signature(
-            member.device.signing_key().public_key(),
-            &forged
-        )
-        .is_err()
-    );
     owner
         .app
         .store()
         .put_room_scoped_last_seen(&[
-            RoomScopedLastSeen {
-                state: wrong_generation,
-                last_seen_ms: at,
-            },
-            RoomScopedLastSeen {
-                state: forged,
-                last_seen_ms: at,
-            },
+            RoomScopedLastSeen::of_state(at, &wrong_generation),
+            RoomScopedLastSeen::of_state(at, &valid),
         ])
         .unwrap();
     let (mut rows, partial) = owner
         .app
         .scoped_rooms()
-        .contact_visible_presence(&[member.account_id()])
+        .contact_visible_presence(&[member.account_id(), valid_member.account_id()])
         .unwrap();
     assert!(!partial);
     let row = rows.remove(0);
     assert!(!row.online);
-    assert!(!row.visibility_known);
+    assert!(
+        !row.visibility_known,
+        "a reduced row names a device generation the manifest no longer has"
+    );
     assert_eq!(row.last_seen_ms, None);
+    let row = rows.remove(0);
+    assert!(
+        row.visibility_known,
+        "the same shape with the current generation is accepted"
+    );
+    assert_eq!(row.last_seen_ms, Some(at));
 }
 
 /// Plan P-SPACE-SCALE R-SPACE-5: contact presence reads at most 32 Spaces,
@@ -1691,10 +1693,10 @@ async fn presence_ignores_left_spaces_before_taking_thirty_two() {
     member
         .app
         .store()
-        .put_room_scoped_last_seen(&[RoomScopedLastSeen {
-            state: signed_state(&owner, live, 1, PresenceFlags::OFFLINE, at),
-            last_seen_ms: at,
-        }])
+        .put_room_scoped_last_seen(&[RoomScopedLastSeen::of_state(
+            at,
+            &signed_state(&owner, live, 1, PresenceFlags::OFFLINE, at),
+        )])
         .expect("store the owner's last seen in the live Space");
     let (mut rows, partial) = member
         .app

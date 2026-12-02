@@ -633,3 +633,84 @@
     border: 1px solid CanvasText;
   }
 }
+
+/* Make a sticker pack: the name, the picker, then one row per picture (thumbnail, title and
+   emoji, its controls), and the export fields; rows stack their controls under the fields on
+   narrow surfaces. */
+.hub-sticker-maker {
+  display: grid;
+  gap: var(--hub-space-3);
+}
+
+.hub-sticker-maker-pick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hub-space-2);
+  align-items: center;
+}
+
+.hub-sticker-maker-count,
+.hub-sticker-maker-kind {
+  color: var(--hub-text-secondary);
+}
+
+.hub-sticker-maker-list {
+  display: grid;
+  gap: var(--hub-space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.hub-sticker-maker-row {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr) auto;
+  gap: var(--hub-space-2);
+  align-items: start;
+  padding: var(--hub-space-2);
+  background: var(--hub-surface-content-muted);
+  border: 1px solid var(--hub-border-subtle);
+  border-radius: var(--hub-radius-control);
+}
+
+.hub-sticker-maker-thumb {
+  inline-size: 64px;
+  block-size: 64px;
+  object-fit: contain;
+}
+
+.hub-sticker-maker-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--hub-space-2);
+  min-inline-size: 0;
+}
+
+.hub-sticker-maker-kind {
+  grid-column: 1 / -1;
+}
+
+.hub-sticker-maker-actions {
+  display: flex;
+  gap: var(--hub-space-1);
+}
+
+.hub-sticker-maker-export {
+  display: grid;
+  gap: var(--hub-space-2);
+}
+
+.hub-sticker-maker-export-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 12rem) auto;
+  gap: var(--hub-space-2);
+  align-items: center;
+}
+
+@media (max-width: 560px) {
+  .hub-sticker-maker-row { grid-template-columns: 48px minmax(0, 1fr); }
+  .hub-sticker-maker-thumb { inline-size: 48px; block-size: 48px; }
+  .hub-sticker-maker-fields { grid-template-columns: minmax(0, 1fr); }
+  .hub-sticker-maker-actions { grid-column: 1 / -1; }
+  .hub-sticker-maker-export-fields { grid-template-columns: minmax(0, 1fr); }
+}

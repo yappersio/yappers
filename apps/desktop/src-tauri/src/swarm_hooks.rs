@@ -625,7 +625,7 @@ pub async fn set_bot_commands(
     state: &DesktopState,
     commands: Option<hub_core::bot_commands::BotCommandList>,
 ) -> Result<(), DesktopStateError> {
-    state.swarm_set_bot_commands(commands).await
+    state.set_bot_commands(commands).await
 }
 
 /// Runs the slash command `name` of `bot_account_id` in `channel_id` of `space_id`, as the
@@ -748,9 +748,10 @@ pub use crate::state::swarm_coverage::{
     backdated_record, directory_left_fixture, export_channel_records, relay_operations,
 };
 pub use crate::state::swarm_coverage::{
-    create_closed_account, effective_space_relays, ensure_space_session, history_evidence,
-    owed_rotation_due, own_operation_count, peer_devices, relationship_lane_evidence,
-    space_message_time, space_object_budget, word_filter_position,
+    create_closed_account, delivery_copies, effective_space_relays, ensure_space_session,
+    history_evidence, owed_rotation_due, own_operation_count, peer_devices,
+    pending_friend_requests, relationship_event_count, relationship_lane_evidence,
+    set_message_clock_offset, space_message_time, space_object_budget, word_filter_position,
 };
 
 /// Multi-account Seeder: an inactive slot's seeder a bot hosts beside its own account, started

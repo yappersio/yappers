@@ -305,7 +305,7 @@ impl DesktopState {
                 password,
                 shortcut,
                 proof.as_ref().map(DeadhandProofInput::as_proof),
-                now_ms()?,
+                now_ms(),
             )
             .await
             .map_err(map_deadhand_error)?;
@@ -327,7 +327,7 @@ impl DesktopState {
                 password,
                 duress_password,
                 proof.as_ref().map(DeadhandProofInput::as_proof),
-                now_ms()?,
+                now_ms(),
             )
             .await
             .map_err(map_deadhand_error)?;
@@ -352,7 +352,7 @@ impl DesktopState {
                 password,
                 days,
                 proof.as_ref().map(DeadhandProofInput::as_proof),
-                now_ms()?,
+                now_ms(),
             )
             .await
             .map_err(map_deadhand_error)?;
@@ -366,7 +366,7 @@ impl DesktopState {
         let password = app_password_input(password)?;
         self.require_not_wiping()?;
         self.app
-            .confirm_deadhand_wipe(password, now_ms()?)
+            .confirm_deadhand_wipe(password, now_ms())
             .await
             .map_err(map_deadhand_error)
     }
@@ -397,9 +397,7 @@ impl DesktopState {
     /// counts from every [`PRESENCE_INTERVAL_MS`], or after a backward clock correction. Its file
     /// reads, writes and write retries run as store work, never holding a runtime worker.
     pub(crate) fn deadhand_tick_now(&self) -> DeadhandTick {
-        hub_app::run_store_work(|| {
-            now_ms().map_or(DeadhandTick::Idle, |now| self.deadhand_tick(now))
-        })
+        hub_app::run_store_work(|| self.deadhand_tick(now_ms()))
     }
 
     fn deadhand_tick(&self, now_ms: u64) -> DeadhandTick {
@@ -476,9 +474,7 @@ impl DesktopState {
     }
 
     fn deadhand_next_wait_inline(&self) -> Option<Duration> {
-        let Ok(now) = now_ms() else {
-            return Some(MAX_DEADHAND_WAIT);
-        };
+        let now = now_ms();
         let Ok(settings) = self.app.deadhand_settings() else {
             return Some(MAX_DEADHAND_WAIT);
         };

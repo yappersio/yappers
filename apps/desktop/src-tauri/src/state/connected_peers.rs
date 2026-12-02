@@ -555,7 +555,7 @@ impl DesktopState {
         if !self.network_operation_is_current(context) {
             return Err(DesktopStateError::FriendNetworkUnavailable);
         }
-        let captured_at_ms = now_ms()?.min(MAX_JS_SAFE_INTEGER);
+        let captured_at_ms = now_ms().min(MAX_JS_SAFE_INTEGER);
         let live_siblings: Vec<_> = peers
             .iter()
             .filter(|peer| peer.is_sibling && peer.connection_count > 0)

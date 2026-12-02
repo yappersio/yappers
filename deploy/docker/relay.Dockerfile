@@ -1,9 +1,24 @@
 # syntax=docker/dockerfile:1
-# iroh-relay server, pinned to the version deploy/selfhost/relay-node.sh uses.
-FROM rust:1.91-bookworm AS build
-RUN cargo install --locked --version =1.3.0 iroh-relay --features server --root /out
+# iroh-relay from the Yappers release (the version its workflow pins, as deploy/selfhost uses),
+# verified against the release's SHA256SUMS. No source is needed. Build with the context
+# deploy/docker and --build-arg VERSION=<release tag>.
+# Pin the base for releases: --build-arg DEBIAN_IMAGE=debian:stable-slim@sha256:<digest>
+ARG DEBIAN_IMAGE=debian:stable-slim
 
-FROM debian:bookworm-slim
+FROM ${DEBIAN_IMAGE} AS fetch
+ARG TARGETARCH
+ARG VERSION
+ARG RELEASES_REPO
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl \
+ && rm -rf /var/lib/apt/lists/*
+COPY fetch-release.sh /usr/local/bin/fetch-release.sh
+RUN fetch-release.sh sums iroh-relay /out/iroh-relay
+
+FROM ${DEBIAN_IMAGE}
+ARG VERSION
+LABEL org.opencontainers.image.title="yappers-relay" \
+      org.opencontainers.image.version="${VERSION}"
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl libcap2-bin \
  && rm -rf /var/lib/apt/lists/*
@@ -11,9 +26,9 @@ RUN groupadd --system --gid 10001 yappers \
  && useradd --system --uid 10001 --gid yappers \
       --home-dir /var/lib/iroh-relay --shell /usr/sbin/nologin yappers \
  && install -d -m 0700 -o yappers -g yappers /var/lib/iroh-relay /etc/iroh-relay
-COPY --from=build /out/bin/iroh-relay /usr/local/bin/iroh-relay
+COPY --from=fetch /out/iroh-relay /usr/local/bin/iroh-relay
 COPY relay-entrypoint.sh /usr/local/bin/relay-entrypoint.sh
-RUN chmod 0755 /usr/local/bin/iroh-relay /usr/local/bin/relay-entrypoint.sh \
+RUN chmod 0755 /usr/local/bin/relay-entrypoint.sh \
  && setcap cap_net_bind_service=+ep /usr/local/bin/iroh-relay
 
 USER 10001:10001

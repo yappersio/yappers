@@ -5111,7 +5111,7 @@ impl<'a> Ctx<'a> {
         // ADR 0066 section 7: a loss is never dated before its author's own
         // previous record on its chain, so it cannot reach back past what
         // that chain already signed. Honest authoring never does
-        // (`chain_stamp`).
+        // (`governance_step` in hub-app).
         if subject::is_loss(&record.action)
             && let Some(previous) = record.body().previous_operation_id
             && let Some(signed_at) = match self.lookup(previous) {
@@ -5623,6 +5623,11 @@ impl<'a> Ctx<'a> {
                 {
                     return Ok(no_effect(reason));
                 }
+                // Space onboarding: a held member invites nobody, as it
+                // posts nothing.
+                if verdict.is_effective() && self.onboarding_holds(node)? {
+                    return Ok(no_effect(Reason::OnboardingPending));
+                }
                 match invite.ext.link {
                     Some(link) if verdict.is_effective() => self.link_admits(node, link),
                     _ => Ok(verdict),
@@ -5636,6 +5641,9 @@ impl<'a> Ctx<'a> {
                 )?;
                 if !permission.is_effective() {
                     return Ok(permission);
+                }
+                if self.onboarding_holds(node)? {
+                    return Ok(no_effect(Reason::OnboardingPending));
                 }
                 self.require_group_approver(node, node)
             }
@@ -5960,6 +5968,16 @@ impl<'a> Ctx<'a> {
                 node,
                 RoomPermissions::MANAGE_SPACE,
                 Reason::JoinGuardPermissionDenied,
+            ),
+            Action::OnboardingSet(_) => self.require(
+                node,
+                RoomPermissions::MANAGE_SPACE,
+                Reason::OnboardingPermissionDenied,
+            ),
+            Action::OnboardingAccepted(accepted) => self.onboarding_accepted(
+                node,
+                accepted.membership_operation_id,
+                accepted.accepted_version,
             ),
             Action::GovernanceCheckpoint(checkpoint) => {
                 self.governance_checkpoint(node, checkpoint)
@@ -8414,7 +8432,22 @@ impl<'a> Ctx<'a> {
         use ScopedRejectReason as Reason;
         self.role_standing(node, role)?;
         self.grant_membership(account, membership)?;
-        let verdict = self.require_grant(node, self.mask_at(node, role))?;
+        // A member's own assignment of a role that could be self-assignable
+        // which the onboarding does not offer it (withdrawn concurrently, no
+        // acceptance yet) has no effect rather than rejecting its chain.
+        let self_shaped = self.record(node).author() == account
+            && hub_core::room_onboarding::ONBOARDING_SELF_ROLE_PERMISSIONS
+                .contains(self.mask_at(node, role));
+        let verdict = if self.self_assigns(node, role, account, membership) {
+            self.require(node, RoomPermissions::NONE, Reason::RolePermissionDenied)?
+        } else {
+            match self.require_grant(node, self.mask_at(node, role))? {
+                GovernanceVerdict::Reject(_) if self_shaped => {
+                    no_effect(Reason::RolePermissionDenied)
+                }
+                verdict => verdict,
+            }
+        };
         if !verdict.is_effective() {
             return Ok(verdict);
         }
@@ -8442,6 +8475,212 @@ impl<'a> Ctx<'a> {
             return Ok(no_effect(Reason::PrivilegedSubject));
         }
         Ok(GovernanceVerdict::Effective)
+    }
+
+    /// Space onboarding: whether `node`, a role assignment, is its author
+    /// giving its membership `membership` the self-assignable `role`, which
+    /// then needs no permission. All of:
+    ///
+    /// - the role's permissions stay within [`ONBOARDING_SELF_ROLE_PERMISSIONS`];
+    /// - an effective acceptance of `membership` lies in `node`'s causal past
+    ///   (its batch or before): roles are chosen in the flow, never alone;
+    /// - the onboarding in force for it -- the latest effective version
+    ///   signed no later than it plus the skew or in its causal past
+    ///   ([`Ctx::guard_in_force`]), never one that had seen it -- is on and
+    ///   lists the role;
+    /// - no other effective version that had not seen `node` withdraws the
+    ///   role (is off or does not list it): a withdrawal concurrent with the
+    ///   assignment refuses it, as a lagging kick voids a join it had not
+    ///   seen, so an assignment backdated past a withdrawal gains nothing.
+    ///   A version that had seen the assignment never judges it, so a later
+    ///   withdrawal never revokes an assignment its author saw.
+    ///
+    /// Read from the onboarding's and the acceptance's subjects, so a record
+    /// arriving later judges it again. The two never wait on each other: a
+    /// version judging `node` has not seen it.
+    ///
+    /// [`ONBOARDING_SELF_ROLE_PERMISSIONS`]: hub_core::room_onboarding::ONBOARDING_SELF_ROLE_PERMISSIONS
+    fn self_assigns(
+        &self,
+        node: NodeId,
+        role: RoomOperationId,
+        account: AccountId,
+        membership: RoomOperationId,
+    ) -> bool {
+        if self.record(node).author() != account
+            || !hub_core::room_onboarding::ONBOARDING_SELF_ROLE_PERMISSIONS
+                .contains(self.mask_at(node, role))
+        {
+            return false;
+        }
+        let accepted = self
+            .effective_of(SubjectId::Onboarded(membership))
+            .any(|acceptance| {
+                matches!(
+                    self.record(acceptance).action,
+                    Action::OnboardingAccepted(_)
+                ) && self.graph.reaches_memo(node, acceptance)
+            });
+        if !accepted {
+            return false;
+        }
+        let subject =
+            SubjectId::SpaceField(hub_core::room_scoped_governance::SpaceField::Onboarding.code());
+        let mut latest: Option<((u64, RoomOperationId), bool)> = None;
+        for version in self.effective_of(subject) {
+            let record = self.record(version);
+            let Action::OnboardingSet(set) = &record.action else {
+                continue;
+            };
+            let lists = set.enabled && set.self_assignable(role);
+            // A version that had seen the assignment never judges it.
+            if self.graph.contains(self.graph.past_frontier(version), node) {
+                continue;
+            }
+            if !self.guard_in_force(node, version) {
+                // Concurrent and signed after it: a withdrawal refuses it.
+                if !lists {
+                    return false;
+                }
+                continue;
+            }
+            let key = (record.body().created_at_ms, record.id());
+            if latest.is_none_or(|(latest, _)| key > latest) {
+                latest = Some((key, lists));
+            }
+        }
+        latest.is_some_and(|(_, lists)| lists)
+    }
+
+    /// When the incarnation `incarnation` joined (P-MODERATION-SCALE section
+    /// 6): the later of its acceptance's and its invite's signed times, the
+    /// issuer signing the invite's so a joiner cannot move it; `None` for the
+    /// founder's genesis. The one join time every gate reads: the state's
+    /// (`GovernanceState::joined_at`, which the content gate and pacing use)
+    /// and the onboarding hold on governance records ([`Ctx::onboarding_holds`]).
+    pub(super) fn joined_at(&self, incarnation: NodeId) -> Option<u64> {
+        let record = self.record(incarnation);
+        let Action::TargetInviteAccepted(acceptance) = &record.action else {
+            return None;
+        };
+        let invited_at = self
+            .lookup(acceptance.invite_operation_id)
+            .map_or(0, |invite| self.record(invite).body().created_at_ms);
+        Some(record.body().created_at_ms.max(invited_at))
+    }
+
+    /// Space onboarding: whether the onboarding gate holds `node`'s author
+    /// at `node`, as the content gate holds its posts: the version in force
+    /// for `node` ([`Ctx::guard_in_force`]: signed by its time plus the skew,
+    /// or in its causal past) is on and asks the author's incarnation -- its
+    /// latest one `node` had seen, joined at the later of its acceptance's
+    /// and its invite's signed times -- and no effective acceptance of that
+    /// incarnation signed by `node`'s time plus the skew, or in its causal
+    /// past, names its required version or a later one; and the author
+    /// holds no `manage_space` there (the owner and Admins never are held).
+    /// Read from the onboarding's and the acceptance's subjects.
+    fn onboarding_holds(&self, node: NodeId) -> Judged<bool> {
+        let subject =
+            SubjectId::SpaceField(hub_core::room_scoped_governance::SpaceField::Onboarding.code());
+        let mut latest: Option<((u64, RoomOperationId), NodeId)> = None;
+        for version in self.effective_of(subject) {
+            let record = self.record(version);
+            if !matches!(record.action, Action::OnboardingSet(_))
+                || !self.guard_in_force(node, version)
+            {
+                continue;
+            }
+            let key = (record.body().created_at_ms, record.id());
+            if latest.is_none_or(|(latest, _)| key > latest) {
+                latest = Some((key, version));
+            }
+        }
+        let Some((_, version)) = latest else {
+            return Ok(false);
+        };
+        let Action::OnboardingSet(set) = &self.record(version).action else {
+            return Ok(false);
+        };
+        if !set.enabled {
+            return Ok(false);
+        }
+        let author = self.record(node).author();
+        let Some(incarnation) = self
+            .incarnations_seen_by(node, author)
+            .into_iter()
+            .max_by_key(|incarnation| {
+                let record = self.record(*incarnation);
+                (record.body().created_at_ms, record.id())
+            })
+        else {
+            return Ok(false);
+        };
+        let incarnation_record = self.record(incarnation);
+        // The founder's genesis has no join time: the owner is never held.
+        let Some(joined_at) = self.joined_at(incarnation) else {
+            return Ok(false);
+        };
+        if joined_at < set.applies_from_ms {
+            return Ok(false);
+        }
+        let bound = self
+            .record(node)
+            .body()
+            .created_at_ms
+            .saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
+        let accepted = self
+            .effective_of(SubjectId::Onboarded(incarnation_record.id()))
+            .any(|accepted| {
+                let record = self.record(accepted);
+                matches!(
+                    &record.action,
+                    Action::OnboardingAccepted(action)
+                        if action.accepted_version >= set.required_version
+                ) && (record.body().created_at_ms <= bound
+                    || self.graph.reaches_memo(node, accepted))
+            });
+        if accepted {
+            return Ok(false);
+        }
+        Ok(!self.standing(node)?.holds(RoomPermissions::MANAGE_SPACE))
+    }
+
+    /// Space onboarding: a member's acceptance names one of its own
+    /// membership incarnations, and its author is a member here. One that
+    /// names no higher version than an effective acceptance of the same
+    /// incarnation in its causal past is refused, so the kept acceptances
+    /// grow with re-asks, never with repeats.
+    fn onboarding_accepted(
+        &self,
+        node: NodeId,
+        membership: RoomOperationId,
+        version: u32,
+    ) -> Judged<GovernanceVerdict> {
+        use ScopedRejectReason as Reason;
+        let author = self.record(node).author();
+        let founding = self.lookup(membership).ok_or_else(|| missing(membership))?;
+        if !self.founds_incarnation(founding, author) {
+            return Ok(reject(Reason::OnboardingMembershipMismatch));
+        }
+        self.rests_on(founding)?;
+        let repeats = self
+            .effective_of(SubjectId::Onboarded(membership))
+            .any(|earlier| {
+                earlier != node
+                    && matches!(
+                        &self.record(earlier).action,
+                        Action::OnboardingAccepted(action) if action.accepted_version >= version
+                    )
+                    && self.graph.reaches_memo(node, earlier)
+            });
+        if repeats {
+            return Ok(reject(Reason::OnboardingAlreadyAccepted));
+        }
+        self.require(
+            node,
+            RoomPermissions::NONE,
+            Reason::OnboardingMembershipMismatch,
+        )
     }
 
     /// A role or Admin removal's grant (today's `removal_standing`): one it

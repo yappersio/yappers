@@ -244,5 +244,30 @@ fn unknown_known_kind_policy_and_revocation_fail_each_writer_authorization() {
         .store
         .read(|tx| Ok(tables::get(tx, schema::USAGE, &usage_key(f.allocation))?.unwrap()))
         .unwrap();
-    assert_eq!((usage.active, usage.retired), (0, 2));
+    // The opaque decision stays retired; the revoked contact left and raised the floor.
+    assert_eq!((usage.active, usage.retired), (0, 1));
+    assert_eq!(usage.ext.grant_floor, Some(2));
+}
+
+/// SRV-06: the per-allocation control budget held about 74,000 real grant
+/// rows (16 MiB), so it refused new contacts before the ledger's own
+/// 98,304-decision bound. It now holds the whole ledger at its largest rows.
+#[test]
+fn the_control_budget_holds_the_whole_grant_ledger() {
+    let f = Fixture::new(1);
+    let row: StoredGrant = f
+        .store
+        .read(|tx| {
+            Ok(tables::get(
+                tx,
+                schema::GRANTS,
+                &schema::grant_key(GrantKind::WRITE, f.grant_id),
+            )?
+            .unwrap())
+        })
+        .unwrap();
+    let real = grant_charge(&row).unwrap();
+    let ledger = real * hub_core::mailbox::grants::MAX_GRANT_DECISIONS as u64;
+    assert!(ledger > 16 * 1024 * 1024, "the old budget was too small");
+    assert!(ledger < f.store.config().control_bytes_per_allocation);
 }
