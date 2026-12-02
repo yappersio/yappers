@@ -365,7 +365,7 @@ fn pair_view_key(
     authority: &PairAuthority<'_>,
     reservation: &AccountViewRelationshipReservation,
     document: Option<&AccountViewDocumentEvidence>,
-    peer_governance: Option<&AccountViewPeerGovernanceEvidence>,
+    peer_identity: Option<[u8; 32]>,
     policy_digest: &[u8; 32],
     evicted: Option<[u8; 16]>,
 ) -> [u8; 32] {
@@ -391,12 +391,10 @@ fn pair_view_key(
         }
     }
     hasher.update(&authority.local_dep);
-    match peer_governance
-        .filter(|peer| peer.frontier.is_some() && authority.peers.contains_key(&peer_account))
-    {
+    match peer_identity {
         Some(peer) => {
             hasher.update(&[1]);
-            hasher.update(&super::peer_context_key(peer));
+            hasher.update(&peer);
         }
         None => {
             hasher.update(&[0]);
@@ -436,11 +434,15 @@ pub(super) fn reduce_pair_view(
     let evicted = store
         .relationships()
         .evicted_inbound_request(descriptor.owner_account, peer_account)?;
+    // The peer's validated context, when the pair reduces under one.
+    let peer_identity = peer_governance
+        .filter(|peer| peer.frontier.is_some() && authority.peers.contains_key(&peer_account))
+        .map(super::peer_context_key);
     let key = pair_view_key(
         authority,
         reservation,
         document,
-        peer_governance,
+        peer_identity,
         &policy_digest(policies),
         evicted,
     );
@@ -456,8 +458,20 @@ pub(super) fn reduce_pair_view(
         None if !reservation.materialized => GroupedRelationshipRecords::default(),
         None => return Err(AccountViewPublicationError::EvidenceMismatch),
     };
-    let request_nodes = request_nodes::reduce(
+    let previous_verdicts = if bypass {
+        Arc::default()
+    } else {
+        store
+            .account_views()
+            .request_verdicts(local_account, peer_account)
+    };
+    let mut request_nodes = request_nodes::reduce(
         store,
+        &previous_verdicts,
+        request_nodes::RequestAuthorities {
+            local: authority.local_dep,
+            peer: peer_identity,
+        },
         std::mem::take(&mut grouped.requests),
         grouped
             .openings
@@ -536,6 +550,11 @@ pub(super) fn reduce_pair_view(
     };
     let view = Arc::new(view);
     if !bypass {
+        store.account_views().remember_request_verdicts(
+            local_account,
+            peer_account,
+            std::mem::take(&mut request_nodes.verdicts),
+        );
         #[cfg(test)]
         PAIR_VIEWS_REDUCED.with(|reduced| reduced.borrow_mut().push((local_account, peer_account)));
         store.account_views().remember_pair_view(

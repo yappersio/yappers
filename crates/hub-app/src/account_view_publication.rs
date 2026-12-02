@@ -1261,6 +1261,8 @@ fn reduce_local_account_evidence(
 /// A peer's validated context as the account view reduces it (H8).
 type PeerContext = hub_store::ValidatedPeerContext;
 mod request_nodes;
+#[cfg(test)]
+pub(crate) use request_nodes::take_request_verdicts_computed_for_test;
 mod request_parents;
 pub(crate) use request_parents::{PairRequestEvidence, accepted_pair_events, requested_parents};
 #[cfg(test)]

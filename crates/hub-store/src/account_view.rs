@@ -4,7 +4,8 @@ use std::{
 };
 
 mod pair_view_cache;
-pub(crate) use pair_view_cache::PairViewCache;
+pub(crate) use pair_view_cache::{PairViewCache, RequestVerdictCache};
+pub use pair_view_cache::RequestVerdicts;
 mod peer_context_cache;
 pub use peer_context_cache::{PeerContextCache, ValidatedPeerContext};
 #[cfg(any(test, feature = "test-support"))]
@@ -1223,7 +1224,8 @@ impl<'store> AccountViewRepository<'store> {
             .put(local_account, peer_account, key, view);
     }
 
-    /// M19 3.1: drops the kept views of `local_account`'s pairs outside `present`.
+    /// M19 3.1, 3.3: drops the kept views and request verdicts of `local_account`'s pairs
+    /// outside `present`.
     pub fn retain_pair_views(
         &self,
         local_account: AccountId,
@@ -1232,6 +1234,32 @@ impl<'store> AccountViewRepository<'store> {
         self.store
             .pair_view_cache
             .retain_peers(local_account, present);
+        self.store
+            .request_verdict_cache
+            .retain_peers(local_account, present);
+    }
+
+    /// M19 3.3: the request verdicts the pair's last reduction kept.
+    pub fn request_verdicts(
+        &self,
+        local_account: AccountId,
+        peer_account: AccountId,
+    ) -> std::sync::Arc<RequestVerdicts> {
+        self.store
+            .request_verdict_cache
+            .get(local_account, peer_account)
+    }
+
+    /// M19 3.3: keeps the request verdicts of the pair's latest reduction, replacing the last.
+    pub fn remember_request_verdicts(
+        &self,
+        local_account: AccountId,
+        peer_account: AccountId,
+        verdicts: RequestVerdicts,
+    ) {
+        self.store
+            .request_verdict_cache
+            .put(local_account, peer_account, verdicts);
     }
 
     /// P-2: the account's current view as the fold holds it: the header row exists and no peer

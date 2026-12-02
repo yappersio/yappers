@@ -3790,6 +3790,9 @@ async fn keep_changing_one_relationship(cycles: u64, epochs: usize) {
     let mut decoded_per_cycle = Vec::new();
     let mut validated_per_cycle = Vec::new();
     let _ = crate::account_view_publication::take_records_decoded_for_test();
+    // M19 3.3: the request verdicts each cycle computes: the new requests', never every one.
+    let mut verdicts_per_cycle = Vec::new();
+    let _ = crate::account_view_publication::take_request_verdicts_computed_for_test();
     for cycle in 0_u64..cycles {
         let at_ms = 10_000 + cycle * 10_000;
         let verified_before = hub_viewbase::relationship_signature_verifications();
@@ -3836,6 +3839,8 @@ async fn keep_changing_one_relationship(cycles: u64, epochs: usize) {
             .push(crate::account_view_publication::take_pair_views_reduced_for_test().len());
         decoded_per_cycle.push(crate::account_view_publication::take_records_decoded_for_test());
         validated_per_cycle.push(hub_viewbase::relationship_records_validated() - validated_before);
+        verdicts_per_cycle
+            .push(crate::account_view_publication::take_request_verdicts_computed_for_test() as u64);
     }
     eprintln!("signature verifications per cycle: {verified_per_cycle:?}");
     eprintln!("pair reductions per cycle: {pairs_reduced_per_cycle:?}");
@@ -3848,14 +3853,16 @@ async fn keep_changing_one_relationship(cycles: u64, epochs: usize) {
     );
     eprintln!("records decoded per cycle: {decoded_per_cycle:?}");
     eprintln!("records validated per cycle: {validated_per_cycle:?}");
+    eprintln!("request verdicts computed per cycle: {verdicts_per_cycle:?}");
     for (work, per_cycle) in [
         ("decoded", decoded_per_cycle.iter().map(|n| *n as u64).collect::<Vec<_>>()),
         ("validated", validated_per_cycle),
+        ("verdicts", verdicts_per_cycle),
     ] {
         let early = per_cycle[1..6].iter().copied().max().unwrap();
         assert!(
             per_cycle[6..].iter().all(|later| *later <= early + 8),
-            "records {work} per action grow with history: {per_cycle:?}"
+            "{work} work per action grows with history: {per_cycle:?}"
         );
     }
     let early = verified_per_cycle[1..6].iter().copied().max().unwrap();
