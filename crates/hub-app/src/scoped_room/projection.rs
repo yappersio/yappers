@@ -3352,9 +3352,7 @@ impl ScopedRoomUseCases {
                     hub_store::RoomScopedIndexTable::ObjectReclaims,
                     &hub_store::object_reclaims_key(object_id),
                 )?
-                .is_some_and(|reason| {
-                    reason.as_slice() == [super::index::flood::Reclaim::Invalid as u8]
-                });
+                .is_some_and(|reason| super::index::flood::reclaim_malformed(&reason));
             return Ok(if invalid {
                 MessageBodyRead::Malformed
             } else {
