@@ -1316,7 +1316,9 @@ pub async fn info(bot: &Bot) -> CmdResult {
 /// the profile name.
 async fn create_account(bot: &Bot, a: &Args<'_>) -> CmdResult {
     let display_name = a.str("displayName")?;
-    let created = to_json(&bot.state.create_account_with_password(None).await?)?;
+    // Audio lab: no OS keystore on a headless host, so the account vault takes the password too.
+    let password = std::env::var("HUB_SWARM_DATA_KEY_PASSWORD").ok();
+    let created = to_json(&bot.state.create_account_with_password(password).await?)?;
     let words: Vec<String> = created["backupWords"]
         .as_str()
         .unwrap_or_default()
