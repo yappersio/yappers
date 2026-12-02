@@ -24,6 +24,7 @@ use hub_net::{
 /// MS-4: a store asks work of a signup once its daily signups run low (or while it is busy);
 /// a refusal for want of work fetches the store's offer, solves it off the async runtime and
 /// signs up again once with the proof. Unsupported remains a typed failure.
+#[allow(clippy::too_many_arguments)]
 pub async fn signup_on_session(
     app: &HubApp,
     root: &RootVaultSession,
