@@ -397,16 +397,31 @@ fn copy_key(operation: &SignedOp) -> Option<(&[u8], u64)> {
     domain_payload(operation).map(|payload| (payload, operation.unsigned.id_body.created_at_ms))
 }
 
-/// H22: how the account ranks its read-receipt settings, newest first. The one place that
-/// orders them, so a change of the rank changes the current set and the adoption together.
-fn read_receipts_rank(
-    operation: &SignedOp,
-    _receipts: &hub_core::read_receipts::ReadReceipts,
-) -> impl Ord + use<> {
-    (
-        operation.unsigned.id_body.created_at_ms,
-        operation.unsigned.operation_id,
-    )
+/// H22: the account's read-receipt setting among `settings`, chosen as every device chooses it
+/// (A8, [`hub_core::read_receipts::choose`]: a replaced choice never wins, then the highest
+/// revision, the later signed time, the greater operation id). A retirement adoption re-signs the
+/// chosen one with the same body one millisecond later, so its copy outranks the original.
+fn chosen_read_receipts<'a>(
+    settings: impl IntoIterator<Item = (&'a SignedOp, hub_core::read_receipts::ReadReceipts)>,
+) -> Option<OperationId> {
+    let choices: Vec<_> = settings
+        .into_iter()
+        .map(|(operation, receipts)| hub_core::read_receipts::Choice {
+            revision: receipts.revision(),
+            created_at_ms: operation.unsigned.id_body.created_at_ms,
+            operation_id: operation.unsigned.operation_id,
+            supersedes: receipts
+                .ext
+                .supersedes
+                .as_ref()
+                .map(|replaced| replaced.as_slice().to_vec())
+                .unwrap_or_default(),
+            enabled: receipts.enabled,
+        })
+        .collect();
+    hub_core::read_receipts::choose(&choices)
+        .0
+        .map(|choice| choice.operation_id)
 }
 
 /// H22: one leave: the Left records of one incarnation with the same signed time and reason. The
@@ -589,24 +604,24 @@ fn rotating_current_set_from_operations<'a>(
         .collect();
     let adopted_ids = adopted_operations(&decoded, revoked);
     let is_revoked = |op: &SignedOp| revoked.contains_key(&author(op));
-    // H22: the account's newest read-receipt setting, which a revoked writer may still hold.
-    let latest_receipts = decoded
-        .iter()
-        .filter(|(op, _)| !adopted_ids.contains(&op.unsigned.operation_id))
-        .filter_map(|(op, payload)| {
-            let payload = payload.as_ref()?;
-            (payload.operation_kind == AccountOperationKind::READ_RECEIPTS)
-                .then(|| {
-                    decode_canonical_body::<hub_core::read_receipts::ReadReceipts>(
-                        payload.operation_body.as_slice(),
-                    )
-                    .ok()
-                })
-                .flatten()
-                .map(|receipts| (*op, receipts))
-        })
-        .max_by_key(|(op, receipts)| read_receipts_rank(op, receipts))
-        .map(|(op, _)| op.unsigned.operation_id);
+    // H22: the account's read-receipt setting, which a revoked writer may still hold.
+    let latest_receipts = chosen_read_receipts(
+        decoded
+            .iter()
+            .filter(|(op, _)| !adopted_ids.contains(&op.unsigned.operation_id))
+            .filter_map(|(op, payload)| {
+                let payload = payload.as_ref()?;
+                (payload.operation_kind == AccountOperationKind::READ_RECEIPTS)
+                    .then(|| {
+                        decode_canonical_body::<hub_core::read_receipts::ReadReceipts>(
+                            payload.operation_body.as_slice(),
+                        )
+                        .ok()
+                    })
+                    .flatten()
+                    .map(|receipts| (*op, receipts))
+            }),
+    );
     let mut current: BTreeSet<_> = profile_heads
         .iter()
         .copied()

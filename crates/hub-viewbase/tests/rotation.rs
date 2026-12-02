@@ -2645,23 +2645,33 @@ fn a_rotation_keeps_a_relisted_space_listed() {
     );
 }
 
-/// The newest read-receipt setting the account holds: `enabled` of the newest record by signed
-/// time.
+/// The read-receipt setting the account holds, chosen as every device chooses it (A8,
+/// [`hub_core::read_receipts::choose`]).
 fn read_receipts_setting(view: &View) -> Option<bool> {
-    view.reduction
+    let choices: Vec<_> = view
+        .reduction
         .domain()
         .decoded
         .iter()
         .filter_map(|operation| match operation.body() {
-            DecodedDomainBody::ReadReceipts(receipts) => Some((
-                operation.operation().unsigned.id_body.created_at_ms,
-                operation.operation().unsigned.operation_id,
-                receipts.enabled,
-            )),
+            DecodedDomainBody::ReadReceipts(receipts) => Some(hub_core::read_receipts::Choice {
+                revision: receipts.revision(),
+                created_at_ms: operation.operation().unsigned.id_body.created_at_ms,
+                operation_id: operation.operation().unsigned.operation_id,
+                supersedes: receipts
+                    .ext
+                    .supersedes
+                    .as_ref()
+                    .map(|replaced| replaced.as_slice().to_vec())
+                    .unwrap_or_default(),
+                enabled: receipts.enabled,
+            }),
             _ => None,
         })
-        .max()
-        .map(|(_, _, enabled)| enabled)
+        .collect();
+    hub_core::read_receipts::choose(&choices)
+        .0
+        .map(|choice| choice.enabled)
 }
 
 /// H22: a revoked device's own feature declaration never pins it, and its read-receipt setting,
@@ -2727,6 +2737,60 @@ fn a_revoked_devices_declaration_is_dropped_and_its_newest_setting_kept() {
                 .reduction
                 .device_features()
                 .contains_key(&(world.keys[1].device_id(), world.keys[1].generation()))
+        );
+    }
+}
+
+/// H22 after A8: the setting the retirement keeps is the one the account chose by revision, not
+/// the newest by signed time: a revoked device's choice of a higher revision outranks a sibling's
+/// older-revision record signed later, and stays the account's setting through rotations.
+#[test]
+fn a_retired_writers_setting_is_kept_by_the_accounts_choice_not_its_time() {
+    let mut world = World::new(2);
+    let mut devices = vec![Device::new(0), Device::new(1)];
+    let receipts = |enabled, revision| {
+        encode_canonical_body(&hub_core::read_receipts::ReadReceipts {
+            version: WireVersion::new(),
+            enabled,
+            ext: hub_core::read_receipts::ReadReceiptsExt {
+                revision: Some(revision),
+                ..Default::default()
+            },
+        })
+        .unwrap()
+    };
+    let frozen = devices[1].author(
+        &world,
+        AccountOperationKind::READ_RECEIPTS,
+        &[],
+        receipts(false, 2),
+    );
+    // Signed later, but of an older revision: the account's choice stays the revoked one's.
+    devices[0].edit_profile(&world, "start");
+    devices[0].author(
+        &world,
+        AccountOperationKind::READ_RECEIPTS,
+        &[],
+        receipts(true, 1),
+    );
+    let before = settle(&world, &mut devices, &[(0, 1)]);
+    assert_eq!(read_receipts_setting(&before), Some(false));
+    world.revoke(1, &frozen);
+    let remaining = &mut devices[..1];
+    for _ in 0..3 {
+        remaining[0].rotate(&world);
+        let view = settle(&world, remaining, &[]);
+        assert_eq!(
+            read_receipts_setting(&view),
+            Some(false),
+            "the account's choice survives the retirement"
+        );
+        assert!(
+            view.rotating()
+                .unwrap()
+                .checkpoint()
+                .covered_head(world.keys[1].device_id(), world.keys[1].generation())
+                .is_none()
         );
     }
 }
