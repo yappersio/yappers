@@ -1485,69 +1485,252 @@ pub(crate) fn validate_synced_relationship_records(
     )
 }
 
+#[derive(Default)]
 struct GroupedRelationshipRecords {
     events: BTreeMap<RelationshipLaneSelector, Vec<SignedRelationshipEvent>>,
     openings: BTreeMap<RelationshipLaneSelector, Vec<RelationshipLaneFreezeOpening>>,
     requests: Vec<hub_core::mailbox::request::RequestPlain>,
 }
 
-fn group_relationship_records(
-    descriptor: &RelationshipDocumentIdBody,
-    records: &[RelationshipDocumentRecord],
-) -> Result<GroupedRelationshipRecords, AccountViewPublicationError> {
-    let mut events = BTreeMap::new();
-    let mut openings = BTreeMap::new();
-    let mut requests = Vec::new();
-    for record in records {
-        if record.validate_for_descriptor(descriptor).is_err() {
-            if record.record_kind == RelationshipDocumentRecordKind::MAILBOX_REQUEST {
-                continue;
+impl GroupedRelationshipRecords {
+    fn push(&mut self, record: DecodedRelationshipRecord) {
+        match record {
+            DecodedRelationshipRecord::Event(selector, event) => {
+                self.events.entry(selector).or_default().push(event);
             }
+            DecodedRelationshipRecord::Opening(selector, opening) => {
+                self.openings.entry(selector).or_default().push(opening);
+            }
+            DecodedRelationshipRecord::Request(request) => self.requests.push(request),
+        }
+    }
+
+    /// Every freeze opening must open a lane the records hold.
+    fn checked(self) -> Result<Self, AccountViewPublicationError> {
+        if self
+            .openings
+            .keys()
+            .any(|selector| !self.events.contains_key(selector))
+        {
             return Err(AccountViewPublicationError::EvidenceMismatch);
         }
+        Ok(self)
+    }
+}
+
+/// One relationship document record, decoded and checked against its pair.
+#[derive(Clone)]
+enum DecodedRelationshipRecord {
+    Event(RelationshipLaneSelector, SignedRelationshipEvent),
+    Opening(RelationshipLaneSelector, RelationshipLaneFreezeOpening),
+    Request(hub_core::mailbox::request::RequestPlain),
+}
+
+/// Decodes `record` for `descriptor`'s pair; `None` for a request that does not belong to it,
+/// which stays inert in the document.
+fn decode_relationship_record(
+    descriptor: &RelationshipDocumentIdBody,
+    record: &RelationshipDocumentRecord,
+) -> Result<Option<DecodedRelationshipRecord>, AccountViewPublicationError> {
+    if record.validate_for_descriptor(descriptor).is_err() {
+        if record.record_kind == RelationshipDocumentRecordKind::MAILBOX_REQUEST {
+            return Ok(None);
+        }
+        return Err(AccountViewPublicationError::EvidenceMismatch);
+    }
+    Ok(Some(
         if record.record_kind == RelationshipDocumentRecordKind::RELATIONSHIP_EVENT {
             let event = decode_canonical_body::<SignedRelationshipEvent>(record.value.as_slice())?;
             let body = &event.unsigned.id_body;
-            events
-                .entry(RelationshipLaneSelector {
+            DecodedRelationshipRecord::Event(
+                RelationshipLaneSelector {
                     event_account: body.account_id,
                     peer_account: body.peer_account,
                     device_id: body.author_device_id,
                     device_generation: body.author_device_generation,
-                })
-                .or_insert_with(Vec::new)
-                .push(event);
+                },
+                event,
+            )
         } else if record.record_kind == RelationshipDocumentRecordKind::MAILBOX_REQUEST {
             let (request, _) = hub_core::codec::decode_canonical_body_preserving_unknown::<
                 hub_core::mailbox::request::RequestPlain,
             >(record.value.as_slice())?;
-            requests.push(request);
+            DecodedRelationshipRecord::Request(request)
         } else {
             let opening =
                 decode_canonical_body::<RelationshipLaneFreezeOpening>(record.value.as_slice())?;
             let head = &opening.lane_head;
-            openings
-                .entry(RelationshipLaneSelector {
+            DecodedRelationshipRecord::Opening(
+                RelationshipLaneSelector {
                     event_account: head.account_id,
                     peer_account: head.peer_account,
                     device_id: head.device_id,
                     device_generation: head.device_generation,
-                })
-                .or_insert_with(Vec::new)
-                .push(opening);
+                },
+                opening,
+            )
+        },
+    ))
+}
+
+fn group_relationship_records(
+    descriptor: &RelationshipDocumentIdBody,
+    records: &[RelationshipDocumentRecord],
+) -> Result<GroupedRelationshipRecords, AccountViewPublicationError> {
+    let mut grouped = GroupedRelationshipRecords::default();
+    for record in records {
+        if let Some(decoded) = decode_relationship_record(descriptor, record)? {
+            grouped.push(decoded);
         }
     }
-    if openings
-        .keys()
-        .any(|selector| !events.contains_key(selector))
-    {
+    grouped.checked()
+}
+
+/// A record's place in its document: events and requests by event id, freeze openings by
+/// evidence id. Grouping in this order gives each lane its records in document order.
+type RecordPlace = (u8, [u8; 32]);
+
+fn record_place(record: &RelationshipDocumentRecord) -> RecordPlace {
+    if record.record_kind == RelationshipDocumentRecordKind::FREEZE_OPENING {
+        (
+            2,
+            record
+                .freeze_evidence_id
+                .map_or([0; 32], |id| id.into_bytes()),
+        )
+    } else {
+        (1, record.event_id.map_or([0; 32], |id| id.into_bytes()))
+    }
+}
+
+/// One pair document's decoded records at some heads.
+type DecodedRecords = BTreeMap<RecordPlace, Option<DecodedRelationshipRecord>>;
+
+struct DecodedDocument {
+    used: u64,
+    heads: Vec<[u8; 32]>,
+    records: Arc<DecodedRecords>,
+}
+
+/// M19 3.2: each pair document's decoded records at its last heads. Like the loaded documents
+/// it is keyed by the exact heads, so a stale entry is never used, and a newer revision decodes
+/// only the records past them. A memory cache; the least recently used pair leaves first.
+static DECODED_DOCUMENTS: Mutex<(u64, BTreeMap<[u8; 68], DecodedDocument>)> =
+    Mutex::new((0, BTreeMap::new()));
+const DECODED_DOCUMENTS_HELD: usize = 1_024;
+
+fn decoded_document_key(descriptor: &RelationshipDocumentIdBody) -> [u8; 68] {
+    let mut key = [0_u8; 68];
+    key[..32].copy_from_slice(descriptor.owner_account.as_bytes());
+    key[32..64].copy_from_slice(descriptor.peer_account.as_bytes());
+    key[64..].copy_from_slice(&descriptor.generation.to_be_bytes());
+    key
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Pair document records decoded on this thread since the last call.
+    static RECORDS_DECODED: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Test-only: how many pair document records were decoded on this thread since the last call.
+#[cfg(test)]
+pub(crate) fn take_records_decoded_for_test() -> usize {
+    RECORDS_DECODED.with(|decoded| decoded.replace(0))
+}
+
+/// M19 3.2: the pair document's records grouped by lane. The document is taken loaded at its
+/// heads, and only the records added since the pair's last decoded revision are decoded; the
+/// result equals [`group_relationship_records`] over every record in document order.
+fn grouped_pair_records(
+    descriptor: &RelationshipDocumentIdBody,
+    document: &AccountViewDocumentEvidence,
+) -> Result<GroupedRelationshipRecords, AccountViewPublicationError> {
+    if document.descriptor.relationship.as_ref() != Some(descriptor) {
         return Err(AccountViewPublicationError::EvidenceMismatch);
     }
-    Ok(GroupedRelationshipRecords {
-        events,
-        openings,
-        requests,
-    })
+    // The oracle decodes every record of the revision, never from what an earlier one decoded.
+    #[cfg(test)]
+    if peer_reduction::pair_view_cache_bypassed() {
+        let mut relationship =
+            RelationshipDocument::load_at(descriptor.clone(), &document.heads, &document.bytes)?;
+        if relationship.heads() != document.heads {
+            return Err(AccountViewPublicationError::EvidenceMismatch);
+        }
+        return group_relationship_records(descriptor, &relationship.records()?);
+    }
+    let key = decoded_document_key(descriptor);
+    let previous = {
+        let mut held = DECODED_DOCUMENTS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        held.0 += 1;
+        let used = held.0;
+        held.1.get_mut(&key).map(|decoded| {
+            decoded.used = used;
+            (decoded.heads.clone(), Arc::clone(&decoded.records))
+        })
+    };
+    let records = match previous {
+        Some((heads, records)) if heads == document.heads => records,
+        previous => {
+            let mut relationship = RelationshipDocument::load_at(
+                descriptor.clone(),
+                &document.heads,
+                &document.bytes,
+            )?;
+            if relationship.heads() != document.heads {
+                return Err(AccountViewPublicationError::EvidenceMismatch);
+            }
+            let delta = previous.and_then(|(heads, records)| {
+                relationship
+                    .records_since(&heads)
+                    .map(|added| ((*records).clone(), added))
+            });
+            let (mut decoded, added) = match delta {
+                Some(delta) => delta,
+                None => (DecodedRecords::new(), relationship.records()?),
+            };
+            #[cfg(test)]
+            RECORDS_DECODED.with(|count| count.set(count.get() + added.len()));
+            for record in &added {
+                decoded.insert(
+                    record_place(record),
+                    decode_relationship_record(descriptor, record)?,
+                );
+            }
+            let decoded = Arc::new(decoded);
+            let mut held = DECODED_DOCUMENTS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            held.0 += 1;
+            let used = held.0;
+            if held.1.len() >= DECODED_DOCUMENTS_HELD
+                && !held.1.contains_key(&key)
+                && let Some(oldest) = held
+                    .1
+                    .iter()
+                    .min_by_key(|(_, decoded)| decoded.used)
+                    .map(|(key, _)| *key)
+            {
+                held.1.remove(&oldest);
+            }
+            held.1.insert(
+                key,
+                DecodedDocument {
+                    used,
+                    heads: document.heads.clone(),
+                    records: Arc::clone(&decoded),
+                },
+            );
+            decoded
+        }
+    };
+    let mut grouped = GroupedRelationshipRecords::default();
+    for record in records.values().flatten() {
+        grouped.push(record.clone());
+    }
+    grouped.checked()
 }
 
 #[derive(Clone, Copy)]
@@ -1775,53 +1958,6 @@ fn policy_only_view(
     })?;
     Ok(project_account_relationship(&pair, &policies)?)
 }
-
-fn relationship_records(
-    document: &AccountViewDocumentEvidence,
-) -> Result<
-    Vec<hub_core::relationship_publication::RelationshipDocumentRecord>,
-    AccountViewPublicationError,
-> {
-    let descriptor = document
-        .descriptor
-        .relationship
-        .clone()
-        .ok_or(AccountViewPublicationError::EvidenceMismatch)?;
-    // A relationship document is immutable bytes; every reduction of its pair reads it again.
-    // Its records decode once per process for the exact bytes (cost per action stays flat).
-    let digest = *blake3::hash(&document.bytes).as_bytes();
-    if let Some((heads, records)) = DOCUMENT_RECORDS
-        .lock()
-        .ok()
-        .and_then(|held| held.get(&digest).cloned())
-    {
-        if heads != document.heads {
-            return Err(AccountViewPublicationError::EvidenceMismatch);
-        }
-        return Ok(records.as_ref().clone());
-    }
-    let mut relationship = RelationshipDocument::load(descriptor, &document.bytes)?;
-    let heads = relationship.save()?.heads;
-    if heads != document.heads {
-        return Err(AccountViewPublicationError::EvidenceMismatch);
-    }
-    let records = relationship.records()?;
-    if let Ok(mut held) = DOCUMENT_RECORDS.lock() {
-        if held.len() >= DOCUMENT_RECORDS_HELD {
-            held.clear();
-        }
-        held.insert(digest, (heads, std::sync::Arc::new(records.clone())));
-    }
-    Ok(records)
-}
-
-type HeldRecords = (
-    Vec<[u8; 32]>,
-    std::sync::Arc<Vec<hub_core::relationship_publication::RelationshipDocumentRecord>>,
-);
-static DOCUMENT_RECORDS: std::sync::Mutex<BTreeMap<[u8; 32], HeldRecords>> =
-    std::sync::Mutex::new(BTreeMap::new());
-const DOCUMENT_RECORDS_HELD: usize = 256;
 
 fn build_evidence_frontier(
     evidence: &UntrustedAccountViewEvidence,

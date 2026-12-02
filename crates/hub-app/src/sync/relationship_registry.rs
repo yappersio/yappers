@@ -169,7 +169,11 @@ impl<'store> RelationshipDocumentRegistry<'store> {
                 #[cfg(test)]
                 COLD_LOADS.with(|loads| loads.set(loads.get() + 1));
                 let mut document =
-                    RelationshipDocument::load(descriptor.id_body.clone(), &snapshot.bytes)?;
+                    RelationshipDocument::load_at(
+                        descriptor.id_body.clone(),
+                        &snapshot.heads,
+                        &snapshot.bytes,
+                    )?;
                 if document.heads() != snapshot.heads {
                     return Err(RelationshipDocumentRegistryError::PersistedHeadsMismatch);
                 }
@@ -354,7 +358,9 @@ impl HubApp {
         let store = self.store();
         let snapshot = store.documents().get_relationship(&descriptor)?;
         let mut candidate = match &snapshot {
-            Some(snapshot) => RelationshipDocument::load(body.clone(), &snapshot.bytes)?,
+            Some(snapshot) => {
+                RelationshipDocument::load_at(body.clone(), &snapshot.heads, &snapshot.bytes)?
+            }
             None => RelationshipDocument::new(body.clone())?,
         };
         let stored = candidate.records()?;

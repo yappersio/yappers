@@ -761,7 +761,7 @@ fn document_records(
         return Ok(None);
     };
     Ok(Some(
-        RelationshipDocument::load(body, &stored.bytes)?.records()?,
+        RelationshipDocument::load_at(body, &stored.heads, &stored.bytes)?.records()?,
     ))
 }
 

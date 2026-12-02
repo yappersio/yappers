@@ -290,8 +290,7 @@ impl<'a> PairRequestEvidence<'a> {
             local,
             std::slice::from_ref(&evidence.peer_governance),
         )?;
-        let records = relationship_records(document)?;
-        let mut grouped = group_relationship_records(descriptor, &records)?;
+        let mut grouped = grouped_pair_records(descriptor, document)?;
         let mut times = BTreeMap::new();
         for request in &grouped.requests {
             times.insert(

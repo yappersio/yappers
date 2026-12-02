@@ -3786,9 +3786,14 @@ async fn keep_changing_one_relationship(cycles: u64, epochs: usize) {
     // pair once on either side, never again for a fold of an unchanged pair.
     let mut pairs_reduced_per_cycle = Vec::new();
     let _ = crate::account_view_publication::take_pair_views_reduced_for_test();
+    // M19 3.2: the records each cycle decodes and validates: the new ones, never the history.
+    let mut decoded_per_cycle = Vec::new();
+    let mut validated_per_cycle = Vec::new();
+    let _ = crate::account_view_publication::take_records_decoded_for_test();
     for cycle in 0_u64..cycles {
         let at_ms = 10_000 + cycle * 10_000;
         let verified_before = hub_viewbase::relationship_signature_verifications();
+        let validated_before = hub_viewbase::relationship_records_validated();
         befriend(
             &alice,
             &bob,
@@ -3829,6 +3834,8 @@ async fn keep_changing_one_relationship(cycles: u64, epochs: usize) {
             .push(hub_viewbase::relationship_signature_verifications() - verified_before);
         pairs_reduced_per_cycle
             .push(crate::account_view_publication::take_pair_views_reduced_for_test().len());
+        decoded_per_cycle.push(crate::account_view_publication::take_records_decoded_for_test());
+        validated_per_cycle.push(hub_viewbase::relationship_records_validated() - validated_before);
     }
     eprintln!("signature verifications per cycle: {verified_per_cycle:?}");
     eprintln!("pair reductions per cycle: {pairs_reduced_per_cycle:?}");
@@ -3839,6 +3846,18 @@ async fn keep_changing_one_relationship(cycles: u64, epochs: usize) {
             .all(|later| *later <= early_pairs + 2),
         "pair reductions per action grow with history: {pairs_reduced_per_cycle:?}"
     );
+    eprintln!("records decoded per cycle: {decoded_per_cycle:?}");
+    eprintln!("records validated per cycle: {validated_per_cycle:?}");
+    for (work, per_cycle) in [
+        ("decoded", decoded_per_cycle.iter().map(|n| *n as u64).collect::<Vec<_>>()),
+        ("validated", validated_per_cycle),
+    ] {
+        let early = per_cycle[1..6].iter().copied().max().unwrap();
+        assert!(
+            per_cycle[6..].iter().all(|later| *later <= early + 8),
+            "records {work} per action grow with history: {per_cycle:?}"
+        );
+    }
     let early = verified_per_cycle[1..6].iter().copied().max().unwrap();
     assert!(
         early > 0,

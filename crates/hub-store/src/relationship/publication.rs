@@ -1637,7 +1637,8 @@ fn document_contains_event(
     snapshot: &RelationshipDocumentSnapshot,
     target_event_id: RelationshipEventId,
 ) -> Result<bool, RelationshipStoreError> {
-    let mut document = RelationshipDocument::load(descriptor.id_body.clone(), &snapshot.bytes)
+    let mut document =
+        RelationshipDocument::load_at(descriptor.id_body.clone(), &snapshot.heads, &snapshot.bytes)
         .map_err(|_| {
             RelationshipStoreError::Corrupt("published relationship document is invalid")
         })?;

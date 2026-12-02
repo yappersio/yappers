@@ -32,9 +32,9 @@ use hub_viewbase::{
 };
 
 use super::{
-    AccountViewPublicationError, AccountViewRowsChange, MissingPeerAuthority, PeerContext,
-    build_manifest_catalog, group_relationship_records, reduce_relationship_lanes,
-    relationship_records, request_nodes,
+    AccountViewPublicationError, AccountViewRowsChange, GroupedRelationshipRecords,
+    MissingPeerAuthority, PeerContext, build_manifest_catalog, grouped_pair_records,
+    reduce_relationship_lanes, request_nodes,
 };
 
 #[cfg(test)]
@@ -344,6 +344,12 @@ pub(crate) fn without_pair_view_cache<T>(fold: impl FnOnce() -> T) -> T {
     fold()
 }
 
+/// Whether this thread reduces without the pair caches (the oracle runs).
+#[cfg(test)]
+pub(super) fn pair_view_cache_bypassed() -> bool {
+    PAIR_VIEW_CACHE_BYPASS.with(std::cell::Cell::get)
+}
+
 /// The `(local, peer)` pairs reduced from their evidence since the last call, the oracle's
 /// reductions excluded.
 #[cfg(test)]
@@ -424,7 +430,7 @@ pub(super) fn reduce_pair_view(
     let descriptor = &reservation.descriptor;
     let peer_account = descriptor.peer_account;
     #[cfg(test)]
-    let bypass = PAIR_VIEW_CACHE_BYPASS.with(std::cell::Cell::get);
+    let bypass = pair_view_cache_bypassed();
     #[cfg(not(test))]
     let bypass = false;
     let evicted = store
@@ -445,12 +451,11 @@ pub(super) fn reduce_pair_view(
     {
         return Ok(view);
     }
-    let records = match document {
-        Some(document) => relationship_records(document)?,
-        None if !reservation.materialized => Vec::new(),
+    let mut grouped = match document {
+        Some(document) => grouped_pair_records(descriptor, document)?,
+        None if !reservation.materialized => GroupedRelationshipRecords::default(),
         None => return Err(AccountViewPublicationError::EvidenceMismatch),
     };
-    let mut grouped = group_relationship_records(descriptor, &records)?;
     let request_nodes = request_nodes::reduce(
         store,
         std::mem::take(&mut grouped.requests),

@@ -305,8 +305,11 @@ impl RelationshipRepository<'_> {
         let mut previous_nodes = super::request_nodes::Usage::default();
         let mut previous_records = Vec::new();
         let previous_change_count = if let Some(snapshot) = baseline.as_ref() {
-            let mut previous =
-                RelationshipDocument::load(descriptor.id_body.clone(), &snapshot.bytes)?;
+            let mut previous = RelationshipDocument::load_at(
+                descriptor.id_body.clone(),
+                &snapshot.heads,
+                &snapshot.bytes,
+            )?;
             previous_records = previous.records()?;
             previous_nodes = super::request_nodes::usage(&previous_records)?;
             let restarted = pending_inbound_only(&descriptor.id_body, &previous_records)
