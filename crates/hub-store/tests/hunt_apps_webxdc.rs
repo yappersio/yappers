@@ -625,7 +625,7 @@ fn two_devices_keep_the_same_share_whatever_order_the_updates_arrive_in() {
     let record = channel_record();
     let instance = record.instance;
     let size = |sequence: u64| {
-        if sequence % 7 == 0 {
+        if sequence.is_multiple_of(7) {
             100
         } else {
             WEBXDC_MAX_UPDATE_BYTES
