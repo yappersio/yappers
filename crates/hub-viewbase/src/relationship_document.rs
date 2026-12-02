@@ -104,37 +104,115 @@ impl Default for RelationshipDocumentLimits {
 /// M19 3.2: the most recently used relationship documents, loaded and validated, kept per
 /// document. A loaded document is a function of its descriptor and heads alone (each head is
 /// the hash of its change history), so an entry answers a reader only for exactly those heads,
-/// and a newer revision validates only the changes past the entry's heads. Readers and writers
-/// that hold a document at some heads leave it here. It is a memory cache: dropping an entry
-/// costs one load from the stored bytes.
+/// and a newer revision validates only the changes past an entry whose heads it contains.
+/// Readers and writers that hold a document at some heads leave it here. It is a memory cache:
+/// dropping an entry costs one load from the stored bytes.
+///
+/// A document keeps a few revisions. A saved candidate that is never committed (a publication
+/// prepared and dropped, a pending-inbound restart compared and discarded) takes a slot only
+/// from another revision nobody read: a revision a reader loaded -- a stored one -- stays while
+/// unread candidates come and go, so the next stored revision still validates only its own
+/// changes.
 static LOADED_DOCUMENTS: Mutex<LoadedDocuments> = Mutex::new(LoadedDocuments {
     used: 0,
+    held: 0,
     entries: BTreeMap::new(),
 });
-/// How many documents stay loaded; the least recently used one leaves first.
-const LOADED_DOCUMENTS_HELD: usize = 1_024;
+/// How many revisions stay loaded in all; the least recently used one leaves first.
+const LOADED_DOCUMENTS_HELD: usize = 3_072;
+/// How many revisions of one document stay loaded.
+const LOADED_REVISIONS_PER_DOCUMENT: usize = 3;
 
 struct LoadedDocuments {
     used: u64,
-    entries: BTreeMap<[u8; 68], LoadedDocument>,
+    held: usize,
+    entries: BTreeMap<[u8; 68], Vec<LoadedDocument>>,
 }
 
 struct LoadedDocument {
     used: u64,
+    /// Whether a reader loaded this revision (it was stored), not only a writer saved it.
+    read: bool,
     heads: Vec<[u8; 32]>,
     document: AutoCommit,
     metrics: RelationshipDocumentMetrics,
     records: Arc<ValidatedRecordMap>,
 }
 
+impl LoadedDocuments {
+    fn touch(&mut self) -> u64 {
+        self.used += 1;
+        self.used
+    }
+
+    /// The revision of `key` at exactly `heads`, marked used and, for a reader, read.
+    fn revision(
+        &mut self,
+        key: &[u8; 68],
+        heads: &[[u8; 32]],
+        read: bool,
+    ) -> Option<&mut LoadedDocument> {
+        let used = self.touch();
+        let loaded = self
+            .entries
+            .get_mut(key)?
+            .iter_mut()
+            .find(|loaded| loaded.heads == heads)?;
+        loaded.used = used;
+        loaded.read |= read;
+        Some(loaded)
+    }
+
+    /// Keeps `loaded` as a revision of `key`. A full document gives up its least recently used
+    /// unread revision, else its least recently used one; a full cache gives up the least
+    /// recently used revision of all.
+    fn insert(&mut self, key: [u8; 68], loaded: LoadedDocument) {
+        let revisions = self.entries.entry(key).or_default();
+        if revisions.len() >= LOADED_REVISIONS_PER_DOCUMENT {
+            let evicted = revisions
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, revision)| (revision.read, revision.used))
+                .map(|(index, _)| index);
+            if let Some(index) = evicted {
+                revisions.remove(index);
+                self.held -= 1;
+            }
+        } else if self.held >= LOADED_DOCUMENTS_HELD {
+            let oldest = self
+                .entries
+                .iter()
+                .flat_map(|(key, revisions)| {
+                    revisions
+                        .iter()
+                        .enumerate()
+                        .map(move |(index, revision)| (revision.used, *key, index))
+                })
+                .min();
+            if let Some((_, oldest_key, index)) = oldest
+                && let Some(revisions) = self.entries.get_mut(&oldest_key)
+            {
+                revisions.remove(index);
+                self.held -= 1;
+                if revisions.is_empty() {
+                    self.entries.remove(&oldest_key);
+                }
+            }
+        }
+        self.entries.entry(key).or_default().push(loaded);
+        self.held += 1;
+    }
+}
+
 /// Test-only: drops `descriptor`'s loaded document, so its next load validates every change.
 #[cfg(test)]
 fn forget_loaded(descriptor: &RelationshipDocumentIdBody) {
-    LOADED_DOCUMENTS
+    let mut held = LOADED_DOCUMENTS
         .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .entries
-        .remove(&loaded_document_key(descriptor));
+        .unwrap_or_else(PoisonError::into_inner);
+    if let Some(revisions) = held.entries.remove(&loaded_document_key(descriptor)) {
+        held.held -= revisions.len();
+    }
 }
 
 fn loaded_document_key(descriptor: &RelationshipDocumentIdBody) -> [u8; 68] {
@@ -202,23 +280,34 @@ impl RelationshipDocument {
             .map_err(RelationshipDocumentError::Automerge)?;
         let heads = sorted_heads(&mut document);
         let key = loaded_document_key(&descriptor);
-        let base = LOADED_DOCUMENTS
+        let revisions = LOADED_DOCUMENTS
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .entries
             .get(&key)
-            .map(|loaded| {
-                (
-                    loaded.heads.clone(),
-                    Arc::clone(&loaded.records),
-                    loaded.metrics,
-                )
-            });
-        let base = base.filter(|(base_heads, _, _)| {
-            base_heads
-                .iter()
-                .all(|head| document.get_change_by_hash(&ChangeHash(*head)).is_some())
-        });
+            .map(|revisions| {
+                revisions
+                    .iter()
+                    .map(|loaded| {
+                        (
+                            loaded.heads.clone(),
+                            Arc::clone(&loaded.records),
+                            loaded.metrics,
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        // The loaded revision this one contains with the most records: the fewest changes left
+        // to validate.
+        let base = revisions
+            .into_iter()
+            .filter(|(base_heads, _, _)| {
+                base_heads
+                    .iter()
+                    .all(|head| document.get_change_by_hash(&ChangeHash(*head)).is_some())
+            })
+            .max_by_key(|(_, records, _)| records.len());
         let (metrics, records) = match base {
             Some((base_heads, records, metrics)) if base_heads == heads => (
                 RelationshipDocumentMetrics {
@@ -243,7 +332,7 @@ impl RelationshipDocument {
             metrics,
             records,
         };
-        loaded.remember(heads);
+        loaded.remember(heads, true);
         Ok(loaded)
     }
 
@@ -262,14 +351,7 @@ impl RelationshipDocument {
             let mut held = LOADED_DOCUMENTS
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            held.used += 1;
-            let used = held.used;
-            if let Some(loaded) = held
-                .entries
-                .get_mut(&key)
-                .filter(|loaded| loaded.heads == sorted)
-            {
-                loaded.used = used;
+            if let Some(loaded) = held.revision(&key, &sorted, true) {
                 return Ok(Self {
                     descriptor,
                     limits: RelationshipDocumentLimits::production(),
@@ -285,9 +367,10 @@ impl RelationshipDocument {
         Self::load(descriptor, bytes)
     }
 
-    /// Leaves this document, at `heads`, loaded for the next reader of the same revision. Only a
+    /// Leaves this document, at `heads`, loaded for the next reader of the same revision;
+    /// `read` when a reader loaded it from stored bytes rather than a writer saved it. Only a
     /// document under the production limits is kept: every reader loads under them.
-    fn remember(&self, heads: Vec<[u8; 32]>) {
+    fn remember(&self, heads: Vec<[u8; 32]>, read: bool) {
         if self.limits != RelationshipDocumentLimits::production() {
             return;
         }
@@ -295,32 +378,15 @@ impl RelationshipDocument {
         let mut held = LOADED_DOCUMENTS
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        held.used += 1;
-        let used = held.used;
-        if held
-            .entries
-            .get(&key)
-            .is_some_and(|loaded| loaded.heads == heads)
-        {
-            if let Some(loaded) = held.entries.get_mut(&key) {
-                loaded.used = used;
-            }
+        if held.revision(&key, &heads, read).is_some() {
             return;
         }
-        if held.entries.len() >= LOADED_DOCUMENTS_HELD
-            && !held.entries.contains_key(&key)
-            && let Some(oldest) = held
-                .entries
-                .iter()
-                .min_by_key(|(_, loaded)| loaded.used)
-                .map(|(key, _)| *key)
-        {
-            held.entries.remove(&oldest);
-        }
-        held.entries.insert(
+        let used = held.touch();
+        held.insert(
             key,
             LoadedDocument {
                 used,
+                read,
                 heads,
                 document: self.document.clone(),
                 metrics: self.metrics,
@@ -413,7 +479,7 @@ impl RelationshipDocument {
         ensure_document_bytes(bytes.len(), self.limits)?;
         let heads = sorted_heads(&mut self.document);
         self.metrics.document_bytes = bytes.len();
-        self.remember(heads.clone());
+        self.remember(heads.clone(), false);
         Ok(RelationshipDocumentSnapshot { bytes, heads })
     }
 
@@ -1420,6 +1486,19 @@ mod tests {
         expected.sort_by_key(|expected| expected.event_id);
         assert_eq!(added, expected);
         assert_eq!(full.records_since(&[[9; 32]]), None);
+
+        // Saved candidates that are never stored (another history each) leave the revision a
+        // reader loaded in place: the next stored revision still validates only its own change.
+        for sequence in 20..24 {
+            let mut candidate = RelationshipDocument::new(descriptor.clone()).unwrap();
+            candidate.apply_record(&record(sequence)).unwrap();
+            candidate.save().unwrap();
+        }
+        full.apply_record(&record(4)).unwrap();
+        let third = full.document.save_nocompress();
+        let before = relationship_records_validated();
+        RelationshipDocument::load(descriptor.clone(), &third).unwrap();
+        assert_eq!(relationship_records_validated() - before, 1);
     }
 
     #[test]
