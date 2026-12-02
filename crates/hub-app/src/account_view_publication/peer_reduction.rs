@@ -19,7 +19,8 @@ use hub_core::{
     wire::WireVersion,
 };
 use hub_store::{
-    AccountViewRefreshWrite, PeerAccountViewEvidence, RefreshedPeerRow,
+    AccountViewDocumentEvidence, AccountViewPeerGovernanceEvidence, AccountViewRefreshWrite,
+    AccountViewRelationshipReservation, PeerAccountViewEvidence, RefreshedPeerRow,
     UntrustedAccountViewEvidence,
 };
 use hub_viewbase::{
@@ -309,25 +310,145 @@ pub(super) fn prepare_account_part(
     })
 }
 
-/// Reduces one relationship peer to its row and block index rows.
-pub(super) fn reduce_peer(
-    store: &hub_store::Store,
-    part: &AccountPart,
-    peer_account: AccountId,
-    evidence: &PeerAccountViewEvidence,
-    policies: &[&hub_viewbase::AcceptedSourceOperation],
-    peers: &BTreeMap<AccountId, Arc<PeerContext>>,
-) -> Result<PeerReduction, AccountViewPublicationError> {
-    note_peer_reduction();
-    let reservation = &evidence.reservation;
-    let descriptor = &reservation.descriptor;
-    if descriptor.owner_account != part.account_id || descriptor.peer_account != peer_account {
-        return Err(AccountViewPublicationError::EvidenceMismatch);
+/// What a pair reduction reads of the account beside the pair's own evidence.
+pub(super) struct PairAuthority<'a> {
+    pub(super) local_account: AccountId,
+    pub(super) local_operations: &'a [hub_core::governance::GovernanceEnvelope],
+    pub(super) local_governance: &'a CompleteGovernance,
+    pub(super) local_manifests: &'a ManifestCatalog,
+    /// [`local_dep`] of the local governance heads and manifests the two fields above hold.
+    pub(super) local_dep: [u8; 32],
+    pub(super) peers: &'a BTreeMap<AccountId, Arc<PeerContext>>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// While set, pair reductions neither read nor fill the pair view cache (the oracle).
+    static PAIR_VIEW_CACHE_BYPASS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The pairs reduced from their evidence (cache misses) since the last call.
+    static PAIR_VIEWS_REDUCED: std::cell::RefCell<Vec<(AccountId, AccountId)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Runs `fold` with every pair reduced from its evidence, never from the pair view cache: the
+/// oracle a cached fold must equal.
+#[cfg(test)]
+pub(crate) fn without_pair_view_cache<T>(fold: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            PAIR_VIEW_CACHE_BYPASS.with(|bypass| bypass.set(self.0));
+        }
     }
-    let records = match (&evidence.document, reservation.materialized) {
-        (Some(document), true) => relationship_records(document)?,
-        (None, false) => Vec::new(),
-        _ => return Err(AccountViewPublicationError::EvidenceMismatch),
+    let _restore = Restore(PAIR_VIEW_CACHE_BYPASS.with(|bypass| bypass.replace(true)));
+    fold()
+}
+
+/// The `(local, peer)` pairs reduced from their evidence since the last call, the oracle's
+/// reductions excluded.
+#[cfg(test)]
+pub(crate) fn take_pair_views_reduced_for_test() -> Vec<(AccountId, AccountId)> {
+    PAIR_VIEWS_REDUCED.with(|reduced| std::mem::take(&mut *reduced.borrow_mut()))
+}
+
+/// M19 3.1: the identity of every input a pair reduction reads -- the pair's document
+/// revision, the local authority (`local_dep`), the peer's validated context, the account's
+/// policies for the peer and the request this device dropped locally. The pair view cache
+/// keys its entry by it, so any moved input is a miss.
+fn pair_view_key(
+    authority: &PairAuthority<'_>,
+    reservation: &AccountViewRelationshipReservation,
+    document: Option<&AccountViewDocumentEvidence>,
+    peer_governance: Option<&AccountViewPeerGovernanceEvidence>,
+    policy_digest: &[u8; 32],
+    evicted: Option<[u8; 16]>,
+) -> [u8; 32] {
+    let peer_account = reservation.descriptor.peer_account;
+    let mut hasher = blake3::Hasher::new_derive_key("hub.account-view-pair-view.v1");
+    hasher.update(authority.local_account.as_bytes());
+    hasher.update(peer_account.as_bytes());
+    hasher.update(reservation.descriptor.owner_account.as_bytes());
+    hasher.update(&reservation.descriptor.generation.to_be_bytes());
+    hasher.update(reservation.document_id.as_bytes());
+    hasher.update(&[u8::from(reservation.materialized)]);
+    match document {
+        Some(document) => {
+            hasher.update(&[1]);
+            hasher.update(document.document_id.as_bytes());
+            hasher.update(&(document.heads.len() as u64).to_be_bytes());
+            for head in &document.heads {
+                hasher.update(head);
+            }
+        }
+        None => {
+            hasher.update(&[0]);
+        }
+    }
+    hasher.update(&authority.local_dep);
+    match peer_governance
+        .filter(|peer| peer.frontier.is_some() && authority.peers.contains_key(&peer_account))
+    {
+        Some(peer) => {
+            hasher.update(&[1]);
+            hasher.update(&super::peer_context_key(peer));
+        }
+        None => {
+            hasher.update(&[0]);
+        }
+    }
+    hasher.update(policy_digest);
+    match evicted {
+        Some(request) => {
+            hasher.update(&[1]);
+            hasher.update(&request);
+        }
+        None => {
+            hasher.update(&[0]);
+        }
+    }
+    *hasher.finalize().as_bytes()
+}
+
+/// M19 3.1: one relationship pair's view, from the pair view cache while every input it reads
+/// is unchanged, else reduced from the pair's evidence and kept. The whole-account fold and
+/// the per-peer refresh both reduce through it, so neither reduces an unchanged pair again.
+pub(super) fn reduce_pair_view(
+    store: &hub_store::Store,
+    authority: &PairAuthority<'_>,
+    reservation: &AccountViewRelationshipReservation,
+    document: Option<&AccountViewDocumentEvidence>,
+    peer_governance: Option<&AccountViewPeerGovernanceEvidence>,
+    policies: &[&hub_viewbase::AcceptedSourceOperation],
+) -> Result<Arc<AccountRelationshipView>, AccountViewPublicationError> {
+    let local_account = authority.local_account;
+    let descriptor = &reservation.descriptor;
+    let peer_account = descriptor.peer_account;
+    #[cfg(test)]
+    let bypass = PAIR_VIEW_CACHE_BYPASS.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    let bypass = false;
+    let evicted = store
+        .relationships()
+        .evicted_inbound_request(descriptor.owner_account, peer_account)?;
+    let key = pair_view_key(
+        authority,
+        reservation,
+        document,
+        peer_governance,
+        &policy_digest(policies),
+        evicted,
+    );
+    if !bypass
+        && let Some(view) = store
+            .account_views()
+            .cached_pair_view(local_account, peer_account, &key)
+    {
+        return Ok(view);
+    }
+    let records = match document {
+        Some(document) => relationship_records(document)?,
+        None if !reservation.materialized => Vec::new(),
+        None => return Err(AccountViewPublicationError::EvidenceMismatch),
     };
     let mut grouped = group_relationship_records(descriptor, &records)?;
     let request_nodes = request_nodes::reduce(
@@ -340,26 +461,26 @@ pub(super) fn reduce_peer(
             .cloned()
             .collect::<Vec<_>>()
             .into(),
-        part.evidence.governance(),
-        evidence.peer_governance.operations.as_slice(),
-        &part.governance,
-        &part.manifests,
-        peers,
+        authority.local_operations,
+        peer_governance.map_or(&[][..], |peer| peer.operations.as_slice()),
+        authority.local_governance,
+        authority.local_manifests,
+        authority.peers,
         descriptor,
     )?;
     let reductions = reduce_relationship_lanes(
-        part.account_id,
+        local_account,
         peer_account,
-        &part.governance,
-        &part.manifests,
-        peers,
+        authority.local_governance,
+        authority.local_manifests,
+        authority.peers,
         grouped,
         MissingPeerAuthority::Buffer,
     )?;
     let mut local_lanes = Vec::new();
     let mut peer_lanes = Vec::new();
     for reduction in reductions {
-        if reduction.selector().event_account == part.account_id {
+        if reduction.selector().event_account == local_account {
             local_lanes.push(reduction);
         } else {
             peer_lanes.push(reduction);
@@ -367,25 +488,25 @@ pub(super) fn reduce_peer(
     }
     let local_direction = reduce_relationship_direction(RelationshipDirectionInput {
         requests: &request_nodes.local,
-        event_account: part.account_id,
+        event_account: local_account,
         peer_account,
         lanes: &local_lanes,
     })?;
     let peer_direction = reduce_relationship_direction(RelationshipDirectionInput {
         requests: &request_nodes.peer,
         event_account: peer_account,
-        peer_account: part.account_id,
+        peer_account: local_account,
         lanes: &peer_lanes,
     })?;
     let reduced = (|| -> Result<AccountRelationshipView, AccountViewPublicationError> {
         let pair = reduce_relationship_pair(RelationshipPairInput {
-            local_account: part.account_id,
+            local_account,
             peer_account,
             local_direction: &local_direction,
             peer_direction: &peer_direction,
         })?;
         let policies = reduce_private_relationship_policies(PrivateRelationshipPolicyInput {
-            local_account: part.account_id,
+            local_account,
             peer_account,
             source_operations: policies,
             public_pair: &pair,
@@ -396,15 +517,65 @@ pub(super) fn reduce_peer(
     })();
     let view = match reduced {
         Ok(view) => view,
+        // VB-2: a pair whose public evidence does not reduce (a work or size limit) is denied --
+        // no contact from it, only the account's own blocks -- instead of failing every
+        // account-view rebuild.
         Err(error) => {
             tracing::warn!(
                 peer = ?peer_account,
                 %error,
                 "account view: a relationship pair does not reduce; it is denied"
             );
-            super::policy_only_view(part.account_id, peer_account, policies)?
+            super::policy_only_view(local_account, peer_account, policies)?
         }
     };
+    let view = Arc::new(view);
+    if !bypass {
+        #[cfg(test)]
+        PAIR_VIEWS_REDUCED.with(|reduced| reduced.borrow_mut().push((local_account, peer_account)));
+        store.account_views().remember_pair_view(
+            local_account,
+            peer_account,
+            key,
+            Arc::clone(&view),
+        );
+    }
+    Ok(view)
+}
+
+/// Reduces one relationship peer to its row and block index rows.
+pub(super) fn reduce_peer(
+    store: &hub_store::Store,
+    part: &AccountPart,
+    peer_account: AccountId,
+    evidence: &PeerAccountViewEvidence,
+    policies: &[&hub_viewbase::AcceptedSourceOperation],
+    peers: &BTreeMap<AccountId, Arc<PeerContext>>,
+) -> Result<PeerReduction, AccountViewPublicationError> {
+    note_peer_reduction();
+    let reservation = &evidence.reservation;
+    let descriptor = &reservation.descriptor;
+    if descriptor.owner_account != part.account_id
+        || descriptor.peer_account != peer_account
+        || (evidence.document.is_some() != reservation.materialized)
+    {
+        return Err(AccountViewPublicationError::EvidenceMismatch);
+    }
+    let view = reduce_pair_view(
+        store,
+        &PairAuthority {
+            local_account: part.account_id,
+            local_operations: part.evidence.governance(),
+            local_governance: &part.governance,
+            local_manifests: &part.manifests,
+            local_dep: part.local_dep,
+            peers,
+        },
+        reservation,
+        evidence.document.as_ref(),
+        Some(&evidence.peer_governance),
+        policies,
+    )?;
     let retired = view.retired();
     let block_intervals = view.block_intervals().to_vec();
     let block = view
@@ -658,6 +829,7 @@ pub(super) fn refresh_account_view(
         store
             .account_views()
             .retain_peer_contexts(account_id, &present);
+        store.account_views().retain_pair_views(account_id, &present);
         let header_patch = match &outcome.header {
             Some(header) => hub_store::HeaderPatch::Replaced(Arc::new(header.clone())),
             None => hub_store::HeaderPatch::Unchanged,

@@ -752,7 +752,8 @@ impl HubApp {
 mod peer_reduction;
 #[cfg(test)]
 pub(crate) use peer_reduction::{
-    take_account_folds_for_test, take_full_peer_folds_for_test, take_peer_reductions_for_test,
+    take_account_folds_for_test, take_full_peer_folds_for_test, take_pair_views_reduced_for_test,
+    take_peer_reductions_for_test, without_pair_view_cache,
 };
 
 #[cfg(test)]
@@ -816,7 +817,11 @@ pub(crate) fn assert_rows_match_oracle(store: &Store, account_id: AccountId) {
     let Ok(revision) = store.account_views().evidence_revision(account_id) else {
         panic!("account-view oracle could not read the evidence revision");
     };
-    let oracle = match prepare_rebuilt_account_view(store, account_id) {
+    // The oracle reduces every pair from its evidence, never from the pair view cache the
+    // published rows came through (M19 3.1: incremental equals full).
+    let oracle = match peer_reduction::without_pair_view_cache(|| {
+        prepare_rebuilt_account_view(store, account_id)
+    }) {
         Ok(oracle) => oracle,
         // The oracle reads complete evidence, which a relationship publication still in flight
         // refuses. That is not a row mismatch; the publication that closes the gate publishes
@@ -1647,106 +1652,42 @@ fn reduce_relationships(
             .get(&peer_account)
             .map_or(&[][..], Vec::as_slice)
     };
+    let authority = peer_reduction::PairAuthority {
+        local_account,
+        local_operations: evidence.governance(),
+        local_governance,
+        local_manifests,
+        local_dep: peer_reduction::local_dep(evidence.governance_frontier(), evidence.manifests()),
+        peers,
+    };
     let mut views = Vec::new();
     for reservation in evidence.reservations() {
         let peer_account = reservation.descriptor.peer_account;
-        let records = match documents.get(&peer_account) {
-            Some(document) => relationship_records(document)?,
-            None if !reservation.materialized => Vec::new(),
-            None => return Err(AccountViewPublicationError::EvidenceMismatch),
-        };
-        let mut grouped = group_relationship_records(&reservation.descriptor, &records)?;
-        let request_nodes = request_nodes::reduce(
+        let view = peer_reduction::reduce_pair_view(
             store,
-            std::mem::take(&mut grouped.requests),
-            grouped
-                .openings
-                .values()
-                .flatten()
-                .cloned()
-                .collect::<Vec<_>>()
-                .into(),
-            evidence.governance(),
+            &authority,
+            reservation,
+            documents.get(&peer_account).copied(),
             evidence
                 .peer_governance()
                 .iter()
-                .find(|peer| peer.peer_account == peer_account)
-                .map_or(&[][..], |peer| peer.operations.as_slice()),
-            local_governance,
-            local_manifests,
-            peers,
-            &reservation.descriptor,
+                .find(|peer| peer.peer_account == peer_account),
+            peer_policies(peer_account),
         )?;
-        let reductions = reduce_relationship_lanes(
-            local_account,
-            peer_account,
-            local_governance,
-            local_manifests,
-            peers,
-            grouped,
-            MissingPeerAuthority::Buffer,
-        )?;
-        let mut local_lanes = Vec::new();
-        let mut peer_lanes = Vec::new();
-        for reduction in reductions {
-            if reduction.selector().event_account == local_account {
-                local_lanes.push(reduction);
-            } else {
-                peer_lanes.push(reduction);
-            }
-        }
-        let local_direction = reduce_relationship_direction(RelationshipDirectionInput {
-            requests: &request_nodes.local,
-            event_account: local_account,
-            peer_account,
-            lanes: &local_lanes,
-        })?;
-        let peer_direction = reduce_relationship_direction(RelationshipDirectionInput {
-            requests: &request_nodes.peer,
-            event_account: peer_account,
-            peer_account: local_account,
-            lanes: &peer_lanes,
-        })?;
-        let reduced = (|| -> Result<AccountRelationshipView, AccountViewPublicationError> {
-            let pair = reduce_relationship_pair(RelationshipPairInput {
-                local_account,
-                peer_account,
-                local_direction: &local_direction,
-                peer_direction: &peer_direction,
-            })?;
-            let policies = reduce_private_relationship_policies(PrivateRelationshipPolicyInput {
-                local_account,
-                peer_account,
-                source_operations: peer_policies(peer_account),
-                public_pair: &pair,
-            })?;
-            Ok(project_account_relationship(&pair, &policies)?)
-        })();
-        let view = match reduced {
-            Ok(view) => view,
-            // VB-2: a pair whose public evidence does not reduce (a work or size limit) is
-            // denied -- no contact from it, only the account's own blocks -- instead of failing
-            // every account-view rebuild.
-            Err(error) => {
-                tracing::warn!(
-                    peer = ?peer_account,
-                    %error,
-                    "account view: a relationship pair does not reduce; it is denied"
-                );
-                policy_only_view(local_account, peer_account, peer_policies(peer_account))?
-            }
-        };
-        views.push(view);
+        views.push(Arc::unwrap_or_clone(view));
     }
-    // P-NO-CAPS D2: an account blocked with nothing else between the two -- no request, so
-    // no relationship document reserved -- has its pair reduced over no public event. A block
-    // that stands goes to the block index, never to the contacts, so no count refuses it and
-    // it takes no relationship slot.
     let reserved: BTreeSet<AccountId> = evidence
         .reservations()
         .iter()
         .map(|reservation| reservation.descriptor.peer_account)
         .collect();
+    store
+        .account_views()
+        .retain_pair_views(local_account, &reserved);
+    // P-NO-CAPS D2: an account blocked with nothing else between the two -- no request, so
+    // no relationship document reserved -- has its pair reduced over no public event. A block
+    // that stands goes to the block index, never to the contacts, so no count refuses it and
+    // it takes no relationship slot.
     let mut unrelated_blocks = BTreeMap::new();
     let mut unrelated_intervals = BTreeMap::new();
     for peer_account in blocked_policy_peers(local_account, source_operations) {

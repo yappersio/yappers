@@ -3608,6 +3608,102 @@ async fn one_device_keeps_changing_a_relationship_past_one_lane_epoch() {
     keep_changing_one_relationship(33, 1).await;
 }
 
+/// M19 3.1: a pair whose inputs did not move is never reduced again. Alice has two friends;
+/// folding her whole account twice reduces no pair the second time, and ending her friendship
+/// with Bob reduces Bob's pair only: Carol's stays the view reduced before. Every cached fold
+/// equals a fold that reduces each pair from its evidence, before and after Alice's restart.
+#[tokio::test]
+async fn an_action_on_one_friend_reduces_only_that_pair() {
+    use crate::account_view_publication::{
+        prepare_rebuilt_account_view, take_pair_views_reduced_for_test, without_pair_view_cache,
+    };
+    let alice = local_account(ALICE_WORDS, "pairs-alice", 23).await;
+    let bob = local_account(BOB_WORDS, "pairs-bob", 53).await;
+    let carol = local_account(CAROL_WORDS, "pairs-carol", 83).await;
+    befriend(&alice, &bob, 1_200, 90);
+    befriend(&alice, &carol, 1_600, 120);
+    let alice_pairs = |reduced: Vec<(AccountId, AccountId)>| {
+        reduced
+            .into_iter()
+            .filter(|(local, _)| *local == alice.account_id)
+            .map(|(_, peer)| peer)
+            .collect::<Vec<_>>()
+    };
+    let equals_full_fold = |local: &LocalAccount| {
+        let cached = prepare_rebuilt_account_view(local.app.store(), local.account_id).unwrap();
+        let full = without_pair_view_cache(|| {
+            prepare_rebuilt_account_view(local.app.store(), local.account_id)
+        })
+        .unwrap();
+        assert_eq!(
+            cached.checkpoint.checkpoint(),
+            full.checkpoint.checkpoint(),
+            "the cached fold differs from the full one"
+        );
+    };
+
+    prepare_rebuilt_account_view(alice.app.store(), alice.account_id).unwrap();
+    let _ = take_pair_views_reduced_for_test();
+    prepare_rebuilt_account_view(alice.app.store(), alice.account_id).unwrap();
+    assert_eq!(
+        alice_pairs(take_pair_views_reduced_for_test()),
+        Vec::<AccountId>::new(),
+        "a fold of unchanged pairs reduces none"
+    );
+    equals_full_fold(&alice);
+
+    let _ = take_pair_views_reduced_for_test();
+    let mut ended = alice
+        .app
+        .friend_private_decisions()
+        .remove_friend(&alice.device, bob.account_id, 3_000)
+        .unwrap();
+    assert_eq!(ended.len(), 1, "one friendship stood");
+    deliver_removal(&bob, ended.remove(0));
+    assert_eq!(contact_state(&alice, bob.account_id), None);
+    assert_eq!(
+        contact_state(&alice, carol.account_id),
+        Some(AccountContactState::Accepted)
+    );
+    prepare_rebuilt_account_view(alice.app.store(), alice.account_id).unwrap();
+    let reduced = alice_pairs(take_pair_views_reduced_for_test());
+    assert!(
+        reduced.contains(&bob.account_id),
+        "the changed pair is reduced: {reduced:?}"
+    );
+    assert!(
+        !reduced.contains(&carol.account_id),
+        "an unchanged pair is never reduced again: {reduced:?}"
+    );
+    equals_full_fold(&alice);
+
+    let LocalAccount {
+        mnemonic,
+        _directory,
+        app,
+        account_id,
+        device,
+        authority,
+        card,
+    } = alice;
+    drop(app);
+    let app = Arc::new(HubApp::open(Some(_directory.path())).unwrap());
+    let alice = LocalAccount {
+        mnemonic,
+        _directory,
+        app,
+        account_id,
+        device,
+        authority,
+        card,
+    };
+    equals_full_fold(&alice);
+    assert_eq!(
+        contact_state(&alice, carol.account_id),
+        Some(AccountContactState::Accepted)
+    );
+}
+
 /// ADR 0065, test 1 of the lane-epoch brief: two hundred transitions, three epochs. About nine
 /// minutes in a debug build (each action reduces the whole pair history), so it runs on request.
 #[tokio::test]
@@ -3625,6 +3721,10 @@ async fn keep_changing_one_relationship(cycles: u64, epochs: usize) {
     let bob = local_account(BOB_WORDS, "m19-bob", 41).await;
     // The signatures each cycle verifies: new events only, never the history (flat per action).
     let mut verified_per_cycle = Vec::new();
+    // M19 3.1: the pairs each cycle reduces from their evidence: each new revision of the one
+    // pair once on either side, never again for a fold of an unchanged pair.
+    let mut pairs_reduced_per_cycle = Vec::new();
+    let _ = crate::account_view_publication::take_pair_views_reduced_for_test();
     for cycle in 0_u64..cycles {
         let at_ms = 10_000 + cycle * 10_000;
         let verified_before = hub_viewbase::relationship_signature_verifications();
@@ -3666,8 +3766,18 @@ async fn keep_changing_one_relationship(cycles: u64, epochs: usize) {
         assert_eq!(contact_state(&alice, bob.account_id), None, "cycle {cycle}");
         verified_per_cycle
             .push(hub_viewbase::relationship_signature_verifications() - verified_before);
+        pairs_reduced_per_cycle
+            .push(crate::account_view_publication::take_pair_views_reduced_for_test().len());
     }
     eprintln!("signature verifications per cycle: {verified_per_cycle:?}");
+    eprintln!("pair reductions per cycle: {pairs_reduced_per_cycle:?}");
+    let early_pairs = pairs_reduced_per_cycle[1..6].iter().copied().max().unwrap();
+    assert!(
+        pairs_reduced_per_cycle[6..]
+            .iter()
+            .all(|later| *later <= early_pairs + 2),
+        "pair reductions per action grow with history: {pairs_reduced_per_cycle:?}"
+    );
     let early = verified_per_cycle[1..6].iter().copied().max().unwrap();
     assert!(
         early > 0,

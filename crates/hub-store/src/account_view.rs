@@ -3,6 +3,8 @@ use std::{
     sync::Arc,
 };
 
+mod pair_view_cache;
+pub(crate) use pair_view_cache::PairViewCache;
 mod peer_context_cache;
 pub use peer_context_cache::{PeerContextCache, ValidatedPeerContext};
 #[cfg(any(test, feature = "test-support"))]
@@ -1192,6 +1194,43 @@ impl<'store> AccountViewRepository<'store> {
     ) {
         self.store
             .peer_context_cache
+            .retain_peers(local_account, present);
+    }
+
+    /// M19 3.1: the view kept for the pair `(local_account, peer_account)` while its input
+    /// identity is `key`.
+    pub fn cached_pair_view(
+        &self,
+        local_account: AccountId,
+        peer_account: AccountId,
+        key: &[u8; 32],
+    ) -> Option<std::sync::Arc<hub_viewbase::AccountRelationshipView>> {
+        self.store
+            .pair_view_cache
+            .get(local_account, peer_account, key)
+    }
+
+    /// M19 3.1: keeps `view` as the pair's view for the input identity `key`.
+    pub fn remember_pair_view(
+        &self,
+        local_account: AccountId,
+        peer_account: AccountId,
+        key: [u8; 32],
+        view: std::sync::Arc<hub_viewbase::AccountRelationshipView>,
+    ) {
+        self.store
+            .pair_view_cache
+            .put(local_account, peer_account, key, view);
+    }
+
+    /// M19 3.1: drops the kept views of `local_account`'s pairs outside `present`.
+    pub fn retain_pair_views(
+        &self,
+        local_account: AccountId,
+        present: &std::collections::BTreeSet<AccountId>,
+    ) {
+        self.store
+            .pair_view_cache
             .retain_peers(local_account, present);
     }
 
