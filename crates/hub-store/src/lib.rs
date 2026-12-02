@@ -193,6 +193,8 @@ pub use room_scoped_key_bundle::{
     RoomScopedKeyPart,
 };
 mod room_scoped_deletion_rooms;
+mod space_image_releases;
+pub use space_image_releases::{SpaceImageRelease, SpaceImageSlot};
 mod room_scoped_last_seen;
 pub use room_scoped_last_seen::{
     MAX_ROOM_SCOPED_LAST_SEEN_PER_PUT, ROOM_SCOPED_LAST_SEEN_CACHE_ROWS, RoomScopedLastSeen,

@@ -641,6 +641,10 @@ pub(crate) const ROOM_SCOPED_PENDING_LEAVES: TableDefinition<&[u8], &[u8]> =
 // only those (`room_scoped_deletion_rooms`).
 pub(crate) const ROOM_SCOPED_DELETION_ROOMS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_deletion_rooms");
+// 2026-12-02 covers: this device's own uploads of replaced Space images waiting for their
+// replacement to settle, one row per Space image slot (`space_image_releases`).
+pub(crate) const SPACE_IMAGE_RELEASES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("space_image_releases");
 
 /// Note 33 S2: one sealed storage row per mini app instance, account || instance -> version ||
 /// sealed bytes (`webxdc_storage`). Device-local and never synced.

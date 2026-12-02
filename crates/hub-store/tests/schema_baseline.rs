@@ -99,6 +99,7 @@ const EXPECTED_TABLES: [&str; 284] = [
     "room_scoped_read_markers",
     "room_scoped_delivery_watermarks",
     "room_scoped_deletion_rooms",
+    "space_image_releases",
     "room_scoped_join_requests",
     "room_scoped_join_denials",
     "room_scoped_join_refusals",

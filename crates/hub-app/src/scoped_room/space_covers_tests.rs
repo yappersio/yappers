@@ -49,6 +49,35 @@ impl TestAccount {
         }
     }
 
+    /// The same data directory opened by a fresh `HubApp`: nothing of the
+    /// old runtime survives, only what the store and the blob folder hold.
+    async fn restart(self, password: &str) -> Self {
+        let Self {
+            _dir,
+            staging,
+            app,
+            identity,
+            unlocked,
+            blobs,
+        } = self;
+        drop((unlocked, blobs, app));
+        let app = Arc::new(HubApp::open(Some(_dir.path())).expect("reopen app"));
+        let unlocked = app
+            .unlock_local_device_password(&VaultPassword::new(password), 2)
+            .expect("unlock restarted device");
+        let blobs = FilesystemBlobStore::load(_dir.path().join("blobs"))
+            .await
+            .expect("blob store");
+        Self {
+            _dir,
+            staging,
+            app,
+            identity,
+            unlocked,
+            blobs,
+        }
+    }
+
     fn device(&self) -> &DeviceKeyBundle {
         self.unlocked.signing_device()
     }
@@ -855,4 +884,60 @@ async fn an_unsettled_replacement_keeps_the_uploaders_original() {
         .unwrap()
         .expect("the original shows again");
     assert_eq!(image.encoded, original);
+}
+
+/// 2026-12-02: the wait for a replacement to settle is durable. The owner
+/// replaces its own banner, the app restarts inside the loss window, and the
+/// fresh runtime still releases the replaced upload once the window passes.
+#[tokio::test]
+async fn a_restart_inside_the_wait_still_releases_the_replaced_upload() {
+    use hub_core::limits::ALLOWED_CLOCK_SKEW_MS;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let owner = TestAccount::create("covers-owner-8").await;
+    let room_id = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", now - 1_000)
+        .unwrap()
+        .room_id;
+    let slot = CoverSlot::SpaceBanner;
+    owner
+        .set(room_id, slot, Some(cover_jpeg(30)), (50, 50), now - 900)
+        .await
+        .unwrap();
+    let first = owner
+        .app
+        .scoped_rooms()
+        .current_cover_reference(room_id, slot)
+        .unwrap()
+        .unwrap();
+    let key = PhysicalBlobKey::from_bytes(*first.ciphertext_blob_hash.as_bytes());
+    owner
+        .set(room_id, slot, Some(cover_jpeg(31)), (50, 50), now - 800)
+        .await
+        .unwrap();
+    assert!(
+        owner.app.store().physical_blobs().is_held(key).unwrap(),
+        "kept while the replacement settles"
+    );
+    assert_eq!(owner.app.store().space_image_releases().unwrap().len(), 1);
+
+    let owner = owner.restart("covers-owner-8").await;
+    super::space_covers::release_settled_image_uploads(&owner.app, now);
+    assert!(
+        owner.app.store().physical_blobs().is_held(key).unwrap(),
+        "still inside the window after the restart"
+    );
+    super::space_covers::release_settled_image_uploads(
+        &owner.app,
+        now + 2 * ALLOWED_CLOCK_SKEW_MS,
+    );
+    assert!(
+        !owner.app.store().physical_blobs().is_held(key).unwrap(),
+        "released after the restart"
+    );
+    assert!(owner.app.store().space_image_releases().unwrap().is_empty());
 }
