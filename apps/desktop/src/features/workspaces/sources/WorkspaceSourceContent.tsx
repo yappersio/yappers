@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useNavigate } from "react-router";
 import type { AppSnapshot, ContactSnapshot } from "../../../bridge/backend";
 import { useI18n } from "../../../i18n/I18nProvider";
 import { useGroupsCopy } from "../../groups/groupsCopy";
@@ -21,6 +22,9 @@ import { scopedSearchStore, searchScopedChannelMessages, useScopedSearchQuery } 
 import { jumpToScopedMessage, type ScopedJumpTarget } from "../../scopedSpaces/scopedSearchJump";
 import { scopedMemberNames } from "../../scopedSpaces/scopedTimelineAdapter";
 import { showOnScreen, leaveOnScreen } from "../../scopedSpaces/scopedOnScreen";
+import { onboardingGate } from "../../scopedSpaces/onboarding/onboardingModel";
+import { useSpaceOnboardingStatus } from "../../scopedSpaces/onboarding/useSpaceOnboardingStatus";
+import { buildSpaceChannelRoute, productLocationState } from "../../../app/router/routeDescriptors";
 import { sourceKey, type ConversationSource, type WorkspaceSource } from "../model/types";
 import { sourceAvailability, scopedSourceIds } from "./sourceModel";
 import { useWorkspaceScopedData } from "./useWorkspaceScopedData";
@@ -93,6 +97,13 @@ function ChannelContent({ source, accountId, contacts, focused, searchQuery = ""
   // the moment the gate passes.
   const lockedGroup = useChatLockHides(source.kind === "group" ? `group:${spaceId}` : null);
   const entry = useScopedSpaceQuery(accountId, key);
+  // A member who owes the Space's onboarding gets a prompt to its scene, not the channel; the
+  // same exemptions and never-brick fallback as the scene (`useSpaceOnboardingStatus`).
+  const navigate = useNavigate();
+  const onboardingWatched = source.kind === "channel" && space !== null && space.isMember && !space.archived
+    && !space.isOwner && !space.isAdmin && !space.updateRequired;
+  const onboardingStatus = useSpaceOnboardingStatus(spaceId, onboardingWatched);
+  const owesOnboarding = onboardingWatched && onboardingGate(onboardingStatus.status) !== null;
   const availability = sourceAvailability(source, { contacts, spaces: data.list?.kind === "spaceList" ? data.list.spaces : undefined, groups: data.groups.loading ? undefined : data.groups.groups, channels: data.channels?.kind === "channels" ? data.channels.channels : undefined });
   useEffect(() => {
     if (availability !== "ready" || scopedSpaceQueryStore.getState().accountId !== accountId) return;
@@ -127,6 +138,12 @@ function ChannelContent({ source, accountId, contacts, focused, searchQuery = ""
   useEffect(() => { onSearchCount?.(query ? search?.results.length ?? 0 : 0); }, [query, search?.results.length, onSearchCount]);
   const naming = useMemo(() => ({ localAccountId: accountId, localName, youLabel: messages.messages.authorYou, contacts, memberNames: scopedMemberNames(shownMembers ?? []) }), [accountId, localName, messages.messages.authorYou, contacts, shownMembers]);
   if (availability !== "ready" || channel === null) return <SourceUnavailable loading={availability === "loading"} />;
+  if (owesOnboarding) {
+    return <div className="workspace-source-state" role="status">
+      {messages.spaceOnboarding.panelPrompt}
+      <HubButton size="sm" variant="primary" onClick={() => void navigate(buildSpaceChannelRoute(spaceId, channelId), { state: productLocationState(accountId) })}>{messages.spaceOnboarding.panelOpen}</HubButton>
+    </div>;
+  }
   if (query) return <div className="workspace-source-tool"><ScopedChannelSearchPanel spaceId={spaceId} channelId={channelId} channelName={group ? data.name : channel.name} naming={naming} onClose={() => onSearchClose?.()} onJump={messageId => jump({ messageId })} onReturnToField={() => {}} />{onSearchClose && <HubButton size="sm" onClick={onSearchClose}>{messages.workspaces.backToChat}</HubButton>}</div>;
   const isGroup = source.kind === "group";
   const channelList = data.channels?.kind === "channels" ? data.channels.channels : [];

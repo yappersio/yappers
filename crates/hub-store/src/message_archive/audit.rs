@@ -232,6 +232,7 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), MessageArchiveStore
             meta.next_seq,
         )?;
     }
+    super::pins::audit_pins(&read)?;
     let standalone_subjects = audit_standalone_subjects(&log, meta.next_seq)?;
     audit_log_counts(
         &log,

@@ -152,6 +152,13 @@ mod downloads;
 /// Hard ceiling (real time) on this file's own polling waits.
 const WAIT_FOR_HARD_BOUND: Duration = Duration::from_secs(90);
 
+/// A 1 x 1 RGBA PNG, a sticker source.
+const STICKER_PNG: [u8; 70] = [
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0,
+    0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 218, 99, 100, 96, 248, 95, 15, 0, 2,
+    135, 1, 128, 235, 71, 186, 146, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+];
+
 /// Real wall-clock milliseconds. Copied from `real_iroh_tests::test_now_ms`;
 /// see this module's own doc, and that file's, for why every `now_ms` this
 /// test authors against is derived from this rather than a small standalone
@@ -2425,4 +2432,246 @@ async fn the_owner_serves_a_member_while_its_own_fetch_stalls_on_a_silent_peer()
     let _ = silent.shutdown().await;
     with_timeout(member.endpoint.close()).await;
     with_timeout(owner.mailbox_endpoint.close()).await;
+}
+
+/// A member that rendered a received Space sticker keeps its ciphertext and
+/// serves it to a later member after the sticker's author goes offline.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_who_rendered_a_sticker_still_serves_it_after_its_author_goes_offline() {
+    let author = with_timeout(spawn_real_iroh_owner(0xA7)).await;
+    let relay = with_timeout(spawn_real_iroh_owner(0xA8)).await;
+    let fetcher = with_timeout(spawn_real_iroh_member_with_fanout(
+        "sticker-reseed-c",
+        accept_only_fanout(),
+    ))
+    .await;
+    let relay_sessions = spawn_owner_scoped_runtime(&relay, accept_only_fanout());
+    let base_ms = test_now_ms().saturating_sub(1_000);
+    let room_id = author
+        .app
+        .scoped_rooms()
+        .create_space(&author.device, "Sticker reseed", base_ms)
+        .unwrap()
+        .room_id;
+    let channel_id = author
+        .app
+        .scoped_rooms()
+        .create_channel(&author.device, room_id, "stickers", base_ms + 10)
+        .unwrap();
+    let relay_join = bootstrap_member_account(
+        &author,
+        &relay.app,
+        &relay.device,
+        relay.account_id,
+        room_id,
+        base_ms + 20,
+    );
+    relay.app.scoped_rooms().register_account_authority(
+        fetcher
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+    fetcher.app.scoped_rooms().register_account_authority(
+        relay
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+    let fetcher_join = bootstrap_mutual_membership(&author, &fetcher, room_id, base_ms + 100);
+    for (account_id, membership_operation_id, now_ms) in [
+        (
+            relay.account_id,
+            relay_join.unsigned.operation_id,
+            base_ms + 200,
+        ),
+        (
+            fetcher.account_id,
+            fetcher_join.unsigned.operation_id,
+            base_ms + 210,
+        ),
+    ] {
+        author
+            .app
+            .scoped_rooms()
+            .grant_channel_access(
+                &author.device,
+                room_id,
+                channel_id,
+                RoomChannelAccessGrantee::Member {
+                    account_id,
+                    membership_operation_id,
+                },
+                RoomChannelAccessMode::READ_WRITE,
+                now_ms,
+            )
+            .unwrap();
+    }
+    author
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(&author.device, room_id, channel_id, base_ms + 220)
+        .unwrap();
+    let sticker = crate::import_sticker(&STICKER_PNG, "wave").unwrap();
+    let marker = hub_core::sticker::StickerMarker {
+        title: sticker.title.clone(),
+        width: sticker.width,
+        height: sticker.height,
+        sticker_id: sticker.sticker_id,
+        pack_item: None,
+        ext: Default::default(),
+    };
+    let sent = with_timeout(author.app.scoped_rooms().send_sticker(
+        &author.device,
+        &author.blobs,
+        room_id,
+        channel_id,
+        sticker.bytes.clone(),
+        marker,
+        None,
+        None,
+        base_ms + 230,
+    ))
+    .await
+    .unwrap();
+    let reference = message_attachment(
+        &author.app,
+        &author.device,
+        room_id,
+        channel_id,
+        sent.operation_id,
+    )
+    .unwrap();
+    let dialer = IrohScopedDialer::new(author.server.endpoint().clone());
+    let link = with_timeout(dialer.dial(relay.server.endpoint().addr(), ALPN_ROOM_SCOPED_SESSION))
+        .await
+        .unwrap();
+    let session = with_timeout(scoped_session_initiate(
+        &author.app,
+        link.clone(),
+        room_id,
+        &author.device,
+        test_now_ms(),
+    ))
+    .await
+    .unwrap();
+    let author_relay = with_timeout(establish_and_join_scoped_session(
+        Arc::clone(&author.app),
+        link,
+        session,
+        Arc::clone(&author.device),
+        None,
+        test_now_ms(),
+    ))
+    .await
+    .unwrap();
+    with_timeout(wait_for_connected_peer(
+        &relay_sessions,
+        room_id,
+        author.account_id,
+    ))
+    .await;
+    let author_fetcher =
+        establish_real_scoped_session(&author, &fetcher, room_id, test_now_ms()).await;
+    with_timeout(wait_for(|| {
+        [&relay.app, &fetcher.app]
+            .into_iter()
+            .zip([&relay.device, &fetcher.device])
+            .all(|(app, device)| {
+                message_attachment(app, device, room_id, channel_id, sent.operation_id).is_some_and(
+                    |reference| reference.state == ScopedAttachmentState::NotDownloaded,
+                )
+            })
+    }))
+    .await;
+    let relay_guards = ScopedAttachmentFetchGuards::default();
+    let downloaded = with_timeout(fetch_scoped_attachment_ciphertext(
+        Arc::clone(&relay.app),
+        relay.server.endpoint(),
+        &relay.blobs,
+        &relay_sessions,
+        &relay_guards,
+        &relay.device,
+        room_id,
+        channel_id,
+        sent.operation_id,
+        reference.origin_operation_id,
+        &crate::AttachmentFetchIntent::manual(crate::AttachmentFetchMetadata::from(&reference)),
+    ))
+    .await
+    .expect("the relay fetches the author's sticker ciphertext");
+    assert_eq!(downloaded.provider_account_id, Some(author.account_id));
+    with_timeout(relay.app.scoped_rooms().sticker_message_bytes(
+        &relay.device,
+        &relay.blobs,
+        room_id,
+        channel_id,
+        sent.operation_id,
+    ))
+    .await
+    .expect("the relay renders the sticker");
+    let owners = relay
+        .app
+        .store()
+        .physical_blobs()
+        .owners(
+            hub_store::PhysicalBlobKey::from_bytes(*reference.ciphertext_blob_hash.as_bytes()),
+            hub_store::MAX_PHYSICAL_BLOB_OWNERS,
+        )
+        .unwrap();
+    assert!(
+        owners.iter().any(|owner| matches!(owner.kind, hub_store::PhysicalBlobOwnerKind::ScopedAttachmentCopy(id) if id == reference.content_id)),
+        "rendering the sticker keeps the relay's copy to serve"
+    );
+    let current = relay.app.store().content_resource_policy().get().unwrap();
+    let mut policy = current.policy;
+    policy.enabled = true;
+    policy.paused = false;
+    crate::replace_content_resource_policy(&relay.app, current.revision, policy).unwrap();
+    let relay_fetcher =
+        establish_real_scoped_session(&relay, &fetcher, room_id, test_now_ms()).await;
+    let author_endpoint = author.server.endpoint().clone();
+    let _ = author_relay.stop().await;
+    let _ = author_fetcher.stop().await;
+    author.content_runtime.shutdown().await;
+    with_timeout(author.server.shutdown()).await.unwrap();
+    with_timeout(author_endpoint.close()).await;
+    let deadline = tokio::time::Instant::now() + OPERATION_TIMEOUT;
+    loop {
+        let peers = fetcher.sessions.connected_peers(room_id).await;
+        if peers == vec![relay.account_id] {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the later member must retain only its live session to the relay, got {peers:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let fetched = with_timeout(fetch_scoped_attachment_ciphertext(
+        Arc::clone(&fetcher.app),
+        &fetcher.endpoint,
+        &fetcher.blobs,
+        &fetcher.sessions,
+        &ScopedAttachmentFetchGuards::default(),
+        &fetcher.device,
+        room_id,
+        channel_id,
+        sent.operation_id,
+        reference.origin_operation_id,
+        &crate::AttachmentFetchIntent::manual(crate::AttachmentFetchMetadata::from(&reference)),
+    ))
+    .await
+    .expect("the later member fetches the relay's sticker copy while the author is offline");
+    assert_eq!(fetched.provider_account_id, Some(relay.account_id));
+    let _ = relay_fetcher.stop().await;
+    let _ = relay_sessions.shutdown().await;
+    let _ = fetcher.sessions.shutdown().await;
+    relay.content_runtime.shutdown().await;
+    with_timeout(relay.server.shutdown()).await.unwrap();
+    with_timeout(fetcher.endpoint.close()).await;
+    with_timeout(author.mailbox_endpoint.close()).await;
+    with_timeout(relay.mailbox_endpoint.close()).await;
 }

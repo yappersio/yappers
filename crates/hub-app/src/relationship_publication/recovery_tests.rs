@@ -1972,6 +1972,64 @@ fn a_waiting_marker_keeps_waiting_with_two_completed_refreshes() {
     );
 }
 
+/// CLK-4: a first wait recorded while the clock was far ahead moves back once the clock is set
+/// right, so seven real days and three refreshes end the marker with the hold instead of the
+/// marker, and the publication gate with it, staying until the clock reaches that date.
+#[test]
+fn a_first_wait_dated_ahead_moves_back_to_the_corrected_clock() {
+    let directory = tempfile::tempdir().unwrap();
+    let pair = TestPair::new(ACCOUNT_A, ACCOUNT_B, 220);
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    pair.install_local(&app);
+    let staged = pair.stage_then_lose_governance(app.store(), 221);
+    let now = hub_core::time::unix_now_ms_saturating();
+    let far = now + 4 * 365 * 24 * 60 * 60 * 1_000;
+    let store = app.store().relationships();
+    let local = pair.local.account_id();
+    assert!(
+        store
+            .mark_publication_waiting(local, staged.packet_id, far)
+            .unwrap()
+    );
+    // The clock was set right a week ago; the next wait pass moved the time back then.
+    let corrected = now - super::WAITING_HOLD_MS;
+    assert!(
+        store
+            .mark_publication_waiting(local, staged.packet_id, corrected)
+            .unwrap()
+    );
+    assert!(
+        !store
+            .mark_publication_waiting(local, staged.packet_id, now)
+            .unwrap()
+    );
+    assert_eq!(
+        store
+            .publication_waiting(local, staged.packet_id)
+            .unwrap()
+            .unwrap()
+            .0,
+        corrected
+    );
+    let today = hub_core::time::utc_day_number(now);
+    for day in [today - 2, today - 1, today] {
+        store
+            .record_peer_refresh_completed(local, pair.sender.account_id(), day)
+            .unwrap();
+    }
+    let disposition = RelationshipPublicationRecovery::new(&app)
+        .reconcile_one_disposition(local, staged.packet_id);
+    assert!(
+        matches!(
+            disposition,
+            RelationshipPublicationRecoveryDisposition::Terminal(
+                RelationshipPublicationRecoveryOutcome::TerminalHoldInstalled
+            )
+        ),
+        "{disposition:?}"
+    );
+}
+
 /// F9: three completed refreshes in one day keep waiting.
 #[test]
 fn a_waiting_marker_keeps_waiting_with_three_refreshes_in_one_day() {

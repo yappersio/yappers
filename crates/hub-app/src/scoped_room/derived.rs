@@ -1147,13 +1147,14 @@ impl Worker<'_> {
         match item.kind {
             DerivedKind::Revision => {
                 // Red team finding 8: a text past the character limit is
-                // no message an honest client writes.
+                // no message an honest client of this build writes. A newer
+                // build may read it: the verdict holds for this build only.
                 let Some(decoded) = ChannelMessageBody::decode(&plaintext)
                     .ok()
                     .filter(within_character_limit)
                 else {
                     self.batch
-                        .reclaim_object(operation_id, index::flood::Reclaim::Invalid)?;
+                        .reclaim_object(operation_id, index::flood::Reclaim::Unreadable)?;
                     self.channels.insert(item.channel_id);
                     return Ok(Outcome::Done);
                 };

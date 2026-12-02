@@ -2,33 +2,108 @@
   "format": "yappers-space-template",
   "version": 1,
   "name": "Comunidade",
-  "description": "Anúncios, boas-vindas e conversa fora do tema.",
+  "description": "Anúncios, apresentações, eventos e conversa do dia a dia.",
   "locale": "pt-BR",
-  "categories": [],
+  "categories": [
+    "Informações",
+    "Comunidade",
+    "Voz"
+  ],
   "channels": [
     {
       "name": "boas-vindas",
       "kind": "text",
+      "category": "Informações",
+      "topic": "Comece aqui: as regras e #apresentações para dizer oi.",
       "read_only_for": [
         "@everyone"
       ]
     },
     {
-      "name": "geral",
-      "kind": "text"
+      "name": "regras",
+      "kind": "text",
+      "category": "Informações",
+      "topic": "Seja gentil, fique no tema e faça todos se sentirem seguros.",
+      "read_only_for": [
+        "@everyone"
+      ]
     },
     {
       "name": "anúncios",
-      "kind": "text"
+      "kind": "text",
+      "category": "Informações",
+      "topic": "Novidades, eventos e mudanças, as mais recentes primeiro.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "eventos",
+      "kind": "text",
+      "category": "Informações",
+      "topic": "O que vem por aí e quem vai."
+    },
+    {
+      "name": "geral",
+      "kind": "text",
+      "category": "Comunidade",
+      "topic": "A sala principal: diga oi e participe."
+    },
+    {
+      "name": "apresentações",
+      "kind": "text",
+      "category": "Comunidade",
+      "topic": "Novo por aqui? Conte um pouco sobre você."
+    },
+    {
+      "name": "ideias",
+      "kind": "forum",
+      "category": "Comunidade",
+      "topic": "Sugira algo e vote no que vem a seguir.",
+      "forum_tags": [
+        "Ideia",
+        "Feedback",
+        "Pergunta",
+        "Concluído"
+      ]
     },
     {
       "name": "off-topic",
-      "kind": "text"
+      "kind": "text",
+      "category": "Comunidade",
+      "topic": "Tudo o que não cabe nos outros lugares."
     },
     {
-      "name": "Voz",
-      "kind": "voice"
+      "name": "mídia",
+      "kind": "text",
+      "category": "Comunidade",
+      "topic": "Capturas, fotos, arte e clipes."
+    },
+    {
+      "name": "Lounge",
+      "kind": "voice",
+      "category": "Voz"
+    },
+    {
+      "name": "Eventos",
+      "kind": "voice",
+      "category": "Voz"
     }
   ],
-  "roles": []
+  "roles": [],
+  "automod": {
+    "link_mode": "block_all",
+    "link_action": "hold",
+    "mention_limit": 6,
+    "mention_action": "hold",
+    "repeat_count": 4,
+    "repeat_window_seconds": 20,
+    "rate_count": 20
+  },
+  "join_guard": {
+    "lockdown": false,
+    "max_joins": 20,
+    "per_minutes": 10
+  },
+  "welcome": "Boas-vindas! Leia as regras e se apresente em #apresentações."
 }

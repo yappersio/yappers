@@ -1,0 +1,104 @@
+{
+  "format": "yappers-space-template",
+  "version": 1,
+  "name": "School club",
+  "description": "Meetings, projects and a place to study together.",
+  "locale": "en",
+  "categories": [
+    "Information",
+    "Club",
+    "Voice"
+  ],
+  "channels": [
+    {
+      "name": "welcome",
+      "kind": "text",
+      "category": "Information",
+      "topic": "Start here, then check #announcements for the next meeting.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "announcements",
+      "kind": "text",
+      "category": "Information",
+      "topic": "Meeting changes, deadlines and sign-ups.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "resources",
+      "kind": "text",
+      "category": "Information",
+      "topic": "Slides, forms and links from each meeting.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "general",
+      "kind": "text",
+      "category": "Club",
+      "topic": "Chat between meetings."
+    },
+    {
+      "name": "introductions",
+      "kind": "text",
+      "category": "Club",
+      "topic": "Say hi and tell us what you're into."
+    },
+    {
+      "name": "projects",
+      "kind": "forum",
+      "category": "Club",
+      "topic": "Propose a project or show what your team made.",
+      "forum_tags": [
+        "Ideas",
+        "In progress",
+        "Showcase",
+        "Help"
+      ]
+    },
+    {
+      "name": "help",
+      "kind": "text",
+      "category": "Club",
+      "topic": "Stuck on something? Ask here and someone will help.",
+      "slow_mode": 60
+    },
+    {
+      "name": "off-topic",
+      "kind": "text",
+      "category": "Club",
+      "topic": "Breaks, memes and everything else."
+    },
+    {
+      "name": "Meeting Room",
+      "kind": "voice",
+      "category": "Voice"
+    },
+    {
+      "name": "Study Hall",
+      "kind": "voice",
+      "category": "Voice"
+    }
+  ],
+  "roles": [],
+  "automod": {
+    "link_mode": "block_all",
+    "link_action": "hold",
+    "mention_limit": 6,
+    "mention_action": "hold",
+    "repeat_count": 4,
+    "repeat_window_seconds": 20,
+    "rate_count": 20
+  },
+  "join_guard": {
+    "lockdown": false,
+    "max_joins": 20,
+    "per_minutes": 10
+  },
+  "welcome": "Welcome! Check #announcements for the next meeting."
+}

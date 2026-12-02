@@ -138,6 +138,7 @@ export const settingsMessages = {
   sectionLanguage: "Sprache",
   sectionChat: "Chat",
   sectionPrivacy: "Privatsphäre",
+  sectionActivity: "Aktivität",
   sectionContribution: "Dateifreigabe",
   sectionNetwork: "Relays",
   sectionDevices: "Geräte",

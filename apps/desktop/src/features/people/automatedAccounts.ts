@@ -28,6 +28,25 @@ export function botsOfLists(lists: readonly (readonly ScopedSpaceMember[])[]): R
   return bots;
 }
 
+/** The accounts any of `lists` marks AI-operated (docs/design/bot-mcp.md 5.8). */
+export function aiBotsOfLists(lists: readonly (readonly ScopedSpaceMember[])[]): ReadonlySet<string> {
+  const bots = new Set<string>();
+  for (const members of lists) {
+    for (const member of members) if (member.automated && member.aiOperated === true) bots.add(member.accountId);
+  }
+  return bots;
+}
+
+/** Whether `accountId` is a bot an AI model operates, read like {@link isBotAccount}. */
+export function isAiBotAccount(
+  accountId: string,
+  contact: ContactSnapshot | null | undefined,
+  knownAiBots: ReadonlySet<string>,
+): boolean {
+  return (contact?.profile?.automated === true && contact.profile.aiOperated === true)
+    || knownAiBots.has(accountId);
+}
+
 /** Whether `accountId` is a bot: its contact card says so, or a member list this session read does. */
 export function isBotAccount(
   accountId: string,
@@ -41,4 +60,10 @@ export function isBotAccount(
 export function useKnownBots(): ReadonlySet<string> {
   const lists = useStore(scopedSpaceQueryStore, useShallow((state) => selectMemberRows(state.entries)));
   return useMemo(() => botsOfLists(lists), [lists]);
+}
+
+/** The AI-operated bots the member lists this session read name, kept current. */
+export function useKnownAiBots(): ReadonlySet<string> {
+  const lists = useStore(scopedSpaceQueryStore, useShallow((state) => selectMemberRows(state.entries)));
+  return useMemo(() => aiBotsOfLists(lists), [lists]);
 }

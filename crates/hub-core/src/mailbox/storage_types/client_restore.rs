@@ -147,17 +147,6 @@ mailbox_body! {
     }
 }
 mailbox_body! {
-    /// Retired contact evidence remains separate from active summaries and cannot be overwritten by them.
-    ClientRecoveryRetiredRow,max=233,ext=64,{
-        /// Local recovering account.
-        account:AccountId,
-        /// Retired contact identity projected only for bounded indexing.
-        peer:AccountId,
-        /// Exact retained decision; opaque future semantics grant no friendship.
-        decision:CanonicalBytes<crate::mailbox::records::RetiredContact,104>,
-    }
-}
-mailbox_body! {
     /// Authenticated account-source ticket evidence awaiting complete latest peer authority.
     ClientRecoveredTicketRow,max=2681,ext=64,{
         /// Local recovering/synchronizing account.
@@ -275,10 +264,6 @@ mod tests {
         assert_eq!(
             ClientRecoveryContactRow::STRUCTURAL_MAX_BYTES,
             ClientRecoveryContactRow::MAX_BODY_BYTES
-        );
-        assert_eq!(
-            ClientRecoveryRetiredRow::STRUCTURAL_MAX_BYTES,
-            ClientRecoveryRetiredRow::MAX_BODY_BYTES
         );
         assert_eq!(
             ClientRecoveredTicketRow::STRUCTURAL_MAX_BYTES,

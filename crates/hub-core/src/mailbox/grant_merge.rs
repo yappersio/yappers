@@ -84,7 +84,8 @@ type Decisions<'a> = BTreeMap<(GrantKind, GrantId), Decision<'a>>;
 /// Limits are checked on the final result, so revocation plus addition is order
 /// independent. Inputs remain unchanged on conflict, Unknown or capacity refusal.
 /// Unknown entry semantics count as retired and merge only on identical bytes.
-/// The settled GC rule drops a revoked provider-check or WAKE decision.
+/// The settled GC rule drops every understood revoked decision; a dropped contact
+/// decision raises the revision floor.
 pub fn merge_grant_updates(
     current: &StoreGrantState,
     source_store: StoreId,
@@ -99,9 +100,9 @@ pub fn merge_grant_updates(
 }
 
 /// Merges held registration decisions that are still waiting for their store's
-/// acknowledgement. A revoked WAKE decision stays in the member's own ledger
-/// until `retire_space_wake_grant` drops it; everything else follows the
-/// settled [`retained_in_ledger`](super::grants::retained_in_ledger) rule.
+/// acknowledgement. A revoked contact or WAKE decision stays in the owner's ledger
+/// until its store acknowledges it and the owner retires it; a revoked provider
+/// check leaves at once.
 pub fn merge_pending_grant_updates(
     current: &StoreGrantState,
     source_store: StoreId,
@@ -180,13 +181,16 @@ fn merge_grant_updates_inner(
             return Err(GrantMergeError::DecisionLimit);
         }
     }
-    // The GC rule: a decision it drops (a revoked provider-check grant, or a
-    // revoked WAKE once delivery is done) leaves the ledger, as it leaves the
-    // store's grant table.
+    // The GC rule: a decision it drops leaves the ledger, as it leaves the store's grant
+    // table, and a dropped revoked contact decision raises the revision floor to its
+    // revision exactly as the store's apply does.
+    let mut floor = super::grants::revision_floor(current);
     let mut kept = BTreeMap::new();
     for (identity, decision) in decisions {
         if retained(decision.bytes)? {
             kept.insert(identity, decision);
+        } else if let Some(revision) = super::grants::floored(decision.bytes)? {
+            floor = floor.max(revision);
         }
     }
     let decisions = kept;
@@ -195,10 +199,14 @@ fn merge_grant_updates_inner(
         .into_values()
         .map(|decision| decision.bytes.clone())
         .collect();
+    let mut ext = current.ext.clone();
+    if floor != super::grants::revision_floor(current) {
+        ext.revision_floor = Some(floor);
+    }
     Ok(StoreGrantState {
         store_id: current.store_id,
         updates: BoundedVec::new(updates).map_err(|_| GrantMergeError::DecisionLimit)?,
-        ext: current.ext.clone(),
+        ext,
     })
 }
 

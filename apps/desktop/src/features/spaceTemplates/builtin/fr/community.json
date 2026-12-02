@@ -2,33 +2,108 @@
   "format": "yappers-space-template",
   "version": 1,
   "name": "Communauté",
-  "description": "Annonces, bienvenue et discussions hors sujet.",
+  "description": "Annonces, présentations, événements et discussions du quotidien.",
   "locale": "fr",
-  "categories": [],
+  "categories": [
+    "Informations",
+    "Communauté",
+    "Vocal"
+  ],
   "channels": [
     {
       "name": "bienvenue",
       "kind": "text",
+      "category": "Informations",
+      "topic": "Commence ici : les règles, puis #présentations pour dire bonjour.",
       "read_only_for": [
         "@everyone"
       ]
     },
     {
-      "name": "général",
-      "kind": "text"
+      "name": "règles",
+      "kind": "text",
+      "category": "Informations",
+      "topic": "Sois aimable, reste dans le sujet et garde un espace sûr pour tous.",
+      "read_only_for": [
+        "@everyone"
+      ]
     },
     {
       "name": "annonces",
-      "kind": "text"
+      "kind": "text",
+      "category": "Informations",
+      "topic": "Nouvelles, événements et changements, les plus récents d'abord.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "événements",
+      "kind": "text",
+      "category": "Informations",
+      "topic": "Ce qui se prépare et qui vient."
+    },
+    {
+      "name": "general",
+      "kind": "text",
+      "category": "Communauté",
+      "topic": "La salle principale : dis bonjour et joins-toi à nous."
+    },
+    {
+      "name": "présentations",
+      "kind": "text",
+      "category": "Communauté",
+      "topic": "Nouveau ? Parle-nous un peu de toi."
+    },
+    {
+      "name": "idées",
+      "kind": "forum",
+      "category": "Communauté",
+      "topic": "Propose une idée, puis vote pour la suite.",
+      "forum_tags": [
+        "Idée",
+        "Retour",
+        "Question",
+        "Fait"
+      ]
     },
     {
       "name": "hors-sujet",
-      "kind": "text"
+      "kind": "text",
+      "category": "Communauté",
+      "topic": "Tout ce qui ne rentre pas ailleurs."
     },
     {
-      "name": "Vocal",
-      "kind": "voice"
+      "name": "médias",
+      "kind": "text",
+      "category": "Communauté",
+      "topic": "Captures, photos, art et clips."
+    },
+    {
+      "name": "Salon",
+      "kind": "voice",
+      "category": "Vocal"
+    },
+    {
+      "name": "Événements",
+      "kind": "voice",
+      "category": "Vocal"
     }
   ],
-  "roles": []
+  "roles": [],
+  "automod": {
+    "link_mode": "block_all",
+    "link_action": "hold",
+    "mention_limit": 6,
+    "mention_action": "hold",
+    "repeat_count": 4,
+    "repeat_window_seconds": 20,
+    "rate_count": 20
+  },
+  "join_guard": {
+    "lockdown": false,
+    "max_joins": 20,
+    "per_minutes": 10
+  },
+  "welcome": "Bienvenue ! Lis les règles, puis présente-toi dans #présentations."
 }

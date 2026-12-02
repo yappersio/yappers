@@ -86,7 +86,12 @@ impl Store {
     pub fn signup_work_floor(&self, endpoint: &[u8; 32], clock: ClockSample) -> Result<u8> {
         let now = self.time(clock, false)?;
         use redb::ReadableDatabase;
-        crate::work_floor::signup(&self.ledger.begin_read()?, endpoint, now)
+        crate::work_floor::signup(
+            &self.ledger.begin_read()?,
+            endpoint,
+            now,
+            self.signup_fill()?,
+        )
     }
 
     /// Commits using previously evaluated work; this operation never runs Argon2.
@@ -125,6 +130,7 @@ impl Store {
                     grant: None,
                     pool: admission.pool,
                     sender: Some(context.remote_endpoint),
+                    writer: None,
                 },
                 now,
             )?;

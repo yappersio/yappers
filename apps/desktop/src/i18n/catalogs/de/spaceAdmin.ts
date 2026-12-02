@@ -59,7 +59,9 @@ export const spaceAdminMessages = {
       role_unassigned: "Rolle entzogen",
       admin_appointed: "Admin ernannt",
       admin_removed: "Admin entfernt",
-      ownership_transferred: "Eigentum übertragen",
+      ownership_offered: "Eigentumsangebot",
+      ownership_accepted: "Eigentum übernommen",
+      ownership_offer_closed: "Eigentumsangebot geschlossen",
       word_filter_changed: "Wortfilter geändert",
       member_purged: "Nachrichten eines Mitglieds gelöscht",
       content_pruned: "Alte Nachrichten gelöscht",
@@ -73,7 +75,10 @@ export const spaceAdminMessages = {
       member_timed_out: "Mitglieder-Timeout",
       member_timeout_lifted: "Timeout aufgehoben",
       space_locked_down: "Lockdown-Änderung",
-      join_guard_set: "Änderung des Beitrittslimits"
+      join_guard_set: "Änderung des Beitrittslimits",
+      onboarding_set: "Änderung des Onboardings",
+      onboarding_disabled: "Onboarding ausgeschaltet",
+      unknown: "Änderung"
     },
     timedOutUntil: (until: string) => `Timeout bis ${until}`,
     joinGuardLine: (joins: number, minutes: number) =>
@@ -137,7 +142,12 @@ export const spaceAdminMessages = {
   },
   showHereNow: "Zeige, wer hier ist",
   botsCount: (count: number) => (count === 1 ? "1 Bot" : `${count} Bots`),
-  botsCountHelp: "Bots lesen die Nachrichten dieses Space wie Mitglieder.",
+  membersBreakdown: (total: number, people: number, bots: number) => {
+    const plural = new Intl.PluralRules("de-DE");
+    const members = plural.select(total) === "one" ? "1 Mitglied" : `${total} Mitglieder`;
+    const persons = plural.select(people) === "one" ? "1 Person" : `${people} Personen`;
+    return `${members} (${persons} · ${bots === 1 ? "1 Bot" : `${bots} Bots`})`;
+  },
   spaceIdLabel: "Space-ID",
   linkedPeers: (count: number) => {
     if (count === 0) return "Gerade keine aktiven Verbindungen";
@@ -169,6 +179,7 @@ export const spaceAdminMessages = {
     safety: "Sicherheit",
     members: "Mitglieder",
     sounds: "Sounds",
+    onboarding: "Willkommen",
   },
   // Space settings > Members: who owns the Space, and the owner's transfer.
   ownerLabel: "Eigentümer",

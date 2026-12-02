@@ -223,8 +223,9 @@ impl Store {
             .map_or(0, u32::from_be_bytes))
     }
 
-    /// Revokes every grant sent so far: moves the account to the next seal generation (the
-    /// last one stays), forgets every sent row so each remaining friend is sent a grant of the
+    /// Revokes every grant sent so far: moves the account to the next seal generation (past an
+    /// epoch's last step, the next epoch's first; see
+    /// [`hub_core::restore_locator::RESTORE_SEAL_GENERATIONS`]), forgets every sent row so each remaining friend is sent a grant of the
     /// new generation, and drops the parked packet of the old one. Returns the new generation.
     pub fn rotate_restore_seal_generation(&self) -> StoreResult<u32> {
         let mut write = self.database().begin_write()?;
@@ -235,9 +236,9 @@ impl Store {
                 .get(SEAL_GENERATION_KEY)?
                 .and_then(|value| <[u8; 4]>::try_from(value.value()).ok())
                 .map_or(0, u32::from_be_bytes);
-            let next = current
-                .saturating_add(1)
-                .min(hub_core::restore_locator::RESTORE_SEAL_GENERATIONS - 1);
+            // Four billion revocations is beyond any account's life; the saturation only keeps
+            // the arithmetic total.
+            let next = current.saturating_add(1);
             table.retain(|_, _| false)?;
             table.insert(SEAL_GENERATION_KEY, next.to_be_bytes().as_slice())?;
             next
@@ -249,7 +250,6 @@ impl Store {
     /// Raises the account's seal generation to at least `generation`, as a device restored
     /// from the words learns it from the parked record; returns the generation now kept.
     pub fn raise_restore_seal_generation(&self, generation: u32) -> StoreResult<u32> {
-        let generation = generation.min(hub_core::restore_locator::RESTORE_SEAL_GENERATIONS - 1);
         let mut write = self.database().begin_write()?;
         write.set_durability(redb::Durability::Immediate)?;
         let kept = {
@@ -608,5 +608,30 @@ mod tests {
         assert_eq!(store.raise_restore_seal_generation(0).unwrap(), 1);
         assert_eq!(store.raise_restore_seal_generation(5).unwrap(), 5);
         assert_eq!(store.restore_seal_generation().unwrap(), 5);
+    }
+
+    /// C1: the old wall kept the account on generation 65,535 forever, so later unfriends no
+    /// longer revoked anything. A rotation past it moves on to the next epoch, every time.
+    #[test]
+    fn rotation_keeps_moving_past_the_old_last_generation() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let last_of_first = hub_core::restore_locator::RESTORE_SEAL_GENERATIONS - 1;
+        assert_eq!(
+            store.raise_restore_seal_generation(last_of_first).unwrap(),
+            last_of_first
+        );
+        for expected in last_of_first + 1..=last_of_first + 3 {
+            assert_eq!(store.rotate_restore_seal_generation().unwrap(), expected);
+        }
+        assert_eq!(
+            hub_core::restore_locator::restore_seal_epoch(store.restore_seal_generation().unwrap()),
+            1
+        );
+        assert_eq!(
+            store.raise_restore_seal_generation(u32::MAX - 1).unwrap(),
+            u32::MAX - 1,
+            "a restored device learns a later epoch's generation unclipped"
+        );
     }
 }

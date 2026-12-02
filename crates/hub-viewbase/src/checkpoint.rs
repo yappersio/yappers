@@ -1944,6 +1944,30 @@ fn payload_names_account_checkpoint(bytes: &[u8]) -> bool {
     version == WireVersion::new() && kind == AccountOperationKind::ACCOUNT_CHECKPOINT
 }
 
+/// Rule G catch-up (L17): the anchor a device reduces under. It is the sticky `anchor` raised by
+/// [`hub_core::limits::CORE_GENERATION_CATCH_UP_PER_DAY`] for each whole day between
+/// `anchored_at_ms` (when the device last raised it; `None` when unknown) and `now_ms`, so a
+/// device that slept through more than [`CORE_GENERATION_WINDOW`] rotations applies its
+/// siblings' newest checkpoint again instead of waiting to be paired anew. A checkpoint still
+/// passes every other rule: its author's source must accept it, so a revoked or foreign
+/// device's checkpoint never applies. The raise never comes within two windows of `u32::MAX`, so
+/// a device that caught up can always open a next generation. Rotation authoring keeps the
+/// sticky anchor: only reduction looks further.
+#[must_use]
+pub fn reduction_anchor(anchor: u32, anchored_at_ms: Option<u64>, now_ms: u64) -> u32 {
+    const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+    let Some(anchored_at_ms) = anchored_at_ms else {
+        return anchor;
+    };
+    let days = now_ms.saturating_sub(anchored_at_ms) / DAY_MS;
+    let raise = u32::try_from(days.saturating_mul(u64::from(
+        hub_core::limits::CORE_GENERATION_CATCH_UP_PER_DAY,
+    )))
+    .unwrap_or(u32::MAX);
+    let ceiling = u32::MAX - 2 * CORE_GENERATION_WINDOW;
+    anchor.max(anchor.saturating_add(raise).min(ceiling))
+}
+
 /// Rule G (AP-5): a checkpoint's generation lineage. A checkpoint that names a previous
 /// checkpoint applies only when that previous one is held and of a lower generation: a rotation
 /// never goes back, and never rests on a checkpoint nobody holds. Every checkpoint, restart

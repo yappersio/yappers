@@ -24,6 +24,9 @@ import { AttachmentSafetyNotice } from "../../shared/ui/viewer/AttachmentSafetyN
 import { AttachmentViewer, type ViewerSaveResult } from "../../shared/ui/viewer/AttachmentViewer";
 import type { ViewerSource } from "../../shared/ui/viewer/previewContent";
 import { InlineAttachmentMedia } from "../../shared/ui/viewer/InlineAttachmentMedia";
+import { useAttachmentMenu } from "../../shared/ui/viewer/attachmentMenuEntries";
+import { useAttachmentFileMenu } from "../../shared/ui/viewer/useAttachmentFileMenu";
+import { startForward } from "../forward/forwardStart";
 import { downloadFraction, downloadKey, markDownloadSaved, type DownloadFile } from "../downloads/downloadsStore";
 import { downloadRunningLine } from "../downloads/downloadText";
 import { trackDownload, useDownloadEntry } from "../downloads/trackDownload";
@@ -187,6 +190,25 @@ export function DmAttachmentView({
     if (shown.state !== "downloading") setNote(null);
   }, [shown.state]);
 
+  // The file's own menu (in the row's menu and the viewer's): copy, save, open with, forward.
+  const fileMenu = useAttachmentFileMenu({
+    source: viewerSource,
+    available: shown.state === "available",
+    canSave: true,
+    forwardable: true,
+    save: () => void save(),
+    openSystem: mobileAttachmentRuntime() ? (metadata, mime) => viewMobileExport(
+      () => dmExportAttachment(peerAccountId, deliveryId, attachment.contentId, metadata), metadata, actionTarget.isCurrent, mime) : undefined,
+    forward: () => void startForward({
+      accountId,
+      origin: { kind: "dm", peerAccountId },
+      payload: { text: "", sticker: null, files: [{ kind: "dm", peerAccountId, deliveryId, contentId: attachment.contentId,
+        fileName: attachment.fileName, mediaType: attachment.mediaType, plaintextBytes: attachment.plaintextBytes,
+        available: shown.state === "available" }] },
+    }, confirm, messages.forward),
+  });
+  useAttachmentMenu(root, fileMenu);
+
   let action: ReactNode;
   switch (shown.state) {
     case "available":
@@ -264,6 +286,7 @@ export function DmAttachmentView({
       data-part="root"
       data-attachment-state={shown.state}
       data-variant={slots.variant}
+      data-attachment-menu=""
       className="hub-has-scope hub-scope-space-attachment hub-has-part hub-part-root"
     >
       {shown.state === "available" && (
@@ -300,6 +323,7 @@ export function DmAttachmentView({
           onSave={saveFromViewer}
           onSystemOpen={mobileAttachmentRuntime() ? (expected, mime) => viewMobileExport(
             () => dmExportAttachment(peerAccountId, deliveryId, attachment.contentId, expected), expected, actionTarget.isCurrent, mime) : undefined}
+          menu={fileMenu}
           focusFallback={() => openRef.current}
         />
       )}

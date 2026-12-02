@@ -77,6 +77,8 @@ pub struct ProfileSnapshot {
     banner: Option<String>,
     /// The account declares itself automated (a bot); the snapshot reads it like a contact's.
     automated: bool,
+    /// An AI model operates the bot (docs/design/bot-mcp.md 5.8).
+    ai_operated: bool,
     revision: u64,
     accepts_pokes: bool,
 }
@@ -105,6 +107,8 @@ pub struct ContactProfileSnapshot {
     banner: Option<String>,
     /// The contact's card declares the account automated (a bot): a BOT badge by its name.
     automated: bool,
+    /// The contact's card declares the bot AI-operated: an AI badge by the BOT badge.
+    ai_operated: bool,
     revision: Option<u64>,
     accepts_pokes: bool,
 }
@@ -279,6 +283,7 @@ fn map_projection(
             photo_hash: profile.photo_hash.map(|hash| encode_id(&hash)),
             banner: profile.banner,
             automated: profile.automated,
+            ai_operated: profile.ai_operated,
             revision: profile.revision,
             accepts_pokes: profile.accepts_pokes,
         }),
@@ -307,6 +312,7 @@ fn map_projection(
                     photo_hash: profile.photo_hash.map(|hash| encode_id(&hash)),
                     banner: profile.banner,
                     automated: profile.automated,
+                    ai_operated: profile.ai_operated,
                     revision: profile.revision,
                     accepts_pokes: profile.accepts_pokes,
                 }),

@@ -26,6 +26,8 @@ export interface ContactProfileSnapshot {
   banner: string | null;
   /** The contact's signed card declares the account automated (a bot): a BOT badge by its name. */
   automated: boolean;
+  /** The contact's signed card declares the bot AI-operated: an AI badge by the BOT badge. */
+  aiOperated?: boolean;
   revision: number | null;
   /** Whether the signed card says this friend accepts pokes; absent means off. */
   acceptsPokes?: boolean;

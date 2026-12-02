@@ -4,24 +4,92 @@
   "name": "İçerik üreticileri",
   "description": "Vitrin, geri bildirim ve izleyicin için bir sahne.",
   "locale": "tr",
-  "categories": [],
+  "categories": [
+    "Bilgi",
+    "Vitrin",
+    "Topluluk",
+    "Ses"
+  ],
   "channels": [
     {
-      "name": "genel",
-      "kind": "text"
+      "name": "hoş-geldin",
+      "kind": "text",
+      "category": "Bilgi",
+      "topic": "Buradan başla: kurallar, bitmiş işler için #vitrin.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "duyurular",
+      "kind": "text",
+      "category": "Bilgi",
+      "topic": "Yeni eserler, yayınlar ve program değişiklikleri.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "bağlantılar",
+      "kind": "text",
+      "category": "Bilgi",
+      "topic": "Portfolyon, mağazan ve sosyal bağlantıların tek yerde."
     },
     {
       "name": "vitrin",
-      "kind": "text"
+      "kind": "forum",
+      "category": "Vitrin",
+      "topic": "Bitmiş işler: her eser için bir başlık aç.",
+      "forum_tags": [
+        "Sanat",
+        "Müzik",
+        "Video",
+        "Yazı",
+        "Kod"
+      ]
+    },
+    {
+      "name": "yapım-aşamasında",
+      "kind": "text",
+      "category": "Vitrin",
+      "topic": "Ön izlemeler ve yeni gözlere ihtiyaç duyan taslaklar."
     },
     {
       "name": "geri-bildirim",
-      "kind": "text"
+      "kind": "text",
+      "category": "Vitrin",
+      "topic": "Paylaşmadan önce kibar ve net bir yorum bırak.",
+      "slow_mode": 120
     },
     {
-      "name": "Sahne",
-      "kind": "voice"
+      "name": "iş-birlikleri",
+      "kind": "text",
+      "category": "Vitrin",
+      "topic": "Birlikte üretecek birini bul."
+    },
+    {
+      "name": "genel",
+      "kind": "text",
+      "category": "Topluluk",
+      "topic": "Üreticiler ve hayranlar için günlük sohbet."
+    },
+    {
+      "name": "hayran-sanatı",
+      "kind": "text",
+      "category": "Topluluk",
+      "topic": "Topluluktan ilham alan hayran çalışmaları."
+    },
+    {
+      "name": "Canlı Takılmaca",
+      "kind": "voice",
+      "category": "Ses"
+    },
+    {
+      "name": "İş Birliği Odası",
+      "kind": "voice",
+      "category": "Ses"
     }
   ],
-  "roles": []
+  "roles": [],
+  "welcome": "Hoş geldin! Sabitlenmiş gönderiyi oku, sonra ilk eserini #vitrin kanalında paylaş."
 }

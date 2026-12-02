@@ -81,6 +81,11 @@ pub enum StoreError {
     /// Input violates its typed protocol shape or resource bounds.
     #[error("mailbox request is malformed")]
     Malformed,
+    /// One persisted row failed its own decode or shape check. Maintenance
+    /// moves exactly that row aside (`quarantine.rs`); a counter or other
+    /// store-wide inconsistency stays `Integrity` and is never blamed on a row.
+    #[error("mailbox row is unreadable")]
+    RowShape,
     /// A persisted current record failed integrity; never initialize over it.
     #[error("mailbox store integrity failure")]
     Integrity,

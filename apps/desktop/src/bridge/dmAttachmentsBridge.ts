@@ -326,6 +326,7 @@ export async function dmSendAttachments(
   text: string | null,
   attachmentSelection: DmAttachmentSelectionRef,
   replyTo: string | null = null,
+  forwarded = false,
 ): Promise<PacketDeliveryResponse> {
   assertScopedId(peerAccountId, "peerAccountId");
   assertSelectionRef(attachmentSelection);
@@ -342,6 +343,7 @@ export async function dmSendAttachments(
       generation: attachmentSelection.generation,
       ...(attachmentSelection.allowUnstripped === true ? { allowUnstripped: true } : {}),
     },
+    ...(forwarded ? { forwarded: true } : {}),
   }).then(parsePacketDelivery);
 }
 

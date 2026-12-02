@@ -67,3 +67,87 @@ fn mentions_count_each_distinct_name_once() {
     assert_eq!(mentions::count("@\u{130}pek @ipek"), 1);
     assert_eq!(mentions::count("@ada-role @ada"), 2);
 }
+
+/// External findings 5, B13: a link is judged by the host a browser opens -- a backslash ends
+/// the authority as a slash does, so `\@allowed.com` is a path, not userinfo -- and markdown
+/// wrapped around a bare `www.` address does not hide it, as the desktop still links it.
+#[test]
+fn links_are_judged_by_the_host_a_browser_opens() {
+    assert_eq!(
+        normalise_host(r"https://evil.com\@allowed.com").as_deref(),
+        Some("evil.com")
+    );
+    for text in [
+        r"https://evil.com\@allowed.com",
+        "**www.evil.com**",
+        "__www.evil.com__",
+        "~~www.evil.com~~",
+        "`www.evil.com`",
+        "*https://evil.com*",
+        "||www.evil.com||",
+    ] {
+        assert!(
+            violates(RoomAutoModLinkMode::ALLOW, &["allowed.com"], text),
+            "{text} names evil.com"
+        );
+        assert!(
+            violates(RoomAutoModLinkMode::BLOCK, &["evil.com"], text),
+            "{text} names evil.com"
+        );
+    }
+    assert!(!violates(
+        RoomAutoModLinkMode::ALLOW,
+        &["allowed.com"],
+        "**www.allowed.com** and https://user@allowed.com/x"
+    ));
+}
+
+/// External findings 5, B10: the reader's count takes each person a reference names once,
+/// named on this device or not (a non-member is never named), and each reference to a role
+/// that stands no more on its own.
+#[test]
+fn the_mention_count_takes_unresolved_references() {
+    use super::super::text_refs::{ScopedTextReferenceTarget, ShownRef};
+    use hub_core::ids::{AccountId, RoomOperationId};
+    let person = AccountId::from_bytes([1; 32]);
+    let span = |start: usize, target| ShownRef {
+        start,
+        end: start + 3,
+        replacement: None,
+        target,
+    };
+    let text = "@aa @aa @aa @bb";
+    let refs = [
+        span(
+            0,
+            ScopedTextReferenceTarget::Member {
+                account_id: person,
+                named: true,
+            },
+        ),
+        span(
+            4,
+            ScopedTextReferenceTarget::Member {
+                account_id: person,
+                named: false,
+            },
+        ),
+        span(8, ScopedTextReferenceTarget::UnknownRole),
+    ];
+    assert_eq!(
+        mentions::count_with_refs(text, &refs),
+        3,
+        "person, gone role, @bb"
+    );
+    let role = span(
+        8,
+        ScopedTextReferenceTarget::Role {
+            role_id: RoomOperationId::from_bytes([2; 32]),
+        },
+    );
+    assert_eq!(
+        mentions::count_with_refs(text, &[refs[0].clone(), role]),
+        4,
+        "person, role, and @aa and @bb written outside the references"
+    );
+}

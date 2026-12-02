@@ -258,8 +258,8 @@ impl From<AccountViewPublicationError> for PrepareAcceptedArtifactIngressError {
 }
 
 /// What a profile shows beside its stored view, which keeps its shape without them: its banner
-/// (C25), whether it declares the account automated (a bot), its command list, and whether it
-/// accepts friend pokes.
+/// (C25), whether it declares the account automated (a bot), its command list, whether it
+/// accepts friend pokes, and whether an AI model operates the bot (docs/design/bot-mcp.md 5.8).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ProfileFacts {
     pub(crate) banner: Option<ProfileBannerKey>,
@@ -267,6 +267,7 @@ pub(crate) struct ProfileFacts {
     /// The command list the profile names (a bot's slash commands).
     pub(crate) commands: Option<hub_core::bot_commands::BotCommandsRef>,
     pub(crate) accepts_pokes: bool,
+    pub(crate) ai_operated: bool,
 }
 
 /// Per account, its last published view's profile operation and that profile's facts.
@@ -671,6 +672,18 @@ impl HubApp {
     }
 
     /// Whether `account_id`'s profile operation `operation_id`, which a view the caller read
+    /// selected, declares the bot AI-operated; read like [`Self::profile_banner`].
+    pub(crate) fn profile_ai_operated(
+        &self,
+        account_id: AccountId,
+        operation_id: OperationId,
+    ) -> Result<Option<bool>, RebuildAccountViewError> {
+        Ok(self
+            .profile_facts(account_id, operation_id)?
+            .map(|facts| facts.ai_operated))
+    }
+
+    /// Whether `account_id`'s profile operation `operation_id`, which a view the caller read
     /// selected, accepts friend pokes; read like [`Self::profile_banner`].
     pub(crate) fn profile_accepts_pokes(
         &self,
@@ -1024,7 +1037,7 @@ fn prepare_account_view_from_evidence(
         },
         |catalog| catalog,
     );
-    let anchor_generation = evidence.anchor_generation();
+    let anchor_generation = evidence.reduction_anchor();
     let (applied_checkpoint, source_reductions, account_documents, rotation_diagnostics) =
         reduce_local_account_evidence(
             account_id,
@@ -1346,7 +1359,7 @@ fn peer_context(
             return Err(AccountViewPublicationError::EvidenceMismatch);
         }
     }
-    manifests.validate_and_insert_from_trusted_anchor_batch(
+    manifests.insert_store_trusted_batch(
         peer.manifests.iter().filter(|manifest| {
             let available = manifest
                 .id_body
@@ -1411,7 +1424,7 @@ fn extend_manifest_catalog(
             return Err(AccountViewPublicationError::EvidenceMismatch);
         }
     }
-    catalog.validate_and_insert_from_trusted_anchor_batch(
+    catalog.insert_store_trusted_batch(
         persisted
             .iter()
             .filter(|manifest| manifest.manifest_id != current_manifest_id),
@@ -1954,6 +1967,7 @@ fn profile_facts_of(profile: &hub_viewbase::ProfileReduction) -> ProfileFacts {
         automated: profile.automated,
         commands: profile.commands,
         accepts_pokes: profile.accepts_pokes,
+        ai_operated: profile.ai_operated,
     }
 }
 

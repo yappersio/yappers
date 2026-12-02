@@ -213,6 +213,173 @@ fn an_invite_from_before_the_lockdown_stays_refused_after_it() {
     assert_eq!(guard.invite_generation, 1);
 }
 
+/// A join signed to look older than a lockdown its record never saw -- it
+/// names only what came before the lockdown -- does not slip under it: a
+/// guard that had not seen a join and is signed after the join's claimed
+/// time refuses it, as a lagging Admin's kick voids an unseen join of a
+/// removed issuer's invite (owner decision 2026-11-20). Evaluator and fold
+/// agree in every order.
+#[test]
+fn a_join_backdated_under_an_unseen_lockdown_is_refused() {
+    let cast = cast_with_fourth();
+    let mut story = Story::new(&cast, 465, member_bits().union(RoomPermissions::INVITE));
+    let (member, third) = join_both(&mut story);
+    let old = invite_under(&mut story, 0, FOURTH, 0, vec![member, third]);
+    let claimed = story.builder.step;
+    story.builder.step += PHASE;
+    let lockdown = guard_record(&mut story, 0, true, 1, vec![old]);
+    let now = story.builder.step;
+    story.builder.step = claimed;
+    let backdated = story.accept(5, old, vec![old]);
+    story.builder.step = now;
+    let evaluator = assert_order_independent(&story, 465);
+    let state = fold(&story);
+    for effective in [old, lockdown] {
+        assert_verdict_matches_fold(&evaluator, &state, effective, GovernanceVerdict::Effective);
+    }
+    assert_verdict_matches_fold(
+        &evaluator,
+        &state,
+        backdated,
+        no_effect(ScopedRejectReason::SpaceLockedDown),
+    );
+    assert_eq!(evaluator.membership(FOURTH), None);
+}
+
+/// Two Admins' guards: one raises the invite generation in a lockdown,
+/// the other -- signed later from a view that had not seen it -- names the
+/// old generation. The generation never falls back: an invite from before
+/// the lockdown stays refused, by the evaluator, the fold and the guard the
+/// Space reports.
+#[test]
+fn a_stale_guard_never_lowers_the_invite_generation() {
+    let cast = cast_with_fourth();
+    let mut story = Story::new(&cast, 466, member_bits().union(RoomPermissions::INVITE));
+    let (member, third) = join_both(&mut story);
+    let appointment = story.appoint(0, THIRD, third, vec![member, third]);
+    let old = invite_under(&mut story, 0, FOURTH, 0, vec![appointment]);
+    story.builder.step += PHASE;
+    let lockdown = guard_record(&mut story, 0, true, 1, vec![old]);
+    let stale = guard_record(&mut story, 4, false, 0, vec![old]);
+    story.builder.step += PHASE;
+    let late_join = story.accept(5, old, vec![old, lockdown, stale]);
+    let evaluator = assert_order_independent(&story, 466);
+    let state = fold(&story);
+    for effective in [old, lockdown, stale] {
+        assert_verdict_matches_fold(&evaluator, &state, effective, GovernanceVerdict::Effective);
+    }
+    assert_verdict_matches_fold(
+        &evaluator,
+        &state,
+        late_join,
+        no_effect(ScopedRejectReason::InviteFromBeforeLockdown),
+    );
+    assert_eq!(evaluator.membership(FOURTH), None);
+    let governance = evaluator.state();
+    let guard = governance.moderation().join_guard().unwrap();
+    assert!(!guard.lockdown, "the later guard lifted the lockdown");
+    assert_eq!(guard.invite_generation, 1, "but not the generation");
+}
+
+/// An invite claiming an invite generation no guard had raised to by its
+/// own signed time counts as minted under the generation then in force: a
+/// later raise refuses a join through it, whatever it claims. Evaluator and
+/// fold agree in every order.
+#[test]
+fn an_invite_claiming_a_future_generation_does_not_survive_a_raise() {
+    let cast = cast_with_fourth();
+    let mut story = Story::new(&cast, 467, member_bits().union(RoomPermissions::INVITE));
+    let (member, third) = join_both(&mut story);
+    let forged = invite_under(&mut story, 2, FOURTH, 5, vec![member, third]);
+    story.builder.step += PHASE;
+    let lockdown = guard_record(&mut story, 0, true, 1, vec![forged]);
+    story.builder.step += PHASE;
+    let reopened = guard_record(&mut story, 0, false, 1, vec![lockdown]);
+    story.builder.step += PHASE;
+    let join = story.accept(5, forged, vec![forged, reopened]);
+    let evaluator = assert_order_independent(&story, 467);
+    let state = fold(&story);
+    for effective in [forged, lockdown, reopened] {
+        assert_verdict_matches_fold(&evaluator, &state, effective, GovernanceVerdict::Effective);
+    }
+    assert_verdict_matches_fold(
+        &evaluator,
+        &state,
+        join,
+        no_effect(ScopedRejectReason::InviteFromBeforeLockdown),
+    );
+    assert_eq!(evaluator.membership(FOURTH), None);
+}
+
+/// An honest invite whose author's clock runs behind the moderator who
+/// raised the generation: signed eight minutes before the raise, yet the
+/// raise is in its causal past (through a third member's record signed four
+/// minutes before it). Its claimed generation stands by that causal past,
+/// so a join through it after the raise has effect; a claim with no such
+/// past stays capped by the guards signed by its time. Evaluator and fold
+/// agree in every order.
+#[test]
+fn a_skewed_inviter_that_saw_the_raise_keeps_its_generation() {
+    let cast = cast_with_fourth();
+    let mut story = Story::new(&cast, 468, member_bits().union(RoomPermissions::INVITE));
+    let (member, third) = join_both(&mut story);
+    story.builder.step += 2 * PHASE;
+    let lockdown = guard_record(&mut story, 0, true, 1, vec![member, third]);
+    let raised_at = story.builder.step;
+    let reopened = guard_record(&mut story, 0, false, 1, vec![lockdown]);
+    // Four minutes behind: a third member's record naming the reopening.
+    story.builder.step = raised_at - 480_000;
+    let relay = invite_under(&mut story, 4, OWNER, 1, vec![reopened]);
+    // Eight minutes behind: the invite names the relay only.
+    story.builder.step = raised_at - 960_000;
+    let skewed = invite_under(&mut story, 2, FOURTH, 1, vec![relay]);
+    story.builder.step = raised_at + PHASE;
+    let join = story.accept(5, skewed, vec![skewed, reopened]);
+    let evaluator = assert_order_independent(&story, 468);
+    let state = fold(&story);
+    for effective in [lockdown, reopened, relay, skewed, join] {
+        assert_verdict_matches_fold(&evaluator, &state, effective, GovernanceVerdict::Effective);
+    }
+    assert_eq!(evaluator.membership(FOURTH), Some(join));
+}
+
+/// Cost (no super-linear governance): `count` invites a member signs on
+/// one chain, each dated well before a join guard signed later and each
+/// deeper than it, ask whether the guard is in their causal past. The
+/// ancestry visits that costs over the whole history.
+fn backdated_chain_visits(count: usize) -> u64 {
+    let cast = cast_with_fourth();
+    let mut story = Story::new(&cast, 469, member_bits().union(RoomPermissions::INVITE));
+    let (member, third) = join_both(&mut story);
+    let claimed = story.builder.step;
+    story.builder.step += 2 * PHASE;
+    let _guard = guard_record(&mut story, 0, false, 1, vec![member, third]);
+    let after = story.builder.step;
+    story.builder.step = claimed;
+    let mut previous = member;
+    for _ in 0..count {
+        previous = invite_under(&mut story, 2, FOURTH, 1, vec![previous]);
+    }
+    story.builder.step = after;
+    let inputs = story.inputs();
+    let _no_oracles = super::without_oracles();
+    evaluate(&inputs).ancestry_walk_visits()
+}
+
+/// A member with the invite right signing a long chain of backdated
+/// invites costs ancestry visits linear in the chain: twice the invites
+/// cost about twice the visits, never a walk per invite down the chain.
+#[test]
+fn backdated_invites_cost_linear_guard_checks() {
+    let few = backdated_chain_visits(150);
+    let many = backdated_chain_visits(300);
+    eprintln!("backdated invite chain: 150 -> {few} visits, 300 -> {many} visits");
+    assert!(
+        many * 2 <= few * 5,
+        "guard checks of backdated invites grew super-linearly: {few} -> {many}"
+    );
+}
+
 /// Forward compatibility: a build that does not know a moderation pack kind
 /// -- here the next odd code, as an older build reads 69 or 71 -- stores
 /// the record without effect, reports that the Space needs an update, and
@@ -222,7 +389,7 @@ fn an_older_build_stores_a_moderation_pack_record_without_effect() {
     let cast = cast();
     let mut story = Story::new(&cast, 464, member_bits());
     let (member, third) = join_both(&mut story);
-    let (unknown, input) = unknown_record(&mut story, 73, vec![member, third]);
+    let (unknown, input) = unknown_record(&mut story, 77, vec![member, third]);
     let mut inputs = story.inputs();
     inputs.push(input);
     let evaluator = evaluate(&inputs);

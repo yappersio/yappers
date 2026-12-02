@@ -34,7 +34,9 @@
         { "url": "ms-settings:privacy-microphone" },
         { "url": "ms-settings:privacy-webcam" },
         { "url": "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone" },
-        { "url": "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera" }
+        { "url": "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera" },
+        { "url": "ms-settings:dateandtime" },
+        { "url": "x-apple.systempreferences:com.apple.Date-Time-Settings.extension" }
       ]
     }
   ]

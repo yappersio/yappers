@@ -2725,9 +2725,8 @@ fn first_epoch_must_be_initial_and_second_must_name_previous() {
     assert_eq!(current.epoch_id_body, first_body);
     assert_eq!(current.epoch, 1);
 
-    // A second announcement that also claims INITIAL (naming no previous)
-    // is rejected: the channel already has a current epoch, so the first
-    // epoch cannot be re-initialized.
+    // A second announcement naming no previous must be an INITIAL of epoch
+    // 1; one numbered 2 is malformed context and is rejected.
     let bad_second_body = channel_key_epoch_body(&owner_key, OWNER, room, channel, 2, [92; 32]);
     let bad_second = channel_key_epoch_operation(
         &owner_key,
@@ -2744,7 +2743,29 @@ fn first_epoch_must_be_initial_and_second_must_name_previous() {
     );
     assert_eq!(
         authorize_scoped_operation(&state, &bad_second),
-        ScopedAuthorization::Reject(ScopedRejectReason::ChannelKeyEpochAlreadyInitialized)
+        ScopedAuthorization::Reject(ScopedRejectReason::InvalidChannelKeyEpochContext)
+    );
+
+    // A well-formed INITIAL that had the line's INITIAL in its causal past
+    // re-initialises nothing: admitted without effect (review R1, concurrent
+    // INITIALs both stand; only one that saw another has no effect).
+    let re_initial_body = channel_key_epoch_body(&owner_key, OWNER, room, channel, 1, [94; 32]);
+    let re_initial = channel_key_epoch_operation(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        channel,
+        re_initial_body,
+        ChannelKeyEpochReasonKind::INITIAL,
+        None,
+        3,
+        Some(first_op.unsigned.operation_id),
+        1_020,
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &re_initial),
+        ScopedAuthorization::NoEffect(ScopedRejectReason::ChannelKeyEpochAlreadyInitialized)
     );
 
     // A properly chained second announcement -- naming the first epoch as

@@ -505,6 +505,7 @@ fn every_logical_table_has_its_own_place() {
         T::Mentions,
         T::AutoModFingerprints,
         T::ObjectReclaims,
+        T::ObjectReferences,
         T::ObjectBudgets,
         T::UnreadCounters,
         T::Objectless,

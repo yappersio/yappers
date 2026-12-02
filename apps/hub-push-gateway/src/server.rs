@@ -34,7 +34,7 @@ use tokio::time::Instant;
 
 mod admission;
 mod trust;
-use admission::Admission;
+use admission::{Admission, Tier};
 use trust::{IntroduceError, StoreKey, Trust};
 const WAKE_DEADLINE: Duration = Duration::from_secs(10);
 
@@ -374,16 +374,18 @@ async fn wake(State(gateway): State<Arc<Gateway>>, body: Bytes) -> Response {
         Ok(sender) => sender,
         Err((status, reason)) => return refuse(status, reason),
     };
-    let trusted = match sender {
-        Sender::Pinned(_) => true,
-        Sender::Store(store) => gateway.limits().trust.is_proven(&store),
+    let tier = match sender {
+        Sender::Pinned(_) => Tier::Pinned,
+        Sender::Store(store) if gateway.limits().trust.is_proven(&store) => Tier::Proven,
+        Sender::Store(_) => Tier::New,
     };
+    let trusted = tier != Tier::New;
     let wakes = batch.wakes.into_inner();
     let wake_count = wakes.len();
     // Reserve every wake before creating tasks. The guards move into the
     // tasks, so cancelling a request cannot free capacity before work stops.
     let deadline = Instant::now() + WAKE_DEADLINE;
-    let Some(permits) = gateway.admission.reserve(mailbox, trusted, wakes.len()) else {
+    let Some(permits) = gateway.admission.reserve(mailbox, tier, wakes.len()) else {
         return retry_after(Duration::from_secs(1), "gateway busy");
     };
     // L13: a replayed batch, or one its store has no budget for now, is
@@ -964,17 +966,17 @@ mod tests {
     fn new_stores_never_take_the_trusted_reserve() {
         let admission = Arc::new(Admission::default());
         let source = |marker: u8| IrohEndpointId::from_bytes([marker; 32]);
-        let mut unlisted = admission.reserve(source(1), false, 64).unwrap();
+        let mut unlisted = admission.reserve(source(1), Tier::New, 64).unwrap();
         for permit in &mut unlisted {
             assert!(permit.provider(PushPlatform::FCM));
         }
         assert!(
-            admission.reserve(source(2), false, 1).is_none(),
+            admission.reserve(source(2), Tier::New, 1).is_none(),
             "another fresh key finds the unlisted share spent"
         );
         let mut listed = Vec::new();
         for marker in 3..6 {
-            listed.extend(admission.reserve(source(marker), true, 64).unwrap());
+            listed.extend(admission.reserve(source(marker), Tier::Proven, 64).unwrap());
         }
         assert_eq!(admission.used(), 256);
         let fcm = listed
@@ -984,6 +986,42 @@ mod tests {
             .count();
         assert_eq!(fcm, 64, "the FCM pool keeps 128 - 64 for listed mailboxes");
         drop(unlisted);
-        assert!(admission.reserve(source(2), false, 64).is_some());
+        assert!(admission.reserve(source(2), Tier::New, 64).is_some());
+    }
+
+    /// SRV-12: proven stores that fill every shared permit and the shared
+    /// provider pool still leave a full batch for a pinned mailbox.
+    #[test]
+    fn proven_stores_never_take_the_pinned_reserve() {
+        let admission = Arc::new(Admission::default());
+        let source = |marker: u8| IrohEndpointId::from_bytes([marker; 32]);
+        let mut proven = Vec::new();
+        for marker in 1..=4 {
+            proven.extend(admission.reserve(source(marker), Tier::Proven, 64).unwrap());
+        }
+        assert_eq!(
+            proven
+                .iter_mut()
+                .map(|permit| permit.provider(PushPlatform::FCM))
+                .filter(|admitted| *admitted)
+                .count(),
+            128
+        );
+        assert!(
+            admission.reserve(source(5), Tier::Proven, 1).is_none(),
+            "the shared permits are spent"
+        );
+        let mut pinned = admission
+            .reserve(source(9), Tier::Pinned, 64)
+            .expect("a pinned mailbox keeps a full batch");
+        assert!(
+            pinned
+                .iter_mut()
+                .all(|permit| permit.provider(PushPlatform::FCM)),
+            "and its provider calls"
+        );
+        drop(proven);
+        drop(pinned);
+        assert_eq!(admission.used(), 0);
     }
 }

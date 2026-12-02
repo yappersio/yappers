@@ -68,6 +68,11 @@ export const createFormsMessages = {
     `Le salon a été créé, mais son sujet n'a pas été enregistré. ${reason} Définis-le dans les réglages du salon.`,
   slowModeSaveFailed: (reason: string) =>
     `Le salon a été créé, mais son mode lent n'a pas été enregistré. ${reason} Définis-le dans les réglages du salon.`,
+  roomAppSetFailedTitle: "Le salon a été créé, mais sa Yapp n'a pas été définie",
+  roomAppSetFailedLine: "Ouvre le salon et appuie sur Définir l'appli pour réessayer.",
+  roomAppInstallerOnly:
+    "Seules les personnes qui peuvent installer des applis peuvent choisir une Yapp ici. Tu peux créer le salon maintenant et définir sa Yapp plus tard.",
+  roomAppPickFirst: "Choisis une Yapp pour créer ce salon.",
 
   // Create channel: the type cards, the announcement's writers and the channel icon.
   channelKindLabel: (kind: "text" | "voice" | "announcement" | "app" | "forum"): string => {

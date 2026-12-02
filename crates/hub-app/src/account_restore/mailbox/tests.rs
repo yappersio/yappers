@@ -12,7 +12,7 @@ use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::{CanonicalBytes, encode_canonical_body},
     mailbox::{
-        records::{RecordKind, RecoveryMetadata, RetiredContact, RetiredContactState},
+        records::{RecordKind, RecoveryContactState, RecoveryContactSummary, RecoveryMetadata},
         requests::RecordPut,
         service::CatalogEntry,
     },
@@ -111,7 +111,9 @@ fn four_owned_stores_choose_the_current_then_the_newest_three() {
 
 fn metadata(app: &crate::HubApp, account: AccountId) -> RecoveryMetadata {
     let authority = app.current_manifest_authority(account).unwrap();
-    let retired = (0..65536_u32)
+    // A full friend list of summaries with long names and a future extension field spans more
+    // than twelve record pages.
+    let contacts = (0..16_384_u32)
         .map(|index| {
             let mut bytes = [0; 32];
             bytes
@@ -119,10 +121,11 @@ fn metadata(app: &crate::HubApp, account: AccountId) -> RecoveryMetadata {
                 .unwrap()
                 .copy_from_slice(&index.to_be_bytes());
             bytes[31] = 1;
-            let row = RetiredContact {
-                account: AccountId::from_bytes(bytes),
-                grant_revision: u32::MAX,
-                state: RetiredContactState::BLOCKED,
+            let row = RecoveryContactSummary {
+                peer: AccountId::from_bytes(bytes),
+                name: BoundedBytes::new(vec![b'n'; 128]).unwrap(),
+                bootstrap: None,
+                state: RecoveryContactState::PENDING,
                 ext: Default::default(),
             };
             let mut encoded = encode_canonical_body(&row).unwrap();
@@ -152,8 +155,7 @@ fn metadata(app: &crate::HubApp, account: AccountId) -> RecoveryMetadata {
                 .collect(),
         )
         .unwrap(),
-        contacts: BoundedVec::new(Vec::new()).unwrap(),
-        retired: BoundedVec::new(retired).unwrap(),
+        contacts: BoundedVec::new(contacts).unwrap(),
         ext: Default::default(),
     }
 }
@@ -235,7 +237,7 @@ async fn publish(app: &Arc<crate::HubApp>, node: &LocalDeviceNode) -> u32 {
     )
     .unwrap();
     let count = prepared.head().page_count;
-    assert!(count > 25);
+    assert!(count > 12);
     for (index, page) in prepared.pages().iter().enumerate() {
         let mut opportunity = resources.fetch.begin_wait().await.unwrap();
         let mut id = [0; 16];

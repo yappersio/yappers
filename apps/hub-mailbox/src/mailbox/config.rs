@@ -100,7 +100,13 @@ impl ServiceConfig {
         self
     }
 
-    /// Restricts allocation owners; friends still use their existing write grants.
+    /// Whether this mailbox is public: open signup with the public defences.
+    pub fn is_public(&self) -> bool {
+        self.allowed_accounts.is_empty()
+    }
+
+    /// Restricts allocation owners (a PRIVATE mailbox); friends still use
+    /// their existing write grants. Empty keeps the mailbox PUBLIC.
     pub fn allowed_accounts(
         mut self,
         accounts: std::collections::BTreeSet<hub_core::ids::AccountId>,

@@ -44,6 +44,8 @@ describe("first-run copy in all six catalogs", () => {
       expect(text.benefit.length, locale).toBeGreaterThan(0);
       expect(text.makeMyOwn.length, locale).toBeGreaterThan(0);
       expect(text.templatesHeading.length, locale).toBeGreaterThan(0);
+      expect(text.templateLanguageLabel.length, locale).toBeGreaterThan(0);
+      expect(text.templateLanguageHint.length, locale).toBeGreaterThan(0);
       expect(text.discordImport.length, locale).toBeGreaterThan(0);
       expect(text.joinInvite.length, locale).toBeGreaterThan(0);
       expect(text.pulseSpacesTitle.length, locale).toBeGreaterThan(0);

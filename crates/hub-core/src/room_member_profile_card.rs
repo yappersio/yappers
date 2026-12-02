@@ -138,6 +138,10 @@ extensions! {
         /// The account's slash commands: the profile's command list reference
         /// (`hub_core::domain::ProfileSetExt::commands`), which members fetch by hash.
         10 => commands: crate::bot_commands::BotCommandsRef,
+        /// An AI model operates this bot (docs/design/bot-mcp.md 5.8): the account profile's
+        /// flag (`hub_core::domain::ProfileSetExt::ai_operated`), `Some(true)` or absent, and
+        /// only with `automated`. Every member shows an AI badge by the BOT badge.
+        12 => ai_operated: bool,
     }
 }
 
@@ -204,6 +208,11 @@ impl RoomMemberProfileCardUnsigned {
             .is_some_and(|commands| !commands.is_valid())
         {
             return Err(RoomMemberProfileCardShapeError::InvalidCommands);
+        }
+        if self.ext.ai_operated == Some(false)
+            || (self.ext.ai_operated == Some(true) && self.ext.automated != Some(true))
+        {
+            return Err(RoomMemberProfileCardShapeError::InvalidAiOperatedFlag);
         }
         // Checked here too, so a card inside a signed one or a frame keeps
         // the bound its own body has.
@@ -314,6 +323,10 @@ pub enum RoomMemberProfileCardShapeError {
     InvalidAutomatedFlag,
     #[error("room member profile card command list reference is invalid")]
     InvalidCommands,
+    #[error(
+        "room member profile card AI-operated flag is absent when unset, never false, and needs the automated flag"
+    )]
+    InvalidAiOperatedFlag,
     #[error("room member profile card extension region is over its caps")]
     ExtensionTooLarge,
     #[error("room member profile card device signature must not be zero")]

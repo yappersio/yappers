@@ -91,7 +91,13 @@ async fn slow_failed_oauth_bounds_full_batches_and_recovers_without_a_renewal_st
         tokio::spawn(async move { post(&gateway, body).await })
     };
     until(|| fixture.gateway.admission.used() == 128).await;
-    let retry_body = full(&third, 128, 3);
+    // Pinned mailboxes also hold the provider pool's pinned reserve (SRV-12).
+    let third_job = {
+        let (gateway, body) = (Arc::clone(&fixture.gateway), full(&third, 128, 3));
+        tokio::spawn(async move { post(&gateway, body).await })
+    };
+    until(|| fixture.gateway.admission.used() == 192).await;
+    let retry_body = full(&fourth, 192, 6);
     assert_eq!(
         post(&fixture.gateway, retry_body.clone()).await.0,
         StatusCode::TOO_MANY_REQUESTS
@@ -102,7 +108,7 @@ async fn slow_failed_oauth_bounds_full_batches_and_recovers_without_a_renewal_st
     );
     assert_eq!(state.calls.load(Ordering::SeqCst), 1);
     state.gate.add_permits(1);
-    for job in [first_job, second_job] {
+    for job in [first_job, second_job, third_job] {
         let (status, results) = job.await.unwrap();
         assert_eq!(status, StatusCode::OK);
         assert_eq!(results, vec![PushWakeResult::RETRY; 64]);
@@ -122,6 +128,7 @@ async fn slow_failed_oauth_bounds_full_batches_and_recovers_without_a_renewal_st
     state.fail.store(false, Ordering::SeqCst);
     state.gate.add_permits(1);
     assert_eq!(
+        // The same tokens again: their 3-second spacing has passed.
         post(&fixture.gateway, full(&fourth, 192, 5)).await,
         (StatusCode::OK, vec![PushWakeResult::SENT; 64])
     );
@@ -166,8 +173,8 @@ fn global_source_and_provider_guards_remain_bounded() {
         (4, PushPlatform::APNS),
     ] {
         let id = IrohEndpointId::from_bytes([source; 32]);
-        let mut permits = admission.reserve(id, true, 64).unwrap();
-        assert!(admission.reserve(id, true, 1).is_none());
+        let mut permits = admission.reserve(id, Tier::Proven, 64).unwrap();
+        assert!(admission.reserve(id, Tier::Proven, 1).is_none());
         for permit in &mut permits {
             assert!(permit.provider(platform));
         }
@@ -176,14 +183,14 @@ fn global_source_and_provider_guards_remain_bounded() {
     assert_eq!(admission.used(), 256);
     assert!(
         admission
-            .reserve(IrohEndpointId::from_bytes([5; 32]), true, 1)
+            .reserve(IrohEndpointId::from_bytes([5; 32]), Tier::Proven, 1)
             .is_none()
     );
     drop(held);
     assert_eq!(admission.used(), 0);
     assert!(
         admission
-            .reserve(IrohEndpointId::from_bytes([5; 32]), true, 64)
+            .reserve(IrohEndpointId::from_bytes([5; 32]), Tier::Proven, 64)
             .is_some()
     );
 }

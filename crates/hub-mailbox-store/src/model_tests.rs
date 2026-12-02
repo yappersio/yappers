@@ -165,6 +165,7 @@ fn one_hundred_thousand_seeded_schedules_match_real_staged_custody() {
             grant: Some(&grant),
             pool: PoolKind::ORDINARY,
             sender: None,
+            writer: None,
         };
         f.store
             .admit_copy_tx(

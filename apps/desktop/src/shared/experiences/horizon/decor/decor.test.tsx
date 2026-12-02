@@ -11,6 +11,7 @@ import type { SwitcherItemBindings, SwitcherProps } from "../../../../app/shell/
 import { I18nProvider } from "../../../../i18n/I18nProvider";
 import { defaultSpacePlace } from "../../../../state/appearance/spaceArtStore";
 import { hasPart, parseMarkup, textContent, type MarkupNode } from "../../../../test/markup";
+import { BEACON_REACH } from "../geometry";
 import { DeliveryTickArt } from "./DeliveryTickArt";
 import { SpaceHeader } from "./SpaceHeader";
 import { SpaceSwitcher } from "./SpaceSwitcher";
@@ -150,7 +151,9 @@ describe("Horizon arc", () => {
     const many: SwitcherItem[] = Array.from({ length: 7 }, (_, index) => space(`s${index}`, `Space ${index}`));
     const root = parseMarkup(render(<SpaceSwitcher {...switcherProps(many, "space:s0")} />));
     const far = findAll(root, { "data-scope": "switcher", "data-part": "entry", "data-far": "" });
-    expect(far.map((entry) => entry.attrs["data-index"])).toEqual(["3", "4", "5", "6"]);
+    const firstFar = Math.ceil(BEACON_REACH);
+    expect(far.map((entry) => entry.attrs["data-index"]))
+      .toEqual(Array.from({ length: 7 - firstFar }, (_, index) => String(firstFar + index)));
     for (const entry of far) expect(entry.attrs.inert).toBeUndefined();
     // No "More": every Space is on the arc.
     expect(findAll(root, { "data-kind": "more" })).toHaveLength(0);

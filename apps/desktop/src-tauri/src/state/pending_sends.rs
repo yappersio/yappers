@@ -91,7 +91,7 @@ impl DesktopState {
         if intent.is_empty() || intent.len() > PENDING_SEND_INTENT_MAX_BYTES {
             return Err(DesktopStateError::InvalidSendRequest);
         }
-        let created_at_ms = now_ms()?;
+        let created_at_ms = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::PendingSendStorage, || {
                 DesktopStateError::PendingSendStorage

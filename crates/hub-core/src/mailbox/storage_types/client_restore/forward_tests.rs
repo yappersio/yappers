@@ -72,9 +72,7 @@ fn future_restore_fields_survive_progress_and_unknown_stays_retained() {
     );
     use crate::mailbox::storage_types::client_control::forward_tests::{locator, ticket};
     use crate::mailbox::{
-        records::{
-            RecoveryContactState, RecoveryContactSummary, RetiredContact, RetiredContactState,
-        },
+        records::{RecoveryContactState, RecoveryContactSummary},
         sync_types::ReceivedTicket,
     };
     forward(
@@ -86,21 +84,6 @@ fn future_restore_fields_survive_progress_and_unknown_stays_retained() {
                 name: BoundedBytes::new(Vec::new()).unwrap(),
                 bootstrap: None,
                 state: RecoveryContactState::PENDING,
-                ext: Default::default(),
-            })
-            .unwrap(),
-            ext: Default::default(),
-        },
-        |r| r.peer = AccountId::from_bytes([2; 32]),
-    );
-    forward(
-        ClientRecoveryRetiredRow {
-            account,
-            peer: account,
-            decision: CanonicalBytes::from_value(&RetiredContact {
-                account,
-                grant_revision: 1,
-                state: RetiredContactState::REMOVED,
                 ext: Default::default(),
             })
             .unwrap(),

@@ -1,0 +1,117 @@
+{
+  "format": "yappers-space-template",
+  "version": 1,
+  "name": "Local community",
+  "description": "Neighbours, recommendations and local meetups.",
+  "locale": "en",
+  "categories": [
+    "Information",
+    "Neighbourhood",
+    "Voice"
+  ],
+  "channels": [
+    {
+      "name": "welcome",
+      "kind": "text",
+      "category": "Information",
+      "topic": "Start here: the rules, then #introductions to say hello.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "rules",
+      "kind": "text",
+      "category": "Information",
+      "topic": "Respect neighbours, no spam and keep addresses private.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "announcements",
+      "kind": "text",
+      "category": "Information",
+      "topic": "Local news, alerts and upcoming meetups.",
+      "read_only_for": [
+        "@everyone"
+      ]
+    },
+    {
+      "name": "events",
+      "kind": "text",
+      "category": "Information",
+      "topic": "Meetups, clean-ups and things to do nearby."
+    },
+    {
+      "name": "general",
+      "kind": "text",
+      "category": "Neighbourhood",
+      "topic": "What's happening on your street today?"
+    },
+    {
+      "name": "introductions",
+      "kind": "text",
+      "category": "Neighbourhood",
+      "topic": "Say which area you're in and how you'd like to help."
+    },
+    {
+      "name": "recommendations",
+      "kind": "forum",
+      "category": "Neighbourhood",
+      "topic": "Ask for and share trusted local recommendations.",
+      "forum_tags": [
+        "Food",
+        "Trades",
+        "Services",
+        "Kids",
+        "Outdoors"
+      ]
+    },
+    {
+      "name": "buy-sell-free",
+      "kind": "text",
+      "category": "Neighbourhood",
+      "topic": "Give away, sell or ask for local items.",
+      "slow_mode": 300
+    },
+    {
+      "name": "lost-and-found",
+      "kind": "text",
+      "category": "Neighbourhood",
+      "topic": "Missing pets, keys and parcels."
+    },
+    {
+      "name": "photos",
+      "kind": "text",
+      "category": "Neighbourhood",
+      "topic": "Pictures from around the neighbourhood."
+    },
+    {
+      "name": "Community Hall",
+      "kind": "voice",
+      "category": "Voice"
+    },
+    {
+      "name": "Coffee Meetup",
+      "kind": "voice",
+      "category": "Voice"
+    }
+  ],
+  "roles": [],
+  "automod": {
+    "link_mode": "block_all",
+    "link_action": "hold",
+    "mention_limit": 8,
+    "mention_action": "hold",
+    "repeat_count": 4,
+    "repeat_window_seconds": 20,
+    "rate_count": 20
+  },
+  "join_guard": {
+    "lockdown": false,
+    "max_joins": 30,
+    "per_minutes": 10
+  },
+  "welcome": "Welcome! Read the rules and say hello in #introductions."
+}

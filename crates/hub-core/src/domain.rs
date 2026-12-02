@@ -240,6 +240,11 @@ extensions! {
         6 => commands: crate::bot_commands::BotCommandsRef,
         /// Whether friends may send this account ephemeral pokes. Absent means false.
         8 => accepts_pokes: bool,
+        /// An AI model operates this bot (docs/design/bot-mcp.md 5.8): `Some(true)`, or absent.
+        /// Only an automated account sets it; its host sets it while an MCP grant is active and
+        /// clears it when none is. Self-declared like `automated`. Even: an older reader keeps
+        /// the profile.
+        10 => ai_operated: bool,
     }
 }
 
@@ -506,6 +511,16 @@ impl CanonicalBody for ProfileSet {
         {
             return Err(CanonicalShapeError::new(
                 "profile command list reference is invalid",
+            ));
+        }
+        if self.ext.ai_operated == Some(false) {
+            return Err(CanonicalShapeError::new(
+                "an unset AI-operated flag is absent, never false",
+            ));
+        }
+        if self.ext.ai_operated == Some(true) && self.ext.automated != Some(true) {
+            return Err(CanonicalShapeError::new(
+                "only an automated account is AI-operated",
             ));
         }
         if self.ext.accepts_pokes == Some(false) {
