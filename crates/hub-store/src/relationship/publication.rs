@@ -403,7 +403,10 @@ impl RelationshipRepository<'_> {
     }
 
     /// F9: records the first time this marker waited for its peer's governance. The first wait
-    /// never moves; a marker already waiting keeps its time and attempts.
+    /// never moves later; a marker already waiting keeps its time and attempts. CLK-4: a first
+    /// wait stored at a time still ahead of `now_ms` (written while the clock was far ahead,
+    /// set right since) moves back to `now_ms`, so the hold's seven days count from a real time
+    /// instead of keeping the marker, and with it the publication gate, until that date.
     pub fn mark_publication_waiting(
         &self,
         local_account: AccountId,
@@ -431,7 +434,7 @@ impl RelationshipRepository<'_> {
         if marker.local_account != local_account || marker.packet_id != packet_id {
             return Err(RelationshipStoreError::PublicationCasConflict);
         }
-        if marker.first_waited_at_ms != 0 {
+        if marker.first_waited_at_ms != 0 && marker.first_waited_at_ms <= now_ms {
             return Ok(false);
         }
         marker.first_waited_at_ms = now_ms.max(1);

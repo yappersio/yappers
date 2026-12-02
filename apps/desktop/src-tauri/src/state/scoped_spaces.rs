@@ -1952,7 +1952,7 @@ impl DesktopState {
         });
         let spaces = spaces?;
         let directory_overflow = rooms.space_directory_overflow().unwrap_or(0);
-        let now = now_ms()?;
+        let now = now_ms();
         let fetching: Vec<RoomId> = syncing.iter().map(|space| space.room_id).collect();
         let facts = self.syncing_spaces.observe(
             &fetching,
@@ -1997,7 +1997,7 @@ impl DesktopState {
         space_id: String,
     ) -> Result<ScopedSyncingSpaceLeaveResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -2022,7 +2022,7 @@ impl DesktopState {
         &self,
         name: String,
     ) -> Result<ScopedCreateSpaceResponse, DesktopStateError> {
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -2179,12 +2179,18 @@ impl DesktopState {
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
-        let clock = now_ms();
-        let result = clock.map(|now| {
-            let icon = icon.as_ref().map(RoomIconId::as_str);
-            self.author_scoped_channel(&device, room_id, &name, icon, &access, channel_type, now)
-        });
-        let channel_id = result?.map_err(map_scoped_room_error)?;
+        let icon = icon.as_ref().map(RoomIconId::as_str);
+        let channel_id = self
+            .author_scoped_channel(
+                &device,
+                room_id,
+                &name,
+                icon,
+                &access,
+                channel_type,
+                now_ms(),
+            )
+            .map_err(map_scoped_room_error)?;
         Ok(ScopedCreateChannelResponse {
             channel_id: encode_id(channel_id.as_bytes()),
         })
@@ -2218,16 +2224,8 @@ impl DesktopState {
         channels: &[(&str, ScopedChannelType)],
     ) -> Result<(), DesktopStateError> {
         for &(name, channel_type) in channels {
-            self.author_scoped_channel(
-                device,
-                room_id,
-                name,
-                None,
-                access,
-                channel_type,
-                now_ms()?,
-            )
-            .map_err(map_scoped_room_error)?;
+            self.author_scoped_channel(device, room_id, name, None, access, channel_type, now_ms())
+                .map_err(map_scoped_room_error)?;
         }
         Ok(())
     }
@@ -2509,7 +2507,7 @@ impl DesktopState {
             .map(parse_scoped_operation_id)
             .transpose()?;
         let mentions = parse_scoped_mentions(&mentions)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
@@ -2623,7 +2621,7 @@ impl DesktopState {
             .map(parse_scoped_operation_id)
             .transpose()?;
         let gif = gif.into_gif()?;
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -2657,7 +2655,7 @@ impl DesktopState {
         let channel_id = parse_scoped_channel_id(&channel_id)?;
         let create_operation_id = parse_scoped_operation_id(&create_operation_id)?;
         let refs = text_refs_from_input(&text, references.as_deref());
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -2689,7 +2687,7 @@ impl DesktopState {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
         let create_operation_id = parse_scoped_operation_id(&create_operation_id)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -2807,7 +2805,7 @@ impl DesktopState {
             .await
             .map_err(map_scoped_endpoint_hint_network_error)?;
         drop(network);
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -2840,7 +2838,7 @@ impl DesktopState {
     ) -> Result<ScopedCancelInviteResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let invite_operation_id = parse_scoped_operation_id(&invite_operation_id)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -2925,7 +2923,7 @@ impl DesktopState {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
         let message_id = parse_scoped_message_id(&message_id)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -2995,7 +2993,7 @@ impl DesktopState {
     ) -> Result<ScopedMessageSentResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -3031,7 +3029,7 @@ impl DesktopState {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
         let message_id = parse_scoped_message_id(&message_id)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -3060,7 +3058,7 @@ impl DesktopState {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
         let message_id = parse_scoped_message_id(&message_id)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -3121,7 +3119,7 @@ impl DesktopState {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
         let message_id = parse_scoped_message_id(&message_id)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
@@ -3147,7 +3145,7 @@ impl DesktopState {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
         let message_id = parse_scoped_message_id(&message_id)?;
-        let now = now_ms()?;
+        let now = now_ms();
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;

@@ -147,7 +147,7 @@ impl DesktopPresenceSettings {
         // from then. A time later than now -- the clock ran ahead when
         // sharing was turned off -- is now, kept from here on, so peers never
         // refuse the hidden states as too far ahead.
-        let opened_ms = now_ms().unwrap_or_default();
+        let opened_ms = now_ms();
         let hidden_since_ms = read.hidden_since_ms.map(|since| since.min(opened_ms));
         let stored = StoredPresenceSettings::of(read.settings(), hidden_since_ms, opened_ms);
         if hidden_since_ms != read.hidden_since_ms
@@ -237,7 +237,7 @@ impl DesktopState {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(DesktopStateError::PresenceSettingsUnavailable);
         }
-        let saved = self.presence_settings.save(settings, now_ms()?);
+        let saved = self.presence_settings.save(settings, now_ms());
         // What the save turned off applies even when it failed.
         self.apply_presence_settings();
         saved.map(|()| settings)
@@ -470,7 +470,7 @@ impl DesktopState {
             network_generation: self.network_generation_value.load(Ordering::Acquire),
             identity,
         };
-        let captured_at_ms = now_ms()?.min(MAX_JS_SAFE_INTEGER);
+        let captured_at_ms = now_ms().min(MAX_JS_SAFE_INTEGER);
         let projection = self
             .app
             .project_ready_account(identity.account_id(), captured_at_ms)
@@ -704,7 +704,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join(PRESENCE_SETTINGS_FILE);
         std::fs::write(&path, br#"{"shareStatus":false,"typingIndicators":true}"#).unwrap();
-        let before_ms = now_ms().unwrap();
+        let before_ms = now_ms();
         let settings = DesktopPresenceSettings::open(directory.path());
         assert!(!settings.current().share_status);
         let since = settings.hidden_since_ms().expect("hidden since the open");
@@ -718,7 +718,7 @@ mod tests {
     fn a_future_time_sharing_turned_off_becomes_the_open_s() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join(PRESENCE_SETTINGS_FILE);
-        let ahead_ms = now_ms().unwrap() + 10 * 24 * 60 * 60 * 1_000;
+        let ahead_ms = now_ms() + 10 * 24 * 60 * 60 * 1_000;
         let stored = StoredPresenceSettings {
             share_status: false,
             typing_indicators: true,

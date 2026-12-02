@@ -73,7 +73,7 @@ impl DesktopState {
         let result = self
             .app
             .profile_authoring()
-            .set(device.signing_device(), update, now_ms()?);
+            .set(device.signing_device(), update, now_ms());
         device.lock();
         result.map_err(map_profile_authoring_error)?;
 
@@ -103,7 +103,7 @@ impl DesktopState {
         let result = self.app.profile_authoring().set_automated_account(
             device.signing_device(),
             automated,
-            now_ms()?,
+            now_ms(),
         );
         device.lock();
         result.map_err(map_profile_authoring_error)?;
@@ -154,7 +154,7 @@ impl DesktopState {
         let result = self.app.profile_authoring().set_bot_commands(
             device.signing_device(),
             commands.as_ref(),
-            now_ms()?,
+            now_ms(),
         );
         device.lock();
         result.map_err(map_profile_authoring_error)?;
@@ -380,7 +380,7 @@ mod tests {
                     let authoring = state.app.profile_authoring().set(
                         device.signing_device(),
                         update,
-                        now_ms().unwrap(),
+                        now_ms(),
                     );
                     device.lock();
                     panic!(

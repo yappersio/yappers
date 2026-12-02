@@ -735,7 +735,7 @@ impl DesktopState {
             .transpose()?;
         let mentions = parse_scoped_mentions(&mentions)?;
         let text = text.unwrap_or_default();
-        let now = now_ms()?;
+        let now = now_ms();
 
         let account_id = self.event_account_id().ok_or_else(scoped_stale_binding)?;
         let lease = self
@@ -774,11 +774,9 @@ impl DesktopState {
         // never author it again, and nothing after the commit reports it as
         // failed -- not even a poisoned registry lock.
         let retain = result.is_err();
-        self.attachment_selections.lock_unpoisoned().finish(
-            &lease.token,
-            retain,
-            now_ms().unwrap_or(now),
-        );
+        self.attachment_selections
+            .lock_unpoisoned()
+            .finish(&lease.token, retain, now_ms());
         let sent = result?;
         self.notify_scoped_mentions(room_id, channel_id, sent.operation_id, &mentions);
         Ok(ScopedSendAttachmentsResponse {
@@ -956,7 +954,7 @@ impl DesktopState {
                 &blobs,
                 Some(self.sync_uploads.begin(bytes)),
                 bytes,
-                now_ms()?,
+                now_ms(),
             )
             .await;
         let _ = std::fs::remove_file(&source);
@@ -1049,7 +1047,7 @@ impl DesktopState {
             return Err(scoped_stale_binding());
         }
         let result = hub_app::run_store_work(|| {
-            let commit_now = now_ms()?;
+            let commit_now = now_ms();
             scoped
                 .ensure_writer_lane(device.signing_device(), room_id, channel_id, commit_now)
                 .map_err(map_scoped_room_error)?;
@@ -2961,7 +2959,7 @@ mod tests {
                 .app
                 .store()
                 .physical_blobs()
-                .remove_owner(key, binding.ciphertext_bytes, &owner, now_ms().unwrap())
+                .remove_owner(key, binding.ciphertext_bytes, &owner, now_ms())
                 .unwrap();
         }
         assert!(!state.app.store().physical_blobs().is_held(key).unwrap());

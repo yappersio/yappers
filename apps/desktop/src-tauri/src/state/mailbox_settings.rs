@@ -218,7 +218,7 @@ impl DesktopState {
                     &providers,
                     hub_app::mailbox::switching::selection_fingerprint(&load.catalog, &providers),
                     owner.row().authority_epoch,
-                    now_ms()?,
+                    now_ms(),
                     true,
                 )
                 .map_err(|_| DesktopStateError::MailboxSettingsInUse)?;
@@ -331,9 +331,7 @@ impl DesktopState {
         if hub_crypto::EntropySource::fill(&mut hub_crypto::OsEntropy, &mut request_id).is_err() {
             return MailboxTestResponse::failed("unavailable");
         }
-        let Ok(corrected_now_ms) = now_ms() else {
-            return MailboxTestResponse::failed("unavailable");
-        };
+        let corrected_now_ms = now_ms();
         let Ok(trusted_relays) =
             hub_core::bounded::BoundedVec::new(configured.trusted_relays().to_vec())
         else {

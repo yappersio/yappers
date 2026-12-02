@@ -5111,7 +5111,7 @@ impl<'a> Ctx<'a> {
         // ADR 0066 section 7: a loss is never dated before its author's own
         // previous record on its chain, so it cannot reach back past what
         // that chain already signed. Honest authoring never does
-        // (`chain_stamp`).
+        // (`governance_step` in hub-app).
         if subject::is_loss(&record.action)
             && let Some(previous) = record.body().previous_operation_id
             && let Some(signed_at) = match self.lookup(previous) {

@@ -704,67 +704,122 @@ pub(super) fn causal_parents_excluding(
     Ok(bounded_parents(heads, previous))
 }
 
-/// ADR 0062 H4, N4: the time an operation of this device in `scope` is signed at: `now_ms`, or,
-/// when later, the newest of its causal parents -- held in `batch` or the store -- less the
-/// future-dated slack, so a clock stepping back never dates an own operation more than that
-/// slack before what it names, which every peer would refuse
-/// (`ClockBeforeParent`). The author's own previous operation is lifted to
-/// separately ([`previous_stamp`]), so the stamp never goes back along its
-/// own chain.
-pub(super) fn chain_stamp(
-    store: &Store,
-    scope: RoomScopeIdBody,
-    parents: &RoomOperationCausalParents,
-    batch: &[SignedRoomScopedOperation],
-    now_ms: u64,
-) -> Result<u64, ScopedRoomError> {
-    let scope_id = derive_room_scope_id(&scope)?;
-    let mut stamp = now_ms;
-    for named in parents.as_slice() {
-        let created = match batch
-            .iter()
-            .find(|operation| operation.unsigned.operation_id == *named)
-        {
-            Some(operation) => Some(operation.unsigned.id_body.created_at_ms),
-            None => store
-                .room_scoped_durable_operation(scope_id, *named)?
-                .map(|operation| operation.unsigned.id_body.created_at_ms),
-        };
-        // Only as far as R4 needs: no more than the future-dated slack before a parent, so a
-        // peer whose clock runs a little ahead never moves this one's records past real time.
-        stamp = stamp.max(
-            created
-                .unwrap_or(0)
-                .saturating_sub(hub_room::FUTURE_DATED_MS),
-        );
-    }
-    Ok(stamp)
+/// Where an own governance record of this device in `scope` goes, and the
+/// earliest time it may be signed at ([`governance_step`]).
+pub(super) struct GovernanceStep {
+    pub(super) author_seq: u64,
+    pub(super) previous: Option<RoomOperationId>,
+    pub(super) causal_parents: RoomOperationCausalParents,
+    /// ADR 0062 H4, N4 and ADR 0066 section 7: the signed time of the
+    /// author's own previous operation, and of each named parent less the
+    /// future-dated slack. A record signed at or after it is never dated
+    /// before its own chain, which every member refuses for a loss, nor more
+    /// than the slack before what it names (`ClockBeforeParent`), whatever
+    /// this clock says.
+    pub(super) floor_ms: u64,
 }
 
-/// ADR 0066 section 7: `stamp` lifted to the signed time of the author's own
-/// previous operation in `scope`, so a governance record -- a loss above
-/// all, which every member refuses when dated before it -- never goes back
-/// along its own chain, whatever this clock says.
-pub(super) fn previous_stamp(
+/// CLK-1 / SP-5: `step` ([`next_step_after`]) kept within `bound_ms`, this
+/// device's clock plus the future-dated slack while our servers agree it is
+/// right (`governance::own_chain_bound_ms`; `None` keeps the step as it is,
+/// since a clock far behind cannot be told from records signed far ahead
+/// without them). A record of this device's chain signed while its clock was
+/// far ahead is held `FutureDated` by every member, and by this device too
+/// once its clock is set right, so a record resting on it would wait with it
+/// until real time reaches that date. When the step's previous record is
+/// dated past the bound, the step goes on from the chain's newest record
+/// within it instead (`newest_within`, the evaluator's own index of the chain,
+/// so after the first such step every later one continues that branch
+/// linearly, whatever names it meanwhile), or starts the chain afresh when
+/// every record of it is dated past the bound and it is held from its first;
+/// a chain it cannot read back that far is refused politely. It names no
+/// parent dated past the bound. The first record so signed is one
+/// same-sequence fork of the far-dated one, which governance judges like any
+/// fork; members that never held the far-dated record see a linear chain.
+/// Its floor is within the bound as well, so a corrected clock signs records
+/// every member admits now. One read per named parent, as the floor needs.
+pub(super) fn governance_step(
     store: &Store,
     scope: RoomScopeIdBody,
-    previous: Option<RoomOperationId>,
     batch: &[SignedRoomScopedOperation],
-    stamp: u64,
-) -> Result<u64, ScopedRoomError> {
-    let Some(previous) = previous else {
-        return Ok(stamp);
-    };
-    let created = match batch
-        .iter()
-        .find(|operation| operation.unsigned.operation_id == previous)
+    step: (u64, Option<RoomOperationId>, RoomOperationCausalParents),
+    bound_ms: Option<u64>,
+    newest_within: &dyn Fn(&hub_core::ids::ChainRef, u64) -> Option<(u64, RoomOperationId, u64)>,
+) -> Result<GovernanceStep, ScopedRoomError> {
+    let bound_ms = bound_ms.unwrap_or(u64::MAX);
+    let scope_id = derive_room_scope_id(&scope)?;
+    let signed =
+        |id: RoomOperationId| -> Result<Option<SignedRoomScopedOperation>, ScopedRoomError> {
+            match batch
+                .iter()
+                .find(|operation| operation.unsigned.operation_id == id)
+            {
+                Some(operation) => Ok(Some(operation.clone())),
+                None => Ok(store.room_scoped_durable_operation(scope_id, id)?),
+            }
+        };
+    let (mut author_seq, mut previous, parents) = step;
+    let mut previous_at = 0;
+    if let Some(id) = previous
+        && let Some(operation) = signed(id)?
     {
-        Some(operation) => Some(operation.unsigned.id_body.created_at_ms),
-        None => store
-            .room_scoped_durable_operation(derive_room_scope_id(&scope)?, previous)?
-            .map(|operation| operation.unsigned.id_body.created_at_ms),
-    };
-    Ok(stamp.max(created.unwrap_or(0)))
+        let body = &operation.unsigned.id_body;
+        if body.created_at_ms <= bound_ms {
+            previous_at = body.created_at_ms;
+        } else {
+            let chain = hub_room::governance_chain_ref(body).ok_or(ScopedRoomError::Rejected(
+                ScopedRejectReason::InvalidPayload,
+            ))?;
+            match newest_within(&chain, bound_ms) {
+                Some((seq, resumed, signed_at)) => {
+                    author_seq = seq
+                        .checked_add(1)
+                        .ok_or(ScopedRoomError::AuthorSequenceExhausted)?;
+                    previous = Some(resumed);
+                    previous_at = signed_at;
+                }
+                None => {
+                    // Every record of the chain held is dated past the bound: start afresh
+                    // only when the chain is held back to its first record.
+                    let mut at = body.previous_operation_id;
+                    while let Some(earlier) = at {
+                        let Some(operation) = signed(earlier)? else {
+                            return Err(ScopedRoomError::Pending { missing: 1 });
+                        };
+                        at = operation.unsigned.id_body.previous_operation_id;
+                    }
+                    (author_seq, previous) = (1, None);
+                }
+            }
+        }
+    }
+    let mut floor_ms = previous_at;
+    let mut kept = Vec::with_capacity(parents.as_slice().len());
+    for named in parents.as_slice().iter().copied() {
+        if Some(named) == previous {
+            continue;
+        }
+        match signed(named)? {
+            Some(operation) if operation.unsigned.id_body.created_at_ms > bound_ms => {}
+            Some(operation) => {
+                floor_ms = floor_ms.max(
+                    operation
+                        .unsigned
+                        .id_body
+                        .created_at_ms
+                        .saturating_sub(hub_room::FUTURE_DATED_MS),
+                );
+                kept.push(named);
+            }
+            None => kept.push(named),
+        }
+    }
+    Ok(GovernanceStep {
+        author_seq,
+        previous,
+        causal_parents: BoundedVec::new(kept)?,
+        floor_ms,
+    })
 }
 
 /// ADR 0062 N2: a device its account removed at `removed_at_ms`, whose past a fix bounds.

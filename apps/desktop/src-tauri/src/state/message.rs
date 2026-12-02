@@ -982,7 +982,7 @@ impl DesktopState {
     ) -> Result<(), DesktopStateError> {
         let peer = parse_account_id(&peer_account_id)?;
         let target = parse_delivery_id(&delivery_id)?;
-        let authored_at_ms = now_ms()?;
+        let authored_at_ms = now_ms();
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::FriendNetworkUnavailable)
             .await?;

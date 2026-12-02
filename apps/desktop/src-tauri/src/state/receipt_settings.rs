@@ -69,7 +69,7 @@ impl DesktopState {
             .publish_read_receipts(
                 device.signing_device(),
                 settings.read_receipts,
-                super::now_ms()?,
+                super::now_ms(),
             )
             .map_err(|_| DesktopStateError::ReceiptSettingsUnavailable)?;
         self.app
