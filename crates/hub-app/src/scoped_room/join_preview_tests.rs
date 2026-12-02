@@ -70,6 +70,13 @@ fn endpoint_id_of(byte: u8) -> IrohEndpointId {
     IrohEndpointId::from_bytes(*secret.public().as_bytes())
 }
 
+/// A distinct endpoint id per `n`, for filling the tracked-peer table.
+fn numbered_endpoint_id(n: usize) -> IrohEndpointId {
+    let mut bytes = [0_u8; 32];
+    bytes[..8].copy_from_slice(&(n as u64).to_be_bytes());
+    IrohEndpointId::from_bytes(bytes)
+}
+
 /// A dialable hint naming the answering endpoint at one public address
 /// (`MemoryNetwork` routes by id alone, so nothing is sent there), which a
 /// preview nobody asked for may dial (M-06).
@@ -785,6 +792,79 @@ async fn previews_are_limited_per_asking_endpoint() {
     assert!(limiter.allow(other, Instant::now()));
     tokio::time::advance(PREVIEW_PEER_WINDOW + Duration::from_millis(1)).await;
     assert!(limiter.allow(asker, Instant::now()));
+}
+
+/// Hostile audit PR-2: a stranger cannot hold every answering slot by
+/// connecting and staying silent. The request is read under
+/// [`PREVIEW_READ_TIMEOUT`] before a slot is taken, so four links that never
+/// send leave the answering device free to answer a fifth that asks.
+#[tokio::test(start_paused = true)]
+async fn silent_links_hold_no_preview_slot() {
+    let now = test_now_ms();
+    let owner = TestAccount::create("pr2-silent-owner");
+    let target = AccountId::from_bytes([0x24; 32]);
+    let room_id = book_club(&owner, now);
+    let (_, invite_id) = invite_link(&owner, room_id, target, now + 10);
+
+    let network = MemoryNetwork::new();
+    serve(&owner, &network);
+    let remote = IrohEndpointAddr::new(answering_secret().public());
+    let silent = network.dialer(endpoint_id_of(0x62));
+    let mut held = Vec::new();
+    for _ in 0..PREVIEW_CONCURRENCY {
+        held.push(
+            silent
+                .dial(remote.clone(), ROOM_JOIN_PREVIEW_ALPN)
+                .await
+                .expect("a silent link"),
+        );
+    }
+
+    let request = RoomJoinPreviewRequest {
+        ext: Default::default(),
+        version: WireVersion::new(),
+        room_id,
+        invite_operation_id: Some(invite_id),
+    };
+    let asker = network.dialer(endpoint_id_of(0x63));
+    let link = asker
+        .dial(remote, ROOM_JOIN_PREVIEW_ALPN)
+        .await
+        .expect("the fifth link");
+    let answered = tokio::time::timeout(PREVIEW_SERVE_DEADLINE, async {
+        let (mut send, mut recv) = link.open_bi().await.expect("open a stream");
+        write_body(&mut send, &request)
+            .await
+            .expect("write the request");
+        read_body::<RoomJoinPreviewResponse>(&mut recv)
+            .await
+            .expect("read the answer")
+    })
+    .await
+    .expect("the fifth preview is answered while four links stay silent");
+    assert_eq!(answered.status, RoomJoinPreviewStatus::OPEN);
+    link.close(PREVIEW_CLOSE_DONE, b"");
+    drop(held);
+}
+
+/// Hostile audit PR-2: once the tracked-peer table is full, a new asker's
+/// window replaces the oldest instead of the new asker being refused (`BUSY`)
+/// for a whole window, so a flood of fresh endpoint ids cannot keep every
+/// later asker out.
+#[tokio::test(start_paused = true)]
+async fn a_full_peer_table_makes_room_for_a_new_asker() {
+    let mut limiter = PreviewLimiter::default();
+    let now = Instant::now();
+    for n in 0..PREVIEW_PEERS_TRACKED {
+        assert!(
+            limiter.allow(numbered_endpoint_id(n), now),
+            "asker {n} is answered"
+        );
+    }
+    assert!(
+        limiter.allow(numbered_endpoint_id(PREVIEW_PEERS_TRACKED), now),
+        "the full table evicts its oldest window instead of answering BUSY"
+    );
 }
 
 /// A join link's Space code lives as long as the link: with no expiry it is

@@ -56,16 +56,19 @@
 //!
 //! ## Cost
 //!
-//! The answering side answers one request per connection, within
-//! [`PREVIEW_SERVE_DEADLINE`], at most [`PREVIEW_CONCURRENCY`] at once --
-//! another connection is closed unanswered -- and at most
-//! [`PREVIEWS_PER_PEER`] per asking endpoint each [`PREVIEW_PEER_WINDOW`],
-//! answering [`RoomJoinPreviewStatus::BUSY`] past that. The asking side
-//! bounds each exchange by [`PREVIEW_EXCHANGE_DEADLINE`] and keeps each
-//! answer, and each code it resolved, in a small [`ScopedJoinPreviewCache`]
-//! for [`PREVIEW_ANSWER_TTL`] ([`PREVIEW_UNREACHABLE_TTL`] for nobody
-//! answering); what the local state tells is read afresh every time, so a
-//! card turns to joined as soon as the join lands.
+//! The answering side reads one request per connection under
+//! [`PREVIEW_READ_TIMEOUT`] before it takes a slot, then answers within
+//! [`PREVIEW_SERVE_DEADLINE`]: at most [`PREVIEW_CONCURRENCY`] at once, one
+//! per asking endpoint and [`PREVIEW_SLOTS_PER_SOURCE`] per source address (a
+//! direct /24 or /64, or every relayed source together), answering
+//! [`RoomJoinPreviewStatus::BUSY`] past that, and at most [`PREVIEWS_PER_PEER`]
+//! per asking endpoint each [`PREVIEW_PEER_WINDOW`]. A silent connection
+//! therefore holds no slot (hostile audit PR-2). The asking side bounds each
+//! exchange by [`PREVIEW_EXCHANGE_DEADLINE`] and keeps each answer, and each
+//! code it resolved, in a small [`ScopedJoinPreviewCache`] for
+//! [`PREVIEW_ANSWER_TTL`] ([`PREVIEW_UNREACHABLE_TTL`] for nobody answering);
+//! what the local state tells is read afresh every time, so a card turns to
+//! joined as soon as the join lands.
 
 use std::{
     collections::BTreeMap,
@@ -92,10 +95,11 @@ use hub_core::{
 use hub_crypto::{PermanentCode, ShortCode};
 use hub_net::{
     GenericFrameIoError, IrohEndpointAddr, ScopedDialer, ScopedLink, ScopedLinkError,
-    ScopedListener, ScopedRecvStream, ScopedSendStream, short_code_registry::ShortCodeRegistry,
+    ScopedListener, ScopedRecvStream, ScopedSendStream, SourceAddress,
+    short_code_registry::ShortCodeRegistry,
 };
 use hub_room::GovernanceState;
-use tokio::{io::AsyncWriteExt, sync::Semaphore, time::Instant};
+use tokio::{io::AsyncWriteExt, time::Instant};
 
 use crate::{
     HubApp, ResolvedShortCode, ScopedInviteLink, ScopedJoinLink, ScopedLinkDisplayHint,
@@ -125,12 +129,17 @@ const PREVIEW_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const PREVIEW_CLOSE_GRACE: Duration = Duration::from_secs(2);
 /// The most previews one device answers at once.
 const PREVIEW_CONCURRENCY: usize = 4;
+/// The most previews one asking endpoint holds at once.
+const PREVIEW_SLOTS_PER_ENDPOINT: usize = 1;
+/// The most previews one source address holds at once: a direct /24 or /64,
+/// or every relayed source together ([`SourceAddress`]).
+const PREVIEW_SLOTS_PER_SOURCE: usize = PREVIEW_CONCURRENCY / 2;
 /// The most previews one device answers one asking endpoint per
 /// [`PREVIEW_PEER_WINDOW`].
 const PREVIEWS_PER_PEER: u32 = 6;
 const PREVIEW_PEER_WINDOW: Duration = Duration::from_secs(60);
 /// The most asking endpoints an answering device remembers at once; past
-/// it, a new one is answered `BUSY` until a window ends.
+/// it, the oldest window is forgotten to make room for a new asker.
 const PREVIEW_PEERS_TRACKED: usize = 1_024;
 /// How long an asking device keeps an answer, or a resolved code.
 const PREVIEW_ANSWER_TTL: Duration = Duration::from_secs(30);
@@ -786,46 +795,130 @@ pub(crate) fn attach_join_preview_server(
 /// Answers every preview `listener` accepts until it closes or `app` is
 /// gone, under the bounds of the module doc's "Cost".
 pub(super) async fn serve_join_previews(app: Weak<HubApp>, listener: Arc<dyn ScopedListener>) {
-    let permits = Arc::new(Semaphore::new(PREVIEW_CONCURRENCY));
-    let mut limiter = PreviewLimiter::default();
+    let admission = Arc::new(PreviewAdmission::default());
     while let Ok(link) = listener.accept().await {
         if app.strong_count() == 0 {
             link.close(PREVIEW_CLOSE_DONE, b"");
             return;
         }
-        let Ok(permit) = Arc::clone(&permits).try_acquire_owned() else {
-            link.close(PREVIEW_CLOSE_DONE, b"");
-            continue;
-        };
-        let allowed = limiter.allow(link.remote().endpoint_id(), Instant::now());
         let app = app.clone();
+        let admission = Arc::clone(&admission);
         tokio::spawn(async move {
-            let serving = serve_preview(&app, link.as_ref(), allowed);
+            let serving = serve_preview(&app, &admission, link.as_ref());
             if let Ok(Err(error)) = tokio::time::timeout(PREVIEW_SERVE_DEADLINE, serving).await {
                 tracing::debug!(?error, "scoped join preview: answering a preview failed");
             }
             link.close(PREVIEW_CLOSE_DONE, b"");
-            drop(permit);
         });
     }
 }
 
-/// Answers the one preview request `link` carries: `BUSY` unless `allowed`.
+/// Answers the one preview request `link` carries: reads it under
+/// [`PREVIEW_READ_TIMEOUT`] before taking a slot, then answers `BUSY` unless
+/// the request is admitted.
 async fn serve_preview(
     app: &Weak<HubApp>,
+    admission: &Arc<PreviewAdmission>,
     link: &dyn ScopedLink,
-    allowed: bool,
 ) -> Result<(), PreviewExchangeError> {
-    let (mut send, mut recv) = link.accept_bi().await?;
-    let request = read_body::<RoomJoinPreviewRequest>(&mut recv).await?;
-    let response = match (allowed, app.upgrade(), current_time_ms()) {
-        (true, Some(app), Some(now_ms)) => answer_preview(&app, &request, now_ms),
+    let (mut send, _recv, request) =
+        tokio::time::timeout(PREVIEW_READ_TIMEOUT, read_preview_request(link))
+            .await
+            .map_err(|_| PreviewExchangeError::ReadTimedOut)??;
+    let slot = admission.try_admit(link, Instant::now());
+    let response = match (slot.as_ref(), app.upgrade(), current_time_ms()) {
+        (Some(_), Some(app), Some(now_ms)) => answer_preview(&app, &request, now_ms),
         _ => RoomJoinPreviewResponse::closed(RoomJoinPreviewStatus::BUSY),
     };
     write_body(&mut send, &response).await?;
     send.shutdown().await?;
+    drop(slot);
     let _ = tokio::time::timeout(PREVIEW_CLOSE_GRACE, link.closed()).await;
     Ok(())
+}
+
+/// The request `link` carries and the stream to answer it on.
+async fn read_preview_request(
+    link: &dyn ScopedLink,
+) -> Result<(ScopedSendStream, ScopedRecvStream, RoomJoinPreviewRequest), PreviewExchangeError> {
+    let (send, mut recv) = link.accept_bi().await?;
+    let request = read_body::<RoomJoinPreviewRequest>(&mut recv).await?;
+    Ok((send, recv, request))
+}
+
+/// What one answering device admits at once and per window (see the module
+/// doc's "Cost"): live slots by asking endpoint and source address, and each
+/// endpoint's answered count.
+#[derive(Default)]
+struct PreviewAdmission {
+    book: Mutex<PreviewAdmissionBook>,
+}
+
+#[derive(Default)]
+struct PreviewAdmissionBook {
+    limiter: PreviewLimiter,
+    total: usize,
+    by_endpoint: BTreeMap<IrohEndpointId, usize>,
+    by_source: BTreeMap<SourceAddress, usize>,
+}
+
+impl PreviewAdmission {
+    /// One live slot for `link`'s endpoint and source at `now`, or `None`
+    /// while its window, endpoint or source share is spent.
+    fn try_admit(self: &Arc<Self>, link: &dyn ScopedLink, now: Instant) -> Option<PreviewSlot> {
+        let peer = link.remote().endpoint_id();
+        let source = SourceAddress::of(link.source_ip());
+        let mut book = self.book.lock().unwrap_or_else(PoisonError::into_inner);
+        if !book.limiter.allow(peer, now) {
+            return None;
+        }
+        let endpoint_slots = book.by_endpoint.get(&peer).copied().unwrap_or_default();
+        let source_slots = book.by_source.get(&source).copied().unwrap_or_default();
+        if book.total >= PREVIEW_CONCURRENCY
+            || endpoint_slots >= PREVIEW_SLOTS_PER_ENDPOINT
+            || source_slots >= PREVIEW_SLOTS_PER_SOURCE
+        {
+            return None;
+        }
+        book.total += 1;
+        *book.by_endpoint.entry(peer).or_default() += 1;
+        *book.by_source.entry(source).or_default() += 1;
+        Some(PreviewSlot {
+            admission: Arc::clone(self),
+            peer,
+            source,
+        })
+    }
+}
+
+/// One live preview slot, released when dropped.
+struct PreviewSlot {
+    admission: Arc<PreviewAdmission>,
+    peer: IrohEndpointId,
+    source: SourceAddress,
+}
+
+impl Drop for PreviewSlot {
+    fn drop(&mut self) {
+        let mut book = self
+            .admission
+            .book
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        book.total = book.total.saturating_sub(1);
+        release(&mut book.by_endpoint, self.peer);
+        release(&mut book.by_source, self.source);
+    }
+}
+
+/// Drops one count of `key`, forgetting the key when none is left.
+fn release<K: Ord>(counts: &mut BTreeMap<K, usize>, key: K) {
+    if let Some(count) = counts.get_mut(&key) {
+        *count = count.saturating_sub(1);
+        if *count == 0 {
+            counts.remove(&key);
+        }
+    }
 }
 
 /// How many previews each asking endpoint was answered in its current
@@ -840,10 +933,17 @@ impl PreviewLimiter {
     fn allow(&mut self, peer: IrohEndpointId, now: Instant) -> bool {
         let ended =
             |started: &Instant| now.saturating_duration_since(*started) >= PREVIEW_PEER_WINDOW;
-        if !self.windows.contains_key(&peer) && self.windows.len() >= PREVIEW_PEERS_TRACKED {
+        if !self.windows.contains_key(&peer) {
             self.windows.retain(|_, (started, _)| !ended(started));
             if self.windows.len() >= PREVIEW_PEERS_TRACKED {
-                return false;
+                let oldest = self
+                    .windows
+                    .iter()
+                    .min_by_key(|(_, (started, _))| *started)
+                    .map(|(peer, _)| *peer);
+                if let Some(oldest) = oldest {
+                    self.windows.remove(&oldest);
+                }
             }
         }
         let window = self.windows.entry(peer).or_insert((now, 0));
@@ -951,6 +1051,8 @@ enum PreviewExchangeError {
     Canonical(#[from] CanonicalWireError),
     #[error(transparent)]
     Io(#[from] std::io::Error),
+    #[error("timed out reading the preview request")]
+    ReadTimedOut,
 }
 
 #[cfg(test)]
