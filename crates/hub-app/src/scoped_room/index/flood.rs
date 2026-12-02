@@ -482,8 +482,8 @@ impl IndexBatch<'_> {
         {
             return Ok(false);
         }
-        self.move_budget(charge.topic, charge.account, charge.bytes, true)?;
-        self.move_budget(space, charge.account, charge.bytes, true)?;
+        self.add_to_budget(charge.topic, charge.account, charge.bytes)?;
+        self.add_to_budget(space, charge.account, charge.bytes)?;
         Ok(true)
     }
 
@@ -528,19 +528,14 @@ impl IndexBatch<'_> {
         self.budget(space_budget_topic(self.room_id), account)
     }
 
-    fn move_budget(
+    /// Adds `bytes` to the level of `account`'s budget in `topic`, as of now.
+    fn add_to_budget(
         &mut self,
         topic: RoomScopeId,
         account: AccountId,
         bytes: u64,
-        charge: bool,
     ) -> Result<(), ScopedRoomError> {
-        let held = self.budget(topic, account)?;
-        let next = if charge {
-            held.saturating_add(bytes)
-        } else {
-            held.saturating_sub(bytes)
-        };
+        let next = self.budget(topic, account)?.saturating_add(bytes);
         let key = object_budgets_key(self.room_id, topic, account);
         if next == 0 {
             self.rows.delete(Table::ObjectBudgets, &key);
