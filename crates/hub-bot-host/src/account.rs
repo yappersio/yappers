@@ -289,6 +289,18 @@ pub enum AccountCall {
         space: String,
         request: hub_core::bot_add::BotAddRequest,
     },
+    /// The account's local storage as the app's Storage screen reads it:
+    /// `{"capturedAtMs", "totalBytes", "partial", "byScope", "byKind", "files", "yapps",
+    /// "unsharedScopes"}`.
+    StorageSnapshot,
+    /// Removes local copies in one chat (`space:<id>`), oldest first, never a last copy:
+    /// `{"removed", "failed", "freedBytes"}`.
+    StoragePrune {
+        older_than_ms: u64,
+        target_bytes: Option<u64>,
+        scope: String,
+        kind: Option<String>,
+    },
     /// The account, Spaces, mirrors and network.
     Status,
 }

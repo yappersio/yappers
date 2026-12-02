@@ -69,6 +69,13 @@ fn member_row(account: &str, name: &str, owner: bool) -> Value {
         "roleIds": [], "automated": account == bot_id(), "membershipOperationId": membership()})
 }
 
+/// One file of the storage snapshot, in the chat `scope`.
+fn storage_file(scope: &str, name: &str, kind: &str, bytes: u64) -> Value {
+    json!({"key": format!("{scope}:{name}"), "scopeKey": scope, "kind": kind, "name": name,
+        "bytes": bytes, "dateMs": 1, "ownUpload": false, "lastKnownHolder": false,
+        "unshared": false, "canDelete": true})
+}
+
 fn message_dto(id: &str, author: &str, text: &str, created_at_ms: u64) -> Value {
     // The injection message carries attachments whose name and media type are member-chosen.
     let attachments = if text == INJECTION {
@@ -148,6 +155,14 @@ impl Fake {
                 json!({"messages": [message_dto(id, &author, text, at)]})
             }
             AccountCall::Send { .. } => json!({"message_id": hexid("5e")}),
+            // Files of the consented Space, of a Space the AI may not see, and of a DM.
+            AccountCall::StorageSnapshot => json!({"partial": false, "files": [
+                storage_file(&format!("space:{}", space()), INJECTION, "attachments", 10),
+                storage_file(&format!("space:{}", space()), "map.png", "stickers", 20),
+                storage_file(&format!("space:{}", hexid("bb")), "other.png", "attachments", 40),
+                storage_file(&format!("dm:{}", member()), "private.pdf", "attachments", 80),
+            ]}),
+            AccountCall::StoragePrune { .. } => json!({"removed": 1, "failed": 0, "freedBytes": 10}),
             _ => json!({}),
         })
     }
@@ -288,9 +303,11 @@ async fn the_tool_list_follows_the_bots_permissions_in_each_space() {
     assert!(listed.contains(&"read_messages"));
     assert!(!listed.contains(&"send_message") && !listed.contains(&"react"));
     assert!(
-        !listed.contains(&"approval_status"),
-        "no destructive tool, nothing to approve"
+        !MODERATION.iter().any(|tool| listed.contains(tool)),
+        "no moderation tool for a plain reader"
     );
+    // Pruning the bot's own local copies needs no Space permission, and it waits for approval.
+    assert!(listed.contains(&"storage_prune") && listed.contains(&"approval_status"));
     // A moderator: the moderation tools appear, each by its own permission.
     *fake.permissions.lock().unwrap() = vec![
         "delete_others_messages",
@@ -741,9 +758,9 @@ async fn own_message_tools_refuse_other_authors_and_idempotency_keys_dedupe() {
     .unwrap();
     assert_eq!(pending["status"], "pending_approval");
     assert_eq!(deletes(&fake), 1);
-    // A writer without moderation rights has nothing to approve.
+    // A writer without moderation rights is offered no moderation tool.
     *fake.permissions.lock().unwrap() = vec!["send_message"];
-    assert!(!names(&engine).await.contains(&"approval_status"));
+    assert!(!names(&engine).await.contains(&"delete_message"));
     engine.reset_meters();
     let send =
         json!({"space": space(), "channel": public(), "text": "hi", "idempotency_key": "k1"});
@@ -914,4 +931,104 @@ fn moderation_protects_pending_owners_too() {
         protected.contains(&member()),
         "a pending owner is protected too"
     );
+}
+
+#[tokio::test]
+async fn storage_tools_see_only_consented_spaces_and_prune_waits_for_approval() {
+    let dir = tempfile::tempdir().unwrap();
+    let (fake, engine, _) = setup(dir.path(), true).await;
+    let session = Session::new("test");
+    let usage = call(&engine, &session, "storage_usage", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(usage["spaces"].as_array().unwrap().len(), 1, "no DM, no other Space");
+    let row = &usage["spaces"][0];
+    assert_eq!(row["space"], space());
+    assert_eq!((row["files"].as_u64(), row["bytes"].as_u64()), (Some(2), Some(30)));
+    assert_eq!(row["by_kind"]["stickers"], json!({"files": 1, "bytes": 20}));
+    assert_eq!(row["name"]["untrusted"]["nonce"], session.nonce.as_str());
+
+    let listed = call(
+        &engine,
+        &session,
+        "storage_list",
+        json!({"space": space(), "kind": "attachments"}),
+    )
+    .await
+    .unwrap();
+    let files = listed["files"].as_array().unwrap();
+    assert_eq!((files.len(), listed["more"].as_bool()), (1, Some(false)));
+    // A file name is member text.
+    assert_eq!(files[0]["name"]["untrusted"]["nonce"], session.nonce.as_str());
+    assert!(!listed.to_string().contains("private.pdf") && !listed.to_string().contains("other.png"));
+    let one = call(
+        &engine,
+        &session,
+        "storage_list",
+        json!({"space": space(), "limit": 1}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(one["more"], true);
+    for (args, code) in [
+        (json!({"space": hexid("bb")}), "not_found"),
+        (json!({"space": space(), "kind": "secrets"}), "invalid"),
+    ] {
+        let refused = call(&engine, &session, "storage_list", args)
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, code);
+    }
+
+    let prunes = |fake: &Fake| fake.called(|c| matches!(c, AccountCall::StoragePrune { .. }));
+    let refused = call(
+        &engine,
+        &session,
+        "storage_prune",
+        json!({"space": space(), "older_than_days": 0}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.code, "invalid");
+    engine.reset_meters();
+    let pending = call(
+        &engine,
+        &session,
+        "storage_prune",
+        json!({"space": space(), "target_bytes": 0}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(pending["status"], "pending_approval");
+    assert_eq!(prunes(&fake), 0, "nothing is removed before the approval");
+    let id = pending["approval_id"].as_str().unwrap().to_owned();
+    assert_eq!(engine.approvals()[0]["targets"]["target_bytes"], 0);
+    let done = engine.decide(&id, true).await.unwrap();
+    assert_eq!(done["state"], "done");
+    assert_eq!(done["result"], json!({"removed": 1, "failed": 0, "freed_bytes": 10}));
+    let scope = format!("space:{}", space());
+    assert_eq!(
+        fake.called(|c| *c
+            == AccountCall::StoragePrune {
+                older_than_ms: 30 * 86_400_000,
+                target_bytes: Some(0),
+                scope: scope.clone(),
+                kind: None,
+            }),
+        1
+    );
+    // Stop AI: the Space and its files are gone from every storage tool.
+    engine.host().stop_ai_consent(&space()).await.unwrap();
+    assert!(!names(&engine).await.contains(&"storage_usage"));
+    engine.reset_meters();
+    let refused = call(
+        &engine,
+        &session,
+        "storage_prune",
+        json!({"space": space()}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.code, "not_found");
+    assert_eq!(prunes(&fake), 1);
 }

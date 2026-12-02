@@ -1451,6 +1451,15 @@ impl BotAccount for HeadlessAccount {
                 AccountCall::VerifyBotAddRequest { space, request } => {
                     self.verify_bot_add_request(space, request)
                 }
+                AccountCall::StorageSnapshot => self.storage_snapshot().await,
+                AccountCall::StoragePrune {
+                    older_than_ms,
+                    target_bytes,
+                    scope,
+                    kind,
+                } => {
+                    self.storage_prune(older_than_ms, target_bytes, Some(scope), kind).await
+                }
                 AccountCall::Status => self.status().await,
             }
         })

@@ -1,6 +1,6 @@
 //! Local storage accounting and policy shared by the app, the server CLI and
-//! future MCP storage tools. See [`model`] for the rules and [`scan`] for how
-//! this device is read.
+//! its `storage browse` TUI, and the bot MCP storage tools. See [`model`] for
+//! the rules and [`scan`] for how this device is read.
 //!
 //! The stable core surface is deliberately small:
 //!
