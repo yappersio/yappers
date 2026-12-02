@@ -1,7 +1,8 @@
 // Settings > Storage: one view of the local storage core. Usage by chat and
 // kind, the downloaded files with select/delete/unshare, Yapp state, the
-// automatic cache limit, and age-based pruning. The host enforces last-copy
-// protection; this screen only asks for the one confirmation it needs.
+// automatic cache limit, and pruning by age or down to a size. The host
+// enforces last-copy protection; this screen only asks for the one
+// confirmation it needs.
 
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Save, ShieldCheck, Trash2, Undo2 } from "lucide-react";
@@ -54,7 +55,12 @@ import {
   type ContentSettingsDraft,
 } from "./contentPolicyModel";
 import { saveContentPolicyDraft } from "./contentPolicySave";
-import { filterStorageFiles, selectedStorageBytes, type StorageSort } from "./storageScreenModel";
+import {
+  filterStorageFiles,
+  selectedStorageBytes,
+  storageTargetChoices,
+  type StorageSort,
+} from "./storageScreenModel";
 
 type Sort = StorageSort;
 
@@ -79,6 +85,7 @@ function BoundStorage({ session }: { session: CurrentSession }) {
   const [kind, setKind] = useState<StorageKind | "all">("all");
   const [scope, setScope] = useState<string>("all");
   const [sort, setSort] = useState<Sort>("date");
+  const [target, setTarget] = useState<number | null>(null);
   const version = useRef(0);
   const alive = useRef(true);
   const current = () => alive.current && session.current();
@@ -122,6 +129,12 @@ function BoundStorage({ session }: { session: CurrentSession }) {
   const selectedFiles = files.filter((file) => file.removable && selected.has(file.key));
   const selectedBytes = selectedStorageBytes(selectedFiles);
   const needsLastCopyConfirmation = selectedFiles.some((file) => file.needsConfirmation);
+  // What a prune in the chosen chat and kind may remove: the core's own `canDelete`.
+  const prunableBytes = selectedStorageBytes(files.filter((file) => file.canDelete));
+  const targetChoices = storageTargetChoices(prunableBytes);
+  const chosenTarget = target !== null && targetChoices.includes(target)
+    ? target
+    : targetChoices[0] ?? null;
   const scroller = useRef<HTMLDivElement>(null);
   const virtualizer = useVirtualizer<HTMLDivElement, HTMLLIElement>({
     count: files.length,
@@ -197,13 +210,14 @@ function BoundStorage({ session }: { session: CurrentSession }) {
     }
   }
 
-  async function prune(ageMs: number) {
+  async function prune(rule: { olderThanAgeMs: number | null; targetBytes: number | null },
+    description: string) {
     if (busy || !current()) return;
     setBusy(true);
     try {
       const answer = await confirm({
         title: text.storagePruneTitle,
-        description: text.storagePruneConfirm(text.storagePruneAges[ageMs] ?? ""),
+        description,
         confirmLabel: text.storagePrune,
         tone: "danger",
         target: { key: `${session.epoch}:storage-prune`, isCurrent: current,
@@ -212,8 +226,7 @@ function BoundStorage({ session }: { session: CurrentSession }) {
       if (answer.status !== "confirmed" || !current()) return;
       const binding = await downloadBinding(session);
       const result = await storagePrune(binding, {
-        olderThanAgeMs: ageMs,
-        targetBytes: null,
+        ...rule,
         scopeKey: scope === "all" ? null : scope,
         kind: kind === "all" ? null : kind,
       });
@@ -229,6 +242,8 @@ function BoundStorage({ session }: { session: CurrentSession }) {
       if (current()) setBusy(false);
     }
   }
+
+  const targetLabel = (bytes: number) => bytes === 0 ? text.storagePruneTargetNothing : size(bytes);
 
   async function saveLimit() {
     if (content === null || draft === null || saving || !current()) return;
@@ -444,11 +459,29 @@ function BoundStorage({ session }: { session: CurrentSession }) {
             <div className="storage-prune-actions">
               {[30 * 86_400_000, 90 * 86_400_000, 365 * 86_400_000].map((age) => (
                 <HubButton key={age} size="sm" variant="secondary" icon={<Trash2 />}
-                  disabled={busy} onClick={() => void prune(age)}>
+                  disabled={busy} onClick={() => void prune({ olderThanAgeMs: age, targetBytes: null },
+                    text.storagePruneConfirm(text.storagePruneAges[age] ?? ""))}>
                   {text.storagePruneAge(text.storagePruneAges[age] ?? "")}
                 </HubButton>
               ))}
             </div>
+            <div className="storage-prune-actions">
+              <HubSelect label={text.storagePruneTarget} labelVisibility="hidden" width="match"
+                value={chosenTarget === null ? "" : String(chosenTarget)}
+                onValueChange={(value) => setTarget(Number(value))}
+                options={targetChoices.map((bytes) => ({ value: String(bytes), label: targetLabel(bytes) }))}
+                placeholder={text.storagePruneTarget} disabled={busy || chosenTarget === null} />
+              <HubButton size="sm" variant="secondary" icon={<Trash2 />}
+                disabled={busy || chosenTarget === null}
+                onClick={() => {
+                  if (chosenTarget === null) return;
+                  void prune({ olderThanAgeMs: null, targetBytes: chosenTarget },
+                    text.storagePruneTargetConfirm(size(chosenTarget)));
+                }}>
+                {text.storagePruneToSize}
+              </HubButton>
+            </div>
+            <p data-type="caption">{text.storagePruneTargetDescription(size(prunableBytes))}</p>
           </SettingsGroup>
         </>
       )}

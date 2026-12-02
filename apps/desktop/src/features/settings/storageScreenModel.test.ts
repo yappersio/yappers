@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { StorageFile } from "../../bridge/storageBridge";
-import { filterStorageFiles, selectedStorageBytes } from "./storageScreenModel";
+import { filterStorageFiles, selectedStorageBytes, storageTargetChoices } from "./storageScreenModel";
 
 function file(overrides: Partial<StorageFile>): StorageFile {
   return {
@@ -32,5 +32,13 @@ describe("storage screen model", () => {
   it("sums only the selected rows", () => {
     expect(selectedStorageBytes([rows[0]!, rows[2]!])).toBe(500);
     expect(selectedStorageBytes([])).toBe(0);
+  });
+
+  it("offers only size targets that would remove something, largest first", () => {
+    const gib = 1024 * 1024 * 1024;
+    expect(storageTargetChoices(6 * gib)).toEqual([5 * gib, gib, 256 * 1024 * 1024, 0]);
+    expect(storageTargetChoices(gib)).toEqual([256 * 1024 * 1024, 0]);
+    expect(storageTargetChoices(1)).toEqual([0]);
+    expect(storageTargetChoices(0)).toEqual([]);
   });
 });

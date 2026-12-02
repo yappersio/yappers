@@ -451,5 +451,12 @@ export const settingsMessages = {
   } as Record<number, string>,
   storagePruned: (removed: number, size: string, failed: number): string =>
     `Removed ${removed} files (${size})${failed > 0 ? `; ${failed} stayed` : ""}.`,
+  storagePruneTarget: "Keep at most",
+  storagePruneTargetNothing: "Nothing",
+  storagePruneToSize: "Shrink to this size",
+  storagePruneTargetDescription: (size: string): string =>
+    `Copies you can remove in the chosen chat and kind: ${size}. Shrinking removes the oldest first until they fit.`,
+  storagePruneTargetConfirm: (size: string): string =>
+    `Remove the oldest local copies in the chosen chat and kind until at most ${size} is left? Last copies, messages and files in chats stay.`,
   error: (code: string): string => commandErrorMessage("en", code, "settings.error"),
 } as const;

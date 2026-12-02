@@ -26,3 +26,14 @@ export function filterStorageFiles(
 export function selectedStorageBytes(files: readonly StorageFile[]): number {
   return files.reduce((total, file) => total + file.bytes, 0);
 }
+
+const MIB = 1024 * 1024;
+const GIB = 1024 * MIB;
+
+/** The sizes the "shrink to" prune offers, largest (least removed) first. */
+export const STORAGE_TARGET_SIZES = [20 * GIB, 5 * GIB, GIB, 256 * MIB, 0] as const;
+
+/** The size targets that would remove something: those under what a prune may remove now. */
+export function storageTargetChoices(prunableBytes: number): number[] {
+  return STORAGE_TARGET_SIZES.filter((bytes) => bytes < prunableBytes);
+}

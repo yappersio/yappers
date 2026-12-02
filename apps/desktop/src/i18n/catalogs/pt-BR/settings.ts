@@ -472,5 +472,12 @@ export const settingsMessages = {
   } as Record<number, string>,
   storagePruned: (removed: number, size: string, failed: number): string =>
     `${removed} arquivos (${size}) removidos${failed > 0 ? `; ${failed} ficaram` : ""}.`,
+  storagePruneTarget: "Manter no máximo",
+  storagePruneTargetNothing: "Nada",
+  storagePruneToSize: "Reduzir para este tamanho",
+  storagePruneTargetDescription: (size: string): string =>
+    `Cópias que você pode remover na conversa e tipo escolhidos: ${size}. A redução remove as mais antigas primeiro até caber.`,
+  storagePruneTargetConfirm: (size: string): string =>
+    `Remover as cópias locais mais antigas na conversa e tipo escolhidos até restar no máximo ${size}? As últimas cópias e as mensagens e arquivos das conversas ficam.`,
   error: (code: string): string => commandErrorMessage("pt-BR", code, "settings.error"),
 } as const;

@@ -450,5 +450,12 @@ export const settingsMessages: MessageCatalog["settings"] = {
   } as Record<number, string>,
   storagePruned: (removed: number, size: string, failed: number): string =>
     `${removed} dosya (${size}) kaldırıldı${failed > 0 ? `; ${failed} kaldı` : ""}.`,
+  storagePruneTarget: "En fazla bu kadar kalsın",
+  storagePruneTargetNothing: "Hiçbir şey",
+  storagePruneToSize: "Bu boyuta küçült",
+  storagePruneTargetDescription: (size: string): string =>
+    `Seçilen sohbet ve türde kaldırabileceğin kopyalar: ${size}. Küçültme, sığana kadar en eskiden başlayarak kaldırır.`,
+  storagePruneTargetConfirm: (size: string): string =>
+    `Seçilen sohbet ve türde en fazla ${size} kalana kadar en eski yerel kopyalar kaldırılsın mı? Son kopyalar, sohbetlerdeki mesajlar ve dosyalar kalır.`,
   error: (code: string): string => commandErrorMessage("tr", code, "settings.error"),
 };
